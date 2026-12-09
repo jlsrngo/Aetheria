@@ -73,8 +73,14 @@ pub fn resolve_isolated_path(workspace_dir: &str, raw_file: &str) -> Result<Path
 
 fn is_film_artifact_rel(norm_rel: &str) -> bool {
     let lower = norm_rel.to_ascii_lowercase();
-    if lower == "index.html"
+    if lower == "scene.json"
+        || lower == "rig-film.json"
+        || lower == "construction.json"
+        || lower == "rig.json"
+        || lower == "motion.json"
+        || lower == "material.json"
         || lower == "film.json"
+        || lower == "index.html"
         || lower == "story.json"
         || lower == "kit.json"
         || lower == "microstock/manifest.json"
@@ -82,7 +88,7 @@ fn is_film_artifact_rel(norm_rel: &str) -> bool {
     {
         return true;
     }
-    ["script/", "audio/", "img/", "images/", ".aetheria/preview/"]
+    ["audio/", "output/", "script/", "img/", "images/", ".aetheria/preview/"]
         .iter()
         .any(|prefix| lower.starts_with(prefix))
 }

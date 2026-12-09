@@ -63,10 +63,10 @@ jobs:
           python --version
           python -c "import sys, cv2, numpy; print('Executable:', sys.executable); print('OpenCV:', cv2.__version__); print('NumPy:', numpy.__version__)"
 
-      - name: Run isolated GrabCut image post-processing test
+      - name: Run targeted native 6-engine, audio, and project-registry tests
         shell: pwsh
         run: |
-          cargo test -p aetheria-engine --lib tool::fetch_web_image::tests::postprocess_grabcut_removes_solid_background_and_trims_margins -- --nocapture
+          cargo test -p aetheria-engine --lib -- tool::rig_studio:: tool::film_audio:: film::project_registry:: engine::bridges::hullyeah_bridge:: --nocapture
 
       - name: Run full Rust workspace tests
         shell: pwsh
@@ -138,30 +138,24 @@ jobs:
           retention-days: 7
 
   visual-regression:
-    name: Visual Quality Regression (11 benchmark scenes)
+    name: Native 3D Pipeline Regression
     runs-on: windows-latest
-    needs: [frontend, engine-build]
+    needs: [rust-tests]
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
 
-      - uses: actions/download-artifact@v4
-        with:
-          name: aetheria-engine-win-debug
-          path: target/debug
+      - name: Validate upstream sync manifests
+        run: node scripts/upstream-manager.mjs --validate
 
-      - run: npm ci
-      - run: npx playwright install chromium
-      - run: npm run build
-      - name: Visual Quality Regression (11 benchmark scenes)
+      - name: Run Native 3D Pipeline Regression
         env:
           AETHERIA_VISUAL_SKIP_MOTION: "1"
         run: node scripts/run-visual-regression.mjs

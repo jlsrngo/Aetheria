@@ -82,7 +82,7 @@ export interface StudioProjectInfo {
   id: string;
   title: string;
   relativePath: string;
-  hasIndex: boolean;
+  hasManifest: boolean;
   sceneCount: number;
   duration: number;
   updatedAtMs: number;
@@ -90,7 +90,6 @@ export interface StudioProjectInfo {
 
 export interface StudioProjectsState {
   activeProject: string | null;
-  hasRootLegacyFilm: boolean;
   projects: StudioProjectInfo[];
 }
 

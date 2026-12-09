@@ -32,7 +32,6 @@ export const StudioProjectSelector: React.FC<StudioProjectSelectorProps> = ({
 
   const projects = data?.projects ?? [];
   const activeProject = data?.activeProject ?? null;
-  const hasRootLegacy = data?.hasRootLegacyFilm ?? false;
 
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: ["studio-projects"] });
@@ -124,10 +123,10 @@ export const StudioProjectSelector: React.FC<StudioProjectSelectorProps> = ({
 
   return (
     <div className="flex items-center gap-1 shrink-0" title={errorMsg ?? undefined}>
-      {(projects.length > 0 || hasRootLegacy) && (
+      {projects.length > 0 && (
         <select
           aria-label="Active video project"
-          value={activeProject ?? "__root__"}
+          value={activeProject ?? projects[0]?.id ?? ""}
           disabled={busy}
           onChange={(e) => void handleSelect(e.target.value)}
           className="h-7 max-w-[160px] px-2.5 rounded-[var(--radius-pill)] bg-[var(--bg-card)] border border-[var(--border-color)] text-[10px] text-[var(--text-primary)] focus:outline-none focus:border-[var(--btn-primary-bg)] cursor-pointer truncate"
@@ -137,7 +136,6 @@ export const StudioProjectSelector: React.FC<StudioProjectSelectorProps> = ({
               {proj.title} ({proj.sceneCount}s)
             </option>
           ))}
-          {hasRootLegacy && <option value="__root__">Root Workspace</option>}
         </select>
       )}
 

@@ -21,12 +21,11 @@
     "maxObjectStepJumpM": 0.35
   },
   "performance": {
-    "maxRigRenderMsPerFrame": 450.0,
-    "maxWebRenderMsPerFrame": 800.0
+    "maxRigRenderMsPerFrame": 450.0
   },
   "intentionalChangePolicy": {
-    "updateCommand": "AETHERIA_UPDATE_BASELINES=1 node scripts/run-visual-regression.mjs",
-    "rustOnlyCommand": "AETHERIA_UPDATE_BASELINES=1 cargo test -p aetheria-rig --test m6_visual_regression -- --nocapture",
+    "runCommand": "node scripts/run-visual-regression.mjs",
+    "rustOnlyCommand": "cargo test -p aetheria-engine --test runtime_authority_and_character_benchmark_e2e --test unified_kernel_e2e --test universal_pipeline_e2e",
     "requireReasonInCommit": true
   }
 }

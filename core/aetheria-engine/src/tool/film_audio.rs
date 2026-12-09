@@ -3,7 +3,7 @@
 //! Synthesizes per-scene voiceovers (`voicebox_engine.py`) and optional SFX cues (`sfx_engine.py`)
 //! into `audio/<id>.wav` + `audio/<id>.words.json`, derives exact scene durations from final WAV
 //! durations (`max(minScene, wavDuration + buffer)`), enforces zero audio-scene overlap/truncation,
-//! and updates `film.json` (+ managed `index.html`).
+//! and updates native `scene.json` metadata ready for `render_video` AAC muxing.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -19,42 +19,75 @@ use crate::film::project_registry::{
 
 use super::path_guard::resolve_isolated_path;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FilmManifestJson {
-    pub schema_version: u32,
-    #[serde(default)]
-    pub manage_index_html: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stage_mode: Option<String>,
-    pub title: String,
-    pub width: u32,
-    pub height: u32,
-    pub fps: u32,
-    pub background: String,
-    #[serde(default)]
-    pub use_three: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub audio_mix: Option<Value>,
-    pub scenes: Vec<FilmManifestScene>,
+fn default_manifest_schema_version() -> u32 {
+    2
+}
+
+fn default_manifest_title() -> String {
+    "Motion Film".to_string()
+}
+
+fn default_manifest_width() -> u32 {
+    1080
+}
+
+fn default_manifest_height() -> u32 {
+    1920
+}
+
+fn default_manifest_fps() -> u32 {
+    30
+}
+
+fn default_manifest_background() -> String {
+    "#0f1115".to_string()
+}
+
+fn default_scene_accent() -> String {
+    "#f59e0b".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct FilmManifestScene {
-    pub id: String,
+pub struct SceneAudioManifest {
+    #[serde(default = "default_manifest_schema_version")]
+    pub schema_version: u32,
+    #[serde(default = "default_manifest_title")]
     pub title: String,
-    pub script: String,
+    #[serde(default = "default_manifest_width")]
+    pub width: u32,
+    #[serde(default = "default_manifest_height")]
+    pub height: u32,
+    #[serde(default = "default_manifest_fps")]
+    pub fps: u32,
+    #[serde(default = "default_manifest_background")]
+    pub background: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_mix: Option<Value>,
+    #[serde(default)]
+    pub scenes: Vec<SceneAudioEntry>,
+    #[serde(flatten, default)]
+    pub extra: serde_json::Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneAudioEntry {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
     pub start: f64,
     pub duration: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bgm: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sfx: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub words: Option<String>,
+    #[serde(default = "default_scene_accent")]
     pub accent: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition_from_prev: Option<String>,
@@ -62,6 +95,19 @@ pub struct FilmManifestScene {
     pub transition_bridge: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub camera_track: Option<Value>,
+    #[serde(flatten, default)]
+    pub extra: serde_json::Map<String, Value>,
+}
+
+impl SceneAudioManifest {
+    fn strip_legacy_html_fields(&mut self) {
+        self.extra.remove("manageIndexHtml");
+        self.extra.remove("stageMode");
+        self.extra.remove("useThree");
+        for sc in &mut self.scenes {
+            sc.extra.remove("script");
+        }
+    }
 }
 
 pub const DEFAULT_AUDIO_BUFFER_SEC: f64 = 0.6;
@@ -73,7 +119,7 @@ pub fn film_audio_tool_definition() -> Value {
         "type": "function",
         "function": {
             "name": "film_audio",
-            "description": "Synthesizes per-scene voiceover audio (`audio/<id>.wav` + `audio/<id>.words.json`) and optional scene SFX cues, automatically computes `duration = max(minScene, wavDuration + buffer)` from the final WAV duration (default buffer 0.6s), validates zero scene audio overlap, and updates `film.json` / `scene.json` metadata ready for `render_video` AAC muxing.",
+            "description": "Synthesizes per-scene voiceover audio (`audio/<id>.wav` + `audio/<id>.words.json`) and optional scene SFX cues, automatically computes `duration = max(minScene, wavDuration + buffer)` from the final WAV duration (default buffer 0.6s), validates zero scene audio overlap, and updates native `scene.json` metadata ready for `render_video` AAC muxing.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -83,7 +129,7 @@ pub fn film_audio_tool_definition() -> Value {
                         "items": {
                             "type": "object",
                             "properties": {
-                                "id": { "type": "string", "description": "Scene ID matching `scene.json` / `film.json`." },
+                                "id": { "type": "string", "description": "Scene ID matching `scene.json`." },
                                 "narration": { "type": "string", "description": "Narration text (optional/empty when mode='showreel'). Supports inline expression tags `[excited]`, `[sad]`, `[angry]`, `[sarcastic]`, `[nervous]`, `[confident]`, `[whispers]`, `[shouting]`, `[laughs]`, `[chuckles]`, `[sighs]`, `[gasps]`, `[clears throat]`, and `[pause]` (steers TTS emotion and is stripped from subtitles automatically)." },
                                 "spokenText": { "type": "string", "description": "Optional phonetic override for foreign names or unmapped acronyms." },
                                 "voPath": { "type": "string", "description": "Optional user-supplied WAV path (relative inside workspace/project) to skip TTS and derive exact duration, words.json, and RMS lipsync levels.json." },
@@ -293,7 +339,7 @@ fn resolve_film_asset(film_dir: &Path, rel: &str) -> Option<PathBuf> {
 /// and emits non-fatal warnings when dead air after WAV exceeds `warn_tolerance`.
 pub(crate) fn validate_scenes_audio_durations(
     film_dir: &Path,
-    scenes: &[FilmManifestScene],
+    scenes: &[SceneAudioEntry],
     warn_tolerance: f64,
 ) -> Result<Vec<Value>, Value> {
     let mut warnings = Vec::new();
@@ -832,7 +878,7 @@ pub async fn execute_film_audio(session_id: &str, workspace_dir: &str, arguments
         .join("voicebox")
         .join("voicebox_engine.py");
     let mut generated_summaries = Vec::new();
-    let mut updated_map: HashMap<String, FilmManifestScene> = HashMap::new();
+    let mut updated_map: HashMap<String, SceneAudioEntry> = HashMap::new();
     let mut ordered_ids = Vec::with_capacity(raw_scenes.len());
     let mut showreel_cursor_sec = 0.0f64;
 
@@ -1139,10 +1185,9 @@ pub async fn execute_film_audio(session_id: &str, workspace_dir: &str, arguments
 
         updated_map.insert(
             clean_id.clone(),
-            FilmManifestScene {
+            SceneAudioEntry {
                 id: clean_id.clone(),
                 title: title_opt.unwrap_or(&clean_id).to_string(),
-                script: format!("script/scene{}.js", idx + 1),
                 start: 0.0,
                 duration: computed_duration,
                 audio: Some(audio_rel.clone()),
@@ -1153,6 +1198,7 @@ pub async fn execute_film_audio(session_id: &str, workspace_dir: &str, arguments
                 transition_from_prev: None,
                 transition_bridge: None,
                 camera_track: None,
+                extra: serde_json::Map::new(),
             },
         );
 
@@ -1170,9 +1216,10 @@ pub async fn execute_film_audio(session_id: &str, workspace_dir: &str, arguments
         }));
     }
 
-    // Update or create film.json preserving existing layout/scenes when updating subset
-    let film_json_path = film_dir.join("film.json");
-    let index_path = film_dir.join("index.html");
+    // Update or create native scene.json (falling back to reading legacy film.json on migration)
+    // while preserving existing 3D scene properties and scenes when updating a subset.
+    let scene_json_path = film_dir.join("scene.json");
+    let legacy_film_json_path = film_dir.join("film.json");
     let default_w = ref_style_val
         .as_ref()
         .and_then(|v| v.get("width"))
@@ -1221,36 +1268,42 @@ pub async fn execute_film_audio(session_id: &str, workspace_dir: &str, arguments
         None
     };
 
-    let mut manifest = if film_json_path.is_file() {
-        let raw = std::fs::read_to_string(&film_json_path).unwrap_or_default();
-        serde_json::from_str::<FilmManifestJson>(&raw).unwrap_or_else(|_| FilmManifestJson {
-            schema_version: 1,
-            manage_index_html: true,
-            stage_mode: None,
+    let existing_manifest_path = if scene_json_path.is_file() {
+        Some(&scene_json_path)
+    } else if legacy_film_json_path.is_file() {
+        Some(&legacy_film_json_path)
+    } else {
+        None
+    };
+
+    let mut manifest = if let Some(src_path) = existing_manifest_path {
+        let raw = std::fs::read_to_string(src_path).unwrap_or_default();
+        serde_json::from_str::<SceneAudioManifest>(&raw).unwrap_or_else(|_| SceneAudioManifest {
+            schema_version: 2,
             title: "Motion Film".to_string(),
             width: default_w,
             height: default_h,
             fps: default_fps,
             background: default_bg.clone(),
-            use_three: false,
             audio_mix: None,
             scenes: Vec::new(),
+            extra: serde_json::Map::new(),
         })
     } else {
-        FilmManifestJson {
-            schema_version: 1,
-            manage_index_html: false,
-            stage_mode: None,
+        SceneAudioManifest {
+            schema_version: 2,
             title: "Motion Film".to_string(),
             width: default_w,
             height: default_h,
             fps: default_fps,
             background: default_bg,
-            use_three: false,
             audio_mix: None,
             scenes: Vec::new(),
+            extra: serde_json::Map::new(),
         }
     };
+    manifest.schema_version = manifest.schema_version.max(2);
+    manifest.strip_legacy_html_fields();
     if computed_audio_mix.is_some() {
         manifest.audio_mix = computed_audio_mix;
     }
@@ -1277,10 +1330,7 @@ pub async fn execute_film_audio(session_id: &str, workspace_dir: &str, arguments
         }
         for id in &ordered_ids {
             if let Some(rem) = updated_map.remove(id) {
-                let next_idx = manifest.scenes.len() + 1;
-                let mut appended = rem;
-                appended.script = format!("script/scene{}.js", next_idx);
-                manifest.scenes.push(appended);
+                manifest.scenes.push(rem);
             }
         }
     }
@@ -1299,13 +1349,13 @@ pub async fn execute_film_audio(session_id: &str, workspace_dir: &str, arguments
     let manifest_str = match serde_json::to_string_pretty(&manifest) {
         Ok(s) => s,
         Err(e) => {
-            return json!({ "ok": false, "error": format!("Serialize film.json failed: {}", e) })
+            return json!({ "ok": false, "error": format!("Serialize scene.json failed: {}", e) })
         }
     };
-    if let Err(e) = std::fs::write(&film_json_path, manifest_str) {
+    if let Err(e) = std::fs::write(&scene_json_path, manifest_str) {
         return json!({
             "ok": false,
-            "error": format!("Failed writing {}: {}", film_json_path.display(), e)
+            "error": format!("Failed writing {}: {}", scene_json_path.display(), e)
         });
     }
 
@@ -1319,12 +1369,10 @@ pub async fn execute_film_audio(session_id: &str, workspace_dir: &str, arguments
         workspace_dir,
         "file.edited",
         json!({
-            "file": if film_root_rel.is_empty() { "film.json".to_string() } else { format!("{}/film.json", film_root_rel) },
+            "file": if film_root_rel.is_empty() { "scene.json".to_string() } else { format!("{}/scene.json", film_root_rel) },
             "sessionID": session_id
         }),
     );
-
-    let _ = index_path;
 
     let prefix_rel = |rel: &str| -> String {
         let clean = rel.trim().trim_start_matches('/');
@@ -1373,7 +1421,7 @@ pub async fn execute_film_audio(session_id: &str, workspace_dir: &str, arguments
         "totalDuration": round3(acc_start),
         "warnings": warnings,
         "output": format!(
-            "Synthesized audio for {} scene(s) and updated film.json (totalDuration={:.3}s, {} audio track(s)). Pass `audioTracks` directly into native 3D `render_video`.",
+            "Synthesized audio for {} scene(s) and updated scene.json (totalDuration={:.3}s, {} audio track(s)). Pass `audioTracks` directly into native 3D `render_video`.",
             generated_summaries.len(),
             acc_start,
             audio_tracks.len()
@@ -1415,10 +1463,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         write_test_pcm_wav(&dir.join("audio").join("s1.wav"), 3.5, 24000);
 
-        let too_short = vec![FilmManifestScene {
+        let too_short = vec![SceneAudioEntry {
             id: "s1".to_string(),
             title: "S1".to_string(),
-            script: "script/scene1.js".to_string(),
             start: 0.0,
             duration: 1.5,
             audio: Some("audio/s1.wav".to_string()),
@@ -1429,16 +1476,16 @@ mod tests {
             transition_from_prev: None,
             transition_bridge: None,
             camera_track: None,
+            extra: serde_json::Map::new(),
         }];
         let err = validate_scenes_audio_durations(&dir, &too_short, 2.0).unwrap_err();
         assert_eq!(err["code"], "AUDIO_LONGER_THAN_SCENE");
         assert_eq!(err["shortfallSec"], 2.0);
         assert!(err["error"].as_str().unwrap().contains("2.000s"));
 
-        let too_long = vec![FilmManifestScene {
+        let too_long = vec![SceneAudioEntry {
             id: "s1".to_string(),
             title: "S1".to_string(),
-            script: "script/scene1.js".to_string(),
             start: 0.0,
             duration: 8.0,
             audio: Some("audio/s1.wav".to_string()),
@@ -1449,6 +1496,7 @@ mod tests {
             transition_from_prev: None,
             transition_bridge: None,
             camera_track: None,
+            extra: serde_json::Map::new(),
         }];
         let warnings = validate_scenes_audio_durations(&dir, &too_long, 2.0).unwrap();
         assert_eq!(warnings.len(), 1);
@@ -1520,9 +1568,16 @@ mod tests {
         assert!(project_root.join("audio/sfx_scene1_hook.wav").is_file());
         assert!(!project_root.join("audio/scene1_hook.words.json").exists());
 
-        let manifest: FilmManifestJson =
-            serde_json::from_str(&std::fs::read_to_string(project_root.join("film.json")).unwrap())
-                .unwrap();
+        let raw_manifest = std::fs::read_to_string(project_root.join("scene.json")).unwrap();
+        let raw_val: Value = serde_json::from_str(&raw_manifest).unwrap();
+        assert!(raw_val.get("manageIndexHtml").is_none());
+        assert!(raw_val.get("useThree").is_none());
+        assert!(raw_val.get("stageMode").is_none());
+        assert!(raw_val["scenes"][0].get("script").is_none());
+        assert!(!project_root.join("index.html").exists());
+
+        let manifest: SceneAudioManifest = serde_json::from_str(&raw_manifest).unwrap();
+        assert_eq!(manifest.schema_version, 2);
         assert_eq!(manifest.scenes.len(), 2);
         assert!(manifest.scenes[0].words.is_none());
         assert_eq!(
@@ -1573,8 +1628,8 @@ mod tests {
         assert!(film_dir.join("audio/s1.words.json").is_file());
         assert!(film_dir.join("audio/s1.levels.json").is_file());
         assert!(film_dir.join("audio/bgm_s1.wav").is_file());
-        let manifest: FilmManifestJson =
-            serde_json::from_str(&std::fs::read_to_string(film_dir.join("film.json")).unwrap())
+        let manifest: SceneAudioManifest =
+            serde_json::from_str(&std::fs::read_to_string(film_dir.join("scene.json")).unwrap())
                 .unwrap();
         assert_eq!(manifest.scenes[0].bgm.as_deref(), Some("audio/bgm_s1.wav"));
         assert_eq!(
@@ -1584,6 +1639,69 @@ mod tests {
                 .and_then(|m| m["musicMood"].as_str()),
             Some("cheerful")
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn film_audio_migrates_legacy_film_json_into_native_scene_json_and_strips_html_fields() {
+        let dir =
+            std::env::temp_dir().join(format!("aetheria_legacy_mig_{}", crate::paths::now_ms()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ws = dir.to_string_lossy().to_string();
+
+        let film_dir = resolve_target_film_dir(&dir, "Legacy Project").unwrap();
+        std::fs::write(
+            film_dir.join("film.json"),
+            serde_json::to_string_pretty(&json!({
+                "schemaVersion": 1,
+                "manageIndexHtml": true,
+                "stageMode": "html",
+                "useThree": true,
+                "title": "Legacy Project",
+                "width": 1280,
+                "height": 720,
+                "fps": 30,
+                "background": "#10141c",
+                "unifiedScene": { "kind": "native3d" },
+                "scenes": [
+                    {
+                        "id": "s1",
+                        "title": "Intro",
+                        "script": "script/scene1.js",
+                        "start": 0.0,
+                        "duration": 1.5,
+                        "accent": "#38bdf8"
+                    }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let res = execute_film_audio(
+            "ses_mig",
+            &ws,
+            &json!({
+                "mode": "showreel",
+                "bpm": 120.0,
+                "scenes": [{ "id": "s1", "narration": "", "duration": 2.0 }]
+            }),
+        )
+        .await;
+        assert_eq!(res["ok"], true, "migration error: {:?}", res);
+
+        let migrated_raw = std::fs::read_to_string(film_dir.join("scene.json")).unwrap();
+        let migrated_val: Value = serde_json::from_str(&migrated_raw).unwrap();
+        assert_eq!(migrated_val["schemaVersion"], 2);
+        assert_eq!(migrated_val["title"], "Legacy Project");
+        assert_eq!(migrated_val["width"], 1280);
+        assert_eq!(migrated_val["unifiedScene"]["kind"], "native3d");
+        assert!(migrated_val.get("manageIndexHtml").is_none());
+        assert!(migrated_val.get("stageMode").is_none());
+        assert!(migrated_val.get("useThree").is_none());
+        assert!(migrated_val["scenes"][0].get("script").is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

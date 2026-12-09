@@ -55,7 +55,7 @@ pub struct StudioProjectInfo {
     pub id: String,
     pub title: String,
     pub relative_path: String,
-    pub has_index: bool,
+    pub has_manifest: bool,
     pub scene_count: usize,
     pub duration: f64,
     pub updated_at_ms: u64,
@@ -65,7 +65,6 @@ pub struct StudioProjectInfo {
 #[serde(rename_all = "camelCase")]
 pub struct StudioProjectsState {
     pub active_project: Option<String>,
-    pub has_root_legacy_film: bool,
     pub projects: Vec<StudioProjectInfo>,
 }
 
@@ -402,13 +401,20 @@ fn dir_updated_ms(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
+fn has_project_manifest(dir: &Path) -> bool {
+    dir.join("scene.json").is_file()
+        || dir.join("film.json").is_file()
+        || dir.join("rig-film.json").is_file()
+}
+
 fn inspect_project_dir(dir: &Path, slug: &str) -> StudioProjectInfo {
-    let index_path = dir.join("index.html");
     let scene_json_path = dir.join("scene.json");
     let film_json_path = dir.join("film.json");
-    let has_index = index_path.is_file() || scene_json_path.is_file() || film_json_path.is_file();
+    let rig_film_json_path = dir.join("rig-film.json");
+    let has_manifest = has_project_manifest(dir);
     let manifest_val: Option<serde_json::Value> = std::fs::read_to_string(&scene_json_path)
         .or_else(|_| std::fs::read_to_string(&film_json_path))
+        .or_else(|_| std::fs::read_to_string(&rig_film_json_path))
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok());
     let title = manifest_val
@@ -431,8 +437,8 @@ fn inspect_project_dir(dir: &Path, slug: &str) -> StudioProjectInfo {
         dir_updated_ms(&scene_json_path)
     } else if film_json_path.is_file() {
         dir_updated_ms(&film_json_path)
-    } else if index_path.is_file() {
-        dir_updated_ms(&index_path)
+    } else if rig_film_json_path.is_file() {
+        dir_updated_ms(&rig_film_json_path)
     } else {
         dir_updated_ms(dir)
     };
@@ -440,7 +446,7 @@ fn inspect_project_dir(dir: &Path, slug: &str) -> StudioProjectInfo {
         id: slug.to_string(),
         title,
         relative_path: format!("{}/{}", PROJECTS_DIR_NAME, slug),
-        has_index,
+        has_manifest,
         scene_count,
         duration,
         updated_at_ms,
@@ -474,62 +480,49 @@ pub fn list_studio_projects(ws_root: &Path) -> StudioProjectsState {
             .then_with(|| a.id.cmp(&b.id))
     });
 
-    let has_root_legacy_film = ws_root.join("index.html").is_file()
-        || ws_root.join("workspace").join("index.html").is_file();
-
     let mut active_project =
         read_active_project_slug(ws_root).filter(|slug| projects.iter().any(|p| p.id == *slug));
     if active_project.is_none() {
         active_project = projects
             .iter()
-            .find(|p| p.has_index)
+            .find(|p| p.has_manifest)
             .or_else(|| projects.first())
             .map(|p| p.id.clone());
     }
 
     StudioProjectsState {
         active_project,
-        has_root_legacy_film,
         projects,
     }
 }
 
-/// Resolves the active film root directory (containing `index.html`) inside `ws_root`.
-/// Priority: active project (`projects/<slug>/index.html`) -> `<ws_root>/index.html`
-/// -> `<ws_root>/workspace/index.html` -> most recently updated `projects/<slug>/index.html`.
+/// Resolves the active native 3D project directory (containing `scene.json`, or legacy
+/// `film.json` / `rig-film.json` fallback) inside `<ws_root>/projects/`.
+/// Priority: active project (`projects/<slug>/`) -> most recently updated `projects/<slug>/`
+/// with a project manifest.
 pub fn resolve_active_film_root(ws_root: &Path) -> Option<PathBuf> {
     if let Some(slug) = read_active_project_slug(ws_root) {
         let proj_dir = ws_root.join(PROJECTS_DIR_NAME).join(&slug);
         if contains_path(ws_root, &proj_dir) && proj_dir.is_dir() {
-            if proj_dir.join("index.html").is_file() {
+            if has_project_manifest(&proj_dir) {
                 return Some(proj_dir);
             }
             return None;
         }
     }
 
-    let direct = ws_root.join("index.html");
-    if direct.is_file() {
-        return Some(ws_root.to_path_buf());
-    }
-
-    let sub = ws_root.join("workspace").join("index.html");
-    if sub.is_file() {
-        return Some(ws_root.join("workspace"));
-    }
-
     let state = list_studio_projects(ws_root);
-    if let Some(first_with_index) = state.projects.into_iter().find(|p| p.has_index) {
-        let proj_dir = ws_root.join(PROJECTS_DIR_NAME).join(first_with_index.id);
-        if contains_path(ws_root, &proj_dir) && proj_dir.join("index.html").is_file() {
+    if let Some(first_with_manifest) = state.projects.into_iter().find(|p| p.has_manifest) {
+        let proj_dir = ws_root.join(PROJECTS_DIR_NAME).join(first_with_manifest.id);
+        if contains_path(ws_root, &proj_dir) && has_project_manifest(&proj_dir) {
             return Some(proj_dir);
         }
     }
     None
 }
 
-/// Returns the active project directory (`<ws_root>/projects/<slug>`) even before `index.html` exists,
-/// falling back to `resolve_active_film_root` for legacy workspace-root projects.
+/// Returns the active project directory (`<ws_root>/projects/<slug>`) even before `scene.json`
+/// exists, falling back to `resolve_active_film_root` for the most recent project with a manifest.
 pub fn resolve_active_project_or_film_root(ws_root: &Path) -> Option<PathBuf> {
     if let Some(slug) = read_active_project_slug(ws_root) {
         let proj_dir = ws_root.join(PROJECTS_DIR_NAME).join(&slug);
@@ -540,7 +533,8 @@ pub fn resolve_active_project_or_film_root(ws_root: &Path) -> Option<PathBuf> {
     resolve_active_film_root(ws_root)
 }
 
-/// Creates `<ws_root>/projects/<slug>/` with standard subdirectories and selects it as active.
+/// Creates `<ws_root>/projects/<slug>/` with standard native subdirectories (`audio/`, `output/`)
+/// and selects it as active.
 pub fn create_studio_project(ws_root: &Path, title: &str) -> Result<StudioProjectInfo, String> {
     let base_slug = slugify_project_title(title);
     let ws_str = ws_root.to_string_lossy();
@@ -550,7 +544,7 @@ pub fn create_studio_project(ws_root: &Path, title: &str) -> Result<StudioProjec
         let rel = format!("{}/{}", PROJECTS_DIR_NAME, slug);
         let candidate = resolve_isolated_path(&ws_str, &rel)?;
         if !candidate.exists() {
-            for sub in ["script", "audio", "output"] {
+            for sub in ["audio", "output"] {
                 let sub_path = resolve_isolated_path(&ws_str, &format!("{}/{}", rel, sub))?;
                 std::fs::create_dir_all(&sub_path).map_err(|e| {
                     format!(
@@ -616,8 +610,8 @@ pub fn ensure_project_for_prompt(
     let base_slug = slugify_project_title(&title);
     let rel = format!("{}/{}", PROJECTS_DIR_NAME, base_slug);
     let existing = resolve_isolated_path(&ws_str, &rel)?;
-    if existing.is_dir() && !existing.join("index.html").is_file() {
-        for sub in ["script", "audio", "output"] {
+    if existing.is_dir() && !has_project_manifest(&existing) {
+        for sub in ["audio", "output"] {
             let sub_path = resolve_isolated_path(&ws_str, &format!("{}/{}", rel, sub))?;
             std::fs::create_dir_all(&sub_path).map_err(|e| {
                 format!(
@@ -643,7 +637,7 @@ pub fn has_active_project_selection(ws_root: &Path) -> bool {
     !state.projects.is_empty()
 }
 
-/// Creates or reuses an isolated `projects/<slug>/` folder derived from an uploaded HTML/SVG filename
+/// Creates or reuses an isolated `projects/<slug>/` folder derived from an uploaded scene/asset filename
 /// and selects it as active so new file uploads never collide with a previous session's active project.
 pub fn ensure_project_for_uploaded_file(
     ws_root: &Path,
@@ -653,13 +647,13 @@ pub fn ensure_project_for_uploaded_file(
         .file_stem()
         .and_then(|s| s.to_str())
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or("uploaded-stage");
+        .unwrap_or("uploaded-scene");
     let base_slug = slugify_project_title(stem);
     let ws_str = ws_root.to_string_lossy();
     let rel = format!("{}/{}", PROJECTS_DIR_NAME, base_slug);
     let existing = resolve_isolated_path(&ws_str, &rel)?;
-    if existing.is_dir() && !existing.join("index.html").is_file() {
-        for sub in ["script", "audio", "output"] {
+    if existing.is_dir() && !has_project_manifest(&existing) {
+        for sub in ["audio", "output"] {
             let sub_path = resolve_isolated_path(&ws_str, &format!("{}/{}", rel, sub))?;
             std::fs::create_dir_all(&sub_path).map_err(|e| {
                 format!(
@@ -675,10 +669,10 @@ pub fn ensure_project_for_uploaded_file(
     create_studio_project(ws_root, stem)
 }
 
-/// Selects an existing project subfolder (or `"__root__"` to clear selection to legacy root).
+/// Selects an existing project subfolder (or clears selection when `slug` is empty).
 pub fn select_studio_project(ws_root: &Path, slug: &str) -> Result<Option<String>, String> {
     let trimmed = slug.trim();
-    if trimmed == "__root__" || trimmed.is_empty() {
+    if trimmed.is_empty() {
         write_active_project_slug(ws_root, None)?;
         return Ok(None);
     }
@@ -742,7 +736,6 @@ pub async fn handle_list_projects(
         return Json(json!({
             "data": StudioProjectsState {
                 active_project: None,
-                has_root_legacy_film: false,
                 projects: Vec::new(),
             }
         }))
@@ -839,17 +832,20 @@ mod tests {
         let ws = make_temp_ws("aetheria_proj_reg");
         let p1 = create_studio_project(&ws, "Mayat yang Menipu Hitler").unwrap();
         assert_eq!(p1.id, "mayat-yang-menipu-hitler");
+        assert!(ws.join("projects").join(&p1.id).join("audio").is_dir());
+        assert!(ws.join("projects").join(&p1.id).join("output").is_dir());
+        assert!(!ws.join("projects").join(&p1.id).join("script").exists());
         std::fs::write(
-            ws.join("projects").join(&p1.id).join("index.html"),
-            "<html><title>Video 1</title></html>",
+            ws.join("projects").join(&p1.id).join("scene.json"),
+            r#"{"title":"Video 1","scenes":[{"id":"s1","duration":3.0}]}"#,
         )
         .unwrap();
 
         let p2 = create_studio_project(&ws, "Video Kedua").unwrap();
         assert_eq!(p2.id, "video-kedua");
         std::fs::write(
-            ws.join("projects").join(&p2.id).join("index.html"),
-            "<html><title>Video 2</title></html>",
+            ws.join("projects").join(&p2.id).join("scene.json"),
+            r#"{"title":"Video 2","scenes":[{"id":"s1","duration":4.0}]}"#,
         )
         .unwrap();
 
@@ -876,7 +872,7 @@ mod tests {
         assert!(ws
             .join("projects")
             .join("video-kedua")
-            .join("index.html")
+            .join("scene.json")
             .is_file());
 
         // Path traversal must be rejected
@@ -935,21 +931,22 @@ mod tests {
     }
 
     #[test]
-    fn empty_active_project_does_not_leak_legacy_root_index_html() {
+    fn legacy_root_index_html_is_ignored_and_native_scene_json_resolves() {
         let ws = make_temp_ws("aetheria_proj_no_root_leak");
         std::fs::write(
             ws.join("index.html"),
             "<html><title>Legacy Root Film</title></html>",
         )
         .unwrap();
+        assert!(resolve_active_film_root(&ws).is_none());
 
         let created = create_studio_project(&ws, "Fresh Project").unwrap();
         assert_eq!(created.id, "fresh-project");
         assert!(resolve_active_film_root(&ws).is_none());
 
         std::fs::write(
-            ws.join("projects").join(&created.id).join("index.html"),
-            "<html><title>Fresh Film</title></html>",
+            ws.join("projects").join(&created.id).join("scene.json"),
+            r#"{"title":"Fresh Film","scenes":[]}"#,
         )
         .unwrap();
         assert_eq!(
