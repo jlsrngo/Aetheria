@@ -7,7 +7,7 @@
 //! - `presets`: Data-driven JSON preset registry (`presets/*.json`) supporting composition & runtime loading.
 //! - `procedural`: Uniform planar swatch evaluator over compiled IR graphs.
 //! - `image_buf`: RGBA/Gray texture buffers, PNG encoding, and UV gutter dilation.
-//! - `facial_surface` / `strand_tex` / `sdf_lighting`: Anchored preset adapter & deprecated transitional utilities.
+//! - `facial_surface`: Anchored preset adapter.
 
 pub mod bake;
 pub mod blend;
@@ -29,8 +29,6 @@ pub mod paint;
 pub mod pbr_map;
 pub mod presets;
 pub mod procedural;
-pub mod sdf_lighting;
-pub mod strand_tex;
 pub mod tile;
 
 pub use bake::{
@@ -72,9 +70,6 @@ pub use paint::{
 };
 pub use presets::PresetRegistry;
 pub use procedural::{evaluate_swatch_bundle, MaterialBundle};
-#[allow(deprecated)]
-pub use sdf_lighting::{generate_face_sdf_shadow_map, sample_sdf_shadow_lit};
-pub use strand_tex::{synthesize_strand_textures, StrandTextureParams};
 
 #[cfg(test)]
 mod tests {
@@ -89,27 +84,6 @@ mod tests {
         let png = a.encode_png().expect("encode png");
         assert!(png.len() > 2_000, "png too small: {}", png.len());
         assert_eq!(&png[..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
-    }
-
-    #[test]
-    #[allow(deprecated)]
-    fn sdf_lighting_map_lights_front_cleanly_and_sweeps_side_shadow() {
-        let sdf = generate_face_sdf_shadow_map(128);
-        assert_eq!(sdf.pixels.len(), 128 * 128);
-        let left_front = sample_sdf_shadow_lit(&sdf, 0.25, 0.55, 0.0, 1.0, 0.03);
-        let right_front = sample_sdf_shadow_lit(&sdf, 0.75, 0.55, 0.0, 1.0, 0.03);
-        assert!(
-            left_front > 0.95 && right_front > 0.95,
-            "front={left_front},{right_front}"
-        );
-
-        let left_side = sample_sdf_shadow_lit(&sdf, 0.20, 0.58, 1.0, 0.0, 0.03);
-        let right_side = sample_sdf_shadow_lit(&sdf, 0.80, 0.58, 1.0, 0.0, 0.03);
-        assert!(right_side > 0.90, "lit side should be bright: {right_side}");
-        assert!(
-            left_side < 0.15,
-            "far side should be cleanly shadowed: {left_side}"
-        );
     }
 
     #[test]

@@ -13,10 +13,7 @@ use aetheria_render::qa_channels::evaluate_channel_qa;
 use aetheria_render::scene::RigScene;
 use aetheria_render::schema::{PropSpec, RigFilmSpec};
 use aetheria_render::skeleton::{BoneId, RigProportions, SkeletonPose, WorldSkeleton};
-use aetheria_render::vrm_spring::{
-    apply_vrm_spring_bones, apply_vrm_spring_bones_stateful, VrmSpringChain, VrmSpringJoint,
-    VrmSpringRuntime,
-};
+use aetheria_render::vrm_spring::{apply_vrm_spring_bones, VrmSpringChain, VrmSpringJoint};
 use glam::{Mat4, Quat, Vec3};
 use serde_json::json;
 use std::collections::HashMap;
@@ -244,7 +241,7 @@ fn check_h5_spring() {
         colliders: Vec::new(),
     }];
 
-    let tip_pos = |t: f32, rt: Option<&mut VrmSpringRuntime>| -> Vec3 {
+    let tip_pos = |t: f32| -> Vec3 {
         let mut r = vec![Quat::IDENTITY; nodes.len()];
         let mut t_vecs = nodes.iter().map(|n| n.rest_t).collect::<Vec<_>>();
         // Simulate actor horizontal acceleration bump around t=0.8..1.6s
@@ -256,7 +253,7 @@ fn check_h5_spring() {
         let vel = Vec3::new(vx, 0.0, 0.0);
         t_vecs[0].x += (t * 2.0).sin() * 0.25;
         let (base_mats, _) = (world_mats_of(&nodes), ());
-        apply_vrm_spring_bones_stateful(&chains, &nodes, &base_mats, vel, t, rt, &mut r);
+        apply_vrm_spring_bones(&chains, &nodes, &base_mats, vel, t, &mut r);
         let mut posed = nodes.clone();
         for i in 0..posed.len() {
             posed[i].rest_r = r[i];
@@ -266,12 +263,11 @@ fn check_h5_spring() {
         wmats[3].w_axis.truncate()
     };
 
-    // Sequential 30 fps with persistent VrmSpringRuntime
-    let mut seq_rt = VrmSpringRuntime::default();
+    // Sequential 30 fps stateless evaluation
     let mut seq_tips = Vec::new();
     for i in 0..=90 {
         let t = i as f32 / 30.0;
-        seq_tips.push((t, tip_pos(t, Some(&mut seq_rt))));
+        seq_tips.push((t, tip_pos(t)));
     }
 
     // Random 32 timestamps (same subset quantized to 30fps steps for apples-to-apples comparison)

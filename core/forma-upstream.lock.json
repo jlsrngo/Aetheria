@@ -368,7 +368,7 @@
         },
         "src/workflow.rs": {
           "status": "overlay",
-          "sha256": "94017c227fed5a5ef2126f084fc4455f34a7cfaa8da8d8177ade25db8756993a",
+          "sha256": "0262e2ff1fbbab638dbb5b5ab7963653e4952d4dd0ff384835a79f7e7475ea7b",
           "reason": "Pure-Rust in-process workflow adapters (eval_with_critique, inspect_route, tx_dispatch, export/process/inspect) verified against forma-cli/mcp/server."
         },
         "tests/audit_regressions.rs": {

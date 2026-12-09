@@ -16,9 +16,8 @@ use forma_core::uv::{unwrap_lscm_with_policy, UvStats};
 use forma_core::uv_policy::UvPolicy;
 use material_core::{
     bake_anchored_visage_on_mesh, bake_material, evaluate_material_invariants,
-    evaluate_swatch_bundle, synthesize_strand_textures, BakeParams, BakedMaterialMaps,
-    CompiledGraph, FacialSurfaceParams, MaterialGraph, ParamValue, PresetRegistry,
-    StrandTextureParams, TextureRgba,
+    evaluate_swatch_bundle, BakeParams, BakedMaterialMaps,
+    CompiledGraph, FacialSurfaceParams, MaterialGraph, ParamValue, PresetRegistry, TextureRgba,
 };
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
@@ -315,10 +314,10 @@ fn run_baseline_mode() {
             fnv1a_bytes(&bundle.albedo.pixels)
         ));
     }
-    let (strand_albedo, _) = synthesize_strand_textures(
-        &StrandTextureParams::from_base_rgb([0.2, 0.3, 0.6]),
-        tex_size,
-    );
+    let strand_compiled = reg
+        .compile_preset("anisotropic_fiber", &BTreeMap::new())
+        .expect("compile anisotropic_fiber preset");
+    let strand_albedo = evaluate_swatch_bundle(&strand_compiled, tex_size).albedo;
     let (_, sl_s, _) = measure_mesh_edge_seam_ratio(&sphere_lscm, &strand_albedo);
     let (_, sl_c, _) = measure_mesh_edge_seam_ratio(&cyl_lscm, &strand_albedo);
     let (_, sl_t, _) = measure_mesh_edge_seam_ratio(&torus_lscm, &strand_albedo);

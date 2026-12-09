@@ -361,23 +361,8 @@ pub fn parse_vrm_spring_chains(
     chains
 }
 
-/// Stateful per-actor Verlet tip positions for true frame-to-frame gravity & jump-bounce momentum.
-/// Automatically resets cleanly on time rewind/discontinuity (`dt <= 0` or `dt > 0.25`) for 100% determinism.
-#[derive(Debug, Clone, Default)]
-pub struct VrmSpringRuntime {
-    last_t: f32,
-    /// Flat per-joint `(prev_tip, cur_tip)` in actor-local space across all chains.
-    tips: Vec<(Vec3, Vec3)>,
-}
-
-impl VrmSpringRuntime {
-    pub fn reset(&mut self) {
-        self.last_t = 0.0;
-        self.tips.clear();
-    }
-}
-
-/// Evaluates stateless deterministic VRM SpringBone sway (gravity + actor momentum + gentle anime wind)
+/// Evaluates stateless deterministic VRM SpringBone physics by delegating Verlet stepping &
+/// collider pushout to `motion_core::secondary_physics::evaluate_vrm_spring_bone_tip`
 /// and applies local rotational offsets directly into `node_r`.
 pub fn apply_vrm_spring_bones(
     chains: &[VrmSpringChain],
@@ -387,41 +372,9 @@ pub fn apply_vrm_spring_bones(
     t_sec: f32,
     node_r: &mut [Quat],
 ) {
-    apply_vrm_spring_bones_stateful(
-        chains,
-        nodes,
-        base_world_mats,
-        actor_world_vel,
-        t_sec,
-        None,
-        node_r,
-    );
-}
-
-/// Evaluates VRM SpringBone physics by delegating Verlet stepping & collider pushout to
-/// `motion_core::secondary_physics::evaluate_vrm_spring_bone_tip` (keeping only VRM node
-/// transform writeback inside `aetheria-render`).
-pub fn apply_vrm_spring_bones_stateful(
-    chains: &[VrmSpringChain],
-    nodes: &[GltfNode],
-    base_world_mats: &[Mat4],
-    actor_world_vel: Vec3,
-    t_sec: f32,
-    mut runtime: Option<&mut VrmSpringRuntime>,
-    node_r: &mut [Quat],
-) {
     if chains.is_empty() {
         return;
     }
-    let total_joints: usize = chains.iter().map(|c| c.joints.len()).sum();
-    if let Some(rt) = runtime.as_deref_mut() {
-        if rt.tips.len() != total_joints {
-            rt.tips.resize(total_joints, (Vec3::ZERO, Vec3::ZERO));
-        }
-        rt.last_t = t_sec;
-    }
-
-    let mut flat_idx = 0usize;
 
     for (ci, chain) in chains.iter().enumerate() {
         let phase_seed = ci as f32 * 1.37;
@@ -439,8 +392,6 @@ pub fn apply_vrm_spring_bones_stateful(
             .collect();
         let mut acc_world_delta = Quat::IDENTITY;
         for (ji, joint) in chain.joints.iter().enumerate() {
-            let j_slot = flat_idx;
-            flat_idx += 1;
             let ni = joint.node_idx;
             if ni >= nodes.len() || ni >= base_world_mats.len() {
                 continue;
@@ -469,9 +420,6 @@ pub fn apply_vrm_spring_bones_stateful(
                 t_sec,
                 &world_colliders,
             );
-            if let Some(rt) = runtime.as_deref_mut() {
-                rt.tips[j_slot] = (cur_tip, cur_tip);
-            }
 
             let final_dir = (cur_tip - base_pos).normalize_or_zero();
             if final_dir.length_squared() > 1e-4 {

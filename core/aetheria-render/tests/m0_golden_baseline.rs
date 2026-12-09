@@ -1,10 +1,8 @@
 use aetheria_render::mesh::{box_mesh, capsule, tapered_limb, uv_sphere, MeshData};
 use aetheria_render::mesh_modifiers::{apply_modifiers, ModifierSpec};
-use aetheria_render::parametric::forma_bridge::forma_check_invariants;
+use aetheria_render::parametric::forma_bridge::{forma_check_invariants, poly_mesh_to_mesh_data};
 use aetheria_render::skeleton::RigProportions;
 use aetheria_render::unified_anime_base::{AnimeMorphSpec, UnifiedAnimeRig};
-use aetheria_render::vector2d::extrude_contour_plate;
-use glam::Vec2;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -100,17 +98,14 @@ fn capture_m0_golden_geometry_baseline() {
         "t=0.05",
         &sol_cube,
     ));
-    let contour = vec![
-        Vec2::new(0.0, 0.0),
-        Vec2::new(1.0, 0.0),
-        Vec2::new(1.0, 0.6),
-        Vec2::new(0.0, 0.6),
-    ];
+    let contour = vec![(0.0, 0.0), (1.0, 0.0), (1.0, 0.6), (0.0, 0.6)];
     for d in [0.1f32, 0.25, 0.5] {
+        let poly = forma_core::primitives::make_extrude_2d(&contour, -d as f64, d as f64, 1)
+            .expect("forma make_extrude_2d");
         entries.push(measure_entry(
-            "vector2d::extrude_contour_plate",
+            "forma::make_extrude_2d",
             &format!("d={d}"),
-            &extrude_contour_plate(&contour, d),
+            &poly_mesh_to_mesh_data(&poly),
         ));
     }
 

@@ -9,7 +9,7 @@ use crate::character_def::{
 };
 use crate::face_atlas::GlassesStyle;
 use crate::schema::{parse_hex_rgba, StyleOverride};
-use crate::spring::SpringParams;
+use motion_core::secondary_physics::SpringParams;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 

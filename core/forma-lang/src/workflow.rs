@@ -2,7 +2,6 @@
 //! and `forma-server` (zero terminal UI, zero stdio MCP, zero TCP/HTTP server deps).
 //!
 //! Includes:
-//! - RFC-4648 base64 codec (`base64_encode` / `base64_decode`)
 //! - Fused `eval_with_critique` (`eval_script` + auto-lint critique)
 //! - Unified `inspect_route` (`topic` | `lint` | `part` with `MeshFeatures` | overview + sync)
 //! - Unified `tx_dispatch` (`checkpoint` | `rollback` | `undo` | `reset`)
@@ -21,77 +20,6 @@ use forma_core::render::{
     render_blueprint_svg_string_with_unit, render_quad_png_bytes,
 };
 use forma_core::{Observation, Scene, Unit};
-
-const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-/// Pure-Rust RFC-4648 base64 encoder.
-pub fn base64_encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity(((data.len() + 2) / 3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as usize;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as usize;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as usize;
-        out.push(B64_TABLE[b0 >> 2] as char);
-        out.push(B64_TABLE[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
-        if chunk.len() > 1 {
-            out.push(B64_TABLE[((b1 & 0x0F) << 2) | (b2 >> 6)] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(B64_TABLE[b2 & 0x3F] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
-}
-
-/// Pure-Rust RFC-4648 base64 decoder (ignores ASCII whitespace).
-pub fn base64_decode(raw: &str) -> Result<Vec<u8>, String> {
-    let mut cleaned: Vec<u8> = Vec::with_capacity(raw.len());
-    for &b in raw.as_bytes() {
-        if !b.is_ascii_whitespace() {
-            cleaned.push(b);
-        }
-    }
-    if cleaned.len() % 4 != 0 {
-        return Err("invalid base64 length (must be a multiple of 4)".into());
-    }
-    let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
-    for chunk in cleaned.chunks_exact(4) {
-        let mut vals = [0u8; 4];
-        let mut pad = 0usize;
-        for (i, &c) in chunk.iter().enumerate() {
-            if c == b'=' {
-                pad += 1;
-                vals[i] = 0;
-            } else if pad > 0 {
-                return Err("invalid base64 padding".into());
-            } else {
-                vals[i] = match c {
-                    b'A'..=b'Z' => c - b'A',
-                    b'a'..=b'z' => c - b'a' + 26,
-                    b'0'..=b'9' => c - b'0' + 52,
-                    b'+' => 62,
-                    b'/' => 63,
-                    _ => return Err(format!("invalid base64 character '{}'", c as char)),
-                };
-            }
-        }
-        if pad > 2 {
-            return Err("invalid base64 padding count".into());
-        }
-        out.push((vals[0] << 2) | (vals[1] >> 4));
-        if pad < 2 {
-            out.push((vals[1] << 4) | (vals[2] >> 2));
-        }
-        if pad == 0 {
-            out.push((vals[2] << 6) | vals[3]);
-        }
-    }
-    Ok(out)
-}
 
 #[derive(Debug, Clone)]
 pub struct EvalCritiqueResult {
@@ -435,11 +363,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn workflow_base64_eval_inspect_tx_export_and_process_work_end_to_end() {
-        let payload = b"Forma + Aetheria WASM workflow!";
-        let enc = base64_encode(payload);
-        assert_eq!(base64_decode(&enc).unwrap(), payload);
-
+    fn workflow_eval_inspect_tx_export_and_process_work_end_to_end() {
         let mut scene = Scene::new();
         let ev = eval_with_critique(
             &mut scene,

@@ -25,7 +25,7 @@ use crate::hand_rig::HandPose;
 use crate::renderer::{DrawItem, DrawKind, RigRenderer, TextureColorSpace};
 use crate::skeleton::{BoneId, WorldSkeleton};
 use crate::vrm_extensions::evaluate_vrm_expressions;
-use crate::vrm_spring::apply_vrm_spring_bones_stateful;
+use crate::vrm_spring::apply_vrm_spring_bones;
 use glam::{EulerRot, Mat4, Quat, Vec2, Vec3};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -883,14 +883,12 @@ pub fn emit_gltf_actor_with_profile_and_clip(
     }
 
     if !model.spring_chains.is_empty() {
-        let spring_rt = smoother.as_deref_mut().map(|sm| &mut sm.spring_rt);
-        apply_vrm_spring_bones_stateful(
+        apply_vrm_spring_bones(
             &model.spring_chains,
             &model.nodes,
             &world_mats,
             local_vel,
             global_t,
-            spring_rt,
             &mut node_r,
         );
         world_mats = compute_world_matrices(model, &node_t, &node_r, &node_s);

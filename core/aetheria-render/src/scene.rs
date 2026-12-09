@@ -29,7 +29,7 @@ use crate::renderer::{DrawItem, RigRenderer};
 use crate::scene_assets::{preload_scene_assets, resolve_actor_styles};
 use crate::schema::{ActorSpec, PropSpec, RigFilmSpec};
 use crate::skeleton::{BoneId, RigProportions, WorldSkeleton};
-use crate::spring::{evaluate_stateless_spring, SpringParams};
+use motion_core::secondary_physics::{evaluate_stateless_spring, SpringParams};
 use crate::stage::{build_stage_draw_items_at, build_stage_props_only, resolve_stage_environment};
 use crate::universal_motion::{
     apply_beat_semantic_targets, apply_channel_motion_overlay, resolve_scene_props_with_history,

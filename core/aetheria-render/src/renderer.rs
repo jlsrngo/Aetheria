@@ -11,7 +11,6 @@ pub const OUTLINE_WGSL: &str = include_str!("shaders/outline.wgsl");
 pub const TOON_WGSL: &str = include_str!("shaders/toon.wgsl");
 pub const SHADOW_25D_WGSL: &str = include_str!("shaders/shadow_25d.wgsl");
 pub const SHADOW_DEPTH_WGSL: &str = include_str!("shaders/shadow_depth.wgsl");
-pub const KUWAHARA_WGSL: &str = include_str!("shaders/kuwahara.wgsl");
 
 const MSAA_SAMPLES: u32 = 4;
 const SHADOW_MAP_SIZE: u32 = 2048;
@@ -742,11 +741,6 @@ impl RigRenderer {
             },
             multiview: None,
             cache: None,
-        });
-
-        let _kuwahara_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("kuwahara-anisotropic-wgsl"),
-            source: wgpu::ShaderSource::Wgsl(KUWAHARA_WGSL.into()),
         });
 
         let cutout_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

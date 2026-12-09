@@ -431,12 +431,6 @@ mod full_forma_bridge {
         }
     }
 
-    pub fn forma_translate_y_up(poly: &mut PolyMesh, pos: Vec3) {
-        if pos.length_squared() > 0.0 {
-            poly.translate(y_up_to_z_up(pos.to_array()));
-        }
-    }
-
     pub fn forma_transform_mesh(mesh: &MeshData, mat: Mat4) -> MeshData {
         if mat == Mat4::IDENTITY || mesh.vertices.is_empty() {
             return mesh.clone();
@@ -444,16 +438,6 @@ mod full_forma_bridge {
         let mut poly = mesh_data_to_poly_mesh(mesh);
         forma_transform_poly_mat4(&mut poly, mat);
         poly_mesh_to_mesh_data(&poly)
-    }
-
-    pub fn forma_merge_meshes(parts: &[MeshData]) -> MeshData {
-        let mut acc = PolyMesh::new();
-        for p in parts {
-            if !p.vertices.is_empty() && !p.indices.is_empty() {
-                acc.append_mesh(&mesh_data_to_poly_mesh(p));
-            }
-        }
-        poly_mesh_to_mesh_data(&acc)
     }
 
     pub fn forma_radial_array(
@@ -605,18 +589,6 @@ mod full_forma_bridge {
         forma_dfm_audit_poly(&poly, printer_id, material_id)
     }
 
-    pub fn forma_dfm_audit_bytes(
-        bytes: &[u8],
-        input_format: &str,
-        yup: Option<bool>,
-        printer_id: Option<&str>,
-        material_id: Option<&str>,
-    ) -> Result<DfmReport, String> {
-        let poly = forma_core::import::import_mesh_bytes_with_opts(bytes, input_format, yup)
-            .map_err(|e| format!("[CHECK] {e}"))?;
-        forma_dfm_audit_poly(&poly, printer_id, material_id)
-    }
-
     fn forma_dfm_audit_poly(
         poly: &PolyMesh,
         printer_id: Option<&str>,
@@ -674,52 +646,10 @@ mod full_forma_bridge {
         Ok(verify_mesh_against_reference(&cand, &reference, options))
     }
 
-    pub fn forma_verify_against_reference(
-        cand: &MeshData,
-        reference: &MeshData,
-        options: &VerifyOptions,
-    ) -> VerifyResult {
-        let p_cand = mesh_data_to_poly_mesh(cand);
-        let p_ref = mesh_data_to_poly_mesh(reference);
-        verify_mesh_against_reference(&p_cand, &p_ref, options)
-    }
-
-    pub fn forma_check_sliceability(mesh: &MeshData, layers: usize) -> SliceabilityReport {
-        let poly = mesh_data_to_poly_mesh(mesh);
-        check_sliceability(&poly, layers)
-    }
-
-    pub fn forma_audit_uv_layout(mesh: &MeshData) -> UvLayoutAudit {
-        let poly = mesh_data_to_poly_mesh(mesh);
-        verify_uv_layout(&poly)
-    }
-
     pub fn forma_process_mesh_bytes(
         req: MeshProcessRequest<'_>,
     ) -> Result<MeshProcessResult, String> {
         process_mesh_bytes(req).map_err(|e| format!("[CHECK] {e}"))
-    }
-
-    pub fn forma_eval_pipe_script(
-        script: &str,
-        dialect: Dialect,
-        strict: bool,
-    ) -> Result<
-        (
-            crate::parametric::forma_bridge::FormaSceneSession,
-            EvalCritiqueResult,
-        ),
-        String,
-    > {
-        let mut session = crate::parametric::forma_bridge::FormaSceneSession::new();
-        let res = eval_with_critique(&mut session.scene, dialect, script, strict)
-            .map_err(|e| format!("[CHECK] {e}"))?;
-        Ok((session, res))
-    }
-
-    pub fn forma_poly_scale_y_up(poly: &mut PolyMesh, sx: f64, sy: f64, sz: f64) {
-        // Y-up (x, y, z) maps to Forma Z-up (x, z, y) scales.
-        poly.scale(FVec3::new(sx, sz, sy));
     }
 
     pub fn forma_prim_box(dims_yup: [f32; 3]) -> MeshData {
@@ -732,30 +662,9 @@ mod full_forma_bridge {
         poly_mesh_to_mesh_data(&poly)
     }
 
-    pub fn forma_prim_sphere(radius: f32, u_segs: u32, v_segs: u32) -> MeshData {
-        let poly = forma_core::primitives::make_sphere(
-            radius.max(1e-4) as f64,
-            u_segs.max(4) as usize,
-            v_segs.max(6) as usize,
-            1,
-        );
-        poly_mesh_to_mesh_data(&poly)
-    }
-
     pub fn forma_prim_cylinder(radius: f32, height: f32, segs: u32) -> MeshData {
         let poly = forma_core::primitives::make_cylinder(
             radius.max(1e-4) as f64,
-            height.max(1e-4) as f64,
-            segs.max(3) as usize,
-            1,
-        );
-        poly_mesh_to_mesh_data(&poly)
-    }
-
-    pub fn forma_prim_cone(r_bot: f32, r_top: f32, height: f32, segs: u32) -> MeshData {
-        let poly = forma_core::primitives::make_cone(
-            r_bot.max(0.0) as f64,
-            r_top.max(0.0) as f64,
             height.max(1e-4) as f64,
             segs.max(3) as usize,
             1,
@@ -1167,18 +1076,6 @@ pub fn with_workspace_forma_session<R>(
         .map_err(|_| "[CHECK] Forma session registry poisoned".to_string())?;
     let sess = guard.entry(key).or_default();
     Ok(f(sess))
-}
-
-/// Drop the persistent Forma session of `workspace_root` (no-op if absent).
-pub fn drop_workspace_forma_session(workspace_root: &std::path::Path) -> Result<bool, String> {
-    let key = forma_workspace_key(workspace_root)?;
-    let Some(map) = FORMA_WORKSPACE_SESSIONS.get() else {
-        return Ok(false);
-    };
-    let mut guard = map
-        .lock()
-        .map_err(|_| "[CHECK] Forma session registry poisoned".to_string())?;
-    Ok(guard.remove(&key).is_some())
 }
 
 // ---------------------------------------------------------------------------

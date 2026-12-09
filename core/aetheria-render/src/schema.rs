@@ -427,9 +427,6 @@ impl RigFilmSpec {
             }
         }
         for actor in &self.actors {
-            if !actor.constraints.is_empty() {
-                crate::constraints::validate_rig_constraint_stack(&actor.constraints)?;
-            }
             for cm in &actor.cloth_meshes {
                 if cm.id.trim().is_empty() {
                     return Err(format!(
@@ -645,10 +642,6 @@ pub struct ActorSpec {
     /// Optional single-pass OKLab `PaletteSwap` applied to actor sprites/cutout parts/blueprint colors.
     #[serde(default, alias = "paletteSwap")]
     pub palette_swap: Option<crate::part_tree::PaletteSwapSpec>,
-    /// Optional generic rig constraint stack evaluated after FK/IK solve (`CopyLocation`,
-    /// `CopyRotation`, `LimitLocation`, `LimitRotation`, `TrackTo`, `Floor`, `FollowPath`).
-    #[serde(default)]
-    pub constraints: Vec<crate::constraints::RigConstraintSpec>,
     /// Optional deterministic cloth mesh simulations attached to this actor.
     #[serde(default, alias = "clothMeshes")]
     pub cloth_meshes: Vec<ClothMeshSceneSpec>,

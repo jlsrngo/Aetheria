@@ -3,7 +3,6 @@
 pub mod angular_spring;
 pub mod animation_state;
 pub mod asset_manifest;
-pub mod atlas_packer;
 pub mod auto_weight;
 pub mod bvh;
 pub mod bvh_retarget;
@@ -18,7 +17,6 @@ pub mod character_def;
 mod character_head;
 mod character_limbs;
 pub mod character_presets;
-pub mod constraints;
 pub mod control_channels;
 pub mod control_rig;
 pub mod custom_bone_channels;
@@ -64,7 +62,6 @@ pub mod procedural_locomotion;
 pub mod qa;
 pub mod qa_channels;
 pub mod recipe;
-pub mod render_qa;
 pub mod renderer;
 pub mod rig_core_bridge;
 pub mod rigged_glb;
@@ -76,11 +73,9 @@ pub mod sheet_palette;
 pub mod silhouette_qa;
 pub mod skeleton;
 pub mod skin25d;
-pub mod spring;
 pub mod stage;
 pub mod unified_anime_base;
 pub mod universal_motion;
-pub mod vector2d;
 pub mod view_compare;
 pub mod vrm_extensions;
 pub mod vrm_spring;
@@ -102,10 +97,6 @@ pub use character::{
     CharacterPresetInfo, CharacterStyle,
 };
 pub use character_def::{CharacterCatalog, CharacterDef, CharacterModule};
-pub use constraints::{
-    apply_rig_constraints, validate_rig_constraint_stack, CopyRotationMix, RigBonePose,
-    RigConstraintKind, RigConstraintSpec, TrackAxis,
-};
 pub use control_channels::{ChannelAnchor, ChannelDef, ControlChannels};
 pub use control_rig::{
     evaluate_control_rig_pose, sample_control_rig_meta, solve_control_rig_pose, ArmControl,
@@ -174,7 +165,7 @@ pub use skin25d::{
     build_skinned_attachment_mesh, build_skinned_attachment_mesh_with_pivot, compute_auto_weights,
     BoneInfluence, DualQuat,
 };
-pub use spring::{evaluate_stateless_spring, SpringParams};
+pub use motion_core::secondary_physics::{evaluate_stateless_spring, SpringParams};
 pub use stage::{build_stage_draw_items, build_stage_draw_items_at, resolve_stage_environment};
 pub use universal_motion::{
     evaluate_prop_transform, resolve_scene_props_at, validate_universal_spec, PropAttachmentSpec,
@@ -218,7 +209,6 @@ mod tests {
             ("toon.wgsl", renderer::TOON_WGSL),
             ("shadow_25d.wgsl", renderer::SHADOW_25D_WGSL),
             ("shadow_depth.wgsl", renderer::SHADOW_DEPTH_WGSL),
-            ("kuwahara.wgsl", renderer::KUWAHARA_WGSL),
             ("toon_gbuffer.wgsl", gbuffer_pass::TOON_GBUFFER_WGSL),
             ("gbuffer_outline.wgsl", gbuffer_pass::GBUFFER_OUTLINE_WGSL),
             ("medoid_resolve.wgsl", gbuffer_pass::MEDOID_RESOLVE_WGSL),

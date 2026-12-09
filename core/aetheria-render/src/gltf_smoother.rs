@@ -3,7 +3,6 @@
 
 use crate::gltf_model::LoadedGltfModel;
 use crate::gltf_profile::ModelProfileSpec;
-use crate::vrm_spring::VrmSpringRuntime;
 use glam::{Quat, Vec2, Vec3};
 
 #[derive(Debug, Clone, Default)]
@@ -11,7 +10,6 @@ pub struct GltfPoseSmoother {
     last_t: f32,
     node_t: Vec<Vec3>,
     node_r: Vec<Quat>,
-    pub spring_rt: VrmSpringRuntime,
     stance_anchor_l: Option<Vec2>,
     stance_anchor_r: Option<Vec2>,
     pin_offset_xz: Vec2,

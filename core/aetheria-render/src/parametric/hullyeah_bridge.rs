@@ -8,13 +8,11 @@
 //! - Botsch-Kobbelt isotropic surface remeshing (`hullyeah_isotropic_remesh_forma`)
 //! - Exterior flood-fill Marching Tetrahedra voxel remeshing (`hullyeah_voxel_remesh_forma`)
 //! - Dual-graph augmenting-path triangle-to-quad retopology (`hullyeah_quadrify_forma`)
-//! - CoACD convex hull decomposition (`hullyeah_decompose_convex_hulls_forma`)
 //! - Exact coplanar CAD facet simplification (`hullyeah_simplify_planar_forma`)
 
 use forma_core::math::Vec3 as FVec3;
 use forma_core::mesh::PolyMesh;
 use hullyeah_core::cad::simplify_planar;
-use hullyeah_core::hull::decompose_convex_hulls;
 use hullyeah_core::math::Vec3 as HVec3;
 use hullyeah_core::mesh::Mesh as HMesh;
 use hullyeah_core::quad::{quadrify_mesh, QuadOptions, QuadReport};
@@ -182,37 +180,6 @@ pub fn hullyeah_quadrify_forma(
     }
     out.ensure_outward_winding();
     (out, report)
-}
-
-/// CoACD-style convex hull decomposition of any Forma `PolyMesh` into watertight convex `PolyMesh` hulls.
-pub fn hullyeah_decompose_convex_hulls_forma(
-    mesh: &PolyMesh,
-    max_hulls: usize,
-    concavity_tol: f64,
-    max_verts_per_hull: usize,
-    op_id: u32,
-) -> Vec<PolyMesh> {
-    let hm = forma_poly_to_hullyeah(mesh, "forma_coacd");
-    let hr = decompose_convex_hulls(
-        &hm,
-        max_hulls.clamp(1, 32),
-        concavity_tol.clamp(0.01, 0.5),
-        max_verts_per_hull.clamp(8, 128),
-    );
-    hr.hulls
-        .into_iter()
-        .map(|h| {
-            let mut pm = PolyMesh::new();
-            for &v in &h.verts {
-                pm.add_vert(FVec3::new(v.x, v.y, v.z));
-            }
-            for &[a, b, c] in &h.tris {
-                pm.add_face([a, b, c].as_slice(), op_id, Some("convex_hull"));
-            }
-            pm.ensure_outward_winding();
-            pm
-        })
-        .collect()
 }
 
 /// Exact coplanar & collinear-ridge CAD facet simplification locking 3-plane corners.
@@ -468,12 +435,7 @@ mod tests {
         assert!(qrep.quads.len() >= 12);
         assert!(MeshInvariants::compute(&quad_mesh).watertight);
 
-        // 4. CoACD convex decomposition on Forma mesh
-        let hulls = hullyeah_decompose_convex_hulls_forma(&sp, 4, 0.08, 32, 8);
-        assert!(!hulls.is_empty());
-        assert!(MeshInvariants::compute(&hulls[0]).watertight);
-
-        // 5. CAD simplify_planar reduces subdivided box facets cleanly
+        // 4. CAD simplify_planar reduces subdivided box facets cleanly
         let simplified = hullyeah_simplify_planar_forma(&make_box(1.0, 1.0, 1.0, 9), 1.0, 1e-4, 10);
         assert!(MeshInvariants::compute(&simplified).watertight);
 

@@ -2,12 +2,42 @@
 //! called by `decal_paint.rs` (Blender-Lite Pilar 4). Pure CPU `tiny-skia`, deterministic G1.
 
 use crate::decal_paint::{parse_hex_color, PaintOp};
-use crate::vector2d::smooth_polyline_2d;
 use glam::Vec2;
 use tiny_skia::{
     FillRule, GradientStop, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Point, RadialGradient,
     Rect, SpreadMode, Stroke, Transform,
 };
+
+/// Evaluates cubic Hermite tangent-smoothed 2D polyline points for raster brush strokes.
+fn smooth_polyline_2d(pts: &[Vec2], subdiv_per_seg: usize) -> Vec<Vec2> {
+    if pts.len() <= 2 {
+        return pts.to_vec();
+    }
+    let sub = subdiv_per_seg.clamp(2, 10);
+    let mut out = Vec::with_capacity(pts.len() * sub);
+    for i in 0..(pts.len() - 1) {
+        let p0 = pts[i.saturating_sub(1)];
+        let p1 = pts[i];
+        let p2 = pts[i + 1];
+        let p3 = pts[(i + 2).min(pts.len() - 1)];
+        let t1 = (p2 - p0) * 0.5;
+        let t2 = (p3 - p1) * 0.5;
+        for s in 0..sub {
+            let u = s as f32 / sub as f32;
+            let u2 = u * u;
+            let u3 = u2 * u;
+            let h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
+            let h10 = u3 - 2.0 * u2 + u;
+            let h01 = -2.0 * u3 + 3.0 * u2;
+            let h11 = u3 - u2;
+            out.push(p1 * h00 + t1 * h10 + p2 * h01 + t2 * h11);
+        }
+    }
+    if let Some(&last) = pts.last() {
+        out.push(last);
+    }
+    out
+}
 
 fn fill_oval(pm: &mut Pixmap, cx: f32, cy: f32, rx: f32, ry: f32, paint: &Paint, xf: Transform) {
     if let Some(r) = Rect::from_xywh(cx - rx, cy - ry, rx * 2.0, ry * 2.0) {

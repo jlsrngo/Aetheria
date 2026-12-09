@@ -6,7 +6,6 @@
 //! visual oracle — keeping `aetheria-render` (`wgpu`) as Aetheria's sole real-time GPU renderer.
 
 use crate::camera::Camera3D;
-use crate::parametric::forma_bridge::FormaSceneSession;
 use jolteon_cpu::loaders::load_scene_bytes;
 use jolteon_cpu::{render_scene, RenderOutput};
 use jolteon_ir::{
@@ -81,57 +80,10 @@ pub fn render_glb_bytes_offline_cpu_with_camera_and_bg(
     Ok(render_scene(&scene, &cfg))
 }
 
-/// Renders raw glTF 2.0 `.glb` bytes offline via Jolteon's pure-Rust CPU/WASM OpenPBR engine
-/// (`Fast` EEVEE-lite or `Path` Cycles-lite), honoring an optional caller [`Camera3D`] (Y-up -> Z-up)
-/// for exact framing parity with `aetheria-render` (`wgpu`).
-pub fn render_glb_bytes_offline_cpu_with_camera(
-    glb_bytes: &[u8],
-    width: u32,
-    height: u32,
-    path_traced: bool,
-    spp: u32,
-    camera: Option<&Camera3D>,
-) -> Result<RenderOutput, String> {
-    render_glb_bytes_offline_cpu_with_camera_and_bg(
-        glb_bytes,
-        width,
-        height,
-        path_traced,
-        spp,
-        camera,
-        false,
-    )
-}
-
-/// Renders raw glTF 2.0 `.glb` bytes offline via Jolteon's pure-Rust CPU/WASM OpenPBR engine
-/// (`Fast` EEVEE-lite or `Path` Cycles-lite) using automatic AABB framing.
-pub fn render_glb_bytes_offline_cpu(
-    glb_bytes: &[u8],
-    width: u32,
-    height: u32,
-    path_traced: bool,
-    spp: u32,
-) -> Result<RenderOutput, String> {
-    render_glb_bytes_offline_cpu_with_camera(glb_bytes, width, height, path_traced, spp, None)
-}
-
-/// Renders any `FormaSceneSession` offline via Jolteon's pure-Rust CPU/WASM OpenPBR engine
-/// (`Fast` EEVEE-lite or `Path` Cycles-lite) and returns RGBA8 pixels + 9-invariant `RenderAudit`.
-pub fn render_forma_scene_offline_cpu(
-    session: &FormaSceneSession,
-    width: u32,
-    height: u32,
-    path_traced: bool,
-    spp: u32,
-) -> Result<RenderOutput, String> {
-    let glb_bytes = session.export_scene_glb_bytes()?;
-    render_glb_bytes_offline_cpu(&glb_bytes, width, height, path_traced, spp)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parametric::forma_bridge::Dialect;
+    use crate::parametric::forma_bridge::{Dialect, FormaSceneSession};
 
     #[test]
     fn jolteon_bridge_renders_forma_scene_and_passes_visual_oracle() {
@@ -147,7 +99,8 @@ mod tests {
             )
             .expect("forma scene eval");
 
-        let out = render_forma_scene_offline_cpu(&session, 128, 96, false, 1)
+        let glb = session.export_scene_glb_bytes().expect("glb");
+        let out = render_glb_bytes_offline_cpu_with_camera_and_bg(&glb, 128, 96, false, 1, None, false)
             .expect("jolteon offline cpu render");
         assert_eq!(out.rgba8.len(), 128 * 96 * 4);
         assert!(!out.summary.is_empty());
@@ -155,7 +108,6 @@ mod tests {
         assert!(!out.audit.objects.is_empty(), "audit={:?}", out.audit);
 
         // Verify caller Camera3D orbit is honored (not overwritten by frame_aabb).
-        let glb = session.export_scene_glb_bytes().expect("glb");
         let cam_front = Camera3D {
             eye: glam::Vec3::new(0.0, 0.7, 2.2),
             target: glam::Vec3::new(0.0, 0.3, 0.0),
@@ -170,12 +122,26 @@ mod tests {
             eye: glam::Vec3::new(2.2, 1.2, 0.2),
             ..cam_front
         };
-        let r_front =
-            render_glb_bytes_offline_cpu_with_camera(&glb, 96, 96, false, 1, Some(&cam_front))
-                .expect("front cam");
-        let r_side =
-            render_glb_bytes_offline_cpu_with_camera(&glb, 96, 96, false, 1, Some(&cam_side))
-                .expect("side cam");
+        let r_front = render_glb_bytes_offline_cpu_with_camera_and_bg(
+            &glb,
+            96,
+            96,
+            false,
+            1,
+            Some(&cam_front),
+            false,
+        )
+        .expect("front cam");
+        let r_side = render_glb_bytes_offline_cpu_with_camera_and_bg(
+            &glb,
+            96,
+            96,
+            false,
+            1,
+            Some(&cam_side),
+            false,
+        )
+        .expect("side cam");
         assert_ne!(
             r_front.rgba8, r_side.rgba8,
             "Jolteon must honor caller Camera3D rather than overriding with fixed frame_aabb"
