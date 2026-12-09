@@ -1,14 +1,6 @@
 //! Studio HTTP/IPC models, workspace file payloads, and GPU telemetry types.
-//!
-//! Film composition/render types live in [`crate::film::types`] and are re-exported here
-//! for Studio bridge ergonomics so `film` never depends on `studio::types`.
 
 use serde::{Deserialize, Serialize};
-
-pub use crate::film::types::{
-    default_fps, default_height, default_width, CompositionPreset, ProgressQuery, RenderJob,
-    RenderMediaPayload, UpdatePropsPayload,
-};
 
 pub fn format_file_size(bytes: u64) -> String {
     if bytes >= 1024 * 1024 * 1024 {

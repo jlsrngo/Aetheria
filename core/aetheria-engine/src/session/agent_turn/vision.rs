@@ -294,15 +294,8 @@ fn process_attached_files_inner(
                     } else {
                         (String::new(), PathBuf::from("."))
                     };
-                    let pre_extracted = if !workspace_dir.trim().is_empty() {
-                        crate::film::stage_extractor::extract_and_write_uploaded_stage(
-                            workspace_dir,
-                            &target_dir,
-                            &decoded_text,
-                        )
-                    } else {
-                        None
-                    };
+                    let pre_extracted: Option<()> = None;
+                    let _ = &target_dir;
                     if pre_extracted.is_some() {
                         ocr_transcriptions.push(format!(
                             "[Attached Standalone HTML/SVG Source File: '{}'{} — STAGE ALREADY MOVED 1:1 BY ENGINE]\n\

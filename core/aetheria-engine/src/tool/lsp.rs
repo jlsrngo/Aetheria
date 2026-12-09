@@ -62,54 +62,32 @@ pub fn execute_lsp(workspace_dir: &str, arguments: &Value) -> Value {
             }
         },
         "js" | "mjs" | "cjs" => {
-            let feedback = super::film_feedback::collect_file_feedback(workspace_dir, &target);
-            if let Some(err) = feedback.syntax_error {
-                json!({
-                    "ok": false,
-                    "diagnostics": feedback.diagnostics,
-                    "output": err
-                })
-            } else {
-                let mut res = json!({
-                    "ok": true,
-                    "diagnostics": feedback.diagnostics,
-                    "output": if feedback.diagnostics.is_empty() {
-                        "JavaScript syntax and film lint passed (0 issues).".to_string()
-                    } else {
-                        format!(
-                            "JavaScript syntax passed with {} advisory diagnostic(s).",
-                            feedback.diagnostics.len()
-                        )
-                    }
-                });
-                if let Some(obj) = res.as_object_mut() {
-                    if let Some(meta) = feedback.film_meta {
-                        obj.insert("filmMeta".to_string(), meta);
-                    }
-                }
-                res
-            }
+            let content = std::fs::read_to_string(&target).unwrap_or_default();
+            let line_count = content.lines().count();
+            json!({
+                "ok": true,
+                "diagnostics": [],
+                "output": format!("JavaScript file readable ({} lines).", line_count)
+            })
         }
         "html" | "htm" => {
-            let feedback = super::film_feedback::collect_file_feedback(workspace_dir, &target);
-            let mut res = json!({
-                "ok": !feedback.has_errors,
-                "diagnostics": feedback.diagnostics,
-                "output": if feedback.diagnostics.is_empty() {
-                    "HTML motion film inspection passed (0 issues).".to_string()
+            let meta = crate::film::film_inspector::inspect_workspace_film(&target);
+            let diags: Vec<String> = meta
+                .lint
+                .issues
+                .iter()
+                .map(|i| format!("{}: {} ({})", i.severity.to_uppercase(), i.message, i.code))
+                .collect();
+            let has_err = meta.lint.issues.iter().any(|i| i.severity == "error");
+            json!({
+                "ok": !has_err,
+                "diagnostics": diags,
+                "output": if diags.is_empty() {
+                    "HTML inspection passed (0 issues).".to_string()
                 } else {
-                    format!(
-                        "HTML film inspection reported {} diagnostic(s).",
-                        feedback.diagnostics.len()
-                    )
+                    format!("HTML inspection reported {} diagnostic(s).", diags.len())
                 }
-            });
-            if let Some(obj) = res.as_object_mut() {
-                if let Some(meta) = feedback.film_meta {
-                    obj.insert("filmMeta".to_string(), meta);
-                }
-            }
-            res
+            })
         }
         _ => {
             let content = std::fs::read_to_string(&target).unwrap_or_default();

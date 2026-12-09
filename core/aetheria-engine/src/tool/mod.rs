@@ -9,9 +9,6 @@ pub mod codemode;
 pub mod edit;
 pub mod edit_matchers;
 pub mod film_audio;
-pub mod film_feedback;
-pub mod film_scaffold;
-pub mod film_state;
 pub mod generate_image;
 pub mod glob;
 pub mod grep;
@@ -20,7 +17,6 @@ pub mod json_syntax_helpers;
 pub mod lsp;
 pub mod path_guard;
 pub mod physics_intent_tool;
-pub mod preview_film;
 pub mod profiles;
 pub mod project_context;
 pub mod question;
@@ -32,8 +28,6 @@ pub mod render_command;
 pub mod rig_studio;
 pub mod sfx;
 pub mod snapshot;
-pub mod storyboard;
-pub mod storyboard_planner;
 pub mod tasks;
 pub mod tasks_store;
 pub mod todo;
@@ -244,19 +238,6 @@ async fn execute_tool_call_inner(
         "get_project_context" | "project_context" | "get_document" => {
             project_context::execute_get_project_context(workspace_dir, arguments)
         }
-        "film_scaffold" | "scaffold_film" | "init_film" => {
-            film_scaffold::execute_film_scaffold(session_id, workspace_dir, arguments)
-        }
-        "produce_video" | "storyboard_video" | "build_storyboard_video" => {
-            storyboard::execute_produce_video(
-                session_id,
-                assistant_msg_id,
-                call_id,
-                workspace_dir,
-                arguments,
-            )
-            .await
-        }
         "render_video" | "remotion_render" | "export_video" | "render_nexus_video" => {
             render::execute_render_video_with_progress(
                 session_id,
@@ -266,9 +247,6 @@ async fn execute_tool_call_inner(
                 arguments,
             )
             .await
-        }
-        "capture_film_preview" | "preview_film" | "screenshot_film" => {
-            preview_film::execute_capture_film_preview(workspace_dir, arguments).await
         }
         "rig_studio" | "rig_preview" | "rig_qa" | "rig_render" => {
             rig_studio::execute_rig_studio(workspace_dir, arguments).await
@@ -340,7 +318,7 @@ async fn execute_tool_call_inner(
         _ => json!({
             "ok": false,
             "error": format!(
-                "Unknown tool '{}'. Use one of: read, edit, write, apply_patch, glob, grep, bash, codemode, film_scaffold, film_audio, preview_film, render_video, task.",
+                "Unknown tool '{}'. Use one of: read, edit, write, apply_patch, glob, grep, bash, codemode, rig_studio, film_audio, render_video, task.",
                 name
             )
         }),

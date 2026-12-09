@@ -116,10 +116,8 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
         "director" => {
             matches!(
                 name,
-                "film_scaffold"
-                    | "film_audio"
+                "film_audio"
                     | "get_project_context"
-                    | "capture_film_preview"
                     | "rig_studio"
                     | "mesh_process"
                     | "universal_motion"
@@ -152,8 +150,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
         }
         "motion-designer" => matches!(
             name,
-            "film_scaffold"
-                | "get_project_context"
+            "get_project_context"
                 | "read"
                 | "write"
                 | "edit"
@@ -168,7 +165,6 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "sample_ref_region"
                 | "visual_search"
                 | "search_references"
-                | "capture_film_preview"
                 | "rig_studio"
                 | "mesh_process"
                 | "universal_motion"
@@ -184,7 +180,6 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "grep"
                 | "bash"
                 | "codemode"
-                | "capture_film_preview"
                 | "rig_studio"
                 | "mesh_process"
                 | "universal_motion"
@@ -196,7 +191,6 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "edit"
                 | "write"
                 | "apply_patch"
-                | "film_scaffold"
         ),
         "audio-director" => matches!(
             name,
@@ -265,10 +259,8 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                     | "apply_patch"
                     | "glob"
                     | "grep"
-                    | "film_scaffold"
                     | "film_audio"
                     | "get_project_context"
-                    | "capture_film_preview"
                     | "rig_studio"
                     | "mesh_process"
                     | "universal_motion"
@@ -699,11 +691,9 @@ mod tests {
                 "add_reference",
                 "apply_patch",
                 "bash",
-                "capture_film_preview",
                 "codemode",
                 "edit",
                 "film_audio",
-                "film_scaffold",
                 "generate_image",
                 "get_project_context",
                 "get_reference",
@@ -736,11 +726,9 @@ mod tests {
                 "add_reference",
                 "apply_patch",
                 "bash",
-                "capture_film_preview",
                 "codemode",
                 "edit",
                 "film_audio",
-                "film_scaffold",
                 "generate_image",
                 "get_project_context",
                 "get_reference",
@@ -771,10 +759,8 @@ mod tests {
             vec![
                 "apply_patch",
                 "bash",
-                "capture_film_preview",
                 "codemode",
                 "edit",
-                "film_scaffold",
                 "generate_image",
                 "get_project_context",
                 "glob",
@@ -797,10 +783,8 @@ mod tests {
             vec![
                 "apply_patch",
                 "bash",
-                "capture_film_preview",
                 "codemode",
                 "edit",
-                "film_scaffold",
                 "get_project_context",
                 "glob",
                 "grep",

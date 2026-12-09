@@ -71,14 +71,6 @@ impl TurnTxGuard {
         self.succeeded = true;
     }
 
-    fn mark_latest_checkpoint_safe(&mut self) {
-        if let Some(ref mut t) = self.tx {
-            if let Some(cp) = t.checkpoints.last_mut() {
-                cp.safe_to_keep = true;
-            }
-        }
-    }
-
     fn finish(&mut self) {
         if let Some(ref mut tx) = self.tx {
             if tx.state == super::transaction::TxState::Open {
@@ -163,97 +155,6 @@ fn build_turn_plan_executor(
     let mut exec = super::plan_executor::PlanExecutor::new(plan);
     let _ = exec.prepare();
     Some(exec)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn apply_preview_visual_eval_and_correction(
-    assistant_msg_id: &str,
-    started_ms: u64,
-    step_vision_enabled: bool,
-    content_parts: &[Value],
-    plan_exec: &mut Option<super::plan_executor::PlanExecutor>,
-    tx_guard: &mut TurnTxGuard,
-    prev_eval_scores: &mut Vec<f64>,
-    correction_attempt: &mut u32,
-    correction_policy: &crate::film::visual_eval::CorrectionPolicy,
-    chat_messages: &mut Vec<Value>,
-) {
-    let Some(preview_out) = content_parts.iter().rev().find_map(|part| {
-        if part.get("type").and_then(Value::as_str) == Some("tool")
-            && part.get("name").and_then(Value::as_str) == Some("capture_film_preview")
-        {
-            part.pointer("/state/structured")
-        } else {
-            None
-        }
-    }) else {
-        return;
-    };
-
-    let domains = plan_exec
-        .as_ref()
-        .map(|pe| pe.plan.intent.domains.clone())
-        .unwrap_or_else(|| vec![crate::session::agent_turn::plan::IntentDomain::MotionGraphics]);
-
-    if let Some(ref mut pe) = plan_exec {
-        if pe.state == super::plan_executor::PlanState::Executing
-            || pe.state == super::plan_executor::PlanState::Correcting
-        {
-            let _ = pe.transition(super::plan_executor::PlanState::Evaluating);
-        }
-    }
-
-    let attempt = correction_attempt.saturating_add(1);
-    let eval = crate::film::visual_eval::evaluate_preview_payload(
-        assistant_msg_id,
-        "capture_preview",
-        attempt,
-        preview_out,
-        &domains,
-        correction_policy,
-        step_vision_enabled,
-    );
-
-    if eval.verdict == crate::film::visual_eval::EvalVerdict::Pass {
-        prev_eval_scores.push(eval.overall);
-        tx_guard.mark_latest_checkpoint_safe();
-        if let Some(ref mut pe) = plan_exec {
-            let _ = pe.transition(super::plan_executor::PlanState::Committing);
-        }
-        return;
-    }
-
-    let correction = plan_exec.as_ref().and_then(|pe| {
-        crate::film::visual_eval::plan_correction(
-            &eval,
-            prev_eval_scores,
-            &pe.plan,
-            correction_policy,
-            now_ms().saturating_sub(started_ms),
-        )
-    });
-    prev_eval_scores.push(eval.overall);
-
-    if let Some(action) = correction {
-        *correction_attempt = attempt;
-        if let Some(ref mut pe) = plan_exec {
-            pe.corrections_used = pe.corrections_used.saturating_add(1);
-            let _ = pe.transition(super::plan_executor::PlanState::Correcting);
-        }
-        chat_messages.push(json!({
-            "role": "user",
-            "content": format!(
-                "[Visual Evaluation Correction Pass {}/{}]: target={}, failed_criteria=[{}], suggested_tool={}, reason={}. Hint: {}. Fix the reported defects and re-capture; stop and report honestly if no further improvement is possible.",
-                attempt,
-                correction_policy.max_attempts,
-                action.target_node_id,
-                action.failed_criteria.join(", "),
-                action.suggested_tool,
-                action.reason,
-                action.patch_hint,
-            )
-        }));
-    }
 }
 
 pub async fn run_agent_turn(
@@ -403,14 +304,10 @@ pub async fn run_agent_turn(
         mark_active_turn_and_resolve_steps(session_id, workspace_dir, started_ms, &cfg);
     let mut plan_exec =
         build_turn_plan_executor(workspace_dir, prompt_text, is_greeting, has_document_tools);
-    let mut prev_eval_scores: Vec<f64> = Vec::new();
-    let mut correction_attempt: u32 = 0;
-    let correction_policy = crate::film::visual_eval::CorrectionPolicy::default();
     const MAX_TURN_WALL_CLOCK_MS: u64 = 30 * 60 * 1000;
     let mut step = 0usize;
     let mut overflow_compacted_this_step = false;
     let mut consecutive_blocked_batches = 0usize;
-    let mut preview_captures_done = 0usize;
     let mut ref_probe_batches_done = 0usize;
 
     while step < max_loop_steps {
@@ -753,12 +650,6 @@ pub async fn run_agent_turn(
         let step_vision_enabled =
             model_supports_vision_from_config(Some(&cfg), &current_provider_id, &current_model_id);
         let tool_call_count = tool_calls.len();
-        let batch_had_preview = tool_calls.iter().any(|tc| {
-            tc.get("function")
-                .and_then(|f| f.get("name"))
-                .and_then(|n| n.as_str())
-                == Some("capture_film_preview")
-        });
         let batch_had_ref_probe = tool_calls.iter().any(|tc| {
             matches!(
                 tc.get("function")
@@ -782,20 +673,6 @@ pub async fn run_agent_turn(
             tx_guard.tx.as_mut(),
         )
         .await;
-        if batch_had_preview && !batch.all_blocked {
-            apply_preview_visual_eval_and_correction(
-                &assistant_msg_id,
-                started_ms,
-                step_vision_enabled,
-                &content_parts,
-                &mut plan_exec,
-                &mut tx_guard,
-                &mut prev_eval_scores,
-                &mut correction_attempt,
-                &correction_policy,
-                &mut chat_messages,
-            );
-        }
         let strict_budget = std::env::var("AETHERIA_STRICT_BUDGET_NUDGE")
             .ok()
             .as_deref()
@@ -805,18 +682,9 @@ pub async fn run_agent_turn(
             if ref_probe_batches_done >= 1 {
                 chat_messages.push(json!({
                     "role": "user",
-                    "content": "SYSTEM BUDGET NOTE: Reference micro-strip / frame inspection complete. Proceed directly to authoring `index.html` with `write` now (do NOT issue additional `inspect_ref_frame`, `sample_ref_region`, `bash`, or `glob` turns before writing `index.html`)."
+                    "content": "SYSTEM BUDGET NOTE: Reference frame inspection complete. Proceed directly to constructing the 3D scene via `rig_studio` now."
                 }));
             }
-        }
-        if strict_budget && batch_had_preview && !batch.all_blocked {
-            preview_captures_done += 1;
-            let nudge = if preview_captures_done == 1 {
-                "SYSTEM BUDGET NOTE: First visual preview captured. Apply ALL remaining visual fixes in ONE parallel batch of `edit` calls (avoid sequential small `read` loops), then run ONE final `capture_film_preview` and finish."
-            } else {
-                "SYSTEM BUDGET NOTE: You have already verified your polish pass with `capture_film_preview`. Unless a critical blank-frame or JS runtime error remains, finalize your response to the user now without further `read`/`edit` loops."
-            };
-            chat_messages.push(json!({ "role": "user", "content": nudge }));
         }
         let tools_elapsed_ms = now_ms().saturating_sub(tools_started_ms);
         {
@@ -2224,22 +2092,12 @@ mod tests {
     }
 
     #[test]
-    fn pending_background_subagent_skips_stub_completion_blocker_for_clean_standby() {
+    fn pending_background_subagent_skips_unresolved_error_blocker_for_clean_standby() {
         let dir =
             std::env::temp_dir().join(format!("aetheria_runner_standby_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-
         let ws = dir.to_string_lossy().to_string();
-        let scaf = crate::tool::film_scaffold::execute_film_scaffold(
-            "ses_standby_test",
-            &ws,
-            &json!({
-                "title": "Demo",
-                "scenes": [{ "id": "scene1_hook", "duration": 2.0 }]
-            }),
-        );
-        assert_eq!(scaf["ok"], true);
 
         let target = TurnTarget {
             session_id: "ses_standby_test",
@@ -2254,8 +2112,12 @@ mod tests {
         let mut ver_r = 0usize;
         let mut parts = vec![json!({
             "type": "tool",
-            "name": "film_scaffold",
-            "state": { "status": "completed", "structured": { "ok": true } }
+            "name": "write",
+            "state": {
+                "status": "completed",
+                "input": { "filePath": "scene.json" },
+                "structured": { "ok": false, "error": "disk error" }
+            }
         })];
         let mut msgs = Vec::new();
 
@@ -2270,9 +2132,9 @@ mod tests {
                 &cfg,
                 FinishReason::Stop,
                 None,
-                "Launched motion-designer subagent in background.".to_string(),
+                "Launched subagent in background.".to_string(),
                 false,
-                &json!({"role":"assistant","content":"Launched motion-designer subagent in background."}),
+                &json!({"role":"assistant","content":"Launched subagent in background."}),
                 &mut len_c,
                 &mut prem_r,
                 &mut ver_r,
@@ -2282,7 +2144,7 @@ mod tests {
             );
             assert!(
                 matches!(act, NoToolCallAction::Break { .. }),
-                "parent must enter standby cleanly instead of firing stub blockers while worker runs"
+                "parent must enter standby cleanly while worker runs"
             );
             assert_eq!(ver_r, 0);
         }
@@ -2306,7 +2168,7 @@ mod tests {
         );
         assert!(
             matches!(after_finish, NoToolCallAction::Continue),
-            "when no subagent is pending, stub scene still triggers verification gate"
+            "when no subagent is pending, unresolved tool failure still triggers verification gate"
         );
         assert_eq!(ver_r, 1);
 
@@ -2467,7 +2329,7 @@ mod tests {
             false,
         );
         assert!(p1.contains("<project_context"));
-        assert!(p1.contains("motion-graphics/composition"));
+        assert!(p1.contains("<domain_skills"));
 
         // Mutate workspace + change prompt domain on turn 2 inside same session
         std::fs::write(
@@ -2524,87 +2386,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "good edit");
         assert!(super::super::transaction::undo_last_turn(&ws).is_ok());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "baseline");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn preview_visual_eval_and_correction_triggers_bounded_pass_then_commits_on_good_frames() {
-        let dir = std::env::temp_dir().join(format!("aetheria_runner_eval_{}", gen_id("ev")));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("preview")).unwrap();
-        let ws = dir.to_string_lossy().to_string();
-
-        let write_png = |path: &std::path::Path, rgba: [u8; 4]| {
-            let mut buf = Vec::with_capacity(8 * 8 * 4);
-            for _ in 0..(8 * 8) {
-                buf.extend_from_slice(&rgba);
-            }
-            let encoded = aetheria_render::encode_rgba_png(8, 8, buf).unwrap();
-            std::fs::write(path, encoded).unwrap();
-        };
-
-        let s1 = dir.join("preview/s1.png");
-        let s2 = dir.join("preview/s2.png");
-        write_png(&s1, [40, 40, 40, 255]);
-        write_png(&s2, [40, 40, 40, 255]);
-
-        let mut plan_exec = build_turn_plan_executor(&ws, "animate hero motion", false, true);
-        let mut tx_guard = TurnTxGuard::new(None);
-        let mut scores = Vec::new();
-        let mut attempt = 0u32;
-        let policy = crate::film::visual_eval::CorrectionPolicy::default();
-        let mut msgs = Vec::new();
-
-        let bad_parts = vec![json!({
-            "type": "tool",
-            "name": "capture_film_preview",
-            "state": { "structured": { "ok": true, "savedFiles": [s1, s2] } }
-        })];
-        apply_preview_visual_eval_and_correction(
-            "msg_eval_1",
-            now_ms(),
-            false,
-            &bad_parts,
-            &mut plan_exec,
-            &mut tx_guard,
-            &mut scores,
-            &mut attempt,
-            &policy,
-            &mut msgs,
-        );
-        assert_eq!(attempt, 1);
-        assert_eq!(msgs.len(), 1);
-        assert_eq!(
-            plan_exec.as_ref().unwrap().state,
-            super::super::plan_executor::PlanState::Correcting
-        );
-
-        let f1 = dir.join("preview/f1.png");
-        let f2 = dir.join("preview/f2.png");
-        write_png(&f1, [20, 180, 90, 255]);
-        write_png(&f2, [240, 60, 40, 255]);
-        let good_parts = vec![json!({
-            "type": "tool",
-            "name": "capture_film_preview",
-            "state": { "structured": { "ok": true, "savedFiles": [f1, f2], "visionScores": { "motion.timing_beats": 0.95, "layout.composition": 0.92 } } }
-        })];
-        apply_preview_visual_eval_and_correction(
-            "msg_eval_1",
-            now_ms(),
-            true,
-            &good_parts,
-            &mut plan_exec,
-            &mut tx_guard,
-            &mut scores,
-            &mut attempt,
-            &policy,
-            &mut msgs,
-        );
-        assert_eq!(
-            plan_exec.as_ref().unwrap().state,
-            super::super::plan_executor::PlanState::Committing
-        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -231,15 +231,12 @@ pub fn execute_apply_patch(session_id: &str, workspace_dir: &str, arguments: &Va
         json!({ "sessionID": session_id, "files": touched_files }),
     );
 
-    let mut res = json!({
+    let _ = touched_paths;
+    json!({
         "ok": true,
         "filesChanged": touched_files,
         "output": format!("Successfully applied patch to {} file(s): {}", touched_files.len(), touched_files.join(", "))
-    });
-    if let Some(last_target) = touched_paths.last() {
-        super::film_feedback::attach_post_write_feedback(&mut res, workspace_dir, last_target);
-    }
-    res
+    })
 }
 
 fn apply_unified_lines_to_content(original: &str, patch_lines: &[&str]) -> Result<String, String> {

@@ -14,7 +14,7 @@ use aetheria_engine::engine::feature_selector::{
     FeatureNeedStatus, SceneActorIntent, SceneMotionIntent, ScenePropIntent,
 };
 use aetheria_engine::engine::motion_orchestrator::{
-    orchestrate_and_compile_to_workspace, orchestrate_motion, OrchestrateMotionRequest,
+    orchestrate_motion, OrchestrateMotionRequest,
 };
 use aetheria_engine::engine::motion_registry::MotionCapabilityId;
 use aetheria_engine::engine::physics_bridge::evaluate_intent_with_shared_cache;
@@ -519,14 +519,7 @@ async fn scenario_8_mograph_html2d_text_synced_with_character_and_http_tool() {
         override_doc: None,
     };
 
-    let (out, compiled) = orchestrate_and_compile_to_workspace(
-        &ws.to_string_lossy(),
-        Some("unified_s8"),
-        req.clone(),
-        1280,
-        720,
-    )
-    .expect("compile orchestrated scene to workspace");
+    let out = orchestrate_motion(req.clone()).expect("orchestrate mixed scene");
 
     assert!(out
         .selected_engine_ids
@@ -534,14 +527,10 @@ async fn scenario_8_mograph_html2d_text_synced_with_character_and_http_tool() {
     assert!(out
         .selected_engine_ids
         .contains(&"engine.locomotion".to_string()));
-    assert!(std::path::Path::new(&compiled.universal_json_path).is_file());
-    assert!(std::path::Path::new(&compiled.film_json_path).is_file());
-    assert!(std::path::Path::new(&compiled.index_html_path).is_file());
-    assert!(std::path::Path::new(&compiled.script_path).is_file());
-    assert!(
-        compiled.rig_film_path.is_none(),
-        "legacy rig-film.json export is retired; 3D scenes execute via UnifiedScene"
-    );
+    assert!(out
+        .snapshot
+        .domains
+        .contains_key(&UniversalDomain::Rig));
 
     // Verify AI tool parity (`universal_motion` discover_capabilities + orchestrate)
     let tool_caps = execute_universal_motion(

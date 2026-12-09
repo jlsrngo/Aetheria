@@ -13,7 +13,7 @@ use aetheria_render::renderer::RigRenderer;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Instant;
 
@@ -87,6 +87,74 @@ fn lerp_camera(a: &Camera3D, b: &Camera3D, u: f32) -> Camera3D {
     }
 }
 
+/// Selects the fastest working H.264 encoder supported by `ffmpeg_bin` (cached per binary path).
+pub(crate) fn select_h264_encoder(ffmpeg_bin: &Path) -> &'static str {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    if !ffmpeg_bin.is_file() {
+        return "libx264";
+    }
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, &'static str>>> = OnceLock::new();
+    let map = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = map.lock() {
+        if let Some(&cached) = guard.get(ffmpeg_bin) {
+            return cached;
+        }
+    }
+    let mut enc_cmd = Command::new(ffmpeg_bin);
+    crate::paths::configure_hidden_std_command(&mut enc_cmd);
+    enc_cmd
+        .args(["-hide_banner", "-encoders"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let encoders_out = enc_cmd
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+
+    let mut chosen: &'static str = "libx264";
+    if !encoders_out.contains("libx264") {
+        for cand in ["h264_nvenc", "h264_amf", "h264_qsv", "h264_mf"] {
+            if !encoders_out.contains(cand) {
+                continue;
+            }
+            let mut probe = Command::new(ffmpeg_bin);
+            crate::paths::configure_hidden_std_command(&mut probe);
+            probe
+                .args([
+                    "-hide_banner",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=black:s=128x128:r=30",
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    "format=nv12",
+                    "-c:v",
+                    cand,
+                    "-f",
+                    "null",
+                    "-",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            if probe.status().map(|s| s.success()).unwrap_or(false) {
+                chosen = cand;
+                break;
+            }
+        }
+    }
+    if let Ok(mut guard) = map.lock() {
+        guard.insert(ffmpeg_bin.to_path_buf(), chosen);
+    }
+    chosen
+}
+
 /// Renders `scene` frame-by-frame through `aetheria-render` (`wgpu`) or `jolteon-cpu` and encodes
 /// a H.264/AAC `.mp4` directly via FFmpeg raw RGBA pipe (no Chrome CDP, no HTML/JS).
 pub fn render_unified_scene_to_mp4(
@@ -126,7 +194,7 @@ pub fn render_unified_scene_to_mp4(
             .map_err(|e| format!("Failed to create output directory: {e}"))?;
     }
 
-    let encoder = crate::film::ffmpeg_pipeline::select_h264_encoder(&ffmpeg_bin);
+    let encoder = select_h264_encoder(&ffmpeg_bin);
     let mut cmd = Command::new(&ffmpeg_bin);
     crate::paths::configure_hidden_std_command(&mut cmd);
 

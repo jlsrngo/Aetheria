@@ -20,8 +20,7 @@ use axum::{
     Router,
 };
 
-pub use crate::film::compositions::default_presets;
-pub use types::{CompositionPreset, GpuTelemetry, NexusStaticFile, RenderJob};
+pub use types::{GpuTelemetry, NexusStaticFile};
 
 pub fn router() -> Router {
     Router::new()
@@ -127,29 +126,7 @@ pub fn router() -> Router {
             "/api/studio/voice-presets/test",
             post(presets::handle_test_voice_preset),
         )
-        // 3. 2D/HTML Motion Film & Video Pipeline Routes
-        .route(
-            "/api/get-compositions",
-            post(crate::film::compositions::handle_get_compositions)
-                .get(crate::film::compositions::handle_get_compositions),
-        )
-        .route(
-            "/api/update-default-props",
-            post(crate::film::compositions::handle_update_default_props),
-        )
-        .route(
-            "/api/save-default-props",
-            post(crate::film::compositions::handle_save_default_props),
-        )
-        .route(
-            "/api/render-media",
-            post(crate::film::renderer::handle_render_media),
-        )
-        .route(
-            "/api/render-progress",
-            post(crate::film::renderer::handle_render_progress)
-                .get(crate::film::renderer::handle_render_progress),
-        )
+        // 3. Workspace Project Registry & Read-Only Film Preview Routes
         .route(
             "/api/studio/projects",
             get(crate::film::project_registry::handle_list_projects),
@@ -182,25 +159,5 @@ pub fn router() -> Router {
             "/api/studio/film-bundle",
             get(crate::film::motion::handle_film_bundle)
                 .post(crate::film::motion::handle_film_bundle),
-        )
-        .route(
-            "/api/studio/universal-motion/validate",
-            post(crate::film::universal_interpreter::handle_validate_universal_motion),
-        )
-        .route(
-            "/api/studio/universal-motion/evaluate",
-            post(crate::film::universal_interpreter::handle_evaluate_universal_motion),
-        )
-        .route(
-            "/api/studio/universal-motion/compile",
-            post(crate::film::universal_interpreter::handle_compile_universal_motion),
-        )
-        .route(
-            "/api/studio/film-project",
-            get(crate::film::film_timeline_ops::handle_get_film_project),
-        )
-        .route(
-            "/api/studio/film-project/timeline/op",
-            post(crate::film::film_timeline_ops::handle_timeline_op),
         )
 }

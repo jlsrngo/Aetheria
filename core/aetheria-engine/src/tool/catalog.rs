@@ -6,10 +6,10 @@
 use serde_json::Value;
 
 use super::{
-    apply_patch, bash, codemode, edit, film_audio, film_scaffold, generate_image,
-    glob, grep, lsp, physics_intent_tool, preview_film, project_context, question, read,
+    apply_patch, bash, codemode, edit, film_audio, generate_image,
+    glob, grep, lsp, physics_intent_tool, project_context, question, read,
     reference_management, reference_search, render, rig_studio, sfx, snapshot,
-    storyboard, tasks, todo, universal_motion_tool, visual_search, voicebox, webfetch, websearch,
+    tasks, todo, universal_motion_tool, visual_search, voicebox, webfetch, websearch,
     write,
 };
 
@@ -64,11 +64,8 @@ pub fn should_attach_document_tools(prompt_text: &str, _history: &[Value]) -> bo
 pub fn build_tool_definitions() -> Vec<Value> {
     let mut tools = vec![
         film_audio::film_audio_tool_definition(),
-        film_scaffold::film_scaffold_tool_definition(),
         project_context::get_project_context_tool_definition(),
-        storyboard::produce_video_tool_definition(),
         render::render_video_tool_definition(),
-        preview_film::capture_film_preview_tool_definition(),
         rig_studio::rig_studio_tool_definition(),
         universal_motion_tool::universal_motion_tool_definition(),
         physics_intent_tool::physics_intent_tool_definition(),

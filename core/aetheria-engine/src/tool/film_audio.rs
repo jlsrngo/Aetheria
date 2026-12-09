@@ -5,6 +5,7 @@
 //! durations (`max(minScene, wavDuration + buffer)`), enforces zero audio-scene overlap/truncation,
 //! and updates `film.json` (+ managed `index.html`).
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -16,8 +17,52 @@ use crate::film::project_registry::{
     create_studio_project, resolve_active_project_or_film_root, PROJECTS_DIR_NAME,
 };
 
-use super::film_scaffold::{render_managed_index_html, FilmManifestJson, FilmManifestScene};
 use super::path_guard::resolve_isolated_path;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilmManifestJson {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub manage_index_html: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_mode: Option<String>,
+    pub title: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub background: String,
+    #[serde(default)]
+    pub use_three: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_mix: Option<Value>,
+    pub scenes: Vec<FilmManifestScene>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilmManifestScene {
+    pub id: String,
+    pub title: String,
+    pub script: String,
+    pub start: f64,
+    pub duration: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bgm: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sfx: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
+    pub accent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition_from_prev: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition_bridge: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_track: Option<Value>,
+}
 
 pub const DEFAULT_AUDIO_BUFFER_SEC: f64 = 0.6;
 pub const DEFAULT_MIN_SCENE_SEC: f64 = 0.0;
@@ -242,53 +287,6 @@ fn resolve_film_asset(film_dir: &Path, rel: &str) -> Option<PathBuf> {
         return Some(cand);
     }
     None
-}
-
-/// Resolves authoritative final WAV duration from `.words.json["duration"]` and/or the `.wav` file itself.
-/// Never computes duration from `words[-1].end`.
-pub(crate) fn resolve_final_audio_duration(
-    film_dir: &Path,
-    words_rel: Option<&str>,
-    audio_rel: Option<&str>,
-) -> Result<f64, String> {
-    let wav_path = audio_rel
-        .and_then(|r| resolve_film_asset(film_dir, r))
-        .or_else(|| {
-            words_rel
-                .and_then(|r| resolve_film_asset(film_dir, r))
-                .and_then(|wp| {
-                    let s = wp.to_string_lossy();
-                    s.strip_suffix(".words.json")
-                        .map(|base| PathBuf::from(format!("{}.wav", base)))
-                        .filter(|p| p.is_file())
-                })
-        });
-    let words_path = words_rel
-        .and_then(|r| resolve_film_asset(film_dir, r))
-        .or_else(|| {
-            wav_path
-                .as_ref()
-                .map(|p| p.with_extension("words.json"))
-                .filter(|p| p.is_file())
-        });
-
-    if let Some(ref wp) = wav_path {
-        let wav_dur = read_wav_duration_secs(wp)?;
-        if let Some(wjson_dur) = words_path.as_deref().and_then(read_words_duration_secs) {
-            return Ok(wav_dur.max(wjson_dur));
-        }
-        return Ok(wav_dur);
-    }
-    if let Some(ref wjp) = words_path {
-        if let Some(wjson_dur) = read_words_duration_secs(wjp) {
-            return Ok(wjson_dur);
-        }
-        return Err(format!(
-            "Word timing file '{}' has no valid numeric 'duration' field and matching WAV is missing.",
-            wjp.display()
-        ));
-    }
-    Err("No existing WAV audio or .words.json file found to derive duration.".to_string())
 }
 
 /// Enforces that no scene's duration is shorter than its final WAV audio (preventing export overlap)
@@ -1239,22 +1237,10 @@ pub async fn execute_film_audio(session_id: &str, workspace_dir: &str, arguments
             scenes: Vec::new(),
         })
     } else {
-        let is_standalone_existing_html = index_path.is_file()
-            && std::fs::read_to_string(&index_path)
-                .ok()
-                .is_some_and(|html| {
-                    !super::film_feedback::extract_local_script_srcs(&html)
-                        .iter()
-                        .any(|s| s.to_ascii_lowercase().contains("scene"))
-                });
         FilmManifestJson {
             schema_version: 1,
-            manage_index_html: !is_standalone_existing_html,
-            stage_mode: if is_standalone_existing_html {
-                Some("hybrid".to_string())
-            } else {
-                None
-            },
+            manage_index_html: false,
+            stage_mode: None,
             title: "Motion Film".to_string(),
             width: default_w,
             height: default_h,
@@ -1338,19 +1324,7 @@ pub async fn execute_film_audio(session_id: &str, workspace_dir: &str, arguments
         }),
     );
 
-    if manifest.manage_index_html && index_path.is_file() {
-        let html = render_managed_index_html(&manifest, false);
-        if std::fs::write(&index_path, html).is_ok() {
-            emit_event(
-                workspace_dir,
-                "file.edited",
-                json!({
-                    "file": if film_root_rel.is_empty() { "index.html".to_string() } else { format!("{}/index.html", film_root_rel) },
-                    "sessionID": session_id
-                }),
-            );
-        }
-    }
+    let _ = index_path;
 
     json!({
         "ok": true,
@@ -1359,7 +1333,7 @@ pub async fn execute_film_audio(session_id: &str, workspace_dir: &str, arguments
         "totalDuration": round3(acc_start),
         "warnings": warnings,
         "output": format!(
-            "Synthesized audio for {} scene(s) and updated film.json (totalDuration={:.3}s). Next call film_scaffold (duration may be omitted) or write scene scripts.",
+            "Synthesized audio for {} scene(s) and updated film.json (totalDuration={:.3}s). Pass the generated audio tracks to native 3D `render_video`.",
             generated_summaries.len(),
             acc_start
         )

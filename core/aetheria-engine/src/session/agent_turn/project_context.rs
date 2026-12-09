@@ -6,7 +6,6 @@ use crate::paths::{contains_path, now_ms};
 use crate::film::film_inspector::inspect_workspace_film;
 use crate::film::motion::resolve_active_html_film_path;
 use crate::film::project_registry::{list_studio_projects, resolve_active_film_root};
-use crate::tool::film_state::collect_film_scene_progress;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -652,54 +651,25 @@ pub fn build_project_context(workspace_dir: &str) -> ProjectContextSnapshot {
         None
     };
 
-    let progress = collect_film_scene_progress(&active_film_dir);
     let html_path = resolve_active_html_film_path(active_film_dir.to_str());
     let meta = html_path.as_deref().map(inspect_workspace_film);
-
-    if html_path.is_none() && film_json_path.is_file() {
-        diagnostics.push(ContextDiagnostic {
-            code: "missingHtmlStage".to_string(),
-            severity: "warning".to_string(),
-            message: "film.json found but index.html is missing in the active film folder."
-                .to_string(),
-            source: Some(active_film_rel.clone()),
-        });
-    }
 
     let mut scenes = Vec::new();
     if let Some(ref fm) = meta {
         for s in &fm.scenes {
-            let status = progress
-                .as_ref()
-                .and_then(|p| p.scenes.iter().find(|pe| pe.id == s.id))
-                .map(|pe| pe.status.as_str().to_string())
-                .unwrap_or_else(|| "unknown".to_string());
-            let script = progress
-                .as_ref()
-                .and_then(|p| p.scenes.iter().find(|pe| pe.id == s.id))
-                .map(|pe| pe.script.clone())
-                .unwrap_or_default();
-            if status == "missing" {
-                diagnostics.push(ContextDiagnostic {
-                    code: "missingAsset".to_string(),
-                    severity: "warning".to_string(),
-                    message: format!("Scene '{}' script '{}' is missing on disk.", s.id, script),
-                    source: Some(script.clone()),
-                });
-            }
             evidence.push(ContextEvidence {
                 fact: format!("scene.{}.status", s.id),
-                source: "index.html+film_state".to_string(),
+                source: "film_inspector".to_string(),
                 object_id: Some(s.id.clone()),
-                value: json!({ "status": status, "duration": s.duration }),
+                value: json!({ "status": "present", "duration": s.duration }),
                 confidence: EvidenceConfidence::Verified,
                 revision,
             });
             scenes.push(SceneContext {
                 id: s.id.clone(),
                 title: s.title.clone(),
-                script,
-                status,
+                script: String::new(),
+                status: "present".to_string(),
                 start_sec: s.start,
                 duration_sec: s.duration,
                 start_frame: s.start_frame,
@@ -713,39 +683,6 @@ pub fn build_project_context(workspace_dir: &str) -> ProjectContextSnapshot {
                 severity: issue.severity.clone(),
                 message: issue.message.clone(),
                 source: Some("index.html".to_string()),
-            });
-        }
-    } else if let Some(ref prog) = progress {
-        for pe in &prog.scenes {
-            if pe.status.as_str() == "missing" {
-                diagnostics.push(ContextDiagnostic {
-                    code: "missingAsset".to_string(),
-                    severity: "warning".to_string(),
-                    message: format!(
-                        "Scene '{}' script '{}' is missing on disk.",
-                        pe.id, pe.script
-                    ),
-                    source: Some(pe.script.clone()),
-                });
-            }
-            evidence.push(ContextEvidence {
-                fact: format!("scene.{}.status", pe.id),
-                source: "film.json".to_string(),
-                object_id: Some(pe.id.clone()),
-                value: json!(pe.status.as_str()),
-                confidence: EvidenceConfidence::Verified,
-                revision,
-            });
-            scenes.push(SceneContext {
-                id: pe.id.clone(),
-                title: pe.id.clone(),
-                script: pe.script.clone(),
-                status: pe.status.as_str().to_string(),
-                start_sec: 0.0,
-                duration_sec: 0.0,
-                start_frame: 0,
-                duration_frames: 0,
-                has_audio: false,
             });
         }
     } else if let Some(arr) = film_json_val

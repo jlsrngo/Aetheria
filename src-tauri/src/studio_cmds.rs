@@ -1,6 +1,6 @@
-//! Local pure-Rust HTML Motion Film rendering Tauri command.
+//! Local pure-Rust Native 3D Video rendering Tauri command (`UnifiedScene` -> `wgpu`/`jolteon-cpu` -> FFmpeg MP4/AAC).
 
-/// Invokes the pure-Rust local HTML Motion Engine (Headless Chrome/Edge CDP + FFmpeg) to export MP4.
+/// Renders a registered 3D `UnifiedScene` directly to MP4 via `aetheria-render` / `jolteon-cpu` + FFmpeg.
 #[tauri::command]
 pub async fn render_nexus_video(
     props_json: Option<String>,
@@ -10,6 +10,17 @@ pub async fn render_nexus_video(
         .as_deref()
         .and_then(|raw| serde_json::from_str(raw).ok())
         .unwrap_or_else(|| serde_json::json!({}));
+
+    let scene_id = parsed_props
+        .get("sceneId")
+        .or_else(|| parsed_props.get("scene_id"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "Legacy 2D HTML/Chrome-CDP video render is retired. Pass `sceneId` (from UnifiedScene) in `props_json` to render native 3D MP4.".to_string()
+        })?
+        .to_string();
 
     let workspace_dir = parsed_props
         .get("workspaceDir")
@@ -28,34 +39,66 @@ pub async fn render_nexus_video(
         &effective_ws,
         output_path.as_deref(),
     )?;
+    let rel_out = resolved_output
+        .strip_prefix(&effective_ws)
+        .unwrap_or(&resolved_output)
+        .to_string_lossy()
+        .replace('\\', "/");
 
-    let codec = parsed_props
-        .get("codec")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("h264")
-        .to_string();
-
-    let params = aetheria_engine::film::html_renderer::HtmlRenderParams {
+    let req = aetheria_engine::studio::unified_scene_bridge::UnifiedRenderVideoRequest {
+        scene_id,
+        output_path: rel_out,
         workspace_dir,
-        output_path: resolved_output.clone(),
-        codec,
-        frame_range: None,
+        width: parsed_props
+            .get("width")
+            .and_then(serde_json::Value::as_u64)
+            .map(|v| v as u32),
+        height: parsed_props
+            .get("height")
+            .and_then(serde_json::Value::as_u64)
+            .map(|v| v as u32),
+        fps: parsed_props
+            .get("fps")
+            .and_then(serde_json::Value::as_u64)
+            .map(|v| v as u32),
+        duration_s: parsed_props
+            .get("durationSec")
+            .or_else(|| parsed_props.get("duration"))
+            .and_then(serde_json::Value::as_f64)
+            .map(|v| v as f32),
+        backend: parsed_props
+            .get("backend")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        path_traced: false,
+        spp: None,
+        camera_orbit_deg: parsed_props
+            .get("cameraOrbitDeg")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(25.0) as f32,
+        camera_end_orbit_deg: parsed_props
+            .get("cameraEndOrbitDeg")
+            .and_then(serde_json::Value::as_f64)
+            .map(|v| v as f32),
+        camera_pitch_deg: None,
+        camera_distance: None,
+        camera_pan: None,
+        audio_tracks: Vec::new(),
     };
 
-    let done = aetheria_engine::film::html_renderer::render_active_html_film(
-        params,
-        |_, _| {},
-        |_, _, _| {},
-    )
-    .await?;
+    let done = tokio::task::spawn_blocking(move || {
+        aetheria_engine::studio::unified_scene_bridge::render_registered_scene_video_sync(req)
+    })
+    .await
+    .map_err(|e| format!("3D MP4 render task panicked: {}", e))?
+    .map_err(|(_status, msg)| msg)?;
 
-    let final_path = done.output_path.to_string_lossy().to_string();
     Ok(serde_json::json!({
         "success": true,
         "stdout": format!(
             "Rendered {} frames ({}x{} @ {}fps) to {}",
-            done.total_frames, done.width, done.height, done.fps, final_path
+            done.frame_count, done.width, done.height, done.fps, done.output_path
         ),
-        "outputPath": final_path
+        "outputPath": done.output_path
     }))
 }

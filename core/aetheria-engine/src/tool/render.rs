@@ -1,5 +1,7 @@
-//! Trigger Render Tool for Nexus AI Agent (Pure-Rust CDP + FFmpeg HTML Exporter).
-//! Exports the active project folder's `index.html` + `script/*.js` + `audio/*` to MP4 without Node.js or Remotion.
+//! Native 3D Video Render Tool for Nexus AI Agent (`UnifiedScene` -> `wgpu`/`jolteon-cpu` -> FFmpeg MP4/AAC).
+//!
+//! Renders a registered 3D `UnifiedScene` directly into an H.264/AAC `.mp4` on disk inside the
+//! active workspace (zero Chrome/Edge CDP, zero HTML/JS).
 
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -8,30 +10,49 @@ pub use super::render_command::{
     optimal_render_concurrency, resolve_render_output_path, RenderOptions, DEFAULT_COMPOSITION,
 };
 use crate::session::message::emit_event;
-use crate::film::html_renderer::{render_active_html_film, HtmlRenderParams};
+use crate::studio::unified_scene_bridge::{
+    render_registered_scene_video_sync, UnifiedAudioTrackInput, UnifiedRenderVideoRequest,
+};
 
 pub fn render_video_tool_definition() -> Value {
     json!({
         "type": "function",
         "function": {
             "name": "render_video",
-            "description": "Exports the active project folder's HTML5+JS Motion Film (`index.html` + `script/*.js`) into a native MP4 file on disk using local headless Chrome/Edge CDP + FFmpeg ($0 local compute, zero Node.js/Remotion). ONLY call this tool if the user explicitly demands exporting to MP4 (e.g. 'render sekarang ke mp4', 'ekspor mp4').",
+            "description": "Renders a registered 3D UnifiedScene directly into a native H.264/AAC MP4 file on disk via wgpu/jolteon-cpu + FFmpeg (zero Chrome/Edge CDP, zero HTML/JS). ONLY call this tool when the user explicitly requests exporting a video to MP4.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "composition_id": {
+                    "scene_id": {
                         "type": "string",
-                        "description": "Optional composition or film label. Defaults to 'HtmlMotionFilm'."
+                        "description": "Registered UnifiedScene ID (from `rig_studio` / `POST /api/studio/unified/build`)."
                     },
                     "output_path": {
                         "type": "string",
-                        "description": "Optional destination MP4 path, resolved against the active project folder (e.g. 'output/video.mp4')."
+                        "description": "Optional destination MP4 path, resolved against the active workspace (e.g. 'output/video.mp4')."
                     },
-                    "codec": {
-                        "type": "string",
-                        "description": "Optional video codec ('h264', 'h265', 'vp9', 'prores'). Defaults to 'h264'."
+                    "width": { "type": "integer", "description": "Output video width in pixels (default 1280)." },
+                    "height": { "type": "integer", "description": "Output video height in pixels (default 720)." },
+                    "fps": { "type": "integer", "description": "Frames per second (default 30)." },
+                    "duration": { "type": "number", "description": "Duration in seconds (defaults to scene motion duration)." },
+                    "backend": { "type": "string", "description": "Render backend ('wgpu' or 'jolteon', default 'wgpu')." },
+                    "camera_orbit_deg": { "type": "number", "description": "Start camera orbit angle in degrees (default 25)." },
+                    "camera_end_orbit_deg": { "type": "number", "description": "Optional end camera orbit angle in degrees for smooth camera pan." },
+                    "audio_tracks": {
+                        "type": "array",
+                        "description": "Optional workspace-relative audio tracks (VO/BGM/SFX) muxed via FFmpeg AAC.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "path": { "type": "string" },
+                                "start_sec": { "type": "number" },
+                                "volume": { "type": "number" }
+                            },
+                            "required": ["path"]
+                        }
                     }
-                }
+                },
+                "required": ["scene_id"]
             }
         }
     })
@@ -44,11 +65,19 @@ pub async fn execute_render_video_with_progress(
     workspace_dir: &str,
     arguments: &Value,
 ) -> Value {
-    let composition_id = arguments["composition_id"]
-        .as_str()
+    let scene_id = arguments
+        .get("scene_id")
+        .or_else(|| arguments.get("sceneId"))
+        .or_else(|| arguments.get("composition_id"))
+        .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .unwrap_or(DEFAULT_COMPOSITION);
+        .filter(|id| !id.is_empty());
+
+    let Some(scene_id) = scene_id else {
+        return json!({
+            "error": "[CHECK] 'scene_id' (from a built UnifiedScene) is required for native 3D render_video."
+        });
+    };
 
     let effective_ws = if workspace_dir.trim().is_empty() {
         crate::desktop::get_active_workspace_root()
@@ -58,102 +87,141 @@ pub async fn execute_render_video_with_progress(
     } else {
         PathBuf::from(workspace_dir)
     };
+    let effective_ws_str = effective_ws.to_string_lossy().to_string();
 
-    let output_path =
-        match resolve_render_output_path(&effective_ws, arguments["output_path"].as_str()) {
-            Ok(p) => p,
-            Err(err) => {
-                return json!({
-                    "error": err
-                });
-            }
-        };
-    let codec = arguments
-        .get("codec")
+    let raw_out = arguments
+        .get("output_path")
+        .or_else(|| arguments.get("outputPath"))
+        .and_then(Value::as_str);
+    let abs_out = match resolve_render_output_path(&effective_ws, raw_out) {
+        Ok(p) => p,
+        Err(err) => return json!({ "error": err }),
+    };
+    let rel_out = abs_out
+        .strip_prefix(&effective_ws)
+        .unwrap_or(&abs_out)
+        .to_string_lossy()
+        .replace('\\', "/");
+
+    let width = arguments.get("width").and_then(Value::as_u64).map(|v| v as u32);
+    let height = arguments.get("height").and_then(Value::as_u64).map(|v| v as u32);
+    let fps = arguments.get("fps").and_then(Value::as_u64).map(|v| v as u32);
+    let duration_s = arguments
+        .get("duration")
+        .or_else(|| arguments.get("durationSec"))
+        .and_then(Value::as_f64)
+        .map(|v| v as f32);
+    let backend = arguments
+        .get("backend")
         .and_then(Value::as_str)
-        .unwrap_or("h264")
-        .to_string();
+        .map(str::to_string);
+    let orbit_deg = arguments
+        .get("camera_orbit_deg")
+        .or_else(|| arguments.get("cameraOrbitDeg"))
+        .and_then(Value::as_f64)
+        .unwrap_or(25.0) as f32;
+    let end_orbit_deg = arguments
+        .get("camera_end_orbit_deg")
+        .or_else(|| arguments.get("cameraEndOrbitDeg"))
+        .and_then(Value::as_f64)
+        .map(|v| v as f32);
 
-    let params = HtmlRenderParams {
-        workspace_dir: Some(effective_ws.to_string_lossy().to_string()),
-        output_path: output_path.clone(),
-        codec,
-        frame_range: None,
+    let mut audio_tracks = Vec::new();
+    if let Some(arr) = arguments
+        .get("audio_tracks")
+        .or_else(|| arguments.get("audioTracks"))
+        .and_then(Value::as_array)
+    {
+        for item in arr {
+            let Some(rel) = item.get("path").and_then(Value::as_str) else {
+                continue;
+            };
+            audio_tracks.push(UnifiedAudioTrackInput {
+                path: rel.to_string(),
+                start_s: item
+                    .get("start_sec")
+                    .or_else(|| item.get("startSec"))
+                    .or_else(|| item.get("startS"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0) as f32,
+                volume: item.get("volume").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+            });
+        }
+    }
+
+    emit_event(
+        workspace_dir,
+        "session.next.tool.progress",
+        json!({
+            "sessionID": session_id,
+            "messageID": assistant_msg_id,
+            "id": call_id,
+            "callID": call_id,
+            "tool": "render_video",
+            "name": "render_video",
+            "preview": format!("Rendering 3D scene '{}' ({}x{} @ {}fps)...", scene_id, width.unwrap_or(1280), height.unwrap_or(720), fps.unwrap_or(30)),
+            "percent": 10
+        }),
+    );
+
+    let req = UnifiedRenderVideoRequest {
+        scene_id: scene_id.to_string(),
+        output_path: rel_out,
+        workspace_dir: Some(effective_ws_str),
+        width,
+        height,
+        fps,
+        duration_s,
+        backend,
+        path_traced: false,
+        spp: None,
+        camera_orbit_deg: orbit_deg,
+        camera_end_orbit_deg: end_orbit_deg,
+        camera_pitch_deg: None,
+        camera_distance: None,
+        camera_pan: None,
+        audio_tracks,
     };
 
-    let mut last_emitted_percent: i64 = -1;
-    let ws_emit = workspace_dir.to_string();
-    let sess_emit = session_id.to_string();
-    let msg_emit = assistant_msg_id.to_string();
-    let call_emit = call_id.to_string();
-    let comp_name = composition_id.to_string();
+    let res = tokio::task::spawn_blocking(move || render_registered_scene_video_sync(req)).await;
 
-    let result = render_active_html_film(
-        params,
-        |_total, msg| {
+    match res {
+        Ok(Ok(done)) => {
             emit_event(
-                &ws_emit,
+                workspace_dir,
                 "session.next.tool.progress",
                 json!({
-                    "sessionID": sess_emit,
-                    "messageID": msg_emit,
-                    "id": call_emit,
-                    "callID": call_emit,
+                    "sessionID": session_id,
+                    "messageID": assistant_msg_id,
+                    "id": call_id,
+                    "callID": call_id,
                     "tool": "render_video",
                     "name": "render_video",
-                    "preview": msg,
-                    "percent": 0
+                    "preview": format!("Rendered 3D scene '{}' ({} frames)", scene_id, done.frame_count),
+                    "percent": 100,
+                    "renderedFrames": done.frame_count,
+                    "totalFrames": done.frame_count
                 }),
-            );
-        },
-        |rendered, total, percent| {
-            let pct = percent as i64;
-            if pct != last_emitted_percent {
-                last_emitted_percent = pct;
-                let preview = format!(
-                    "Rendering {} • {}% ({}/{})",
-                    comp_name, pct, rendered, total
-                );
-                emit_event(
-                    &ws_emit,
-                    "session.next.tool.progress",
-                    json!({
-                        "sessionID": sess_emit,
-                        "messageID": msg_emit,
-                        "id": call_emit,
-                        "callID": call_emit,
-                        "tool": "render_video",
-                        "name": "render_video",
-                        "preview": preview,
-                        "percent": pct,
-                        "renderedFrames": rendered,
-                        "totalFrames": total
-                    }),
-                );
-            }
-        },
-    )
-    .await;
-
-    match result {
-        Ok(done) => {
-            let final_output = done.output_path.to_string_lossy().to_string();
-            crate::film::compositions::register_rendered_composition(
-                composition_id,
-                Some(&final_output),
             );
             json!({
                 "success": true,
-                "message": "Video exported to MP4 successfully via native Chrome/Edge CDP + FFmpeg.",
-                "compositionId": composition_id,
-                "outputPath": final_output,
-                "totalFrames": done.total_frames,
-                "fps": done.fps
+                "message": "3D UnifiedScene rendered to MP4 successfully via native wgpu/jolteon + FFmpeg.",
+                "sceneId": scene_id,
+                "outputPath": done.output_path,
+                "totalFrames": done.frame_count,
+                "fps": done.fps,
+                "width": done.width,
+                "height": done.height,
+                "durationSec": done.duration_s,
+                "backend": done.backend,
+                "encoder": done.encoder,
+                "audioTracksMuxed": done.audio_tracks_muxed,
+                "fileBytes": done.file_bytes,
+                "renderMs": done.render_ms
             })
         }
-        Err(err) => json!({
-            "error": format!("HTML MP4 render failed: {}", err)
-        }),
+        Ok(Err((_status, msg))) => json!({ "error": format!("3D MP4 render failed: {}", msg) }),
+        Err(join_err) => json!({ "error": format!("3D MP4 render task panicked: {}", join_err) }),
     }
 }
 

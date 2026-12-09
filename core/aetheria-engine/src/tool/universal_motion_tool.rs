@@ -131,7 +131,7 @@ fn edit_effect_stack(mut doc: Value, arguments: &Value) -> Value {
     }
 }
 
-pub fn execute_universal_motion(workspace_dir: &str, arguments: &Value) -> Value {
+pub fn execute_universal_motion(_workspace_dir: &str, arguments: &Value) -> Value {
     let action = arguments
         .get("action")
         .and_then(Value::as_str)
@@ -174,35 +174,19 @@ pub fn execute_universal_motion(workspace_dir: &str, arguments: &Value) -> Value
             .get("compile")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        return if should_compile {
-            let project = arguments.get("project").and_then(Value::as_str);
-            let width = arguments
-                .get("width")
-                .and_then(Value::as_u64)
-                .unwrap_or(1080) as u32;
-            let height = arguments
-                .get("height")
-                .and_then(Value::as_u64)
-                .unwrap_or(1920) as u32;
-            match crate::engine::motion_orchestrator::orchestrate_and_compile_to_workspace(
-                workspace_dir,
-                project,
-                req,
-                width,
-                height,
-            ) {
-                Ok((orchestrated, compiled)) => json!({
-                    "success": true,
-                    "orchestrated": orchestrated,
-                    "compiled": compiled,
-                }),
-                Err(e) => json!({ "success": false, "error": e }),
+        return match crate::engine::motion_orchestrator::orchestrate_motion(req) {
+            Ok(orchestrated) => {
+                if should_compile {
+                    json!({
+                        "success": true,
+                        "orchestrated": orchestrated,
+                        "note": "Legacy 2D HTML compilation is retired; attach `orchestrated.doc` to a 3D UnifiedScene via `rig_studio` and render with `render_video`."
+                    })
+                } else {
+                    json!({ "success": true, "orchestrated": orchestrated })
+                }
             }
-        } else {
-            match crate::engine::motion_orchestrator::orchestrate_motion(req) {
-                Ok(orchestrated) => json!({ "success": true, "orchestrated": orchestrated }),
-                Err(e) => json!({ "success": false, "error": e }),
-            }
+            Err(e) => json!({ "success": false, "error": e }),
         };
     }
 
@@ -219,45 +203,28 @@ pub fn execute_universal_motion(workspace_dir: &str, arguments: &Value) -> Value
                 "schemaVersion": doc.schema_version,
                 "duration": doc.duration,
                 "fps": doc.fps,
-                "domains": crate::film::universal_interpreter::domain_summary(&doc),
+                "domains": crate::engine::motion_orchestrator::domain_summary(&doc),
             }),
             Err(e) => json!({ "success": false, "error": e }),
         },
         "evaluate" => {
             let t = arguments.get("t").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-            match crate::film::universal_interpreter::evaluate_universal_motion_json(doc_val, t) {
+            match crate::engine::motion_orchestrator::evaluate_universal_motion_json(doc_val, t) {
                 Ok((doc, snapshot)) => json!({
                     "success": true,
-                    "domains": crate::film::universal_interpreter::domain_summary(&doc),
+                    "domains": crate::engine::motion_orchestrator::domain_summary(&doc),
                     "snapshot": snapshot,
                 }),
                 Err(e) => json!({ "success": false, "error": e }),
             }
         }
-        "compile" => {
-            let project = arguments.get("project").and_then(Value::as_str);
-            let width = arguments
-                .get("width")
-                .and_then(Value::as_u64)
-                .unwrap_or(1080) as u32;
-            let height = arguments
-                .get("height")
-                .and_then(Value::as_u64)
-                .unwrap_or(1920) as u32;
-            match crate::film::universal_interpreter::compile_universal_motion_to_workspace(
-                workspace_dir,
-                project,
-                doc_val,
-                width,
-                height,
-            ) {
-                Ok(compiled) => json!({ "success": true, "compiled": compiled }),
-                Err(e) => json!({ "success": false, "error": e }),
-            }
-        }
+        "compile" => json!({
+            "success": false,
+            "error": "[CHECK] Legacy 2D HTML compilation (`universal_motion` action='compile') is retired. Apply Universal Motion JSON directly to a 3D UnifiedScene via `rig_studio` and render with `render_video`."
+        }),
         other => json!({
             "success": false,
-            "error": format!("[CHECK] invalid universal_motion action '{}' (use validate|evaluate|compile|edit_effects|discover_capabilities|orchestrate)", other)
+            "error": format!("[CHECK] invalid universal_motion action '{}' (use validate|evaluate|edit_effects|discover_capabilities|orchestrate)", other)
         }),
     }
 }

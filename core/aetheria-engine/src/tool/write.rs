@@ -196,7 +196,6 @@ pub fn execute_write(session_id: &str, workspace_dir: &str, arguments: &Value) -
                     if let Some(fr) = film_root_rel {
                         res["filmRoot"] = json!(fr);
                     }
-                    super::film_feedback::attach_post_write_feedback(&mut res, workspace_dir, &p);
                     res
                 }
                 Err(e) => json!({ "ok": false, "error": format!("Write error: {}", e) }),

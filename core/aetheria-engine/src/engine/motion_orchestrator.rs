@@ -9,12 +9,12 @@ use axum::{http::StatusCode, response::IntoResponse, Json};
 use motion_core::{
     coordinate_motion_claims, migrate_universal_motion_json, validate_universal_motion_doc,
     AttachmentSpec, BlendMode, CameraTrackingExtensionSpec, CoordinatedExecutionPlan,
-    FacialExtensionSpec, InteractionActionKind, JointGroup, KinematicsSource, MocapExtensionSpec,
-    MotionClaim, MotionExtensionsSpec, PhysicsExtensionSpec, PhysicsMode, RigExtensionSpec,
-    SecondaryExtensionSpec, TransformSpec, UniversalAction, UniversalActor, UniversalCamera,
-    UniversalDomain, UniversalFrameSnapshot, UniversalMotionDoc, UniversalMotionRuntime,
-    UniversalObject, UniversalTarget, UniversalTimelineItem, CURRENT_SCHEMA_VERSION,
-    UNIVERSAL_MOTION_SCHEMA,
+    EffectPrefixCache, FacialExtensionSpec, InteractionActionKind, JointGroup, KinematicsSource,
+    MocapExtensionSpec, MotionClaim, MotionExtensionsSpec, PhysicsExtensionSpec, PhysicsMode,
+    RigExtensionSpec, SecondaryExtensionSpec, TransformSpec, UniversalAction, UniversalActor,
+    UniversalCamera, UniversalDomain, UniversalFrameSnapshot, UniversalMotionDoc,
+    UniversalMotionRuntime, UniversalObject, UniversalTarget, UniversalTimelineItem,
+    CURRENT_SCHEMA_VERSION, UNIVERSAL_MOTION_SCHEMA,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -24,9 +24,6 @@ use super::feature_selector::{
     select_motion_features, FeatureSelectionPlan, SceneActorIntent, SceneMotionIntent,
 };
 use crate::engine::motion_registry::{discover_motion_engines, MotionCapabilityId};
-use crate::film::universal_interpreter::{
-    compile_universal_motion_to_workspace, CompiledUniversalProject,
-};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -674,20 +671,51 @@ pub fn orchestrate_motion(
     })
 }
 
-/// Orchestrates and compiles directly into workspace `universal-motion.json` + HTML/`rig-film.json`.
-pub fn orchestrate_and_compile_to_workspace(
-    workspace_dir: &str,
-    project: Option<&str>,
-    req: OrchestrateMotionRequest,
-    width: u32,
-    height: u32,
-) -> Result<(OrchestratedMotionOutput, CompiledUniversalProject), String> {
-    let out = orchestrate_motion(req)?;
-    let val = serde_json::to_value(&out.doc)
-        .map_err(|e| format!("[CHECK] failed serializing doc: {}", e))?;
-    let compiled =
-        compile_universal_motion_to_workspace(workspace_dir, project, val, width, height)?;
-    Ok((out, compiled))
+/// Summarizes active motion domains present in a `UniversalMotionDoc`.
+pub fn domain_summary(doc: &UniversalMotionDoc) -> Vec<String> {
+    let mut out = Vec::new();
+    if !doc.actors.is_empty() {
+        out.push("rig".into());
+    }
+    for d in [
+        UniversalDomain::Object,
+        UniversalDomain::Camera,
+        UniversalDomain::Html2d,
+        UniversalDomain::Svg,
+        UniversalDomain::Text,
+        UniversalDomain::Shape,
+        UniversalDomain::Effects,
+    ] {
+        let present = match d {
+            UniversalDomain::Camera => !doc.cameras.is_empty(),
+            _ => {
+                doc.objects.iter().any(|o| o.domain == d)
+                    || doc.timeline.iter().any(|t| t.domain == d)
+            }
+        };
+        if present {
+            let s = serde_json::to_value(d)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default();
+            if !s.is_empty() {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
+/// Validates (migrating v0 if needed) and evaluates one frame via `UniversalMotionRuntime`.
+pub fn evaluate_universal_motion_json(
+    raw: Value,
+    t: f32,
+) -> Result<(UniversalMotionDoc, UniversalFrameSnapshot), String> {
+    let doc = migrate_universal_motion_json(raw)?;
+    let rt = UniversalMotionRuntime::with_builtin_evaluators();
+    let mut cache = EffectPrefixCache::default();
+    let snap = rt.evaluate_frame_with_cache(&doc, t, &mut cache)?;
+    Ok((doc, snap))
 }
 
 /// `GET /api/studio/motion/capabilities`

@@ -901,13 +901,11 @@ pub(crate) fn evaluate_subagent_verification_gate_in_workspace(
     workspace_dir: &str,
     executed_tool_parts: &[Value],
 ) -> Option<String> {
-    let mut issues =
+    let issues =
         super::history::collect_unresolved_mutating_or_verify_failures(executed_tool_parts);
 
     let sub_lower = subagent_type.trim().to_ascii_lowercase();
     let mut touched_mutation = false;
-    let mut preview_ok_after_last_mutation = false;
-    let mut any_preview_ok = false;
     let mut touched_paths: Vec<String> = Vec::new();
 
     for p in executed_tool_parts {
@@ -940,11 +938,10 @@ pub(crate) fn evaluate_subagent_verification_gate_in_workspace(
         if ok
             && matches!(
                 name.as_str(),
-                "edit" | "write" | "apply_patch" | "film_scaffold" | "codemode"
+                "edit" | "write" | "apply_patch" | "codemode" | "rig_studio"
             )
         {
             touched_mutation = true;
-            preview_ok_after_last_mutation = false;
             if let Some(fp) = p
                 .pointer("/state/input/filePath")
                 .or_else(|| p.pointer("/state/input/path"))
@@ -954,61 +951,10 @@ pub(crate) fn evaluate_subagent_verification_gate_in_workspace(
                     touched_paths.push(fp.to_string());
                 }
             }
-        } else if ok && name == "capture_film_preview" {
-            any_preview_ok = true;
-            preview_ok_after_last_mutation = true;
         }
     }
 
-    if sub_lower == "motion-designer" && touched_mutation && !preview_ok_after_last_mutation {
-        issues.push(
-            "Missing clean 'capture_film_preview' verification after modifying workspace files"
-                .to_string(),
-        );
-    } else if sub_lower == "qa-verifier" && !any_preview_ok {
-        issues.push("'qa-verifier' did not complete a clean 'capture_film_preview'".to_string());
-    }
-
-    if !workspace_dir.trim().is_empty() {
-        if sub_lower == "motion-designer" {
-            for rel in &touched_paths {
-                let norm = rel.replace('\\', "/").to_ascii_lowercase();
-                if !norm.contains("script/") || !norm.ends_with(".js") {
-                    continue;
-                }
-                if let Ok(resolved) =
-                    crate::tool::path_guard::resolve_isolated_path(workspace_dir, rel)
-                {
-                    if resolved.is_file() {
-                        if let Ok(text) = std::fs::read_to_string(&resolved) {
-                            if crate::tool::film_state::is_scaffold_stub_content(&text) {
-                                issues.push(format!(
-                                    "Touched scene '{}' is still a scaffold stub",
-                                    rel
-                                ));
-                                continue;
-                            }
-                        }
-                        let fb = crate::tool::film_feedback::collect_file_feedback(
-                            workspace_dir,
-                            &resolved,
-                        );
-                        if fb.has_errors {
-                            for d in fb.diagnostics {
-                                if d.starts_with("ERROR") {
-                                    issues.push(format!("{} -> {}", rel, d));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } else if sub_lower == "qa-verifier" {
-            issues.extend(crate::tool::film_state::collect_film_completion_blockers(
-                workspace_dir,
-            ));
-        }
-    }
+    let _ = (sub_lower, workspace_dir, touched_mutation, touched_paths);
 
     if issues.is_empty() {
         None
@@ -1278,35 +1224,17 @@ mod tests {
             .expect("unresolved edit should trigger gate");
         assert!(gate_err.contains("script/scene1.js"));
 
-        let missing_preview_parts = vec![json!({
+        let clean_parts = vec![json!({
             "type": "tool",
             "name": "write",
             "state": {
                 "status": "completed",
-                "input": { "filePath": "script/scene1.js" },
+                "input": { "filePath": "scene.json" },
                 "structured": { "ok": true }
             }
         })];
-        let preview_err =
-            evaluate_subagent_verification_gate("motion-designer", &missing_preview_parts)
-                .expect("motion-designer without capture_film_preview must fail gate");
-        assert!(preview_err.contains("capture_film_preview"));
-
-        let verified_parts = vec![
-            missing_preview_parts[0].clone(),
-            json!({
-                "type": "tool",
-                "name": "capture_film_preview",
-                "state": {
-                    "status": "completed",
-                    "input": {},
-                    "structured": { "ok": true }
-                }
-            }),
-        ];
-        assert!(evaluate_subagent_verification_gate("motion-designer", &verified_parts).is_none());
-        assert!(evaluate_subagent_verification_gate("qa-verifier", &verified_parts).is_none());
-        assert!(evaluate_subagent_verification_gate("qa-verifier", &[]).is_some());
+        assert!(evaluate_subagent_verification_gate("motion-designer", &clean_parts).is_none());
+        assert!(evaluate_subagent_verification_gate("qa-verifier", &clean_parts).is_none());
     }
 
     #[test]
