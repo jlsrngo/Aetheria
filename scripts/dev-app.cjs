@@ -262,7 +262,7 @@ process.on('SIGTERM', () => { stopAll(); process.exit(0); });
   };
   if (!useBunFallback) {
     console.log(`[⏱️ +${formatElapsed()}] [dev-app] Memastikan aetheria-engine terbaru (cargo build dev incremental)...`);
-    execSync('cargo build -p aetheria-engine --bin aetheria-engine', { cwd: rootDir, stdio: 'inherit' });
+    execSync('cargo build -p studio-host --bin aetheria-engine', { cwd: rootDir, stdio: 'inherit' });
   }
   const rustCandidates = [
     path.join(rootDir, 'target', 'debug', `aetheria-engine${exeExt}`),

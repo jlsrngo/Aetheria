@@ -271,7 +271,7 @@ async function runPlan(plan) {
       fase2.push(
         (async () => {
           if (plan.buildEngine) {
-            const buildArgs = ["build", "-p", "aetheria-engine", "--bin", "aetheria-engine"];
+            const buildArgs = ["build", "-p", "studio-host", "--bin", "aetheria-engine"];
             const built = await run("cargo", buildArgs, { label: "build-engine" }).then(record);
             if (built.code !== 0) return;
           }

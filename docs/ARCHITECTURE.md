@@ -1,40 +1,39 @@
 # Aetheria — Architecture Contract
 
 **Document type:** Stable architecture contract  
-**Status:** Foundational (aligned with current `main`)  
+**Status:** Foundational (aligned with Unified 11-Unit Architecture)  
 **Change policy:** Changes to ownership boundaries require an explicit architecture decision.
 
 ## 1. Purpose
 
-Aetheria is an **AI-native 3D animation-production engine** built around two tightly integrated pillars:
+Aetheria is an **AI-native 3D animation-production engine** built around declarative LLM contracts outside and a unified, Blender-class incremental engine inside:
 
-1. **Agent / LLM Production Runtime** (`core/aetheria-engine/src/{session,provider,bridge,cred_store,mcp,tool}`): understands user instructions, plans production, generates/edits JSON & Animation IR, invokes production tools, evaluates rendered previews, and iterates.
-2. **Single-Authority 6-Engine 3D Production Pipeline** (`UnifiedScene` + 6 Core Engines + `aetheria-render` + `core/voicebox` + native FFmpeg MP4/AAC export).
+1. **Agent / LLM Production Runtime (`core/llm-runtime`):** understands user instructions, plans production, generates/edits JSON & Animation IR, invokes production tools, evaluates rendered previews, and iterates.
+2. **Unified 3D Scene Core (`core/scene-core`) + Core Domain Engines:** integrates `UnifiedScene` ("DNA"), incremental `SceneDepsgraph`, shared `Arc`-backed `DatablockStore`, `ShotSequencer`, `CompositorStack`, 6 domain kernels, `render-gpu` (`wgpu`), `render-cpu`, `audio`, and native FFmpeg H.264/AAC export.
 
 ## 2. Foundational Principles
 
-1. **Single authority:** Every domain has exactly one authoritative engine/crate responsible for its core data and algorithms.
-2. **No competing engines or silent fallbacks:** Never create an alternative geometry generator, second rig/IK/skinning solver, parallel physics/motion runtime, duplicate material baker, or hardcoded character fallback anywhere in the repo.
-3. **Fix at the owner:** Whenever visual quality, topology, rigging, physics, shading, audio, or render speed needs improvement, **implement the fix or feature directly in the owning core engine** (or sync/patch its upstream crate via `scripts/upstream-manager.mjs`), never as a workaround wrapper outside the owner.
-4. **Intent is not execution:** The Agent/LLM and Studio express intent and JSON/IR contracts (`ConstructionIr`, Forma-Pipe, Rig-Pipe, Universal Motion JSON, Material IR); domain kernels validate and execute them deterministically.
-5. **Explicit contracts & layered isolation:** Semantic planning, CPU domain computation, GPU rendering, audio synthesis, and Studio UI stay strictly separated.
-6. **Workspace isolation:** The engine and IDE stay strictly isolated from user workspaces via `contains_path` and `resolve_isolated_path`.
+1. **Declarative outside, unified inside:** Agent/LLM & Studio continue using compact declarative contracts (`ConstructionIr`, Forma-Pipe, Rig-Pipe, Universal Motion IR, Material IR, `grammar/*.gbnf`), while runtime internals execute as one cohesive scene DNA + incremental Depsgraph.
+2. **Single authority:** Every domain has exactly one authoritative crate responsible for its core data and algorithms.
+3. **No competing engines or silent fallbacks:** Never create an alternative geometry generator, second rig/IK/skinning solver, parallel physics/motion runtime, duplicate material baker, or hardcoded character fallback anywhere in the repo.
+4. **Fix at the owner:** Implement fixes/features directly in the owning core crate and follow [ACCEPTANCE.md](ACCEPTANCE.md) (no new `enhanced/` side-by-side splits).
+5. **Workspace isolation:** The engine and IDE stay strictly isolated from user workspaces via `contains_path` and `resolve_isolated_path`.
 
-## 3. Canonical Subsystem Ownership & Where to Implement Improvements
+## 3. Canonical Subsystem Ownership (`core/` 11-Unit Layout)
 
-| Domain | Authoritative Owner (Implement Updates Here) | Upstream / Sync Path | Strictly Forbidden Elsewhere |
+| Domain | Authoritative Unit (`core/`) | Key Modules & Capabilities | Strictly Forbidden Elsewhere |
 |---|---|---|---|
-| **Semantic Construction Planning** | `core/aetheria-engine/src/engine/construction/{ir,grammar,planner,mod}.rs` | Native Aetheria | Never build mesh vertices/Booleans/lofting here — emit `FormaSession` operations only. |
-| **Geometry & Surfaces** | `core/forma-core`, `core/forma-lang`, `core/forma-print`, `core/forma-wasm` (Sculta + Enhanced overlays in `forma-core/src/enhanced/*`) | `wrong-nebula/forma` (`scripts/forma-sync.mjs`, `core/forma-patches/`) | Never build parallel mesh/character/prop generators in `aetheria-engine`, `aetheria-render`, or `apps/`. |
-| **Mesh Conditioning & UV Packing** | `core/hullyeah-core` (bridged via `engine/bridges/hullyeah_bridge.rs`) | `wrong-nebula/hullyeah` (`scripts/upstream-manager.mjs`) | Never write hand-rolled mesh repair, remeshing, or UV packers outside `hullyeah-core`. |
-| **Rigging, IK, Skinning & Quality Metrics** | `core/bonedry-{core,bind,solve,lint}` + `core/rig-core` + `core/rig-lang` (`grammar/aetheria_rig.gbnf`; bridged via `engine/bridges/rig_core_bridge.rs`) | `wrong-nebula/bonedry` (`scripts/upstream-manager.mjs`) | Never add local IK solvers, auto-weighters, or LBS/DQS math in `aetheria-render`, `motion-core`, or `apps/`. |
-| **Motion, Kinematics & Physics / Cloth** | `core/motion-core` + `core/motion-lang` (`grammar/aetheria_motion.gbnf`, pure-Rust `jolt_physics.rs`, `xpbd_softbody.rs`, `secondary_physics.rs`) | Native Aetheria + JoltPhysics (`33df8bc`) | Never compute physics, springs, cloth, or procedural 3D locomotion in `aetheria-render` or browser JS. |
-| **Materials, Smart Masks & Texture Baking** | `core/material-core` + `core/material-lang` (`grammar/aetheria_material.gbnf`) + `engine/{style_pack,material_painter}.rs` | TextureCraft CPU port (`13aef20`) | Never add duplicate texture bakers or object-noun material hacks in `aetheria-render`. |
-| **Spatial BVH & Offline CPU Oracle** | `core/jolteon-{ir,bvh,cpu}` (bridged via `engine/bridges/jolteon_bridge.rs`) | `wrong-nebula/jolteon` (`scripts/upstream-manager.mjs`) | Never write brute-force raycast loops or a second CPU raytracer in `aetheria-engine` or `apps/`. |
-| **GPU Rendering (`wgpu`)** | `core/aetheria-render` (pure leaf GPU crate: 7 `.rs` modules + 7 `.wgsl` shaders, zero domain-kernel dependencies) | Native Aetheria | Never add a second GPU renderer, and never pull domain kernels or physics/rigging into `aetheria-render`. |
-| **Voiceover, TTS & SFX Audio** | `core/voicebox/` + `core/aetheria-engine/src/tool/{film_audio,voicebox,sfx}.rs` | Native Aetheria | Never reintroduce legacy browser HTML `<audio>` / 2D stage audio workarounds for MP4 export. |
-| **Agent Runtime, Scene Orchestration & Export** | `core/aetheria-engine/src/{session,provider,bridge,cred_store,mcp,tool}` + `engine/{unified_scene,compositional_kernel,video_export}.rs` | Native Aetheria | Never duplicate core domain math inside `aetheria-engine`; orchestrate via bridges and native FFmpeg RGBA+AAC muxing. |
-| **Studio UI & Authoring Shell** | `apps/` (`StudioPreview`, `RigStudioPanel`, `UnifiedCharacterStudioPanel`, `Timeline`, `RigMannequinModal`) + thin HTTP bridge `core/aetheria-engine/src/studio/` | Native Aetheria | Never implement geometry, rigging, motion/physics, or legacy 2D HTML/Chrome-CDP stage runtimes in UI. |
+| **Geometry, Modifiers & Stroke FX** | `core/geometry` (+ `core/geometry/wasm` → `geometry.wasm`) | `core/` (polyhedral kernel, booleans, sculpt, curves, BVH, surface signals), `modifiers/` (non-destructive stack), `stroke_fx/` (anime 2D-in-3D strokes), `lang/` (Forma-Pipe/Compact + session), `print/` (DFM, 3MF, STEP) | Never build parallel mesh/character/prop generators in `scene-core`, `render-gpu`, or `apps/`. |
+| **Mesh Conditioning & UV Packing** | `core/conditioning` (bridged via `scene-core/src/bridges/hullyeah_bridge.rs`) | Mesh repair, isotropic/voxel remeshing, quadrification, UV unwrap/pack, CoACD convex decomposition | Never write hand-rolled mesh repair, remeshing, or UV packers outside `core/conditioning`. |
+| **Rigging, IK, Skinning & Shape Keys** | `core/rigging` (bridged via `scene-core/src/bridges/rig_core_bridge.rs`) | `bonedry_{core,bind,solve,lint}`, `core/` (`RigSystem`, GVB, CoR, DQS/LBS), `shapekeys/` (lip-sync & pose-driven correctives), `lang/` (`grammar/aetheria_rig.gbnf`) | Never add local IK solvers, auto-weighters, or LBS/DQS math in `render-gpu`, `motion`, or `apps/`. |
+| **Motion, Kinematics & Physics / Cloth** | `core/motion` | `SimulationWorld`, 16-op Motion IR, `jolt_physics`, `xpbd_softbody`, `secondary_physics`, `particles`, `lang/` (`grammar/aetheria_motion.gbnf`) | Never compute physics, springs, cloth, or procedural 3D locomotion in `render-gpu` or browser JS. |
+| **Materials, Smart Masks & Texture Baking** | `core/material` + `scene-core/src/{style_pack,material_painter}.rs` | `MaterialGraph` IR DAG, noise3d, paint, procedural, 3D baking, `lang/` (`grammar/aetheria_material.gbnf`) | Never add duplicate texture bakers or object-noun material hacks in `render-gpu`. |
+| **Spatial BVH4 & Offline CPU Oracle** | `core/render-cpu` (bridged via `scene-core/src/bridges/jolteon_bridge.rs`) | `ir/`, `bvh/` (16-bin SAH BVH4 + Woop), `cpu/` (`path_cycles`, `fast_eevee`, OpenPBR oracle) | Never write brute-force raycast loops or a second CPU raytracer in `scene-core` or `apps/`. |
+| **GPU Rendering (`wgpu`)** | `core/render-gpu` (**strict pure-leaf**, zero domain-kernel dependencies) | `renderer`, `gbuffer_pass`, `camera`, `oklab`, `mesh`, `render_settings` + 7 WGSL toon/shadow/outline shaders | Never add a second GPU renderer, and never pull domain kernels or physics/rigging into `render-gpu`. |
+| **Voiceover, TTS & SFX Audio** | `core/audio` + `core/llm-runtime/src/tool/{film_audio,voicebox,sfx}.rs` | `voicebox_engine.py`, `sfx_engine.py`, `storyboard_mixer.py`, `-14 LUFS` mastering, RMS lip-sync | Never reintroduce legacy browser HTML `<audio>` / 2D stage audio workarounds for MP4 export. |
+| **Scene Runtime (`DNA` + `Depsgraph`)** | `core/scene-core` (zero `llm-runtime`, `studio-host`, or `axum` dependencies) | `unified_scene`, `depsgraph`, `datablocks`, `construction/`, `compositor/`, `sequencer/`, `scene_registry`, `video_export` | Never duplicate core domain math or pull HTTP/LLM dependencies into `scene-core`. |
+| **Agent / LLM Runtime** | `core/llm-runtime` | `session/`, `provider/`, `tool/`, `mcp/`, `bridge/`, `cred_store/`, `film/project_registry.rs`, `knowledge.rs`, `paths.rs` | Never bypass workspace isolation (`contains_path`, `resolve_isolated_path`). |
+| **Studio Host & UI Authoring** | `core/studio-host` + `src-tauri/` + `apps/` (`viewport_tools/`, `StudioPreview`, `RigStudioPanel`, `UnifiedCharacterStudioPanel`, `Timeline`) | Axum HTTP server/guards (`studio/`, `http_guard`, `desktop/`), WebView2 host (`aetheria-engine` binary), interactive gizmo/brush viewport tools | Never implement geometry, rigging, motion/physics, or legacy 2D HTML/Chrome-CDP stage runtimes in UI. |
 
 ## 4. Production Data Flow
 
@@ -42,54 +41,31 @@ Aetheria is an **AI-native 3D animation-production engine** built around two tig
 User Instruction
        |
        v
-Agent Runtime (session / agent_turn / planning / JSON & IR tools)
+Agent Runtime (core/llm-runtime)
+       |  Declarative contracts: ConstructionIr, Forma-Pipe, Rig-Pipe, Motion IR, Material IR (*.gbnf)
+       v
+UnifiedScene Core (core/scene-core: DNA + Incremental Depsgraph + Shared Datablocks)
+  ├── Construction & Geometry   : construction -> geometry (+ modifiers, stroke_fx) -> conditioning
+  ├── Rigging & Shape Keys      : rigging (BoneDry + RigSystem + ShapeKeyBank)
+  ├── Motion, Physics & Audio   : motion (JoltPhysics, XPBD) + core/audio (TTS, SFX, lip-sync)
+  └── Material & Lookdev        : material (MaterialGraph + Surface Signals)
+       |
+       +---> render-gpu (wgpu pure-leaf) / render-cpu (BVH4 + OpenPBR oracle)
        |
        v
-Construction IR & Planner (engine/construction)
-       |
-       v
-Sculta / Forma (forma-core + forma-lang)      [Geometry Authority]
-       |
-       v
-Hullyeah (hullyeah-core)                      [Mesh Conditioning & UV Pack]
-       |
-       v
-BoneDry / Rig Core (bonedry-* + rig-*)        [Skeleton, IK, GVB, DQS/LBS]
-       |
-       v
-Motion Core (motion-core + motion-lang)       [Animation, JoltPhysics, XPBD]
-       |
-       v
-Material Core (material-core + material-lang) [Material Graph & 3D Map Baking]
-       |
-       v
-UnifiedScene (engine/unified_scene.rs)        [Single 3D Scene State Owner]
-       |
-       +---> Aetheria Render (wgpu) / Jolteon CPU (jolteon-cpu)
-       +---> Voicebox Audio (TTS / SFX / BGM)
-       |
-       v
-Native Video Export (engine/video_export.rs -> FFmpeg H.264/AAC MP4) & Studio UI
+Compositor & Sequencer (compositor/, sequencer/) -> Native FFmpeg H.264/AAC Export & GLB
 ```
 
-## 5. Implemented Cross-Kernel Contracts
+## 5. Coordinate System, Units & Determinism
 
-- **Transactional Forma geometry:** `core/forma-lang/src/session.rs` (`FormaSession`) wrapped by `core/aetheria-engine/src/engine/bridges/forma_bridge.rs` (`FormaSceneSession`).
-- **Unified 3D Scene Runtime:** `core/aetheria-engine/src/engine/unified_scene.rs` (`UnifiedScene`, `SceneEntity`, `EvaluatedSceneFrame`) + `engine/compositional_kernel.rs` + `engine/style_pack.rs` + `engine/video_export.rs`, exposed via `studio/unified_scene_bridge.rs` (`/api/studio/unified/{build,evaluate,mesh,render,pick,edit,export}`).
-- **Pure leaf GPU renderer:** `core/aetheria-render` holds **zero** internal domain-kernel dependencies (`forma-*`, `hullyeah-core`, `rig-*`, `motion-core`, `material-core`, `jolteon-*`, `gltf`). It consists solely of 7 `.rs` modules (`camera`, `gbuffer_pass`, `lib`, `mesh`, `oklab`, `render_settings`, `renderer`) and 7 `.wgsl` shaders.
-- **Coordinate System, Units & Determinism:**
-  - **Units:** Meters (`1.0` = `1.0 m`) everywhere.
-  - **Handedness:** Right-handed **Z-up** in `forma-core::PolyMesh`, `ConstructionIr`, and `RigSkeleton`; right-handed **Y-up** in `aetheria-render::MeshData`, glTF 2.0 `.glb`, `Jolteon`, `JoltPhysicsSystem`, and `XpbdSoftBody`. Exact conversions `(x, y, z)_Zup <-> (x, z, -y)_Yup` happen strictly at explicit bridge boundaries (`forma_bridge`, `rig_core_bridge`, `unified_scene`).
-  - **Transforms & Time:** Column-major `glam::Mat4` (TRS), 3×3 cofactor normal matrix in WGSL, continuous seconds (`f32`), fixed physics step (`dt = 1/60 s`), non-mutating pose evaluation (`RigSystem::evaluate(&self)`).
+- **Units:** Meters (`1.0` = `1.0 m`) everywhere.
+- **Handedness:** Right-handed **Z-up** in `geometry::PolyMesh`, `ConstructionIr`, and `RigSkeleton`; right-handed **Y-up** in `render_gpu::MeshData`, glTF 2.0 `.glb`, `render-cpu`, `JoltPhysicsSystem`, and `XpbdSoftBody`. Exact conversions `(x, y, z)_Zup <-> (x, z, -y)_Yup` happen strictly at explicit bridge boundaries (`forma_bridge`, `rig_core_bridge`, `unified_scene`).
+- **Incremental Determinism:** `SceneDepsgraph` tracks `geom_rev`, `uv_rev`, `rig_rev`, `mat_rev`, `style_rev`, `pose_rev`, and per-entity deterministic FNV-1a geometry hashes (`mesh_deterministic_hash`) paired with `DatablockStore` `Arc` caches.
+- **Change Control:** Architectural changes must update this document and pass `core/studio-host/tests/{runtime_authority_and_character_benchmark_e2e,scene_core_depsgraph_and_boundaries_e2e}.rs`.
 
-## 6. Change Control & Governing Rule
+## 6. Canonical Domain Contracts
 
-An architectural change modifies subsystem ownership, dependency direction, or cross-subsystem contracts and requires updating this document, affected domain docs, and E2E guard tests (`core/aetheria-engine/tests/runtime_authority_and_character_benchmark_e2e.rs`).
-
-When source code and documentation disagree, record the discrepancy from code evidence and resolve it explicitly rather than silently creating a parallel path.
-
-## 7. Canonical Domain Contracts
-
+- [Acceptance Policy](ACCEPTANCE.md)
 - [Forma & Geometry](FORMA.md)
 - [Construction](CONSTRUCTION.md)
 - [Rig & BoneDry](RIG.md)

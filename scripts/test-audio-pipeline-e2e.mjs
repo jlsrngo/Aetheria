@@ -180,7 +180,7 @@ async function main() {
     );
 
     // 6. storyboard_mixer.py negative check (missing VO -> non-zero exit)
-    const mixerScript = path.join(REPO_ROOT, "core", "voicebox", "storyboard_mixer.py");
+    const mixerScript = path.join(REPO_ROOT, "core", "audio", "storyboard_mixer.py");
     const sbMissingPath = path.join(audioDir, "sb_missing.json");
     const masterOut = path.join(audioDir, "master.wav");
     fs.writeFileSync(

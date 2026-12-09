@@ -257,9 +257,9 @@ Prinsip wajib: **jangan ubah kontrak luar dulu (HTTP API `/api/studio/*`, nama t
 
 ---
 
-## 8. Checklist Ringkas Sebelum Eksekusi
+## 8. Checklist & Status Eksekusi (Selesai: Fase 0–5)
 
-- [ ] Pastikan seluruh kontrak input LLM (`ConstructionIr`, `Forma-Pipe`, `Rig-Pipe`, `Universal Motion IR`, `Material IR`) & file `grammar/*.gbnf` tidak berubah *breaking*.
-- [ ] Pastikan `core/render-gpu` (`aetheria-render`) tetap menjadi *pure-leaf* `wgpu` crate tanpa import domain kernel.
-- [ ] Mulai dari **Fase 1 & Fase 2** (pemisahan internal + `depsgraph` inkremental) sebelum menyentuh rename massal `Cargo.toml` di **Fase 3 & Fase 4**.
-- [ ] Perbarui `docs/ARCHITECTURE.md` dan `core/aetheria-engine/tests/runtime_authority_and_character_benchmark_e2e.rs` bersamaan dengan **Fase 4**.
+- [x] Pastikan seluruh kontrak input LLM (`ConstructionIr`, `Forma-Pipe`, `Rig-Pipe`, `Universal Motion IR`, `Material IR`) & file `grammar/*.gbnf` tidak berubah *breaking*.
+- [x] Pastikan `core/render-gpu` tetap menjadi *pure-leaf* `wgpu` crate tanpa import domain kernel.
+- [x] **Fase 0–5 selesai berurutan:** Freeze Sync (`1f166c0`), pemisahan internal + `depsgraph` & `datablocks` (`1bac977`), lebur `forma-*` / `*-lang` via shim (`7c6ef47`), konsolidasi penuh 11-unit `core/` (`audio`, `conditioning`, `geometry`, `llm-runtime`, `material`, `motion`, `render-cpu`, `render-gpu`, `rigging`, `scene-core`, `studio-host`), serta modul Fase 5 (`geometry::{modifiers,stroke_fx}`, `rigging::shapekeys`, `scene_core::{compositor,sequencer}`, `apps/src/components/studio/viewport_tools/`).
+- [x] Perbarui `docs/ARCHITECTURE.md`, `docs/RUNTIME-AUTHORITY.md`, dan `core/studio-host/tests/runtime_authority_and_character_benchmark_e2e.rs` bersamaan dengan **Fase 4 & Fase 5**.

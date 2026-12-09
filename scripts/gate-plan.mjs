@@ -130,29 +130,46 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
       continue;
     }
 
-    if (lower.startsWith("core/motion-core/") || lower.startsWith("core/motion-lang/")) {
-      crates.add("motion-core");
-      crates.add("motion-lang");
-      crates.add("aetheria-render");
-      crates.add("aetheria-engine");
+    if (lower.startsWith("core/motion/")) {
+      crates.add("motion");
+      crates.add("scene-core");
+      crates.add("studio-host");
       plan.buildEngine = !skipBuild;
       plan.visualRegression = !skipBuild;
       plan.skipMotionInVisual = true;
       continue;
     }
 
-    if (lower.startsWith("core/aetheria-render/")) {
-      crates.add("aetheria-render");
-      checkCrates.add("aetheria-engine");
+    if (lower.startsWith("core/render-gpu/")) {
+      crates.add("render-gpu");
+      checkCrates.add("scene-core");
+      checkCrates.add("studio-host");
       continue;
     }
 
-    if (lower.startsWith("core/aetheria-engine/")) {
-      crates.add("aetheria-engine");
+    if (lower.startsWith("core/scene-core/")) {
+      crates.add("scene-core");
+      checkCrates.add("studio-host");
+      plan.buildEngine = !skipBuild;
+      hasRustEngineVisualSubpath = true;
+      hasRustEngineGeneric = true;
+      continue;
+    }
+
+    if (lower.startsWith("core/llm-runtime/")) {
+      crates.add("llm-runtime");
+      checkCrates.add("studio-host");
+      plan.buildEngine = !skipBuild;
+      hasRustEngineGeneric = true;
+      continue;
+    }
+
+    if (lower.startsWith("core/studio-host/")) {
+      crates.add("studio-host");
       checkCrates.add("aetheria-desktop");
       plan.buildEngine = !skipBuild;
 
-      if (/(?:^|\/)(?:studio|tool|paths\.rs|lib\.rs|rig)/.test(lower)) {
+      if (/(?:^|\/)(?:studio|lib\.rs)/.test(lower)) {
         hasRustEngineVisualSubpath = true;
       }
       hasRustEngineGeneric = true;

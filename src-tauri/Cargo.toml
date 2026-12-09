@@ -13,7 +13,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.7.4", features = [] }
 
 [dependencies]
-aetheria-engine = { path = "../core/aetheria-engine" }
+aetheria-engine = { package = "studio-host", path = "../core/studio-host" }
 tauri = { version = "2.12.5", features = ["tray-icon"] }
 tauri-plugin-notification = "2"
 tauri-plugin-updater = "2"

@@ -1,0 +1,13 @@
+[package]
+name = "motion"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Aetheria Unified Motion, Physics (Jolt/XPBD), SimulationWorld & Motion-IR Language Kernel"
+
+[dependencies]
+geometry = { path = "../geometry" }
+rigging = { path = "../rigging" }
+glam = { version = "0.29", features = ["serde"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

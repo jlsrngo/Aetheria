@@ -12,12 +12,12 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 name = "aetheria-desktop"
 version = "0.1.0"
 dependencies = [
- "aetheria-engine",
  "log",
  "reqwest 0.12.28",
  "rfd",
  "serde",
  "serde_json",
+ "studio-host",
  "tauri",
  "tauri-build",
  "tauri-plugin-log",
@@ -27,59 +27,6 @@ dependencies = [
  "tokio",
  "webview2-com",
  "windows-core 0.62.2",
-]
-
-[[package]]
-name = "aetheria-engine"
-version = "0.1.0"
-dependencies = [
- "aetheria-render",
- "axum",
- "base64 0.22.1",
- "bytes",
- "chrono",
- "forma-core",
- "forma-lang",
- "forma-print",
- "futures-util",
- "glam",
- "gltf",
- "hullyeah-core",
- "image",
- "jolteon-bvh",
- "jolteon-cpu",
- "jolteon-ir",
- "material-core",
- "material-lang",
- "mime_guess",
- "motion-core",
- "motion-lang",
- "regex",
- "reqwest 0.12.28",
- "rig-core",
- "rig-lang",
- "serde",
- "serde_json",
- "sha2",
- "tao",
- "tokio",
- "tokio-stream",
- "tower",
- "wry",
-]
-
-[[package]]
-name = "aetheria-render"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "glam",
- "image",
- "naga",
- "pollster",
- "serde",
- "serde_json",
- "wgpu",
 ]
 
 [[package]]
@@ -511,41 +458,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bonedry-bind"
-version = "0.1.0"
-dependencies = [
- "bonedry-core",
- "serde",
-]
-
-[[package]]
-name = "bonedry-core"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "bonedry-lint"
-version = "0.1.0"
-dependencies = [
- "bonedry-bind",
- "bonedry-core",
- "bonedry-solve",
- "serde",
-]
-
-[[package]]
-name = "bonedry-solve"
-version = "0.1.0"
-dependencies = [
- "bonedry-bind",
- "bonedry-core",
- "serde",
-]
-
-[[package]]
 name = "brotli"
 version = "9.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -790,6 +702,10 @@ checksum = "4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973"
 dependencies = [
  "crossbeam-utils",
 ]
+
+[[package]]
+name = "conditioning"
+version = "0.4.0"
 
 [[package]]
 name = "cookie"
@@ -1441,35 +1357,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "forma-core"
-version = "0.1.0"
-dependencies = [
- "geometry",
- "serde",
- "serde_json",
- "smallvec",
-]
-
-[[package]]
-name = "forma-lang"
-version = "0.1.0"
-dependencies = [
- "forma-core",
- "geometry",
- "serde_json",
-]
-
-[[package]]
-name = "forma-print"
-version = "0.4.2"
-dependencies = [
- "forma-core",
- "forma-lang",
- "geometry",
- "serde_json",
-]
-
-[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2106,10 +1993,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
-name = "hullyeah-core"
-version = "0.4.0"
-
-[[package]]
 name = "hyper"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2532,25 +2415,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jolteon-bvh"
-version = "0.1.0"
-dependencies = [
- "jolteon-ir",
-]
-
-[[package]]
-name = "jolteon-cpu"
-version = "0.1.0"
-dependencies = [
- "jolteon-bvh",
- "jolteon-ir",
-]
-
-[[package]]
-name = "jolteon-ir"
-version = "0.1.0"
-
-[[package]]
 name = "js-sys"
 version = "0.3.106"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2703,6 +2567,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
+name = "llm-runtime"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "conditioning",
+ "futures-util",
+ "geometry",
+ "glam",
+ "image",
+ "material",
+ "mime_guess",
+ "motion",
+ "regex",
+ "render-cpu",
+ "render-gpu",
+ "reqwest 0.12.28",
+ "rigging",
+ "scene-core",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tokio-stream",
+ "tower",
+]
+
+[[package]]
 name = "lock_api"
 version = "0.4.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2764,21 +2658,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e7465ac9959cc2b1404e8e2367b43684a6d13790fe23056cc8c6c5a6b7bcb94"
 
 [[package]]
-name = "material-core"
+name = "material"
 version = "0.1.0"
 dependencies = [
- "forma-core",
+ "geometry",
  "image",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "material-lang"
-version = "0.1.0"
-dependencies = [
- "forma-core",
- "material-core",
  "serde",
  "serde_json",
 ]
@@ -2867,24 +2751,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "motion-core"
+name = "motion"
 version = "0.1.0"
 dependencies = [
- "bonedry-core",
- "bonedry-solve",
- "forma-core",
+ "geometry",
  "glam",
+ "rigging",
  "serde",
- "serde_json",
-]
-
-[[package]]
-name = "motion-lang"
-version = "0.1.0"
-dependencies = [
- "forma-core",
- "glam",
- "motion-core",
  "serde_json",
 ]
 
@@ -3894,6 +3767,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
+name = "render-cpu"
+version = "0.1.0"
+
+[[package]]
+name = "render-gpu"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "image",
+ "naga",
+ "pollster",
+ "serde",
+ "serde_json",
+ "wgpu",
+]
+
+[[package]]
 name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4005,26 +3896,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "rig-core"
+name = "rigging"
 version = "0.1.0"
 dependencies = [
- "bonedry-bind",
- "bonedry-core",
- "bonedry-lint",
- "bonedry-solve",
- "forma-core",
+ "geometry",
  "glam",
  "serde",
-]
-
-[[package]]
-name = "rig-lang"
-version = "0.1.0"
-dependencies = [
- "forma-core",
- "glam",
- "rig-core",
- "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4168,6 +4046,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
+]
+
+[[package]]
+name = "scene-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "conditioning",
+ "geometry",
+ "glam",
+ "gltf",
+ "image",
+ "material",
+ "motion",
+ "render-cpu",
+ "render-gpu",
+ "rigging",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4696,6 +4593,40 @@ dependencies = [
  "quote",
  "rustversion",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "studio-host"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "chrono",
+ "conditioning",
+ "futures-util",
+ "geometry",
+ "glam",
+ "gltf",
+ "image",
+ "llm-runtime",
+ "material",
+ "mime_guess",
+ "motion",
+ "regex",
+ "render-cpu",
+ "render-gpu",
+ "reqwest 0.12.28",
+ "rigging",
+ "scene-core",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tao",
+ "tokio",
+ "tokio-stream",
+ "tower",
+ "wry",
 ]
 
 [[package]]

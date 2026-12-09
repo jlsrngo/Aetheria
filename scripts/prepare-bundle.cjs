@@ -18,8 +18,8 @@ const targetReleaseDir = path.join(rootDir, 'target', 'release');
 const desktopExePath = path.join(targetReleaseDir, 'aetheria.exe');
 const engineExePath = path.join(targetReleaseDir, 'aetheria-engine.exe');
 const injectScript = path.join(rootDir, 'scripts', 'inject-icon.ps1');
-const mainIco = path.join(rootDir, 'core', 'aetheria-engine', 'aetheria.ico');
-const gearIco = path.join(rootDir, 'core', 'aetheria-engine', 'gear.ico');
+const mainIco = path.join(rootDir, 'core', 'studio-host', 'aetheria.ico');
+const gearIco = path.join(rootDir, 'core', 'studio-host', 'gear.ico');
 
 function log(step, msg) {
   console.log(`\x1b[36m[prepare-bundle]\x1b[0m \x1b[1m${step}\x1b[0m ${msg}`);
@@ -91,7 +91,7 @@ async function main() {
       ...process.env,
       PATH: `${process.env.PATH || ''}${path.delimiter}${cargoBinDir}`,
     };
-    execSync('cargo build --release -p aetheria-desktop -p aetheria-engine', {
+    execSync('cargo build --release -p aetheria-desktop -p studio-host', {
       cwd: rootDir,
       env: envWithCargo,
       stdio: 'inherit',

@@ -44,19 +44,19 @@ test("apps-only edits run frontend checks only and skip Rust workspace", () => {
   assert.deepEqual(describePlanSteps(quickPlan), ["typecheck", "vitest"]);
 });
 
-test("rig-only edits test aetheria-render and check aetheria-engine without full workspace or frontend", () => {
-  const plan = computeChangedPlan(["core/aetheria-render/src/stage.rs"]);
-  assert.deepEqual(plan.crates, ["aetheria-render"]);
-  assert.deepEqual(plan.checkCrates, ["aetheria-engine"]);
+test("render-gpu-only edits test render-gpu and check scene-core + studio-host without full workspace or frontend", () => {
+  const plan = computeChangedPlan(["core/render-gpu/src/renderer.rs"]);
+  assert.deepEqual(plan.crates, ["render-gpu"]);
+  assert.deepEqual(plan.checkCrates, ["scene-core", "studio-host"]);
   assert.equal(plan.buildEngine, false);
   assert.equal(plan.typecheck, false);
   assert.equal(plan.vitest, false);
   assert.equal(plan.viteBuild, false);
 });
 
-test("engine studio edits test engine, check desktop, build binary, and run visual regression without frontend", () => {
-  const plan = computeChangedPlan(["core/aetheria-engine/src/studio/universal_interpreter.rs"]);
-  assert.deepEqual(plan.crates, ["aetheria-engine"]);
+test("studio-host edits test studio-host, check desktop, build binary, and run visual regression without frontend", () => {
+  const plan = computeChangedPlan(["core/studio-host/src/studio/unified_scene_bridge.rs"]);
+  assert.deepEqual(plan.crates, ["studio-host"]);
   assert.deepEqual(plan.checkCrates, ["aetheria-desktop"]);
   assert.equal(plan.buildEngine, true);
   assert.equal(plan.visualRegression, true);

@@ -9,7 +9,9 @@
 
 pub mod core;
 pub mod lang;
+pub mod modifiers;
 pub mod print;
+pub mod stroke_fx;
 
 // Expose core modules and primary types at the crate root so internal `core/*` modules and
 // callers can address `geometry::PolyMesh`, `geometry::Scene`, or `geometry::core::*` cleanly.

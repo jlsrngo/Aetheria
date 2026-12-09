@@ -8,20 +8,23 @@ import {
   Grid,
   Layers,
   Loader2,
-  Move,
   Palette,
   Pause,
   Play,
   Plus,
   RefreshCw,
   RotateCcw,
-  RotateCw,
-  Scale,
   ShieldCheck,
   Sparkles,
   Trash2,
   Wind,
 } from "lucide-react";
+import {
+  buildGizmoEditPayload,
+  TransformGizmoControls,
+  type GizmoMode,
+  type ViewportToolMode,
+} from "./viewport_tools";
 import {
   buildUnifiedScene,
   clampUnifiedTime,
@@ -76,8 +79,6 @@ const MATERIAL_PRESETS = [
   "veined_mineral",
 ];
 
-type GizmoMode = "translate" | "rotate" | "scale";
-
 function rgb01ToHex(rgb?: [number, number, number, number]): string {
   if (!rgb) return "#b8bcc4";
   const toByte = (v: number) =>
@@ -131,6 +132,9 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
   const [exportResult, setExportResult] = useState<UnifiedExportResponse | null>(null);
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
   const [gizmoMode, setGizmoMode] = useState<GizmoMode>("translate");
+  const [toolMode, setToolMode] = useState<ViewportToolMode>("gizmo");
+  const [brushRadius, setBrushRadius] = useState(0.12);
+  const [brushStrength, setBrushStrength] = useState(0.45);
   const [activeGizmoAxis, setActiveGizmoAxis] = useState<GizmoAxis | null>(null);
   const [matColorHex, setMatColorHex] = useState("#9e2e38");
   const [matRoughness, setMatRoughness] = useState(0.6);
@@ -539,24 +543,13 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
     setEditing(true);
     setErrorMsg(null);
     try {
-      const payload: Parameters<typeof editUnifiedScene>[0] = {
-        sceneId: scene.sceneId,
-        entityId: selectedEntityId,
-        rebakeMaterial: false,
-      };
-      if (gizmoMode === "translate") {
-        const delta: [number, number, number] = [0, 0, 0];
-        delta[axis] = sign * 0.04;
-        payload.translate = delta;
-      } else if (gizmoMode === "rotate") {
-        const delta: [number, number, number] = [0, 0, 0];
-        delta[axis] = sign * 12;
-        payload.rotateDeg = delta;
-      } else {
-        const sc: [number, number, number] = [1, 1, 1];
-        sc[axis] = sign > 0 ? 1.08 : 0.92;
-        payload.scale = sc;
-      }
+      const payload = buildGizmoEditPayload(
+        scene.sceneId,
+        selectedEntityId,
+        gizmoMode,
+        axis,
+        sign,
+      );
       const res = await editUnifiedScene(payload);
       setScene((prev) =>
         prev
@@ -1007,57 +1000,19 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
                 )}
               </div>
 
-              {/* Transform Gizmo */}
-              <div className="p-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] space-y-1.5">
-                <div className="flex items-center justify-between gap-1">
-                  <span className="text-[10px] font-semibold">Transform Gizmo</span>
-                  <div className="flex gap-1">
-                    {(
-                      [
-                        ["translate", Move, "Move"],
-                        ["rotate", RotateCw, "Rotate"],
-                        ["scale", Scale, "Scale"],
-                      ] as const
-                    ).map(([mode, Icon, label]) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        onClick={() => setGizmoMode(mode)}
-                        className={`px-1.5 py-0.5 rounded border text-[10px] inline-flex items-center gap-0.5 cursor-pointer ${
-                          gizmoMode === mode
-                            ? "border-[#cf6613] bg-[#cf6613]/20 text-[var(--text-primary)]"
-                            : "border-[var(--border-color)] text-[var(--text-secondary)]"
-                        }`}
-                        title={label}
-                      >
-                        <Icon className="w-2.5 h-2.5" />
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="grid grid-cols-3 gap-1 font-mono text-[10px]">
-                  {(["X", "Y", "Z"] as const).map((axisLabel, axisIdx) => (
-                    <div key={axisLabel} className="flex items-center justify-between gap-0.5">
-                      <button
-                        type="button"
-                        disabled={editing}
-                        onClick={() => void handleGizmoStep(axisIdx as 0 | 1 | 2, -1)}
-                        className="px-1.5 py-0.5 rounded border border-[var(--border-color)] bg-[var(--bg-panel)] cursor-pointer disabled:opacity-50"
-                      >
-                        -{axisLabel}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={editing}
-                        onClick={() => void handleGizmoStep(axisIdx as 0 | 1 | 2, 1)}
-                        className="px-1.5 py-0.5 rounded border border-[var(--border-color)] bg-[var(--bg-panel)] cursor-pointer disabled:opacity-50"
-                      >
-                        +{axisLabel}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
+              {/* Interactive Viewport Tools (Transform Gizmo, Sculpt Brush, Weight/Texture Paint) */}
+              <TransformGizmoControls
+                gizmoMode={gizmoMode}
+                toolMode={toolMode}
+                brushRadius={brushRadius}
+                brushStrength={brushStrength}
+                editing={editing}
+                onChangeGizmoMode={setGizmoMode}
+                onChangeToolMode={setToolMode}
+                onChangeBrushRadius={setBrushRadius}
+                onChangeBrushStrength={setBrushStrength}
+                onGizmoStep={(axis, sign) => void handleGizmoStep(axis, sign)}
+              />
 
               {/* Material Parameter Inspector */}
               <div className="p-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] space-y-1.5 text-[10px]">

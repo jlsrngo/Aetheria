@@ -90,9 +90,9 @@ demo-workspace/
 
 
 
-# MotionCraft & Voicebox local model caches
+# MotionCraft & Audio (Kokoro) local model caches
 .motioncraft/
-core/voicebox/models/
+core/audio/models/
 
 # Python caches
 **/__pycache__/

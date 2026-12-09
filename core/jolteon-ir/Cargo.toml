@@ -1,6 +1,0 @@
-﻿[package]
-name = "jolteon-ir"
-version = "0.1.0"
-edition = "2021"
-license = "MIT"
-description = "Internal pure-Rust Scene IR & OpenPBR v1.1.2 material definitions (vendored from wrong-nebula/jolteon)."

@@ -110,8 +110,8 @@ async function generate() {
   const rootDir = path.join(__dirname, '..');
   const svgPath = path.join(rootDir, 'apps', 'public', 'aetheriaLogo.svg');
   const outPngPath = path.join(rootDir, 'apps', 'public', 'icon.png');
-  const mainIcoPath = path.join(rootDir, 'core', 'aetheria-engine', 'aetheria.ico');
-  const gearIcoPath = path.join(rootDir, 'core', 'aetheria-engine', 'gear.ico');
+  const mainIcoPath = path.join(rootDir, 'core', 'studio-host', 'aetheria.ico');
+  const gearIcoPath = path.join(rootDir, 'core', 'studio-host', 'gear.ico');
 
   if (!fs.existsSync(svgPath)) {
     console.error('[icon] aetheriaLogo.svg not found at:', svgPath);
@@ -159,7 +159,7 @@ async function generate() {
   await page64.setContent(html64);
   await page64.waitForFunction('window.rgba && window.rgba.length === 64*64*4');
   const rgba = await page64.evaluate(() => window.rgba);
-  const rgbaPath = path.join(rootDir, 'core', 'aetheria-engine', 'src', 'icon_64x64.rgba');
+  const rgbaPath = path.join(rootDir, 'core', 'studio-host', 'src', 'icon_64x64.rgba');
   fs.writeFileSync(rgbaPath, Buffer.from(rgba));
   await page64.close();
 
