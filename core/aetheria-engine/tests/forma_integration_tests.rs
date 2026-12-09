@@ -149,9 +149,8 @@ fn forma_repeat_grid_and_mirror_preserve_winding_normals_uv_and_budget() {
 #[test]
 fn forma_full_adoption_deform_dfm_features_export_and_pipe_session() {
     use aetheria_engine::engine::bridges::forma_bridge::{
-        forma_decimate, forma_deform_simple, forma_dfm_audit, forma_export_format,
-        forma_extract_features, forma_radial_array, forma_remesh_voxel, forma_solidify_mesh,
-        forma_uv_unwrap,
+        forma_decimate, forma_deform_simple, forma_export_format, forma_extract_features,
+        forma_radial_array, forma_remesh_voxel, forma_solidify_mesh, forma_uv_unwrap,
     };
     use forma_core::Unit;
     use forma_lang::workflow::{ExportTarget, InspectQuery, TxAction};
@@ -182,10 +181,7 @@ fn forma_full_adoption_deform_dfm_features_export_and_pipe_session() {
     let feats = forma_extract_features(&bar);
     assert!(feats.planes.len() >= 6);
 
-    let dfm = forma_dfm_audit(&forma_prim_box([40.0, 20.0, 40.0]), None, None).expect("dfm");
-    assert!(!dfm.checks.is_empty());
-
-    for fmt in ["glb", "obj", "stl", "step", "3mf"] {
+    for fmt in ["glb", "obj", "stl", "step"] {
         let bytes = forma_export_format(&bar, fmt, Unit::Millimeter, None).expect(fmt);
         assert!(!bytes.is_empty(), "{fmt} export must be non-empty");
     }

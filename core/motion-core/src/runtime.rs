@@ -5,7 +5,8 @@
 //! so one Universal Motion JSON controls every animation domain in one synchronized timeline.
 
 use crate::contract::{
-    validate_universal_motion_doc_with_registry, TransformSpec, UniversalDomain, UniversalMotionDoc,
+    migrate_universal_motion_json, validate_universal_motion_doc_with_registry, TransformSpec,
+    UniversalDomain, UniversalMotionDoc,
 };
 use crate::effects::{
     evaluate_effect_stack, hash_effects_prefix, DeferredPassSpec, EffectPrefixCache, EffectSpec,
@@ -779,6 +780,53 @@ impl UniversalMotionRuntime {
             deferred_passes,
         })
     }
+}
+
+/// Summarizes active motion domains present in a `UniversalMotionDoc`.
+pub fn domain_summary(doc: &UniversalMotionDoc) -> Vec<String> {
+    let mut out = Vec::new();
+    if !doc.actors.is_empty() {
+        out.push("rig".into());
+    }
+    for d in [
+        UniversalDomain::Object,
+        UniversalDomain::Camera,
+        UniversalDomain::Html2d,
+        UniversalDomain::Svg,
+        UniversalDomain::Text,
+        UniversalDomain::Shape,
+        UniversalDomain::Effects,
+    ] {
+        let present = match d {
+            UniversalDomain::Camera => !doc.cameras.is_empty(),
+            _ => {
+                doc.objects.iter().any(|o| o.domain == d)
+                    || doc.timeline.iter().any(|t| t.domain == d)
+            }
+        };
+        if present {
+            let s = serde_json::to_value(d)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default();
+            if !s.is_empty() {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
+/// Validates (migrating v0 if needed) and evaluates one frame via `UniversalMotionRuntime`.
+pub fn evaluate_universal_motion_json(
+    raw: Value,
+    t: f32,
+) -> Result<(UniversalMotionDoc, UniversalFrameSnapshot), String> {
+    let doc = migrate_universal_motion_json(raw)?;
+    let rt = UniversalMotionRuntime::with_builtin_evaluators();
+    let mut cache = EffectPrefixCache::default();
+    let snap = rt.evaluate_frame_with_cache(&doc, t, &mut cache)?;
+    Ok((doc, snap))
 }
 
 #[cfg(test)]

@@ -69,14 +69,6 @@ pub fn router() -> Router {
             post(crate::engine::compositional_kernel::handle_evaluate_compositional_scene),
         )
         .route(
-            "/api/studio/motion/capabilities",
-            get(crate::engine::motion_orchestrator::handle_motion_capabilities),
-        )
-        .route(
-            "/api/studio/motion/orchestrate",
-            post(crate::engine::motion_orchestrator::handle_motion_orchestrate),
-        )
-        .route(
             "/api/studio/physics/intent",
             post(crate::engine::physics_bridge::handle_physics_intent),
         )

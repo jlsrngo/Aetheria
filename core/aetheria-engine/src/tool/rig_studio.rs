@@ -141,8 +141,18 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 .filter(|s| !s.is_empty())
             {
                 if topic.eq_ignore_ascii_case("capabilities") {
-                    return crate::engine::motion_registry::discover_motion_engines()
-                        .describe_capabilities_compact();
+                    return json!({
+                        "ok": true,
+                        "topic": "capabilities",
+                        "engines": [
+                            "forma-core/forma-lang (Sculta Geometry)",
+                            "hullyeah-core (Mesh Conditioning)",
+                            "bonedry + rig-core/rig-lang (Rigging, IK, DQS Skinning)",
+                            "motion-core/motion-lang (Motion IR, JoltPhysics, XPBD Cloth, Secondary Dynamics)",
+                            "material-core/material-lang (Material IR & 3D Baker)",
+                            "jolteon-bvh/jolteon-cpu/jolteon-ir + aetheria-render (wgpu & CPU OpenPBR Rendering)"
+                        ]
+                    });
                 }
                 if topic.eq_ignore_ascii_case("styles") {
                     let styles: Vec<String> =
@@ -195,10 +205,10 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             json!({
                 "ok": true,
                 "architecture": "Single-Authority 6-Engine Pipeline (Sculta + Hullyeah + BoneDry + Jolteon + Motion Core + Material Core -> UnifiedScene)",
-                "actions": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "forma_dfm", "universal_build", "unified_character", "unified_render_video"]
+                "actions": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "universal_build", "unified_character", "unified_render_video"]
             })
         }
-        "forma_pipe" | "forma_tx" | "forma_inspect" | "forma_export" | "forma_dfm" => {
+        "forma_pipe" | "forma_tx" | "forma_inspect" | "forma_export" => {
             execute_forma_studio_action(workspace_dir, &action, args)
         }
         "universal_build" => execute_universal_build_action(workspace_dir, args),
@@ -206,7 +216,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
         "unified_render_video" => execute_unified_render_video_action(workspace_dir, args),
         other => json!({
             "ok": false,
-            "error": format!("Unknown rig_studio action '{}'. Use describe | forma_pipe | forma_tx | forma_inspect | forma_export | forma_dfm | universal_build | unified_character | unified_render_video.", other)
+            "error": format!("Unknown rig_studio action '{}'. Use describe | forma_pipe | forma_tx | forma_inspect | forma_export | universal_build | unified_character | unified_render_video.", other)
         }),
     }
 }
@@ -418,55 +428,11 @@ fn forma_pipe_on_session(
     })
 }
 
-/// Builds a `forma-print` job from `script` (sandboxed ephemeral scene), `inputPath`
-/// (isolated workspace mesh), or the persistent workspace session (default).
-fn forma_resolve_print_job(
-    ws_root: &Path,
-    workspace_dir: &str,
-    args: &Value,
-) -> Result<crate::engine::bridges::forma_bridge::FormaPrintJob, Value> {
-    use crate::engine::bridges::forma_bridge::{
-        with_workspace_forma_session, FormaPrintJob, FormaSceneSession,
-    };
-    let printer = forma_str_arg(args, "printerId");
-    let material = forma_str_arg(args, "materialId");
-    let unit = forma_str_arg(args, "unit");
-    let scale = args.get("scale").and_then(Value::as_f64);
-    let err = |code: &str, e: String| json!({ "ok": false, "errorCode": code, "error": e });
-
-    if let Some(script) = forma_str_arg(args, "script") {
-        let mut sess = FormaSceneSession::new();
-        forma_load_assets(&mut sess, ws_root, args).map_err(|e| err("FORMA_ASSET_ERROR", e))?;
-        sess.eval_script(forma_parse_dialect(args), script, false)
-            .map_err(|e| err("FORMA_EVAL_ERROR", e))?;
-        let loaded = sess
-            .print_input("forma script")
-            .map_err(|e| err("FORMA_DFM_ERROR", e))?;
-        return FormaPrintJob::resolve(loaded, unit, scale, printer, material)
-            .map_err(|e| err("FORMA_DFM_ERROR", e));
-    }
-    if let Some(in_rel) = forma_str_arg(args, "inputPath") {
-        let in_abs = resolve_isolated_path(workspace_dir, in_rel)
-            .map_err(|e| err("PATH_ISOLATION_ERROR", e))?;
-        let bytes = std::fs::read(&in_abs)
-            .map_err(|e| err("READ_ERROR", format!("Failed reading '{}': {e}", in_rel)))?;
-        let ext = in_abs.extension().and_then(|s| s.to_str()).unwrap_or("glb");
-        return FormaPrintJob::from_mesh_bytes(&bytes, ext, in_rel, unit, scale, printer, material)
-            .map_err(|e| err("FORMA_DFM_ERROR", e));
-    }
-    let loaded = with_workspace_forma_session(ws_root, |sess| sess.print_input("forma session"))
-        .map_err(|e| err("FORMA_SESSION_ERROR", e))?
-        .map_err(|e| err("FORMA_DFM_ERROR", e))?;
-    FormaPrintJob::resolve(loaded, unit, scale, printer, material)
-        .map_err(|e| err("FORMA_DFM_ERROR", e))
-}
-
 fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) -> Value {
     use crate::engine::bridges::forma_bridge::{
-        forma_inspect_mesh_bytes, forma_inspect_slice_and_uv_bytes, forma_print_profiles,
-        forma_process_mesh_bytes, forma_verify_mesh_bytes_against, spec_topic,
-        with_workspace_forma_session, FormaSceneSession, InspectQuery, MeshProcessRequest,
-        TxAction, Unit, VerifyOptions,
+        forma_inspect_mesh_bytes, forma_inspect_slice_and_uv_bytes, forma_process_mesh_bytes,
+        forma_verify_mesh_bytes_against, spec_topic, with_workspace_forma_session,
+        FormaSceneSession, InspectQuery, MeshProcessRequest, TxAction, Unit, VerifyOptions,
     };
 
     let ws_root = Path::new(workspace_dir);
@@ -755,94 +721,6 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
                 Ok(Err(v)) => v,
                 Err(e) => json!({ "ok": false, "errorCode": "FORMA_SESSION_ERROR", "error": e }),
             }
-        }
-        // forma-print: `printOp` = check (default) | prep (auto-orient) | export (3mf/step/...) | profiles.
-        "forma_dfm" => {
-            let op = forma_str_arg(args, "printOp")
-                .unwrap_or("check")
-                .to_ascii_lowercase();
-            if op == "profiles" {
-                return match forma_print_profiles(forma_str_arg(args, "tech")) {
-                    Ok(v) => json!({ "ok": true, "printOp": "profiles", "profiles": v }),
-                    Err(e) => json!({ "ok": false, "errorCode": "FORMA_DFM_ERROR", "error": e }),
-                };
-            }
-            let heatmap_rel = forma_str_arg(args, "heatmapPath");
-            let heatmap_abs = match heatmap_rel {
-                Some(rel) => match resolve_writable_isolated_path(workspace_dir, rel) {
-                    Ok(p) => Some(p),
-                    Err(e) => {
-                        return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e })
-                    }
-                },
-                None => None,
-            };
-            let heatmap_size = heatmap_abs
-                .as_ref()
-                .map(|_| args.get("size").and_then(Value::as_u64).unwrap_or(512) as usize);
-            let out_rel = forma_str_arg(args, "outputPath");
-            let out_abs = match out_rel {
-                Some(rel) => match resolve_writable_isolated_path(workspace_dir, rel) {
-                    Ok(p) => Some(p),
-                    Err(e) => {
-                        return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e })
-                    }
-                },
-                None => None,
-            };
-            let out_ext = out_abs.as_ref().map(|p| {
-                forma_str_arg(args, "outputFormat")
-                    .map(str::to_ascii_lowercase)
-                    .or_else(|| {
-                        p.extension()
-                            .and_then(|s| s.to_str())
-                            .map(str::to_ascii_lowercase)
-                    })
-                    .unwrap_or_else(|| "3mf".to_string())
-            });
-
-            let job = match forma_resolve_print_job(ws_root, workspace_dir, args) {
-                Ok(j) => j,
-                Err(v) => return v,
-            };
-            let artifacts = match op.as_str() {
-                "check" => job.check(heatmap_size),
-                "prep" | "orient" => job.prep(out_ext.as_deref(), heatmap_size),
-                "export" => match out_ext.as_deref() {
-                    Some(ext) => job.export(
-                        ext,
-                        args.get("orient").and_then(Value::as_bool).unwrap_or(false),
-                    ),
-                    None => Err("[CHECK] forma_dfm export requires `outputPath`".to_string()),
-                },
-                other => Err(format!(
-                    "[CHECK] unknown printOp '{other}' (use check | prep | export | profiles)"
-                )),
-            };
-            let artifacts = match artifacts {
-                Ok(a) => a,
-                Err(e) => {
-                    return json!({ "ok": false, "errorCode": "FORMA_DFM_ERROR", "printOp": op, "error": e })
-                }
-            };
-            if let (Some(abs), Some(bytes)) = (out_abs.as_ref(), artifacts.output_bytes.as_ref()) {
-                if let Err(e) = forma_write_workspace_file(abs, bytes) {
-                    return json!({ "ok": false, "errorCode": "WRITE_ERROR", "error": e });
-                }
-            }
-            if let (Some(abs), Some(png)) = (heatmap_abs.as_ref(), artifacts.heatmap_png.as_ref()) {
-                if let Err(e) = forma_write_workspace_file(abs, png) {
-                    return json!({ "ok": false, "errorCode": "WRITE_ERROR", "error": e });
-                }
-            }
-            json!({
-                "ok": true,
-                "printOp": op,
-                "report": artifacts.summary.get("report"),
-                "result": artifacts.summary,
-                "outputPath": artifacts.output_bytes.as_ref().and(out_rel),
-                "heatmapPath": artifacts.heatmap_png.as_ref().and(heatmap_rel),
-            })
         }
         _ => unreachable!(),
     }

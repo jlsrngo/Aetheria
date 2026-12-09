@@ -1,5 +1,5 @@
-//! Agent tool exposing Universal Motion validation, frame evaluation, and cross-domain
-//! workspace compilation (`Rig` + `Object` + `Camera` + `Html2d`/`Svg`/`Text`/`Shape`/`Effects`).
+//! Thin agent tool directly delegating `aetheria.universal-motion/v1` validation,
+//! evaluation, and effect-stack editing to `motion-core` (sole motion authority).
 
 use serde_json::{json, Value};
 
@@ -8,18 +8,14 @@ pub fn universal_motion_tool_definition() -> Value {
         "type": "function",
         "function": {
             "name": "universal_motion",
-            "description": "Validate, evaluate at time t, or compile an `aetheria.universal-motion/v1` multi-domain JSON document into synchronized `rig-film.json` + HTML5 `film.json`/`index.html`/`script/scene1.js` inside the isolated workspace.",
+            "description": "Validate, evaluate at time t, or edit effect stacks on an `aetheria.universal-motion/v1` JSON document directly via `motion-core`.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["validate", "evaluate", "compile", "edit_effects", "discover_capabilities", "orchestrate"],
-                        "description": "Operation to perform (`orchestrate` and `discover_capabilities` route through UnifiedMotionOrchestrator)."
-                    },
-                    "intent": {
-                        "type": "object",
-                        "description": "SceneMotionIntent object for `orchestrate` action."
+                        "enum": ["validate", "evaluate", "edit_effects"],
+                        "description": "Operation executed directly by `motion-core`."
                     },
                     "doc": {
                         "type": "object",
@@ -29,12 +25,6 @@ pub fn universal_motion_tool_definition() -> Value {
                         "type": "number",
                         "description": "Sample timestamp in seconds when action is `evaluate` (default 0.0)."
                     },
-                    "project": {
-                        "type": "string",
-                        "description": "Optional workspace project slug for `compile`."
-                    },
-                    "width": { "type": "integer", "description": "Optional stage width (default 1080)." },
-                    "height": { "type": "integer", "description": "Optional stage height (default 1920)." },
                     "target": { "type": "string", "enum": ["object", "timeline"], "description": "Effect stack owner for edit_effects." },
                     "target_id": { "type": "string", "description": "Owner ID for edit_effects." },
                     "operation": { "type": "string", "enum": ["set", "add", "update", "remove"], "description": "Effect stack operation." },
@@ -42,17 +32,14 @@ pub fn universal_motion_tool_definition() -> Value {
                     "effects": { "type": "array", "items": { "type": "object" }, "description": "Replacement stack for set, or EffectSpecs for add." },
                     "effect_id": { "type": "string", "description": "Effect ID for update/remove." }
                 },
-                "required": ["action"]
+                "required": ["action", "doc"]
             }
         }
     })
 }
 
 fn edit_effect_stack(mut doc: Value, arguments: &Value) -> Value {
-    let target = arguments
-        .get("target")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let target = arguments.get("target").and_then(Value::as_str).unwrap_or("");
     let target_id = arguments
         .get("target_id")
         .and_then(Value::as_str)
@@ -67,8 +54,9 @@ fn edit_effect_stack(mut doc: Value, arguments: &Value) -> Value {
     let Some(owners) = (match target {
         "object" => doc.get_mut("objects"),
         "timeline" => doc.get_mut("timeline"),
-        _ => return json!({ "success": false, "error": "[CHECK] target must be objects or timeline" }),
-    }).and_then(Value::as_array_mut) else {
+        _ => return json!({ "success": false, "error": "[CHECK] target must be object or timeline" }),
+    })
+    .and_then(Value::as_array_mut) else {
         return json!({ "success": false, "error": "[CHECK] target array not found" });
     };
     let Some(owner) = owners
@@ -139,57 +127,6 @@ pub fn execute_universal_motion(_workspace_dir: &str, arguments: &Value) -> Valu
         .trim()
         .to_ascii_lowercase();
 
-    if action == "discover_capabilities" {
-        return json!({
-            "success": true,
-            "catalog": crate::engine::motion_registry::discover_motion_engines().describe_capabilities_json(),
-        });
-    }
-
-    if action == "orchestrate" {
-        let Some(intent_val) = arguments.get("intent").cloned() else {
-            return json!({ "success": false, "error": "[CHECK] Parameter 'intent' (SceneMotionIntent) is required for action='orchestrate'" });
-        };
-        let intent: crate::engine::feature_selector::SceneMotionIntent =
-            match serde_json::from_value(intent_val) {
-                Ok(i) => i,
-                Err(e) => {
-                    return json!({ "success": false, "error": format!("[CHECK] Invalid intent: {e}") })
-                }
-            };
-        let req = crate::engine::motion_orchestrator::OrchestrateMotionRequest {
-            intent,
-            duration_sec: arguments
-                .get("durationSec")
-                .and_then(Value::as_f64)
-                .map(|v| v as f32),
-            fps: arguments
-                .get("fps")
-                .and_then(Value::as_u64)
-                .map(|v| v as u32),
-            sample_t: arguments.get("t").and_then(Value::as_f64).map(|v| v as f32),
-            override_doc: arguments.get("doc").cloned(),
-        };
-        let should_compile = arguments
-            .get("compile")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        return match crate::engine::motion_orchestrator::orchestrate_motion(req) {
-            Ok(orchestrated) => {
-                if should_compile {
-                    json!({
-                        "success": true,
-                        "orchestrated": orchestrated,
-                        "note": "Legacy 2D HTML compilation is retired; attach `orchestrated.doc` to a 3D UnifiedScene via `rig_studio` and render with `render_video`."
-                    })
-                } else {
-                    json!({ "success": true, "orchestrated": orchestrated })
-                }
-            }
-            Err(e) => json!({ "success": false, "error": e }),
-        };
-    }
-
     let Some(doc_val) = arguments.get("doc").cloned() else {
         return json!({ "success": false, "error": "[CHECK] Parameter 'doc' (Universal Motion JSON) is required" });
     };
@@ -203,28 +140,24 @@ pub fn execute_universal_motion(_workspace_dir: &str, arguments: &Value) -> Valu
                 "schemaVersion": doc.schema_version,
                 "duration": doc.duration,
                 "fps": doc.fps,
-                "domains": crate::engine::motion_orchestrator::domain_summary(&doc),
+                "domains": motion_core::domain_summary(&doc),
             }),
             Err(e) => json!({ "success": false, "error": e }),
         },
         "evaluate" => {
             let t = arguments.get("t").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-            match crate::engine::motion_orchestrator::evaluate_universal_motion_json(doc_val, t) {
+            match motion_core::evaluate_universal_motion_json(doc_val, t) {
                 Ok((doc, snapshot)) => json!({
                     "success": true,
-                    "domains": crate::engine::motion_orchestrator::domain_summary(&doc),
+                    "domains": motion_core::domain_summary(&doc),
                     "snapshot": snapshot,
                 }),
                 Err(e) => json!({ "success": false, "error": e }),
             }
         }
-        "compile" => json!({
-            "success": false,
-            "error": "[CHECK] Legacy 2D HTML compilation (`universal_motion` action='compile') is retired. Apply Universal Motion JSON directly to a 3D UnifiedScene via `rig_studio` and render with `render_video`."
-        }),
         other => json!({
             "success": false,
-            "error": format!("[CHECK] invalid universal_motion action '{}' (use validate|evaluate|edit_effects|discover_capabilities|orchestrate)", other)
+            "error": format!("[CHECK] invalid universal_motion action '{}' (use validate|evaluate|edit_effects)", other)
         }),
     }
 }

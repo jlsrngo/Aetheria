@@ -84,9 +84,9 @@ pub use registry::{
     CustomBoneBinding,
 };
 pub use runtime::{
-    CameraDomainEvaluator, DomainEvalContext, DomainEvaluator, DomainFrameOutput,
-    Motion2dDomainEvaluator, ObjectDomainEvaluator, RigDomainEvaluator, UniversalFrameSnapshot,
-    UniversalMotionRuntime,
+    domain_summary, evaluate_universal_motion_json, CameraDomainEvaluator, DomainEvalContext,
+    DomainEvaluator, DomainFrameOutput, Motion2dDomainEvaluator, ObjectDomainEvaluator,
+    RigDomainEvaluator, UniversalFrameSnapshot, UniversalMotionRuntime,
 };
 pub use secondary_physics::{
     angular_omega, angular_window_taper, angular_zeta, evaluate_ballistic_jump,

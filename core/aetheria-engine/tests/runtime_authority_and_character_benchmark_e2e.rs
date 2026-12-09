@@ -10,8 +10,6 @@
 use aetheria_engine::engine::compositional_kernel::{
     evaluate_compositional_scene, CompositionalSceneRequest,
 };
-use aetheria_engine::engine::feature_selector::{SceneActorIntent, SceneMotionIntent};
-use aetheria_engine::engine::motion_orchestrator::{orchestrate_motion, OrchestrateMotionRequest};
 use aetheria_engine::engine::unified_scene::{
     CharacterActionKind, CharacterActionSequence, CharacterActionStep, RenderBackend, UnifiedScene,
 };
@@ -258,26 +256,34 @@ fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
     assert!(scene.entities.contains_key("cloak"));
     assert!(scene.entities.contains_key("torso"));
 
-    // 3a. Motion Orchestrator -> typed adapter -> UnifiedScene::apply_orchestrated_motion
-    let orch = orchestrate_motion(OrchestrateMotionRequest {
-        intent: SceneMotionIntent {
-            summary: "Walk forward smoothly and turn head".into(),
-            actions: vec!["walk".into()],
-            actors: vec![SceneActorIntent {
-                id: "root".into(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        },
-        duration_sec: Some(2.0),
-        fps: Some(24),
-        sample_t: Some(1.0),
-        override_doc: None,
+    // 3a. Direct Motion Core Universal Motion JSON -> UnifiedScene::set_motion_doc
+    let motion_json = serde_json::json!({
+        "schema": "aetheria.universal-motion/v1",
+        "schemaVersion": 1,
+        "duration": 2.0,
+        "fps": 24,
+        "actors": [{ "id": "root", "domain": "rig" }],
+        "timeline": [{
+            "id": "walk_clip",
+            "t": [0.0, 2.0],
+            "targetId": "root",
+            "domain": "rig",
+            "action": { "name": "walk" }
+        }],
+        "channels": [{
+            "targetId": "root",
+            "channel": "headYaw",
+            "keys": [
+                { "t": 0.0, "value": 0.0 },
+                { "t": 1.0, "value": 25.0 },
+                { "t": 2.0, "value": 0.0 }
+            ]
+        }]
     })
-    .expect("orchestrate_motion");
+    .to_string();
     let orch_frames = scene
-        .apply_orchestrated_motion(&orch, Some(2.0))
-        .expect("apply orchestrated motion");
+        .set_motion_doc(&motion_json, 2.0)
+        .expect("set_motion_doc");
     assert!(orch_frames >= 60);
 
     // Apply richer action sequence & verify Motion -> Rig -> Vertex causality + determinism + backward scrub

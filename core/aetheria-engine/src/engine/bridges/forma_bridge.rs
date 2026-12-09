@@ -299,11 +299,6 @@ mod full_forma_bridge {
         TxAction,
     };
     pub use forma_lang::{spec_topic, Dialect, SPEC_COMPACT, SPEC_PIPE, SPEC_PIPE_GBNF};
-    pub use forma_print::DfmReport;
-    use forma_print::{
-        audit_mesh, default_material_for_printer, export_3mf_bytes, get_material, get_printer,
-        DfmOptions, Export3mfOptions, DEFAULT_PRINTER_ID,
-    };
     use glam::{Mat4, Vec3};
 
     /// Transforms a Forma Z-up `PolyMesh` by an Aetheria Y-up `Mat4`, handling negative-scale winding.
@@ -446,7 +441,7 @@ mod full_forma_bridge {
         mesh: &MeshData,
         format: &str,
         unit: Unit,
-        printer_id: Option<&str>,
+        _printer_id: Option<&str>,
     ) -> Result<Vec<u8>, String> {
         let poly = mesh_data_to_poly_mesh(mesh);
         let fmt = format.trim().trim_start_matches('.').to_ascii_lowercase();
@@ -455,47 +450,9 @@ mod full_forma_bridge {
             "svg" => render_blueprint_svg_string_with_unit(&poly, "AETHERIA PART", unit)
                 .map(|s| s.into_bytes())
                 .map_err(|e| format!("[CHECK] {e}")),
-            "3mf" => {
-                let pid = printer_id.unwrap_or(DEFAULT_PRINTER_ID);
-                let printer =
-                    get_printer(pid).ok_or_else(|| format!("[CHECK] unknown printer '{pid}'"))?;
-                let material = default_material_for_printer(printer);
-                let opts = Export3mfOptions {
-                    scale_to_mm: unit.meters_per_unit() * 1000.0,
-                    include_thumbnail: false,
-                    ..Default::default()
-                };
-                export_3mf_bytes(&poly, printer, material, &opts)
-                    .map_err(|e| format!("[CHECK] {e}"))
-            }
             other => export_mesh_bytes_with_unit(&poly, other, unit)
                 .map_err(|e| format!("[CHECK] {e}")),
         }
-    }
-
-    pub fn forma_dfm_audit(
-        mesh: &MeshData,
-        printer_id: Option<&str>,
-        material_id: Option<&str>,
-    ) -> Result<DfmReport, String> {
-        let poly = mesh_data_to_poly_mesh(mesh);
-        forma_dfm_audit_poly(&poly, printer_id, material_id)
-    }
-
-    fn forma_dfm_audit_poly(
-        poly: &PolyMesh,
-        printer_id: Option<&str>,
-        material_id: Option<&str>,
-    ) -> Result<DfmReport, String> {
-        let pid = printer_id.unwrap_or(DEFAULT_PRINTER_ID);
-        let printer =
-            get_printer(pid).ok_or_else(|| format!("[CHECK] unknown printer '{pid}'"))?;
-        let material = if let Some(mid) = material_id {
-            get_material(mid).ok_or_else(|| format!("[CHECK] unknown material '{mid}'"))?
-        } else {
-            default_material_for_printer(printer)
-        };
-        Ok(audit_mesh(poly, printer, material, &DfmOptions::default()))
     }
 
     pub use forma_core::verify::{
@@ -688,19 +645,6 @@ impl FormaSceneSession {
         forma_lang::session::export_scene_blend_to_path(&mut self.scene, part, is_scene, out_abs)
     }
 
-    /// Snapshot the sandboxed session scene as a `forma-print` input (no filesystem loading).
-    pub fn print_input(&self, label: &str) -> Result<forma_print::LoadedInput, String> {
-        if self.scene.part_names().is_empty() {
-            return Err("[CHECK] Forma session has no parts to print".into());
-        }
-        Ok(forma_print::LoadedInput {
-            source_label: label.to_string(),
-            is_sculta_source: true,
-            mesh_unit: None,
-            geometry: forma_print::LoadedGeometry::Scene(self.scene.clone()),
-        })
-    }
-
     pub fn export_target(
         &mut self,
         target: forma_lang::workflow::ExportTarget<'_>,
@@ -761,231 +705,6 @@ pub fn with_workspace_forma_session<R>(
         .map_err(|_| "[CHECK] Forma session registry poisoned".to_string())?;
     let sess = guard.entry(key).or_default();
     Ok(f(sess))
-}
-
-// ---------------------------------------------------------------------------
-// forma-print surface (single-path replacement for `forma-print` CLI/MCP:
-// print_check / print_prep / print_export / print_profiles).
-// ---------------------------------------------------------------------------
-
-/// Resolved printable job: geometry already scaled to millimetres + printer/material profiles.
-pub struct FormaPrintJob {
-    pub loaded_mm: forma_print::LoadedInput,
-    pub unit_scale: forma_print::UnitScale,
-    pub printer: &'static forma_print::PrinterProfile,
-    pub material: &'static forma_print::MaterialProfile,
-}
-
-/// Output of [`FormaPrintJob::prep`] / [`FormaPrintJob::export`].
-pub struct FormaPrintArtifacts {
-    pub summary: serde_json::Value,
-    pub output_bytes: Option<Vec<u8>>,
-    pub heatmap_png: Option<Vec<u8>>,
-}
-
-fn forma_print_profiles_for(
-    printer_id: Option<&str>,
-    material_id: Option<&str>,
-) -> Result<
-    (
-        &'static forma_print::PrinterProfile,
-        &'static forma_print::MaterialProfile,
-    ),
-    String,
-> {
-    let pid = printer_id.unwrap_or(forma_print::DEFAULT_PRINTER_ID);
-    let printer = forma_print::get_printer(pid)
-        .ok_or_else(|| format!("[CHECK] unknown printer '{pid}'"))?;
-    let material = match material_id {
-        Some(mid) => forma_print::get_material(mid)
-            .ok_or_else(|| format!("[CHECK] unknown material '{mid}'"))?,
-        None => forma_print::default_material_for_printer(printer),
-    };
-    Ok((printer, material))
-}
-
-impl FormaPrintJob {
-    /// Build a print job from an already-loaded `forma-print` input (session scene or mesh bytes).
-    pub fn resolve(
-        loaded: forma_print::LoadedInput,
-        unit: Option<&str>,
-        scale: Option<f64>,
-        printer_id: Option<&str>,
-        material_id: Option<&str>,
-    ) -> Result<Self, String> {
-        let (printer, material) = forma_print_profiles_for(printer_id, material_id)?;
-        let unit_mode = match unit {
-            Some(u) => forma_print::UnitMode::parse(u).map_err(|e| format!("[CHECK] {e}"))?,
-            None => forma_print::UnitMode::Auto,
-        };
-        let unit_scale = loaded
-            .resolve_units_and_scale(unit_mode, scale)
-            .map_err(|e| format!("[CHECK] {e}"))?;
-        let loaded_mm = loaded
-            .try_scaled_to_mm(unit_scale.scale_to_mm)
-            .map_err(|e| format!("[CHECK] {e}"))?;
-        Ok(Self {
-            loaded_mm,
-            unit_scale,
-            printer,
-            material,
-        })
-    }
-
-    /// Build a print job from workspace mesh bytes (`.glb`/`.obj`/`.stl`).
-    pub fn from_mesh_bytes(
-        bytes: &[u8],
-        ext: &str,
-        label: &str,
-        unit: Option<&str>,
-        scale: Option<f64>,
-        printer_id: Option<&str>,
-        material_id: Option<&str>,
-    ) -> Result<Self, String> {
-        let loaded = forma_print::load_mesh_bytes(bytes, ext, label)
-            .map_err(|e| format!("[CHECK] {e}"))?;
-        Self::resolve(loaded, unit, scale, printer_id, material_id)
-    }
-
-    fn base_summary(&self, report: &forma_print::DfmReport, parts: usize) -> serde_json::Value {
-        serde_json::json!({
-            "printerId": self.printer.id,
-            "materialId": self.material.id,
-            "parts": parts,
-            "unitScale": self.unit_scale,
-            "report": report,
-        })
-    }
-
-    /// `print_check`: 9-check DFM audit + optional diagnostic heatmap PNG.
-    pub fn check(&self, heatmap_size: Option<usize>) -> Result<FormaPrintArtifacts, String> {
-        let report = self.loaded_mm.audit(
-            self.printer,
-            self.material,
-            &forma_print::DfmOptions::default(),
-        );
-        let heatmap_png = match heatmap_size {
-            Some(sz) => Some(
-                self.loaded_mm
-                    .render_heatmap_png(&report, sz.clamp(64, 2048))
-                    .map_err(|e| format!("[CHECK] {e}"))?,
-            ),
-            None => None,
-        };
-        Ok(FormaPrintArtifacts {
-            summary: self.base_summary(&report, self.loaded_mm.part_count()),
-            output_bytes: None,
-            heatmap_png,
-        })
-    }
-
-    /// `print_prep`: auto-orient + re-audit, optionally exporting the oriented geometry
-    /// (`3mf|step|stl|obj|glb`) and a heatmap of the winning orientation.
-    pub fn prep(
-        &self,
-        out_ext: Option<&str>,
-        heatmap_size: Option<usize>,
-    ) -> Result<FormaPrintArtifacts, String> {
-        let (oriented, mut orient_res) = self
-            .loaded_mm
-            .auto_orient_mm(
-                self.printer,
-                self.material,
-                &forma_print::DfmOptions::default(),
-            )
-            .map_err(|e| format!("[CHECK] {e}"))?;
-        let output_bytes = match out_ext {
-            Some(ext) => {
-                let opts = forma_print::Export3mfOptions {
-                    part_name: oriented.source_label.clone(),
-                    scale_to_mm: 1.0,
-                    ..Default::default()
-                };
-                Some(
-                    oriented
-                        .export_to_format_bytes(ext, self.printer, self.material, &opts)
-                        .map_err(|e| format!("[CHECK] {e}"))?,
-                )
-            }
-            None => None,
-        };
-        let heatmap_png = match heatmap_size {
-            Some(sz) => Some(
-                oriented
-                    .render_heatmap_png(&orient_res.report, sz.clamp(64, 2048))
-                    .map_err(|e| format!("[CHECK] {e}"))?,
-            ),
-            None => None,
-        };
-        let top: Vec<forma_print::OrientCandidate> =
-            orient_res.candidates.drain(..).take(5).collect();
-        let mut summary = self.base_summary(&orient_res.report, oriented.part_count());
-        summary["rotatedFromInput"] = serde_json::json!(orient_res.rotated_from_input);
-        summary["candidatesEvaluated"] = serde_json::json!(orient_res.candidates_evaluated);
-        summary["best"] = serde_json::json!(orient_res.best);
-        summary["topCandidates"] = serde_json::json!(top);
-        Ok(FormaPrintArtifacts {
-            summary,
-            output_bytes,
-            heatmap_png,
-        })
-    }
-
-    /// `print_export`: slicer-ready export (`3mf|step|stl|obj|glb`), optionally auto-oriented.
-    pub fn export(&self, ext: &str, orient: bool) -> Result<FormaPrintArtifacts, String> {
-        let target = if orient {
-            self.loaded_mm
-                .auto_orient_mm(
-                    self.printer,
-                    self.material,
-                    &forma_print::DfmOptions::default(),
-                )
-                .map_err(|e| format!("[CHECK] {e}"))?
-                .0
-        } else {
-            self.loaded_mm.clone()
-        };
-        let opts = forma_print::Export3mfOptions {
-            part_name: target.source_label.clone(),
-            scale_to_mm: 1.0,
-            ..Default::default()
-        };
-        let bytes = target
-            .export_to_format_bytes(ext, self.printer, self.material, &opts)
-            .map_err(|e| format!("[CHECK] {e}"))?;
-        let bb = target.aabb();
-        let sz = bb.size();
-        let summary = serde_json::json!({
-            "printerId": self.printer.id,
-            "materialId": self.material.id,
-            "format": ext.trim_start_matches('.').to_ascii_lowercase(),
-            "bytes": bytes.len(),
-            "oriented": orient,
-            "unitScale": self.unit_scale,
-            "parts": target.part_count(),
-            "bboxMinMm": bb.min.to_array(),
-            "bboxMaxMm": bb.max.to_array(),
-            "sizeMm": sz.to_array(),
-        });
-        Ok(FormaPrintArtifacts {
-            summary,
-            output_bytes: Some(bytes),
-            heatmap_png: None,
-        })
-    }
-}
-
-/// `print_profiles`: list printers, materials (optionally filtered by `fdm|sla|msla|sls`) and heat inserts.
-pub fn forma_print_profiles(tech: Option<&str>) -> Result<serde_json::Value, String> {
-    let tech = match tech {
-        Some(t) => Some(forma_print::parse_tech(t).map_err(|e| format!("[CHECK] {e}"))?),
-        None => None,
-    };
-    Ok(serde_json::json!({
-        "printers": forma_print::list_printers(tech),
-        "materials": forma_print::list_materials(tech),
-        "heatInserts": forma_print::list_heat_inserts(),
-    }))
 }
 
 /// Convert in-memory GLB bytes to a native Blender `.blend` file via Blender CLI.

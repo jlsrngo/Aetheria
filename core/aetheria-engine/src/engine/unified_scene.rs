@@ -351,21 +351,6 @@ impl UnifiedScene {
         })
     }
 
-    /// Typed adapter consuming `motion_orchestrator::OrchestratedMotionOutput` into this
-    /// authoritative [`UnifiedScene`] so orchestrated 3D motion never runs a second pose authority.
-    pub fn apply_orchestrated_motion(
-        &mut self,
-        orchestrated: &crate::engine::motion_orchestrator::OrchestratedMotionOutput,
-        bake_duration_s: Option<f32>,
-    ) -> Result<usize, String> {
-        let raw = serde_json::to_string(&orchestrated.doc)
-            .map_err(|e| format!("orchestrated motion serialize error: {e}"))?;
-        let dur = bake_duration_s
-            .unwrap_or(orchestrated.doc.duration)
-            .max(0.2);
-        self.set_motion_doc(&raw, dur)
-    }
-
     /// Single authoritative Universal 3D construction & wiring pipeline for ANY object domain
     /// (organic character, layered garment, sculpted prop, creature, vehicle, or hard-surface assembly):
     /// `ConstructionIr -> Forma/Sculta/Loverocks -> Hullyeah -> Rig/BoneDry -> Material/TextureCraft -> Jolt/XPBD`.
