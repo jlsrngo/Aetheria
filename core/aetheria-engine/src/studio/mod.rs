@@ -2,12 +2,13 @@
 //!
 //! Strictly connects Studio UI (`apps/`) to:
 //! - Core 3D Engine Orchestrator (`crate::engine`: `UnifiedScene`, Construction IR, Motion, Physics, Kernels)
-//! - 2D/HTML Film & Video Pipeline (`crate::film`)
+//! - Native 3D Project Registry & Scene Manifests (`crate::film`)
 //! - Workspace assets, media streaming, GPU telemetry, and Studio presets/skills.
 //!
 //! Contains ZERO domain kernels (geometry, rigging, motion, physics, material, rendering).
 
 pub mod assets;
+pub mod engine_routes;
 pub mod gpu;
 pub mod media_stream;
 pub mod presets;
@@ -58,15 +59,15 @@ pub fn router() -> Router {
         )
         .route(
             "/api/studio/construction/build",
-            post(crate::engine::construction::handle_universal_construction_build),
+            post(engine_routes::handle_universal_construction_build),
         )
         .route(
             "/api/studio/kernels/grammars",
-            get(crate::engine::compositional_kernel::handle_get_kernel_grammars),
+            get(engine_routes::handle_get_kernel_grammars),
         )
         .route(
             "/api/studio/kernels/evaluate",
-            post(crate::engine::compositional_kernel::handle_evaluate_compositional_scene),
+            post(engine_routes::handle_evaluate_compositional_scene),
         )
         // 2. Workspace Assets, Media Streaming, GPU Telemetry & Studio Presets/Skills
         .route(

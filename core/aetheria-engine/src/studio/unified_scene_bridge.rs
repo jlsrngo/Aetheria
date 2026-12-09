@@ -1154,6 +1154,7 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
             .ok_or_else(|| format!("Unknown unified sceneId '{}'", req.scene_id))?;
 
         let mut need_rebake = false;
+        let mut direct_material_override: Option<(String, material_core::BakedMaterialMaps, Option<material_core::ToonOverride>)> = None;
         if let Some(ref eid) = req.entity_id {
             let forma_part = scene
                 .entities
@@ -1315,7 +1316,7 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
                                     }
                                 }
                             }
-                            scene.baked_materials.insert(eid.clone(), (maps, toon_ov));
+                            direct_material_override = Some((eid.clone(), maps, toon_ov));
                         }
                     }
                 } else {
@@ -1325,23 +1326,7 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
             }
 
             if geom_changed {
-                let mut mn = [f64::INFINITY; 3];
-                let mut mx = [f64::NEG_INFINITY; 3];
-                for v in &poly.verts {
-                    mn[0] = mn[0].min(v.x);
-                    mn[1] = mn[1].min(v.y);
-                    mn[2] = mn[2].min(v.z);
-                    mx[0] = mx[0].max(v.x);
-                    mx[1] = mx[1].max(v.y);
-                    mx[2] = mx[2].max(v.z);
-                }
-                scene.session.set_poly_part(&forma_part, poly)?;
-                if let Some(ent) = scene.entities.get_mut(eid) {
-                    ent.mesh_revision = ent.mesh_revision.saturating_add(1);
-                    if mn[0].is_finite() {
-                        ent.bounds = (mn, mx);
-                    }
-                }
+                let _ = scene.update_part_geometry(eid, poly)?;
                 // Resync XPBD soft-body & Studio ClothBindingSpec when a cloth entity's geometry changes!
                 let transform_edited =
                     req.translate.is_some() || req.rotate_deg.is_some() || req.scale.is_some();
@@ -1357,6 +1342,10 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
             }
         }
 
+        if let Some((eid, maps, toon_ov)) = direct_material_override {
+            scene.set_part_baked_material(&eid, maps, toon_ov);
+        }
+
         if need_rebake {
             let _ = scene.bake_materials()?;
         }
@@ -1366,7 +1355,7 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
             motion_frame_count = scene.apply_character_action_sequence(seq)?;
         }
         if let Some(ref kfs) = req.bone_keyframes {
-            scene.bone_keyframes = kfs.clone();
+            scene.set_bone_keyframes(kfs.clone());
         }
         if let Some(enable_ragdoll) = req.ragdoll_enabled {
             if enable_ragdoll {

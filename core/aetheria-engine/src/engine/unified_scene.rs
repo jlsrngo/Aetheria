@@ -30,6 +30,11 @@ use crate::engine::bridges::rig_core_bridge::{
     build_skinned_mesh_data_with_poses, export_arbitrary_rig_glb_with_materials_and_animation,
     export_evaluated_parts_glb_bytes, EvaluatedGlbPart, RigGlbAnimationClip,
 };
+use crate::engine::datablocks::{
+    BakedMaterialDatablock, DatablockStore, EvaluatedFrameKey, MaterialDatablockKey,
+};
+use crate::engine::depsgraph::{DeterministicHasher, SceneDepsgraph};
+use forma_core::enhanced::mesh_deterministic_hash;
 use forma_core::PolyMesh;
 use forma_lang::session::FormaSession;
 use glam::{Mat4, Vec3};
@@ -48,6 +53,7 @@ use rig_core::{
 use rig_lang::{eval_rig_script_with_meshes, RigObservation};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Generic rendering/shading style parameters for [`UnifiedScene`] (data-driven via `StylePackSpec`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -216,6 +222,32 @@ pub struct UnifiedScene {
     pub npr_v3_settings: Option<NprV3Settings>,
     /// Optional continuous facial style parameters resolved from the active style pack.
     pub face_look: Option<FaceLook>,
+    /// Incremental dependency graph tracking per-entity and scene-level revisions & dirty flags.
+    pub depsgraph: SceneDepsgraph,
+    /// Shared `Arc`-backed datablock cache for canonical rest meshes, baked materials, and evaluated frames.
+    pub datablocks: DatablockStore,
+}
+
+fn poly_has_uvs(poly: &PolyMesh) -> bool {
+    !poly.faces.is_empty()
+        && poly
+            .faces
+            .iter()
+            .all(|f| !f.uvs.is_empty() && f.uvs.len() == f.verts.len())
+}
+
+fn build_initial_depsgraph(
+    entities: &BTreeMap<String, SceneEntity>,
+    session: &FormaSession,
+) -> SceneDepsgraph {
+    let mut dg = SceneDepsgraph::new();
+    for (id, ent) in entities {
+        if let Ok(poly) = session.get_poly_part(&ent.forma_part) {
+            let hash = mesh_deterministic_hash(&poly);
+            dg.register_entity(id, hash, poly_has_uvs(&poly));
+        }
+    }
+    dg
 }
 
 fn poly_bbox(mesh: &PolyMesh) -> ([f64; 3], [f64; 3]) {
@@ -265,6 +297,8 @@ impl UnifiedScene {
             entities.insert(id.clone(), entity);
         }
 
+        let depsgraph = build_initial_depsgraph(&entities, &session);
+
         Ok(Self {
             object_id: ir.object_id.clone(),
             entities,
@@ -292,6 +326,8 @@ impl UnifiedScene {
             render_profile: None,
             npr_v3_settings: None,
             face_look: None,
+            depsgraph,
+            datablocks: DatablockStore::new(),
         })
     }
 
@@ -324,6 +360,7 @@ impl UnifiedScene {
                 },
             );
         }
+        let depsgraph = build_initial_depsgraph(&entities, &session);
         Ok(Self {
             object_id: object_id.to_string(),
             entities,
@@ -351,6 +388,8 @@ impl UnifiedScene {
             render_profile: None,
             npr_v3_settings: None,
             face_look: None,
+            depsgraph,
+            datablocks: DatablockStore::new(),
         })
     }
 
@@ -423,6 +462,7 @@ impl UnifiedScene {
                 self.visual_style.rim_strength = rim;
             }
         }
+        let prev_style_hash = self.compute_style_bake_hash();
         if let Some(ref fs) = pack.face_style {
             self.face_look = Some(fs.to_face_look());
         }
@@ -443,6 +483,11 @@ impl UnifiedScene {
             }
         } else if pack.stage_preset.as_deref() == Some("studio_putih") {
             self.visual_style.background_color = [0.98, 0.97, 0.95, 1.0];
+        }
+        let face_changed = self.compute_style_bake_hash() != prev_style_hash;
+        self.depsgraph.mark_style_dirty(face_changed);
+        if face_changed {
+            self.datablocks.clear_materials();
         }
         Ok(())
     }
@@ -600,6 +645,9 @@ impl UnifiedScene {
             }
         }
         scene.rig = Some(rig);
+        scene.depsgraph.mark_rig_dirty();
+        scene.depsgraph.mark_all_rig_clean();
+        scene.datablocks.invalidate_frames();
 
         // Synthesize or apply Material Core PBR document
         if let Some(doc_str) = material_doc_json {
@@ -773,16 +821,189 @@ impl UnifiedScene {
                 }
             }
         }
+        let new_hash = mesh_deterministic_hash(&conditioned);
+        let conditioned_has_uvs = poly_has_uvs(&conditioned);
         self.session.set_poly_part(&forma_part, conditioned)?;
         if let Some(ent) = self.entities.get_mut(entity_id) {
             ent.mesh_revision = prov.output_revision;
             ent.conditioning_provenance = Some(prov.clone());
             ent.bounds = new_bounds;
         }
+        self.depsgraph.mark_part_geometry_dirty(entity_id, new_hash);
+        if conditioned_has_uvs {
+            self.depsgraph
+                .mark_part_uv_clean(entity_id, new_hash, false);
+        }
+        if self.rig.is_some() {
+            self.depsgraph.mark_part_rig_clean(entity_id);
+        }
+        self.datablocks.invalidate_entity_materials(entity_id);
+        self.datablocks.invalidate_frames();
         if let Some(spec) = self.cloth_bindings.get(entity_id).cloned() {
             let _ = self.attach_cloth_entity(entity_id, &spec.parent_bone, 0.20)?;
         }
         Ok(prov)
+    }
+
+    /// Updates the Forma geometry of a single entity and invalidates ONLY that entity's
+    /// downstream UV/Rig/Material/Pose dependency nodes and datablocks (leaving sibling parts clean).
+    pub fn update_part_geometry(
+        &mut self,
+        entity_id: &str,
+        new_poly: PolyMesh,
+    ) -> Result<bool, String> {
+        let forma_part = self
+            .entities
+            .get(entity_id)
+            .ok_or_else(|| format!("[CHECK] update_part_geometry: unknown entity '{entity_id}'"))?
+            .forma_part
+            .clone();
+        let new_hash = mesh_deterministic_hash(&new_poly);
+        let new_bounds = poly_bbox(&new_poly);
+        let has_uvs = poly_has_uvs(&new_poly);
+        self.session.set_poly_part(&forma_part, new_poly)?;
+        if let Some(ent) = self.entities.get_mut(entity_id) {
+            ent.mesh_revision = ent.mesh_revision.saturating_add(1);
+            ent.bounds = new_bounds;
+        }
+        let changed = self.depsgraph.mark_part_geometry_dirty(entity_id, new_hash);
+        if has_uvs {
+            self.depsgraph
+                .mark_part_uv_clean(entity_id, new_hash, false);
+        }
+        self.datablocks.invalidate_entity_materials(entity_id);
+        self.datablocks.invalidate_frames();
+        Ok(changed)
+    }
+
+    /// Updates editable per-bone keyframes and invalidates ONLY Pose/Frame evaluation
+    /// (never touching Geometry, UV, Rig bindings, or baked Materials).
+    pub fn set_bone_keyframes(&mut self, keyframes: Vec<BoneKeyframe>) {
+        self.bone_keyframes = keyframes;
+        self.depsgraph.mark_pose_dirty();
+        self.datablocks.invalidate_frames();
+    }
+
+    /// Stores a freshly baked per-entity material into both `baked_materials` and the shared
+    /// `DatablockStore`, marking ONLY that entity's material node clean.
+    pub fn set_part_baked_material(
+        &mut self,
+        entity_id: &str,
+        maps: BakedMaterialMaps,
+        toon_override: Option<ToonOverride>,
+    ) {
+        if let Some(ent) = self.entities.get(entity_id) {
+            if let Ok(poly) = self.session.get_poly_part(&ent.forma_part) {
+                let geom_hash = mesh_deterministic_hash(&poly);
+                let key = MaterialDatablockKey {
+                    entity_id: entity_id.to_string(),
+                    geom_hash,
+                    mat_rev: self.depsgraph.revisions().mat_rev,
+                    style_hash: self.compute_style_bake_hash(),
+                };
+                self.datablocks.insert_material(
+                    key,
+                    Arc::new(BakedMaterialDatablock {
+                        maps: maps.clone(),
+                        toon_override,
+                    }),
+                );
+                self.depsgraph.mark_part_material_clean(entity_id, geom_hash);
+            }
+        }
+        self.baked_materials
+            .insert(entity_id.to_string(), (maps, toon_override));
+    }
+
+    fn compute_style_bake_hash(&self) -> u64 {
+        let mut h = DeterministicHasher::new();
+        if let Some(ref fl) = self.face_look {
+            h.write_u64(1);
+            let encoded = serde_json::to_string(fl).unwrap_or_default();
+            h.write_str(&encoded);
+        } else {
+            h.write_u64(0);
+        }
+        h.finish()
+    }
+
+    fn compute_frame_state_hash(&self) -> u64 {
+        let mut h = DeterministicHasher::new();
+        let rev = self.depsgraph.revisions();
+        h.write_u64(rev.geom_rev);
+        h.write_u64(rev.rig_rev);
+        h.write_u64(rev.pose_rev);
+        h.write_u64(self.entities.len() as u64);
+        for ent in self.entities.values() {
+            h.write_u64(ent.mesh_revision);
+        }
+        h.write_u64(self.bone_keyframes.len() as u64);
+        for kf in &self.bone_keyframes {
+            h.write_str(&kf.bone);
+            h.write_f32(kf.time_s);
+            for r in kf.rotation_deg {
+                h.write_f32(r);
+            }
+            if let Some(p) = kf.position_offset {
+                h.write_u64(1);
+                for v in p {
+                    h.write_f32(v);
+                }
+            } else {
+                h.write_u64(0);
+            }
+            if let Some(ref e) = kf.ease {
+                h.write_str(e);
+            }
+        }
+        if let Some(ref ch) = self.jolt_character {
+            h.write_u64(1);
+            h.write_f32(ch.position.x);
+            h.write_f32(ch.position.y);
+            h.write_f32(ch.position.z);
+            h.write_f32(ch.foot_y());
+            h.write_u64(match ch.ground_state {
+                GroundState::OnGround => 1,
+                GroundState::OnSteepGround => 2,
+                GroundState::InAir => 3,
+            });
+        } else {
+            h.write_u64(0);
+        }
+        if let (Some(ref rag), Some(ref jw)) = (&self.jolt_ragdoll, &self.jolt_world) {
+            h.write_u64(1);
+            for (bname, &bid) in &rag.bone_bodies {
+                h.write_str(bname);
+                if let Some(body) = jw.bodies.get(&bid) {
+                    h.write_f32(body.position.x);
+                    h.write_f32(body.position.y);
+                    h.write_f32(body.position.z);
+                    h.write_f32(body.rotation.x);
+                    h.write_f32(body.rotation.y);
+                    h.write_f32(body.rotation.z);
+                    h.write_f32(body.rotation.w);
+                }
+            }
+        } else {
+            h.write_u64(0);
+        }
+        h.write_f32(self.last_cloth_time_s);
+        h.write_u64(self.active_cloths.len() as u64);
+        for (cid, sb) in &self.active_cloths {
+            h.write_str(cid);
+            h.write_u64(sb.positions.len() as u64);
+            if let Some(first) = sb.positions.first() {
+                h.write_f32(first[0]);
+                h.write_f32(first[1]);
+                h.write_f32(first[2]);
+            }
+            if let Some(last) = sb.positions.last() {
+                h.write_f32(last[0]);
+                h.write_f32(last[1]);
+                h.write_f32(last[2]);
+            }
+        }
+        h.finish()
     }
 
     /// Enables the pure-Rust JoltPhysics world with a static ground plane at `ground_y`
@@ -840,6 +1061,8 @@ impl UnifiedScene {
             .as_ref()
             .map(|c| (c.ground_state, c.foot_y()))
             .unwrap_or((GroundState::InAir, 0.0));
+        self.depsgraph.mark_pose_dirty();
+        self.datablocks.invalidate_frames();
         Ok((gs, fy, contacts))
     }
 
@@ -906,6 +1129,8 @@ impl UnifiedScene {
         let count = ragdoll.bone_bodies.len();
         self.jolt_ragdoll_rest_rots = rest_rots;
         self.jolt_ragdoll = Some(ragdoll);
+        self.depsgraph.mark_pose_dirty();
+        self.datablocks.invalidate_frames();
         Ok(count)
     }
 
@@ -915,6 +1140,8 @@ impl UnifiedScene {
         self.jolt_ragdoll = None;
         self.jolt_ragdoll_rest_rots.clear();
         self.enable_jolt_ground_physics(ground_y);
+        self.depsgraph.mark_pose_dirty();
+        self.datablocks.invalidate_frames();
     }
 
     /// Evaluates smooth interpolated additive per-bone keyframe overrides (`MVC §2.7`) at `time_s`.
@@ -1031,6 +1258,8 @@ impl UnifiedScene {
         self.cloth_bindings.insert(entity_id.to_string(), spec.clone());
         self.active_cloths.insert(entity_id.to_string(), sb);
         self.last_cloth_time_s = -1.0;
+        self.depsgraph.mark_pose_dirty();
+        self.datablocks.invalidate_frames();
         Ok(spec)
     }
 
@@ -1147,6 +1376,8 @@ impl UnifiedScene {
             }
         }
         self.last_cloth_time_s = time_s;
+        self.depsgraph.mark_pose_dirty();
+        self.datablocks.invalidate_frames();
         Ok(max_disp)
     }
 
@@ -1270,25 +1501,35 @@ impl UnifiedScene {
 
     /// Unwraps and packs missing face-corner UVs via Hullyeah (`hullyeah_core::uv::unwrap_and_pack_uvs`
     /// near-linear MaxRects/Skyline packer), falling back to `forma_core::uv::unwrap_lscm` on tiny/degenerate meshes.
+    /// Consults [`SceneDepsgraph`] so clean entities are skipped incrementally.
     /// Returns the number of parts unwrapped.
     pub fn unwrap_missing_uvs(&mut self) -> Result<usize, String> {
         let mut unwrapped = 0usize;
-        for id in &self.build_order {
-            let poly = self.session.get_poly_part(id)?;
-            let has_uvs = !poly.faces.is_empty()
-                && poly
-                    .faces
-                    .iter()
-                    .all(|f| !f.uvs.is_empty() && f.uvs.len() == f.verts.len());
-            if !has_uvs {
-                let mut cloned = (*poly).clone();
-                if hullyeah_unwrap_and_pack_forma_mesh(&mut cloned, 45.0, 0.015).is_err() {
-                    forma_core::uv::unwrap_lscm(&mut cloned, 45.0, 0.015)
-                        .map_err(|e| format!("unified_scene uv unwrap failed on '{id}': {e}"))?;
-                }
-                self.session.set_poly_part(id, cloned)?;
-                unwrapped += 1;
+        let ids = self.build_order.clone();
+        for id in ids {
+            let poly = self.session.get_poly_part(&id)?;
+            let geom_hash = mesh_deterministic_hash(&poly);
+            if !self.depsgraph.needs_uv_unwrap(&id, geom_hash) {
+                self.depsgraph.record_uv_hit();
+                continue;
             }
+            if poly_has_uvs(&poly) {
+                self.depsgraph.mark_part_uv_clean(&id, geom_hash, false);
+                self.depsgraph.record_uv_hit();
+                continue;
+            }
+            let mut cloned = (*poly).clone();
+            if hullyeah_unwrap_and_pack_forma_mesh(&mut cloned, 45.0, 0.015).is_err() {
+                forma_core::uv::unwrap_lscm(&mut cloned, 45.0, 0.015)
+                    .map_err(|e| format!("unified_scene uv unwrap failed on '{id}': {e}"))?;
+            }
+            let post_hash = mesh_deterministic_hash(&cloned);
+            self.session.set_poly_part(&id, cloned)?;
+            self.depsgraph.mark_part_uv_clean(&id, post_hash, true);
+            self.depsgraph.record_uv_miss();
+            self.datablocks.invalidate_entity_materials(&id);
+            self.datablocks.invalidate_frames();
+            unwrapped += 1;
         }
         Ok(unwrapped)
     }
@@ -1299,6 +1540,9 @@ impl UnifiedScene {
         let mut rig = RigSystem::new();
         let obs = eval_rig_script_with_meshes(&mut rig, rig_script, &meshes)?;
         self.rig = Some(rig);
+        self.depsgraph.mark_rig_dirty();
+        self.depsgraph.mark_all_rig_clean();
+        self.datablocks.invalidate_frames();
         Ok(obs)
     }
 
@@ -1313,45 +1557,75 @@ impl UnifiedScene {
         let frames = world.bake(dur);
         self.motion = Some(world);
         self.motion_duration_s = dur;
+        self.depsgraph.mark_pose_dirty();
+        self.datablocks.invalidate_frames();
         Ok(frames)
     }
 
     /// Evaluates a Material-Lang JSON document into `material_lang::MaterialSystem`
-    /// and clears any stale baked maps from an earlier material definition.
+    /// and invalidates ONLY Material Core baked datablocks (leaving Geometry, UV, Rig, and Pose clean).
     pub fn set_material_doc(&mut self, material_json: &str) -> Result<(), String> {
         let mut sys = MaterialSystem::new();
         let registry = PresetRegistry::builtin();
         eval_material_doc(&mut sys, &registry, material_json)?;
         self.material_system = Some(sys);
         self.baked_materials.clear();
+        self.datablocks.clear_materials();
+        self.depsgraph.mark_material_dirty();
         Ok(())
     }
 
-    /// Unwraps missing UVs via Forma and bakes Material Core textures for matching entities,
-    /// applying active `self.face_look` overrides from `StylePack::face_style` when present.
+    /// Unwraps missing UVs incrementally and bakes Material Core textures ONLY for dirty/uncached
+    /// entities via [`SceneDepsgraph`] + [`DatablockStore`], applying active `self.face_look`
+    /// overrides from `StylePack::face_style` when present.
     pub fn bake_materials(&mut self) -> Result<usize, String> {
         if self.material_system.is_none() {
             return Ok(0);
         }
         self.unwrap_missing_uvs()?;
-        let Some(ref mat_sys) = self.material_system else {
-            return Ok(0);
-        };
         let registry = PresetRegistry::builtin();
-        let face_look = self.face_look.as_ref();
-        let mut baked = BTreeMap::new();
-        for id in &self.build_order {
-            let Some(ent) = self.entities.get(id) else {
+        let mat_rev = self.depsgraph.revisions().mat_rev;
+        let style_hash = self.compute_style_bake_hash();
+        let ids = self.build_order.clone();
+
+        for id in &ids {
+            let Some(ent) = self.entities.get(id).cloned() else {
                 continue;
             };
             let poly = self.session.get_poly_part(&ent.forma_part)?;
+            let geom_hash = mesh_deterministic_hash(&poly);
+            let key = MaterialDatablockKey {
+                entity_id: ent.id.clone(),
+                geom_hash,
+                mat_rev,
+                style_hash,
+            };
+
+            if !self.depsgraph.needs_material_bake(&ent.id, geom_hash) {
+                if let Some(cached) = self.datablocks.get_material(&key) {
+                    self.depsgraph.record_material_hit();
+                    if !self.baked_materials.contains_key(&ent.id) {
+                        self.baked_materials.insert(
+                            ent.id.clone(),
+                            (cached.maps.clone(), cached.toon_override),
+                        );
+                    }
+                    continue;
+                }
+            }
+
+            let Some(ref mat_sys) = self.material_system else {
+                break;
+            };
+            let face_look = self.face_look.as_ref();
             let base_rgba = poly
                 .faces
                 .first()
                 .and_then(|f| poly.materials.get(f.mat_id as usize))
                 .map(|m| m.color)
                 .unwrap_or([0.8, 0.8, 0.8, 1.0]);
-            if let Some(maps) = bake_part_with_material_system_ext(
+            self.depsgraph.record_material_miss();
+            if let Some((maps, toon_override)) = bake_part_with_material_system_ext(
                 &ent.id,
                 ent.rig_group.as_deref(),
                 &poly,
@@ -1360,17 +1634,54 @@ impl UnifiedScene {
                 &registry,
                 face_look,
             )? {
-                baked.insert(ent.id.clone(), maps);
+                self.datablocks.insert_material(
+                    key,
+                    Arc::new(BakedMaterialDatablock {
+                        maps: maps.clone(),
+                        toon_override,
+                    }),
+                );
+                self.baked_materials
+                    .insert(ent.id.clone(), (maps, toon_override));
+            } else {
+                self.baked_materials.remove(&ent.id);
             }
+            self.depsgraph.mark_part_material_clean(&ent.id, geom_hash);
         }
-        let count = baked.len();
-        self.baked_materials = baked;
-        Ok(count)
+
+        self.baked_materials
+            .retain(|k, _| self.entities.contains_key(k));
+        Ok(self.baked_materials.len())
     }
 
     /// Evaluates Motion at `time_s`, applies bone transforms to a transient copy of `RigSystem`,
-    /// runs single-pass `rig.evaluate()`, and builds DQS-deformed `MeshData` for every bound part.
+    /// runs single-pass `rig.evaluate()`, and builds DQS-deformed `MeshData` for every bound part,
+    /// returning a shared `Arc<EvaluatedSceneFrame>` cached in [`DatablockStore`].
+    pub fn evaluate_at_shared(&self, time_s: f32) -> Result<Arc<EvaluatedSceneFrame>, String> {
+        let clamped_t = time_s.max(0.0);
+        let frame_key = EvaluatedFrameKey {
+            pose_rev: self.depsgraph.revisions().pose_rev,
+            time_us: (clamped_t * 1_000_000.0).round() as i64,
+            state_hash: self.compute_frame_state_hash(),
+        };
+        if let Some(cached) = self.datablocks.get_frame(&frame_key) {
+            self.depsgraph.record_pose_hit();
+            return Ok(cached);
+        }
+        self.depsgraph.record_pose_miss();
+        let frame = self.evaluate_at_uncached(time_s)?;
+        let shared = Arc::new(frame);
+        self.datablocks.insert_frame(frame_key, Arc::clone(&shared));
+        Ok(shared)
+    }
+
+    /// Evaluates Motion at `time_s`, returning an owned [`EvaluatedSceneFrame`] backed by the
+    /// incremental [`DatablockStore`] cache.
     pub fn evaluate_at(&self, time_s: f32) -> Result<EvaluatedSceneFrame, String> {
+        self.evaluate_at_shared(time_s).map(|arc| (*arc).clone())
+    }
+
+    fn evaluate_at_uncached(&self, time_s: f32) -> Result<EvaluatedSceneFrame, String> {
         let mut motion_applied_bones = Vec::new();
         let mut working_rig = self.rig.clone();
 
@@ -1524,10 +1835,32 @@ impl UnifiedScene {
                 if rig.bindings.contains_key(&ent.forma_part) {
                     build_skinned_mesh_data_with_poses(rig_mesh_ref(&poly), rig, &poses, &ent.forma_part, true)?
                 } else {
-                    poly_mesh_to_mesh_data(&poly)
+                    let geom_hash = mesh_deterministic_hash(&poly);
+                    let (cached_mesh, hit) = self.datablocks.get_or_build_rest_mesh(
+                        &ent.id,
+                        geom_hash,
+                        || poly_mesh_to_mesh_data(&poly),
+                    );
+                    if hit {
+                        self.depsgraph.record_mesh_view_hit();
+                    } else {
+                        self.depsgraph.record_mesh_view_miss();
+                    }
+                    (*cached_mesh).clone()
                 }
             } else {
-                poly_mesh_to_mesh_data(&poly)
+                let geom_hash = mesh_deterministic_hash(&poly);
+                let (cached_mesh, hit) = self.datablocks.get_or_build_rest_mesh(
+                    &ent.id,
+                    geom_hash,
+                    || poly_mesh_to_mesh_data(&poly),
+                );
+                if hit {
+                    self.depsgraph.record_mesh_view_hit();
+                } else {
+                    self.depsgraph.record_mesh_view_miss();
+                }
+                (*cached_mesh).clone()
             };
 
             parts.insert(

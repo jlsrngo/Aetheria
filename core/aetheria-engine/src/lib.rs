@@ -23,6 +23,28 @@ pub mod session;
 pub mod studio;
 pub mod tool;
 
+/// Architectural Domain Boundary 1 — Core 3D Scene Runtime (`DNA`, `Depsgraph`, `Datablocks`,
+/// Construction IR, 6-Engine Bridges, Lookdev/StylePack, Native Video Export).
+/// Strictly isolated from `llm_runtime`, `studio_host`, and `axum`.
+pub mod scene_core {
+    pub use crate::engine::*;
+}
+
+/// Architectural Domain Boundary 2 — Agent / LLM Runtime (sessions, agent loop, tool calling,
+/// providers, MCP servers, local-CLI bridge, credentials, project knowledge).
+pub mod llm_runtime {
+    pub use crate::{bridge, cred_store, knowledge, mcp, provider, question, session, tool};
+}
+
+/// Architectural Domain Boundary 3 — Studio Host & OS/HTTP Integration (Axum studio routes,
+/// HTTP origin/auth guard, media streaming, project registry, workspace file I/O, desktop shell).
+pub mod studio_host {
+    pub use crate::{
+        aetheria, binary_locator, desktop, diff, engine_endpoints, file_changes, file_search,
+        file_text_extract, files, film, http_guard, network, paths, server_auth, studio,
+    };
+}
+
 pub use engine_endpoints::{handle_fallback, handle_health, handle_sse_events};
 pub use http_guard::{cors_and_auth_middleware, is_allowed_origin};
 

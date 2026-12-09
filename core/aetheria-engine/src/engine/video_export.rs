@@ -164,7 +164,7 @@ pub fn render_unified_scene_to_mp4(
 ) -> Result<UnifiedVideoRenderResult, String> {
     let t0 = Instant::now();
 
-    let ffmpeg_bin = crate::session::agent_turn::vision::find_ffmpeg_bin().ok_or_else(|| {
+    let ffmpeg_bin = crate::paths::locate_ffmpeg_binary().ok_or_else(|| {
         "[CHECK] FFmpeg binary not found on PATH or bundled runtime; cannot encode 3D MP4"
             .to_string()
     })?;

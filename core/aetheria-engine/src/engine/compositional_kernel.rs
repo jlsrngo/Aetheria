@@ -5,7 +5,6 @@
 //! authoritative [`UnifiedScene`] runtime (`docs/RUNTIME-AUTHORITY.md`).
 
 use crate::engine::unified_scene::UnifiedScene;
-use axum::{http::StatusCode, response::IntoResponse, Json};
 use forma_lang::SPEC_PIPE_GBNF;
 use material_lang::SPEC_MATERIAL_GBNF;
 use motion_lang::SPEC_MOTION_GBNF;
@@ -165,23 +164,4 @@ pub fn evaluate_compositional_scene(
         motion_applied_bones: frame.motion_applied_bones,
         baked_materials,
     })
-}
-
-/// `GET /api/studio/kernels/grammars` — returns the four canonical GBNF grammars (`forma`, `rig`, `motion`, `material`).
-pub async fn handle_get_kernel_grammars() -> impl IntoResponse {
-    (StatusCode::OK, Json(get_compositional_grammars()))
-}
-
-/// `POST /api/studio/kernels/evaluate` — delegates 4-kernel transactional evaluation to `UnifiedScene`.
-pub async fn handle_evaluate_compositional_scene(
-    Json(req): Json<CompositionalSceneRequest>,
-) -> impl IntoResponse {
-    match evaluate_compositional_scene(&req) {
-        Ok(resp) => (StatusCode::OK, Json(serde_json::json!(resp))).into_response(),
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err })),
-        )
-            .into_response(),
-    }
 }

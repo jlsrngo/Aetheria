@@ -10,76 +10,12 @@ pub mod grammar;
 pub mod ir;
 pub mod planner;
 
-use axum::{http::StatusCode, response::IntoResponse, Json};
-use base64::prelude::*;
-use serde::{Deserialize, Serialize};
-
 pub use ir::{
     BooleanOpKind, ComponentNode, ConditioningStage, ConstructionIr, DeformKind, GeometryIntent,
     ImageReferenceHints, LoftSectionSpec, MaterialSpec, ModifierOp, PrimitiveKind, SculptBrushKind,
     SemanticConstraint, SpatialRelation,
 };
 pub use planner::{plan_and_build, plan_and_build_session, ConstraintEvalResult, ConstructionBuildResult};
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UniversalBuildHttpRequest {
-    pub ir: ConstructionIr,
-    #[serde(default)]
-    pub export_glb: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UniversalBuildHttpResponse {
-    pub build: ConstructionBuildResult,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub glb_base64: Option<String>,
-    pub glb_bytes: usize,
-}
-
-/// `POST /api/studio/construction/build` — compiles & evaluates any universal `ConstructionIr`.
-pub async fn handle_universal_construction_build(
-    Json(req): Json<UniversalBuildHttpRequest>,
-) -> impl IntoResponse {
-    match plan_and_build(&req.ir) {
-        Ok((build, session)) => {
-            if req.export_glb {
-                match session.export_scene_glb_bytes() {
-                    Ok(bytes) => {
-                        let glb_bytes = bytes.len();
-                        let glb_base64 = Some(BASE64_STANDARD.encode(&bytes));
-                        (
-                            StatusCode::OK,
-                            Json(serde_json::json!(UniversalBuildHttpResponse {
-                                build,
-                                glb_base64,
-                                glb_bytes,
-                            })),
-                        )
-                    }
-                    Err(err) => (
-                        StatusCode::UNPROCESSABLE_ENTITY,
-                        Json(serde_json::json!({ "error": err })),
-                    ),
-                }
-            } else {
-                (
-                    StatusCode::OK,
-                    Json(serde_json::json!(UniversalBuildHttpResponse {
-                        build,
-                        glb_base64: None,
-                        glb_bytes: 0,
-                    })),
-                )
-            }
-        }
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({ "error": err })),
-        ),
-    }
-}
 
 #[cfg(test)]
 mod tests {
