@@ -1,7 +1,7 @@
 //! Incremental Scene Dependency Graph (`SceneDepsgraph`) for [`crate::unified_scene::UnifiedScene`].
 //!
 //! Tracks per-entity and scene-level revisions plus dirty flags across the 6-engine pipeline:
-//! - **Geometry (`geom_rev` + deterministic `mesh_deterministic_hash`)**: editing 1 `part_id`
+//! - **Geometry (`geom_rev` + deterministic `geometry::core::verify::mesh_deterministic_hash`)**: editing 1 `part_id`
 //!   invalidates UV, Rig, Material, and Pose ONLY for that entity — untouched parts remain clean.
 //! - **Material / Style (`mat_rev`, `style_rev`)**: editing materials or `StylePack` invalidates
 //!   material baking without touching Geometry, UV, Rig, or Pose.

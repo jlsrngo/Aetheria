@@ -3,10 +3,10 @@
 //! E3b (cylinder & sphere volume within ±0.5%), E3c (watertight, manifold, deterministic),
 //! and E3d (runtime <= 2x baseline).
 
-use geometry::core::enhanced::{mesh_deterministic_hash, KernelProfile};
 use geometry::core::math::Vec3;
 use geometry::core::primitives::{make_box, make_cylinder, make_sphere};
-use geometry::core::remesh::{remesh_voxel, remesh_voxel_ext_profiled};
+use geometry::core::remesh::{remesh_voxel, remesh_voxel_ext};
+use geometry::core::verify::mesh_deterministic_hash;
 use geometry::core::MeshInvariants;
 
 fn nearest(m: &geometry::core::PolyMesh, p: Vec3) -> f64 {
@@ -20,9 +20,8 @@ fn e3a_box_and_thin_plate_sharp_corners_preserved() {
         ("pelat", 1.0, 1.0, 0.03, 35.0),
     ] {
         let src = make_box(sx, sy, sz, 1);
-        let up = remesh_voxel(&src, 0.0, 2).expect("upstream remesh");
-        let enh = remesh_voxel_ext_profiled(&src, 0.0, 0, 2, KernelProfile::Enhanced)
-            .expect("enhanced remesh");
+        let up = remesh_voxel(&src, 0.0, 2).expect("surface nets remesh");
+        let enh = remesh_voxel_ext(&src, 0.0, 0, 2).expect("qef remesh");
 
         let worst_corner = |m: &geometry::core::PolyMesh| {
             let mut w = 0.0f64;
@@ -58,8 +57,8 @@ fn e3b_e3c_cylinder_and_sphere_volume_and_determinism() {
         ("bola", make_sphere(0.6, 32, 16, 1)),
     ] {
         let v0 = MeshInvariants::compute(&src).volume;
-        let enh1 = remesh_voxel_ext_profiled(&src, 0.0, 0, 2, KernelProfile::Enhanced).unwrap();
-        let enh2 = remesh_voxel_ext_profiled(&src, 0.0, 0, 2, KernelProfile::Enhanced).unwrap();
+        let enh1 = remesh_voxel_ext(&src, 0.0, 0, 2).unwrap();
+        let enh2 = remesh_voxel_ext(&src, 0.0, 0, 2).unwrap();
         let inv = MeshInvariants::compute(&enh1);
         let rel_err_pct = 100.0 * ((inv.volume - v0).abs() / v0);
         println!(

@@ -3,7 +3,7 @@
 //! - `section_z(mesh, z)`: exact 2D horizontal cross-section area, perimeter, loop count, and bounds
 //! - `align_mesh` & `place_on_mesh`: relational placement eliminating manual offset arithmetic.
 
-use crate::enhanced::bvh::{BvhTri, MeshBvh};
+use crate::bvh::{BvhTri, MeshBvh};
 use crate::math::{Aabb, Vec3};
 use crate::mesh::PolyMesh;
 use serde::{Deserialize, Serialize};

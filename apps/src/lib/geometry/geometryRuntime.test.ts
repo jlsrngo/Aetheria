@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { FormaEngine, loadForma } from "./edge.mjs";
+import { loadForma } from "./edge.mjs";
 import { handleFormaWorkerRequest } from "./geometry.worker";
 
 const PRODUCTION_WASM_PATH = path.resolve(process.cwd(), "public", "wasm", "geometry.wasm");
@@ -166,7 +166,7 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
       expect(badRes.error.length).toBeGreaterThan(0);
     }
 
-    // 5. Universal Construction Enhanced Profile & Variable-Profile / Tapered Sweep parity
+    // 5. Unified Single-Authority Core & Variable-Profile / Tapered Sweep parity
     const universalScript = [
       'duct = sweep(profiles=[[(-0.18,-0.18),(0.18,-0.18),(0.18,0.18),(-0.18,0.18)],[(0.10,0.0),(0.0,0.10),(-0.10,0.0),(0.0,-0.10)]], path=[(0,0,0),(0.08,0.10,0.4),(0.22,0.16,0.8)], twist=20)',
       'lock = sweep(profile=[(0.04,0.0),(0.0,0.025),(-0.04,0.0),(0.0,-0.02)], path=[(0.35,0,0.6),(0.40,0,0.4),(0.42,-0.02,0.15)], scales=[(0.0,0.8),(0.4,1.25),(1.0,0.15)])',
@@ -176,7 +176,6 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
       op: "eval",
       code: universalScript,
       strict: true,
-      profile: "enhanced",
       wasmUrl: wasmBytes,
     });
     expect(enhEval.ok).toBe(true);
@@ -187,14 +186,13 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
     expect(enhEval.observation?.parts.lock?.non_manifold_edges).toBe(0);
   });
 
-  it("verifies production public/wasm/geometry.wasm exports all C-ABI symbols, Sculta ops, and fails fast without silent downgrade", async () => {
+  it("verifies production public/wasm/geometry.wasm exports all C-ABI symbols and Sculta ops without retired KernelProfile switch", async () => {
     expect(fs.existsSync(PRODUCTION_WASM_PATH)).toBe(true);
     const prodBytes = fs.readFileSync(PRODUCTION_WASM_PATH);
     const mod = await WebAssembly.compile(prodBytes);
     const exportNames = WebAssembly.Module.exports(mod).map((e) => e.name);
     for (const required of [
       "memory",
-      "forma_session_set_profile",
       "forma_session_eval_with_unit",
       "forma_session_mark_rendered",
       "forma_session_verify_quality",
@@ -202,11 +200,11 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
     ]) {
       expect(exportNames).toContain(required);
     }
+    expect(exportNames).not.toContain("forma_session_set_profile");
 
     const engine = await loadForma(prodBytes, { fresh: true });
     const session = engine.createSession();
     try {
-      expect(session.setProfile("enhanced")).toBe("enhanced");
       expect(session.canMarkRendered()).toBe(true);
 
       // Atomic unit override rolls back unit cleanly on error
@@ -219,7 +217,7 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
         "n = 5 % 3",
         'body = box(n, 1, 1, z0=0) | vcolor(low=(0.2, 0.3, 0.8), high=(0.9, 0.8, 0.4), axis="z") | pivot("base")',
       ].join("\n");
-      const obs = session.eval(scultaScript, { strict: true, profile: "enhanced" });
+      const obs = session.eval(scultaScript, { strict: true });
       expect(obs.ok).toBe(true);
       expect(obs.parts.body?.watertight).toBe(true);
       expect(obs.parts.body?.size[0]).toBeCloseTo(2.0, 4);
@@ -244,18 +242,6 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
     } finally {
       session.free();
     }
-
-      // Ensure setProfile throws explicitly instead of silently downgrading when WASM export is missing
-    const fakeEngine = new FormaEngine({
-      exports: {
-        memory: new WebAssembly.Memory({ initial: 1 }),
-        forma_session_new: () => 1,
-        forma_session_free: () => {},
-      },
-    } as unknown as WebAssembly.Instance);
-    const fakeSession = fakeEngine.createSession();
-    expect(() => fakeSession.setProfile("enhanced")).toThrow(/forma_session_set_profile/);
-    fakeSession.free();
   });
 
   it("supports Sculta afcc929 features (torus rings=, segs=3 floor, long thread>16 turns, hole bridges, noncanonical WASM content-type)", async () => {
@@ -274,7 +260,7 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
         "long_bolt = thread(0.08, 0.10, 0.02, 20, segs=16)",
         "plate = extrude2d([(-1,-1),(1,-1),(1,1),(-1,1)], 0, 0.2, holes=[[(-0.3,-0.3),(0.3,-0.3),(0.3,0.3),(-0.3,0.3)]])",
       ].join("\n");
-      const obs = session.eval(script, { strict: true, profile: "enhanced" });
+      const obs = session.eval(script, { strict: true });
       expect(obs.ok).toBe(true);
       expect(obs.parts.ring?.watertight).toBe(true);
       expect(obs.parts.ring?.faces).toBe(32); // 8 * 4 quads

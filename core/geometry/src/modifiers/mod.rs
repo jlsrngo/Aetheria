@@ -7,8 +7,8 @@
 //!   or mutating the original base mesh.
 
 use crate::core::deform::{deform_simple, solidify_mesh};
-use crate::core::enhanced::repair::repair_topology_enhanced;
 use crate::core::ops::{bevel_edges, mirror_mesh, subsurf_catmull_clark_creased};
+use crate::core::repair::repair_topology;
 use crate::core::selector::EdgeSelector;
 use crate::core::PolyMesh;
 use serde::{Deserialize, Serialize};
@@ -187,7 +187,7 @@ impl ModifierStack {
                 }
                 ModifierKind::Repair { weld_eps } => {
                     let (repaired, _rep) =
-                        repair_topology_enhanced(&cur, *weld_eps, 0.02, true, op_id);
+                        repair_topology(&cur, *weld_eps, 0.02, true, op_id);
                     repaired
                 }
             };
@@ -199,8 +199,8 @@ impl ModifierStack {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::enhanced::mesh_deterministic_hash;
     use crate::core::primitives::make_box;
+    use crate::core::verify::mesh_deterministic_hash;
 
     #[test]
     fn modifier_stack_evaluates_non_destructively_and_preserves_base_mesh() {

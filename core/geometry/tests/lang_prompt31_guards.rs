@@ -1,7 +1,8 @@
-//! Prompt 31 Guard Tests (B1 Language Lock, B2 Upstream Determinism, B5 Enhanced Determinism).
+//! Single-Core Determinism & Language Lock Guard Tests (`lang_prompt31_guards.rs`).
 
-use geometry::core::enhanced::{mesh_deterministic_hash, KernelProfile};
-use geometry::core::Scene;
+use geometry::core::verify::mesh_deterministic_hash;
+use geometry::core::{MeshInvariants, Scene};
+use geometry::lang::session::new_sandboxed_forma_scene;
 use geometry::lang::{eval_script, op_usage_hint, Dialect, SPEC_COMPACT, SPEC_PIPE, SPEC_PIPE_GBNF};
 
 fn fnv1a_str(s: &str) -> u64 {
@@ -29,20 +30,23 @@ fn b1_forma_language_and_gbnf_grammar_unchanged() {
 }
 
 #[test]
-fn b2_upstream_default_profile_is_deterministic() {
+fn b2_single_core_eval_is_deterministic_and_valid() {
     let script = r#"
         a = box(1.0, 1.0, 1.0)
         b = cyl(0.35, 1.2, 24) | move(0.2, 0.0, 0.0)
         c = a | sub(b)
     "#;
     let mut s1 = Scene::new();
-    assert_eq!(s1.kernel_profile, KernelProfile::Upstream);
     eval_script(&mut s1, Dialect::Pipe, script).expect("s1 eval");
-    let h1 = mesh_deterministic_hash(s1.get_part("c").expect("c"));
+    let c1 = s1.get_part("c").expect("c");
+    let h1 = mesh_deterministic_hash(c1);
 
-    let mut s2 = Scene::new();
+    let mut s2 = new_sandboxed_forma_scene();
     eval_script(&mut s2, Dialect::Pipe, script).expect("s2 eval");
-    let h2 = mesh_deterministic_hash(s2.get_part("c").expect("c"));
+    let c2 = s2.get_part("c").expect("c");
+    let h2 = mesh_deterministic_hash(c2);
 
-    assert_eq!(h1, h2, "Upstream profile must be bit-identical across runs");
+    assert_eq!(h1, h2, "Single-core evaluation must be bit-identical across scenes");
+    let inv = MeshInvariants::compute(c1);
+    assert!(inv.watertight && inv.consistent_winding && inv.non_manifold_edges == 0);
 }

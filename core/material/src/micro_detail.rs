@@ -6,7 +6,7 @@
 //! Pure CPU, deterministic, `#![forbid(unsafe_code)]`, Edition 2021 / MSRV 1.82, WASM-safe.
 
 use crate::image_buf::DilationMap;
-use geometry::core::enhanced::uv_gbuffer::{UvGBuffer, UvIslandPartition, UvSeamEdge, NO_TRI};
+use geometry::core::uv_gbuffer::{UvGBuffer, UvIslandPartition, UvSeamEdge, NO_TRI};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
 

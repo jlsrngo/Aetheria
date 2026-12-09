@@ -204,43 +204,6 @@ pub unsafe extern "C" fn forma_session_set_unit(
     })
 }
 
-/// Set the Forma kernel profile for a session (`upstream` or `enhanced`).
-///
-/// # Safety
-///
-/// When `profile_len > 0`, `profile_ptr` must be valid for reads of `profile_len` bytes.
-#[no_mangle]
-pub unsafe extern "C" fn forma_session_set_profile(
-    id: u32,
-    profile_ptr: *const u8,
-    profile_len: usize,
-) -> u32 {
-    // SAFETY: Caller upholds the `# Safety` contract for `profile_ptr`/`profile_len`.
-    let profile_str = match unsafe { read_utf8(profile_ptr, profile_len) } {
-        Ok(s) => s,
-        Err(e) => return STATE.with(|st| st.borrow_mut().set_err(e)),
-    };
-    let (profile, canonical) = match profile_str.trim().to_ascii_lowercase().as_str() {
-        "upstream" => (geometry::core::KernelProfile::Upstream, "upstream"),
-        "enhanced" => (geometry::core::KernelProfile::Enhanced, "enhanced"),
-        other => {
-            return STATE.with(|st| {
-                st.borrow_mut().set_err(format!(
-                    "invalid kernel profile '{other}' (expected 'upstream' or 'enhanced')"
-                ))
-            })
-        }
-    };
-    STATE.with(|st| {
-        let mut s = st.borrow_mut();
-        let Some(scene) = s.sessions.get_mut(&id) else {
-            return s.set_err(format!("invalid session id {id}"));
-        };
-        scene.kernel_profile = profile;
-        s.set_ok_str(canonical)
-    })
-}
-
 #[no_mangle]
 pub extern "C" fn forma_session_free(id: u32) {
     STATE.with(|st| {

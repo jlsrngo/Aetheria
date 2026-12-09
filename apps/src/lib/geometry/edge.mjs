@@ -170,21 +170,6 @@ export class FormaSession {
     });
   }
 
-  /** Set the Forma kernel profile (`upstream` or `enhanced`). */
-  setProfile(profile) {
-    this._checkOpen();
-    const norm = String(profile ?? "").trim().toLowerCase();
-    if (typeof this._engine.exports.forma_session_set_profile !== "function") {
-      throw new Error(
-        `Forma WASM binary does not export forma_session_set_profile (cannot set profile '${norm}'); rebuild apps/public/wasm/geometry.wasm with npm run build:wasm`
-      );
-    }
-    return this._engine._withUtf8(String(profile), (pp, pl) => {
-      this._engine.exports.forma_session_set_profile(this._id, pp, pl);
-      return this._engine._readResultString();
-    });
-  }
-
   /** Attach an in-memory binary asset (`.glb`, `.obj`, `.stl`) for `load("name")` calls in WASM. */
   insertAsset(name, bytes) {
     this._checkOpen();
@@ -197,12 +182,9 @@ export class FormaSession {
   }
 
   /** Evaluate Forma-Pipe (or compact) code transactionally; returns parsed Observation. */
-  eval(code, { dialect = "pipe", strict = true, unit, profile } = {}) {
+  eval(code, { dialect = "pipe", strict = true, unit } = {}) {
     this._checkOpen();
     const d = parseDialectCode(dialect);
-    if (profile != null) {
-      this.setProfile(profile);
-    }
     const t0 = nowMs();
     this._engine._withUtf8(code, (ptr, len) => {
       if (unit == null) {

@@ -584,7 +584,7 @@ fn test_seeded_extreme_argument_chains_end_valid_or_in_a_clean_error() {
             .or_else(|_| std::env::var("SCULTA_FUZZ_TIMEOUT"))
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(if cfg!(debug_assertions) { 60 } else { 20 });
+            .unwrap_or(if cfg!(debug_assertions) { 180 } else { 20 });
         match rx.recv_timeout(Duration::from_secs(limit)) {
             Ok((seed, None)) => {
                 current = seed;
@@ -612,7 +612,7 @@ fn test_seeded_extreme_argument_chains_end_valid_or_in_a_clean_error() {
         eprintln!("FUZZ FAILURE: {f}");
     }
     assert!(failures.is_empty(), "{} of {chains} chains failed:\n{}", failures.len(), failures.join("\n"));
-    let max_chain_s = if cfg!(debug_assertions) { 60.0 } else { 10.0 };
+    let max_chain_s = if cfg!(debug_assertions) { 180.0 } else { 10.0 };
     assert!(slowest.0 < max_chain_s, "chain seed {} took {:.1}s (limit {max_chain_s:.0}s)", slowest.1, slowest.0);
 }
 

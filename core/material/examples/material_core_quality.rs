@@ -5,13 +5,13 @@
 //!   writes 5-map PNG strips into `benchmarks/material-quality/strips/`, and
 //!   emits `benchmarks/material-quality/report_cpu.json`.
 
-use geometry::core::enhanced::surface_signals::{compute_surface_signals, SurfaceSignalBudget};
-use geometry::core::enhanced::surfaces::make_open_sheet;
 use geometry::core::math::Vec3;
 use geometry::core::mesh::{Face, PolyMesh};
 use geometry::core::ops::bevel_edges_with_warning;
 use geometry::core::primitives::{make_box, make_cylinder, make_loft, make_sphere, make_torus};
 use geometry::core::selector::EdgeSelector;
+use geometry::core::surface_signals::{compute_surface_signals, SurfaceSignalBudget};
+use geometry::core::surfaces::make_open_sheet;
 use geometry::core::uv::{unwrap_lscm_with_policy, UvStats};
 use geometry::core::uv_policy::UvPolicy;
 use material::{

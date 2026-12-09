@@ -53,7 +53,7 @@ impl ClothSim {
             }
             grid.push(row);
         }
-        let poly = geometry::core::enhanced::surfaces::make_open_sheet(&grid, false, 1)
+        let poly = geometry::core::surfaces::make_open_sheet(&grid, false, 1)
             .expect("ClothSim::new_grid open_sheet");
         // Pin top-left and top-right corners by default
         pinned[0] = true;

@@ -2,21 +2,21 @@
 //!
 //! Adapted from TextureCraft `crates/bake/src/map/{normal_curvature.rs, seam.rs, transfer.rs, ao.rs, thickness.rs}`
 //! (MIT OR Apache-2.0, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors)
-//! onto `geometry::core::enhanced::{bvh, uv_gbuffer, transfer}` (`PolyMesh` + `f64` BVH, WASM-safe).
+//! onto `geometry::core::{bvh, uv_gbuffer, transfer}` (`PolyMesh` + `f64` BVH, WASM-safe).
 
 use crate::image_buf::{
     clamp_u8, diffuse_f32_pull_push, DilationMap, TextureGray, TextureRgba,
 };
-use geometry::core::enhanced::bvh::MeshBvh;
-use geometry::core::enhanced::transfer::{
+use geometry::core::bvh::MeshBvh;
+use geometry::core::math::Vec3;
+use geometry::core::mesh::PolyMesh;
+use geometry::core::transfer::{
     cage_reach, hemisphere_occlusion_and_bent_normal, splitmix64, thickness_at, transfer_surface,
     HemisphereSampleResult, TransferHit,
 };
-use geometry::core::enhanced::uv_gbuffer::{
+use geometry::core::uv_gbuffer::{
     compute_corner_tangents, extract_uv_seams, material_id_color, SurfacePoint, UvGBuffer, NO_TRI,
 };
-use geometry::core::math::Vec3;
-use geometry::core::mesh::PolyMesh;
 
 /// Supported baked geometry/transfer mesh map channels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -156,7 +156,7 @@ pub trait BakeTracer {
     ) -> Option<TransferHit>;
 }
 
-/// CPU BVH ray tracer backed by `geometry::core::enhanced::bvh::MeshBvh`.
+/// CPU BVH ray tracer backed by `geometry::core::bvh::MeshBvh`.
 pub struct CpuBakeTracer<'a> {
     pub bvh: &'a MeshBvh,
 }

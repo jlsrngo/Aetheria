@@ -1,6 +1,6 @@
-//! Variable multi-profile 3D rail sweep and non-linear tapered curve sweep (`enhanced::sweep`).
+//! Variable multi-profile 3D rail sweep and non-linear tapered curve sweep.
 //!
-//! Pure-CPU, deterministic, WASM-safe overlay for `core/forma-core`:
+//! Pure-CPU, deterministic, WASM-safe module for `core/geometry`:
 //! - Morphs smoothly between arbitrary 2D cross-section profiles along a 3D rail using
 //!   arc-length resampling, deterministic seam alignment, Catmull-Rom cubic interpolation,
 //!   and parallel-transport frames (`primitives::add_sweep_rings`).
@@ -314,8 +314,8 @@ pub fn make_tapered_curve_sweep(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::enhanced::mesh_deterministic_hash;
     use crate::invariants::MeshInvariants;
+    use crate::verify::mesh_deterministic_hash;
     use std::f64::consts::PI;
 
     #[test]

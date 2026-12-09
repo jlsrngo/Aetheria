@@ -1,15 +1,15 @@
-//! Unified deterministic geometry quality & assembly contact evaluation (`enhanced::quality`).
+//! Unified deterministic geometry quality & assembly contact evaluation.
 //!
 //! Combines `MeshInvariants`, BVH self-intersection checking, degenerate triangle & aspect-ratio
 //! analysis, dihedral surface continuity metrics, and inter-part contact verification into one
 //! pure-CPU, WASM-safe report used by Aetheria's Universal Construction Engine.
 
 use crate::boolean::{check_self_intersections, OverlapCheck, SELF_INTERSECTION_BUDGET};
-use crate::enhanced::mesh_deterministic_hash;
 use crate::invariants::MeshInvariants;
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use crate::spatial::clearance;
+use crate::verify::mesh_deterministic_hash;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

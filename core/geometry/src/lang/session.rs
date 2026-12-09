@@ -10,7 +10,7 @@ use crate::lang::Dialect;
 use crate::core::invariants::MeshInvariants;
 use crate::core::mesh::PolyMesh;
 use crate::core::scene::SceneTransaction;
-use crate::core::{KernelProfile, MeshFeatures, Scene};
+use crate::core::{MeshFeatures, Scene};
 
 /// Maximum Forma-Pipe/Compact script size (64 KiB) accepted from untrusted inputs.
 pub const MAX_FORMA_SCRIPT_BYTES: usize = 65_536;
@@ -18,10 +18,9 @@ pub const MAX_FORMA_SCRIPT_BYTES: usize = 65_536;
 pub const MAX_GENERATED_TRIS: usize = 65_536;
 
 /// Canonical sandboxed `crate::core::Scene` constructor for all non-test Aetheria code.
-/// Disables arbitrary filesystem imports (`allow_fs_import = false`) and enables `KernelProfile::Enhanced`.
+/// Disables arbitrary filesystem imports (`allow_fs_import = false`).
 pub fn new_sandboxed_forma_scene() -> Scene {
     let mut scene = Scene::new();
-    scene.kernel_profile = KernelProfile::Enhanced;
     scene.allow_fs_import = false;
     scene.fs_import_root = None;
     scene

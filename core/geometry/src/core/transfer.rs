@@ -1,13 +1,13 @@
-//! High-to-low surface transfer, fitted cage reach, and hemisphere occlusion/bent-normal/thickness queries (`enhanced::transfer`).
+//! High-to-low surface transfer, fitted cage reach, and hemisphere occlusion/bent-normal/thickness queries.
 //!
 //! Portions adapted from TextureCraft `crates/bake/src/{cage/fitted_cage.rs, tracing/hemisphere.rs, map/transfer.rs}`
 //! (Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0)
-//! ported onto `forma_core::enhanced::bvh::MeshBvh` (`f64`, pure CPU, deterministic, WASM-safe).
+//! ported onto `geometry::bvh::MeshBvh` (`f64`, pure CPU, deterministic, WASM-safe).
 
-use crate::enhanced::bvh::MeshBvh;
-use crate::enhanced::uv_gbuffer::{NO_TRI, SurfacePoint};
+use crate::bvh::MeshBvh;
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
+use crate::uv_gbuffer::{SurfacePoint, NO_TRI};
 use std::collections::{BTreeMap, VecDeque};
 use std::f64::consts::TAU;
 

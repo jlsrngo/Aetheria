@@ -1,10 +1,10 @@
-//! Enhanced Topological Mesh Repair & Implicit Cotangent-Laplacian Fairing (`enhanced::repair`).
+//! Topological Mesh Repair & Implicit Cotangent-Laplacian Fairing (`core::repair`).
 //!
-//! Pure-CPU, deterministic (`f64`, `BTreeMap`/`BTreeSet`), zero-`unsafe`, WASM-safe overlay.
+//! Pure-CPU, deterministic (`f64`, `BTreeMap`/`BTreeSet`), zero-`unsafe`, WASM-safe.
 //! Algorithms adapted from `wrong-nebula/hullyeah` (`MIT OR Apache-2.0`, commit `5813da5`):
-//! - `repair_topology_enhanced`: duplicate/degenerate face removal, non-manifold fin pruning,
-//!   umbrella-based pinch-vertex splitting, floating debris pruning, and Newell-plane ear-clip
-//!   open-hole capping (`fill_holes`).
+//! - `repair_topology`: duplicate/degenerate face removal, non-manifold fin pruning,
+//!   umbrella-based pinch-vertex splitting, floating debris pruning, BFS winding harmonization,
+//!   and Newell-plane ear-clip open-hole capping (`fill_holes`).
 //! - `fair_mesh_cotangent`: SPD implicit cotangent-Laplacian fairing `(M + tau L) X = M X0`
 //!   solved via Jacobi-preconditioned Conjugate Gradient with crease/boundary pinning and
 //!   optional exact volume restoration.
@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use smallvec::smallvec;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Summary of topological fixes performed by [`repair_topology_enhanced`].
+/// Summary of topological fixes performed by [`repair_topology`].
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RepairStats {
@@ -159,9 +159,10 @@ fn triangulate_ear_clip_3d(verts: &[Vec3], loop_verts: &[usize]) -> Vec<[usize; 
 /// 2. Iteratively prune non-manifold fin faces (`> 2` faces per undirected edge)
 /// 3. Split non-manifold pinch vertices into edge-connected umbrellas
 /// 4. Prune floating micro-debris components below `prune_debris_ratio` of largest component area
-/// 5. Cap open boundary loops via Newell-plane ear-clipping (when `fill_open_holes == true`)
-/// 6. Harmonize consistent outward winding
-pub fn repair_topology_enhanced(
+/// 5. Harmonize face winding per connected component via BFS over shared manifold edges
+/// 6. Cap open boundary loops via Newell-plane ear-clipping (when `fill_open_holes == true`)
+/// 7. Compact unused vertices & ensure consistent outward winding
+pub fn repair_topology(
     mesh: &PolyMesh,
     weld_eps: f64,
     prune_debris_ratio: f64,
@@ -330,6 +331,58 @@ pub fn repair_topology_enhanced(
                     }
                 }
                 m.faces = kept;
+            }
+        }
+    }
+
+    // 4b. Harmonize face winding per connected component via BFS over shared manifold edges.
+    if !m.faces.is_empty() {
+        let nf = m.faces.len();
+        let mut edge_faces: BTreeMap<(usize, usize), Vec<(usize, bool)>> = BTreeMap::new();
+        for (fi, f) in m.faces.iter().enumerate() {
+            let n = f.verts.len();
+            for k in 0..n {
+                let a = f.verts[k];
+                let b = f.verts[(k + 1) % n];
+                edge_faces
+                    .entry(undirected_edge(a, b))
+                    .or_default()
+                    .push((fi, a < b));
+            }
+        }
+        let mut visited = vec![false; nf];
+        let mut queue = std::collections::VecDeque::new();
+        for start in 0..nf {
+            if visited[start] {
+                continue;
+            }
+            visited[start] = true;
+            queue.push_back(start);
+            while let Some(cur) = queue.pop_front() {
+                let n = m.faces[cur].verts.len();
+                let cur_edges: Vec<(usize, usize, bool)> = (0..n)
+                    .map(|k| {
+                        let a = m.faces[cur].verts[k];
+                        let b = m.faces[cur].verts[(k + 1) % n];
+                        let (k0, k1) = undirected_edge(a, b);
+                        (k0, k1, a < b)
+                    })
+                    .collect();
+                for (k0, k1, cur_dir) in cur_edges {
+                    if let Some(inc) = edge_faces.get(&(k0, k1)) {
+                        if inc.len() == 2 {
+                            for &(nb, nb_dir) in inc {
+                                if nb != cur && !visited[nb] {
+                                    visited[nb] = true;
+                                    if nb_dir == cur_dir {
+                                        m.faces[nb].verts.reverse();
+                                    }
+                                    queue.push_back(nb);
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -618,7 +671,7 @@ mod tests {
         let d2 = m.add_vert(Vec3::new(5.0, 5.01, 5.0));
         m.add_face(smallvec![d0, d1, d2], 3, Some("debris"));
 
-        let (repaired, stats) = repair_topology_enhanced(&m, 1e-6, 0.02, true, 10);
+        let (repaired, stats) = repair_topology(&m, 1e-6, 0.02, true, 10);
         assert!(stats.duplicates_removed >= 1);
         assert!(stats.non_manifold_fins_removed >= 1);
         assert!(stats.debris_components_removed >= 1);

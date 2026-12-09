@@ -2226,13 +2226,12 @@ impl<'a> Parser<'a> {
                     crate::core::primitives::make_loft_smooth(&sections, segs, v_segs.max(2), thickness, align, op_id)
                         .map_err(|e| format!("{ctx}: {e}"))?
                 } else {
-                    let (m, warn) = crate::core::primitives::make_loft_ext_profiled(
+                    let (m, warn) = crate::core::primitives::make_loft_ext_with_budget(
                         &sections,
                         segs,
                         thickness,
                         align,
                         op_id,
-                        self.scene.kernel_profile,
                         self.scene.max_faces_per_part,
                     )
                     .map_err(|e| format!("{ctx}: {e}"))?;
@@ -2282,12 +2281,11 @@ impl<'a> Parser<'a> {
                     crate::core::primitives::make_sheet_smooth(&grid, subdiv.max(2), thickness, wrap_u, op_id)
                         .map_err(|e| format!("{ctx}: {e}"))?
                 } else {
-                    let (m, warn) = crate::core::primitives::make_sheet_profiled(
+                    let (m, warn) = crate::core::primitives::make_sheet_with_budget(
                         &grid,
                         thickness,
                         wrap_u,
                         op_id,
-                        self.scene.kernel_profile,
                         self.scene.max_faces_per_part,
                     )
                     .map_err(|e| format!("{ctx}: {e}"))?;
@@ -2340,7 +2338,7 @@ impl<'a> Parser<'a> {
                         let pts = item.as_vec2_list(&ctx)?;
                         key_profiles.push((idx as f64 / denom, pts));
                     }
-                    crate::core::enhanced::sweep::make_variable_profile_sweep(
+                    crate::core::sweep::make_variable_profile_sweep(
                         &key_profiles,
                         &path,
                         twist_deg,
@@ -2377,7 +2375,7 @@ impl<'a> Parser<'a> {
                                 }
                             }
                         }
-                        crate::core::enhanced::sweep::make_tapered_curve_sweep(
+                        crate::core::sweep::make_tapered_curve_sweep(
                             &prof,
                             &path,
                             &scale_keys,
@@ -3102,12 +3100,11 @@ impl<'a> Parser<'a> {
                 let vs = kw.get("voxel_size").or_else(|| kw.get("size")).or_else(|| pos.first())
                     .map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);
                 let smooth_iters = whole_count(kw.get("smooth").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0), &ctx)?;
-                crate::core::remesh::remesh_voxel_ext_profiled(
+                crate::core::remesh::remesh_voxel_ext(
                     &mesh,
                     vs,
                     smooth_iters,
                     op_id,
-                    self.scene.kernel_profile,
                 )
                 .map_err(|e| format!("{ctx}: {e}"))
             }
@@ -3115,22 +3112,7 @@ impl<'a> Parser<'a> {
                 let weld = kw.get("weld").or_else(|| kw.get("tol")).or_else(|| pos.first())
                     .map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);
                 let smooth_iters = whole_count(kw.get("smooth").or_else(|| pos.get(1)).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0), &ctx)?;
-                if matches!(self.scene.kernel_profile, crate::core::enhanced::KernelProfile::Enhanced) {
-                    let (mut repaired, _stats) = crate::core::enhanced::repair::repair_topology_enhanced(
-                        &mesh,
-                        weld.max(1e-6),
-                        0.0,
-                        true,
-                        op_id,
-                    );
-                    if smooth_iters > 0 {
-                        let tau = (smooth_iters as f64 * 0.0025).clamp(0.001, 0.05);
-                        repaired = crate::core::enhanced::repair::fair_mesh_cotangent(&repaired, tau, 40.0, true);
-                    }
-                    Ok(repaired)
-                } else {
-                    crate::core::ops::repair_mesh(&mesh, weld, smooth_iters, op_id).map_err(|e| format!("{ctx}: {e}"))
-                }
+                crate::core::ops::repair_mesh(&mesh, weld, smooth_iters, op_id).map_err(|e| format!("{ctx}: {e}"))
             }
             "bridge" => {
                 let a_s = kw.get("a").or_else(|| pos.first()).ok_or(format!("{ctx}: missing face selector 'a'"))?.as_str(&ctx)?;

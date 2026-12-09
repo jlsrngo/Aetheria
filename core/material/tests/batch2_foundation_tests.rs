@@ -1,10 +1,10 @@
-use geometry::core::enhanced::bvh::MeshBvh;
-use geometry::core::enhanced::uv_gbuffer::{
-    extract_uv_seams, partition_uv_islands, UvGBuffer, NO_TRI,
-};
+use geometry::core::bvh::MeshBvh;
 use geometry::core::math::Vec3;
 use geometry::core::primitives::make_box;
 use geometry::core::uv::unwrap_lscm;
+use geometry::core::uv_gbuffer::{
+    extract_uv_seams, partition_uv_islands, UvGBuffer, NO_TRI,
+};
 use material::bake::{BakedMaterialMaps, BakeParams};
 use material::blend::BlendMode;
 use material::color_math::{

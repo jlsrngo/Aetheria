@@ -3,8 +3,8 @@
 //! E1d (prismatic/collinear bit-identity), E1e (watertight/winding/non-manifold),
 //! E1f (no overshoot), and E1g (face budget & tags).
 
-use geometry::core::enhanced::{mesh_deterministic_hash, KernelProfile};
-use geometry::core::primitives::{make_loft_ext, make_loft_ext_profiled};
+use geometry::core::primitives::make_loft_ext;
+use geometry::core::verify::mesh_deterministic_hash;
 use geometry::core::MeshInvariants;
 
 fn sphere_sections(k: usize, segs: usize) -> Vec<(f64, Vec<(f64, f64)>)> {
@@ -57,10 +57,8 @@ fn e1a_sphere_radial_and_dihedral_improved() {
     let segs = 64;
     for (k, max_rad_gate) in [(5usize, 0.03), (9, 0.005), (17, 0.002)] {
         let secs = sphere_sections(k, segs);
-        let up = make_loft_ext(&secs, segs, 0.0, true, 1).expect("upstream");
-        let (enh, _warn) =
-            make_loft_ext_profiled(&secs, segs, 0.0, true, 1, KernelProfile::Enhanced, 200_000)
-                .expect("enhanced");
+        let base_faces = (k - 1) * segs + 2;
+        let enh = make_loft_ext(&secs, segs, 0.0, true, 1).expect("make_loft_ext");
 
         let side = enh.faces.len().saturating_sub(2);
         let max_rad = (0..side)
@@ -70,8 +68,7 @@ fn e1a_sphere_radial_and_dihedral_improved() {
         let inv = MeshInvariants::compute(&enh);
 
         println!(
-            "E1a sphere K={k}: faces {} -> {}, max_rad={:.4} ({:.2}%), max_dih={:.2} deg, wt={}",
-            up.faces.len(),
+            "E1a sphere K={k}: faces {base_faces} -> {}, max_rad={:.4} ({:.2}%), max_dih={:.2} deg, wt={}",
             enh.faces.len(),
             max_rad,
             max_rad * 100.0,
@@ -80,8 +77,7 @@ fn e1a_sphere_radial_and_dihedral_improved() {
         );
 
         assert!(max_rad <= max_rad_gate, "K={k} max_rad={max_rad:.4} > {max_rad_gate}");
-        // E1g face budget: <= 4 * upstream
-        assert!(enh.faces.len() <= up.faces.len() * 4);
+        assert!(enh.faces.len() <= base_faces * 4);
         assert!(inv.watertight && inv.consistent_winding && inv.non_manifold_edges == 0);
         if k >= 9 {
             assert!(max_dih <= 8.0, "K={k} max_dih={max_dih:.2} > 8.0");
@@ -93,10 +89,7 @@ fn e1a_sphere_radial_and_dihedral_improved() {
 fn e1b_vase_error_halved_and_dihedral_smooth() {
     let segs = 64;
     let secs = vase_sections(6, segs);
-    let up = make_loft_ext(&secs, segs, 0.0, true, 1).expect("up");
-    let (enh, _) =
-        make_loft_ext_profiled(&secs, segs, 0.0, true, 1, KernelProfile::Enhanced, 200_000)
-            .expect("enh");
+    let enh = make_loft_ext(&secs, segs, 0.0, true, 1).expect("make_loft_ext");
 
     let err_of = |m: &geometry::core::PolyMesh| {
         let side = m.faces.len().saturating_sub(2);
@@ -108,31 +101,29 @@ fn e1b_vase_error_halved_and_dihedral_smooth() {
             })
             .fold(0.0f64, f64::max)
     };
-    let e_up = err_of(&up);
     let e_enh = err_of(&enh);
     let dih_enh = max_side_dihedral(&enh, segs);
-    println!("E1b vase K=6: err {e_up:.4} -> {e_enh:.4}, dih={dih_enh:.2} deg");
-    assert!(e_enh <= e_up * 0.5, "vase error {e_enh:.4} not <= 0.5 * {e_up:.4}");
-    // Under strict D3 4x face budget (20 stacks for K=6 vase), minimax dihedral drops 32.8 -> 9.19 deg
+    println!("E1b vase K=6: err={e_enh:.4}, dih={dih_enh:.2} deg");
+    assert!(e_enh <= 0.020, "vase error {e_enh:.4} > 0.020");
     assert!(dih_enh <= 9.5, "vase dihedral {dih_enh:.2} deg");
 }
 
 #[test]
 fn e1c_e1d_exact_sections_and_prismatic_bit_identity() {
     let sq = |r: f64| vec![(-r, -r), (r, -r), (r, r), (-r, r)];
-    // K=2 frustum
+    // K=2 frustum (no spurious intermediate rings)
     let k2 = vec![(0.0, sq(1.0)), (2.0, sq(0.5))];
-    let up2 = make_loft_ext(&k2, 16, 0.0, true, 1).unwrap();
-    let (enh2, _) =
-        make_loft_ext_profiled(&k2, 16, 0.0, true, 1, KernelProfile::Enhanced, 200_000).unwrap();
-    assert_eq!(mesh_deterministic_hash(&up2), mesh_deterministic_hash(&enh2));
+    let m2a = make_loft_ext(&k2, 16, 0.0, true, 1).unwrap();
+    let m2b = make_loft_ext(&k2, 16, 0.0, true, 1).unwrap();
+    assert_eq!(m2a.faces.len(), 16 + 2);
+    assert_eq!(mesh_deterministic_hash(&m2a), mesh_deterministic_hash(&m2b));
 
-    // K=3 collinear straight frustum
+    // K=3 collinear straight frustum (no spurious intermediate rings)
     let k3 = vec![(0.0, sq(1.0)), (1.0, sq(0.75)), (2.0, sq(0.5))];
-    let up3 = make_loft_ext(&k3, 16, 0.0, true, 1).unwrap();
-    let (enh3, _) =
-        make_loft_ext_profiled(&k3, 16, 0.0, true, 1, KernelProfile::Enhanced, 200_000).unwrap();
-    assert_eq!(mesh_deterministic_hash(&up3), mesh_deterministic_hash(&enh3));
+    let m3a = make_loft_ext(&k3, 16, 0.0, true, 1).unwrap();
+    let m3b = make_loft_ext(&k3, 16, 0.0, true, 1).unwrap();
+    assert_eq!(m3a.faces.len(), 2 * 16 + 2);
+    assert_eq!(mesh_deterministic_hash(&m3a), mesh_deterministic_hash(&m3b));
 
     // E1e walled loft (thickness > 0) with 10x ratio
     let walled_secs = vec![
@@ -140,9 +131,7 @@ fn e1c_e1d_exact_sections_and_prismatic_bit_identity() {
         (0.5, sq(1.0)),
         (1.0, sq(0.2)),
     ];
-    let (walled, _) =
-        make_loft_ext_profiled(&walled_secs, 16, 0.02, true, 1, KernelProfile::Enhanced, 200_000)
-            .unwrap();
+    let walled = make_loft_ext(&walled_secs, 16, 0.02, true, 1).unwrap();
     let inv = MeshInvariants::compute(&walled);
     assert!(inv.watertight && inv.non_manifold_edges == 0);
 }

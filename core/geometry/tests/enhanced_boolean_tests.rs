@@ -1,7 +1,6 @@
 //! Prompt 31 M5 — E4 Coplanar Boolean Classification & Verification (`enhanced_boolean_tests.rs`).
 
-use geometry::core::boolean::{boolean_op_profiled, BoolOp};
-use geometry::core::enhanced::KernelProfile;
+use geometry::core::boolean::{boolean_op, BoolOp};
 use geometry::core::math::Vec3;
 use geometry::core::mesh::PolyMesh;
 use geometry::core::primitives::{make_box, make_cone, make_cylinder, make_sphere, make_torus};
@@ -61,8 +60,7 @@ fn vol(m: &PolyMesh) -> f64 {
 fn e4_coplanar_boolean_enhanced_eliminates_overlap_defects() {
     for seed in [22u64, 23u64] {
         let mut rng = Rng(seed);
-        let (mut overlap_bad_up, mut overlap_bad_enh) = (0usize, 0usize);
-        let (mut touch_only_enh, mut max_rel_vol_err) = (0usize, 0.0f64);
+        let (mut overlap_bad, mut touch_only, mut max_rel_vol_err) = (0usize, 0usize, 0.0f64);
 
         for _ in 0..80 {
             let ka = rng.pick(5);
@@ -74,29 +72,20 @@ fn e4_coplanar_boolean_enhanced_eliminates_overlap_defects() {
 
             let va = vol(&a);
             let vb = vol(&b);
-            let iu = boolean_op_profiled(&a, &b, BoolOp::Intersect, None, 2, KernelProfile::Upstream);
-            let has_overlap = iu.as_ref().map(|m| vol(m) > 1e-9).unwrap_or(false);
+            let ue = boolean_op(&a, &b, BoolOp::Union, None, 2);
+            let de = boolean_op(&a, &b, BoolOp::Difference, None, 2);
+            let ie = boolean_op(&a, &b, BoolOp::Intersect, None, 2);
+            let has_overlap = ie.as_ref().map(|m| vol(m) > 1e-9).unwrap_or(false);
 
-            for op in [BoolOp::Union, BoolOp::Difference, BoolOp::Intersect] {
-                if let Ok(m) = boolean_op_profiled(&a, &b, op, None, 2, KernelProfile::Upstream) {
-                    if !ok_topo(&m) && has_overlap {
-                        overlap_bad_up += 1;
-                    }
-                }
-            }
-
-            let ue = boolean_op_profiled(&a, &b, BoolOp::Union, None, 2, KernelProfile::Enhanced);
-            let de = boolean_op_profiled(&a, &b, BoolOp::Difference, None, 2, KernelProfile::Enhanced);
-            let ie = boolean_op_profiled(&a, &b, BoolOp::Intersect, None, 2, KernelProfile::Enhanced);
             let mut all_ok = true;
             for r in [&ue, &de, &ie] {
                 if let Ok(m) = r {
                     if !ok_topo(m) {
                         all_ok = false;
                         if has_overlap {
-                            overlap_bad_enh += 1;
+                            overlap_bad += 1;
                         } else {
-                            touch_only_enh += 1;
+                            touch_only += 1;
                         }
                     }
                 } else {
@@ -113,11 +102,11 @@ fn e4_coplanar_boolean_enhanced_eliminates_overlap_defects() {
             }
         }
         println!(
-            "E4 seed={seed}: overlap_bad {overlap_bad_up} -> {overlap_bad_enh}, touch_only={touch_only_enh}, max_rel_vol_err={max_rel_vol_err:.2e}"
+            "E4 seed={seed}: overlap_bad={overlap_bad}, touch_only={touch_only}, max_rel_vol_err={max_rel_vol_err:.2e}"
         );
         assert_eq!(
-            overlap_bad_enh, 0,
-            "seed={seed}: expected 0 real overlapping coplanar defects, got {overlap_bad_enh}"
+            overlap_bad, 0,
+            "seed={seed}: expected 0 real overlapping coplanar defects, got {overlap_bad}"
         );
         assert!(
             max_rel_vol_err <= 1e-4,

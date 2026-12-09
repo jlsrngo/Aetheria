@@ -12,9 +12,9 @@
 
 pub mod analytic;
 pub mod boolean;
+pub mod bvh;
 pub mod curves;
 pub mod deform;
-pub mod enhanced;
 pub mod export;
 pub mod export_opts;
 pub mod features;
@@ -25,31 +25,41 @@ pub mod math;
 pub mod mesh;
 pub mod ops;
 pub mod primitives;
+pub mod quality;
 pub mod remesh;
 pub mod render;
+pub mod repair;
 pub mod scene;
+pub mod sdf;
 pub mod selector;
 pub mod spatial;
 pub mod step_brep;
+pub mod surface_signals;
+pub mod surface_view;
+pub mod surfaces;
+pub mod sweep;
+pub mod tangents;
+pub mod transfer;
 pub mod units;
 pub mod uv;
+pub mod uv_gbuffer;
 pub mod uv_policy;
 pub mod verify;
 
 pub use analytic::{AnalyticSurface, SurfaceRef, MIN_ANALYTIC_CURVED_SEGS};
-pub use enhanced::bvh::{ClosestPoint, MeshBvh, RayHit};
-pub use enhanced::uv_gbuffer::{SurfacePoint, UvGBuffer, UvIslandPartition, UvSeamEdge};
-pub use enhanced::KernelProfile;
+pub use bvh::{ClosestPoint, MeshBvh, RayHit};
 pub use export_opts::{ExportSettings, GlbOptions};
 pub use features::{CylindricalFeature, MeshFeatures, PlanarRegion, WallThicknessReport};
 pub use invariants::{LintFinding, LintOptions, LintProfile, LintReport, LintSeverity, MeshInvariants};
 pub use mesh::{Face, LineageId, Material, Pivot, PolyMesh};
+pub use repair::{fair_mesh_cotangent, repair_topology, RepairStats};
 pub use scene::{Observation, Scene, SceneError};
 pub use selector::{EdgeSelector, FaceSelector};
 pub use spatial::{ClearanceReport, ContactKind, PartContact, SectionReport};
 pub use units::Unit;
+pub use uv_gbuffer::{SurfacePoint, UvGBuffer, UvIslandPartition, UvSeamEdge};
 pub use verify::{
-    check_sliceability, compute_volumetric_iou, points_inside_winding,
-    verify_mesh_against_reference, verify_uv_layout, SliceabilityReport, UvLayoutAudit,
-    VerifyOptions, VerifyResult,
+    adaptive_face_budget, check_sliceability, compute_volumetric_iou, mesh_deterministic_hash,
+    points_inside_winding, verify_mesh_against_reference, verify_uv_layout, SliceabilityReport,
+    UvLayoutAudit, VerifyOptions, VerifyResult,
 };

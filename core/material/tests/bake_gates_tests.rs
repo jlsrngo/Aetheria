@@ -1,7 +1,7 @@
-use geometry::core::enhanced::surface_signals::{compute_surface_signals, SurfaceSignalBudget};
 use geometry::core::math::Vec3;
 use geometry::core::mesh::{Face, PolyMesh};
 use geometry::core::primitives::{make_cylinder, make_loft, make_sphere, make_torus};
+use geometry::core::surface_signals::{compute_surface_signals, SurfaceSignalBudget};
 use geometry::core::uv::unwrap_lscm_with_policy;
 use geometry::core::uv_policy::UvPolicy;
 use material::{

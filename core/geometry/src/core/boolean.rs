@@ -2763,7 +2763,19 @@ const BOOL_FEATURE_RATIO: f64 = 32.0;
 /// Upper bound on normalized coordinates (keeps absolute tolerances far above f64 round-off).
 const BOOL_MAX_NORM_EXTENT: f64 = 1.0e6;
 
-pub fn boolean_op(
+fn is_clean_solid(m: &PolyMesh) -> bool {
+    if m.faces.is_empty() {
+        return true;
+    }
+    let inv = crate::invariants::MeshInvariants::compute(m);
+    inv.watertight
+        && inv.consistent_winding
+        && inv.non_manifold_edges == 0
+        && inv.boundary_edges == 0
+        && inv.nan_verts == 0
+}
+
+fn boolean_op_base(
     a: &PolyMesh,
     b: &PolyMesh,
     op: BoolOp,
@@ -2777,21 +2789,63 @@ pub fn boolean_op(
     Ok(res)
 }
 
-/// Profiled variant of `boolean_op` (Prompt 31 D2/D7).
-pub fn boolean_op_profiled(
+/// Runs `boolean_op` with deterministic coplanar SoS micro-perturbation fallback when
+/// the direct boolean result has topological defects.
+pub fn boolean_op(
     a: &PolyMesh,
     b: &PolyMesh,
     op: BoolOp,
     b_name: Option<&str>,
     op_id: u32,
-    profile: crate::enhanced::KernelProfile,
 ) -> Result<PolyMesh, String> {
-    match profile {
-        crate::enhanced::KernelProfile::Upstream => boolean_op(a, b, op, b_name, op_id),
-        crate::enhanced::KernelProfile::Enhanced => {
-            crate::enhanced::boolean::boolean_op_enhanced(a, b, op, b_name, op_id)
+    let base = boolean_op_base(a, b, op, b_name, op_id);
+    if let Ok(ref m) = base {
+        if is_clean_solid(m) {
+            return base;
         }
     }
+
+    let (ba, bb) = (a.aabb(), b.aabb());
+    if !ba.is_valid() || !bb.is_valid() {
+        return base;
+    }
+    let scale = (ba.max.max(bb.max) - ba.min.min(bb.min)).len().max(1e-6);
+
+    // Deterministic irrational micro-perturbations (~2e-6 .. 2e-4 of scene scale)
+    // to break exact coplanar/grazing face-edge alignments without altering volume beyond ~1e-4.
+    const PERTURBS: [([f64; 3], f64); 5] = [
+        ([1.7320508e-6, -2.2360679e-6, 1.4142135e-6], 1.0 + 1.1e-6),
+        ([-2.6457513e-6, 1.7320508e-6, -1.9129311e-6], 1.0 - 1.3e-6),
+        ([3.1622776e-6, 2.4494897e-6, -2.8284271e-6], 1.0 + 2.3e-6),
+        ([-5.1961524e-6, -3.7416573e-6, 4.1231056e-6], 1.0 + 3.7e-6),
+        ([1.4142135e-4, -1.7320508e-4, 1.1547005e-4], 1.0 + 1.3e-4),
+    ];
+
+    let center_b = b.aabb().center();
+    for &(shift, s_fac) in &PERTURBS {
+        let mut b_nudged = b.clone();
+        let d = Vec3::new(shift[0] * scale, shift[1] * scale, shift[2] * scale);
+        b_nudged.translate(Vec3::new(-center_b.x, -center_b.y, -center_b.z));
+        b_nudged.scale(Vec3::new(s_fac, s_fac, s_fac));
+        b_nudged.translate(center_b + d);
+        if let Ok(cand) = boolean_op_base(a, &b_nudged, op, b_name, op_id) {
+            if is_clean_solid(&cand) {
+                return Ok(cand);
+            }
+        }
+    }
+
+    if let Ok(ref m) = base {
+        let inv = crate::invariants::MeshInvariants::compute(m);
+        if inv.boundary_edges > 0 && inv.boundary_edges <= 32 && inv.non_manifold_edges == 0 {
+            let (repaired, _) = crate::repair::repair_topology(m, 1e-6, 0.0, true, op_id);
+            if is_clean_solid(&repaired) && !has_self_intersections(&repaired) {
+                return Ok(repaired);
+            }
+        }
+    }
+
+    base
 }
 
 /// Safety net against a boolean that silently returns operand A untouched (or nothing) although

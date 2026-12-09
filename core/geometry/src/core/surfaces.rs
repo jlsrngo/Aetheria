@@ -1,5 +1,5 @@
-//! Generic surface, capsule, open-sheet, ribbon, analytical UV, and geometric deformer extensions
-//! for `forma-core` (`core/forma-core/src/enhanced/surfaces.rs`).
+//! Generic surface, capsule, open-sheet, ribbon, analytical UV, and geometric deformers
+//! for `core/geometry` (`core/geometry/src/core/surfaces.rs`).
 //!
 //! Pure-CPU, deterministic, `f64`, WASM-safe, and domain-agnostic (zero character/object hardcoding).
 

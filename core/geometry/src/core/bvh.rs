@@ -1,8 +1,8 @@
-//! Unified 12-bin SAH BVH & nearest/raycast query kernel for `PolyMesh` (`enhanced::bvh`).
+//! Unified 12-bin SAH BVH & nearest/raycast query kernel for `PolyMesh`.
 //!
 //! Portions adapted from TextureCraft `crates/geom/src/bvh.rs`
 //! (Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0)
-//! ported to `f64` `forma_core::math::Vec3`, pure CPU, deterministic, WASM-safe.
+//! ported to `f64` `geometry::math::Vec3`, pure CPU, deterministic, WASM-safe.
 
 use crate::math::{Aabb, Vec3};
 use crate::mesh::PolyMesh;

@@ -1,9 +1,9 @@
 //! Studio material surface synthesis adapter:
 //! - Single-authority Material IR path (`material-lang` + `material-core` 3D baker via `MaterialSystem`)
 
-use geometry::core::enhanced::surface_signals::{compute_surface_signals, SurfaceSignalBudget};
 use geometry::core::math::Vec3;
 use geometry::core::mesh::PolyMesh;
+use geometry::core::surface_signals::{compute_surface_signals, SurfaceSignalBudget};
 use material::{
     bake_material, bake_mesh_maps, BakeParams, BakedMaterialMaps, CompiledGraph, MeshMapKind,
     MeshMapSettings, ParamValue, PresetRegistry, ToonOverride,

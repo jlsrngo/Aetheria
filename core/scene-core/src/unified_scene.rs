@@ -34,7 +34,7 @@ use crate::datablocks::{
     BakedMaterialDatablock, DatablockStore, EvaluatedFrameKey, MaterialDatablockKey,
 };
 use crate::depsgraph::{DeterministicHasher, SceneDepsgraph};
-use geometry::core::enhanced::mesh_deterministic_hash;
+use geometry::core::verify::mesh_deterministic_hash;
 use geometry::core::PolyMesh;
 use geometry::lang::session::FormaSession;
 use glam::{Mat4, Vec3};

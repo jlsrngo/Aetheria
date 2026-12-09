@@ -1,9 +1,9 @@
-use geometry::core::enhanced::bvh::MeshBvh;
-use geometry::core::enhanced::uv_gbuffer::UvGBuffer;
+use geometry::core::bvh::MeshBvh;
 use geometry::core::math::Vec3;
 use geometry::core::mesh::{Face, PolyMesh};
 use geometry::core::primitives::make_sphere;
 use geometry::core::uv::unwrap_lscm_with_policy;
+use geometry::core::uv_gbuffer::UvGBuffer;
 use geometry::core::uv_policy::UvPolicy;
 use material::blend::BlendMode;
 use material::generators::squared_distance_line;
@@ -344,7 +344,7 @@ fn painting_crosses_uv_seams_via_bvh_and_commits_cleanly() {
 
 #[test]
 fn audit_batch1_fixes_dilation_z_up_position_thin_ir_and_g7_ids_hold() {
-    use geometry::core::enhanced::surface_signals::{compute_surface_signals, SurfaceSignalBudget};
+    use geometry::core::surface_signals::{compute_surface_signals, SurfaceSignalBudget};
     use material::bake::{bake_material, BakeParams};
 
     // 1. Pull-push must preserve BFS-dilated gutter texel color without overwriting with coarse background.

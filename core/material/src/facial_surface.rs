@@ -9,8 +9,8 @@ use crate::image_buf::TextureRgba;
 use crate::ir::{MaterialRef, ParamValue};
 use crate::presets::PresetRegistry;
 use crate::procedural::evaluate_swatch_bundle;
-use geometry::core::enhanced::surface_signals::VertexSurfaceSignals;
 use geometry::core::mesh::PolyMesh;
+use geometry::core::surface_signals::VertexSurfaceSignals;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

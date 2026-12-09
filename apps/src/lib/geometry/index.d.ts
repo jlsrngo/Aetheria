@@ -29,7 +29,6 @@ export type FormaDialect =
   | "forma-dsl"
   | "sculta-dsl"
   | "b";
-export type FormaKernelProfile = "upstream" | "enhanced";
 export type FormaUnit = "m" | "cm" | "mm" | "um" | "in" | "ft";
 export type FormaExportFormat = "glb" | "step" | "stp" | "3mf" | "stl" | "obj" | "svg" | "png";
 export type FormaView = "quad" | "front" | "back" | "right" | "left" | "top" | "iso";
@@ -160,8 +159,6 @@ export interface SessionEvalOptions {
   strict?: boolean;
   /** Model unit (`m|cm|mm|um|in|ft`; defaults to current scene unit / `"m"`). */
   unit?: FormaUnit | string;
-  /** Forma kernel profile (`"upstream"` or `"enhanced"`). */
-  profile?: FormaKernelProfile;
 }
 
 export interface EvalOptions extends SessionEvalOptions {
@@ -248,8 +245,6 @@ export interface FormaVerifyResult {
 export class FormaSession {
   /** Set the session model unit (`m`, `cm`, `mm`, `um`, `in`, `ft`). */
   setUnit(unit: FormaUnit | string): string;
-  /** Set the Forma kernel profile (`upstream` or `enhanced`). */
-  setProfile(profile: FormaKernelProfile | string): string;
   /** Attach an in-memory binary asset (`.glb`, `.obj`, `.stl`) for `load("name")` calls in WASM. */
   insertAsset(name: string, bytes: Uint8Array): string;
   /** Evaluate a modeling script transactionally and return invariants + diff. */

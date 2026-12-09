@@ -7,10 +7,10 @@
 use crate::bake::{linear_to_srgb, BakedMaterialMaps};
 use crate::blend::{blend1, blend3, mix3, BlendMode};
 use crate::image_buf::{clamp_u8, DilationMap};
-use geometry::core::enhanced::bvh::MeshBvh;
-use geometry::core::enhanced::uv_gbuffer::UvGBuffer;
+use geometry::core::bvh::MeshBvh;
 use geometry::core::math::Vec3;
 use geometry::core::mesh::PolyMesh;
+use geometry::core::uv_gbuffer::UvGBuffer;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::f32::consts::TAU;

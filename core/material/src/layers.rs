@@ -725,7 +725,7 @@ pub fn bake_smart_material_with_cache(
     if w == 0 || h == 0 || maps.covered.len() < total {
         return Err("[CHECK] bake_smart_material: invalid map dimensions or coverage mask".into());
     }
-    let corner_tangents = geometry::core::enhanced::uv_gbuffer::compute_corner_tangents(mesh)?;
+    let corner_tangents = geometry::core::uv_gbuffer::compute_corner_tangents(mesh)?;
 
     let mut base_color = vec![[0.5f32; 3]; total];
     let mut roughness = vec![0.5f32; total];

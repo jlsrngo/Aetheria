@@ -1,13 +1,13 @@
-//! Generic Analytic & Procedural SDF Field Extraction (`enhanced::sdf`).
+//! Generic Analytic & Procedural SDF Field Extraction.
 //!
-//! Pure-CPU, deterministic (`f64`), zero-`unsafe`, WASM-safe overlay for `core/forma-core`.
+//! Pure-CPU, deterministic (`f64`), zero-`unsafe`, WASM-safe module for `core/geometry`.
 //! Generalized SDF combinator & field-extraction patterns adapted from `wrong-nebula/loverocks`
 //! (`MIT`, commit `2b0d00c`), upgraded to `f64` precision and watertight topological cleanup
 //! without hardcoded geological presets.
 
-use crate::enhanced::repair::repair_topology_enhanced;
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
+use crate::repair::repair_topology;
 use smallvec::smallvec;
 
 /// Polynomial smooth minimum (`k > 0`) for organic SDF union blending.
@@ -252,15 +252,15 @@ where
     if smooth_iters > 0 {
         crate::ops::taubin_smooth_in_place(&mut mesh, smooth_iters.min(8), 0.33, -0.34);
     }
-    let (clean, _) = repair_topology_enhanced(&mesh, voxel_size * 1e-4, 0.01, true, op_id);
+    let (clean, _) = repair_topology(&mesh, voxel_size * 1e-4, 0.01, true, op_id);
     Ok(clean)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::enhanced::mesh_deterministic_hash;
     use crate::invariants::MeshInvariants;
+    use crate::verify::mesh_deterministic_hash;
 
     #[test]
     fn extract_sdf_field_builds_watertight_organic_metaball_and_smooth_hull() {

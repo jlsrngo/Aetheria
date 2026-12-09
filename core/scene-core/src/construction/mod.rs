@@ -3,7 +3,7 @@
 //! Target architecture pipeline:
 //!   Object Understanding -> Construction IR (`ir.rs`)
 //!   -> Construction Grammar (`grammar.rs`) -> Construction Planner (`planner.rs`)
-//!   -> Forma Geometry Kernel (`KernelProfile::Enhanced`)
+//!   -> Forma Geometry Kernel (`geometry::core`)
 //!   -> Quality Evaluation (`GeometryQualityReport`) -> GLB / Rendering / Rigging.
 
 pub mod grammar;

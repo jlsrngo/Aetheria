@@ -2,10 +2,7 @@
 //! automatic topological invariant checks, and a compact (~100-token) LLM observation channel.
 
 use crate::boolean::{BoolOp, OverlapCheck};
-use crate::enhanced::bvh::MeshBvh;
-use crate::enhanced::surface_signals::{
-    compute_surface_signals_with_bvh, SurfaceSignalBudget, VertexSurfaceSignals,
-};
+use crate::bvh::MeshBvh;
 use crate::export_opts::{
     export_mesh_with_options, export_mesh_with_options_named, write_glb_bytes_opts_named,
     ExportSettings, GlbOptions,
@@ -18,6 +15,9 @@ use crate::mesh::PolyMesh;
 use crate::ops;
 use crate::primitives;
 use crate::selector::{EdgeSelector, FaceSelector};
+use crate::surface_signals::{
+    compute_surface_signals_with_bvh, SurfaceSignalBudget, VertexSurfaceSignals,
+};
 use crate::units::Unit;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -215,7 +215,6 @@ pub struct Scene {
     last_exported_rev: u64,
     /// Length unit of model coordinates (default metre); declared/converted by unit-aware exporters.
     pub unit: Unit,
-    pub kernel_profile: crate::enhanced::KernelProfile,
     /// glTF export defaults (pivot, auto-smooth), set by `pivot(...)` / `smooth(...)` statements or CLI flags.
     pub export_settings: ExportSettings,
     pub strict_manifold: bool,
@@ -262,7 +261,6 @@ impl Scene {
             last_rendered_rev: u64::MAX,
             last_exported_rev: u64::MAX,
             unit: Unit::default(),
-            kernel_profile: crate::enhanced::KernelProfile::Upstream,
             export_settings: ExportSettings::default(),
             strict_manifold: false,
             allow_fs_import: true,
@@ -748,7 +746,6 @@ impl Scene {
         out.query_notes = self.query_notes.clone();
         out.eval_warnings = self.eval_warnings.clone();
         out.unit = self.unit;
-        out.kernel_profile = self.kernel_profile;
 
         for node in self.placed_nodes() {
             let mut mesh = node.world_mesh().into_owned();
@@ -1462,15 +1459,8 @@ impl Scene {
         let a = Arc::clone(self.get_part(target)?);
         let b = Arc::clone(self.get_part(other)?);
         let op = self.next_op();
-        let res = crate::boolean::boolean_op_profiled(
-            &a,
-            &b,
-            op_kind,
-            Some(other),
-            op,
-            self.kernel_profile,
-        )
-        .map_err(SceneError::OpFailed)?;
+        let res = crate::boolean::boolean_op(&a, &b, op_kind, Some(other), op)
+            .map_err(SceneError::OpFailed)?;
         let inv = self.set_part(target, res)?;
         if !keep_other && target != other {
             self.parts.remove(other);

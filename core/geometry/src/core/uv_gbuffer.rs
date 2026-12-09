@@ -1,12 +1,12 @@
-//! UV-space G-buffer, canonical per-corner tangent basis, UV seam extraction, and island partitioning (`enhanced::uv_gbuffer`).
+//! UV-space G-buffer, canonical per-corner tangent basis, UV seam extraction, and island partitioning.
 //!
 //! Portions adapted from TextureCraft `crates/geom/src/{gbuffer.rs, uv_seam.rs, triangle_partition.rs}`
 //! (Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0)
-//! ported onto `forma_core::mesh::PolyMesh`. Pure CPU, deterministic, WASM-safe.
+//! ported onto `geometry::mesh::PolyMesh`. Pure CPU, deterministic, WASM-safe.
 
-use crate::enhanced::surface_view::SurfaceTriMeshView;
 use crate::math::Vec3;
 use crate::mesh::{Material, PolyMesh};
+use crate::surface_view::SurfaceTriMeshView;
 use std::collections::BTreeMap;
 
 /// Sentinel value stored in [`UvGBuffer::tri`] for uncovered texels.
@@ -83,7 +83,7 @@ fn quant_pos(p: Vec3, inv_tol: f64) -> (i64, i64, i64) {
 /// Computes canonical seam-safe per-face-corner tangents (`[tx, ty, tz, handedness_w]`, OpenGL/glTF handedness)
 /// aligned with `mesh.faces[fi].verts[ci]`, using quad-aware basis reconstruction.
 pub fn compute_corner_tangents(mesh: &PolyMesh) -> Result<Vec<Vec<[f32; 4]>>, String> {
-    crate::enhanced::tangents::compute_quad_aware_tangents(mesh)
+    crate::tangents::compute_quad_aware_tangents(mesh)
 }
 
 impl UvGBuffer {

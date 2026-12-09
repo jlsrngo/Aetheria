@@ -5,7 +5,7 @@
 //! bores/bosses, symmetry, and wall thickness without blind coordinate guesswork.
 
 use crate::analytic::AnalyticSurface;
-use crate::enhanced::bvh::MeshBvh;
+use crate::bvh::MeshBvh;
 use crate::math::{Aabb, Vec3};
 use crate::mesh::PolyMesh;
 use crate::units::Unit;

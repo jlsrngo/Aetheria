@@ -8,10 +8,10 @@
 use crate::evaluator::{CompiledGraph, SurfaceSample};
 use crate::image_buf::{clamp_u8, DilationMap, TextureGray, TextureRgba};
 use crate::ir::ParamValue;
-use geometry::core::enhanced::surface_signals::VertexSurfaceSignals;
-use geometry::core::enhanced::uv_gbuffer::compute_corner_tangents;
 use geometry::core::math::Vec3;
 use geometry::core::mesh::PolyMesh;
+use geometry::core::surface_signals::VertexSurfaceSignals;
+use geometry::core::uv_gbuffer::compute_corner_tangents;
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq)]

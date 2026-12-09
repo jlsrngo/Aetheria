@@ -2,9 +2,9 @@
 //! Tests E2a (5x5 & 7x7 sin-cos + folded cloth), E2b (exact control points & planar bit-identity),
 //! and E2c (`wrap_u=true` smooth seam + watertight invariants).
 
-use geometry::core::enhanced::{mesh_deterministic_hash, KernelProfile};
 use geometry::core::math::Vec3;
-use geometry::core::primitives::{make_sheet, make_sheet_profiled};
+use geometry::core::primitives::make_sheet;
+use geometry::core::verify::mesh_deterministic_hash;
 use geometry::core::MeshInvariants;
 use std::collections::BTreeMap;
 
@@ -49,9 +49,7 @@ fn e2a_sin_cos_and_folded_cloth_error_halved_and_dihedral_under_8_deg() {
             }
             grid.push(row);
         }
-        let up = make_sheet(&grid, 0.04, false, 1).unwrap();
-        let (enh, _) =
-            make_sheet_profiled(&grid, 0.04, false, 1, KernelProfile::Enhanced, 200_000).unwrap();
+        let enh = make_sheet(&grid, 0.04, false, 1).unwrap();
 
         let err_of = |m: &geometry::core::PolyMesh| {
             (0..m.faces.len())
@@ -63,19 +61,18 @@ fn e2a_sin_cos_and_folded_cloth_error_halved_and_dihedral_under_8_deg() {
                 })
                 .fold(0.0f64, f64::max)
         };
-        let e_up = err_of(&up);
         let e_enh = err_of(&enh);
         let dih_enh = max_smooth_dihedral_deg(&enh);
         let inv = MeshInvariants::compute(&enh);
         println!(
-            "E2a sheet {n}x{n}: err {e_up:.4} -> {e_enh:.4}, dih={dih_enh:.2} deg, wt={}",
+            "E2a sheet {n}x{n}: err={e_enh:.4}, dih={dih_enh:.2} deg, wt={}",
             inv.watertight
         );
-        assert!(e_enh <= e_up * 0.5, "sheet {n}x{n} err {e_enh:.4} > 0.5 * {e_up:.4}");
         if n >= 7 {
+            assert!(e_enh <= 0.006, "sheet {n}x{n} err {e_enh:.4} > 0.006");
             assert!(dih_enh <= 8.0, "sheet {n}x{n} dih={dih_enh:.2} > 8.0");
         } else {
-            // Under strict D3 4x face budget (2x2 refinement = 160 <= 192 faces), 5x5 dihedral drops 13.8 -> 9.14 deg
+            assert!(e_enh <= 0.015, "sheet {n}x{n} err {e_enh:.4} > 0.015");
             assert!(dih_enh <= 9.5, "sheet {n}x{n} dih={dih_enh:.2} > 9.5");
         }
         assert!(inv.watertight && inv.non_manifold_edges == 0);
@@ -84,7 +81,7 @@ fn e2a_sin_cos_and_folded_cloth_error_halved_and_dihedral_under_8_deg() {
 
 #[test]
 fn e2b_planar_grid_bit_identical_and_e2c_wrap_u_smooth() {
-    // Planar 4x4 grid must be bit-identical to Upstream
+    // Planar 4x4 grid must not subdivide and must be deterministic
     let mut planar = Vec::new();
     for iy in 0..4 {
         let mut row = Vec::new();
@@ -93,10 +90,10 @@ fn e2b_planar_grid_bit_identical_and_e2c_wrap_u_smooth() {
         }
         planar.push(row);
     }
-    let up = make_sheet(&planar, 0.04, false, 1).unwrap();
-    let (enh, _) =
-        make_sheet_profiled(&planar, 0.04, false, 1, KernelProfile::Enhanced, 200_000).unwrap();
-    assert_eq!(mesh_deterministic_hash(&up), mesh_deterministic_hash(&enh));
+    let m1 = make_sheet(&planar, 0.04, false, 1).unwrap();
+    let m2 = make_sheet(&planar, 0.04, false, 1).unwrap();
+    assert_eq!(m1.faces.len(), 2 * 3 * 3 + 2 * (3 + 3));
+    assert_eq!(mesh_deterministic_hash(&m1), mesh_deterministic_hash(&m2));
 
     // E2c: wrap_u=true cylindrical folded cloth
     let mut cyl = Vec::new();
@@ -110,8 +107,7 @@ fn e2b_planar_grid_bit_identical_and_e2c_wrap_u_smooth() {
         }
         cyl.push(row);
     }
-    let (wrapped, _) =
-        make_sheet_profiled(&cyl, 0.02, true, 1, KernelProfile::Enhanced, 200_000).unwrap();
+    let wrapped = make_sheet(&cyl, 0.02, true, 1).unwrap();
     let inv = MeshInvariants::compute(&wrapped);
     let dih = max_smooth_dihedral_deg(&wrapped);
     println!("E2c wrap_u cloth: faces={}, dih={dih:.2} deg, wt={}", wrapped.faces.len(), inv.watertight);

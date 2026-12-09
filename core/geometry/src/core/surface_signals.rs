@@ -1,13 +1,12 @@
-//! Deterministic Geometry Surface Signals (`enhanced::surface_signals`).
+//! Deterministic Geometry Surface Signals.
 //!
 //! Pure-CPU, `f64`-precision geometry analysis producing per-vertex surface attributes
-//! (`curvature`, `ao`, `boundary_dist`, `axis_height`, `edge_wear`) without modifying
-//! Forma-Pipe, Forma-Lang, or upstream `forma_core` dependencies.
+//! (`curvature`, `ao`, `boundary_dist`, `axis_height`, `edge_wear`).
 
-use crate::enhanced::bvh::MeshBvh;
-use crate::enhanced::transfer::{hemisphere_occlusion_and_bent_normal, thickness_at};
+use crate::bvh::MeshBvh;
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
+use crate::transfer::{hemisphere_occlusion_and_bent_normal, thickness_at};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 

@@ -396,8 +396,8 @@ pub fn hullyeah_condition_forma_mesh(
             preserve_boundary,
         } => {
             let (repaired, _) =
-                geometry::core::enhanced::repair::repair_topology_enhanced(mesh, 1e-6, 0.0, false, op_id);
-            let mut faired = geometry::core::enhanced::repair::fair_mesh_cotangent(
+                geometry::core::repair::repair_topology(mesh, 1e-6, 0.0, false, op_id);
+            let mut faired = geometry::core::repair::fair_mesh_cotangent(
                 &repaired,
                 lambda.clamp(1e-5, 0.25),
                 crease_angle_deg.clamp(10.0, 89.0),
@@ -412,7 +412,7 @@ pub fn hullyeah_condition_forma_mesh(
             crease_angle_deg,
         } => {
             let (mut m, _) =
-                geometry::core::enhanced::repair::repair_topology_enhanced(mesh, 1e-6, 0.0, false, op_id);
+                geometry::core::repair::repair_topology(mesh, 1e-6, 0.0, false, op_id);
             let inv = geometry::core::invariants::MeshInvariants::compute(&m);
             if inv.watertight && inv.non_manifold_edges == 0 && m.faces.len() <= 2000 {
                 m = geometry::core::ops::subsurf_catmull_clark_creased(
@@ -423,7 +423,7 @@ pub fn hullyeah_condition_forma_mesh(
                 );
             }
             if fair_lambda > 0.0 {
-                m = geometry::core::enhanced::repair::fair_mesh_cotangent(
+                m = geometry::core::repair::fair_mesh_cotangent(
                     &m,
                     fair_lambda.clamp(1e-5, 0.25),
                     crease_angle_deg.clamp(10.0, 89.0),

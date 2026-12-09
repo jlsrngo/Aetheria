@@ -2,8 +2,8 @@
 //!
 //! Takes any domain-agnostic `ConstructionIr`, resolves topological component dependencies and
 //! exact face-contact/relational placements incrementally against live Forma `PolyMesh` bounding
-//! boxes, compiles the deterministic Forma-Pipe script, executes transactionally under
-//! `KernelProfile::Enhanced`, verifies geometry quality (`GeometryQualityReport`) and semantic
+//! boxes, compiles the deterministic Forma-Pipe script, executes transactionally via
+//! single-authority `geometry::core`, verifies geometry quality (`GeometryQualityReport`) and semantic
 //! constraints (contact, grounding, symmetry, proportion ratios), and optionally exports GLB.
 
 use crate::universal_construction::grammar::{
@@ -17,7 +17,7 @@ use crate::bridges::forma_bridge::FormaSceneSession;
 use crate::bridges::hullyeah_bridge::{
     hullyeah_condition_forma_mesh, ConditioningProvenance,
 };
-use geometry::core::enhanced::quality::{
+use geometry::core::quality::{
     evaluate_assembly_contacts, evaluate_geometry_quality, GeometryQualityReport,
 };
 use geometry::core::PolyMesh;
@@ -76,7 +76,7 @@ fn part_bbox(mesh: &PolyMesh) -> ([f64; 3], [f64; 3]) {
     (mn, mx)
 }
 
-/// Plan, compile, execute transactionally on Forma (`KernelProfile::Enhanced`), and verify quality,
+/// Plan, compile, execute transactionally on single-authority `geometry::core`, and verify quality,
 /// returning a renderer-independent [`FormaSession`].
 pub fn plan_and_build_session(
     ir: &ConstructionIr,
@@ -536,7 +536,7 @@ pub fn plan_and_build_session(
     Ok((result, session))
 }
 
-/// Plan, compile, execute transactionally on Forma (`KernelProfile::Enhanced`), and wrap in
+/// Plan, compile, execute transactionally on single-authority `geometry::core`, and wrap in
 /// `FormaSceneSession` for legacy callers.
 pub fn plan_and_build(
     ir: &ConstructionIr,

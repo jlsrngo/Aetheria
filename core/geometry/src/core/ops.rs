@@ -3105,14 +3105,14 @@ pub fn taubin_smooth_in_place(mesh: &mut PolyMesh, iters: usize, lambda: f64, mu
     }
 }
 
-/// Repairs mesh topology: welds near-coincident vertices, removes degenerate faces,
-/// harmonizes connected-component winding, ensures outward normals, and optionally
-/// applies volume-preserving Taubin smoothing (`smooth_iters`).
+/// Repairs mesh topology via [`crate::repair::repair_topology`] (welding, duplicate/degenerate
+/// removal, non-manifold fin pruning, pinch-vertex splitting, BFS winding harmonization, open-hole
+/// capping, and outward winding) plus optional cotangent-Laplacian fairing (`smooth_iters`).
 pub fn repair_mesh(
     mesh: &PolyMesh,
     weld_tol: f64,
     smooth_iters: usize,
-    _op_id: u32,
+    op_id: u32,
 ) -> Result<PolyMesh, String> {
     if mesh.verts.is_empty() || mesh.faces.is_empty() {
         return Err("repair: empty mesh".into());
@@ -3120,90 +3120,17 @@ pub fn repair_mesh(
     if !weld_tol.is_finite() || weld_tol < 0.0 {
         return Err(format!("repair: weld tolerance must be finite and >= 0 (got {weld_tol})"));
     }
-    let mut out = mesh.clone();
-    let diag = out.aabb().size().len().max(1e-6);
+    let diag = mesh.aabb().size().len().max(1e-6);
     let tol = if weld_tol > 0.0 { weld_tol } else { diag * 1e-6 };
-    out.weld_and_clean(tol);
-
-    let nv = out.verts.len();
-    let keep: Vec<bool> = (0..out.faces.len())
-        .map(|fi| {
-            let f = &out.faces[fi];
-            f.verts.len() >= 3
-                && f.verts.iter().all(|&vi| {
-                    vi < nv
-                        && out.verts[vi].x.is_finite()
-                        && out.verts[vi].y.is_finite()
-                        && out.verts[vi].z.is_finite()
-                })
-                && out.face_area(fi) > 1e-16
-        })
-        .collect();
-    let mut new_faces = Vec::with_capacity(out.faces.len());
-    for (fi, f) in out.faces.into_iter().enumerate() {
-        if keep[fi] {
-            new_faces.push(f);
-        }
-    }
-    out.faces = new_faces;
-    if out.faces.is_empty() {
+    let (mut repaired, _stats) = crate::repair::repair_topology(mesh, tol, 0.0, true, op_id);
+    if repaired.faces.is_empty() {
         return Err("repair: all faces were degenerate".into());
     }
-
-    // Harmonize face winding per connected component via BFS over shared manifold edges
-    let nf = out.faces.len();
-    let mut edge_faces: HashMap<(usize, usize), Vec<(usize, bool)>> = HashMap::new();
-    for (fi, f) in out.faces.iter().enumerate() {
-        let m = f.verts.len();
-        for i in 0..m {
-            let a = f.verts[i];
-            let b = f.verts[(i + 1) % m];
-            let key = edge_key(a, b);
-            edge_faces.entry(key).or_default().push((fi, a < b));
-        }
-    }
-    let mut visited = vec![false; nf];
-    let mut queue = std::collections::VecDeque::new();
-    for start in 0..nf {
-        if visited[start] {
-            continue;
-        }
-        visited[start] = true;
-        queue.push_back(start);
-        while let Some(cur) = queue.pop_front() {
-            let m = out.faces[cur].verts.len();
-            let cur_edges: Vec<(usize, usize, bool)> = (0..m)
-                .map(|i| {
-                    let a = out.faces[cur].verts[i];
-                    let b = out.faces[cur].verts[(i + 1) % m];
-                    let (k0, k1) = edge_key(a, b);
-                    (k0, k1, a < b)
-                })
-                .collect();
-            for (k0, k1, cur_dir) in cur_edges {
-                if let Some(inc) = edge_faces.get(&(k0, k1)) {
-                    if inc.len() == 2 {
-                        for &(nb, nb_dir) in inc {
-                            if nb != cur && !visited[nb] {
-                                visited[nb] = true;
-                                if nb_dir == cur_dir {
-                                    out.faces[nb].verts.reverse();
-                                }
-                                queue.push_back(nb);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     if smooth_iters > 0 {
-        taubin_smooth_in_place(&mut out, smooth_iters.min(32), 0.2863, -0.3008);
+        let tau = (smooth_iters as f64 * 0.0025).clamp(0.001, 0.05);
+        repaired = crate::repair::fair_mesh_cotangent(&repaired, tau, 40.0, true);
     }
-    out.compact_unused_verts();
-    out.ensure_outward_winding();
-    Ok(out)
+    Ok(repaired)
 }
 
 /// Bridges two disjoint selected faces/regions with a smooth multi-segment watertight tube,

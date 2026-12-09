@@ -1,4 +1,4 @@
-//! Quad-aware corner tangent basis and welded opposing-shell smooth normals (`enhanced::tangents`).
+//! Quad-aware corner tangent basis and welded opposing-shell smooth normals.
 //!
 //! Portions adapted from TextureCraft `crates/geom/src/mesh.rs` & `mesh/welded_normal.rs`
 //! (Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0),

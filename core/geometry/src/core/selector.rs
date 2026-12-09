@@ -4,9 +4,9 @@
 //! semantic tags, creation lineage, surface normals, dihedral angles, or spatial predicates
 //! instead of ephemeral integer indices.
 
-use crate::enhanced::uv_gbuffer::{extract_uv_seams, partition_uv_islands};
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
+use crate::uv_gbuffer::{extract_uv_seams, partition_uv_islands};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

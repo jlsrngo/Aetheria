@@ -1,9 +1,9 @@
-use geometry::core::enhanced::surface_signals::{compute_surface_signals, SurfaceSignalBudget};
 use geometry::core::math::Vec3;
 use geometry::core::mesh::{Face, PolyMesh};
 use geometry::core::ops::bevel_edges_with_warning;
 use geometry::core::primitives::{make_box, make_loft, make_sphere};
 use geometry::core::selector::EdgeSelector;
+use geometry::core::surface_signals::{compute_surface_signals, SurfaceSignalBudget};
 
 /// Build a subdivided open L-shaped corner wall (floor + 2 walls meeting at origin) for G1a.
 fn make_hollow_l_box(side: f64, segs: usize) -> PolyMesh {
@@ -220,16 +220,16 @@ fn surface_signals_emits_warning_when_ao_ray_budget_exceeded() {
 
 #[test]
 fn enhanced_bvh_uv_gbuffer_transfer_and_signals_work_end_to_end() {
-    use geometry::core::enhanced::bvh::MeshBvh;
-    use geometry::core::enhanced::transfer::{
+    use geometry::core::bvh::MeshBvh;
+    use geometry::core::transfer::{
         cage_reach, hemisphere_occlusion_and_bent_normal, nearest_surface, thickness_at,
         transfer_surface,
     };
-    use geometry::core::enhanced::uv_gbuffer::{
+    use geometry::core::uv::unwrap_lscm;
+    use geometry::core::uv_gbuffer::{
         compute_corner_tangents, extract_uv_seams, material_id_color, partition_uv_islands,
         UvGBuffer, NO_TRI,
     };
-    use geometry::core::uv::unwrap_lscm;
 
     let mut low = make_box(0.4, 0.4, 0.4, 1);
     unwrap_lscm(&mut low, 45.0, 0.02).expect("unwrap low box");
@@ -299,12 +299,12 @@ fn enhanced_bvh_uv_gbuffer_transfer_and_signals_work_end_to_end() {
 
 #[test]
 fn bvh_boundary_slab_transfer_uv_and_thin_cage_reach_hold() {
-    use geometry::core::enhanced::bvh::MeshBvh;
-    use geometry::core::enhanced::transfer::{cage_reach, nearest_surface, transfer_surface};
-    use geometry::core::enhanced::uv_gbuffer::{
+    use geometry::core::bvh::MeshBvh;
+    use geometry::core::transfer::{cage_reach, nearest_surface, transfer_surface};
+    use geometry::core::uv::unwrap_lscm;
+    use geometry::core::uv_gbuffer::{
         compute_corner_tangents, partition_uv_islands, UvGBuffer,
     };
-    use geometry::core::uv::unwrap_lscm;
 
     // 1. Axis-aligned ray lying exactly on bmax.z plane (dir.z == 0) must NOT false-miss.
     let mut b = make_box(0.4, 0.4, 0.4, 1);
@@ -379,19 +379,19 @@ fn bvh_boundary_slab_transfer_uv_and_thin_cage_reach_hold() {
 
 #[test]
 fn batch2a_bvh_unification_surface_view_quad_tangents_scene_cache_and_selectors() {
-    use geometry::core::enhanced::bvh::MeshBvh;
-    use geometry::core::enhanced::surface_view::SurfaceTriMeshView;
-    use geometry::core::enhanced::tangents::{
-        compute_quad_aware_tangents, compute_welded_smooth_normals,
-    };
-    use geometry::core::enhanced::uv_gbuffer::UvGBuffer;
+    use geometry::core::bvh::MeshBvh;
     use geometry::core::features::{extract_features, extract_features_with_bvh};
     use geometry::core::mesh::{LineageId, Material};
     use geometry::core::primitives::make_cylinder;
     use geometry::core::scene::Scene;
     use geometry::core::selector::{EdgeSelector, FaceSelector};
     use geometry::core::spatial::{classify_contact, classify_contact_with_bvh, clearance, clearance_with_bvh};
+    use geometry::core::surface_view::SurfaceTriMeshView;
+    use geometry::core::tangents::{
+        compute_quad_aware_tangents, compute_welded_smooth_normals,
+    };
     use geometry::core::uv::unwrap_lscm;
+    use geometry::core::uv_gbuffer::UvGBuffer;
     use std::sync::Arc;
 
     // 1. MeshBvh NaN vertex guard + point_within_dist_sq + visit_closest_aabb

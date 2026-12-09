@@ -842,26 +842,26 @@ pub fn emit_geometry_expr(intent: &GeometryIntent) -> String {
             let exprs: Vec<String> = items.iter().map(emit_geometry_expr).collect();
             format!("union([{}])", exprs.join(", "))
         }
-        // Direct Forma enhanced surface & Loverocks SDF field intents are materialized natively
+        // Direct Forma surface & Loverocks SDF field intents are materialized natively
         // in `materialize_direct_geometry_intent` before Forma-Pipe modifiers run.
-        GeometryIntent::SdfHalfspace { .. } => "# direct:geometry::core::enhanced::sdf::extract_sdf_field".to_string(),
-        GeometryIntent::DynamicRibbon { .. } => "# direct:geometry::core::enhanced::surfaces::make_ribbon_from_chain".to_string(),
-        GeometryIntent::ConformalPatch { .. } => "# direct:geometry::core::enhanced::surfaces::make_conformal_spherical_patch".to_string(),
-        GeometryIntent::TaperedCapsule { .. } => "# direct:geometry::core::enhanced::surfaces::make_tapered_capsule".to_string(),
-        GeometryIntent::OpenSheet { .. } => "# direct:geometry::core::enhanced::surfaces::make_open_sheet".to_string(),
+        GeometryIntent::SdfHalfspace { .. } => "# direct:geometry::core::sdf::extract_sdf_field".to_string(),
+        GeometryIntent::DynamicRibbon { .. } => "# direct:geometry::core::surfaces::make_ribbon_from_chain".to_string(),
+        GeometryIntent::ConformalPatch { .. } => "# direct:geometry::core::surfaces::make_conformal_spherical_patch".to_string(),
+        GeometryIntent::TaperedCapsule { .. } => "# direct:geometry::core::surfaces::make_tapered_capsule".to_string(),
+        GeometryIntent::OpenSheet { .. } => "# direct:geometry::core::surfaces::make_open_sheet".to_string(),
         GeometryIntent::AnimeStroke { .. } => "# direct:geometry::stroke_fx::stroke_to_polymesh".to_string(),
         GeometryIntent::SlashArc { .. } => "# direct:geometry::stroke_fx::generate_slash_arc_mesh".to_string(),
     }
 }
 
-/// Materializes `GeometryIntent` variants backed directly by `geometry::core::enhanced::{surfaces, sdf}`
+/// Materializes `GeometryIntent` variants backed directly by `geometry::core::{surfaces, sdf}`
 /// (`DynamicRibbon`, `ConformalPatch`, `TaperedCapsule`, `OpenSheet`, `SdfHalfspace`).
 /// Returns `Ok(None)` for standard Forma-Pipe intents compiled via [`emit_geometry_expr`].
 pub fn materialize_direct_geometry_intent(
     intent: &GeometryIntent,
     op_id: u32,
 ) -> Result<Option<geometry::core::PolyMesh>, String> {
-    use geometry::core::enhanced::{sdf, surfaces};
+    use geometry::core::{sdf, surfaces};
     use geometry::core::math::Vec3 as FVec3;
     match intent {
         GeometryIntent::SdfHalfspace {

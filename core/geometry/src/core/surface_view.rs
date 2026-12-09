@@ -1,8 +1,8 @@
-//! Read-only triangulated surface view over [`PolyMesh`] (`enhanced::surface_view`).
+//! Read-only triangulated surface view over [`PolyMesh`].
 //!
 //! Pure CPU, deterministic, WASM-safe view providing pre-resolved vertex positions,
 //! corner normals, face material/lineage metadata, and per-triangle UV coordinates
-//! for rasterizers (`UvGBuffer`), surface signal evaluation, and `material-core` bakers.
+//! for rasterizers (`UvGBuffer`), surface signal evaluation, and `material` bakers.
 
 use crate::math::Vec3;
 use crate::mesh::{LineageId, PolyMesh};

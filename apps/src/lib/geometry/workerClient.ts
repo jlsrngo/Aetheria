@@ -5,7 +5,6 @@ import {
   type FormaDialect,
   type FormaExportFormat,
   type FormaFeaturesResult,
-  type FormaKernelProfile,
   type FormaObservation,
   type FormaUnit,
   type FormaVerifyQualityReport,
@@ -22,7 +21,6 @@ export async function evalFormaInBrowser(
     dialect?: FormaDialect;
     strict?: boolean;
     unit?: FormaUnit | string;
-    profile?: FormaKernelProfile;
   } = {},
 ): Promise<FormaObservation> {
   return evalPipe(code, {
@@ -30,7 +28,6 @@ export async function evalFormaInBrowser(
     dialect: options.dialect,
     strict: options.strict,
     unit: options.unit,
-    profile: options.profile ?? "enhanced",
   });
 }
 
@@ -42,7 +39,6 @@ export async function exportFormaInBrowser(
     wasm?: WasmSource;
     dialect?: FormaDialect;
     unit?: FormaUnit | string;
-    profile?: FormaKernelProfile;
     scene?: boolean;
     size?: number;
     view?: "quad" | "front" | "back" | "right" | "left" | "top" | "iso";
@@ -52,7 +48,6 @@ export async function exportFormaInBrowser(
     wasm: options.wasm ?? DEFAULT_FORMA_WASM_URL,
     dialect: options.dialect,
     unit: options.unit,
-    profile: options.profile ?? "enhanced",
     scene: options.scene,
     size: options.size,
     view: options.view,
@@ -67,7 +62,6 @@ export async function extractFormaFeaturesInBrowser(
     part?: string;
     dialect?: FormaDialect;
     unit?: FormaUnit | string;
-    profile?: FormaKernelProfile;
   } = {},
 ): Promise<FormaFeaturesResult> {
   const engine = await loadForma(options.wasm ?? DEFAULT_FORMA_WASM_URL);
@@ -76,7 +70,6 @@ export async function extractFormaFeaturesInBrowser(
     session.eval(code, {
       dialect: options.dialect,
       unit: options.unit,
-      profile: options.profile ?? "enhanced",
     });
     return session.features(options.part);
   } finally {
@@ -93,7 +86,6 @@ export async function verifyFormaQualityInBrowser(
     layers?: number;
     dialect?: FormaDialect;
     unit?: FormaUnit | string;
-    profile?: FormaKernelProfile;
   } = {},
 ): Promise<FormaVerifyQualityReport> {
   const engine = await loadForma(options.wasm ?? DEFAULT_FORMA_WASM_URL);
@@ -102,7 +94,6 @@ export async function verifyFormaQualityInBrowser(
     session.eval(code, {
       dialect: options.dialect,
       unit: options.unit,
-      profile: options.profile ?? "enhanced",
     });
     return session.verifyQuality(options.part ?? "", options.layers ?? 16);
   } finally {
