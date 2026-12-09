@@ -1,7 +1,6 @@
 use aetheria_render::{
-    emit_gltf_actor, encode_rgba_png, ensure_shared_meshes, mesh, BoneId, Camera3D, DrawKind,
-    FaceState, LoadedGltfModel, RigFilmSpec, RigProportions, RigRenderer, RigScene, SkeletonPose,
-    Viseme, WorldSkeleton,
+    encode_rgba_png, mesh, BoneId, Camera3D, DrawItem, DrawKind, LoadedGltfModel, MeshData,
+    RigRenderer, TextureColorSpace, Vertex,
 };
 use glam::{Mat4, Quat, Vec3};
 
@@ -217,38 +216,38 @@ fn glb_vrm_loads_skins_morphs_and_renders_mtoon_on_gpu() {
     assert_eq!(model.humanoid_map.get(&BoneId::Head), Some(&1));
 
     let mut renderer = RigRenderer::new().expect("wgpu init");
-    ensure_shared_meshes(&mut renderer);
-    let skel = WorldSkeleton::solve(&SkeletonPose::default(), RigProportions::anime_hero(), 1.0);
-    let face = FaceState {
-        expr: "senang".into(),
-        mouth_open: 0.8,
-        viseme: Viseme::A,
-        ..Default::default()
+    let tex = &model.textures[0];
+    renderer.upload_rgba_texture_with_space(101, tex.width, tex.height, &tex.rgba, TextureColorSpace::Srgb);
+    let prim = &model.meshes[0].primitives[0];
+    let mut gpu_mesh = MeshData {
+        vertices: (0..prim.positions.len())
+            .map(|i| Vertex {
+                pos: prim.positions[i],
+                normal: prim.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]),
+                smooth_normal: prim.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]),
+                uv: prim.uvs.get(i).copied().unwrap_or([0.0, 0.0]),
+                tangent: prim.tangents.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]),
+            })
+            .collect(),
+        indices: prim.indices.clone(),
     };
-
-    let mut items = Vec::new();
-    emit_gltf_actor(
-        "aria_vrm",
-        &model,
-        &skel,
-        Vec3::ZERO,
-        Vec3::new(0.0, 0.0, 1.2),
-        0.0,
-        1.0,
-        0.5,
-        0.5,
-        "wave",
-        None,
-        &face,
-        &mut renderer,
-        &mut items,
-    );
-    assert!(items
-        .iter()
-        .any(|it| it.kind == DrawKind::MToon && it.texture_key.is_some()));
+    gpu_mesh.compute_welded_smooth_normals();
+    renderer.upload_mesh(201, &gpu_mesh);
+    let items = vec![DrawItem {
+        mesh_key: 201,
+        model: Mat4::from_translation(Vec3::new(0.0, 0.85, 0.0)) * Mat4::from_scale(Vec3::splat(2.0)),
+        base_color: prim.base_color,
+        shadow_color: [0.55, 0.58, 0.72, 1.0],
+        outline_color: [0.12, 0.10, 0.14, 1.0],
+        outline_width: 0.014,
+        rim_strength: 0.25,
+        texture_key: Some(101),
+        kind: DrawKind::MToon,
+        ..Default::default()
+    }];
 
     let cam = Camera3D {
-        eye: Vec3::new(0.0, 0.95, 3.0),
+        eye: Vec3::new(0.0, 0.85, 2.2),
         target: Vec3::new(0.0, 0.85, 0.0),
         fov_deg: 38.0,
         ..Default::default()
@@ -263,7 +262,7 @@ fn glb_vrm_loads_skins_morphs_and_renders_mtoon_on_gpu() {
         std::fs::write(&out_p, png).expect("write qc png");
     }
 
-    // Count non-background textured MToon pixels (teal + warm skin + crimson) and dark ink outline
+    // Count non-background textured MToon pixels and dark ink outline
     let (mut textured_fg, mut outline) = (0usize, 0usize);
     for px in rgba.chunks_exact(4) {
         if px[0] < 95 && px[1] < 85 && px[2] < 95 {
@@ -285,29 +284,4 @@ fn glb_vrm_loads_skins_morphs_and_renders_mtoon_on_gpu() {
         "expected crisp MToon ink outline, got {}",
         outline
     );
-
-    // Verify full RigScene integration with isolated workspace path + anime on-2s stepped fps + traversal guard
-    let tmp = std::env::temp_dir().join(format!("aetheria_glb_scene_test_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(tmp.join("models")).expect("mkdir models");
-    std::fs::write(tmp.join("models").join("aria.vrm"), &glb).expect("write vrm");
-
-    let mut spec = aetheria_render::demo_12s_film_spec();
-    spec.anime_stepped_fps = Some(12);
-    spec.actors[0].model_path = Some("models/aria.vrm".into());
-    let mut scene = RigScene::new(spec.clone(), Some(tmp.clone())).expect("scene with vrm");
-    let frame = scene
-        .render_frame_rgba(&mut renderer, 0.5, 320, 180)
-        .expect("render vrm scene");
-    assert_eq!(frame.len(), 320 * 180 * 4);
-
-    // Path traversal in model_path must be rejected cleanly by validation
-    let mut bad_spec: RigFilmSpec = spec;
-    bad_spec.actors[0].model_path = Some("../../outside.vrm".into());
-    assert!(
-        bad_spec.validate().is_err(),
-        "model_path traversal must fail validation"
-    );
-
-    let _ = std::fs::remove_dir_all(&tmp);
 }

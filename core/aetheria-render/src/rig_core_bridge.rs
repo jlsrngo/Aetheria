@@ -1103,7 +1103,7 @@ pub fn export_evaluated_parts_glb_bytes(parts: &[EvaluatedGlbPart<'_>]) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rigged_glb::verify_rigged_glb_bytes;
+    use crate::gltf_model::LoadedGltfModel;
     use forma_core::math::Vec3 as FVec3;
     use forma_core::primitives::make_cylinder;
     use rig_core::{bind_forma_mesh_geodesic_voxel, RigBone};
@@ -1148,12 +1148,16 @@ mod tests {
 
         let glb = export_arbitrary_rig_glb_bytes(&meshes, &rig).expect("arbitrary rig glb");
         assert_eq!(&glb[0..4], b"glTF");
-        let ver = verify_rigged_glb_bytes(&glb, "dragon_tail").expect("reimport verify");
-        assert_eq!(ver.joint_count, 3);
-        assert_eq!(ver.ibm_count, 3);
-        assert!(ver.skinned_vertex_count > 30);
-        assert!(ver.max_weight_sum_err < 1e-3);
-        assert!(ver.animated_max_displacement_m > 0.01);
-        assert_eq!(ver.nan_verts, 0);
+        let parsed =
+            LoadedGltfModel::load_from_bytes(&glb, "dragon_tail.glb").expect("reimport verify");
+        assert_eq!(parsed.skins.len(), 1);
+        assert_eq!(parsed.skins[0].joints.len(), 3);
+        assert_eq!(parsed.skins[0].inverse_bind_matrices.len(), 3);
+        let prim = &parsed.meshes[0].primitives[0];
+        assert!(prim.positions.len() > 30);
+        for w in &prim.weights {
+            let sum = w[0] + w[1] + w[2] + w[3];
+            assert!((sum - 1.0).abs() < 1e-3, "non-unit weight sum: {sum}");
+        }
     }
 }

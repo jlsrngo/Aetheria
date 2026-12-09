@@ -6,11 +6,13 @@
 //! visual oracle — keeping `aetheria-render` (`wgpu`) as Aetheria's sole real-time GPU renderer.
 
 use crate::camera::Camera3D;
+use crate::mesh::MeshData;
+use jolteon_bvh::SceneBvh;
 use jolteon_cpu::loaders::load_scene_bytes;
 use jolteon_cpu::{render_scene, RenderOutput};
 use jolteon_ir::{
-    CameraProjection, Mat4 as JMat4, RenderConfig, RenderEngineKind, Scene, ToneMapper,
-    Vec3 as JVec3,
+    CameraProjection, Mat4 as JMat4, Mesh as JMesh, Ray as JRay, RenderConfig, RenderEngineKind,
+    Scene, SceneObject, ToneMapper, Vec3 as JVec3,
 };
 
 /// Renders raw glTF 2.0 `.glb` bytes offline via Jolteon's pure-Rust CPU/WASM OpenPBR engine
@@ -78,6 +80,73 @@ pub fn render_glb_bytes_offline_cpu_with_camera_and_bg(
     };
 
     Ok(render_scene(&scene, &cfg))
+}
+
+/// Spatial ray-picking across named evaluated [`MeshData`] parts using Jolteon's authoritative
+/// 16-bin SAH `BVH4` + Woop (2013) watertight `Tri4SoA` + 4-wide SIMD accelerator (`jolteon-bvh`).
+///
+/// Replaces ad-hoc brute-force triangle raycast loops in `aetheria-engine` so spatial ray queries
+/// use the single authoritative Jolteon BVH kernel.
+pub fn pick_meshes_with_jolteon_bvh(
+    named_meshes: &[(&str, &MeshData)],
+    ray_origin: glam::Vec3,
+    ray_dir: glam::Vec3,
+) -> Option<(String, f32)> {
+    let dir = ray_dir.normalize_or_zero();
+    if dir.length_squared() < 1e-8 || named_meshes.is_empty() {
+        return None;
+    }
+    let mut scene = Scene::default();
+    let mut added_any = false;
+    for &(name, mesh_data) in named_meshes {
+        if mesh_data.vertices.is_empty() || mesh_data.indices.len() < 3 {
+            continue;
+        }
+        let positions: Vec<JVec3> = mesh_data
+            .vertices
+            .iter()
+            .map(|v| JVec3::new(v.pos[0], v.pos[1], v.pos[2]))
+            .collect();
+        let indices: Vec<[u32; 3]> = mesh_data
+            .indices
+            .chunks_exact(3)
+            .filter_map(|c| {
+                let (a, b, c2) = (c[0] as usize, c[1] as usize, c[2] as usize);
+                if a < positions.len() && b < positions.len() && c2 < positions.len() {
+                    Some([c[0], c[1], c[2]])
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if indices.is_empty() {
+            continue;
+        }
+        let mut jm = JMesh {
+            name: name.to_string(),
+            positions,
+            indices,
+            ..JMesh::default()
+        };
+        jm.recompute_bounds();
+        let mesh_idx = scene.add_mesh(jm);
+        scene.add_object(SceneObject::new(0, name, mesh_idx));
+        added_any = true;
+    }
+    if !added_any {
+        return None;
+    }
+    let bvh = SceneBvh::build(&scene, false, 0);
+    let ray = JRay::new(
+        JVec3::new(ray_origin.x, ray_origin.y, ray_origin.z),
+        JVec3::new(dir.x, dir.y, dir.z),
+        1e-4,
+        f32::INFINITY,
+    );
+    let hit = bvh.intersect_closest(&ray)?;
+    let tri = bvh.tris.get(hit.tri_idx as usize)?;
+    let obj = scene.objects.get(tri.obj_idx as usize)?;
+    Some((obj.name.clone(), hit.t))
 }
 
 #[cfg(test)]
