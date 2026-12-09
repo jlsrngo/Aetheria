@@ -20,27 +20,27 @@ Fundamental difference from traditional 3D tools:
 
 | # | Pipeline Stage | Authoritative Owner (Implement Improvements Here) |
 |---|---|---|
-| **1** | **Semantic Construction Planning** | `core/aetheria-engine/src/engine/construction/` (`ConstructionIr`, grammar, dependency planner) |
-| **2** | **3D Modeling & Declarative Sculpting** | `core/forma-core`, `core/forma-lang`, `core/forma-print`, `core/forma-wasm` (**Sculta / Forma** + `enhanced/*` + Loverocks) |
-| **3** | **Mesh Conditioning & UV Packing** | `core/hullyeah-core` (repair, remesh, quadrify, near-linear UV pack via `hullyeah_bridge.rs`) |
-| **4** | **Material Graph & 3D Texture Baking** | `core/material-core`, `core/material-lang` (TextureCraft CPU port) + `engine/{style_pack,material_painter}.rs` |
-| **5** | **Rigging, IK, Skinning & Quality Metrics** | `core/bonedry-{core,bind,solve,lint}` + `core/rig-core`, `core/rig-lang` (GVB, CoR, DQS/LBS, FABRIK IK, `skin_metrics`) |
-| **6** | **Animation, Motion Evaluation & Physics / Cloth** | `core/motion-core`, `core/motion-lang` (Universal Motion IR, JoltPhysics rigid bodies/ragdolls/character, XPBD cloth/strands, secondary springs, particles) |
-| **7** | **Spatial BVH & GPU / Offline Rendering** | `core/aetheria-render` (`wgpu` + WGSL: Anime Film #1, Stylized 3D, Semi-Realistic PBR) + `core/jolteon-{ir,bvh,cpu}` (BVH4 picking & OpenPBR CPU oracle) |
-| **8** | **Voiceover, Lip-Sync, SFX & Timeline Authoring** | `core/voicebox/` + `tool/{film_audio,voicebox,sfx}.rs` + Studio UI (`apps/src/components/studio/{StudioPreview,RigStudioPanel,Timeline,RigMannequinModal}.tsx`) |
-| **9** | **Native H.264 / AAC MP4 Export** | `core/aetheria-engine/src/engine/video_export.rs` (`UnifiedScene` RGBA pipe + Voicebox audio -> FFmpeg MP4/AAC) |
+| **1** | **Semantic Construction Planning** | `core/scene-core/src/construction/` (`ConstructionIr`, grammar, dependency planner) |
+| **2** | **3D Modeling, Modifiers & Stroke FX** | `core/geometry` (`src/core/`, `src/core/enhanced/*`, `src/modifiers/`, `src/stroke_fx/`, `src/lang/`, `src/print/`) + `core/geometry/wasm` |
+| **3** | **Mesh Conditioning & UV Packing** | `core/conditioning` (repair, remesh, quadrify, near-linear UV pack via `hullyeah_bridge.rs`) |
+| **4** | **Material Graph & 3D Texture Baking** | `core/material` (Material IR, evaluator, 3D baker) + `core/scene-core/src/{style_pack,material_painter}.rs` |
+| **5** | **Rigging, IK, Skinning & Shape Keys** | `core/rigging` (BoneDry GVB/CoR/DQS/LBS, FABRIK IK, hygiene lint, `ShapeKeyBank` pose drivers & lip-sync) |
+| **6** | **Animation, Motion Evaluation & Physics / Cloth** | `core/motion` (Universal Motion IR, JoltPhysics rigid bodies/ragdolls/character, XPBD cloth/strands, secondary springs, particles) |
+| **7** | **Spatial BVH & GPU / Offline Rendering** | `core/render-gpu` (`wgpu` + WGSL: Anime Film #1, Stylized 3D, Semi-Realistic PBR) + `core/render-cpu` (BVH4 picking & OpenPBR CPU oracle) |
+| **8** | **Voiceover, Lip-Sync, SFX & Timeline Authoring** | `core/audio/` + `core/llm-runtime/src/tool/{film_audio,voicebox,sfx}.rs` + Studio UI (`apps/src/components/studio/{StudioPreview,RigStudioPanel,UnifiedCharacterStudioPanel,Timeline,RigMannequinModal}.tsx`) |
+| **9** | **Compositor, Sequencer & Native H.264/AAC MP4 Export** | `core/scene-core/src/{compositor,sequencer,video_export}.rs` (`UnifiedScene` RGBA pipe + `core/audio` -> FFmpeg MP4/AAC) |
 
 ---
 
 ## 3. Hard Architecture Rules
 
 1. **Zero Competing Engines — Fix at the Owner:**
-   Whenever a capability gap, visual artifact, or performance bottleneck is found, **upgrade the owning engine crate** from the table above (or sync its upstream via `scripts/upstream-manager.mjs`). Never build a second geometry generator, local IK/skinning solver, parallel physics engine, duplicate material baker, or fallback character template.
+   Whenever a capability gap, visual artifact, or performance bottleneck is found, **upgrade the owning crate** from the table above (following [ACCEPTANCE.md](ACCEPTANCE.md)). Never build a second geometry generator, local IK/skinning solver, parallel physics engine, duplicate material baker, or fallback character template.
 2. **Six Core Engines + Pure Leaf GPU Renderer:**
-   - Geometry (`Sculta/Forma`), Conditioning (`Hullyeah`), Rigging (`BoneDry` + `Rig Core`), Spatial/CPU Oracle (`Jolteon`), Motion/Physics (`Motion Core`), and Materials (`Material Core`) are pure-CPU, deterministic domain engines.
-   - `core/aetheria-render` is a pure leaf `wgpu` GPU renderer with zero internal domain-kernel dependencies.
+   - Geometry (`core/geometry`), Conditioning (`core/conditioning`), Rigging (`core/rigging`), Spatial/CPU Oracle (`core/render-cpu`), Motion/Physics (`core/motion`), and Materials (`core/material`) are pure-CPU, deterministic domain engines.
+   - `core/render-gpu` is a pure leaf `wgpu` GPU renderer with zero internal domain-kernel dependencies.
 3. **Agent Runtime Specialization:**
-   `core/aetheria-engine/src/{session,provider,bridge,cred_store,mcp,tool}` provides full agent reasoning, planning, transactions, snapshots, MCP, and the 9 core production/system tools (`read`, `write`, `edit`, `apply_patch`, `glob`, `grep`, `bash`, `codemode`, `lsp`) specialized for the 3D animation production workflow:
+   `core/llm-runtime/src/{session,provider,bridge,cred_store,mcp,tool}` provides full agent reasoning, planning, transactions, snapshots, MCP, and production tools specialized for the 3D animation workflow:
    `User Instruction -> Understanding -> Production Planning -> JSON / Animation IR -> 6-Engine Execution -> Evaluation -> Iteration -> Render / Export`.
 4. **No Retired Legacy Paths:**
    Legacy 2D HTML5 / Three.js / `window.AM` film runtimes, Chrome/Edge CDP renderers, Remotion wrappers, Office/document sidecars (`aetheria-docs`), and hardcoded character fallback generators are permanently retired and must not be reintroduced.
@@ -51,9 +51,9 @@ Fundamental difference from traditional 3D tools:
 
 ## 4. Development Focus Going Forward
 
-With legacy cleanup complete, all ongoing work focuses directly on raising production quality inside the authoritative owners:
-1. **Geometry & Sculpt Fidelity (`forma-core/src/enhanced/*` + `hullyeah-core`):** Higher-craft organic/anatomical/garment/hard-surface modeling ops and clean UV/retopology conditioning.
-2. **Rigging & Deformation Quality (`bonedry-*` + `rig-core`):** Using `bonedry-bind::skin_metrics` to continuously benchmark and improve joint volume preservation, twist handling, and facial rigs.
-3. **Motion & Physics Realism (`motion-core`):** Richer multi-track animation blending, ground contact, secondary cloth/hair dynamics, and camera choreography.
-4. **Lookdev & Rendering (`material-core` + `aetheria-render`):** Genshin-grade Smooth Anime Film shading, clean NPR outlines, PBR/MToon parity, and fast GPU frame output.
-5. **Audio & Export (`voicebox` + `video_export.rs`):** Expressive voiceovers, tight lip-sync/SFX timing, and smooth native MP4 export.
+With consolidation into the 11-unit `core/` workspace complete, ongoing work focuses directly on raising production quality inside the authoritative owners:
+1. **Geometry & Sculpt Fidelity (`core/geometry` + `core/conditioning`):** Higher-craft organic/anatomical/garment/hard-surface modeling ops, non-destructive modifiers, anime stroke FX, and clean UV/retopology conditioning.
+2. **Rigging & Deformation Quality (`core/rigging`):** Using `bonedry_bind::skin_metrics` to continuously benchmark and improve joint volume preservation, twist handling, pose-driven correctives, and facial lip-sync rigs.
+3. **Motion & Physics Realism (`core/motion`):** Richer multi-track animation blending, ground contact, secondary cloth/hair dynamics, and camera choreography.
+4. **Lookdev & Rendering (`core/material` + `core/render-gpu` + `core/scene-core/src/{compositor,sequencer}`):** Genshin-grade Smooth Anime Film shading, clean NPR outlines, PBR/MToon parity, and multi-shot compositor output.
+5. **Audio & Export (`core/audio` + `core/scene-core/src/video_export.rs`):** Expressive voiceovers, tight lip-sync/SFX timing, and smooth native MP4 export.

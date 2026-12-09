@@ -92,7 +92,7 @@ fn anti_hardcode_literal_guard_enforces_frozen_5_hit_baseline() {
     // Frozen baseline allowlist (all deleted legacy files removed — 1 remaining hit max!)
     let mut expected: BTreeMap<String, usize> = BTreeMap::new();
     expected.insert(
-        "core/aetheria-engine/src/engine/character_style.rs".into(),
+        "core/scene-core/src/character_style.rs".into(),
         1,
     );
 

@@ -51,6 +51,12 @@ pub struct UnifiedRenderVideoRequest {
     pub camera_pan: Option<[f32; 2]>,
     #[serde(default)]
     pub audio_tracks: Vec<UnifiedAudioTrackInput>,
+    #[serde(default)]
+    pub sequencer: Option<scene_core::sequencer::ShotSequencer>,
+    #[serde(default)]
+    pub compositor: Option<scene_core::compositor::CompositorStack>,
+    #[serde(default)]
+    pub lipsync_rms_track: Option<Vec<(f32, f32)>>,
 }
 
 /// Shared synchronous 3D -> FFmpeg MP4 video exporter for both HTTP `/api/studio/unified/render-video`
@@ -114,6 +120,9 @@ pub fn render_registered_scene_video_sync(
             camera_distance: req.camera_distance,
             camera_pan: req.camera_pan,
             audio_tracks,
+            sequencer: req.sequencer,
+            compositor: req.compositor,
+            lipsync_rms_track: req.lipsync_rms_track,
         },
     )
     .map_err(|(code, msg)| {
@@ -163,6 +172,14 @@ pub fn render_video_tool_definition() -> Value {
                             },
                             "required": ["path"]
                         }
+                    },
+                    "sequencer": {
+                        "type": "object",
+                        "description": "Optional ShotSequencer timeline (`{ shots: [...] }`) for multi-shot cuts and cross-dissolves."
+                    },
+                    "compositor": {
+                        "type": "object",
+                        "description": "Optional CompositorStack (`{ enabled, passes }`) for bloom, color grade, and vignette."
                     }
                 },
                 "required": ["scene_id"]
@@ -277,6 +294,13 @@ pub async fn execute_render_video_with_progress(
         }),
     );
 
+    let sequencer: Option<scene_core::sequencer::ShotSequencer> = arguments
+        .get("sequencer")
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    let compositor: Option<scene_core::compositor::CompositorStack> = arguments
+        .get("compositor")
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+
     let req = UnifiedRenderVideoRequest {
         scene_id: scene_id.to_string(),
         output_path: rel_out,
@@ -294,6 +318,9 @@ pub async fn execute_render_video_with_progress(
         camera_distance: None,
         camera_pan: None,
         audio_tracks,
+        sequencer,
+        compositor,
+        lipsync_rms_track: None,
     };
 
     let res = tokio::task::spawn_blocking(move || render_registered_scene_video_sync(req)).await;

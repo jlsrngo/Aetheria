@@ -915,7 +915,7 @@ fn write_test_sine_wav(path: &Path, duration_s: f32, sample_rate: u32) {
 }
 
 /// Proves native 3D -> FFmpeg MP4 + Audio/SFX rendering directly from `UnifiedScene`
-/// (`aetheria-render` wgpu frame loop -> FFmpeg H.264/AAC) with ZERO HTML/JS or browser CDP.
+/// (`render-gpu` wgpu frame loop -> FFmpeg H.264/AAC) with ZERO HTML/JS or browser CDP.
 #[test]
 fn unified_3d_scene_renders_animated_mp4_with_audio_without_html_or_cdp() {
     use studio_host::engine::video_export::{AudioTrackSpec, UnifiedVideoRenderRequest};
@@ -952,6 +952,9 @@ fn unified_3d_scene_renders_animated_mp4_with_audio_without_html_or_cdp() {
         camera_distance: None,
         camera_pan: None,
         audio_tracks: vec![],
+        sequencer: None,
+        compositor: None,
+        lipsync_rms_track: None,
     })
     .expect_err("path traversal must be rejected");
     assert_eq!(escape_err.0, axum::http::StatusCode::FORBIDDEN);
@@ -1091,6 +1094,9 @@ fn unified_3d_scene_renders_animated_mp4_with_audio_without_html_or_cdp() {
                     start_s: 0.0,
                     volume: 0.9,
                 }],
+                sequencer: None,
+                compositor: None,
+                lipsync_rms_track: None,
                 output_path: mp4_path.clone(),
             },
         )

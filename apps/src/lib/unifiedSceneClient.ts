@@ -85,6 +85,16 @@ export interface UnifiedMaterialEdit {
   preset?: string;
 }
 
+export interface UnifiedBrushEdit {
+  mode: "sculpt" | "weight_paint" | "texture_paint";
+  hitPoint: [number, number, number];
+  radius?: number;
+  strength?: number;
+  color?: [number, number, number];
+  sculptKind?: "inflate" | "smooth" | "flatten" | "pinch" | "crease";
+  boneName?: string;
+}
+
 export interface UnifiedEditResponse {
   sceneId: string;
   durationSec: number;
@@ -358,6 +368,7 @@ export async function editUnifiedScene(opts: {
   rotateDeg?: [number, number, number];
   scale?: [number, number, number];
   material?: UnifiedMaterialEdit;
+  brush?: UnifiedBrushEdit;
   sequence?: CharacterActionSequence;
   boneKeyframes?: BoneKeyframe[];
   ragdollEnabled?: boolean;

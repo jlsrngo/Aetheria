@@ -262,7 +262,7 @@ mod tests {
         let prompt = include_str!("../prompt/default.txt");
         assert!(!prompt.contains("Lightweight Stage Orchestrator Contract"));
         assert!(!prompt.contains("AM.registerScene"));
-        assert!(prompt.contains("Sculta/Forma"));
+        assert!(prompt.contains("core/geometry"));
         assert!(prompt.contains("UnifiedScene"));
         assert!(prompt.contains("render_video"));
     }

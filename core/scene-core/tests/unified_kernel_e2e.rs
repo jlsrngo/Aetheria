@@ -645,3 +645,299 @@ fn unified_mechanical_pipeline_construction_forma_motion_material_render() {
     );
 }
 
+#[test]
+fn fase5_modifier_strokefx_shapekey_brush_sequencer_compositor_wiring() {
+    use geometry::modifiers::{ModifierEntry, ModifierKind};
+    use geometry::stroke_fx::StrokePoint;
+    use rigging::shapekeys::{PoseCorrectiveDriver, ShapeKeyBank, ShapeKeyDelta};
+    use scene_core::compositor::CompositorStack;
+    use scene_core::sequencer::{ShotCameraKey, ShotClip, ShotSequencer, ShotTransition};
+    use scene_core::universal_construction::ModifierOp;
+    use scene_core::video_export::{
+        extract_audio_lipsync_rms, render_sequenced_frame_rgba, AudioTrackSpec,
+    };
+
+    let mut mats = BTreeMap::new();
+    mats.insert("base".into(), mat(0.75, 0.72, 0.70, 0.05, 0.50));
+    mats.insert("fx".into(), mat(0.95, 0.90, 0.40, 0.0, 0.25));
+
+    let ir = ConstructionIr {
+        object_id: "fase5_hero".into(),
+        description: "Fase 5 wiring test".into(),
+        unit: "m".into(),
+        overall_bounds: None,
+        reference_hints: None,
+        materials: mats,
+        components: vec![
+            ComponentNode {
+                id: "torso".into(),
+                role: "body".into(),
+                parent: None,
+                geometry: GeometryIntent::Primitive {
+                    primitive: PrimitiveKind::Box,
+                    dims: [0.30, 0.22, 0.40],
+                    segments: None,
+                },
+                modifiers: vec![ModifierOp::Stack {
+                    modifiers: vec![ModifierEntry {
+                        id: "subsurf_1".into(),
+                        enabled: true,
+                        kind: ModifierKind::Subsurf {
+                            levels: 1,
+                            crease_sharp: false,
+                        },
+                    }],
+                }],
+                placement: SpatialRelation::Absolute {
+                    position: [0.0, 0.0, 0.2],
+                },
+                material: Some("base".into()),
+                rig_group: Some("spine".into()),
+            },
+            ComponentNode {
+                id: "slash_fx".into(),
+                role: "fx".into(),
+                parent: None,
+                geometry: GeometryIntent::SlashArc {
+                    origin: [0.0, 0.0, 0.3],
+                    radius: 0.45,
+                    start_deg: -35.0,
+                    end_deg: 55.0,
+                    max_width: 0.06,
+                    segments: Some(12),
+                    color: Some([1.0, 0.95, 0.5, 1.0]),
+                },
+                modifiers: vec![],
+                placement: SpatialRelation::Absolute {
+                    position: [0.0, 0.0, 0.0],
+                },
+                material: Some("fx".into()),
+                rig_group: None,
+            },
+            ComponentNode {
+                id: "ribbon_fx".into(),
+                role: "fx".into(),
+                parent: None,
+                geometry: GeometryIntent::AnimeStroke {
+                    points: vec![
+                        StrokePoint {
+                            pos: [-0.3, 0.0, 0.5],
+                            radius: 0.02,
+                        },
+                        StrokePoint {
+                            pos: [0.0, 0.1, 0.7],
+                            radius: 0.035,
+                        },
+                        StrokePoint {
+                            pos: [0.3, 0.0, 0.5],
+                            radius: 0.015,
+                        },
+                    ],
+                    radial_sides: Some(5),
+                    color: Some([0.4, 0.85, 1.0, 1.0]),
+                    emissive: Some([0.2, 0.6, 0.9]),
+                },
+                modifiers: vec![],
+                placement: SpatialRelation::Absolute {
+                    position: [0.0, 0.0, 0.0],
+                },
+                material: Some("fx".into()),
+                rig_group: None,
+            },
+        ],
+        constraints: vec![],
+    };
+
+    let mut scene = UnifiedScene::from_construction_ir(&ir).expect("build fase5 scene");
+    // 1. ModifierStack non-destructive evaluation produces subdivided mesh vs raw box (6 faces)
+    let raw_torso = scene.session.get_poly_part("torso").expect("raw torso");
+    let eff_torso = scene.effective_poly_part("torso").expect("effective torso");
+    assert!(
+        eff_torso.faces.len() > raw_torso.faces.len(),
+        "ModifierStack subsurf must increase effective face count ({} > {})",
+        eff_torso.faces.len(),
+        raw_torso.faces.len()
+    );
+    assert!(scene.entities.contains_key("slash_fx"));
+    assert!(scene.entities.contains_key("ribbon_fx"));
+
+    // 2. Rig + ShapeKeyBank (PoseCorrectiveDriver + RMS lip-sync)
+    let rig_script = r#"
+        bone("spine", parent=none, head=(0, 0, 0.0), tail=(0, 0, 0.4))
+        bone("jaw", parent="spine", head=(0, 0, 0.35), tail=(0, 0.08, 0.35))
+        bind_rigid("torso", bone="spine")
+    "#;
+    scene.set_rig_script(rig_script).expect("set rig");
+
+    let mut sk = ShapeKeyBank::new();
+    sk.insert_target(
+        "jaw_open",
+        vec![ShapeKeyDelta {
+            vertex_index: 0,
+            offset: [0.0, 0.0, -0.05],
+        }],
+    );
+    sk.insert_target(
+        "spine_puff",
+        vec![ShapeKeyDelta {
+            vertex_index: 1,
+            offset: [0.04, 0.0, 0.0],
+        }],
+    );
+    sk.pose_drivers.push(PoseCorrectiveDriver {
+        shape_key: "spine_puff".into(),
+        bone_name: "spine".into(),
+        start_angle_deg: 10.0,
+        full_angle_deg: 60.0,
+    });
+    if let Some(ref mut rig) = scene.rig {
+        rig.shape_keys.insert("torso".into(), sk);
+    }
+    scene.set_lipsync_rms_track(vec![(0.0, 0.0), (0.5, 0.9)], 0.25);
+    scene.set_bone_keyframes(vec![scene_core::unified_scene::BoneKeyframe {
+        time_s: 0.5,
+        bone: "spine".into(),
+        rotation_deg: [45.0, 0.0, 0.0],
+        position_offset: None,
+        ease: None,
+    }]);
+
+    let f0 = scene.evaluate_at(0.0).expect("eval t=0");
+    let f1 = scene.evaluate_at(0.5).expect("eval t=0.5");
+    let d_sk = max_vertex_delta(&f0.parts["torso"].mesh_data, &f1.parts["torso"].mesh_data);
+    assert!(
+        d_sk > 0.02,
+        "ShapeKeyBank pose driver + RMS lip-sync must deform torso mesh, delta={d_sk}"
+    );
+
+    // 3. Viewport brush tools (sculpt, weight_paint, texture_paint)
+    let before_v0 = scene.session.get_poly_part("torso").unwrap().verts[0];
+    scene
+        .apply_viewport_brush(
+            "torso",
+            "sculpt",
+            [before_v0.x as f32, before_v0.z as f32, -before_v0.y as f32],
+            0.25,
+            0.8,
+            None,
+            Some("inflate"),
+            None,
+        )
+        .expect("sculpt brush");
+    let after_v0 = scene.session.get_poly_part("torso").unwrap().verts[0];
+    assert!(
+        (after_v0 - before_v0).len() > 1e-4,
+        "sculpt brush must displace vertices inside radius"
+    );
+
+    scene
+        .apply_viewport_brush(
+            "torso",
+            "weight_paint",
+            [after_v0.x as f32, after_v0.z as f32, -after_v0.y as f32],
+            0.30,
+            0.9,
+            None,
+            None,
+            Some("jaw"),
+        )
+        .expect("weight paint brush");
+    scene
+        .apply_viewport_brush(
+            "torso",
+            "texture_paint",
+            [after_v0.x as f32, after_v0.z as f32, -after_v0.y as f32],
+            0.30,
+            0.9,
+            Some([0.9, 0.2, 0.1]),
+            None,
+            None,
+        )
+        .expect("texture paint brush");
+    assert!(
+        scene.baked_materials.contains_key("torso"),
+        "texture_paint must populate baked_materials entry"
+    );
+
+    // 4. ShotSequencer + CompositorStack wired into render_sequenced_frame_rgba & render_frame_with_backend
+    let mut renderer = RigRenderer::new().expect("headless wgpu RigRenderer");
+    let seq = ShotSequencer {
+        shots: vec![
+            ShotClip {
+                id: "wide".into(),
+                duration_s: 0.6,
+                camera_start: ShotCameraKey {
+                    eye: [0.0, 0.4, 2.0],
+                    target: [0.0, 0.2, 0.0],
+                    fov_deg: 40.0,
+                },
+                camera_end: None,
+                transition_out: ShotTransition::CrossDissolve { duration_s: 0.2 },
+                scene_time_offset_s: 0.0,
+            },
+            ShotClip {
+                id: "close".into(),
+                duration_s: 0.6,
+                camera_start: ShotCameraKey {
+                    eye: [0.6, 0.3, 1.2],
+                    target: [0.0, 0.2, 0.0],
+                    fov_deg: 35.0,
+                },
+                camera_end: None,
+                transition_out: ShotTransition::Cut,
+                scene_time_offset_s: 0.1,
+            },
+        ],
+    };
+    let comp = CompositorStack::anime_film_default();
+    let rgba_raw = render_sequenced_frame_rgba(
+        &mut scene,
+        Some(&mut renderer),
+        &seq,
+        None,
+        96,
+        96,
+        scene_core::unified_scene::RenderBackend::AetheriaWgpu,
+        0.55,
+        [0.08, 0.10, 0.14, 1.0],
+        Vec3::new(0.4, 0.8, 0.5).normalize(),
+    )
+    .expect("sequenced render without compositor");
+    let rgba_comp = render_sequenced_frame_rgba(
+        &mut scene,
+        Some(&mut renderer),
+        &seq,
+        Some(&comp),
+        96,
+        96,
+        scene_core::unified_scene::RenderBackend::AetheriaWgpu,
+        0.55,
+        [0.08, 0.10, 0.14, 1.0],
+        Vec3::new(0.4, 0.8, 0.5).normalize(),
+    )
+    .expect("sequenced render with compositor");
+    assert_eq!(rgba_raw.len(), 96 * 96 * 4);
+    assert_ne!(
+        rgba_raw, rgba_comp,
+        "CompositorStack must alter sequenced output pixels"
+    );
+
+    // 5. Audio lip-sync RMS extractor (.levels.json)
+    let tmp_dir = std::env::temp_dir().join(format!("aetheria_fase5_rms_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let wav_stub = tmp_dir.join("vo.wav");
+    let levels_path = tmp_dir.join("vo.levels.json");
+    std::fs::write(&wav_stub, b"").unwrap();
+    std::fs::write(&levels_path, r#"{"fps":10,"levels":[0.0,0.4,0.85,0.2]}"#).unwrap();
+    let rms = extract_audio_lipsync_rms(&[AudioTrackSpec {
+        path: wav_stub,
+        start_s: 0.5,
+        volume: 1.0,
+    }]);
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    assert_eq!(rms.len(), 4);
+    assert!((rms[2].0 - 0.7).abs() < 1e-4);
+    assert!((rms[2].1 - 0.85).abs() < 1e-4);
+}
+
+

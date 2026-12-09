@@ -226,6 +226,16 @@ pub struct UnifiedScene {
     pub depsgraph: SceneDepsgraph,
     /// Shared `Arc`-backed datablock cache for canonical rest meshes, baked materials, and evaluated frames.
     pub datablocks: DatablockStore,
+    /// Non-destructive procedural modifier stacks per entity (`geometry::modifiers::ModifierStack`).
+    pub modifier_stacks: BTreeMap<String, geometry::modifiers::ModifierStack>,
+    /// Optional sorted `(time_s, rms)` envelope samples driving facial lip-sync shape keys.
+    pub lipsync_rms_track: Vec<(f32, f32)>,
+    /// Smile bias `[0..1]` mixed during RMS lip-sync evaluation.
+    pub lipsync_smile_bias: f32,
+    /// Optional multi-shot camera & transition timeline (`scene_core::sequencer::ShotSequencer`).
+    pub sequencer: Option<crate::sequencer::ShotSequencer>,
+    /// Optional post-render lookdev pass chain (`scene_core::compositor::CompositorStack`).
+    pub compositor: Option<crate::compositor::CompositorStack>,
 }
 
 fn poly_has_uvs(poly: &PolyMesh) -> bool {
@@ -299,7 +309,23 @@ impl UnifiedScene {
 
         let depsgraph = build_initial_depsgraph(&entities, &session);
 
-        Ok(Self {
+        let mut modifier_stacks = BTreeMap::new();
+        for c in &ir.components {
+            let mut entries = Vec::new();
+            for m in &c.modifiers {
+                if let crate::construction::ir::ModifierOp::Stack { modifiers } = m {
+                    entries.extend(modifiers.iter().cloned());
+                }
+            }
+            if !entries.is_empty() {
+                modifier_stacks.insert(
+                    c.id.clone(),
+                    geometry::modifiers::ModifierStack { modifiers: entries },
+                );
+            }
+        }
+
+        let mut scene = Self {
             object_id: ir.object_id.clone(),
             entities,
             build_order: build_res.build_order.clone(),
@@ -328,7 +354,24 @@ impl UnifiedScene {
             face_look: None,
             depsgraph,
             datablocks: DatablockStore::new(),
-        })
+            modifier_stacks,
+            lipsync_rms_track: Vec::new(),
+            lipsync_smile_bias: 0.0,
+            sequencer: None,
+            compositor: None,
+        };
+        let mod_ids: Vec<String> = scene.modifier_stacks.keys().cloned().collect();
+        for id in mod_ids {
+            if let Ok(poly) = scene.effective_poly_part(&id) {
+                let new_hash = mesh_deterministic_hash(&poly);
+                let new_bounds = poly_bbox(&poly);
+                if let Some(ent) = scene.entities.get_mut(&id) {
+                    ent.bounds = new_bounds;
+                }
+                scene.depsgraph.mark_part_geometry_dirty(&id, new_hash);
+            }
+        }
+        Ok(scene)
     }
 
     /// Builds a [`UnifiedScene`] directly from a Forma-Pipe script (used by the thin
@@ -390,6 +433,11 @@ impl UnifiedScene {
             face_look: None,
             depsgraph,
             datablocks: DatablockStore::new(),
+            modifier_stacks: BTreeMap::new(),
+            lipsync_rms_track: Vec::new(),
+            lipsync_smile_bias: 0.0,
+            sequencer: None,
+            compositor: None,
         })
     }
 
@@ -876,6 +924,480 @@ impl UnifiedScene {
         Ok(changed)
     }
 
+    /// Evaluates an entity's rest `PolyMesh` with any active non-destructive [`geometry::modifiers::ModifierStack`].
+    pub fn effective_poly_part(&self, entity_id: &str) -> Result<Arc<PolyMesh>, String> {
+        let (forma_part, rev) = self
+            .entities
+            .get(entity_id)
+            .map(|e| (e.forma_part.as_str(), e.mesh_revision as u32))
+            .unwrap_or((entity_id, 1));
+        let base = self.session.get_poly_part(forma_part)?;
+        if let Some(stack) = self.modifier_stacks.get(entity_id) {
+            if stack.modifiers.iter().any(|m| m.enabled) {
+                let evaluated = stack.evaluate(&base, rev.saturating_mul(100).max(1))?;
+                return Ok(Arc::new(evaluated));
+            }
+        }
+        Ok(base)
+    }
+
+    /// Attaches or replaces a non-destructive procedural [`geometry::modifiers::ModifierStack`] on an entity,
+    /// keeping the base Forma mesh intact while updating bounds, rig bindings (if vertex count changed),
+    /// and incremental depsgraph/datablocks.
+    pub fn set_entity_modifier_stack(
+        &mut self,
+        entity_id: &str,
+        stack: geometry::modifiers::ModifierStack,
+    ) -> Result<(), String> {
+        if !self.entities.contains_key(entity_id) {
+            return Err(format!(
+                "[CHECK] set_entity_modifier_stack: unknown entity '{entity_id}'"
+            ));
+        }
+        if stack.modifiers.is_empty() {
+            self.modifier_stacks.remove(entity_id);
+        } else {
+            self.modifier_stacks.insert(entity_id.to_string(), stack);
+        }
+        let evaluated = self.effective_poly_part(entity_id)?;
+        let new_hash = mesh_deterministic_hash(&evaluated);
+        let new_bounds = poly_bbox(&evaluated);
+        let has_uvs = poly_has_uvs(&evaluated);
+        let forma_part = self.entities[entity_id].forma_part.clone();
+
+        if let Some(ref mut rig) = self.rig {
+            if let Some(existing) = rig.bindings.get(&forma_part).cloned() {
+                if existing.vertex_weights.len() != evaluated.verts.len() {
+                    let rebound = if existing.bone_names.len() == 1 {
+                        bind_forma_mesh_rigid(
+                            &forma_part,
+                            &evaluated,
+                            &rig.skeleton,
+                            &existing.bone_names[0],
+                        )?
+                    } else {
+                        bind_forma_mesh_auto(
+                            &forma_part,
+                            &evaluated,
+                            &rig.skeleton,
+                            Some(&existing.bone_names),
+                            2.5,
+                        )?
+                    };
+                    rig.bindings.insert(forma_part, rebound);
+                }
+            }
+        }
+
+        if let Some(ent) = self.entities.get_mut(entity_id) {
+            ent.mesh_revision = ent.mesh_revision.saturating_add(1);
+            ent.bounds = new_bounds;
+        }
+        self.depsgraph.mark_part_geometry_dirty(entity_id, new_hash);
+        if has_uvs {
+            self.depsgraph.mark_part_uv_clean(entity_id, new_hash, false);
+        }
+        if self.rig.is_some() {
+            self.depsgraph.mark_part_rig_clean(entity_id);
+        }
+        self.datablocks.invalidate_entity_materials(entity_id);
+        self.datablocks.invalidate_frames();
+        Ok(())
+    }
+
+    /// Generates and registers an anime 2D-in-3D tubular vector stroke FX part via `geometry::stroke_fx`.
+    pub fn add_stroke_fx_part(
+        &mut self,
+        entity_id: &str,
+        spec: &geometry::stroke_fx::AnimeStrokeSpec,
+    ) -> Result<(), String> {
+        let op_id = (self.entities.len() as u32 + 1).saturating_mul(32);
+        let mesh = geometry::stroke_fx::stroke_to_polymesh(spec, op_id)?;
+        self.insert_fx_poly_part(entity_id, "stroke_fx", mesh)
+    }
+
+    /// Generates and registers an anime sword-slash crescent arc FX part via `geometry::stroke_fx`.
+    pub fn add_slash_arc_fx_part(
+        &mut self,
+        entity_id: &str,
+        origin: [f64; 3],
+        radius: f64,
+        start_deg: f64,
+        end_deg: f64,
+        max_width: f64,
+        segments: usize,
+        color: [f32; 4],
+    ) -> Result<(), String> {
+        let op_id = (self.entities.len() as u32 + 1).saturating_mul(32);
+        let mesh = geometry::stroke_fx::generate_slash_arc_mesh(
+            origin, radius, start_deg, end_deg, max_width, segments, color, op_id,
+        )?;
+        self.insert_fx_poly_part(entity_id, "slash_arc_fx", mesh)
+    }
+
+    fn insert_fx_poly_part(
+        &mut self,
+        entity_id: &str,
+        role: &str,
+        mesh: PolyMesh,
+    ) -> Result<(), String> {
+        let hash = mesh_deterministic_hash(&mesh);
+        let bounds = poly_bbox(&mesh);
+        let has_uvs = poly_has_uvs(&mesh);
+        self.session.set_poly_part(entity_id, mesh)?;
+        self.entities.insert(
+            entity_id.to_string(),
+            SceneEntity {
+                id: entity_id.to_string(),
+                parent_id: None,
+                role: role.to_string(),
+                rig_group: None,
+                material_id: None,
+                forma_part: entity_id.to_string(),
+                mesh_revision: 1,
+                conditioning_provenance: None,
+                bounds,
+            },
+        );
+        if !self.build_order.iter().any(|x| x == entity_id) {
+            self.build_order.push(entity_id.to_string());
+        }
+        self.depsgraph.register_entity(entity_id, hash, has_uvs);
+        self.datablocks.invalidate_frames();
+        Ok(())
+    }
+
+    /// Sets an audio RMS envelope `(time_s, rms)` track driving facial `ShapeKeyBank` lip-sync.
+    pub fn set_lipsync_rms_track(&mut self, mut samples: Vec<(f32, f32)>, smile_bias: f32) {
+        samples.retain(|(t, r)| t.is_finite() && r.is_finite());
+        samples.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self.lipsync_rms_track = samples;
+        self.lipsync_smile_bias = smile_bias.clamp(0.0, 1.0);
+        self.depsgraph.mark_pose_dirty();
+        self.datablocks.invalidate_frames();
+    }
+
+    /// Linearly samples the active lip-sync RMS envelope at `time_s`, if configured.
+    pub fn sample_lipsync_rms(&self, time_s: f32) -> Option<f32> {
+        if self.lipsync_rms_track.is_empty() {
+            return None;
+        }
+        let t = time_s.max(0.0);
+        if t <= self.lipsync_rms_track[0].0 {
+            return Some(self.lipsync_rms_track[0].1.clamp(0.0, 1.0));
+        }
+        let last = *self.lipsync_rms_track.last()?;
+        if t >= last.0 {
+            return Some(last.1.clamp(0.0, 1.0));
+        }
+        let idx = self
+            .lipsync_rms_track
+            .partition_point(|&(kt, _)| kt <= t)
+            .saturating_sub(1);
+        let (t0, r0) = self.lipsync_rms_track[idx];
+        let (t1, r1) = self.lipsync_rms_track[idx + 1];
+        let dt = (t1 - t0).max(1e-6);
+        let u = ((t - t0) / dt).clamp(0.0, 1.0);
+        Some((r0 + (r1 - r0) * u).clamp(0.0, 1.0))
+    }
+
+    /// Applies an interactive viewport brush (`sculpt`, `weight_paint`, or `texture_paint`)
+    /// at a Studio Y-up 3D hit point directly on the authoritative Rust scene data.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_viewport_brush(
+        &mut self,
+        entity_id: &str,
+        mode: &str,
+        hit_point_yup: [f32; 3],
+        radius: f32,
+        strength: f32,
+        color: Option<[f32; 3]>,
+        sculpt_kind: Option<&str>,
+        bone_name: Option<&str>,
+    ) -> Result<(), String> {
+        let forma_part = self
+            .entities
+            .get(entity_id)
+            .ok_or_else(|| format!("[CHECK] apply_viewport_brush: unknown entity '{entity_id}'"))?
+            .forma_part
+            .clone();
+        // Convert Studio Y-up [x, y, z] -> Forma Z-up [x, -z, y]
+        let center_zup = geometry::core::math::Vec3::new(
+            hit_point_yup[0] as f64,
+            -(hit_point_yup[2] as f64),
+            hit_point_yup[1] as f64,
+        );
+        let rad = (radius as f64).clamp(0.01, 2.0);
+        let strn = (strength as f64).clamp(0.01, 1.0);
+
+        match mode.trim().to_ascii_lowercase().as_str() {
+            "sculpt" => {
+                let poly = self.session.get_poly_part(&forma_part)?;
+                let sm = match sculpt_kind
+                    .unwrap_or("inflate")
+                    .trim()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "smooth" => geometry::core::deform::SculptMode::Smooth,
+                    "flatten" => geometry::core::deform::SculptMode::Flatten,
+                    "pinch" => geometry::core::deform::SculptMode::Pinch,
+                    "crease" => geometry::core::deform::SculptMode::Crease,
+                    _ => geometry::core::deform::SculptMode::Inflate,
+                };
+                let disp = if matches!(sm, geometry::core::deform::SculptMode::Smooth) {
+                    (strn * 3.0).ceil()
+                } else {
+                    strn * 0.035
+                };
+                let sculpted = geometry::core::deform::deform_sculpt(
+                    &poly,
+                    sm,
+                    center_zup,
+                    rad,
+                    disp,
+                    geometry::core::math::Vec3::ZERO,
+                    0,
+                    (self.entities[entity_id].mesh_revision as u32).saturating_add(7),
+                )?;
+                let _ = self.update_part_geometry(entity_id, sculpted)?;
+                Ok(())
+            }
+            "weight_paint" => {
+                let poly = self.session.get_poly_part(&forma_part)?;
+                let rig = self
+                    .rig
+                    .as_mut()
+                    .ok_or_else(|| "[CHECK] weight_paint: scene has no RigSystem".to_string())?;
+                let binding = rig.bindings.get_mut(&forma_part).ok_or_else(|| {
+                    format!("[CHECK] weight_paint: entity '{entity_id}' has no skin binding")
+                })?;
+                if binding.bone_names.is_empty() {
+                    return Err("[CHECK] weight_paint: binding has no bones".to_string());
+                }
+                let target_bone_idx = if let Some(bname) = bone_name {
+                    if let Some(pos) = binding.bone_names.iter().position(|b| b == bname) {
+                        pos
+                    } else if rig.skeleton.bones.contains_key(bname) {
+                        binding.bone_names.push(bname.to_string());
+                        binding.bone_names.len() - 1
+                    } else {
+                        return Err(format!("[CHECK] weight_paint: bone '{bname}' not found in skeleton"));
+                    }
+                } else {
+                    // Choose nearest bound bone centroid in Forma Z-up
+                    let hp = glam::Vec3::new(
+                        center_zup.x as f32,
+                        center_zup.y as f32,
+                        center_zup.z as f32,
+                    );
+                    binding
+                        .bone_names
+                        .iter()
+                        .enumerate()
+                        .min_by(|(_, a), (_, b)| {
+                            let da = rig
+                                .skeleton
+                                .bones
+                                .get(*a)
+                                .map(|bn| ((bn.head + bn.tail) * 0.5).distance_squared(hp))
+                                .unwrap_or(f32::MAX);
+                            let db = rig
+                                .skeleton
+                                .bones
+                                .get(*b)
+                                .map(|bn| ((bn.head + bn.tail) * 0.5).distance_squared(hp))
+                                .unwrap_or(f32::MAX);
+                            da.total_cmp(&db)
+                        })
+                        .map(|(i, _)| i)
+                        .unwrap_or(0)
+                };
+                for (vi, v) in poly.verts.iter().enumerate() {
+                    let dist = (*v - center_zup).len();
+                    if dist >= rad || vi >= binding.vertex_weights.len() {
+                        continue;
+                    }
+                    let u = dist / rad;
+                    let falloff = ((1.0 - u).powi(2) * (1.0 + 2.0 * u) * strn * 0.5) as f32;
+                    let vw = &mut binding.vertex_weights[vi];
+                    let mut existing_slot = None;
+                    for slot in 0..4 {
+                        if vw.bones[slot] == target_bone_idx && vw.weights[slot] > 0.0 {
+                            existing_slot = Some(slot);
+                            break;
+                        }
+                    }
+                    let slot = existing_slot.unwrap_or_else(|| {
+                        let mut min_i = 0usize;
+                        for s in 1..4 {
+                            if vw.weights[s] < vw.weights[min_i] {
+                                min_i = s;
+                            }
+                        }
+                        vw.bones[min_i] = target_bone_idx;
+                        min_i
+                    });
+                    vw.weights[slot] = (vw.weights[slot] + falloff).clamp(0.0, 1.0);
+                    let sum: f32 = vw.weights.iter().sum();
+                    if sum > 1e-6 {
+                        for w in &mut vw.weights {
+                            *w /= sum;
+                        }
+                    }
+                }
+                self.depsgraph.mark_rig_dirty();
+                self.depsgraph.mark_part_rig_clean(entity_id);
+                self.datablocks.invalidate_frames();
+                Ok(())
+            }
+            "texture_paint" => {
+                let mut poly = (*self.session.get_poly_part(&forma_part)?).clone();
+                let missing_uvs = poly.faces.is_empty()
+                    || poly
+                        .faces
+                        .iter()
+                        .any(|f| f.uvs.is_empty() || f.uvs.len() != f.verts.len());
+                if missing_uvs {
+                    let _ = geometry::core::uv::unwrap_lscm(&mut poly, 45.0, 0.015);
+                    self.session.set_poly_part(&forma_part, poly.clone())?;
+                }
+                if !self.baked_materials.contains_key(entity_id) && self.material_system.is_some() {
+                    let _ = self.bake_materials();
+                }
+                let rgb = color.unwrap_or([0.92, 0.28, 0.24]);
+                let brush_rgba = [
+                    (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+                    255u8,
+                ];
+                let (mut maps, toon_ov) = self
+                    .baked_materials
+                    .get(entity_id)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        let base = poly
+                            .materials
+                            .first()
+                            .map(|m| m.color)
+                            .unwrap_or([0.8, 0.8, 0.8, 1.0]);
+                        let w = 256u32;
+                        let h = 256u32;
+                        let mut albedo_px = Vec::with_capacity((w * h * 4) as usize);
+                        let mut norm_px = Vec::with_capacity((w * h * 4) as usize);
+                        let mut orm_px = Vec::with_capacity((w * h * 4) as usize);
+                        for _ in 0..(w * h) {
+                            albedo_px.extend_from_slice(&[
+                                (base[0].clamp(0.0, 1.0) * 255.0) as u8,
+                                (base[1].clamp(0.0, 1.0) * 255.0) as u8,
+                                (base[2].clamp(0.0, 1.0) * 255.0) as u8,
+                                255,
+                            ]);
+                            norm_px.extend_from_slice(&[128, 128, 255, 255]);
+                            orm_px.extend_from_slice(&[255, 140, 12, 255]);
+                        }
+                        (
+                            BakedMaterialMaps {
+                                albedo: material::TextureRgba {
+                                    width: w,
+                                    height: h,
+                                    pixels: albedo_px,
+                                },
+                                normal: material::TextureRgba {
+                                    width: w,
+                                    height: h,
+                                    pixels: norm_px,
+                                },
+                                orm: material::TextureRgba {
+                                    width: w,
+                                    height: h,
+                                    pixels: orm_px,
+                                },
+                                emissive: None,
+                                height_map: None,
+                                ao_map: None,
+                                opacity_map: None,
+                                thickness_map: None,
+                                bent_normal: None,
+                                position_map: None,
+                                id_map: None,
+                                width: w,
+                                height: h,
+                                target_texels_per_meter: 512.0,
+                                corner_tangents: Vec::new(),
+                            },
+                            None,
+                        )
+                    });
+
+                let w = maps.albedo.width as usize;
+                let h = maps.albedo.height as usize;
+                if w > 0 && h > 0 {
+                    let texel_rad = ((rad * 180.0).round() as isize).clamp(2, 48);
+                    let alpha = strn.clamp(0.05, 1.0) as f32;
+                    for f in &poly.faces {
+                        if f.verts.is_empty() || f.uvs.len() != f.verts.len() {
+                            continue;
+                        }
+                        let mut centroid = geometry::core::math::Vec3::ZERO;
+                        for &vi in &f.verts {
+                            if let Some(vp) = poly.verts.get(vi) {
+                                centroid = centroid + *vp;
+                            }
+                        }
+                        centroid = centroid * (1.0 / f.verts.len() as f64);
+                        let dist = (centroid - center_zup).len();
+                        if dist > rad {
+                            continue;
+                        }
+                        let falloff =
+                            (((1.0 - dist / rad).powi(2)) as f32 * alpha).clamp(0.0, 1.0);
+                        let mut uv_c = [0.0f64; 2];
+                        for uv in &f.uvs {
+                            uv_c[0] += uv[0] as f64;
+                            uv_c[1] += uv[1] as f64;
+                        }
+                        uv_c[0] /= f.uvs.len() as f64;
+                        uv_c[1] /= f.uvs.len() as f64;
+                        let cx = (uv_c[0].rem_euclid(1.0) * w as f64) as isize;
+                        let cy = ((1.0 - uv_c[1].rem_euclid(1.0)) * h as f64) as isize;
+                        for dy in -texel_rad..=texel_rad {
+                            let py = cy + dy;
+                            if py < 0 || py >= h as isize {
+                                continue;
+                            }
+                            for dx in -texel_rad..=texel_rad {
+                                let px = cx + dx;
+                                if px < 0 || px >= w as isize {
+                                    continue;
+                                }
+                                let r2 = (dx * dx + dy * dy) as f32 / (texel_rad * texel_rad) as f32;
+                                if r2 > 1.0 {
+                                    continue;
+                                }
+                                let a = falloff * (1.0 - r2);
+                                let idx = ((py as usize) * w + (px as usize)) * 4;
+                                for c in 0..3 {
+                                    let dst = maps.albedo.pixels[idx + c] as f32;
+                                    let src = brush_rgba[c] as f32;
+                                    maps.albedo.pixels[idx + c] =
+                                        (dst + (src - dst) * a).round().clamp(0.0, 255.0) as u8;
+                                }
+                            }
+                        }
+                    }
+                }
+                self.depsgraph.mark_material_dirty();
+                self.set_part_baked_material(entity_id, maps, toon_ov);
+                Ok(())
+            }
+            other => Err(format!(
+                "[CHECK] Unknown viewport brush mode '{other}'. Use sculpt | weight_paint | texture_paint."
+            )),
+        }
+    }
+
     /// Updates editable per-bone keyframes and invalidates ONLY Pose/Frame evaluation
     /// (never touching Geometry, UV, Rig bindings, or baked Materials).
     pub fn set_bone_keyframes(&mut self, keyframes: Vec<BoneKeyframe>) {
@@ -892,8 +1414,8 @@ impl UnifiedScene {
         maps: BakedMaterialMaps,
         toon_override: Option<ToonOverride>,
     ) {
-        if let Some(ent) = self.entities.get(entity_id) {
-            if let Ok(poly) = self.session.get_poly_part(&ent.forma_part) {
+        if self.entities.contains_key(entity_id) {
+            if let Ok(poly) = self.effective_poly_part(entity_id) {
                 let geom_hash = mesh_deterministic_hash(&poly);
                 let key = MaterialDatablockKey {
                     entity_id: entity_id.to_string(),
@@ -1002,6 +1524,21 @@ impl UnifiedScene {
                 h.write_f32(last[1]);
                 h.write_f32(last[2]);
             }
+        }
+        h.write_u64(self.modifier_stacks.len() as u64);
+        for (eid, stack) in &self.modifier_stacks {
+            h.write_str(eid);
+            h.write_u64(stack.modifiers.len() as u64);
+            for m in &stack.modifiers {
+                h.write_str(&m.id);
+                h.write_u64(u64::from(m.enabled));
+            }
+        }
+        h.write_u64(self.lipsync_rms_track.len() as u64);
+        h.write_f32(self.lipsync_smile_bias);
+        for &(lt, lr) in &self.lipsync_rms_track {
+            h.write_f32(lt);
+            h.write_f32(lr);
         }
         h.finish()
     }
@@ -1489,11 +2026,11 @@ impl UnifiedScene {
         Ok(provs)
     }
 
-    /// Collects clones of all Forma `PolyMesh` parts currently stored in the session.
+    /// Collects clones of all effective Forma `PolyMesh` parts (including non-destructive modifiers).
     pub fn collect_poly_meshes(&self) -> Result<BTreeMap<String, PolyMesh>, String> {
         let mut meshes = BTreeMap::new();
         for id in &self.build_order {
-            let poly = self.session.get_poly_part(id)?;
+            let poly = self.effective_poly_part(id)?;
             meshes.insert(id.clone(), (*poly).clone());
         }
         Ok(meshes)
@@ -1592,7 +2129,7 @@ impl UnifiedScene {
             let Some(ent) = self.entities.get(id).cloned() else {
                 continue;
             };
-            let poly = self.session.get_poly_part(&ent.forma_part)?;
+            let poly = self.effective_poly_part(&ent.id)?;
             let geom_hash = mesh_deterministic_hash(&poly);
             let key = MaterialDatablockKey {
                 entity_id: ent.id.clone(),
@@ -1808,6 +2345,22 @@ impl UnifiedScene {
             }
         }
 
+        if let Some(ref mut rig) = working_rig {
+            let bone_rots: BTreeMap<String, glam::Quat> = rig
+                .skeleton
+                .bones
+                .iter()
+                .map(|(k, b)| (k.clone(), b.local_rot))
+                .collect();
+            let rms_opt = self.sample_lipsync_rms(time_s.max(0.0));
+            for bank in rig.shape_keys.values_mut() {
+                bank.evaluate_pose_drivers(&bone_rots);
+                if let Some(rms) = rms_opt {
+                    bank.apply_lipsync_rms(rms, self.lipsync_smile_bias);
+                }
+            }
+        }
+
         let poses = if let Some(ref rig) = working_rig {
             rig.evaluate()?
         } else {
@@ -1819,7 +2372,7 @@ impl UnifiedScene {
             let Some(ent) = self.entities.get(id) else {
                 continue;
             };
-            let poly = self.session.get_poly_part(&ent.forma_part)?;
+            let poly = self.effective_poly_part(&ent.id)?;
             let (base_color, metallic, roughness, emissive) = poly
                 .faces
                 .first()
@@ -2019,8 +2572,38 @@ impl UnifiedScene {
         export_evaluated_parts_glb_bytes(&glb_parts)
     }
 
-    /// Renders the scene at `time_s` using the selected [`RenderBackend`] (`AetheriaWgpu` or `JolteonCpu`).
+    /// Renders the scene at `time_s` using the selected [`RenderBackend`] (`AetheriaWgpu` or `JolteonCpu`),
+    /// applying [`UnifiedScene::compositor`] if configured.
     pub fn render_frame_with_backend(
+        &self,
+        backend: RenderBackend,
+        renderer: Option<&mut RigRenderer>,
+        width: u32,
+        height: u32,
+        camera: &Camera3D,
+        time_s: f32,
+        clear_color: [f32; 4],
+        light_dir: Vec3,
+    ) -> Result<(EvaluatedSceneFrame, Vec<u8>, Option<String>), String> {
+        let (frame, mut rgba, summary) = self.render_frame_with_backend_raw(
+            backend,
+            renderer,
+            width,
+            height,
+            camera,
+            time_s,
+            clear_color,
+            light_dir,
+        )?;
+        if let Some(ref comp) = self.compositor {
+            comp.apply_rgba8(width, height, &mut rgba)?;
+        }
+        Ok((frame, rgba, summary))
+    }
+
+    /// Raw pre-compositor frame render used by `video_export` so multi-shot cross-dissolves
+    /// are composited once on the final mixed RGBA frame.
+    pub fn render_frame_with_backend_raw(
         &self,
         backend: RenderBackend,
         renderer: Option<&mut RigRenderer>,

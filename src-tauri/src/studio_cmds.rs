@@ -84,6 +84,9 @@ pub async fn render_nexus_video(
         camera_distance: None,
         camera_pan: None,
         audio_tracks: Vec::new(),
+        sequencer: None,
+        compositor: None,
+        lipsync_rms_track: None,
     };
 
     let done = tokio::task::spawn_blocking(move || {

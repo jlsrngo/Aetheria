@@ -199,6 +199,45 @@ pub struct UnifiedMaterialEdit {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UnifiedBrushEdit {
+    pub mode: String,
+    pub hit_point: [f32; 3],
+    pub radius: Option<f32>,
+    pub strength: Option<f32>,
+    pub color: Option<[f32; 3]>,
+    pub sculpt_kind: Option<String>,
+    pub bone_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum UnifiedStrokeFxInput {
+    AnimeStroke {
+        entity_id: String,
+        points: Vec<geometry::stroke_fx::StrokePoint>,
+        #[serde(default)]
+        radial_sides: Option<usize>,
+        #[serde(default)]
+        color: Option<[f32; 4]>,
+        #[serde(default)]
+        emissive: Option<[f32; 3]>,
+    },
+    SlashArc {
+        entity_id: String,
+        origin: [f64; 3],
+        radius: f64,
+        start_deg: f64,
+        end_deg: f64,
+        max_width: f64,
+        #[serde(default)]
+        segments: Option<usize>,
+        #[serde(default)]
+        color: Option<[f32; 4]>,
+    },
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UnifiedEditRequest {
     pub scene_id: String,
     pub entity_id: Option<String>,
@@ -209,6 +248,19 @@ pub struct UnifiedEditRequest {
     /// Uniform/per-axis scale multiplier `[sx, sy, sz]` around entity centroid.
     pub scale: Option<[f32; 3]>,
     pub material: Option<UnifiedMaterialEdit>,
+    /// Interactive viewport brush (`sculpt`, `weight_paint`, `texture_paint`) at a 3D hit point.
+    pub brush: Option<UnifiedBrushEdit>,
+    /// Non-destructive procedural modifier stack (`geometry::modifiers::ModifierStack`) for `entity_id`.
+    pub modifier_stack: Option<geometry::modifiers::ModifierStack>,
+    /// Stylized anime stroke FX or slash arc part (`geometry::stroke_fx`).
+    pub stroke_fx: Option<UnifiedStrokeFxInput>,
+    /// Lip-sync RMS `(time_s, rms)` envelope samples driving facial `ShapeKeyBank`.
+    pub lipsync_rms_track: Option<Vec<(f32, f32)>>,
+    pub lipsync_smile_bias: Option<f32>,
+    /// Multi-shot sequencer timeline (`scene_core::sequencer::ShotSequencer`).
+    pub sequencer: Option<scene_core::sequencer::ShotSequencer>,
+    /// Post-render compositor pass chain (`scene_core::compositor::CompositorStack`).
+    pub compositor: Option<scene_core::compositor::CompositorStack>,
     pub sequence: Option<CharacterActionSequence>,
     pub bone_keyframes: Option<Vec<BoneKeyframe>>,
     pub ragdoll_enabled: Option<bool>,
@@ -1092,6 +1144,81 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
 
         if need_rebake {
             let _ = scene.bake_materials()?;
+        }
+
+        if let Some(ref stack) = req.modifier_stack {
+            let eid = req.entity_id.as_deref().ok_or_else(|| {
+                "[CHECK] modifierStack edit requires entityId".to_string()
+            })?;
+            scene.set_entity_modifier_stack(eid, stack.clone())?;
+        }
+
+        if let Some(ref brush) = req.brush {
+            let eid = req.entity_id.as_deref().ok_or_else(|| {
+                "[CHECK] brush edit requires entityId".to_string()
+            })?;
+            scene.apply_viewport_brush(
+                eid,
+                &brush.mode,
+                brush.hit_point,
+                brush.radius.unwrap_or(0.12),
+                brush.strength.unwrap_or(0.45),
+                brush.color,
+                brush.sculpt_kind.as_deref(),
+                brush.bone_name.as_deref(),
+            )?;
+        }
+
+        if let Some(ref fx) = req.stroke_fx {
+            match fx {
+                UnifiedStrokeFxInput::AnimeStroke {
+                    entity_id,
+                    points,
+                    radial_sides,
+                    color,
+                    emissive,
+                } => {
+                    let spec = geometry::stroke_fx::AnimeStrokeSpec {
+                        points: points.clone(),
+                        radial_sides: radial_sides.unwrap_or(4),
+                        color: color.unwrap_or([1.0, 0.96, 0.85, 1.0]),
+                        emissive: emissive.unwrap_or([0.45, 0.42, 0.35]),
+                    };
+                    scene.add_stroke_fx_part(entity_id, &spec)?;
+                }
+                UnifiedStrokeFxInput::SlashArc {
+                    entity_id,
+                    origin,
+                    radius,
+                    start_deg,
+                    end_deg,
+                    max_width,
+                    segments,
+                    color,
+                } => {
+                    scene.add_slash_arc_fx_part(
+                        entity_id,
+                        *origin,
+                        *radius,
+                        *start_deg,
+                        *end_deg,
+                        *max_width,
+                        segments.unwrap_or(18),
+                        color.unwrap_or([1.0, 0.96, 0.85, 1.0]),
+                    )?;
+                }
+            }
+        }
+
+        if let Some(ref rms_track) = req.lipsync_rms_track {
+            let bias = req.lipsync_smile_bias.unwrap_or(scene.lipsync_smile_bias);
+            scene.set_lipsync_rms_track(rms_track.clone(), bias);
+        }
+        if let Some(ref seq_shots) = req.sequencer {
+            scene.sequencer = Some(seq_shots.clone());
+        }
+        if let Some(ref comp) = req.compositor {
+            scene.compositor = Some(comp.clone());
         }
 
         let mut motion_frame_count = 0usize;

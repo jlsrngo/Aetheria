@@ -157,12 +157,12 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                         "ok": true,
                         "topic": "capabilities",
                         "engines": [
-                            "forma-core/forma-lang (Sculta Geometry)",
-                            "hullyeah-core (Mesh Conditioning)",
-                            "bonedry + rig-core/rig-lang (Rigging, IK, DQS Skinning)",
-                            "motion-core/motion-lang (Motion IR, JoltPhysics, XPBD Cloth, Secondary Dynamics)",
-                            "material-core/material-lang (Material IR & 3D Baker)",
-                            "jolteon-bvh/jolteon-cpu/jolteon-ir + aetheria-render (wgpu & CPU OpenPBR Rendering)"
+                            "geometry (Forma/Sculta Geometry, Modifiers, Stroke FX)",
+                            "conditioning (Hullyeah Mesh Repair, Remesh, UV Packing)",
+                            "rigging (BoneDry + Rig Core, IK, DQS Skinning, Shape Keys)",
+                            "motion (Motion IR, JoltPhysics, XPBD Cloth, Secondary Dynamics)",
+                            "material (Material IR & 3D Surface-Signal Baker)",
+                            "render-cpu + render-gpu (wgpu & CPU OpenPBR Rendering)"
                         ]
                     });
                 }
@@ -1405,6 +1405,15 @@ fn execute_unified_render_video_action(workspace_dir: &str, args: &Value) -> Val
             .map(|v| v as f32),
         camera_pan: None,
         audio_tracks,
+        sequencer: args
+            .get("sequencer")
+            .and_then(|v| serde_json::from_value(v.clone()).ok()),
+        compositor: args
+            .get("compositor")
+            .and_then(|v| serde_json::from_value(v.clone()).ok()),
+        lipsync_rms_track: args
+            .get("lipsyncRmsTrack")
+            .and_then(|v| serde_json::from_value(v.clone()).ok()),
     };
 
     match crate::tool::render::render_registered_scene_video_sync(req) {

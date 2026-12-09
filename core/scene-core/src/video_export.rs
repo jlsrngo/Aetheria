@@ -50,6 +50,12 @@ pub struct UnifiedVideoRenderRequest {
     pub camera_end: Option<Camera3D>,
     /// Optional voice/SFX/BGM audio tracks muxed directly onto the output MP4.
     pub audio_tracks: Vec<AudioTrackSpec>,
+    /// Optional multi-shot camera & transition timeline (`ShotSequencer`) overriding `scene.sequencer`.
+    pub sequencer: Option<crate::sequencer::ShotSequencer>,
+    /// Optional post-render lookdev pass chain (`CompositorStack`) overriding `scene.compositor`.
+    pub compositor: Option<crate::compositor::CompositorStack>,
+    /// Optional explicit `(time_s, rms)` envelope samples driving facial `ShapeKeyBank` lip-sync.
+    pub lipsync_rms_track: Option<Vec<(f32, f32)>>,
     /// Absolute, workspace-isolated destination `.mp4` path.
     pub output_path: PathBuf,
 }
@@ -164,6 +170,22 @@ pub fn render_unified_scene_to_mp4(
 ) -> Result<UnifiedVideoRenderResult, String> {
     let t0 = Instant::now();
 
+    if let Some(ref rms) = req.lipsync_rms_track {
+        scene.set_lipsync_rms_track(rms.clone(), scene.lipsync_smile_bias);
+    } else if scene.lipsync_rms_track.is_empty() && !req.audio_tracks.is_empty() {
+        let auto_rms = extract_audio_lipsync_rms(&req.audio_tracks);
+        if !auto_rms.is_empty() {
+            scene.set_lipsync_rms_track(auto_rms, scene.lipsync_smile_bias);
+        }
+    }
+
+    let active_seq = req
+        .sequencer
+        .clone()
+        .or_else(|| scene.sequencer.clone())
+        .filter(|s| !s.shots.is_empty());
+    let active_comp = req.compositor.clone().or_else(|| scene.compositor.clone());
+
     let ffmpeg_bin = crate::ffmpeg_util::locate_ffmpeg_binary().ok_or_else(|| {
         "[CHECK] FFmpeg binary not found on PATH or bundled runtime; cannot encode 3D MP4"
             .to_string()
@@ -175,6 +197,8 @@ pub fn render_unified_scene_to_mp4(
     let fps = req.fps.clamp(1, 60);
     let duration_s = if req.duration_s.is_finite() && req.duration_s > 0.05 {
         req.duration_s.clamp(0.1, 120.0)
+    } else if let Some(ref seq) = active_seq {
+        seq.total_duration_s().clamp(0.1, 120.0)
     } else {
         scene.motion_duration_s.clamp(0.5, 120.0)
     };
@@ -309,25 +333,53 @@ pub fn render_unified_scene_to_mp4(
             }
         }
 
-        let cam = match &req.camera_end {
-            Some(end_cam) => lerp_camera(&req.camera_start, end_cam, u),
-            None => req.camera_start.clone(),
-        };
-
-        let (_frame, rgba, _summary) = match scene.render_frame_with_backend(
-            req.backend,
-            renderer.as_deref_mut(),
-            width,
-            height,
-            &cam,
-            t,
-            req.clear_color,
-            req.light_dir,
-        ) {
-            Ok(out) => out,
-            Err(e) => {
-                pipe_err = Some(format!("3D frame {frame_idx} render failed: {e}"));
-                break;
+        let rgba = if let Some(ref seq) = active_seq {
+            match render_sequenced_frame_rgba(
+                scene,
+                renderer.as_deref_mut(),
+                seq,
+                active_comp.as_ref(),
+                width,
+                height,
+                req.backend,
+                t,
+                req.clear_color,
+                req.light_dir,
+            ) {
+                Ok(out) => out,
+                Err(e) => {
+                    pipe_err = Some(format!("3D frame {frame_idx} render failed: {e}"));
+                    break;
+                }
+            }
+        } else {
+            let cam = match &req.camera_end {
+                Some(end_cam) => lerp_camera(&req.camera_start, end_cam, u),
+                None => req.camera_start.clone(),
+            };
+            match scene.render_frame_with_backend_raw(
+                req.backend,
+                renderer.as_deref_mut(),
+                width,
+                height,
+                &cam,
+                t,
+                req.clear_color,
+                req.light_dir,
+            ) {
+                Ok((_frame, mut buf, _summary)) => {
+                    if let Some(ref comp) = active_comp {
+                        if let Err(e) = comp.apply_rgba8(width, height, &mut buf) {
+                            pipe_err = Some(format!("3D frame {frame_idx} compositor failed: {e}"));
+                            break;
+                        }
+                    }
+                    buf
+                }
+                Err(e) => {
+                    pipe_err = Some(format!("3D frame {frame_idx} render failed: {e}"));
+                    break;
+                }
             }
         };
 
@@ -413,7 +465,7 @@ pub fn render_sequenced_frame_rgba(
         .sample_at(t_s)
         .ok_or_else(|| "ShotSequencer contains no shots".to_string())?;
     let primary_scene_t = sample.primary_shot.scene_time_offset_s + sample.primary_local_t_s;
-    let (_f1, mut rgba, _s1) = scene.render_frame_with_backend(
+    let (_f1, mut rgba, _s1) = scene.render_frame_with_backend_raw(
         backend,
         renderer.as_deref_mut(),
         width,
@@ -424,7 +476,7 @@ pub fn render_sequenced_frame_rgba(
         light_dir,
     )?;
     if let Some((_next_idx, next_shot, next_cam, alpha)) = sample.blend_to_next {
-        let (_f2, next_rgba, _s2) = scene.render_frame_with_backend(
+        let (_f2, next_rgba, _s2) = scene.render_frame_with_backend_raw(
             backend,
             renderer.as_deref_mut(),
             width,
@@ -442,4 +494,115 @@ pub fn render_sequenced_frame_rgba(
         comp.apply_rgba8(width, height, &mut rgba)?;
     }
     Ok(rgba)
+}
+
+/// Pure-Rust extractor building `(time_s, rms)` lip-sync samples from companion `.levels.json`,
+/// PCM16 `.wav` audio, or `.words.json` alignment files next to `AudioTrackSpec` inputs.
+pub fn extract_audio_lipsync_rms(tracks: &[AudioTrackSpec]) -> Vec<(f32, f32)> {
+    let mut out = Vec::new();
+    for tr in tracks {
+        let start = tr.start_s.max(0.0);
+        let levels_path = tr.path.with_extension("levels.json");
+        if levels_path.is_file() {
+            if let Ok(raw) = std::fs::read_to_string(&levels_path) {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    let fps = val.get("fps").and_then(|v| v.as_f64()).unwrap_or(30.0).max(1.0) as f32;
+                    if let Some(arr) = val.get("levels").and_then(|v| v.as_array()) {
+                        for (i, item) in arr.iter().enumerate() {
+                            if let Some(lvl) = item.as_f64() {
+                                out.push((start + (i as f32) / fps, (lvl as f32).clamp(0.0, 1.0)));
+                            }
+                        }
+                        continue;
+                    }
+                }
+            }
+        }
+        if tr.path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("wav")) {
+            let wav_samples = extract_wav_pcm16_rms(&tr.path, start, 30.0);
+            if !wav_samples.is_empty() {
+                out.extend(wav_samples);
+                continue;
+            }
+        }
+        let words_path = tr.path.with_extension("words.json");
+        if words_path.is_file() {
+            if let Ok(raw) = std::fs::read_to_string(&words_path) {
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if let Some(arr) = val.get("words").and_then(|v| v.as_array()) {
+                        for w in arr {
+                            let ws = w.get("start").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                            let we = w.get("end").and_then(|v| v.as_f64()).unwrap_or(ws as f64 + 0.1) as f32;
+                            let mid = 0.5 * (ws + we);
+                            out.push((start + ws.max(0.0), 0.25));
+                            out.push((start + mid.max(0.0), 0.82));
+                            out.push((start + we.max(ws), 0.05));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
+}
+
+fn extract_wav_pcm16_rms(path: &Path, start_s: f32, fps: f32) -> Vec<(f32, f32)> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Vec::new();
+    }
+    let mut pos = 12usize;
+    let mut channels = 1u16;
+    let mut sample_rate = 24000u32;
+    let mut bits_per_sample = 16u16;
+    let mut audio_format = 1u16;
+    let mut data_slice: Option<&[u8]> = None;
+    while pos + 8 <= bytes.len() {
+        let id = &bytes[pos..pos + 4];
+        let sz = u32::from_le_bytes([bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]]) as usize;
+        let body_start = pos + 8;
+        let body_end = body_start.saturating_add(sz).min(bytes.len());
+        if id == b"fmt " && body_end - body_start >= 16 {
+            let b = &bytes[body_start..body_end];
+            audio_format = u16::from_le_bytes([b[0], b[1]]);
+            channels = u16::from_le_bytes([b[2], b[3]]).max(1);
+            sample_rate = u32::from_le_bytes([b[4], b[5], b[6], b[7]]).max(1);
+            bits_per_sample = u16::from_le_bytes([b[14], b[15]]);
+        } else if id == b"data" {
+            data_slice = Some(&bytes[body_start..body_end]);
+            break;
+        }
+        pos = body_start.saturating_add(sz + (sz & 1));
+    }
+    if audio_format != 1 || bits_per_sample != 16 {
+        return Vec::new();
+    }
+    let Some(pcm) = data_slice else {
+        return Vec::new();
+    };
+    let frame_stride = (channels as usize) * 2;
+    let samples_per_step = ((sample_rate as f32 / fps.max(1.0)).round() as usize).max(1);
+    let mut raw_rms = Vec::new();
+    let total_frames = pcm.len() / frame_stride;
+    for chunk_start in (0..total_frames).step_by(samples_per_step) {
+        let chunk_end = (chunk_start + samples_per_step).min(total_frames);
+        let mut sq = 0.0f32;
+        let mut n = 0usize;
+        for f in chunk_start..chunk_end {
+            let off = f * frame_stride;
+            let s = i16::from_le_bytes([pcm[off], pcm[off + 1]]) as f32 / 32768.0;
+            sq += s * s;
+            n += 1;
+        }
+        let rms = if n > 0 { (sq / n as f32).sqrt() } else { 0.0 };
+        raw_rms.push((start_s + (chunk_start as f32) / (sample_rate as f32), rms));
+    }
+    let peak = raw_rms.iter().map(|&(_, r)| r).fold(0.0f32, f32::max).max(0.04);
+    raw_rms
+        .into_iter()
+        .map(|(t, r)| (t, ((r - 0.008) / peak).clamp(0.0, 1.0)))
+        .collect()
 }

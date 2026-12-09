@@ -392,6 +392,35 @@ fn validate_geometry_intent(intent: &GeometryIntent, ctx: &str) -> Result<(), St
             }
             Ok(())
         }
+        GeometryIntent::AnimeStroke { points, .. } => {
+            if points.len() < 2 {
+                return Err(format!("[CHECK] {ctx}: animeStroke requires >= 2 points"));
+            }
+            for (i, pt) in points.iter().enumerate() {
+                for c in pt.pos {
+                    check_finite(c, &format!("{ctx}.points[{i}].pos"))?;
+                }
+                check_pos(pt.radius, &format!("{ctx}.points[{i}].radius"))?;
+            }
+            Ok(())
+        }
+        GeometryIntent::SlashArc {
+            origin,
+            radius,
+            start_deg,
+            end_deg,
+            max_width,
+            ..
+        } => {
+            for c in origin {
+                check_finite(*c, &format!("{ctx}.origin"))?;
+            }
+            check_pos(*radius, &format!("{ctx}.radius"))?;
+            check_finite(*start_deg, &format!("{ctx}.start_deg"))?;
+            check_finite(*end_deg, &format!("{ctx}.end_deg"))?;
+            check_pos(*max_width, &format!("{ctx}.max_width"))?;
+            Ok(())
+        }
     }
 }
 
@@ -820,6 +849,8 @@ pub fn emit_geometry_expr(intent: &GeometryIntent) -> String {
         GeometryIntent::ConformalPatch { .. } => "# direct:geometry::core::enhanced::surfaces::make_conformal_spherical_patch".to_string(),
         GeometryIntent::TaperedCapsule { .. } => "# direct:geometry::core::enhanced::surfaces::make_tapered_capsule".to_string(),
         GeometryIntent::OpenSheet { .. } => "# direct:geometry::core::enhanced::surfaces::make_open_sheet".to_string(),
+        GeometryIntent::AnimeStroke { .. } => "# direct:geometry::stroke_fx::stroke_to_polymesh".to_string(),
+        GeometryIntent::SlashArc { .. } => "# direct:geometry::stroke_fx::generate_slash_arc_mesh".to_string(),
     }
 }
 
@@ -941,14 +972,50 @@ pub fn materialize_direct_geometry_intent(
             };
             Ok(Some(out))
         }
+        GeometryIntent::AnimeStroke {
+            points,
+            radial_sides,
+            color,
+            emissive,
+        } => {
+            let spec = geometry::stroke_fx::AnimeStrokeSpec {
+                points: points.clone(),
+                radial_sides: radial_sides.unwrap_or(4),
+                color: color.unwrap_or([1.0, 0.96, 0.85, 1.0]),
+                emissive: emissive.unwrap_or([0.45, 0.42, 0.35]),
+            };
+            let mesh = geometry::stroke_fx::stroke_to_polymesh(&spec, op_id)?;
+            Ok(Some(mesh))
+        }
+        GeometryIntent::SlashArc {
+            origin,
+            radius,
+            start_deg,
+            end_deg,
+            max_width,
+            segments,
+            color,
+        } => {
+            let mesh = geometry::stroke_fx::generate_slash_arc_mesh(
+                *origin,
+                *radius,
+                *start_deg,
+                *end_deg,
+                *max_width,
+                segments.unwrap_or(18),
+                color.unwrap_or([1.0, 0.96, 0.85, 1.0]),
+                op_id,
+            )?;
+            Ok(Some(mesh))
+        }
         _ => Ok(None),
     }
 }
 
 /// Compile a `ModifierOp` into an optional Forma-Pipe stage.
-/// Returns `None` for [`ModifierOp::Condition`], which `planner.rs` executes directly via Hullyeah.
+/// Returns `None` for [`ModifierOp::Condition`] and [`ModifierOp::Stack`], which execute outside Forma-Pipe stages.
 pub fn emit_modifier_stage_opt(op: &ModifierOp) -> Option<String> {
-    if matches!(op, ModifierOp::Condition { .. }) {
+    if matches!(op, ModifierOp::Condition { .. } | ModifierOp::Stack { .. }) {
         return None;
     }
     Some(emit_modifier_stage(op))
@@ -1123,7 +1190,7 @@ pub fn emit_modifier_stage(op: &ModifierOp) -> String {
             )
         }
         ModifierOp::FlatNormals => "flat()".to_string(),
-        ModifierOp::Condition { .. } => "repair()".to_string(),
+        ModifierOp::Condition { .. } | ModifierOp::Stack { .. } => "repair()".to_string(),
         ModifierOp::Mirror { axis, merge } => {
             let u = if *merge { 1 } else { 0 };
             format!("mirror(\"{axis}\", union={u})")

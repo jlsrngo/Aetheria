@@ -262,6 +262,28 @@ pub enum GeometryIntent {
         #[serde(default)]
         thickness: Option<f64>,
     },
+    /// Stylized anime 2D-in-3D tubular vector stroke FX (`geometry::stroke_fx::stroke_to_polymesh`).
+    AnimeStroke {
+        points: Vec<geometry::stroke_fx::StrokePoint>,
+        #[serde(default)]
+        radial_sides: Option<usize>,
+        #[serde(default)]
+        color: Option<[f32; 4]>,
+        #[serde(default)]
+        emissive: Option<[f32; 3]>,
+    },
+    /// Stylized anime sword-slash crescent arc FX (`geometry::stroke_fx::generate_slash_arc_mesh`).
+    SlashArc {
+        origin: [f64; 3],
+        radius: f64,
+        start_deg: f64,
+        end_deg: f64,
+        max_width: f64,
+        #[serde(default)]
+        segments: Option<usize>,
+        #[serde(default)]
+        color: Option<[f32; 4]>,
+    },
 }
 
 fn default_sheet_thickness() -> f64 {
@@ -580,6 +602,10 @@ pub enum ModifierOp {
     },
     Rotate {
         euler_deg: [f64; 3],
+    },
+    /// Non-destructive procedural modifier stack (`geometry::modifiers::ModifierStack`) evaluated by `UnifiedScene`.
+    Stack {
+        modifiers: Vec<geometry::modifiers::ModifierEntry>,
     },
 }
 

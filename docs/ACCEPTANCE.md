@@ -6,7 +6,7 @@
 
 ## 1. Purpose
 
-This document defines Aetheria’s review and acceptance process for all algorithmic upgrades and behavioral changes inside the core engines (`core/forma-core`, `core/hullyeah-core`, `core/bonedry-*`, `core/rig-core`, `core/motion-core`, `core/material-core`, `core/jolteon-*`, and `core/aetheria-render`).
+This document defines Aetheria’s review and acceptance process for all algorithmic upgrades and behavioral changes inside the core engines (`core/geometry`, `core/conditioning`, `core/rigging`, `core/motion`, `core/material`, `core/render-cpu`, and `core/render-gpu`).
 
 Its goal is twofold:
 1. **Eliminate permanent `enhanced/` side-by-side splits:** improvements belong directly inside the authoritative core modules rather than accumulating in parallel overlay folders.
@@ -16,7 +16,7 @@ Its goal is twofold:
 
 ## 2. Core Policy: No Permanent `enhanced/` Split
 
-Historically, `core/forma-core/src/enhanced/*` existed to isolate Aetheria upgrades from `wrong-nebula/sculta` upstream syncs. Going forward:
+Historically, `core/geometry/src/core/enhanced/*` (formerly `core/forma-core/src/enhanced/*`) existed to isolate Aetheria upgrades from `wrong-nebula/sculta` upstream syncs. Going forward:
 
 1. **No new `enhanced/` directories or duplicate solver paths:** Do not create `enhanced/`, `v2/`, or parallel `KernelProfile` forks in any crate.
 2. **Patch the authoritative owner directly (via gated review):** Every fix or capability upgrade targets the single authoritative implementation defined in [ARCHITECTURE.md](ARCHITECTURE.md).
@@ -39,7 +39,7 @@ All kernel enhancements follow a strict five-stage pipeline:
 ### Stage 2 — Automated Engineering & Determinism Gates
 Before human review, the patch must pass locally:
 - `cargo check --workspace --tests`
-- Relevant crate unit, invariant, and lint suites (`cargo test -p <crate>`, `core/forma-core/src/verify.rs`, `bonedry-lint`, `bonedry-bind::skin_metrics`)
+- Relevant crate unit, invariant, and lint suites (`cargo test -p <crate>`, `core/geometry/src/verify.rs`, `bonedry_lint`, `bonedry_bind::skin_metrics`)
 - Determinism & safety checks (no panics, no NaNs, zero non-manifold regressions, workspace isolation intact)
 
 ### Stage 3 — Mandatory Before-vs-After Evidence Package
@@ -67,11 +67,11 @@ Every enhancement submission must document **what changed between Before and Aft
 
 | Subsystem | Required Visual Evidence (Before vs. After) | Required Quantitative Delta (Before vs. After) |
 |---|---|---|
-| **Geometry & Conditioning** (`forma-core`, `hullyeah-core`) | Side-by-side `quad` studio views + close-up wireframe/topology views of edited regions | Watertightness (`WT`), non-manifold count (`NM=0`), face/vertex count, Chamfer/IoU or curvature/crease error, UV overlap/packing efficiency, eval time (`ms`) |
-| **Rigging & Skinning** (`bonedry-*`, `rig-core`) | Rest pose + extreme stress poses (squat, overhead reach, torso twist, facial expressions) | `bonedry-bind::skin_metrics` scores (volume preservation, weight smoothness, bone leakage), `bonedry-lint` warnings, bind/eval time |
-| **Motion & Physics** (`motion-core`) | Multi-frame filmstrip / contact-zone views (foot contact, cloth/hair drape, ragdoll) | Penetration depth, foot-skate / drift delta, fixed-step stability (`dt = 1/60s`), step time (`ms`) |
-| **Material & Lookdev** (`material-core`) | Side-by-side lit material spheres + UV baked maps (`albedo`, `normal`, `orm`, `sdf`) | Bake time (`ms`), texel seam/dilation coverage, sRGB/linear validation, memory footprint |
-| **Rendering** (`aetheria-render`, `jolteon-cpu`) | Identical camera & scene renders comparing `aetheria-render` (`wgpu`) and `jolteon-cpu` oracle | Frame time (`ms`), outline/shadow artifact check, color-space/tonemapping parity |
+| **Geometry & Conditioning** (`core/geometry`, `core/conditioning`) | Side-by-side `quad` studio views + close-up wireframe/topology views of edited regions | Watertightness (`WT`), non-manifold count (`NM=0`), face/vertex count, Chamfer/IoU or curvature/crease error, UV overlap/packing efficiency, eval time (`ms`) |
+| **Rigging & Skinning** (`core/rigging`) | Rest pose + extreme stress poses (squat, overhead reach, torso twist, facial expressions) | `bonedry_bind::skin_metrics` scores (volume preservation, weight smoothness, bone leakage), `bonedry_lint` warnings, bind/eval time |
+| **Motion & Physics** (`core/motion`) | Multi-frame filmstrip / contact-zone views (foot contact, cloth/hair drape, ragdoll) | Penetration depth, foot-skate / drift delta, fixed-step stability (`dt = 1/60s`), step time (`ms`) |
+| **Material & Lookdev** (`core/material`) | Side-by-side lit material spheres + UV baked maps (`albedo`, `normal`, `orm`, `sdf`) | Bake time (`ms`), texel seam/dilation coverage, sRGB/linear validation, memory footprint |
+| **Rendering** (`core/render-gpu`, `core/render-cpu`) | Identical camera & scene renders comparing `render-gpu` (`wgpu`) and `render-cpu` oracle | Frame time (`ms`), outline/shadow artifact check, color-space/tonemapping parity |
 
 Every submission must include a concise **Delta Summary** answering:
 1. **What changed in behavior/math?** (1–3 sentences referencing exact modules/functions)
@@ -103,11 +103,11 @@ An enhancement **must be rejected** (not merged to core) if any of the following
 
 ## 6. Retirement Path for Existing `enhanced/` Modules
 
-Existing modules in `core/forma-core/src/enhanced/*` are grandfathered only until audited and promoted into core:
+Existing modules in `core/geometry/src/core/enhanced/*` are grandfathered only until audited and promoted into core:
 
-1. **Freeze growth:** No unrelated new features may be added to `src/enhanced/` just to bypass core review.
-2. **Module-by-module promotion:** As Aetheria consolidates `core/forma-core` (moving toward unified `core/geometry/` per architecture consolidation), each `enhanced/*` capability (`loft`, `sheet`, `remesh`, `boolean`, `repair`, `sdf`, `sweep`, `surfaces`, `surface_signals`, `bvh`, `tangents`, `transfer`, `uv_gbuffer`, `quality`) is promoted into the core module only after a Before-vs-After human validation check confirms superiority and stability over the legacy baseline.
-3. **Decommission switch:** Once all capabilities pass validation and are promoted directly into core, remove `KernelProfile::Upstream` vs `KernelProfile::Enhanced` branching and delete the `src/enhanced/` directory cleanly.
+1. **Freeze growth:** No unrelated new features may be added to `src/core/enhanced/` just to bypass core review.
+2. **Module-by-module promotion:** Each `core/enhanced/*` capability (`loft`, `sheet`, `remesh`, `boolean`, `repair`, `sdf`, `sweep`, `surfaces`, `surface_signals`, `bvh`, `tangents`, `transfer`, `uv_gbuffer`, `quality`) is promoted into the core module only after a Before-vs-After human validation check confirms superiority and stability over the legacy baseline.
+3. **Decommission switch:** Once all capabilities pass validation and are promoted directly into core, remove `KernelProfile::Upstream` vs `KernelProfile::Enhanced` branching and delete the `src/core/enhanced/` directory cleanly.
 
 ---
 

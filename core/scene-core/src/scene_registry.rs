@@ -151,6 +151,9 @@ pub struct RegisteredVideoExportParams {
     pub camera_distance: Option<f32>,
     pub camera_pan: Option<[f32; 2]>,
     pub audio_tracks: Vec<AudioTrackSpec>,
+    pub sequencer: Option<crate::sequencer::ShotSequencer>,
+    pub compositor: Option<crate::compositor::CompositorStack>,
+    pub lipsync_rms_track: Option<Vec<(f32, f32)>>,
 }
 
 /// Renders a registered [`UnifiedScene`] directly into an H.264/AAC MP4 file on disk.
@@ -208,6 +211,9 @@ pub fn render_registered_scene_video_on_disk(
         camera_start,
         camera_end,
         audio_tracks: params.audio_tracks,
+        sequencer: params.sequencer,
+        compositor: params.compositor,
+        lipsync_rms_track: params.lipsync_rms_track,
         output_path: params.output_path,
     };
 

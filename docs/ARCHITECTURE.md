@@ -66,7 +66,7 @@ Compositor & Sequencer (compositor/, sequencer/) -> Native FFmpeg H.264/AAC Expo
 ## 6. Canonical Domain Contracts
 
 - [Acceptance Policy](ACCEPTANCE.md)
-- [Forma & Geometry](FORMA.md)
+- [Geometry](GEOMETRY.md)
 - [Construction](CONSTRUCTION.md)
 - [Rig & BoneDry](RIG.md)
 - [Motion & Physics](MOTION.md)

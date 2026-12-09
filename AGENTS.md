@@ -30,26 +30,26 @@ General rules for AI agents (and humans) working in this repository (**Windows-f
 ## 3. Development Direction & References
 
 * **Documentation index:** [`docs/README.md`](docs/README.md)
-* **Canonical architecture contracts (MUST read before modifying any subsystem):** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/RUNTIME-AUTHORITY.md`](docs/RUNTIME-AUTHORITY.md), [`docs/PROJECT-VISION.md`](docs/PROJECT-VISION.md), plus domain contracts [`docs/FORMA.md`](docs/FORMA.md), [`docs/CONSTRUCTION.md`](docs/CONSTRUCTION.md), [`docs/RIG.md`](docs/RIG.md), [`docs/MOTION.md`](docs/MOTION.md), [`docs/MATERIAL.md`](docs/MATERIAL.md), [`docs/RENDER.md`](docs/RENDER.md), [`docs/STUDIO.md`](docs/STUDIO.md).
+* **Canonical architecture contracts (MUST read before modifying any subsystem):** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/RUNTIME-AUTHORITY.md`](docs/RUNTIME-AUTHORITY.md), [`docs/PROJECT-VISION.md`](docs/PROJECT-VISION.md), [`docs/HOW-LLM.md`](docs/HOW-LLM.md), plus domain contracts [`docs/GEOMETRY.md`](docs/GEOMETRY.md), [`docs/CONSTRUCTION.md`](docs/CONSTRUCTION.md), [`docs/RIG.md`](docs/RIG.md), [`docs/MOTION.md`](docs/MOTION.md), [`docs/MATERIAL.md`](docs/MATERIAL.md), [`docs/RENDER.md`](docs/RENDER.md), [`docs/STUDIO.md`](docs/STUDIO.md).
 * **Fix-at-the-owner rule (MANDATORY):** Whenever quality, topology, rigging, physics, shading, audio, or rendering needs improvement, **implement the fix or feature directly in its authoritative owning crate** (see routing table in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §3). **Forbidden** to create a parallel generator, second solver, fallback character template, or competing engine outside the owner.
-* **Forma & Geometry (MANDATORY):** [`docs/FORMA.md`](docs/FORMA.md)
-  - All 3D modeling capability improvements (organic modeling, advanced surface construction, Boolean, declarative sculpting, deformation, procedural geometry, topology management) **must** be developed inside `core/forma-core` (`src/enhanced/*` or synced upstream patches in `core/forma-patches/`). Mesh repair/remesh/UV packing belongs in `core/hullyeah-core`; BVH/offline CPU oracle belongs in `core/jolteon-*`.
-  - **Forbidden** to create an alternative geometry engine, parallel modeling system, separate mesh generator outside Forma, or add a new LLM.
-  - LLM ↔ Forma communication, **Forma-Pipe**, **Forma-Lang**, **GBNF grammar**, and transactional execution mechanisms remain **unchanged**.
+* **Geometry (MANDATORY):** [`docs/GEOMETRY.md`](docs/GEOMETRY.md)
+  - All 3D modeling capability improvements (organic modeling, advanced surface construction, Boolean, declarative sculpting, deformation, procedural geometry, modifiers, stroke FX, topology management) **must** be developed inside `core/geometry` (following [`docs/ACCEPTANCE.md`](docs/ACCEPTANCE.md); no new `enhanced/` splits). Mesh repair/remesh/UV packing belongs in `core/conditioning`; BVH/offline CPU oracle belongs in `core/render-cpu`.
+  - **Forbidden** to create an alternative geometry engine, parallel modeling system, separate mesh generator outside `core/geometry`, or add a new LLM.
+  - LLM ↔ Geometry communication, **Forma-Pipe**, **Forma-Lang**, **GBNF grammar**, and transactional execution mechanisms remain **unchanged**.
 * **Construction (MANDATORY):** [`docs/CONSTRUCTION.md`](docs/CONSTRUCTION.md)
-  - Construction (`core/aetheria-engine/src/engine/construction/`) plans semantic meaning/components/dependencies; Forma executes geometry operations. Forbidden to build a second mesh kernel or hardcoded fallback character in Construction.
+  - Construction (`core/scene-core/src/construction/`) plans semantic meaning/components/dependencies; `core/geometry` executes geometry operations. Forbidden to build a second mesh kernel or hardcoded fallback character in Construction.
 * **Motion (MANDATORY):** [`docs/MOTION.md`](docs/MOTION.md)
-  - `core/motion-core` + `core/motion-lang` form the Motion & Physics Kernel (Grammar/IR, Motion Kernel, JoltPhysics, XPBD cloth/strands, secondary springs, Simulation World).
-  - Universal Motion JSON & `grammar/aetheria_motion.gbnf` serve as the LLM communication contract; the renderer does not compute physics; ownership boundaries between Forma (geometry), Rig (skeleton & skinning), and Motion (movement & physics) must be preserved.
+  - `core/motion` forms the Motion & Physics Kernel (Grammar/IR, Motion Kernel, JoltPhysics, XPBD cloth/strands, secondary springs, Simulation World).
+  - Universal Motion JSON & `grammar/aetheria_motion.gbnf` serve as the LLM communication contract; the renderer does not compute physics; ownership boundaries between Geometry (`core/geometry`), Rig (`core/rigging`), and Motion (`core/motion`) must be preserved.
 * **Rig (MANDATORY):** [`docs/RIG.md`](docs/RIG.md)
-  - `core/bonedry-{core,bind,solve,lint}` + `core/rig-core` + `core/rig-lang` + `grammar/aetheria_rig.gbnf` form the Arbitrary Compositional Rigging, IK, Skinning & Quality-Metrics Kernel (pure CPU, free from humanoid preset lock-in, fully transactional, DQS/LBS directly onto `forma-core::PolyMesh`).
-  - Generic rigging/IK/skinning math must not be mixed with GPU code in `core/aetheria-render`.
+  - `core/rigging` + `grammar/aetheria_rig.gbnf` form the Arbitrary Compositional Rigging, IK, Skinning, Shape-Key & Quality-Metrics Kernel (pure CPU, free from humanoid preset lock-in, fully transactional, DQS/LBS directly onto `geometry::PolyMesh`).
+  - Generic rigging/IK/skinning math must not be mixed with GPU code in `core/render-gpu`.
 * **Material (MANDATORY):** [`docs/MATERIAL.md`](docs/MATERIAL.md)
-  - `core/material-core` + `core/material-lang` + `grammar/aetheria_material.gbnf` form the Material & Texture Synthesis Kernel (Material IR DAG, 3D geometry-aware baker using `forma-core::enhanced::surface_signals`, object-noun-free JSON presets, and transactional selectors).
+  - `core/material` + `grammar/aetheria_material.gbnf` form the Material & Texture Synthesis Kernel (Material IR DAG, 3D geometry-aware baker using `geometry::core::enhanced::surface_signals`, object-noun-free JSON presets, and transactional selectors).
 * **Render (MANDATORY):** [`docs/RENDER.md`](docs/RENDER.md)
-  - `core/aetheria-render` is the sole pure-leaf GPU renderer (`wgpu` + WGSL, zero internal domain-kernel dependencies; priority #1 **Smooth Anime Film akin to Genshin**, followed by Stylized 3D & Semi-Realistic) — forbidden to add a second renderer or compute physics/geometry/rigging inside the renderer.
+  - `core/render-gpu` is the sole pure-leaf GPU renderer (`wgpu` + WGSL, zero internal domain-kernel dependencies; priority #1 **Smooth Anime Film akin to Genshin**, followed by Stylized 3D & Semi-Realistic) — forbidden to add a second renderer or compute physics/geometry/rigging inside the renderer.
 * **Studio, Agent Runtime & Audio/Export (MANDATORY):** [`docs/STUDIO.md`](docs/STUDIO.md)
-  - Studio (`apps/` + `core/aetheria-engine/src/studio/`) is the authoring/production environment; `core/voicebox/` owns TTS/SFX audio; `engine/video_export.rs` owns native FFmpeg MP4/AAC export; `session/` + `tool/` + `mcp/` own the Agent Runtime. Studio must never become a parallel domain kernel or reintroduce retired 2D HTML/Chrome-CDP/document-sidecar paths.
+  - Studio (`apps/` + `core/studio-host/src/studio/`) is the authoring/production environment; `core/audio/` owns TTS/SFX audio; `core/scene-core/src/video_export.rs` owns native FFmpeg MP4/AAC export; `core/llm-runtime/src/{session,tool,mcp}/` own the Agent Runtime. Studio must never become a parallel domain kernel or reintroduce retired 2D HTML/Chrome-CDP/document-sidecar paths.
 
 ---
 

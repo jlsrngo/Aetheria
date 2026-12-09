@@ -159,7 +159,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
   const dragRef = useRef<{
     active: boolean;
     moved: boolean;
-    mode: "orbit" | "pan" | "gizmo";
+    mode: "orbit" | "pan" | "gizmo" | "brush";
     gizmoAxis?: GizmoAxis;
     startX: number;
     startY: number;
@@ -407,10 +407,14 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
     }
 
     const isPan = e.shiftKey || e.button === 1 || e.button === 2;
+    const isBrush =
+      !isPan &&
+      e.button === 0 &&
+      (toolMode === "sculpt" || toolMode === "weight_paint" || toolMode === "texture_paint");
     dragRef.current = {
       active: true,
       moved: false,
-      mode: isPan ? "pan" : "orbit",
+      mode: isBrush ? "brush" : isPan ? "pan" : "orbit",
       startX: e.clientX,
       startY: e.clientY,
       prevX: e.clientX,
@@ -444,6 +448,12 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
         nextOff[drag.gizmoAxis] += delta;
         gizmoDragOffsetRef.current = nextOff;
       }
+      drag.prevX = e.clientX;
+      drag.prevY = e.clientY;
+      return;
+    }
+
+    if (drag.mode === "brush") {
       drag.prevX = e.clientX;
       drag.prevY = e.clientY;
       return;
@@ -501,6 +511,73 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
         } finally {
           setEditing(false);
         }
+      }
+      return;
+    }
+
+    if (drag.mode === "brush") {
+      if (!scene) return;
+      const targetEl = backend === "webgl2" ? canvasRef.current : viewportImgRef.current;
+      if (!targetEl) return;
+      const rect = targetEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const u = (e.clientX - rect.left) / rect.width;
+      const v = (e.clientY - rect.top) / rect.height;
+      if (u < 0 || u > 1 || v < 0 || v > 1) return;
+      if (
+        toolMode !== "sculpt" &&
+        toolMode !== "weight_paint" &&
+        toolMode !== "texture_paint"
+      ) {
+        return;
+      }
+      setEditing(true);
+      setErrorMsg(null);
+      try {
+        const pick = await pickUnifiedSceneEntity({
+          sceneId: scene.sceneId,
+          timeS: clampUnifiedTime(timeSec, duration),
+          u,
+          v,
+          aspect: rect.width / rect.height,
+          cameraOrbitDeg: orbitDeg,
+          cameraPitchDeg: pitchDeg,
+          cameraDistance: cameraDist,
+          cameraPan,
+        });
+        const targetEntity = pick.entityId ?? selectedEntityId;
+        if (pick.entityId) {
+          setSelectedEntityId(pick.entityId);
+        }
+        if (targetEntity && pick.hitPoint) {
+          const res = await editUnifiedScene({
+            sceneId: scene.sceneId,
+            entityId: targetEntity,
+            brush: {
+              mode: toolMode,
+              hitPoint: pick.hitPoint,
+              radius: brushRadius,
+              strength: brushStrength,
+              color: toolMode === "texture_paint" ? hexToRgb01(matColorHex) : undefined,
+            },
+            rebakeMaterial: toolMode === "texture_paint",
+          });
+          setScene((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  entities: res.entities,
+                  clothBindings: res.clothBindings ?? prev.clothBindings,
+                  bakedMaterialCount: res.bakedMaterialCount,
+                }
+              : prev
+          );
+          setRenderBump((n) => n + 1);
+        }
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : "Viewport brush gagal");
+      } finally {
+        setEditing(false);
       }
       return;
     }
