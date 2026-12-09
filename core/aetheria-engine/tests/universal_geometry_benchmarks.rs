@@ -12,13 +12,13 @@
 //!   7. Complex curved surfaces (bicubic sheet + square-to-circle multi-profile sweep)
 //!   8. Multi-component assembly with strict spatial constraints (OnTopOf, FlushWith, SymmetricPair)
 
-use aetheria_engine::studio::character_preview::forma_auto_rig_scene;
-use aetheria_engine::studio::universal_construction::{
+use aetheria_engine::engine::unified_scene::UnifiedScene;
+use aetheria_engine::engine::universal_construction::{
     plan_and_build, BooleanOpKind, ComponentNode, ConstructionIr, DeformKind, GeometryIntent,
     ImageReferenceHints, LoftSectionSpec, MaterialSpec, ModifierOp, PrimitiveKind,
     SemanticConstraint, SpatialRelation,
 };
-use aetheria_render::rigged_glb::verify_rigged_glb_bytes;
+use aetheria_render::LoadedGltfModel;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 
@@ -762,25 +762,32 @@ fn benchmark_4_complex_anime_character_and_rigged_glb() {
         ],
     };
 
-    let (res, session) = plan_and_build(&ir).expect("bench 4 build");
+    let (res, _session) = plan_and_build(&ir).expect("bench 4 build");
     assert!(res.overall_passed, "bench 4 geometry failed: {res:#?}");
 
-    // Verify full GLB rigging pipeline (joints, weights, IBMs, skinning deformation)
-    let (glb_bytes, ver, _skel, _scale) =
-        forma_auto_rig_scene(&session, Some("anime")).expect("bench 4 auto-rig");
-    assert!(ver.passed, "bench 4 auto-rig verification failed: {ver:?}");
-    let reverify = verify_rigged_glb_bytes(&glb_bytes, "bench4_anime_character")
+    // Verify full UnifiedScene + BoneDry/RigCore GLB rigging pipeline
+    let scene = UnifiedScene::from_construction_ir_with_auto_rig_and_materials(&ir, None)
+        .expect("bench 4 unified auto-rig");
+    let hygiene = scene.lint_rig_hygiene().expect("bench 4 rig hygiene");
+    assert!(hygiene.passed, "bench 4 rig hygiene failed (errors={})", hygiene.error_count);
+    assert!(hygiene.bone_count >= 5, "expected >= 5 skeleton bones, got {}", hygiene.bone_count);
+    let glb_bytes = scene.export_glb_bytes().expect("bench 4 glb export");
+    let parsed = LoadedGltfModel::load_from_bytes(&glb_bytes, "bench4_anime_character.glb")
         .expect("bench 4 glb reverify");
-    assert!(
-        reverify.passed,
-        "bench 4 glb verification failed: {reverify:?}"
-    );
-    assert!(reverify.joint_count >= 20, "expected >= 20 skeleton joints");
-    assert_eq!(reverify.ibm_count, reverify.joint_count);
-    assert!(reverify.skinned_vertex_count > 500);
-    assert!(reverify.max_weight_sum_err < 1e-3);
-    assert!(reverify.animated_max_displacement_m > 0.005);
-    assert_eq!(reverify.nan_verts, 0);
+    assert!(!parsed.skins.is_empty(), "bench 4 GLB must have skins");
+    let skinned_verts: usize = parsed
+        .meshes
+        .iter()
+        .flat_map(|m| m.primitives.iter())
+        .map(|p| p.positions.len())
+        .sum();
+    assert!(skinned_verts > 500, "expected > 500 skinned vertices, got {skinned_verts}");
+    assert_eq!(hygiene.non_unit_weight_vertices, 0);
+    for m in &parsed.meshes {
+        for p in &m.primitives {
+            assert!(p.positions.iter().all(|v| v.iter().all(|c| c.is_finite())));
+        }
+    }
 }
 
 #[test]

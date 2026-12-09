@@ -2,7 +2,7 @@
 //! Forma-Pipe (`forma-lang`) + Rig-Pipe (`rig-lang`) + Universal Motion JSON (`motion-lang`)
 //! -> GPU-ready DQS skinned meshes (`aetheria-render::rig_core_bridge`).
 
-use aetheria_engine::studio::compositional_kernel::{
+use aetheria_engine::engine::compositional_kernel::{
     evaluate_compositional_scene, get_compositional_grammars, CompositionalSceneRequest,
 };
 

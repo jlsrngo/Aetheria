@@ -9,7 +9,7 @@
 //!   -> Aetheria Render (wgpu) + Jolteon CPU (RenderAudit)
 //!   -> GLB export & LoadedGltfModel re-import roundtrip.
 
-use aetheria_engine::studio::unified_scene::{
+use aetheria_engine::engine::unified_scene::{
     CharacterActionKind, CharacterActionSequence, CharacterActionStep, RenderBackend, UnifiedScene,
 };
 use aetheria_render::camera::Camera3D;

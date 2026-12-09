@@ -146,8 +146,7 @@ Current cross-kernel orchestration contracts (**Implemented**):
 - Adapter contracts (**Implemented**):
   - **Hullyeah conditioning:** `core/aetheria-render/src/parametric/hullyeah_bridge.rs` (`ConditioningOp`, `ConditioningProvenance`, `hullyeah_condition_forma_mesh`) preserves Forma ownership, UVs, normals, material slots, face tags, and auto-rebinds skin weights on topology change.
   - **BoneDry rigging & hygiene:** `core/rig-core/src/bonedry_bridge.rs` (`RigHygieneReport`, `lint_rig_with_bonedry`), `RigSystem::lint_hygiene()`, and `bind_gvb` in `core/rig-lang/src/lib.rs` + `grammar/aetheria_rig.gbnf`.
-  - **JoltPhysics (pure-Rust, WASM-safe port):** `core/motion-core/src/jolt_physics.rs` (`JoltPhysicsSystem`, `JoltCharacterVirtual`, `JoltRagdoll`, `PhysicsAdapter`) providing rigid bodies, broadphase/narrowphase collision, sequential impulse solver, 5 joint constraints, and ground-contact character physics with zero C++ dependency.
-  - **tinyNeDO cloth (TS/WGSL WebGPU):** Vendored Apache-2.0 solver in `apps/src/lib/physics/tinyNedo/` wrapped by `apps/src/lib/physics/tinyNedoAdapter.ts` (`TinyNedoClothAdapter`, `SoftBodyAdapter`, deterministic CPU XPBD fallback) synced with Rust `motion_core::XpbdSoftBody` via `ClothBindingSpec`.
+  - **JoltPhysics & XPBD cloth (pure-Rust, WASM-safe):** `core/motion-core/src/jolt_physics.rs` (`JoltPhysicsSystem`, `JoltCharacterVirtual`, `JoltRagdoll`, `PhysicsAdapter`) and `core/motion-core/src/xpbd_softbody.rs` (`XpbdSoftBody`, `XpbdStrandParams`, `evaluate_xpbd_strand_chain`) provide rigid bodies, broadphase/narrowphase collision, sequential impulse solver, 5 joint constraints, ground-contact character physics, and authoritative cloth/strand simulation with zero C++ dependency and zero duplicate browser cloth solver.
   - **Jolteon offline CPU renderer / visual oracle:** `core/aetheria-render/src/jolteon_bridge.rs` (`render_glb_bytes_offline_cpu`) exposed via `UnifiedScene::render_frame_with_backend(RenderBackend::JolteonCpu { .. })`.
 
 ### Coordinate System, Units, Transform Order & Time Conventions (**Implemented**)
@@ -155,7 +154,7 @@ Current cross-kernel orchestration contracts (**Implemented**):
 - **Units:** Meters (`1.0` unit = `1.0 m`) across geometry, rigging, physics, cloth, and rendering.
 - **Coordinate system & handedness:**
   - **Forma (`forma-core::PolyMesh`, `ConstructionIr`, `RigSkeleton`):** Right-handed **Z-up** (`+X` right, `+Y` forward, `+Z` up).
-  - **Render (`aetheria-render::MeshData`, glTF 2.0 `.glb`, `RigRenderer`, `Jolteon`) & Physics (`JoltPhysicsSystem`, `tinyNeDO`):** Right-handed **Y-up** (`+X` right, `+Y` up, `+Z` forward).
+  - **Render (`aetheria-render::MeshData`, glTF 2.0 `.glb`, `RigRenderer`, `Jolteon`) & Physics (`JoltPhysicsSystem`, `XpbdSoftBody`):** Right-handed **Y-up** (`+X` right, `+Y` up, `+Z` forward).
   - Deterministic conversions `(x, y, z)_Zup -> (x, z, -y)_Yup` and inverse `(x, y, z)_Yup -> (x, -z, y)_Zup` occur strictly at explicit bridge boundaries (`forma_bridge`, `rig_core_bridge`, `unified_scene`).
 - **Transform order & normals:** Column-major `glam::Mat4` with TRS composition (`scale -> quaternion rotate -> translate`); non-uniform normal transforms use exact 3×3 cofactor matrices (`normal_matrix_3x3` in WGSL shaders).
 - **Time & determinism:** Continuous timeline seconds (`f32`), deterministic fixed-timestep physics (`dt = 1/60 s`), and non-mutating pose evaluation (`RigSystem::evaluate(&self)`) so forward/backward scrubbing never accumulates transform or driver offsets.

@@ -7,17 +7,22 @@
 //! 3. Deterministic 12-case Natural-Language Character Prompt Benchmark (EN + ID) with motion
 //!    stress poses and per-dimension quality metrics written to `benchmarks/character-quality/baseline_report.json`.
 
-use aetheria_engine::studio::compositional_kernel::{
+use aetheria_engine::engine::compositional_kernel::{
     evaluate_compositional_scene, CompositionalSceneRequest,
 };
-use aetheria_engine::studio::feature_selector::{SceneActorIntent, SceneMotionIntent};
-use aetheria_engine::studio::motion_orchestrator::{orchestrate_motion, OrchestrateMotionRequest};
-use aetheria_engine::studio::unified_scene::{
-    CharacterActionKind, CharacterActionSequence, CharacterActionStep, UnifiedScene,
+use aetheria_engine::engine::feature_selector::{SceneActorIntent, SceneMotionIntent};
+use aetheria_engine::engine::motion_orchestrator::{orchestrate_motion, OrchestrateMotionRequest};
+use aetheria_engine::engine::unified_scene::{
+    CharacterActionKind, CharacterActionSequence, CharacterActionStep, RenderBackend, UnifiedScene,
 };
-use aetheria_engine::studio::universal_construction::{
-    ComponentNode, ConstructionIr, GeometryIntent, MaterialSpec, PrimitiveKind, SpatialRelation,
+use aetheria_engine::engine::universal_construction::{
+    grammar::validate_and_order_ir, ComponentNode, ConditioningStage, ConstructionIr,
+    GeometryIntent, MaterialSpec, ModifierOp, PrimitiveKind, SpatialRelation,
 };
+use aetheria_render::camera::Camera3D;
+use aetheria_render::jolteon_bridge::pick_meshes_with_jolteon_bvh;
+use aetheria_render::parametric::hullyeah_bridge::ConditioningOp;
+use aetheria_render::renderer::RigRenderer;
 use aetheria_render::LoadedGltfModel;
 use glam::Vec3;
 use std::collections::BTreeMap;
@@ -44,7 +49,7 @@ fn max_mesh_delta(
 fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
     // 1. Architecture guard: compositional_kernel.rs must delegate to UnifiedScene, not run a duplicate skinning loop
     let ck_src = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/studio/compositional_kernel.rs"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/engine/compositional_kernel.rs"),
     )
     .expect("read compositional_kernel.rs");
     assert!(
@@ -103,35 +108,83 @@ fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
         "aetheria-render/src/character_presets.rs",
         "aetheria-render/src/character_def.rs",
         "aetheria-render/assets/characters/catalog.json",
+        "aetheria-render/src/view_compare.rs",
+        "aetheria-render/src/sheet_ingest.rs",
+        "aetheria-render/src/sheet_palette.rs",
+        "aetheria-render/src/scene.rs",
+        "aetheria-render/src/stage.rs",
+        "aetheria-render/src/motion.rs",
+        "aetheria-render/src/procedural.rs",
+        "aetheria-render/src/procedural_locomotion.rs",
+        "aetheria-render/src/part_spec.rs",
+        "aetheria-render/src/part_mesh.rs",
+        "aetheria-render/src/part_attach.rs",
+        "aetheria-render/src/part_tree.rs",
+        "aetheria-render/src/rigged_glb.rs",
+        "aetheria-render/src/mannequin.rs",
+        "aetheria-render/src/decal_paint.rs",
+        "aetheria-render/src/ik.rs",
+        "aetheria-render/src/auto_weight.rs",
+        "aetheria-render/src/physics.rs",
+        "aetheria-render/examples/part_spike.rs",
+        "aetheria-render/examples/p24_sheet_eval.rs",
+        "aetheria-render/examples/maksud_eval.rs",
+        "aetheria-engine/src/studio/rig_bridge/mod.rs",
+        "aetheria-engine/src/studio/character_preview.rs",
     ] {
         assert!(
             !core_dir.join(retired).exists(),
             "retired legacy engine file must not return: {retired}"
         );
     }
+    let repo_root = core_dir.parent().expect("repo root");
     assert!(
-        !core_dir.parent().expect("repo root").join("apps/src/lib/physics/tinyNedo").exists(),
+        !repo_root.join("apps/src/lib/physics/tinyNedo").exists(),
         "retired non-whitelist tinyNeDO duplicate cloth runtime must not return"
     );
-    let render_lib = std::fs::read_to_string(core_dir.join("aetheria-render/src/lib.rs")).expect("read aetheria-render lib.rs");
+    for retired_asset in [
+        "assets/parametric/street_tree.generator.json",
+        "assets/parametric/town_building.generator.json",
+    ] {
+        assert!(
+            !repo_root.join(retired_asset).exists(),
+            "retired legacy parametric generator asset must not return: {retired_asset}"
+        );
+    }
+    let bridge_src = std::fs::read_to_string(
+        core_dir.join("aetheria-engine/src/studio/unified_scene_bridge.rs"),
+    )
+    .expect("read unified_scene_bridge.rs");
     assert!(
-        render_lib.contains("motion_core::secondary_physics"),
-        "aetheria-render::lib must re-export spring helpers directly from motion-core::secondary_physics"
+        bridge_src.contains("use_demo_fixture")
+            && bridge_src.contains("validate_and_order_ir")
+            && bridge_src.contains("pick_meshes_with_jolteon_bvh")
+            && !bridge_src.contains("fn ray_triangle_intersect"),
+        "unified_scene_bridge.rs must validate ConstructionIr, disallow silent canonical humanoid fallback, and delegate picking to Jolteon BVH4"
     );
-    let render_particles = std::fs::read_to_string(core_dir.join("aetheria-render/src/particle_3d.rs")).expect("read particle_3d.rs");
+    let rig_tool_src =
+        std::fs::read_to_string(core_dir.join("aetheria-engine/src/tool/rig_studio.rs"))
+            .expect("read rig_studio.rs");
     assert!(
-        render_particles.contains("motion_core::particles"),
-        "aetheria-render::particle_3d must delegate ballistic particle kinematics to motion-core::particles"
+        rig_tool_src.contains("MISSING_CONSTRUCTION_IR") && rig_tool_src.contains("useDemoFixture"),
+        "rig_studio.rs unified_character action must require ConstructionIr unless useDemoFixture is explicitly set"
+    );
+    let unified_scene_src =
+        std::fs::read_to_string(core_dir.join("aetheria-engine/src/engine/unified_scene.rs"))
+            .expect("read unified_scene.rs");
+    assert!(
+        unified_scene_src.contains("demo_fixtures::build_canonical_humanoid_fixture"),
+        "unified_scene.rs must isolate the 17-part humanoid fixture in demo_fixtures.rs"
     );
     let render_vrm_spring = std::fs::read_to_string(core_dir.join("aetheria-render/src/vrm_spring.rs")).expect("read vrm_spring.rs");
     assert!(
         render_vrm_spring.contains("motion_core::evaluate_vrm_spring_bone_tip"),
         "aetheria-render::vrm_spring must delegate Verlet stepping to motion-core"
     );
-    let painter_src = std::fs::read_to_string(core_dir.join("aetheria-engine/src/studio/forma_texture_painter.rs")).expect("read painter");
+    let painter_src = std::fs::read_to_string(core_dir.join("aetheria-engine/src/engine/material_painter.rs")).expect("read material_painter.rs");
     assert!(
         !painter_src.contains("fn bake_part_maps_for_studio") && !painter_src.contains("classify_material_class"),
-        "legacy noun-based material fallbacks must not return in forma_texture_painter.rs"
+        "legacy noun-based material fallbacks must not return in material_painter.rs"
     );
 
     // 2. Compositional adapter delegates cleanly and produces causal skinned output
@@ -267,11 +320,11 @@ fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
 
 #[test]
 fn universal_multi_topology_construction_ir_benchmark_suite() {
-    // 1. Verify no character_spec bypass exists in universal_construction/mod.rs
+    // 1. Verify no character_spec bypass exists in engine/construction/mod.rs
     let uc_mod = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/studio/universal_construction/mod.rs"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/engine/construction/mod.rs"),
     )
-    .expect("read universal_construction/mod.rs");
+    .expect("read engine/construction/mod.rs");
     assert!(
         !uc_mod.contains("character_spec"),
         "universal_construction/mod.rs must not expose a separate character_spec path"
@@ -390,4 +443,407 @@ fn universal_multi_topology_construction_ir_benchmark_suite() {
     assert!(turret.lint_rig_hygiene().expect("turret hygiene").passed);
     let t_glb = turret.export_glb_bytes().expect("turret glb");
     assert!(LoadedGltfModel::load_from_bytes(&t_glb, "bench_turret.glb").is_ok());
+}
+
+/// §4 Full Single-Authority End-to-End Integration Proof:
+///
+///   Construction IR (custom non-fixture 3-part assembly)
+///     -> Grammar & Planner (`validate_and_order_ir` + `plan_and_build_session`)
+///     -> Sculta/Forma geometry (`PolyMesh` with UVs & normals)
+///     -> Hullyeah conditioning (`ConditioningOp::Repair`, attribute-preserving provenance)
+///     -> Rig Core / BoneDry binding & hygiene (`RigSystem`, 0 non-unit weights)
+///     -> Motion Core evaluation (`aetheria.universal-motion/v1` causally driving Rig Core pose)
+///     -> Material Core baking (`BakedMaterialMaps` on exact scene entities)
+///     -> Aetheria Render (`wgpu RigRenderer` producing measurably distinct posed frames)
+///     -> GLB Export (`LoadedGltfModel` roundtrip verifying geometry, materials, hierarchy & posed deltas)
+///
+/// Fails immediately if any stage drops upstream output or silently falls back to hardcoded fixtures.
+#[test]
+fn single_authority_e2e_construction_ir_to_export_without_legacy_fallback() {
+    let mut materials = BTreeMap::new();
+    materials.insert(
+        "anodized_slate".into(),
+        MaterialSpec {
+            color: [0.22, 0.28, 0.36],
+            metallic: 0.72,
+            roughness: 0.34,
+            alpha: 1.0,
+            double_sided: false,
+        },
+    );
+    materials.insert(
+        "copper_joint".into(),
+        MaterialSpec {
+            color: [0.80, 0.48, 0.24],
+            metallic: 0.85,
+            roughness: 0.28,
+            alpha: 1.0,
+            double_sided: false,
+        },
+    );
+    materials.insert(
+        "ceramic_head".into(),
+        MaterialSpec {
+            color: [0.92, 0.88, 0.76],
+            metallic: 0.05,
+            roughness: 0.32,
+            alpha: 1.0,
+            double_sided: false,
+        },
+    );
+
+    // 1. Custom non-fixture 3-part articulated studio lamp/automaton ConstructionIr
+    let ir = ConstructionIr {
+        object_id: "articulated_studio_lamp".into(),
+        description: "Custom 3-part articulated lamp proving full single-authority pipeline".into(),
+        unit: "m".into(),
+        overall_bounds: None,
+        reference_hints: None,
+        materials,
+        components: vec![
+            ComponentNode {
+                id: "base_pedestal".into(),
+                role: "base".into(),
+                parent: None,
+                geometry: GeometryIntent::Primitive {
+                    primitive: PrimitiveKind::Cylinder,
+                    dims: [0.36, 0.36, 0.14],
+                    segments: Some(16),
+                },
+                modifiers: vec![ModifierOp::Condition {
+                    stage: ConditioningStage::Repair {
+                        weld_eps: 1e-4,
+                        max_hole_edges: 16,
+                    },
+                }],
+                placement: SpatialRelation::Absolute {
+                    position: [0.0, 0.0, 0.07],
+                },
+                material: Some("anodized_slate".into()),
+                rig_group: Some("root".into()),
+            },
+            ComponentNode {
+                id: "lower_arm".into(),
+                role: "arm".into(),
+                parent: Some("base_pedestal".into()),
+                geometry: GeometryIntent::TaperedCapsule {
+                    r_bottom: 0.055,
+                    r_top: 0.042,
+                    length: 0.62,
+                    segments: Some(14),
+                    hemi_rings: Some(3),
+                },
+                modifiers: vec![],
+                placement: SpatialRelation::OnTopOf {
+                    target: "base_pedestal".into(),
+                    gap: -0.01,
+                    xy_offset: [0.0, 0.0],
+                },
+                material: Some("copper_joint".into()),
+                rig_group: Some("arm_joint".into()),
+            },
+            ComponentNode {
+                id: "head_lamp".into(),
+                role: "head".into(),
+                parent: Some("lower_arm".into()),
+                geometry: GeometryIntent::Primitive {
+                    primitive: PrimitiveKind::Cone { top_ratio: 0.35 },
+                    dims: [0.24, 0.24, 0.26],
+                    segments: Some(16),
+                },
+                modifiers: vec![],
+                placement: SpatialRelation::OnTopOf {
+                    target: "lower_arm".into(),
+                    gap: -0.01,
+                    xy_offset: [0.0, 0.0],
+                },
+                material: Some("ceramic_head".into()),
+                rig_group: Some("head_joint".into()),
+            },
+        ],
+        constraints: vec![],
+    };
+
+    // Stage 1: Construction IR validation & topological ordering
+    let order = validate_and_order_ir(&ir).expect("valid custom ConstructionIr");
+    assert_eq!(order.len(), 3);
+
+    // Stage 2 & 3: Planner -> Sculta/Forma geometry + explicit Rig-Lang + Material Core
+    let rig_script = r#"
+        bone("root", head=(0, 0, 0.0), tail=(0, 0, 0.14))
+        bone("arm_joint", parent="root", head=(0, 0, 0.14), tail=(0, 0, 0.74))
+        bone("head_joint", parent="arm_joint", head=(0, 0, 0.74), tail=(0, 0, 1.00))
+        bind_rigid("base_pedestal", "root")
+        bind_auto("lower_arm", bones=["root", "arm_joint"])
+        bind_rigid("head_lamp", "head_joint")
+    "#;
+    let mat_doc = r#"{
+        "version": 1,
+        "materials": {
+            "m_base": { "preset": "anisotropic_alloy", "params": { "base_color": [0.22, 0.28, 0.36] } },
+            "m_arm": { "preset": "anisotropic_alloy", "params": { "base_color": [0.80, 0.48, 0.24] } },
+            "m_head": { "preset": "matte_subsurface", "params": { "base_color": [0.92, 0.88, 0.76] } }
+        },
+        "bindings": [
+            { "select": { "part": "base_pedestal" }, "material": "m_base" },
+            { "select": { "part": "lower_arm" }, "material": "m_arm" },
+            { "select": { "part": "head_lamp" }, "material": "m_head" }
+        ]
+    }"#;
+
+    let mut scene = UnifiedScene::from_universal_scene(
+        &ir,
+        Some(rig_script),
+        Some(mat_doc),
+        None,
+        &[],
+        true,
+    )
+    .expect("from_universal_scene on custom ConstructionIr");
+
+    // Verify geometry is NOT hardcoded 17-part humanoid fixture
+    assert_eq!(scene.entities.len(), 3, "must build exact 3 custom parts, never 17-part fixture");
+    assert!(scene.entities.contains_key("base_pedestal"));
+    assert!(scene.entities.contains_key("lower_arm"));
+    assert!(scene.entities.contains_key("head_lamp"));
+    assert!(!scene.entities.contains_key("torso"));
+
+    // Stage 4: Hullyeah conditioning on Sculta mesh preserving attributes & provenance
+    let base_prov = scene.entities["base_pedestal"]
+        .conditioning_provenance
+        .as_ref()
+        .expect("planner conditioning provenance on base_pedestal");
+    assert!(base_prov.output_verts > 0);
+    assert!(base_prov.preserved_materials);
+
+    let arm_prov = scene
+        .condition_part_with_hullyeah(
+            "lower_arm",
+            ConditioningOp::Repair {
+                weld_eps: 1e-4,
+                max_hole_edges: 16,
+            },
+        )
+        .expect("Hullyeah conditioning on lower_arm");
+    assert!(arm_prov.output_verts > 0);
+    assert!(arm_prov.preserved_materials);
+
+    // Stage 5: Rig Core / BoneDry binding & hygiene on the conditioned Forma meshes
+    let hygiene = scene.lint_rig_hygiene().expect("BoneDry rig hygiene");
+    assert!(
+        hygiene.passed,
+        "rig hygiene failed (errors={}, warnings={})",
+        hygiene.error_count, hygiene.warning_count
+    );
+    assert_eq!(hygiene.bone_count, 3);
+    assert_eq!(hygiene.binding_count, 3);
+    assert_eq!(hygiene.non_unit_weight_vertices, 0);
+
+    // Stage 6: Motion Core evaluation causally drives Rig Core pose & deforms the same meshes
+    let motion_doc = serde_json::json!({
+        "schema": "aetheria.universal-motion/v1",
+        "schemaVersion": 1,
+        "fps": 30,
+        "duration": 1.0,
+        "objects": [
+            { "id": "arm_joint", "domain": "object", "kind": "prop" },
+            { "id": "head_joint", "domain": "object", "kind": "prop" }
+        ],
+        "timeline": [
+            {
+                "id": "bend_arm",
+                "targetId": "arm_joint",
+                "domain": "object",
+                "t": [0.0, 0.8],
+                "ease": "in_out_cubic",
+                "action": { "name": "rotate", "params": { "vec": [42.0, 0.0, 0.0] } }
+            },
+            {
+                "id": "nod_head",
+                "targetId": "head_joint",
+                "domain": "object",
+                "t": [0.2, 0.9],
+                "ease": "in_out_sine",
+                "action": { "name": "rotate", "params": { "vec": [-28.0, 0.0, 20.0] } }
+            }
+        ]
+    })
+    .to_string();
+    let motion_frames = scene
+        .set_motion_doc(&motion_doc, 1.0)
+        .expect("Motion Core evaluation");
+    assert!(motion_frames > 0);
+
+    let frame_t0 = scene.evaluate_at(0.0).expect("evaluate t=0");
+    let frame_t1 = scene.evaluate_at(0.8).expect("evaluate t=0.8");
+    let head_delta = max_mesh_delta(
+        &frame_t0.parts["head_lamp"].mesh_data,
+        &frame_t1.parts["head_lamp"].mesh_data,
+    );
+    let arm_delta = max_mesh_delta(
+        &frame_t0.parts["lower_arm"].mesh_data,
+        &frame_t1.parts["lower_arm"].mesh_data,
+    );
+    let base_delta = max_mesh_delta(
+        &frame_t0.parts["base_pedestal"].mesh_data,
+        &frame_t1.parts["base_pedestal"].mesh_data,
+    );
+    assert!(
+        head_delta > 0.15,
+        "Motion Core -> Rig Core must causally move head_lamp (>15cm), got {head_delta:.4}m"
+    );
+    assert!(
+        arm_delta > 0.05,
+        "Motion Core -> Rig Core must causally deform lower_arm (>5cm), got {arm_delta:.4}m"
+    );
+    assert!(
+        base_delta < 1e-4,
+        "anchored base_pedestal must remain stationary, got {base_delta:.5}m"
+    );
+
+    // Stage 6b: Jolteon BVH4 spatial ray-picking on the exact Motion/Rig-evaluated custom meshes
+    let pick_meshes_t0: Vec<(&str, &aetheria_render::mesh::MeshData)> = scene
+        .build_order
+        .iter()
+        .filter_map(|id| frame_t0.parts.get(id).map(|p| (id.as_str(), &p.mesh_data)))
+        .collect();
+    let (picked_id, picked_dist) = pick_meshes_with_jolteon_bvh(
+        &pick_meshes_t0,
+        Vec3::new(0.0, 0.40, 2.0),
+        Vec3::NEG_Z,
+    )
+    .expect("Jolteon BVH4 must hit evaluated custom mesh");
+    assert!(
+        matches!(picked_id.as_str(), "base_pedestal" | "lower_arm" | "head_lamp"),
+        "Jolteon BVH4 picked unexpected entity: {picked_id}"
+    );
+    assert!(picked_dist > 0.5 && picked_dist < 3.0);
+
+    // Stage 7: Material Core baked maps applied to the exact custom scene entities
+    assert_eq!(scene.baked_materials.len(), 3);
+    for id in ["base_pedestal", "lower_arm", "head_lamp"] {
+        let (maps, _) = scene
+            .baked_materials
+            .get(id)
+            .unwrap_or_else(|| panic!("missing baked material for {id}"));
+        assert!(!maps.albedo.pixels.is_empty(), "empty baked albedo for {id}");
+        assert!(maps.albedo.width > 0 && maps.albedo.height > 0);
+    }
+
+    // Stage 8: Aetheria Render (wgpu) + Jolteon CPU OpenPBR render measurably distinct posed frames
+    let mut renderer = RigRenderer::new().expect("headless wgpu RigRenderer");
+    let cam = Camera3D {
+        eye: Vec3::new(0.0, 0.55, 1.85),
+        target: Vec3::new(0.0, 0.45, 0.0),
+        up: Vec3::Y,
+        fov_deg: 40.0,
+        ..Camera3D::default()
+    };
+    let (_, rgba_t0) = scene
+        .render_frame_rgba(
+            &mut renderer,
+            128,
+            128,
+            &cam,
+            0.0,
+            [0.95, 0.95, 0.95, 1.0],
+            Vec3::new(0.5, 0.8, 0.6).normalize(),
+        )
+        .expect("render t=0");
+    let (_, rgba_t1) = scene
+        .render_frame_rgba(
+            &mut renderer,
+            128,
+            128,
+            &cam,
+            0.8,
+            [0.95, 0.95, 0.95, 1.0],
+            Vec3::new(0.5, 0.8, 0.6).normalize(),
+        )
+        .expect("render t=0.8");
+    assert_eq!(rgba_t0.len(), 128 * 128 * 4);
+    let diff_pixels = rgba_t0
+        .chunks_exact(4)
+        .zip(rgba_t1.chunks_exact(4))
+        .filter(|(a, b)| {
+            (a[0] as i32 - b[0] as i32).abs()
+                + (a[1] as i32 - b[1] as i32).abs()
+                + (a[2] as i32 - b[2] as i32).abs()
+                > 12
+        })
+        .count();
+    assert!(
+        diff_pixels > 50,
+        "Aetheria Render must visually reflect Motion -> Rig pose change (>50 diff pixels), got {diff_pixels}"
+    );
+
+    // Stage 8b: Jolteon CPU OpenPBR render consumes the exact evaluated scene GLB
+    let (_, jolteon_rgba, jolteon_summary) = scene
+        .render_frame_with_backend(
+            RenderBackend::JolteonCpu {
+                path_traced: false,
+                spp: 1,
+            },
+            Some(&mut renderer),
+            64,
+            64,
+            &cam,
+            0.8,
+            [0.95, 0.95, 0.95, 1.0],
+            Vec3::new(0.5, 0.8, 0.6).normalize(),
+        )
+        .expect("JolteonCpu render on custom ConstructionIr scene");
+    assert_eq!(jolteon_rgba.len(), 64 * 64 * 4);
+    assert!(
+        jolteon_summary.as_deref().is_some_and(|s| !s.is_empty()),
+        "JolteonCpu render must produce non-empty oracle summary"
+    );
+
+    // Stage 9: GLB Export preserves geometry, materials, hierarchy, and posed transforms
+    let rigged_glb = scene.export_glb_bytes().expect("rigged GLB export");
+    let loaded_rigged =
+        LoadedGltfModel::load_from_bytes(&rigged_glb, "articulated_studio_lamp.glb")
+            .expect("parse rigged GLB");
+    let rigged_prim_count: usize = loaded_rigged
+        .meshes
+        .iter()
+        .map(|m| m.primitives.len())
+        .sum();
+    assert!(
+        rigged_prim_count >= 3,
+        "exported GLB must preserve all 3 custom part primitives, got {rigged_prim_count}"
+    );
+    assert!(
+        !loaded_rigged.textures.is_empty(),
+        "exported GLB must embed Material Core baked textures"
+    );
+    assert!(
+        !loaded_rigged.skins.is_empty(),
+        "exported GLB must preserve Rig Core skin hierarchy"
+    );
+    assert!(
+        loaded_rigged.nodes.iter().any(|n| n.name == "arm_joint")
+            && loaded_rigged.nodes.iter().any(|n| n.name == "head_joint"),
+        "exported GLB must preserve skeleton hierarchy nodes"
+    );
+
+    let eval_glb_t0 = scene
+        .export_evaluated_frame_glb_bytes(0.0)
+        .expect("evaluated GLB t=0");
+    let eval_glb_t1 = scene
+        .export_evaluated_frame_glb_bytes(0.8)
+        .expect("evaluated GLB t=0.8");
+    assert_ne!(
+        eval_glb_t0, eval_glb_t1,
+        "exported evaluated GLBs at t=0.0 and t=0.8 must reflect posed vertex transforms"
+    );
+    let parsed_eval_t1 =
+        LoadedGltfModel::load_from_bytes(&eval_glb_t1, "articulated_studio_lamp_t1.glb")
+            .expect("parse evaluated GLB t=0.8");
+    let eval_prim_count: usize = parsed_eval_t1
+        .meshes
+        .iter()
+        .map(|m| m.primitives.len())
+        .sum();
+    assert_eq!(eval_prim_count, 3);
 }

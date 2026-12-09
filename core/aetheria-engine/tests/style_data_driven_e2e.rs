@@ -1,10 +1,9 @@
 //! Prompt 35 Batch C — Data-driven style routing, anti-hardcode proofs (§0b-5),
 //! 5-composition generic Forma gap audit (§6.2), and 1080p 4-angle turnarounds.
 
-use aetheria_engine::studio::character_style::resolve_style_entry;
-use aetheria_engine::studio::unified_scene::UnifiedScene;
+use aetheria_engine::engine::character_style::resolve_style_entry;
+use aetheria_engine::engine::unified_scene::UnifiedScene;
 use aetheria_render::camera::Camera3D;
-use aetheria_render::face_atlas::{rasterize_face_rgba, FaceState, FACE_TEX_SIZE};
 use aetheria_render::renderer::{RenderProfile, RigRenderer};
 use aetheria_render::world_catalog::resolve_style_pack;
 use forma_lang::{session::FormaSession, Dialect};
@@ -90,17 +89,12 @@ fn anti_hardcode_literal_guard_enforces_frozen_5_hit_baseline() {
         }
     }
 
-    // Frozen baseline allowlist from Prompt 35 §0b-5 (5 exact pre-existing hits — never widen!)
+    // Frozen baseline allowlist (all deleted legacy files removed — 1 remaining hit max!)
     let mut expected: BTreeMap<String, usize> = BTreeMap::new();
     expected.insert(
-        "core/aetheria-engine/src/studio/character_style.rs".into(),
+        "core/aetheria-engine/src/engine/character_style.rs".into(),
         1,
     );
-    expected.insert(
-        "core/aetheria-engine/src/studio/microstock/adobe_profile.rs".into(),
-        1,
-    );
-    expected.insert("core/aetheria-render/src/part_attach.rs".into(), 3);
 
     for (file, count) in &hits_by_file {
         let allowed = expected.get(file).copied().unwrap_or(0);
@@ -372,33 +366,26 @@ fn single_character_spec_with_two_data_only_styles_shifts_all_metrics_and_emits_
         "data-only proportionsOverride must shift head_to_body significantly ({htb_sb:.2} vs {htb_noir:.2})"
     );
 
-    // 4. Verify FaceLook propagated into both scenes and produces distinct face PNGs
+    // 4. Verify FaceLook propagated into Material Core anchored visage baking for both scenes
     let target_dir = root.join("target");
     let _ = std::fs::create_dir_all(&target_dir);
 
-    let face_sb_rgba = rasterize_face_rgba(&FaceState {
-        expr: "senang".into(),
-        look_style: scene_sb.face_look.clone(),
-        ..Default::default()
-    });
-    let face_noir_rgba = rasterize_face_rgba(&FaceState {
-        expr: "senang".into(),
-        look_style: scene_noir.face_look.clone(),
-        ..Default::default()
-    });
-    assert_ne!(face_sb_rgba, face_noir_rgba);
-    std::fs::write(
-        target_dir.join("storybook_face.png"),
-        aetheria_render::encode_rgba_png(FACE_TEX_SIZE, FACE_TEX_SIZE, face_sb_rgba)
-            .expect("encode sb face"),
-    )
-    .expect("write storybook_face.png");
-    std::fs::write(
-        target_dir.join("noir_ink_face.png"),
-        aetheria_render::encode_rgba_png(FACE_TEX_SIZE, FACE_TEX_SIZE, face_noir_rgba)
-            .expect("encode noir face"),
-    )
-    .expect("write noir_ink_face.png");
+    assert_ne!(
+        scene_sb.face_look, scene_noir.face_look,
+        "distinct style packs must propagate distinct FaceLook specs"
+    );
+    let (sb_head_maps, _) = scene_sb
+        .baked_materials
+        .get("head")
+        .expect("storybook_soft baked head material");
+    let (noir_head_maps, _) = scene_noir
+        .baked_materials
+        .get("head")
+        .expect("noir_ink baked head material");
+    assert_ne!(
+        sb_head_maps.albedo.pixels, noir_head_maps.albedo.pixels,
+        "Material Core anchored visage albedo must differ between storybook_soft and noir_ink"
+    );
 
     // 5. Render 1080p 4-angle turnarounds for BOTH styles & verify ink shift (warm brown vs dark green)
     let mut renderer = RigRenderer::new().expect("headless wgpu RigRenderer");

@@ -8,20 +8,20 @@ use std::path::Path;
 use aetheria_engine::provider::cloud_manager::{
     select_film_phase_pool_policy, FilmProductionPhase, ModelPoolMode,
 };
-use aetheria_engine::studio::film_continuity::{
+use aetheria_engine::film::film_continuity::{
     check_film_continuity, enforce_bible_references_for_generation,
     scaffold_film_project_from_story, ScaffoldSceneInput, ScaffoldShotInput,
 };
-use aetheria_engine::studio::film_project::schema::{
+use aetheria_engine::film::film_project::schema::{
     AudioClipSpec, AudioTrackKind, CharacterBibleEntry, FilmRenderMode, PropBibleEntry,
     TimelineTransition, TransitionKind,
 };
-use aetheria_engine::studio::film_project::{load_or_bridge_legacy_film, save_film_bundle};
-use aetheria_engine::studio::film_qc::{evaluate_film_qc, RenderedShotVisualSample};
-use aetheria_engine::studio::film_timeline_ops::{
+use aetheria_engine::film::film_project::{load_or_bridge_legacy_film, save_film_bundle};
+use aetheria_engine::film::film_qc::{evaluate_film_qc, RenderedShotVisualSample};
+use aetheria_engine::film::film_timeline_ops::{
     reorder_shot, set_transition, trim_shot, FilmTimelineHistory,
 };
-use aetheria_engine::studio::render_cache::{plan_partial_film_render, write_shot_cache_artifact};
+use aetheria_engine::film::render_cache::{plan_partial_film_render, write_shot_cache_artifact};
 
 fn write_clean_wav(path: &Path, amp: f64, sr: u32, dur_sec: f64) {
     if let Some(p) = path.parent() {

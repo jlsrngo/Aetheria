@@ -13,8 +13,8 @@
 //!   3. Hard-surface mechanical assembly (Gear, UnionAll, BooleanCombine, Pivot, FlatNormals/SmoothNormals,
 //!      Hullyeah Repair preserving sharp edges, dual-backend render).
 
-use aetheria_engine::studio::unified_scene::{RenderBackend, UnifiedScene};
-use aetheria_engine::studio::universal_construction::{
+use aetheria_engine::engine::unified_scene::{RenderBackend, UnifiedScene};
+use aetheria_engine::engine::universal_construction::{
     BooleanOpKind, ComponentNode, ConditioningStage, ConstructionIr, GeometryIntent,
     LoftSectionSpec, MaterialSpec, ModifierOp, PrimitiveKind, SculptBrushKind, SpatialRelation,
 };

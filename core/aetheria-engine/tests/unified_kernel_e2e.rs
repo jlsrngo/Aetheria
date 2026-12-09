@@ -5,8 +5,8 @@
 //!   -> UnifiedScene -> RigSystem (DQS/rigid binding) -> SimulationWorld (Motion + KinematicChain)
 //!   -> MaterialSystem (3D PBR/toon texture baking) -> RigRenderer (real GPU wgpu render) & GLB export.
 
-use aetheria_engine::studio::unified_scene::UnifiedScene;
-use aetheria_engine::studio::universal_construction::{
+use aetheria_engine::engine::unified_scene::UnifiedScene;
+use aetheria_engine::engine::universal_construction::{
     BooleanOpKind, ComponentNode, ConstructionIr, GeometryIntent, ImageReferenceHints,
     MaterialSpec, PrimitiveKind, SemanticConstraint, SpatialRelation,
 };

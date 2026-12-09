@@ -18,7 +18,7 @@ Intent (User / AI / Construction Planner)
               └─> Hullyeah (conditioning: repair, remesh, quadrify, fairing)
                     └─> Material Core / TextureCraft (UV unwrap, raytraced AO/maps, anchored decals, PBR/toon)
                           └─> Rig Core / BoneDry (arbitrary skeleton, GVB skinning, IK, hygiene lint)
-                                └─> Motion Core / JoltPhysics / XPBD (+ tinyNeDO WebGPU cloth)
+                                └─> Motion Core / JoltPhysics / XPBD
                                       └─> UnifiedScene (single runtime authority)
                                             └─> Render (AetheriaWgpu NprV2/V3 & JolteonCpu)
 ```
@@ -54,8 +54,8 @@ Saat ini ada tiga jalur konstruksi/render karakter yang tumpang tindih di codeba
 | 4 | **TextureCraft** (`cdc6386`) | `core/material-core`, `core/aetheria-engine/src/studio/forma_texture_painter.rs`, `unified_scene.rs:1757` | **Terhubung — OPT-IN (Pasif)** | `bake_part_with_material_system()` + `bake_mesh_maps()` (raytraced AO, thickness, bent normal) sudah terhubung ke `UnifiedScene::bake_materials()`, tetapi **tidak dipanggil otomatis** setelah `set_material_doc()`, dan `self.face_look` (`unified_scene.rs:452`) tidak pernah dibaca baker maupun renderer. |
 | 5 | **BoneDry** (`2824f3b`) | `core/bonedry-{core,bind,lint,solve}`, `core/rig-core/src/bonedry_bridge.rs` | **Terhubung Penuh** | Analytic 2-bone IK, cone-limited FABRIK, polyhedral inertia, GVB, dan `scene.lint_rig_hygiene()` (`unified_scene.rs:1683`) aktif end-to-end. |
 | 6 | **JoltPhysics + XPBD** (`33df8bc`) | `core/motion-core/src/{jolt_physics,xpbd_softbody}.rs`, `unified_scene.rs:1305-1476` | **Terhubung Penuh** | Ground physics, `enable_jolt_ragdoll()`, dan `attach_cloth_entity()` aktif di `UnifiedScene` dan HTTP bridge. |
-| 7 | **Jolteon** (`b8679b9`) | `core/jolteon-{ir,cpu,bvh}`, `core/aetheria-render/src/jolteon_bridge.rs`, `unified_scene.rs:2122` | **Terhubung sebagai Backend Render** | `RenderBackend::JolteonCpu` (offline CPU path-trace/OpenPBR + visual oracle) aktif sejajar dengan `AetheriaWgpu` (`NprV2`/`NprV3`). |
-| 8 | **tinyNeDO** (`2299e4c`) | `apps/src/lib/physics/tinyNedo/`, `tinyNedoAdapter.ts`, `unifiedSceneClient.ts` | **Terhubung (Opsional WebGPU Cloth)** | Dipakai client browser untuk simulasi kain WebGPU dengan fallback deterministik ke XPBD CPU. |
+| 7 | **Jolteon** (`138fa41`) | `core/jolteon-{ir,cpu,bvh}`, `core/aetheria-render/src/jolteon_bridge.rs`, `unified_scene.rs` | **Terhubung sebagai Backend Render** | `RenderBackend::JolteonCpu` (offline CPU path-trace/OpenPBR + visual oracle) aktif sejajar dengan `AetheriaWgpu` (`NprV2`/`NprV3`). |
+| 8 | **tinyNeDO** *(Dipensiunkan)* | *(Dihapus — non-whitelist)* | **Dihapus (Single-Authority Cloth)** | Dihapus dari `apps/src/lib/physics/tinyNedo/`; simulasi kain sepenuhnya berada pada satu otoritas `motion-core::xpbd_softbody`. |
 
 ---
 

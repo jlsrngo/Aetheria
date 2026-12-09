@@ -1,6 +1,19 @@
 # Universal Geometry Construction Engine — Phase A Repository Audit
 
-**Audit Baseline:** `HEAD 32af0f8` (`main`)
+> [!NOTE]
+> **Historical Audit Document (Archived Snapshot — Baseline `32af0f8`).**  
+> All 6 architectural gaps identified below have been resolved in subsequent commits on `main`. For current runtime ownership and single-authority status, see [`docs/RUNTIME-AUTHORITY.md`](RUNTIME-AUTHORITY.md) and [`docs/ARCHITECTURE.md`](ARCHITECTURE.md).
+>
+> | Historical Gap (`32af0f8`) | Current Resolution (`HEAD`) |
+> |---|---|
+> | 1. Missing Universal Construction Layer | **Resolved:** `core/aetheria-engine/src/studio/universal_construction/{ir,grammar,planner,mod}.rs` |
+> | 2. Hardcoded `parametric/domains.rs` generator | **Resolved:** Deleted in `d7da579` along with `parametric/{generator,grammar,qa_loop,scene_desc,style_desc,cache}.rs` and `assets/parametric/*.generator.json` |
+> | 3. Native vs WASM `KernelProfile` divergence | **Resolved:** Unified `KernelProfile::Enhanced` across `FormaSession`, `forma-wasm`, and `compositional_kernel` |
+> | 4. Multi-profile sweep & `GeometryQualityReport` | **Resolved:** Implemented in `core/forma-core/src/enhanced/{sweep,quality}.rs` |
+> | 5. Local geometry builders (`unified_anime_base.rs`, `character_*.rs`, `mesh_modifiers.rs`) | **Resolved:** `unified_anime_base.rs` (`d7da579`) and `character*.rs` (`d8d84d0`) deleted; `mesh.rs` & `mesh_modifiers.rs` delegate 100% to `forma_core` |
+> | 6. Anime quality benchmark false negative | **Resolved:** Replaced with `universal_pipeline_e2e.rs` and `runtime_authority_and_character_benchmark_e2e.rs` |
+
+**Audit Baseline:** `HEAD 32af0f8` (`main` — Historical)
 **Scope:** Full verification of Forma geometry kernel (`core/forma-core`, `core/forma-lang`, `core/forma-wasm`), Aetheria orchestration & tools (`core/aetheria-engine`), and GPU/procedural render integration (`core/aetheria-render`, `apps/src/lib/forma/`).
 
 ---

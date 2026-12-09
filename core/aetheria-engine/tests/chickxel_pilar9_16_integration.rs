@@ -12,8 +12,8 @@ use aetheria_engine::session::agent_turn::project_context::{
     ContextQuery,
 };
 use aetheria_engine::session::agent_turn::transaction::AiTurnTransaction;
-use aetheria_engine::studio::ai_benchmark::{load_scenarios_from_dir, run_suite};
-use aetheria_engine::studio::visual_eval::{
+use aetheria_engine::film::ai_benchmark::{load_scenarios_from_dir, run_suite};
+use aetheria_engine::film::visual_eval::{
     evaluate_preview_payload, plan_correction, CorrectionPolicy, EvalVerdict,
 };
 use aetheria_engine::tool::capability::{capability_catalog, select_skills, validate_tool_call};
