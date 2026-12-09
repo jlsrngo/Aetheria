@@ -107,9 +107,6 @@ pub async fn init_engine_and_bind(
     // 3. Start background Telegram bot polling & active folder ingestion watcher
     messaging::start_telegram_worker();
     session::watcher::start_folder_watcher_daemon();
-    // [AKAN DIKEMBANGKAN] Daemon sosial media & auto-posting di-skip dari build default (`--features social`)
-    #[cfg(feature = "social")]
-    studio::start_scheduler_daemon();
 
     // 4. Credentials were initialized at step 0; bind TCP listener next
     let bind_addr = format!("{}:{}", hostname, port);

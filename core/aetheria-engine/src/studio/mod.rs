@@ -6,9 +6,8 @@
 //! - `renderer`: Video render job background execution and stdout streaming.
 //! - `assets` & `media_stream`: Static files scanner, CRUD, media vault, and HTTP 206 video streamer.
 //! - `gpu`: Hardware accelerator detection (NVENC / AMF / QSV) and telemetry.
-//! - `subtitles`: TikTok viral subtitle and caption chunking.
-//! - `scheduler`: Social media auto-posting queue and background daemon.
-//! - `presets` & `video_reference`: Voicebox preset studio and video reference extractor.
+//! - `subtitles`: Viral subtitle and caption chunking.
+//! - `presets`: Voicebox preset studio.
 //! - `motion`, `motion_linter` & `film_inspector`: HTML motion film routes, determinism linter, and project inspector.
 //! - `film_static_server`, `ffmpeg_pipeline`, `cdp_ws` & `html_renderer`: Pure-Rust headless browser CDP + FFmpeg renderer.
 
@@ -52,11 +51,6 @@ pub mod render_cache;
 pub mod renderer;
 pub mod rig_bridge;
 pub mod scene_plan;
-// [AKAN DIKEMBANGKAN] Modul sosial media & scheduler di-skip dari build default (`--features social`)
-#[cfg(feature = "social")]
-pub mod scheduler;
-#[cfg(feature = "social")]
-pub mod social_publisher;
 pub mod stage_extractor;
 pub mod styles;
 pub mod subtitles;
@@ -68,18 +62,14 @@ pub mod universal_interpreter;
 pub mod visual_eval;
 pub mod visual_hash;
 
-#[cfg(feature = "social")]
-use axum::routing::delete;
 use axum::{
     routing::{get, post},
     Router,
 };
 
 pub use compositions::default_presets;
-#[cfg(feature = "social")]
-pub use scheduler::start_scheduler_daemon;
 pub use types::{
-    CompositionPreset, GpuTelemetry, NexusStaticFile, RenderJob, ScheduledPost, SubtitleCue,
+    CompositionPreset, GpuTelemetry, NexusStaticFile, RenderJob, SubtitleCue,
 };
 
 pub fn router() -> Router {
@@ -320,47 +310,6 @@ pub fn router() -> Router {
         .route(
             "/api/studio/kernels/evaluate",
             post(compositional_kernel::handle_evaluate_compositional_scene),
-        );
-
-    // [AKAN DIKEMBANGKAN] Rute sosial media & scheduler di-skip dari build default (`--features social`)
-    #[cfg(feature = "social")]
-    let router = router
-        .route(
-            "/api/studio/schedule-post",
-            post(scheduler::handle_schedule_post),
-        )
-        .route(
-            "/api/studio/schedule-list",
-            post(scheduler::handle_schedule_list).get(scheduler::handle_schedule_list),
-        )
-        .route(
-            "/api/studio/schedule-cancel",
-            post(scheduler::handle_schedule_cancel),
-        )
-        .route(
-            "/api/studio/schedule-publish-now",
-            post(social_publisher::handle_schedule_publish_now),
-        )
-        .route(
-            "/api/studio/social/accounts",
-            get(crate::cred_store::social_vault::handle_social_accounts_list)
-                .post(crate::cred_store::social_vault::handle_social_account_connect),
-        )
-        .route(
-            "/api/studio/social/accounts/:provider",
-            delete(crate::cred_store::social_vault::handle_social_account_revoke),
-        )
-        .route(
-            "/api/studio/social/accounts/:provider/refresh",
-            post(crate::cred_store::social_vault::handle_social_account_refresh),
-        )
-        .route(
-            "/api/studio/social/analytics-sync",
-            post(social_publisher::handle_social_analytics_sync),
-        )
-        .route(
-            "/api/studio/social/assist-copy",
-            post(social_publisher::handle_social_assist_copy),
         );
 
     router

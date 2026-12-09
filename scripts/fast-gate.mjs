@@ -47,7 +47,6 @@ const changedMode = args.includes("--changed");
 const allowDirty = args.includes("--allow-dirty");
 const skipBuild = args.includes("--no-build") || args.includes("--quick");
 const dryRun = args.includes("--dry-run");
-const withSocial = args.includes("--with-social") || process.env.AETHERIA_SOCIAL_E2E === "1";
 const baseArg = (() => {
   const eq = args.find((a) => a.startsWith("--base="));
   if (eq) return eq.slice("--base=".length);
@@ -154,7 +153,6 @@ function buildFullPlan() {
     viteBuild: true,
     typecheck: true,
     vitest: true,
-    socialE2e: withSocial,
     visualRegression: true,
     skipMotionInVisual: true,
     e2eSpecs: [],
@@ -164,7 +162,6 @@ function buildFullPlan() {
 }
 
 async function runPlan(plan) {
-  const socialScript = path.join(SCRIPTS_DIR, "test-social-scheduler-e2e.mjs");
   const visualScript = path.join(SCRIPTS_DIR, "run-visual-regression.mjs");
 
   const runRustUnitLane = async () => {
@@ -217,14 +214,14 @@ async function runPlan(plan) {
     await Promise.all(fase1);
   }
 
-  // Fase 2: Vite build || Typecheck || Vitest || Script checks || (build:engine -> Social E2E || Visual Regression)
+  // Fase 2: Vite build || Typecheck || Vitest || Script checks || (build:engine -> Visual Regression)
   const hasFase2 =
     plan.viteBuild ||
     plan.typecheck ||
     plan.vitest ||
     (!needsRustUnit && plan.nodeTestSpecs.length > 0) ||
     plan.scriptSyntaxChecks.length > 0 ||
-    (rustUnitOk && (plan.buildEngine || plan.socialE2e || plan.visualRegression));
+    (rustUnitOk && (plan.buildEngine || plan.visualRegression));
 
   if (hasFase2) {
     console.log("\n=== Fase 2: Frontend & Runtime E2E ===");
@@ -270,40 +267,21 @@ async function runPlan(plan) {
       );
     }
 
-    if (rustUnitOk && (plan.buildEngine || plan.socialE2e || plan.visualRegression)) {
+    if (rustUnitOk && (plan.buildEngine || plan.visualRegression)) {
       fase2.push(
         (async () => {
-          const runSocialE2e = plan.socialE2e && withSocial;
-          if (plan.socialE2e && !withSocial) {
-            console.log(
-              "[fast-gate] Melewati social-e2e (fitur `social` nonaktif pada build default; gunakan --with-social untuk menguji rute sosial).",
-            );
-          }
           if (plan.buildEngine) {
             const buildArgs = ["build", "-p", "aetheria-engine", "--bin", "aetheria-engine"];
-            if (runSocialE2e) buildArgs.push("--features", "social");
             const built = await run("cargo", buildArgs, { label: "build-engine" }).then(record);
             if (built.code !== 0) return;
           }
 
-          const runtimeTasks = [];
-          if (runSocialE2e) {
-            runtimeTasks.push(
-              (async () => {
-                await run(process.execPath, [socialScript], { label: "social-e2e-1" }).then(record);
-                await run(process.execPath, [socialScript], { label: "social-e2e-2" }).then(record);
-              })(),
-            );
-          }
           if (plan.visualRegression) {
-            runtimeTasks.push(
-              run(process.execPath, [visualScript], {
-                label: "visual-regression",
-                env: { AETHERIA_VISUAL_SKIP_MOTION: plan.skipMotionInVisual ? "1" : "0" },
-              }).then(record),
-            );
+            await run(process.execPath, [visualScript], {
+              label: "visual-regression",
+              env: { AETHERIA_VISUAL_SKIP_MOTION: plan.skipMotionInVisual ? "1" : "0" },
+            }).then(record);
           }
-          await Promise.all(runtimeTasks);
         })(),
       );
     }

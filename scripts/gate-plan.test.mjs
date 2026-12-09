@@ -60,7 +60,6 @@ test("engine studio edits test engine, check desktop, build binary, and run visu
   assert.deepEqual(plan.checkCrates, ["aetheria-desktop"]);
   assert.equal(plan.buildEngine, true);
   assert.equal(plan.visualRegression, true);
-  assert.equal(plan.socialE2e, false);
   assert.equal(plan.viteBuild, false);
 });
 

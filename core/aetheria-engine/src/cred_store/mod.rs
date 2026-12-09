@@ -15,7 +15,6 @@ pub mod harvest;
 pub mod oauth;
 pub mod quota;
 pub mod refresh;
-pub mod social_vault;
 pub mod store;
 pub mod types;
 pub mod vault_helpers;

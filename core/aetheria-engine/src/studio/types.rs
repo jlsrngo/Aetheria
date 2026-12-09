@@ -18,9 +18,6 @@ pub fn default_wpm() -> u32 {
 pub fn default_words_per_chunk() -> usize {
     3
 }
-pub fn default_platform() -> String {
-    "tiktok".to_string()
-}
 
 pub fn format_file_size(bytes: u64) -> String {
     if bytes >= 1024 * 1024 * 1024 {
@@ -169,42 +166,4 @@ pub struct GenerateSubtitlesPayload {
 pub struct FormatCaptionsPayload {
     pub cues: Vec<SubtitleCue>,
     pub style: Option<String>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct ScheduledPost {
-    pub id: String,
-    pub title: String,
-    pub video_path: String,
-    pub caption: String,
-    pub tags: Vec<String>,
-    pub platform: String,
-    pub scheduled_time: u64,
-    pub status: String,
-    pub error: Option<String>,
-    pub created_at: u64,
-    #[serde(default)]
-    pub retry_count: u32,
-    #[serde(default)]
-    pub next_retry_at: Option<u64>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SchedulePostPayload {
-    pub title: String,
-    pub video_path: String,
-    pub caption: String,
-    #[serde(default)]
-    pub tags: Vec<String>,
-    #[serde(default = "default_platform")]
-    pub platform: String,
-    pub scheduled_time: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CancelPostPayload {
-    pub id: String,
 }

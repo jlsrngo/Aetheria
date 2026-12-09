@@ -2,9 +2,6 @@ import { memo, useCallback } from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 import {
   Video,
-  Film,
-  Calendar,
-  BarChart3,
   Settings,
   Folder,
   Wifi,
@@ -32,9 +29,6 @@ export const AppFooter = memo(function AppFooter({
 
   const navItems = [
     { label: "Studio", path: "/", icon: Video, neoColor: "bg-[#CCFF00]", neoInactive: "bg-[#F0FDF4]", neoHover: "hover:bg-[#CCFF00]" },
-    { label: "Stock", path: "/stock", icon: Film, neoColor: "bg-[#FF9F43]", neoInactive: "bg-[#FFF7ED]", neoHover: "hover:bg-[#FF9F43]" },
-    { label: "Schedule", path: "/schedule", icon: Calendar, neoColor: "bg-[#B388FF]", neoInactive: "bg-[#FAF5FF]", neoHover: "hover:bg-[#B388FF]" },
-    { label: "Analytics", path: "/analytics", icon: BarChart3, neoColor: "bg-[#A3E635]", neoInactive: "bg-[#F7FEE7]", neoHover: "hover:bg-[#A3E635]" },
     { label: t("navSettings", "Settings"), path: "/settings", icon: Settings, neoColor: "bg-[#FFD166]", neoInactive: "bg-[#FEFCE8]", neoHover: "hover:bg-[#FFD166]" },
   ];
 

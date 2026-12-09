@@ -76,7 +76,6 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
     viteBuild: false,
     typecheck: false,
     vitest: false,
-    socialE2e: false,
     visualRegression: false,
     skipMotionInVisual: false,
     e2eSpecs: [],
@@ -97,7 +96,6 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
 
   let hasAppsCode = false;
   let hasSkillsChange = false;
-  let hasRustEngineRuntimeSubpath = false;
   let hasRustEngineVisualSubpath = false;
   let hasRustEngineGeneric = false;
 
@@ -117,7 +115,6 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
       plan.viteBuild = !skipBuild;
       plan.typecheck = true;
       plan.vitest = true;
-      plan.socialE2e = !skipBuild;
       plan.visualRegression = !skipBuild;
       plan.skipMotionInVisual = true;
       plan.nodeTestSpecs = ["scripts/gate-plan.test.mjs"];
@@ -160,9 +157,6 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
       checkCrates.add("aetheria-desktop");
       plan.buildEngine = !skipBuild;
 
-      if (/(?:^|\/)(?:cred_store|social|server|routes|http_guard|desktop|main\.rs|lib\.rs)/.test(lower)) {
-        hasRustEngineRuntimeSubpath = true;
-      }
       if (/(?:^|\/)(?:studio|tool|paths\.rs|lib\.rs|rig)/.test(lower)) {
         hasRustEngineVisualSubpath = true;
       }
@@ -196,10 +190,7 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
     }
 
     if (lower.startsWith("scripts/")) {
-      if (lower === "scripts/test-social-scheduler-e2e.mjs") {
-        plan.socialE2e = true;
-        if (!engineBinaryExists && !skipBuild) plan.buildEngine = true;
-      } else if (lower === "scripts/run-visual-regression.mjs") {
+      if (lower === "scripts/run-visual-regression.mjs") {
         plan.visualRegression = true;
         if (!engineBinaryExists && !skipBuild) plan.buildEngine = true;
       } else if (lower.endsWith(".test.mjs")) {
@@ -217,7 +208,6 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
   }
 
   if (hasRustEngineGeneric && !skipBuild) {
-    plan.socialE2e = hasRustEngineRuntimeSubpath;
     plan.visualRegression = hasRustEngineVisualSubpath;
   }
 
@@ -239,7 +229,6 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
     plan.viteBuild ||
     plan.typecheck ||
     plan.vitest ||
-    plan.socialE2e ||
     plan.visualRegression ||
     plan.e2eSpecs.length > 0 ||
     plan.scriptSyntaxChecks.length > 0 ||
@@ -265,7 +254,6 @@ export function describePlanSteps(plan) {
   if (plan.vitest) steps.push("vitest");
   if (plan.viteBuild) steps.push("vite-build");
   if (plan.buildEngine) steps.push("build-engine");
-  if (plan.socialE2e) steps.push("social-e2e");
   if (plan.visualRegression) steps.push("visual-regression");
   if (plan.e2eSpecs.length > 0) steps.push(`playwright(${plan.e2eSpecs.map((s) => path.basename(s)).join(",")})`);
   if (plan.nodeTestSpecs.length > 0) steps.push(`node-test(${plan.nodeTestSpecs.map((s) => path.basename(s)).join(",")})`);

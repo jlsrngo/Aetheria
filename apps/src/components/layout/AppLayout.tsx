@@ -13,15 +13,6 @@ const UnifiedWorkstationPage = lazy(() =>
   }))
 );
 
-const StockVaultPage = lazy(() =>
-  import("../../pages/StockVaultPage").then((m) => ({ default: m.StockVaultPage }))
-);
-const SchedulePage = lazy(() =>
-  import("../../pages/SchedulePage").then((m) => ({ default: m.SchedulePage }))
-);
-const AnalyticsPage = lazy(() =>
-  import("../../pages/AnalyticsPage").then((m) => ({ default: m.AnalyticsPage }))
-);
 const SettingsPage = lazy(() =>
   import("../../pages/SettingsPage").then((m) => ({ default: m.SettingsPage }))
 );
@@ -89,21 +80,6 @@ export function AppLayout() {
           onReset={() => setRouteResetKey((k) => k + 1)}
         >
           <Suspense fallback={<div className="w-full h-full flex-1 bg-[var(--bg-app)]" />}>
-            {location.pathname === "/stock" && (
-            <div className="w-full h-full flex flex-col flex-1">
-              <StockVaultPage />
-            </div>
-          )}
-          {location.pathname === "/schedule" && (
-            <div className="w-full h-full flex flex-col flex-1">
-              <SchedulePage />
-            </div>
-          )}
-          {location.pathname === "/analytics" && (
-            <div className="w-full h-full flex flex-col flex-1">
-              <AnalyticsPage />
-            </div>
-          )}
             {location.pathname === "/settings" && (
               <div className="w-full h-full flex flex-col flex-1">
                 <SettingsPage />

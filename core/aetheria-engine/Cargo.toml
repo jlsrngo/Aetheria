@@ -13,12 +13,6 @@ path = "src/lib.rs"
 name = "aetheria-engine"
 path = "src/main.rs"
 
-[features]
-default = []
-# [AKAN DIKEMBANGKAN] Fitur sosial media (social_publisher + scheduler daemon)
-# Di-skip dari build default agar fokus ke 9 tahap studio animasi 3D; aktifkan dengan `--features social`.
-social = []
-
 [dependencies]
 forma-core = { path = "../forma-core" }
 forma-lang = { path = "../forma-lang" }
