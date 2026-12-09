@@ -252,14 +252,7 @@ fn classify_tool_meta(
     bool,
 ) {
     match name {
-        "get_project_context"
-        | "get_reference"
-        | "get_style_rules"
-        | "visual_search"
-        | "search_references"
-        | "read_filmstrip"
-        | "inspect_ref_frame"
-        | "sample_ref_region" => (
+        "get_project_context" => (
             ToolDomain::Context,
             vec![Permission::ReadProjectAsset],
             vec![],
@@ -283,32 +276,13 @@ fn classify_tool_meta(
             true,
             true,
         ),
-        "film_scaffold" | "produce_video" => (
-            ToolDomain::Scene,
-            vec![Permission::ModifySceneAnimationCamera],
-            vec![Precondition::ActiveProjectOpen],
-            vec![SideEffect::WritesWorkspaceFiles],
-            true,
-            true,
-        ),
-        "universal_motion" | "physics_intent" => (
+        "universal_motion" => (
             ToolDomain::MotionGraphics,
             vec![Permission::ModifySceneAnimationCamera],
             vec![],
             vec![SideEffect::WritesWorkspaceFiles],
             true,
             true,
-        ),
-        "mesh_process" => (
-            ToolDomain::Scene,
-            vec![Permission::ModifySceneAnimationCamera],
-            vec![Precondition::ActiveProjectOpen],
-            vec![
-                SideEffect::WritesWorkspaceFiles,
-                SideEffect::GeneratesAssets,
-            ],
-            false,
-            false,
         ),
         "rig_studio" => (
             ToolDomain::Rig,
@@ -332,11 +306,7 @@ fn classify_tool_meta(
             false,
             true,
         ),
-        "generate_image"
-        | "image_to_3d"
-        | "add_reference"
-        | "set_reference_info"
-        | "extract_video_reference" => (
+        "generate_image" => (
             ToolDomain::Reference,
             vec![Permission::ModifySceneAnimationCamera],
             vec![Precondition::ActiveProjectOpen],
@@ -345,14 +315,6 @@ fn classify_tool_meta(
                 SideEffect::WritesWorkspaceFiles,
             ],
             true,
-            true,
-        ),
-        "capture_film_preview" => (
-            ToolDomain::Camera,
-            vec![Permission::ReadProjectAsset],
-            vec![Precondition::ActiveProjectOpen],
-            vec![SideEffect::GeneratesAssets],
-            false,
             true,
         ),
         "render_video" => (
@@ -957,14 +919,14 @@ pub fn builtin_skill_manifests() -> Vec<SkillManifest> {
             requires_context: vec!["scenes".to_string(), "assets".to_string()],
             tools: vec!["universal_motion".to_string(), "rig_studio".to_string()],
             constraints: vec![
-                "Avoid overlapping opaque post overlays hiding dialogue text.".to_string(),
-                "For Image-to-Motion, keep the actual uploaded source image from /img/... instead of redrawing a generic silhouette; anchor feet at bottom and keep moving regions separated on a clean backdrop plate.".to_string(),
+                "Keep all material graphs and NPR/PBR shading data-driven via Material Core & StylePacks.".to_string(),
+                "Never duplicate geometry or shading logic outside Sculta/Forma, Material Core, and aetheria-render.".to_string(),
             ],
             planning_guidelines: vec![
-                "Verify effect timing within active scene interval.".to_string(),
-                "For uploaded/workspace images (`img/*`), inspect visually with `read` first, load via `AM.loadImage('/img/...')` + `AM.whenImagesReady()`, separate subject/backdrop via `AM.extractSubjectMatte(img)`, animate hair/cloth/props with `AM.drawWindPuppet(ctx, matte, t, rect, opts)` + `AM.drawWindParticles(...)` (or quantize via `AM.pixelateCanvas` for pixel-art conversion), and match project aspect ratio cleanly.".to_string(),
+                "Verify effect timing and XPBD/spring secondary dynamics within the active 3D scene interval via `universal_motion`.".to_string(),
+                "Inspect available StylePacks and Material IR capabilities with `rig_studio(action: \"describe\", topic: \"styles\"|\"material\")` before rendering preview frames.".to_string(),
             ],
-            output_contract: "Composable effect timeline or deterministic animated Image-to-Motion scene verified via `capture_film_preview`".to_string(),
+            output_contract: "Deterministic 3D Material IR / StylePack lookdev and Motion Core timeline verified via `rig_studio` and `universal_motion`".to_string(),
             validation_rules: vec!["Zero NaN/negative durations and distinct animated frames across timestamps.".to_string()],
             failure_conditions: vec!["Invalid effect descriptor or static identical frames".to_string()],
             version: 1,

@@ -151,7 +151,7 @@ export function VideoPresetPanel({
 
     const customNote =
       tuningInstruction.trim() ||
-      "Buat / tuning video HTML Motion Engine mengikuti referensi ini dengan kemiripan layout, palet warna, ritme cut, dan tipografi di atas 90%, lalu verifikasi dengan capture_film_preview(compareToReference: true) hingga skor visual konvergen.";
+      "Bangun dan tuning animasi 3D menggunakan pipeline native 6-engine Aetheria (Sculta/Forma -> Hullyeah -> BoneDry/Rig Core -> Motion Core -> Material Core -> aetheria-render) mengikuti referensi ini secara akurat, lalu evaluasi dan iterasi hasil render preview sebelum ekspor MP4.";
 
     const measuredLine = extractedStyleSummary ? `\n- Ringkasan Ekstraksi: ${extractedStyleSummary}` : "";
 

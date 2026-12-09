@@ -134,16 +134,6 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                     | "codemode"
                     | "question"
                     | "task"
-                    | "extract_video_reference"
-                    | "read_filmstrip"
-                    | "inspect_ref_frame"
-                    | "sample_ref_region"
-                    | "visual_search"
-                    | "search_references"
-                    | "add_reference"
-                    | "get_reference"
-                    | "set_reference_info"
-                    | "get_style_rules"
                     | "websearch"
                     | "webfetch"
             ) || (include_render && name == "render_video")
@@ -159,18 +149,9 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "grep"
                 | "bash"
                 | "codemode"
-                | "extract_video_reference"
-                | "read_filmstrip"
-                | "inspect_ref_frame"
-                | "sample_ref_region"
-                | "visual_search"
-                | "search_references"
                 | "rig_studio"
-                | "mesh_process"
                 | "universal_motion"
-                | "physics_intent"
                 | "generate_image"
-                | "image_to_3d"
         ),
         "qa-verifier" => matches!(
             name,
@@ -180,14 +161,9 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "grep"
                 | "bash"
                 | "codemode"
+                | "lsp"
                 | "rig_studio"
-                | "mesh_process"
                 | "universal_motion"
-                | "physics_intent"
-                | "read_filmstrip"
-                | "inspect_ref_frame"
-                | "sample_ref_region"
-                | "search_references"
                 | "edit"
                 | "write"
                 | "apply_patch"
@@ -361,17 +337,10 @@ fn history_used_any_tool(history: &[Value], tool_names: &[&str]) -> bool {
 
 fn history_used_video_tools(history: &[Value]) -> bool {
     const STUDIO_TOOLS: &[&str] = &[
-        "film_scaffold",
         "film_audio",
-        "capture_film_preview",
         "render_video",
-        "extract_video_reference",
-        "produce_video",
         "rig_studio",
-        "image_to_3d",
-        "mesh_process",
         "universal_motion",
-        "physics_intent",
     ];
     history_used_any_tool(history, STUDIO_TOOLS)
 }
@@ -748,6 +717,7 @@ mod tests {
                 "get_project_context",
                 "glob",
                 "grep",
+                "lsp",
                 "read",
                 "rig_studio",
                 "universal_motion",

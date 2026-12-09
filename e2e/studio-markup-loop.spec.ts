@@ -5,35 +5,9 @@ import { expect, test, type Page } from "@playwright/test";
 import { startLiveStack, type LiveStack } from "./live-stack.mjs";
 
 function writeSampleStudioFilm(dir: string) {
-  fs.mkdirSync(path.join(dir, "script"), { recursive: true });
   fs.writeFileSync(
-    path.join(dir, "script", "scene1.js"),
-    `(function(){ AM.registerScene("scene1", { render: function(ctx) { ctx.fillStyle = "#1e293b"; ctx.fillRect(0,0,1080,1920); ctx.fillStyle = "#f97316"; ctx.fillRect(240,700,600,320); } }); })();\n`,
-  );
-  fs.writeFileSync(
-    path.join(dir, "index.html"),
-    `<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8"><title>Markup Test Film</title></head>
-<body>
-<canvas id="stage" width="1080" height="1920"></canvas>
-<script src="/script/aetheria-motion.js"></script>
-<script src="/script/scene1.js"></script>
-<script>
-window.__filmMeta = { title: "Markup Test Film", width: 1080, height: 1920, fps: 30, duration: 5, scenes: [{ id: "scene1", duration: 5 }] };
-window.renderAt = function(t) {
-  var c = document.getElementById("stage");
-  var ctx = c.getContext("2d");
-  ctx.fillStyle = "#1e293b";
-  ctx.fillRect(0, 0, 1080, 1920);
-  ctx.fillStyle = "#f97316";
-  ctx.fillRect(240, 700 + Math.sin(t) * 60, 600, 320);
-};
-window.renderAt(0);
-window.__ready = true;
-</script>
-</body>
-</html>`,
+    path.join(dir, "scene.json"),
+    JSON.stringify({ title: "Markup Test Film", width: 1080, height: 1920, fps: 30, duration: 5, scenes: [{ id: "scene1", duration: 5 }] }, null, 2),
   );
 }
 

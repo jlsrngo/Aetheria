@@ -57,9 +57,10 @@ pub fn format_tool_result_for_model(tool_name: &str, result: &Value) -> String {
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty());
 
-    if tool_name == "capture_film_preview"
+    if tool_name == "rig_studio"
         && (obj.contains_key("captured")
             || obj.contains_key("storyQa")
+            || obj.contains_key("qaReport")
             || obj.contains_key("referenceComparison"))
     {
         return serde_json::to_string_pretty(result).unwrap_or_else(|_| "{}".to_string());
@@ -638,7 +639,7 @@ mod tests {
     }
 
     #[test]
-    fn test_capture_film_preview_formats_multiline_without_single_line_chop() {
+    fn test_rig_studio_qa_formats_multiline_without_single_line_chop() {
         let captured: Vec<_> = (0..24)
             .map(|i| {
                 let phase = ["start", "mid", "end"][i % 3];
@@ -666,9 +667,9 @@ mod tests {
             }
             let payload = serde_json::json!({
                 "ok": ok_flag,
-                "error": if ok_flag { serde_json::Value::Null } else { json!("Story shot framing/error failed on [\"shot2\"]") },
+                "error": if ok_flag { serde_json::Value::Null } else { json!("Rig QA check failed on [\"shot2\"]") },
                 "captured": captured,
-                "storyQa": {
+                "qaReport": {
                     "lintValid": ok_flag,
                     "framesPerShot": 3,
                     "totalShots": 8,
@@ -680,14 +681,14 @@ mod tests {
             let compact_len = serde_json::to_string(&payload).unwrap().len();
             assert!(compact_len > MAX_LINE_LENGTH);
 
-            let formatted = format_tool_result_for_model("capture_film_preview", &payload);
-            let (bounded, truncated) = bound_tool_output("capture_film_preview", &formatted);
+            let formatted = format_tool_result_for_model("rig_studio", &payload);
+            let (bounded, truncated) = bound_tool_output("rig_studio", &formatted);
             assert!(
                 !truncated,
-                "capture_film_preview (ok={ok_flag}) must not truncate"
+                "rig_studio (ok={ok_flag}) must not truncate"
             );
             let parsed: serde_json::Value = serde_json::from_str(&bounded).unwrap();
-            assert_eq!(parsed["storyQa"]["framesPerShot"], 3);
+            assert_eq!(parsed["qaReport"]["framesPerShot"], 3);
             assert_eq!(parsed["ok"], ok_flag);
         }
     }

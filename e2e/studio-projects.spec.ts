@@ -3,29 +3,11 @@ import path from "node:path";
 import { test, expect } from "@playwright/test";
 import { startLiveStack, type LiveStack } from "./live-stack.mjs";
 
-function writeMinimalFilmHtml(dir: string, title: string) {
-  fs.mkdirSync(path.join(dir, "script"), { recursive: true });
+function writeMinimalSceneJson(dir: string, title: string) {
   fs.mkdirSync(path.join(dir, "audio"), { recursive: true });
   fs.writeFileSync(
-    path.join(dir, "script", "scene1.js"),
-    `(function(){ AM.registerScene("scene1", { render: function(ctx) { ctx.fillStyle = "#fef08a"; ctx.fillRect(0,0,1080,1920); } }); })();\n`
-  );
-  fs.writeFileSync(
-    path.join(dir, "index.html"),
-    `<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8"><title>${title}</title></head>
-<body>
-<canvas id="stage-hud" width="1080" height="1920"></canvas>
-<script src="/script/aetheria-motion.js"></script>
-<script src="/script/scene1.js"></script>
-<script>
-window.__filmMeta = { title: ${JSON.stringify(title)}, width: 1080, height: 1920, fps: 30, duration: 4, scenes: [{ id: "scene1", duration: 4 }] };
-window.renderAt = function() {};
-window.__ready = true;
-</script>
-</body>
-</html>`
+    path.join(dir, "scene.json"),
+    JSON.stringify({ title, width: 1080, height: 1920, fps: 30, duration: 4, scenes: [{ id: "scene1", duration: 4 }] }, null, 2)
   );
 }
 
@@ -66,7 +48,7 @@ test.describe("Studio Per-Video Project Subfolders E2E", () => {
 
     const proj1Dir = path.join(stack.workspaceDir, "projects", "mayat-yang-menipu-hitler");
     await expect.poll(() => fs.existsSync(proj1Dir)).toBe(true);
-    writeMinimalFilmHtml(proj1Dir, "Mayat yang Menipu Hitler");
+    writeMinimalSceneJson(proj1Dir, "Mayat yang Menipu Hitler");
 
     const selector = page.getByRole("combobox", { name: "Active video project" });
     await expect(selector).toBeVisible({ timeout: 10000 });
@@ -80,7 +62,7 @@ test.describe("Studio Per-Video Project Subfolders E2E", () => {
 
     const proj2Dir = path.join(stack.workspaceDir, "projects", "video-kedua");
     await expect.poll(() => fs.existsSync(proj2Dir)).toBe(true);
-    writeMinimalFilmHtml(proj2Dir, "Video Kedua");
+    writeMinimalSceneJson(proj2Dir, "Video Kedua");
 
     // Verify dropdown lists both and active project is video-kedua
     await expect(selector).toHaveValue("video-kedua", { timeout: 10000 });
@@ -89,21 +71,21 @@ test.describe("Studio Per-Video Project Subfolders E2E", () => {
     await selector.selectOption("mayat-yang-menipu-hitler");
     await expect(selector).toHaveValue("mayat-yang-menipu-hitler");
 
-    // Verify engine film-meta now resolves to proj1
-    const meta1Res = await fetch(
-      `${stack.engineUrl}/api/studio/film-meta?directory=${encodeURIComponent(stack.workspaceDir)}`,
+    // Verify engine project registry now reports activeProject = proj1
+    const projRes = await fetch(
+      `${stack.engineUrl}/api/studio/projects?directory=${encodeURIComponent(stack.workspaceDir)}`,
       { headers: { Authorization: stack.authHeader } }
     );
-    expect(meta1Res.status).toBe(200);
-    const meta1 = (await meta1Res.json()) as { title?: string };
-    expect(meta1.title).toBe("Mayat yang Menipu Hitler");
+    expect(projRes.status).toBe(200);
+    const projState = (await projRes.json()) as { data?: { activeProject?: string } };
+    expect(projState.data?.activeProject).toBe("mayat-yang-menipu-hitler");
 
     // Delete first project via UI without touching video-kedua
     await page.getByRole("button", { name: "Delete active video project" }).click();
     await page.getByRole("button", { name: "Confirm delete active video project" }).click();
 
     await expect.poll(() => fs.existsSync(proj1Dir)).toBe(false);
-    expect(fs.existsSync(path.join(proj2Dir, "index.html"))).toBe(true);
+    expect(fs.existsSync(path.join(proj2Dir, "scene.json"))).toBe(true);
     await expect(selector).toHaveValue("video-kedua");
 
     // Negative / failure path: path traversal delete must fail cleanly with HTTP 400

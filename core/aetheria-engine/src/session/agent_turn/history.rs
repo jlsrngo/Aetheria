@@ -13,7 +13,7 @@ fn normalize_tool_failure_buckets(name: &str, input: &Value) -> Vec<(String, Str
             .map(|target| ("mutate".to_string(), target))
             .collect();
     }
-    if matches!(lower.as_str(), "capture_film_preview" | "render_video") {
+    if matches!(lower.as_str(), "render_video" | "universal_motion") {
         return vec![(lower, String::new())];
     }
     if lower == "lsp" {
@@ -222,7 +222,7 @@ pub const IMAGE_BUDGET_MAX_COUNT: usize = 16;
 pub const IMAGE_BUDGET_TARGET_COUNT: usize = 14;
 
 /// Detects whether a multimodal user message carries rendered preview screenshots
-/// (from `capture_film_preview`) rather than core reference keyframes (`ref_scene_`).
+/// (from 3D preview renders) rather than core reference keyframes (`ref_scene_`).
 fn is_preview_vision_message(msg: &Value) -> bool {
     if msg.get("role").and_then(Value::as_str) != Some("user") {
         return false;
@@ -244,7 +244,7 @@ fn is_preview_vision_message(msg: &Value) -> bool {
             let lower = txt.to_ascii_lowercase();
             if lower.contains("preview_")
                 || lower.contains("comparison_strip")
-                || lower.contains("capture_film_preview")
+                || lower.contains("rig_studio")
             {
                 mentions_preview = true;
             }
@@ -332,7 +332,7 @@ pub fn bound_inline_images_with_count_and_bytes(
 ) -> usize {
     let mut removed = 0usize;
 
-    // 1. Prune superseded `capture_film_preview` rounds (keep only the latest preview batch).
+    // 1. Prune superseded preview rounds (keep only the latest preview batch).
     let preview_msg_indices: Vec<usize> = chat_messages
         .iter()
         .enumerate()
@@ -353,7 +353,7 @@ pub fn bound_inline_images_with_count_and_bytes(
                     if is_img {
                         *part = json!({
                             "type": "text",
-                            "text": "[Superseded preview image removed; inspect the latest capture_film_preview batch instead.]"
+                            "text": "[Superseded preview image removed; inspect the latest preview batch instead.]"
                         });
                         removed += 1;
                     }

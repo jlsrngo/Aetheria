@@ -112,7 +112,6 @@ async function generate() {
   const outPngPath = path.join(rootDir, 'apps', 'public', 'icon.png');
   const mainIcoPath = path.join(rootDir, 'core', 'aetheria-engine', 'aetheria.ico');
   const gearIcoPath = path.join(rootDir, 'core', 'aetheria-engine', 'gear.ico');
-  const docsIcoPath = path.join(rootDir, 'core', 'aetheria-docs', 'aetheria.ico');
 
   if (!fs.existsSync(svgPath)) {
     console.error('[icon] aetheriaLogo.svg not found at:', svgPath);
@@ -125,16 +124,6 @@ async function generate() {
   const gearSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${ACCENT_COLOR}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
     <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>
     <circle cx="12" cy="12" r="3.2"/>
-  </svg>`;
-
-  // Document File Sheet + Key SVG for Docs sidecar
-  const docKeySvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="${ACCENT_COLOR}" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-    <path d="M14 2v6h6"/>
-    <circle cx="10" cy="15" r="2.2"/>
-    <path d="m11.6 13.4 3.9-3.9"/>
-    <path d="m14.2 10.8 1.2 1.2"/>
-    <path d="m12.7 12.3 1.2 1.2"/>
   </svg>`;
 
   console.log('[icon] Launching browser to generate macOS squircle icons with darker orange (#cf6613)...');
@@ -182,12 +171,8 @@ async function generate() {
   console.log('[icon] Generating gear.ico (Backend Engine CLI)...');
   await renderIcoFromSvg(browser, gearSvg, true, gearIcoPath);
 
-  // 4. Docs Sidecar Icon (Document Sheet + Key in macOS dark squircle)
-  console.log('[icon] Generating aetheria-docs.ico (Document Extraction Sidecar)...');
-  await renderIcoFromSvg(browser, docKeySvg, true, docsIcoPath);
-
   await browser.close();
-  console.log('✨ All 3 distinct macOS-style squircle icons generated successfully!');
+  console.log('✨ All distinct macOS-style squircle icons generated successfully!');
 }
 
 generate().catch((err) => {

@@ -6,7 +6,6 @@
  * 2. Compiles standalone native Rust binaries:
  *    - target/release/aetheria.exe (Desktop GUI with WebView2)
  *    - target/release/aetheria-engine.exe (CLI/Headless backend)
- *    - target/release/aetheria-docs.exe (COM/Doc extraction sidecar)
  * 3. Verifies all standalone packaging requirements are met.
  */
 const { execSync } = require('node:child_process');

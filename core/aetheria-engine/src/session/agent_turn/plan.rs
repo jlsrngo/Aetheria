@@ -316,7 +316,7 @@ pub fn validate_task_plan(plan: &TaskPlan) -> Result<Vec<Vec<String>>, PlanValid
                 by_id
                     .get(d.as_str())
                     .and_then(|dn| dn.tool.as_deref())
-                    .map(|t| matches!(t, "capture_film_preview" | "render_video" | "rig_studio"))
+                    .map(|t| matches!(t, "render_video" | "rig_studio"))
                     .unwrap_or(false)
             });
             if !has_render_dep {
