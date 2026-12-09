@@ -18,7 +18,7 @@ use crate::tool::path_guard::resolve_isolated_path;
 use aetheria_render::camera::Camera3D;
 use crate::engine::bridges::glb_reader::LoadedGltfModel;
 use crate::engine::bridges::jolteon_bridge::pick_meshes_with_jolteon_bvh;
-use crate::engine::bridges::hullyeah_bridge::{ConditioningOp, ConditioningProvenance};
+use crate::engine::bridges::hullyeah_bridge::ConditioningProvenance;
 use aetheria_render::renderer::{RenderProfile, RigRenderer};
 use axum::{http::StatusCode, response::IntoResponse, Json};
 use base64::Engine as _;
@@ -46,6 +46,19 @@ pub(crate) fn register_unified_scene(scene_id: String, scene: UnifiedScene) {
         }
         reg.insert(scene_id, scene);
     }
+}
+
+pub(crate) fn with_unified_scene_mut<F, R>(scene_id: &str, f: F) -> Result<R, String>
+where
+    F: FnOnce(&mut UnifiedScene) -> Result<R, String>,
+{
+    let mut reg = scene_registry()
+        .lock()
+        .map_err(|_| "UnifiedScene registry lock poisoned".to_string())?;
+    let scene = reg
+        .get_mut(scene_id)
+        .ok_or_else(|| format!("[CHECK] UnifiedScene '{}' not found in registry", scene_id))?;
+    f(scene)
 }
 
 fn cached_rig_renderer() -> &'static Mutex<Option<RigRenderer>> {
@@ -523,14 +536,8 @@ pub async fn handle_unified_build(Json(req): Json<UnifiedBuildRequest>) -> impl 
                 scene.set_material_doc(mat_doc)?;
             }
         }
-        if req.condition_torso && scene.entities.contains_key("torso") {
-            let _ = scene.condition_part_with_hullyeah(
-                "torso",
-                ConditioningOp::Repair {
-                    weld_eps: 1e-4,
-                    max_hole_edges: 16,
-                },
-            )?;
+        if req.condition_torso {
+            let _ = scene.condition_primary_parts_with_hullyeah(false)?;
         }
         let (seq, motion_frame_count) = match req.sequence.or(planned_seq) {
             Some(active_seq) if !active_seq.sequence.is_empty() => {

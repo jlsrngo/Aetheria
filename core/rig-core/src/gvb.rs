@@ -13,7 +13,8 @@ use crate::skeleton::{BoneWorldPose, RigSkeleton};
 use crate::skinning::{SkinBinding, VertexWeights};
 use bonedry_bind::{
     bind_geodesic_voxel as bd_bind_gvb, compute_cor_centers as bd_compute_cor_centers,
-    deform_cor as bd_deform_cor, deform_lbs as bd_deform_lbs, GvbConfig,
+    deform_cor as bd_deform_cor, deform_lbs as bd_deform_lbs, skin_quality as bd_skin_quality,
+    GvbConfig, SkinPoseConfig, SkinQualityReport,
 };
 use bonedry_core::{
     DeformMode, LinkId, Quat as BQuat, RigGraph, SkinnedMesh, Transform as BTransform,
@@ -240,6 +241,79 @@ pub(crate) fn evaluate_lbs_skinning_bonedry(
         .into_iter()
         .map(from_bvec3)
         .collect())
+}
+
+/// Evaluates objective LBS skinning quality metrics (fragility, stretch/normal variance, ARAP
+/// membrane energy, Jacobian sigma-ratio) via `bonedry_bind::skin_quality`.
+pub fn evaluate_forma_skin_quality(
+    part_name: &str,
+    mesh: &PolyMesh,
+    skel: &RigSkeleton,
+    binding: &SkinBinding,
+    cfg: &SkinPoseConfig,
+) -> Result<SkinQualityReport, String> {
+    if mesh.verts.is_empty() || mesh.faces.is_empty() {
+        return Err("evaluate_forma_skin_quality: empty PolyMesh".into());
+    }
+    if binding.vertex_weights.len() != mesh.verts.len() {
+        return Err("evaluate_forma_skin_quality: vertex count mismatch with SkinBinding".into());
+    }
+    if binding.bone_names.is_empty() {
+        return Err("evaluate_forma_skin_quality: empty bone list".into());
+    }
+    let topo = skel.topo_order()?;
+    let mut graph = RigGraph::new(part_name);
+    let mut name_to_link: BTreeMap<String, LinkId> = BTreeMap::new();
+    for bname in &topo {
+        let bone = &skel.bones[bname];
+        let parent_id = bone
+            .parent
+            .as_ref()
+            .and_then(|p| name_to_link.get(p).copied());
+        let lid = graph.add_bone_world(
+            bname.clone(),
+            parent_id,
+            to_bvec3(bone.head),
+            to_bvec3(bone.tail),
+            None,
+        );
+        name_to_link.insert(bname.clone(), lid);
+    }
+
+    let mut joint_links = Vec::with_capacity(binding.bone_names.len());
+    let mut inverse_bind_transforms = Vec::with_capacity(binding.bone_names.len());
+    for bname in &binding.bone_names {
+        let lid = *name_to_link
+            .get(bname)
+            .ok_or_else(|| format!("evaluate_forma_skin_quality: missing bone '{bname}'"))?;
+        joint_links.push(lid);
+        inverse_bind_transforms.push(graph.links[lid.0].rest_world.inverse_rigid());
+    }
+
+    let tri = Arc::new(forma_poly_to_bonedry_mesh(mesh, part_name));
+    let mut joints = Vec::with_capacity(binding.vertex_weights.len());
+    let mut weights = Vec::with_capacity(binding.vertex_weights.len());
+    for vw in &binding.vertex_weights {
+        joints.push([
+            vw.bones[0].min(u16::MAX as usize) as u16,
+            vw.bones[1].min(u16::MAX as usize) as u16,
+            vw.bones[2].min(u16::MAX as usize) as u16,
+            vw.bones[3].min(u16::MAX as usize) as u16,
+        ]);
+        weights.push(vw.weights);
+    }
+    let skinned = SkinnedMesh {
+        name: part_name.to_string(),
+        mesh: tri,
+        rest_world: BTransform::IDENTITY,
+        joint_links,
+        inverse_bind_transforms,
+        joints,
+        weights,
+        cor_centers: None,
+        deform_mode: DeformMode::Lbs,
+    };
+    Ok(bd_skin_quality(&graph, &skinned, cfg))
 }
 
 /// Diagnostic report from [`detect_skin_collapse`] checking triangle-area pinch / candy-wrapper collapse.

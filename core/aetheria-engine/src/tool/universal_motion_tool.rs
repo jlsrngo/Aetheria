@@ -8,18 +8,26 @@ pub fn universal_motion_tool_definition() -> Value {
         "type": "function",
         "function": {
             "name": "universal_motion",
-            "description": "Validate, evaluate at time t, or edit effect stacks on an `aetheria.universal-motion/v1` JSON document directly via `motion-core`.",
+            "description": "Validate, evaluate at time t, edit effect stacks, or apply an `aetheria.universal-motion/v1` JSON document directly to a registered 3D `UnifiedScene` via `motion-core`.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["validate", "evaluate", "edit_effects"],
-                        "description": "Operation executed directly by `motion-core`."
+                        "enum": ["validate", "evaluate", "edit_effects", "apply"],
+                        "description": "Operation executed directly by `motion-core` (`apply` compiles and bakes `doc` into a registered `UnifiedScene` via `sceneId`)."
                     },
                     "doc": {
                         "type": "object",
                         "description": "Universal Motion JSON document (`aetheria.universal-motion/v1`)."
+                    },
+                    "sceneId": {
+                        "type": "string",
+                        "description": "Required when action is `apply`: registered `UnifiedScene` ID from `rig_studio`."
+                    },
+                    "duration": {
+                        "type": "number",
+                        "description": "Optional bake duration in seconds when action is `apply` (defaults to `doc.duration`)."
                     },
                     "t": {
                         "type": "number",
@@ -155,9 +163,47 @@ pub fn execute_universal_motion(_workspace_dir: &str, arguments: &Value) -> Valu
                 Err(e) => json!({ "success": false, "error": e }),
             }
         }
+        "apply" => {
+            let Some(scene_id) = arguments
+                .get("sceneId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return json!({ "success": false, "error": "[CHECK] Parameter 'sceneId' is required when action is 'apply'" });
+            };
+            let migrated = match motion_core::migrate_universal_motion_json(doc_val) {
+                Ok(d) => d,
+                Err(e) => return json!({ "success": false, "error": e }),
+            };
+            let duration_s = arguments
+                .get("duration")
+                .and_then(Value::as_f64)
+                .map(|d| d as f32)
+                .unwrap_or(migrated.duration)
+                .max(0.1);
+            let domains = motion_core::domain_summary(&migrated);
+            let doc_json = match serde_json::to_string(&migrated) {
+                Ok(s) => s,
+                Err(e) => return json!({ "success": false, "error": e.to_string() }),
+            };
+            match crate::studio::unified_scene_bridge::with_unified_scene_mut(scene_id, |scene| {
+                scene.set_motion_doc(&doc_json, duration_s)
+            }) {
+                Ok(frames) => json!({
+                    "success": true,
+                    "sceneId": scene_id,
+                    "duration": duration_s,
+                    "bakedFrames": frames,
+                    "domains": domains,
+                    "output": format!("Applied Universal Motion document to UnifiedScene '{}' ({} baked frames, {:.2}s).", scene_id, frames, duration_s)
+                }),
+                Err(e) => json!({ "success": false, "error": e }),
+            }
+        }
         other => json!({
             "success": false,
-            "error": format!("[CHECK] invalid universal_motion action '{}' (use validate|evaluate|edit_effects)", other)
+            "error": format!("[CHECK] invalid universal_motion action '{}' (use validate|evaluate|edit_effects|apply)", other)
         }),
     }
 }

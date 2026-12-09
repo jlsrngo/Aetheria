@@ -17,7 +17,8 @@ use crate::engine::bridges::jolteon_bridge::{render_parts_direct_offline_cpu, Di
 use aetheria_render::mesh::MeshData;
 use crate::engine::bridges::forma_bridge::{poly_mesh_to_mesh_data, z_up_to_y_up};
 use crate::engine::bridges::hullyeah_bridge::{
-    hullyeah_condition_forma_mesh, ConditioningOp, ConditioningProvenance,
+    hullyeah_condition_forma_mesh, hullyeah_unwrap_and_pack_forma_mesh, ConditioningOp,
+    ConditioningProvenance,
 };
 use aetheria_render::renderer::{
     DrawItem, DrawKind, RenderProfile, RigRenderer, TextureColorSpace,
@@ -40,7 +41,9 @@ use motion_core::{
 };
 use motion_lang::eval_motion_json;
 use rig_core::{
-    bind_forma_mesh_auto, bind_forma_mesh_rigid, BoneWorldPose, RigHygieneReport, RigSystem,
+    bind_forma_mesh_auto, bind_forma_mesh_geodesic_voxel, bind_forma_mesh_rigid,
+    evaluate_forma_skin_quality, BoneWorldPose, RigHygieneReport, RigSystem, SkinPoseConfig,
+    SkinQualityReport,
 };
 use rig_lang::{eval_rig_script_with_meshes, RigObservation};
 use serde::{Deserialize, Serialize};
@@ -542,49 +545,17 @@ impl UnifiedScene {
                     .get(id)
                     .and_then(|e| e.rig_group.as_deref())
                     .unwrap_or("chest");
+                let bind_organic = |bones: &[String]| -> Result<rig_core::SkinBinding, String> {
+                    bind_forma_mesh_geodesic_voxel(id, poly, &rig.skeleton, Some(bones), 24, 2.0)
+                        .or_else(|_| bind_forma_mesh_auto(id, poly, &rig.skeleton, Some(bones), 2.0))
+                };
                 let binding = match rg {
-                    "chest" | "torso" => bind_forma_mesh_auto(
-                        id,
-                        poly,
-                        &rig.skeleton,
-                        Some(&["pelvis".into(), "spine".into(), "chest".into()]),
-                        2.0,
-                    )?,
-                    "pelvis" => bind_forma_mesh_auto(
-                        id,
-                        poly,
-                        &rig.skeleton,
-                        Some(&["pelvis".into(), "thigh_l".into(), "thigh_r".into()]),
-                        2.0,
-                    )?,
-                    "thigh_l" | "shin_l" => bind_forma_mesh_auto(
-                        id,
-                        poly,
-                        &rig.skeleton,
-                        Some(&["thigh_l".into(), "shin_l".into()]),
-                        2.0,
-                    )?,
-                    "thigh_r" | "shin_r" => bind_forma_mesh_auto(
-                        id,
-                        poly,
-                        &rig.skeleton,
-                        Some(&["thigh_r".into(), "shin_r".into()]),
-                        2.0,
-                    )?,
-                    "arm_l" | "shoulder_l" => bind_forma_mesh_auto(
-                        id,
-                        poly,
-                        &rig.skeleton,
-                        Some(&["shoulder_l".into(), "arm_l".into()]),
-                        2.0,
-                    )?,
-                    "arm_r" | "shoulder_r" => bind_forma_mesh_auto(
-                        id,
-                        poly,
-                        &rig.skeleton,
-                        Some(&["shoulder_r".into(), "arm_r".into()]),
-                        2.0,
-                    )?,
+                    "chest" | "torso" => bind_organic(&["pelvis".into(), "spine".into(), "chest".into()])?,
+                    "pelvis" => bind_organic(&["pelvis".into(), "thigh_l".into(), "thigh_r".into()])?,
+                    "thigh_l" | "shin_l" => bind_organic(&["thigh_l".into(), "shin_l".into()])?,
+                    "thigh_r" | "shin_r" => bind_organic(&["thigh_r".into(), "shin_r".into()])?,
+                    "arm_l" | "shoulder_l" => bind_organic(&["shoulder_l".into(), "arm_l".into()])?,
+                    "arm_r" | "shoulder_r" => bind_organic(&["shoulder_r".into(), "arm_r".into()])?,
                     other if rig.skeleton.bones.contains_key(other) => {
                         bind_forma_mesh_rigid(id, poly, &rig.skeleton, other)?
                     }
@@ -1188,6 +1159,105 @@ impl UnifiedScene {
         Ok(rig.lint_hygiene())
     }
 
+    /// Evaluates per-part LBS skinning quality metrics via `bonedry_bind::skin_quality`
+    /// (`fragility`, stretch/normal variance, ARAP membrane energy) across all bound parts.
+    pub fn evaluate_skin_quality(&self) -> Result<BTreeMap<String, SkinQualityReport>, String> {
+        let rig = self
+            .rig
+            .as_ref()
+            .ok_or_else(|| "[CHECK] evaluate_skin_quality: no RigSystem attached".to_string())?;
+        let cfg = SkinPoseConfig {
+            n_poses: 8,
+            max_angle: 0.45,
+            seed: 42,
+        };
+        let mut reports = BTreeMap::new();
+        for (part_id, binding) in &rig.bindings {
+            if binding.bone_names.len() < 2 {
+                continue;
+            }
+            if let Ok(poly) = self.session.get_poly_part(part_id) {
+                if let Ok(rep) =
+                    evaluate_forma_skin_quality(part_id, &poly, &rig.skeleton, binding, &cfg)
+                {
+                    reports.insert(part_id.clone(), rep);
+                }
+            }
+        }
+        Ok(reports)
+    }
+
+    /// Runs Hullyeah topological repair conditioning on primary structural entities (generalized by
+    /// `role`/`id` for arbitrary characters, creatures, vehicles, or props — or all entities when
+    /// `condition_all == true`) instead of hardcoding entity ID `"torso"`.
+    pub fn condition_primary_parts_with_hullyeah(
+        &mut self,
+        condition_all: bool,
+    ) -> Result<Vec<ConditioningProvenance>, String> {
+        let target_ids: Vec<String> = if condition_all {
+            self.build_order.clone()
+        } else {
+            let mut matched: Vec<String> = self
+                .build_order
+                .iter()
+                .filter(|id| {
+                    let id_low = id.to_ascii_lowercase();
+                    let role_low = self
+                        .entities
+                        .get(*id)
+                        .map(|e| e.role.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    let is_primary = |s: &str| {
+                        s.contains("torso")
+                            || s.contains("chest")
+                            || s.contains("body")
+                            || s.contains("head")
+                            || s.contains("pelvis")
+                            || s.contains("chassis")
+                            || s.contains("hull")
+                    };
+                    is_primary(&id_low) || is_primary(&role_low)
+                })
+                .cloned()
+                .collect();
+            if matched.is_empty() {
+                // Fallback for arbitrary props/creatures: condition the largest-volume part
+                if let Some(largest) = self.build_order.iter().max_by(|a, b| {
+                    let vol = |id: &str| {
+                        self.entities
+                            .get(id)
+                            .map(|e| {
+                                let d = [
+                                    (e.bounds.1[0] - e.bounds.0[0]).abs(),
+                                    (e.bounds.1[1] - e.bounds.0[1]).abs(),
+                                    (e.bounds.1[2] - e.bounds.0[2]).abs(),
+                                ];
+                                d[0] * d[1] * d[2]
+                            })
+                            .unwrap_or(0.0)
+                    };
+                    vol(a).total_cmp(&vol(b))
+                }) {
+                    matched.push(largest.clone());
+                }
+            }
+            matched
+        };
+
+        let mut provs = Vec::with_capacity(target_ids.len());
+        for id in target_ids {
+            let prov = self.condition_part_with_hullyeah(
+                &id,
+                ConditioningOp::Repair {
+                    weld_eps: 1e-4,
+                    max_hole_edges: 16,
+                },
+            )?;
+            provs.push(prov);
+        }
+        Ok(provs)
+    }
+
     /// Collects clones of all Forma `PolyMesh` parts currently stored in the session.
     pub fn collect_poly_meshes(&self) -> Result<BTreeMap<String, PolyMesh>, String> {
         let mut meshes = BTreeMap::new();
@@ -1198,7 +1268,8 @@ impl UnifiedScene {
         Ok(meshes)
     }
 
-    /// Runs `forma_core::uv::unwrap_lscm` on any entity mesh missing face-corner UVs.
+    /// Unwraps and packs missing face-corner UVs via Hullyeah (`hullyeah_core::uv::unwrap_and_pack_uvs`
+    /// near-linear MaxRects/Skyline packer), falling back to `forma_core::uv::unwrap_lscm` on tiny/degenerate meshes.
     /// Returns the number of parts unwrapped.
     pub fn unwrap_missing_uvs(&mut self) -> Result<usize, String> {
         let mut unwrapped = 0usize;
@@ -1211,8 +1282,10 @@ impl UnifiedScene {
                     .all(|f| !f.uvs.is_empty() && f.uvs.len() == f.verts.len());
             if !has_uvs {
                 let mut cloned = (*poly).clone();
-                forma_core::uv::unwrap_lscm(&mut cloned, 45.0, 0.015)
-                    .map_err(|e| format!("unified_scene unwrap_lscm failed on '{id}': {e}"))?;
+                if hullyeah_unwrap_and_pack_forma_mesh(&mut cloned, 45.0, 0.015).is_err() {
+                    forma_core::uv::unwrap_lscm(&mut cloned, 45.0, 0.015)
+                        .map_err(|e| format!("unified_scene uv unwrap failed on '{id}': {e}"))?;
+                }
                 self.session.set_poly_part(id, cloned)?;
                 unwrapped += 1;
             }

@@ -20,9 +20,10 @@ pub use colliders::{
     BodySphereCollider,
 };
 pub use constraints::{evaluate_rig_constraints, DriverChannel, RigConstraint};
+pub use bonedry_bind::{SkinPoseConfig, SkinQualityReport};
 pub use gvb::{
     bind_forma_mesh_geodesic_voxel, compute_cor_centers, detect_skin_collapse,
-    evaluate_cor_skinning, SkinCollapseReport,
+    evaluate_cor_skinning, evaluate_forma_skin_quality, SkinCollapseReport,
 };
 pub use rig_scene::RigSystem;
 pub use skeleton::{evaluate_indexed_fk, BoneWorldPose, JointLimits, RigBone, RigSkeleton};

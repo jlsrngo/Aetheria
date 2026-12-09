@@ -14,10 +14,11 @@ use forma_core::math::Vec3 as FVec3;
 use forma_core::mesh::PolyMesh;
 use hullyeah_core::cad::simplify_planar;
 use hullyeah_core::math::Vec3 as HVec3;
-use hullyeah_core::mesh::Mesh as HMesh;
+use hullyeah_core::mesh::{Mesh as HMesh, UvReport};
 use hullyeah_core::quad::{quadrify_mesh, QuadOptions, QuadReport};
 use hullyeah_core::remesh::remesh_isotropic;
 use hullyeah_core::repair::{fill_holes, fix_normals, prune_components, repair_non_manifold, weld};
+use hullyeah_core::uv::unwrap_and_pack_uvs;
 use hullyeah_core::voxel::voxel_remesh;
 use serde::{Deserialize, Serialize};
 
@@ -104,6 +105,54 @@ pub fn hullyeah_to_forma_poly(mesh: &HMesh, op_id: u32) -> PolyMesh {
     }
     out.ensure_outward_winding();
     out
+}
+
+/// Unwraps and packs face-corner UVs onto a Forma `PolyMesh` via `hullyeah_core::uv::unwrap_and_pack_uvs`
+/// (adaptive MaxRects / Skyline near-linear packer) without altering polygon topology, vertex order,
+/// materials, or face tags.
+pub fn hullyeah_unwrap_and_pack_forma_mesh(
+    mesh: &mut PolyMesh,
+    max_angle_deg: f64,
+    margin: f64,
+) -> Result<UvReport, String> {
+    if mesh.verts.is_empty() || mesh.faces.is_empty() {
+        return Err("hullyeah_unwrap_and_pack_forma_mesh: empty PolyMesh".into());
+    }
+    let mut hm = HMesh::new("forma_uv");
+    hm.verts = mesh
+        .verts
+        .iter()
+        .map(|v| HVec3::new(v.x, v.y, v.z))
+        .collect();
+    let mut tri_corners: Vec<(usize, [usize; 3])> = Vec::with_capacity(mesh.faces.len() * 2);
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        for [a, b, c] in mesh.triangulate_face(fi) {
+            let ca = face.verts.iter().position(|&v| v == a);
+            let cb = face.verts.iter().position(|&v| v == b);
+            let cc = face.verts.iter().position(|&v| v == c);
+            if let (Some(ia), Some(ib), Some(ic)) = (ca, cb, cc) {
+                hm.tris.push([a, b, c]);
+                tri_corners.push((fi, [ia, ib, ic]));
+            }
+        }
+    }
+    if hm.tris.is_empty() {
+        return Err("hullyeah_unwrap_and_pack_forma_mesh: no valid triangles".into());
+    }
+    let rep = unwrap_and_pack_uvs(&mut hm, max_angle_deg, margin);
+    if hm.uvs.len() != hm.tris.len() || rep.charts == 0 {
+        return Err("hullyeah_unwrap_and_pack_forma_mesh: packer produced empty UV atlas".into());
+    }
+    for face in &mut mesh.faces {
+        face.uvs = vec![[0.0, 0.0]; face.verts.len()];
+    }
+    for ((fi, [ia, ib, ic]), tri_uv) in tri_corners.into_iter().zip(hm.uvs.into_iter()) {
+        let uvs = &mut mesh.faces[fi].uvs;
+        uvs[ia] = [tri_uv[0].x as f32, tri_uv[0].y as f32];
+        uvs[ib] = [tri_uv[1].x as f32, tri_uv[1].y as f32];
+        uvs[ic] = [tri_uv[2].x as f32, tri_uv[2].y as f32];
+    }
+    Ok(rep)
 }
 
 /// Full topological repair of a damaged Forma `PolyMesh` via `hullyeah-core`.
@@ -470,5 +519,16 @@ mod tests {
         assert!(prov.preserved_tags, "Hullyeah must preserve tags");
         assert_eq!(prov.output_revision, 2);
         assert!(cond.faces.iter().all(|f| f.mat_id == mat_idx && f.has_tag("armor_shell")));
+
+        // 7. Hullyeah adaptive UV unwrap & near-linear pack preserves topology, materials, and tags
+        let mut uv_box = make_box(1.0, 1.0, 1.0, 13);
+        uv_box.materials = tagged_box.materials.clone();
+        for f in &mut uv_box.faces {
+            f.mat_id = mat_idx;
+            f.add_tag("uv_target");
+        }
+        let uv_rep = hullyeah_unwrap_and_pack_forma_mesh(&mut uv_box, 45.0, 0.015).expect("hullyeah uv pack");
+        assert!(uv_rep.charts >= 1);
+        assert!(uv_box.faces.iter().all(|f| f.uvs.len() == f.verts.len() && f.mat_id == mat_idx && f.has_tag("uv_target")));
     }
 }
