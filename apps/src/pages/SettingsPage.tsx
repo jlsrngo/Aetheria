@@ -1,11 +1,10 @@
 import { useState, useEffect } from "react";
-import { Cpu, User, MessageSquare, Terminal } from "lucide-react";
+import { Cpu, User, Terminal } from "lucide-react";
 import { cn } from "../lib/utils";
 import { API_BASE, apiFetch, directoryQuery } from "../lib/api";
 import { ModelProviderSettings, Provider, isCliProvider } from "../components/settings/ModelProviderSettings";
 import { SettingsCliConnectionsTab } from "../components/settings/SettingsCliConnectionsTab";
 import { SettingsAccountTab } from "../components/settings/SettingsAccountTab";
-import { SettingsMessagingTab } from "../components/settings/SettingsMessagingTab";
 import { SettingsMcpTab } from "../components/settings/SettingsMcpTab";
 
 export function SettingsPage() {
@@ -15,7 +14,6 @@ export function SettingsPage() {
     { id: "models", label: "Model Providers", icon: Cpu },
     { id: "cli", label: "CLI Bridges", icon: Terminal },
     { id: "mcp", label: "MCP", icon: Terminal },
-    { id: "messaging", label: "Messaging Bots", icon: MessageSquare },
     { id: "account", label: "Account & Telemetry", icon: User },
   ];
   const [providers, setProviders] = useState<Provider[]>([]);
@@ -142,7 +140,7 @@ export function SettingsPage() {
             System Telemetry & Provider Routing
           </h1>
           <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-            Manage AI model providers, CLI bridge ports (20288), messaging webhooks, and local hardware execution.
+            Manage AI model providers, CLI bridge ports (20288), MCP connections, and local hardware execution.
           </p>
         </div>
 
@@ -191,10 +189,6 @@ export function SettingsPage() {
 
           <div className={cn("w-full", activeTab !== "mcp" && "hidden")}>
             <SettingsMcpTab />
-          </div>
-
-          <div className={cn("w-full", activeTab !== "messaging" && "hidden")}>
-            <SettingsMessagingTab />
           </div>
 
           <div className={cn("w-full", activeTab !== "account" && "hidden")}>

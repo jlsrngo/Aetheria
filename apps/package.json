@@ -14,8 +14,6 @@
     "@tanstack/react-query": "^5.101.4",
     "@tauri-apps/api": "^2.2.0",
     "@tauri-apps/plugin-notification": "^2.2.1",
-    "@xyflow/react": "^12.11.2",
-    "@xyflow/system": "0.0.83",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^1.26.0",
@@ -26,11 +24,9 @@
     "remark-gfm": "^4.0.1",
     "sonner": "^2.0.7",
     "tailwind-merge": "^3.6.0",
-    "tailwindcss": "^4.3.3",
-    "xlsx": "^0.18.5"
+    "tailwindcss": "^4.3.3"
   },
   "devDependencies": {
-    "@dietrichgebert/ponytail": "^4.8.4",
     "@testing-library/jest-dom": "^7.0.0",
     "@testing-library/react": "^16.3.2",
     "@types/react": "^19",
