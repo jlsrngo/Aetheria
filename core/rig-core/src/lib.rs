@@ -4,6 +4,7 @@
 //! pure-CPU, zero GPU dependency, WASM-safe, and free of hardcoded humanoid presets.
 
 pub mod bonedry_bridge;
+pub mod colliders;
 pub mod constraints;
 pub mod gvb;
 pub mod rig_scene;
@@ -13,6 +14,10 @@ pub mod skinning;
 pub use bonedry_bridge::{
     compute_forma_polyhedral_inertia, forma_poly_to_bonedry_mesh, lint_rig_with_bonedry,
     solve_cone_limited_fabrik_chain, solve_two_bone_analytic_ik, RigHygieneReport,
+};
+pub use colliders::{
+    compute_body_capsules_yup, compute_body_sphere_colliders_zup, BodyCapsuleCollider,
+    BodySphereCollider,
 };
 pub use constraints::{evaluate_rig_constraints, DriverChannel, RigConstraint};
 pub use gvb::{

@@ -3,6 +3,7 @@
 //! Pure-CPU, domain-agnostic motion engine decoupled from `aetheria-render` so one
 //! Universal Motion JSON drives Rig (3D/2.5D), Objects, Cameras, and 2D/HTML/SVG/Text/Shape/Effects.
 
+pub mod character_actions;
 pub mod contract;
 pub mod coordinator;
 pub mod effects;
@@ -22,6 +23,10 @@ pub mod visual_effects;
 pub mod world;
 pub mod xpbd_softbody;
 
+pub use character_actions::{
+    compile_character_action_sequence, parse_action_sequence_from_prompt, CharacterActionKind,
+    CharacterActionSequence, CharacterActionStep, CompiledActionTimeline,
+};
 pub use contract::{
     migrate_universal_motion_json, validate_universal_motion_doc,
     validate_universal_motion_doc_with_registry, AttachmentSpec, CameraTrackingExtensionSpec,
