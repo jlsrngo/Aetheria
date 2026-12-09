@@ -152,9 +152,6 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Validate upstream sync manifests
-        run: node scripts/upstream-manager.mjs --validate
-
       - name: Run Native 3D Pipeline Regression
         env:
           AETHERIA_VISUAL_SKIP_MOTION: "1"

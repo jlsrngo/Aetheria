@@ -17,6 +17,7 @@ This folder contains the canonical architecture contracts and live runtime refer
 
 - [RUNTIME-AUTHORITY.md](RUNTIME-AUTHORITY.md) — authoritative 3D runtime (`UnifiedScene`), production HTTP/tool entry points, single-authority enforcement matrix, and upstream crate pins.
 - [PROJECT-VISION.md](PROJECT-VISION.md) — product goal, 9-stage 3D animation production pipeline, and hard architectural rules.
+- [ACCEPTANCE.md](ACCEPTANCE.md) — staged kernel patch acceptance, mandatory Before-vs-After human validation gate, and retirement policy for `enhanced/` overlays.
 
 ## Governance Rule
 
