@@ -22,7 +22,7 @@ use axum::{
 };
 
 pub use crate::film::compositions::default_presets;
-pub use types::{CompositionPreset, GpuTelemetry, NexusStaticFile, RenderJob, SubtitleCue};
+pub use types::{CompositionPreset, GpuTelemetry, NexusStaticFile, RenderJob};
 
 pub fn router() -> Router {
     Router::new()

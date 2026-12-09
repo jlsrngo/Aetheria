@@ -28,6 +28,7 @@ pub mod proxy_preview;
 pub mod render_cache;
 pub mod renderer;
 pub mod stage_extractor;
+pub mod types;
 pub mod universal_interpreter;
 pub mod visual_eval;
 pub mod visual_hash;

@@ -119,7 +119,7 @@ planning and constraint solving.
 
 Current **Implemented** modules & contracts:
 
-- `core/aetheria-engine/src/studio/universal_construction/{ir.rs, grammar.rs, planner.rs, mod.rs}` (`ConstructionIr`, `ComponentNode`, `SemanticConstraint`, `SpatialRelation`).
+- `core/aetheria-engine/src/engine/construction/{ir.rs, grammar.rs, planner.rs, mod.rs}` (`ConstructionIr`, `ComponentNode`, `SemanticConstraint`, `SpatialRelation`).
 - `planner::plan_and_build_session(&ConstructionIr) -> Result<(ConstructionBuildResult, forma_lang::session::FormaSession), String>` executes directly on `forma-lang::session::FormaSession` (with `plan_and_build` wrapping into `FormaSceneSession` for compatibility).
 - `FlushWith` evaluates unplaced geometry once in-place in `session`, measures bounding box, then applies `move` and `mat` stages without double-building geometry (`F11`).
 - `ConstructionBuildResult` populates `assembly_bounds: [f64; 3]` and `rig_groups: BTreeMap<String, String>`, and verifies `ir.overall_bounds` (`overallBounds`) and `ir.reference_hints.bilateral_symmetry` (`bilateralSymmetryHint`).

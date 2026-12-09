@@ -186,43 +186,6 @@ def _sfx_noise(n: int, seed: int, smooth_k: int) -> List[float]:
     return out
 
 
-def _load_custom_foley_sample(kind: str) -> Optional[List[float]]:
-    """Loads an optional recorded WAV foley sample from `.aetheria/sfx-samples/<kind>.wav`."""
-    try:
-        repo_root = Path(__file__).resolve().parent.parent.parent
-        sample_path = repo_root / ".aetheria" / "sfx-samples" / f"{kind}.wav"
-        if not sample_path.is_file():
-            return None
-        with wave.open(str(sample_path), "rb") as wf:
-            n_ch = wf.getnchannels()
-            sw = wf.getsampwidth()
-            sr = wf.getframerate()
-            n_fr = wf.getnframes()
-            if sw != 2 or sr <= 0 or n_fr <= 0:
-                return None
-            raw = wf.readframes(n_fr)
-        total_ints = len(raw) // 2
-        ints = struct.unpack(f"<{total_ints}h", raw)
-        mono = [
-            sum(ints[i + c] for c in range(n_ch)) / (32768.0 * n_ch)
-            for i in range(0, total_ints - n_ch + 1, n_ch)
-        ]
-        if sr == SAMPLE_RATE or not mono:
-            return mono
-        out_len = max(1, int(round(len(mono) * SAMPLE_RATE / float(sr))))
-        ratio = (len(mono) - 1) / float(max(1, out_len - 1))
-        resampled = []
-        for i in range(out_len):
-            pos = i * ratio
-            lo = int(pos)
-            hi = min(len(mono) - 1, lo + 1)
-            frac = pos - lo
-            resampled.append(mono[lo] * (1.0 - frac) + mono[hi] * frac)
-        return resampled
-    except Exception:
-        return None
-
-
 def _bandpass_noise(n: int, seed: int, f_low: float, f_high: float) -> List[float]:
     """Two-pole resonant-feel bandpass filtered noise for organic cinematic whoosh/foley texture."""
     import random
@@ -247,13 +210,9 @@ def _bandpass_noise(n: int, seed: int, f_low: float, f_high: float) -> List[floa
 
 
 def synthesize_sfx(raw_kind: str, volume: float = 1.0) -> List[float]:
-    """Synthesizes a named SFX clip (optional WAV foley override, else layered cinematic DSP at 48kHz)."""
+    """Synthesizes a named SFX clip via layered cinematic DSP at 48kHz."""
     kind = normalize_sfx_kind(raw_kind)
     vol = max(0.05, min(1.5, float(volume)))
-
-    custom_sample = _load_custom_foley_sample(kind)
-    if custom_sample:
-        return [max(-0.98, min(0.98, s * vol)) for s in custom_sample]
 
     if kind == "pop":
         # Layered tactile bubble/marimba pop: pitch-curved body + 2nd harmonic + crisp 6ms transient click

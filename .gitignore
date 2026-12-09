@@ -28,7 +28,6 @@ ehthumbs.db
 ref/
 references/
 reference/
-!.aetheria/reference/
 
 # Scratch & test artifacts
 output/
@@ -40,10 +39,7 @@ scratch/
 benchmarks/forma-100/
 
 # Runtime sessions & workspace caches
-.aetheria/sessions/
-.aetheria/config.json
-.aetheria/skills/
-.aetheria/plugins/
+.aetheria/
 **/.aetheria/sessions/
 **/.aetheria/backups/
 **/.aetheria/attachments/

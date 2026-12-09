@@ -70,7 +70,7 @@ pub fn discover_workspace_plugin_rules_for_turn(workspace_dir: &str, prompt_text
 }
 
 const EMBEDDED_AM_API_REFERENCE: &str =
-    include_str!("../../../../../.aetheria/reference/AM_API.md");
+    include_str!("../../../assets/am_api_reference.md");
 
 /// Returns the `window.AM` runtime reference document for video / motion-designer turns.
 pub fn load_am_api_reference(workspace_dir: &str) -> String {

@@ -64,8 +64,9 @@ fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
     // 1b. Single-authority guard across Rig, Motion, Render, Material & Construction:
     let core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("core dir");
     assert!(
-        !core_dir.join("aetheria-engine/src/studio/universal_construction/character_spec.rs").exists(),
-        "retired character_spec.rs must not return"
+        !core_dir.join("aetheria-engine/src/studio/universal_construction/character_spec.rs").exists()
+            && !core_dir.join("aetheria-engine/src/engine/construction/character_spec.rs").exists(),
+        "retired character_spec.rs must not return in studio/ or engine/construction/"
     );
     let rig_gvb = std::fs::read_to_string(core_dir.join("rig-core/src/gvb.rs")).expect("read gvb.rs");
     assert!(

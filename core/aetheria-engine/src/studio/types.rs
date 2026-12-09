@@ -1,23 +1,14 @@
-//! Studio models, payloads, and telemetry types.
+//! Studio HTTP/IPC models, workspace file payloads, and GPU telemetry types.
+//!
+//! Film composition/render types live in [`crate::film::types`] and are re-exported here
+//! for Studio bridge ergonomics so `film` never depends on `studio::types`.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-pub fn default_fps() -> u32 {
-    30
-}
-pub fn default_width() -> u32 {
-    1080
-}
-pub fn default_height() -> u32 {
-    1920
-}
-pub fn default_wpm() -> u32 {
-    200
-}
-pub fn default_words_per_chunk() -> usize {
-    3
-}
+pub use crate::film::types::{
+    default_fps, default_height, default_width, CompositionPreset, ProgressQuery, RenderJob,
+    RenderMediaPayload, UpdatePropsPayload,
+};
 
 pub fn format_file_size(bytes: u64) -> String {
     if bytes >= 1024 * 1024 * 1024 {
@@ -33,23 +24,6 @@ pub fn format_file_size(bytes: u64) -> String {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
-pub struct CompositionPreset {
-    pub id: String,
-    pub name: String,
-    pub folder: String,
-    pub ratio: String,
-    pub duration: f64,
-    #[serde(default = "default_fps")]
-    pub fps: u32,
-    #[serde(default = "default_width")]
-    pub width: u32,
-    #[serde(default = "default_height")]
-    pub height: u32,
-    pub props: Value,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
 pub struct NexusStaticFile {
     pub id: String,
     pub name: String,
@@ -59,49 +33,6 @@ pub struct NexusStaticFile {
     pub bytes: u64,
     pub path: String,
     pub relative_path: String,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct RenderJob {
-    pub render_id: String,
-    pub composition_id: String,
-    pub status: String, // "pending" | "rendering" | "done" | "error"
-    pub percent: u32,
-    pub rendered_frames: u32,
-    pub total_frames: u32,
-    pub output_path: Option<String>,
-    pub error: Option<String>,
-    pub created_at: u64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdatePropsPayload {
-    pub composition_id: String,
-    pub props: Value,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RenderMediaPayload {
-    pub composition_id: Option<String>,
-    pub input_props: Option<Value>,
-    pub props: Option<Value>,
-    pub output_name: Option<String>,
-    pub ratio: Option<String>,
-    pub codec: Option<String>,
-    pub in_frame: Option<u32>,
-    pub out_frame: Option<u32>,
-    pub render_mode: Option<String>,
-    pub shot_id: Option<String>,
-    pub scene_id: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub struct ProgressQuery {
-    #[serde(rename = "renderId")]
-    pub render_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -132,38 +63,4 @@ pub struct GpuTelemetry {
     pub hardware_accelerated: bool,
     pub supported_codecs: Vec<String>,
     pub memory_mb: u64,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct SubtitleCue {
-    pub id: String,
-    pub start_frame: u32,
-    pub end_frame: u32,
-    pub start_sec: f64,
-    pub end_sec: f64,
-    pub text: String,
-    pub words: Vec<String>,
-    pub highlight_keyword: Option<String>,
-    pub color: String,
-    pub scale: f64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GenerateSubtitlesPayload {
-    pub text: String,
-    #[serde(default = "default_wpm")]
-    pub wpm: u32,
-    #[serde(default = "default_words_per_chunk")]
-    pub words_per_chunk: usize,
-    #[serde(default = "default_fps")]
-    pub fps: u32,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FormatCaptionsPayload {
-    pub cues: Vec<SubtitleCue>,
-    pub style: Option<String>,
 }

@@ -4,7 +4,7 @@ pub use super::composition_scanner::scan_active_workspace_compositions;
 
 use super::composition_scanner::friendly_name_for_id;
 use super::motion::resolve_active_dir_from_request;
-use crate::studio::types::{CompositionPreset, UpdatePropsPayload};
+use crate::film::types::{CompositionPreset, UpdatePropsPayload};
 use crate::paths::aetheria_dot_dir;
 use axum::{extract::Query, http::HeaderMap, response::IntoResponse, Json};
 use serde_json::json;
