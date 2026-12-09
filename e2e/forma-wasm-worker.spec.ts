@@ -74,7 +74,7 @@ test.describe("Forma Browser WebWorker WASM + Native Rust Engine Parity", () => 
     await page.goto(stack.webUrl, { waitUntil: "domcontentloaded" });
 
     const workerResult = await page.evaluate(async (pipeCode) => {
-      const worker = new Worker(new URL("/src/lib/forma/forma.worker.ts", window.location.origin), {
+      const worker = new Worker(new URL("/src/lib/geometry/geometry.worker.ts", window.location.origin), {
         type: "module",
       });
       const callWorker = (payload: Record<string, unknown>) =>

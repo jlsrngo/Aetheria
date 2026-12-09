@@ -7,6 +7,7 @@ pub mod bonedry_bridge;
 pub mod colliders;
 pub mod constraints;
 pub mod gvb;
+pub mod lang;
 pub mod rig_scene;
 pub mod skeleton;
 pub mod skinning;

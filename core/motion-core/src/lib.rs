@@ -12,6 +12,7 @@ pub mod interaction;
 pub mod interpolation;
 pub mod jolt_physics;
 pub mod kernel;
+pub mod lang;
 pub mod motion_ir;
 pub mod overlay;
 pub mod particles;

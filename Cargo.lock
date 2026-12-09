@@ -1444,10 +1444,10 @@ dependencies = [
 name = "forma-core"
 version = "0.1.0"
 dependencies = [
+ "geometry",
  "serde",
  "serde_json",
  "smallvec",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1455,6 +1455,7 @@ name = "forma-lang"
 version = "0.1.0"
 dependencies = [
  "forma-core",
+ "geometry",
  "serde_json",
 ]
 
@@ -1464,17 +1465,7 @@ version = "0.4.2"
 dependencies = [
  "forma-core",
  "forma-lang",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "forma-wasm"
-version = "0.1.0"
-dependencies = [
- "forma-core",
- "forma-lang",
+ "geometry",
  "serde_json",
 ]
 
@@ -1669,6 +1660,24 @@ checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
 dependencies = [
  "typenum",
  "version_check",
+]
+
+[[package]]
+name = "geometry"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "geometry-wasm"
+version = "0.1.0"
+dependencies = [
+ "geometry",
+ "serde_json",
 ]
 
 [[package]]

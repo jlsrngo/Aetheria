@@ -12,7 +12,7 @@
     "dev:desktop": "cargo run -p aetheria-engine --bin aetheria-engine",
     "dev:engine": "cargo run -p aetheria-engine --bin aetheria-engine -- serve",
     "build:engine": "cargo build -p aetheria-engine --bin aetheria-engine",
-    "build:wasm": "cargo build -p forma-wasm --target wasm32-unknown-unknown --profile wasm-release && node scripts/copy-wasm.mjs",
+    "build:wasm": "cargo build -p geometry-wasm --target wasm32-unknown-unknown --profile wasm-release && node scripts/copy-wasm.mjs",
     "check:rs": "cargo check -p aetheria-engine",
     "build": "npm run build -w apps",
     "typecheck": "tsc -b apps/tsconfig.json",

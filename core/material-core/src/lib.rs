@@ -20,6 +20,7 @@ pub mod generators;
 pub mod image_buf;
 pub mod invariants;
 pub mod ir;
+pub mod lang;
 pub mod layers;
 pub mod maps;
 pub mod micro_detail;
