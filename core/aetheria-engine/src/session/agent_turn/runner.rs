@@ -49,49 +49,6 @@ impl<'a> Drop for ActiveRunGuard<'a> {
     }
 }
 
-struct TurnTxGuard {
-    tx: Option<super::transaction::AiTurnTransaction>,
-    succeeded: bool,
-}
-
-impl TurnTxGuard {
-    fn new(mut tx: Option<super::transaction::AiTurnTransaction>) -> Self {
-        if let Some(ref mut t) = tx {
-            // Mid-turn recoverable tool retries are handled by the agent loop;
-            // turn-level failures or interrupts trigger `cancel()` on Drop.
-            t.policy.rollback_on_failure = false;
-        }
-        Self {
-            tx,
-            succeeded: false,
-        }
-    }
-
-    fn mark_succeeded(&mut self) {
-        self.succeeded = true;
-    }
-
-    fn finish(&mut self) {
-        if let Some(ref mut tx) = self.tx {
-            if tx.state == super::transaction::TxState::Open {
-                if self.succeeded {
-                    tx.commit();
-                } else {
-                    tx.cancel();
-                }
-            } else {
-                tx.release_lock();
-            }
-        }
-    }
-}
-
-impl Drop for TurnTxGuard {
-    fn drop(&mut self) {
-        self.finish();
-    }
-}
-
 struct TurnConnection {
     is_local_bridge: bool,
     base_url: String,
@@ -131,32 +88,6 @@ enum NoToolCallAction {
     AlreadyFinalized,
 }
 
-fn build_turn_plan_executor(
-    workspace_dir: &str,
-    prompt_text: &str,
-    is_greeting: bool,
-    has_document_tools: bool,
-) -> Option<super::plan_executor::PlanExecutor> {
-    if is_greeting || !has_document_tools || workspace_dir.trim().is_empty() {
-        return None;
-    }
-    let snap = super::project_context::build_project_context(workspace_dir);
-    let slice = super::project_context::retrieve_context(
-        &snap,
-        &super::project_context::ContextQuery {
-            domains: Vec::new(),
-            entity_ids: Vec::new(),
-            prompt_keywords: prompt_text.split_whitespace().map(str::to_string).collect(),
-            max_tokens: Some(800),
-        },
-    );
-    let intent = super::plan::synthesize_intent(prompt_text, &slice);
-    let plan = super::plan::build_deterministic_plan(intent, true);
-    let mut exec = super::plan_executor::PlanExecutor::new(plan);
-    let _ = exec.prepare();
-    Some(exec)
-}
-
 pub async fn run_agent_turn(
     session_id: &str,
     workspace_dir: &str,
@@ -170,18 +101,6 @@ pub async fn run_agent_turn(
     let started_ms = now_ms();
     crate::session::session::set_active_run(session_id, true);
     let _run_guard = ActiveRunGuard(session_id);
-    let has_document_tools = should_attach_document_tools(prompt_text, history);
-    let mut tx_guard =
-        TurnTxGuard::new(if !workspace_dir.trim().is_empty() && has_document_tools {
-            super::transaction::AiTurnTransaction::begin(
-                workspace_dir,
-                &assistant_msg_id,
-                prompt_text.chars().take(60).collect::<String>().as_str(),
-            )
-            .ok()
-        } else {
-            None
-        });
 
     crate::session::coordinator::begin_session_turn(session_id);
     crate::session::job_registry::start_job(
@@ -302,8 +221,6 @@ pub async fn run_agent_turn(
 
     let (configured_steps, max_loop_steps) =
         mark_active_turn_and_resolve_steps(session_id, workspace_dir, started_ms, &cfg);
-    let mut plan_exec =
-        build_turn_plan_executor(workspace_dir, prompt_text, is_greeting, has_document_tools);
     const MAX_TURN_WALL_CLOCK_MS: u64 = 30 * 60 * 1000;
     let mut step = 0usize;
     let mut overflow_compacted_this_step = false;
@@ -670,7 +587,6 @@ pub async fn run_agent_turn(
             &mut doom_loop_detector,
             &mut content_parts,
             &mut chat_messages,
-            tx_guard.tx.as_mut(),
         )
         .await;
         let strict_budget = std::env::var("AETHERIA_STRICT_BUDGET_NUDGE")
@@ -774,24 +690,6 @@ pub async fn run_agent_turn(
         }
         step += 1;
     }
-
-    if !reached_max_steps {
-        if let Some(ref mut pe) = plan_exec {
-            if matches!(
-                pe.state,
-                super::plan_executor::PlanState::Executing
-                    | super::plan_executor::PlanState::Evaluating
-                    | super::plan_executor::PlanState::Correcting
-            ) {
-                let _ = pe.transition(super::plan_executor::PlanState::Committing);
-            }
-            if pe.state == super::plan_executor::PlanState::Committing {
-                let _ = pe.transition(super::plan_executor::PlanState::Completed);
-            }
-        }
-        tx_guard.mark_succeeded();
-    }
-    tx_guard.finish();
 
     finalize_agent_turn(
         &client,
@@ -2350,43 +2248,6 @@ mod tests {
         crate::session::session::with_store(|store| {
             store.sessions.remove(&sid);
         });
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn turn_tx_guard_cancels_unmarked_drop_and_commits_on_success() {
-        let dir = std::env::temp_dir().join(format!("aetheria_tx_guard_{}", gen_id("tg")));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("src")).unwrap();
-        let target = dir.join("src/Scene.html");
-        std::fs::write(&target, "baseline").unwrap();
-        let ws = dir.to_string_lossy().to_string();
-
-        // Aborted/failed turn drops guard without `mark_succeeded()` -> rolls back unsafe checkpoint
-        {
-            let mut tx =
-                super::super::transaction::AiTurnTransaction::begin(&ws, "t_fail", "Fail").unwrap();
-            tx.checkpoint("pre", &["src/Scene.html"], Vec::new(), false)
-                .unwrap();
-            std::fs::write(&target, "broken edit").unwrap();
-            let _guard = TurnTxGuard::new(Some(tx));
-        }
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "baseline");
-
-        // Completed turn calls `mark_succeeded()` -> commits & supports tx_undo
-        {
-            let mut tx =
-                super::super::transaction::AiTurnTransaction::begin(&ws, "t_ok", "OK").unwrap();
-            tx.checkpoint("pre", &["src/Scene.html"], Vec::new(), false)
-                .unwrap();
-            std::fs::write(&target, "good edit").unwrap();
-            let mut guard = TurnTxGuard::new(Some(tx));
-            guard.mark_succeeded();
-        }
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "good edit");
-        assert!(super::super::transaction::undo_last_turn(&ws).is_ok());
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), "baseline");
-
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

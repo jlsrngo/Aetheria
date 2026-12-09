@@ -5,7 +5,6 @@ pub mod apply_patch;
 pub mod bash;
 pub mod capability;
 pub mod catalog;
-pub mod codemode;
 pub mod edit;
 pub mod edit_matchers;
 pub mod film_audio;
@@ -14,31 +13,21 @@ pub mod glob;
 pub mod grep;
 pub mod json_repair;
 pub mod json_syntax_helpers;
-pub mod lsp;
 pub mod path_guard;
 pub mod physics_intent_tool;
 pub mod profiles;
 pub mod project_context;
 pub mod question;
 pub mod read;
-pub mod reference_management;
-pub mod reference_search;
 pub mod render;
 pub mod render_command;
 pub mod rig_studio;
 pub mod sfx;
-pub mod snapshot;
-pub mod tasks;
-pub mod tasks_store;
-pub mod todo;
 pub mod tool_alias;
 pub mod tool_input_repair;
 pub mod truncator;
 pub mod universal_motion_tool;
-pub mod visual_search;
 pub mod voicebox;
-pub mod webfetch;
-pub mod websearch;
 pub mod write;
 
 pub use catalog::{
@@ -262,15 +251,6 @@ async fn execute_tool_call_inner(
         "generate_smart_sfx" | "smart_sfx" | "sfx_cues" | "sfx" => {
             sfx::execute_smart_sfx(workspace_dir, arguments).await
         }
-        "visual_search" | "search_visual" | "find_visual_reference" => {
-            visual_search::execute_visual_search(workspace_dir, arguments)
-        }
-        "add_reference" | "get_reference" | "set_reference_info" | "get_style_rules" => {
-            reference_management::execute(workspace_dir, name, arguments)
-        }
-        "search_references" => {
-            reference_search::execute_search_references(workspace_dir, arguments)
-        }
         "read" | "read_file" => read::execute_read(workspace_dir, arguments),
         "write" | "write_file" | "create_file" => {
             write::execute_write(session_id, workspace_dir, arguments)
@@ -279,16 +259,8 @@ async fn execute_tool_call_inner(
         "apply_patch" | "patch" => {
             apply_patch::execute_apply_patch(session_id, workspace_dir, arguments)
         }
-        "webfetch" | "fetch_url" => webfetch::execute_webfetch(arguments).await,
-        "lsp" | "diagnostics" => lsp::execute_lsp(workspace_dir, arguments),
-        "snapshot" | "rollback" => snapshot::execute_snapshot(workspace_dir, arguments),
-        "codemode" | "run_script" => {
-            codemode::execute_codemode(session_id, workspace_dir, arguments).await
-        }
         "glob" | "list_files" | "list_directory" => glob::execute_glob(workspace_dir, arguments),
         "grep" | "search" | "search_files" => grep::execute_grep(workspace_dir, arguments),
-        "todowrite" | "todo" => todo::execute_todowrite(session_id, workspace_dir, arguments),
-        "websearch" => websearch::execute_websearch(arguments).await,
         "question" => {
             question::execute_question(
                 session_id,
@@ -298,9 +270,6 @@ async fn execute_tool_call_inner(
                 arguments,
             )
             .await
-        }
-        "manage_operational_tasks" | "manage_tasks" | "update_task_status" | "complete_subtask" => {
-            tasks::execute_manage_tasks(session_id, workspace_dir, arguments)
         }
         "bash" | "shell" | "terminal" => {
             bash::execute_bash(session_id, workspace_dir, arguments).await

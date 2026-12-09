@@ -981,7 +981,7 @@ pub fn builtin_skill_manifests() -> Vec<SkillManifest> {
             description: "Visual cohesion across backgrounds, palette rules, and visual references.".to_string(),
             domain: SkillDomain::Composition,
             requires_context: vec!["references".to_string(), "scenes".to_string()],
-            tools: vec!["get_style_rules".to_string(), "visual_search".to_string(), "get_reference".to_string()],
+            tools: vec!["rig_studio".to_string(), "generate_image".to_string()],
             constraints: vec!["Honor saved style rules when generating or staging assets.".to_string()],
             planning_guidelines: vec!["Check style rules and references prior to image generation.".to_string()],
             output_contract: "Cohesive multi-layer stage aligned with reference rules".to_string(),
@@ -1217,7 +1217,7 @@ mod tests {
             "rig_studio",
             "universal_motion",
             "render_video",
-            "snapshot",
+            "write",
         ] {
             assert!(
                 caps.iter().any(|c| c.name == required),

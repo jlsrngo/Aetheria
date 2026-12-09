@@ -7,7 +7,6 @@
 //!
 //! Contains ZERO domain kernels (geometry, rigging, motion, physics, material, rendering).
 
-pub mod asset_registry;
 pub mod assets;
 pub mod gpu;
 pub mod media_stream;
@@ -101,10 +100,6 @@ pub fn router() -> Router {
         .route(
             "/api/studio/ws-asset/*relpath",
             get(assets::handle_ws_asset),
-        )
-        .route(
-            "/api/studio/asset-registry",
-            get(asset_registry::handle_asset_registry).post(asset_registry::handle_asset_registry),
         )
         .route(
             "/api/studio/gpu-telemetry",

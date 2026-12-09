@@ -6,10 +6,8 @@
 use serde_json::Value;
 
 use super::{
-    apply_patch, bash, codemode, edit, film_audio, generate_image,
-    glob, grep, lsp, physics_intent_tool, project_context, question, read,
-    reference_management, reference_search, render, rig_studio, sfx, snapshot,
-    tasks, todo, universal_motion_tool, visual_search, voicebox, webfetch, websearch,
+    apply_patch, bash, edit, film_audio, generate_image, glob, grep, physics_intent_tool,
+    project_context, question, read, render, rig_studio, sfx, universal_motion_tool, voicebox,
     write,
 };
 
@@ -62,7 +60,7 @@ pub fn should_attach_document_tools(prompt_text: &str, _history: &[Value]) -> bo
 }
 
 pub fn build_tool_definitions() -> Vec<Value> {
-    let mut tools = vec![
+    vec![
         film_audio::film_audio_tool_definition(),
         project_context::get_project_context_tool_definition(),
         render::render_video_tool_definition(),
@@ -72,25 +70,14 @@ pub fn build_tool_definitions() -> Vec<Value> {
         generate_image::generate_image_tool_definition(),
         voicebox::voicebox_tool_definition(),
         sfx::sfx_tool_definition(),
-        visual_search::visual_search_tool_definition(),
-        reference_search::search_references_tool_definition(),
         read::read_tool_definition(),
         write::write_tool_definition(),
         edit::edit_tool_definition(),
         glob::glob_tool_definition(),
         grep::grep_tool_definition(),
-        todo::todo_tool_definition(),
-        websearch::websearch_tool_definition(),
         question::question_tool_definition(),
-        tasks::tasks_tool_definition(),
         bash::bash_tool_definition(),
         apply_patch::apply_patch_tool_definition(),
-        webfetch::webfetch_tool_definition(),
-        lsp::lsp_tool_definition(),
-        snapshot::snapshot_tool_definition(),
-        codemode::codemode_tool_definition(),
         crate::session::agent_turn::subagent::spawn_subagent_tool_definition(),
-    ];
-    tools.extend(reference_management::tool_definitions());
-    tools
+    ]
 }

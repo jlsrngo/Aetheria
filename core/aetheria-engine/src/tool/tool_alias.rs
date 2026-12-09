@@ -32,13 +32,8 @@ pub fn canonicalize_tool_name(raw_name: &str) -> &str {
             "write" | "write_file" | "create_file" | "save_file" => "write",
             "edit" | "edit_file" | "replace_in_file" | "str_replace" => "edit",
             "apply_patch" | "patch" => "apply_patch",
-            "webfetch" | "fetch_url" => "webfetch",
-            "lsp" | "diagnostics" => "lsp",
-            "snapshot" | "rollback" => "snapshot",
-            "codemode" | "run_script" => "codemode",
             "glob" | "list_files" | "list_directory" | "find_files" | "ls" => "glob",
             "grep" | "search" | "search_files" | "ripgrep" | "rg" => "grep",
-            "todowrite" | "todo" | "todo_write" | "update_todo" => "todowrite",
             "spawn_subagent" | "delegate_task" | "delegate_subagent" | "run_subagent"
             | "subagent" => "task",
             "film_audio" | "audio_film" | "generate_film_audio" => "film_audio",
@@ -50,11 +45,6 @@ pub fn canonicalize_tool_name(raw_name: &str) -> &str {
             "extract_video_reference" | "extract_reference" | "ref_extract" => {
                 "extract_video_reference"
             }
-            "search_references" | "reference_search" | "find_references" => "search_references",
-            "manage_operational_tasks"
-            | "manage_tasks"
-            | "update_task_status"
-            | "complete_subtask" => "manage_operational_tasks",
             _ => other,
         },
     }

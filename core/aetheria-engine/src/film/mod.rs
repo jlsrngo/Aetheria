@@ -9,4 +9,3 @@ pub mod motion;
 pub mod motion_linter;
 pub mod project_registry;
 pub mod proxy_preview;
-pub mod visual_hash;

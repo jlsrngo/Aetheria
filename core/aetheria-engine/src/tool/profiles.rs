@@ -688,29 +688,20 @@ mod tests {
                 catalog.clone()
             )),
             vec![
-                "add_reference",
                 "apply_patch",
                 "bash",
-                "codemode",
                 "edit",
                 "film_audio",
                 "generate_image",
                 "get_project_context",
-                "get_reference",
-                "get_style_rules",
                 "glob",
                 "grep",
                 "physics_intent",
                 "question",
                 "read",
                 "rig_studio",
-                "search_references",
-                "set_reference_info",
                 "task",
                 "universal_motion",
-                "visual_search",
-                "webfetch",
-                "websearch",
                 "write",
             ]
         );
@@ -723,16 +714,12 @@ mod tests {
                 catalog.clone()
             )),
             vec![
-                "add_reference",
                 "apply_patch",
                 "bash",
-                "codemode",
                 "edit",
                 "film_audio",
                 "generate_image",
                 "get_project_context",
-                "get_reference",
-                "get_style_rules",
                 "glob",
                 "grep",
                 "physics_intent",
@@ -740,13 +727,8 @@ mod tests {
                 "read",
                 "render_video",
                 "rig_studio",
-                "search_references",
-                "set_reference_info",
                 "task",
                 "universal_motion",
-                "visual_search",
-                "webfetch",
-                "websearch",
                 "write",
             ]
         );
@@ -759,7 +741,6 @@ mod tests {
             vec![
                 "apply_patch",
                 "bash",
-                "codemode",
                 "edit",
                 "generate_image",
                 "get_project_context",
@@ -768,9 +749,7 @@ mod tests {
                 "physics_intent",
                 "read",
                 "rig_studio",
-                "search_references",
                 "universal_motion",
-                "visual_search",
                 "write",
             ]
         );
@@ -783,7 +762,6 @@ mod tests {
             vec![
                 "apply_patch",
                 "bash",
-                "codemode",
                 "edit",
                 "get_project_context",
                 "glob",
@@ -791,7 +769,6 @@ mod tests {
                 "physics_intent",
                 "read",
                 "rig_studio",
-                "search_references",
                 "universal_motion",
                 "write",
             ]
@@ -818,7 +795,7 @@ mod tests {
                 ToolProfile::Explore,
                 catalog.clone()
             )),
-            vec!["glob", "grep", "read", "webfetch", "websearch"]
+            vec!["glob", "grep", "read"]
         );
 
         let general_chat = sorted_names(filter_tools_for_profile(
@@ -827,16 +804,7 @@ mod tests {
         ));
         assert_eq!(
             general_chat,
-            vec![
-                "glob",
-                "grep",
-                "manage_operational_tasks",
-                "question",
-                "read",
-                "task",
-                "webfetch",
-                "websearch",
-            ]
+            vec!["glob", "grep", "question", "read", "task"]
         );
 
         let general_code = sorted_names(filter_tools_for_profile(
@@ -850,15 +818,7 @@ mod tests {
         let general = sorted_names(filter_tools_for_profile(ToolProfile::General, catalog));
         assert!(!general.contains(&"voicebox_speak".to_string()));
         assert!(!general.contains(&"generate_smart_sfx".to_string()));
-        for expected in [
-            "bash",
-            "apply_patch",
-            "codemode",
-            "edit",
-            "write",
-            "lsp",
-            "task",
-        ] {
+        for expected in ["bash", "apply_patch", "edit", "write", "task"] {
             assert!(
                 general.contains(&expected.to_string()),
                 "general profile missing {}",

@@ -13,7 +13,6 @@ pub mod files;
 pub mod film;
 pub mod http_guard;
 pub mod knowledge;
-pub mod mcp;
 pub mod network;
 pub mod paths;
 pub mod provider;
@@ -21,7 +20,6 @@ pub mod question;
 pub mod server_auth;
 pub mod session;
 pub mod studio;
-pub mod tasks;
 pub mod tool;
 
 pub use engine_endpoints::{handle_fallback, handle_health, handle_sse_events};
@@ -166,10 +164,8 @@ pub fn build_router() -> Router {
         .merge(files::router())
         .merge(provider::router())
         .merge(session::router())
-        .merge(tasks::router())
         .merge(question::router())
         .merge(studio::router())
-        .merge(mcp::router())
         .fallback(handle_fallback)
         .layer(middleware::from_fn(cors_and_auth_middleware))
 }

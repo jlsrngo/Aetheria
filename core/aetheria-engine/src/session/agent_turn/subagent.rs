@@ -14,7 +14,7 @@ use std::time::Duration;
 use super::kiro_standby::{acquire_subagent_turn_standby, register_subagent_pending};
 use super::resilience::{send_resilient_chat_completion, SYNTHETIC_OUTPUT_LIMIT_PROMPT};
 use super::subagent_provider::{
-    resolve_child_vision_capability, resolve_subagent_max_tokens,
+    resolve_subagent_max_tokens,
     resolve_subagent_provider_config_for_call,
 };
 use super::subagent_tool_batch::execute_subagent_tool_calls;
@@ -164,99 +164,8 @@ pub fn execute_subagent<'a>(
             sys_prompt.push_str("\n\n");
             sys_prompt.push_str(&active_directive);
         }
-        let mut effective_prompt = prompt.to_string();
-        let mut initial_image_urls: Vec<String> = Vec::new();
-        if matches!(
-            subagent_type.trim().to_ascii_lowercase().as_str(),
-            "motion-designer" | "qa-verifier"
-        ) {
-            let scope_text = format!("{}\n{}", description, prompt);
-            let raw_target_scenes =
-                super::subagent_scene_scope::extract_target_scene_indices(&scope_text);
-            let target_scenes = if subagent_type.trim().eq_ignore_ascii_case("motion-designer") {
-                super::subagent_scene_scope::clamp_target_scene_indices_for_reference(
-                    workspace_dir,
-                    &raw_target_scenes,
-                )
-            } else {
-                raw_target_scenes.clone()
-            };
-            if raw_target_scenes.len() > target_scenes.len() {
-                effective_prompt = format!(
-                    "[SCENE SCOPE GUARD (v13): Multi-scene mass edits (>2 scenes) are prohibited to prevent cross-scene regressions. Your scope for this task is STRICTLY clamped to Scene(s) {:?} ONLY. Do NOT write or edit any other script/scene*.js file.]\n\n{}",
-                    target_scenes, effective_prompt
-                );
-            }
-            let is_scoped_batch =
-                super::subagent_scene_scope::is_focused_scene_subset(workspace_dir, &target_scenes);
-            if subagent_type.trim().eq_ignore_ascii_case("motion-designer")
-                || subagent_type.trim().eq_ignore_ascii_case("qa-verifier")
-            {
-                if let Ok(report_path) = crate::tool::path_guard::resolve_isolated_path(
-                    workspace_dir,
-                    "ref/extracted/ref_report.md",
-                ) {
-                    if let Ok(raw_report) = std::fs::read_to_string(&report_path) {
-                        let trimmed = raw_report.trim();
-                        if !trimmed.is_empty() {
-                            let scoped_report = if is_scoped_batch {
-                                super::subagent_scene_scope::filter_ref_report_for_scenes(
-                                    trimmed,
-                                    &target_scenes,
-                                )
-                            } else {
-                                trimmed.to_string()
-                            };
-                            let excerpt: String = scoped_report.chars().take(6500).collect();
-                            effective_prompt.push_str(&format!(
-                                "\n\n<active_video_reference_report>\n{}\n\n[Threshold Rule: pass `passThreshold: 0.65` on `capture_film_preview` whenever replacing reference brand/copy names (still aim >=0.78+ after polish); omit/`0.85` only on strict 1:1 literal clones.]\n</active_video_reference_report>",
-                                excerpt
-                            ));
-                        }
-                    }
-                }
-            }
-            let ref_vision_imgs =
-                super::subagent_scene_scope::collect_reference_vision_images_scoped(
-                    workspace_dir,
-                    &target_scenes,
-                    12,
-                );
-            if !ref_vision_imgs.is_empty() {
-                let (child_pid, child_mid, child_vision_ok) = resolve_child_vision_capability(
-                    parent_session_id,
-                    subagent_type,
-                    model_override.as_deref(),
-                );
-                let frame_list = ref_vision_imgs
-                    .iter()
-                    .map(|(rel, _)| format!("`{}`", rel))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                if child_vision_ok {
-                    initial_image_urls = ref_vision_imgs.into_iter().map(|(_, url)| url).collect();
-                    let scope_instruction = if is_scoped_batch {
-                        "FOCUSED SCENE BATCH MODE: Study EVERY panel of each attached `ref_scene_0K_beats.jpg` storyboard strip + `_q1`/`mid`/`_q3` full-res keyframes from left to right, alongside `Saturated Accent Callouts`, `Container & Inner Screen ClipRect`, `Measured Foreground Trajectory`, `Kinetic Layout Clues`, and `Dense 6-Slice Timeline` in `<active_video_reference_report>`. Rules: (1) morph letters IN-PLACE on a single inline baseline (never stack icons above/below the hero word); (2) draw distinct vector icons in every grid/slot cell (never repeat 2x2 dot placeholders); (3) match exact `[x,y,w,h]` bounding boxes, 3D arrow flight/fold trajectory, marquee font scale, and exact active words at each timestamp; (4) clip all inner laptop/card screens with `ctx.clip()` to `innerClipRect` with >=24px text padding so nothing spills or clips. Write craft-rich Canvas code (~150-300 lines per complex scene) for ONLY these target scenes, then call `capture_film_preview({ compareToReference: true, passThreshold: 0.65 })` (automatically scoped to your target scenes) and resolve all structural diagnostics before finishing."
-                    } else {
-                        "study BOTH the per-scene stills AND the 0.5s contact sheet timeline for intra-scene multi-beat choreography, cursor paths, strokes, and transitions; call `read` on extra frames under `ref/extracted/frames/` or `.aetheria/preview/comparison_strip.jpg` if needed."
-                    };
-                    effective_prompt.push_str(&format!(
-                        "\n\n[Attached Reference Keyframes ({} vision images inline): {} — {}]",
-                        initial_image_urls.len(),
-                        frame_list,
-                        scope_instruction
-                    ));
-                } else {
-                    effective_prompt.push_str(&format!(
-                        "\n\n[TEXT-ONLY SUBAGENT VISION GAP WARNING: Child model `{}/{}` is text-only, so {} extracted reference keyframes ({}) could NOT be attached visually. Rely strictly on measured `style.json`/`ref_report.md` coordinates, hex palettes, and text zones (plus `codemode` pixel/contrast analysis if needed), and explicitly report that raw visual inspection was skipped due to the text-only model.]",
-                        child_pid,
-                        child_mid,
-                        ref_vision_imgs.len(),
-                        frame_list
-                    ));
-                }
-            }
-        }
+        let effective_prompt = prompt.to_string();
+        let initial_image_urls: Vec<String> = Vec::new();
         let (child_session_id, chat_messages, is_resumed) = load_or_init_child_session_with_images(
             parent_session_id,
             requested_session_id,
