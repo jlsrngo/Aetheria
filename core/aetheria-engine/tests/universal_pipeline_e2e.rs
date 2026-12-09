@@ -19,9 +19,9 @@ use aetheria_engine::engine::universal_construction::{
     LoftSectionSpec, MaterialSpec, ModifierOp, PrimitiveKind, SculptBrushKind, SpatialRelation,
 };
 use aetheria_render::camera::Camera3D;
-use aetheria_render::gltf_model::LoadedGltfModel;
+use aetheria_engine::engine::bridges::glb_reader::LoadedGltfModel;
 use aetheria_render::renderer::RigRenderer;
-use aetheria_render::world_catalog::resolve_style_pack;
+use aetheria_engine::engine::style_pack::resolve_style_pack;
 use glam::Vec3;
 use motion_core::GroundState;
 use std::collections::BTreeMap;

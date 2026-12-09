@@ -5,7 +5,7 @@ use aetheria_engine::engine::character_style::resolve_style_entry;
 use aetheria_engine::engine::unified_scene::UnifiedScene;
 use aetheria_render::camera::Camera3D;
 use aetheria_render::renderer::{RenderProfile, RigRenderer};
-use aetheria_render::world_catalog::resolve_style_pack;
+use aetheria_engine::engine::style_pack::resolve_style_pack;
 use forma_lang::{session::FormaSession, Dialect};
 use glam::Vec3;
 use std::collections::BTreeMap;

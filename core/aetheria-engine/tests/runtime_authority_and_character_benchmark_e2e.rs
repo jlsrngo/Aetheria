@@ -20,10 +20,10 @@ use aetheria_engine::engine::universal_construction::{
     GeometryIntent, MaterialSpec, ModifierOp, PrimitiveKind, SpatialRelation,
 };
 use aetheria_render::camera::Camera3D;
-use aetheria_render::jolteon_bridge::pick_meshes_with_jolteon_bvh;
-use aetheria_render::parametric::hullyeah_bridge::ConditioningOp;
+use aetheria_engine::engine::bridges::jolteon_bridge::pick_meshes_with_jolteon_bvh;
+use aetheria_engine::engine::bridges::hullyeah_bridge::ConditioningOp;
 use aetheria_render::renderer::RigRenderer;
-use aetheria_render::LoadedGltfModel;
+use aetheria_engine::engine::bridges::glb_reader::LoadedGltfModel;
 use glam::Vec3;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -176,11 +176,44 @@ fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
         unified_scene_src.contains("demo_fixtures::build_canonical_humanoid_fixture"),
         "unified_scene.rs must isolate the 17-part humanoid fixture in demo_fixtures.rs"
     );
-    let render_vrm_spring = std::fs::read_to_string(core_dir.join("aetheria-render/src/vrm_spring.rs")).expect("read vrm_spring.rs");
-    assert!(
-        render_vrm_spring.contains("motion_core::evaluate_vrm_spring_bone_tip"),
-        "aetheria-render::vrm_spring must delegate Verlet stepping to motion-core"
-    );
+    // Pure leaf GPU renderer contract: `aetheria-render` must hold ZERO domain-kernel dependencies
+    // and ZERO misplaced catalogs, VRM/glTF loaders, or engine bridges.
+    let render_cargo =
+        std::fs::read_to_string(core_dir.join("aetheria-render/Cargo.toml"))
+            .expect("read aetheria-render/Cargo.toml");
+    for forbidden_dep in [
+        "forma-core",
+        "forma-lang",
+        "forma-print",
+        "hullyeah-core",
+        "rig-core",
+        "rig-lang",
+        "motion-core",
+        "material-core",
+        "jolteon-",
+        "gltf",
+    ] {
+        assert!(
+            !render_cargo.contains(forbidden_dep),
+            "pure GPU crate aetheria-render/Cargo.toml must not depend on `{forbidden_dep}`"
+        );
+    }
+    for retired_render_file in [
+        "aetheria-render/src/world_catalog.rs",
+        "aetheria-render/src/face_atlas.rs",
+        "aetheria-render/src/gltf_model.rs",
+        "aetheria-render/src/vrm_extensions.rs",
+        "aetheria-render/src/vrm_spring.rs",
+        "aetheria-render/src/skeleton.rs",
+        "aetheria-render/src/rig_core_bridge.rs",
+        "aetheria-render/src/jolteon_bridge.rs",
+        "aetheria-render/src/parametric",
+    ] {
+        assert!(
+            !core_dir.join(retired_render_file).exists(),
+            "retired/relocated file must not exist inside pure GPU crate aetheria-render: {retired_render_file}"
+        );
+    }
     let painter_src = std::fs::read_to_string(core_dir.join("aetheria-engine/src/engine/material_painter.rs")).expect("read material_painter.rs");
     assert!(
         !painter_src.contains("fn bake_part_maps_for_studio") && !painter_src.contains("classify_material_class"),

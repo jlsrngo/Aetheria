@@ -1,4 +1,4 @@
-use aetheria_render::parametric::forma_bridge::{
+use aetheria_engine::engine::bridges::forma_bridge::{
     forma_bevel, forma_boolean, forma_check_invariants, forma_clearance, forma_contact,
     forma_extrude_faces, forma_inset_faces, forma_mirror_mesh, forma_prim_box, forma_prim_cylinder,
     forma_repeat_grid, forma_shell, forma_subsurf_catmull_clark, forma_transform_mesh,
@@ -148,7 +148,7 @@ fn forma_repeat_grid_and_mirror_preserve_winding_normals_uv_and_budget() {
 
 #[test]
 fn forma_full_adoption_deform_dfm_features_export_and_pipe_session() {
-    use aetheria_render::parametric::forma_bridge::{
+    use aetheria_engine::engine::bridges::forma_bridge::{
         forma_decimate, forma_deform_simple, forma_dfm_audit, forma_export_format,
         forma_extract_features, forma_radial_array, forma_remesh_voxel, forma_solidify_mesh,
         forma_uv_unwrap,
@@ -169,7 +169,7 @@ fn forma_full_adoption_deform_dfm_features_export_and_pipe_session() {
     assert_eq!(forma_check_invariants(&ring).components, 6);
 
     let sphere_poly = forma_core::primitives::make_sphere(0.6, 16, 24, 1);
-    let sphere = aetheria_render::parametric::forma_bridge::poly_mesh_to_mesh_data(&sphere_poly);
+    let sphere = aetheria_engine::engine::bridges::forma_bridge::poly_mesh_to_mesh_data(&sphere_poly);
     let dec = forma_decimate(&sphere, 0.5, None).expect("decimate");
     assert!(dec.indices.len() < sphere.indices.len());
 

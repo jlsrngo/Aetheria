@@ -16,9 +16,9 @@ use crate::engine::universal_construction::grammar::validate_and_order_ir;
 use crate::engine::universal_construction::ConstructionIr;
 use crate::tool::path_guard::resolve_isolated_path;
 use aetheria_render::camera::Camera3D;
-use aetheria_render::gltf_model::LoadedGltfModel;
-use aetheria_render::jolteon_bridge::pick_meshes_with_jolteon_bvh;
-use aetheria_render::parametric::hullyeah_bridge::{ConditioningOp, ConditioningProvenance};
+use crate::engine::bridges::glb_reader::LoadedGltfModel;
+use crate::engine::bridges::jolteon_bridge::pick_meshes_with_jolteon_bvh;
+use crate::engine::bridges::hullyeah_bridge::{ConditioningOp, ConditioningProvenance};
 use aetheria_render::renderer::{RenderProfile, RigRenderer};
 use axum::{http::StatusCode, response::IntoResponse, Json};
 use base64::Engine as _;
@@ -1285,7 +1285,7 @@ pub async fn handle_unified_mesh(Json(req): Json<UnifiedMeshRequest>) -> impl In
                 (Some(cur), Some(rest)) => cur.world_head - rest.world_head,
                 _ => Vec3::ZERO,
             };
-            let delta_yup = aetheria_render::parametric::forma_bridge::z_up_to_y_up(
+            let delta_yup = crate::engine::bridges::forma_bridge::z_up_to_y_up(
                 forma_core::math::Vec3::new(delta_z.x as f64, delta_z.y as f64, delta_z.z as f64),
             );
             let targets: Vec<[f32; 3]> = spec

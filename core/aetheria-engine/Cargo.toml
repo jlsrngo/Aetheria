@@ -16,6 +16,11 @@ path = "src/main.rs"
 [dependencies]
 forma-core = { path = "../forma-core" }
 forma-lang = { path = "../forma-lang" }
+forma-print = { path = "../forma-print" }
+hullyeah-core = { path = "../hullyeah-core" }
+jolteon-bvh = { path = "../jolteon-bvh" }
+jolteon-cpu = { path = "../jolteon-cpu" }
+jolteon-ir = { path = "../jolteon-ir" }
 material-core = { path = "../material-core" }
 material-lang = { path = "../material-lang" }
 motion-core = { path = "../motion-core" }
@@ -23,6 +28,8 @@ motion-lang = { path = "../motion-lang" }
 rig-core = { path = "../rig-core" }
 rig-lang = { path = "../rig-lang" }
 aetheria-render = { path = "../aetheria-render" }
+gltf = { version = "1.4", features = ["utils", "names"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 axum = { version = "0.7", features = ["multipart"] }
 tokio = { version = "1.40", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }

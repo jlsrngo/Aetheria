@@ -122,7 +122,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 }
                 if topic.eq_ignore_ascii_case("styles") {
                     let styles: Vec<String> =
-                        aetheria_render::world_catalog::StylePackCatalog::load_embedded()
+                        crate::engine::style_pack::StylePackCatalog::load_embedded()
                             .styles
                             .into_iter()
                             .map(|s| s.id)
@@ -136,7 +136,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                     return json!({
                         "ok": true,
                         "topic": "forma_pipe",
-                        "spec": aetheria_render::parametric::forma_bridge::SPEC_PIPE
+                        "spec": crate::engine::bridges::forma_bridge::SPEC_PIPE
                     });
                 }
                 if topic.eq_ignore_ascii_case("character_forma") {
@@ -147,10 +147,10 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                     });
                 }
                 if topic.eq_ignore_ascii_case("forma_compact") {
-                    return json!({ "ok": true, "topic": "forma_compact", "spec": aetheria_render::parametric::forma_bridge::SPEC_COMPACT });
+                    return json!({ "ok": true, "topic": "forma_compact", "spec": crate::engine::bridges::forma_bridge::SPEC_COMPACT });
                 }
                 if topic.eq_ignore_ascii_case("forma_gbnf") {
-                    return json!({ "ok": true, "topic": "forma_gbnf", "gbnf": aetheria_render::parametric::forma_bridge::SPEC_PIPE_GBNF });
+                    return json!({ "ok": true, "topic": "forma_gbnf", "gbnf": crate::engine::bridges::forma_bridge::SPEC_PIPE_GBNF });
                 }
                 if topic.eq_ignore_ascii_case("material") {
                     return json!({
@@ -160,7 +160,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                         "gbnf": material_lang::SPEC_MATERIAL_GBNF
                     });
                 }
-                if let Ok(forma_doc) = aetheria_render::parametric::forma_bridge::spec_topic(topic) {
+                if let Ok(forma_doc) = crate::engine::bridges::forma_bridge::spec_topic(topic) {
                     return json!({ "ok": true, "topic": topic, "spec": forma_doc });
                 }
                 return json!({
@@ -200,8 +200,8 @@ fn forma_write_workspace_file(out_abs: &Path, bytes: &[u8]) -> Result<(), String
     std::fs::write(out_abs, bytes).map_err(|e| e.to_string())
 }
 
-fn forma_parse_dialect(args: &Value) -> aetheria_render::parametric::forma_bridge::Dialect {
-    use aetheria_render::parametric::forma_bridge::Dialect;
+fn forma_parse_dialect(args: &Value) -> crate::engine::bridges::forma_bridge::Dialect {
+    use crate::engine::bridges::forma_bridge::Dialect;
     match forma_str_arg(args, "dialect")
         .unwrap_or("pipe")
         .to_ascii_lowercase()
@@ -215,7 +215,7 @@ fn forma_parse_dialect(args: &Value) -> aetheria_render::parametric::forma_bridg
 /// Loads workspace-relative `assets` (isolated, no `..`, no symlink escape) into the session
 /// so Forma scripts can `load("<rel path>")` without any filesystem import.
 fn forma_load_assets(
-    sess: &mut aetheria_render::parametric::forma_bridge::FormaSceneSession,
+    sess: &mut crate::engine::bridges::forma_bridge::FormaSceneSession,
     ws_root: &Path,
     args: &Value,
 ) -> Result<Vec<String>, String> {
@@ -267,13 +267,13 @@ fn forma_collect_output_paths(args: &Value) -> Result<Vec<String>, Value> {
 /// Exports the session (part or full scene) to every requested workspace path.
 /// Supports `glb|obj|stl|step|stp|3mf|svg|png|blend`.
 fn forma_export_session_outputs(
-    sess: &mut aetheria_render::parametric::forma_bridge::FormaSceneSession,
+    sess: &mut crate::engine::bridges::forma_bridge::FormaSceneSession,
     workspace_dir: &str,
     args: &Value,
     paths: &[String],
     part: Option<&str>,
 ) -> Result<Vec<Value>, Value> {
-    use aetheria_render::parametric::forma_bridge::ExportTarget;
+    use crate::engine::bridges::forma_bridge::ExportTarget;
     let single_fmt = if paths.len() == 1 {
         forma_str_arg(args, "outputFormat")
     } else {
@@ -335,14 +335,14 @@ fn forma_export_session_outputs(
 
 /// `forma_pipe` body shared by persistent workspace sessions and ephemeral (`session:false`) runs.
 fn forma_pipe_on_session(
-    sess: &mut aetheria_render::parametric::forma_bridge::FormaSceneSession,
+    sess: &mut crate::engine::bridges::forma_bridge::FormaSceneSession,
     ws_root: &Path,
     workspace_dir: &str,
     args: &Value,
     script: &str,
     persistent: bool,
 ) -> Value {
-    use aetheria_render::parametric::forma_bridge::InspectQuery;
+    use crate::engine::bridges::forma_bridge::InspectQuery;
     let assets = match forma_load_assets(sess, ws_root, args) {
         Ok(a) => a,
         Err(e) => return json!({ "ok": false, "errorCode": "FORMA_ASSET_ERROR", "error": e }),
@@ -399,8 +399,8 @@ fn forma_resolve_print_job(
     ws_root: &Path,
     workspace_dir: &str,
     args: &Value,
-) -> Result<aetheria_render::parametric::forma_bridge::FormaPrintJob, Value> {
-    use aetheria_render::parametric::forma_bridge::{
+) -> Result<crate::engine::bridges::forma_bridge::FormaPrintJob, Value> {
+    use crate::engine::bridges::forma_bridge::{
         with_workspace_forma_session, FormaPrintJob, FormaSceneSession,
     };
     let printer = forma_str_arg(args, "printerId");
@@ -437,7 +437,7 @@ fn forma_resolve_print_job(
 }
 
 fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) -> Value {
-    use aetheria_render::parametric::forma_bridge::{
+    use crate::engine::bridges::forma_bridge::{
         forma_inspect_mesh_bytes, forma_inspect_slice_and_uv_bytes, forma_print_profiles,
         forma_process_mesh_bytes, forma_verify_mesh_bytes_against, spec_topic,
         with_workspace_forma_session, FormaSceneSession, InspectQuery, MeshProcessRequest,
@@ -696,7 +696,7 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
                     };
                     let written = if fmt == "blend" {
                         if let Err(e) =
-                            aetheria_render::parametric::forma_bridge::forma_write_blend_from_glb(
+                            crate::engine::bridges::forma_bridge::forma_write_blend_from_glb(
                                 &res.bytes, &out_abs,
                             )
                         {
@@ -1028,7 +1028,7 @@ fn execute_unified_character_action(workspace_dir: &str, args: &Value) -> Value 
     use crate::studio::unified_scene_bridge::register_unified_scene;
     use crate::engine::universal_construction::grammar::validate_and_order_ir;
     use crate::engine::universal_construction::ConstructionIr;
-    use aetheria_render::parametric::hullyeah_bridge::ConditioningOp;
+    use crate::engine::bridges::hullyeah_bridge::ConditioningOp;
 
     let object_id = forma_str_arg(args, "objectId")
         .or_else(|| forma_str_arg(args, "actor"))

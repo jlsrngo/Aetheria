@@ -18,7 +18,7 @@ use aetheria_engine::engine::universal_construction::{
     ImageReferenceHints, LoftSectionSpec, MaterialSpec, ModifierOp, PrimitiveKind,
     SemanticConstraint, SpatialRelation,
 };
-use aetheria_render::LoadedGltfModel;
+use aetheria_engine::engine::bridges::glb_reader::LoadedGltfModel;
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
 

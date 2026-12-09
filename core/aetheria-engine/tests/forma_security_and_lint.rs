@@ -1,6 +1,5 @@
-use aetheria_render::mesh::box_mesh;
-use aetheria_render::parametric::forma_bridge::{
-    forma_mesh_to_glb, FormaSceneSession, MAX_FORMA_SCRIPT_BYTES,
+use aetheria_engine::engine::bridges::forma_bridge::{
+    forma_mesh_to_glb, forma_prim_box, FormaSceneSession, MAX_FORMA_SCRIPT_BYTES,
 };
 use forma_lang::Dialect;
 use std::path::{Path, PathBuf};
@@ -39,7 +38,7 @@ fn g9_forma_scene_sandbox_blocks_fs_import_size_and_triangle_abuse() {
     let tmp = std::env::temp_dir().join("aetheria_forma_sandbox_test");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
-    let glb = forma_mesh_to_glb(&box_mesh([0.5, 0.5, 0.5])).unwrap();
+    let glb = forma_mesh_to_glb(&forma_prim_box([0.5, 0.5, 0.5])).unwrap();
     std::fs::write(tmp.join("box.glb"), &glb).unwrap();
 
     // Traversal must be rejected by insert_workspace_asset
@@ -115,7 +114,7 @@ fn g3_no_unsandboxed_scene_new_and_no_deleted_modeler_refs() {
                 let text = std::fs::read_to_string(&p).unwrap();
                 for (ln, line) in text.lines().enumerate() {
                     if line.contains("Scene::new()")
-                        && rel != "core/aetheria-render/src/parametric/forma_bridge.rs"
+                        && rel != "core/aetheria-engine/src/engine/bridges/forma_bridge.rs"
                     {
                         scene_new_sites.push(format!("{rel}:{}", ln + 1));
                     }

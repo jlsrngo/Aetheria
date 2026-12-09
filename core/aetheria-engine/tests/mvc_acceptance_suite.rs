@@ -13,9 +13,9 @@ use aetheria_engine::engine::unified_scene::{
     CharacterActionKind, CharacterActionSequence, CharacterActionStep, RenderBackend, UnifiedScene,
 };
 use aetheria_render::camera::Camera3D;
-use aetheria_render::parametric::hullyeah_bridge::ConditioningOp;
+use aetheria_engine::engine::bridges::hullyeah_bridge::ConditioningOp;
 use aetheria_render::renderer::{RenderProfile, RigRenderer};
-use aetheria_render::LoadedGltfModel;
+use aetheria_engine::engine::bridges::glb_reader::LoadedGltfModel;
 use glam::Vec3;
 use motion_core::{BodyCreationSettings, GroundState};
 

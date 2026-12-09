@@ -11,7 +11,7 @@ use crate::engine::universal_construction::{
     ComponentNode, ConditioningStage, ConstructionIr, GeometryIntent, LoftSectionSpec,
     MaterialSpec, ModifierOp, PrimitiveKind, SpatialRelation,
 };
-use aetheria_render::world_catalog::resolve_style_pack;
+use crate::engine::style_pack::resolve_style_pack;
 use std::collections::BTreeMap;
 
 /// Default 4-second MVC action sequence (`Idle -> Walk -> Stop -> LookAt -> RaiseHand`)

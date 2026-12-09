@@ -372,8 +372,8 @@ pub enum ConditioningStage {
 }
 
 impl ConditioningStage {
-    pub fn to_hullyeah_op(self) -> aetheria_render::parametric::hullyeah_bridge::ConditioningOp {
-        use aetheria_render::parametric::hullyeah_bridge::ConditioningOp;
+    pub fn to_hullyeah_op(self) -> crate::engine::bridges::hullyeah_bridge::ConditioningOp {
+        use crate::engine::bridges::hullyeah_bridge::ConditioningOp;
         match self {
             ConditioningStage::Repair {
                 weld_eps,

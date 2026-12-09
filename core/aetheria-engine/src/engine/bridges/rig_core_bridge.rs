@@ -1,8 +1,8 @@
 //! Bridge from Compositional Rig Kernel (`rig-core` + `rig-lang`) and Geometry Kernel (`forma-core`)
 //! into GPU-ready `MeshData` for `aetheria-render` (`wgpu` MToon + inverted-hull outline pipeline).
 
-use crate::mesh::{compute_uv_tangents, MeshData, Vertex};
-use crate::parametric::forma_bridge::z_up_to_y_up;
+use aetheria_render::mesh::{compute_uv_tangents, MeshData, Vertex};
+use super::forma_bridge::z_up_to_y_up;
 use forma_core::math::Vec3 as FVec3;
 use forma_core::PolyMesh;
 use glam::Vec3;
@@ -180,7 +180,7 @@ fn push_glb_png_texture(
     pixels: &[u8],
     name: &str,
 ) -> Result<usize, String> {
-    let png = crate::encode_rgba_png(w, h, pixels.to_vec())?;
+    let png = aetheria_render::encode_rgba_png(w, h, pixels.to_vec())?;
     let bv = push_glb_view(bin, buffer_views, &png, None);
     let img_idx = gltf_images.len();
     gltf_images.push(serde_json::json!({
@@ -238,7 +238,7 @@ pub fn export_arbitrary_rig_glb_with_materials_and_animation(
     baked_materials: Option<&BTreeMap<String, material_core::BakedMaterialMaps>>,
     animation: Option<&RigGlbAnimationClip>,
 ) -> Result<Vec<u8>, String> {
-    use crate::parametric::forma_bridge::z_up_to_y_up;
+    use super::forma_bridge::z_up_to_y_up;
     use glam::Mat4;
     use serde_json::{json, Value};
 
@@ -1103,7 +1103,7 @@ pub fn export_evaluated_parts_glb_bytes(parts: &[EvaluatedGlbPart<'_>]) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gltf_model::LoadedGltfModel;
+    use super::super::glb_reader::LoadedGltfModel;
     use forma_core::math::Vec3 as FVec3;
     use forma_core::primitives::make_cylinder;
     use rig_core::{bind_forma_mesh_geodesic_voxel, RigBone};

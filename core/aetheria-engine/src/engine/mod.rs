@@ -9,6 +9,7 @@
 //! 5. **Motion Core** (`motion-core`, `motion-lang`) — sole motion, JoltPhysics & XPBD authority
 //! 6. **Material Core** (`material-core`, `material-lang`) — sole material graph & texture baking authority
 
+pub mod bridges;
 pub mod character_style;
 pub mod compositional_kernel;
 pub mod construction;
@@ -19,6 +20,7 @@ pub mod motion_orchestrator;
 pub mod motion_registry;
 pub mod physics_bridge;
 pub mod scene_plan;
+pub mod style_pack;
 pub mod unified_scene;
 
 pub use construction as universal_construction;

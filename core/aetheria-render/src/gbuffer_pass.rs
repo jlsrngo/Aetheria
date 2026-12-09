@@ -1442,10 +1442,72 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mesh::uv_sphere;
+    use crate::mesh::Vertex;
+    use crate::render_settings::derive_cel_shadow;
     use crate::renderer::{RenderProfile, RigRenderer};
-    use crate::schema::derive_cel_shadow;
     use glam::Vec3;
+
+    fn uv_sphere(r: f32, rings: u32, segs: u32) -> MeshData {
+        let rings = rings.max(4);
+        let segs = segs.max(6);
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        for iy in 0..=rings {
+            let v = iy as f32 / rings as f32;
+            let phi = v * std::f32::consts::PI;
+            let (sp, cp) = phi.sin_cos();
+            for ix in 0..=segs {
+                let u = ix as f32 / segs as f32;
+                let theta = u * std::f32::consts::TAU;
+                let (st, ct) = theta.sin_cos();
+                let nx = sp * ct;
+                let ny = cp;
+                let nz = sp * st;
+                vertices.push(Vertex {
+                    pos: [nx * r, ny * r, nz * r],
+                    normal: [nx, ny, nz],
+                    smooth_normal: [nx, ny, nz],
+                    uv: [u, v],
+                    tangent: [-st, 0.0, ct, 1.0],
+                });
+            }
+        }
+        let stride = segs + 1;
+        for iy in 0..rings {
+            for ix in 0..segs {
+                let a = iy * stride + ix;
+                let b = a + 1;
+                let c = a + stride;
+                let d = c + 1;
+                indices.extend_from_slice(&[a, c, b, b, c, d]);
+            }
+        }
+        let mut m = MeshData { vertices, indices };
+        m.compute_welded_smooth_normals();
+        m
+    }
+
+    /// Minimal flat quad on the XZ plane for renderer shadow/G-Buffer unit tests only.
+    fn ground_quad(width: f32, depth: f32) -> MeshData {
+        let hw = width * 0.5;
+        let hd = depth * 0.5;
+        let v = |pos: [f32; 3], uv: [f32; 2]| Vertex {
+            pos,
+            normal: [0.0, 1.0, 0.0],
+            smooth_normal: [0.0, 1.0, 0.0],
+            uv,
+            tangent: [1.0, 0.0, 0.0, 1.0],
+        };
+        MeshData {
+            vertices: vec![
+                v([-hw, 0.0, -hd], [0.0, 0.0]),
+                v([hw, 0.0, -hd], [1.0, 0.0]),
+                v([hw, 0.0, hd], [1.0, 1.0]),
+                v([-hw, 0.0, hd], [0.0, 1.0]),
+            ],
+            indices: vec![0, 2, 1, 0, 3, 2],
+        }
+    }
 
     #[test]
     fn union_find_welds_uv_seams_and_separates_disconnected_components() {
@@ -1555,7 +1617,7 @@ mod tests {
     fn nprv3_renders_contact_shadow_and_applies_settings() {
         let mut renderer = RigRenderer::new().expect("renderer");
         renderer.set_render_profile(RenderProfile::NprV3);
-        let floor = crate::mesh::ground_quad(2.0, 2.0);
+        let floor = ground_quad(2.0, 2.0);
         renderer.upload_mesh(10, &floor);
         let cam = Camera3D {
             eye: Vec3::new(0.0, 2.5, 2.5),
@@ -1616,7 +1678,7 @@ mod tests {
         let mut renderer = RigRenderer::new().expect("renderer");
         renderer.set_render_profile(RenderProfile::NprV3);
         let sphere = uv_sphere(0.55, 24, 32);
-        let floor = crate::mesh::ground_quad(3.0, 3.0);
+        let floor = ground_quad(3.0, 3.0);
         renderer.upload_mesh(21, &sphere);
         renderer.upload_mesh(22, &floor);
 
@@ -1687,12 +1749,15 @@ mod tests {
 
     #[test]
     fn nprv3_storybook_soft_pack_renders_warm_brown_thin_outline_and_supports_flat_1_band() {
-        let cat = crate::world_catalog::StylePackCatalog::load_embedded();
-        let pack = cat.find("storybook_soft").expect("storybook_soft data pack");
-        let npr = pack
-            .npr_v3_settings
-            .clone()
-            .expect("storybook_soft nprV3Settings");
+        let npr = crate::render_settings::NprV3Settings {
+            outline_width_px: 0.75,
+            outline_ink_hex: Some("#2b1910".to_string()),
+            shade_steps: 2,
+            rim_strength: Some(0.12),
+            crease_deg: 55.0,
+            albedo_edge_thresh: 0.16,
+            ..Default::default()
+        };
 
         let mut renderer = RigRenderer::new().expect("renderer");
         renderer.set_render_profile(RenderProfile::NprV3);
@@ -1803,18 +1868,18 @@ mod tests {
         );
 
         // Verify 1-band flat shading produces uniform interior fill vs 2-band shading
-        let mut flat_npr = npr;
+        let mut flat_npr = npr.clone();
         flat_npr.shade_steps = 1;
         flat_npr.rim_strength = Some(0.0);
         renderer.set_npr_v3_settings(Some(flat_npr));
         let side_light = Vec3::new(0.85, 0.35, 0.15);
         let rgba_2band_side = {
-            renderer.set_npr_v3_settings(Some(pack.npr_v3_settings.clone().unwrap()));
+            renderer.set_npr_v3_settings(Some(npr.clone()));
             renderer
                 .render_frame_rgba(w, h, bg, side_light, &cam, &[item.clone()])
                 .expect("render 2-band side-lit sphere")
         };
-        let mut flat_npr_side = pack.npr_v3_settings.clone().unwrap();
+        let mut flat_npr_side = npr;
         flat_npr_side.shade_steps = 1;
         flat_npr_side.rim_strength = Some(0.0);
         renderer.set_npr_v3_settings(Some(flat_npr_side));

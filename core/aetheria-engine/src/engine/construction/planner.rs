@@ -13,8 +13,8 @@ use crate::engine::universal_construction::grammar::{
 use crate::engine::universal_construction::ir::{
     ConditioningStage, ConstructionIr, ModifierOp, SemanticConstraint, SpatialRelation,
 };
-use aetheria_render::parametric::forma_bridge::FormaSceneSession;
-use aetheria_render::parametric::hullyeah_bridge::{
+use crate::engine::bridges::forma_bridge::FormaSceneSession;
+use crate::engine::bridges::hullyeah_bridge::{
     hullyeah_condition_forma_mesh, ConditioningProvenance,
 };
 use forma_core::enhanced::quality::{

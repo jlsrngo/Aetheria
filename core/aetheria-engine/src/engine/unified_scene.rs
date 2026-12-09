@@ -13,19 +13,19 @@ use crate::engine::universal_construction::{
     plan_and_build_session, ConstructionBuildResult, ConstructionIr,
 };
 use aetheria_render::camera::Camera3D;
-use aetheria_render::jolteon_bridge::render_glb_bytes_offline_cpu_with_camera_and_bg;
+use crate::engine::bridges::jolteon_bridge::render_glb_bytes_offline_cpu_with_camera_and_bg;
 use aetheria_render::mesh::MeshData;
-use aetheria_render::parametric::forma_bridge::{poly_mesh_to_mesh_data, z_up_to_y_up};
-use aetheria_render::parametric::hullyeah_bridge::{
+use crate::engine::bridges::forma_bridge::{poly_mesh_to_mesh_data, z_up_to_y_up};
+use crate::engine::bridges::hullyeah_bridge::{
     hullyeah_condition_forma_mesh, ConditioningOp, ConditioningProvenance,
 };
 use aetheria_render::renderer::{
     DrawItem, DrawKind, RenderProfile, RigRenderer, TextureColorSpace,
 };
 use aetheria_render::schema::NprV3Settings;
-use aetheria_render::world_catalog::{resolve_style_pack, StylePackSpec};
-use aetheria_render::FaceLook;
-use aetheria_render::rig_core_bridge::{
+use crate::engine::style_pack::{resolve_style_pack, StylePackSpec};
+use crate::engine::style_pack::FaceLook;
+use crate::engine::bridges::rig_core_bridge::{
     build_skinned_mesh_data_with_poses, export_arbitrary_rig_glb_with_materials_and_animation,
     export_evaluated_parts_glb_bytes, EvaluatedGlbPart, RigGlbAnimationClip,
 };

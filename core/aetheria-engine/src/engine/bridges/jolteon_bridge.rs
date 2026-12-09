@@ -5,8 +5,8 @@
 //! `aetheria-render` strictly as an offline CPU OpenPBR studio/path-traced preview & 9-invariant
 //! visual oracle — keeping `aetheria-render` (`wgpu`) as Aetheria's sole real-time GPU renderer.
 
-use crate::camera::Camera3D;
-use crate::mesh::MeshData;
+use aetheria_render::camera::Camera3D;
+use aetheria_render::mesh::MeshData;
 use jolteon_bvh::SceneBvh;
 use jolteon_cpu::loaders::load_scene_bytes;
 use jolteon_cpu::{render_scene, RenderOutput};
@@ -152,7 +152,7 @@ pub fn pick_meshes_with_jolteon_bvh(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parametric::forma_bridge::{Dialect, FormaSceneSession};
+    use super::super::forma_bridge::{Dialect, FormaSceneSession};
 
     #[test]
     fn jolteon_bridge_renders_forma_scene_and_passes_visual_oracle() {

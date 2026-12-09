@@ -1,8 +1,8 @@
 //! End-to-End 3-Kernel Integration Test:
 //! Forma (`forma-core`) -> Rig (`rig-core` + `rig-lang`) -> Motion (`motion-core`) -> Render (`aetheria-render::rig_core_bridge`).
 
-use aetheria_render::gltf_model::LoadedGltfModel;
-use aetheria_render::rig_core_bridge::{
+use aetheria_engine::engine::bridges::glb_reader::LoadedGltfModel;
+use aetheria_engine::engine::bridges::rig_core_bridge::{
     build_skinned_mesh_data, eval_rig_pipe_to_render_meshes, export_arbitrary_rig_glb_bytes,
 };
 use forma_core::Material;

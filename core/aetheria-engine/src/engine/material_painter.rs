@@ -83,7 +83,7 @@ pub fn bake_part_with_material_system_ext(
     base_rgba: [f32; 4],
     sys: &MaterialSystem,
     registry: &PresetRegistry,
-    face_look: Option<&aetheria_render::face_atlas::FaceLook>,
+    face_look: Option<&crate::engine::style_pack::FaceLook>,
 ) -> Result<Option<(BakedMaterialMaps, Option<ToonOverride>)>, String> {
     let srgb_to_lin = |c: f32| -> f32 {
         let c = c.clamp(0.0, 1.0);

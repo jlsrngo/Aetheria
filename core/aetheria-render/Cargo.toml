@@ -3,30 +3,18 @@ name = "aetheria-render"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Headless wgpu toon/MToon renderer, glTF/VRM runtime, and 2D/3D stage compositor for Aetheria"
+description = "Pure headless wgpu toon/MToon/NprV3 GPU renderer for Aetheria (zero domain-kernel dependencies)"
 
 [features]
 default = []
 
 [dependencies]
-material-core = { path = "../material-core" }
-motion-core = { path = "../motion-core" }
-rig-core = { path = "../rig-core" }
-rig-lang = { path = "../rig-lang" }
-forma-core = { path = "../forma-core" }
-forma-lang = { path = "../forma-lang" }
-forma-print = { path = "../forma-print" }
-hullyeah-core = { path = "../hullyeah-core" }
-jolteon-bvh = { path = "../jolteon-bvh" }
-jolteon-cpu = { path = "../jolteon-cpu" }
-jolteon-ir = { path = "../jolteon-ir" }
 glam = { version = "0.29", features = ["bytemuck"] }
 wgpu = "24"
 bytemuck = { version = "1.25", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-gltf = { version = "1.4", features = ["utils", "names"] }
 pollster = "0.4"
 
 [dev-dependencies]

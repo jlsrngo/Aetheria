@@ -1,4 +1,4 @@
-//! Native Forma Geometry Kernel Bridge (`core/aetheria-render/src/parametric/forma_bridge.rs`).
+//! Native Forma Geometry Kernel Bridge (`core/aetheria-engine/src/engine/bridges/forma_bridge.rs`).
 //!
 //! Integrates `forma_core` (GPL-3.0-or-later, wrong-nebula/forma) directly into Aetheria's
 //! native Geometry Toolkit without external CLI, Blender, or MCP runtime dependencies:
@@ -10,7 +10,7 @@
 //! - Transactional `FormaSceneSession` with copy-on-write rollback
 //! - Exact manifold/watertight `MeshInvariants` verification
 
-use crate::mesh::{MeshData, Vertex};
+use aetheria_render::mesh::{MeshData, Vertex};
 use forma_lang::session::MAX_GENERATED_TRIS;
 use forma_core::boolean::{boolean_op, BoolOp};
 use forma_core::export::write_glb_bytes;
@@ -282,7 +282,7 @@ pub fn forma_mesh_to_glb(mesh: &MeshData) -> Result<Vec<u8>, String> {
 
 mod full_forma_bridge {
     use super::{mesh_data_to_poly_mesh, poly_mesh_to_mesh_data, y_up_to_z_up, z_up_to_y_up};
-    use crate::mesh::MeshData;
+    use aetheria_render::mesh::MeshData;
     use forma_lang::session::MAX_GENERATED_TRIS;
     use forma_core::deform::{deform_simple, solidify_mesh};
     use forma_core::export::export_mesh_bytes_with_unit;
