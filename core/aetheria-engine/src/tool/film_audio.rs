@@ -1326,16 +1326,57 @@ pub async fn execute_film_audio(session_id: &str, workspace_dir: &str, arguments
 
     let _ = index_path;
 
+    let prefix_rel = |rel: &str| -> String {
+        let clean = rel.trim().trim_start_matches('/');
+        if film_root_rel.is_empty() {
+            clean.to_string()
+        } else {
+            format!("{}/{}", film_root_rel, clean)
+        }
+    };
+    let mut audio_tracks: Vec<Value> = Vec::new();
+    for sc in &manifest.scenes {
+        if let Some(ref vo) = sc.audio {
+            audio_tracks.push(json!({
+                "path": prefix_rel(vo),
+                "startSec": sc.start,
+                "volume": 1.0,
+                "kind": "vo",
+                "sceneId": sc.id
+            }));
+        }
+        if let Some(ref sfx_rel) = sc.sfx {
+            audio_tracks.push(json!({
+                "path": prefix_rel(sfx_rel),
+                "startSec": sc.start,
+                "volume": 0.85,
+                "kind": "sfx",
+                "sceneId": sc.id
+            }));
+        }
+        if let Some(ref bgm_rel) = sc.bgm {
+            audio_tracks.push(json!({
+                "path": prefix_rel(bgm_rel),
+                "startSec": sc.start,
+                "volume": round3(music_volume),
+                "kind": "bgm",
+                "sceneId": sc.id
+            }));
+        }
+    }
+
     json!({
         "ok": true,
         "filmRoot": film_root_rel,
         "scenes": generated_summaries,
+        "audioTracks": audio_tracks,
         "totalDuration": round3(acc_start),
         "warnings": warnings,
         "output": format!(
-            "Synthesized audio for {} scene(s) and updated film.json (totalDuration={:.3}s). Pass the generated audio tracks to native 3D `render_video`.",
+            "Synthesized audio for {} scene(s) and updated film.json (totalDuration={:.3}s, {} audio track(s)). Pass `audioTracks` directly into native 3D `render_video`.",
             generated_summaries.len(),
-            acc_start
+            acc_start,
+            audio_tracks.len()
         )
     })
 }

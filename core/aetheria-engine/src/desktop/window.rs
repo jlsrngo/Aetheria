@@ -79,7 +79,7 @@ pub const DESKTOP_INIT_SCRIPT: &str = r#"
       runtime: 'Native Rust Hybrid',
       engine: 'Axum v0.7 + Tokio v1.40',
       desktop: 'Tauri v2 + Microsoft Edge WebView2',
-      docs: 'Native Win32 COM Sidecar (aetheria-docs)',
+      engines: 'Sculta + Hullyeah + BoneDry + Jolteon + Motion Core + Material Core',
       os: 'Windows_NT x64'
     }),
   };

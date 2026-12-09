@@ -378,19 +378,57 @@ fn dir_updated_ms(path: &Path) -> u64 {
 
 fn inspect_project_dir(dir: &Path, slug: &str) -> StudioProjectInfo {
     let index_path = dir.join("index.html");
+    let scene_json_path = dir.join("scene.json");
+    let film_json_path = dir.join("film.json");
     let has_index = index_path.is_file();
     let meta = if has_index {
         inspect_workspace_film(&index_path)
     } else {
         inspect_workspace_film(Path::new(""))
     };
+    let manifest_val: Option<serde_json::Value> = if !has_index {
+        std::fs::read_to_string(&scene_json_path)
+            .or_else(|_| std::fs::read_to_string(&film_json_path))
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+    } else {
+        None
+    };
     let title = if !meta.title.trim().is_empty() {
         meta.title.clone()
+    } else if let Some(t) = manifest_val
+        .as_ref()
+        .and_then(|v| v.get("title").and_then(|x| x.as_str()))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        t.to_string()
     } else {
         slug.replace('-', " ")
     };
+    let scene_count = if has_index {
+        meta.scenes.len()
+    } else {
+        manifest_val
+            .as_ref()
+            .and_then(|v| v.get("scenes").and_then(|x| x.as_array()))
+            .map(Vec::len)
+            .unwrap_or(0)
+    };
+    let duration = if has_index {
+        meta.duration
+    } else {
+        manifest_val
+            .as_ref()
+            .and_then(|v| v.get("duration").and_then(|x| x.as_f64()))
+            .unwrap_or(0.0)
+    };
     let updated_at_ms = if has_index {
         dir_updated_ms(&index_path)
+    } else if scene_json_path.is_file() {
+        dir_updated_ms(&scene_json_path)
+    } else if film_json_path.is_file() {
+        dir_updated_ms(&film_json_path)
     } else {
         dir_updated_ms(dir)
     };
@@ -399,8 +437,8 @@ fn inspect_project_dir(dir: &Path, slug: &str) -> StudioProjectInfo {
         title,
         relative_path: format!("{}/{}", PROJECTS_DIR_NAME, slug),
         has_index,
-        scene_count: meta.scenes.len(),
-        duration: meta.duration,
+        scene_count,
+        duration,
         updated_at_ms,
     }
 }

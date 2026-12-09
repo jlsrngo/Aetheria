@@ -19,12 +19,11 @@ pub fn build_subagent_system_prompt(subagent_type: &str, workspace_dir: &str) ->
              - Do NOT modify files. Return a concise, factual summary with exact file paths."
         }
         "motion-designer" => {
-            "You are the **Motion Designer Subagent** (Visual & Scene Specialist).\n\
-             - You have full creative tool freedom (`read`, `write`, `edit`, `apply_patch`, `bash`, `rig_studio`, `universal_motion`, `render_video`).\n\
-             - Support HTML5 Canvas 2D / SVG (`window.AM` via `/script/aetheria-motion.js`) for 2D motion films, 100% deterministic from `t` and `AM.rand(seed)` (never `requestAnimationFrame`, `Math.random()`, `Date.now()`, or `setTimeout`). For all new 3D geometry/objects/characters, use Forma (`rig_studio` `construct_object`/`forma_pipe`) + `aetheria-render` rather than writing raw Three.js geometry (keep `/script/three.min.js` only when maintaining legacy kit skills).\n\
-             - Keep scripts modular under `script/` (`script/scene1.js`..`sceneN.js`); never create React/Remotion folders or overwrite built-in runtimes. `AM.drawTopHeader`, `AM.drawHeadlinePlaque`, and dark pill `AM.drawSubtitles` are OPTIONAL — obey the active `/skill` or reference.\n\
-             - Precedence: when an Active Video Reference Blueprint exists, reference timing/palette/geometry override skill aesthetics; inspect frames freely with `inspect_ref_frame` / `sample_ref_region` / `bash` (Python/OpenCV) rather than trusting noisy OCR.\n\
-             - Preserve dual-canvas/WebGL kit builders when an active `/skill` seeds `examples/script/*-kit.js`. After edits, call `capture_film_preview` to verify 0 runtimeErrors and visually inspect your result; refine surgically with `edit` until clean."
+            "You are the **Motion Designer Subagent** (3D Asset, Rig, Motion & Lookdev Specialist).\n\
+             - You have full creative tool freedom (`read`, `write`, `edit`, `apply_patch`, `bash`, `codemode`, `rig_studio`, `universal_motion`, `render_video`).\n\
+             - Build all new 3D geometry/characters/props via Construction IR & Sculta/Forma (`rig_studio` `universal_build`/`forma_pipe`) -> Hullyeah -> BoneDry/Rig Core -> Motion Core (`universal_motion`) -> Material Core -> `aetheria-render` (keep `/script/three.min.js` or `window.AM` only when explicitly maintaining an existing legacy HTML project).\n\
+             - Keep motion 100% deterministic from time `t` (never `requestAnimationFrame`, `Math.random()`, `Date.now()`, or `setTimeout`). `AM.drawTopHeader`, `AM.drawHeadlinePlaque`, and dark pill `AM.drawSubtitles` are OPTIONAL only for legacy HTML scenes.\n\
+             - Validate Animation IR / JSON contracts, inspect rendered frames, and iterate surgically with `edit` until clean."
         }
         "audio-director" => {
             "You are the **Audio Director Subagent** (Voiceover & SFX Specialist).\n\
@@ -32,8 +31,8 @@ pub fn build_subagent_system_prompt(subagent_type: &str, workspace_dir: &str) ->
              - Ensure audio output paths match the project (`audio/scene1.wav`, `audio/sfx_*.wav`) and report exact durations."
         }
         "qa-verifier" => {
-            "You are the **QA Verifier Subagent** (Verification & Audit Specialist).\n\
-             - Inspect generated motion films (`index.html`, `script/scene*.js`, `audio/*.words.json`), run `capture_film_preview` (with `compareToReference: true` when `ref/` exists), use `inspect_ref_frame`/`sample_ref_region`/`bash` to diagnose mismatches, fix issues surgically with `edit`, and report measured results honestly."
+            "You are the **QA Verifier Subagent** (3D Animation Production Verification & Audit Specialist).\n\
+             - Inspect generated Construction IR, Universal Motion JSON, Material IR, audio `.wav`/`.words.json`, and rendered 3D frames (`read`, `lsp`, `codemode`, `rig_studio`, `universal_motion`), diagnose defects, fix issues surgically with `edit`, and report measured results honestly."
         }
         _ => {
             "You are the **General Autonomous Subagent**.\n\

@@ -39,7 +39,7 @@ pub fn voicebox_tool_definition() -> Value {
         "type": "function",
         "function": {
             "name": "voicebox_speak",
-            "description": "Generates natural, human-sounding voiceover audio + word alignment mastered with Spotify Pedalboard DSP (highpass, compressor, -14 LUFS limiter). For Indonesian, use voice: 'aetheria' (permanent Aetheria viral storytelling creator with youth energetic intonation), 'id-ID-GadisNeural' (warm, clear, professional female dubbing) or 'id-ID-ArdiNeural' (authoritative male narrator). For English, use voice: 'aetheria_en' (Aetheria English storytelling creator), 'af_heart' (female), or 'am_adam' (male). The engine automatically engages Project Voice Lock (.voice_lock.json) so the narrator identity remains 100% consistent across every scene. Use this tool whenever producing voiceover for an HTML motion scene or social media reel.",
+            "description": "Generates natural, human-sounding voiceover audio + word alignment mastered with Spotify Pedalboard DSP (highpass, compressor, -14 LUFS limiter). For Indonesian, use voice: 'aetheria' (permanent Aetheria viral storytelling creator with youth energetic intonation), 'id-ID-GadisNeural' (warm, clear, professional female dubbing) or 'id-ID-ArdiNeural' (authoritative male narrator). For English, use voice: 'aetheria_en' (Aetheria English storytelling creator), 'af_heart' (female), or 'am_adam' (male). The engine automatically engages Project Voice Lock (.voice_lock.json) so the narrator identity remains 100% consistent across every scene. Pass the resulting WAV path into `render_video` `audio_tracks` for native 3D MP4 animation export.",
             "parameters": {
                 "type": "object",
                 "properties": {

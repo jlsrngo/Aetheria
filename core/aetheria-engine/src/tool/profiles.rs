@@ -7,6 +7,31 @@
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpScope {
+    ReadOnly,
+    StudioAuthor,
+    StudioRender,
+}
+
+impl McpScope {
+    pub fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "readonly" | "read_only" | "read" => Self::ReadOnly,
+            "render" | "studio_render" | "studiorender" | "full" => Self::StudioRender,
+            _ => Self::StudioAuthor,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "mcp-readonly",
+            Self::StudioAuthor => "mcp-studio",
+            Self::StudioRender => "mcp-render",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolProfile {
     Director { include_render: bool },
     MotionDesigner,
@@ -16,6 +41,7 @@ pub enum ToolProfile {
     GeneralChat,
     GeneralCode,
     General,
+    McpScoped(McpScope),
 }
 
 impl ToolProfile {
@@ -29,6 +55,7 @@ impl ToolProfile {
             ToolProfile::GeneralChat => "general-chat",
             ToolProfile::GeneralCode => "general-code",
             ToolProfile::General => "general",
+            ToolProfile::McpScoped(scope) => scope.as_str(),
         }
     }
 
@@ -70,6 +97,11 @@ pub fn check_tool_allowed_runtime(profile: ToolProfile, tool_name: &str) -> Resu
         ToolProfile::GeneralChat => {
             "Mutation and execution tools are disabled in chat Q&A mode."
         }
+        ToolProfile::McpScoped(scope) => match scope {
+            McpScope::ReadOnly => "MCP read-only scope blocks mutation, execution, and rendering tools.",
+            McpScope::StudioAuthor => "MCP studio scope blocks render_video and shell/network execution tools (bash/codemode/task/webfetch).",
+            McpScope::StudioRender => "MCP render scope blocks shell/network execution tools (bash/codemode/task/webfetch).",
+        },
         _ => "Use only tools exposed in the active profile.",
     };
     Err(format!(
@@ -203,6 +235,34 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "task"
         ),
         "general" => !matches!(name, "voicebox_speak" | "generate_smart_sfx"),
+        "mcp-readonly" => matches!(
+            name,
+            "read" | "glob" | "grep" | "get_project_context"
+        ),
+        "mcp-studio" | "mcp-render" => {
+            if matches!(name, "bash" | "codemode" | "task" | "webfetch") {
+                return false;
+            }
+            let base = matches!(
+                name,
+                "read"
+                    | "write"
+                    | "edit"
+                    | "apply_patch"
+                    | "glob"
+                    | "grep"
+                    | "lsp"
+                    | "snapshot"
+                    | "film_audio"
+                    | "get_project_context"
+                    | "rig_studio"
+                    | "universal_motion"
+                    | "generate_image"
+                    | "voicebox_speak"
+                    | "generate_smart_sfx"
+            );
+            base || (role == "mcp-render" && name == "render_video")
+        }
         _ => true,
     }
 }
@@ -610,6 +670,7 @@ mod tests {
             vec![
                 "apply_patch",
                 "bash",
+                "codemode",
                 "edit",
                 "film_audio",
                 "generate_image",
@@ -621,6 +682,8 @@ mod tests {
                 "rig_studio",
                 "task",
                 "universal_motion",
+                "webfetch",
+                "websearch",
                 "write",
             ]
         );
@@ -635,6 +698,7 @@ mod tests {
             vec![
                 "apply_patch",
                 "bash",
+                "codemode",
                 "edit",
                 "film_audio",
                 "generate_image",
@@ -647,6 +711,8 @@ mod tests {
                 "rig_studio",
                 "task",
                 "universal_motion",
+                "webfetch",
+                "websearch",
                 "write",
             ]
         );
@@ -659,6 +725,7 @@ mod tests {
             vec![
                 "apply_patch",
                 "bash",
+                "codemode",
                 "edit",
                 "generate_image",
                 "get_project_context",
@@ -679,6 +746,7 @@ mod tests {
             vec![
                 "apply_patch",
                 "bash",
+                "codemode",
                 "edit",
                 "get_project_context",
                 "glob",
@@ -711,7 +779,7 @@ mod tests {
                 ToolProfile::Explore,
                 catalog.clone()
             )),
-            vec!["glob", "grep", "read"]
+            vec!["glob", "grep", "read", "webfetch", "websearch"]
         );
 
         let general_chat = sorted_names(filter_tools_for_profile(
@@ -720,7 +788,7 @@ mod tests {
         ));
         assert_eq!(
             general_chat,
-            vec!["glob", "grep", "question", "read", "task"]
+            vec!["glob", "grep", "question", "read", "task", "webfetch", "websearch"]
         );
 
         let general_code = sorted_names(filter_tools_for_profile(
@@ -734,7 +802,7 @@ mod tests {
         let general = sorted_names(filter_tools_for_profile(ToolProfile::General, catalog));
         assert!(!general.contains(&"voicebox_speak".to_string()));
         assert!(!general.contains(&"generate_smart_sfx".to_string()));
-        for expected in ["bash", "apply_patch", "edit", "write", "task"] {
+        for expected in ["bash", "apply_patch", "codemode", "edit", "write", "lsp", "task"] {
             assert!(
                 general.contains(&expected.to_string()),
                 "general profile missing {}",

@@ -162,7 +162,7 @@ pub async fn handle_agent_list() -> Response {
     let agents = vec![
         json!({
             "id": "default",
-            "description": "AetheriaNexus Remotion React Video Studio Agent",
+            "description": "Aetheria AI 3D Animation Production Agent",
             "request": { "headers": {}, "body": {} },
             "mode": "primary",
             "hidden": false,
@@ -170,7 +170,7 @@ pub async fn handle_agent_list() -> Response {
         }),
         json!({
             "id": "build",
-            "description": "AetheriaNexus Remotion Video Execution Agent",
+            "description": "Aetheria 3D Animation Execution Agent",
             "request": { "headers": {}, "body": {} },
             "mode": "primary",
             "hidden": false,

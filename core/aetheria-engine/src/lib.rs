@@ -13,6 +13,7 @@ pub mod files;
 pub mod film;
 pub mod http_guard;
 pub mod knowledge;
+pub mod mcp;
 pub mod network;
 pub mod paths;
 pub mod provider;
@@ -138,7 +139,7 @@ pub async fn init_engine_and_bind(
             "version": ENGINE_VERSION,
             "engine": "Axum v0.7 + Tokio v1.40",
             "desktop": "Tauri v2 + WebView2",
-            "docs": "Native Win32 COM Sidecar (aetheria-docs)",
+            "engines": "Sculta + Hullyeah + BoneDry + Jolteon + Motion Core + Material Core",
             "os": format!("{}_{} {}", std::env::consts::OS, std::env::consts::ARCH, std::env::consts::FAMILY)
         }))
         .unwrap_or_default(),
@@ -166,6 +167,7 @@ pub fn build_router() -> Router {
         .merge(session::router())
         .merge(question::router())
         .merge(studio::router())
+        .merge(mcp::router())
         .fallback(handle_fallback)
         .layer(middleware::from_fn(cors_and_auth_middleware))
 }

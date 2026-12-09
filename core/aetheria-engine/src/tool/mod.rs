@@ -5,6 +5,7 @@ pub mod apply_patch;
 pub mod bash;
 pub mod capability;
 pub mod catalog;
+pub mod codemode;
 pub mod edit;
 pub mod edit_matchers;
 pub mod film_audio;
@@ -13,6 +14,7 @@ pub mod glob;
 pub mod grep;
 pub mod json_repair;
 pub mod json_syntax_helpers;
+pub mod lsp;
 pub mod path_guard;
 pub mod profiles;
 pub mod project_context;
@@ -22,11 +24,14 @@ pub mod render;
 pub mod render_command;
 pub mod rig_studio;
 pub mod sfx;
+pub mod snapshot;
 pub mod tool_alias;
 pub mod tool_input_repair;
 pub mod truncator;
 pub mod universal_motion_tool;
 pub mod voicebox;
+pub mod webfetch;
+pub mod websearch;
 pub mod write;
 
 pub use catalog::{
@@ -223,7 +228,7 @@ async fn execute_tool_call_inner(
 ) -> Value {
     match name {
         "film_audio" => film_audio::execute_film_audio(session_id, workspace_dir, arguments).await,
-        "get_project_context" | "project_context" | "get_document" => {
+        "get_project_context" | "project_context" => {
             project_context::execute_get_project_context(workspace_dir, arguments)
         }
         "render_video" | "remotion_render" | "export_video" | "render_nexus_video" => {
@@ -257,8 +262,15 @@ async fn execute_tool_call_inner(
         "apply_patch" | "patch" => {
             apply_patch::execute_apply_patch(session_id, workspace_dir, arguments)
         }
+        "webfetch" | "fetch_url" => webfetch::execute_webfetch(arguments).await,
+        "lsp" | "diagnostics" => lsp::execute_lsp(workspace_dir, arguments),
+        "snapshot" | "rollback" => snapshot::execute_snapshot(workspace_dir, arguments),
+        "codemode" | "run_script" => {
+            codemode::execute_codemode(session_id, workspace_dir, arguments).await
+        }
         "glob" | "list_files" | "list_directory" => glob::execute_glob(workspace_dir, arguments),
         "grep" | "search" | "search_files" => grep::execute_grep(workspace_dir, arguments),
+        "websearch" => websearch::execute_websearch(arguments).await,
         "question" => {
             question::execute_question(
                 session_id,

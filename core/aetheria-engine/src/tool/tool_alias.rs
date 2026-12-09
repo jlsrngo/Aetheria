@@ -20,11 +20,10 @@ pub fn canonicalize_tool_name(raw_name: &str) -> &str {
         "codemode" | "run_script" => "codemode",
         "glob" | "list_files" | "list_directory" | "find_files" | "ls" => "glob",
         "grep" | "search" | "search_files" | "ripgrep" | "rg" => "grep",
-        "todowrite" | "todo" | "todo_write" | "update_todo" => "todowrite",
         "spawn_subagent" | "delegate_task" | "delegate_subagent" | "run_subagent" | "subagent" => {
             "task"
         }
-        "get_project_context" | "project_context" | "get_document" => "get_project_context",
+        "get_project_context" | "project_context" => "get_project_context",
         other => match other.to_ascii_lowercase().as_str() {
             "bash" | "shell" | "terminal" | "sh" | "cmd" | "powershell" | "run_command"
             | "execute_command" | "exec" => "bash",
@@ -32,6 +31,10 @@ pub fn canonicalize_tool_name(raw_name: &str) -> &str {
             "write" | "write_file" | "create_file" | "save_file" => "write",
             "edit" | "edit_file" | "replace_in_file" | "str_replace" => "edit",
             "apply_patch" | "patch" => "apply_patch",
+            "webfetch" | "fetch_url" => "webfetch",
+            "lsp" | "diagnostics" => "lsp",
+            "snapshot" | "rollback" => "snapshot",
+            "codemode" | "run_script" => "codemode",
             "glob" | "list_files" | "list_directory" | "find_files" | "ls" => "glob",
             "grep" | "search" | "search_files" | "ripgrep" | "rg" => "grep",
             "spawn_subagent" | "delegate_task" | "delegate_subagent" | "run_subagent"

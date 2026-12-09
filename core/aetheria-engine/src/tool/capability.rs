@@ -5,8 +5,9 @@ use crate::paths::{contains_path, now_ms};
 use crate::session::agent_turn::project_context::{
     compute_workspace_revision, ProjectContextSlice, ProjectContextSnapshot,
 };
+use crate::tool::profiles::{is_tool_allowed_in_role, McpScope};
 #[cfg(test)]
-use crate::tool::profiles::{is_tool_allowed_in_role, ToolProfile};
+use crate::tool::profiles::ToolProfile;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -461,6 +462,18 @@ pub fn capability_catalog() -> Vec<ToolCapability> {
         .collect()
 }
 
+pub fn permission_allowed_in_scope(perm: Permission, scope: McpScope) -> bool {
+    match perm {
+        Permission::ReadProjectAsset => true,
+        Permission::ModifySceneAnimationCamera => {
+            matches!(scope, McpScope::StudioAuthor | McpScope::StudioRender)
+        }
+        Permission::RenderExport => matches!(scope, McpScope::StudioRender),
+        Permission::DestructiveDelete => false,
+        Permission::ShellNetwork => false,
+    }
+}
+
 fn check_type_matches(expected: &str, val: &Value) -> bool {
     match expected {
         "string" => val.is_string(),
@@ -732,6 +745,39 @@ fn validate_tool_args_and_preconditions(
     }
 
     Ok(())
+}
+
+/// Validates a tool invocation against MCP scope permissions, required params, JSON primitive types,
+/// and project context preconditions.
+pub fn validate_tool_call(
+    capability: &ToolCapability,
+    args: &Value,
+    context: &ProjectContextSnapshot,
+    scope: McpScope,
+) -> Result<(), ToolValidationError> {
+    if !is_tool_allowed_in_role(
+        scope.as_str(),
+        &capability.name,
+        scope == McpScope::StudioRender,
+    ) {
+        return Err(ToolValidationError::PermissionDenied(format!(
+            "Tool '{}' is blocked under MCP scope '{}'",
+            capability.name,
+            scope.as_str()
+        )));
+    }
+    for perm in &capability.required_permissions {
+        if !permission_allowed_in_scope(*perm, scope) {
+            return Err(ToolValidationError::PermissionDenied(format!(
+                "Permission '{:?}' required by '{}' is denied in scope '{}'",
+                perm,
+                capability.name,
+                scope.as_str()
+            )));
+        }
+    }
+
+    validate_tool_args_and_preconditions(capability, args, context)
 }
 
 /// Validates an internal agent-turn tool call against its `ToolProfile` role, required params,

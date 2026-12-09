@@ -26,6 +26,85 @@ pub(crate) struct ToolBatchOutcome {
     pub all_blocked: bool,
 }
 
+fn normalize_rel_target(workspace_dir: &str, raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let abs = crate::tool::resolve_isolated_path(workspace_dir, trimmed).ok()?;
+    let ws = std::path::Path::new(workspace_dir);
+    let rel = abs
+        .strip_prefix(ws)
+        .ok()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|| trimmed.trim_start_matches("./").replace('\\', "/"));
+    let clean = rel
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_string();
+    (!clean.is_empty()).then_some(clean)
+}
+
+fn collect_mutation_targets_for_batch(workspace_dir: &str, calls: &[PreparedCall]) -> Vec<String> {
+    if workspace_dir.trim().is_empty() || !std::path::Path::new(workspace_dir).is_dir() {
+        return Vec::new();
+    }
+    let mut targets = std::collections::BTreeSet::new();
+    for pc in calls {
+        if pc.syntax_error.is_some() || pc.policy_error.is_some() || pc.loop_warning.is_some() {
+            continue;
+        }
+        match pc.fn_name.as_str() {
+            "write" | "edit" => {
+                if let Some(raw) = pc
+                    .args_val
+                    .get("filePath")
+                    .or_else(|| pc.args_val.get("path"))
+                    .or_else(|| pc.args_val.get("file"))
+                    .or_else(|| pc.args_val.get("target"))
+                    .and_then(Value::as_str)
+                {
+                    if let Some(rel) = normalize_rel_target(workspace_dir, raw) {
+                        targets.insert(rel);
+                    }
+                }
+            }
+            "apply_patch" => {
+                let patch = pc
+                    .args_val
+                    .get("patchText")
+                    .or_else(|| pc.args_val.get("patch"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                for line in patch.lines() {
+                    let t = line.trim();
+                    for prefix in [
+                        "*** Add File:",
+                        "*** Update File:",
+                        "*** Delete File:",
+                        "*** Move to:",
+                    ] {
+                        if let Some(rest) = t.strip_prefix(prefix) {
+                            if let Some(rel) = normalize_rel_target(workspace_dir, rest) {
+                                targets.insert(rel);
+                            }
+                        }
+                    }
+                }
+            }
+            "film_audio" | "universal_motion" | "rig_studio" => {
+                for manifest in ["film.json", "scene.json", "construction.json", "rig.json"] {
+                    if std::path::Path::new(workspace_dir).join(manifest).is_file() {
+                        targets.insert(manifest.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    targets.into_iter().collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_tool_batch(
     session_id: &str,
@@ -38,6 +117,7 @@ pub(crate) async fn execute_tool_batch(
     doom_loop_detector: &mut DoomLoopDetector,
     content_parts: &mut Vec<Value>,
     chat_messages: &mut Vec<Value>,
+    mut tx: Option<&mut super::transaction::AiTurnTransaction>,
 ) -> ToolBatchOutcome {
     let ctx_snap = super::project_context::build_project_context(workspace_dir);
     let caps = crate::tool::capability::capability_catalog();
@@ -127,6 +207,14 @@ pub(crate) async fn execute_tool_batch(
             loop_warning,
             tool_start,
         });
+    }
+
+    if let Some(ref mut turn_tx) = tx {
+        let mut_targets = collect_mutation_targets_for_batch(workspace_dir, &prepared_calls);
+        if !mut_targets.is_empty() {
+            let target_refs: Vec<&str> = mut_targets.iter().map(String::as_str).collect();
+            let _ = turn_tx.checkpoint("pre-tool-batch", &target_refs, Vec::new(), false);
+        }
     }
 
     let futures_vec = prepared_calls.iter().map(|pc| async move {
@@ -248,6 +336,34 @@ pub(crate) async fn execute_tool_batch(
         }
         if tool_out.get("aborted").and_then(|v| v.as_bool()) == Some(true) {
             was_interrupted = true;
+        }
+        if !tools_disabled
+            && pc.syntax_error.is_none()
+            && pc.policy_error.is_none()
+            && pc.loop_warning.is_none()
+        {
+            if let Some(ref mut turn_tx) = tx {
+                let cap_meta = caps.iter().find(|c| c.name == fn_name);
+                let norm = crate::tool::capability::normalize_tool_result(
+                    &fn_name,
+                    &call_id,
+                    &tool_out,
+                    turn_tx.last_internal_revision,
+                );
+                let mut op_paths: Vec<String> = norm.changed.into_iter().map(|c| c.path).collect();
+                if op_paths.is_empty() {
+                    if let Some(p) = args_val
+                        .get("filePath")
+                        .or_else(|| args_val.get("path"))
+                        .and_then(Value::as_str)
+                        .and_then(|raw| normalize_rel_target(workspace_dir, raw))
+                    {
+                        op_paths.push(p);
+                    }
+                }
+                let reversible = cap_meta.map(|c| c.reversible).unwrap_or(false);
+                turn_tx.record_operation(&fn_name, op_paths, !is_failed && norm.ok, reversible);
+            }
         }
         super::vision::extract_tool_vision_images_labeled_with_notice(
             &mut tool_out,
@@ -406,6 +522,7 @@ mod tests {
             &mut detector1,
             &mut parts1,
             &mut msgs_vision,
+            None,
         )
         .await;
 
@@ -443,6 +560,7 @@ mod tests {
             &mut detector2,
             &mut parts2,
             &mut msgs_text_only,
+            None,
         )
         .await;
 
@@ -487,6 +605,7 @@ mod tests {
             &mut det,
             &mut parts,
             &mut msgs,
+            None,
         )
         .await;
         assert!(bad_out.all_blocked);
@@ -495,7 +614,13 @@ mod tests {
             .unwrap_or("")
             .contains("MissingParam"));
 
-        // 2. Valid mutating tool executes and updates workspace file cleanly
+        // 2. Valid mutating tool inside AiTurnTransaction creates checkpoint & supports 1-turn tx_undo
+        let mut tx = crate::session::agent_turn::transaction::AiTurnTransaction::begin(
+            &ws,
+            "turn_tb_1",
+            "Update Scene",
+        )
+        .unwrap();
         let write_tc = vec![json!({
             "id": "call_good_write",
             "function": {
@@ -514,11 +639,20 @@ mod tests {
             &mut det,
             &mut parts,
             &mut msgs,
+            Some(&mut tx),
         )
         .await;
+        let rep = tx.commit();
+        assert!(rep.committed);
         assert!(std::fs::read_to_string(&target)
             .unwrap()
             .contains("Updated"));
+
+        let undone = crate::session::agent_turn::transaction::undo_last_turn(&ws).unwrap();
+        assert_eq!(undone.turn_id, "turn_tb_1");
+        assert!(std::fs::read_to_string(&target)
+            .unwrap()
+            .contains("Original"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
