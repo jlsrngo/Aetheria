@@ -37,7 +37,6 @@ pub mod skill_manager;
 pub mod skill_registry;
 pub mod skill_source;
 pub mod snapshot;
-pub mod step_formatter;
 pub mod storyboard;
 pub mod storyboard_planner;
 pub mod tasks;

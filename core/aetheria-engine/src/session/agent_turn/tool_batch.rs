@@ -5,7 +5,7 @@
 use crate::paths::{gen_id, now_ms};
 use crate::session::doom_loop::DoomLoopDetector;
 use crate::session::message::emit_event;
-use crate::session::tools::execute_tool_call;
+use crate::tool::execute_tool_call;
 use serde_json::{json, Value};
 
 struct PreparedCall {

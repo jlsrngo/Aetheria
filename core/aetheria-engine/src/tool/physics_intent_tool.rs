@@ -10,7 +10,7 @@ pub fn physics_intent_tool_definition() -> Value {
         "type": "function",
         "function": {
             "name": "physics_intent",
-            "description": "Simulate deterministic 3D rigid-body physics, collisions, and joint constraints (hinge/slider/fixed/distance/spring) from high-level physical intent parameters (`drop`, `push`, `pendulum`, `stack`, `scene`). Rejects manual `frames`, `channels`, or `manualPoses` fields — the Rapier solver computes all frames.",
+            "description": "Simulate deterministic 3D rigid-body physics, collisions, and joint constraints (hinge/slider/fixed/distance/spring) from high-level physical intent parameters (`drop`, `push`, `pendulum`, `stack`, `scene`). Rejects manual `frames`, `channels`, or `manualPoses` fields — the JoltPhysics solver (`motion-core`) computes all frames.",
             "parameters": {
                 "type": "object",
                 "properties": {

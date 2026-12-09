@@ -1752,19 +1752,6 @@ impl UnifiedScene {
         Ok(prov)
     }
 
-    /// Runs Hullyeah mesh conditioning across all scene entities in deterministic build order.
-    pub fn condition_all_parts(
-        &mut self,
-        op: ConditioningOp,
-    ) -> Result<Vec<ConditioningProvenance>, String> {
-        let ids = self.build_order.clone();
-        let mut reports = Vec::with_capacity(ids.len());
-        for id in ids {
-            reports.push(self.condition_part_with_hullyeah(&id, op)?);
-        }
-        Ok(reports)
-    }
-
     /// Enables the pure-Rust JoltPhysics world with a static ground plane at `ground_y`
     /// and a capsule `JoltCharacterVirtual` sized to the current scene height.
     pub fn enable_jolt_ground_physics(&mut self, ground_y: f32) {
@@ -1936,10 +1923,8 @@ impl UnifiedScene {
                 }
                 let span = (pair.1.time_s - pair.0.time_s).max(1e-5);
                 let u = ((time_s - pair.0.time_s) / span).clamp(0.0, 1.0);
-                let alpha = match pair.1.ease.as_deref() {
-                    Some("linear") => u,
-                    _ => u * u * (3.0 - 2.0 * u), // smoothstep
-                };
+                let ease_name = pair.1.ease.as_deref().unwrap_or("in_out_sine");
+                let alpha = motion_core::eval_ease(Some(ease_name), None, u);
                 let (p0, r0) = eval_kf(pair.0);
                 let (p1, r1) = eval_kf(pair.1);
                 (p0.lerp(p1, alpha), r0.lerp(r1, alpha))

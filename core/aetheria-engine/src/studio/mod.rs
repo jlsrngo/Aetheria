@@ -6,7 +6,6 @@
 //! - `renderer`: Video render job background execution and stdout streaming.
 //! - `assets` & `media_stream`: Static files scanner, CRUD, media vault, and HTTP 206 video streamer.
 //! - `gpu`: Hardware accelerator detection (NVENC / AMF / QSV) and telemetry.
-//! - `subtitles`: Viral subtitle and caption chunking.
 //! - `presets`: Voicebox preset studio.
 //! - `motion`, `motion_linter` & `film_inspector`: HTML motion film routes, determinism linter, and project inspector.
 //! - `film_static_server`, `ffmpeg_pipeline`, `cdp_ws` & `html_renderer`: Pure-Rust headless browser CDP + FFmpeg renderer.
@@ -52,7 +51,6 @@ pub mod rig_bridge;
 pub mod scene_plan;
 pub mod stage_extractor;
 pub mod styles;
-pub mod subtitles;
 pub mod types;
 pub mod unified_scene;
 pub mod unified_scene_bridge;
@@ -111,26 +109,12 @@ pub fn router() -> Router {
             "/api/studio/gpu-telemetry",
             post(gpu::handle_gpu_telemetry).get(gpu::handle_gpu_telemetry),
         )
-        // 2. High-Retention TikTok Caption / Subtitle Engine
-        .route(
-            "/api/studio/generate-subtitles",
-            post(subtitles::handle_generate_subtitles),
-        )
-        .route(
-            "/api/studio/format-captions",
-            post(subtitles::handle_format_captions),
-        )
-        // 3. Native Rust GPU Video Streamer (HTTP 206 Partial Content)
+        // 2. Native Rust GPU Video Streamer (HTTP 206 Partial Content)
         .route(
             "/api/studio/stream-video",
             get(media_stream::handle_stream_video),
         )
         // Aetheria Render (wgpu 3D/2.5D GPU Renderer)
-        .route(
-            "/api/studio/rig/presets",
-            get(rig_bridge::handle_rig_presets),
-        )
-        .route("/api/studio/rig/clips", get(rig_bridge::handle_rig_clips))
         .route(
             "/api/studio/rig/preview",
             get(rig_bridge::handle_rig_preview).post(rig_bridge::handle_rig_preview_post),
@@ -147,7 +131,6 @@ pub fn router() -> Router {
             "/api/studio/rig/spec",
             get(rig_bridge::handle_rig_spec_get).post(rig_bridge::handle_rig_spec_save),
         )
-        .route("/api/studio/rig/qa", post(rig_bridge::handle_rig_qa))
         // Unified 3D Character Studio Bridge (Construction -> Forma -> Hullyeah -> Rig -> Motion/Jolt/Cloth -> Material -> Render/Export)
         .route(
             "/api/studio/unified/build",

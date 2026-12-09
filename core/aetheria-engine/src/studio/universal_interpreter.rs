@@ -12,8 +12,8 @@ use axum::{
     Json,
 };
 use motion_core::{
-    composite_runtime_effects_rgba, migrate_universal_motion_json, EffectPrefixCache,
-    UniversalDomain, UniversalFrameSnapshot, UniversalMotionDoc, UniversalMotionRuntime,
+    migrate_universal_motion_json, EffectPrefixCache, UniversalDomain, UniversalFrameSnapshot,
+    UniversalMotionDoc, UniversalMotionRuntime,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -105,16 +105,6 @@ pub fn evaluate_universal_motion_json(
     let rt = UniversalMotionRuntime::with_builtin_evaluators();
     let mut cache = EffectPrefixCache::default();
     let snap = rt.evaluate_frame_with_cache(&doc, t, &mut cache)?;
-
-    // Also run composable RGBA effect check for active effect objects so Effects domain executes cleanly
-    for o in &doc.objects {
-        if o.domain == UniversalDomain::Effects && !o.effects.is_empty() {
-            let mut rgba = vec![0u8; 16 * 16 * 4];
-            let p = (8 * 16 + 8) * 4;
-            rgba[p..p + 4].copy_from_slice(&[240, 240, 255, 255]);
-            let _ = composite_runtime_effects_rgba(&mut rgba, 16, 16, &o.effects, None, t);
-        }
-    }
     Ok((doc, snap))
 }
 

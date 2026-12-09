@@ -19,7 +19,7 @@ use crate::session::finish_reason::{
 };
 use crate::session::message::emit_event;
 use crate::session::session_error::emit_session_error;
-use crate::session::tools::{
+use crate::tool::{
     build_tool_definitions, is_greeting_prompt, should_attach_document_tools,
 };
 use crate::session::usage::{

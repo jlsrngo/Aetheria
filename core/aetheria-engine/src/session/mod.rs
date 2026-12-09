@@ -14,7 +14,6 @@ pub mod inbox;
 pub mod inbox_routes;
 pub mod job_registry;
 pub mod max_steps;
-pub mod memory;
 pub mod message;
 pub mod model;
 pub mod prompt;
@@ -31,14 +30,11 @@ pub mod stats;
 pub mod summary;
 pub mod title;
 pub mod tool_label_formatter;
-pub mod tools;
 pub mod ui_mapper;
 pub mod usage;
 pub mod watcher;
 pub mod watcher_classifier;
 
-#[allow(unused_imports)]
-pub use memory::*;
 pub use message::*;
 pub use prompt::*;
 pub use session::*;

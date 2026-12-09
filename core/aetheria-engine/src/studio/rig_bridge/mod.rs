@@ -2,17 +2,12 @@
 //! and local FFmpeg RGBA stdin piping, enforcing strict workspace path isolation.
 
 mod mannequin_handlers;
-mod qa_sprite_handlers;
 
 pub use mannequin_handlers::{
     handle_rig_joints, handle_rig_spec_get, handle_rig_spec_save, RigSpecQuery, RigSpecSaveRequest,
 };
-pub use qa_sprite_handlers::{handle_rig_qa, RigQaRequest};
 
-use aetheria_render::{
-    list_character_presets, supported_expressions, MotionLibrary, RenderProfile, RigFilmSpec,
-    RigRenderer, RigScene,
-};
+use aetheria_render::{RenderProfile, RigFilmSpec, RigRenderer, RigScene};
 use axum::{
     extract::Query,
     http::{header, StatusCode},
@@ -302,42 +297,6 @@ pub fn render_rig_film_mp4_sync(
         adapter,
         encoder: encoder.to_string(),
     })
-}
-
-/// `GET /api/studio/rig/presets` — returns data-generated character presets, stage presets, and 39 expressions.
-pub async fn handle_rig_presets() -> impl IntoResponse {
-    let meta = aetheria_render::CatalogMeta::load_embedded();
-    Json(json!({
-        "data": {
-            "characters": list_character_presets(),
-            "expressions": supported_expressions(),
-            "stages": meta.stages,
-            "actionsBase": meta.actions_base,
-            "actionsUpper": meta.actions_upper,
-            "demoSpec": aetheria_render::demo_12s_film_spec()
-        }
-    }))
-}
-
-/// `GET /api/studio/rig/clips` — returns the closed LLM-safe motion clip vocabulary (`id`, `tag`, `durasiDetik` only).
-pub async fn handle_rig_clips() -> impl IntoResponse {
-    match MotionLibrary::load_embedded() {
-        Ok(lib) => (
-            StatusCode::OK,
-            Json(json!({
-                "data": {
-                    "allowedTags": lib.allowed_tags,
-                    "clips": lib.to_llm_catalog(),
-                }
-            })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e })),
-        )
-            .into_response(),
-    }
 }
 
 /// `GET /api/studio/rig/preview` — renders 1 frame PNG on GPU for fast UI scrubbing & QC.

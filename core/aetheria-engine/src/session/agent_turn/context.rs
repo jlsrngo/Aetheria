@@ -188,7 +188,7 @@ pub fn assemble_static_system_prompt_for_turn(workspace_dir: &str, prompt_text: 
     let cfg = crate::provider::read_aetheria_config();
     let caps = super::dynamic_context::DynamicContextCaps::from_config(&cfg);
 
-    let raw_mem = crate::session::memory::get_living_memory_for_workspace(workspace_dir);
+    let raw_mem = crate::aetheria::memory::get_living_memory_for_workspace(workspace_dir);
     let raw_mem_chars = raw_mem.trim().chars().count();
     let (mut mem_body, mem_reduced) = super::dynamic_context::filter_and_cap_living_memory(
         &raw_mem,

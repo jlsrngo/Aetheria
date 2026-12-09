@@ -510,44 +510,6 @@ pub fn forma_auto_rig_scene_with_groups(
     Ok((glb, ver, rest_skel, total_h))
 }
 
-/// Auto-rigs ANY non-humanoid or arbitrary `FormaSceneSession` onto an arbitrary `rig_core::RigSkeleton`
-/// using per-part Geodesic Voxel Binding (GVB) and exports a verified skinned `.glb` via `rig_core_bridge`.
-pub fn forma_auto_rig_arbitrary_scene(
-    sess: &FormaSceneSession,
-    skeleton: &rig_core::RigSkeleton,
-) -> Result<(Vec<u8>, RiggedGlbVerification), String> {
-    let mut part_names = sess.scene.part_names();
-    part_names.sort();
-    if part_names.is_empty() {
-        return Err("[CHECK] forma_auto_rig_arbitrary_scene: scene has no named parts".into());
-    }
-    let mut meshes = std::collections::BTreeMap::new();
-    let mut rig = rig_core::RigSystem::new();
-    rig.skeleton = skeleton.clone();
-    for name in &part_names {
-        if let Ok(poly) = sess.scene.get_part(name) {
-            if !poly.verts.is_empty() && !poly.faces.is_empty() {
-                let binding = rig_core::gvb::bind_forma_mesh_geodesic_voxel(
-                    name,
-                    poly,
-                    &rig.skeleton,
-                    None,
-                    24,
-                    3.0,
-                )?;
-                rig.bindings.insert(name.clone(), binding);
-                meshes.insert(name.clone(), (**poly).clone());
-            }
-        }
-    }
-    if meshes.is_empty() {
-        return Err("[CHECK] forma_auto_rig_arbitrary_scene: all scene parts are empty".into());
-    }
-    let glb = aetheria_render::rig_core_bridge::export_arbitrary_rig_glb_bytes(&meshes, &rig)?;
-    let ver = verify_rigged_glb_bytes(&glb, "forma_arbitrary_rigged.glb")?;
-    Ok((glb, ver))
-}
-
 /// Renders `yaws_deg.len()` side-by-side square panels of the rigged character using `PreviewOptions::default()` (NprV2).
 pub fn render_rigged_character_preview_png(
     glb_bytes: &[u8],
