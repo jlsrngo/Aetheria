@@ -172,9 +172,6 @@ export interface AetheriaDesktopBridge {
   deletePath: (targetPath: string) => Promise<DesktopMutationResult | null>;
   renamePath: (oldPath: string, newPath: string) => Promise<DesktopMutationResult | null>;
   openPath: (filePath: string) => Promise<DesktopMutationResult | null | void>;
-  openExcelNative?: (filePath: string) => Promise<DesktopMutationResult | null | void>;
-  openWordNative?: (filePath: string) => Promise<DesktopMutationResult | null | void>;
-  openPptNative?: (filePath: string) => Promise<DesktopMutationResult | null | void>;
   readBinaryFile: (filePath: string) => Promise<DesktopFileReadResult | null>;
   readClipboardImage: () => Promise<string | null>;
   getEngineInfo: () => Promise<DesktopEngineInfo | null>;

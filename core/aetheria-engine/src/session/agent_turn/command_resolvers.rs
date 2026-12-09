@@ -233,7 +233,7 @@ pub fn resolve_reference_report_for_prompt(
             .collect();
             if !saved_refs.is_empty() {
                 return Some(format!(
-                    "[Active Video Reference Analysis (Saved Media)]: Reference files already exist at workspace root: [{}]. Run `extract_video_reference` and `read_filmstrip` first, verify Component Gallery QC before full assembly, and perform at least 1 visual polish pass before `render_video`. Skip `film_audio` when the user asked for no audio.",
+                    "[Active Video Reference Analysis (Saved Media)]: Reference files already exist at workspace root: [{}]. Inspect extracted reference metrics and keyframes (`read` / `codemode`), author the 3D scene via Construction IR / Sculta (`rig_studio`), Motion Core (`universal_motion`), and Material Core, verify rendered preview frames, and polish before `render_video`. Skip `film_audio` when the user asked for no audio.",
                     saved_refs.join(", ")
                 ));
             }
@@ -244,7 +244,7 @@ pub fn resolve_reference_report_for_prompt(
     if crate::film::project_registry::is_hypothetical_or_planning_question(prompt_text) {
         return Some(format!(
             "[Active Video Reference Analysis (Read-Only Context)]:\n\"\"\"\n{}\n\"\"\"\n\
-            [NOTE: The user is asking a planning/methodology question — answer directly in text using the extracted metrics above. Do NOT create files, scaffold projects, or generate audio until the user asks you to build.]",
+            [NOTE: The user is asking a planning/methodology question — answer directly in text using the extracted metrics above. Do NOT create files or generate audio until the user asks you to build.]",
             sections.join("\n\n---\n\n")
         ));
     }
@@ -252,9 +252,9 @@ pub fn resolve_reference_report_for_prompt(
     Some(format!(
         "[Active Video Reference Blueprint]:\n\"\"\"\n{}\n\"\"\"\n\
         GUIDELINES WHEN PRODUCING FROM REFERENCE:\n\
-        1. AE-GRADE CRAFT KIT & ASSET REALISM: Inspect keyframes (`read_filmstrip`, `sample_ref_region`, `inspect_ref_frame`), then build a dedicated Style Craft Kit (`script/<slug>-kit.js` + `kit.json` + semantic `story.json`/`director.json`) matching the reference's aspect ratio at crisp HD (`>= 720x1280` for 9:16 or `>= 1280x720` for 16:9). Use Forma (`rig_studio`) or local cutout PNGs in `img/` for photorealistic/organic/3D subjects (NEVER hand-sketch photorealistic subjects with flat 2D lines). Load Google Fonts `<link>` matching reference typography and use `window.AM` (`AM.ease.aeGlide`, `AM.ease.aeSnap`, `AM.drawBlurRevealText`, `AM.renderFrameWithTransitions`) instead of plain `smoothstep` + abrupt hard-cuts. (`ref/` and `ref/extracted/*` live at workspace root, NOT inside `projects/<slug>/ref/`.)\n\
-        2. ON-POINT SFX (`window.__audioEvents`) & AUDIO OPT-IN: Skip audio completely ONLY if the user explicitly asks for no audio (e.g. 'ga perlu audio', 'no audio', 'silent', or Microstock mode). Otherwise, ALWAYS compute `window.__audioEvents = [[timeSec, kind, gain], ...]` directly from exact animation/transition timestamps inside the kit (`pop`, `tick`, `burst`, `whoosh`, `soft-whoosh`, `thud`, `ding`, `sparkle`, `notif`, `fold`, `door`, `boing`, `footstep`) and support optional per-shot `sfx: [{{ time, type, volume }}]` overrides in `story.json`/`director.json` so live Studio preview and `render_video` MP4 both play synced cinematic SFX. Call `film_audio` when VO narration or BGM is desired.\n\
-        3. SIDE-BY-SIDE QC & MANDATORY POLISH (v1 -> v2): Expose `window.__filmMeta`, deterministic `window.renderAt(t)`, and `window.__ready = true` (NEVER paste `ref/ref_*` images directly as a backdrop). Render and inspect a **2-column side-by-side Component Gallery QC** (`assets/kit-gallery.jpg`: `REF crop` left vs `YOU component` right) before scene assembly, then run `capture_film_preview({{ compareToReference: true }})`, inspect `comparison_strip.jpg`, and perform **at least 1 dedicated visual polish iteration (v1 -> v2)** fixing asset realism, font/scale match, and transitions BEFORE `render_video`.",
+        1. NATIVE 3D 6-ENGINE CONSTRUCTION: Inspect extracted reference keyframes & style metrics (`read` / `codemode`), then author 3D assets strictly via Construction IR & Sculta/Forma (`rig_studio` `universal_build` / `forma_pipe`) -> Hullyeah mesh conditioning -> BoneDry/Rig Core skeleton & skinning -> Motion Core (`universal_motion`) deterministic animation & JoltPhysics/XPBD -> Material Core lookdev & StylePacks -> `aetheria-render` (`wgpu`/`jolteon-cpu`). (`ref/` and `ref/extracted/*` live at workspace root, NOT inside `projects/<slug>/ref/`.)\n\
+        2. VOICEOVER & SFX AUDIO: Skip audio completely ONLY if the user explicitly asks for no audio (e.g. 'ga perlu audio', 'no audio', 'silent'). Otherwise use `film_audio`, `voicebox_speak`, and `generate_smart_sfx` to generate synchronized voiceover/SFX/BGM WAVs and pass `audio_tracks` directly into `render_video`.\n\
+        3. PREVIEW EVALUATION & ITERATIVE POLISH: Inspect rendered 3D preview frames against the reference framing, silhouette, material palette, and motion timing, fix defects iteratively via `edit` / `rig_studio` / `universal_motion`, and run `render_video` only when exporting the final MP4.",
         sections.join("\n\n---\n\n")
     ))
 }

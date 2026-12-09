@@ -73,7 +73,7 @@ pub fn film_audio_tool_definition() -> Value {
         "type": "function",
         "function": {
             "name": "film_audio",
-            "description": "Synthesizes per-scene voiceover audio (`audio/<id>.wav` + `audio/<id>.words.json`) and optional scene SFX cues, automatically computes `duration = max(minScene, wavDuration + buffer)` from the final WAV duration (default buffer 0.6s), validates zero scene audio overlap, and updates `film.json` + managed `index.html`. Use this directly from the coordinator for narrated videos instead of manual `words.json` duration math.",
+            "description": "Synthesizes per-scene voiceover audio (`audio/<id>.wav` + `audio/<id>.words.json`) and optional scene SFX cues, automatically computes `duration = max(minScene, wavDuration + buffer)` from the final WAV duration (default buffer 0.6s), validates zero scene audio overlap, and updates `film.json` / `scene.json` metadata ready for `render_video` AAC muxing.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -83,7 +83,7 @@ pub fn film_audio_tool_definition() -> Value {
                         "items": {
                             "type": "object",
                             "properties": {
-                                "id": { "type": "string", "description": "Scene ID matching `film.json` / `AM.registerScene`." },
+                                "id": { "type": "string", "description": "Scene ID matching `scene.json` / `film.json`." },
                                 "narration": { "type": "string", "description": "Narration text (optional/empty when mode='showreel'). Supports inline expression tags `[excited]`, `[sad]`, `[angry]`, `[sarcastic]`, `[nervous]`, `[confident]`, `[whispers]`, `[shouting]`, `[laughs]`, `[chuckles]`, `[sighs]`, `[gasps]`, `[clears throat]`, and `[pause]` (steers TTS emotion and is stripped from subtitles automatically)." },
                                 "spokenText": { "type": "string", "description": "Optional phonetic override for foreign names or unmapped acronyms." },
                                 "voPath": { "type": "string", "description": "Optional user-supplied WAV path (relative inside workspace/project) to skip TTS and derive exact duration, words.json, and RMS lipsync levels.json." },
@@ -97,7 +97,7 @@ pub fn film_audio_tool_definition() -> Value {
                                 "minScene": { "type": "number", "description": "Optional minimum duration floor (seconds) for this scene." },
                                 "sfxCues": {
                                     "type": "array",
-                                    "description": "SFX cues from the shared engine catalog (`{ type: 'pop'|'tick'|'ding'|'question'|'sparkle'|'zzz'|'boing'|'footstep'|'whoosh'|'soft-whoosh'|'thud'|'burst'|'alarm'|'flash'|'iris'|'riser'|'fold'|'door'|'notif', time?: sec, frame?: n, volume?: 0..1 }` or shorthand cue name). When omitted, deterministic transition & beat SFX cues are generated into `audio/sfx_<id>.wav` (declarative StoryCore skills auto-override with timeline-synced `window.__audioEvents` at render time).",
+                                    "description": "SFX cues from the shared engine catalog (`{ type: 'pop'|'tick'|'ding'|'question'|'sparkle'|'zzz'|'boing'|'footstep'|'whoosh'|'soft-whoosh'|'thud'|'burst'|'alarm'|'flash'|'iris'|'riser'|'fold'|'door'|'notif', time?: sec, frame?: n, volume?: 0..1 }` or shorthand cue name). When omitted, deterministic transition & beat SFX cues are generated into `audio/sfx_<id>.wav` for `render_video` audio muxing.",
                                     "items": {}
                                 },
                                 "disableSfx": {

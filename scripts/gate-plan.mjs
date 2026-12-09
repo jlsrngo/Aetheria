@@ -130,8 +130,9 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
       continue;
     }
 
-    if (lower.startsWith("core/aetheria-motion/")) {
-      crates.add("aetheria-motion");
+    if (lower.startsWith("core/motion-core/") || lower.startsWith("core/motion-lang/")) {
+      crates.add("motion-core");
+      crates.add("motion-lang");
       crates.add("aetheria-render");
       crates.add("aetheria-engine");
       plan.buildEngine = !skipBuild;

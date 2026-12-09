@@ -1,19 +1,5 @@
 import { API_BASE, activeDirectory, apiFetch, appendEngineAuthToken } from "./api";
 
-export interface HtmlFilmScene {
-  id: string;
-  title: string;
-  start: number;
-  duration: number;
-  startFrame: number;
-  durationFrames: number;
-  audio?: string | null;
-  music?: string | null;
-  ambient?: string | null;
-  sfx?: string | null;
-  words?: string | null;
-}
-
 function extractCleanWorkspaceRelPath(rawUrl: string): string {
   const withoutQuery = rawUrl.trim().split("?")[0]?.split("#")[0] || "";
   const stripped = withoutQuery

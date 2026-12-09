@@ -5,7 +5,7 @@
 
 use serde_json::{json, Value};
 
-use super::{resolve_isolated_path, validate_writable_runtime_path};
+use super::resolve_isolated_path;
 use crate::session::message::emit_event;
 
 pub fn apply_patch_tool_definition() -> Value {
@@ -75,7 +75,6 @@ pub fn execute_apply_patch(session_id: &str, workspace_dir: &str, arguments: &Va
         let target = resolve_isolated_path(workspace_dir, &rel_path)?;
         match kind {
             "delete" => {
-                validate_writable_runtime_path(&target)?;
                 if target.exists() {
                     let prev = std::fs::read(&target).map_err(|e| e.to_string())?;
                     log.push((target.clone(), Some(prev)));
@@ -84,7 +83,6 @@ pub fn execute_apply_patch(session_id: &str, workspace_dir: &str, arguments: &Va
                 }
             }
             "add" => {
-                validate_writable_runtime_path(&target)?;
                 if let Some(parent) = target.parent() {
                     let _ = std::fs::create_dir_all(parent);
                 }
@@ -105,7 +103,6 @@ pub fn execute_apply_patch(session_id: &str, workspace_dir: &str, arguments: &Va
                 written.push(target);
             }
             "update" => {
-                validate_writable_runtime_path(&target)?;
                 let existing = std::fs::read_to_string(&target)
                     .map_err(|e| format!("Cannot read '{}' for update patch: {}", rel_path, e))?;
                 let updated = if lines.is_empty() {
@@ -115,7 +112,6 @@ pub fn execute_apply_patch(session_id: &str, workspace_dir: &str, arguments: &Va
                 };
                 if let Some(dest_rel) = move_to {
                     let dest_target = resolve_isolated_path(workspace_dir, &dest_rel)?;
-                    validate_writable_runtime_path(&dest_target)?;
                     if let Some(parent) = dest_target.parent() {
                         let _ = std::fs::create_dir_all(parent);
                     }

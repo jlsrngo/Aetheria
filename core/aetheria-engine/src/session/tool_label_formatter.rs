@@ -101,7 +101,7 @@ pub fn format_tool_step_label(
         };
     }
 
-    if t.contains("render") || t.contains("video") || t.contains("remotion") {
+    if t.contains("render") || t.contains("video") {
         let hook = args_or_target
             .get("hook_text")
             .or_else(|| args_or_target.get("title"))

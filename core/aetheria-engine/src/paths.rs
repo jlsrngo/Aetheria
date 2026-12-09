@@ -171,7 +171,7 @@ pub fn project_root() -> PathBuf {
 }
 
 pub use crate::binary_locator::{
-    detect_browser_executable, locate_ffmpeg_binary, locate_python_binary, locate_ytdlp_binary,
+    locate_ffmpeg_binary, locate_python_binary, locate_ytdlp_binary,
 };
 
 /// Stable folder for engine render caches and temporary artifacts.

@@ -97,13 +97,8 @@ fn extract_file_line_index(path: &Path, content: &str) -> Vec<String> {
             || trimmed.starts_with("// ===")
             || trimmed.starts_with("function render")
             || trimmed.starts_with("function draw")
-            || trimmed.contains("AM.registerScene(")
-            || trimmed.contains("window.__filmMeta")
-            || trimmed.contains("window.renderAt")
             || trimmed.starts_with("const SCENES")
-            || trimmed.starts_with("const scenes")
-            || trimmed.starts_with("<script")
-            || trimmed.starts_with("<style");
+            || trimmed.starts_with("const scenes");
         if is_anchor {
             let preview: String = trimmed.chars().take(90).collect();
             anchors.push(format!("L{}: {}", idx + 1, preview));
@@ -214,24 +209,20 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("aetheria_write_guard_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("script")).unwrap();
-        let scene_path = dir.join("script").join("scene1.js");
-        std::fs::write(
-            &scene_path,
-            "window.AM.registerScene('scene1', function() {});",
-        )
-        .unwrap();
+        let scene_path = dir.join("scene.json");
+        std::fs::write(&scene_path, r#"{"sceneId":"scene1","fps":30}"#).unwrap();
 
         let dir_str = dir.to_string_lossy().to_string();
         let res_missing = execute_write(
             "ses_test",
             &dir_str,
-            &json!({ "filePath": "script/scene1.js", "_note": "historical content omitted" }),
+            &json!({ "filePath": "scene.json", "_note": "historical content omitted" }),
         );
         assert_eq!(res_missing.get("ok").and_then(|v| v.as_bool()), Some(false));
         assert!(res_missing.get("error").is_some());
         let preserved = std::fs::read_to_string(&scene_path).unwrap();
         assert!(
-            preserved.contains("registerScene"),
+            preserved.contains("scene1"),
             "existing file must not be wiped to 0 bytes"
         );
 
@@ -239,15 +230,14 @@ mod tests {
     }
 
     #[test]
-    fn write_returns_line_index_for_large_html_without_requiring_reread() {
+    fn write_returns_line_index_for_large_script_without_requiring_reread() {
         let dir = std::env::temp_dir().join(format!("aetheria_write_idx_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
         let mut lines = vec![
-            "<!doctype html><html><head><style>body{margin:0}</style></head><body>".to_string(),
-            "<script>".to_string(),
-            "window.__filmMeta = { title: 'Test', width: 720, height: 1280, fps: 30, duration: 10, scenes: [] };".to_string(),
+            "// === Scene Pipeline ===".to_string(),
+            "const SCENES = [{ id: 'scene1', duration: 10 }];".to_string(),
         ];
         for i in 0..70 {
             if i == 10 {
@@ -260,15 +250,13 @@ mod tests {
                 lines.push(format!("const pad_{} = {};", i, i));
             }
         }
-        lines.push("window.renderAt = function(t) {};".to_string());
-        lines.push("</script></body></html>".to_string());
-        let html = lines.join("\n");
+        let script = lines.join("\n");
 
         let dir_str = dir.to_string_lossy().to_string();
         let res = execute_write(
             "ses_idx",
             &dir_str,
-            &json!({ "filePath": "index.html", "content": html }),
+            &json!({ "filePath": "pipeline.ts", "content": script }),
         );
         assert_eq!(res.get("ok").and_then(|v| v.as_bool()), Some(true));
         let idx = res
@@ -281,8 +269,8 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            joined.contains("window.__filmMeta"),
-            "missing __filmMeta anchor: {}",
+            joined.contains("const SCENES"),
+            "missing const SCENES anchor: {}",
             joined
         );
         assert!(
@@ -293,11 +281,6 @@ mod tests {
         assert!(
             joined.contains("function renderScene2"),
             "missing renderScene2 anchor: {}",
-            joined
-        );
-        assert!(
-            joined.contains("window.renderAt"),
-            "missing renderAt anchor: {}",
             joined
         );
 

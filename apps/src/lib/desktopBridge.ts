@@ -166,28 +166,6 @@ export function initDesktopBridge(): void {
       return postDesktopJson("/api/desktop/open-path", { filePath });
     },
 
-    // Legacy compatibility aliases routed to open_path / /api/desktop/open-path
-    openExcelNative: async (filePath: string) => {
-      if (tauri?.invoke) {
-        try { await tauri.invoke("open_path", { path: filePath }); return; } catch {}
-      }
-      return postDesktopJson("/api/desktop/open-path", { filePath });
-    },
-
-    openWordNative: async (filePath: string) => {
-      if (tauri?.invoke) {
-        try { await tauri.invoke("open_path", { path: filePath }); return; } catch {}
-      }
-      return postDesktopJson("/api/desktop/open-path", { filePath });
-    },
-
-    openPptNative: async (filePath: string) => {
-      if (tauri?.invoke) {
-        try { await tauri.invoke("open_path", { path: filePath }); return; } catch {}
-      }
-      return postDesktopJson("/api/desktop/open-path", { filePath });
-    },
-
     readBinaryFile: async (filePath: string) => {
       return postDesktopJson<DesktopFileReadResult>("/api/desktop/read-binary", { filePath });
     },

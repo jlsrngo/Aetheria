@@ -11,9 +11,9 @@ pub const AETHERIA_MD_NAME: &str = "AETHERIA.md";
 /// Infers domain dynamically based on scanned file extensions.
 pub fn infer_domain(extensions: &[&str]) -> String {
     let mut types = Vec::new();
-    let has_html_motion = extensions
+    let has_3d_specs = extensions
         .iter()
-        .any(|&e| e == ".html" || e == ".htm" || e == ".js" || e == ".mjs" || e == ".css");
+        .any(|&e| e == ".json" || e == ".glb" || e == ".gltf" || e == ".vrm" || e == ".forma");
     let has_media = extensions
         .iter()
         .any(|&e| e == ".mp4" || e == ".webm" || e == ".mov" || e == ".mp3" || e == ".wav");
@@ -21,35 +21,29 @@ pub fn infer_domain(extensions: &[&str]) -> String {
         .iter()
         .any(|&e| e == ".svg" || e == ".png" || e == ".jpg" || e == ".webp");
 
-    if has_html_motion {
-        types.push("HTML5 + JavaScript Deterministic Motion Films (.html / .js)");
+    if has_3d_specs {
+        types.push("Native 3D Animation Specs & Assets (.json / .glb / .vrm)");
     }
     if has_media {
         types.push("Video & Audio Render Assets (.mp4 / .mp3 / .wav)");
     }
     if has_graphics {
-        types.push("Visual Layers & Graphic Assets (.svg / .png)");
+        types.push("Visual References & Texture Assets (.png / .webp / .svg)");
     }
 
     if types.is_empty() {
-        "HTML5 Motion Studio Project Workspace".to_string()
+        "Aetheria 3D Animation Production Workspace".to_string()
     } else {
         types.join(" | ")
     }
 }
 
 /// Derives universal syntax invariants based on file types.
-pub fn derive_syntax_invariants(extensions: &[&str]) -> Vec<String> {
-    let mut inv = Vec::new();
-    let has_html_motion = extensions.iter().any(|&e| e == ".html" || e == ".js");
-
-    if has_html_motion {
-        inv.push("- Open HTML Motion Architecture: Author films directly inside the opened project folder (`index.html` using HTML + CSS Grid/3D + Inline SVG + Canvas/WebGL, plus optional `script/scene*.js` or `audio/*.wav`) with `window.__filmMeta`, deterministic `window.renderAt(t)`, and `window.__ready = true`.".to_string());
-        inv.push("- Zero Node/Remotion Dependencies: Pure browser rendering with frame-accurate seeking and headless Chrome/Edge CDP preview & MP4 export.".to_string());
-    }
-    inv.push("- Active Folder Isolation: Only inspect and operate on files within the currently opened active project folder.".to_string());
-
-    inv
+pub fn derive_syntax_invariants(_extensions: &[&str]) -> Vec<String> {
+    vec![
+        "- Native 6-Engine 3D Production Pipeline: Author 3D geometry via Sculta/Forma + Hullyeah, rigging via BoneDry/Rig Core, deterministic motion & physics via Motion Core, lookdev via Material Core, and render/export via Aetheria Render (`wgpu`/`jolteon-cpu`) + FFmpeg MP4/AAC.".to_string(),
+        "- Active Folder Isolation: Only inspect and operate on files within the currently opened active project folder.".to_string(),
+    ]
 }
 
 /// Reads the active workspace living memory from `.aetheria/AETHERIA.md`.
@@ -65,6 +59,8 @@ pub fn get_living_memory_for_workspace(workspace_dir: &str) -> String {
                 || trimmed.contains("General Document Workspace")
                 || trimmed.contains("Workbook Integrity:")
                 || trimmed.contains("Remotion React")
+                || trimmed.contains("Open HTML Motion Architecture")
+                || trimmed.contains("Chrome/Edge CDP")
                 || trimmed.contains("workspace/src/");
             if !trimmed.is_empty() && !has_legacy_doc_rules {
                 return content;

@@ -1,11 +1,11 @@
-//! External binary discovery helpers for headless Chromium (Edge/Chrome) and FFmpeg.
+//! External binary discovery helpers for FFmpeg, Python, and yt-dlp.
 
 use crate::paths::{aetheria_dot_dir, home_dir, project_root};
 use std::path::PathBuf;
 
 /// Collects candidate Windows `AppData\Local` directories, including fallbacks via `APPDATA`
 /// and `USERNAME` so isolated test harnesses that override `LOCALAPPDATA` still locate
-/// host-installed FFmpeg and Chromium binaries.
+/// host-installed FFmpeg binaries.
 fn windows_local_appdata_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut push_unique = |p: PathBuf| {
@@ -41,65 +41,6 @@ fn windows_local_appdata_dirs() -> Vec<PathBuf> {
         }
     }
     dirs
-}
-
-/// Builds candidate browser executable paths preferring Google Chrome across all roots
-/// before falling back to Microsoft Edge so installed Edge does not shadow faster Chrome.
-fn browser_candidate_paths(program_files: &[PathBuf], local_app_dirs: &[PathBuf]) -> Vec<PathBuf> {
-    let browsers = [
-        ("Google", "Chrome", "chrome.exe"),
-        ("Microsoft", "Edge", "msedge.exe"),
-    ];
-    let mut candidates = Vec::new();
-    for (vendor, product, exe) in browsers {
-        for root in program_files {
-            candidates.push(
-                root.join(vendor)
-                    .join(product)
-                    .join("Application")
-                    .join(exe),
-            );
-        }
-        for local in local_app_dirs {
-            candidates.push(
-                local
-                    .join(vendor)
-                    .join(product)
-                    .join("Application")
-                    .join(exe),
-            );
-        }
-    }
-    candidates
-}
-
-/// Finds a Chromium build (Chrome preferred, Edge fallback) the headless CDP exporter can drive.
-/// Supports `AETHERIA_BROWSER` explicit override; Chrome avoids ~7x `--headless=new` capture stalls seen on Edge.
-pub fn detect_browser_executable() -> Option<PathBuf> {
-    if let Ok(explicit) = std::env::var("AETHERIA_BROWSER") {
-        let trimmed = explicit.trim();
-        if !trimmed.is_empty() {
-            let p = PathBuf::from(trimmed);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-
-    let program_files: Vec<PathBuf> = ["PROGRAMFILES", "PROGRAMFILES(X86)"]
-        .into_iter()
-        .filter_map(|key| {
-            std::env::var(key)
-                .ok()
-                .filter(|value| !value.trim().is_empty())
-                .map(PathBuf::from)
-        })
-        .collect();
-    let local_app_dirs = windows_local_appdata_dirs();
-
-    browser_candidate_paths(&program_files, &local_app_dirs)
-        .into_iter()
-        .find(|path| path.is_file())
 }
 
 /// Locates an `ffmpeg` executable without relying on Node.js.
@@ -175,20 +116,6 @@ pub fn locate_ffmpeg_binary() -> Option<PathBuf> {
                 capcut_bins.sort();
                 capcut_bins.reverse();
                 fixed.extend(capcut_bins);
-            }
-            let npx_cache = local.join("npm-cache").join("_npx");
-            if let Ok(entries) = std::fs::read_dir(&npx_cache) {
-                for entry in entries.flatten() {
-                    let remotion_ff = entry
-                        .path()
-                        .join("node_modules")
-                        .join("@remotion")
-                        .join("compositor-win32-x64-msvc")
-                        .join("ffmpeg.exe");
-                    if remotion_ff.is_file() {
-                        fixed.push(remotion_ff);
-                    }
-                }
             }
         }
         let user = home_dir();
@@ -317,45 +244,4 @@ pub fn locate_ytdlp_binary() -> Option<PathBuf> {
             root.clone(),
         ],
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn browser_candidate_paths_prefers_chrome_across_all_roots_over_edge() {
-        let pf = vec![
-            PathBuf::from("C:\\Program Files"),
-            PathBuf::from("C:\\Program Files (x86)"),
-        ];
-        let local = vec![PathBuf::from("C:\\Users\\Test\\AppData\\Local")];
-        let paths = browser_candidate_paths(&pf, &local);
-        let chrome_local_idx = paths
-            .iter()
-            .position(|p| {
-                p == &PathBuf::from(
-                    "C:\\Users\\Test\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe",
-                )
-            })
-            .expect("chrome local path");
-        let edge_pf_idx = paths
-            .iter()
-            .position(|p| {
-                p == &PathBuf::from("C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe")
-            })
-            .expect("edge pf path");
-        assert!(chrome_local_idx < edge_pf_idx);
-    }
-
-    #[test]
-    fn test_detect_browser_returns_existing_file() {
-        if let Some(path) = detect_browser_executable() {
-            assert!(
-                path.is_file(),
-                "detected browser {} does not exist",
-                path.display()
-            );
-        }
-    }
 }

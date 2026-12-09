@@ -1,36 +1,4 @@
 import type { VideoLayerSpec } from "../../../types/video";
-import type { HtmlFilmScene } from "../../../lib/workspaceAssetUrl";
-
-const SCENE_COLORS = ["amber", "sky", "violet", "indigo", "rose", "cyan"] as const;
-
-export interface FilmMetaLintIssue {
-  severity: string;
-  code: string;
-  message: string;
-  line?: number | null;
-}
-
-export interface FilmMetaLintReport {
-  valid: boolean;
-  hasRenderAt: boolean;
-  hasReadyFlag: boolean;
-  hasFilmMeta: boolean;
-  issues: FilmMetaLintIssue[];
-}
-
-export interface FilmMetaResponse {
-  exists?: boolean;
-  engine?: string;
-  htmlPath?: string;
-  title?: string;
-  width?: number;
-  height?: number;
-  fps?: number;
-  duration?: number;
-  totalFrames?: number;
-  scenes?: HtmlFilmScene[];
-  lint?: FilmMetaLintReport;
-}
 
 export interface TimelineDragOverride {
   id: string;
@@ -201,45 +169,5 @@ export function getLayerPalette(
     DEFAULT_LAYER_PALETTE_BY_ID[layer.id] ??
     PALETTE_CYCLE[idx % PALETTE_CYCLE.length];
   return PREMIERE_PALETTES[fallbackKey] || PREMIERE_PALETTES.violet;
-}
-
-export function buildDynamicHtmlSceneLayers(
-  meta: FilmMetaResponse | null,
-  totalFrames: number
-): VideoLayerSpec[] | null {
-  if (!meta?.exists || !Array.isArray(meta.scenes) || meta.scenes.length === 0) {
-    return null;
-  }
-  const scenes = meta.scenes;
-  const hasAudio = scenes.some((s) => Boolean(s.audio));
-  const layers: VideoLayerSpec[] = [];
-  if (hasAudio) {
-    layers.push({
-      id: "audio-master-voiceover",
-      trackCode: "A1",
-      label: `Audio: ${meta.title || "HTML Motion Voiceover"}`,
-      kind: "audio",
-      content: `${scenes.length} Scene Audio Tracks`,
-      color: "cyan",
-      from: 0,
-      durationInFrames: Math.max(1, meta.totalFrames || totalFrames),
-      visible: true,
-    });
-  }
-  scenes.forEach((scene, idx) => {
-    layers.push({
-      id: `scene-block-${scene.id}`,
-      trackCode: `V${scenes.length - idx}`,
-      label: scene.title || scene.id,
-      kind: "video",
-      content: scene.title || scene.id,
-      color: SCENE_COLORS[idx % SCENE_COLORS.length],
-      from: Math.max(0, scene.startFrame),
-      durationInFrames: Math.max(1, scene.durationFrames),
-      visible: true,
-      isCustom: true,
-    });
-  });
-  return layers;
 }
 
