@@ -1,73 +1,16 @@
 //! Context assembly for agent turns:
-//! - Workspace skills discovery (`.agents/skills`, `.opencode/skills`, `.aetheria/plugins`)
-//! - Plugin rules discovery (`.aetheria/plugins/*/rules/*.md`)
 //! - Base system prompt (`<env>`, `<living_memory>`, `<knowledge_base>`)
+//! - Per-turn `<project_context>` and `<domain_skills>` (L1 selector)
 //!
 //! Prompt directive & command resolvers live in [`super::command_resolvers`] (re-exported here).
 
 pub use super::command_resolvers::{
-    resolve_dynamic_style_or_skill_command, resolve_mentioned_files,
-    resolve_motioncraft_style_command, resolve_reference_report,
-    resolve_reference_report_for_prompt, resolve_voice_preset_command,
+    resolve_mentioned_files, resolve_reference_report, resolve_reference_report_for_prompt,
+    resolve_voice_preset_command,
 };
 
 use crate::knowledge::get_active_knowledge_for_workspace;
 use std::path::Path;
-
-/// Scans workspace directory for compact skill entries bounded by turn relevance & config cap.
-pub fn discover_workspace_skills(workspace_dir: &str) -> String {
-    discover_workspace_skills_for_turn(workspace_dir, "")
-}
-
-pub fn discover_workspace_skills_for_turn(workspace_dir: &str, prompt_text: &str) -> String {
-    let cfg = crate::provider::read_aetheria_config();
-    let caps = super::dynamic_context::DynamicContextCaps::from_config(&cfg);
-    let entries = super::dynamic_context::scan_workspace_skill_entries(workspace_dir);
-    let (rendered, kept, total, truncated) =
-        super::dynamic_context::filter_and_cap_skills(&entries, prompt_text, caps.skills_chars);
-    if truncated && total > 0 {
-        crate::paths::log_engine(
-            "context",
-            &format!(
-                "[F6_CONTEXT_CAP] block=skills kept={}/{} chars={} cap={}",
-                kept,
-                total,
-                rendered.chars().count(),
-                caps.skills_chars
-            ),
-        );
-    }
-    rendered
-}
-
-/// Discovers and loads active plugin rules from `.aetheria/plugins/*/rules/*.md` under cap.
-pub fn discover_workspace_plugin_rules(workspace_dir: &str) -> String {
-    discover_workspace_plugin_rules_for_turn(workspace_dir, "")
-}
-
-pub fn discover_workspace_plugin_rules_for_turn(workspace_dir: &str, prompt_text: &str) -> String {
-    let cfg = crate::provider::read_aetheria_config();
-    let caps = super::dynamic_context::DynamicContextCaps::from_config(&cfg);
-    let rules = super::dynamic_context::scan_workspace_plugin_rules(workspace_dir);
-    let (rendered, kept, truncated) = super::dynamic_context::filter_and_cap_plugin_rules(
-        &rules,
-        prompt_text,
-        caps.plugin_rules_chars,
-    );
-    if truncated && !rules.is_empty() {
-        crate::paths::log_engine(
-            "context",
-            &format!(
-                "[F6_CONTEXT_CAP] block=plugin_rules kept={}/{} chars={} cap={}",
-                kept,
-                rules.len(),
-                rendered.chars().count(),
-                caps.plugin_rules_chars
-            ),
-        );
-    }
-    rendered
-}
 
 const EMBEDDED_AM_API_REFERENCE: &str =
     include_str!("../../../assets/am_api_reference.md");
@@ -90,19 +33,12 @@ pub fn load_am_api_reference(workspace_dir: &str) -> String {
     EMBEDDED_AM_API_REFERENCE.to_string()
 }
 
-/// Returns `true` only when the turn explicitly uses a `/mg-*` Canvas skill, Microstock lock,
-/// explicit `window.AM` / `film_scaffold` usage, or an existing `aetheria-motion.js` film on disk.
+/// Returns `true` only when the turn explicitly uses `window.AM` / `film_scaffold`
+/// or an existing `aetheria-motion.js` film on disk.
 /// Unstyled video/showreel/reference turns stay lean without Canvas-2D API bias.
-pub fn should_inject_am_api_reference(
-    workspace_dir: &str,
-    prompt_text: &str,
-    has_explicit_skill: bool,
-) -> bool {
+pub fn should_inject_am_api_reference(workspace_dir: &str, prompt_text: &str) -> bool {
     if crate::tool::catalog::is_greeting_prompt(prompt_text) {
         return false;
-    }
-    if has_explicit_skill {
-        return true;
     }
     let lower = prompt_text.to_ascii_lowercase();
     const AM_EXPLICIT_HINTS: &[&str] = &[
@@ -238,56 +174,6 @@ pub fn assemble_static_system_prompt_for_turn(workspace_dir: &str, prompt_text: 
         );
     }
 
-    let skill_entries = super::dynamic_context::scan_workspace_skill_entries(workspace_dir);
-    let raw_skills_chars: usize = skill_entries
-        .iter()
-        .map(|e| e.name.len() + e.description.len() + e.path.len() + 14)
-        .sum();
-    let (mut skills_block, sk_kept, sk_total, sk_reduced) =
-        super::dynamic_context::filter_and_cap_skills(
-            &skill_entries,
-            prompt_text,
-            caps.skills_chars,
-        );
-    if sk_reduced && sk_total > 0 {
-        crate::paths::log_engine(
-            "context",
-            &format!(
-                "[F6_CONTEXT_CAP] block=skills kept={}/{} raw_chars={} kept_chars={} cap={}",
-                sk_kept,
-                sk_total,
-                raw_skills_chars,
-                skills_block.chars().count(),
-                caps.skills_chars
-            ),
-        );
-    }
-
-    let rule_entries = super::dynamic_context::scan_workspace_plugin_rules(workspace_dir);
-    let raw_rules_chars: usize = rule_entries
-        .iter()
-        .map(|r| r.plugin_name.len() + r.rule_name.len() + r.content.len() + 16)
-        .sum();
-    let (mut rules_block, rl_kept, rl_reduced) =
-        super::dynamic_context::filter_and_cap_plugin_rules(
-            &rule_entries,
-            prompt_text,
-            caps.plugin_rules_chars,
-        );
-    if rl_reduced && !rule_entries.is_empty() {
-        crate::paths::log_engine(
-            "context",
-            &format!(
-                "[F6_CONTEXT_CAP] block=plugin_rules kept={}/{} raw_chars={} kept_chars={} cap={}",
-                rl_kept,
-                rule_entries.len(),
-                raw_rules_chars,
-                rules_block.chars().count(),
-                caps.plugin_rules_chars
-            ),
-        );
-    }
-
     let mut mem_block = if mem_body.trim().is_empty() {
         String::new()
     } else {
@@ -304,32 +190,25 @@ pub fn assemble_static_system_prompt_for_turn(workspace_dir: &str, prompt_text: 
     let global_trimmed = super::dynamic_context::apply_global_dynamic_budget(
         &mut mem_block,
         &mut kn_block,
-        &mut skills_block,
-        &mut rules_block,
         caps.total_dynamic_chars,
     );
-    let final_dyn_chars = mem_block.chars().count()
-        + kn_block.chars().count()
-        + skills_block.chars().count()
-        + rules_block.chars().count();
-    let raw_dyn_total = raw_mem_chars + raw_kn_chars + raw_skills_chars + raw_rules_chars;
+    let final_dyn_chars = mem_block.chars().count() + kn_block.chars().count();
+    let raw_dyn_total = raw_mem_chars + raw_kn_chars;
     if raw_dyn_total > 0 || final_dyn_chars > 0 {
         crate::paths::log_engine(
             "context",
             &format!(
-                "[F6_DYNAMIC_CONTEXT] raw_chars={} final_chars={} mem={} kn={} skills={} rules={} global_trimmed={}",
+                "[F6_DYNAMIC_CONTEXT] raw_chars={} final_chars={} mem={} kn={} global_trimmed={}",
                 raw_dyn_total,
                 final_dyn_chars,
                 mem_block.chars().count(),
                 kn_block.chars().count(),
-                skills_block.chars().count(),
-                rules_block.chars().count(),
                 global_trimmed,
             ),
         );
     }
 
-    for block in [&mem_block, &kn_block, &skills_block, &rules_block] {
+    for block in [&mem_block, &kn_block] {
         if !block.is_empty() {
             sys_prompt.push_str("\n\n");
             sys_prompt.push_str(block);
@@ -443,26 +322,18 @@ mod tests {
         let tmp = std::env::temp_dir().join("aetheria_am_select_test");
         let _ = std::fs::create_dir_all(&tmp);
         let ws = tmp.to_string_lossy();
-        assert!(!super::should_inject_am_api_reference(&ws, "halo", false));
+        assert!(!super::should_inject_am_api_reference(&ws, "halo"));
         assert!(!super::should_inject_am_api_reference(
             &ws,
             "explain Rust lifetimes and borrow checker",
-            false
         ));
         assert!(!super::should_inject_am_api_reference(
             &ws,
             "buatkan video showreel animasi dari referensi",
-            false
-        ));
-        assert!(super::should_inject_am_api_reference(
-            &ws,
-            "/mg-flat-vector buatkan intro",
-            true
         ));
         assert!(super::should_inject_am_api_reference(
             &ws,
             "edit scene1 pakai window.AM",
-            false
         ));
         std::fs::write(
             tmp.join("index.html"),
@@ -472,7 +343,6 @@ mod tests {
         assert!(super::should_inject_am_api_reference(
             &ws,
             "perbarui warna latar",
-            false
         ));
         let _ = std::fs::remove_dir_all(&tmp);
     }

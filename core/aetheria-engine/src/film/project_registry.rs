@@ -220,31 +220,6 @@ pub fn is_new_video_creation_prompt(prompt: &str) -> bool {
     lower.contains("scene 1") && lower.contains("scene 2")
 }
 
-/// Returns true when the prompt explicitly asks for a narrated or short-form social video
-/// (TikTok/Reels/Shorts/voiceover) rather than a silent Adobe Stock microstock clip.
-pub fn is_explicit_social_or_narrated_video_prompt(prompt: &str) -> bool {
-    let lower = prompt.to_ascii_lowercase();
-    if lower.contains("microstock")
-        || lower.contains("micsrostock")
-        || lower.contains("adobe stock")
-        || lower.contains("stok adobe")
-        || lower.contains("/adobe-stock")
-    {
-        return false;
-    }
-    [
-        "tiktok",
-        "reels",
-        "youtube shorts",
-        "voiceover",
-        "voice over",
-        "narasi",
-        "narrated",
-    ]
-    .iter()
-    .any(|kw| lower.contains(kw))
-}
-
 /// Returns true when the prompt is an instruction to edit/restyle/fix the current active project
 /// rather than starting a brand-new named video project.
 pub fn is_revision_or_style_adjustment_prompt(prompt: &str) -> bool {

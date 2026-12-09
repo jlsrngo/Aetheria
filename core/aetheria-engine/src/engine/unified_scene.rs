@@ -1773,12 +1773,6 @@ impl UnifiedScene {
         Ok(())
     }
 
-    /// Evaluates a Material-Lang JSON document and immediately bakes all bound entity textures.
-    pub fn set_material_doc_and_bake(&mut self, material_json: &str) -> Result<usize, String> {
-        self.set_material_doc(material_json)?;
-        self.bake_materials()
-    }
-
     /// Unwraps missing UVs via Forma and bakes Material Core textures for matching entities,
     /// applying active `self.face_look` overrides from `StylePack::face_style` when present.
     pub fn bake_materials(&mut self) -> Result<usize, String> {

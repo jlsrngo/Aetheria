@@ -116,7 +116,7 @@ fn build_preview_vision_images_with_labels(
     (vision_images, vision_labels)
 }
 
-#[allow(dead_code)] // Retained for backward-compatible unit tests while runtime uses `build_preview_vision_images_with_labels`.
+#[cfg(test)]
 fn build_preview_vision_images(
     frames: &[crate::film::preview_capture::PreviewFrameCapture],
     comparison_strip_data_url: Option<String>,

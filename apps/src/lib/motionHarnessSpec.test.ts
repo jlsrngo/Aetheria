@@ -170,7 +170,7 @@ describe("Harness F1 spec guards (skill-lint & AM API parity)", () => {
     }
 
     const targets = [
-      path.join(REPO_ROOT, ".aetheria", "reference", "AM_API.md"),
+      path.join(REPO_ROOT, "core", "aetheria-engine", "assets", "am_api_reference.md"),
       path.join(REPO_ROOT, "core", "aetheria-engine", "src", "session", "prompt", "default.txt"),
       path.join(
         REPO_ROOT,

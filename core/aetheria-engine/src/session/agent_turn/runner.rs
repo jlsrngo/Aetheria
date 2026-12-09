@@ -29,8 +29,7 @@ use serde_json::{json, Value};
 
 use super::context::{
     assemble_static_system_prompt_for_turn, render_turn_context_and_skills_blocks,
-    resolve_mentioned_files, resolve_motioncraft_style_command,
-    resolve_reference_report_for_prompt, resolve_voice_preset_command,
+    resolve_mentioned_files, resolve_reference_report_for_prompt, resolve_voice_preset_command,
 };
 use super::step_http::{execute_step_and_stream, StepHttpContext, StepStreamOutcome};
 use super::tool_batch::execute_tool_batch;
@@ -1105,11 +1104,6 @@ async fn prepare_initial_chat_messages(
     let lower_prompt = prompt_text.trim().to_lowercase();
     if !is_greeting {
         extra_context.extend(resolve_mentioned_files(workspace_dir, prompt_text));
-        let mut has_explicit_skill = false;
-        if let Some(style_ctx) = resolve_motioncraft_style_command(workspace_dir, prompt_text) {
-            has_explicit_skill = true;
-            extra_context.push(style_ctx);
-        }
         if let Some(audio_ctx) = resolve_voice_preset_command(prompt_text) {
             extra_context.push(audio_ctx);
         }
@@ -1167,11 +1161,7 @@ async fn prepare_initial_chat_messages(
             _ => false,
         });
         if !already_injected_am_api
-            && super::context::should_inject_am_api_reference(
-                workspace_dir,
-                prompt_text,
-                has_explicit_skill,
-            )
+            && super::context::should_inject_am_api_reference(workspace_dir, prompt_text)
         {
             let am_ref = super::context::load_am_api_reference(workspace_dir);
             if !am_ref.trim().is_empty() {
@@ -2091,7 +2081,7 @@ fn handle_no_tool_calls(
 }
 
 /// Returns general coordinator tools (`General` profile — full catalog minus subagent-only audio).
-#[allow(dead_code)] // Retained for backward-compatible tests alongside `profiles::resolve_coordinator_profile`.
+#[cfg(test)]
 fn build_main_coordinator_tools() -> Vec<Value> {
     crate::tool::profiles::filter_tools_for_profile(
         crate::tool::profiles::ToolProfile::General,

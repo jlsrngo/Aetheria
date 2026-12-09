@@ -136,36 +136,6 @@ pub async fn send_resilient_chat_completion_with_options(
     .await
 }
 
-/// Variant accepting an explicit `tool_choice` override (e.g. grammar-enforced `write_scene_script`).
-#[allow(clippy::too_many_arguments)]
-pub async fn send_resilient_chat_completion_with_tool_choice(
-    client: &reqwest::Client,
-    base_url: &mut String,
-    api_key: &mut String,
-    model_id: &mut String,
-    chat_messages: &mut Vec<Value>,
-    tools: &[Value],
-    temperature: Option<f64>,
-    max_tokens: u64,
-    reasoning_effort: Option<&str>,
-    tool_choice: Option<&Value>,
-) -> Result<ResilientCompletionOutput, String> {
-    send_resilient_chat_completion_with_session(
-        client,
-        base_url,
-        api_key,
-        model_id,
-        chat_messages,
-        tools,
-        temperature,
-        max_tokens,
-        reasoning_effort,
-        tool_choice,
-        None,
-    )
-    .await
-}
-
 /// Variant accepting both optional `tool_choice` and `session_affinity` cache routing headers.
 #[allow(clippy::too_many_arguments)]
 pub async fn send_resilient_chat_completion_with_session(

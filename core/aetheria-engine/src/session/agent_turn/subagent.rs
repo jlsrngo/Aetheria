@@ -888,7 +888,7 @@ async fn run_subagent_loop(
 }
 
 /// Checks whether a subagent has unresolved tool/verify failures, skipped preview, or unfixed script stubs/errors.
-#[allow(dead_code)] // Direct unit-test convenience wrapper without filesystem workspace inspection.
+#[cfg(test)]
 pub(crate) fn evaluate_subagent_verification_gate(
     subagent_type: &str,
     executed_tool_parts: &[Value],

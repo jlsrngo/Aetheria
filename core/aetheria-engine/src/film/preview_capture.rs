@@ -354,32 +354,6 @@ fn preview_capture_mutex() -> &'static tokio::sync::Mutex<()> {
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
-/// Captures preview frames and optionally runs MotionClone-style RGB SSIM + side-by-side comparison
-/// against extracted `ref/` keyframes.
-pub async fn capture_film_preview_with_options(
-    workspace_dir: &str,
-    requested_timestamps: Vec<f64>,
-    compare_to_reference: Option<bool>,
-    pass_threshold: Option<f64>,
-) -> Result<FilmPreviewCaptureResult, String> {
-    capture_film_preview_with_full_options(
-        workspace_dir,
-        requested_timestamps,
-        PreviewCaptureOptions {
-            compare_to_reference,
-            pass_threshold,
-            visual_inspect_only: Some(false),
-            include_full_res_frames: Some(false),
-            disable_auto_rollback: false,
-            forced_scene_id: None,
-            write_scene_beat_strips: None,
-            apply_motion_blur: None,
-            ..Default::default()
-        },
-    )
-    .await
-}
-
 struct CdpRawCapture {
     meta: FilmMeta,
     ref_root: PathBuf,

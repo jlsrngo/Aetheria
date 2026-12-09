@@ -328,15 +328,6 @@ pub(crate) async fn resolve_subagent_provider_config_for_call(
     (base_url, api_key, model_id, provider_id)
 }
 
-#[allow(dead_code)]
-pub(crate) async fn resolve_subagent_provider_config(
-    parent_session_id: &str,
-) -> (String, String, String) {
-    let (base_url, api_key, model_id, _provider_id) =
-        resolve_subagent_provider_config_for_call(parent_session_id, "general", None).await;
-    (base_url, api_key, model_id)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

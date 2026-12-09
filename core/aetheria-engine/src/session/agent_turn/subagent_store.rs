@@ -42,25 +42,16 @@ pub fn build_subagent_system_prompt(subagent_type: &str, workspace_dir: &str) ->
         }
     };
 
-    let skills_section = if matches!(
-        subagent_type.trim().to_ascii_lowercase().as_str(),
-        "motion-designer" | "qa-verifier"
-    ) {
-        let mut s = String::new();
-        let discovered = super::context::discover_workspace_skills(workspace_dir);
-        if !discovered.is_empty() {
-            s.push_str("\n\n");
-            s.push_str(&discovered);
+    let am_ref_section = if subagent_type.trim().eq_ignore_ascii_case("motion-designer") {
+        let am_ref = super::context::load_am_api_reference(workspace_dir);
+        if am_ref.trim().is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n\n<am_runtime_api_reference>\n{}\n</am_runtime_api_reference>",
+                am_ref.trim()
+            )
         }
-        if subagent_type.trim().eq_ignore_ascii_case("motion-designer") {
-            let am_ref = super::context::load_am_api_reference(workspace_dir);
-            if !am_ref.trim().is_empty() {
-                s.push_str("\n\n<am_runtime_api_reference>\n");
-                s.push_str(am_ref.trim());
-                s.push_str("\n</am_runtime_api_reference>");
-            }
-        }
-        s
     } else {
         String::new()
     };
@@ -86,7 +77,7 @@ pub fn build_subagent_system_prompt(subagent_type: &str, workspace_dir: &str) ->
          2. Do NOT ask the user questions; make reasonable engineering decisions autonomously.\n\
          3. When finished, output a concise final report summarizing what was done and which files were touched.",
         persona_rules,
-        skills_section,
+        am_ref_section,
         workspace_dir,
         platform_note
     )
@@ -97,22 +88,15 @@ mod prompt_tests {
     use super::*;
 
     #[test]
-    fn motion_designer_prompt_supports_threejs_and_injects_workspace_skills() {
+    fn motion_designer_prompt_supports_threejs_and_injects_am_api_reference() {
         let dir =
-            std::env::temp_dir().join(format!("aetheria_subagent_skills_{}", std::process::id()));
-        let skill_dir = dir.join(".aetheria").join("skills").join("custom-3d-skill");
+            std::env::temp_dir().join(format!("aetheria_subagent_am_ref_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&skill_dir).unwrap();
-        std::fs::write(
-            skill_dir.join("SKILL.md"),
-            "---\nname: custom-3d-skill\ndescription: Custom 3D motion skill\n---\n",
-        )
-        .unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
 
         let prompt = build_subagent_system_prompt("motion-designer", &dir.to_string_lossy());
         assert!(prompt.contains("/script/three.min.js"));
         assert!(prompt.contains("forma_pipe") && prompt.contains("aetheria-render"));
-        assert!(prompt.contains("custom-3d-skill"));
         assert!(prompt.contains("OPTIONAL"));
         assert!(prompt.contains("<am_runtime_api_reference>"));
 
@@ -173,7 +157,7 @@ mod prompt_tests {
     }
 
     #[test]
-    fn reference_overrides_skill_and_collects_vision_images_for_child_session() {
+    fn reference_blueprint_and_vision_images_forward_to_child_session() {
         let dir = std::env::temp_dir().join(format!(
             "aetheria_subagent_ref_prec_{}",
             crate::paths::now_ms()
@@ -205,33 +189,18 @@ mod prompt_tests {
                 parent_id.clone(),
                 vec![json!({
                     "info": { "role": "user" },
-                    "parts": [{ "type": "text", "text": "/mg-soft-clay-story clone video referensi" }]
+                    "parts": [{ "type": "text", "text": "clone video referensi" }]
                 })],
             );
         });
-        let skill_dir = dir
-            .join(".aetheria")
-            .join("skills")
-            .join("mg-soft-clay-story");
-        let _ = std::fs::create_dir_all(&skill_dir);
-        let _ = std::fs::write(
-            skill_dir.join("SKILL.md"),
-            "# Soft Clay Story\nFixture skill.",
-        );
 
         let injected = resolve_parent_skill_or_voice_directive(
             &parent_id,
             &dir.to_string_lossy(),
             "motion-designer",
         )
-        .expect("expected combined reference + skill directive");
-        let ref_pos = injected.find("Active Video Reference Blueprint").unwrap();
-        let skill_pos = injected.find("SKILL DIRECTIVES").unwrap();
-        assert!(
-            ref_pos < skill_pos,
-            "reference blueprint must precede skill directives"
-        );
-        assert!(injected.contains("REFERENCE OVERRIDES SKILL AESTHETICS"));
+        .expect("expected reference directive");
+        assert!(injected.contains("Active Video Reference Blueprint"));
 
         let _vis = collect_reference_vision_images(&dir.to_string_lossy(), 8);
         let urls: Vec<String> = vec![
@@ -304,33 +273,19 @@ pub fn resolve_parent_skill_or_voice_directive(
     match subagent_type {
         "motion-designer" | "qa-verifier" => {
             let mut blocks = Vec::new();
-            let ref_bp = crate::session::agent_turn::command_resolvers::resolve_reference_report(
-                workspace_dir,
-            );
-            let has_ref_blueprint = ref_bp.is_some();
-            if let Some(bp) = ref_bp {
+            if let Some(bp) =
+                crate::session::agent_turn::command_resolvers::resolve_reference_report(
+                    workspace_dir,
+                )
+            {
                 blocks.push(bp);
             }
-
-            if let Some(style_or_proj) =
-                crate::session::agent_turn::command_resolvers::resolve_motioncraft_style_readonly(
+            if let Some(proj) =
+                crate::session::agent_turn::command_resolvers::resolve_active_project_note(
                     workspace_dir,
-                    &latest_user_text,
                 )
-                .or_else(|| {
-                    crate::session::agent_turn::command_resolvers::resolve_active_project_note(
-                        workspace_dir,
-                    )
-                })
             {
-                if has_ref_blueprint && style_or_proj.contains("SKILL DIRECTIVES") {
-                    blocks.push(format!(
-                        "[REFERENCE OVERRIDES SKILL AESTHETICS — The Active Video Reference Blueprint above strictly overrides this skill's default colors, aspect ratio, dark/light polarity, and scene durations. Use the skill below only for technical `AM`/WebGL architecture:]\n{}",
-                        style_or_proj
-                    ));
-                } else {
-                    blocks.push(style_or_proj);
-                }
+                blocks.push(proj);
             }
 
             if blocks.is_empty() {

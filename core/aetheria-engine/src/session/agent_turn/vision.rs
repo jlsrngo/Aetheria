@@ -530,7 +530,7 @@ pub(crate) fn extract_tool_vision_images_labeled_with_notice(
 
 /// Variant of `extract_tool_vision_images` that leaves an explicit non-silent diagnostic
 /// inside the serialized tool output when a text-only model strips visual frames.
-#[allow(dead_code)] // Retained for backward-compatible unit tests while runtime uses labeled extractor.
+#[cfg(test)]
 pub(crate) fn extract_tool_vision_images_with_notice(
     tool_out: &mut Value,
     collected: &mut Vec<String>,
@@ -583,7 +583,7 @@ pub(crate) fn append_labeled_tool_vision_message(
 
 /// Appends a multimodal user inspection message containing images returned by tools (e.g. `capture_film_preview`)
 /// only when `model_supports_vision` is true.
-#[allow(dead_code)] // Retained for unit tests while runtime uses `append_labeled_tool_vision_message`.
+#[cfg(test)]
 pub(crate) fn append_tool_vision_message(
     chat_messages: &mut Vec<Value>,
     model_supports_vision: bool,

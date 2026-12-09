@@ -3,12 +3,12 @@
 //! Decides whether document/studio tools should be exposed on a turn
 //! and assembles the OpenAI-compatible tool definitions list for the LLM.
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::{
     apply_patch, bash, codemode, edit, fetch_web_image, film_audio, film_scaffold, generate_image,
     glob, grep, lsp, physics_intent_tool, preview_film, project_context, question, read,
-    reference_management, reference_search, render, rig_studio, sfx, skill_manager, snapshot,
+    reference_management, reference_search, render, rig_studio, sfx, snapshot,
     storyboard, tasks, todo, universal_motion_tool, visual_search, voicebox, webfetch, websearch,
     write,
 };
@@ -93,88 +93,8 @@ pub fn build_tool_definitions() -> Vec<Value> {
         lsp::lsp_tool_definition(),
         snapshot::snapshot_tool_definition(),
         codemode::codemode_tool_definition(),
-        register_style_tool_definition(),
-        delete_style_tool_definition(),
         crate::session::agent_turn::subagent::spawn_subagent_tool_definition(),
     ];
     tools.extend(reference_management::tool_definitions());
-    tools.extend(skill_manager::skill_tool_definitions());
     tools
-}
-
-pub fn register_style_tool_definition() -> Value {
-    json!({
-        "type": "function",
-        "function": {
-            "name": "register_motion_style",
-            "description": "Promotes an approved declarative motion skill package (SKILL.md + examples/kit.json + examples/script/<slug>-kit.js + examples/story.example.json + assets/kit-gallery.jpg) from a workspace `draft_dir` or `files[]` into `.aetheria/skills/<slug>/` so it becomes a reusable `/<slug>` command. Only call after explicit user approval via `question`.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "Kebab-case skill slug, e.g. 'cobalt-editorial' or 'cyber-neon'"
-                    },
-                    "draft_dir": {
-                        "type": "string",
-                        "description": "Relative workspace path to a draft skill directory containing SKILL.md and optional examples/ & assets/ (e.g. 'projects/my-ref/draft-skill')"
-                    },
-                    "files": {
-                        "type": "array",
-                        "description": "Optional multi-file skill package payload when registering directly in-memory",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "path": { "type": "string" },
-                                "content": { "type": "string" }
-                            },
-                            "required": ["path", "content"]
-                        }
-                    },
-                    "file_path": {
-                        "type": "string",
-                        "description": "Optional path to a local SKILL.md file or skill package directory"
-                    },
-                    "content": {
-                        "type": "string",
-                        "description": "Optional inline SKILL.md markdown content"
-                    },
-                    "description": {
-                        "type": "string",
-                        "description": "Short human-readable summary of the skill style"
-                    },
-                    "origin": {
-                        "type": "string",
-                        "enum": ["reference", "custom", "imported"],
-                        "description": "Skill origin tag (use 'reference' when created from a reference video)"
-                    },
-                    "source_video": {
-                        "type": "string",
-                        "description": "Optional source reference video filename (e.g. 'ref_pinterest.mp4')"
-                    }
-                },
-                "required": ["name"]
-            }
-        }
-    })
-}
-
-pub fn delete_style_tool_definition() -> Value {
-    json!({
-        "type": "function",
-        "function": {
-            "name": "delete_motion_style",
-            "description": "Deletes a user-created or reference-created custom skill from `.aetheria/skills/<slug>/`. Built-in skills are protected and cannot be deleted.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {
-                        "type": "string",
-                        "description": "The custom skill slug or command to delete (e.g. 'cobalt-ref' or '/cobalt-ref')"
-                    }
-                },
-                "required": ["name"]
-            }
-        }
-    })
 }

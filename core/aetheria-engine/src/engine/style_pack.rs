@@ -6,7 +6,6 @@
 use aetheria_render::render_settings::{parse_strict_hex_rgb, NprV3Settings};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -184,39 +183,6 @@ impl FaceLook {
         if self.mouth_curve.is_none() {
             self.mouth_curve = fallback.mouth_curve;
         }
-    }
-
-    pub fn parsed_iris_u8(&self) -> Option<[u8; 3]> {
-        self.iris_hex.as_deref().and_then(|h| parse_hex_u8(h).ok())
-    }
-
-    pub fn parsed_lid_ink_u8(&self) -> Option<[u8; 3]> {
-        self.lid_ink_hex
-            .as_deref()
-            .and_then(|h| parse_hex_u8(h).ok())
-    }
-
-    pub fn parsed_blush_u8(&self) -> Option<[u8; 3]> {
-        self.blush_hex.as_deref().and_then(|h| parse_hex_u8(h).ok())
-    }
-
-    pub fn hash_into<H: Hasher>(&self, h: &mut H) {
-        let q = |v: Option<f32>| v.map(|x| (x * 1000.0).round() as i32);
-        q(self.eye_width_frac).hash(h);
-        q(self.eye_height_frac).hash(h);
-        q(self.iris_ratio).hash(h);
-        self.iris_hex.hash(h);
-        self.highlight_count.hash(h);
-        q(self.highlight_size).hash(h);
-        self.lid_ink_hex.hash(h);
-        q(self.lid_weight).hash(h);
-        q(self.lash_weight).hash(h);
-        q(self.blush_radius).hash(h);
-        q(self.blush_strength).hash(h);
-        self.blush_hex.hash(h);
-        q(self.brow_weight).hash(h);
-        q(self.mouth_width).hash(h);
-        q(self.mouth_curve).hash(h);
     }
 }
 

@@ -287,7 +287,6 @@ mod full_forma_bridge {
     use forma_core::deform::{deform_simple, solidify_mesh};
     use forma_core::export::export_mesh_bytes_with_unit;
     use forma_core::features::extract_features;
-    use forma_core::math::Vec3 as FVec3;
     use forma_core::ops::{array_radial_ex_bounded, decimate_mesh};
     use forma_core::remesh::remesh_voxel;
     use forma_core::render::{render_blueprint_svg_string_with_unit, render_quad_png_bytes};
@@ -305,113 +304,7 @@ mod full_forma_bridge {
         audit_mesh, default_material_for_printer, export_3mf_bytes, get_material, get_printer,
         DfmOptions, Export3mfOptions, DEFAULT_PRINTER_ID,
     };
-    use glam::{Mat4, Vec2, Vec3};
-
-    /// Closed 2D contour profile in XZ/XY plane (used with Forma `make_extrude_2d` / `make_loft` / `make_sweep_advanced`).
-    #[derive(Debug, Clone)]
-    pub struct Profile2d {
-        pub points: Vec<Vec2>,
-    }
-
-    impl Profile2d {
-        pub fn rect(w: f32, d: f32) -> Self {
-            let hw = (w * 0.5).max(1e-4);
-            let hd = (d * 0.5).max(1e-4);
-            Self {
-                points: vec![
-                    Vec2::new(-hw, -hd),
-                    Vec2::new(hw, -hd),
-                    Vec2::new(hw, hd),
-                    Vec2::new(-hw, hd),
-                ],
-            }
-        }
-
-        pub fn rounded_rect(w: f32, d: f32, radius: f32, arc_segs: usize) -> Self {
-            let hw = (w * 0.5).max(1e-4);
-            let hd = (d * 0.5).max(1e-4);
-            let r = radius.clamp(0.0, hw.min(hd) * 0.49);
-            if r < 1e-4 {
-                return Self::rect(w, d);
-            }
-            let segs = arc_segs.clamp(1, 16);
-            let corners = [
-                (hw - r, hd - r, 0.0_f32),
-                (-hw + r, hd - r, std::f32::consts::FRAC_PI_2),
-                (-hw + r, -hd + r, std::f32::consts::PI),
-                (hw - r, -hd + r, 3.0 * std::f32::consts::FRAC_PI_2),
-            ];
-            let mut pts = Vec::with_capacity(corners.len() * (segs + 1));
-            for (cx, cy, a0) in corners {
-                for i in 0..=segs {
-                    let a = a0 + std::f32::consts::FRAC_PI_2 * (i as f32) / (segs as f32);
-                    pts.push(Vec2::new(cx + a.cos() * r, cy + a.sin() * r));
-                }
-            }
-            Self { points: pts }
-        }
-
-        pub fn circle(radius: f32, segs: usize) -> Self {
-            Self::regular_polygon(radius, segs.clamp(6, 64))
-        }
-
-        pub fn regular_polygon(radius: f32, sides: usize) -> Self {
-            let r = radius.max(1e-4);
-            let s = sides.clamp(3, 64);
-            let points = (0..s)
-                .map(|i| {
-                    let a = std::f32::consts::TAU * (i as f32) / (s as f32);
-                    Vec2::new(a.cos() * r, a.sin() * r)
-                })
-                .collect();
-            Self { points }
-        }
-
-        pub fn as_f64_pairs(&self) -> Vec<(f64, f64)> {
-            self.points
-                .iter()
-                .map(|p| (p.x as f64, p.y as f64))
-                .collect()
-        }
-    }
-
-    pub fn quat_from_euler_deg(deg: [f32; 3]) -> glam::Quat {
-        glam::Quat::from_euler(
-            glam::EulerRot::YXZ,
-            deg[1].to_radians(),
-            deg[0].to_radians(),
-            deg[2].to_radians(),
-        )
-    }
-
-    pub fn sample_catmull_rom(ctrl: &[Vec3], samples_per_seg: usize) -> Vec<Vec3> {
-        if ctrl.len() < 2 {
-            return ctrl.to_vec();
-        }
-        let sps = samples_per_seg.clamp(1, 32);
-        let mut out = Vec::with_capacity((ctrl.len() - 1) * sps + 1);
-        for i in 0..ctrl.len() - 1 {
-            let p0 = ctrl[i.saturating_sub(1)];
-            let p1 = ctrl[i];
-            let p2 = ctrl[i + 1];
-            let p3 = ctrl[(i + 2).min(ctrl.len() - 1)];
-            for s in 0..sps {
-                let t = (s as f32) / (sps as f32);
-                let t2 = t * t;
-                let t3 = t2 * t;
-                let p = 0.5
-                    * ((2.0 * p1)
-                        + (-p0 + p2) * t
-                        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
-                        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
-                out.push(p);
-            }
-        }
-        if let Some(last) = ctrl.last().copied() {
-            out.push(last);
-        }
-        out
-    }
+    use glam::{Mat4, Vec3};
 
     /// Transforms a Forma Z-up `PolyMesh` by an Aetheria Y-up `Mat4`, handling negative-scale winding.
     pub fn forma_transform_poly_mat4(poly: &mut PolyMesh, mat: Mat4) {
@@ -671,158 +564,6 @@ mod full_forma_bridge {
         );
         poly_mesh_to_mesh_data(&poly)
     }
-
-    pub fn forma_prim_torus(
-        major_r: f32,
-        minor_r: f32,
-        major_segs: usize,
-        minor_segs: usize,
-    ) -> MeshData {
-        let poly = forma_core::primitives::make_torus(
-            major_r.max(1e-3) as f64,
-            minor_r.max(1e-4) as f64,
-            major_segs.clamp(6, 64),
-            minor_segs.clamp(4, 32),
-            1,
-        );
-        poly_mesh_to_mesh_data(&poly)
-    }
-
-    pub fn forma_extrude_profile(profile: &Profile2d, height: f32) -> Result<MeshData, String> {
-        let poly = forma_core::primitives::make_extrude_2d(
-            &profile.as_f64_pairs(),
-            0.0,
-            height.max(1e-4) as f64,
-            1,
-        )
-        .map_err(|e| format!("[CHECK] {e}"))?;
-        Ok(poly_mesh_to_mesh_data(&poly))
-    }
-
-    pub fn forma_revolve_profile(
-        profile_ry: &[(f32, f32)],
-        segs: usize,
-    ) -> Result<MeshData, String> {
-        let pts: Vec<(f64, f64)> = profile_ry
-            .iter()
-            .map(|&(r, y)| (r.max(0.0) as f64, y as f64))
-            .collect();
-        let poly = forma_core::primitives::make_revolve(&pts, segs.clamp(6, 128), 1)
-            .map_err(|e| format!("[CHECK] {e}"))?;
-        Ok(poly_mesh_to_mesh_data(&poly))
-    }
-
-    pub fn forma_sweep_along_path(
-        profile: &Profile2d,
-        path_yup: &[Vec3],
-        cap_ends: bool,
-    ) -> Result<MeshData, String> {
-        let path_z: Vec<FVec3> = path_yup
-            .iter()
-            .map(|p| y_up_to_z_up(p.to_array()))
-            .collect();
-        let poly = forma_core::curves::make_sweep_advanced(
-            &profile.as_f64_pairs(),
-            &path_z,
-            1.0,
-            0.0,
-            !cap_ends,
-            1,
-        )
-        .map_err(|e| format!("[CHECK] {e}"))?;
-        Ok(poly_mesh_to_mesh_data(&poly))
-    }
-
-    pub fn forma_loft_profiles(
-        sections: &[(&Profile2d, Mat4)],
-        cap_ends: bool,
-    ) -> Result<MeshData, String> {
-        let forma_sections: Vec<(f64, Vec<(f64, f64)>)> = sections
-            .iter()
-            .map(|(prof, mat)| {
-                let mut z_sum = 0.0_f64;
-                let mut ring = Vec::with_capacity(prof.points.len());
-                for pt in &prof.points {
-                    let p_yup = mat.transform_point3(Vec3::new(pt.x, 0.0, pt.y));
-                    let p_zup = y_up_to_z_up(p_yup.to_array());
-                    z_sum += p_zup.z;
-                    ring.push((p_zup.x, p_zup.y));
-                }
-                let z_avg = z_sum / (prof.points.len().max(1) as f64);
-                (z_avg, ring)
-            })
-            .collect();
-        let segs = sections
-            .iter()
-            .map(|(p, _)| p.points.len())
-            .max()
-            .unwrap_or(16)
-            .clamp(8, 64);
-        let poly = forma_core::primitives::make_loft_ext(
-            &forma_sections,
-            segs,
-            if cap_ends { 0.0 } else { 0.02 },
-            true,
-            1,
-        )
-        .map_err(|e| format!("[CHECK] {e}"))?;
-        Ok(poly_mesh_to_mesh_data(&poly))
-    }
-
-    /// Deterministic organic cloth-fold displacement via Forma Core's 3D procedural noise deformer.
-    pub fn forma_cloth_folds_mesh(
-        mesh: &MeshData,
-        amp: f32,
-        freq: f32,
-    ) -> Result<MeshData, String> {
-        if amp <= 1e-6 {
-            return Ok(mesh.clone());
-        }
-        let poly = mesh_data_to_poly_mesh(mesh);
-        let deformed = forma_core::deform::deform_noise(
-            &poly,
-            (freq as f64).max(0.5),
-            amp as f64,
-            2,
-            42,
-            0,
-            1,
-        )
-        .map_err(|e| format!("[CHECK] {e}"))?;
-        Ok(poly_mesh_to_mesh_data(&deformed))
-    }
-
-    /// Deterministic taper + twist ribbon deformation via Forma Core's `deform_simple` (`taper` + `twist`).
-    pub fn forma_curve_ribbon_mesh(
-        mesh: &MeshData,
-        width_taper: f32,
-        twist_deg: f32,
-    ) -> Result<MeshData, String> {
-        let mut poly = mesh_data_to_poly_mesh(mesh);
-        if width_taper.abs() > 1e-6 {
-            let factor = (1.0 - width_taper).clamp(0.05, 2.0) as f64;
-            poly = forma_core::deform::deform_simple(&poly, "taper", 'z', 0.0, factor, 2, 1)
-                .map_err(|e| format!("[CHECK] {e}"))?;
-        }
-        if twist_deg.abs() > 1e-6 {
-            poly =
-                forma_core::deform::deform_simple(&poly, "twist", 'z', twist_deg as f64, 1.0, 2, 2)
-                    .map_err(|e| format!("[CHECK] {e}"))?;
-        }
-        Ok(poly_mesh_to_mesh_data(&poly))
-    }
-
-    /// Deterministic radial cylindrical shrinkwrap delegated directly to `forma_core::enhanced::surfaces`.
-    pub fn forma_radial_shrinkwrap_mesh(
-        mesh: &MeshData,
-        target_radius: f32,
-        offset: f32,
-    ) -> Result<MeshData, String> {
-        let poly = mesh_data_to_poly_mesh(mesh);
-        let min_r = (target_radius + offset).max(1e-4) as f64;
-        let wrapped = forma_core::enhanced::surfaces::deform_cylindrical_shrinkwrap(&poly, min_r);
-        Ok(poly_mesh_to_mesh_data(&wrapped))
-    }
 }
 
 pub use full_forma_bridge::*;
@@ -856,10 +597,6 @@ impl FormaSceneSession {
         Self {
             scene: session.scene,
         }
-    }
-
-    pub fn into_forma_session(self) -> FormaSession {
-        FormaSession::from_scene(self.scene)
     }
 
     /// Safely loads a workspace-relative mesh asset into memory after verifying no `..` traversal
@@ -900,26 +637,10 @@ impl FormaSceneSession {
         Ok(poly_mesh_to_mesh_data(poly))
     }
 
-    pub fn export_merged_scene_mesh(&self) -> Result<MeshData, String> {
-        let poly = self
-            .scene
-            .merged_scene_mesh()
-            .map_err(|e| format!("[CHECK] {e}"))?;
-        Ok(poly_mesh_to_mesh_data(&poly))
-    }
-
     pub fn export_scene_glb_bytes(&self) -> Result<Vec<u8>, String> {
         self.scene
             .export_scene_glb_bytes(true)
             .map_err(|e| format!("[CHECK] {e}"))
-    }
-
-    pub fn export_scene_preview_png_bytes(&self, size: usize) -> Result<Vec<u8>, String> {
-        let poly = self
-            .scene
-            .merged_scene_mesh()
-            .map_err(|e| format!("[CHECK] {e}"))?;
-        forma_core::render::render_quad_png_bytes(&poly, size).map_err(|e| format!("[CHECK] {e}"))
     }
 
     pub fn eval_script(
@@ -988,28 +709,6 @@ impl FormaSceneSession {
             .map_err(|e| format!("[CHECK] {e}"))
     }
 
-    pub fn dfm_audit_scene(
-        &self,
-        printer_id: Option<&str>,
-        material_id: Option<&str>,
-    ) -> Result<forma_print::DfmReport, String> {
-        let pid = printer_id.unwrap_or(forma_print::DEFAULT_PRINTER_ID);
-        let printer = forma_print::get_printer(pid)
-            .ok_or_else(|| format!("[CHECK] unknown printer '{pid}'"))?;
-        let material = if let Some(mid) = material_id {
-            forma_print::get_material(mid)
-                .ok_or_else(|| format!("[CHECK] unknown material '{mid}'"))?
-        } else {
-            forma_print::default_material_for_printer(printer)
-        };
-        Ok(forma_print::audit_scene(
-            &self.scene,
-            printer,
-            material,
-            &forma_print::DfmOptions::default(),
-        ))
-    }
-
     pub fn begin_transaction(&mut self) -> SceneTransaction {
         self.scene.begin_transaction()
     }
@@ -1029,20 +728,6 @@ impl FormaSceneSession {
         F: FnOnce(&mut Scene) -> Result<T, String>,
     {
         forma_lang::session::run_scene_tx(&mut self.scene, f)
-    }
-
-    pub fn apply_boolean_tx(
-        &mut self,
-        target: &str,
-        tool: &str,
-        op: BoolOp,
-        keep_tool: bool,
-    ) -> Result<MeshInvariants, String> {
-        self.run_transactional(|scene| {
-            scene
-                .boolean_parts(target, tool, op, keep_tool)
-                .map_err(|e| format!("[CHECK] {e}"))
-        })
     }
 }
 

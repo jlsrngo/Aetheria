@@ -12,18 +12,17 @@ Local-first Windows desktop AI animation film studio built with **Tauri v2**, **
 
 ## Architecture & Core Modules
 
-- **`core/aetheria-engine/src/studio/`** — Motion & rendering backend:
-  - `project_registry.rs`: Isolates each video in `projects/<slug>/` (`index.html`, `script/`, `audio/`, `output/`) and tracks the active project.
-  - `motion.rs`, `film_inspector.rs`, `motion_linter.rs`: Parses `window.__filmMeta`, validates determinism, and serves film bundles.
-  - `film_static_server.rs`, `preview_capture.rs`, `html_renderer.rs`, `ffmpeg_pipeline.rs`: Serves isolated project assets to headless Chromium CDP and encodes frames + audio via FFmpeg.
+- **`core/aetheria-render/`** — Pure zero-dependency `wgpu` GPU leaf renderer (7 Rust modules + 7 WGSL shaders).
+- **`core/aetheria-engine/src/engine/`** — Core 3D Engine Orchestrator (`UnifiedScene`, `bridges/`, `construction/`, `style_pack`, `compositional_kernel`, `material_painter`, `motion_orchestrator`, `physics_bridge`).
+- **`core/aetheria-engine/src/film/`** — Isolated 2D / HTML5 Canvas / SVG Motion Film & FFmpeg pipeline (`project_registry.rs`, `motion.rs`, `film_inspector.rs`, `motion_linter.rs`, `film_static_server.rs`, `preview_capture.rs`, `html_renderer.rs`, `ffmpeg_pipeline.rs`).
+- **`core/aetheria-engine/src/studio/`** — Thin UI ↔ Engine HTTP/IPC bridge (`unified_scene_bridge.rs`, `assets.rs`, `media_stream.rs`, `gpu.rs`, `presets.rs`, `types.rs`).
 - **`core/aetheria-engine/src/session/agent_turn/`** — Multi-agent orchestration:
   - `runner.rs`, `subagent_store.rs`: Coordinates `audio-director`, `motion-designer`, and `qa-verifier`.
-  - `command_resolvers.rs`: Resolves `/mg-*` skill & `/audio:*` directives and seeds skill kits into the active project.
+  - `command_resolvers.rs`: Resolves `/audio:*` voice presets, `@file` mentions, and reference video blueprints.
 - **`apps/src/`** — React + Vite + Tailwind UI:
   - `components/studio/`: Canvas stage (`StudioPreview`, `HtmlMotionPlayer`, `StudioProjectSelector`), timeline, and audio sync.
   - `components/workstation/`, `hooks/`, `lib/`: Chat workstation, TanStack Query / `apiFetch` engine client, and workspace stores.
 - **`src-tauri/`** — Tauri v2 desktop shell, window management, and native IPC commands.
-- **`.aetheria/skills/`** — Modular motion style skills (e.g. `mg-soft-clay-story`) with tokens and starter kits.
 
 ## Quick Start
 

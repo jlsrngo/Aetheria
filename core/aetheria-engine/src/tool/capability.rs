@@ -370,7 +370,7 @@ fn classify_tool_meta(
             false,
             true,
         ),
-        "register_motion_style" | "manage_operational_tasks" | "plugin_toggle" => (
+        "manage_operational_tasks" => (
             ToolDomain::System,
             vec![Permission::ModifySceneAnimationCamera],
             vec![Precondition::ActiveProjectOpen],
@@ -378,26 +378,7 @@ fn classify_tool_meta(
             true,
             true,
         ),
-        "delete_motion_style" | "plugin_uninstall" => (
-            ToolDomain::System,
-            vec![Permission::DestructiveDelete],
-            vec![Precondition::ActiveProjectOpen],
-            vec![SideEffect::WritesWorkspaceFiles],
-            false,
-            false,
-        ),
-        "plugin_install" | "plugin_update" => (
-            ToolDomain::System,
-            vec![Permission::ShellNetwork],
-            vec![],
-            vec![
-                SideEffect::WritesWorkspaceFiles,
-                SideEffect::SpawnsSubprocess,
-            ],
-            false,
-            true,
-        ),
-        "plugin_list" | "todowrite" | "question" => (
+        "todowrite" | "question" => (
             ToolDomain::System,
             vec![Permission::ReadProjectAsset],
             vec![],

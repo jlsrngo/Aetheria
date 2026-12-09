@@ -19,8 +19,6 @@ import {
   Paperclip,
   Minimize2,
   Sliders,
-  Sparkles,
-  Film,
   Volume2,
   Zap,
 } from "lucide-react";
@@ -41,7 +39,6 @@ import {
   type AttachedFileItem,
 } from "./input";
 import { PresetStudioModal } from "./presets/PresetStudioModal";
-import { AddSkillModal, type RegisteredSkillSummary } from "./presets/AddSkillModal";
 
 export type { AttachedFileItem };
 
@@ -118,23 +115,11 @@ export const ChatInputBox = memo(function ChatInputBox({
   const [commandQuery, setCommandQuery] = useState("");
   const [selectedCommandIndex, setSelectedCommandIndex] = useState(0);
   const [showPresetModal, setShowPresetModal] = useState(false);
-  const [showAddSkillModal, setShowAddSkillModal] = useState(false);
-  const [registeredSkills, setRegisteredSkills] = useState<RegisteredSkillSummary[]>([]);
   const [voicePresets, setVoicePresets] = useState<
     Array<{ id: string; name: string; command: string; description: string }>
   >([]);
 
-  const loadRegisteredSkillsAndPresets = async () => {
-    try {
-      const res = await apiFetch(`${API_BASE}/skills`);
-      const data = await res.json();
-      if (data.success && Array.isArray(data.skills)) {
-        setRegisteredSkills(data.skills);
-      }
-    } catch {
-      // ignore
-    }
-
+  const loadVoicePresets = async () => {
     try {
       const res = await apiFetch(`${API_BASE}/studio/voice-presets`);
       const data = await res.json();
@@ -164,7 +149,7 @@ export const ChatInputBox = memo(function ChatInputBox({
   };
 
   useEffect(() => {
-    loadRegisteredSkillsAndPresets();
+    loadVoicePresets();
   }, []);
 
   // Reasoning effort dropdown & Model dropdown states
@@ -204,11 +189,6 @@ export const ChatInputBox = memo(function ChatInputBox({
   const availableCommands: SlashCommandItem[] = useMemo(() => {
     const base: SlashCommandItem[] = [
       {
-        name: "/add skill",
-        description: "Buat skill dari video referensi, import paket skill, atau kelola & hapus skill kustom",
-        icon: Sparkles,
-      },
-      {
         name: "/add preset",
         description: "Add or tune Audio Voice Preset & Video Reference style in Studio",
         icon: Sliders,
@@ -237,13 +217,6 @@ export const ChatInputBox = memo(function ChatInputBox({
       { name: "/clear", description: "Clear current conversation", icon: Eraser },
     ];
 
-    // Dynamic registered motion skills loaded exclusively from .aetheria/skills/
-    const skillCmds: SlashCommandItem[] = registeredSkills.map((s) => ({
-      name: s.command.startsWith("/") ? s.command : `/${s.command}`,
-      description: s.description || `Motion skill: ${s.name}`,
-      icon: Film,
-    }));
-
     // Dynamic Voicebox audio preset styles (/audio:pocketmyth, /audio:horror, /audio:crime_conspiracy, etc.)
     const audioCmds: SlashCommandItem[] = voicePresets.map((vp) => ({
       name: vp.command,
@@ -251,8 +224,8 @@ export const ChatInputBox = memo(function ChatInputBox({
       icon: Volume2,
     }));
 
-    return [...base, ...skillCmds, ...audioCmds];
-  }, [showThinking, registeredSkills, voicePresets]);
+    return [...base, ...audioCmds];
+  }, [showThinking, voicePresets]);
 
   const filteredCommands = useMemo(() => {
     if (!showCommands) return [];
@@ -260,14 +233,6 @@ export const ChatInputBox = memo(function ChatInputBox({
     if (!q) return availableCommands;
 
     // Direct category aliases
-    if (q === "skill" || q === "skills" || q === "motion" || q === "style") {
-      return availableCommands.filter(
-        (cmd) =>
-          cmd.name.startsWith("/add skill") ||
-          cmd.icon === Film ||
-          registeredSkills.some((s) => s.command.toLowerCase().includes(cmd.name.toLowerCase()))
-      );
-    }
     if (q === "audio" || q === "suara" || q === "voice" || q === "preset" || q === "sound") {
       return availableCommands.filter(
         (cmd) =>
@@ -283,7 +248,7 @@ export const ChatInputBox = memo(function ChatInputBox({
         cmd.description.toLowerCase().includes(q) ||
         cmd.name.replace(/[\s:-]+/g, "-").toLowerCase().includes(q)
     );
-  }, [showCommands, commandQuery, availableCommands, registeredSkills]);
+  }, [showCommands, commandQuery, availableCommands]);
 
   const handleInputChange = (val: string) => {
     setLocalPrompt(val);
@@ -389,13 +354,6 @@ export const ChatInputBox = memo(function ChatInputBox({
   };
 
   const handleCommandSelect = (cmdName: string) => {
-    if (cmdName === "/add skill" || cmdName === "/add-skill") {
-      setLocalPrompt("");
-      setShowCommands(false);
-      loadRegisteredSkillsAndPresets();
-      setShowAddSkillModal(true);
-      return;
-    }
     if (cmdName === "/add preset" || cmdName === "/add-preset" || cmdName === "/add") {
       setLocalPrompt("");
       setShowCommands(false);
@@ -525,23 +483,6 @@ export const ChatInputBox = memo(function ChatInputBox({
         open={showPresetModal}
         onClose={() => setShowPresetModal(false)}
         onSendMessage={onSendMessage}
-      />
-
-      {/* Add Skill Modal (/add skill) */}
-      <AddSkillModal
-        open={showAddSkillModal}
-        onClose={() => setShowAddSkillModal(false)}
-        skills={registeredSkills}
-        onSkillRegistered={(cmd) => {
-          loadRegisteredSkillsAndPresets();
-          setLocalPrompt(`${cmd} `);
-          if (textareaRef.current) textareaRef.current.focus();
-        }}
-        onSkillsChanged={loadRegisteredSkillsAndPresets}
-        onStartReferenceSkill={(prompt) => {
-          setShowAddSkillModal(false);
-          onSendMessage(prompt);
-        }}
       />
 
       {/* Attached Files & Images Preview Chips */}

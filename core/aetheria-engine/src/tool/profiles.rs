@@ -149,8 +149,6 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                     | "fetch_web_image"
                     | "websearch"
                     | "webfetch"
-                    | "register_motion_style"
-                    | "delete_motion_style"
             ) || (include_render && name == "render_video")
         }
         "motion-designer" => matches!(
@@ -291,8 +289,6 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                     | "set_reference_info"
                     | "get_style_rules"
                     | "fetch_web_image"
-                    | "register_motion_style"
-                    | "delete_motion_style"
                     | "voicebox_speak"
                     | "generate_smart_sfx"
                     | "produce_video"
@@ -420,22 +416,9 @@ fn history_used_write_or_exec_tools(history: &[Value]) -> bool {
     history_used_any_tool(history, WRITE_TOOLS)
 }
 
-fn prompt_mentions_plugins_or_styles(prompt_text: &str) -> bool {
+fn prompt_mentions_mcp_or_extensions(prompt_text: &str) -> bool {
     let lower = prompt_text.to_ascii_lowercase();
-    [
-        "plugin",
-        "extension",
-        "mcp",
-        "register_motion_style",
-        "register_style",
-        "delete_motion_style",
-        "hapus skill",
-        "delete skill",
-        "plugin_install",
-        "plugin_list",
-    ]
-    .iter()
-    .any(|k| lower.contains(k))
+    ["extension", "mcp"].iter().any(|k| lower.contains(k))
 }
 
 fn prompt_needs_code_or_write_tools(prompt_text: &str) -> bool {
@@ -496,8 +479,6 @@ fn prompt_looks_like_general_engineering(prompt_text: &str) -> bool {
         ".tsx",
         "git status",
         "git diff",
-        "plugin_install",
-        "plugin_list",
     ]
     .iter()
     .any(|k| lower.contains(k))
@@ -671,7 +652,7 @@ pub fn resolve_coordinator_profile(
         ToolProfile::Director {
             include_render: prompt_explicitly_requests_render(prompt_text),
         }
-    } else if prompt_mentions_plugins_or_styles(prompt_text) {
+    } else if prompt_mentions_mcp_or_extensions(prompt_text) {
         ToolProfile::General
     } else if prompt_needs_code_or_write_tools(prompt_text)
         || history_used_write_or_exec_tools(history)
@@ -724,7 +705,6 @@ mod tests {
                 "bash",
                 "capture_film_preview",
                 "codemode",
-                "delete_motion_style",
                 "edit",
                 "fetch_web_image",
                 "film_audio",
@@ -738,7 +718,6 @@ mod tests {
                 "physics_intent",
                 "question",
                 "read",
-                "register_motion_style",
                 "rig_studio",
                 "search_references",
                 "set_reference_info",
@@ -764,7 +743,6 @@ mod tests {
                 "bash",
                 "capture_film_preview",
                 "codemode",
-                "delete_motion_style",
                 "edit",
                 "fetch_web_image",
                 "film_audio",
@@ -778,7 +756,6 @@ mod tests {
                 "physics_intent",
                 "question",
                 "read",
-                "register_motion_style",
                 "render_video",
                 "rig_studio",
                 "search_references",
@@ -890,7 +867,6 @@ mod tests {
             catalog.clone(),
         ));
         assert!(!general_code.contains(&"film_scaffold".to_string()));
-        assert!(!general_code.contains(&"plugin_install".to_string()));
         assert!(general_code.contains(&"edit".to_string()));
         assert!(general_code.contains(&"bash".to_string()));
 
@@ -905,7 +881,6 @@ mod tests {
             "write",
             "lsp",
             "task",
-            "plugin_install",
         ] {
             assert!(
                 general.contains(&expected.to_string()),
@@ -934,7 +909,7 @@ mod tests {
             ToolProfile::GeneralCode
         );
         assert_eq!(
-            resolve_coordinator_profile(&ws, "Install plugin baru via plugin_install", &[]),
+            resolve_coordinator_profile(&ws, "Konfigurasi MCP server untuk workspace", &[]),
             ToolProfile::General
         );
         assert_eq!(

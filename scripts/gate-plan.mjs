@@ -95,7 +95,6 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
   const nodeTestSpecs = new Set();
 
   let hasAppsCode = false;
-  let hasSkillsChange = false;
   let hasRustEngineVisualSubpath = false;
   let hasRustEngineGeneric = false;
 
@@ -128,11 +127,6 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
 
     if (lower.startsWith("apps/")) {
       hasAppsCode = true;
-      continue;
-    }
-
-    if (lower.startsWith(".aetheria/skills/")) {
-      hasSkillsChange = true;
       continue;
     }
 
@@ -201,10 +195,10 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
     }
   }
 
-  if (hasAppsCode || hasSkillsChange) {
+  if (hasAppsCode) {
     plan.typecheck = true;
     plan.vitest = true;
-    plan.viteBuild = hasAppsCode && !skipBuild;
+    plan.viteBuild = !skipBuild;
   }
 
   if (hasRustEngineGeneric && !skipBuild) {

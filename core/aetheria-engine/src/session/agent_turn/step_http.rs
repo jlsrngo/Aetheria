@@ -53,27 +53,6 @@ async fn send_post_interruptible_with_headers(
     }
 }
 
-#[allow(dead_code)]
-async fn send_post_interruptible(
-    client: &reqwest::Client,
-    base_url: &str,
-    api_key: &str,
-    session_id: &str,
-    body: &Value,
-    interrupt_rx: &tokio::sync::watch::Receiver<bool>,
-) -> Result<Result<reqwest::Response, reqwest::Error>, ()> {
-    send_post_interruptible_with_headers(
-        client,
-        base_url,
-        api_key,
-        session_id,
-        body,
-        &[],
-        interrupt_rx,
-    )
-    .await
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct StepHttpError {
     pub status: Option<u16>,

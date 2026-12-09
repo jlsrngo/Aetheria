@@ -555,19 +555,6 @@ pub async fn format_ffmpeg_failure_from_task(
     format!("FFmpeg exited with {:?}:\n{}", status.code(), summary)
 }
 
-pub async fn format_ffmpeg_failure(
-    status: std::process::ExitStatus,
-    ff_stderr: Option<tokio::process::ChildStderr>,
-) -> String {
-    let mut err_txt = String::new();
-    if let Some(mut se) = ff_stderr {
-        let _ = se.read_to_string(&mut err_txt).await;
-    }
-    let tail: Vec<&str> = err_txt.lines().rev().take(12).collect();
-    let summary: String = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
-    format!("FFmpeg exited with {:?}:\n{}", status.code(), summary)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

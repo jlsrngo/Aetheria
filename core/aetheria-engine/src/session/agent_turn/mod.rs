@@ -37,5 +37,4 @@ pub mod vision;
 pub mod vision_caption;
 pub mod xml_tool_parser;
 
-pub use context::{discover_workspace_plugin_rules, discover_workspace_skills};
 pub use runner::run_agent_turn;

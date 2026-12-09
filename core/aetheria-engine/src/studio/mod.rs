@@ -12,7 +12,6 @@ pub mod assets;
 pub mod gpu;
 pub mod media_stream;
 pub mod presets;
-pub mod styles;
 pub mod types;
 pub mod unified_scene_bridge;
 
@@ -123,15 +122,6 @@ pub fn router() -> Router {
         .route(
             "/api/studio/voice-presets/test",
             post(presets::handle_test_voice_preset),
-        )
-        .route(
-            "/api/skills",
-            get(styles::handle_list_styles).post(styles::handle_list_styles),
-        )
-        .route("/api/skills/add", post(styles::handle_add_style))
-        .route(
-            "/api/skills/:id",
-            axum::routing::delete(styles::handle_delete_skill),
         )
         // 3. 2D/HTML Motion Film & Video Pipeline Routes
         .route(

@@ -63,30 +63,6 @@ pub fn is_cli_provider(id: &str, base_url: &str, name: &str, api_key: &str) -> b
     false
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ProviderCategory {
-    Cli,
-    Cloud,
-}
-
-pub fn classify_provider(id: &str, base_url: &str, name: &str, api_key: &str) -> ProviderCategory {
-    if is_cli_provider(id, base_url, name, api_key) {
-        ProviderCategory::Cli
-    } else {
-        ProviderCategory::Cloud
-    }
-}
-
-/// Splits a comma-separated model string into clean trimmed IDs.
-pub fn parse_model_list(model_str: &str) -> Vec<String> {
-    model_str
-        .split(',')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect()
-}
-
 /// Toggles model selection in a pool while enforcing the rule that at least
 /// 1 model must remain selected.
 pub fn toggle_model_selection(
