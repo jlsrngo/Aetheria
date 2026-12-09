@@ -119,11 +119,8 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 "film_audio"
                     | "get_project_context"
                     | "rig_studio"
-                    | "mesh_process"
                     | "universal_motion"
-                    | "physics_intent"
                     | "generate_image"
-                    | "image_to_3d"
                     | "read"
                     | "write"
                     | "edit"
@@ -447,14 +444,8 @@ fn prompt_has_3d_keywords(prompt_text: &str) -> bool {
         "forma_pipe",
         "forma_inspect",
         "forma_export",
-        "forma_dfm",
         "rig_studio",
-        "image_to_3d",
-        "image_to_character",
-        "image_to_asset",
-        "mesh_process",
         "universal_motion",
-        "physics_intent",
         "rigged",
         "rigging",
         "skinning",

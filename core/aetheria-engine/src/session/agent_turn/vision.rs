@@ -146,8 +146,8 @@ fn process_attached_files_inner(
                     let _ = std::fs::write(&source_img_path, &bytes);
                     if std::fs::write(&ref_path, &bytes).is_ok() || source_img_path.is_file() {
                         ocr_transcriptions.push(format!(
-                            "[Attached Image Asset: '{}' saved at img/{} (and ref/ref_{}). If the user asks for style/video cloning, translate its palette and composition into procedural Canvas/SVG/WebGL code without drawing 'ref/ref_{}'. If the user asks for Image-to-Motion or Pixel Conversion ('animasikan gambar ini', wind motion, cutout, pixelate), load '/img/{}' via `AM.loadImage('/img/{}')` and animate foreground/hair/clothes/props deterministically via `AM.extractSubjectMatte` + `AM.drawWindPuppet` / `AM.pixelateCanvas` (ensure `capture_film_preview` captures distinct moving frames).]",
-                            file_name, clean_name, clean_name, clean_name, clean_name, clean_name
+                            "[Attached Image Reference: '{}' saved at img/{} (and ref/ref_{}). Translate its silhouette, proportions, palette, and lookdev into native 3D assets via Construction IR / Sculta (`rig_studio`), BoneDry/Rig Core, Motion Core (`universal_motion`), Material Core, and `aetheria-render`.]",
+                            file_name, clean_name, clean_name
                         ));
                     }
                 }
@@ -294,41 +294,20 @@ fn process_attached_files_inner(
                     } else {
                         (String::new(), PathBuf::from("."))
                     };
-                    let pre_extracted: Option<()> = None;
                     let _ = &target_dir;
-                    if pre_extracted.is_some() {
-                        ocr_transcriptions.push(format!(
-                            "[Attached Standalone HTML/SVG Source File: '{}'{} — STAGE ALREADY MOVED 1:1 BY ENGINE]\n\
-                             The engine has ALREADY deterministically extracted and moved the exact visual stage (`<svg>`, `<canvas>`, CSS `@keyframes`, and original JS functions including particle/rocket loops) 1:1 into `{prefix}index.html` and `{prefix}script/scene1.js` (and initialized `{prefix}microstock/manifest.json`).\n\
-                             CRITICAL RULE (MOVE, DO NOT RECREATE):\n\
-                             - DO NOT overwrite or recreate `{prefix}index.html` or `{prefix}script/scene1.js` from scratch, and DO NOT spawn `motion-designer` to rewrite them! The original SVG/Canvas stage and rocket/particle animations are already in place.\n\
-                             - Simply call `capture_film_preview` once to verify the extracted stage renders cleanly, optionally refine `{prefix}microstock/manifest.json` keywords if needed, and report completion to the user.\n\
-                             ```html\n{}\n```",
-                            file_name,
-                            if saved_rel.is_empty() {
-                                String::new()
-                            } else {
-                                format!(" (saved at {})", saved_rel)
-                            },
-                            inline_snippet,
-                            prefix = target_prefix
-                        ));
-                    } else {
-                        ocr_transcriptions.push(format!(
-                            "[Attached Standalone HTML/SVG Source File: '{}'{}]\n\
-                             TARGET OUTPUT LOCATION: Write the cleaned stage directly to `{prefix}index.html` and `{prefix}script/scene1.js` (and `{prefix}microstock/manifest.json` when Microstock Mode 'M' is active).\n\
-                             STRICT ISOLATION RULE: Use ONLY this attached source code below. Do NOT read or inspect unrelated files in workspace root, `ref/`, or other `projects/*` folders, and do NOT call `glob` or `explore` to search for other projects. Preserve all original vector `<svg>` artwork, gradients, filters, and characters verbatim while stripping UI control panels/buttons/sliders and converting animations into deterministic `window.renderAt(t)`.\n\
-                             ```html\n{}\n```",
-                            file_name,
-                            if saved_rel.is_empty() {
-                                String::new()
-                            } else {
-                                format!(" (saved at {})", saved_rel)
-                            },
-                            inline_snippet,
-                            prefix = target_prefix
-                        ));
-                    }
+                    ocr_transcriptions.push(format!(
+                        "[Attached HTML/SVG Reference File: '{}'{} (target project prefix: `{prefix}`)]\n\
+                         Use this attached source strictly as visual/design reference when authoring the 3D scene in the active workspace.\n\
+                         ```html\n{}\n```",
+                        file_name,
+                        if saved_rel.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" (saved at {})", saved_rel)
+                        },
+                        inline_snippet,
+                        prefix = target_prefix
+                    ));
                 } else {
                     ocr_transcriptions.push(format!(
                         "[Attached Code/Text File: '{}'{}]:\n```\n{}\n```",
@@ -641,7 +620,7 @@ mod tests {
             process_attached_files(&dir.to_string_lossy(), Some(&files_val), None);
         assert!(images.is_empty());
         assert_eq!(transcriptions.len(), 1);
-        assert!(transcriptions[0].contains("Attached Standalone HTML/SVG Source File"));
+        assert!(transcriptions[0].contains("Attached HTML/SVG Reference File"));
         assert!(transcriptions[0].contains("<svg id=\"main-svg\"></svg>"));
         assert!(dir
             .join(".aetheria/uploads/animasi_happy_new_year_2027_microstock.html")

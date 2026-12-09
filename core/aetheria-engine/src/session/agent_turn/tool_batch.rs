@@ -144,7 +144,7 @@ pub(crate) async fn execute_tool_batch(
             .unwrap_or("{}")
             .to_string();
 
-        let (mut args_val, syntax_error) =
+        let (args_val, syntax_error) =
             match crate::tool::json_repair::parse_or_repair_tool_args(&args_str) {
                 Ok(val) => (val, None),
                 Err(err) => (json!({}), Some(err)),
@@ -177,15 +177,6 @@ pub(crate) async fn execute_tool_batch(
         } else {
             None
         };
-
-        if fn_name == "capture_film_preview" {
-            if let Some(obj) = args_val.as_object_mut() {
-                obj.entry("_visionAvailable".to_string())
-                    .or_insert_with(|| json!(model_supports_vision));
-                obj.entry("_evalTurnId".to_string())
-                    .or_insert_with(|| json!(assistant_msg_id));
-            }
-        }
 
         let loop_warning = if tools_disabled || syntax_error.is_some() || policy_error.is_some() {
             None
@@ -276,13 +267,11 @@ pub(crate) async fn execute_tool_batch(
     let serialize_heavy_calls = prepared_calls
         .iter()
         .filter(|pc| match pc.fn_name.as_str() {
-            "capture_film_preview"
-            | "film_render"
-            | "mesh_process"
+            "render_video"
+            | "rig_studio"
             | "edit"
             | "write"
-            | "apply_patch"
-            | "multiedit" => true,
+            | "apply_patch" => true,
             // Allow concurrent background `task` launches; only serialize blocking sync subagents
             // (including `motion-designer`, which always runs synchronously).
             "task" | "subagent" => {
