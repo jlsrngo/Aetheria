@@ -1,10 +1,10 @@
+use std::collections::{HashMap, VecDeque};
 use crate::math::{Vec2, Vec3};
 use crate::mesh::{Mesh, UvReport};
 use crate::uv_policy::{
     extract_edge_seam_features, extract_mesh_uv_features, score_edge_seam, score_uv_configs,
     PackRule, UvConfig, UV_CONFIGS,
 };
-use std::collections::{HashMap, VecDeque};
 
 struct Chart {
     tris: Vec<usize>,
@@ -38,41 +38,22 @@ pub fn unwrap_and_pack_uvs(mesh: &mut Mesh, max_angle_deg: f64, margin: f64) -> 
     let n = mesh.tris.len();
     if n == 0 {
         mesh.uvs.clear();
-        return UvReport {
-            charts: 0,
-            coverage: 0.0,
-            overlapping_charts: 0,
-            texel_cv: 0.0,
-        };
+        return UvReport { charts: 0, coverage: 0.0, overlapping_charts: 0, texel_cv: 0.0 };
     }
 
     let normals: Vec<Vec3> = mesh.tris.iter().map(|&t| mesh.tri_normal(t)).collect();
-    let areas: Vec<f64> = mesh
-        .tris
-        .iter()
-        .map(|&t| mesh.tri_area(t).max(1e-9))
-        .collect();
+    let areas: Vec<f64> = mesh.tris.iter().map(|&t| mesh.tri_area(t).max(1e-9)).collect();
     let edge_tris = build_edge_tris(mesh);
 
-    let m_feat =
-        extract_mesh_uv_features(mesh, &normals, &areas, &edge_tris, max_angle_deg, margin);
+    let m_feat = extract_mesh_uv_features(mesh, &normals, &areas, &edge_tris, max_angle_deg, margin);
     let scores = score_uv_configs(&m_feat);
     let mut order: Vec<usize> = (0..UV_CONFIGS.len()).collect();
-    order.sort_by(|&a, &b| {
-        scores[b]
-            .partial_cmp(&scores[a])
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    order.sort_by(|&a, &b| scores[b].partial_cmp(&scores[a]).unwrap_or(std::cmp::Ordering::Equal));
 
     // Evaluate only the Top-2 policy-ranked configs (6x faster than exhaustive 12-config sweep!)
     let mut best_obj = f64::NEG_INFINITY;
     let mut best_uvs: Vec<[Vec2; 3]> = Vec::new();
-    let mut best_rep = UvReport {
-        charts: 0,
-        coverage: 0.0,
-        overlapping_charts: 0,
-        texel_cv: 0.0,
-    };
+    let mut best_rep = UvReport { charts: 0, coverage: 0.0, overlapping_charts: 0, texel_cv: 0.0 };
 
     for &ci in order.iter().take(2) {
         let (uvs, rep, _) = unwrap_with_precomputed(
@@ -107,36 +88,18 @@ pub fn unwrap_with_config(
     if mesh.tris.is_empty() {
         return (
             Vec::new(),
-            UvReport {
-                charts: 0,
-                coverage: 0.0,
-                overlapping_charts: 0,
-                texel_cv: 0.0,
-            },
+            UvReport { charts: 0, coverage: 0.0, overlapping_charts: 0, texel_cv: 0.0 },
             Vec::new(),
         );
     }
     let normals: Vec<Vec3> = mesh.tris.iter().map(|&t| mesh.tri_normal(t)).collect();
-    let areas: Vec<f64> = mesh
-        .tris
-        .iter()
-        .map(|&t| mesh.tri_area(t).max(1e-9))
-        .collect();
+    let areas: Vec<f64> = mesh.tris.iter().map(|&t| mesh.tri_area(t).max(1e-9)).collect();
     let edge_tris = build_edge_tris(mesh);
-    unwrap_with_precomputed(
-        mesh,
-        &normals,
-        &areas,
-        &edge_tris,
-        max_angle_deg,
-        margin,
-        cfg,
-    )
+    unwrap_with_precomputed(mesh, &normals, &areas, &edge_tris, max_angle_deg, margin, cfg)
 }
 
 pub fn build_edge_tris(mesh: &Mesh) -> HashMap<(usize, usize), Vec<usize>> {
-    let mut edge_tris: HashMap<(usize, usize), Vec<usize>> =
-        HashMap::with_capacity(mesh.tris.len() * 2);
+    let mut edge_tris: HashMap<(usize, usize), Vec<usize>> = HashMap::with_capacity(mesh.tris.len() * 2);
     for (ti, &t) in mesh.tris.iter().enumerate() {
         for (u, v) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
             let key = if u < v { (u, v) } else { (v, u) };
@@ -210,11 +173,7 @@ fn unwrap_with_precomputed(
 
     // Seed flood-fill from largest-area triangles first so major surfaces form coherent charts
     let mut seed_order: Vec<usize> = (0..n).collect();
-    seed_order.sort_by(|&a, &b| {
-        areas[b]
-            .partial_cmp(&areas[a])
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    seed_order.sort_by(|&a, &b| areas[b].partial_cmp(&areas[a]).unwrap_or(std::cmp::Ordering::Equal));
 
     let mut tri_chart = vec![usize::MAX; n];
     let mut chart_tris: Vec<Vec<usize>> = Vec::new();
@@ -234,11 +193,7 @@ fn unwrap_with_precomputed(
         while let Some(u) = q.pop_front() {
             c_tris.push(u);
             avg_n = avg_n + normals[u] * areas[u];
-            let cur_n = if avg_n.len_sq() > 1e-12 {
-                avg_n.norm()
-            } else {
-                seed_n
-            };
+            let cur_n = if avg_n.len_sq() > 1e-12 { avg_n.norm() } else { seed_n };
             for &(v, seam_p) in &adj[u] {
                 if tri_chart[v] != usize::MAX {
                     continue;
@@ -295,12 +250,8 @@ fn unwrap_with_precomputed(
 
             if let Some((dst, _)) = best_nbr {
                 let cand_avg = (chart_avg_n[dst] + chart_avg_n[cid]).norm();
-                let fold_free = chart_tris[cid]
-                    .iter()
-                    .all(|&ti| normals[ti].dot(cand_avg) > 0.20)
-                    && chart_tris[dst]
-                        .iter()
-                        .all(|&ti| normals[ti].dot(cand_avg) > 0.20);
+                let fold_free = chart_tris[cid].iter().all(|&ti| normals[ti].dot(cand_avg) > 0.20)
+                    && chart_tris[dst].iter().all(|&ti| normals[ti].dot(cand_avg) > 0.20);
                 if fold_free {
                     let moved = std::mem::take(&mut chart_tris[cid]);
                     let moved_n = chart_avg_n[cid];
@@ -326,16 +277,8 @@ fn unwrap_with_precomputed(
             continue;
         }
         let avg_n = chart_avg_n[cid];
-        let n_dir = if avg_n.len_sq() > 1e-12 {
-            avg_n.norm()
-        } else {
-            Vec3::new(0.0, 0.0, 1.0)
-        };
-        let up = if n_dir.z.abs() < 0.9 {
-            Vec3::new(0.0, 0.0, 1.0)
-        } else {
-            Vec3::new(1.0, 0.0, 0.0)
-        };
+        let n_dir = if avg_n.len_sq() > 1e-12 { avg_n.norm() } else { Vec3::new(0.0, 0.0, 1.0) };
+        let up = if n_dir.z.abs() < 0.9 { Vec3::new(0.0, 0.0, 1.0) } else { Vec3::new(1.0, 0.0, 0.0) };
         let t_ax = up.cross(n_dir).norm();
         let b_ax = n_dir.cross(t_ax).norm();
 
@@ -360,12 +303,7 @@ fn unwrap_with_precomputed(
 
         let base_chart = build_obb_chart(c_tris, raw_uvs);
         if cfg.split_fill_thresh > 0.0 && cfg.split_max_depth > 0 {
-            split_low_fill_chart(
-                base_chart,
-                cfg.split_fill_thresh,
-                cfg.split_max_depth,
-                &mut charts,
-            );
+            split_low_fill_chart(base_chart, cfg.split_fill_thresh, cfg.split_max_depth, &mut charts);
         } else {
             charts.push(base_chart);
         }
@@ -379,66 +317,7 @@ fn unwrap_with_precomputed(
         }
     }
 
-    // Try 4 deterministic sort orders with the selected MaxRects rule + binary-search square side
-    let mut order_area: Vec<usize> = (0..charts.len()).collect();
-    order_area.sort_by(|&a, &b| {
-        (charts[b].w * charts[b].h)
-            .partial_cmp(&(charts[a].w * charts[a].h))
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    let mut order_max: Vec<usize> = (0..charts.len()).collect();
-    order_max.sort_by(|&a, &b| {
-        charts[b]
-            .w
-            .max(charts[b].h)
-            .partial_cmp(&charts[a].w.max(charts[a].h))
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    let mut order_perim: Vec<usize> = (0..charts.len()).collect();
-    order_perim.sort_by(|&a, &b| {
-        (charts[b].w + charts[b].h)
-            .partial_cmp(&(charts[a].w + charts[a].h))
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    let mut order_height: Vec<usize> = (0..charts.len()).collect();
-    order_height.sort_by(|&a, &b| {
-        charts[b]
-            .h
-            .partial_cmp(&charts[a].h)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    let total_box_area: f64 = charts.iter().map(|c| c.w * c.h).sum();
-    let max_dim = charts.iter().map(|c| c.w.max(c.h)).fold(1e-5_f64, f64::max);
-
-    let mut best_side = f64::INFINITY;
-    let mut best_placements: Vec<Placement> = Vec::new();
-
-    for order in [&order_area, &order_max, &order_perim, &order_height] {
-        let mut side = (total_box_area.sqrt() * 1.02).max(max_dim / (1.0 - 2.0 * margin).max(0.5));
-        while pack_maxrects(&charts, order, side, margin, cfg.pack_rule).is_none() {
-            side *= 1.18;
-        }
-        let mut lo = (side / 1.18).max(max_dim);
-        let mut hi = side;
-        for _ in 0..14 {
-            let mid = 0.5 * (lo + hi);
-            if pack_maxrects(&charts, order, mid, margin, cfg.pack_rule).is_some() {
-                hi = mid;
-            } else {
-                lo = mid;
-            }
-        }
-        if hi < best_side {
-            if let Some(pl) = pack_maxrects(&charts, order, hi, margin, cfg.pack_rule) {
-                best_side = hi;
-                best_placements = pl;
-            }
-        }
-    }
+    let (best_side, best_placements) = pack_charts(&charts, margin, cfg.pack_rule);
 
     let inv_side = 1.0 / best_side.max(1e-6);
     let mut out_uvs = vec![[Vec2::ZERO; 3]; n];
@@ -458,8 +337,7 @@ fn unwrap_with_precomputed(
             let p1 = map_pt(tri_uv[1]);
             let p2 = map_pt(tri_uv[2]);
             out_uvs[ti] = [p0, p1, p2];
-            let uv_area =
-                0.5 * ((p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x)).abs();
+            let uv_area = 0.5 * ((p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x)).abs();
             total_uv_area += uv_area;
             let w_area = areas[ti];
             if w_area > 1e-10 {
@@ -488,6 +366,241 @@ fn unwrap_with_precomputed(
     (out_uvs, rep, final_tri_chart)
 }
 
+/// Above this many charts, MaxRects (whose free list grows with the chart count) is replaced by a
+/// skyline packer, and the sort-order sweep is cut to the two orders that matter for many small charts.
+const SKYLINE_MIN_CHARTS: usize = 1200;
+
+/// Up to this many charts `margin` is the per-chart gutter as a fraction of the atlas side, unchanged.
+/// Above it the gutter shrinks as `margin * sqrt(MARGIN_REF_CHARTS / charts)`. That keeps the gutter a
+/// constant fraction of the mean chart size, so it stays a few texels wide instead of eating the atlas.
+/// (With a fixed fraction, `charts * margin^2 >= 1` cannot be packed at any side length.)
+const MARGIN_REF_CHARTS: f64 = 64.0;
+
+/// Smallest gutter the chart-count scaling may shrink to: one texel of a 2048 atlas, or `margin` if smaller.
+const MIN_MARGIN: f64 = 1.0 / 2048.0;
+
+fn effective_margin(margin: f64, num_charts: usize) -> f64 {
+    let n = num_charts as f64;
+    if n <= MARGIN_REF_CHARTS {
+        return margin;
+    }
+    (margin * (MARGIN_REF_CHARTS / n).sqrt()).max(margin.min(MIN_MARGIN))
+}
+
+/// Pack `charts` into the smallest square found; returns `(side, placements)` in chart-local units.
+fn pack_charts(charts: &[Chart], margin: f64, rule: PackRule) -> (f64, Vec<Placement>) {
+    if charts.is_empty() {
+        return (1.0, Vec::new());
+    }
+    let margin = effective_margin(margin, charts.len());
+    let skyline = charts.len() > SKYLINE_MIN_CHARTS;
+
+    // Deterministic sort orders, each with a binary search on the square side
+    let mut order_area: Vec<usize> = (0..charts.len()).collect();
+    order_area.sort_by(|&a, &b| (charts[b].w * charts[b].h).partial_cmp(&(charts[a].w * charts[a].h)).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut order_max: Vec<usize> = (0..charts.len()).collect();
+    order_max.sort_by(|&a, &b| charts[b].w.max(charts[b].h).partial_cmp(&charts[a].w.max(charts[a].h)).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut order_perim: Vec<usize> = (0..charts.len()).collect();
+    order_perim.sort_by(|&a, &b| (charts[b].w + charts[b].h).partial_cmp(&(charts[a].w + charts[a].h)).unwrap_or(std::cmp::Ordering::Equal));
+
+    let mut order_height: Vec<usize> = (0..charts.len()).collect();
+    order_height.sort_by(|&a, &b| charts[b].h.partial_cmp(&charts[a].h).unwrap_or(std::cmp::Ordering::Equal));
+
+    let total_box_area: f64 = charts.iter().map(|c| c.w * c.h).sum();
+    let max_dim = charts.iter().map(|c| c.w.max(c.h)).fold(1e-5_f64, f64::max);
+
+    let pack = |order: &[usize], side: f64| -> Option<Vec<Placement>> {
+        if skyline {
+            pack_skyline(charts, order, side, margin)
+        } else {
+            pack_maxrects(charts, order, side, margin, rule)
+        }
+    };
+    // MaxRects: all 4 orders, 14 bisection steps (unchanged). Skyline: the two orders that suit it
+    // (height first, then area) and 10 steps, which still resolves the side to ~0.02%.
+    let orders: Vec<&[usize]> = if skyline {
+        vec![&order_height, &order_area]
+    } else {
+        vec![&order_area, &order_max, &order_perim, &order_height]
+    };
+    let steps = if skyline { 10 } else { 14 };
+
+    let mut best_side = f64::INFINITY;
+    let mut best_placements: Vec<Placement> = Vec::new();
+
+    for order in orders {
+        let mut side = (total_box_area.sqrt() * 1.02).max(max_dim / (1.0 - 2.0 * margin).max(0.5));
+        while pack(order, side).is_none() {
+            side *= 1.18;
+        }
+        let mut lo = (side / 1.18).max(max_dim);
+        let mut hi = side;
+        for _ in 0..steps {
+            let mid = 0.5 * (lo + hi);
+            if pack(order, mid).is_some() {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        if hi < best_side {
+            if let Some(pl) = pack(order, hi) {
+                best_side = hi;
+                best_placements = pl;
+            }
+        }
+    }
+    (best_side, best_placements)
+}
+
+/// Skyline bottom-left packer with 90° rotation: same cell model as `pack_maxrects` (each chart takes
+/// `(w + pad) x (h + pad)` inside `[pad, side]^2`), but its state is one height-map segment list whose
+/// length stays about one atlas row of charts, so a pack is ~O(charts * row) instead of growing with
+/// every free rectangle MaxRects keeps.
+fn pack_skyline(charts: &[Chart], order: &[usize], side: f64, margin: f64) -> Option<Vec<Placement>> {
+    #[derive(Clone, Copy)]
+    struct Seg {
+        x: f64,
+        y: f64,
+        w: f64,
+    }
+    const EPS: f64 = 1e-9;
+    let pad = margin * side;
+    if side <= 2.0 * pad + 1e-6 {
+        return None;
+    }
+    let mut sky = vec![Seg { x: pad, y: pad, w: side - pad }];
+    let mut placements = vec![Placement { x: 0.0, y: 0.0, rotated: false }; charts.len()];
+    // Waste map: gaps left under the skyline when a cell rests on uneven segments. Later (smaller)
+    // charts are tried here first, guillotine-split. Gaps narrower than the smallest cell are dropped.
+    let mut waste: Vec<Rect> = Vec::new();
+    let min_cell = order.iter().map(|&ci| charts[ci].w.min(charts[ci].h)).fold(f64::INFINITY, f64::min) + pad;
+    let add_waste = |waste: &mut Vec<Rect>, r: Rect| {
+        if r.w + EPS >= min_cell && r.h + EPS >= min_cell {
+            let a = r.w * r.h;
+            let at = waste.partition_point(|q| q.w * q.h <= a);
+            waste.insert(at, r);
+        }
+    };
+
+    // Lowest y at which a `rw`-wide cell starting at segment `i` rests, or None if it overruns the
+    // side or cannot rest below `y_cap` (the walk stops as soon as it would not beat the best so far).
+    let rest_y = |sky: &[Seg], i: usize, rw: f64, y_cap: f64| -> Option<f64> {
+        let x0 = sky[i].x;
+        let mut y = 0.0_f64;
+        let mut j = i;
+        while j < sky.len() && sky[j].x < x0 + rw - EPS {
+            y = y.max(sky[j].y);
+            if y > y_cap {
+                return None;
+            }
+            j += 1;
+        }
+        Some(y)
+    };
+
+    for &ci in order {
+        let ch = &charts[ci];
+        let orients = [(false, ch.w + pad, ch.h + pad), (true, ch.h + pad, ch.w + pad)];
+
+        // 1) Best-area-fit into a waste rect. `waste` is sorted by area, so start at the first rect
+        //    with enough area; the first one whose sides also fit has the least leftover area.
+        let cell_area = orients[0].1 * orients[0].2;
+        let start = waste.partition_point(|r| r.w * r.h < cell_area - EPS);
+        let mut hit: Option<(usize, bool, f64, f64)> = None;
+        'scan: for (wi, wr) in waste.iter().enumerate().skip(start) {
+            for &(rot, rw, rh) in &orients {
+                if rw <= wr.w + EPS && rh <= wr.h + EPS {
+                    hit = Some((wi, rot, rw, rh));
+                    break 'scan;
+                }
+            }
+        }
+        if let Some((wi, rotated, rw, rh)) = hit {
+            let wr = waste.remove(wi);
+            placements[ci] = Placement { x: wr.x, y: wr.y, rotated };
+            // Split along the shorter leftover axis.
+            let (right, top) = if wr.w - rw < wr.h - rh {
+                (Rect { x: wr.x + rw, y: wr.y, w: wr.w - rw, h: rh }, Rect { x: wr.x, y: wr.y + rh, w: wr.w, h: wr.h - rh })
+            } else {
+                (Rect { x: wr.x + rw, y: wr.y, w: wr.w - rw, h: wr.h }, Rect { x: wr.x, y: wr.y + rh, w: rw, h: wr.h - rh })
+            };
+            for r in [right, top] {
+                add_waste(&mut waste, r);
+            }
+            continue;
+        }
+
+        // 2) Skyline bottom-left: lowest top edge, then leftmost.
+        // (top, x, segment, rotated, cell w, cell h)
+        let mut best: Option<(f64, f64, usize, bool, f64, f64)> = None;
+        for &(rot, rw, rh) in &orients {
+            for i in 0..sky.len() {
+                if sky[i].x + rw > side + EPS {
+                    break;
+                }
+                // A cell resting at y has its top at y + rh: it must stay inside the side and beat
+                // (or tie, further left) the best top found so far.
+                let cap = best.map_or(side, |(bt, ..)| bt.min(side) + EPS) - rh;
+                if sky[i].y > cap {
+                    continue;
+                }
+                let Some(y) = rest_y(&sky, i, rw, cap) else { continue };
+                let top = y + rh;
+                let better = match best {
+                    None => top <= side + EPS,
+                    Some((bt, bx, ..)) => top < bt - EPS || (top <= bt + EPS && sky[i].x < bx),
+                };
+                if better {
+                    best = Some((top, sky[i].x, i, rot, rw, rh));
+                }
+            }
+        }
+        let (top, x, i, rotated, rw, rh) = best?;
+        let y = top - rh;
+        placements[ci] = Placement { x, y, rotated };
+
+        // Raise the skyline over [x, x + rw): drop covered segments (their gaps below `y` go to the
+        // waste map), trim the one it partly covers.
+        let x1 = x + rw;
+        let mut j = i;
+        while j < sky.len() && sky[j].x < x1 - EPS {
+            let s = sky[j];
+            let gx0 = s.x.max(x);
+            let gx1 = (s.x + s.w).min(x1);
+            let g = Rect { x: gx0, y: s.y, w: gx1 - gx0, h: y - s.y };
+            add_waste(&mut waste, g);
+            if s.x + s.w <= x1 + EPS {
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        if j < sky.len() && sky[j].x < x1 {
+            let s = sky[j];
+            sky[j] = Seg { x: x1, y: s.y, w: s.x + s.w - x1 };
+        }
+        sky.splice(i..j, std::iter::once(Seg { x, y: top, w: rw }));
+        // Merge equal-height neighbours so the list stays short.
+        let lo = i.saturating_sub(1);
+        let hi = (i + 2).min(sky.len());
+        let mut k = lo;
+        let mut end = hi;
+        while k + 1 < end {
+            if (sky[k].y - sky[k + 1].y).abs() <= EPS {
+                sky[k].w = sky[k + 1].x + sky[k + 1].w - sky[k].x;
+                sky.remove(k + 1);
+                end -= 1;
+            } else {
+                k += 1;
+            }
+        }
+    }
+    Some(placements)
+}
+
 /// Align `raw_uvs` to its exact minimum-area 2D OBB (oriented so `w >= h`) and compute UV area.
 fn build_obb_chart(tris: Vec<usize>, mut raw_uvs: Vec<[Vec2; 3]>) -> Chart {
     let mut all_pts: Vec<Vec2> = Vec::with_capacity(raw_uvs.len() * 3);
@@ -496,10 +609,7 @@ fn build_obb_chart(tris: Vec<usize>, mut raw_uvs: Vec<[Vec2; 3]>) -> Chart {
         all_pts.push(uvs[0]);
         all_pts.push(uvs[1]);
         all_pts.push(uvs[2]);
-        uv_area += 0.5
-            * ((uvs[1].x - uvs[0].x) * (uvs[2].y - uvs[0].y)
-                - (uvs[1].y - uvs[0].y) * (uvs[2].x - uvs[0].x))
-                .abs();
+        uv_area += 0.5 * ((uvs[1].x - uvs[0].x) * (uvs[2].y - uvs[0].y) - (uvs[1].y - uvs[0].y) * (uvs[2].x - uvs[0].x)).abs();
     }
 
     let hull = convex_hull_2d(&all_pts);
@@ -559,21 +669,11 @@ fn build_obb_chart(tris: Vec<usize>, mut raw_uvs: Vec<[Vec2; 3]>) -> Chart {
         for uv in tri_uv.iter_mut() {
             let ru = uv.x * c - uv.y * s - min_u;
             let rv = uv.x * s + uv.y * c - min_v;
-            *uv = if flip_wh {
-                Vec2::new(rv, ru)
-            } else {
-                Vec2::new(ru, rv)
-            };
+            *uv = if flip_wh { Vec2::new(rv, ru) } else { Vec2::new(ru, rv) };
         }
     }
 
-    Chart {
-        tris,
-        local_uvs: raw_uvs,
-        w,
-        h,
-        uv_area,
-    }
+    Chart { tris, local_uvs: raw_uvs, w, h, uv_area }
 }
 
 /// Recursively split low-fill hollow, L-shaped, U-shaped, or crescent UV charts along OBB axes
@@ -642,20 +742,8 @@ fn pack_maxrects(
     if side <= 2.0 * pad + 1e-6 {
         return None;
     }
-    let mut free = vec![Rect {
-        x: pad,
-        y: pad,
-        w: side - pad,
-        h: side - pad,
-    }];
-    let mut placements = vec![
-        Placement {
-            x: 0.0,
-            y: 0.0,
-            rotated: false
-        };
-        charts.len()
-    ];
+    let mut free = vec![Rect { x: pad, y: pad, w: side - pad, h: side - pad }];
+    let mut placements = vec![Placement { x: 0.0, y: 0.0, rotated: false }; charts.len()];
 
     let score_fit = |fr: Rect, rw: f64, rh: f64| -> (f64, f64) {
         let lh = (fr.w - rw).abs();
@@ -681,30 +769,14 @@ fn pack_maxrects(
                 let sc = score_fit(fr, rw, rh);
                 if sc < best_score {
                     best_score = sc;
-                    best_rect = Some((
-                        Rect {
-                            x: fr.x,
-                            y: fr.y,
-                            w: rw,
-                            h: rh,
-                        },
-                        false,
-                    ));
+                    best_rect = Some((Rect { x: fr.x, y: fr.y, w: rw, h: rh }, false));
                 }
             }
             if rh <= fr.w + 1e-9 && rw <= fr.h + 1e-9 {
                 let sc = score_fit(fr, rh, rw);
                 if sc < best_score {
                     best_score = sc;
-                    best_rect = Some((
-                        Rect {
-                            x: fr.x,
-                            y: fr.y,
-                            w: rh,
-                            h: rw,
-                        },
-                        true,
-                    ));
+                    best_rect = Some((Rect { x: fr.x, y: fr.y, w: rh, h: rw }, true));
                 }
             }
         }
@@ -712,56 +784,41 @@ fn pack_maxrects(
         let (placed, rotated) = best_rect?;
         let content_w = if rotated { ch.h } else { ch.w };
         let content_h = if rotated { ch.w } else { ch.h };
-        if placed.x + content_w > side - pad * 0.5 + 1e-7
-            || placed.y + content_h > side - pad * 0.5 + 1e-7
-        {
+        if placed.x + content_w > side - pad * 0.5 + 1e-7 || placed.y + content_h > side - pad * 0.5 + 1e-7 {
             return None;
         }
-        placements[ci] = Placement {
-            x: placed.x,
-            y: placed.y,
-            rotated,
-        };
+        placements[ci] = Placement { x: placed.x, y: placed.y, rotated };
 
+        // `is_new` marks rects split off this step. Rects kept untouched from the previous step were
+        // pruned against each other already (survivors are pairwise non-containing), so only pairs that
+        // involve a new rect can drop anything: same result as the all-pairs prune, O(free * new).
         let mut next_free = Vec::with_capacity(free.len() + 4);
+        let mut is_new: Vec<bool> = Vec::with_capacity(free.len() + 4);
+        let mut new_idx: Vec<usize> = Vec::new();
         for fr in &free {
             if !rects_intersect(*fr, placed) {
                 next_free.push(*fr);
+                is_new.push(false);
                 continue;
             }
+            let start = next_free.len();
             if placed.x > fr.x + 1e-9 && placed.x < fr.x + fr.w {
-                next_free.push(Rect {
-                    x: fr.x,
-                    y: fr.y,
-                    w: placed.x - fr.x,
-                    h: fr.h,
-                });
+                next_free.push(Rect { x: fr.x, y: fr.y, w: placed.x - fr.x, h: fr.h });
             }
             if placed.x + placed.w < fr.x + fr.w - 1e-9 {
                 let nx = placed.x + placed.w;
-                next_free.push(Rect {
-                    x: nx,
-                    y: fr.y,
-                    w: fr.x + fr.w - nx,
-                    h: fr.h,
-                });
+                next_free.push(Rect { x: nx, y: fr.y, w: fr.x + fr.w - nx, h: fr.h });
             }
             if placed.y > fr.y + 1e-9 && placed.y < fr.y + fr.h {
-                next_free.push(Rect {
-                    x: fr.x,
-                    y: fr.y,
-                    w: fr.w,
-                    h: placed.y - fr.y,
-                });
+                next_free.push(Rect { x: fr.x, y: fr.y, w: fr.w, h: placed.y - fr.y });
             }
             if placed.y + placed.h < fr.y + fr.h - 1e-9 {
                 let ny = placed.y + placed.h;
-                next_free.push(Rect {
-                    x: fr.x,
-                    y: ny,
-                    w: fr.w,
-                    h: fr.y + fr.h - ny,
-                });
+                next_free.push(Rect { x: fr.x, y: ny, w: fr.w, h: fr.y + fr.h - ny });
+            }
+            for k in start..next_free.len() {
+                is_new.push(true);
+                new_idx.push(k);
             }
         }
 
@@ -771,8 +828,13 @@ fn pack_maxrects(
             if a.w <= 1e-7 || a.h <= 1e-7 {
                 continue;
             }
+            let candidates: &mut dyn Iterator<Item = usize> = if is_new[i] {
+                &mut (0..next_free.len())
+            } else {
+                &mut new_idx.iter().copied()
+            };
             let mut contained = false;
-            for j in 0..next_free.len() {
+            for j in candidates {
                 if i != j && rect_contains(next_free[j], a) {
                     if !rect_contains(a, next_free[j]) || j < i {
                         contained = true;
@@ -790,10 +852,7 @@ fn pack_maxrects(
 }
 
 fn rects_intersect(a: Rect, b: Rect) -> bool {
-    a.x < b.x + b.w - 1e-9
-        && a.x + a.w > b.x + 1e-9
-        && a.y < b.y + b.h - 1e-9
-        && a.y + a.h > b.y + 1e-9
+    a.x < b.x + b.w - 1e-9 && a.x + a.w > b.x + 1e-9 && a.y < b.y + b.h - 1e-9 && a.y + a.h > b.y + 1e-9
 }
 
 fn rect_contains(outer: Rect, inner: Rect) -> bool {
@@ -818,16 +877,14 @@ fn convex_hull_2d(points: &[Vec2]) -> Vec<Vec2> {
 
     let mut lower = Vec::with_capacity(pts.len());
     for p in &pts {
-        while lower.len() >= 2 && cross(lower[lower.len() - 2], lower[lower.len() - 1], *p) <= 1e-12
-        {
+        while lower.len() >= 2 && cross(lower[lower.len() - 2], lower[lower.len() - 1], *p) <= 1e-12 {
             lower.pop();
         }
         lower.push(*p);
     }
     let mut upper = Vec::with_capacity(pts.len());
     for p in pts.iter().rev() {
-        while upper.len() >= 2 && cross(upper[upper.len() - 2], upper[upper.len() - 1], *p) <= 1e-12
-        {
+        while upper.len() >= 2 && cross(upper[upper.len() - 2], upper[upper.len() - 1], *p) <= 1e-12 {
             upper.pop();
         }
         upper.push(*p);
@@ -949,10 +1006,7 @@ fn relax_chart_arap(mesh: &Mesh, c_tris: &[usize], raw_uvs: &mut [[Vec2; 3]], it
             if acc_w[v] > 1e-14 {
                 let nx = acc_x[v] / acc_w[v];
                 let ny = acc_y[v] / acc_w[v];
-                cand[v] = Vec2::new(
-                    u_pos[v].x + 0.65 * (nx - u_pos[v].x),
-                    u_pos[v].y + 0.65 * (ny - u_pos[v].y),
-                );
+                cand[v] = Vec2::new(u_pos[v].x + 0.65 * (nx - u_pos[v].x), u_pos[v].y + 0.65 * (ny - u_pos[v].y));
             }
         }
 
@@ -973,5 +1027,85 @@ fn relax_chart_arap(mesh: &Mesh, c_tris: &[usize], raw_uvs: &mut [[Vec2; 3]], it
 
     for (i, &lt) in local_tris.iter().enumerate() {
         raw_uvs[i] = [u_pos[lt[0]], u_pos[lt[1]], u_pos[lt[2]]];
+    }
+}
+
+#[cfg(test)]
+mod pack_tests {
+    use super::*;
+
+    /// Deterministic charts with log-uniform sizes in `[1e-3, 1e-1]`, `w >= h` like `build_obb_chart`.
+    fn random_charts(n: usize, seed: u64) -> Vec<Chart> {
+        let mut s = seed;
+        let mut next = || {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (s >> 11) as f64 / (1u64 << 53) as f64
+        };
+        (0..n)
+            .map(|_| {
+                let a = 1e-3 * 100f64.powf(next());
+                let b = 1e-3 * 100f64.powf(next());
+                let (w, h) = (a.max(b), a.min(b));
+                Chart { tris: Vec::new(), local_uvs: Vec::new(), w, h, uv_area: 0.5 * w * h }
+            })
+            .collect()
+    }
+
+    /// Every chart lies inside the atlas, and no two charts come closer than the effective gutter.
+    fn assert_valid_packing(charts: &[Chart], margin: f64, side: f64, pl: &[Placement]) {
+        assert_eq!(pl.len(), charts.len());
+        let pad = effective_margin(margin, charts.len()) * side;
+        let tol = 1e-7 * side;
+        let mut boxes: Vec<(f64, f64, f64, f64)> = charts
+            .iter()
+            .zip(pl)
+            .map(|(c, p)| {
+                let (w, h) = if p.rotated { (c.h, c.w) } else { (c.w, c.h) };
+                assert!(p.x >= pad - tol && p.y >= pad - tol, "chart starts inside the border gutter");
+                assert!(p.x + w <= side + tol && p.y + h <= side + tol, "chart leaves the atlas");
+                (p.x, p.y, p.x + w, p.y + h)
+            })
+            .collect();
+        boxes.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        for i in 0..boxes.len() {
+            let a = boxes[i];
+            for b in &boxes[i + 1..] {
+                if b.0 >= a.2 + pad - tol {
+                    break;
+                }
+                let sep_x = b.0 >= a.2 + pad - tol || a.0 >= b.2 + pad - tol;
+                let sep_y = b.1 >= a.3 + pad - tol || a.1 >= b.3 + pad - tol;
+                assert!(sep_x || sep_y, "charts overlap or violate the gutter: {a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn effective_margin_is_unchanged_for_few_charts() {
+        assert_eq!(effective_margin(0.01, 1), 0.01);
+        assert_eq!(effective_margin(0.01, MARGIN_REF_CHARTS as usize), 0.01);
+        let m = effective_margin(0.01, 100_000);
+        assert!(m < 0.01 && m >= MIN_MARGIN);
+        // A margin already below the floor is never raised.
+        assert_eq!(effective_margin(1e-5, 100_000), 1e-5);
+    }
+
+    #[test]
+    fn maxrects_path_packs_without_overlap() {
+        let charts = random_charts(300, 7);
+        let (side, pl) = pack_charts(&charts, 0.01, PackRule::Bssf);
+        assert_valid_packing(&charts, 0.01, side, &pl);
+    }
+
+    #[test]
+    fn skyline_path_packs_dense_atlases_without_overlap() {
+        // 12k charts: `charts * margin^2 > 1`, which a fixed 1% gutter could never pack.
+        let charts = random_charts(12_000, 11);
+        let (side, pl) = pack_charts(&charts, 0.01, PackRule::Bssf);
+        assert_valid_packing(&charts, 0.01, side, &pl);
+        let pad = effective_margin(0.01, charts.len()) * side;
+        let cell_area: f64 = charts.iter().map(|c| (c.w + pad) * (c.h + pad)).sum();
+        let eff = cell_area / (side * side);
+        assert!(eff > 0.9, "skyline + waste map should pack padded cells densely, got {eff:.3}");
     }
 }
