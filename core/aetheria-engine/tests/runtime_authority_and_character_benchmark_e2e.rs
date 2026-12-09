@@ -64,18 +64,42 @@ fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
     );
     let rig_gvb = std::fs::read_to_string(core_dir.join("rig-core/src/gvb.rs")).expect("read gvb.rs");
     assert!(
-        rig_gvb.contains("bonedry_bind::") && rig_gvb.contains("bd_bind_gvb") && rig_gvb.contains("bd_deform_cor"),
-        "rig-core::gvb must delegate GVB & CoR to bonedry-bind"
+        rig_gvb.contains("bonedry_bind::")
+            && rig_gvb.contains("bd_bind_gvb")
+            && rig_gvb.contains("bd_deform_cor")
+            && rig_gvb.contains("bd_deform_lbs"),
+        "rig-core::gvb must delegate GVB, CoR, and LBS to bonedry-bind"
     );
     let motion_kernel = std::fs::read_to_string(core_dir.join("motion-core/src/kernel.rs")).expect("read kernel.rs");
     assert!(
         motion_kernel.contains("bonedry_solve::solve_fabrik_chain"),
         "motion-core::KinematicChain must delegate FABRIK IK to bonedry-solve"
     );
-    let render_spring = std::fs::read_to_string(core_dir.join("aetheria-render/src/spring.rs")).expect("read spring.rs");
     assert!(
-        render_spring.contains("motion_core::secondary_physics"),
-        "aetheria-render::spring must re-export from motion-core::secondary_physics"
+        !core_dir.join("aetheria-render/src/spring.rs").exists(),
+        "retired aetheria-render::spring shim must not return"
+    );
+    assert!(
+        !core_dir.join("aetheria-render/src/constraints.rs").exists(),
+        "retired duplicate aetheria-render::constraints engine must not return"
+    );
+    assert!(
+        !core_dir.join("aetheria-render/src/vector2d.rs").exists(),
+        "retired non-Forma aetheria-render::vector2d geometry bypass must not return"
+    );
+    assert!(
+        !core_dir.parent().expect("repo root").join("apps/src/lib/physics/tinyNedo").exists(),
+        "retired non-whitelist tinyNeDO duplicate cloth runtime must not return"
+    );
+    let render_lib = std::fs::read_to_string(core_dir.join("aetheria-render/src/lib.rs")).expect("read aetheria-render lib.rs");
+    assert!(
+        render_lib.contains("motion_core::secondary_physics"),
+        "aetheria-render::lib must re-export spring helpers directly from motion-core::secondary_physics"
+    );
+    let render_particles = std::fs::read_to_string(core_dir.join("aetheria-render/src/particle_3d.rs")).expect("read particle_3d.rs");
+    assert!(
+        render_particles.contains("motion_core::particles"),
+        "aetheria-render::particle_3d must delegate ballistic particle kinematics to motion-core::particles"
     );
     let render_vrm_spring = std::fs::read_to_string(core_dir.join("aetheria-render/src/vrm_spring.rs")).expect("read vrm_spring.rs");
     assert!(
