@@ -42,10 +42,11 @@ pub use core::interaction::{
 };
 pub use core::interpolation::{
     eval_cubic_bezier, eval_ease, eval_penner_ease, interpolate_catmull_rom_vec3,
-    interpolate_keyframes_scalar, interpolate_keyframes_wrapped_scalar, interpolate_transform3d,
-    is_supported_ease, normalize_keyframes, retime_monotonic_time, sample_arc_length_path,
-    sample_time_clamped, slerp_shortest_path, tangent_to_yaw_deg, PathSample, ScalarKeyframe,
-    Transform3D,
+    interpolate_keyframes_scalar, interpolate_keyframes_scalar_ex,
+    interpolate_keyframes_wrapped_scalar, interpolate_transform3d, is_supported_ease,
+    normalize_keyframes, retime_monotonic_time, sample_arc_length_path, sample_time_clamped,
+    slerp_shortest_path, tangent_to_yaw_deg, CycleRepeatMode, ExtrapolationMode, FcurveModifier,
+    FcurveSpec, FnGeneratorKind, PathSample, ScalarKeyframe, Transform3D,
 };
 pub use core::jolt_physics::{
     BodyCreationSettings, BroadPhaseLayer, GroundState, JoltBody, JoltBodyId,

@@ -275,6 +275,416 @@ pub fn interpolate_keyframes_scalar(keys: &[ScalarKeyframe], t: f32, default_val
     k0.value + (k1.value - k0.value) * w
 }
 
+// ============================================================================
+// Per-curve extrapolation & F-Curve modifier stack (Blender parity: M01)
+// ============================================================================
+
+/// Extrapolation mode used outside `[first.t, last.t]` (Blender FCurve extrapolation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtrapolationMode {
+    /// Hold the edge keyframe value (default; matches legacy behavior).
+    #[default]
+    Constant,
+    /// Extend the first/last segment slope.
+    Linear,
+    /// Repeat the keyframe span cyclically.
+    Cycle,
+    /// Repeat cyclically, accumulating the value span on every cycle.
+    CycleWithOffset,
+    /// Mirror the span back and forth (ping-pong).
+    Bounce,
+}
+
+/// Shape of a function-generator modifier (Blender FModifier FnGenerator).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FnGeneratorKind {
+    Sine,
+    Cosine,
+    Square,
+    Triangle,
+    Sawtooth,
+}
+
+/// How a `Cycles` modifier repeats the curve (Blender FModifier Cycles modes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CycleRepeatMode {
+    /// Repeat the motion as-is.
+    Absolute,
+    /// Repeat with offset: each cycle shifts by the curve's value span.
+    Offset,
+}
+
+/// One entry of a Blender-style F-Curve modifier stack, applied in order after base evaluation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum FcurveModifier {
+    /// Polynomial generator `a*t^3 + b*t^2 + c*t + d`; replaces the curve unless `additive`.
+    Generator {
+        coefficients: [f32; 4],
+        additive: bool,
+    },
+    /// Function generator: `offset + amplitude * kind(frequency*t + phase)`.
+    FnGenerator {
+        kind: FnGeneratorKind,
+        amplitude: f32,
+        phase: f32,
+        frequency: f32,
+        offset: f32,
+    },
+    /// Envelope multiplier from `(time, value)` control points, blended by `influence` (0..=1).
+    Envelope {
+        points: Vec<(f32, f32)>,
+        influence: f32,
+    },
+    /// Repeat the curve outside its range; `-1` repeats forever in that direction.
+    Cycles {
+        before: i32,
+        after: i32,
+        mode: CycleRepeatMode,
+    },
+    /// Deterministic value noise added on top of the curve.
+    Noise {
+        scale: f32,
+        strength: f32,
+        phase: f32,
+        depth: u32,
+    },
+    /// Clamp the evaluated value.
+    Limits {
+        min: Option<f32>,
+        max: Option<f32>,
+    },
+    /// Quantize evaluation time to a fixed step (Blender Stepped modifier).
+    Stepped { step: f32, offset: f32 },
+    /// Smooth keyframe values toward their neighbor average before evaluation.
+    Smooth { iterations: usize, factor: f32 },
+}
+
+/// Full per-curve evaluation spec: extrapolation on both ends + modifier stack.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FcurveSpec {
+    pub extrapolate_before: ExtrapolationMode,
+    pub extrapolate_after: ExtrapolationMode,
+    pub modifiers: Vec<FcurveModifier>,
+}
+
+fn eval_inside_range(keys: &[ScalarKeyframe], t: f32) -> f32 {
+    if keys.len() == 1 {
+        return keys[0].value;
+    }
+    let idx = keys.partition_point(|k| k.t <= t).saturating_sub(1);
+    let k0 = &keys[idx];
+    let k1 = &keys[(idx + 1).min(keys.len() - 1)];
+    let span = k1.t - k0.t;
+    if span <= 1e-6 {
+        return k1.value;
+    }
+    let u = ((t - k0.t) / span).clamp(0.0, 1.0);
+    let w = eval_ease(
+        k1.ease.as_deref().or(k0.ease.as_deref()),
+        k1.bezier.or(k0.bezier),
+        u,
+    );
+    k0.value + (k1.value - k0.value) * w
+}
+
+fn edge_slope(keys: &[ScalarKeyframe], at_start: bool) -> f32 {
+    if keys.len() < 2 {
+        return 0.0;
+    }
+    let (a, b) = if at_start {
+        (&keys[0], &keys[1])
+    } else {
+        (&keys[keys.len() - 2], &keys[keys.len() - 1])
+    };
+    let dt = b.t - a.t;
+    if dt.abs() <= 1e-6 {
+        0.0
+    } else {
+        (b.value - a.value) / dt
+    }
+}
+
+/// Wraps `t` into `[first.t, last.t]`; returns `(wrapped_t, signed_cycle_count)`.
+fn wrap_into_span(t: f32, first_t: f32, last_t: f32) -> (f32, i32) {
+    let span = last_t - first_t;
+    if span <= 1e-6 {
+        return (first_t, 0);
+    }
+    let rel = t - first_t;
+    let mut cycles = (rel / span).floor();
+    let mut wrapped_rel = rel - cycles * span;
+    if wrapped_rel > span - 1e-6 && rel > 0.0 {
+        wrapped_rel = span;
+        cycles -= 1.0;
+    }
+    (first_t + wrapped_rel.clamp(0.0, span), cycles as i32)
+}
+
+fn bounce_into_span(t: f32, first_t: f32, last_t: f32) -> f32 {
+    let span = last_t - first_t;
+    if span <= 1e-6 {
+        return first_t;
+    }
+    let rel = (t - first_t).rem_euclid(2.0 * span);
+    first_t + if rel <= span { rel } else { 2.0 * span - rel }
+}
+
+fn eval_extrapolated(
+    keys: &[ScalarKeyframe],
+    t: f32,
+    before: ExtrapolationMode,
+    after: ExtrapolationMode,
+) -> f32 {
+    let first = &keys[0];
+    let last = &keys[keys.len() - 1];
+    if t < first.t {
+        match before {
+            ExtrapolationMode::Constant => first.value,
+            ExtrapolationMode::Linear => first.value + edge_slope(keys, true) * (t - first.t),
+            ExtrapolationMode::Cycle => {
+                let (w, _) = wrap_into_span(t, first.t, last.t);
+                eval_inside_range(keys, w)
+            }
+            ExtrapolationMode::CycleWithOffset => {
+                let (w, cyc) = wrap_into_span(t, first.t, last.t);
+                eval_inside_range(keys, w) + cyc as f32 * (last.value - first.value)
+            }
+            ExtrapolationMode::Bounce => eval_inside_range(keys, bounce_into_span(t, first.t, last.t)),
+        }
+    } else if t > last.t {
+        match after {
+            ExtrapolationMode::Constant => last.value,
+            ExtrapolationMode::Linear => last.value + edge_slope(keys, false) * (t - last.t),
+            ExtrapolationMode::Cycle => {
+                let (w, _) = wrap_into_span(t, first.t, last.t);
+                eval_inside_range(keys, w)
+            }
+            ExtrapolationMode::CycleWithOffset => {
+                let (w, cyc) = wrap_into_span(t, first.t, last.t);
+                eval_inside_range(keys, w) + cyc as f32 * (last.value - first.value)
+            }
+            ExtrapolationMode::Bounce => eval_inside_range(keys, bounce_into_span(t, first.t, last.t)),
+        }
+    } else {
+        eval_inside_range(keys, t)
+    }
+}
+
+fn eval_cycles_modifier(
+    keys: &[ScalarKeyframe],
+    t: f32,
+    before: i32,
+    after: i32,
+    mode: CycleRepeatMode,
+) -> f32 {
+    let first = &keys[0];
+    let last = &keys[keys.len() - 1];
+    let span_v = last.value - first.value;
+    let (wrapped, cycles) = wrap_into_span(t, first.t, last.t);
+    if t < first.t {
+        let needed = -cycles;
+        if before >= 0 && needed > before {
+            return match mode {
+                CycleRepeatMode::Absolute => first.value,
+                CycleRepeatMode::Offset => first.value - before as f32 * span_v,
+            };
+        }
+        let base = eval_inside_range(keys, wrapped);
+        match mode {
+            CycleRepeatMode::Absolute => base,
+            CycleRepeatMode::Offset => base + cycles as f32 * span_v,
+        }
+    } else {
+        let needed = cycles;
+        if after >= 0 && needed > after {
+            return match mode {
+                CycleRepeatMode::Absolute => last.value,
+                CycleRepeatMode::Offset => last.value + after as f32 * span_v,
+            };
+        }
+        let base = eval_inside_range(keys, wrapped);
+        match mode {
+            CycleRepeatMode::Absolute => base,
+            CycleRepeatMode::Offset => base + cycles as f32 * span_v,
+        }
+    }
+}
+
+fn smooth_key_values(keys: &[ScalarKeyframe], iterations: usize, factor: f32) -> Vec<ScalarKeyframe> {
+    let mut out = keys.to_vec();
+    if out.len() < 3 {
+        return out;
+    }
+    let f = factor.clamp(0.0, 1.0);
+    for _ in 0..iterations {
+        let prev: Vec<f32> = out.iter().map(|k| k.value).collect();
+        for i in 1..out.len() - 1 {
+            let avg = (prev[i - 1] + prev[i + 1]) * 0.5;
+            out[i].value = prev[i] + (avg - prev[i]) * f;
+        }
+    }
+    out
+}
+
+fn lattice_hash(n: f32, phase: f32) -> f32 {
+    let s = (n * 127.1 + phase * 311.7).sin() * 43758.5453123;
+    s.rem_euclid(1.0) * 2.0 - 1.0
+}
+
+/// Deterministic 1D value noise in `[-1, 1]` (Blender Noise modifier equivalent).
+fn fcurve_noise_1d(t: f32, scale: f32, phase: f32, depth: u32) -> f32 {
+    let scale = if scale.is_finite() && scale > 1e-6 { scale } else { 1.0 };
+    let mut sum = 0.0f32;
+    let mut amp = 1.0f32;
+    let mut freq = scale;
+    let mut norm = 0.0f32;
+    for _ in 0..depth.clamp(1, 8) {
+        let x = t * freq + phase;
+        let n0 = x.floor();
+        let frac = x - n0;
+        let u = frac * frac * (3.0 - 2.0 * frac);
+        let v = lattice_hash(n0, phase) * (1.0 - u) + lattice_hash(n0 + 1.0, phase) * u;
+        sum += v * amp;
+        norm += amp;
+        amp *= 0.5;
+        freq *= 2.0;
+    }
+    if norm > 1e-6 { sum / norm } else { 0.0 }
+}
+
+fn envelope_at(points: &[(f32, f32)], t: f32) -> f32 {
+    if points.is_empty() {
+        return 1.0;
+    }
+    let mut pts: Vec<(f32, f32)> = points.to_vec();
+    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if t <= pts[0].0 {
+        return pts[0].1;
+    }
+    let last = pts[pts.len() - 1];
+    if t >= last.0 {
+        return last.1;
+    }
+    for w in pts.windows(2) {
+        let (t0, v0) = w[0];
+        let (t1, v1) = w[1];
+        if t >= t0 && t <= t1 {
+            let span = (t1 - t0).abs();
+            if span <= 1e-6 {
+                return v1;
+            }
+            return v0 + (v1 - v0) * ((t - t0) / span).clamp(0.0, 1.0);
+        }
+    }
+    last.1
+}
+
+fn fn_generator_eval(kind: FnGeneratorKind, arg: f32) -> f32 {
+    match kind {
+        FnGeneratorKind::Sine => arg.sin(),
+        FnGeneratorKind::Cosine => arg.cos(),
+        FnGeneratorKind::Square => {
+            if arg.sin() >= 0.0 { 1.0 } else { -1.0 }
+        }
+        FnGeneratorKind::Triangle => (2.0 / std::f32::consts::PI) * arg.sin().asin(),
+        FnGeneratorKind::Sawtooth => {
+            let x = arg / (2.0 * std::f32::consts::PI);
+            2.0 * (x - x.floor()) - 1.0
+        }
+    }
+}
+
+/// Evaluates a curve with per-curve extrapolation modes and an F-Curve modifier stack.
+///
+/// Pipeline (Blender parity): optional Smooth pre-pass → Stepped time quantization for the
+/// base curve → Cycles modifier or extrapolation outside the key range → base evaluation →
+/// remaining modifiers (Generator, FnGenerator, Envelope, Noise, Limits) in stack order.
+pub fn interpolate_keyframes_scalar_ex(
+    keys: &[ScalarKeyframe],
+    t: f32,
+    default_val: f32,
+    spec: &FcurveSpec,
+) -> f32 {
+    if keys.is_empty() {
+        return default_val;
+    }
+    let smoothed;
+    let working: &[ScalarKeyframe] =
+        if let Some((iterations, factor)) =
+            spec.modifiers.iter().find_map(|m| match m {
+                FcurveModifier::Smooth { iterations, factor } => Some((*iterations, *factor)),
+                _ => None,
+            }) {
+            smoothed = smooth_key_values(keys, iterations, factor);
+            &smoothed
+        } else {
+            keys
+        };
+
+    let mut t_base = t;
+    if let Some(FcurveModifier::Stepped { step, offset }) = spec.modifiers.iter().find(|m| {
+        matches!(m, FcurveModifier::Stepped { .. })
+    }) {
+        if *step > 1e-6 && step.is_finite() {
+            t_base = offset + ((t - offset) / step).floor() * step;
+        }
+    }
+
+    let first = &working[0];
+    let last = &working[working.len() - 1];
+    let mut value = if t_base < first.t || t_base > last.t {
+        if let Some((before, after, mode)) =
+            spec.modifiers.iter().find_map(|m| match m {
+                FcurveModifier::Cycles { before, after, mode } => Some((*before, *after, *mode)),
+                _ => None,
+            }) {
+            eval_cycles_modifier(working, t_base, before, after, mode)
+        } else {
+            eval_extrapolated(working, t_base, spec.extrapolate_before, spec.extrapolate_after)
+        }
+    } else {
+        eval_inside_range(working, t_base)
+    };
+
+    for m in &spec.modifiers {
+        match m {
+            FcurveModifier::Generator { coefficients, additive } => {
+                let [a, b, c, d] = *coefficients;
+                let poly = ((a * t + b) * t + c) * t + d;
+                value = if *additive { value + poly } else { poly };
+            }
+            FcurveModifier::FnGenerator { kind, amplitude, phase, frequency, offset } => {
+                value = offset + amplitude * fn_generator_eval(*kind, frequency * t + phase);
+            }
+            FcurveModifier::Envelope { points, influence } => {
+                let env = envelope_at(points, t);
+                let inf = influence.clamp(0.0, 1.0);
+                value *= 1.0 + inf * (env - 1.0);
+            }
+            FcurveModifier::Noise { scale, strength, phase, depth } => {
+                value += strength * fcurve_noise_1d(t, *scale, *phase, *depth);
+            }
+            FcurveModifier::Limits { min, max } => {
+                if let Some(lo) = min.filter(|v| v.is_finite()) {
+                    value = value.max(lo);
+                }
+                if let Some(hi) = max.filter(|v| v.is_finite()) {
+                    value = value.min(hi);
+                }
+            }
+            FcurveModifier::Cycles { .. }
+            | FcurveModifier::Stepped { .. }
+            | FcurveModifier::Smooth { .. } => {}
+        }
+    }
+    value
+}
+
 /// Shortest-arc scalar interpolation over a cyclic `[min, max]` interval (e.g. `-180..=180` deg).
 pub fn interpolate_keyframes_wrapped_scalar(
     keys: &[ScalarKeyframe],
@@ -642,5 +1052,176 @@ mod tests {
         assert!((retime_monotonic_time(1.5, &retime_knots, 2.0).unwrap() - 1.25).abs() < 1e-5);
         let reverse_err = retime_monotonic_time(0.5, &[(0.0, 1.0), (1.0, 0.5)], 1.0).unwrap_err();
         assert!(reverse_err.contains("[CHECK]"));
+    }
+
+    fn lin_keys(pairs: &[(f32, f32)]) -> Vec<ScalarKeyframe> {
+        pairs
+            .iter()
+            .map(|&(t, value)| ScalarKeyframe {
+                t,
+                value,
+                ease: Some("linear".into()),
+                bezier: None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn fcurve_extrapolation_modes_match_blender_semantics() {
+        let keys = lin_keys(&[(0.0, 0.0), (1.0, 10.0)]);
+
+        // Default spec == legacy behavior everywhere.
+        let legacy = FcurveSpec::default();
+        for t in [-2.0, -0.5, 0.0, 0.25, 0.5, 1.0, 1.5, 3.0] {
+            assert_eq!(
+                interpolate_keyframes_scalar_ex(&keys, t, -99.0, &legacy),
+                interpolate_keyframes_scalar(&keys, t, -99.0),
+                "t={t}"
+            );
+        }
+
+        let linear = FcurveSpec {
+            extrapolate_before: ExtrapolationMode::Linear,
+            extrapolate_after: ExtrapolationMode::Linear,
+            modifiers: vec![],
+        };
+        assert!((interpolate_keyframes_scalar_ex(&keys, -0.5, 0.0, &linear) + 5.0).abs() < 1e-4);
+        assert!((interpolate_keyframes_scalar_ex(&keys, 1.5, 0.0, &linear) - 15.0).abs() < 1e-4);
+
+        let cycle = FcurveSpec {
+            extrapolate_before: ExtrapolationMode::Cycle,
+            extrapolate_after: ExtrapolationMode::Cycle,
+            modifiers: vec![],
+        };
+        assert!((interpolate_keyframes_scalar_ex(&keys, 1.5, 0.0, &cycle) - 5.0).abs() < 1e-4);
+        assert!((interpolate_keyframes_scalar_ex(&keys, -0.5, 0.0, &cycle) - 5.0).abs() < 1e-4);
+
+        let cycle_off = FcurveSpec {
+            extrapolate_before: ExtrapolationMode::CycleWithOffset,
+            extrapolate_after: ExtrapolationMode::CycleWithOffset,
+            modifiers: vec![],
+        };
+        assert!((interpolate_keyframes_scalar_ex(&keys, 1.5, 0.0, &cycle_off) - 15.0).abs() < 1e-4);
+        assert!((interpolate_keyframes_scalar_ex(&keys, 2.5, 0.0, &cycle_off) - 25.0).abs() < 1e-4);
+        assert!((interpolate_keyframes_scalar_ex(&keys, -0.5, 0.0, &cycle_off) + 5.0).abs() < 1e-4);
+
+        let bounce = FcurveSpec {
+            extrapolate_before: ExtrapolationMode::Bounce,
+            extrapolate_after: ExtrapolationMode::Bounce,
+            modifiers: vec![],
+        };
+        assert!((interpolate_keyframes_scalar_ex(&keys, 1.25, 0.0, &bounce) - 7.5).abs() < 1e-4);
+        assert!((interpolate_keyframes_scalar_ex(&keys, 2.5, 0.0, &bounce) - 5.0).abs() < 1e-4);
+        assert!((interpolate_keyframes_scalar_ex(&keys, -0.25, 0.0, &bounce) - 2.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn fcurve_modifiers_generator_cycles_noise_limits_stepped_smooth_envelope() {
+        let keys = lin_keys(&[(0.0, 0.0), (1.0, 10.0)]);
+
+        // Generator (non-additive replaces, additive adds): poly = t + 2.
+        let gen = FcurveSpec {
+            modifiers: vec![FcurveModifier::Generator {
+                coefficients: [0.0, 0.0, 1.0, 2.0],
+                additive: false,
+            }],
+            ..Default::default()
+        };
+        assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &gen) - 2.5).abs() < 1e-4);
+        let gen_add = FcurveSpec {
+            modifiers: vec![FcurveModifier::Generator {
+                coefficients: [0.0, 0.0, 1.0, 2.0],
+                additive: true,
+            }],
+            ..Default::default()
+        };
+        assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &gen_add) - 7.5).abs() < 1e-4);
+
+        // FnGenerator sine at phase PI/2 -> offset + amplitude.
+        let fng = FcurveSpec {
+            modifiers: vec![FcurveModifier::FnGenerator {
+                kind: FnGeneratorKind::Sine,
+                amplitude: 2.0,
+                phase: std::f32::consts::FRAC_PI_2,
+                frequency: 0.0,
+                offset: 1.0,
+            }],
+            ..Default::default()
+        };
+        assert!((interpolate_keyframes_scalar_ex(&keys, 123.0, 0.0, &fng) - 3.0).abs() < 1e-4);
+
+        // Cycles modifier, finite repeats then hold.
+        let cyc_abs = FcurveSpec {
+            modifiers: vec![FcurveModifier::Cycles {
+                before: 0,
+                after: 1,
+                mode: CycleRepeatMode::Absolute,
+            }],
+            ..Default::default()
+        };
+        assert!((interpolate_keyframes_scalar_ex(&keys, 1.5, 0.0, &cyc_abs) - 5.0).abs() < 1e-4);
+        assert!((interpolate_keyframes_scalar_ex(&keys, 2.5, 0.0, &cyc_abs) - 10.0).abs() < 1e-4);
+        let cyc_off = FcurveSpec {
+            modifiers: vec![FcurveModifier::Cycles {
+                before: -1,
+                after: 1,
+                mode: CycleRepeatMode::Offset,
+            }],
+            ..Default::default()
+        };
+        assert!((interpolate_keyframes_scalar_ex(&keys, 1.5, 0.0, &cyc_off) - 15.0).abs() < 1e-4);
+        assert!((interpolate_keyframes_scalar_ex(&keys, 2.5, 0.0, &cyc_off) - 20.0).abs() < 1e-4);
+
+        // Noise: deterministic and bounded by strength around the base curve.
+        let noisy = FcurveSpec {
+            modifiers: vec![FcurveModifier::Noise {
+                scale: 3.0,
+                strength: 1.0,
+                phase: 0.7,
+                depth: 4,
+            }],
+            ..Default::default()
+        };
+        for t in [0.13, 0.37, 0.71, 0.99] {
+            let a = interpolate_keyframes_scalar_ex(&keys, t, 0.0, &noisy);
+            let b = interpolate_keyframes_scalar_ex(&keys, t, 0.0, &noisy);
+            assert_eq!(a, b);
+            let base = interpolate_keyframes_scalar(&keys, t, 0.0);
+            assert!((a - base).abs() <= 1.0 + 1e-6, "t={t} a={a} base={base}");
+        }
+
+        // Limits clamp.
+        let lim = FcurveSpec {
+            modifiers: vec![FcurveModifier::Limits { min: Some(0.0), max: Some(5.0) }],
+            ..Default::default()
+        };
+        assert_eq!(interpolate_keyframes_scalar_ex(&keys, 1.0, 0.0, &lim), 5.0);
+        assert!((interpolate_keyframes_scalar_ex(&keys, 0.25, 0.0, &lim) - 2.5).abs() < 1e-4);
+
+        // Stepped quantizes base evaluation time.
+        let stepped = FcurveSpec {
+            modifiers: vec![FcurveModifier::Stepped { step: 0.5, offset: 0.0 }],
+            ..Default::default()
+        };
+        assert!((interpolate_keyframes_scalar_ex(&keys, 0.7, 0.0, &stepped) - 5.0).abs() < 1e-4);
+        assert_eq!(interpolate_keyframes_scalar_ex(&keys, 0.49, 0.0, &stepped), 0.0);
+
+        // Envelope multiplies (influence 1): env(0.5)=1.5 over base 5 -> 7.5.
+        let env = FcurveSpec {
+            modifiers: vec![FcurveModifier::Envelope {
+                points: vec![(0.0, 1.0), (1.0, 2.0)],
+                influence: 1.0,
+            }],
+            ..Default::default()
+        };
+        assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &env) - 7.5).abs() < 1e-4);
+
+        // Smooth pulls the middle key toward the neighbor average.
+        let tri = lin_keys(&[(0.0, 0.0), (1.0, 10.0), (2.0, 0.0)]);
+        let smooth = FcurveSpec {
+            modifiers: vec![FcurveModifier::Smooth { iterations: 1, factor: 1.0 }],
+            ..Default::default()
+        };
+        assert_eq!(interpolate_keyframes_scalar_ex(&tri, 1.0, 0.0, &smooth), 0.0);
     }
 }
