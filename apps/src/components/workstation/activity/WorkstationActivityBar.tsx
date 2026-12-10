@@ -4,6 +4,7 @@ import {
   Files,
   Download,
   Crosshair,
+  Brush,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "../../../lib/utils";
@@ -14,6 +15,7 @@ export type SidebarView =
   | "script"
   | "renders"
   | "clip"
+  | "grease"
   | "search";
 
 interface WorkstationActivityBarProps {
@@ -43,6 +45,13 @@ const ITEMS: {
     icon: FileCode2,
     neoOn: "bg-sky-300",
     neoOff: "bg-[#FFFDFB] hover:bg-sky-300",
+  },
+  {
+    view: "grease",
+    label: "Grease Pencil (2D Animation)",
+    icon: Brush,
+    neoOn: "bg-[#FF7AC6]",
+    neoOff: "bg-[#FFFDFB] hover:bg-[#FF7AC6]",
   },
   {
     view: "clip",
