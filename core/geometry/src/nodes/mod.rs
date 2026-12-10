@@ -36,6 +36,8 @@ pub struct FieldContext {
     pub material_index: i64,
     /// Stable per-element id (defaults to the element index at evaluation sites).
     pub id: i64,
+    /// Connected-component (island) index of the current element.
+    pub island_id: i64,
 }
 
 impl Default for FieldContext {
@@ -51,6 +53,7 @@ impl Default for FieldContext {
             is_planar: false,
             material_index: 0,
             id: 0,
+            island_id: 0,
         }
     }
 }
@@ -150,6 +153,8 @@ pub enum FieldExpr {
     IsPlanar,
     /// Material index of the current face (face/corner domains).
     MaterialIndex,
+    /// Connected-component (island) index of the current element.
+    IslandIndex,
 }
 
 fn default_one_f64() -> f64 {
@@ -283,6 +288,7 @@ impl FieldExpr {
                 }
             }
             Self::MaterialIndex => ctx.material_index as f64,
+            Self::IslandIndex => ctx.island_id as f64,
         }
     }
 }
@@ -492,6 +498,45 @@ pub enum GeoNodeKind {
     ReverseCurve { curve: String },
     /// Subdivides each curve segment into `cuts` pieces (Blender Subdivide Curve).
     SubdivideCurve { curve: String, cuts: usize },
+    /// Assigns a material index to all faces (Blender Set Material Index).
+    SetMaterial {
+        input: String,
+        material_index: usize,
+    },
+    /// Stores a field as the point-domain `id` attribute (Blender Set ID).
+    SetId {
+        input: String,
+        id_field: Box<FieldExpr>,
+    },
+    /// Sets smooth/flat shading via the mesh smooth-angle (Blender Set Shade Smooth).
+    SetShadeSmooth { input: String, smooth: bool },
+    /// Converts point samples into a verts-only mesh (Blender Points to Vertices).
+    PointsToVertices { points: String },
+    /// Extrudes boundary edges along an offset vector (Blender Extrude Mesh, simplified).
+    ExtrudeMesh {
+        input: String,
+        offset: [f64; 3],
+    },
+    /// Deletes vertices by point selection field (Blender Delete Geometry, point domain).
+    DeletePoints {
+        input: String,
+        selection_field: Box<FieldExpr>,
+        #[serde(default)]
+        invert: bool,
+    },
+    /// Cone primitive via tube sweep (Blender Mesh Primitive Cone).
+    MeshPrimitiveCone {
+        radius_bottom: f64,
+        radius_top: f64,
+        depth: f64,
+        vertices: usize,
+    },
+    /// Cylinder primitive via tube sweep (Blender Mesh Primitive Cylinder).
+    MeshPrimitiveCylinder {
+        radius: f64,
+        depth: f64,
+        vertices: usize,
+    },
 }
 
 fn default_grid_thick() -> f64 {
@@ -654,6 +699,40 @@ fn distribute_points_on_mesh(
         pts.push(PointSample { pos, normal: n, yaw_rad });
     }
     pts
+}
+
+pub(super) fn compute_island_ids(mesh: &PolyMesh) -> Vec<usize> {
+    let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); mesh.verts.len()];
+    for face in &mesh.faces {
+        let n = face.verts.len();
+        for i in 0..n {
+            let a = face.verts[i];
+            let b = face.verts[(i + 1) % n];
+            if a < adjacency.len() && b < adjacency.len() {
+                adjacency[a].push(b);
+                adjacency[b].push(a);
+            }
+        }
+    }
+    let mut ids = vec![usize::MAX; mesh.verts.len()];
+    let mut next_id = 0usize;
+    for start in 0..mesh.verts.len() {
+        if ids[start] != usize::MAX {
+            continue;
+        }
+        let mut stack = vec![start];
+        ids[start] = next_id;
+        while let Some(v) = stack.pop() {
+            for &nb in &adjacency[v] {
+                if ids[nb] == usize::MAX {
+                    ids[nb] = next_id;
+                    stack.push(nb);
+                }
+            }
+        }
+        next_id += 1;
+    }
+    ids
 }
 
 fn vertex_normals(mesh: &PolyMesh) -> Vec<Vec3> {
@@ -1113,6 +1192,7 @@ impl GeometryNodeGraph {
                     other => (Self::coerce_to_mesh(other)?, GeometryAttributes::new()),
                 };
                 let normals = vertex_normals(&mesh);
+                let islands = compute_island_ids(&mesh);
                 let count = mesh.verts.len();
                 for i in 0..count {
                     let ctx = FieldContext {
@@ -1122,6 +1202,7 @@ impl GeometryNodeGraph {
                         normal: normals[i],
                         seed: 0,
                         id: i as i64,
+                        island_id: islands[i] as i64,
                     ..Default::default() };
                     let selected = selection_field
                         .as_ref()
@@ -1201,6 +1282,7 @@ impl GeometryNodeGraph {
                 let values: Vec<f64> = match dom {
                     AttributeDomain::Point => {
                         let normals = vertex_normals(&mesh);
+                        let islands = compute_island_ids(&mesh);
                         mesh.verts
                             .iter()
                             .enumerate()
@@ -1212,6 +1294,7 @@ impl GeometryNodeGraph {
                                     normal: normals[i],
                                     seed: 0,
                                     id: i as i64,
+                                    island_id: islands[i] as i64,
                                 ..Default::default() })
                             })
                             .collect()
@@ -1470,6 +1553,188 @@ impl GeometryNodeGraph {
                     return Err(format!("[CHECK] SubdivideCurve '{node_id}' expected Curve input"));
                 };
                 GeoValue::Curve(subdivide_polyline(&pts, (*cuts).clamp(1, 64)))
+            }
+            GeoNodeKind::SetMaterial {
+                input,
+                material_index,
+            } => {
+                let (mut mesh, attributes) = match self.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (Self::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let idx = (*material_index).min(u16::MAX as usize) as u16;
+                for face in &mut mesh.faces {
+                    face.mat_id = idx;
+                }
+                if attributes.is_empty() {
+                    GeoValue::Mesh(mesh)
+                } else {
+                    GeoValue::Attributed { mesh, attributes }
+                }
+            }
+            GeoNodeKind::SetId { input, id_field } => {
+                let (mesh, mut attributes) = match self.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (Self::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let normals = vertex_normals(&mesh);
+                let islands = compute_island_ids(&mesh);
+                let values: Vec<f64> = mesh
+                    .verts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, pos)| {
+                        id_field.eval(&FieldContext {
+                            index: i,
+                            count: mesh.verts.len(),
+                            pos: *pos,
+                            normal: normals[i],
+                            seed: 0,
+                            id: i as i64,
+                            island_id: islands[i] as i64,
+                        ..Default::default() })
+                    })
+                    .collect();
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new("id", AttributeDomain::Point, AttributeStorage::Float(values)),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            }
+            GeoNodeKind::SetShadeSmooth { input, smooth } => {
+                let (mut mesh, attributes) = match self.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (Self::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                mesh.smooth_angle_deg = if *smooth { Some(180.0) } else { None };
+                if attributes.is_empty() {
+                    GeoValue::Mesh(mesh)
+                } else {
+                    GeoValue::Attributed { mesh, attributes }
+                }
+            }
+            GeoNodeKind::PointsToVertices { points } => {
+                let GeoValue::Points(samples) = self.eval_node(points, external, visiting, cache)? else {
+                    return Err(format!("[CHECK] PointsToVertices '{node_id}' expected Points input"));
+                };
+                let mut mesh = PolyMesh::new();
+                mesh.verts = samples.iter().map(|s| s.pos).collect();
+                GeoValue::Mesh(mesh)
+            }
+            GeoNodeKind::ExtrudeMesh { input, offset } => {
+                let mesh = Self::coerce_to_mesh(self.eval_node(input, external, visiting, cache)?)?;
+                let off = Vec3::new(offset[0], offset[1], offset[2]);
+                // Boundary edges: exactly one adjacent face.
+                let mut edge_faces: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+                for (fi, face) in mesh.faces.iter().enumerate() {
+                    let m = face.verts.len();
+                    for i in 0..m {
+                        let a = face.verts[i];
+                        let b = face.verts[(i + 1) % m];
+                        let key = if a < b { (a, b) } else { (b, a) };
+                        edge_faces.entry(key).or_default().push(fi);
+                    }
+                }
+                let base_offset = mesh.verts.len();
+                let mut out = mesh.clone();
+                for v in &mesh.verts {
+                    out.verts.push(*v + off);
+                }
+                for ((a, b), faces_here) in &edge_faces {
+                    if faces_here.len() != 1 {
+                        continue;
+                    }
+                    let src_face = &mesh.faces[faces_here[0]];
+                    let mut wall = src_face.clone();
+                    wall.verts = smallvec![*a, *b, base_offset + b, base_offset + a];
+                    out.faces.push(wall);
+                }
+                GeoValue::Mesh(out)
+            }
+            GeoNodeKind::DeletePoints {
+                input,
+                selection_field,
+                invert,
+            } => {
+                let mesh = Self::coerce_to_mesh(self.eval_node(input, external, visiting, cache)?)?;
+                let normals = vertex_normals(&mesh);
+                let islands = compute_island_ids(&mesh);
+                let mut remap: BTreeMap<usize, usize> = BTreeMap::new();
+                let mut verts: Vec<Vec3> = Vec::new();
+                for (i, pos) in mesh.verts.iter().enumerate() {
+                    let ctx = FieldContext {
+                        index: i,
+                        count: mesh.verts.len(),
+                        pos: *pos,
+                        normal: normals[i],
+                        seed: 0,
+                        id: i as i64,
+                        island_id: islands[i] as i64,
+                    ..Default::default() };
+                    let selected = selection_field.eval(&ctx) > 0.5;
+                    if selected == *invert {
+                        remap.insert(i, verts.len());
+                        verts.push(*pos);
+                    }
+                }
+                let mut out = PolyMesh::new();
+                out.materials = mesh.materials.clone();
+                out.verts = verts;
+                for face in &mesh.faces {
+                    if face.verts.iter().all(|vi| remap.contains_key(vi)) {
+                        let mut nf = face.clone();
+                        nf.verts = face.verts.iter().map(|vi| remap[vi]).collect();
+                        out.faces.push(nf);
+                    }
+                }
+                GeoValue::Mesh(out)
+            }
+            GeoNodeKind::MeshPrimitiveCone {
+                radius_bottom,
+                radius_top,
+                depth,
+                vertices,
+            } => {
+                let segs = (*vertices).clamp(3, 256);
+                let profile: Vec<(f64, f64)> = (0..segs)
+                    .map(|i| {
+                        let a = std::f64::consts::TAU * i as f64 / segs as f64;
+                        (a.cos(), a.sin())
+                    })
+                    .collect();
+                let centers = [Vec3::ZERO, Vec3::new(0.0, 0.0, *depth)];
+                let radii = [*radius_bottom, *radius_top];
+                GeoValue::Mesh(crate::core::curves::make_curve_tube(
+                    &centers,
+                    &radii,
+                    &profile,
+                    &crate::core::curves::CurveBevelSpec::default(),
+                    false,
+                    1,
+                )?)
+            }
+            GeoNodeKind::MeshPrimitiveCylinder {
+                radius,
+                depth,
+                vertices,
+            } => {
+                let segs = (*vertices).clamp(3, 256);
+                let profile: Vec<(f64, f64)> = (0..segs)
+                    .map(|i| {
+                        let a = std::f64::consts::TAU * i as f64 / segs as f64;
+                        (a.cos(), a.sin())
+                    })
+                    .collect();
+                let centers = [Vec3::ZERO, Vec3::new(0.0, 0.0, *depth)];
+                GeoValue::Mesh(crate::core::curves::make_curve_tube(
+                    &centers,
+                    &[*radius, *radius],
+                    &profile,
+                    &crate::core::curves::CurveBevelSpec::default(),
+                    false,
+                    1,
+                )?)
             }
         };
 
@@ -1867,5 +2132,86 @@ mod tests {
         assert!((trimmed[0].x - 0.5).abs() < 1e-9 && (trimmed[1].x - 1.5).abs() < 1e-9);
         let subdiv = subdivide_polyline(&[Vec3::ZERO, Vec3::X], 4);
         assert_eq!(subdiv.len(), 5);
+    }
+
+    #[test]
+    fn set_ops_extrude_delete_points_and_primitives_work() {
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert("cube".into(), GeoNodeKind::Cube { sx: 1.0, sy: 1.0, sz: 1.0 });
+        nodes.insert(
+            "mat".into(),
+            GeoNodeKind::SetMaterial { input: "cube".into(), material_index: 3 },
+        );
+        nodes.insert(
+            "shade".into(),
+            GeoNodeKind::SetShadeSmooth { input: "mat".into(), smooth: true },
+        );
+        nodes.insert(
+            "idattr".into(),
+            GeoNodeKind::SetId {
+                input: "shade".into(),
+                id_field: Box::new(FieldExpr::IslandIndex),
+            },
+        );
+        nodes.insert(
+            "extruded".into(),
+            GeoNodeKind::ExtrudeMesh { input: "idattr".into(), offset: [0.0, 0.0, 0.5] },
+        );
+        let graph = GeometryNodeGraph {
+            nodes: nodes.clone(),
+            output_node: "extruded".into(),
+        };
+        let out = graph.evaluate_mesh(&BTreeMap::new()).unwrap();
+        assert!(out.faces.iter().all(|f| f.mat_id == 3));
+        assert_eq!(out.smooth_angle_deg, Some(180.0));
+        let z_span = out.verts.iter().map(|v| v.z).fold(f64::NEG_INFINITY, f64::max)
+            - out.verts.iter().map(|v| v.z).fold(f64::INFINITY, f64::min);
+        assert!(z_span > 1.4, "extrude +Z by 0.5 grows span: {z_span}");
+
+        // Cylinder primitive: verts on radius 2, z in [0, 3].
+        let mut cyl_nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        cyl_nodes.insert(
+            "cyl".into(),
+            GeoNodeKind::MeshPrimitiveCylinder { radius: 2.0, depth: 3.0, vertices: 8 },
+        );
+        let cyl_graph = GeometryNodeGraph {
+            nodes: cyl_nodes,
+            output_node: "cyl".into(),
+        };
+        let cyl = cyl_graph.evaluate_mesh(&BTreeMap::new()).unwrap();
+        for v in &cyl.verts {
+            let r = (v.x * v.x + v.y * v.y).sqrt();
+            assert!(r < 2.01 && v.z >= -1e-9 && v.z <= 3.0 + 1e-9, "v={v:?}");
+        }
+
+        // DeletePoints removes half the verts (selection by X>0 keeps x<=0 side... use Const via PosX field inverted).
+        let mut del_nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        del_nodes.insert("cube".into(), GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 });
+        del_nodes.insert(
+            "del".into(),
+            GeoNodeKind::DeletePoints {
+                input: "cube".into(),
+                selection_field: Box::new(FieldExpr::PosX),
+                invert: false,
+            },
+        );
+        let del_graph = GeometryNodeGraph {
+            nodes: del_nodes,
+            output_node: "del".into(),
+        };
+        let kept = del_graph.evaluate_mesh(&BTreeMap::new()).unwrap();
+        assert!(kept.verts.iter().all(|v| v.x <= 0.0 + 1e-9), "only x<=0 verts survive PosX>0.5 selection delete");
+
+        // PointsToVertices via MeshToPoints chain.
+        let mut chain: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        chain.insert("cube".into(), GeoNodeKind::Cube { sx: 1.0, sy: 1.0, sz: 1.0 });
+        chain.insert("pts".into(), GeoNodeKind::MeshToPoints { mesh: "cube".into() });
+        chain.insert("verts".into(), GeoNodeKind::PointsToVertices { points: "pts".into() });
+        let chain_graph = GeometryNodeGraph {
+            nodes: chain,
+            output_node: "verts".into(),
+        };
+        let verts_only = chain_graph.evaluate_mesh(&BTreeMap::new()).unwrap();
+        assert!(!verts_only.verts.is_empty() && verts_only.faces.is_empty());
     }
 }

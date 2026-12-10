@@ -10,7 +10,10 @@ use crate::core::mesh::PolyMesh;
 use crate::core::model::geometry_set::GeometrySet;
 use crate::core::model::pointcloud::PointCloud;
 
-use super::{distribute_points_on_mesh, face_centroid_normal, vertex_normals, FieldContext, FieldExpr};
+use super::{
+    compute_island_ids, distribute_points_on_mesh, face_centroid_normal, vertex_normals, FieldContext,
+    FieldExpr,
+};
 
 fn parse_domain(text: &str) -> Result<AttributeDomain, String> {
     match text.trim().to_ascii_lowercase().as_str() {
@@ -81,6 +84,7 @@ pub fn evaluate_on_domain(
         ("mesh", AttributeDomain::Point) => {
             let mesh = set.mesh.as_ref().ok_or("[CHECK] Geometry set has no mesh component")?;
             let normals = vertex_normals(mesh);
+            let islands = compute_island_ids(mesh);
             Ok(mesh
                 .verts
                 .iter()
@@ -93,6 +97,7 @@ pub fn evaluate_on_domain(
                         normal: normals[i],
                         seed,
                         id: i as i64,
+                        island_id: islands[i] as i64,
                     ..Default::default() })
                 })
                 .collect())
