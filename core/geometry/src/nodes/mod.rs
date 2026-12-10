@@ -6,6 +6,7 @@
 //! - Declarative per-point/vertex `FieldExpr` evaluator (`Position`, `Index`, `HashNoise`, `SinWave`, math ops)
 //! - Deterministic evaluation with cycle rejection (`[CHECK]`) and instance realization (`RealizeInstances` / `JoinGeometry`).
 
+use crate::core::attributes::{AttributeDomain, AttributeStorage, GeometryAttributes, NamedAttribute};
 use crate::core::boolean::{boolean_op, BoolOp};
 use crate::core::deform::solidify_mesh;
 use crate::core::math::Vec3;
@@ -67,6 +68,49 @@ pub enum FieldExpr {
         inner: Box<FieldExpr>,
         min: f64,
         max: f64,
+    },
+    /// Raw element index as float.
+    Index,
+    /// Per-element normal components.
+    NormalX,
+    NormalY,
+    NormalZ,
+    /// Deterministic random value in `[0, 1]` keyed by element index (Blender Random Value by ID).
+    RandomById {
+        #[serde(default)]
+        seed_offset: u64,
+    },
+    Sub {
+        a: Box<FieldExpr>,
+        b: Box<FieldExpr>,
+    },
+    /// Division; zero divisor yields `0.0` (documented, deterministic).
+    Div {
+        a: Box<FieldExpr>,
+        b: Box<FieldExpr>,
+    },
+    Pow {
+        a: Box<FieldExpr>,
+        b: Box<FieldExpr>,
+    },
+    Min {
+        a: Box<FieldExpr>,
+        b: Box<FieldExpr>,
+    },
+    Max {
+        a: Box<FieldExpr>,
+        b: Box<FieldExpr>,
+    },
+    Abs {
+        inner: Box<FieldExpr>,
+    },
+    Sqrt {
+        inner: Box<FieldExpr>,
+    },
+    /// Euclidean modulo; zero divisor yields `0.0` (documented, deterministic).
+    Mod {
+        a: Box<FieldExpr>,
+        b: Box<FieldExpr>,
     },
 }
 
@@ -155,6 +199,35 @@ impl FieldExpr {
                 let hi = min.max(*max);
                 inner.eval(ctx).clamp(lo, hi)
             }
+            Self::Index => ctx.index as f64,
+            Self::NormalX => ctx.normal.x,
+            Self::NormalY => ctx.normal.y,
+            Self::NormalZ => ctx.normal.z,
+            Self::RandomById { seed_offset } => {
+                hash_unit_f64(ctx.seed ^ *seed_offset, ctx.index, 77)
+            }
+            Self::Sub { a, b } => a.eval(ctx) - b.eval(ctx),
+            Self::Div { a, b } => {
+                let divisor = b.eval(ctx);
+                if divisor == 0.0 {
+                    0.0
+                } else {
+                    a.eval(ctx) / divisor
+                }
+            }
+            Self::Pow { a, b } => a.eval(ctx).powf(b.eval(ctx)),
+            Self::Min { a, b } => a.eval(ctx).min(b.eval(ctx)),
+            Self::Max { a, b } => a.eval(ctx).max(b.eval(ctx)),
+            Self::Abs { inner } => inner.eval(ctx).abs(),
+            Self::Sqrt { inner } => inner.eval(ctx).max(0.0).sqrt(),
+            Self::Mod { a, b } => {
+                let divisor = b.eval(ctx);
+                if divisor == 0.0 {
+                    0.0
+                } else {
+                    a.eval(ctx).rem_euclid(divisor)
+                }
+            }
         }
     }
 }
@@ -178,6 +251,12 @@ pub struct GeoInstance {
 #[derive(Debug, Clone)]
 pub enum GeoValue {
     Mesh(PolyMesh),
+    /// Mesh plus named attributes (Store Named Attribute output; transforms that
+    /// reshape topology drop back to plain `Mesh` at their boundary).
+    Attributed {
+        mesh: PolyMesh,
+        attributes: GeometryAttributes,
+    },
     Points(Vec<PointSample>),
     Curve(Vec<Vec3>),
     Instances(Vec<GeoInstance>),
@@ -278,6 +357,40 @@ pub enum GeoNodeKind {
         metallic: f32,
         #[serde(default = "default_rough")]
         roughness: f32,
+    },
+    /// Displaces vertices along their normals by a scalar field (Blender Set Position).
+    SetPosition {
+        input: String,
+        offset_field: Box<FieldExpr>,
+        #[serde(default)]
+        selection_field: Option<Box<FieldExpr>>,
+    },
+    /// Deletes faces whose centroid selection field is > 0.5 (`invert` flips the test).
+    DeleteGeometry {
+        input: String,
+        selection_field: Box<FieldExpr>,
+        #[serde(default)]
+        invert: bool,
+    },
+    /// Stores a field as a named mesh attribute (Blender Store Named Attribute).
+    StoreNamedAttribute {
+        input: String,
+        name: String,
+        /// `"point"`, `"face"`, or `"edge"`.
+        domain: String,
+        value_field: Box<FieldExpr>,
+    },
+    /// Resamples a curve polyline to `count` evenly spaced points.
+    ResampleCurve { curve: String, count: usize },
+    /// Converts a curve into point samples at its points.
+    CurveToPoints { curve: String },
+    /// Converts mesh vertices into point samples.
+    MeshToPoints { mesh: String },
+    /// Picks between two graph inputs by a constant switch.
+    Switch {
+        switch: bool,
+        false_input: String,
+        true_input: String,
     },
 }
 
@@ -436,6 +549,59 @@ fn distribute_points_on_mesh(
     pts
 }
 
+fn vertex_normals(mesh: &PolyMesh) -> Vec<Vec3> {
+    let mut normals = vec![Vec3::ZERO; mesh.verts.len()];
+    for face in &mesh.faces {
+        if face.verts.len() < 3 {
+            continue;
+        }
+        let a = mesh.verts[face.verts[0]];
+        let b = mesh.verts[face.verts[1]];
+        let c = mesh.verts[face.verts[2]];
+        let n = (b - a).cross(c - a);
+        for &vi in &face.verts {
+            normals[vi] = normals[vi] + n;
+        }
+    }
+    normals
+        .iter()
+        .map(|n| {
+            let len = n.len();
+            if len > 1e-12 {
+                *n * (1.0 / len)
+            } else {
+                Vec3::Z
+            }
+        })
+        .collect()
+}
+
+fn face_centroid_normal(mesh: &PolyMesh, face_idx: usize) -> (Vec3, Vec3) {
+    let face = &mesh.faces[face_idx];
+    let mut centroid = Vec3::ZERO;
+    for &vi in &face.verts {
+        centroid = centroid + mesh.verts[vi];
+    }
+    if !face.verts.is_empty() {
+        centroid = centroid * (1.0 / face.verts.len() as f64);
+    }
+    let normal = if face.verts.len() >= 3 {
+        let a = mesh.verts[face.verts[0]];
+        let b = mesh.verts[face.verts[1]];
+        let c = mesh.verts[face.verts[2]];
+        let n = (b - a).cross(c - a);
+        let len = n.len();
+        if len > 1e-12 {
+            n * (1.0 / len)
+        } else {
+            Vec3::Z
+        }
+    } else {
+        Vec3::Z
+    };
+    (centroid, normal)
+}
+
 impl GeometryNodeGraph {
     /// Evaluates the DAG bottom-up starting at `output_node`, rejecting cycles with `[CHECK]`.
     pub fn evaluate_mesh(
@@ -451,6 +617,7 @@ impl GeometryNodeGraph {
     fn coerce_to_mesh(val: GeoValue) -> Result<PolyMesh, String> {
         match val {
             GeoValue::Mesh(m) => Ok(m),
+            GeoValue::Attributed { mesh, .. } => Ok(mesh),
             GeoValue::Instances(list) => {
                 let mut combined = PolyMesh::new();
                 for (idx, inst) in list.iter().enumerate() {
@@ -709,6 +876,218 @@ impl GeometryNodeGraph {
                 }
                 GeoValue::Mesh(m)
             }
+            GeoNodeKind::SetPosition {
+                input,
+                offset_field,
+                selection_field,
+            } => {
+                let (mut mesh, attributes) = match self.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (Self::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let normals = vertex_normals(&mesh);
+                let count = mesh.verts.len();
+                for i in 0..count {
+                    let ctx = FieldContext {
+                        index: i,
+                        count,
+                        pos: mesh.verts[i],
+                        normal: normals[i],
+                        seed: 0,
+                    };
+                    let selected = selection_field
+                        .as_ref()
+                        .map(|f| f.eval(&ctx) > 0.5)
+                        .unwrap_or(true);
+                    if selected {
+                        mesh.verts[i] = mesh.verts[i] + normals[i] * offset_field.eval(&ctx);
+                    }
+                }
+                GeoValue::Attributed { mesh, attributes }
+            }
+            GeoNodeKind::DeleteGeometry {
+                input,
+                selection_field,
+                invert,
+            } => {
+                let mesh = Self::coerce_to_mesh(self.eval_node(input, external, visiting, cache)?)?;
+                let mut kept_faces: Vec<crate::core::mesh::Face> = Vec::new();
+                let mut remap: BTreeMap<usize, usize> = BTreeMap::new();
+                let mut verts: Vec<Vec3> = Vec::new();
+                for (fi, face) in mesh.faces.iter().enumerate() {
+                    let (centroid, normal) = face_centroid_normal(&mesh, fi);
+                    let ctx = FieldContext {
+                        index: fi,
+                        count: mesh.faces.len(),
+                        pos: centroid,
+                        normal,
+                        seed: 0,
+                    };
+                    let selected = selection_field.eval(&ctx) > 0.5;
+                    if selected == *invert {
+                        let mut new_face = face.clone();
+                        new_face.verts = face
+                            .verts
+                            .iter()
+                            .map(|&vi| {
+                                let next = verts.len();
+                                *remap.entry(vi).or_insert_with(|| {
+                                    verts.push(mesh.verts[vi]);
+                                    next
+                                })
+                            })
+                            .collect();
+                        kept_faces.push(new_face);
+                    }
+                }
+                let mut out = PolyMesh::new();
+                out.verts = verts;
+                out.faces = kept_faces;
+                out.materials = mesh.materials.clone();
+                GeoValue::Mesh(out)
+            }
+            GeoNodeKind::StoreNamedAttribute {
+                input,
+                name,
+                domain,
+                value_field,
+            } => {
+                let (mesh, mut attributes) = match self.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (Self::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let dom = match domain.trim().to_ascii_lowercase().as_str() {
+                    "point" => AttributeDomain::Point,
+                    "face" => AttributeDomain::Face,
+                    "edge" => AttributeDomain::Edge,
+                    other => {
+                        return Err(format!(
+                            "[CHECK] StoreNamedAttribute '{node_id}' unsupported domain '{other}'"
+                        ))
+                    }
+                };
+                let values: Vec<f64> = match dom {
+                    AttributeDomain::Point => {
+                        let normals = vertex_normals(&mesh);
+                        mesh.verts
+                            .iter()
+                            .enumerate()
+                            .map(|(i, pos)| {
+                                value_field.eval(&FieldContext {
+                                    index: i,
+                                    count: mesh.verts.len(),
+                                    pos: *pos,
+                                    normal: normals[i],
+                                    seed: 0,
+                                })
+                            })
+                            .collect()
+                    }
+                    AttributeDomain::Face => (0..mesh.faces.len())
+                        .map(|fi| {
+                            let (centroid, normal) = face_centroid_normal(&mesh, fi);
+                            value_field.eval(&FieldContext {
+                                index: fi,
+                                count: mesh.faces.len(),
+                                pos: centroid,
+                                normal,
+                                seed: 0,
+                            })
+                        })
+                        .collect(),
+                    AttributeDomain::Edge => {
+                        let normals = vertex_normals(&mesh);
+                        crate::core::attributes::mesh_edge_list(&mesh)
+                            .iter()
+                            .enumerate()
+                            .map(|(ei, &(a, b))| {
+                                value_field.eval(&FieldContext {
+                                    index: ei,
+                                    count: crate::core::attributes::mesh_edge_list(&mesh).len(),
+                                    pos: (mesh.verts[a] + mesh.verts[b]) * 0.5,
+                                    normal: (normals[a] + normals[b]) * 0.5,
+                                    seed: 0,
+                                })
+                            })
+                            .collect()
+                    }
+                    _ => unreachable!(),
+                };
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(name.clone(), dom, AttributeStorage::Float(values)),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            }
+            GeoNodeKind::ResampleCurve { curve, count } => {
+                if *count < 2 {
+                    return Err("[CHECK] ResampleCurve count must be >= 2".into());
+                }
+                let GeoValue::Curve(pts) = self.eval_node(curve, external, visiting, cache)? else {
+                    return Err(format!("[CHECK] ResampleCurve '{node_id}' expected Curve input"));
+                };
+                if pts.is_empty() {
+                    return Err("[CHECK] ResampleCurve input has no points".into());
+                }
+                let total: f64 = pts.windows(2).map(|w| (w[1] - w[0]).len()).sum();
+                let spacing = total / (*count - 1) as f64;
+                let out = if spacing <= 1e-12 {
+                    vec![pts[0].clone(); *count]
+                } else {
+                    crate::grease_pencil::resample_stroke(&pts, spacing)
+                };
+                GeoValue::Curve(out)
+            }
+            GeoNodeKind::CurveToPoints { curve } => {
+                let GeoValue::Curve(pts) = self.eval_node(curve, external, visiting, cache)? else {
+                    return Err(format!("[CHECK] CurveToPoints '{node_id}' expected Curve input"));
+                };
+                let samples: Vec<PointSample> = pts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        let prev = pts[i.saturating_sub(1)];
+                        let next = pts[(i + 1).min(pts.len() - 1)];
+                        let tangent = next - prev;
+                        let normal = tangent.cross(Vec3::Z);
+                        let normal = if normal.len() > 1e-9 {
+                            normal.normalized()
+                        } else {
+                            Vec3::Z
+                        };
+                        PointSample {
+                            pos: *p,
+                            normal,
+                            yaw_rad: 0.0,
+                        }
+                    })
+                    .collect();
+                GeoValue::Points(samples)
+            }
+            GeoNodeKind::MeshToPoints { mesh } => {
+                let mesh = Self::coerce_to_mesh(self.eval_node(mesh, external, visiting, cache)?)?;
+                let normals = vertex_normals(&mesh);
+                let samples: Vec<PointSample> = mesh
+                    .verts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| PointSample {
+                        pos: *p,
+                        normal: normals[i],
+                        yaw_rad: 0.0,
+                    })
+                    .collect();
+                GeoValue::Points(samples)
+            }
+            GeoNodeKind::Switch {
+                switch,
+                false_input,
+                true_input,
+            } => {
+                let chosen = if *switch { true_input } else { false_input };
+                self.eval_node(chosen, external, visiting, cache)?
+            }
         };
 
         visiting.remove(node_id);
@@ -820,5 +1199,152 @@ mod tests {
             .evaluate_mesh(&BTreeMap::new())
             .unwrap_err()
             .contains("[CHECK]"));
+    }
+
+    #[test]
+    fn extended_fields_set_position_delete_and_store_attribute_work() {
+        // Field math: sub/div/pow/min/max/abs/sqrt/mod/normal/random-by-id.
+        let ctx = FieldContext {
+            index: 3,
+            count: 10,
+            pos: Vec3::new(1.0, 2.0, 2.0),
+            normal: Vec3::new(0.0, 0.0, 1.0),
+            seed: 7,
+        };
+        assert_eq!(FieldExpr::NormalZ.eval(&ctx), 1.0);
+        assert_eq!(FieldExpr::Index.eval(&ctx), 3.0);
+        assert!((FieldExpr::DistanceFromOrigin.eval(&ctx) - 3.0).abs() < 1e-12);
+        let sub = FieldExpr::Sub {
+            a: Box::new(FieldExpr::PosX),
+            b: Box::new(FieldExpr::Const { value: 0.5 }),
+        };
+        assert_eq!(sub.eval(&ctx), 0.5);
+        let div0 = FieldExpr::Div {
+            a: Box::new(FieldExpr::Const { value: 1.0 }),
+            b: Box::new(FieldExpr::Const { value: 0.0 }),
+        };
+        assert_eq!(div0.eval(&ctx), 0.0);
+        let pow = FieldExpr::Pow {
+            a: Box::new(FieldExpr::Const { value: 2.0 }),
+            b: Box::new(FieldExpr::Const { value: 3.0 }),
+        };
+        assert_eq!(pow.eval(&ctx), 8.0);
+        let rnd = FieldExpr::RandomById { seed_offset: 0 };
+        let r1 = rnd.eval(&ctx);
+        let r2 = rnd.eval(&ctx);
+        assert_eq!(r1, r2);
+        assert!((0.0..=1.0).contains(&r1));
+
+        // Graph: Cube -> StoreNamedAttribute(px) -> SetPosition(+0.1 along normal) -> DeleteGeometry(none selected).
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert(
+            "cube".into(),
+            GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 },
+        );
+        nodes.insert(
+            "store".into(),
+            GeoNodeKind::StoreNamedAttribute {
+                input: "cube".into(),
+                name: "px".into(),
+                domain: "point".into(),
+                value_field: Box::new(FieldExpr::PosX),
+            },
+        );
+        nodes.insert(
+            "grow".into(),
+            GeoNodeKind::SetPosition {
+                input: "store".into(),
+                offset_field: Box::new(FieldExpr::Const { value: 0.1 }),
+                selection_field: None,
+            },
+        );
+        nodes.insert(
+            "keep".into(),
+            GeoNodeKind::DeleteGeometry {
+                input: "grow".into(),
+                selection_field: Box::new(FieldExpr::Const { value: 0.0 }),
+                invert: false,
+            },
+        );
+        let graph = GeometryNodeGraph {
+            nodes: nodes.clone(),
+            output_node: "keep".into(),
+        };
+        let out = graph.evaluate_mesh(&BTreeMap::new()).unwrap();
+        assert!(!out.faces.is_empty());
+        // Box half-extent 1.0 grows by 0.1 along normals at corners -> max coord ~1.1 (diagonal corner < sqrt(3)*0.1 more).
+        let max_coord = out
+            .verts
+            .iter()
+            .map(|v| v.x.max(v.y).max(v.z))
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(max_coord > 1.05 && max_coord < 1.25, "max_coord={max_coord}");
+
+        // Deleting everything (selection 1) yields an empty mesh, not an error.
+        let mut nodes2 = nodes.clone();
+        nodes2.insert(
+            "gone".into(),
+            GeoNodeKind::DeleteGeometry {
+                input: "cube".into(),
+                selection_field: Box::new(FieldExpr::Const { value: 1.0 }),
+                invert: false,
+            },
+        );
+        let gone = GeometryNodeGraph {
+            nodes: nodes2,
+            output_node: "gone".into(),
+        };
+        let empty = gone.evaluate_mesh(&BTreeMap::new()).unwrap();
+        assert!(empty.faces.is_empty());
+
+        // Curve chain: LineCurve -> ResampleCurve(5) -> CurveToPoints, then Switch picks counts.
+        let mut cnodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        cnodes.insert(
+            "line".into(),
+            GeoNodeKind::LineCurve {
+                points: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+            },
+        );
+        cnodes.insert(
+            "resampled".into(),
+            GeoNodeKind::ResampleCurve {
+                curve: "line".into(),
+                count: 5,
+            },
+        );
+        cnodes.insert(
+            "pts".into(),
+            GeoNodeKind::CurveToPoints { curve: "resampled".into() },
+        );
+        cnodes.insert(
+            "pick".into(),
+            GeoNodeKind::Switch {
+                switch: true,
+                false_input: "line".into(),
+                true_input: "pts".into(),
+            },
+        );
+        let cgraph = GeometryNodeGraph {
+            nodes: cnodes,
+            output_node: "pick".into(),
+        };
+        // Points output cannot coerce to Mesh: switching to points must error at the sink.
+        assert!(cgraph.evaluate_mesh(&BTreeMap::new()).is_err());
+        let mut cnodes2 = cgraph.nodes.clone();
+        cnodes2.insert(
+            "to_mesh".into(),
+            GeoNodeKind::CurveToMesh {
+                curve: "resampled".into(),
+                radius: 0.1,
+                tip_scale: 1.0,
+                radial_segs: 6,
+            },
+        );
+        let cgraph2 = GeometryNodeGraph {
+            nodes: cnodes2,
+            output_node: "to_mesh".into(),
+        };
+        let tube = cgraph2.evaluate_mesh(&BTreeMap::new()).unwrap();
+        assert!(!tube.faces.is_empty());
     }
 }
