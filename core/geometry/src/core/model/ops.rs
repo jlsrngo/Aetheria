@@ -14,7 +14,7 @@ use crate::mesh::{edge_key, Face, PolyMesh};
 use crate::primitives::make_extrude_2d;
 use crate::selector::{EdgeSelector, FaceSelector};
 use smallvec::{smallvec, SmallVec};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::f64::consts::PI;
 
 /// Extrude selected faces along their average normal (or explicit offset vector),
@@ -3689,6 +3689,181 @@ pub fn spin_verts(
     Ok(out)
 }
 
+fn rotate_loop_to(loop_verts: &[usize], start: usize) -> Option<Vec<usize>> {
+    let pos = loop_verts.iter().position(|&v| v == start)?;
+    let mut out: Vec<usize> = loop_verts[pos..].to_vec();
+    out.extend_from_slice(&loop_verts[..pos]);
+    Some(out)
+}
+
+fn merge_face_pair(a: &[usize], b: &[usize], edge: (usize, usize)) -> Option<Vec<usize>> {
+    let (ea, eb) = edge;
+    let a_rot = rotate_loop_to(a, eb)?;
+    let b_rot = rotate_loop_to(b, ea)?;
+    // a_rot: [eb, ..., ea], b_rot: [ea, ..., eb]; merged drops b_rot's first (ea dup)
+    // and last (eb dup of merged start).
+    if a_rot.len() < 2 || b_rot.len() < 2 {
+        return None;
+    }
+    let mut merged = a_rot;
+    merged.extend_from_slice(&b_rot[1..b_rot.len() - 1]);
+    if merged.len() < 3 {
+        None
+    } else {
+        Some(merged)
+    }
+}
+
+fn edge_face_map(mesh: &PolyMesh) -> BTreeMap<(usize, usize), Vec<usize>> {
+    let mut map: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let m = face.verts.len();
+        for i in 0..m {
+            let a = face.verts[i];
+            let b = face.verts[(i + 1) % m];
+            if a != b {
+                let key = if a < b { (a, b) } else { (b, a) };
+                map.entry(key).or_default().push(fi);
+            }
+        }
+    }
+    map
+}
+
+/// Dissolves selected edges shared by exactly two faces, merging each pair into one
+/// polygon (Blender BMesh `dissolve_edges`).
+pub fn dissolve_edges(mesh: &PolyMesh, sel: &EdgeSelector, op_id: u32) -> Result<PolyMesh, String> {
+    use crate::core::selector::EdgeSelector;
+    let _ = sel;
+    let targets = sel.select(mesh);
+    let mut out = mesh.clone();
+    for edge in targets {
+        let map = edge_face_map(&out);
+        let Some(faces) = map.get(&edge) else { continue };
+        if faces.len() != 2 {
+            continue;
+        }
+        let (f1, f2) = (faces[0], faces[1]);
+        let Some(merged) = merge_face_pair(
+            &out.faces[f1].verts.clone(),
+            &out.faces[f2].verts.clone(),
+            edge,
+        ) else {
+            continue;
+        };
+        let mut merged_face = out.faces[f1].clone();
+        merged_face.verts = merged.into_iter().collect();
+        merged_face.op_id = op_id;
+        let (hi, lo) = if f1 > f2 { (f1, f2) } else { (f2, f1) };
+        out.faces.remove(hi);
+        out.faces[lo] = merged_face;
+    }
+    Ok(out)
+}
+
+/// Dissolves selected faces, fan-filling the resulting holes (Blender BMesh `dissolve_faces`).
+pub fn dissolve_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result<PolyMesh, String> {
+    let removed: std::collections::BTreeSet<usize> = sel.select(mesh).into_iter().collect();
+    if removed.is_empty() {
+        return Ok(mesh.clone());
+    }
+    let mut out = PolyMesh::new();
+    out.materials = mesh.materials.clone();
+    out.verts = mesh.verts.clone();
+    out.faces = mesh
+        .faces
+        .iter()
+        .enumerate()
+        .filter(|(fi, _)| !removed.contains(fi))
+        .map(|(_, f)| f.clone())
+        .collect();
+    // Boundary edges of the remaining mesh (single-face edges) form hole loops.
+    let map = edge_face_map(&out);
+    let mut adjacency: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for ((a, b), faces) in &map {
+        if faces.len() == 1 {
+            adjacency.entry(*a).or_default().push(*b);
+            adjacency.entry(*b).or_default().push(*a);
+        }
+    }
+    for v in adjacency.values_mut() {
+        v.sort_unstable();
+        v.dedup();
+    }
+    let mut visited: BTreeSet<usize> = BTreeSet::new();
+    let template_face = mesh.faces[removed.iter().next().copied().unwrap_or(0)].clone();
+    for &start in adjacency.keys() {
+        if visited.contains(&start) {
+            continue;
+        }
+        // Walk the loop.
+        let mut loop_verts: Vec<usize> = Vec::new();
+        let mut current = start;
+        loop {
+            loop_verts.push(current);
+            visited.insert(current);
+            let next = adjacency
+                .get(&current)
+                .and_then(|ns| ns.iter().copied().find(|n| !visited.contains(n)));
+            match next {
+                Some(n) if n != start => current = n,
+                _ => break,
+            }
+        }
+        if loop_verts.len() < 3 {
+            continue;
+        }
+        let centroid = loop_verts
+            .iter()
+            .fold(Vec3::ZERO, |acc, &vi| acc + out.verts[vi])
+            * (1.0 / loop_verts.len() as f64);
+        let center_idx = out.verts.len();
+        out.verts.push(centroid);
+        for i in 0..loop_verts.len() {
+            let a = loop_verts[i];
+            let b = loop_verts[(i + 1) % loop_verts.len()];
+            let mut tri = template_face.clone();
+            tri.verts = smallvec![center_idx, a, b];
+            tri.op_id = op_id;
+            tri.uvs = Vec::new();
+            tri.colors = Vec::new();
+            out.faces.push(tri);
+        }
+    }
+    Ok(out)
+}
+
+/// Joins triangle pairs sharing selected edges into quads (Blender BMesh `join_triangles`).
+pub fn join_triangles(mesh: &PolyMesh, sel: &EdgeSelector, op_id: u32) -> Result<PolyMesh, String> {
+    let targets = sel.select(mesh);
+    let mut out = mesh.clone();
+    for edge in targets {
+        let map = edge_face_map(&out);
+        let Some(faces) = map.get(&edge) else { continue };
+        if faces.len() != 2 {
+            continue;
+        }
+        let (f1, f2) = (faces[0], faces[1]);
+        if out.faces[f1].verts.len() != 3 || out.faces[f2].verts.len() != 3 {
+            continue;
+        }
+        let Some(merged) = merge_face_pair(
+            &out.faces[f1].verts.clone(),
+            &out.faces[f2].verts.clone(),
+            edge,
+        ) else {
+            continue;
+        };
+        let mut merged_face = out.faces[f1].clone();
+        merged_face.verts = merged.into_iter().collect();
+        merged_face.op_id = op_id;
+        let (hi, lo) = if f1 > f2 { (f1, f2) } else { (f2, f1) };
+        out.faces.remove(hi);
+        out.faces[lo] = merged_face;
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod bmesh_ops_tests {
     use super::*;
@@ -3729,5 +3904,36 @@ mod bmesh_ops_tests {
         assert!(spun.verts.len() > base.verts.len());
         assert!(spun.faces.len() > base.faces.len());
         assert!(spin_verts(&base, &[], Vec3::ZERO, Vec3::Z, 90.0, 2, 0.0, 7).is_err());
+    }
+
+    #[test]
+    fn dissolve_edges_faces_and_join_triangles_work() {
+        use crate::core::selector::EdgeSelector;
+        let base = make_box(2.0, 2.0, 2.0, 1);
+
+        // Dissolve one vertical edge of the box: two side faces merge into one.
+        let one_edge = EdgeSelector::Vertical;
+        let dissolved = dissolve_edges(&base, &one_edge, 9).unwrap();
+        assert!(dissolved.faces.len() < base.faces.len(), "faces {} -> {}", base.faces.len(), dissolved.faces.len());
+        assert!(dissolved.faces.iter().any(|f| f.verts.len() > 4), "merged face is a hexagon");
+
+        // Dissolve the top face: hole fan-filled, faces stay non-empty.
+        let no_top = dissolve_faces(&base, &FaceSelector::Top, 9).unwrap();
+        assert!(!no_top.faces.is_empty());
+        assert!(no_top.faces.len() >= base.faces.len(), "hole fan replaces 1 face with a fan");
+
+        // Join triangles: triangulate box manually via poke-free fan split on first face,
+        // then join its diagonal back into a quad.
+        let mut manual = base.clone();
+        let first = manual.faces[0].clone();
+        manual.faces.remove(0);
+        for i in 1..first.verts.len() - 1 {
+            let mut tri = first.clone();
+            tri.verts = smallvec![first.verts[0], first.verts[i], first.verts[i + 1]];
+            manual.faces.push(tri);
+        }
+        let joined = join_triangles(&manual, &EdgeSelector::All, 9).unwrap();
+        assert!(joined.faces.len() < manual.faces.len(), "joined {} vs {}", joined.faces.len(), manual.faces.len());
+        assert!(joined.faces.iter().any(|f| f.verts.len() == 4), "a quad is re-formed");
     }
 }
