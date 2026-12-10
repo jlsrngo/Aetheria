@@ -25,6 +25,33 @@ pub struct FieldContext {
     pub pos: Vec3,
     pub normal: Vec3,
     pub seed: u64,
+    /// Face area for face/corner-domain evaluation (0 outside face domains).
+    pub face_area: f64,
+    /// Dihedral edge angle in degrees for edge-domain evaluation.
+    pub edge_angle_deg: f64,
+    /// Whether the current face is planar (face/corner domains).
+    pub is_planar: bool,
+    /// Material index of the current face (face/corner domains).
+    pub material_index: i64,
+    /// Stable per-element id (defaults to the element index at evaluation sites).
+    pub id: i64,
+}
+
+impl Default for FieldContext {
+    fn default() -> Self {
+        Self {
+            index: 0,
+            count: 0,
+            pos: Vec3::new(0.0, 0.0, 0.0),
+            normal: Vec3::new(0.0, 0.0, 1.0),
+            seed: 0,
+            face_area: 0.0,
+            edge_angle_deg: 0.0,
+            is_planar: false,
+            material_index: 0,
+            id: 0,
+        }
+    }
 }
 
 /// Composable scalar field expression evaluated per element.
@@ -112,6 +139,16 @@ pub enum FieldExpr {
         a: Box<FieldExpr>,
         b: Box<FieldExpr>,
     },
+    /// Stable element id (falls back to the element index when no explicit id is set).
+    Id,
+    /// Face area (face/corner domains; 0 elsewhere).
+    FaceArea,
+    /// Dihedral angle in degrees (edge domain; 0 elsewhere/boundary).
+    EdgeAngle,
+    /// Whether the current face is planar, as 1.0/0.0 (face/corner domains).
+    IsPlanar,
+    /// Material index of the current face (face/corner domains).
+    MaterialIndex,
 }
 
 fn default_one_f64() -> f64 {
@@ -228,6 +265,23 @@ impl FieldExpr {
                     a.eval(ctx).rem_euclid(divisor)
                 }
             }
+            Self::Id => {
+                if ctx.id != 0 {
+                    ctx.id as f64
+                } else {
+                    ctx.index as f64
+                }
+            }
+            Self::FaceArea => ctx.face_area,
+            Self::EdgeAngle => ctx.edge_angle_deg,
+            Self::IsPlanar => {
+                if ctx.is_planar {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Self::MaterialIndex => ctx.material_index as f64,
         }
     }
 }
@@ -525,7 +579,7 @@ fn distribute_points_on_mesh(
                             pos: center,
                             normal: n,
                             seed,
-                        })
+                        ..Default::default() })
                         .max(0.0)
                     })
                     .unwrap_or(1.0);
@@ -831,7 +885,7 @@ impl GeometryNodeGraph {
                                     pos: pt.pos,
                                     normal: pt.normal,
                                     seed: *seed,
-                                })
+                                ..Default::default() })
                                 .max(0.01)
                             })
                             .unwrap_or(1.0);
@@ -901,7 +955,8 @@ impl GeometryNodeGraph {
                         pos: mesh.verts[i],
                         normal: normals[i],
                         seed: 0,
-                    };
+                        id: i as i64,
+                    ..Default::default() };
                     let selected = selection_field
                         .as_ref()
                         .map(|f| f.eval(&ctx) > 0.5)
@@ -929,7 +984,11 @@ impl GeometryNodeGraph {
                         pos: centroid,
                         normal,
                         seed: 0,
-                    };
+                        face_area: geometry_set_ops::face_area_of(&mesh, fi),
+                        is_planar: geometry_set_ops::face_is_planar(&mesh, fi, centroid, normal),
+                        material_index: face.mat_id as i64,
+                        id: fi as i64,
+                    ..Default::default() };
                     let selected = selection_field.eval(&ctx) > 0.5;
                     if selected == *invert {
                         let mut new_face = face.clone();
@@ -986,7 +1045,8 @@ impl GeometryNodeGraph {
                                     pos: *pos,
                                     normal: normals[i],
                                     seed: 0,
-                                })
+                                    id: i as i64,
+                                ..Default::default() })
                             })
                             .collect()
                     }
@@ -999,7 +1059,11 @@ impl GeometryNodeGraph {
                                 pos: centroid,
                                 normal,
                                 seed: 0,
-                            })
+                                face_area: geometry_set_ops::face_area_of(&mesh, fi),
+                                is_planar: geometry_set_ops::face_is_planar(&mesh, fi, centroid, normal),
+                                material_index: mesh.faces[fi].mat_id as i64,
+                                id: fi as i64,
+                            ..Default::default() })
                         })
                         .collect(),
                     AttributeDomain::Edge => {
@@ -1014,7 +1078,8 @@ impl GeometryNodeGraph {
                                     pos: (mesh.verts[a] + mesh.verts[b]) * 0.5,
                                     normal: (normals[a] + normals[b]) * 0.5,
                                     seed: 0,
-                                })
+                                    id: ei as i64,
+                                ..Default::default() })
                             })
                             .collect()
                     }
@@ -1217,7 +1282,7 @@ mod tests {
             pos: Vec3::new(1.0, 2.0, 2.0),
             normal: Vec3::new(0.0, 0.0, 1.0),
             seed: 7,
-        };
+        ..Default::default() };
         assert_eq!(FieldExpr::NormalZ.eval(&ctx), 1.0);
         assert_eq!(FieldExpr::Index.eval(&ctx), 3.0);
         assert!((FieldExpr::DistanceFromOrigin.eval(&ctx) - 3.0).abs() < 1e-12);

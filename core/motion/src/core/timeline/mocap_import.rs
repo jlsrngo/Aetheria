@@ -165,7 +165,7 @@ pub fn parse_bvh(text: &str) -> Result<BvhClip, String> {
     }
 
     let channels_per_frame = count_channels(&root);
-    let total_values = frame_count.checked_mul(channels_per_frame).ok_or("[CHECK] BVH frame count overflow")?;
+    let _total_values = frame_count.checked_mul(channels_per_frame).ok_or("[CHECK] BVH frame count overflow")?;
     let mut frames: Vec<Vec<f32>> = Vec::with_capacity(frame_count);
     for _ in 0..frame_count {
         let mut row = Vec::with_capacity(channels_per_frame);

@@ -124,7 +124,7 @@ pub fn resample_stroke(points: &[Vec3], spacing: f64) -> Vec<Vec3> {
         if seg <= 1e-12 {
             continue;
         }
-        let mut seg_start_dist = accumulated;
+        let seg_start_dist = accumulated;
         while next_target <= seg_start_dist + seg && next_target < total {
             let u = (next_target - seg_start_dist) / seg;
             out.push(w[0] + (w[1] - w[0]) * u);

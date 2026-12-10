@@ -24,6 +24,51 @@ fn parse_domain(text: &str) -> Result<AttributeDomain, String> {
     }
 }
 
+pub(super) fn face_area_of(mesh: &PolyMesh, face_idx: usize) -> f64 {
+    let face = &mesh.faces[face_idx];
+    let mut acc = Vec3::ZERO;
+    let n = face.verts.len();
+    for i in 0..n {
+        acc = acc + mesh.verts[face.verts[i]].cross(mesh.verts[face.verts[(i + 1) % n]]);
+    }
+    acc.len() * 0.5
+}
+
+pub(super) fn face_is_planar(mesh: &PolyMesh, face_idx: usize, centroid: Vec3, normal: Vec3) -> bool {
+    let face = &mesh.faces[face_idx];
+    let mut max_dist = 0.0f64;
+    for &vi in &face.verts {
+        max_dist = max_dist.max((mesh.verts[vi] - centroid).dot(normal).abs());
+    }
+    max_dist <= 1e-4
+}
+
+pub(super) fn edge_dihedrals_deg(mesh: &PolyMesh, edges: &[(usize, usize)]) -> Vec<f64> {
+    use std::collections::BTreeMap;
+    let mut by_edge: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let n = face.verts.len();
+        for i in 0..n {
+            let a = face.verts[i];
+            let b = face.verts[(i + 1) % n];
+            let key = if a < b { (a, b) } else { (b, a) };
+            by_edge.entry(key).or_default().push(fi);
+        }
+    }
+    edges
+        .iter()
+        .map(|key| {
+            let faces = by_edge.get(key).cloned().unwrap_or_default();
+            if faces.len() < 2 {
+                return 0.0;
+            }
+            let n1 = face_centroid_normal(mesh, faces[0]).1;
+            let n2 = face_centroid_normal(mesh, faces[1]).1;
+            n1.dot(n2).clamp(-1.0, 1.0).acos().to_degrees()
+        })
+        .collect()
+}
+
 /// Evaluates `field` over one component under `domain`, returning Float values.
 pub fn evaluate_on_domain(
     set: &GeometrySet,
@@ -47,7 +92,8 @@ pub fn evaluate_on_domain(
                         pos: *pos,
                         normal: normals[i],
                         seed,
-                    })
+                        id: i as i64,
+                    ..Default::default() })
                 })
                 .collect())
         }
@@ -62,7 +108,11 @@ pub fn evaluate_on_domain(
                         pos: centroid,
                         normal,
                         seed,
-                    })
+                        face_area: face_area_of(mesh, fi),
+                        is_planar: face_is_planar(mesh, fi, centroid, normal),
+                        material_index: mesh.faces[fi].mat_id as i64,
+                        id: fi as i64,
+                    ..Default::default() })
                 })
                 .collect())
         }
@@ -70,6 +120,7 @@ pub fn evaluate_on_domain(
             let mesh = set.mesh.as_ref().ok_or("[CHECK] Geometry set has no mesh component")?;
             let normals = vertex_normals(mesh);
             let edges = crate::core::attributes::mesh_edge_list(mesh);
+            let dihedrals = edge_dihedrals_deg(mesh, &edges);
             Ok(edges
                 .iter()
                 .enumerate()
@@ -80,7 +131,9 @@ pub fn evaluate_on_domain(
                         pos: (mesh.verts[a] + mesh.verts[b]) * 0.5,
                         normal: (normals[a] + normals[b]) * 0.5,
                         seed,
-                    })
+                        edge_angle_deg: dihedrals[ei],
+                        id: ei as i64,
+                    ..Default::default() })
                 })
                 .collect())
         }
@@ -90,7 +143,10 @@ pub fn evaluate_on_domain(
             let total: usize = mesh.faces.iter().map(|f| f.verts.len()).sum();
             let mut out = Vec::with_capacity(total);
             let mut corner = 0usize;
-            for face in &mesh.faces {
+            for (fi, face) in mesh.faces.iter().enumerate() {
+                let (centroid, normal) = face_centroid_normal(mesh, fi);
+                let area = face_area_of(mesh, fi);
+                let planar = face_is_planar(mesh, fi, centroid, normal);
                 for &vi in &face.verts {
                     out.push(field.eval(&FieldContext {
                         index: corner,
@@ -98,7 +154,11 @@ pub fn evaluate_on_domain(
                         pos: mesh.verts[vi],
                         normal: normals[vi],
                         seed,
-                    }));
+                        face_area: area,
+                        is_planar: planar,
+                        material_index: face.mat_id as i64,
+                        id: corner as i64,
+                    ..Default::default() }));
                     corner += 1;
                 }
             }
@@ -120,7 +180,7 @@ pub fn evaluate_on_domain(
                         pos: *pos,
                         normal: Vec3::Z,
                         seed,
-                    })
+                    ..Default::default() })
                 })
                 .collect())
         }
@@ -136,7 +196,7 @@ pub fn evaluate_on_domain(
                         pos: *pos,
                         normal: Vec3::Z,
                         seed,
-                    }));
+                    ..Default::default() }));
                     idx += 1;
                 }
             }
@@ -157,7 +217,7 @@ pub fn evaluate_on_domain(
                     pos: centroid,
                     normal: Vec3::Z,
                     seed,
-                })
+                ..Default::default() })
             })
             .collect()),
         ("instance", AttributeDomain::Instance) => Ok(set
@@ -171,7 +231,7 @@ pub fn evaluate_on_domain(
                     pos: inst.translation,
                     normal: Vec3::Z,
                     seed,
-                })
+                ..Default::default() })
             })
             .collect()),
         (comp, dom) => Err(format!(
@@ -247,7 +307,7 @@ pub fn set_position_on_mesh(
             pos: mesh.verts[i],
             normal: normals[i],
             seed: 0,
-        };
+        ..Default::default() };
         let selected = selection_field.map(|f| f.eval(&ctx) > 0.5).unwrap_or(true);
         if selected {
             mesh.verts[i] = mesh.verts[i] + normals[i] * offset_field.eval(&ctx);
@@ -277,7 +337,7 @@ pub fn delete_geometry_faces(
             pos: centroid,
             normal,
             seed: 0,
-        };
+        ..Default::default() };
         let selected = selection_field.eval(&ctx) > 0.5;
         if selected != invert {
             continue; // selected (xor invert) faces are deleted
@@ -352,6 +412,29 @@ mod tests {
         assert!(after_max > before_max + 0.1, "before={before_max} after={after_max}");
         // Attributes survive position-only edits.
         assert!(set.mesh_attributes.get("px").is_some());
+    }
+
+    #[test]
+    fn input_fields_face_area_planar_edge_angle_id_material() {
+        let set = box_set();
+        let areas = evaluate_on_domain(&set, "mesh", AttributeDomain::Face, &FieldExpr::FaceArea, 0).unwrap();
+        assert_eq!(areas.len(), 6);
+        assert!(areas.iter().all(|a| (a - 4.0).abs() < 1e-6), "box faces area 4: {areas:?}");
+
+        let planar = evaluate_on_domain(&set, "mesh", AttributeDomain::Face, &FieldExpr::IsPlanar, 0).unwrap();
+        assert!(planar.iter().all(|v| *v == 1.0));
+
+        let mats = evaluate_on_domain(&set, "mesh", AttributeDomain::Face, &FieldExpr::MaterialIndex, 0).unwrap();
+        assert!(mats.iter().all(|v| *v == 0.0));
+
+        let angles = evaluate_on_domain(&set, "mesh", AttributeDomain::Edge, &FieldExpr::EdgeAngle, 0).unwrap();
+        assert_eq!(angles.len(), 12);
+        assert!(angles.iter().all(|a| (a - 90.0).abs() < 1e-3), "box dihedral 90deg: {angles:?}");
+
+        let ids = evaluate_on_domain(&set, "mesh", AttributeDomain::Point, &FieldExpr::Id, 0).unwrap();
+        assert_eq!(ids.len(), set.mesh.as_ref().unwrap().verts.len());
+        assert_eq!(ids[0], 0.0);
+        assert_eq!(ids[ids.len() - 1], (ids.len() - 1) as f64);
     }
 
     #[test]

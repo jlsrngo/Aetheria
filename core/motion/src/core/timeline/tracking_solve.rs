@@ -221,8 +221,8 @@ pub fn detect_corners(image: &GrayImage, cfg: &TrackingConfig) -> Vec<(f32, f32)
     };
     let mut scored: Vec<(f32, f32, f32)> = Vec::new(); // (response, x, y)
     let mut max_response = 0.0f32;
-    for y in (margin..h - margin) {
-        for x in (margin..w - margin) {
+    for y in margin..h - margin {
+        for x in margin..w - margin {
             let (mut sxx, mut syy, mut sxy) = (0.0f32, 0.0f32, 0.0f32);
             for dy in -1..=1 {
                 for dx in -1..=1 {
