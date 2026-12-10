@@ -6,6 +6,7 @@
 //! - Evaluates deterministically over a base rest mesh without losing topological lineage
 //!   or mutating the original base mesh.
 
+use crate::core::attributes::GeometryAttributes;
 use crate::core::boolean::{boolean_op, BoolOp};
 use crate::core::deform::{deform_curve, deform_lattice, deform_simple, solidify_mesh, symmetrize_mesh};
 use crate::core::math::Vec3;
@@ -262,8 +263,44 @@ pub enum ModifierKind {
         #[serde(default)]
         invert: bool,
     },
-    /// Subdivision levels (Blender Multires base approximation: Catmull-Clark levels without stored sculpt displacement).
-    Multires { levels: usize },
+    /// Catmull-Clark subdivision levels with optional stored displacement
+    /// layers from the evaluated container (parity G35). A layer whose
+    /// displacement count mismatches the subdivided mesh is a `[CHECK]` error.
+    Multires {
+        levels: usize,
+        #[serde(default = "default_one_f64")]
+        strength: f64,
+        #[serde(default = "default_enabled")]
+        apply_displacements: bool,
+    },
+    /// Moves vertices toward the closest point on a target surface snapshot
+    /// (supplied per evaluation by the caller) plus `offset` along the target
+    /// face normal, blended by `factor` (parity G35).
+    Surface {
+        target: Box<PolyMesh>,
+        #[serde(default)]
+        offset: f64,
+        #[serde(default = "default_one_f64")]
+        factor: f64,
+    },
+    /// Computes per-corner custom normals into the evaluated container
+    /// (mode: "radial" from `center`, "flatten" along `axis`, "face" = face
+    /// normal); positions unchanged (parity G35).
+    NormalEdit {
+        #[serde(default = "default_normal_edit_mode")]
+        mode: String,
+        #[serde(default)]
+        center: [f64; 3],
+        #[serde(default = "default_z_axis")]
+        axis: [f64; 3],
+    },
+}
+
+fn default_normal_edit_mode() -> String {
+    "radial".to_string()
+}
+fn default_z_axis() -> [f64; 3] {
+    [0.0, 0.0, 1.0]
 }
 
 fn default_bevel_segs() -> usize {
@@ -401,7 +438,18 @@ impl PartialEq for ModifierKind {
                 Mask { center: a, falloff_radius: b, invert: c },
                 Mask { center: d, falloff_radius: e, invert: f },
             ) => a == d && b == e && c == f,
-            (Multires { levels: a }, Multires { levels: b }) => a == b,
+            (
+                Multires { levels: a, strength: b, apply_displacements: c },
+                Multires { levels: d, strength: e, apply_displacements: f },
+            ) => a == d && b == e && c == f,
+            (
+                Surface { target: a, offset: b, factor: c },
+                Surface { target: d, offset: e, factor: f },
+            ) => b == e && c == f && a.verts.len() == d.verts.len() && a.faces.len() == d.faces.len(),
+            (
+                NormalEdit { mode: a, center: b, axis: c },
+                NormalEdit { mode: d, center: e, axis: f },
+            ) => a == d && b == e && c == f,
             _ => false,
         }
     }
@@ -425,6 +473,49 @@ pub struct ModifierEntry {
 
 fn default_enabled() -> bool {
     true
+}
+
+/// One stored multires displacement layer (parity G35): per-vertex
+/// displacements aligned to Catmull-Clark output at `level` (1..=3) computed
+/// from the stack base mesh, in deterministic subdivided vertex order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MultiresLayer {
+    pub level: usize,
+    pub displacements: Vec<Vec3>,
+}
+
+/// Evaluated mesh flowing through the modifier stack (parity G35): the mesh
+/// plus named attributes, per-corner custom normals, and multires
+/// displacement layers — the custom-data container evaluated-mesh pipelines
+/// carry through declarative modifier stacks. Topology-changing modifiers
+/// drop custom data that no longer validates (corner normals whose length
+/// no longer matches the corner count; multires layers when a
+/// non-Subsurf/Multires modifier changes the vertex count).
+#[derive(Debug, Clone, Default)]
+pub struct EvaluatedMesh {
+    pub mesh: PolyMesh,
+    pub attributes: GeometryAttributes,
+    pub corner_custom_normals: Option<Vec<Vec3>>,
+    pub multires_layers: Vec<MultiresLayer>,
+}
+
+impl EvaluatedMesh {
+    pub fn from_mesh(mesh: PolyMesh) -> Self {
+        Self {
+            mesh,
+            ..Default::default()
+        }
+    }
+
+    pub fn total_corners(&self) -> usize {
+        self.mesh.faces.iter().map(|f| f.verts.len()).sum()
+    }
+
+    /// Stores (replacing) the displacement layer for `level`.
+    pub fn set_multires_layer(&mut self, level: usize, displacements: Vec<Vec3>) {
+        self.multires_layers.retain(|l| l.level != level);
+        self.multires_layers.push(MultiresLayer { level, displacements });
+    }
 }
 
 fn axis_unit(axis: char) -> Result<Vec3, String> {
@@ -875,6 +966,139 @@ fn apply_shrinkwrap(mesh: &PolyMesh, target: &PolyMesh, offset: f64) -> PolyMesh
         }
     }
     out
+}
+
+/// Multires with stored displacement layers (parity G35): Catmull-Clark to
+/// `levels`, then add the matching layer's displacements × `strength`.
+/// A layer whose length mismatches the subdivided vertex count is a
+/// `[CHECK]` error (explicit failure for headless/LLM consumers, never silent).
+fn apply_multires(
+    mesh: &PolyMesh,
+    layers: &[MultiresLayer],
+    levels: usize,
+    strength: f64,
+    apply_displacements: bool,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let lvl = levels.clamp(1, 3);
+    let mut out = subsurf_catmull_clark_creased(mesh, lvl, None, op_id);
+    if apply_displacements {
+        if let Some(layer) = layers.iter().rev().find(|l| l.level == lvl) {
+            if layer.displacements.len() != out.verts.len() {
+                return Err(format!(
+                    "[CHECK] Multires displacement layer level {lvl} has {} displacements but subdivided mesh has {} verts",
+                    layer.displacements.len(),
+                    out.verts.len()
+                ));
+            }
+            let s = if strength.is_finite() { strength } else { 0.0 };
+            for (v, d) in out.verts.iter_mut().zip(layer.displacements.iter()) {
+                *v = *v + *d * s;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Surface follow with a per-evaluation target snapshot (parity G35):
+/// each vertex moves toward the closest point on the target surface plus
+/// `offset` along that face's normal, blended by `factor` in [0, 1].
+fn apply_surface(mesh: &PolyMesh, target: &PolyMesh, offset: f64, factor: f64) -> PolyMesh {
+    let f = if factor.is_finite() {
+        factor.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let mut out = mesh.clone();
+    if f <= 0.0 {
+        return out;
+    }
+    let off = if offset.is_finite() { offset } else { 0.0 };
+    for v in out.verts.iter_mut() {
+        let mut best: Option<(f64, Vec3, Vec3)> = None;
+        for face in &target.faces {
+            let m = face.verts.len();
+            if m < 3 {
+                continue;
+            }
+            let a0 = target.verts[face.verts[0]];
+            let n_raw = (target.verts[face.verts[1]] - a0).cross(target.verts[face.verts[2]] - a0);
+            let n = if n_raw.len() > 1e-15 {
+                n_raw.normalized()
+            } else {
+                Vec3::Z
+            };
+            for i in 1..m - 1 {
+                let a = target.verts[face.verts[0]];
+                let b = target.verts[face.verts[i]];
+                let c = target.verts[face.verts[i + 1]];
+                let cp = closest_point_on_triangle(*v, a, b, c);
+                let d = (*v - cp).len();
+                if best.is_none_or(|(bd, _, _)| d < bd) {
+                    best = Some((d, cp, n));
+                }
+            }
+        }
+        if let Some((_, cp, n)) = best {
+            let desired = cp + n * off;
+            *v = *v + (desired - *v) * f;
+        }
+    }
+    out
+}
+
+/// Per-corner edited normals for NormalEdit modes (parity G35). Unknown
+/// modes are a `[CHECK]` error; degenerate directions fall back to the
+/// face normal (radial) or +Z (flatten axis).
+fn normal_edit_corner_normals(
+    mesh: &PolyMesh,
+    mode: &str,
+    center: [f64; 3],
+    axis: [f64; 3],
+) -> Result<Vec<Vec3>, String> {
+    let mode_lc = mode.trim().to_ascii_lowercase();
+    if !matches!(mode_lc.as_str(), "radial" | "flatten" | "face") {
+        return Err(format!(
+            "[CHECK] NormalEdit unknown mode '{mode}' (expected radial, flatten, or face)"
+        ));
+    }
+    let axis_v = Vec3::new(axis[0], axis[1], axis[2]);
+    let flat_dir = if axis_v.len() > 1e-15 {
+        axis_v.normalized()
+    } else {
+        Vec3::Z
+    };
+    let center_v = Vec3::new(center[0], center[1], center[2]);
+    let mut out = Vec::with_capacity(mesh.faces.iter().map(|f| f.verts.len()).sum());
+    for face in &mesh.faces {
+        let face_normal = if face.verts.len() >= 3 {
+            let a = mesh.verts[face.verts[0]];
+            let n = (mesh.verts[face.verts[1]] - a).cross(mesh.verts[face.verts[2]] - a);
+            if n.len() > 1e-15 {
+                n.normalized()
+            } else {
+                Vec3::Z
+            }
+        } else {
+            Vec3::Z
+        };
+        for &vi in &face.verts {
+            let n = match mode_lc.as_str() {
+                "flatten" => flat_dir,
+                "face" => face_normal,
+                _ => {
+                    let d = mesh.verts[vi] - center_v;
+                    if d.len() > 1e-15 {
+                        d.normalized()
+                    } else {
+                        face_normal
+                    }
+                }
+            };
+            out.push(n);
+        }
+    }
+    Ok(out)
 }
 
 fn apply_wireframe(mesh: &PolyMesh, thickness: f64, offset: f64, op_id: u32) -> Result<PolyMesh, String> {
@@ -1337,12 +1561,34 @@ impl ModifierStack {
 
     /// Evaluates every enabled modifier sequentially without mutating `base`.
     pub fn evaluate(&self, base: &PolyMesh, base_op_id: u32) -> Result<PolyMesh, String> {
-        let mut cur = base.clone();
+        Ok(self
+            .evaluate_evaluated(EvaluatedMesh::from_mesh(base.clone()), base_op_id)?
+            .mesh)
+    }
+
+    /// Evaluates over an [`EvaluatedMesh`] (parity G35): attributes, corner
+    /// custom normals, and multires displacement layers flow through the
+    /// stack. After each step, custom data that no longer validates is
+    /// dropped: corner normals whose length mismatches the new corner count,
+    /// and multires layers when a non-Subsurf/Multires modifier changes the
+    /// vertex count.
+    pub fn evaluate_evaluated(
+        &self,
+        base: EvaluatedMesh,
+        base_op_id: u32,
+    ) -> Result<EvaluatedMesh, String> {
+        let EvaluatedMesh {
+            mesh: mut cur,
+            attributes,
+            mut corner_custom_normals,
+            mut multires_layers,
+        } = base;
         for (idx, entry) in self.modifiers.iter().enumerate() {
             if !entry.enabled {
                 continue;
             }
             let op_id = base_op_id.saturating_add((idx as u32) + 1);
+            let verts_before = cur.verts.len();
             cur = match &entry.kind {
                 ModifierKind::Mirror { axis } => mirror_mesh(&cur, axis.as_char(), true, op_id)?,
                 ModifierKind::Subsurf {
@@ -1517,12 +1763,47 @@ impl ModifierStack {
                     falloff_radius,
                     invert,
                 } => apply_mask(&cur, *center, *falloff_radius, *invert),
-                ModifierKind::Multires { levels } => {
-                    subsurf_catmull_clark_creased(&cur, (*levels).clamp(1, 3) as usize, None, op_id)
+                ModifierKind::Multires {
+                    levels,
+                    strength,
+                    apply_displacements,
+                } => apply_multires(
+                    &cur,
+                    &multires_layers,
+                    *levels,
+                    *strength,
+                    *apply_displacements,
+                    op_id,
+                )?,
+                ModifierKind::Surface { target, offset, factor } => {
+                    apply_surface(&cur, target, *offset, *factor)
+                }
+                ModifierKind::NormalEdit { mode, center, axis } => {
+                    corner_custom_normals =
+                        Some(normal_edit_corner_normals(&cur, mode, *center, *axis)?);
+                    cur.clone()
                 }
             };
+            if let Some(normals) = &corner_custom_normals {
+                let corners_now: usize = cur.faces.iter().map(|f| f.verts.len()).sum();
+                if normals.len() != corners_now {
+                    corner_custom_normals = None;
+                }
+            }
+            let preserves_layers = matches!(
+                entry.kind,
+                ModifierKind::Multires { .. } | ModifierKind::Subsurf { .. }
+            );
+            if !preserves_layers && cur.verts.len() != verts_before {
+                multires_layers.clear();
+            }
         }
-        Ok(cur)
+        Ok(EvaluatedMesh {
+            mesh: cur,
+            attributes,
+            corner_custom_normals,
+            multires_layers,
+        })
     }
 }
 
@@ -1867,8 +2148,139 @@ mod tests {
 
         // Multires subdivides.
         let mut mr_stack = ModifierStack::new();
-        mr_stack.push("mr", ModifierKind::Multires { levels: 1 });
+        mr_stack.push("mr", ModifierKind::Multires { levels: 1, strength: 1.0, apply_displacements: true });
         let subdivided = mr_stack.evaluate(&base, 10).unwrap();
         assert!(subdivided.verts.len() > base.verts.len());
+    }
+
+    #[test]
+    fn multires_layers_surface_and_normal_edit_work() {
+        let base = make_box(2.0, 2.0, 2.0, 1);
+
+        // Multires without layers = plain subdiv (legacy behavior preserved).
+        let plain_stack = {
+            let mut s = ModifierStack::new();
+            s.push("mr", ModifierKind::Multires { levels: 1, strength: 1.0, apply_displacements: true });
+            s
+        };
+        let plain = plain_stack.evaluate(&base, 10).unwrap();
+
+        // With a level-1 layer displacing +Z by 0.5 (strength 1), every
+        // subdivided vertex moves exactly +0.5 in Z vs plain subdiv.
+        let layer = vec![Vec3::new(0.0, 0.0, 0.5); plain.verts.len()];
+        let mut evaluated = EvaluatedMesh::from_mesh(base.clone());
+        evaluated.set_multires_layer(1, layer);
+        let displaced = plain_stack.evaluate_evaluated(evaluated, 10).unwrap();
+        assert_eq!(displaced.mesh.verts.len(), plain.verts.len());
+        for (a, b) in displaced.mesh.verts.iter().zip(plain.verts.iter()) {
+            assert!((a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() < 1e-9 && (a.z - b.z - 0.5).abs() < 1e-9, "layer delta: {a:?} vs {b:?}");
+        }
+        assert_eq!(displaced.multires_layers.len(), 1, "layer survives its own Multires step");
+
+        // Strength scales the displacement.
+        let half_stack = {
+            let mut s = ModifierStack::new();
+            s.push("mr", ModifierKind::Multires { levels: 1, strength: 0.5, apply_displacements: true });
+            s
+        };
+        let mut evaluated2 = EvaluatedMesh::from_mesh(base.clone());
+        evaluated2.set_multires_layer(1, vec![Vec3::new(0.0, 0.0, 0.5); plain.verts.len()]);
+        let halved = half_stack.evaluate_evaluated(evaluated2, 10).unwrap();
+        for (a, b) in halved.mesh.verts.iter().zip(plain.verts.iter()) {
+            assert!((a.z - b.z - 0.25).abs() < 1e-9, "half-strength delta: {a:?} vs {b:?}");
+        }
+
+        // Mismatched layer length is an explicit [CHECK] error.
+        let mut bad = EvaluatedMesh::from_mesh(base.clone());
+        bad.set_multires_layer(1, vec![Vec3::ZERO; 3]);
+        assert!(plain_stack
+            .evaluate_evaluated(bad, 10)
+            .unwrap_err()
+            .contains("[CHECK] Multires displacement layer"));
+
+        // apply_displacements=false ignores layers entirely.
+        let off_stack = {
+            let mut s = ModifierStack::new();
+            s.push("mr", ModifierKind::Multires { levels: 1, strength: 1.0, apply_displacements: false });
+            s
+        };
+        let mut evaluated3 = EvaluatedMesh::from_mesh(base.clone());
+        evaluated3.set_multires_layer(1, vec![Vec3::new(0.0, 0.0, 9.0); plain.verts.len()]);
+        let ignored = off_stack.evaluate_evaluated(evaluated3, 10).unwrap();
+        assert_eq!(ignored.mesh.verts, plain.verts);
+
+        // NormalEdit radial: corner normals point outward from center; positions unchanged.
+        let radial_stack = {
+            let mut s = ModifierStack::new();
+            s.push("ne", ModifierKind::NormalEdit { mode: "radial".into(), center: [0.0, 0.0, 0.0], axis: [0.0, 0.0, 1.0] });
+            s
+        };
+        let edited = radial_stack
+            .evaluate_evaluated(EvaluatedMesh::from_mesh(base.clone()), 10)
+            .unwrap();
+        assert_eq!(edited.mesh.verts, base.verts);
+        let total_corners = edited.total_corners();
+        let normals = edited.corner_custom_normals.expect("radial normals stored");
+        assert_eq!(normals.len(), total_corners);
+        let mut corner = 0usize;
+        for face in &base.faces {
+            for &vi in &face.verts {
+                let p = base.verts[vi];
+                let expected = p * (1.0 / p.len());
+                let got = normals[corner];
+                assert!((got - expected).len() < 1e-9, "corner {corner} radial normal {got:?} vs {expected:?}");
+                corner += 1;
+            }
+        }
+
+        // NormalEdit flatten: every corner normal equals the axis.
+        let flat_stack = {
+            let mut s = ModifierStack::new();
+            s.push("ne", ModifierKind::NormalEdit { mode: "flatten".into(), center: [0.0, 0.0, 0.0], axis: [0.0, 0.0, 1.0] });
+            s
+        };
+        let flattened = flat_stack
+            .evaluate_evaluated(EvaluatedMesh::from_mesh(base.clone()), 10)
+            .unwrap();
+        assert!(flattened
+            .corner_custom_normals
+            .unwrap()
+            .iter()
+            .all(|n| (*n - Vec3::Z).len() < 1e-12));
+
+        // NormalEdit unknown mode errors explicitly.
+        let bad_stack = {
+            let mut s = ModifierStack::new();
+            s.push("ne", ModifierKind::NormalEdit { mode: "bogus".into(), center: [0.0, 0.0, 0.0], axis: [0.0, 0.0, 1.0] });
+            s
+        };
+        assert!(bad_stack
+            .evaluate_evaluated(EvaluatedMesh::from_mesh(base.clone()), 10)
+            .unwrap_err()
+            .contains("[CHECK] NormalEdit"));
+
+        // Surface: base box (±1) onto target box (±2), factor 1 lands every
+        // vertex on the target surface; factor 0.5 lands halfway.
+        let target = make_box(4.0, 4.0, 4.0, 1);
+        let surface_stack = {
+            let mut s = ModifierStack::new();
+            s.push("surf", ModifierKind::Surface { target: Box::new(target.clone()), offset: 0.0, factor: 1.0 });
+            s
+        };
+        let surfaced = surface_stack.evaluate(&base, 10).unwrap();
+        for v in &surfaced.verts {
+            let m = v.x.abs().max(v.y.abs()).max(v.z.abs());
+            assert!((m - 2.0).abs() < 1e-6, "surfaced vertex on target box: {v:?}");
+        }
+        let half_stack2 = {
+            let mut s = ModifierStack::new();
+            s.push("surf", ModifierKind::Surface { target: Box::new(target), offset: 0.0, factor: 0.5 });
+            s
+        };
+        let halfway = half_stack2.evaluate(&base, 10).unwrap();
+        for (a, b) in halfway.verts.iter().zip(base.verts.iter()) {
+            let m = a.x.abs().max(a.y.abs()).max(a.z.abs());
+            assert!((m - 1.5).abs() < 1e-6, "halfway vertex {a:?} (base {b:?})");
+        }
     }
 }
