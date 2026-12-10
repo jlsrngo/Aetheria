@@ -1,0 +1,800 @@
+//! Geometry node evaluation: eval_mesh nodes (`geometry::nodes::eval_mesh`, parity G38 split).
+//! Extracted arm bodies from `GeometryNodeGraph::eval_node`; dispatch stays in `graph.rs`.
+
+use super::graph::GeometryNodeGraph;
+use super::*;
+use super::rotation_field::quat_to_euler_xyz;
+use super::graph::{append_mesh, transform_mesh};
+use crate::core::boolean::{boolean_op, BoolOp};
+use crate::core::deform::solidify_mesh;
+use crate::core::ops::subsurf_catmull_clark_creased;
+use crate::core::sweep::make_tapered_curve_sweep;
+use crate::core::Material;
+
+use crate::core::attributes::{AttributeStorage, GeometryAttributes, NamedAttribute};
+use crate::core::math::Vec3;
+use crate::core::PolyMesh;
+use smallvec::smallvec;
+use std::collections::{BTreeMap, BTreeSet};
+
+
+pub(super) fn eval_external_mesh(
+    _graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    _visiting: &mut BTreeSet<String>,
+    _cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::ExternalMesh { input_key } = kind else { unreachable!() };
+    Ok(    {
+                let m = external.get(input_key).ok_or_else(|| {
+                    format!("[CHECK] missing external mesh '{input_key}' for GeometryNodeGraph")
+                })?;
+                GeoValue::Mesh(m.clone())
+            })
+}
+
+pub(super) fn eval_transform(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::Transform { input,
+                translate,
+                rotate_deg,
+                scale, } = kind else { unreachable!() };
+    Ok(    {
+                let val = graph.eval_node(input, external, visiting, cache)?;
+                let mesh = GeometryNodeGraph::coerce_to_mesh(val)?;
+                GeoValue::Mesh(transform_mesh(
+                    &mesh,
+                    Vec3::new(translate[0], translate[1], translate[2]),
+                    *rotate_deg,
+                    Vec3::new(scale[0], scale[1], scale[2]),
+                ))
+            })
+}
+
+pub(super) fn eval_subdivide(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::Subdivide { input,
+                levels,
+                crease_sharp, } = kind else { unreachable!() };
+    Ok(    {
+                let mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(input, external, visiting, cache)?)?;
+                GeoValue::Mesh(subsurf_catmull_clark_creased(
+                    &mesh,
+                    (*levels).into(),
+                    (*crease_sharp).then_some(35.0),
+                    1,
+                ))
+            })
+}
+
+pub(super) fn eval_solidify(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::Solidify { input,
+                thickness,
+                open_top, } = kind else { unreachable!() };
+    Ok(    {
+                let mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(input, external, visiting, cache)?)?;
+                GeoValue::Mesh(solidify_mesh(&mesh, *thickness, 0.0, *open_top, 1)?)
+            })
+}
+
+pub(super) fn eval_curve_to_mesh(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::CurveToMesh { curve,
+                radius,
+                tip_scale,
+                radial_segs, } = kind else { unreachable!() };
+    Ok(    {
+                let pts = GeometryNodeGraph::curve_points_of(graph.eval_node(curve, external, visiting, cache)?)
+                    .map_err(|_| format!("[CHECK] CurveToMesh '{node_id}' expected Curve input"))?;
+                if pts.len() < 2 {
+                    return Err("[CHECK] CurveToMesh requires >= 2 control points".into());
+                }
+                let segs = (*radial_segs).clamp(4, 32);
+                let r = radius.max(1e-4);
+                let profile: Vec<(f64, f64)> = (0..segs)
+                    .map(|i| {
+                        let a = std::f64::consts::TAU * (i as f64) / (segs as f64);
+                        (r * a.cos(), r * a.sin())
+                    })
+                    .collect();
+                let scales = [(0.0, 1.0), (1.0, tip_scale.max(0.01))];
+                GeoValue::Mesh(make_tapered_curve_sweep(&profile, &pts, &scales, 0.0, false, 1)?)
+            })
+}
+
+pub(super) fn eval_boolean(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::Boolean { a, b, op } = kind else { unreachable!() };
+    Ok(    {
+                let ma = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(a, external, visiting, cache)?)?;
+                let mb = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(b, external, visiting, cache)?)?;
+                let kind = match op.trim().to_ascii_lowercase().as_str() {
+                    "difference" | "diff" | "sub" => BoolOp::Difference,
+                    "intersect" => BoolOp::Intersect,
+                    _ => BoolOp::Union,
+                };
+                GeoValue::Mesh(boolean_op(&ma, &mb, kind, Some(b), 1)?)
+            })
+}
+
+pub(super) fn eval_realize_instances(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::RealizeInstances { instances } = kind else { unreachable!() };
+    Ok(    {
+                let v = graph.eval_node(instances, external, visiting, cache)?;
+                GeoValue::Mesh(GeometryNodeGraph::coerce_to_mesh(v)?)
+            })
+}
+
+pub(super) fn eval_join_geometry(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::JoinGeometry { inputs } = kind else { unreachable!() };
+    Ok(    {
+                let mut combined = PolyMesh::new();
+                for (idx, inp) in inputs.iter().enumerate() {
+                    let v = graph.eval_node(inp, external, visiting, cache)?;
+                    let m = GeometryNodeGraph::coerce_to_mesh(v)?;
+                    append_mesh(&mut combined, &m, (idx as u32) + 1);
+                }
+                GeoValue::Mesh(combined)
+            })
+}
+
+pub(super) fn eval_set_material_color(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SetMaterialColor { input,
+                rgba,
+                metallic,
+                roughness, } = kind else { unreachable!() };
+    Ok(    {
+                let mut m = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(input, external, visiting, cache)?)?;
+                let mat = Material {
+                    name: format!("node_{node_id}"),
+                    color: *rgba,
+                    metallic: metallic.clamp(0.0, 1.0),
+                    roughness: roughness.clamp(0.04, 1.0),
+                    ..Default::default()
+                };
+                if m.materials.is_empty() {
+                    m.materials.push(mat);
+                } else {
+                    for slot in &mut m.materials {
+                        *slot = mat.clone();
+                    }
+                }
+                GeoValue::Mesh(m)
+            })
+}
+
+pub(super) fn eval_fill_curve(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::FillCurve { curve } = kind else { unreachable!() };
+    Ok(    {
+                let pts = GeometryNodeGraph::curve_points_of(graph.eval_node(curve, external, visiting, cache)?)
+                    .map_err(|_| format!("[CHECK] FillCurve '{node_id}' expected Curve input"))?;
+                if pts.len() < 3 {
+                    return Err("[CHECK] FillCurve needs at least 3 points".into());
+                }
+                let centroid = pts.iter().fold(Vec3::ZERO, |acc, p| acc + *p)
+                    * (1.0 / pts.len() as f64);
+                let mut mesh = PolyMesh::new();
+                mesh.verts = pts.clone();
+                mesh.verts.push(centroid);
+                let center_idx = mesh.verts.len() - 1;
+                for i in 0..pts.len() {
+                    let a = i;
+                    let b = (i + 1) % pts.len();
+                    mesh.faces.push(crate::core::mesh::Face {
+                        verts: smallvec![center_idx, a, b],
+                        lineage: crate::core::mesh::LineageId::default(),
+                        tags: Default::default(),
+                        op_id: 1,
+                        mat_id: 0,
+                        uvs: Vec::new(),
+                        colors: Vec::new(),
+                        surface: None,
+                    });
+                }
+                GeoValue::Mesh(mesh)
+            })
+}
+
+pub(super) fn eval_set_material(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SetMaterial { input,
+                material_index, } = kind else { unreachable!() };
+    Ok(    {
+                let (mut mesh, attributes) = match graph.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let idx = (*material_index).min(u16::MAX as usize) as u16;
+                for face in &mut mesh.faces {
+                    face.mat_id = idx;
+                }
+                if attributes.is_empty() {
+                    GeoValue::Mesh(mesh)
+                } else {
+                    GeoValue::Attributed { mesh, attributes }
+                }
+            })
+}
+
+pub(super) fn eval_set_shade_smooth(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SetShadeSmooth { input, smooth } = kind else { unreachable!() };
+    Ok(    {
+                let (mut mesh, attributes) = match graph.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                mesh.smooth_angle_deg = if *smooth { Some(180.0) } else { None };
+                if attributes.is_empty() {
+                    GeoValue::Mesh(mesh)
+                } else {
+                    GeoValue::Attributed { mesh, attributes }
+                }
+            })
+}
+
+pub(super) fn eval_extrude_mesh(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::ExtrudeMesh { input, offset } = kind else { unreachable!() };
+    Ok(    {
+                let mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(input, external, visiting, cache)?)?;
+                let off = Vec3::new(offset[0], offset[1], offset[2]);
+                // Boundary edges: exactly one adjacent face.
+                let mut edge_faces: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+                for (fi, face) in mesh.faces.iter().enumerate() {
+                    let m = face.verts.len();
+                    for i in 0..m {
+                        let a = face.verts[i];
+                        let b = face.verts[(i + 1) % m];
+                        let key = if a < b { (a, b) } else { (b, a) };
+                        edge_faces.entry(key).or_default().push(fi);
+                    }
+                }
+                let base_offset = mesh.verts.len();
+                let mut out = mesh.clone();
+                for v in &mesh.verts {
+                    out.verts.push(*v + off);
+                }
+                for ((a, b), faces_here) in &edge_faces {
+                    if faces_here.len() != 1 {
+                        continue;
+                    }
+                    let src_face = &mesh.faces[faces_here[0]];
+                    let mut wall = src_face.clone();
+                    wall.verts = smallvec![*a, *b, base_offset + b, base_offset + a];
+                    out.faces.push(wall);
+                }
+                GeoValue::Mesh(out)
+            })
+}
+
+pub(super) fn eval_mesh_to_curve(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::MeshToCurve { mesh } = kind else { unreachable!() };
+    Ok(    {
+                let m = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(mesh, external, visiting, cache)?)?;
+                // Boundary edges (single adjacent face) walked into the longest loop.
+                let mut edge_faces: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+                for (fi, face) in m.faces.iter().enumerate() {
+                    let n = face.verts.len();
+                    for i in 0..n {
+                        let a = face.verts[i];
+                        let b = face.verts[(i + 1) % n];
+                        let key = if a < b { (a, b) } else { (b, a) };
+                        edge_faces.entry(key).or_default().push(fi);
+                    }
+                }
+                let mut adjacency: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+                for ((a, b), faces_here) in &edge_faces {
+                    if faces_here.len() == 1 {
+                        adjacency.entry(*a).or_default().push(*b);
+                        adjacency.entry(*b).or_default().push(*a);
+                    }
+                }
+                if adjacency.is_empty() {
+                    return Err("[CHECK] MeshToCurve found no boundary edges (closed mesh?)".into());
+                }
+                for v in adjacency.values_mut() {
+                    v.sort_unstable();
+                }
+                let start = *adjacency.keys().next().unwrap();
+                let mut visited: BTreeSet<usize> = BTreeSet::new();
+                let mut curve_pts = Vec::new();
+                let mut current = start;
+                loop {
+                    curve_pts.push(m.verts[current]);
+                    visited.insert(current);
+                    let next = adjacency
+                        .get(&current)
+                        .and_then(|ns| ns.iter().copied().find(|n| !visited.contains(n)));
+                    match next {
+                        Some(n) if n != start => current = n,
+                        _ => break,
+                    }
+                }
+                GeoValue::Curve(curve_pts)
+            })
+}
+
+pub(super) fn eval_geometry_to_instance(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::GeometryToInstance { geometry } = kind else { unreachable!() };
+    Ok(    {
+                let mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(geometry, external, visiting, cache)?)?;
+                GeoValue::Instances(vec![GeoInstance {
+                    mesh,
+                    pos: Vec3::ZERO,
+                    normal: Vec3::Z,
+                    yaw_rad: 0.0,
+                    scale: Vec3::new(1.0, 1.0, 1.0),
+                }])
+            })
+}
+
+pub(super) fn eval_separate_vector(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SeparateVector { input,
+                domain,
+                vector_field,
+                dest_x,
+                dest_y,
+                dest_z, } = kind else { unreachable!() };
+    Ok(    {
+                let (mesh, mut attributes) =
+                    graph.eval_mesh_attributed(input, external, visiting, cache)?;
+                let dom = geometry_set_ops::parse_domain(domain)
+                    .map_err(|e| format!("[CHECK] SeparateVector '{node_id}': {e}"))?;
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_vector_on_domain(
+                    &set, "mesh", dom, vector_field, 0,
+                )
+                .map_err(|e| format!("[CHECK] SeparateVector '{node_id}': {e}"))?;
+                let xs: Vec<f64> = values.iter().map(|v| v.x).collect();
+                let ys: Vec<f64> = values.iter().map(|v| v.y).collect();
+                let zs: Vec<f64> = values.iter().map(|v| v.z).collect();
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_x.clone(), dom, AttributeStorage::Float(xs)),
+                )?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_y.clone(), dom, AttributeStorage::Float(ys)),
+                )?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_z.clone(), dom, AttributeStorage::Float(zs)),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_combine_vector(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::CombineVector { input,
+                dest_attribute,
+                domain,
+                x_field,
+                y_field,
+                z_field, } = kind else { unreachable!() };
+    Ok(    {
+                let (mesh, mut attributes) =
+                    graph.eval_mesh_attributed(input, external, visiting, cache)?;
+                let dom = geometry_set_ops::parse_domain(domain)
+                    .map_err(|e| format!("[CHECK] CombineVector '{node_id}': {e}"))?;
+                let combined = VectorFieldExpr::CombineXYZ {
+                    x: x_field.clone(),
+                    y: y_field.clone(),
+                    z: z_field.clone(),
+                };
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_vector_on_domain(
+                    &set, "mesh", dom, &combined, 0,
+                )
+                .map_err(|e| format!("[CHECK] CombineVector '{node_id}': {e}"))?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(
+                        dest_attribute.clone(),
+                        dom,
+                        AttributeStorage::Float3(values),
+                    ),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_separate_color(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SeparateColor { input,
+                domain,
+                color_field,
+                dest_r,
+                dest_g,
+                dest_b,
+                dest_a,
+                mode, } = kind else { unreachable!() };
+    Ok(    {
+                let mode_lc = mode.trim().to_ascii_lowercase();
+                if mode_lc != "rgb" {
+                    return Err(format!(
+                        "[CHECK] SeparateColor '{node_id}' mode '{mode_lc}' unsupported (only rgb in parity G32)"
+                    ));
+                }
+                let (mesh, mut attributes) =
+                    graph.eval_mesh_attributed(input, external, visiting, cache)?;
+                let dom = geometry_set_ops::parse_domain(domain)
+                    .map_err(|e| format!("[CHECK] SeparateColor '{node_id}': {e}"))?;
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_color_on_domain(
+                    &set, "mesh", dom, color_field, 0,
+                )
+                .map_err(|e| format!("[CHECK] SeparateColor '{node_id}': {e}"))?;
+                let rs: Vec<f64> = values.iter().map(|c| c[0]).collect();
+                let gs: Vec<f64> = values.iter().map(|c| c[1]).collect();
+                let bs: Vec<f64> = values.iter().map(|c| c[2]).collect();
+                let als: Vec<f64> = values.iter().map(|c| c[3]).collect();
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_r.clone(), dom, AttributeStorage::Float(rs)),
+                )?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_g.clone(), dom, AttributeStorage::Float(gs)),
+                )?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_b.clone(), dom, AttributeStorage::Float(bs)),
+                )?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_a.clone(), dom, AttributeStorage::Float(als)),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_combine_color(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::CombineColor { input,
+                dest_attribute,
+                domain,
+                red_field,
+                green_field,
+                blue_field,
+                alpha_field, } = kind else { unreachable!() };
+    Ok(    {
+                let (mesh, mut attributes) =
+                    graph.eval_mesh_attributed(input, external, visiting, cache)?;
+                let dom = geometry_set_ops::parse_domain(domain)
+                    .map_err(|e| format!("[CHECK] CombineColor '{node_id}': {e}"))?;
+                let combined = ColorFieldExpr::CombineColor {
+                    r: red_field.clone(),
+                    g: green_field.clone(),
+                    b: blue_field.clone(),
+                    a: alpha_field
+                        .clone()
+                        .unwrap_or_else(|| Box::new(FieldExpr::Const { value: 1.0 })),
+                };
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_color_on_domain(
+                    &set, "mesh", dom, &combined, 0,
+                )
+                .map_err(|e| format!("[CHECK] CombineColor '{node_id}': {e}"))?;
+                let colors: Vec<[f32; 4]> = values
+                    .iter()
+                    .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32])
+                    .collect();
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(
+                        dest_attribute.clone(),
+                        dom,
+                        AttributeStorage::Color(colors),
+                    ),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_separate_rotation(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SeparateRotation { input,
+                domain,
+                rotation_field,
+                dest_x,
+                dest_y,
+                dest_z, } = kind else { unreachable!() };
+    Ok(    {
+                let (mesh, mut attributes) =
+                    graph.eval_mesh_attributed(input, external, visiting, cache)?;
+                let dom = geometry_set_ops::parse_domain(domain)
+                    .map_err(|e| format!("[CHECK] SeparateRotation '{node_id}': {e}"))?;
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_rotation_on_domain(
+                    &set, "mesh", dom, rotation_field, 0,
+                )
+                .map_err(|e| format!("[CHECK] SeparateRotation '{node_id}': {e}"))?;
+                let eulers: Vec<Vec3> = values.iter().map(|q| quat_to_euler_xyz(*q)).collect();
+                let xs: Vec<f64> = eulers.iter().map(|v| v.x).collect();
+                let ys: Vec<f64> = eulers.iter().map(|v| v.y).collect();
+                let zs: Vec<f64> = eulers.iter().map(|v| v.z).collect();
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_x.clone(), dom, AttributeStorage::Float(xs)),
+                )?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_y.clone(), dom, AttributeStorage::Float(ys)),
+                )?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_z.clone(), dom, AttributeStorage::Float(zs)),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_combine_rotation(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::CombineRotation { input,
+                dest_attribute,
+                domain,
+                x_field,
+                y_field,
+                z_field, } = kind else { unreachable!() };
+    Ok(    {
+                let (mesh, mut attributes) =
+                    graph.eval_mesh_attributed(input, external, visiting, cache)?;
+                let dom = geometry_set_ops::parse_domain(domain)
+                    .map_err(|e| format!("[CHECK] CombineRotation '{node_id}': {e}"))?;
+                let combined = RotationFieldExpr::EulerToRotation {
+                    euler: Box::new(VectorFieldExpr::CombineXYZ {
+                        x: x_field.clone(),
+                        y: y_field.clone(),
+                        z: z_field.clone(),
+                    }),
+                };
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_rotation_on_domain(
+                    &set, "mesh", dom, &combined, 0,
+                )
+                .map_err(|e| format!("[CHECK] CombineRotation '{node_id}': {e}"))?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(
+                        dest_attribute.clone(),
+                        dom,
+                        AttributeStorage::Quaternion(values),
+                    ),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_separate_scale(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SeparateScale { input,
+                domain,
+                vector_field,
+                dest_x,
+                dest_y,
+                dest_z, } = kind else { unreachable!() };
+    Ok(    {
+                let (mesh, mut attributes) =
+                    graph.eval_mesh_attributed(input, external, visiting, cache)?;
+                let dom = geometry_set_ops::parse_domain(domain)
+                    .map_err(|e| format!("[CHECK] SeparateVector '{node_id}': {e}"))?;
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_vector_on_domain(
+                    &set, "mesh", dom, vector_field, 0,
+                )
+                .map_err(|e| format!("[CHECK] SeparateVector '{node_id}': {e}"))?;
+                let xs: Vec<f64> = values.iter().map(|v| v.x).collect();
+                let ys: Vec<f64> = values.iter().map(|v| v.y).collect();
+                let zs: Vec<f64> = values.iter().map(|v| v.z).collect();
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_x.clone(), dom, AttributeStorage::Float(xs)),
+                )?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_y.clone(), dom, AttributeStorage::Float(ys)),
+                )?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_z.clone(), dom, AttributeStorage::Float(zs)),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_combine_scale(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::CombineScale { input,
+                dest_attribute,
+                domain,
+                x_field,
+                y_field,
+                z_field, } = kind else { unreachable!() };
+    Ok(    {
+                let (mesh, mut attributes) =
+                    graph.eval_mesh_attributed(input, external, visiting, cache)?;
+                let dom = geometry_set_ops::parse_domain(domain)
+                    .map_err(|e| format!("[CHECK] CombineVector '{node_id}': {e}"))?;
+                let combined = VectorFieldExpr::CombineXYZ {
+                    x: x_field.clone(),
+                    y: y_field.clone(),
+                    z: z_field.clone(),
+                };
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_vector_on_domain(
+                    &set, "mesh", dom, &combined, 0,
+                )
+                .map_err(|e| format!("[CHECK] CombineVector '{node_id}': {e}"))?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(
+                        dest_attribute.clone(),
+                        dom,
+                        AttributeStorage::Float3(values),
+                    ),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            })
+}

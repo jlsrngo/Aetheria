@@ -1,0 +1,901 @@
+//! Geometry node evaluation: eval_attribute nodes (`geometry::nodes::eval_attribute`, parity G38 split).
+//! Extracted arm bodies from `GeometryNodeGraph::eval_node`; dispatch stays in `graph.rs`.
+
+use super::graph::{reduce_field_over_mesh, FieldReduction, GeometryNodeGraph};
+use super::*;
+use crate::core::attributes::{AttributeDomain, AttributeStorage, GeometryAttributes, NamedAttribute};
+use crate::core::math::Vec3;
+use crate::core::PolyMesh;
+use std::collections::{BTreeMap, BTreeSet};
+
+
+pub(super) fn eval_set_position(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SetPosition { input,
+                offset_field,
+                selection_field, } = kind else { unreachable!() };
+    Ok(    {
+                let (mut mesh, attributes) = match graph.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let normals = vertex_normals(&mesh);
+                let islands = compute_island_ids(&mesh);
+                let neighbors = compute_neighbor_info(&mesh);
+                let topology = std::sync::Arc::new(MeshTopology::from_mesh(&mesh));
+                let count = mesh.verts.len();
+                for i in 0..count {
+                    let ctx = FieldContext {
+                        index: i,
+                        count,
+                        pos: mesh.verts[i],
+                        normal: normals[i],
+                        seed: 0,
+                        id: i as i64,
+                        island_id: islands[i] as i64,
+                        neighbor_count: neighbors.vert_counts[i] as f64,
+                        is_boundary: neighbors.vert_boundary[i],
+                        topology: Some(topology.clone()),
+                    ..Default::default() };
+                    let selected = selection_field
+                        .as_ref()
+                        .map(|f| f.eval(&ctx) > 0.5)
+                        .unwrap_or(true);
+                    if selected {
+                        mesh.verts[i] = mesh.verts[i] + normals[i] * offset_field.eval(&ctx);
+                    }
+                }
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_delete_geometry(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::DeleteGeometry { input,
+                selection_field,
+                invert, } = kind else { unreachable!() };
+    Ok(    {
+                let mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(input, external, visiting, cache)?)?;
+                let mut kept_faces: Vec<crate::core::mesh::Face> = Vec::new();
+                let mut remap: BTreeMap<usize, usize> = BTreeMap::new();
+                let mut verts: Vec<Vec3> = Vec::new();
+                let topology = std::sync::Arc::new(MeshTopology::from_mesh(&mesh));
+                for (fi, face) in mesh.faces.iter().enumerate() {
+                    let (centroid, normal) = face_centroid_normal(&mesh, fi);
+                    let ctx = FieldContext {
+                        index: fi,
+                        count: mesh.faces.len(),
+                        pos: centroid,
+                        normal,
+                        seed: 0,
+                        face_area: geometry_set_ops::face_area_of(&mesh, fi),
+                        is_planar: geometry_set_ops::face_is_planar(&mesh, fi, centroid, normal),
+                        material_index: face.mat_id as i64,
+                        id: fi as i64,
+                        topology: Some(topology.clone()),
+                    ..Default::default() };
+                    let selected = selection_field.eval(&ctx) > 0.5;
+                    if selected == *invert {
+                        let mut new_face = face.clone();
+                        new_face.verts = face
+                            .verts
+                            .iter()
+                            .map(|&vi| {
+                                let next = verts.len();
+                                *remap.entry(vi).or_insert_with(|| {
+                                    verts.push(mesh.verts[vi]);
+                                    next
+                                })
+                            })
+                            .collect();
+                        kept_faces.push(new_face);
+                    }
+                }
+                let mut out = PolyMesh::new();
+                out.verts = verts;
+                out.faces = kept_faces;
+                out.materials = mesh.materials.clone();
+                GeoValue::Mesh(out)
+            })
+}
+
+pub(super) fn eval_store_named_attribute(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::StoreNamedAttribute { input,
+                name,
+                domain,
+                value_field, } = kind else { unreachable!() };
+    Ok(    {
+                let (mesh, mut attributes) = match graph.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let dom = match domain.trim().to_ascii_lowercase().as_str() {
+                    "point" => AttributeDomain::Point,
+                    "face" => AttributeDomain::Face,
+                    "edge" => AttributeDomain::Edge,
+                    "corner" | "facecorner" | "face_corner" => AttributeDomain::FaceCorner,
+                    other => {
+                        return Err(format!(
+                            "[CHECK] StoreNamedAttribute '{node_id}' unsupported domain '{other}'"
+                        ))
+                    }
+                };
+                let topology = std::sync::Arc::new(MeshTopology::from_mesh(&mesh));
+                let values: Vec<f64> = match dom {
+                    AttributeDomain::Point => {
+                        let normals = vertex_normals(&mesh);
+                        let islands = compute_island_ids(&mesh);
+                let neighbors = compute_neighbor_info(&mesh);
+                        mesh.verts
+                            .iter()
+                            .enumerate()
+                            .map(|(i, pos)| {
+                                value_field.eval(&FieldContext {
+                                    index: i,
+                                    count: mesh.verts.len(),
+                                    pos: *pos,
+                                    normal: normals[i],
+                                    seed: 0,
+                                    id: i as i64,
+                                    island_id: islands[i] as i64,
+                        neighbor_count: neighbors.vert_counts[i] as f64,
+                        is_boundary: neighbors.vert_boundary[i],
+                                    topology: Some(topology.clone()),
+                                ..Default::default() })
+                            })
+                            .collect()
+                    }
+                    AttributeDomain::Face => (0..mesh.faces.len())
+                        .map(|fi| {
+                            let (centroid, normal) = face_centroid_normal(&mesh, fi);
+                            value_field.eval(&FieldContext {
+                                index: fi,
+                                count: mesh.faces.len(),
+                                pos: centroid,
+                                normal,
+                                seed: 0,
+                                face_area: geometry_set_ops::face_area_of(&mesh, fi),
+                                is_planar: geometry_set_ops::face_is_planar(&mesh, fi, centroid, normal),
+                                material_index: mesh.faces[fi].mat_id as i64,
+                                id: fi as i64,
+                                topology: Some(topology.clone()),
+                            ..Default::default() })
+                        })
+                        .collect(),
+                    AttributeDomain::Edge => {
+                        let normals = vertex_normals(&mesh);
+                        crate::core::attributes::mesh_edge_list(&mesh)
+                            .iter()
+                            .enumerate()
+                            .map(|(ei, &(a, b))| {
+                                value_field.eval(&FieldContext {
+                                    index: ei,
+                                    count: crate::core::attributes::mesh_edge_list(&mesh).len(),
+                                    pos: (mesh.verts[a] + mesh.verts[b]) * 0.5,
+                                    normal: (normals[a] + normals[b]) * 0.5,
+                                    seed: 0,
+                                    id: ei as i64,
+                                    topology: Some(topology.clone()),
+                                ..Default::default() })
+                            })
+                            .collect()
+                    }
+                    AttributeDomain::FaceCorner => {
+                        let normals = vertex_normals(&mesh);
+                        let total: usize = mesh.faces.iter().map(|f| f.verts.len()).sum();
+                        let mut corner_values = Vec::with_capacity(total);
+                        let mut corner = 0usize;
+                        for (fi, face) in mesh.faces.iter().enumerate() {
+                            let (centroid, normal) = face_centroid_normal(&mesh, fi);
+                            let area = geometry_set_ops::face_area_of(&mesh, fi);
+                            let planar =
+                                geometry_set_ops::face_is_planar(&mesh, fi, centroid, normal);
+                            for (ci, &vi) in face.verts.iter().enumerate() {
+                                let uv_c = face.uvs.get(ci).copied().unwrap_or([0.0, 0.0]);
+                                corner_values.push(value_field.eval(&FieldContext {
+                                    index: corner,
+                                    count: total,
+                                    pos: mesh.verts[vi],
+                                    normal: normals[vi],
+                                    seed: 0,
+                                    face_area: area,
+                                    is_planar: planar,
+                                    material_index: face.mat_id as i64,
+                                    id: corner as i64,
+                                    uv: [uv_c[0] as f64, uv_c[1] as f64],
+                                    corner_index: corner as i64,
+                                    topology: Some(topology.clone()),
+                                ..Default::default() }));
+                                corner += 1;
+                            }
+                        }
+                        corner_values
+                    }
+                    _ => unreachable!(),
+                };
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(name.clone(), dom, AttributeStorage::Float(values)),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_set_id(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SetId { input, id_field } = kind else { unreachable!() };
+    Ok(    {
+                let (mesh, mut attributes) = match graph.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let normals = vertex_normals(&mesh);
+                let islands = compute_island_ids(&mesh);
+                let neighbors = compute_neighbor_info(&mesh);
+                let topology = std::sync::Arc::new(MeshTopology::from_mesh(&mesh));
+                let values: Vec<f64> = mesh
+                    .verts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, pos)| {
+                        id_field.eval(&FieldContext {
+                            index: i,
+                            count: mesh.verts.len(),
+                            pos: *pos,
+                            normal: normals[i],
+                            seed: 0,
+                            id: i as i64,
+                            island_id: islands[i] as i64,
+                        neighbor_count: neighbors.vert_counts[i] as f64,
+                        is_boundary: neighbors.vert_boundary[i],
+                            topology: Some(topology.clone()),
+                        ..Default::default() })
+                    })
+                    .collect();
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new("id", AttributeDomain::Point, AttributeStorage::Float(values)),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_delete_points(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::DeletePoints { input,
+                selection_field,
+                invert, } = kind else { unreachable!() };
+    Ok(    {
+                let mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(input, external, visiting, cache)?)?;
+                let normals = vertex_normals(&mesh);
+                let islands = compute_island_ids(&mesh);
+                let neighbors = compute_neighbor_info(&mesh);
+                let topology = std::sync::Arc::new(MeshTopology::from_mesh(&mesh));
+                let mut remap: BTreeMap<usize, usize> = BTreeMap::new();
+                let mut verts: Vec<Vec3> = Vec::new();
+                for (i, pos) in mesh.verts.iter().enumerate() {
+                    let ctx = FieldContext {
+                        index: i,
+                        count: mesh.verts.len(),
+                        pos: *pos,
+                        normal: normals[i],
+                        seed: 0,
+                        id: i as i64,
+                        island_id: islands[i] as i64,
+                        neighbor_count: neighbors.vert_counts[i] as f64,
+                        is_boundary: neighbors.vert_boundary[i],
+                        topology: Some(topology.clone()),
+                    ..Default::default() };
+                    let selected = selection_field.eval(&ctx) > 0.5;
+                    if selected == *invert {
+                        remap.insert(i, verts.len());
+                        verts.push(*pos);
+                    }
+                }
+                let mut out = PolyMesh::new();
+                out.materials = mesh.materials.clone();
+                out.verts = verts;
+                for face in &mesh.faces {
+                    if face.verts.iter().all(|vi| remap.contains_key(vi)) {
+                        let mut nf = face.clone();
+                        nf.verts = face.verts.iter().map(|vi| remap[vi]).collect();
+                        out.faces.push(nf);
+                    }
+                }
+                GeoValue::Mesh(out)
+            })
+}
+
+pub(super) fn eval_rename_attribute(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::RenameAttribute { input,
+                old_name,
+                new_name, } = kind else { unreachable!() };
+    Ok(    {
+                let (mesh, mut attributes) = match graph.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let Some(mut attr) = attributes.remove(old_name) else {
+                    return Err(format!("[CHECK] RenameAttribute '{node_id}': attribute '{old_name}' not found"));
+                };
+                attr.name = new_name.clone();
+                attributes.set(&mesh, 0, attr)?;
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_remove_attribute(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::RemoveAttribute { input, name } = kind else { unreachable!() };
+    Ok(    {
+                let (mesh, mut attributes) = match graph.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                attributes.remove(name);
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_blur_attribute(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::BlurAttribute { input,
+                name,
+                iterations, } = kind else { unreachable!() };
+    Ok(    {
+                let (mesh, mut attributes) = match graph.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let Some(attr) = attributes.get(name).cloned() else {
+                    return Err(format!("[CHECK] BlurAttribute '{node_id}': attribute '{name}' not found"));
+                };
+                if attr.domain != AttributeDomain::Point {
+                    return Err(format!("[CHECK] BlurAttribute '{node_id}' only supports Point domain (got {:?})", attr.domain));
+                }
+                let AttributeStorage::Float(mut values) = attr.storage.clone() else {
+                    return Err("[CHECK] BlurAttribute requires Float storage".into());
+                };
+                // Neighbor adjacency from faces.
+                let mut neighbors: Vec<std::collections::BTreeSet<usize>> =
+                    vec![std::collections::BTreeSet::new(); mesh.verts.len()];
+                for face in &mesh.faces {
+                    let m = face.verts.len();
+                    for i in 0..m {
+                        let a = face.verts[i];
+                        let b = face.verts[(i + 1) % m];
+                        if a != b {
+                            neighbors[a].insert(b);
+                            neighbors[b].insert(a);
+                        }
+                    }
+                }
+                for _ in 0..(*iterations).clamp(1, 64) {
+                    let prev = values.clone();
+                    for (i, ns) in neighbors.iter().enumerate() {
+                        if ns.is_empty() {
+                            continue;
+                        }
+                        let avg: f64 = ns.iter().map(|&ni| prev[ni]).sum::<f64>() / ns.len() as f64;
+                        values[i] = (prev[i] + avg) * 0.5;
+                    }
+                }
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(name.clone(), AttributeDomain::Point, AttributeStorage::Float(values)),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_evaluate_on_domain(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::EvaluateOnDomain { input,
+                attribute,
+                domain, } = kind else { unreachable!() };
+    Ok(    {
+                let (mesh, mut attributes) = match graph.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let target = match domain.trim().to_ascii_lowercase().as_str() {
+                    "point" => AttributeDomain::Point,
+                    "face" => AttributeDomain::Face,
+                    "edge" => AttributeDomain::Edge,
+                    "corner" | "facecorner" | "face_corner" => AttributeDomain::FaceCorner,
+                    other => {
+                        return Err(format!(
+                            "[CHECK] EvaluateOnDomain '{node_id}' unsupported domain '{other}'"
+                        ))
+                    }
+                };
+                let converted = attributes.interpolate_domain(&mesh, attribute, target)?;
+                attributes.set(&mesh, 0, converted)?;
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_transfer_attribute_node(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::TransferAttributeNode { input,
+                source,
+                attribute, } = kind else { unreachable!() };
+    Ok(    {
+                let (mesh, mut attributes) = match graph.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let (src_mesh, src_attrs) = match graph.eval_node(source, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let copied = src_attrs
+                    .get(attribute)
+                    .cloned()
+                    .ok_or_else(|| format!("[CHECK] TransferAttribute '{node_id}': source has no '{attribute}'"))?;
+                copied.validate_on_mesh(&mesh, 0).map_err(|e| {
+                    format!("[CHECK] TransferAttribute '{node_id}': {e} (source mesh assumed same topology; source verts={})", src_mesh.verts.len())
+                })?;
+                attributes.set(&mesh, 0, copied)?;
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_sample_index_attribute(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SampleIndexAttribute { input,
+                source_attribute,
+                dest_attribute,
+                index_field, } = kind else { unreachable!() };
+    Ok(    {
+                let (mesh, mut attributes) = match graph.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let source_values: Vec<f64> = {
+                    let attr = attributes
+                        .get(source_attribute)
+                        .ok_or_else(|| format!("[CHECK] SampleIndex '{node_id}': no attribute '{source_attribute}'"))?;
+                    match &attr.storage {
+                        AttributeStorage::Float(v) => v.clone(),
+                        AttributeStorage::Single(inner) => match &**inner {
+                            AttributeStorage::Float(v) => {
+                                vec![v.first().copied().unwrap_or(0.0); mesh.verts.len()]
+                            }
+                            _ => {
+                                return Err(format!(
+                                    "[CHECK] SampleIndex '{node_id}': source attribute must be Float or Single(Float)"
+                                ))
+                            }
+                        },
+                        _ => {
+                            return Err(format!(
+                                "[CHECK] SampleIndex '{node_id}': source attribute must be Float storage"
+                            ))
+                        }
+                    }
+                };
+                if source_values.is_empty() {
+                    return Err(format!(
+                        "[CHECK] SampleIndex '{node_id}': source attribute '{source_attribute}' is empty"
+                    ));
+                }
+                let normals = vertex_normals(&mesh);
+                let islands = compute_island_ids(&mesh);
+                let neighbors = compute_neighbor_info(&mesh);
+                let topology = std::sync::Arc::new(MeshTopology::from_mesh(&mesh));
+                let dest_values: Vec<f64> = mesh
+                    .verts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, pos)| {
+                        let ctx = FieldContext {
+                            index: i,
+                            count: mesh.verts.len(),
+                            pos: *pos,
+                            normal: normals[i],
+                            seed: 0,
+                            id: i as i64,
+                            island_id: islands[i] as i64,
+                            neighbor_count: neighbors.vert_counts[i] as f64,
+                            is_boundary: neighbors.vert_boundary[i],
+                            topology: Some(topology.clone()),
+                            ..Default::default()
+                        };
+                        let idx = index_field.eval(&ctx).round() as i64;
+                        let clamped = idx.clamp(0, source_values.len().saturating_sub(1) as i64) as usize;
+                        source_values[clamped]
+                    })
+                    .collect();
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(
+                        dest_attribute.clone(),
+                        AttributeDomain::Point,
+                        AttributeStorage::Float(dest_values),
+                    ),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_evaluate_at_index(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::EvaluateAtIndex { input,
+                dest_attribute,
+                domain,
+                index_field,
+                value_field,
+                clamp, } = kind else { unreachable!() };
+    Ok(    {
+                let (mesh, mut attributes) = match graph.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let dom = geometry_set_ops::parse_domain(domain).map_err(|e| {
+                    format!("[CHECK] EvaluateAtIndex '{node_id}': {e}")
+                })?;
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_at_index(
+                    &set,
+                    dom,
+                    index_field,
+                    value_field,
+                    *clamp,
+                )
+                .map_err(|e| format!("[CHECK] EvaluateAtIndex '{node_id}': {e}"))?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(
+                        dest_attribute.clone(),
+                        dom,
+                        AttributeStorage::Float(values),
+                    ),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_sample_index(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SampleIndex { input,
+                geometry,
+                dest_attribute,
+                domain,
+                index_field,
+                value_field,
+                clamp, } = kind else { unreachable!() };
+    Ok(    {
+                let (mesh, mut attributes) = match graph.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let (src_mesh, _) = match graph.eval_node(geometry, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let dom = geometry_set_ops::parse_domain(domain).map_err(|e| {
+                    format!("[CHECK] SampleIndex '{node_id}': {e}")
+                })?;
+                let dst_set =
+                    crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let src_set =
+                    crate::core::model::geometry_set::GeometrySet::with_mesh(src_mesh);
+                let values = geometry_set_ops::sample_index(
+                    &dst_set,
+                    &src_set,
+                    dom,
+                    index_field,
+                    value_field,
+                    *clamp,
+                )
+                .map_err(|e| format!("[CHECK] SampleIndex '{node_id}': {e}"))?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(
+                        dest_attribute.clone(),
+                        dom,
+                        AttributeStorage::Float(values),
+                    ),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_store_vector_attribute(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::StoreVectorAttribute { input,
+                name,
+                domain,
+                value_field, } = kind else { unreachable!() };
+    Ok(    {
+                let (mesh, mut attributes) =
+                    graph.eval_mesh_attributed(input, external, visiting, cache)?;
+                let dom = geometry_set_ops::parse_domain(domain)
+                    .map_err(|e| format!("[CHECK] StoreVectorAttribute '{node_id}': {e}"))?;
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_vector_on_domain(
+                    &set, "mesh", dom, value_field, 0,
+                )
+                .map_err(|e| format!("[CHECK] StoreVectorAttribute '{node_id}': {e}"))?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(name.clone(), dom, AttributeStorage::Float3(values)),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_store_color_attribute(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::StoreColorAttribute { input,
+                name,
+                domain,
+                value_field, } = kind else { unreachable!() };
+    Ok(    {
+                let (mesh, mut attributes) =
+                    graph.eval_mesh_attributed(input, external, visiting, cache)?;
+                let dom = geometry_set_ops::parse_domain(domain)
+                    .map_err(|e| format!("[CHECK] StoreColorAttribute '{node_id}': {e}"))?;
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_color_on_domain(
+                    &set, "mesh", dom, value_field, 0,
+                )
+                .map_err(|e| format!("[CHECK] StoreColorAttribute '{node_id}': {e}"))?;
+                let colors: Vec<[f32; 4]> = values
+                    .iter()
+                    .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32])
+                    .collect();
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(name.clone(), dom, AttributeStorage::Color(colors)),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_store_rotation_attribute(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::StoreRotationAttribute { input,
+                name,
+                domain,
+                value_field, } = kind else { unreachable!() };
+    Ok(    {
+                let (mesh, mut attributes) =
+                    graph.eval_mesh_attributed(input, external, visiting, cache)?;
+                let dom = geometry_set_ops::parse_domain(domain)
+                    .map_err(|e| format!("[CHECK] StoreRotationAttribute '{node_id}': {e}"))?;
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_rotation_on_domain(
+                    &set, "mesh", dom, value_field, 0,
+                )
+                .map_err(|e| format!("[CHECK] StoreRotationAttribute '{node_id}': {e}"))?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(name.clone(), dom, AttributeStorage::Quaternion(values)),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_set_position_vector(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SetPositionVector { input,
+                offset_field,
+                selection_field, } = kind else { unreachable!() };
+    Ok(    {
+                let (mut mesh, attributes) =
+                    graph.eval_mesh_attributed(input, external, visiting, cache)?;
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let offsets = geometry_set_ops::evaluate_vector_on_domain(
+                    &set,
+                    "mesh",
+                    AttributeDomain::Point,
+                    offset_field,
+                    0,
+                )
+                .map_err(|e| format!("[CHECK] SetPositionVector '{node_id}': {e}"))?;
+                let selections: Option<Vec<f64>> = match selection_field {
+                    Some(sel) => Some(
+                        geometry_set_ops::evaluate_on_domain(
+                            &set,
+                            "mesh",
+                            AttributeDomain::Point,
+                            sel,
+                            0,
+                        )
+                        .map_err(|e| format!("[CHECK] SetPositionVector '{node_id}': {e}"))?,
+                    ),
+                    None => None,
+                };
+                for (i, off) in offsets.iter().enumerate() {
+                    let selected = selections
+                        .as_ref()
+                        .map(|s| s.get(i).copied().unwrap_or(0.0) > 0.5)
+                        .unwrap_or(true);
+                    if selected && i < mesh.verts.len() {
+                        mesh.verts[i] = mesh.verts[i] + *off;
+                    }
+                }
+                GeoValue::Attributed { mesh, attributes }
+            })
+}
+
+pub(super) fn eval_field_average(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::FieldAverage { input, field } = kind else { unreachable!() };
+    Ok(    {
+                GeoValue::Float(reduce_field_over_mesh(
+                    graph,
+                    input,
+                    field,
+                    external,
+                    visiting,
+                    cache,
+                    FieldReduction::Average,
+                )?)
+            })
+}
+
+pub(super) fn eval_field_min(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::FieldMin { input, field } = kind else { unreachable!() };
+    Ok(    {
+                GeoValue::Float(reduce_field_over_mesh(
+                    graph,
+                    input,
+                    field,
+                    external,
+                    visiting,
+                    cache,
+                    FieldReduction::Min,
+                )?)
+            })
+}
+
+pub(super) fn eval_field_max(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::FieldMax { input, field } = kind else { unreachable!() };
+    Ok(    {
+                GeoValue::Float(reduce_field_over_mesh(
+                    graph,
+                    input,
+                    field,
+                    external,
+                    visiting,
+                    cache,
+                    FieldReduction::Max,
+                )?)
+            })
+}

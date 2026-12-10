@@ -1,0 +1,486 @@
+//! Geometry node evaluation: eval_curve nodes (`geometry::nodes::eval_curve`, parity G38 split).
+//! Extracted arm bodies from `GeometryNodeGraph::eval_node`; dispatch stays in `graph.rs`.
+
+use super::graph::GeometryNodeGraph;
+use super::*;
+use crate::core::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
+use crate::core::math::Vec3;
+use crate::core::PolyMesh;
+use std::collections::{BTreeMap, BTreeSet};
+
+
+pub(super) fn eval_resample_curve(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::ResampleCurve { curve, count } = kind else { unreachable!() };
+    Ok(    {
+                if *count < 2 {
+                    return Err("[CHECK] ResampleCurve count must be >= 2".into());
+                }
+                let pts = GeometryNodeGraph::curve_points_of(graph.eval_node(curve, external, visiting, cache)?)
+                    .map_err(|_| format!("[CHECK] ResampleCurve '{node_id}' expected Curve input"))?;
+                if pts.is_empty() {
+                    return Err("[CHECK] ResampleCurve input has no points".into());
+                }
+                let total: f64 = pts.windows(2).map(|w| (w[1] - w[0]).len()).sum();
+                let spacing = total / (*count - 1) as f64;
+                let out = if spacing <= 1e-12 {
+                    vec![pts[0].clone(); *count]
+                } else {
+                    crate::grease_pencil::resample_stroke(&pts, spacing)
+                };
+                GeoValue::Curve(out)
+            })
+}
+
+pub(super) fn eval_curve_to_points(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::CurveToPoints { curve } = kind else { unreachable!() };
+    Ok(    {
+                let pts = GeometryNodeGraph::curve_points_of(graph.eval_node(curve, external, visiting, cache)?)
+                    .map_err(|_| format!("[CHECK] CurveToPoints '{node_id}' expected Curve input"))?;
+                let samples: Vec<PointSample> = pts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        let prev = pts[i.saturating_sub(1)];
+                        let next = pts[(i + 1).min(pts.len() - 1)];
+                        let tangent = next - prev;
+                        let normal = tangent.cross(Vec3::Z);
+                        let normal = if normal.len() > 1e-9 {
+                            normal.normalized()
+                        } else {
+                            Vec3::Z
+                        };
+                        PointSample {
+                            pos: *p,
+                            normal,
+                            yaw_rad: 0.0,
+                        }
+                    })
+                    .collect();
+                GeoValue::Points(samples)
+            })
+}
+
+pub(super) fn eval_mesh_to_points(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::MeshToPoints { mesh } = kind else { unreachable!() };
+    Ok(    {
+                let mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(mesh, external, visiting, cache)?)?;
+                let normals = vertex_normals(&mesh);
+                let samples: Vec<PointSample> = mesh
+                    .verts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| PointSample {
+                        pos: *p,
+                        normal: normals[i],
+                        yaw_rad: 0.0,
+                    })
+                    .collect();
+                GeoValue::Points(samples)
+            })
+}
+
+pub(super) fn eval_switch(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::Switch { switch,
+                false_input,
+                true_input, } = kind else { unreachable!() };
+    Ok(    {
+                let chosen = if *switch { true_input } else { false_input };
+                graph.eval_node(chosen, external, visiting, cache)?
+            })
+}
+
+pub(super) fn eval_fillet_curve(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::FilletCurve { curve, radius } = kind else { unreachable!() };
+    Ok(    {
+                let pts = GeometryNodeGraph::curve_points_of(graph.eval_node(curve, external, visiting, cache)?)
+                    .map_err(|_| format!("[CHECK] FilletCurve '{node_id}' expected Curve input"))?;
+                GeoValue::Curve(fillet_polyline(&pts, *radius))
+            })
+}
+
+pub(super) fn eval_trim_curve(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::TrimCurve { curve,
+                start_u,
+                end_u, } = kind else { unreachable!() };
+    Ok(    {
+                let pts = GeometryNodeGraph::curve_points_of(graph.eval_node(curve, external, visiting, cache)?)
+                    .map_err(|_| format!("[CHECK] TrimCurve '{node_id}' expected Curve input"))?;
+                let trimmed = trim_polyline(&pts, *start_u, *end_u);
+                if trimmed.len() < 2 {
+                    return Err("[CHECK] TrimCurve range produced fewer than 2 points".into());
+                }
+                GeoValue::Curve(trimmed)
+            })
+}
+
+pub(super) fn eval_reverse_curve(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::ReverseCurve { curve } = kind else { unreachable!() };
+    Ok(    {
+                let mut pts = GeometryNodeGraph::curve_points_of(graph.eval_node(curve, external, visiting, cache)?)
+                    .map_err(|_| format!("[CHECK] ReverseCurve '{node_id}' expected Curve input"))?;
+                pts.reverse();
+                GeoValue::Curve(pts)
+            })
+}
+
+pub(super) fn eval_subdivide_curve(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SubdivideCurve { curve, cuts } = kind else { unreachable!() };
+    Ok(    {
+                let pts = GeometryNodeGraph::curve_points_of(graph.eval_node(curve, external, visiting, cache)?)
+                    .map_err(|_| format!("[CHECK] SubdivideCurve '{node_id}' expected Curve input"))?;
+                GeoValue::Curve(subdivide_polyline(&pts, (*cuts).clamp(1, 64)))
+            })
+}
+
+pub(super) fn eval_points_to_vertices(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::PointsToVertices { points } = kind else { unreachable!() };
+    Ok(    {
+                let GeoValue::Points(samples) = graph.eval_node(points, external, visiting, cache)? else {
+                    return Err(format!("[CHECK] PointsToVertices '{node_id}' expected Points input"));
+                };
+                let mut mesh = PolyMesh::new();
+                mesh.verts = samples.iter().map(|s| s.pos).collect();
+                GeoValue::Mesh(mesh)
+            })
+}
+
+pub(super) fn eval_points_to_curves(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::PointsToCurves { points } = kind else { unreachable!() };
+    Ok(    {
+                let GeoValue::Points(samples) = graph.eval_node(points, external, visiting, cache)? else {
+                    return Err(format!("[CHECK] PointsToCurves '{node_id}' expected Points input"));
+                };
+                GeoValue::Curve(samples.iter().map(|s| s.pos).collect())
+            })
+}
+
+pub(super) fn eval_store_curve_attribute(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::StoreCurveAttribute { curve,
+                name,
+                domain,
+                value_field, } = kind else { unreachable!() };
+    Ok(    {
+                if name.trim().is_empty() {
+                    return Err(format!(
+                        "[CHECK] StoreCurveAttribute '{node_id}': attribute name must not be empty"
+                    ));
+                }
+                let (points, handles_left, handles_right, spline_type, mut attributes) =
+                    graph.eval_curve_attributed(curve, external, visiting, cache)
+                        .map_err(|e| format!("[CHECK] StoreCurveAttribute '{node_id}': {e}"))?;
+                let dom = match domain.trim().to_ascii_lowercase().as_str() {
+                    "point" => AttributeDomain::Point,
+                    "curve" => AttributeDomain::Curve,
+                    other => {
+                        return Err(format!(
+                            "[CHECK] StoreCurveAttribute '{node_id}' unsupported domain '{other}'"
+                        ))
+                    }
+                };
+                let spline_type_codes = vec![spline_type.code()];
+                let left_codes =
+                    curve_int_attribute(&attributes, "handle_type_left", points.len(), 0);
+                let right_codes =
+                    curve_int_attribute(&attributes, "handle_type_right", points.len(), 0);
+                let topo = std::sync::Arc::new(CurveTopology::with_types(
+                    std::slice::from_ref(&points),
+                    spline_type_codes,
+                    left_codes,
+                    right_codes,
+                ));
+                let parent = FieldContext {
+                    curve_topology: Some(topo.clone()),
+                    ..Default::default()
+                };
+                let values: Vec<f64> = match dom {
+                    AttributeDomain::Point => (0..points.len())
+                        .map(|gi| value_field.eval(&topo.point_context(gi, &parent)))
+                        .collect(),
+                    _ => vec![value_field.eval(&topo.curve_context(0, &parent))],
+                };
+                attributes.attributes.insert(
+                    name.clone(),
+                    NamedAttribute::new(name.clone(), dom, AttributeStorage::Float(values)),
+                );
+                GeoValue::AttributedCurve {
+                    points,
+                    handles_left,
+                    handles_right,
+                    spline_type,
+                    attributes,
+                }
+            })
+}
+
+pub(super) fn eval_set_curve_handle_type(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SetCurveHandleType { curve,
+                handle_type,
+                mode,
+                selection_field, } = kind else { unreachable!() };
+    Ok(    {
+                let Some(code) = curve_handle_type_code(handle_type) else {
+                    return Err(format!(
+                        "[CHECK] SetCurveHandleType '{node_id}': unknown handle_type '{handle_type}'"
+                    ));
+                };
+                let mode_lc = mode.trim().to_ascii_lowercase();
+                if !matches!(mode_lc.as_str(), "left" | "right" | "both") {
+                    return Err(format!(
+                        "[CHECK] SetCurveHandleType '{node_id}': unknown mode '{mode}'"
+                    ));
+                }
+                let (points, handles_left, handles_right, spline_type, mut attributes) =
+                    graph.eval_curve_attributed(curve, external, visiting, cache)
+                        .map_err(|e| format!("[CHECK] SetCurveHandleType '{node_id}': {e}"))?;
+                let mut left_codes =
+                    curve_int_attribute(&attributes, "handle_type_left", points.len(), 0);
+                let mut right_codes =
+                    curve_int_attribute(&attributes, "handle_type_right", points.len(), 0);
+                let parent = FieldContext {
+                    curve_topology: Some(std::sync::Arc::new(CurveTopology::with_types(
+                        std::slice::from_ref(&points),
+                        vec![spline_type.code()],
+                        left_codes.clone(),
+                        right_codes.clone(),
+                    ))),
+                    ..Default::default()
+                };
+                let topo = parent.curve_topology.clone().unwrap();
+                for gi in 0..points.len() {
+                    let selected = match selection_field {
+                        Some(sel) => sel.eval(&topo.point_context(gi, &parent)) > 0.5,
+                        None => true,
+                    };
+                    if selected {
+                        if mode_lc != "right" {
+                            left_codes[gi] = code;
+                        }
+                        if mode_lc != "left" {
+                            right_codes[gi] = code;
+                        }
+                    }
+                }
+                attributes.attributes.insert(
+                    "handle_type_left".to_string(),
+                    NamedAttribute::new(
+                        "handle_type_left",
+                        AttributeDomain::Point,
+                        AttributeStorage::Int(left_codes),
+                    ),
+                );
+                attributes.attributes.insert(
+                    "handle_type_right".to_string(),
+                    NamedAttribute::new(
+                        "handle_type_right",
+                        AttributeDomain::Point,
+                        AttributeStorage::Int(right_codes),
+                    ),
+                );
+                GeoValue::AttributedCurve {
+                    points,
+                    handles_left,
+                    handles_right,
+                    spline_type,
+                    attributes,
+                }
+            })
+}
+
+pub(super) fn eval_set_curve_handles(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SetCurveHandles { curve,
+                mode,
+                position_field,
+                offset_field,
+                selection_field, } = kind else { unreachable!() };
+    Ok(    {
+                let mode_lc = mode.trim().to_ascii_lowercase();
+                if !matches!(mode_lc.as_str(), "left" | "right") {
+                    return Err(format!(
+                        "[CHECK] SetCurveHandles '{node_id}': mode must be left or right, got '{mode}'"
+                    ));
+                }
+                let (points, mut handles_left, mut handles_right, spline_type, attributes) =
+                    graph.eval_curve_attributed(curve, external, visiting, cache)
+                        .map_err(|e| format!("[CHECK] SetCurveHandles '{node_id}': {e}"))?;
+                let left_codes =
+                    curve_int_attribute(&attributes, "handle_type_left", points.len(), 0);
+                let right_codes =
+                    curve_int_attribute(&attributes, "handle_type_right", points.len(), 0);
+                let topo = std::sync::Arc::new(CurveTopology::with_types(
+                    std::slice::from_ref(&points),
+                    vec![spline_type.code()],
+                    left_codes,
+                    right_codes,
+                ));
+                let parent = FieldContext {
+                    curve_topology: Some(topo.clone()),
+                    ..Default::default()
+                };
+                for gi in 0..points.len() {
+                    let ctx = topo.point_context(gi, &parent);
+                    let selected = match selection_field {
+                        Some(sel) => sel.eval(&ctx) > 0.5,
+                        None => true,
+                    };
+                    if !selected {
+                        continue;
+                    }
+                    let target = position_field.eval_vec(&ctx)
+                        + offset_field
+                            .as_ref()
+                            .map(|f| f.eval_vec(&ctx))
+                            .unwrap_or(Vec3::ZERO);
+                    if mode_lc == "left" {
+                        if gi < handles_left.len() {
+                            handles_left[gi] = target;
+                        }
+                    } else if gi < handles_right.len() {
+                        handles_right[gi] = target;
+                    }
+                }
+                GeoValue::AttributedCurve {
+                    points,
+                    handles_left,
+                    handles_right,
+                    spline_type,
+                    attributes,
+                }
+            })
+}
+
+pub(super) fn eval_set_curve_spline_type(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SetCurveSplineType { curve,
+                spline_type,
+                selection_field, } = kind else { unreachable!() };
+    Ok(    {
+                let Some(new_type) = CurveSplineType::from_name(spline_type) else {
+                    return Err(format!(
+                        "[CHECK] SetCurveSplineType '{node_id}': unknown spline_type '{spline_type}'"
+                    ));
+                };
+                let (points, handles_left, handles_right, spline_type, attributes) =
+                    graph.eval_curve_attributed(curve, external, visiting, cache)
+                        .map_err(|e| format!("[CHECK] SetCurveSplineType '{node_id}': {e}"))?;
+                let selected = match selection_field {
+                    Some(sel) => {
+                        let topo = std::sync::Arc::new(CurveTopology::with_types(
+                            std::slice::from_ref(&points),
+                            vec![spline_type.code()],
+                            Vec::new(),
+                            Vec::new(),
+                        ));
+                        let parent = FieldContext {
+                            curve_topology: Some(topo.clone()),
+                            ..Default::default()
+                        };
+                        sel.eval(&topo.curve_context(0, &parent)) > 0.5
+                    }
+                    None => true,
+                };
+                GeoValue::AttributedCurve {
+                    points,
+                    handles_left,
+                    handles_right,
+                    spline_type: if selected { new_type } else { spline_type },
+                    attributes,
+                }
+            })
+}
