@@ -265,6 +265,26 @@ pub fn store_named_attribute(
     }
 }
 
+/// Statistics (min, max, mean, count) of a Float attribute (Blender Attribute Statistic node).
+pub fn attribute_statistic(
+    attrs: &GeometryAttributes,
+    name: &str,
+) -> Result<(f64, f64, f64, usize), String> {
+    let attr = attrs
+        .get(name)
+        .ok_or_else(|| format!("[CHECK] Unknown attribute '{name}'"))?;
+    let AttributeStorage::Float(values) = &attr.storage else {
+        return Err(format!("[CHECK] Attribute '{name}' is not Float storage"));
+    };
+    if values.is_empty() {
+        return Err(format!("[CHECK] Attribute '{name}' is empty"));
+    }
+    let min = values.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let mean: f64 = values.iter().sum::<f64>() / values.len() as f64;
+    Ok((min, max, mean, values.len()))
+}
+
 /// Copies a named attribute from `src` to `dst` (same component), validating counts
 /// against the destination topology (Transfer Attributes node, same-topology case).
 pub fn transfer_attribute(

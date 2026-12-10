@@ -537,6 +537,39 @@ pub enum GeoNodeKind {
         depth: f64,
         vertices: usize,
     },
+    /// Renames a named attribute (Blender Rename Attribute).
+    RenameAttribute {
+        input: String,
+        old_name: String,
+        new_name: String,
+    },
+    /// Removes a named attribute (Blender Remove Attribute).
+    RemoveAttribute { input: String, name: String },
+    /// Laplacian-blurs a point Float attribute over mesh neighbors (Blender Blur Attribute).
+    BlurAttribute {
+        input: String,
+        name: String,
+        iterations: usize,
+    },
+    /// Interpolates a named attribute to another domain (Blender Evaluate on Domain).
+    EvaluateOnDomain {
+        input: String,
+        attribute: String,
+        domain: String,
+    },
+    /// Transfers a named attribute from a source graph input (Blender Transfer Attributes).
+    TransferAttributeNode {
+        input: String,
+        source: String,
+        attribute: String,
+    },
+    /// Quadratic Bézier segment curve (Blender Curve Primitive Quadratic Bezier).
+    CurvePrimitiveQuadraticBezier {
+        start: [f64; 3],
+        handle: [f64; 3],
+        end: [f64; 3],
+        resolution: usize,
+    },
     /// Icosphere primitive (Blender Mesh Primitive Ico Sphere).
     MeshPrimitiveIcoSphere {
         radius: f64,
@@ -2040,6 +2073,143 @@ impl GeometryNodeGraph {
                     scale: Vec3::new(1.0, 1.0, 1.0),
                 }])
             }
+            GeoNodeKind::RenameAttribute {
+                input,
+                old_name,
+                new_name,
+            } => {
+                let (mesh, mut attributes) = match self.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (Self::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let Some(mut attr) = attributes.remove(old_name) else {
+                    return Err(format!("[CHECK] RenameAttribute '{node_id}': attribute '{old_name}' not found"));
+                };
+                attr.name = new_name.clone();
+                attributes.set(&mesh, 0, attr)?;
+                GeoValue::Attributed { mesh, attributes }
+            }
+            GeoNodeKind::RemoveAttribute { input, name } => {
+                let (mesh, mut attributes) = match self.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (Self::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                attributes.remove(name);
+                GeoValue::Attributed { mesh, attributes }
+            }
+            GeoNodeKind::BlurAttribute {
+                input,
+                name,
+                iterations,
+            } => {
+                let (mesh, mut attributes) = match self.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (Self::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let Some(attr) = attributes.get(name).cloned() else {
+                    return Err(format!("[CHECK] BlurAttribute '{node_id}': attribute '{name}' not found"));
+                };
+                if attr.domain != AttributeDomain::Point {
+                    return Err(format!("[CHECK] BlurAttribute '{node_id}' only supports Point domain (got {:?})", attr.domain));
+                }
+                let AttributeStorage::Float(mut values) = attr.storage.clone() else {
+                    return Err("[CHECK] BlurAttribute requires Float storage".into());
+                };
+                // Neighbor adjacency from faces.
+                let mut neighbors: Vec<std::collections::BTreeSet<usize>> =
+                    vec![std::collections::BTreeSet::new(); mesh.verts.len()];
+                for face in &mesh.faces {
+                    let m = face.verts.len();
+                    for i in 0..m {
+                        let a = face.verts[i];
+                        let b = face.verts[(i + 1) % m];
+                        if a != b {
+                            neighbors[a].insert(b);
+                            neighbors[b].insert(a);
+                        }
+                    }
+                }
+                for _ in 0..(*iterations).clamp(1, 64) {
+                    let prev = values.clone();
+                    for (i, ns) in neighbors.iter().enumerate() {
+                        if ns.is_empty() {
+                            continue;
+                        }
+                        let avg: f64 = ns.iter().map(|&ni| prev[ni]).sum::<f64>() / ns.len() as f64;
+                        values[i] = (prev[i] + avg) * 0.5;
+                    }
+                }
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(name.clone(), AttributeDomain::Point, AttributeStorage::Float(values)),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            }
+            GeoNodeKind::EvaluateOnDomain {
+                input,
+                attribute,
+                domain,
+            } => {
+                let (mesh, mut attributes) = match self.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (Self::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let target = match domain.trim().to_ascii_lowercase().as_str() {
+                    "point" => AttributeDomain::Point,
+                    "face" => AttributeDomain::Face,
+                    "edge" => AttributeDomain::Edge,
+                    "corner" | "facecorner" | "face_corner" => AttributeDomain::FaceCorner,
+                    other => {
+                        return Err(format!(
+                            "[CHECK] EvaluateOnDomain '{node_id}' unsupported domain '{other}'"
+                        ))
+                    }
+                };
+                let converted = attributes.interpolate_domain(&mesh, attribute, target)?;
+                attributes.set(&mesh, 0, converted)?;
+                GeoValue::Attributed { mesh, attributes }
+            }
+            GeoNodeKind::TransferAttributeNode {
+                input,
+                source,
+                attribute,
+            } => {
+                let (mesh, mut attributes) = match self.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (Self::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let (src_mesh, src_attrs) = match self.eval_node(source, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (Self::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let copied = src_attrs
+                    .get(attribute)
+                    .cloned()
+                    .ok_or_else(|| format!("[CHECK] TransferAttribute '{node_id}': source has no '{attribute}'"))?;
+                copied.validate_on_mesh(&mesh, 0).map_err(|e| {
+                    format!("[CHECK] TransferAttribute '{node_id}': {e} (source mesh assumed same topology; source verts={})", src_mesh.verts.len())
+                })?;
+                attributes.set(&mesh, 0, copied)?;
+                GeoValue::Attributed { mesh, attributes }
+            }
+            GeoNodeKind::CurvePrimitiveQuadraticBezier {
+                start,
+                handle,
+                end,
+                resolution,
+            } => {
+                let s = Vec3::new(start[0], start[1], start[2]);
+                let h = Vec3::new(handle[0], handle[1], handle[2]);
+                let e = Vec3::new(end[0], end[1], end[2]);
+                // Quadratic -> cubic conversion: c1 = s + 2/3 (h-s), c2 = e + 2/3 (h-e).
+                let c1 = s + (h - s) * (2.0 / 3.0);
+                let c2 = e + (h - e) * (2.0 / 3.0);
+                GeoValue::Curve(crate::core::curves::eval_bezier_3d(
+                    &[s, c1, c2, e],
+                    (*resolution).clamp(1, 4096),
+                )?)
+            }
         };
 
         visiting.remove(node_id);
@@ -2633,5 +2803,93 @@ mod tests {
         .evaluate_mesh(&BTreeMap::new())
         .unwrap();
         assert!(!sheet_mesh.faces.is_empty());
+    }
+
+    #[test]
+    fn attribute_nodes_rename_remove_blur_evaluate_transfer_and_quad_bezier() {
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert("cube".into(), GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 });
+        nodes.insert(
+            "store".into(),
+            GeoNodeKind::StoreNamedAttribute {
+                input: "cube".into(),
+                name: "px".into(),
+                domain: "point".into(),
+                value_field: Box::new(FieldExpr::PosX),
+            },
+        );
+        nodes.insert(
+            "blurred".into(),
+            GeoNodeKind::BlurAttribute { input: "store".into(), name: "px".into(), iterations: 2 },
+        );
+        nodes.insert(
+            "renamed".into(),
+            GeoNodeKind::RenameAttribute {
+                input: "blurred".into(),
+                old_name: "px".into(),
+                new_name: "wx".into(),
+            },
+        );
+        nodes.insert(
+            "onface".into(),
+            GeoNodeKind::EvaluateOnDomain {
+                input: "renamed".into(),
+                attribute: "wx".into(),
+                domain: "face".into(),
+            },
+        );
+        nodes.insert(
+            "quad".into(),
+            GeoNodeKind::CurvePrimitiveQuadraticBezier {
+                start: [0.0, 0.0, 0.0],
+                handle: [0.5, 1.0, 0.0],
+                end: [1.0, 0.0, 0.0],
+                resolution: 8,
+            },
+        );
+        nodes.insert(
+            "quad_fill".into(),
+            GeoNodeKind::FillCurve { curve: "quad".into() },
+        );
+        let graph = GeometryNodeGraph {
+            nodes: nodes.clone(),
+            output_node: "onface".into(),
+        };
+        let mesh = graph.evaluate_mesh(&BTreeMap::new()).unwrap();
+        assert!(!mesh.faces.is_empty());
+
+        let quad_graph = GeometryNodeGraph {
+            nodes: nodes.clone(),
+            output_node: "quad_fill".into(),
+        };
+        let quad_mesh = quad_graph.evaluate_mesh(&BTreeMap::new()).unwrap();
+        assert!(!quad_mesh.faces.is_empty());
+
+        // TransferAttributeNode: copy wx from the "onface" branch into a fresh cube.
+        let mut tnodes = nodes.clone();
+        tnodes.insert(
+            "tx".into(),
+            GeoNodeKind::TransferAttributeNode {
+                input: "cube".into(),
+                source: "onface".into(),
+                attribute: "wx".into(),
+            },
+        );
+        let tgraph = GeometryNodeGraph {
+            nodes: tnodes,
+            output_node: "tx".into(),
+        };
+        assert!(tgraph.evaluate_mesh(&BTreeMap::new()).is_ok());
+
+        let mut rnodes = nodes.clone();
+        rnodes.insert(
+            "rm".into(),
+            GeoNodeKind::RemoveAttribute { input: "renamed".into(), name: "wx".into() },
+        );
+        let rgraph = GeometryNodeGraph {
+            nodes: rnodes,
+            output_node: "rm".into(),
+        };
+        assert!(rgraph.evaluate_mesh(&BTreeMap::new()).is_ok());
     }
 }
