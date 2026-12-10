@@ -4,6 +4,7 @@
 //! `SceneDepsgraph`, `DatablockStore`, `scene_registry`, Construction IR, Lookdev, Compositor,
 //! Sequencer, and native FFmpeg MP4 export) with ZERO HTTP/Axum or LLM-runtime dependencies.
 
+pub mod asset_library;
 pub mod bridges;
 pub mod character_style;
 pub mod compositional_kernel;
