@@ -8,6 +8,7 @@
 //! - [`print`]: Pure-Rust 3D-print DFM audit, orientation, heatmap, and 3MF/STEP slicer export.
 
 pub mod core;
+pub mod grease_pencil;
 pub mod lang;
 pub mod modifiers;
 pub mod nodes;
