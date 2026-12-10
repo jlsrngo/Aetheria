@@ -10,4 +10,5 @@ pub mod primitives;
 pub mod quality;
 pub mod scene;
 pub mod selector;
+pub mod text_object;
 pub mod verify;

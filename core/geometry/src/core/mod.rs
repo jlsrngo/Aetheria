@@ -29,7 +29,8 @@ pub use csg::{analytic, boolean, sdf};
 pub use foundation::{math, units};
 pub use io::{export, export_opts, import, step_brep};
 pub use model::{
-    features, instancing, invariants, mesh, ops, primitives, quality, scene, selector, verify,
+    features, instancing, invariants, mesh, ops, primitives, quality, scene, selector, text_object,
+    verify,
 };
 pub use queries::{bvh, spatial};
 pub use shaping::{curves, deform, remesh, repair, surfaces, sweep};
