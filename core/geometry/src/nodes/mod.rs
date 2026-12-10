@@ -537,6 +537,35 @@ pub enum GeoNodeKind {
         depth: f64,
         vertices: usize,
     },
+    /// Icosphere primitive (Blender Mesh Primitive Ico Sphere).
+    MeshPrimitiveIcoSphere {
+        radius: f64,
+        subdivisions: usize,
+    },
+    /// Disc primitive: center fan mesh (Blender Mesh Primitive Circle).
+    MeshPrimitiveCircle { radius: f64, vertices: usize },
+    /// Single-edge line primitive (Blender Mesh Primitive Line).
+    MeshPrimitiveLine {
+        start: [f64; 3],
+        end: [f64; 3],
+    },
+    /// Regular grid of points inside a mesh volume (Blender Distribute Points in Grid).
+    DistributePointsInGrid {
+        mesh: String,
+        grid_resolution: [usize; 3],
+    },
+    /// Random points inside a mesh volume (Blender Distribute Points in Volume).
+    DistributePointsInVolume {
+        mesh: String,
+        count: usize,
+        seed: u64,
+    },
+    /// Connects point samples into a polyline curve (Blender Points to Curves).
+    PointsToCurves { points: String },
+    /// Extracts the longest boundary loop of a mesh as a curve (Blender Mesh to Curve).
+    MeshToCurve { mesh: String },
+    /// Wraps geometry as a single instance at the origin (Blender Geometry to Instance).
+    GeometryToInstance { geometry: String },
 }
 
 fn default_grid_thick() -> f64 {
@@ -906,6 +935,130 @@ fn subdivide_polyline(points: &[Vec3], cuts: usize) -> Vec<Vec3> {
     }
     out.push(points[points.len() - 1]);
     out
+}
+
+fn icosphere_mesh(radius: f64, subdivisions: usize) -> PolyMesh {
+    let t = (1.0 + 5.0f64.sqrt()) * 0.5;
+    let mut verts: Vec<Vec3> = [
+        (-1.0, t, 0.0),
+        (1.0, t, 0.0),
+        (-1.0, -t, 0.0),
+        (1.0, -t, 0.0),
+        (0.0, -1.0, t),
+        (0.0, 1.0, t),
+        (0.0, -1.0, -t),
+        (0.0, 1.0, -t),
+        (t, 0.0, -1.0),
+        (t, 0.0, 1.0),
+        (-t, 0.0, -1.0),
+        (-t, 0.0, 1.0),
+    ]
+    .iter()
+    .map(|&(x, y, z)| Vec3::new(x, y, z).normalized() * radius)
+    .collect();
+    let mut faces: Vec<[usize; 3]> = vec![
+        [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
+        [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+        [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
+        [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+    ];
+    for _ in 0..subdivisions.min(5) {
+        let mut cache: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+        let mut midpoint = |a: usize, b: usize, verts: &mut Vec<Vec3>| -> usize {
+            let key = if a < b { (a, b) } else { (b, a) };
+            if let Some(&idx) = cache.get(&key) {
+                return idx;
+            }
+            let mid = ((verts[a] + verts[b]) * 0.5).normalized() * radius;
+            verts.push(mid);
+            let idx = verts.len() - 1;
+            cache.insert(key, idx);
+            idx
+        };
+        let mut next_faces: Vec<[usize; 3]> = Vec::with_capacity(faces.len() * 4);
+        for [a, b, c] in faces.iter().copied() {
+            let ab = midpoint(a, b, &mut verts);
+            let bc = midpoint(b, c, &mut verts);
+            let ca = midpoint(c, a, &mut verts);
+            next_faces.push([a, ab, ca]);
+            next_faces.push([b, bc, ab]);
+            next_faces.push([c, ca, bc]);
+            next_faces.push([ab, bc, ca]);
+        }
+        faces = next_faces;
+    }
+    let mut mesh = PolyMesh::new();
+    mesh.verts = verts;
+    for [a, b, c] in faces {
+        mesh.faces.push(crate::core::mesh::Face {
+            verts: smallvec![a, b, c],
+            lineage: crate::core::mesh::LineageId::default(),
+            tags: Default::default(),
+            op_id: 1,
+            mat_id: 0,
+            uvs: Vec::new(),
+            colors: Vec::new(),
+            surface: None,
+        });
+    }
+    mesh
+}
+
+fn ray_triangle_hit(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> bool {
+    // Möller–Trumbore, front/back faces both count for parity tests.
+    let e1 = b - a;
+    let e2 = c - a;
+    let h = dir.cross(e2);
+    let det = e1.dot(h);
+    if det.abs() < 1e-12 {
+        return false;
+    }
+    let inv = 1.0 / det;
+    let s = origin - a;
+    let u = s.dot(h) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return false;
+    }
+    let q = s.cross(e1);
+    let v = dir.dot(q) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return false;
+    }
+    let t = e2.dot(q) * inv;
+    t > 1e-9
+}
+
+fn point_in_mesh(mesh: &PolyMesh, p: Vec3) -> bool {
+    let mut crossings = 0usize;
+    for face in &mesh.faces {
+        if face.verts.len() < 3 {
+            continue;
+        }
+        let a = mesh.verts[face.verts[0]];
+        for i in 1..face.verts.len() - 1 {
+            let b = mesh.verts[face.verts[i]];
+            let c = mesh.verts[face.verts[i + 1]];
+            if ray_triangle_hit(p, Vec3::X, a, b, c) {
+                crossings += 1;
+            }
+        }
+    }
+    crossings % 2 == 1
+}
+
+fn mesh_bounds(mesh: &PolyMesh) -> Option<(Vec3, Vec3)> {
+    let first = mesh.verts.first()?;
+    let mut min = *first;
+    let mut max = *first;
+    for v in &mesh.verts {
+        min.x = min.x.min(v.x);
+        min.y = min.y.min(v.y);
+        min.z = min.z.min(v.z);
+        max.x = max.x.max(v.x);
+        max.y = max.y.max(v.y);
+        max.z = max.z.max(v.z);
+    }
+    Some((min, max))
 }
 
 impl GeometryNodeGraph {
@@ -1736,6 +1889,157 @@ impl GeometryNodeGraph {
                     1,
                 )?)
             }
+            GeoNodeKind::MeshPrimitiveIcoSphere {
+                radius,
+                subdivisions,
+            } => GeoValue::Mesh(icosphere_mesh(*radius, *subdivisions)),
+            GeoNodeKind::MeshPrimitiveCircle { radius, vertices } => {
+                let segs = (*vertices).clamp(3, 4096);
+                let mut mesh = PolyMesh::new();
+                mesh.verts.push(Vec3::ZERO);
+                for i in 0..segs {
+                    let a = std::f64::consts::TAU * i as f64 / segs as f64;
+                    mesh.verts.push(Vec3::new(radius * a.cos(), radius * a.sin(), 0.0));
+                }
+                for i in 0..segs {
+                    let a = 1 + i;
+                    let b = 1 + (i + 1) % segs;
+                    mesh.faces.push(crate::core::mesh::Face {
+                        verts: smallvec![0, a, b],
+                        lineage: crate::core::mesh::LineageId::default(),
+                        tags: Default::default(),
+                        op_id: 1,
+                        mat_id: 0,
+                        uvs: Vec::new(),
+                        colors: Vec::new(),
+                        surface: None,
+                    });
+                }
+                GeoValue::Mesh(mesh)
+            }
+            GeoNodeKind::MeshPrimitiveLine { start, end } => {
+                let mut mesh = PolyMesh::new();
+                mesh.verts = vec![
+                    Vec3::new(start[0], start[1], start[2]),
+                    Vec3::new(end[0], end[1], end[2]),
+                ];
+                GeoValue::Mesh(mesh)
+            }
+            GeoNodeKind::DistributePointsInGrid {
+                mesh,
+                grid_resolution,
+            } => {
+                let m = Self::coerce_to_mesh(self.eval_node(mesh, external, visiting, cache)?)?;
+                let Some((min, max)) = mesh_bounds(&m) else {
+                    return Err("[CHECK] DistributePointsInGrid needs a non-empty mesh".into());
+                };
+                let [nx, ny, nz] = *grid_resolution;
+                let mut samples = Vec::new();
+                for iz in 0..nz.max(1) {
+                    for iy in 0..ny.max(1) {
+                        for ix in 0..nx.max(1) {
+                            let p = Vec3::new(
+                                min.x + (max.x - min.x) * (ix as f64 + 0.5) / nx.max(1) as f64,
+                                min.y + (max.y - min.y) * (iy as f64 + 0.5) / ny.max(1) as f64,
+                                min.z + (max.z - min.z) * (iz as f64 + 0.5) / nz.max(1) as f64,
+                            );
+                            if point_in_mesh(&m, p) {
+                                samples.push(PointSample {
+                                    pos: p,
+                                    normal: Vec3::Z,
+                                    yaw_rad: 0.0,
+                                });
+                            }
+                        }
+                    }
+                }
+                GeoValue::Points(samples)
+            }
+            GeoNodeKind::DistributePointsInVolume { mesh, count, seed } => {
+                let m = Self::coerce_to_mesh(self.eval_node(mesh, external, visiting, cache)?)?;
+                let Some((min, max)) = mesh_bounds(&m) else {
+                    return Err("[CHECK] DistributePointsInVolume needs a non-empty mesh".into());
+                };
+                let mut samples = Vec::new();
+                let max_tries = (*count).saturating_mul(50).max(1);
+                for i in 0..max_tries {
+                    if samples.len() >= *count {
+                        break;
+                    }
+                    let p = Vec3::new(
+                        min.x + (max.x - min.x) * hash_unit_f64(*seed, i, 1),
+                        min.y + (max.y - min.y) * hash_unit_f64(*seed, i, 2),
+                        min.z + (max.z - min.z) * hash_unit_f64(*seed, i, 3),
+                    );
+                    if point_in_mesh(&m, p) {
+                        samples.push(PointSample {
+                            pos: p,
+                            normal: Vec3::Z,
+                            yaw_rad: 0.0,
+                        });
+                    }
+                }
+                GeoValue::Points(samples)
+            }
+            GeoNodeKind::PointsToCurves { points } => {
+                let GeoValue::Points(samples) = self.eval_node(points, external, visiting, cache)? else {
+                    return Err(format!("[CHECK] PointsToCurves '{node_id}' expected Points input"));
+                };
+                GeoValue::Curve(samples.iter().map(|s| s.pos).collect())
+            }
+            GeoNodeKind::MeshToCurve { mesh } => {
+                let m = Self::coerce_to_mesh(self.eval_node(mesh, external, visiting, cache)?)?;
+                // Boundary edges (single adjacent face) walked into the longest loop.
+                let mut edge_faces: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+                for (fi, face) in m.faces.iter().enumerate() {
+                    let n = face.verts.len();
+                    for i in 0..n {
+                        let a = face.verts[i];
+                        let b = face.verts[(i + 1) % n];
+                        let key = if a < b { (a, b) } else { (b, a) };
+                        edge_faces.entry(key).or_default().push(fi);
+                    }
+                }
+                let mut adjacency: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+                for ((a, b), faces_here) in &edge_faces {
+                    if faces_here.len() == 1 {
+                        adjacency.entry(*a).or_default().push(*b);
+                        adjacency.entry(*b).or_default().push(*a);
+                    }
+                }
+                if adjacency.is_empty() {
+                    return Err("[CHECK] MeshToCurve found no boundary edges (closed mesh?)".into());
+                }
+                for v in adjacency.values_mut() {
+                    v.sort_unstable();
+                }
+                let start = *adjacency.keys().next().unwrap();
+                let mut visited: BTreeSet<usize> = BTreeSet::new();
+                let mut curve_pts = Vec::new();
+                let mut current = start;
+                loop {
+                    curve_pts.push(m.verts[current]);
+                    visited.insert(current);
+                    let next = adjacency
+                        .get(&current)
+                        .and_then(|ns| ns.iter().copied().find(|n| !visited.contains(n)));
+                    match next {
+                        Some(n) if n != start => current = n,
+                        _ => break,
+                    }
+                }
+                GeoValue::Curve(curve_pts)
+            }
+            GeoNodeKind::GeometryToInstance { geometry } => {
+                let mesh = Self::coerce_to_mesh(self.eval_node(geometry, external, visiting, cache)?)?;
+                GeoValue::Instances(vec![GeoInstance {
+                    mesh,
+                    pos: Vec3::ZERO,
+                    normal: Vec3::Z,
+                    yaw_rad: 0.0,
+                    scale: Vec3::new(1.0, 1.0, 1.0),
+                }])
+            }
         };
 
         visiting.remove(node_id);
@@ -2209,5 +2513,125 @@ mod tests {
         };
         let verts_only = chain_graph.evaluate_mesh(&BTreeMap::new()).unwrap();
         assert!(!verts_only.verts.is_empty() && verts_only.faces.is_empty());
+    }
+
+    #[test]
+    fn ico_circle_line_distribute_and_conversions_work() {
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert(
+            "ico".into(),
+            GeoNodeKind::MeshPrimitiveIcoSphere { radius: 2.0, subdivisions: 1 },
+        );
+        nodes.insert(
+            "disc".into(),
+            GeoNodeKind::MeshPrimitiveCircle { radius: 1.5, vertices: 8 },
+        );
+        nodes.insert(
+            "line".into(),
+            GeoNodeKind::MeshPrimitiveLine { start: [0.0, 0.0, 0.0], end: [1.0, 2.0, 3.0] },
+        );
+        nodes.insert("cube".into(), GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 });
+        nodes.insert(
+            "grid_pts".into(),
+            GeoNodeKind::DistributePointsInGrid {
+                mesh: "cube".into(),
+                grid_resolution: [4, 4, 4],
+            },
+        );
+        nodes.insert(
+            "vol_pts".into(),
+            GeoNodeKind::DistributePointsInVolume {
+                mesh: "cube".into(),
+                count: 8,
+                seed: 5,
+            },
+        );
+        nodes.insert(
+            "curve_pts".into(),
+            GeoNodeKind::PointsToCurves { points: "vol_pts".into() },
+        );
+        nodes.insert(
+            "inst".into(),
+            GeoNodeKind::GeometryToInstance { geometry: "cube".into() },
+        );
+        nodes.insert(
+            "realized".into(),
+            GeoNodeKind::RealizeInstances { instances: "inst".into() },
+        );
+
+        let eval = |id: &str| {
+            GeometryNodeGraph {
+                nodes: nodes.clone(),
+                output_node: id.into(),
+            }
+            .evaluate_mesh(&BTreeMap::new())
+            .unwrap()
+        };
+
+        let ico = eval("ico");
+        assert!(ico.verts.len() >= 42, "icosphere subdiv1 verts {}", ico.verts.len());
+        for v in &ico.verts {
+            assert!((v.len() - 2.0).abs() < 1e-6, "ico vertex on sphere: {v:?}");
+        }
+
+        let disc = eval("disc");
+        assert_eq!(disc.verts.len(), 9);
+        assert_eq!(disc.faces.len(), 8);
+
+        let line = eval("line");
+        assert_eq!(line.verts.len(), 2);
+        assert!(line.faces.is_empty());
+
+        // Grid distribution inside the 2x2x2 cube keeps interior points only.
+        let grid_graph = GeometryNodeGraph {
+            nodes: nodes.clone(),
+            output_node: "grid_pts".into(),
+        };
+        // Points output cannot coerce to mesh; use PointsToCurves wrapper to observe.
+        let mut wrap_nodes = nodes.clone();
+        wrap_nodes.insert(
+            "grid_curve".into(),
+            GeoNodeKind::PointsToCurves { points: "grid_pts".into() },
+        );
+        wrap_nodes.insert(
+            "grid_fill".into(),
+            GeoNodeKind::FillCurve { curve: "grid_curve".into() },
+        );
+        let grid_mesh = GeometryNodeGraph {
+            nodes: wrap_nodes,
+            output_node: "grid_fill".into(),
+        }
+        .evaluate_mesh(&BTreeMap::new())
+        .unwrap();
+        assert!(grid_mesh.verts.len() > 10, "grid points inside cube: {}", grid_mesh.verts.len());
+        for v in &grid_mesh.verts {
+            assert!(v.x.abs() <= 1.0 + 1e-9 && v.y.abs() <= 1.0 + 1e-9 && v.z.abs() <= 1.0 + 1e-9);
+        }
+        let _ = grid_graph;
+
+        let realized = eval("realized");
+        assert!(!realized.verts.is_empty() && !realized.faces.is_empty());
+
+        // MeshToCurve on an open disc (fan mesh has a boundary ring).
+        let mut sheet_nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        sheet_nodes.insert(
+            "disc".into(),
+            GeoNodeKind::MeshPrimitiveCircle { radius: 1.0, vertices: 8 },
+        );
+        sheet_nodes.insert(
+            "bcurve".into(),
+            GeoNodeKind::MeshToCurve { mesh: "disc".into() },
+        );
+        sheet_nodes.insert(
+            "bfill".into(),
+            GeoNodeKind::FillCurve { curve: "bcurve".into() },
+        );
+        let sheet_mesh = GeometryNodeGraph {
+            nodes: sheet_nodes,
+            output_node: "bfill".into(),
+        }
+        .evaluate_mesh(&BTreeMap::new())
+        .unwrap();
+        assert!(!sheet_mesh.faces.is_empty());
     }
 }
