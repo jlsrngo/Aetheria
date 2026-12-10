@@ -13,6 +13,7 @@ pub mod datablocks;
 pub mod demo_fixtures;
 pub mod depsgraph;
 pub mod ffmpeg_util;
+pub mod grease_pencil;
 pub mod masks;
 pub mod material_painter;
 pub mod scene_registry;
