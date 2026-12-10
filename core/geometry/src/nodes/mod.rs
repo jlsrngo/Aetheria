@@ -568,6 +568,39 @@ pub enum FieldExpr {
         #[serde(default)]
         offset: Option<Box<FieldExpr>>,
     },
+    /// X component of a vector field (Blender Separate Vector / Combine XYZ inverse).
+    VecX { inner: Box<VectorFieldExpr> },
+    /// Y component of a vector field.
+    VecY { inner: Box<VectorFieldExpr> },
+    /// Z component of a vector field.
+    VecZ { inner: Box<VectorFieldExpr> },
+    /// Component of a vector field by index 0..2 (Blender Get Vector Component);
+    /// other indices yield `0.0`.
+    VecComponent {
+        inner: Box<VectorFieldExpr>,
+        index: Box<FieldExpr>,
+    },
+    /// Euclidean length of a vector field.
+    VecLength { inner: Box<VectorFieldExpr> },
+    /// Dot product of two vector fields.
+    VecDot {
+        a: Box<VectorFieldExpr>,
+        b: Box<VectorFieldExpr>,
+    },
+    /// Red channel of a color field (Blender Separate Color, RGB mode).
+    ColorRed { inner: Box<ColorFieldExpr> },
+    /// Green channel of a color field.
+    ColorGreen { inner: Box<ColorFieldExpr> },
+    /// Blue channel of a color field.
+    ColorBlue { inner: Box<ColorFieldExpr> },
+    /// Alpha channel of a color field.
+    ColorAlpha { inner: Box<ColorFieldExpr> },
+    /// X Euler angle (radians) of a rotation field (Blender Separate Rotation).
+    RotationEulerX { inner: Box<RotationFieldExpr> },
+    /// Y Euler angle (radians) of a rotation field.
+    RotationEulerY { inner: Box<RotationFieldExpr> },
+    /// Z Euler angle (radians) of a rotation field.
+    RotationEulerZ { inner: Box<RotationFieldExpr> },
 }
 
 fn default_one_f64() -> f64 {
@@ -933,6 +966,272 @@ impl FieldExpr {
                 let in_face = (topo.corner_in_face[c] as i64 + off).rem_euclid(size as i64);
                 (start as i64 + in_face) as f64
             }
+            Self::VecX { inner } => inner.eval_vec(ctx).x,
+            Self::VecY { inner } => inner.eval_vec(ctx).y,
+            Self::VecZ { inner } => inner.eval_vec(ctx).z,
+            Self::VecComponent { inner, index } => {
+                let v = inner.eval_vec(ctx);
+                match index.eval(ctx).round() as i64 {
+                    0 => v.x,
+                    1 => v.y,
+                    2 => v.z,
+                    _ => 0.0,
+                }
+            }
+            Self::VecLength { inner } => inner.eval_vec(ctx).len(),
+            Self::VecDot { a, b } => a.eval_vec(ctx).dot(b.eval_vec(ctx)),
+            Self::ColorRed { inner } => inner.eval_color(ctx)[0],
+            Self::ColorGreen { inner } => inner.eval_color(ctx)[1],
+            Self::ColorBlue { inner } => inner.eval_color(ctx)[2],
+            Self::ColorAlpha { inner } => inner.eval_color(ctx)[3],
+            Self::RotationEulerX { inner } => {
+                quat_to_euler_xyz(inner.eval_rotation(ctx)).x
+            }
+            Self::RotationEulerY { inner } => {
+                quat_to_euler_xyz(inner.eval_rotation(ctx)).y
+            }
+            Self::RotationEulerZ { inner } => {
+                quat_to_euler_xyz(inner.eval_rotation(ctx)).z
+            }
+        }
+    }
+}
+
+/// Quaternion `[w, x, y, z]` helpers (Blender rotation fields, parity G32).
+/// Multiplication `a ⊗ b` applies `b` first, then `a` (Hamilton convention).
+fn quat_normalize(q: [f64; 4]) -> [f64; 4] {
+    let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if len > 1e-15 {
+        [q[0] / len, q[1] / len, q[2] / len, q[3] / len]
+    } else {
+        [1.0, 0.0, 0.0, 0.0]
+    }
+}
+
+fn quat_mul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    let (aw, ax, ay, az) = (a[0], a[1], a[2], a[3]);
+    let (bw, bx, by, bz) = (b[0], b[1], b[2], b[3]);
+    [
+        aw * bw - ax * bx - ay * by - az * bz,
+        aw * bx + ax * bw + ay * bz - az * by,
+        aw * by - ax * bz + ay * bw + az * bx,
+        aw * bz + ax * by - ay * bx + az * bw,
+    ]
+}
+
+fn quat_from_axis_angle(axis: Vec3, angle: f64) -> [f64; 4] {
+    let n = axis.normalized();
+    if n.len() <= 1e-15 {
+        return [1.0, 0.0, 0.0, 0.0];
+    }
+    let half = angle * 0.5;
+    let (s, c) = half.sin_cos();
+    quat_normalize([c, n.x * s, n.y * s, n.z * s])
+}
+
+/// Euler XYZ (radians) to quaternion, matching Blender `EulerXYZ`:
+/// `R = Rz·Ry·Rx`, i.e. `q = qz ⊗ qy ⊗ qx`.
+fn quat_from_euler_xyz(e: Vec3) -> [f64; 4] {
+    let qx = quat_from_axis_angle(Vec3::X, e.x);
+    let qy = quat_from_axis_angle(Vec3::Y, e.y);
+    let qz = quat_from_axis_angle(Vec3::Z, e.z);
+    quat_normalize(quat_mul(qz, quat_mul(qy, qx)))
+}
+
+/// Quaternion to Euler XYZ (radians), inverse of [`quat_from_euler_xyz`].
+/// Gimbal-lock cases pin `z = 0` (documented simplification).
+fn quat_to_euler_xyz(q_in: [f64; 4]) -> Vec3 {
+    let [w, x, y, z] = quat_normalize(q_in);
+    // Rotation matrix entries for R = Rz·Ry·Rx: m[2][0] = -sin(y).
+    let m20 = 2.0 * (x * z - w * y);
+    let ey = (-m20).clamp(-1.0, 1.0).asin();
+    let cy = ey.cos();
+    let (ex, ez) = if cy.abs() > 1e-8 {
+        let ex = (2.0 * (y * z + w * x)).atan2(1.0 - 2.0 * (x * x + y * y));
+        let ez = (2.0 * (x * y + w * z)).atan2(1.0 - 2.0 * (y * y + z * z));
+        (ex, ez)
+    } else {
+        // sin(y) = ±1: only (x ∓ z) is observable; pin z = 0.
+        let ex = (2.0 * (y * z + w * x)).atan2(1.0 - 2.0 * (x * x + y * y));
+        (ex, 0.0)
+    };
+    Vec3::new(ex, ey, ez)
+}
+
+fn quat_rotate_vec(q_in: [f64; 4], v: Vec3) -> Vec3 {
+    let q = quat_normalize(q_in);
+    let qv = Vec3::new(q[1], q[2], q[3]);
+    let t = qv.cross(v) * 2.0;
+    v + t * q[0] + qv.cross(t)
+}
+
+/// Composable vector field expression (Blender Vector socket fields:
+/// Combine XYZ, Separate Vector inputs, Vector Math subset), parity G32.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum VectorFieldExpr {
+    ConstVec { value: [f64; 3] },
+    /// Current element position.
+    Position,
+    /// Current element normal.
+    Normal,
+    /// Vector from three scalar fields (Blender Combine XYZ / Combine Vector).
+    CombineXYZ {
+        x: Box<FieldExpr>,
+        y: Box<FieldExpr>,
+        z: Box<FieldExpr>,
+    },
+    AddVec {
+        a: Box<VectorFieldExpr>,
+        b: Box<VectorFieldExpr>,
+    },
+    SubVec {
+        a: Box<VectorFieldExpr>,
+        b: Box<VectorFieldExpr>,
+    },
+    ScaleVec {
+        inner: Box<VectorFieldExpr>,
+        factor: Box<FieldExpr>,
+    },
+    NegVec { inner: Box<VectorFieldExpr> },
+    CrossVec {
+        a: Box<VectorFieldExpr>,
+        b: Box<VectorFieldExpr>,
+    },
+    /// Unit-length copy; the zero vector stays zero (Blender Normalize).
+    NormalizeVec { inner: Box<VectorFieldExpr> },
+    MixVec {
+        a: Box<VectorFieldExpr>,
+        b: Box<VectorFieldExpr>,
+        factor: Box<FieldExpr>,
+    },
+    /// Color as vector: RGB channels, alpha dropped (Blender socket conversion).
+    FromColor { inner: Box<ColorFieldExpr> },
+    /// Euler XYZ triple of a rotation field.
+    RotationToEuler { inner: Box<RotationFieldExpr> },
+    /// Vector rotated by a rotation field (Blender Rotate Vector).
+    RotateByRotation {
+        vector: Box<VectorFieldExpr>,
+        rotation: Box<RotationFieldExpr>,
+    },
+}
+
+impl VectorFieldExpr {
+    pub fn eval_vec(&self, ctx: &FieldContext) -> Vec3 {
+        match self {
+            Self::ConstVec { value } => Vec3::new(value[0], value[1], value[2]),
+            Self::Position => ctx.pos,
+            Self::Normal => ctx.normal,
+            Self::CombineXYZ { x, y, z } => Vec3::new(x.eval(ctx), y.eval(ctx), z.eval(ctx)),
+            Self::AddVec { a, b } => a.eval_vec(ctx) + b.eval_vec(ctx),
+            Self::SubVec { a, b } => a.eval_vec(ctx) - b.eval_vec(ctx),
+            Self::ScaleVec { inner, factor } => inner.eval_vec(ctx) * factor.eval(ctx),
+            Self::NegVec { inner } => -inner.eval_vec(ctx),
+            Self::CrossVec { a, b } => a.eval_vec(ctx).cross(b.eval_vec(ctx)),
+            Self::NormalizeVec { inner } => inner.eval_vec(ctx).normalized(),
+            Self::MixVec { a, b, factor } => {
+                let t = factor.eval(ctx).clamp(0.0, 1.0);
+                a.eval_vec(ctx) * (1.0 - t) + b.eval_vec(ctx) * t
+            }
+            Self::FromColor { inner } => {
+                let c = inner.eval_color(ctx);
+                Vec3::new(c[0], c[1], c[2])
+            }
+            Self::RotationToEuler { inner } => quat_to_euler_xyz(inner.eval_rotation(ctx)),
+            Self::RotateByRotation { vector, rotation } => {
+                quat_rotate_vec(rotation.eval_rotation(ctx), vector.eval_vec(ctx))
+            }
+        }
+    }
+}
+
+/// Composable color field expression (Blender Color socket fields), parity G32.
+/// Colors are `[r, g, b, a]` and are stored unclamped (HDR allowed), matching
+/// Blender float colors; only mix factors clamp to `[0, 1]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum ColorFieldExpr {
+    ConstColor { value: [f64; 4] },
+    /// Color from four scalar fields (Blender Combine Color, RGB mode).
+    CombineColor {
+        r: Box<FieldExpr>,
+        g: Box<FieldExpr>,
+        b: Box<FieldExpr>,
+        a: Box<FieldExpr>,
+    },
+    /// Vector as color: RGB = XYZ, alpha = 1 (Blender socket conversion).
+    FromVector { inner: Box<VectorFieldExpr> },
+    MixColor {
+        a: Box<ColorFieldExpr>,
+        b: Box<ColorFieldExpr>,
+        factor: Box<FieldExpr>,
+    },
+}
+
+impl ColorFieldExpr {
+    pub fn eval_color(&self, ctx: &FieldContext) -> [f64; 4] {
+        match self {
+            Self::ConstColor { value } => *value,
+            Self::CombineColor { r, g, b, a } => {
+                [r.eval(ctx), g.eval(ctx), b.eval(ctx), a.eval(ctx)]
+            }
+            Self::FromVector { inner } => {
+                let v = inner.eval_vec(ctx);
+                [v.x, v.y, v.z, 1.0]
+            }
+            Self::MixColor { a, b, factor } => {
+                let t = factor.eval(ctx).clamp(0.0, 1.0);
+                let ca = a.eval_color(ctx);
+                let cb = b.eval_color(ctx);
+                [
+                    ca[0] * (1.0 - t) + cb[0] * t,
+                    ca[1] * (1.0 - t) + cb[1] * t,
+                    ca[2] * (1.0 - t) + cb[2] * t,
+                    ca[3] * (1.0 - t) + cb[3] * t,
+                ]
+            }
+        }
+    }
+}
+
+/// Composable rotation field expression (Blender Rotation socket = unit
+/// quaternion `[w, x, y, z]`), parity G32. Every evaluation normalizes;
+/// the zero quaternion evaluates to identity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum RotationFieldExpr {
+    ConstRotation { value: [f64; 4] },
+    /// Euler XYZ in radians to rotation (Blender Combine Rotation / Euler to Rotation).
+    EulerToRotation { euler: Box<VectorFieldExpr> },
+    /// Axis-angle to rotation (Blender Axis Angle to Rotation); angle in radians.
+    AxisAngleToRotation {
+        axis: Box<VectorFieldExpr>,
+        angle: Box<FieldExpr>,
+    },
+    /// Quaternion product `a ⊗ b` (applies `b` first, then `a`).
+    MulRotation {
+        a: Box<RotationFieldExpr>,
+        b: Box<RotationFieldExpr>,
+    },
+    /// Inverse rotation (Blender Invert Rotation).
+    InvertRotation { inner: Box<RotationFieldExpr> },
+}
+
+impl RotationFieldExpr {
+    pub fn eval_rotation(&self, ctx: &FieldContext) -> [f64; 4] {
+        match self {
+            Self::ConstRotation { value } => quat_normalize(*value),
+            Self::EulerToRotation { euler } => quat_from_euler_xyz(euler.eval_vec(ctx)),
+            Self::AxisAngleToRotation { axis, angle } => {
+                quat_from_axis_angle(axis.eval_vec(ctx), angle.eval(ctx))
+            }
+            Self::MulRotation { a, b } => {
+                quat_normalize(quat_mul(a.eval_rotation(ctx), b.eval_rotation(ctx)))
+            }
+            Self::InvertRotation { inner } => {
+                let q = inner.eval_rotation(ctx);
+                [q[0], -q[1], -q[2], -q[3]]
+            }
         }
     }
 }
@@ -1242,6 +1541,129 @@ pub enum GeoNodeKind {
         #[serde(default)]
         clamp: bool,
     },
+    /// Stores a vector field as a Float3 named attribute (Blender Store Named Attribute, vector).
+    StoreVectorAttribute {
+        input: String,
+        name: String,
+        #[serde(default = "default_point_domain")]
+        domain: String,
+        value_field: Box<VectorFieldExpr>,
+    },
+    /// Stores a color field as a Color named attribute (Blender Store Named Attribute, color).
+    StoreColorAttribute {
+        input: String,
+        name: String,
+        #[serde(default = "default_point_domain")]
+        domain: String,
+        value_field: Box<ColorFieldExpr>,
+    },
+    /// Stores a rotation field as a Quaternion named attribute (Blender Store Named Attribute, rotation).
+    StoreRotationAttribute {
+        input: String,
+        name: String,
+        #[serde(default = "default_point_domain")]
+        domain: String,
+        value_field: Box<RotationFieldExpr>,
+    },
+    /// Displaces vertices by a vector field (Blender Set Position vector offset).
+    SetPositionVector {
+        input: String,
+        offset_field: Box<VectorFieldExpr>,
+        #[serde(default)]
+        selection_field: Option<Box<FieldExpr>>,
+    },
+    /// Stores a vector field's X/Y/Z components as three Float attributes
+    /// (Blender Separate Vector; a Scale socket field separates identically).
+    SeparateVector {
+        input: String,
+        #[serde(default = "default_point_domain")]
+        domain: String,
+        vector_field: Box<VectorFieldExpr>,
+        dest_x: String,
+        dest_y: String,
+        dest_z: String,
+    },
+    /// Stores a vector built from three scalar fields as Float3
+    /// (Blender Combine Vector / Combine XYZ; scale likewise).
+    CombineVector {
+        input: String,
+        dest_attribute: String,
+        #[serde(default = "default_point_domain")]
+        domain: String,
+        x_field: Box<FieldExpr>,
+        y_field: Box<FieldExpr>,
+        z_field: Box<FieldExpr>,
+    },
+    /// Alias shape of SeparateVector for scale fields (Blender scales are Vector sockets).
+    SeparateScale {
+        input: String,
+        #[serde(default = "default_point_domain")]
+        domain: String,
+        vector_field: Box<VectorFieldExpr>,
+        dest_x: String,
+        dest_y: String,
+        dest_z: String,
+    },
+    /// Alias shape of CombineVector for scale fields.
+    CombineScale {
+        input: String,
+        dest_attribute: String,
+        #[serde(default = "default_point_domain")]
+        domain: String,
+        x_field: Box<FieldExpr>,
+        y_field: Box<FieldExpr>,
+        z_field: Box<FieldExpr>,
+    },
+    /// Stores a color field's RGBA channels as four Float attributes
+    /// (Blender Separate Color; `mode` accepts only `"rgb"` — HSV/HSL are
+    /// rejected with `[CHECK]` in this batch, documented simplification).
+    SeparateColor {
+        input: String,
+        #[serde(default = "default_point_domain")]
+        domain: String,
+        color_field: Box<ColorFieldExpr>,
+        dest_r: String,
+        dest_g: String,
+        dest_b: String,
+        dest_a: String,
+        #[serde(default = "default_color_mode_rgb")]
+        mode: String,
+    },
+    /// Stores a color built from scalar fields as Color
+    /// (Blender Combine Color, RGB mode; alpha defaults to 1 when omitted).
+    CombineColor {
+        input: String,
+        dest_attribute: String,
+        #[serde(default = "default_point_domain")]
+        domain: String,
+        red_field: Box<FieldExpr>,
+        green_field: Box<FieldExpr>,
+        blue_field: Box<FieldExpr>,
+        #[serde(default)]
+        alpha_field: Option<Box<FieldExpr>>,
+    },
+    /// Stores a rotation field's Euler XYZ components (radians) as three
+    /// Float attributes (Blender Separate Rotation).
+    SeparateRotation {
+        input: String,
+        #[serde(default = "default_point_domain")]
+        domain: String,
+        rotation_field: Box<RotationFieldExpr>,
+        dest_x: String,
+        dest_y: String,
+        dest_z: String,
+    },
+    /// Stores a rotation built from Euler XYZ scalar fields (radians) as
+    /// Quaternion (Blender Combine Rotation).
+    CombineRotation {
+        input: String,
+        dest_attribute: String,
+        #[serde(default = "default_point_domain")]
+        domain: String,
+        x_field: Box<FieldExpr>,
+        y_field: Box<FieldExpr>,
+        z_field: Box<FieldExpr>,
+    },
     /// Mean of a field over mesh points (Blender Field Average equivalent).
     FieldAverage { input: String, field: Box<FieldExpr> },
     /// Minimum of a field over mesh points.
@@ -1329,12 +1751,16 @@ fn default_rough() -> f32 {
 fn default_point_domain() -> String {
     "point".to_string()
 }
+fn default_color_mode_rgb() -> String {
+    "rgb".to_string()
+}
 
 pub mod geometry_set_ops;
 
 pub use geometry_set_ops::{
     delete_geometry_faces, distribute_points_on_faces_to_pointcloud, evaluate_at_index,
-    evaluate_on_domain, sample_index, set_position_on_mesh, store_named_attribute,
+    evaluate_color_on_domain, evaluate_on_domain, evaluate_rotation_on_domain,
+    evaluate_vector_on_domain, sample_index, set_position_on_mesh, store_named_attribute,
     transfer_attribute,
 };
 
@@ -1989,6 +2415,19 @@ impl GeometryNodeGraph {
                 "[CHECK] GeometryNodeGraph output expected Mesh/Instances, got {:?}",
                 std::mem::discriminant(&other)
             )),
+        }
+    }
+
+    fn eval_mesh_attributed(
+        &self,
+        input: &str,
+        external: &BTreeMap<String, PolyMesh>,
+        visiting: &mut BTreeSet<String>,
+        cache: &mut BTreeMap<String, GeoValue>,
+    ) -> Result<(PolyMesh, GeometryAttributes), String> {
+        match self.eval_node(input, external, visiting, cache)? {
+            GeoValue::Attributed { mesh, attributes } => Ok((mesh, attributes)),
+            other => Ok((Self::coerce_to_mesh(other)?, GeometryAttributes::new())),
         }
     }
 
@@ -3251,6 +3690,367 @@ impl GeometryNodeGraph {
                 )?;
                 GeoValue::Attributed { mesh, attributes }
             }
+            GeoNodeKind::StoreVectorAttribute {
+                input,
+                name,
+                domain,
+                value_field,
+            } => {
+                let (mesh, mut attributes) =
+                    self.eval_mesh_attributed(input, external, visiting, cache)?;
+                let dom = geometry_set_ops::parse_domain(domain)
+                    .map_err(|e| format!("[CHECK] StoreVectorAttribute '{node_id}': {e}"))?;
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_vector_on_domain(
+                    &set, "mesh", dom, value_field, 0,
+                )
+                .map_err(|e| format!("[CHECK] StoreVectorAttribute '{node_id}': {e}"))?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(name.clone(), dom, AttributeStorage::Float3(values)),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            }
+            GeoNodeKind::StoreColorAttribute {
+                input,
+                name,
+                domain,
+                value_field,
+            } => {
+                let (mesh, mut attributes) =
+                    self.eval_mesh_attributed(input, external, visiting, cache)?;
+                let dom = geometry_set_ops::parse_domain(domain)
+                    .map_err(|e| format!("[CHECK] StoreColorAttribute '{node_id}': {e}"))?;
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_color_on_domain(
+                    &set, "mesh", dom, value_field, 0,
+                )
+                .map_err(|e| format!("[CHECK] StoreColorAttribute '{node_id}': {e}"))?;
+                let colors: Vec<[f32; 4]> = values
+                    .iter()
+                    .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32])
+                    .collect();
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(name.clone(), dom, AttributeStorage::Color(colors)),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            }
+            GeoNodeKind::StoreRotationAttribute {
+                input,
+                name,
+                domain,
+                value_field,
+            } => {
+                let (mesh, mut attributes) =
+                    self.eval_mesh_attributed(input, external, visiting, cache)?;
+                let dom = geometry_set_ops::parse_domain(domain)
+                    .map_err(|e| format!("[CHECK] StoreRotationAttribute '{node_id}': {e}"))?;
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_rotation_on_domain(
+                    &set, "mesh", dom, value_field, 0,
+                )
+                .map_err(|e| format!("[CHECK] StoreRotationAttribute '{node_id}': {e}"))?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(name.clone(), dom, AttributeStorage::Quaternion(values)),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            }
+            GeoNodeKind::SetPositionVector {
+                input,
+                offset_field,
+                selection_field,
+            } => {
+                let (mut mesh, attributes) =
+                    self.eval_mesh_attributed(input, external, visiting, cache)?;
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let offsets = geometry_set_ops::evaluate_vector_on_domain(
+                    &set,
+                    "mesh",
+                    AttributeDomain::Point,
+                    offset_field,
+                    0,
+                )
+                .map_err(|e| format!("[CHECK] SetPositionVector '{node_id}': {e}"))?;
+                let selections: Option<Vec<f64>> = match selection_field {
+                    Some(sel) => Some(
+                        geometry_set_ops::evaluate_on_domain(
+                            &set,
+                            "mesh",
+                            AttributeDomain::Point,
+                            sel,
+                            0,
+                        )
+                        .map_err(|e| format!("[CHECK] SetPositionVector '{node_id}': {e}"))?,
+                    ),
+                    None => None,
+                };
+                for (i, off) in offsets.iter().enumerate() {
+                    let selected = selections
+                        .as_ref()
+                        .map(|s| s.get(i).copied().unwrap_or(0.0) > 0.5)
+                        .unwrap_or(true);
+                    if selected && i < mesh.verts.len() {
+                        mesh.verts[i] = mesh.verts[i] + *off;
+                    }
+                }
+                GeoValue::Attributed { mesh, attributes }
+            }
+            GeoNodeKind::SeparateVector {
+                input,
+                domain,
+                vector_field,
+                dest_x,
+                dest_y,
+                dest_z,
+            }
+            | GeoNodeKind::SeparateScale {
+                input,
+                domain,
+                vector_field,
+                dest_x,
+                dest_y,
+                dest_z,
+            } => {
+                let (mesh, mut attributes) =
+                    self.eval_mesh_attributed(input, external, visiting, cache)?;
+                let dom = geometry_set_ops::parse_domain(domain)
+                    .map_err(|e| format!("[CHECK] SeparateVector '{node_id}': {e}"))?;
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_vector_on_domain(
+                    &set, "mesh", dom, vector_field, 0,
+                )
+                .map_err(|e| format!("[CHECK] SeparateVector '{node_id}': {e}"))?;
+                let xs: Vec<f64> = values.iter().map(|v| v.x).collect();
+                let ys: Vec<f64> = values.iter().map(|v| v.y).collect();
+                let zs: Vec<f64> = values.iter().map(|v| v.z).collect();
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_x.clone(), dom, AttributeStorage::Float(xs)),
+                )?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_y.clone(), dom, AttributeStorage::Float(ys)),
+                )?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_z.clone(), dom, AttributeStorage::Float(zs)),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            }
+            GeoNodeKind::CombineVector {
+                input,
+                dest_attribute,
+                domain,
+                x_field,
+                y_field,
+                z_field,
+            }
+            | GeoNodeKind::CombineScale {
+                input,
+                dest_attribute,
+                domain,
+                x_field,
+                y_field,
+                z_field,
+            } => {
+                let (mesh, mut attributes) =
+                    self.eval_mesh_attributed(input, external, visiting, cache)?;
+                let dom = geometry_set_ops::parse_domain(domain)
+                    .map_err(|e| format!("[CHECK] CombineVector '{node_id}': {e}"))?;
+                let combined = VectorFieldExpr::CombineXYZ {
+                    x: x_field.clone(),
+                    y: y_field.clone(),
+                    z: z_field.clone(),
+                };
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_vector_on_domain(
+                    &set, "mesh", dom, &combined, 0,
+                )
+                .map_err(|e| format!("[CHECK] CombineVector '{node_id}': {e}"))?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(
+                        dest_attribute.clone(),
+                        dom,
+                        AttributeStorage::Float3(values),
+                    ),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            }
+            GeoNodeKind::SeparateColor {
+                input,
+                domain,
+                color_field,
+                dest_r,
+                dest_g,
+                dest_b,
+                dest_a,
+                mode,
+            } => {
+                let mode_lc = mode.trim().to_ascii_lowercase();
+                if mode_lc != "rgb" {
+                    return Err(format!(
+                        "[CHECK] SeparateColor '{node_id}' mode '{mode_lc}' unsupported (only rgb in parity G32)"
+                    ));
+                }
+                let (mesh, mut attributes) =
+                    self.eval_mesh_attributed(input, external, visiting, cache)?;
+                let dom = geometry_set_ops::parse_domain(domain)
+                    .map_err(|e| format!("[CHECK] SeparateColor '{node_id}': {e}"))?;
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_color_on_domain(
+                    &set, "mesh", dom, color_field, 0,
+                )
+                .map_err(|e| format!("[CHECK] SeparateColor '{node_id}': {e}"))?;
+                let rs: Vec<f64> = values.iter().map(|c| c[0]).collect();
+                let gs: Vec<f64> = values.iter().map(|c| c[1]).collect();
+                let bs: Vec<f64> = values.iter().map(|c| c[2]).collect();
+                let als: Vec<f64> = values.iter().map(|c| c[3]).collect();
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_r.clone(), dom, AttributeStorage::Float(rs)),
+                )?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_g.clone(), dom, AttributeStorage::Float(gs)),
+                )?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_b.clone(), dom, AttributeStorage::Float(bs)),
+                )?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_a.clone(), dom, AttributeStorage::Float(als)),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            }
+            GeoNodeKind::CombineColor {
+                input,
+                dest_attribute,
+                domain,
+                red_field,
+                green_field,
+                blue_field,
+                alpha_field,
+            } => {
+                let (mesh, mut attributes) =
+                    self.eval_mesh_attributed(input, external, visiting, cache)?;
+                let dom = geometry_set_ops::parse_domain(domain)
+                    .map_err(|e| format!("[CHECK] CombineColor '{node_id}': {e}"))?;
+                let combined = ColorFieldExpr::CombineColor {
+                    r: red_field.clone(),
+                    g: green_field.clone(),
+                    b: blue_field.clone(),
+                    a: alpha_field
+                        .clone()
+                        .unwrap_or_else(|| Box::new(FieldExpr::Const { value: 1.0 })),
+                };
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_color_on_domain(
+                    &set, "mesh", dom, &combined, 0,
+                )
+                .map_err(|e| format!("[CHECK] CombineColor '{node_id}': {e}"))?;
+                let colors: Vec<[f32; 4]> = values
+                    .iter()
+                    .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32])
+                    .collect();
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(
+                        dest_attribute.clone(),
+                        dom,
+                        AttributeStorage::Color(colors),
+                    ),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            }
+            GeoNodeKind::SeparateRotation {
+                input,
+                domain,
+                rotation_field,
+                dest_x,
+                dest_y,
+                dest_z,
+            } => {
+                let (mesh, mut attributes) =
+                    self.eval_mesh_attributed(input, external, visiting, cache)?;
+                let dom = geometry_set_ops::parse_domain(domain)
+                    .map_err(|e| format!("[CHECK] SeparateRotation '{node_id}': {e}"))?;
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_rotation_on_domain(
+                    &set, "mesh", dom, rotation_field, 0,
+                )
+                .map_err(|e| format!("[CHECK] SeparateRotation '{node_id}': {e}"))?;
+                let eulers: Vec<Vec3> = values.iter().map(|q| quat_to_euler_xyz(*q)).collect();
+                let xs: Vec<f64> = eulers.iter().map(|v| v.x).collect();
+                let ys: Vec<f64> = eulers.iter().map(|v| v.y).collect();
+                let zs: Vec<f64> = eulers.iter().map(|v| v.z).collect();
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_x.clone(), dom, AttributeStorage::Float(xs)),
+                )?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_y.clone(), dom, AttributeStorage::Float(ys)),
+                )?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(dest_z.clone(), dom, AttributeStorage::Float(zs)),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            }
+            GeoNodeKind::CombineRotation {
+                input,
+                dest_attribute,
+                domain,
+                x_field,
+                y_field,
+                z_field,
+            } => {
+                let (mesh, mut attributes) =
+                    self.eval_mesh_attributed(input, external, visiting, cache)?;
+                let dom = geometry_set_ops::parse_domain(domain)
+                    .map_err(|e| format!("[CHECK] CombineRotation '{node_id}': {e}"))?;
+                let combined = RotationFieldExpr::EulerToRotation {
+                    euler: Box::new(VectorFieldExpr::CombineXYZ {
+                        x: x_field.clone(),
+                        y: y_field.clone(),
+                        z: z_field.clone(),
+                    }),
+                };
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_rotation_on_domain(
+                    &set, "mesh", dom, &combined, 0,
+                )
+                .map_err(|e| format!("[CHECK] CombineRotation '{node_id}': {e}"))?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(
+                        dest_attribute.clone(),
+                        dom,
+                        AttributeStorage::Quaternion(values),
+                    ),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            }
             GeoNodeKind::FieldAverage { input, field } => {
                 GeoValue::Float(reduce_field_over_mesh(
                     self,
@@ -4391,6 +5191,347 @@ mod tests {
         let expected_rev: Vec<f64> = cube_mesh.verts.iter().rev().map(|v| v.x).collect();
         assert_eq!(eval_attr("reversed", "rev"), expected_rev);
         assert_eq!(eval_attr("facearea", "fa"), vec![4.0; 6]);
+    }
+
+    #[test]
+    fn vector_color_rotation_field_expressions_work() {
+        let ctx = FieldContext {
+            index: 0,
+            count: 1,
+            pos: Vec3::new(3.0, 4.0, 0.0),
+            normal: Vec3::Z,
+            seed: 0,
+            ..Default::default()
+        };
+        let const_vec = |x: f64, y: f64, z: f64| {
+            Box::new(VectorFieldExpr::ConstVec { value: [x, y, z] })
+        };
+        // Combine / separate roundtrip and basic vector math.
+        let combined = VectorFieldExpr::CombineXYZ {
+            x: Box::new(FieldExpr::PosX),
+            y: Box::new(FieldExpr::PosY),
+            z: Box::new(FieldExpr::Const { value: 7.0 }),
+        };
+        assert_eq!(FieldExpr::VecX { inner: Box::new(combined.clone()) }.eval(&ctx), 3.0);
+        assert_eq!(FieldExpr::VecY { inner: Box::new(combined.clone()) }.eval(&ctx), 4.0);
+        assert_eq!(FieldExpr::VecZ { inner: Box::new(combined) }.eval(&ctx), 7.0);
+        assert_eq!(
+            FieldExpr::VecComponent {
+                inner: Box::new(VectorFieldExpr::Position),
+                index: Box::new(FieldExpr::Const { value: 1.0 }),
+            }
+            .eval(&ctx),
+            4.0
+        );
+        assert_eq!(
+            FieldExpr::VecComponent {
+                inner: Box::new(VectorFieldExpr::Position),
+                index: Box::new(FieldExpr::Const { value: 9.0 }),
+            }
+            .eval(&ctx),
+            0.0,
+            "out-of-range component index yields 0"
+        );
+        assert_eq!(FieldExpr::VecLength { inner: Box::new(VectorFieldExpr::Position) }.eval(&ctx), 5.0);
+        assert_eq!(
+            FieldExpr::VecDot {
+                a: Box::new(VectorFieldExpr::Position),
+                b: const_vec(1.0, 0.0, 0.0),
+            }
+            .eval(&ctx),
+            3.0
+        );
+        let cross_z = VectorFieldExpr::CrossVec { a: const_vec(1.0, 0.0, 0.0), b: const_vec(0.0, 1.0, 0.0) };
+        assert_eq!(cross_z.eval_vec(&ctx), Vec3::Z);
+        let normalized_len = VectorFieldExpr::NormalizeVec { inner: Box::new(VectorFieldExpr::Position) };
+        assert!((normalized_len.eval_vec(&ctx).len() - 1.0).abs() < 1e-12);
+        let zero_norm = VectorFieldExpr::NormalizeVec { inner: const_vec(0.0, 0.0, 0.0) };
+        assert_eq!(zero_norm.eval_vec(&ctx), Vec3::ZERO);
+
+        // Color combine/separate and vector<->color conversions.
+        let color = ColorFieldExpr::CombineColor {
+            r: Box::new(FieldExpr::Const { value: 0.25 }),
+            g: Box::new(FieldExpr::Const { value: 0.5 }),
+            b: Box::new(FieldExpr::Const { value: 0.75 }),
+            a: Box::new(FieldExpr::Const { value: 0.125 }),
+        };
+        assert_eq!(FieldExpr::ColorRed { inner: Box::new(color.clone()) }.eval(&ctx), 0.25);
+        assert_eq!(FieldExpr::ColorBlue { inner: Box::new(color.clone()) }.eval(&ctx), 0.75);
+        assert_eq!(FieldExpr::ColorAlpha { inner: Box::new(color.clone()) }.eval(&ctx), 0.125);
+        let from_color = VectorFieldExpr::FromColor { inner: Box::new(color) };
+        assert_eq!(from_color.eval_vec(&ctx), Vec3::new(0.25, 0.5, 0.75));
+        let alpha_of_vec = ColorFieldExpr::FromVector { inner: Box::new(VectorFieldExpr::Position) };
+        assert_eq!(FieldExpr::ColorAlpha { inner: Box::new(alpha_of_vec) }.eval(&ctx), 1.0);
+
+        // Rotation: Euler XYZ -> quaternion -> rotate vector -> back to Euler.
+        let half_pi = std::f64::consts::FRAC_PI_2;
+        let z90 = RotationFieldExpr::EulerToRotation {
+            euler: Box::new(VectorFieldExpr::CombineXYZ {
+                x: Box::new(FieldExpr::Const { value: 0.0 }),
+                y: Box::new(FieldExpr::Const { value: 0.0 }),
+                z: Box::new(FieldExpr::Const { value: half_pi }),
+            }),
+        };
+        assert!((FieldExpr::RotationEulerZ { inner: Box::new(z90.clone()) }.eval(&ctx) - half_pi).abs() < 1e-9);
+        let rotated = VectorFieldExpr::RotateByRotation {
+            vector: const_vec(1.0, 0.0, 0.0),
+            rotation: Box::new(z90.clone()),
+        };
+        let rv = rotated.eval_vec(&ctx);
+        assert!(rv.x.abs() < 1e-9 && (rv.y - 1.0).abs() < 1e-9 && rv.z.abs() < 1e-9, "rotated X is Y: {rv:?}");
+        let axis_angle = RotationFieldExpr::AxisAngleToRotation {
+            axis: const_vec(0.0, 0.0, 2.0),
+            angle: Box::new(FieldExpr::Const { value: half_pi }),
+        };
+        let aa_q = axis_angle.eval_rotation(&ctx);
+        let z90_q = z90.eval_rotation(&ctx);
+        assert!(
+            aa_q.iter().zip(z90_q.iter()).all(|(a, b)| (a - b).abs() < 1e-9),
+            "axis-angle Z90 matches Euler Z90: {aa_q:?} vs {z90_q:?}"
+        );
+        // General Euler roundtrip.
+        let euler = VectorFieldExpr::CombineXYZ {
+            x: Box::new(FieldExpr::Const { value: 0.3 }),
+            y: Box::new(FieldExpr::Const { value: -0.5 }),
+            z: Box::new(FieldExpr::Const { value: 1.0 }),
+        };
+        let back = VectorFieldExpr::RotationToEuler {
+            inner: Box::new(RotationFieldExpr::EulerToRotation { euler: Box::new(euler) }),
+        };
+        let bv = back.eval_vec(&ctx);
+        assert!((bv.x - 0.3).abs() < 1e-9 && (bv.y + 0.5).abs() < 1e-9 && (bv.z - 1.0).abs() < 1e-9, "euler roundtrip: {bv:?}");
+        // Inverse rotation cancels: q ⊗ q^-1 = identity quaternion.
+        let ident = RotationFieldExpr::MulRotation {
+            a: Box::new(z90.clone()),
+            b: Box::new(RotationFieldExpr::InvertRotation { inner: Box::new(z90) }),
+        };
+        let iq = ident.eval_rotation(&ctx);
+        assert!(iq[0].abs() > 0.999999 && iq[1].abs() < 1e-9 && iq[2].abs() < 1e-9 && iq[3].abs() < 1e-9, "q * q^-1 identity: {iq:?}");
+    }
+
+    #[test]
+    fn vector_color_rotation_graph_nodes_work() {
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert("cube".into(), GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 });
+        nodes.insert(
+            "store_vec".into(),
+            GeoNodeKind::StoreVectorAttribute {
+                input: "cube".into(),
+                name: "pos_copy".into(),
+                domain: "point".into(),
+                value_field: Box::new(VectorFieldExpr::Position),
+            },
+        );
+        nodes.insert(
+            "store_rot".into(),
+            GeoNodeKind::StoreRotationAttribute {
+                input: "cube".into(),
+                name: "zrot".into(),
+                domain: "point".into(),
+                value_field: Box::new(RotationFieldExpr::EulerToRotation {
+                    euler: Box::new(VectorFieldExpr::CombineXYZ {
+                        x: Box::new(FieldExpr::Const { value: 0.0 }),
+                        y: Box::new(FieldExpr::Const { value: 0.0 }),
+                        z: Box::new(FieldExpr::Const { value: std::f64::consts::FRAC_PI_2 }),
+                    }),
+                }),
+            },
+        );
+        nodes.insert(
+            "sep_vec".into(),
+            GeoNodeKind::SeparateVector {
+                input: "cube".into(),
+                domain: "point".into(),
+                vector_field: Box::new(VectorFieldExpr::Position),
+                dest_x: "sx".into(),
+                dest_y: "sy".into(),
+                dest_z: "sz".into(),
+            },
+        );
+        nodes.insert(
+            "comb_vec".into(),
+            GeoNodeKind::CombineVector {
+                input: "cube".into(),
+                dest_attribute: "vx".into(),
+                domain: "point".into(),
+                x_field: Box::new(FieldExpr::PosX),
+                y_field: Box::new(FieldExpr::Const { value: 0.0 }),
+                z_field: Box::new(FieldExpr::Const { value: 0.0 }),
+            },
+        );
+        nodes.insert(
+            "sep_scale".into(),
+            GeoNodeKind::SeparateScale {
+                input: "cube".into(),
+                domain: "point".into(),
+                vector_field: Box::new(VectorFieldExpr::ConstVec { value: [2.0, 3.0, 4.0] }),
+                dest_x: "scx".into(),
+                dest_y: "scy".into(),
+                dest_z: "scz".into(),
+            },
+        );
+        nodes.insert(
+            "sep_color".into(),
+            GeoNodeKind::SeparateColor {
+                input: "cube".into(),
+                domain: "point".into(),
+                color_field: Box::new(ColorFieldExpr::ConstColor { value: [0.25, 0.5, 0.75, 1.0] }),
+                dest_r: "cr".into(),
+                dest_g: "cg".into(),
+                dest_b: "cb".into(),
+                dest_a: "ca".into(),
+                mode: "rgb".into(),
+            },
+        );
+        nodes.insert(
+            "sep_color_hsv".into(),
+            GeoNodeKind::SeparateColor {
+                input: "cube".into(),
+                domain: "point".into(),
+                color_field: Box::new(ColorFieldExpr::ConstColor { value: [1.0, 0.0, 0.0, 1.0] }),
+                dest_r: "cr".into(),
+                dest_g: "cg".into(),
+                dest_b: "cb".into(),
+                dest_a: "ca".into(),
+                mode: "hsv".into(),
+            },
+        );
+        nodes.insert(
+            "comb_color".into(),
+            GeoNodeKind::CombineColor {
+                input: "cube".into(),
+                dest_attribute: "col".into(),
+                domain: "point".into(),
+                red_field: Box::new(FieldExpr::Const { value: 1.0 }),
+                green_field: Box::new(FieldExpr::Const { value: 0.5 }),
+                blue_field: Box::new(FieldExpr::Const { value: 0.0 }),
+                alpha_field: None,
+            },
+        );
+        nodes.insert(
+            "sep_rot".into(),
+            GeoNodeKind::SeparateRotation {
+                input: "cube".into(),
+                domain: "point".into(),
+                rotation_field: Box::new(RotationFieldExpr::AxisAngleToRotation {
+                    axis: Box::new(VectorFieldExpr::ConstVec { value: [0.0, 0.0, 1.0] }),
+                    angle: Box::new(FieldExpr::Const { value: std::f64::consts::FRAC_PI_2 }),
+                }),
+                dest_x: "rx".into(),
+                dest_y: "ry".into(),
+                dest_z: "rz".into(),
+            },
+        );
+        nodes.insert(
+            "comb_rot".into(),
+            GeoNodeKind::CombineRotation {
+                input: "cube".into(),
+                dest_attribute: "rot".into(),
+                domain: "point".into(),
+                x_field: Box::new(FieldExpr::Const { value: 0.0 }),
+                y_field: Box::new(FieldExpr::Const { value: 0.0 }),
+                z_field: Box::new(FieldExpr::Const { value: std::f64::consts::FRAC_PI_2 }),
+            },
+        );
+        nodes.insert(
+            "lifted".into(),
+            GeoNodeKind::SetPositionVector {
+                input: "cube".into(),
+                offset_field: Box::new(VectorFieldExpr::CombineXYZ {
+                    x: Box::new(FieldExpr::Const { value: 0.0 }),
+                    y: Box::new(FieldExpr::Const { value: 0.0 }),
+                    z: Box::new(FieldExpr::Const { value: 0.5 }),
+                }),
+                selection_field: None,
+            },
+        );
+        let graph = GeometryNodeGraph {
+            nodes,
+            output_node: "store_vec".into(),
+        };
+        let eval_value = |id: &str| -> GeoValue {
+            graph
+                .eval_node(id, &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+                .unwrap()
+        };
+        let attrs_of = |id: &str| -> GeometryAttributes {
+            match eval_value(id) {
+                GeoValue::Attributed { attributes, .. } => attributes,
+                other => panic!("expected Attributed for {id}, got {:?}", std::mem::discriminant(&other)),
+            }
+        };
+        let float_attr = |id: &str, name: &str| -> Vec<f64> {
+            match &attrs_of(id).get(name).unwrap().storage {
+                AttributeStorage::Float(v) => v.clone(),
+                other => panic!("expected Float {name}, got {other:?}"),
+            }
+        };
+        let cube_mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+
+        // StoreVectorAttribute(Position) equals the vertices.
+        match &attrs_of("store_vec").get("pos_copy").unwrap().storage {
+            AttributeStorage::Float3(v) => assert_eq!(*v, cube_mesh.verts),
+            other => panic!("expected Float3 pos_copy, got {other:?}"),
+        }
+        // StoreRotationAttribute(Z90) is [cos45, 0, 0, sin45] everywhere.
+        let s45 = (std::f64::consts::FRAC_PI_4).sin_cos();
+        match &attrs_of("store_rot").get("zrot").unwrap().storage {
+            AttributeStorage::Quaternion(v) => assert!(
+                v.iter().all(|q| (q[0] - s45.1).abs() < 1e-9 && q[1].abs() < 1e-9 && q[2].abs() < 1e-9 && (q[3] - s45.0).abs() < 1e-9),
+                "zrot quats: {v:?}"
+            ),
+            other => panic!("expected Quaternion zrot, got {other:?}"),
+        }
+        // SeparateVector(Position) components match vertex coordinates.
+        let expected_xs: Vec<f64> = cube_mesh.verts.iter().map(|v| v.x).collect();
+        assert_eq!(float_attr("sep_vec", "sx"), expected_xs);
+        // CombineVector(PosX,0,0) stores (x,0,0) triples.
+        match &attrs_of("comb_vec").get("vx").unwrap().storage {
+            AttributeStorage::Float3(v) => assert!(
+                v.iter().zip(cube_mesh.verts.iter()).all(|(t, p)| t.x == p.x && t.y == 0.0 && t.z == 0.0),
+                "combined vx: {v:?}"
+            ),
+            other => panic!("expected Float3 vx, got {other:?}"),
+        }
+        // SeparateScale(2,3,4) components are constant.
+        assert!(float_attr("sep_scale", "scy").iter().all(|&v| v == 3.0));
+        assert!(float_attr("sep_scale", "scz").iter().all(|&v| v == 4.0));
+        // SeparateColor RGB components; HSV mode rejected.
+        assert!(float_attr("sep_color", "cr").iter().all(|&v| v == 0.25));
+        assert!(float_attr("sep_color", "ca").iter().all(|&v| v == 1.0));
+        assert!(graph
+            .eval_node("sep_color_hsv", &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+            .unwrap_err()
+            .contains("[CHECK]"));
+        // CombineColor stores Color with default alpha 1.
+        match &attrs_of("comb_color").get("col").unwrap().storage {
+            AttributeStorage::Color(v) => assert!(
+                v.iter().all(|c| c == &[1.0f32, 0.5, 0.0, 1.0]),
+                "combined color: {v:?}"
+            ),
+            other => panic!("expected Color col, got {other:?}"),
+        }
+        // SeparateRotation(axis Z, 90deg) gives euler z = pi/2.
+        assert!(float_attr("sep_rot", "rz")
+            .iter()
+            .all(|&v| (v - std::f64::consts::FRAC_PI_2).abs() < 1e-9));
+        assert!(float_attr("sep_rot", "rx").iter().all(|&v| v.abs() < 1e-9));
+        // CombineRotation(0,0,pi/2) stores quaternion attr.
+        match &attrs_of("comb_rot").get("rot").unwrap().storage {
+            AttributeStorage::Quaternion(v) => assert!(
+                v.iter().all(|q| (q[0] - s45.1).abs() < 1e-9 && (q[3] - s45.0).abs() < 1e-9),
+                "combined rotation: {v:?}"
+            ),
+            other => panic!("expected Quaternion rot, got {other:?}"),
+        }
+        // SetPositionVector lifts the box by +0.5 in Z.
+        match eval_value("lifted") {
+            GeoValue::Attributed { mesh, .. } => {
+                let max_z = mesh.verts.iter().map(|v| v.z).fold(f64::NEG_INFINITY, f64::max);
+                assert!((max_z - 1.5).abs() < 1e-9, "lifted max z {max_z}");
+            }
+            other => panic!("expected Attributed lifted, got {:?}", std::mem::discriminant(&other)),
+        }
     }
 
     #[test]

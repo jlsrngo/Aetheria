@@ -12,7 +12,8 @@ use crate::core::model::pointcloud::PointCloud;
 
 use super::{
     compute_island_ids, compute_neighbor_info, distribute_points_on_mesh, face_centroid_normal,
-    vertex_normals, FieldContext, FieldExpr, MeshTopology,
+    vertex_normals, ColorFieldExpr, FieldContext, FieldExpr, MeshTopology, RotationFieldExpr,
+    VectorFieldExpr,
 };
 
 pub(super) fn parse_domain(text: &str) -> Result<AttributeDomain, String> {
@@ -72,14 +73,14 @@ pub(super) fn edge_dihedrals_deg(mesh: &PolyMesh, edges: &[(usize, usize)]) -> V
         .collect()
 }
 
-/// Evaluates `field` over one component under `domain`, returning Float values.
-pub fn evaluate_on_domain(
+/// Builds the evaluation context of every element of one component under
+/// `domain` (shared by the scalar/vector/color/rotation evaluators, G32).
+fn domain_contexts(
     set: &GeometrySet,
     component: &str,
     domain: AttributeDomain,
-    field: &FieldExpr,
     seed: u64,
-) -> Result<Vec<f64>, String> {
+) -> Result<Vec<FieldContext>, String> {
     match (component, domain) {
         ("mesh", AttributeDomain::Point) => {
             let mesh = set.mesh.as_ref().ok_or("[CHECK] Geometry set has no mesh component")?;
@@ -92,7 +93,7 @@ pub fn evaluate_on_domain(
                 .iter()
                 .enumerate()
                 .map(|(i, pos)| {
-                    field.eval(&FieldContext {
+                    FieldContext {
                         index: i,
                         count: mesh.verts.len(),
                         pos: *pos,
@@ -103,7 +104,7 @@ pub fn evaluate_on_domain(
                         neighbor_count: neighbors.vert_counts[i] as f64,
                         is_boundary: neighbors.vert_boundary[i],
                         topology: Some(topology.clone()),
-                    ..Default::default() })
+                    ..Default::default() }
                 })
                 .collect())
         }
@@ -115,7 +116,7 @@ pub fn evaluate_on_domain(
                 .map(|fi| {
                     let (centroid, normal) = face_centroid_normal(mesh, fi);
                     let uv0 = mesh.faces[fi].uvs.first().copied().unwrap_or([0.0, 0.0]);
-                    field.eval(&FieldContext {
+                    FieldContext {
                         index: fi,
                         count: mesh.faces.len(),
                         pos: centroid,
@@ -129,7 +130,7 @@ pub fn evaluate_on_domain(
                         id: fi as i64,
                         uv: [uv0[0] as f64, uv0[1] as f64],
                         topology: Some(topology.clone()),
-                    ..Default::default() })
+                    ..Default::default() }
                 })
                 .collect())
         }
@@ -144,7 +145,7 @@ pub fn evaluate_on_domain(
                 .iter()
                 .enumerate()
                 .map(|(ei, &(a, b))| {
-                    field.eval(&FieldContext {
+                    FieldContext {
                         index: ei,
                         count: edges.len(),
                         pos: (mesh.verts[a] + mesh.verts[b]) * 0.5,
@@ -155,7 +156,7 @@ pub fn evaluate_on_domain(
                         is_boundary: neighbors.edge_boundary[ei],
                         id: ei as i64,
                         topology: Some(topology.clone()),
-                    ..Default::default() })
+                    ..Default::default() }
                 })
                 .collect())
         }
@@ -173,7 +174,7 @@ pub fn evaluate_on_domain(
                 let planar = face_is_planar(mesh, fi, centroid, normal);
                 for (ci, &vi) in face.verts.iter().enumerate() {
                     let uv_c = face.uvs.get(ci).copied().unwrap_or([0.0, 0.0]);
-                    out.push(field.eval(&FieldContext {
+                    out.push(FieldContext {
                         index: corner,
                         count: total,
                         pos: mesh.verts[vi],
@@ -188,7 +189,7 @@ pub fn evaluate_on_domain(
                         uv: [uv_c[0] as f64, uv_c[1] as f64],
                         corner_index: corner as i64,
                         topology: Some(topology.clone()),
-                    ..Default::default() }));
+                    ..Default::default() });
                     corner += 1;
                 }
             }
@@ -204,13 +205,13 @@ pub fn evaluate_on_domain(
                 .iter()
                 .enumerate()
                 .map(|(i, pos)| {
-                    field.eval(&FieldContext {
+                    FieldContext {
                         index: i,
                         count: pc.positions.len(),
                         pos: *pos,
                         normal: Vec3::Z,
                         seed,
-                    ..Default::default() })
+                    ..Default::default() }
                 })
                 .collect())
         }
@@ -220,13 +221,13 @@ pub fn evaluate_on_domain(
             let mut idx = 0usize;
             for curve in &set.curves {
                 for pos in curve {
-                    out.push(field.eval(&FieldContext {
+                    out.push(FieldContext {
                         index: idx,
                         count: total,
                         pos: *pos,
                         normal: Vec3::Z,
                         seed,
-                    ..Default::default() }));
+                    ..Default::default() });
                     idx += 1;
                 }
             }
@@ -241,13 +242,13 @@ pub fn evaluate_on_domain(
                     .iter()
                     .fold(Vec3::ZERO, |acc, p| acc + *p)
                     * (1.0 / curve.len().max(1) as f64);
-                field.eval(&FieldContext {
+                FieldContext {
                     index: i,
                     count: set.curves.len(),
                     pos: centroid,
                     normal: Vec3::Z,
                     seed,
-                ..Default::default() })
+                ..Default::default() }
             })
             .collect()),
         ("instance", AttributeDomain::Instance) => Ok(set
@@ -255,19 +256,75 @@ pub fn evaluate_on_domain(
             .iter()
             .enumerate()
             .map(|(i, inst)| {
-                field.eval(&FieldContext {
+                FieldContext {
                     index: i,
                     count: set.instances.len(),
                     pos: inst.translation,
                     normal: Vec3::Z,
                     seed,
-                ..Default::default() })
+                ..Default::default() }
             })
             .collect()),
         (comp, dom) => Err(format!(
             "[CHECK] Cannot evaluate domain {dom:?} on component '{comp}'"
         )),
     }
+}
+
+/// Evaluates `field` over one component under `domain`, returning Float values.
+pub fn evaluate_on_domain(
+    set: &GeometrySet,
+    component: &str,
+    domain: AttributeDomain,
+    field: &FieldExpr,
+    seed: u64,
+) -> Result<Vec<f64>, String> {
+    Ok(domain_contexts(set, component, domain, seed)?
+        .iter()
+        .map(|ctx| field.eval(ctx))
+        .collect())
+}
+
+/// Evaluates a vector field over one component under `domain` (G32).
+pub fn evaluate_vector_on_domain(
+    set: &GeometrySet,
+    component: &str,
+    domain: AttributeDomain,
+    field: &VectorFieldExpr,
+    seed: u64,
+) -> Result<Vec<Vec3>, String> {
+    Ok(domain_contexts(set, component, domain, seed)?
+        .iter()
+        .map(|ctx| field.eval_vec(ctx))
+        .collect())
+}
+
+/// Evaluates a color field over one component under `domain` (G32).
+pub fn evaluate_color_on_domain(
+    set: &GeometrySet,
+    component: &str,
+    domain: AttributeDomain,
+    field: &ColorFieldExpr,
+    seed: u64,
+) -> Result<Vec<[f64; 4]>, String> {
+    Ok(domain_contexts(set, component, domain, seed)?
+        .iter()
+        .map(|ctx| field.eval_color(ctx))
+        .collect())
+}
+
+/// Evaluates a rotation field over one component under `domain` (G32).
+pub fn evaluate_rotation_on_domain(
+    set: &GeometrySet,
+    component: &str,
+    domain: AttributeDomain,
+    field: &RotationFieldExpr,
+    seed: u64,
+) -> Result<Vec<[f64; 4]>, String> {
+    Ok(domain_contexts(set, component, domain, seed)?
+        .iter()
+        .map(|ctx| field.eval_rotation(ctx))
+        .collect())
 }
 
 /// Gathers `value_field` evaluated on the source mesh at per-element indices
@@ -834,6 +891,69 @@ mod tests {
             false,
         )
         .is_err());
+    }
+
+    #[test]
+    fn vector_color_rotation_domain_evaluation() {
+        let set = box_set();
+        let mesh = set.mesh.as_ref().unwrap();
+
+        // Vector domain evaluation: Position reproduces the vertices.
+        let positions = evaluate_vector_on_domain(
+            &set,
+            "mesh",
+            AttributeDomain::Point,
+            &super::VectorFieldExpr::Position,
+            0,
+        )
+        .unwrap();
+        assert_eq!(positions, mesh.verts);
+        let normals = evaluate_vector_on_domain(
+            &set,
+            "mesh",
+            AttributeDomain::Point,
+            &super::VectorFieldExpr::Normal,
+            0,
+        )
+        .unwrap();
+        assert!(normals.iter().all(|n| (n.len() - 1.0).abs() < 1e-6), "unit normals: {normals:?}");
+
+        // Color from vector in the corner domain: alpha is 1 everywhere.
+        let colors = evaluate_color_on_domain(
+            &set,
+            "mesh",
+            AttributeDomain::FaceCorner,
+            &super::ColorFieldExpr::FromVector {
+                inner: Box::new(super::VectorFieldExpr::Position),
+            },
+            0,
+        )
+        .unwrap();
+        assert_eq!(colors.len(), 24);
+        assert!(colors.iter().all(|c| c[3] == 1.0), "from-vector alpha: {colors:?}");
+
+        // Rotation domain evaluation: Z by 90 degrees.
+        let half_pi = std::f64::consts::FRAC_PI_2;
+        let rotations = evaluate_rotation_on_domain(
+            &set,
+            "mesh",
+            AttributeDomain::Point,
+            &super::RotationFieldExpr::EulerToRotation {
+                euler: Box::new(super::VectorFieldExpr::CombineXYZ {
+                    x: Box::new(FieldExpr::Const { value: 0.0 }),
+                    y: Box::new(FieldExpr::Const { value: 0.0 }),
+                    z: Box::new(FieldExpr::Const { value: half_pi }),
+                }),
+            },
+            0,
+        )
+        .unwrap();
+        let s = (half_pi / 2.0).sin();
+        let c = (half_pi / 2.0).cos();
+        assert!(
+            rotations.iter().all(|q| (q[0] - c).abs() < 1e-9 && q[1].abs() < 1e-9 && q[2].abs() < 1e-9 && (q[3] - s).abs() < 1e-9),
+            "z90 quaternions: {rotations:?}"
+        );
     }
 
     #[test]

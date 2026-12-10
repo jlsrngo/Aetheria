@@ -37,6 +37,8 @@ pub enum AttributeStorage {
     Int(Vec<i64>),
     Bool(Vec<bool>),
     Color(Vec<[f32; 4]>),
+    /// Rotation quaternions `[w, x, y, z]` (Blender rotation attributes).
+    Quaternion(Vec<[f64; 4]>),
     String(Vec<String>),
     /// Constant single value broadcast over the whole domain (Blender `AttrStorageType::Single`).
     Single(Box<AttributeStorage>),
@@ -51,6 +53,7 @@ impl AttributeStorage {
             AttributeStorage::Int(v) => v.len(),
             AttributeStorage::Bool(v) => v.len(),
             AttributeStorage::Color(v) => v.len(),
+            AttributeStorage::Quaternion(v) => v.len(),
             AttributeStorage::String(v) => v.len(),
             AttributeStorage::Single(inner) => inner.len(),
         }
@@ -71,6 +74,10 @@ impl AttributeStorage {
             AttributeStorage::Color(v) => v
                 .iter()
                 .map(|c| (c[0] as f64 + c[1] as f64 + c[2] as f64) / 3.0)
+                .collect(),
+            AttributeStorage::Quaternion(v) => v
+                .iter()
+                .map(|q| (q[0] + q[1] + q[2] + q[3]) * 0.25)
                 .collect(),
             AttributeStorage::String(v) => vec![0.0; v.len()],
         }
@@ -361,6 +368,36 @@ mod tests {
             .interpolate_domain(&mesh, "edge_w", AttributeDomain::Point)
             .unwrap();
         assert_eq!(to_point.storage.len(), mesh.verts.len());
+    }
+
+    #[test]
+    fn quaternion_storage_validates_and_broadcasts() {
+        let mesh = make_box(1.0, 1.0, 1.0, 1);
+        let mut attrs = GeometryAttributes::new();
+        let quats = vec![[1.0, 0.0, 0.0, 0.0]; mesh.verts.len()];
+        attrs
+            .set(
+                &mesh,
+                0,
+                NamedAttribute::new("rot", AttributeDomain::Point, AttributeStorage::Quaternion(quats)),
+            )
+            .unwrap();
+        assert_eq!(attrs.get("rot").unwrap().storage.len(), mesh.verts.len());
+        let bad = NamedAttribute::new(
+            "badrot",
+            AttributeDomain::Point,
+            AttributeStorage::Quaternion(vec![[1.0, 0.0, 0.0, 0.0]]),
+        );
+        assert!(attrs.set(&mesh, 0, bad).is_err(), "wrong-length quaternion rejected");
+        // Single quaternion broadcasts through domain interpolation to faces.
+        let single = NamedAttribute::new(
+            "rot1",
+            AttributeDomain::Point,
+            AttributeStorage::Single(Box::new(AttributeStorage::Quaternion(vec![[1.0, 0.0, 0.0, 0.0]]))),
+        );
+        attrs.set(&mesh, 0, single).unwrap();
+        let face_vals = attrs.interpolate_domain(&mesh, "rot1", AttributeDomain::Face).unwrap();
+        assert_eq!(face_vals.storage.len(), mesh.faces.len());
     }
 
     #[test]
