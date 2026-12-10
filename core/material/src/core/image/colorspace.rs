@@ -239,3 +239,50 @@ pub fn srgb_lut() -> &'static [u8; 4096] {
 pub fn u16_linear_to_srgb8(v: u16) -> u8 {
     srgb_lut()[(v >> 4) as usize]
 }
+
+impl ColorSpace {
+    /// Canonical OCIO colorspace name for this space (render-side config, M36).
+    pub fn ocio_name(&self) -> &'static str {
+        match self {
+            ColorSpace::Srgb => "srgb_texture",
+            ColorSpace::LinearRec709 => "lin_rec709",
+            ColorSpace::AcesCg => "acescg",
+            ColorSpace::Aces2065 => "aces2065",
+        }
+    }
+
+    /// Resolves an OCIO colorspace name (with common aliases) to a built-in space.
+    pub fn from_ocio_name(name: &str) -> Option<ColorSpace> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "srgb" | "srgb_texture" | "texture" | "srgb_texture_paint" => Some(ColorSpace::Srgb),
+            "linear" | "lin_rec709" | "rec709" | "linear_rec709" | "linear_srgb" => {
+                Some(ColorSpace::LinearRec709)
+            }
+            "acescg" | "acg" | "ap1" | "aces_cg" => Some(ColorSpace::AcesCg),
+            "aces2065" | "ap0" | "aces_2065" => Some(ColorSpace::Aces2065),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod ocio_name_tests {
+    use super::*;
+
+    #[test]
+    fn ocio_names_roundtrip_with_aliases() {
+        for cs in [
+            ColorSpace::Srgb,
+            ColorSpace::LinearRec709,
+            ColorSpace::AcesCg,
+            ColorSpace::Aces2065,
+        ] {
+            assert_eq!(ColorSpace::from_ocio_name(cs.ocio_name()), Some(cs));
+        }
+        assert_eq!(ColorSpace::from_ocio_name("ACEScg"), Some(ColorSpace::AcesCg));
+        assert_eq!(ColorSpace::from_ocio_name(" linear "), Some(ColorSpace::LinearRec709));
+        assert_eq!(ColorSpace::from_ocio_name("ap0"), Some(ColorSpace::Aces2065));
+        assert_eq!(ColorSpace::from_ocio_name("unknown_space"), None);
+        assert_eq!(ColorSpace::Srgb.ocio_name(), "srgb_texture");
+    }
+}
