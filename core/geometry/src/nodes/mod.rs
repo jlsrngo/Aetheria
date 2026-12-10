@@ -15,6 +15,7 @@ use crate::core::primitives::{make_box, make_sheet, make_sphere};
 use crate::core::sweep::make_tapered_curve_sweep;
 use crate::core::{Material, PolyMesh};
 use serde::{Deserialize, Serialize};
+use smallvec::smallvec;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Context passed into [`FieldExpr::eval`] for every sample point / vertex.
@@ -446,6 +447,51 @@ pub enum GeoNodeKind {
         false_input: String,
         true_input: String,
     },
+    /// Circular arc through start/end points around a center (Blender Curve Primitive Arc).
+    CurvePrimitiveArc {
+        center: [f64; 3],
+        start: [f64; 3],
+        end: [f64; 3],
+        resolution: usize,
+    },
+    /// Closed circle curve (Blender Curve Primitive Circle).
+    CurvePrimitiveCircle { radius: f64, resolution: usize },
+    /// Star polygon curve alternating inner/outer radius (Blender Curve Primitive Star).
+    CurvePrimitiveStar {
+        inner_radius: f64,
+        outer_radius: f64,
+        points: usize,
+        resolution: usize,
+    },
+    /// Spiral curve from start to end radius over whole rotations (Blender Curve Primitive Spiral).
+    CurvePrimitiveSpiral {
+        start_radius: f64,
+        end_radius: f64,
+        rotations: f64,
+        steps: usize,
+    },
+    /// Cubic Bézier segment curve (Blender Curve Primitive Bezier Segment).
+    CurvePrimitiveBezierSegment {
+        start: [f64; 3],
+        start_handle: [f64; 3],
+        end_handle: [f64; 3],
+        end: [f64; 3],
+        resolution: usize,
+    },
+    /// Filled mesh from a closed curve outline (Blender Fill Curve).
+    FillCurve { curve: String },
+    /// Rounds polyline corners (Blender Fillet Curve).
+    FilletCurve { curve: String, radius: f64 },
+    /// Keeps the arc-length fraction `[start_u, end_u]` of a curve (Blender Trim Curve).
+    TrimCurve {
+        curve: String,
+        start_u: f64,
+        end_u: f64,
+    },
+    /// Reverses curve point order (Blender Reverse Curve).
+    ReverseCurve { curve: String },
+    /// Subdivides each curve segment into `cuts` pieces (Blender Subdivide Curve).
+    SubdivideCurve { curve: String, cuts: usize },
 }
 
 fn default_grid_thick() -> f64 {
@@ -661,6 +707,126 @@ fn face_centroid_normal(mesh: &PolyMesh, face_idx: usize) -> (Vec3, Vec3) {
         Vec3::Z
     };
     (centroid, normal)
+}
+
+fn arc_points(center: Vec3, start: Vec3, end: Vec3, resolution: usize) -> Vec<Vec3> {
+    let res = resolution.clamp(2, 4096);
+    let v_start = start - center;
+    let v_end = end - center;
+    let r_start = v_start.len().max(1e-9);
+    let r_end = v_end.len().max(1e-9);
+    let cross_z = v_start.cross(v_end).z;
+    let dot = (v_start.dot(v_end) / (r_start * r_end)).clamp(-1.0, 1.0);
+    let mut angle = dot.acos();
+    if cross_z < 0.0 {
+        angle = -angle;
+    }
+    (0..=res)
+        .map(|i| {
+            let t = i as f64 / res as f64;
+            let rotated = rotate_about_axis_g(v_start, Vec3::Z, angle * t);
+            let r = r_start + (r_end - r_start) * t;
+            center + rotated * (r / r_start.max(1e-9))
+        })
+        .collect()
+}
+
+fn rotate_about_axis_g(p: Vec3, axis: Vec3, angle: f64) -> Vec3 {
+    let (s, c) = angle.sin_cos();
+    p * c + axis.cross(p) * s + axis * (p.dot(axis) * (1.0 - c))
+}
+
+fn fillet_polyline(points: &[Vec3], radius: f64) -> Vec<Vec3> {
+    if points.len() < 3 || !(radius > 0.0) {
+        return points.to_vec();
+    }
+    let mut out = vec![points[0]];
+    for i in 1..points.len() - 1 {
+        let prev = points[i - 1];
+        let curr = points[i];
+        let next = points[i + 1];
+        let d_prev = {
+            let seg = curr - prev;
+            seg.len()
+        };
+        let d_next = {
+            let seg = next - curr;
+            seg.len()
+        };
+        let cut = radius.min(0.5 * d_prev.min(d_next));
+        if cut <= 1e-12 {
+            out.push(curr);
+            continue;
+        }
+        let p_in = curr - (curr - prev) * (cut / d_prev.max(1e-12));
+        let p_out = curr + (next - curr) * (cut / d_next.max(1e-12));
+        out.push(p_in);
+        // Quadratic corner arc through the corner point.
+        for step in 1..4 {
+            let t = step as f64 / 4.0;
+            out.push(p_in * (1.0 - t) * (1.0 - t) + curr * (2.0 * (1.0 - t) * t) + p_out * (t * t));
+        }
+        out.push(p_out);
+    }
+    out.push(points[points.len() - 1]);
+    out
+}
+
+fn trim_polyline(points: &[Vec3], start_u: f64, end_u: f64) -> Vec<Vec3> {
+    if points.len() < 2 || end_u <= start_u {
+        return Vec::new();
+    }
+    // Arc-length crop: walk segments accumulating distance.
+    let total: f64 = points.windows(2).map(|w| (w[1] - w[0]).len()).sum();
+    let lo = start_u.clamp(0.0, 1.0) * total;
+    let hi = end_u.clamp(0.0, 1.0) * total;
+    let mut out = Vec::new();
+    let mut acc = 0.0f64;
+    let push_at = |p: Vec3, out: &mut Vec<Vec3>| {
+        if out.last().is_none_or(|l: &Vec3| (*l - p).len() > 1e-12) {
+            out.push(p);
+        }
+    };
+    for w in points.windows(2) {
+        let seg_len = (w[1] - w[0]).len();
+        let seg_end = acc + seg_len;
+        // Entry point inside this segment.
+        if hi >= acc && lo <= seg_end && seg_len > 1e-12 {
+            let t0 = ((lo.max(acc) - acc) / seg_len).clamp(0.0, 1.0);
+            let t1 = ((hi.min(seg_end) - acc) / seg_len).clamp(0.0, 1.0);
+            if t0 > 0.0 {
+                push_at(w[0] + (w[1] - w[0]) * t0, &mut out);
+            }
+            if t0 == 0.0 {
+                push_at(w[0], &mut out);
+            }
+            if t1 < 1.0 {
+                push_at(w[0] + (w[1] - w[0]) * t1, &mut out);
+            }
+            if t1 == 1.0 {
+                push_at(w[1], &mut out);
+            }
+        }
+        acc = seg_end;
+    }
+    if out.is_empty() {
+        out.push(points[0]);
+    }
+    out
+}
+
+fn subdivide_polyline(points: &[Vec3], cuts: usize) -> Vec<Vec3> {
+    if points.len() < 2 || cuts <= 1 {
+        return points.to_vec();
+    }
+    let mut out = Vec::new();
+    for w in points.windows(2) {
+        for s in 0..cuts {
+            out.push(w[0] + (w[1] - w[0]) * (s as f64 / cuts as f64));
+        }
+    }
+    out.push(points[points.len() - 1]);
+    out
 }
 
 impl GeometryNodeGraph {
@@ -1160,6 +1326,151 @@ impl GeometryNodeGraph {
                 let chosen = if *switch { true_input } else { false_input };
                 self.eval_node(chosen, external, visiting, cache)?
             }
+            GeoNodeKind::CurvePrimitiveArc {
+                center,
+                start,
+                end,
+                resolution,
+            } => GeoValue::Curve(arc_points(
+                Vec3::new(center[0], center[1], center[2]),
+                Vec3::new(start[0], start[1], start[2]),
+                Vec3::new(end[0], end[1], end[2]),
+                *resolution,
+            )),
+            GeoNodeKind::CurvePrimitiveCircle { radius, resolution } => {
+                let res = (*resolution).clamp(3, 4096);
+                GeoValue::Curve(
+                    (0..res)
+                        .map(|i| {
+                            let a = std::f64::consts::TAU * i as f64 / res as f64;
+                            Vec3::new(radius * a.cos(), radius * a.sin(), 0.0)
+                        })
+                        .collect(),
+                )
+            }
+            GeoNodeKind::CurvePrimitiveStar {
+                inner_radius,
+                outer_radius,
+                points,
+                resolution,
+            } => {
+                let spikes = (*points).clamp(2, 512);
+                let per_spike = (*resolution).clamp(1, 64);
+                let mut pts = Vec::new();
+                let total_steps = spikes * 2 * per_spike;
+                for i in 0..=total_steps {
+                    let phase = i as f64 / per_spike as f64; // 0..2*spikes
+                    let sector = phase.floor() as usize % (spikes * 2);
+                    let frac = phase - phase.floor();
+                    let (r0, r1) = if sector % 2 == 0 {
+                        (*outer_radius, *inner_radius)
+                    } else {
+                        (*inner_radius, *outer_radius)
+                    };
+                    let r = r0 + (r1 - r0) * frac;
+                    let a = std::f64::consts::TAU * i as f64 / total_steps as f64;
+                    pts.push(Vec3::new(r * a.cos(), r * a.sin(), 0.0));
+                }
+                GeoValue::Curve(pts)
+            }
+            GeoNodeKind::CurvePrimitiveSpiral {
+                start_radius,
+                end_radius,
+                rotations,
+                steps,
+            } => {
+                let n = (*steps).clamp(2, 8192);
+                GeoValue::Curve(
+                    (0..=n)
+                        .map(|i| {
+                            let t = i as f64 / n as f64;
+                            let a = std::f64::consts::TAU * rotations * t;
+                            let r = start_radius + (end_radius - start_radius) * t;
+                            Vec3::new(r * a.cos(), r * a.sin(), 0.0)
+                        })
+                        .collect(),
+                )
+            }
+            GeoNodeKind::CurvePrimitiveBezierSegment {
+                start,
+                start_handle,
+                end_handle,
+                end,
+                resolution,
+            } => {
+                let ctrl = [
+                    Vec3::new(start[0], start[1], start[2]),
+                    Vec3::new(start_handle[0], start_handle[1], start_handle[2]),
+                    Vec3::new(end_handle[0], end_handle[1], end_handle[2]),
+                    Vec3::new(end[0], end[1], end[2]),
+                ];
+                GeoValue::Curve(crate::core::curves::eval_bezier_3d(
+                    &ctrl,
+                    (*resolution).clamp(1, 4096),
+                )?)
+            }
+            GeoNodeKind::FillCurve { curve } => {
+                let GeoValue::Curve(pts) = self.eval_node(curve, external, visiting, cache)? else {
+                    return Err(format!("[CHECK] FillCurve '{node_id}' expected Curve input"));
+                };
+                if pts.len() < 3 {
+                    return Err("[CHECK] FillCurve needs at least 3 points".into());
+                }
+                let centroid = pts.iter().fold(Vec3::ZERO, |acc, p| acc + *p)
+                    * (1.0 / pts.len() as f64);
+                let mut mesh = PolyMesh::new();
+                mesh.verts = pts.clone();
+                mesh.verts.push(centroid);
+                let center_idx = mesh.verts.len() - 1;
+                for i in 0..pts.len() {
+                    let a = i;
+                    let b = (i + 1) % pts.len();
+                    mesh.faces.push(crate::core::mesh::Face {
+                        verts: smallvec![center_idx, a, b],
+                        lineage: crate::core::mesh::LineageId::default(),
+                        tags: Default::default(),
+                        op_id: 1,
+                        mat_id: 0,
+                        uvs: Vec::new(),
+                        colors: Vec::new(),
+                        surface: None,
+                    });
+                }
+                GeoValue::Mesh(mesh)
+            }
+            GeoNodeKind::FilletCurve { curve, radius } => {
+                let GeoValue::Curve(pts) = self.eval_node(curve, external, visiting, cache)? else {
+                    return Err(format!("[CHECK] FilletCurve '{node_id}' expected Curve input"));
+                };
+                GeoValue::Curve(fillet_polyline(&pts, *radius))
+            }
+            GeoNodeKind::TrimCurve {
+                curve,
+                start_u,
+                end_u,
+            } => {
+                let GeoValue::Curve(pts) = self.eval_node(curve, external, visiting, cache)? else {
+                    return Err(format!("[CHECK] TrimCurve '{node_id}' expected Curve input"));
+                };
+                let trimmed = trim_polyline(&pts, *start_u, *end_u);
+                if trimmed.len() < 2 {
+                    return Err("[CHECK] TrimCurve range produced fewer than 2 points".into());
+                }
+                GeoValue::Curve(trimmed)
+            }
+            GeoNodeKind::ReverseCurve { curve } => {
+                let GeoValue::Curve(mut pts) = self.eval_node(curve, external, visiting, cache)? else {
+                    return Err(format!("[CHECK] ReverseCurve '{node_id}' expected Curve input"));
+                };
+                pts.reverse();
+                GeoValue::Curve(pts)
+            }
+            GeoNodeKind::SubdivideCurve { curve, cuts } => {
+                let GeoValue::Curve(pts) = self.eval_node(curve, external, visiting, cache)? else {
+                    return Err(format!("[CHECK] SubdivideCurve '{node_id}' expected Curve input"));
+                };
+                GeoValue::Curve(subdivide_polyline(&pts, (*cuts).clamp(1, 64)))
+            }
         };
 
         visiting.remove(node_id);
@@ -1418,5 +1729,143 @@ mod tests {
         };
         let tube = cgraph2.evaluate_mesh(&BTreeMap::new()).unwrap();
         assert!(!tube.faces.is_empty());
+    }
+
+    #[test]
+    fn curve_primitives_and_curve_ops_work() {
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert(
+            "arc".into(),
+            GeoNodeKind::CurvePrimitiveArc {
+                center: [0.0, 0.0, 0.0],
+                start: [1.0, 0.0, 0.0],
+                end: [0.0, 1.0, 0.0],
+                resolution: 4,
+            },
+        );
+        nodes.insert(
+            "circle".into(),
+            GeoNodeKind::CurvePrimitiveCircle { radius: 2.0, resolution: 8 },
+        );
+        nodes.insert(
+            "star".into(),
+            GeoNodeKind::CurvePrimitiveStar {
+                inner_radius: 0.5,
+                outer_radius: 1.0,
+                points: 5,
+                resolution: 2,
+            },
+        );
+        nodes.insert(
+            "spiral".into(),
+            GeoNodeKind::CurvePrimitiveSpiral {
+                start_radius: 0.5,
+                end_radius: 1.5,
+                rotations: 2.0,
+                steps: 16,
+            },
+        );
+        nodes.insert(
+            "bez".into(),
+            GeoNodeKind::CurvePrimitiveBezierSegment {
+                start: [0.0, 0.0, 0.0],
+                start_handle: [0.0, 1.0, 0.0],
+                end_handle: [1.0, 1.0, 0.0],
+                end: [1.0, 0.0, 0.0],
+                resolution: 8,
+            },
+        );
+
+        let eval_curve = |id: &str| -> Vec<Vec3> {
+            let graph = GeometryNodeGraph {
+                nodes: nodes.clone(),
+                output_node: id.into(),
+            };
+            // Curve outputs cannot coerce to Mesh; verify via a FillCurve wrapper instead.
+            let mut with_fill = nodes.clone();
+            with_fill.insert(
+                "fill".into(),
+                GeoNodeKind::FillCurve { curve: id.into() },
+            );
+            let fill_graph = GeometryNodeGraph {
+                nodes: with_fill,
+                output_node: "fill".into(),
+            };
+            let mesh = fill_graph.evaluate_mesh(&BTreeMap::new()).unwrap();
+            assert!(!mesh.faces.is_empty(), "fill of {id} must produce faces");
+            mesh.verts
+        };
+
+        let arc_pts = eval_curve("arc");
+        assert!(arc_pts.len() >= 5);
+        for p in arc_pts.iter().take(5) {
+            assert!((p.len() - 1.0).abs() < 1e-6, "arc points stay on unit circle: {p:?}");
+        }
+
+        let circle_pts = eval_curve("circle");
+        assert!(circle_pts.len() >= 8);
+
+        let star_pts = eval_curve("star");
+        let max_r = star_pts.iter().map(|p| p.len()).fold(0.0f64, f64::max);
+        let min_r = star_pts.iter().map(|p| p.len()).fold(f64::INFINITY, f64::min);
+        assert!(max_r > 0.99 && min_r < 0.51, "star radii span {min_r}..{max_r}");
+
+        let spiral_pts = eval_curve("spiral");
+        assert!(spiral_pts.len() >= 17);
+
+        // Fillet/trim/reverse/subdivide on a polyline graph.
+        let mut cnodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        cnodes.insert(
+            "corner".into(),
+            GeoNodeKind::LineCurve {
+                points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+            },
+        );
+        cnodes.insert(
+            "filleted".into(),
+            GeoNodeKind::FilletCurve { curve: "corner".into(), radius: 0.3 },
+        );
+        cnodes.insert(
+            "trimmed".into(),
+            GeoNodeKind::TrimCurve {
+                curve: "corner".into(),
+                start_u: 0.25,
+                end_u: 0.75,
+            },
+        );
+        cnodes.insert(
+            "reversed".into(),
+            GeoNodeKind::ReverseCurve { curve: "corner".into() },
+        );
+        cnodes.insert(
+            "subdiv".into(),
+            GeoNodeKind::SubdivideCurve { curve: "corner".into(), cuts: 4 },
+        );
+        cnodes.insert(
+            "filled".into(),
+            GeoNodeKind::FillCurve { curve: "filleted".into() },
+        );
+        let cgraph = GeometryNodeGraph {
+            nodes: cnodes.clone(),
+            output_node: "filled".into(),
+        };
+        assert!(!cgraph.evaluate_mesh(&BTreeMap::new()).unwrap().faces.is_empty());
+
+        // Direct helper checks for trim/reverse/subdivide counts via Fillet output verts.
+        let filleted = fillet_polyline(
+            &[Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0)],
+            0.3,
+        );
+        assert!(filleted.len() > 3);
+        assert!(!filleted.iter().any(|p| (p.x - 1.0).abs() < 1e-9 && p.y.abs() < 1e-9), "sharp corner cut away");
+        let trimmed = trim_polyline(
+            &[Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0)],
+            0.25,
+            0.75,
+        );
+        assert_eq!(trimmed.len(), 2);
+        assert!((trimmed[0].x - 0.5).abs() < 1e-9 && (trimmed[1].x - 1.5).abs() < 1e-9);
+        let subdiv = subdivide_polyline(&[Vec3::ZERO, Vec3::X], 4);
+        assert_eq!(subdiv.len(), 5);
     }
 }
