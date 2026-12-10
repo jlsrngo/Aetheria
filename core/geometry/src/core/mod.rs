@@ -27,7 +27,7 @@ pub mod surface;
 
 pub use csg::{analytic, boolean, metaball, sdf};
 pub use foundation::{math, units};
-pub use io::{export, export_opts, import, step_brep};
+pub use io::{alembic, export, export_opts, import, step_brep};
 pub use model::{
     attributes, features, geometry_set, instancing, invariants, mesh, ops, pointcloud, primitives,
     quality, scene, selector, text_object, verify,
