@@ -3,6 +3,7 @@
 
 pub mod curves;
 pub mod deform;
+pub mod dyntopo;
 pub mod lattice;
 pub mod remesh;
 pub mod repair;

@@ -33,7 +33,7 @@ pub use model::{
     text_object, verify,
 };
 pub use queries::{bvh, spatial};
-pub use shaping::{curves, deform, lattice, remesh, repair, surfaces, sweep};
+pub use shaping::{curves, deform, dyntopo, lattice, remesh, repair, surfaces, sweep};
 pub use surface::{
     surface_signals, surface_view, tangents, transfer, uv, uv_gbuffer, uv_policy,
 };
