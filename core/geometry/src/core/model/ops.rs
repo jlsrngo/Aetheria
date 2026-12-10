@@ -3494,3 +3494,240 @@ pub fn op_vcolor(mesh: &PolyMesh, params: &VColorParams) -> Result<PolyMesh, Str
 
     Ok(out)
 }
+
+/// Pokes selected faces around a new center vertex (Blender BMesh `poke` operator).
+pub fn poke_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result<PolyMesh, String> {
+    let selected: std::collections::BTreeSet<usize> = sel.select(mesh).into_iter().collect();
+    let mut out = mesh.clone();
+    let mut new_faces = Vec::new();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        if !selected.contains(&fi) {
+            new_faces.push(face.clone());
+            continue;
+        }
+        if face.verts.len() < 3 {
+            new_faces.push(face.clone());
+            continue;
+        }
+        let centroid = face
+            .verts
+            .iter()
+            .fold(Vec3::ZERO, |acc, &vi| acc + mesh.verts[vi])
+            * (1.0 / face.verts.len() as f64);
+        let center_idx = out.verts.len();
+        out.verts.push(centroid);
+        let center_uv = if face.uvs.len() == face.verts.len() && !face.uvs.is_empty() {
+            let mut sum = [0.0f32; 2];
+            for uv in &face.uvs {
+                sum[0] += uv[0];
+                sum[1] += uv[1];
+            }
+            [sum[0] / face.uvs.len() as f32, sum[1] / face.uvs.len() as f32]
+        } else {
+            [0.0, 0.0]
+        };
+        let n = face.verts.len();
+        for i in 0..n {
+            let a = face.verts[i];
+            let b = face.verts[(i + 1) % n];
+            let mut tri = face.clone();
+            tri.verts = smallvec![center_idx, a, b];
+            tri.op_id = op_id;
+            if face.uvs.len() == n {
+                tri.uvs = vec![center_uv, face.uvs[i], face.uvs[(i + 1) % n]];
+            }
+            new_faces.push(tri);
+        }
+    }
+    out.faces = new_faces;
+    Ok(out)
+}
+
+/// Dissolves vertices by merging each into its first neighbor (Blender BMesh `dissolve_verts`,
+/// valence-agnostic merge form); degenerate faces are dropped and verts compacted.
+pub fn dissolve_verts(
+    mesh: &PolyMesh,
+    vert_indices: &[usize],
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let mut adjacency: Vec<std::collections::BTreeSet<usize>> =
+        vec![std::collections::BTreeSet::new(); mesh.verts.len()];
+    for face in &mesh.faces {
+        let m = face.verts.len();
+        for i in 0..m {
+            let a = face.verts[i];
+            let b = face.verts[(i + 1) % m];
+            if a != b && a < adjacency.len() && b < adjacency.len() {
+                adjacency[a].insert(b);
+                adjacency[b].insert(a);
+            }
+        }
+    }
+    let mut remap: Vec<usize> = (0..mesh.verts.len()).collect();
+    for &vi in vert_indices {
+        if vi >= mesh.verts.len() {
+            return Err(format!("[CHECK] dissolve_verts index {vi} out of range"));
+        }
+        if let Some(&first) = adjacency[vi].iter().next() {
+            remap[vi] = first;
+        }
+    }
+    // Resolve chains (a dissolved vert may point at another dissolved vert).
+    for i in 0..remap.len() {
+        let mut cur = i;
+        while remap[cur] != cur {
+            cur = remap[cur];
+        }
+        remap[i] = cur;
+    }
+    let mut compact: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+    let mut verts: Vec<Vec3> = Vec::new();
+    let mut new_index = |old: usize, verts: &mut Vec<Vec3>| -> usize {
+        *compact.entry(old).or_insert_with(|| {
+            verts.push(mesh.verts[old]);
+            verts.len() - 1
+        })
+    };
+    let mut out = mesh.clone();
+    out.verts.clear();
+    out.faces.clear();
+    for face in &mesh.faces {
+        let mut mapped: Vec<usize> = Vec::new();
+        for &vi in &face.verts {
+            let ni = new_index(remap[vi], &mut verts);
+            if mapped.last() != Some(&ni) {
+                mapped.push(ni);
+            }
+        }
+        if mapped.len() >= 3 && mapped.first() == mapped.last() {
+            mapped.pop();
+        }
+        if mapped.len() < 3 {
+            continue;
+        }
+        let mut nf = face.clone();
+        nf.verts = mapped.into_iter().collect();
+        nf.op_id = op_id;
+        out.faces.push(nf);
+    }
+    out.verts = verts;
+    Ok(out)
+}
+
+/// Spins selected vertices around an axis through `center` (Blender BMesh `spin` operator),
+/// emitting quad strips between successive rotation steps along `axis` by `screw_offset`.
+pub fn spin_verts(
+    mesh: &PolyMesh,
+    vert_indices: &[usize],
+    center: Vec3,
+    axis: Vec3,
+    angle_deg: f64,
+    steps: usize,
+    screw_offset: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if vert_indices.is_empty() {
+        return Err("[CHECK] spin_verts needs at least one vertex".into());
+    }
+    if axis.len() <= 1e-12 || !angle_deg.is_finite() || !screw_offset.is_finite() {
+        return Err("[CHECK] spin_verts axis/angle/offset must be finite with non-zero axis".into());
+    }
+    let axis_u = axis.normalized();
+    let steps = steps.clamp(1, 256);
+    let selected: std::collections::BTreeSet<usize> = vert_indices.iter().copied().collect();
+    for &vi in &selected {
+        if vi >= mesh.verts.len() {
+            return Err(format!("[CHECK] spin_verts index {vi} out of range"));
+        }
+    }
+    let mut out = mesh.clone();
+    // step_copies[s] maps original vert -> new vert index at step s (step 0 = original).
+    let mut step_copies: Vec<std::collections::BTreeMap<usize, usize>> = Vec::with_capacity(steps);
+    for s in 1..=steps {
+        let frac = s as f64 / steps as f64;
+        let angle = angle_deg.to_radians() * frac;
+        let (sin_a, cos_a) = angle.sin_cos();
+        let mut map = std::collections::BTreeMap::new();
+        for &vi in &selected {
+            let rel = mesh.verts[vi] - center;
+            let rotated = rel * cos_a + axis_u.cross(rel) * sin_a + axis_u * (rel.dot(axis_u) * (1.0 - cos_a));
+            let moved = center + rotated + axis_u * (screw_offset * frac);
+            map.insert(vi, out.verts.len());
+            out.verts.push(moved);
+        }
+        step_copies.push(map);
+    }
+    for step in 0..steps {
+        for face in &mesh.faces {
+            let m = face.verts.len();
+            if m < 2 {
+                continue;
+            }
+            for i in 0..m {
+                let a = face.verts[i];
+                let b = face.verts[(i + 1) % m];
+                if !selected.contains(&a) && !selected.contains(&b) {
+                    continue;
+                }
+                let resolve = |step: usize, vi: usize| -> usize {
+                    if step == 0 || !selected.contains(&vi) {
+                        vi
+                    } else {
+                        step_copies[step - 1][&vi]
+                    }
+                };
+                let quad = [resolve(step, a), resolve(step + 1, a), resolve(step + 1, b), resolve(step, b)];
+                if quad.windows(2).all(|w| w[0] != w[1]) && quad[0] != quad[3] {
+                    let mut nf = face.clone();
+                    nf.verts = smallvec![quad[0], quad[1], quad[2], quad[3]];
+                    nf.op_id = op_id;
+                    out.faces.push(nf);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod bmesh_ops_tests {
+    use super::*;
+    use crate::core::model::primitives::make_box;
+
+    #[test]
+    fn poke_dissolve_and_spin_work() {
+        let base = make_box(2.0, 2.0, 2.0, 1);
+        let poked = poke_faces(&base, &FaceSelector::All, 5).unwrap();
+        assert!(poked.faces.len() > base.faces.len());
+        assert!(poked.faces.iter().all(|f| f.verts.len() == 3));
+        assert!(poked.verts.len() > base.verts.len());
+
+        // Dissolve vert 0 into its first neighbor: verts shrink, faces drop degenerates.
+        let dissolved = dissolve_verts(&base, &[0], 6).unwrap();
+        assert!(dissolved.verts.len() < base.verts.len());
+        assert!(!dissolved.faces.is_empty());
+        assert!(dissolve_verts(&base, &[9999], 6).is_err());
+
+        // Spin the +X face verts of a box around Z by 90deg in 2 steps.
+        let top_face_verts: Vec<usize> = {
+            let mut v: Vec<usize> = base.faces[0].verts.iter().copied().collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        };
+        let spun = spin_verts(
+            &base,
+            &top_face_verts,
+            Vec3::ZERO,
+            Vec3::Z,
+            90.0,
+            2,
+            0.0,
+            7,
+        )
+        .unwrap();
+        assert!(spun.verts.len() > base.verts.len());
+        assert!(spun.faces.len() > base.faces.len());
+        assert!(spin_verts(&base, &[], Vec3::ZERO, Vec3::Z, 90.0, 2, 0.0, 7).is_err());
+    }
+}
