@@ -107,6 +107,7 @@ pub fn evaluate_on_domain(
             Ok((0..mesh.faces.len())
                 .map(|fi| {
                     let (centroid, normal) = face_centroid_normal(mesh, fi);
+                    let uv0 = mesh.faces[fi].uvs.first().copied().unwrap_or([0.0, 0.0]);
                     field.eval(&FieldContext {
                         index: fi,
                         count: mesh.faces.len(),
@@ -117,6 +118,7 @@ pub fn evaluate_on_domain(
                         is_planar: face_is_planar(mesh, fi, centroid, normal),
                         material_index: mesh.faces[fi].mat_id as i64,
                         id: fi as i64,
+                        uv: [uv0[0] as f64, uv0[1] as f64],
                     ..Default::default() })
                 })
                 .collect())
@@ -152,7 +154,8 @@ pub fn evaluate_on_domain(
                 let (centroid, normal) = face_centroid_normal(mesh, fi);
                 let area = face_area_of(mesh, fi);
                 let planar = face_is_planar(mesh, fi, centroid, normal);
-                for &vi in &face.verts {
+                for (ci, &vi) in face.verts.iter().enumerate() {
+                    let uv_c = face.uvs.get(ci).copied().unwrap_or([0.0, 0.0]);
                     out.push(field.eval(&FieldContext {
                         index: corner,
                         count: total,
@@ -163,6 +166,7 @@ pub fn evaluate_on_domain(
                         is_planar: planar,
                         material_index: face.mat_id as i64,
                         id: corner as i64,
+                        uv: [uv_c[0] as f64, uv_c[1] as f64],
                     ..Default::default() }));
                     corner += 1;
                 }

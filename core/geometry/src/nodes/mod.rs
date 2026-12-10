@@ -38,6 +38,8 @@ pub struct FieldContext {
     pub id: i64,
     /// Connected-component (island) index of the current element.
     pub island_id: i64,
+    /// UV coordinate of the current corner/face sample (face domains; `[0,0]` elsewhere).
+    pub uv: [f64; 2],
 }
 
 impl Default for FieldContext {
@@ -54,6 +56,7 @@ impl Default for FieldContext {
             material_index: 0,
             id: 0,
             island_id: 0,
+            uv: [0.0, 0.0],
         }
     }
 }
@@ -155,6 +158,10 @@ pub enum FieldExpr {
     MaterialIndex,
     /// Connected-component (island) index of the current element.
     IslandIndex,
+    /// U coordinate of the current UV sample.
+    UvX,
+    /// V coordinate of the current UV sample.
+    UvY,
 }
 
 fn default_one_f64() -> f64 {
@@ -289,6 +296,8 @@ impl FieldExpr {
             }
             Self::MaterialIndex => ctx.material_index as f64,
             Self::IslandIndex => ctx.island_id as f64,
+            Self::UvX => ctx.uv[0],
+            Self::UvY => ctx.uv[1],
         }
     }
 }
@@ -321,6 +330,7 @@ pub enum GeoValue {
     Points(Vec<PointSample>),
     Curve(Vec<Vec3>),
     Instances(Vec<GeoInstance>),
+    Volume(crate::core::model::geometry_set::VolumeGrid),
 }
 
 /// Procedural Geometry Nodes operator node.
@@ -599,6 +609,12 @@ pub enum GeoNodeKind {
     MeshToCurve { mesh: String },
     /// Wraps geometry as a single instance at the origin (Blender Geometry to Instance).
     GeometryToInstance { geometry: String },
+    /// Voxelizes a mesh interior into a density volume (Blender Mesh to Volume).
+    MeshToVolume { mesh: String, voxel_size: f64 },
+    /// Extracts a mesh from a volume density threshold (Blender Volume to Mesh).
+    VolumeToMesh { volume: String, threshold: f64 },
+    /// Splats point samples into a density volume (Blender Points to Volume).
+    PointsToVolume { points: String, voxel_size: f64 },
 }
 
 fn default_grid_thick() -> f64 {
@@ -2210,6 +2226,92 @@ impl GeometryNodeGraph {
                     (*resolution).clamp(1, 4096),
                 )?)
             }
+            GeoNodeKind::MeshToVolume { mesh, voxel_size } => {
+                let m = Self::coerce_to_mesh(self.eval_node(mesh, external, visiting, cache)?)?;
+                let voxel = (*voxel_size).clamp(0.01, 10.0);
+                let (min, max) = mesh_bounds(&m)
+                    .ok_or("[CHECK] MeshToVolume needs a non-empty mesh")?;
+                let dims = [
+                    (((max.x - min.x) / voxel).ceil() as usize).clamp(1, 64),
+                    (((max.y - min.y) / voxel).ceil() as usize).clamp(1, 64),
+                    (((max.z - min.z) / voxel).ceil() as usize).clamp(1, 64),
+                ];
+                let mut density = Vec::with_capacity(dims[0] * dims[1] * dims[2]);
+                for iz in 0..dims[2] {
+                    for iy in 0..dims[1] {
+                        for ix in 0..dims[0] {
+                            let p = Vec3::new(
+                                min.x + (ix as f64 + 0.5) * voxel,
+                                min.y + (iy as f64 + 0.5) * voxel,
+                                min.z + (iz as f64 + 0.5) * voxel,
+                            );
+                            density.push(if point_in_mesh(&m, p) { 1.0 } else { 0.0 });
+                        }
+                    }
+                }
+                GeoValue::Volume(
+                    crate::core::model::geometry_set::VolumeGrid::new(min, voxel, dims, density)?,
+                )
+            }
+            GeoNodeKind::VolumeToMesh { volume, threshold } => {
+                let GeoValue::Volume(grid) = self.eval_node(volume, external, visiting, cache)? else {
+                    return Err(format!("[CHECK] VolumeToMesh '{node_id}' expected Volume input"));
+                };
+                let max_corner = Vec3::new(
+                    grid.origin.x + grid.dims[0] as f64 * grid.voxel_size,
+                    grid.origin.y + grid.dims[1] as f64 * grid.voxel_size,
+                    grid.origin.z + grid.dims[2] as f64 * grid.voxel_size,
+                );
+                let sample_grid = grid.clone();
+                let thr = *threshold;
+                GeoValue::Mesh(crate::core::sdf::extract_sdf_field(
+                    grid.origin,
+                    max_corner,
+                    grid.voxel_size,
+                    move |p| thr - sample_grid.sample(p) as f64,
+                    1,
+                    1,
+                )?)
+            }
+            GeoNodeKind::PointsToVolume { points, voxel_size } => {
+                let GeoValue::Points(samples) = self.eval_node(points, external, visiting, cache)? else {
+                    return Err(format!("[CHECK] PointsToVolume '{node_id}' expected Points input"));
+                };
+                if samples.is_empty() {
+                    return Err("[CHECK] PointsToVolume needs at least one point".into());
+                }
+                let voxel = (*voxel_size).clamp(0.01, 10.0);
+                let mut min = samples[0].pos;
+                let mut max = samples[0].pos;
+                for s in &samples {
+                    min.x = min.x.min(s.pos.x);
+                    min.y = min.y.min(s.pos.y);
+                    min.z = min.z.min(s.pos.z);
+                    max.x = max.x.max(s.pos.x);
+                    max.y = max.y.max(s.pos.y);
+                    max.z = max.z.max(s.pos.z);
+                }
+                let origin = Vec3::new(
+                    (min.x / voxel).floor() * voxel,
+                    (min.y / voxel).floor() * voxel,
+                    (min.z / voxel).floor() * voxel,
+                );
+                let dims = [
+                    (((max.x - origin.x) / voxel).ceil() as usize).clamp(1, 64),
+                    (((max.y - origin.y) / voxel).ceil() as usize).clamp(1, 64),
+                    (((max.z - origin.z) / voxel).ceil() as usize).clamp(1, 64),
+                ];
+                let mut density = vec![0.0f32; dims[0] * dims[1] * dims[2]];
+                for s in &samples {
+                    let ix = (((s.pos.x - origin.x) / voxel).floor() as usize).min(dims[0] - 1);
+                    let iy = (((s.pos.y - origin.y) / voxel).floor() as usize).min(dims[1] - 1);
+                    let iz = (((s.pos.z - origin.z) / voxel).floor() as usize).min(dims[2] - 1);
+                    density[ix + dims[0] * (iy + dims[1] * iz)] += 1.0;
+                }
+                GeoValue::Volume(
+                    crate::core::model::geometry_set::VolumeGrid::new(origin, voxel, dims, density)?,
+                )
+            }
         };
 
         visiting.remove(node_id);
@@ -2891,5 +2993,59 @@ mod tests {
             output_node: "rm".into(),
         };
         assert!(rgraph.evaluate_mesh(&BTreeMap::new()).is_ok());
+    }
+
+    #[test]
+    fn volume_roundtrip_and_uv_fields_work() {
+        // UV fields via evaluate_on_domain on a set whose face carries UVs.
+        let mut set = crate::core::model::geometry_set::GeometrySet::with_mesh(
+            crate::core::model::primitives::make_box(2.0, 2.0, 2.0, 1),
+        );
+        set.mesh.as_mut().unwrap().faces[0].uvs = vec![[0.25, 0.75]; 4];
+        let uxs = super::geometry_set_ops::evaluate_on_domain(
+            &set,
+            "mesh",
+            crate::core::attributes::AttributeDomain::FaceCorner,
+            &FieldExpr::UvX,
+            0,
+        )
+        .unwrap();
+        assert!(uxs.iter().take(4).all(|v| (*v - 0.25).abs() < 1e-9), "face0 corner uvs: {uxs:?}");
+
+        // Cube -> MeshToVolume -> VolumeToMesh roundtrip produces a closed-ish mesh.
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert("cube".into(), GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 });
+        nodes.insert(
+            "vol".into(),
+            GeoNodeKind::MeshToVolume { mesh: "cube".into(), voxel_size: 0.4 },
+        );
+        nodes.insert(
+            "back".into(),
+            GeoNodeKind::VolumeToMesh { volume: "vol".into(), threshold: 0.5 },
+        );
+        nodes.insert(
+            "pts".into(),
+            GeoNodeKind::MeshToPoints { mesh: "cube".into() },
+        );
+        nodes.insert(
+            "pvol".into(),
+            GeoNodeKind::PointsToVolume { points: "pts".into(), voxel_size: 0.5 },
+        );
+        let graph = GeometryNodeGraph {
+            nodes: nodes.clone(),
+            output_node: "back".into(),
+        };
+        let roundtrip = graph.evaluate_mesh(&BTreeMap::new()).unwrap();
+        assert!(!roundtrip.faces.is_empty() && !roundtrip.verts.is_empty());
+        let span = roundtrip.verts.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max)
+            - roundtrip.verts.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
+        assert!(span > 1.0 && span < 3.6, "roundtrip x span {span}");
+
+        // PointsToVolume alone errors at the mesh sink (volume cannot coerce) but parses.
+        let pvol_graph = GeometryNodeGraph {
+            nodes: nodes.clone(),
+            output_node: "pvol".into(),
+        };
+        assert!(pvol_graph.evaluate_mesh(&BTreeMap::new()).is_err());
     }
 }
