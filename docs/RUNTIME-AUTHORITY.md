@@ -11,7 +11,7 @@ flowchart LR
 
     CS -->|"geometry::lang::session (PolyMesh)"| US["UnifiedScene (scene-core DNA + Depsgraph + Datablocks)"]
     US -->|"Repair / Remesh / UV Pack"| HY["core/conditioning"]
-    US -->|"RigSystem + ShapeKeyBank"| RC["core/rigging (BoneDry + Core + Lang)"]
+    US -->|"RigSystem + ShapeKeyBank"| RC["core/rigging (Core + Bind/Solve/Lint + Lang)"]
     US -->|"SimulationWorld + Jolt + XPBD"| MC["core/motion (Core + Lang)"]
     US -->|"MaterialSystem + BakedMaterialMaps"| MAT["core/material (Core + Lang)"]
     US -->|"BVH4 Pick / Offline OpenPBR"| JLT["core/render-cpu"]
@@ -34,7 +34,7 @@ flowchart LR
 
 - `core/geometry/` (+ `core/geometry/wasm/` -> `apps/public/wasm/geometry.wasm`) — Modeling kernel, non-destructive `modifiers/`, anime `stroke_fx/`, Forma-Pipe `lang/`, 3D print DFM `print/`.
 - `core/conditioning/` — Topological repair, isotropic/voxel remesh, quadrify, UV unwrap/pack, CoACD collision hulls.
-- `core/rigging/` — Consolidated `bonedry_{core,bind,solve,lint}`, `RigSystem`, `shapekeys/`, and `lang/` (`aetheria_rig.gbnf`).
+- `core/rigging/` — Consolidated `core`, `bind`, `solve`, `lint`, `RigSystem`, `shapekeys/`, and `lang/` (`aetheria_rig.gbnf`).
 - `core/motion/` — `SimulationWorld`, JoltPhysics, XPBD soft bodies, secondary springs, particles, and `lang/` (`aetheria_motion.gbnf`).
 - `core/material/` — `MaterialGraph` IR DAG, noise3d, 3D baking, paint, presets, and `lang/` (`aetheria_material.gbnf`).
 - `core/render-cpu/` — Consolidated 16-bin SAH BVH4, `fast_eevee`, and `path_cycles` OpenPBR CPU oracle.

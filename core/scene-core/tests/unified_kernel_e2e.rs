@@ -998,6 +998,7 @@ fn headless_lookdev_particles_visemes_and_material_tracks_execute_end_to_end() {
         range: 6.0,
         spot_inner_cos: 0.92,
         spot_outer_cos: 0.78,
+        ..Default::default()
     }];
     fx.ssao_strength = 0.6;
     fx.bloom_strength = 0.35;

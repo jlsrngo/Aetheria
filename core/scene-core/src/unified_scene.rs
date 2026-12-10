@@ -2048,7 +2048,7 @@ impl UnifiedScene {
         Ok(max_disp)
     }
 
-    /// Runs `bonedry-lint` rig track hygiene & skin weight validation on the active `RigSystem`.
+    /// Runs `lint` rig track hygiene & skin weight validation on the active `RigSystem`.
     pub fn lint_rig_hygiene(&self) -> Result<RigHygieneReport, String> {
         let rig = self
             .rig
@@ -2057,7 +2057,7 @@ impl UnifiedScene {
         Ok(rig.lint_hygiene())
     }
 
-    /// Evaluates per-part LBS skinning quality metrics via `rigging::bonedry_bind::skin_quality`
+    /// Evaluates per-part LBS skinning quality metrics via `rigging::bind::skin_quality`
     /// (`fragility`, stretch/normal variance, ARAP membrane energy) across all bound parts.
     pub fn evaluate_skin_quality(&self) -> Result<BTreeMap<String, SkinQualityReport>, String> {
         let rig = self

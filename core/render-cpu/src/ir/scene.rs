@@ -826,6 +826,8 @@ pub struct Scene {
     pub cycles_sampling: Option<CyclesSampling>,
     pub env: EnvConfig,
     pub volume: WorldVolume,
+    /// Optional bounded 3D heterogeneous voxel smoke/fire grids evaluated alongside `volume`.
+    pub volume_grids: Vec<crate::cpu::volume::VolumeGridBox>,
     /// Non-fatal diagnostics (e.g. `.blend` unsupported nodes, loader warnings).
     pub warnings: Vec<String>,
     /// Fatal preflight issues when `--strict` is active (e.g. `.blend` unapplied modifiers/GeoNodes).
@@ -847,6 +849,7 @@ impl Default for Scene {
             cycles_sampling: None,
             env: EnvConfig::default(),
             volume: WorldVolume::default(),
+            volume_grids: Vec::new(),
             warnings: Vec::new(),
             preflight_errors: Vec::new(),
         }

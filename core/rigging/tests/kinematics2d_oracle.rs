@@ -1,8 +1,8 @@
-use rigging::bonedry_bind::{bind_rigid_2d, PartInput2D};
-use rigging::bonedry_core::{
+use rigging::bind::{bind_rigid_2d, PartInput2D};
+use rigging::core::{
     EqualityConstraint2D, JointKind2D, Mesh2D, Rig2D, Shape2D, Transform2D, Vec2,
 };
-use rigging::bonedry_solve::{
+use rigging::solve::{
     solve_fabrik_2d, solve_sdls_ik_2d, solve_two_bone_ik_2d, EffectorTarget2D, Fabrik2DConfig,
     JointDrive2D, Sdls2DConfig, TwoBone2DConfig, XpbdConfig2D, XpbdSolver2D,
 };

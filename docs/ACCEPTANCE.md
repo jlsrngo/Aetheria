@@ -39,7 +39,7 @@ All kernel enhancements follow a strict five-stage pipeline:
 ### Stage 2 — Automated Engineering & Determinism Gates
 Before human review, the patch must pass locally:
 - `cargo check --workspace --tests`
-- Relevant crate unit, invariant, and lint suites (`cargo test -p <crate>`, `core/geometry/src/verify.rs`, `bonedry_lint`, `bonedry_bind::skin_metrics`)
+- Relevant crate unit, invariant, and lint suites (`cargo test -p <crate>`, `core/geometry/src/core/model/verify.rs`, `lint`, `bind::skin_metrics`)
 - Determinism & safety checks (no panics, no NaNs, zero non-manifold regressions, workspace isolation intact)
 
 ### Stage 3 — Mandatory Before-vs-After Evidence Package
@@ -68,7 +68,7 @@ Every enhancement submission must document **what changed between Before and Aft
 | Subsystem | Required Visual Evidence (Before vs. After) | Required Quantitative Delta (Before vs. After) |
 |---|---|---|
 | **Geometry & Conditioning** (`core/geometry`, `core/conditioning`) | Side-by-side `quad` studio views + close-up wireframe/topology views of edited regions | Watertightness (`WT`), non-manifold count (`NM=0`), face/vertex count, Chamfer/IoU or curvature/crease error, UV overlap/packing efficiency, eval time (`ms`) |
-| **Rigging & Skinning** (`core/rigging`) | Rest pose + extreme stress poses (squat, overhead reach, torso twist, facial expressions) | `bonedry_bind::skin_metrics` scores (volume preservation, weight smoothness, bone leakage), `bonedry_lint` warnings, bind/eval time |
+| **Rigging & Skinning** (`core/rigging`) | Rest pose + extreme stress poses (squat, overhead reach, torso twist, facial expressions) | `bind::skin_metrics` scores (volume preservation, weight smoothness, bone leakage), `lint` warnings, bind/eval time |
 | **Motion & Physics** (`core/motion`) | Multi-frame filmstrip / contact-zone views (foot contact, cloth/hair drape, ragdoll) | Penetration depth, foot-skate / drift delta, fixed-step stability (`dt = 1/60s`), step time (`ms`) |
 | **Material & Lookdev** (`core/material`) | Side-by-side lit material spheres + UV baked maps (`albedo`, `normal`, `orm`, `sdf`) | Bake time (`ms`), texel seam/dilation coverage, sRGB/linear validation, memory footprint |
 | **Rendering** (`core/render-gpu`, `core/render-cpu`) | Identical camera & scene renders comparing `render-gpu` (`wgpu`) and `render-cpu` oracle | Frame time (`ms`), outline/shadow artifact check, color-space/tonemapping parity |

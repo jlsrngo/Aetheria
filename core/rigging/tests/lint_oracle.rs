@@ -1,6 +1,6 @@
-use rigging::bonedry_bind::{bind_rigid_assembly, PartInput};
-use rigging::bonedry_core::{Clip, LinkTrack, Quat, Transform, TriMesh, Vec3};
-use rigging::bonedry_lint::{
+use rigging::bind::{bind_rigid_assembly, PartInput};
+use rigging::core::{Clip, LinkTrack, Quat, Transform, TriMesh, Vec3};
+use rigging::lint::{
     check_swept_collisions, lint_rig_and_clip, repair_quat_hemisphere, LintConfig,
 };
 use std::f64::consts::PI;
@@ -112,7 +112,7 @@ fn rotational_conservative_advancement_catches_midframe_tunneling_collision() {
         events: Vec::new(),
         hitboxes: Vec::new(),
         smear_arcs: Vec::new(),
-        root_motion_mode: rigging::bonedry_core::RootMotionMode::None,
+        root_motion_mode: rigging::core::RootMotionMode::None,
         packed_clips: Vec::new(),
         state_machine: None,
         facial: None,

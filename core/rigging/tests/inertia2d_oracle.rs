@@ -1,9 +1,9 @@
-use rigging::bonedry_bind::{
+use rigging::bind::{
     bind_skin_2d, combine_mass_props_2d, compute_mesh2d_inertia, compute_polygon_inertia,
     compute_shape2d_inertia, decompose_convex_2d, deform_skinned_mesh_2d, Skin2DConfig,
     Skin2DMethod,
 };
-use rigging::bonedry_core::{DeformMode2D, Mesh2D, Rig2D, Rot2, Shape2D, Transform2D, Vec2};
+use rigging::core::{DeformMode2D, Mesh2D, Rig2D, Rot2, Shape2D, Transform2D, Vec2};
 use std::f64::consts::PI;
 use std::sync::Arc;
 

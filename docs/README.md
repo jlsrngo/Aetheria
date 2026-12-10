@@ -4,10 +4,10 @@ This folder contains the canonical architecture contracts and live runtime refer
 
 ## Canonical Architecture Contracts (Read First)
 
-1. [ARCHITECTURE.md](ARCHITECTURE.md) — system-wide ownership boundaries, 11-unit `core/` topology, and exact **"Where to Implement Improvements"** routing table.
+1. [ARCHITECTURE.md](ARCHITECTURE.md) — system-wide ownership boundaries, 11-unit `core/` topology, exact **"Where to Implement Improvements"** routing table, and the mandatory **module / concern-group / crate creation checklist** (§3) every new file must follow.
 2. [GEOMETRY.md](GEOMETRY.md) — Geometry Kernel contract (`core/geometry` + `core/conditioning` + `core/render-cpu` spatial BVH).
 3. [CONSTRUCTION.md](CONSTRUCTION.md) — Semantic Construction contract (`core/scene-core/src/construction/`: `ConstructionIr`, grammar, dependency planner).
-4. [RIG.md](RIG.md) — Rigging, IK, Skinning, and Shape-Key contract (`core/rigging`: BoneDry + Rig Core + Rig Lang + ShapeKeyBank).
+4. [RIG.md](RIG.md) — Rigging, IK, Skinning, and Shape-Key contract (`core/rigging`: Rig Core + Bind/Solve/Lint + Rig Lang + ShapeKeyBank).
 5. [MOTION.md](MOTION.md) — Motion, Simulation, and Physics contract (`core/motion`: Motion IR + JoltPhysics + XPBD).
 6. [MATERIAL.md](MATERIAL.md) — Material Graph & Texture Baking contract (`core/material`: Material IR + 3D surface-signal baker).
 7. [RENDER.md](RENDER.md) — GPU Rendering & Lookdev execution contract (`core/render-gpu` `wgpu` + `core/render-cpu` offline oracle).

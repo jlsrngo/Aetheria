@@ -10,6 +10,7 @@
 pub mod core;
 pub mod lang;
 pub mod modifiers;
+pub mod nodes;
 pub mod print;
 pub mod stroke_fx;
 

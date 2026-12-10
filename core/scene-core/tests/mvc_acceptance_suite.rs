@@ -3,7 +3,7 @@
 //! Proves ONE consistent articulated humanoid entity flowing end-to-end across all kernels
 //! with ZERO dummy skeletons, ZERO dummy meshes, and ZERO dummy animations:
 //!   ConstructionIr -> FormaSession -> Hullyeah conditioning (provenance + attributes)
-//!   -> BoneDry/RigCore (GVB + bonedry-lint hygiene) -> Motion Core (walk -> stop -> look_at + raise_hand)
+//!   -> Rig Core (GVB + rig lint hygiene) -> Motion Core (walk -> stop -> look_at + raise_hand)
 //!   -> JoltPhysics (pure-Rust gravity/ground/collision) + XPBD Cloth (cloak)
 //!   -> Material Core (PBR skin/hair/shirt/pants/shoes/cloak)
 //!   -> Aetheria Render (wgpu) + Jolteon CPU (RenderAudit)
@@ -83,10 +83,10 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
     let rig = scene.rig.as_ref().expect("AT-03 rig exists");
     assert!(rig.skeleton.bones.len() >= 14, "AT-03 humanoid bone hierarchy");
     assert!(rig.bindings.len() >= 14, "AT-03 skin bindings generated");
-    let hygiene = scene.lint_rig_hygiene().expect("AT-03 bonedry-lint hygiene");
+    let hygiene = scene.lint_rig_hygiene().expect("AT-03 rig lint hygiene");
     assert!(
         hygiene.passed,
-        "AT-03 bonedry-lint must report 0 errors: {:?}",
+        "AT-03 rig lint must report 0 errors: {:?}",
         hygiene.issues
     );
 

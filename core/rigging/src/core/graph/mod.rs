@@ -1,0 +1,11 @@
+//! Rig Graph — compositional rig DAG (`RigGraph`/`RigSystem`), skeleton FK, body colliders,
+//! transactional state, low-level f64 math/mesh primitives, and the Forma<->rig bridge.
+
+pub mod bridge;
+pub mod colliders;
+pub mod math;
+pub mod mesh;
+pub mod rig;
+pub mod rig_scene;
+pub mod skeleton;
+pub mod tx;

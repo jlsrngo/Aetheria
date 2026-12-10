@@ -1,5 +1,5 @@
-use rigging::bonedry_bind::compute_polyhedral_inertia;
-use rigging::bonedry_core::{Axis, Mat3, Quat, Transform, TriMesh, Vec3};
+use rigging::bind::compute_polyhedral_inertia;
+use rigging::core::{Axis, Mat3, Quat, Transform, TriMesh, Vec3};
 
 #[test]
 fn exact_inertia_off_origin_box() {

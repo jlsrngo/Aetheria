@@ -349,8 +349,8 @@ fn universal_pipeline_organic_character_uses_all_8_engines_without_character_spe
     );
 
     // 3. BoneDry rig hygiene + Jolt ground contact + XPBD cloth
-    let hygiene = scene.lint_rig_hygiene().expect("bonedry lint");
-    assert!(hygiene.passed, "bonedry hygiene must pass: {:?}", hygiene.issues);
+    let hygiene = scene.lint_rig_hygiene().expect("rig lint");
+    assert!(hygiene.passed, "rig hygiene must pass: {:?}", hygiene.issues);
     let (gs, foot_y, _) = scene
         .step_jolt_physics(70, 1.0 / 60.0, Vec3::ZERO)
         .expect("jolt step");

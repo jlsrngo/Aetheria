@@ -7,8 +7,12 @@ struct ResolveUniform {
     dims: vec4<f32>,
     // x = ssao_strength, y = bloom_strength, z = dof_strength, w = dof_focus_z
     post_params: vec4<f32>,
-    // x = dof_aperture, y = agx_flag (>0.5 enables AgX tonemap), z,w = unused
+    // x = dof_aperture, y = agx_flag (>0.5 enables AgX tonemap), z = ssgi_strength, w = motion_blur_strength
     post_extra: vec4<f32>,
+    // x = scene_rad, y = has_prev_vp (>0.5), z,w = unused
+    fx_meta: vec4<f32>,
+    inv_view_proj: mat4x4<f32>,
+    prev_view_proj: mat4x4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: ResolveUniform;
@@ -111,7 +115,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let bloom_str = max(u.post_params.y, 0.0);
     let dof_str = max(u.post_params.z, 0.0);
     let agx_on = u.post_extra.y > 0.5;
-    if (ssao_str <= 1e-4 && bloom_str <= 1e-4 && dof_str <= 1e-4 && !agx_on) {
+    let ssgi_str = max(u.post_extra.z, 0.0);
+    let mb_str = max(u.post_extra.w, 0.0);
+    if (ssao_str <= 1e-4 && bloom_str <= 1e-4 && dof_str <= 1e-4 && !agx_on && ssgi_str <= 1e-4 && mb_str <= 1e-4) {
         return base_col;
     }
 
@@ -160,6 +166,50 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
         let ao = clamp(1.0 - (occ / 8.0) * ssao_str * 1.4, 0.25, 1.0);
         rgb = rgb * ao;
+    }
+
+    // 2b. Single-bounce Screen-Space Global Illumination (SSGI) indirect color bleed
+    if (ssgi_str > 1e-4 && center_z < 0.995) {
+        var gi = vec3<f32>(0.0);
+        let cn = normalize(center_nz.xyz + vec3<f32>(1e-5));
+        let gi_step = 7 * s;
+        for (var k = 0u; k < 8u; k = k + 1u) {
+            let sc = clamp(base_c + dirs[k] * gi_step, vec2<i32>(0, 0), max_c);
+            let nz_q = textureLoad(normal_z_tex, sc, 0);
+            if (nz_q.w < 0.995) {
+                let c_q = textureLoad(ssaa_tex, sc, 0).rgb;
+                let qn = normalize(nz_q.xyz + vec3<f32>(1e-5));
+                let w_depth = smoothstep(0.18, 0.0, abs(center_z - nz_q.w));
+                let w_face = 1.0 - max(dot(cn, qn), 0.0) * 0.55;
+                gi = gi + c_q * w_depth * w_face;
+            }
+        }
+        rgb = clamp(rgb + (gi / 8.0) * ssgi_str * 0.45, vec3<f32>(0.0), vec3<f32>(1.5));
+    }
+
+    // 2c. Reprojection Camera Motion Blur along per-pixel velocity vector
+    if (mb_str > 1e-4 && u.fx_meta.y > 0.5 && center_z < 0.995) {
+        let out_dims = max(u.dims.xy / f32(s), vec2<f32>(1.0));
+        let cur_uv = vec2<f32>(in.pos.xy) / out_dims;
+        let ndc_z = clamp(center_z * 0.98 + 0.01, 0.01, 0.99);
+        let cur_ndc = vec4<f32>(cur_uv.x * 2.0 - 1.0, 1.0 - cur_uv.y * 2.0, ndc_z, 1.0);
+        let world_h = u.inv_view_proj * cur_ndc;
+        let world_p = world_h.xyz / max(abs(world_h.w), 1e-4);
+        let prev_clip = u.prev_view_proj * vec4<f32>(world_p, 1.0);
+        if (prev_clip.w > 1e-4) {
+            let prev_ndc = prev_clip.xy / prev_clip.w;
+            let prev_uv = vec2<f32>(prev_ndc.x * 0.5 + 0.5, 0.5 - prev_ndc.y * 0.5);
+            let vel_px = clamp((cur_uv - prev_uv) * u.dims.xy * mb_str * 0.5, vec2<f32>(-18.0), vec2<f32>(18.0));
+            if (length(vel_px) > 0.75) {
+                var mb_acc = rgb;
+                for (var t = 1; t <= 4; t = t + 1) {
+                    let frac = f32(t) / 4.0 - 0.5;
+                    let sc = clamp(base_c + vec2<i32>(vel_px * frac), vec2<i32>(0, 0), max_c);
+                    mb_acc = mb_acc + textureLoad(ssaa_tex, sc, 0).rgb;
+                }
+                rgb = mb_acc / 5.0;
+            }
+        }
     }
 
     // 3. Soft GPU Bloom halo on bright highlights

@@ -8,21 +8,18 @@
 //! - `.glb` (Forma/Hullyeah interop), `.obj`, `.stl`, `.usda`, native `.blend` SDNA (`loaders`, `blend`)
 //! - 9-Invariant `--strict` Render Oracle & ~95-Token `inspect()` (`oracle`)
 
-pub mod blend;
+pub mod assets;
+pub mod blender;
+pub mod path;
+pub mod post;
+pub mod preview;
+
 #[cfg(not(target_arch = "wasm32"))]
-pub mod blender_bridge;
-pub mod bsdf;
-pub mod encode;
-pub mod env;
-pub mod fast_eevee;
-pub mod fixtures;
-pub mod jpeg;
-pub mod loaders;
-pub mod oracle;
-pub mod path_cycles;
-pub mod postfx;
-pub mod realtime;
-pub mod sampler;
+pub use blender::blender_bridge;
+pub use assets::{blend, fixtures, loaders};
+pub use path::{bsdf, env, oracle, path_cycles, sampler, volume};
+pub use post::{encode, jpeg, postfx};
+pub use preview::{fast_eevee, realtime};
 
 use crate::bvh::SceneBvh;
 use crate::ir::{RenderConfig, RenderEngineKind, Scene};

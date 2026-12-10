@@ -9,42 +9,33 @@
 //! - Compact (~100-token) spatial/topological observation & delta channel
 //! - Native binary GLB (glTF 2.0 Y-up), analytic B-Rep STEP AP214, 3MF, OBJ, and binary STL export
 //! - A scene-level model length unit (default metre) that unit-aware exporters (3MF, STEP, GLB) honour
+//!
+//! Grouped by concern: [`model`] (mesh/scene), [`csg`] (booleans & implicits), [`shaping`]
+//! (deformers & sweeps), [`surface`] (signals, tangents, UV), [`io`] (import/export),
+//! [`queries`] (BVH & spatial), [`foundation`] (math & units), and [`render`] (headless
+//! preview). Every module is also re-exported at `core::<module>` so existing public
+//! paths stay stable.
 
-pub mod analytic;
-pub mod boolean;
-pub mod bvh;
-pub mod curves;
-pub mod deform;
-pub mod export;
-pub mod export_opts;
-pub mod features;
-pub mod import;
-pub mod instancing;
-pub mod invariants;
-pub mod math;
-pub mod mesh;
-pub mod ops;
-pub mod primitives;
-pub mod quality;
-pub mod remesh;
+pub mod csg;
+pub mod foundation;
+pub mod io;
+pub mod model;
+pub mod queries;
 pub mod render;
-pub mod repair;
-pub mod scene;
-pub mod sdf;
-pub mod selector;
-pub mod spatial;
-pub mod step_brep;
-pub mod surface_signals;
-pub mod surface_view;
-pub mod surfaces;
-pub mod sweep;
-pub mod tangents;
-pub mod transfer;
-pub mod units;
-pub mod uv;
-pub mod uv_gbuffer;
-pub mod uv_policy;
-pub mod verify;
+pub mod shaping;
+pub mod surface;
+
+pub use csg::{analytic, boolean, sdf};
+pub use foundation::{math, units};
+pub use io::{export, export_opts, import, step_brep};
+pub use model::{
+    features, instancing, invariants, mesh, ops, primitives, quality, scene, selector, verify,
+};
+pub use queries::{bvh, spatial};
+pub use shaping::{curves, deform, remesh, repair, surfaces, sweep};
+pub use surface::{
+    surface_signals, surface_view, tangents, transfer, uv, uv_gbuffer, uv_policy,
+};
 
 pub use analytic::{AnalyticSurface, SurfaceRef, MIN_ANALYTIC_CURVED_SEGS};
 pub use bvh::{ClosestPoint, MeshBvh, RayHit};

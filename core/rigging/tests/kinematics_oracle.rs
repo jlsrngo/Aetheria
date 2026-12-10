@@ -1,6 +1,6 @@
-use rigging::bonedry_bind::{bind_rigid_assembly, PartInput};
-use rigging::bonedry_core::{Axis, EqualityConstraint, JointKind, PistonSpec, Quat, Transform, TriMesh, Vec3};
-use rigging::bonedry_solve::{
+use rigging::bind::{bind_rigid_assembly, PartInput};
+use rigging::core::{Axis, EqualityConstraint, JointKind, PistonSpec, Quat, Transform, TriMesh, Vec3};
+use rigging::solve::{
     solve_sdls_ik, solve_two_bone_ik, EffectorTarget, JointDrive, SdlsConfig, SecondaryTask,
     XpbdConfig, XpbdSolver,
 };

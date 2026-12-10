@@ -9,72 +9,58 @@
 //! - `image_buf`: RGBA/Gray texture buffers, PNG encoding, and UV gutter dilation.
 //! - `facial_surface`: Anchored preset adapter.
 
-pub mod bake;
-pub mod blend;
-pub mod color_math;
-pub mod colorspace;
-pub mod evaluator;
-pub mod facial_surface;
-pub mod filters;
-pub mod generators;
-pub mod image_buf;
-pub mod invariants;
-pub mod ir;
+pub mod core;
 pub mod lang;
-pub mod layers;
-pub mod maps;
-pub mod micro_detail;
-pub mod noise3d;
-pub mod pack;
-pub mod paint;
-pub mod pbr_map;
-pub mod presets;
-pub mod procedural;
-pub mod tile;
 
-pub use bake::{
+pub use core::{
+    bake, blend, color_math, colorspace, evaluator, facial_surface, filters, generators, image_buf,
+    invariants, ir, layers, maps, micro_detail, noise3d, pack, paint, pbr_map, presets, procedural,
+    tile,
+};
+
+pub use core::bake::{
     bake_material, choose_bake_resolution, compute_mesh_tangents, linear_to_srgb, BakeParams,
     BakedMaterialMaps,
 };
-pub use blend::{blend1, blend3, lum, mix3, rnm, BlendMode};
-pub use evaluator::{CompiledGraph, EvalResult, SurfaceSample};
-pub use facial_surface::{
+pub use core::blend::{blend1, blend3, lum, mix3, rnm, BlendMode};
+pub use core::evaluator::{CompiledGraph, EvalResult, SurfaceSample};
+pub use core::facial_surface::{
     bake_anchored_visage_on_mesh, compile_anchored_visage, synthesize_facial_surface_png,
     synthesize_facial_surface_rgba, FacialExpression, FacialSurfaceParams, FacialSurfaceStyle,
 };
-pub use generators::{
+pub use core::generators::{
     box_blur_scalar_3pass, compute_dripping_field, compute_uv_border_distance, evaluate_generator,
     sample_projection, GeneratorKind, ProjectionKind, WearInputs, WearParams,
 };
-pub use image_buf::{
+pub use core::image_buf::{
     diffuse_f32_pull_push, diffuse_rgba_pull_push, dilate_gray_gutters, dilate_rgba_gutters,
     fbm_2d, worley_2d, DilationMap, TextureGray, TextureRgba,
 };
-pub use invariants::{evaluate_material_invariants, MaterialQualityReport};
-pub use ir::{
+pub use core::invariants::{evaluate_material_invariants, MaterialQualityReport};
+pub use core::ir::{
     validate_graph, AttrKind, CellMode, CoordSpace, GradientStop, MaterialGraph, MaterialRef,
     NodeInput, NodeOp, NoiseKind, OutputSlots, ParamValue, RepeatMode, SdfFrame, SdfShape,
     SurfaceShaderMode, ToonOverride, MATERIAL_IR_VERSION,
 };
-pub use layers::{
+pub use core::layers::{
     bake_smart_material, bake_smart_material_with_cache, evaluate_smart_mask,
     evaluate_smart_mask_with_anchors, AnchorStageMap, BelowCache, BelowCacheEntry, MaskEffectDef,
     MaskStepDef, SmartMaskDef, SmartMaterialDef, SmartMaterialLayer,
 };
-pub use maps::{
+pub use core::maps::{
     bake_anime_matcap_sphere, bake_anime_sdf_shadow_map, bake_mesh_maps, curvature_from_normal,
     fix_uv_seams_f32, udim_local_uv, udim_tile_for_uv, BakeTracer, BakedMeshMaps, CpuBakeTracer,
     MeshMapKind, MeshMapSettings,
 };
-pub use noise3d::{
+pub use core::noise3d::{
     brick_2d, fbm_3d, gabor_2d, perlin_noise_3d, triplanar_sample_scalar, triplanar_weights,
     value_noise_3d, wave_3d, worley_3d,
 };
-pub use paint::{
+pub use core::paint::{
     commit_paint_onto_maps, rasterize_3d_stamp, rasterize_uv_stamp, BrushStamp, PaintCanvas,
 };
-pub use presets::PresetRegistry;
-pub use procedural::{evaluate_swatch_bundle, MaterialBundle};
+pub use core::presets::PresetRegistry;
+pub use core::procedural::{evaluate_swatch_bundle, MaterialBundle};
 
 #[cfg(test)]
 mod tests {

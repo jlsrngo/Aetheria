@@ -45,6 +45,25 @@ Companion geometry-pipeline authorities:
 | Ray-picking speed / BVH acceleration | `core/render-cpu/src/bvh/` (wired via `core/scene-core/src/bridges/jolteon_bridge.rs`) | Never write brute-force ray-triangle loops in `core/scene-core`. |
 | Translating user/LLM intent into multi-part assembly plans | `core/scene-core/src/construction/` (`ConstructionIr` -> `FormaSession`) | Plans & composes Forma ops; never emits raw vertices outside `core/geometry`. |
 
+### Adding a new module in `core/geometry`
+
+General rules live in [ARCHITECTURE.md](ARCHITECTURE.md) §3; below is the geometry-specific placement map. If no row fits, extend an existing module instead of inventing a new folder.
+
+| New module kind | Exact folder | Declare / re-export |
+|---|---|---|
+| Mesh/scene kernel, primitives, ops, selectors, features, instancing, quality, verify, invariants | `core/geometry/src/core/model/` | `pub mod` in `model/mod.rs` + `pub use model::<module>` in `core/mod.rs` |
+| Booleans, SDF fields, analytic surfaces | `core/geometry/src/core/csg/` | `pub mod` in `csg/mod.rs` + `pub use csg::<module>` in `core/mod.rs` |
+| Deformers, curves/sketches, generic surfaces, sweeps, remesh, repair/fairing | `core/geometry/src/core/shaping/` | `pub mod` in `shaping/mod.rs` + `pub use shaping::<module>` in `core/mod.rs` |
+| Surface signals/views, tangents, transfer, UV unwrap/G-buffer/policy | `core/geometry/src/core/surface/` | `pub mod` in `surface/mod.rs` + `pub use surface::<module>` in `core/mod.rs` |
+| Import, export (glTF/OBJ/STL/3MF/STEP), export options | `core/geometry/src/core/io/` | `pub mod` in `io/mod.rs` + `pub use io::<module>` in `core/mod.rs` |
+| BVH queries, spatial inspection | `core/geometry/src/core/queries/` | `pub mod` in `queries/mod.rs` + `pub use queries::<module>` in `core/mod.rs` |
+| Vector/transform math, length units | `core/geometry/src/core/foundation/` | `pub mod` in `foundation/mod.rs` + `pub use foundation::<module>` in `core/mod.rs` |
+| Headless software preview renderer | `core/geometry/src/core/render/` (module's own folder, e.g. `render/camera.rs` pattern) | Declare submodule in `render/mod.rs`; `core::render` path unchanged |
+| Non-destructive modifier / stroke FX / 3D-print concern | `core/geometry/src/{modifiers,stroke_fx,print}/` | Follow that folder's existing `mod.rs` pattern |
+| New Forma-Pipe declarative operation | `core/geometry/src/lang/` (+ submodules `pipeline`/`compact`/`session`/`workflow`) + `grammar/forma_pipe.gbnf` | Grammar/parse/transaction only; execution delegates to `core/` |
+
+**Steps:** create `snake_case.rs` in the folder above → `pub mod` in its `mod.rs` → `pub use <group>::<module>` in `src/core/mod.rs` (keeps `geometry::core::<module>` valid) → public types in root `lib.rs` re-exports only if public API → never `use crate::lang` from `core/` → mesh-changing ops must preserve watertightness/invariants (see §6) → tests (in-file or `tests/` style) → update §4/§7 here → `cargo check -p geometry --tests` + `cargo test -p geometry`.
+
 ## 5. Relationship with Other Subsystems
 
 - **Construction** plans *what* parts, spatial relations, and constraints exist and translates them into Forma calls; **`core/geometry`** executes all geometry operations.
@@ -55,11 +74,11 @@ Companion geometry-pipeline authorities:
 ## 6. Geometry Conventions & Validation
 
 - **Coordinate space:** Right-handed **Z-up** in meters (`1.0 = 1.0 m`). Conversion to Render Y-up (`(x, z, -y)`) occurs strictly at explicit bridges.
-- **Validation:** Check index validity, manifoldness, normal winding, UV bounds, and watertightness (`core/geometry/src/verify.rs` + `core/scene-core/tests/forma_integration_tests.rs`).
+- **Validation:** Check index validity, manifoldness, normal winding, UV bounds, and watertightness (`core/geometry/src/core/model/verify.rs` + `core/scene-core/tests/forma_integration_tests.rs`).
 
 ## 7. Implementation Reference (Current `main`)
 
-- **Crates:** `core/geometry` (`core/`, `modifiers/`, `stroke_fx/`, `lang/`, `print/`, `verify.rs`), `core/geometry/wasm`, `core/conditioning`, `core/render-cpu`.
+- **Crates:** `core/geometry` (`core/{model,csg,shaping,surface,io,queries,foundation,render}/`, `modifiers/`, `stroke_fx/`, `lang/`, `print/`), `core/geometry/wasm`, `core/conditioning`, `core/render-cpu`.
 - **Engine bridges:** `core/scene-core/src/bridges/{forma_bridge,hullyeah_bridge,jolteon_bridge}.rs`.
 - **Browser WASM:** `core/geometry/wasm` -> `apps/public/wasm/geometry.wasm` (tested by `apps/src/lib/geometry/geometryRuntime.test.ts`).
 - **Tests:** `cargo test -p geometry -p conditioning` and `cargo test -p scene-core --test forma_integration_tests`.

@@ -14,7 +14,7 @@ Local-first Windows desktop AI 3D animation production studio built with **Tauri
 ## Architecture & Core Modules
 
 - **`core/geometry/` (+ `core/geometry/wasm/`)** — Polyhedral geometry kernel, non-destructive `modifiers/`, anime `stroke_fx/`, Forma-Pipe `lang/`, and 3D print DFM `print/`.
-- **`core/conditioning/`, `core/rigging/`, `core/motion/`, `core/material/`, `core/render-cpu/`** — Pure-CPU domain kernels (mesh repair/remesh/UVs, BoneDry+Rig+ShapeKeys, JoltPhysics+XPBD motion, Material IR+3D baker, SAH BVH4+OpenPBR CPU oracle).
+- **`core/conditioning/`, `core/rigging/`, `core/motion/`, `core/material/`, `core/render-cpu/`** — Pure-CPU domain kernels (mesh repair/remesh/UVs, Rig+Bind/Solve/Lint+ShapeKeys, JoltPhysics+XPBD motion, Material IR+3D baker, SAH BVH4+OpenPBR CPU oracle).
 - **`core/render-gpu/`** — Pure zero-dependency `wgpu` GPU leaf renderer (7 Rust modules + 7 WGSL shaders).
 - **`core/scene-core/`** — Authoritative 3D runtime (`UnifiedScene`, `SceneDepsgraph`, `DatablockStore`, `construction/`, `compositor/`, `sequencer/`, `video_export.rs`).
 - **`core/llm-runtime/` & `core/audio/`** — Agent turn runtime (`session/`, `provider/`, `tool/`, `mcp/`, `film/project_registry.rs`) and Voicebox TTS/SFX/lip-sync audio engine.

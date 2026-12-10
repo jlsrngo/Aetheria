@@ -3,7 +3,7 @@ name = "rigging"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Aetheria Unified Rigging, IK, GVB/CoR Skinning, Rig Hygiene Lint & Rig-Pipe Language Kernel (consolidates bonedry-* + rig-core + rig-lang)"
+description = "Aetheria Unified Rigging, IK, GVB/CoR Skinning, Rig Hygiene Lint & Rig-Pipe Language Kernel (consolidates rig graph/bind/solve/lint + rig-core + rig-lang)"
 
 [dependencies]
 geometry = { path = "../geometry" }

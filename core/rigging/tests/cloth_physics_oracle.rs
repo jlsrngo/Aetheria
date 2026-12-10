@@ -1,6 +1,6 @@
-use rigging::bonedry_bind::{build_biped_2d, build_standard_biped_rig, GvbConfig};
-use rigging::bonedry_core::{Clip, Clip2D, ClothGarment3D, ClothMaterial, Vec2, Vec3};
-use rigging::bonedry_solve::{simulate_cloth_2d, simulate_cloth_3d, ClothSim2DConfig, ClothSim3DConfig};
+use rigging::bind::{build_biped_2d, build_standard_biped_rig, GvbConfig};
+use rigging::core::{Clip, Clip2D, ClothGarment3D, ClothMaterial, Vec2, Vec3};
+use rigging::solve::{simulate_cloth_2d, simulate_cloth_3d, ClothSim2DConfig, ClothSim3DConfig};
 
 #[test]
 fn cloth_3d_xpbd_gravity_wind_inextensibility_and_loop_closure() {

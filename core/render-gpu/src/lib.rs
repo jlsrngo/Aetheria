@@ -3,15 +3,20 @@
 //! Strictly consumes prepared GPU-ready data (`MeshData`, RGBA textures, `Camera3D`, `DrawItem`,
 //! `NprV3Settings`) and outputs rendered RGBA8/PNG frames.
 //!
-//! Zero domain-kernel dependencies: does NOT depend on Sculta, Hullyeah, BoneDry, Jolteon,
+//! Zero domain-kernel dependencies: does NOT depend on Sculta, Hullyeah, Rigging,
 //! Motion Core, Material Core, or glTF/VRM loaders.
+//!
+//! Grouped by concern: [`pipeline`] (renderers & settings), [`scene`] (camera/mesh data),
+//! and [`color`] (Oklab math); WGSL sources live in `src/shaders/`. Every module is also
+//! re-exported at the crate root so existing `render_gpu::<module>` paths stay stable.
 
-pub mod camera;
-pub mod gbuffer_pass;
-pub mod mesh;
-pub mod oklab;
-pub mod render_settings;
-pub mod renderer;
+pub mod color;
+pub mod pipeline;
+pub mod scene;
+
+pub use color::oklab;
+pub use pipeline::{csm_shadows, gbuffer_pass, render_settings, renderer};
+pub use scene::{camera, mesh};
 
 pub use camera::Camera3D;
 pub use mesh::{compute_uv_tangents, MeshData, Vertex};

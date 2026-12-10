@@ -1,6 +1,6 @@
-use rigging::bonedry_bind::{bind_rigid_2d, PartInput2D};
-use rigging::bonedry_core::{Clip2D, LinkId, LinkTrack2D, Mesh2D, Shape2D, Transform2D, Vec2};
-use rigging::bonedry_lint::{check_swept_collisions_2d, lint_rig_and_clip_2d, LintConfig};
+use rigging::bind::{bind_rigid_2d, PartInput2D};
+use rigging::core::{Clip2D, LinkId, LinkTrack2D, Mesh2D, Shape2D, Transform2D, Vec2};
+use rigging::lint::{check_swept_collisions_2d, lint_rig_and_clip_2d, LintConfig};
 use std::sync::Arc;
 
 #[test]

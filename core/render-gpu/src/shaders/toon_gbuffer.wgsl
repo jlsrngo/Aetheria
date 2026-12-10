@@ -29,7 +29,11 @@ struct GbFrameUniform {
     light_meta: vec4<f32>,
     // rgb = ibl_sky_tint, w = ibl_intensity
     ibl_params: vec4<f32>,
+    // x = csm_enabled (>0.5), y,z,w = cascade split distances (meters)
+    csm_meta: vec4<f32>,
     extra_lights: array<GbLightUniform, 8>,
+    csm_view_projs: array<mat4x4<f32>, 3>,
+    extra_light_shadow_vps: array<mat4x4<f32>, 5>,
 };
 
 struct GbObjectUniform {
@@ -54,6 +58,7 @@ struct GbObjectUniform {
 @group(0) @binding(0) var<uniform> frame: GbFrameUniform;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
+@group(0) @binding(3) var shadow_array: texture_depth_2d_array;
 @group(1) @binding(0) var<uniform> obj: GbObjectUniform;
 @group(2) @binding(0) var face_tex: texture_2d<f32>;
 @group(2) @binding(1) var face_sampler: sampler;
@@ -197,7 +202,37 @@ fn apply_painterly_finish(col_in: vec3<f32>, world_pos: vec3<f32>, clip_xy: vec2
     return clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-fn sample_shadow_pcf(world_pos: vec3<f32>, n: vec3<f32>, l: vec3<f32>) -> f32 {
+fn sample_shadow_pcf(world_pos: vec3<f32>, view_z: f32, n: vec3<f32>, l: vec3<f32>) -> f32 {
+    if (frame.csm_meta.x > 0.5) {
+        let lin_z = max(-view_z, 0.0);
+        var casc: i32 = 2;
+        if (lin_z <= frame.csm_meta.y) {
+            casc = 0;
+        } else if (lin_z <= frame.csm_meta.z) {
+            casc = 1;
+        }
+        let bias_scale = select(0.014, 0.008, casc == 0);
+        let bias_pos = world_pos + n * bias_scale + l * (bias_scale * 0.75);
+        let lp = frame.csm_view_projs[u32(casc)] * vec4<f32>(bias_pos, 1.0);
+        let ndc = lp.xyz / max(lp.w, 1e-5);
+        let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        let depth = ndc.z;
+        let texel = 1.0 / 1024.0;
+        let pcss = clamp(frame.light_meta.y, 0.0, 4.0);
+        let radius = 1.25 + pcss * 2.5;
+        var acc = 0.0;
+        for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
+            for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+                let off = vec2<f32>(f32(dx), f32(dy)) * texel * radius;
+                acc = acc + textureSampleCompareLevel(shadow_array, shadow_sampler, uv + off, casc, depth - 0.0016);
+            }
+        }
+        if (uv.x <= 0.01 || uv.x >= 0.99 || uv.y <= 0.01 || uv.y >= 0.99 || depth <= 0.0 || depth >= 1.0) {
+            return 1.0;
+        }
+        return acc / 9.0;
+    }
+
     let bias_pos = world_pos + n * 0.008 + l * 0.006;
     let lp = frame.light_view_proj * vec4<f32>(bias_pos, 1.0);
     let ndc = lp.xyz / max(lp.w, 1e-5);
@@ -215,6 +250,34 @@ fn sample_shadow_pcf(world_pos: vec3<f32>, n: vec3<f32>, l: vec3<f32>) -> f32 {
             let base_off = vec2<f32>(f32(dx), f32(dy)) * texel * radius;
             let off = vec2<f32>(base_off.x * ca - base_off.y * sa, base_off.x * sa + base_off.y * ca);
             acc = acc + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + off, depth - 0.0012);
+        }
+    }
+    if (uv.x <= 0.01 || uv.x >= 0.99 || uv.y <= 0.01 || uv.y >= 0.99 || depth <= 0.0 || depth >= 1.0) {
+        return 1.0;
+    }
+    return acc / 9.0;
+}
+
+fn sample_extra_light_shadow(world_pos: vec3<f32>, n: vec3<f32>, slot_f: f32) -> f32 {
+    if (slot_f < -0.5) {
+        return 1.0;
+    }
+    let slot = min(u32(slot_f + 0.5), 4u);
+    let bias_pos = world_pos + n * 0.015;
+    let lp = frame.extra_light_shadow_vps[slot] * vec4<f32>(bias_pos, 1.0);
+    if (lp.w <= 1e-4) {
+        return 1.0;
+    }
+    let ndc = lp.xyz / lp.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    let depth = ndc.z;
+    let layer = i32(3u + slot);
+    let texel = 1.0 / 1024.0;
+    var acc = 0.0;
+    for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
+        for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+            let off = vec2<f32>(f32(dx), f32(dy)) * texel * 1.25;
+            acc = acc + textureSampleCompareLevel(shadow_array, shadow_sampler, uv + off, layer, depth - 0.0025);
         }
     }
     if (uv.x <= 0.01 || uv.x >= 0.99 || uv.y <= 0.01 || uv.y >= 0.99 || depth <= 0.0 || depth >= 1.0) {
@@ -258,7 +321,8 @@ fn eval_extra_lights_and_ibl(
         let h_l = normalize(ldir + v);
         let spec_pow = mix(6.0, 48.0, 1.0 - clamp(eff_rough, 0.04, 1.0));
         let spec = select(pow(max(dot(n, h_l), 0.0), spec_pow) * 0.25 * (1.0 - eff_rough), 0.0, is_flat_band);
-        accum = accum + (albedo_lin * diff + vec3<f32>(spec)) * lgt.color_intensity.rgb * att;
+        let s_vis = sample_extra_light_shadow(world_pos, n, lgt.spot_params.z);
+        accum = accum + (albedo_lin * diff + vec3<f32>(spec)) * lgt.color_intensity.rgb * att * s_vis;
     }
     if (frame.ibl_params.w > 0.001) {
         let hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
@@ -325,7 +389,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
     let v_mat = mat3x3<f32>(frame.view[0].xyz, frame.view[1].xyz, frame.view[2].xyz);
     let vn = normalize(v_mat * n);
 
-    let shadow_vis = sample_shadow_pcf(in.world_pos, n, l);
+    let shadow_vis = sample_shadow_pcf(in.world_pos, in.view_pos.z, n, l);
     let use_tex_kind = obj.params.z;
 
     if (use_tex_kind > 2.5) {

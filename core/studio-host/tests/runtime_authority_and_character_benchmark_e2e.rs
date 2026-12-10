@@ -66,18 +66,18 @@ fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
             && !core_dir.join("scene-core/src/construction/character_spec.rs").exists(),
         "retired character_spec.rs must not return in studio/ or scene-core/src/construction/"
     );
-    let rig_gvb = std::fs::read_to_string(core_dir.join("rigging/src/core/gvb.rs")).expect("read gvb.rs");
+    let rig_gvb = std::fs::read_to_string(core_dir.join("rigging/src/core/deform/gvb.rs")).expect("read gvb.rs");
     assert!(
-        rig_gvb.contains("crate::bonedry_bind::")
+        rig_gvb.contains("crate::bind::")
             && rig_gvb.contains("bd_bind_gvb")
             && rig_gvb.contains("bd_deform_cor")
             && rig_gvb.contains("bd_deform_lbs"),
-        "rigging::core::gvb must delegate GVB, CoR, and LBS to bonedry_bind"
+        "rigging::core::gvb must delegate GVB, CoR, and LBS to bind"
     );
-    let motion_kernel = std::fs::read_to_string(core_dir.join("motion/src/kernel.rs")).expect("read kernel.rs");
+    let motion_kernel = std::fs::read_to_string(core_dir.join("motion/src/core/timeline/kernel.rs")).expect("read kernel.rs");
     assert!(
-        motion_kernel.contains("rigging::bonedry_solve::solve_fabrik_chain"),
-        "motion::KinematicChain must delegate FABRIK IK to rigging::bonedry_solve"
+        motion_kernel.contains("rigging::solve::solve_fabrik_chain"),
+        "motion::KinematicChain must delegate FABRIK IK to rigging::solve"
     );
     assert!(
         !core_dir.join("render-gpu/src/spring.rs").exists(),
