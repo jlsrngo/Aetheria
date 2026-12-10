@@ -246,6 +246,24 @@ pub enum ModifierKind {
         #[serde(default = "default_skin_radius")]
         radius: f64,
     },
+    /// Loads vertex positions for `frame` from a JSON mesh-cache file (Blender MeshCache, JSON subset).
+    MeshCache { path: String, frame: usize },
+    /// Warps UVs by nearest source-mesh vertex UVs (Blender UVWarp, approximated).
+    UVWarp { object: Box<PolyMesh> },
+    /// Stores proximity weights as grayscale vertex colors (Blender WeightVGProximity, color-encoded).
+    WeightVGProximity {
+        center: [f64; 3],
+        falloff_radius: f64,
+    },
+    /// Deletes faces whose centroid falls inside the falloff sphere (Blender Mask, inverted by default-off).
+    Mask {
+        center: [f64; 3],
+        falloff_radius: f64,
+        #[serde(default)]
+        invert: bool,
+    },
+    /// Subdivision levels (Blender Multires base approximation: Catmull-Clark levels without stored sculpt displacement).
+    Multires { levels: usize },
 }
 
 fn default_bevel_segs() -> usize {
@@ -370,6 +388,20 @@ impl PartialEq for ModifierKind {
                 DataTransfer { source: c },
             ) => a.verts.len() == c.verts.len() && a.faces.len() == c.faces.len(),
             (Skin { radius: a }, Skin { radius: b }) => a == b,
+            (MeshCache { path: a, frame: b }, MeshCache { path: c, frame: d }) => a == c && b == d,
+            (
+                UVWarp { object: a },
+                UVWarp { object: c },
+            ) => a.verts.len() == c.verts.len() && a.faces.len() == c.faces.len(),
+            (
+                WeightVGProximity { center: a, falloff_radius: b },
+                WeightVGProximity { center: c, falloff_radius: d },
+            ) => a == c && b == d,
+            (
+                Mask { center: a, falloff_radius: b, invert: c },
+                Mask { center: d, falloff_radius: e, invert: f },
+            ) => a == d && b == e && c == f,
+            (Multires { levels: a }, Multires { levels: b }) => a == b,
             _ => false,
         }
     }
@@ -1123,6 +1155,157 @@ fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<PolyMesh, Stri
     Ok(out)
 }
 
+fn apply_mesh_cache(mesh: &PolyMesh, path: &str, frame: usize) -> Result<PolyMesh, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("[CHECK] MeshCache read '{path}' failed: {e}"))?;
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| format!("[CHECK] MeshCache parse '{path}' failed: {e}"))?;
+    // Accept either {"frames": [[[x,y,z],...], ...]} or a bare [[x,y,z],...] single frame.
+    let frames: Vec<Vec<[f64; 3]>> = if let Some(arr) = value.get("frames").and_then(|f| f.as_array()) {
+        let mut out = Vec::with_capacity(arr.len());
+        for (fi, frame_val) in arr.iter().enumerate() {
+            let Some(points) = frame_val.as_array() else {
+                return Err(format!("[CHECK] MeshCache frame {fi} is not an array"));
+            };
+            let mut pts = Vec::with_capacity(points.len());
+            for p in points {
+                let Somexyz = p.as_array();
+                let Some(xyz) = Somexyz else {
+                    return Err(format!("[CHECK] MeshCache frame {fi} point is not [x,y,z]"));
+                };
+                if xyz.len() != 3 {
+                    return Err(format!("[CHECK] MeshCache frame {fi} point must have 3 components"));
+                }
+                pts.push([
+                    xyz[0].as_f64().ok_or("[CHECK] MeshCache coordinate is not a number")?,
+                    xyz[1].as_f64().ok_or("[CHECK] MeshCache coordinate is not a number")?,
+                    xyz[2].as_f64().ok_or("[CHECK] MeshCache coordinate is not a number")?,
+                ]);
+            }
+            out.push(pts);
+        }
+        out
+    } else if let Some(points) = value.as_array() {
+        let mut pts = Vec::with_capacity(points.len());
+        for p in points {
+            let Some(xyz) = p.as_array() else {
+                return Err("[CHECK] MeshCache point is not [x,y,z]".into());
+            };
+            if xyz.len() != 3 {
+                return Err("[CHECK] MeshCache point must have 3 components".into());
+            }
+            pts.push([
+                xyz[0].as_f64().ok_or("[CHECK] MeshCache coordinate is not a number")?,
+                xyz[1].as_f64().ok_or("[CHECK] MeshCache coordinate is not a number")?,
+                xyz[2].as_f64().ok_or("[CHECK] MeshCache coordinate is not a number")?,
+            ]);
+        }
+        vec![pts]
+    } else {
+        return Err("[CHECK] MeshCache file must contain a frames array or point array".into());
+    };
+    let Some(positions) = frames.get(frame) else {
+        return Err(format!("[CHECK] MeshCache frame {frame} out of range ({} frames)", frames.len()));
+    };
+    if positions.len() != mesh.verts.len() {
+        return Err(format!(
+            "[CHECK] MeshCache frame {frame} has {} vertices, mesh has {}",
+            positions.len(),
+            mesh.verts.len()
+        ));
+    }
+    let mut out = mesh.clone();
+    for (v, p) in out.verts.iter_mut().zip(positions.iter()) {
+        *v = Vec3::new(p[0], p[1], p[2]);
+    }
+    Ok(out)
+}
+
+fn apply_uv_warp(mesh: &PolyMesh, source: &PolyMesh) -> PolyMesh {
+    // Average UV per source vertex (from face corners), fallback [0,0].
+    let mut src_uv: Vec<[f32; 2]> = vec![[0.0, 0.0]; source.verts.len()];
+    let mut counts = vec![0usize; source.verts.len()];
+    for face in &source.faces {
+        for (ci, &vi) in face.verts.iter().enumerate() {
+            if let Some(uv) = face.uvs.get(ci) {
+                src_uv[vi][0] += uv[0];
+                src_uv[vi][1] += uv[1];
+                counts[vi] += 1;
+            }
+        }
+    }
+    for (i, c) in counts.iter().enumerate() {
+        if *c > 0 {
+            src_uv[i][0] /= *c as f32;
+            src_uv[i][1] /= *c as f32;
+        }
+    }
+    let mut out = mesh.clone();
+    for face in &mut out.faces {
+        face.uvs = face
+            .verts
+            .iter()
+            .map(|&vi| {
+                let p = mesh.verts[vi];
+                let mut best: Option<(f64, [f32; 2])> = None;
+                for (si, sp) in source.verts.iter().enumerate() {
+                    let d = (*sp - p).len();
+                    if best.is_none_or(|(bd, _)| d < bd) {
+                        best = Some((d, src_uv[si]));
+                    }
+                }
+                best.map(|(_, uv)| uv).unwrap_or([0.0, 0.0])
+            })
+            .collect();
+    }
+    out
+}
+
+fn apply_weight_proximity(mesh: &PolyMesh, center: [f64; 3], falloff_radius: f64) -> PolyMesh {
+    let mut out = mesh.clone();
+    if !(falloff_radius > 0.0) {
+        return out;
+    }
+    let c = Vec3::new(center[0], center[1], center[2]);
+    let weights: Vec<f32> = mesh
+        .verts
+        .iter()
+        .map(|v| {
+            let d = (*v - c).len();
+            if d >= falloff_radius {
+                0.0
+            } else {
+                (0.5 * (1.0 + (std::f64::consts::PI * d / falloff_radius).cos())) as f32
+            }
+        })
+        .collect();
+    for face in &mut out.faces {
+        face.colors = face.verts.iter().map(|&vi| {
+            let w = weights[vi];
+            [w, w, w, 1.0]
+        }).collect();
+    }
+    out
+}
+
+fn apply_mask(mesh: &PolyMesh, center: [f64; 3], falloff_radius: f64, invert: bool) -> PolyMesh {
+    let mut out = mesh.clone();
+    if !(falloff_radius > 0.0) {
+        return out;
+    }
+    let c = Vec3::new(center[0], center[1], center[2]);
+    out.faces.retain(|face| {
+        let centroid = face
+            .verts
+            .iter()
+            .fold(Vec3::ZERO, |acc, &vi| acc + mesh.verts[vi])
+            * (1.0 / face.verts.len().max(1) as f64);
+        let inside = (centroid - c).len() < falloff_radius;
+        inside == invert
+    });
+    out
+}
+
 /// Ordered non-destructive modifier stack evaluated cleanly against any base [`PolyMesh`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1323,6 +1506,20 @@ impl ModifierStack {
                 }
                 ModifierKind::DataTransfer { source } => apply_data_transfer(&cur, source),
                 ModifierKind::Skin { radius } => apply_skin(&cur, *radius, op_id)?,
+                ModifierKind::MeshCache { path, frame } => apply_mesh_cache(&cur, path, *frame)?,
+                ModifierKind::UVWarp { object } => apply_uv_warp(&cur, object),
+                ModifierKind::WeightVGProximity {
+                    center,
+                    falloff_radius,
+                } => apply_weight_proximity(&cur, *center, *falloff_radius),
+                ModifierKind::Mask {
+                    center,
+                    falloff_radius,
+                    invert,
+                } => apply_mask(&cur, *center, *falloff_radius, *invert),
+                ModifierKind::Multires { levels } => {
+                    subsurf_catmull_clark_creased(&cur, (*levels).clamp(1, 3) as usize, None, op_id)
+                }
             };
         }
         Ok(cur)
@@ -1621,5 +1818,57 @@ mod tests {
         let skinned = skin_stack.evaluate(&base, 10).unwrap();
         assert!(skinned.verts.len() > base.verts.len() * 4);
         assert!(!skinned.faces.is_empty());
+    }
+
+    #[test]
+    fn meshcache_uvwarp_weightvg_mask_and_multires_work() {
+        use crate::core::model::primitives::make_box;
+        let base = make_box(2.0, 2.0, 2.0, 1);
+
+        // MeshCache JSON: two frames, frame 1 doubles X.
+        let dir = std::env::temp_dir();
+        let path = dir.join(format!("aetheria_meshcache_test_{}.json", std::process::id()));
+        let frame0: Vec<[f64; 3]> = base.verts.iter().map(|v| [v.x, v.y, v.z]).collect();
+        let frame1: Vec<[f64; 3]> = base.verts.iter().map(|v| [v.x * 2.0, v.y, v.z]).collect();
+        std::fs::write(&path, serde_json::json!({"frames": [frame0, frame1]}).to_string()).unwrap();
+        let mut cache_stack = ModifierStack::new();
+        cache_stack.push("cache", ModifierKind::MeshCache { path: path.to_string_lossy().into_owned(), frame: 1 });
+        let cached = cache_stack.evaluate(&base, 10).unwrap();
+        let span = cached.verts.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max)
+            - cached.verts.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
+        assert!((span - 4.0).abs() < 1e-9, "cached frame span {span}");
+        let mut bad_cache = ModifierStack::new();
+        bad_cache.push("cache", ModifierKind::MeshCache { path: path.to_string_lossy().into_owned(), frame: 9 });
+        assert!(bad_cache.evaluate(&base, 10).is_err());
+        std::fs::remove_file(&path).ok();
+
+        // UVWarp copies nearest source UVs (source box with constant UV 0.25/0.75).
+        let mut source = make_box(2.0, 2.0, 2.0, 1);
+        for f in &mut source.faces {
+            f.uvs = vec![[0.25, 0.75]; f.verts.len()];
+        }
+        let mut warp_stack = ModifierStack::new();
+        warp_stack.push("uvwarp", ModifierKind::UVWarp { object: Box::new(source) });
+        let warped = warp_stack.evaluate(&base, 10).unwrap();
+        assert!(warped.faces.iter().all(|f| f.uvs.iter().all(|uv| *uv == [0.25, 0.75])));
+
+        // WeightVGProximity: center weight 1 at origin, 0 far away.
+        let mut vg_stack = ModifierStack::new();
+        vg_stack.push("vg", ModifierKind::WeightVGProximity { center: [1.0, 1.0, 1.0], falloff_radius: 2.0 });
+        let weighted = vg_stack.evaluate(&base, 10).unwrap();
+        let near = weighted.faces.iter().find(|f| f.colors.iter().any(|c| c[0] > 0.9));
+        assert!(near.is_some(), "corner at center must carry full weight");
+
+        // Mask drops faces whose centroid is inside the sphere (invert=false).
+        let mut mask_stack = ModifierStack::new();
+        mask_stack.push("mask", ModifierKind::Mask { center: [0.0, 0.0, 1.0], falloff_radius: 1.5, invert: false });
+        let masked = mask_stack.evaluate(&base, 10).unwrap();
+        assert!(masked.faces.len() < base.faces.len(), "top face region masked out: {} vs {}", masked.faces.len(), base.faces.len());
+
+        // Multires subdivides.
+        let mut mr_stack = ModifierStack::new();
+        mr_stack.push("mr", ModifierKind::Multires { levels: 1 });
+        let subdivided = mr_stack.evaluate(&base, 10).unwrap();
+        assert!(subdivided.verts.len() > base.verts.len());
     }
 }
