@@ -1185,6 +1185,9 @@ pub enum SculptMode {
     Thumb,
     Pose,
     SlideRelax,
+    DrawSharp,
+    Rotate,
+    Boundary,
 }
 
 fn compute_area_weighted_vertex_normals(mesh: &PolyMesh) -> Vec<Vec3> {
@@ -1503,6 +1506,81 @@ pub fn deform_sculpt(
                 out.verts[i] = orig[i] + tangential * (strength.clamp(0.0, 1.0) * w);
             }
         }
+        SculptMode::DrawSharp => {
+            // Linear-falloff inflate plus a center pinch for a sharp ridge (Draw Sharp).
+            let s = strength.clamp(-0.95, 0.95);
+            for (i, v) in out.verts.iter_mut().enumerate() {
+                let d = (*v - center).len();
+                if d < radius {
+                    let linear_w = 1.0 - d / radius;
+                    let pinch = (center - *v) * (0.35 * s * linear_w);
+                    *v = *v + normals[i] * (s * linear_w) + pinch;
+                }
+            }
+        }
+        SculptMode::Rotate => {
+            // Rotate the falloff region around the stroke-direction axis (Rotate brush).
+            let axis = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::Z };
+            let max_angle = strength.clamp(-1.5, 1.5);
+            for v in &mut out.verts {
+                let d = (*v - center).len();
+                if d < radius {
+                    let w = wendland_c2_falloff(d, radius);
+                    let angle = max_angle * w;
+                    let rel = *v - center;
+                    let (s, c) = angle.sin_cos();
+                    *v = center + rel * c + axis.cross(rel) * s + axis * (rel.dot(axis) * (1.0 - c));
+                }
+            }
+        }
+        SculptMode::Boundary => {
+            // Smooth only boundary vertices (verts on single-face edges), tangentially.
+            let mut edge_faces: std::collections::BTreeMap<(usize, usize), usize> =
+                std::collections::BTreeMap::new();
+            for face in &out.faces {
+                let m = face.verts.len();
+                for i in 0..m {
+                    let a = face.verts[i];
+                    let b = face.verts[(i + 1) % m];
+                    let key = if a < b { (a, b) } else { (b, a) };
+                    *edge_faces.entry(key).or_insert(0) += 1;
+                }
+            }
+            let mut is_boundary = vec![false; out.verts.len()];
+            for ((a, b), count) in &edge_faces {
+                if *count == 1 {
+                    is_boundary[*a] = true;
+                    is_boundary[*b] = true;
+                }
+            }
+            let orig = out.verts.clone();
+            let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); orig.len()];
+            for face in &out.faces {
+                let m = face.verts.len();
+                for i in 0..m {
+                    adjacency[face.verts[i]].push(face.verts[(i + 1) % m]);
+                    adjacency[face.verts[(i + 1) % m]].push(face.verts[i]);
+                }
+            }
+            for i in 0..out.verts.len() {
+                if !is_boundary[i] || adjacency[i].is_empty() {
+                    continue;
+                }
+                let d = (orig[i] - center).len();
+                if d >= radius {
+                    continue;
+                }
+                let w = wendland_c2_falloff(d, radius);
+                let mut avg = Vec3::ZERO;
+                for &ni in &adjacency[i] {
+                    avg = avg + orig[ni];
+                }
+                avg = avg * (1.0 / adjacency[i].len() as f64);
+                let delta = avg - orig[i];
+                let tangential = delta - normals[i] * delta.dot(normals[i]);
+                out.verts[i] = orig[i] + tangential * (strength.clamp(0.0, 1.0) * w);
+            }
+        }
     }
     out.ensure_outward_winding();
     Ok(out)
@@ -1807,5 +1885,13 @@ mod sculpt_parity_tests {
         for (a, b) in relaxed.verts.iter().zip(base.verts.iter()) {
             assert!((a.len() - b.len()).abs() < 0.25, "radial drift {} -> {}", b.len(), a.len());
         }
+
+        let sharp = deform_sculpt(&base, SculptMode::DrawSharp, top, 0.8, 0.3, Vec3::ZERO, 0, 6).unwrap();
+        assert!(moved_any(&base, &sharp));
+        let rotated = deform_sculpt(&base, SculptMode::Rotate, top, 0.8, 0.8, Vec3::Y, 0, 7).unwrap();
+        assert!(moved_any(&base, &rotated));
+        // Boundary brush on a closed sphere has no boundary verts: mesh unchanged.
+        let bounded = deform_sculpt(&base, SculptMode::Boundary, top, 2.0, 0.7, Vec3::ZERO, 0, 8).unwrap();
+        assert!(!moved_any(&base, &bounded), "closed sphere has no boundary verts to relax");
     }
 }
