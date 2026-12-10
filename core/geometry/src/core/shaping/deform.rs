@@ -1192,6 +1192,8 @@ pub enum SculptMode {
     Draw,
     ElasticDeform,
     Nudge,
+    Mask,
+    FaceSets,
 }
 
 fn compute_area_weighted_vertex_normals(mesh: &PolyMesh) -> Vec<Vec3> {
@@ -1213,6 +1215,23 @@ fn compute_area_weighted_vertex_normals(mesh: &PolyMesh) -> Vec<Vec3> {
 }
 
 #[inline]
+fn hsv_to_rgb(h: f64, s: f64, v: f64) -> (f64, f64, f64) {
+    let h = h.rem_euclid(1.0) * 6.0;
+    let i = h.floor() as i32 % 6;
+    let f = h - h.floor();
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - s * f);
+    let t = v * (1.0 - s * (1.0 - f));
+    match i {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    }
+}
+
 fn wendland_c2_falloff(dist: f64, radius: f64) -> f64 {
     let u = (dist / radius).clamp(0.0, 1.0);
     let om = 1.0 - u;
@@ -1653,6 +1672,85 @@ pub fn deform_sculpt(
                 }
             }
         }
+        SculptMode::Mask => {
+            // Paints a grayscale mask into face-corner color alpha by brush falloff.
+            let amount = strength.clamp(0.0, 1.0);
+            for face in &mut out.faces {
+                let centroid = face
+                    .verts
+                    .iter()
+                    .fold(Vec3::ZERO, |acc, &vi| acc + out.verts[vi])
+                    * (1.0 / face.verts.len().max(1) as f64);
+                let d = (centroid - center).len();
+                if d >= radius {
+                    continue;
+                }
+                let w = (wendland_c2_falloff(d, radius) * amount) as f32;
+                if face.colors.len() != face.verts.len() {
+                    face.colors = vec![[1.0, 1.0, 1.0, 0.0]; face.verts.len()];
+                }
+                for c in &mut face.colors {
+                    c[3] = w;
+                }
+            }
+        }
+        SculptMode::FaceSets => {
+            // Colors the whole connected face component containing the seed face.
+            if !out.faces.is_empty() {
+                let mut seed_face = 0usize;
+                let mut best = f64::INFINITY;
+                for (fi, face) in out.faces.iter().enumerate() {
+                    let centroid = face
+                        .verts
+                        .iter()
+                        .fold(Vec3::ZERO, |acc, &vi| acc + out.verts[vi])
+                        * (1.0 / face.verts.len().max(1) as f64);
+                    let d = (centroid - center).len();
+                    if d < best {
+                        best = d;
+                        seed_face = fi;
+                    }
+                }
+                // Face adjacency via shared edges.
+                let mut edge_faces: std::collections::BTreeMap<(usize, usize), Vec<usize>> =
+                    std::collections::BTreeMap::new();
+                for (fi, face) in out.faces.iter().enumerate() {
+                    let m = face.verts.len();
+                    for i in 0..m {
+                        let a = face.verts[i];
+                        let b = face.verts[(i + 1) % m];
+                        let key = if a < b { (a, b) } else { (b, a) };
+                        edge_faces.entry(key).or_default().push(fi);
+                    }
+                }
+                let mut visited: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+                let mut stack = vec![seed_face];
+                visited.insert(seed_face);
+                while let Some(fi) = stack.pop() {
+                    let face = &out.faces[fi];
+                    let m = face.verts.len();
+                    for i in 0..m {
+                        let a = face.verts[i];
+                        let b = face.verts[(i + 1) % m];
+                        let key = if a < b { (a, b) } else { (b, a) };
+                        if let Some(neighbors) = edge_faces.get(&key) {
+                            for &nb in neighbors {
+                                if visited.insert(nb) {
+                                    stack.push(nb);
+                                }
+                            }
+                        }
+                    }
+                }
+                // Deterministic set color from strength seed via HSV rotation.
+                let hue = (strength * 7.13 + seed_face as f64 * 0.37).fract();
+                let (r, g, b) = hsv_to_rgb(hue, 0.75, 0.95);
+                for &fi in &visited {
+                    let face = &mut out.faces[fi];
+                    face.colors = vec![[r as f32, g as f32, b as f32, 1.0]; face.verts.len()];
+                }
+            }
+        }
     }
     out.ensure_outward_winding();
     Ok(out)
@@ -1978,5 +2076,16 @@ mod sculpt_parity_tests {
         for (a, b) in nudged.verts.iter().zip(base.verts.iter()) {
             assert!((a.len() - b.len()).abs() < 0.3, "nudge radial drift {} -> {}", b.len(), a.len());
         }
+
+        // Mask paints alpha near the brush center only.
+        let masked = deform_sculpt(&base, SculptMode::Mask, top, 0.8, 1.0, Vec3::ZERO, 0, 13).unwrap();
+        let any_masked = masked.faces.iter().any(|f| f.colors.iter().any(|c| c[3] > 0.5));
+        assert!(any_masked, "mask brush must paint alpha near the top");
+
+        // FaceSets colors the whole connected component one color.
+        let faced = deform_sculpt(&base, SculptMode::FaceSets, top, 0.8, 0.42, Vec3::ZERO, 0, 14).unwrap();
+        assert!(faced.faces.iter().all(|f| !f.colors.is_empty()));
+        let first_color = faced.faces[0].colors[0];
+        assert!(faced.faces.iter().all(|f| f.colors.iter().all(|c| *c == first_color)));
     }
 }

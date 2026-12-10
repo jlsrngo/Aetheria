@@ -659,6 +659,22 @@ pub enum GeoNodeKind {
     VolumeToMesh { volume: String, threshold: f64 },
     /// Splats point samples into a density volume (Blender Points to Volume).
     PointsToVolume { points: String, voxel_size: f64 },
+    /// Density volume of an analytic sphere SDF (Blender SDF Grid primitive equivalent).
+    SdfSphereVolume {
+        center: [f64; 3],
+        radius: f64,
+        voxel_size: f64,
+        #[serde(default = "default_sdf_padding")]
+        padding: f64,
+    },
+    /// Density volume of an analytic box SDF (Blender SDF Grid primitive equivalent).
+    SdfBoxVolume {
+        min: [f64; 3],
+        max: [f64; 3],
+        voxel_size: f64,
+        #[serde(default = "default_sdf_padding")]
+        padding: f64,
+    },
 }
 
 fn default_grid_thick() -> f64 {
@@ -669,6 +685,9 @@ fn default_unit_scale() -> [f64; 3] {
 }
 fn default_radial_segs() -> usize {
     10
+}
+fn default_sdf_padding() -> f64 {
+    0.5
 }
 fn default_true_bool() -> bool {
     true
@@ -2601,6 +2620,87 @@ impl GeometryNodeGraph {
                     crate::core::model::geometry_set::VolumeGrid::new(origin, voxel, dims, density)?,
                 )
             }
+            GeoNodeKind::SdfSphereVolume {
+                center,
+                radius,
+                voxel_size,
+                padding,
+            } => {
+                let voxel = (*voxel_size).clamp(0.005, 10.0);
+                let r = (*radius).max(1e-6);
+                let c = Vec3::new(center[0], center[1], center[2]);
+                let pad = (*padding).max(0.0);
+                let origin = Vec3::new(c.x - r - pad, c.y - r - pad, c.z - r - pad);
+                let dims = [
+                    (((2.0 * (r + pad)) / voxel).ceil() as usize).clamp(1, 64),
+                    (((2.0 * (r + pad)) / voxel).ceil() as usize).clamp(1, 64),
+                    (((2.0 * (r + pad)) / voxel).ceil() as usize).clamp(1, 64),
+                ];
+                let mut density = Vec::with_capacity(dims[0] * dims[1] * dims[2]);
+                for iz in 0..dims[2] {
+                    for iy in 0..dims[1] {
+                        for ix in 0..dims[0] {
+                            let p = Vec3::new(
+                                origin.x + (ix as f64 + 0.5) * voxel,
+                                origin.y + (iy as f64 + 0.5) * voxel,
+                                origin.z + (iz as f64 + 0.5) * voxel,
+                            );
+                            let d = (p - c).len() - r;
+                            let t = (0.5 - d / (2.0 * voxel)).clamp(0.0, 1.0);
+                            density.push((t * t * (3.0 - 2.0 * t)) as f32);
+                        }
+                    }
+                }
+                GeoValue::Volume(
+                    crate::core::model::geometry_set::VolumeGrid::new(origin, voxel, dims, density)?,
+                )
+            }
+            GeoNodeKind::SdfBoxVolume {
+                min,
+                max,
+                voxel_size,
+                padding,
+            } => {
+                let voxel = (*voxel_size).clamp(0.005, 10.0);
+                let bmin = Vec3::new(min[0], min[1], min[2]);
+                let bmax = Vec3::new(max[0], max[1], max[2]);
+                let pad = (*padding).max(0.0);
+                let origin = Vec3::new(bmin.x - pad, bmin.y - pad, bmin.z - pad);
+                let span = bmax - bmin + Vec3::new(pad * 2.0, pad * 2.0, pad * 2.0);
+                let dims = [
+                    ((span.x / voxel).ceil() as usize).clamp(1, 64),
+                    ((span.y / voxel).ceil() as usize).clamp(1, 64),
+                    ((span.z / voxel).ceil() as usize).clamp(1, 64),
+                ];
+                let half = (bmax - bmin) * 0.5;
+                let center = (bmin + bmax) * 0.5;
+                let mut density = Vec::with_capacity(dims[0] * dims[1] * dims[2]);
+                for iz in 0..dims[2] {
+                    for iy in 0..dims[1] {
+                        for ix in 0..dims[0] {
+                            let p = Vec3::new(
+                                origin.x + (ix as f64 + 0.5) * voxel,
+                                origin.y + (iy as f64 + 0.5) * voxel,
+                                origin.z + (iz as f64 + 0.5) * voxel,
+                            );
+                            // Axis-aligned box SDF.
+                            let q = Vec3::new(
+                                (p.x - center.x).abs() - half.x,
+                                (p.y - center.y).abs() - half.y,
+                                (p.z - center.z).abs() - half.z,
+                            );
+                            let outside = Vec3::new(q.x.max(0.0), q.y.max(0.0), q.z.max(0.0)).len();
+                            let inside = q.x.max(q.y).max(q.z).min(0.0);
+                            let d = outside + inside;
+                            let t = (0.5 - d / (2.0 * voxel)).clamp(0.0, 1.0);
+                            density.push((t * t * (3.0 - 2.0 * t)) as f32);
+                        }
+                    }
+                }
+                GeoValue::Volume(
+                    crate::core::model::geometry_set::VolumeGrid::new(origin, voxel, dims, density)?,
+                )
+            }
         };
 
         visiting.remove(node_id);
@@ -3379,5 +3479,51 @@ mod tests {
         assert!(eval_float("avg").abs() < 1e-9, "symmetric box PosX average is 0");
         assert!((eval_float("maxx") - 1.0).abs() < 1e-9);
         assert!((eval_float("minnc") - 3.0).abs() < 1e-9, "shared box corners have degree 3");
+    }
+
+    #[test]
+    fn sdf_volume_primitives_convert_to_mesh() {
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert(
+            "sdf".into(),
+            GeoNodeKind::SdfSphereVolume {
+                center: [0.0, 0.0, 0.0],
+                radius: 1.0,
+                voxel_size: 0.25,
+                padding: 0.5,
+            },
+        );
+        nodes.insert(
+            "back".into(),
+            GeoNodeKind::VolumeToMesh { volume: "sdf".into(), threshold: 0.5 },
+        );
+        nodes.insert(
+            "boxvol".into(),
+            GeoNodeKind::SdfBoxVolume {
+                min: [-0.5, -0.5, -0.5],
+                max: [0.5, 0.5, 0.5],
+                voxel_size: 0.25,
+                padding: 0.25,
+            },
+        );
+        nodes.insert(
+            "boxback".into(),
+            GeoNodeKind::VolumeToMesh { volume: "boxvol".into(), threshold: 0.5 },
+        );
+        let sphere_graph = GeometryNodeGraph {
+            nodes: nodes.clone(),
+            output_node: "back".into(),
+        };
+        let sphere_mesh = sphere_graph.evaluate_mesh(&BTreeMap::new()).unwrap();
+        assert!(!sphere_mesh.faces.is_empty());
+        let max_r = sphere_mesh.verts.iter().map(|v| v.len()).fold(0.0f64, f64::max);
+        assert!(max_r > 0.8 && max_r < 1.4, "sphere volume mesh radius {max_r}");
+
+        let box_graph = GeometryNodeGraph {
+            nodes: nodes.clone(),
+            output_node: "boxback".into(),
+        };
+        let box_mesh = box_graph.evaluate_mesh(&BTreeMap::new()).unwrap();
+        assert!(!box_mesh.faces.is_empty());
     }
 }
