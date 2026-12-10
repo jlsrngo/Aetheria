@@ -1,0 +1,371 @@
+//! GeometrySet-level node operations (`geometry::nodes::geometry_set_ops`, parity G5) —
+//! the operations behind Blender's *Evaluate on Domain*, *Store Named Attribute*,
+//! *Transfer Attributes*, *Set Position*, *Delete Geometry*, and *Distribute Points on
+//! Faces* nodes, evaluated directly on [`GeometrySet`] components (mesh / pointcloud /
+//! curve / instance attributes) with [`super::FieldExpr`] fields.
+
+use crate::core::attributes::{AttributeDomain, AttributeStorage, GeometryAttributes, NamedAttribute};
+use crate::core::math::Vec3;
+use crate::core::mesh::PolyMesh;
+use crate::core::model::geometry_set::GeometrySet;
+use crate::core::model::pointcloud::PointCloud;
+
+use super::{distribute_points_on_mesh, face_centroid_normal, vertex_normals, FieldContext, FieldExpr};
+
+fn parse_domain(text: &str) -> Result<AttributeDomain, String> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "point" => Ok(AttributeDomain::Point),
+        "edge" => Ok(AttributeDomain::Edge),
+        "face" => Ok(AttributeDomain::Face),
+        "facecorner" | "corner" | "face_corner" => Ok(AttributeDomain::FaceCorner),
+        "curve" => Ok(AttributeDomain::Curve),
+        "instance" => Ok(AttributeDomain::Instance),
+        other => Err(format!("[CHECK] Unknown attribute domain '{other}'")),
+    }
+}
+
+/// Evaluates `field` over one component under `domain`, returning Float values.
+pub fn evaluate_on_domain(
+    set: &GeometrySet,
+    component: &str,
+    domain: AttributeDomain,
+    field: &FieldExpr,
+    seed: u64,
+) -> Result<Vec<f64>, String> {
+    match (component, domain) {
+        ("mesh", AttributeDomain::Point) => {
+            let mesh = set.mesh.as_ref().ok_or("[CHECK] Geometry set has no mesh component")?;
+            let normals = vertex_normals(mesh);
+            Ok(mesh
+                .verts
+                .iter()
+                .enumerate()
+                .map(|(i, pos)| {
+                    field.eval(&FieldContext {
+                        index: i,
+                        count: mesh.verts.len(),
+                        pos: *pos,
+                        normal: normals[i],
+                        seed,
+                    })
+                })
+                .collect())
+        }
+        ("mesh", AttributeDomain::Face) => {
+            let mesh = set.mesh.as_ref().ok_or("[CHECK] Geometry set has no mesh component")?;
+            Ok((0..mesh.faces.len())
+                .map(|fi| {
+                    let (centroid, normal) = face_centroid_normal(mesh, fi);
+                    field.eval(&FieldContext {
+                        index: fi,
+                        count: mesh.faces.len(),
+                        pos: centroid,
+                        normal,
+                        seed,
+                    })
+                })
+                .collect())
+        }
+        ("mesh", AttributeDomain::Edge) => {
+            let mesh = set.mesh.as_ref().ok_or("[CHECK] Geometry set has no mesh component")?;
+            let normals = vertex_normals(mesh);
+            let edges = crate::core::attributes::mesh_edge_list(mesh);
+            Ok(edges
+                .iter()
+                .enumerate()
+                .map(|(ei, &(a, b))| {
+                    field.eval(&FieldContext {
+                        index: ei,
+                        count: edges.len(),
+                        pos: (mesh.verts[a] + mesh.verts[b]) * 0.5,
+                        normal: (normals[a] + normals[b]) * 0.5,
+                        seed,
+                    })
+                })
+                .collect())
+        }
+        ("mesh", AttributeDomain::FaceCorner) => {
+            let mesh = set.mesh.as_ref().ok_or("[CHECK] Geometry set has no mesh component")?;
+            let normals = vertex_normals(mesh);
+            let total: usize = mesh.faces.iter().map(|f| f.verts.len()).sum();
+            let mut out = Vec::with_capacity(total);
+            let mut corner = 0usize;
+            for face in &mesh.faces {
+                for &vi in &face.verts {
+                    out.push(field.eval(&FieldContext {
+                        index: corner,
+                        count: total,
+                        pos: mesh.verts[vi],
+                        normal: normals[vi],
+                        seed,
+                    }));
+                    corner += 1;
+                }
+            }
+            Ok(out)
+        }
+        ("pointcloud", AttributeDomain::Point) => {
+            let pc = set
+                .pointcloud
+                .as_ref()
+                .ok_or("[CHECK] Geometry set has no pointcloud component")?;
+            Ok(pc
+                .positions
+                .iter()
+                .enumerate()
+                .map(|(i, pos)| {
+                    field.eval(&FieldContext {
+                        index: i,
+                        count: pc.positions.len(),
+                        pos: *pos,
+                        normal: Vec3::Z,
+                        seed,
+                    })
+                })
+                .collect())
+        }
+        ("curve", AttributeDomain::Point) => {
+            let total: usize = set.curves.iter().map(|c| c.len()).sum();
+            let mut out = Vec::with_capacity(total);
+            let mut idx = 0usize;
+            for curve in &set.curves {
+                for pos in curve {
+                    out.push(field.eval(&FieldContext {
+                        index: idx,
+                        count: total,
+                        pos: *pos,
+                        normal: Vec3::Z,
+                        seed,
+                    }));
+                    idx += 1;
+                }
+            }
+            Ok(out)
+        }
+        ("curve", AttributeDomain::Curve) => Ok(set
+            .curves
+            .iter()
+            .enumerate()
+            .map(|(i, curve)| {
+                let centroid = curve
+                    .iter()
+                    .fold(Vec3::ZERO, |acc, p| acc + *p)
+                    * (1.0 / curve.len().max(1) as f64);
+                field.eval(&FieldContext {
+                    index: i,
+                    count: set.curves.len(),
+                    pos: centroid,
+                    normal: Vec3::Z,
+                    seed,
+                })
+            })
+            .collect()),
+        ("instance", AttributeDomain::Instance) => Ok(set
+            .instances
+            .iter()
+            .enumerate()
+            .map(|(i, inst)| {
+                field.eval(&FieldContext {
+                    index: i,
+                    count: set.instances.len(),
+                    pos: inst.translation,
+                    normal: Vec3::Z,
+                    seed,
+                })
+            })
+            .collect()),
+        (comp, dom) => Err(format!(
+            "[CHECK] Cannot evaluate domain {dom:?} on component '{comp}'"
+        )),
+    }
+}
+
+/// Stores a field evaluation as a named attribute on one component (Store Named Attribute).
+pub fn store_named_attribute(
+    set: &mut GeometrySet,
+    component: &str,
+    name: &str,
+    domain_text: &str,
+    field: &FieldExpr,
+) -> Result<(), String> {
+    let domain = parse_domain(domain_text)?;
+    let values = evaluate_on_domain(set, component, domain, field, 0)?;
+    let attribute = NamedAttribute::new(name.to_string(), domain, AttributeStorage::Float(values));
+    match component {
+        "mesh" => set.set_mesh_attribute(attribute),
+        "pointcloud" => set.set_pointcloud_attribute(attribute),
+        "curve" => set.set_curve_attribute(attribute),
+        "instance" => set.set_instance_attribute(attribute),
+        other => Err(format!("[CHECK] Unknown geometry component '{other}'")),
+    }
+}
+
+/// Copies a named attribute from `src` to `dst` (same component), validating counts
+/// against the destination topology (Transfer Attributes node, same-topology case).
+pub fn transfer_attribute(
+    dst: &mut GeometrySet,
+    src: &GeometrySet,
+    component: &str,
+    name: &str,
+) -> Result<(), String> {
+    let source_attrs: &GeometryAttributes = match component {
+        "mesh" => &src.mesh_attributes,
+        "pointcloud" => &src.pointcloud_attributes,
+        "curve" => &src.curve_attributes,
+        "instance" => &src.instance_attributes,
+        other => return Err(format!("[CHECK] Unknown geometry component '{other}'")),
+    };
+    let attribute = source_attrs
+        .get(name)
+        .cloned()
+        .ok_or_else(|| format!("[CHECK] Source component '{component}' has no attribute '{name}'"))?;
+    match component {
+        "mesh" => dst.set_mesh_attribute(attribute),
+        "pointcloud" => dst.set_pointcloud_attribute(attribute),
+        "curve" => dst.set_curve_attribute(attribute),
+        "instance" => dst.set_instance_attribute(attribute),
+        _ => unreachable!(),
+    }
+}
+
+/// Displaces mesh vertices along normals by a field (Set Position node on a GeometrySet,
+/// preserving mesh attributes).
+pub fn set_position_on_mesh(
+    set: &mut GeometrySet,
+    offset_field: &FieldExpr,
+    selection_field: Option<&FieldExpr>,
+) -> Result<(), String> {
+    let Some(mesh) = set.mesh.as_mut() else {
+        return Err("[CHECK] Geometry set has no mesh component".into());
+    };
+    let normals = vertex_normals(mesh);
+    let count = mesh.verts.len();
+    for i in 0..count {
+        let ctx = FieldContext {
+            index: i,
+            count,
+            pos: mesh.verts[i],
+            normal: normals[i],
+            seed: 0,
+        };
+        let selected = selection_field.map(|f| f.eval(&ctx) > 0.5).unwrap_or(true);
+        if selected {
+            mesh.verts[i] = mesh.verts[i] + normals[i] * offset_field.eval(&ctx);
+        }
+    }
+    Ok(())
+}
+
+/// Deletes mesh faces by centroid selection field (Delete Geometry node; mesh attributes
+/// are dropped because their counts changed, other components untouched).
+pub fn delete_geometry_faces(
+    set: &mut GeometrySet,
+    selection_field: &FieldExpr,
+    invert: bool,
+) -> Result<(), String> {
+    let Some(mesh) = set.mesh.as_mut() else {
+        return Err("[CHECK] Geometry set has no mesh component".into());
+    };
+    let mut remap: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+    let mut verts: Vec<Vec3> = Vec::new();
+    let mut faces = Vec::new();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let (centroid, normal) = face_centroid_normal(mesh, fi);
+        let ctx = FieldContext {
+            index: fi,
+            count: mesh.faces.len(),
+            pos: centroid,
+            normal,
+            seed: 0,
+        };
+        let selected = selection_field.eval(&ctx) > 0.5;
+        if selected != invert {
+            continue; // selected (xor invert) faces are deleted
+        }
+        let mut nf = face.clone();
+        nf.verts = face
+            .verts
+            .iter()
+            .map(|&vi| {
+                let next = verts.len();
+                *remap.entry(vi).or_insert_with(|| {
+                    verts.push(mesh.verts[vi]);
+                    next
+                })
+            })
+            .collect();
+        faces.push(nf);
+    }
+    mesh.verts = verts;
+    mesh.faces = faces;
+    set.mesh_attributes = GeometryAttributes::new();
+    Ok(())
+}
+
+/// Distributes points on mesh faces into a pointcloud component (Distribute Points on Faces).
+pub fn distribute_points_on_faces_to_pointcloud(
+    mesh: &PolyMesh,
+    count: usize,
+    seed: u64,
+    density_field: Option<&FieldExpr>,
+) -> PointCloud {
+    let samples = distribute_points_on_mesh(mesh, count, seed, density_field);
+    PointCloud {
+        positions: samples.iter().map(|s| s.pos).collect(),
+        colors: Vec::new(),
+        radii: Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::model::geometry_set::GeometrySet;
+    use crate::core::model::primitives::make_box;
+
+    fn box_set() -> GeometrySet {
+        GeometrySet::with_mesh(make_box(2.0, 2.0, 2.0, 1))
+    }
+
+    #[test]
+    fn store_evaluate_transfer_and_set_position_on_set() {
+        let mut set = box_set();
+        store_named_attribute(&mut set, "mesh", "px", "point", &FieldExpr::PosX).unwrap();
+        let attr = set.mesh_attributes.get("px").unwrap();
+        assert_eq!(attr.domain, AttributeDomain::Point);
+        assert_eq!(attr.storage.len(), set.mesh.as_ref().unwrap().verts.len());
+
+        // Evaluate on Face domain from PosX: face values are centroid x coordinates.
+        let face_vals = evaluate_on_domain(&set, "mesh", AttributeDomain::Face, &FieldExpr::PosX, 0).unwrap();
+        assert_eq!(face_vals.len(), set.mesh.as_ref().unwrap().faces.len());
+
+        // Transfer to an identical-topology clone validates and copies.
+        let mut dst = box_set();
+        transfer_attribute(&mut dst, &set, "mesh", "px").unwrap();
+        assert!(dst.mesh_attributes.get("px").is_some());
+        assert!(transfer_attribute(&mut dst, &set, "mesh", "missing").is_err());
+
+        // SetPosition grows the box along normals.
+        let before_max = set.mesh.as_ref().unwrap().verts.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max);
+        set_position_on_mesh(&mut set, &FieldExpr::Const { value: 0.25 }, None).unwrap();
+        let after_max = set.mesh.as_ref().unwrap().verts.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max);
+        assert!(after_max > before_max + 0.1, "before={before_max} after={after_max}");
+        // Attributes survive position-only edits.
+        assert!(set.mesh_attributes.get("px").is_some());
+    }
+
+    #[test]
+    fn delete_faces_and_distribute_points() {
+        let mut set = box_set();
+        let total_faces = set.mesh.as_ref().unwrap().faces.len();
+        // Select faces with centroid x > 0.5 via PosX > 0.5 field: PosX-0.5 > 0.5 => x>1 false everywhere on this box (max centroid x =1). Use step: (PosX) > .5 through Mod? Simpler: const 1 deletes all.
+        delete_geometry_faces(&mut set, &FieldExpr::Const { value: 1.0 }, false).unwrap();
+        assert!(set.mesh.as_ref().unwrap().faces.is_empty());
+        assert!(set.mesh_attributes.is_empty(), "mesh attributes dropped after topology change");
+
+        let mesh = make_box(2.0, 2.0, 2.0, 1);
+        let cloud = distribute_points_on_faces_to_pointcloud(&mesh, 16, 5, None);
+        assert_eq!(cloud.len(), 16);
+        let _ = total_faces;
+    }
+}

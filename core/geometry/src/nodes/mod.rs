@@ -410,6 +410,13 @@ fn default_rough() -> f32 {
     0.55
 }
 
+pub mod geometry_set_ops;
+
+pub use geometry_set_ops::{
+    delete_geometry_faces, distribute_points_on_faces_to_pointcloud, evaluate_on_domain,
+    set_position_on_mesh, store_named_attribute, transfer_attribute,
+};
+
 /// Directed Acyclic Graph of Geometry Nodes evaluated deterministically into a [`PolyMesh`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
