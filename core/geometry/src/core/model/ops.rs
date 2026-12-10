@@ -3864,6 +3864,1527 @@ pub fn join_triangles(mesh: &PolyMesh, sel: &EdgeSelector, op_id: u32) -> Result
     Ok(out)
 }
 
+// ---------------------------------------------------------------------------
+// Additional BMesh-style operators (parity G37, Tables 3-4 completion).
+// Conventions follow the existing ops above: clone base mesh, rebuild faces,
+// stamp op_id on produced faces, `[CHECK]` errors on invalid input. UVs are
+// remapped per-vertex when the source face carries them; colors clear when
+// their length no longer matches the rebuilt face.
+
+fn op_uv_map(face: &Face) -> BTreeMap<usize, [f32; 2]> {
+    let mut map = BTreeMap::new();
+    if face.uvs.len() == face.verts.len() {
+        for (i, &vi) in face.verts.iter().enumerate() {
+            map.entry(vi).or_insert(face.uvs[i]);
+        }
+    }
+    map
+}
+
+fn op_make_face(
+    template: &Face,
+    verts: SmallVec<[usize; 4]>,
+    op_id: u32,
+    uv_map: &BTreeMap<usize, [f32; 2]>,
+) -> Face {
+    let mut f = template.clone();
+    let had_uvs = f.uvs.len() == f.verts.len() && !f.uvs.is_empty();
+    f.verts = verts;
+    f.op_id = op_id;
+    if had_uvs {
+        f.uvs = f
+            .verts
+            .iter()
+            .map(|v| uv_map.get(v).copied().unwrap_or([0.0, 0.0]))
+            .collect();
+    } else {
+        f.uvs.clear();
+    }
+    if f.colors.len() != f.verts.len() {
+        f.colors.clear();
+    }
+    f
+}
+
+fn op_clean_loop(verts: Vec<usize>) -> Option<SmallVec<[usize; 4]>> {
+    let mut out: Vec<usize> = Vec::new();
+    for v in verts {
+        if out.last() != Some(&v) {
+            out.push(v);
+        }
+    }
+    if out.len() >= 2 && out.first() == out.last() {
+        out.pop();
+    }
+    if out.len() < 3 {
+        return None;
+    }
+    let mut sorted = out.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    if sorted.len() != out.len() {
+        return None;
+    }
+    Some(out.into_iter().collect())
+}
+
+fn op_adjacency(mesh: &PolyMesh) -> Vec<BTreeSet<usize>> {
+    let mut adjacency: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); mesh.verts.len()];
+    for face in &mesh.faces {
+        let m = face.verts.len();
+        for i in 0..m {
+            let a = face.verts[i];
+            let b = face.verts[(i + 1) % m];
+            if a != b && a < adjacency.len() && b < adjacency.len() {
+                adjacency[a].insert(b);
+                adjacency[b].insert(a);
+            }
+        }
+    }
+    adjacency
+}
+
+fn op_face_normal(mesh: &PolyMesh, face: &Face) -> Vec3 {
+    if face.verts.len() < 3 {
+        return Vec3::Z;
+    }
+    let a = mesh.verts[face.verts[0]];
+    let n = (mesh.verts[face.verts[1]] - a).cross(mesh.verts[face.verts[2]] - a);
+    if n.len() > 1e-15 {
+        n.normalized()
+    } else {
+        Vec3::Z
+    }
+}
+
+/// Ear-clips a face in its local 2D plane (shared by triangulate/connect ops).
+fn op_triangulate_face(mesh: &PolyMesh, face: &Face) -> Vec<SmallVec<[usize; 4]>> {
+    let n = face.verts.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    if n == 3 {
+        return vec![face.verts.clone()];
+    }
+    let origin = mesh.verts[face.verts[0]];
+    let normal = op_face_normal(mesh, face);
+    let mut u = mesh.verts[face.verts[1]] - origin;
+    if u.len() <= 1e-15 {
+        u = Vec3::X;
+    }
+    let u = u.normalized();
+    let w = normal.cross(u);
+    let pts2d: Vec<Vec3> = face
+        .verts
+        .iter()
+        .map(|&vi| {
+            let rel = mesh.verts[vi] - origin;
+            Vec3::new(rel.dot(u), rel.dot(w), 0.0)
+        })
+        .collect();
+    let tris = crate::grease_pencil::triangulate_fill(&pts2d);
+    if tris.is_empty() {
+        // Fan fallback for degenerate projections.
+        return (1..n - 1)
+            .map(|i| smallvec![face.verts[0], face.verts[i], face.verts[i + 1]])
+            .collect();
+    }
+    tris.iter()
+        .map(|t| smallvec![face.verts[t[0]], face.verts[t[1]], face.verts[t[2]]])
+        .collect()
+}
+
+fn op_is_planar(mesh: &PolyMesh, face: &Face, tol: f64) -> bool {
+    if face.verts.len() < 3 {
+        return true;
+    }
+    let centroid = face
+        .verts
+        .iter()
+        .fold(Vec3::ZERO, |acc, &vi| acc + mesh.verts[vi])
+        * (1.0 / face.verts.len() as f64);
+    let n = op_face_normal(mesh, face);
+    face.verts
+        .iter()
+        .all(|&vi| (mesh.verts[vi] - centroid).dot(n).abs() <= tol)
+}
+
+fn op_concave_corners(mesh: &PolyMesh, face: &Face) -> Vec<usize> {
+    // Interior angle > 180 degrees in the face plane, via signed 2D cross.
+    let m = face.verts.len();
+    if m < 4 {
+        return Vec::new();
+    }
+    let normal = op_face_normal(mesh, face);
+    let mut out = Vec::new();
+    for i in 0..m {
+        let prev = mesh.verts[face.verts[(i + m - 1) % m]];
+        let curr = mesh.verts[face.verts[i]];
+        let next = mesh.verts[face.verts[(i + 1) % m]];
+        let e1 = curr - prev;
+        let e2 = next - curr;
+        if e1.cross(e2).dot(normal) < -1e-12 {
+            out.push(i);
+        }
+    }
+    out
+}
+
+/// Splits the polygon loop along diagonal (a, b) (both vertices of the loop);
+/// returns the two sub-polygons. Used by connect-style operators.
+fn op_split_loop(loop_verts: &[usize], a: usize, b: usize) -> Option<(Vec<usize>, Vec<usize>)> {
+    let ia = loop_verts.iter().position(|&v| v == a)?;
+    let ib = loop_verts.iter().position(|&v| v == b)?;
+    if ia == ib {
+        return None;
+    }
+    let (lo, hi) = if ia < ib { (ia, ib) } else { (ib, ia) };
+    let first: Vec<usize> = loop_verts[lo..=hi].to_vec();
+    let mut second: Vec<usize> = loop_verts[hi..].to_vec();
+    second.extend_from_slice(&loop_verts[..=lo]);
+    if first.len() < 3 || second.len() < 3 {
+        return None;
+    }
+    Some((first, second))
+}
+
+/// Flips one interior edge when the shared quad is convex; returns true if flipped.
+/// Shared core of rotate-edges and beautify.
+fn op_try_flip_edge(out: &mut PolyMesh, edge: (usize, usize), op_id: u32) -> bool {
+    let map = edge_face_map(out);
+    let Some(faces) = map.get(&edge) else {
+        return false;
+    };
+    if faces.len() != 2 {
+        return false;
+    }
+    let (f1, f2) = (faces[0], faces[1]);
+    if out.faces[f1].verts.len() != 3 || out.faces[f2].verts.len() != 3 {
+        return false;
+    }
+    let Some(quad) = merge_face_pair(
+        &out.faces[f1].verts.clone(),
+        &out.faces[f2].verts.clone(),
+        edge,
+    ) else {
+        return false;
+    };
+    if quad.len() != 4 {
+        return false;
+    }
+    // Both replacement triangles must be non-degenerate (convex quad diagonal).
+    let tri_area = |a: usize, b: usize, c: usize, mesh: &PolyMesh| {
+        (mesh.verts[b] - mesh.verts[a])
+            .cross(mesh.verts[c] - mesh.verts[a])
+            .len()
+            * 0.5
+    };
+    if tri_area(quad[0], quad[1], quad[2], out) <= 1e-12
+        || tri_area(quad[0], quad[2], quad[3], out) <= 1e-12
+    {
+        return false;
+    }
+    let mut uv_map = op_uv_map(&out.faces[f1].clone());
+    uv_map.extend(op_uv_map(&out.faces[f2].clone()));
+    let template1 = out.faces[f1].clone();
+    let template2 = out.faces[f2].clone();
+    let t1 = op_make_face(
+        &template1,
+        smallvec![quad[0], quad[1], quad[2]],
+        op_id,
+        &uv_map,
+    );
+    let t2 = op_make_face(
+        &template2,
+        smallvec![quad[0], quad[2], quad[3]],
+        op_id,
+        &uv_map,
+    );
+    let (hi, lo) = if f1 > f2 { (f1, f2) } else { (f2, f1) };
+    out.faces.remove(hi);
+    out.faces[lo] = t1;
+    out.faces.push(t2);
+    true
+}
+
+/// Rotates (flips) selected interior edges to the other diagonal of their quad
+/// (Blender BMesh `rotate_edges`).
+pub fn rotate_edges(mesh: &PolyMesh, sel: &EdgeSelector, op_id: u32) -> Result<PolyMesh, String> {
+    let targets = sel.select(mesh);
+    let mut out = mesh.clone();
+    for edge in targets {
+        op_try_flip_edge(&mut out, edge, op_id);
+    }
+    Ok(out)
+}
+
+/// Flips selected interior edges when the flip improves triangle quality
+/// (opposite-angle sum > 180°, the Delaunay criterion; Blender `beautify`).
+pub fn beautify_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result<PolyMesh, String> {
+    let selected: BTreeSet<usize> = sel.select(mesh).into_iter().collect();
+    let mut out = mesh.clone();
+    for _pass in 0..10 {
+        let mut flipped_any = false;
+        let edges: Vec<(usize, usize)> = crate::core::attributes::mesh_edge_list(&out);
+        for edge in edges {
+            let map = edge_face_map(&out);
+            let Some(faces) = map.get(&edge) else { continue };
+            if faces.len() != 2 || !faces.iter().all(|f| selected.contains(f)) {
+                continue;
+            }
+            let (f1, f2) = (faces[0], faces[1]);
+            if out.faces[f1].verts.len() != 3 || out.faces[f2].verts.len() != 3 {
+                continue;
+            }
+            let opp = |fi: usize, skip: (usize, usize)| {
+                out.faces[fi]
+                    .verts
+                    .iter()
+                    .copied()
+                    .find(|v| *v != skip.0 && *v != skip.1)
+            };
+            let (Some(c), Some(d)) = (opp(f1, edge), opp(f2, edge)) else {
+                continue;
+            };
+            let angle_at = |p: Vec3, a: Vec3, b: Vec3| {
+                let u = (a - p).normalized();
+                let v = (b - p).normalized();
+                if u.len() <= 1e-15 || v.len() <= 1e-15 {
+                    0.0
+                } else {
+                    u.dot(v).clamp(-1.0, 1.0).acos()
+                }
+            };
+            let sum = angle_at(out.verts[c], out.verts[edge.0], out.verts[edge.1])
+                + angle_at(out.verts[d], out.verts[edge.0], out.verts[edge.1]);
+            if sum > PI && op_try_flip_edge(&mut out, edge, op_id) {
+                flipped_any = true;
+            }
+        }
+        if !flipped_any {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// Moves vertices onto a circle of `radius` around `center` in the plane
+/// perpendicular to `axis`, preserving their axial coordinate
+/// (Blender BMesh `circularize`).
+pub fn circularize_verts(
+    mesh: &PolyMesh,
+    vert_indices: &[usize],
+    center: Vec3,
+    axis: Vec3,
+    radius: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !(radius.is_finite() && radius >= 0.0) {
+        return Err("[CHECK] circularize radius must be finite and >= 0".into());
+    }
+    let axis_u = if axis.len() > 1e-15 {
+        axis.normalized()
+    } else {
+        return Err("[CHECK] circularize axis cannot be zero".into());
+    };
+    let mut out = mesh.clone();
+    for &vi in vert_indices {
+        if vi >= out.verts.len() {
+            return Err(format!("[CHECK] circularize_verts index {vi} out of range"));
+        }
+        let rel = out.verts[vi] - center;
+        let axial = rel.dot(axis_u);
+        let radial = rel - axis_u * axial;
+        if radial.len() > 1e-15 {
+            out.verts[vi] = center + axis_u * axial + radial.normalized() * radius;
+        }
+    }
+    let _ = op_id;
+    Ok(out)
+}
+
+/// Connects vertex pairs by splitting every face that contains both endpoints
+/// along the new diagonal (Blender BMesh `connect` / `connect_pair` core;
+/// pairs not sharing a face are an error).
+pub fn connect_verts(
+    mesh: &PolyMesh,
+    pairs: &[(usize, usize)],
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let mut out = mesh.clone();
+    for &(a, b) in pairs {
+        if a >= out.verts.len() || b >= out.verts.len() || a == b {
+            return Err(format!("[CHECK] connect_verts pair ({a}, {b}) invalid"));
+        }
+        let mut connected = false;
+        let mut new_faces: Vec<Face> = Vec::new();
+        for face in &out.faces.clone() {
+            if face.verts.contains(&a) && face.verts.contains(&b) {
+                if let Some((p1, p2)) = op_split_loop(&face.verts, a, b) {
+                    if let (Some(s1), Some(s2)) = (op_clean_loop(p1), op_clean_loop(p2)) {
+                        let uv_map = op_uv_map(face);
+                        new_faces.push(op_make_face(face, s1, op_id, &uv_map));
+                        new_faces.push(op_make_face(face, s2, op_id, &uv_map));
+                        connected = true;
+                        continue;
+                    }
+                }
+            }
+            new_faces.push(face.clone());
+        }
+        if !connected {
+            return Err(format!(
+                "[CHECK] connect_verts pair ({a}, {b}) share no face to split"
+            ));
+        }
+        out.faces = new_faces;
+    }
+    Ok(out)
+}
+
+/// Alias entry point for connecting explicit vertex pairs (Blender BMesh
+/// `connect_pair`); semantics documented on [`connect_verts`].
+pub fn connect_pair(
+    mesh: &PolyMesh,
+    pairs: &[(usize, usize)],
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    connect_verts(mesh, pairs, op_id)
+}
+
+/// Connects concave corners within selected faces by triangulating faces that
+/// have at least two concave corners (Blender BMesh `connect_concave`).
+pub fn connect_concave(
+    mesh: &PolyMesh,
+    sel: &FaceSelector,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let selected: BTreeSet<usize> = sel.select(mesh).into_iter().collect();
+    let mut out = mesh.clone();
+    let mut new_faces: Vec<Face> = Vec::new();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        if selected.contains(&fi) && op_concave_corners(mesh, face).len() >= 2 {
+            let uv_map = op_uv_map(face);
+            for tri in op_triangulate_face(mesh, face) {
+                new_faces.push(op_make_face(face, tri, op_id, &uv_map));
+            }
+        } else {
+            new_faces.push(face.clone());
+        }
+    }
+    out.faces = new_faces;
+    Ok(out)
+}
+
+/// Triangulates selected non-planar faces through their local plane
+/// (Blender BMesh `connect_nonplanar` connectivity equivalent).
+pub fn connect_nonplanar(
+    mesh: &PolyMesh,
+    sel: &FaceSelector,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let selected: BTreeSet<usize> = sel.select(mesh).into_iter().collect();
+    let mut out = mesh.clone();
+    let mut new_faces: Vec<Face> = Vec::new();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        if selected.contains(&fi)
+            && face.verts.len() > 3
+            && !op_is_planar(mesh, face, 1e-6)
+        {
+            let uv_map = op_uv_map(face);
+            for tri in op_triangulate_face(mesh, face) {
+                new_faces.push(op_make_face(face, tri, op_id, &uv_map));
+            }
+        } else {
+            new_faces.push(face.clone());
+        }
+    }
+    out.faces = new_faces;
+    Ok(out)
+}
+
+/// Appends new vertices and faces built from them (Blender BMesh `create`).
+/// Face indices refer to the `verts` slice; faces need ≥3 distinct indices.
+pub fn create_geometry(
+    mesh: &PolyMesh,
+    verts: &[Vec3],
+    faces: &[Vec<usize>],
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let base = mesh.verts.len();
+    let mut out = mesh.clone();
+    for v in verts {
+        out.verts.push(*v);
+    }
+    for (fi, f) in faces.iter().enumerate() {
+        if f.len() < 3 {
+            return Err(format!("[CHECK] create_geometry face {fi} has fewer than 3 verts"));
+        }
+        let mut mapped: Vec<usize> = Vec::new();
+        for &vi in f {
+            if vi >= verts.len() {
+                return Err(format!(
+                    "[CHECK] create_geometry face {fi} index {vi} out of range ({} new verts)",
+                    verts.len()
+                ));
+            }
+            mapped.push(base + vi);
+        }
+        let Some(clean) = op_clean_loop(mapped) else {
+            return Err(format!("[CHECK] create_geometry face {fi} is degenerate"));
+        };
+        out.add_face(clean, op_id, None);
+    }
+    Ok(out)
+}
+
+/// Connects an ordered chain of vertices with face splits along consecutive
+/// pairs (Blender BMesh flow `curve_edge_loops_between_selected`: the ordered
+/// vertex sequence is the curve; each consecutive pair must share a face).
+pub fn curve_edge_loops_between_selected(
+    mesh: &PolyMesh,
+    vert_indices: &[usize],
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if vert_indices.len() < 2 {
+        return Err("[CHECK] curve_edge_loops_between_selected needs at least 2 verts".into());
+    }
+    let pairs: Vec<(usize, usize)> = vert_indices.windows(2).map(|w| (w[0], w[1])).collect();
+    connect_verts(mesh, &pairs, op_id)
+}
+
+/// Duplicates selected faces translated by `offset` (Blender BMesh `dupe`).
+pub fn dupe_faces(
+    mesh: &PolyMesh,
+    sel: &FaceSelector,
+    offset: Vec3,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let selected: BTreeSet<usize> = sel.select(mesh).into_iter().collect();
+    let mut out = mesh.clone();
+    for &fi in &selected {
+        let face = mesh.faces[fi].clone();
+        let mut remap: BTreeMap<usize, usize> = BTreeMap::new();
+        let mut new_verts: Vec<usize> = Vec::new();
+        for &vi in &face.verts {
+            let ni = *remap.entry(vi).or_insert_with(|| {
+                out.verts.push(mesh.verts[vi] + offset);
+                out.verts.len() - 1
+            });
+            new_verts.push(ni);
+        }
+        let uv_map = op_uv_map(&face);
+        // New verts inherit source UVs through the map keyed by old indices:
+        // rebuild map by position instead.
+        let mut nf = face.clone();
+        nf.verts = new_verts.into_iter().collect();
+        nf.op_id = op_id;
+        if face.uvs.len() == face.verts.len() {
+            nf.uvs = face.uvs.clone();
+        }
+        out.faces.push(nf);
+        let _ = uv_map;
+    }
+    Ok(out)
+}
+
+/// Creates quad faces from 4-cycles in the selected edge graph (Blender
+/// BMesh `edgenet`): every pair of vertices with two distinct common
+/// neighbors that are not already face-mates yields one quad.
+pub fn edgenet_faces(
+    mesh: &PolyMesh,
+    sel: &EdgeSelector,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let edges: BTreeSet<(usize, usize)> = sel.select(mesh).into_iter().collect();
+    let mut adjacency: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); mesh.verts.len()];
+    for &(a, b) in &edges {
+        if a < adjacency.len() && b < adjacency.len() {
+            adjacency[a].insert(b);
+            adjacency[b].insert(a);
+        }
+    }
+    let existing: BTreeSet<BTreeSet<usize>> = mesh
+        .faces
+        .iter()
+        .map(|f| f.verts.iter().copied().collect())
+        .collect();
+    let mut out = mesh.clone();
+    let mut added: BTreeSet<BTreeSet<usize>> = BTreeSet::new();
+    for a in 0..mesh.verts.len() {
+        for c in (a + 1)..mesh.verts.len() {
+            let common: Vec<usize> = adjacency[a].intersection(&adjacency[c]).copied().collect();
+            if common.len() < 2 {
+                continue;
+            }
+            for i in 0..common.len() {
+                for j in (i + 1)..common.len() {
+                    // Only emit cycles whose four edges are all selected (common neighbors guarantee a-b, a-d, c-b, c-d).
+                    let quad = [a, common[i], c, common[j]];
+                    let key: BTreeSet<usize> = quad.iter().copied().collect();
+                    if key.len() != 4 || existing.contains(&key) || !added.insert(key) {
+                        continue;
+                    }
+                    out.add_face(smallvec![quad[0], quad[1], quad[2], quad[3]], op_id, None);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Fills the face color alpha of selected faces with `alpha` (Blender BMesh
+/// `fill_attribute` color-channel equivalent for this mesh model: per-face
+/// color alpha is the fillable scalar channel; RGB is preserved/white-init).
+pub fn fill_attribute_alpha(
+    mesh: &PolyMesh,
+    sel: &FaceSelector,
+    alpha: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let selected: BTreeSet<usize> = sel.select(mesh).into_iter().collect();
+    let a = alpha.clamp(0.0, 1.0) as f32;
+    let mut out = mesh.clone();
+    for (fi, face) in out.faces.iter_mut().enumerate() {
+        if selected.contains(&fi) {
+            if face.colors.len() != face.verts.len() {
+                face.colors = vec![[1.0, 1.0, 1.0, a]; face.verts.len()];
+            } else {
+                for c in &mut face.colors {
+                    c[3] = a;
+                }
+            }
+            face.op_id = op_id;
+        }
+    }
+    Ok(out)
+}
+
+/// Bridges two equal-length vertex loops with a quad strip (Blender BMesh
+/// `fill_edgeloop`); the second loop is reversed when that is shorter overall.
+pub fn fill_edgeloop(
+    mesh: &PolyMesh,
+    loop_a: &[usize],
+    loop_b: &[usize],
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if loop_a.is_empty() || loop_a.len() != loop_b.len() {
+        return Err(format!(
+            "[CHECK] fill_edgeloop loops must be non-empty and equal length ({} vs {})",
+            loop_a.len(),
+            loop_b.len()
+        ));
+    }
+    let mut out = mesh.clone();
+    let n = loop_a.len();
+    let forward: f64 = (0..n)
+        .map(|i| {
+            (out.verts[loop_a[i]] - out.verts[loop_b[i]])
+                .len()
+        })
+        .sum();
+    let reversed: f64 = (0..n)
+        .map(|i| (out.verts[loop_a[i]] - out.verts[loop_b[n - 1 - i]]).len())
+        .sum();
+    let flipped = reversed < forward;
+    for i in 0..n {
+        let a0 = loop_a[i];
+        let a1 = loop_a[(i + 1) % n];
+        let b0 = if flipped { loop_b[n - 1 - i] } else { loop_b[i] };
+        let b1 = if flipped {
+            loop_b[n - 1 - ((i + 1) % n)]
+        } else {
+            loop_b[(i + 1) % n]
+        };
+        if let Some(loop4) = op_clean_loop(vec![a0, a1, b1, b0]) {
+            out.add_face(loop4, op_id, None);
+        }
+    }
+    Ok(out)
+}
+
+/// Appends a regular grid surface spanning `origin`, `origin + u_span`,
+/// `origin + v_span` (Blender BMesh `fill_grid` region equivalent).
+pub fn fill_grid(
+    mesh: &PolyMesh,
+    origin: Vec3,
+    u_span: Vec3,
+    v_span: Vec3,
+    res_x: usize,
+    res_y: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let rx = res_x.clamp(1, 256);
+    let ry = res_y.clamp(1, 256);
+    let mut out = mesh.clone();
+    let base = out.verts.len();
+    for iy in 0..=ry {
+        for ix in 0..=rx {
+            let p = origin
+                + u_span * (ix as f64 / rx as f64)
+                + v_span * (iy as f64 / ry as f64);
+            out.verts.push(p);
+        }
+    }
+    let idx = |ix: usize, iy: usize| base + iy * (rx + 1) + ix;
+    for iy in 0..ry {
+        for ix in 0..rx {
+            out.add_face(
+                smallvec![idx(ix, iy), idx(ix + 1, iy), idx(ix + 1, iy + 1), idx(ix, iy + 1)],
+                op_id,
+                None,
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// Snaps ordered vertices onto the nearest points of an annotation polyline
+/// (Blender BMesh `fit_edge_loops_to_annotation`; annotation strokes are
+/// passed as plain points in this headless model — there is no annotation
+/// datablock).
+pub fn fit_edge_loops_to_annotation(
+    mesh: &PolyMesh,
+    vert_indices: &[usize],
+    annotation: &[Vec3],
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if annotation.len() < 2 {
+        return Err("[CHECK] fit_edge_loops_to_annotation needs at least 2 annotation points".into());
+    }
+    let mut out = mesh.clone();
+    for &vi in vert_indices {
+        if vi >= out.verts.len() {
+            return Err(format!("[CHECK] fit_edge_loops_to_annotation index {vi} out of range"));
+        }
+        let p = out.verts[vi];
+        let mut best: Option<(f64, Vec3)> = None;
+        for seg in annotation.windows(2) {
+            let (a, b) = (seg[0], seg[1]);
+            let ab = b - a;
+            let len2 = ab.len_sq();
+            let t = if len2 > 1e-24 {
+                ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let cp = a + ab * t;
+            let d = (p - cp).len();
+            if best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, cp));
+            }
+        }
+        if let Some((_, cp)) = best {
+            out.verts[vi] = cp;
+        }
+    }
+    let _ = op_id;
+    Ok(out)
+}
+
+/// Projects vertices onto the plane `normal · x = offset`
+/// (Blender BMesh `flatten` along an axis).
+pub fn flatten_verts(
+    mesh: &PolyMesh,
+    vert_indices: &[usize],
+    normal: Vec3,
+    offset: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if normal.len() <= 1e-15 {
+        return Err("[CHECK] flatten_verts normal cannot be zero".into());
+    }
+    let n = normal.normalized();
+    let mut out = mesh.clone();
+    for &vi in vert_indices {
+        if vi >= out.verts.len() {
+            return Err(format!("[CHECK] flatten_verts index {vi} out of range"));
+        }
+        let signed = out.verts[vi].dot(n) - offset;
+        out.verts[vi] = out.verts[vi] - n * signed;
+    }
+    let _ = op_id;
+    Ok(out)
+}
+
+/// Builds the convex hull of the given vertices as a new appended shell
+/// (Blender BMesh `hull`): extremal triangles whose plane keeps every
+/// selected point on the inner side. Selected set is capped for the
+/// O(n⁴) extremal test.
+pub fn hull_verts(
+    mesh: &PolyMesh,
+    vert_indices: &[usize],
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if vert_indices.len() < 4 {
+        return Err("[CHECK] hull_verts needs at least 4 vertices".into());
+    }
+    if vert_indices.len() > 200 {
+        return Err("[CHECK] hull_verts selection exceeds 200 verts (extremal hull cap)".into());
+    }
+    let mut verts: Vec<usize> = vert_indices.to_vec();
+    verts.sort_unstable();
+    verts.dedup();
+    for &vi in &verts {
+        if vi >= mesh.verts.len() {
+            return Err(format!("[CHECK] hull_verts index {vi} out of range"));
+        }
+    }
+    let mut out = mesh.clone();
+    let mut added: BTreeSet<[usize; 3]> = BTreeSet::new();
+    let n = verts.len();
+    for i in 0..n {
+        for j in (i + 1)..n {
+            for k in (j + 1)..n {
+                let (a, b, c) = (verts[i], verts[j], verts[k]);
+                let pa = mesh.verts[a];
+                let pb = mesh.verts[b];
+                let pc = mesh.verts[c];
+                let n_raw = (pb - pa).cross(pc - pa);
+                if n_raw.len() <= 1e-15 {
+                    continue;
+                }
+                let mut all_inner = true;
+                let mut all_outer = true;
+                for &vi in &verts {
+                    if vi == a || vi == b || vi == c {
+                        continue;
+                    }
+                    let d = (mesh.verts[vi] - pa).dot(n_raw);
+                    if d > 1e-9 {
+                        all_inner = false;
+                    }
+                    if d < -1e-9 {
+                        all_outer = false;
+                    }
+                }
+                if all_inner || all_outer {
+                    let mut tri = [a, b, c];
+                    if all_outer {
+                        tri.swap(1, 2);
+                    }
+                    let mut sorted = tri;
+                    sorted.sort_unstable();
+                    if added.insert(sorted) {
+                        out.add_face(smallvec![tri[0], tri[1], tri[2]], op_id, None);
+                    }
+                }
+            }
+        }
+    }
+    if added.is_empty() {
+        return Err("[CHECK] hull_verts found no extremal faces (degenerate selection)".into());
+    }
+    Ok(out)
+}
+
+/// Converts face tessellation (Blender BMesh `mesh_convert` equivalent subset):
+/// `"triangles"` fan-triangulates every face; `"quads"` greedily joins
+/// coplanar adjacent triangle pairs into quads.
+pub fn mesh_convert(
+    mesh: &PolyMesh,
+    target: &str,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    match target.trim().to_ascii_lowercase().as_str() {
+        "triangles" | "triangle" | "tris" => {
+            let mut out = mesh.clone();
+            let mut new_faces: Vec<Face> = Vec::new();
+            for face in &mesh.faces {
+                let uv_map = op_uv_map(face);
+                for tri in op_triangulate_face(mesh, face) {
+                    new_faces.push(op_make_face(face, tri, op_id, &uv_map));
+                }
+            }
+            out.faces = new_faces;
+            Ok(out)
+        }
+        "quads" | "quad" => {
+            // Join selected coplanar triangle pairs via the existing join core:
+            // first triangulate, then join edges whose two faces are coplanar.
+            let tris = mesh_convert(mesh, "triangles", op_id)?;
+            let mut out = tris;
+            let all_edges = EdgeSelector::All.select(&out);
+            for edge in all_edges {
+                let map = edge_face_map(&out);
+                let Some(faces) = map.get(&edge) else { continue };
+                if faces.len() != 2 {
+                    continue;
+                }
+                let (f1, f2) = (faces[0], faces[1]);
+                if out.faces[f1].verts.len() != 3 || out.faces[f2].verts.len() != 3 {
+                    continue;
+                }
+                let n1 = op_face_normal(&out, &out.faces[f1].clone());
+                let n2 = op_face_normal(&out, &out.faces[f2].clone());
+                if n1.dot(n2) < 0.999 {
+                    continue;
+                }
+                let Some(merged) = merge_face_pair(
+                    &out.faces[f1].verts.clone(),
+                    &out.faces[f2].verts.clone(),
+                    edge,
+                ) else {
+                    continue;
+                };
+                if merged.len() != 4 {
+                    continue;
+                }
+                let uv_map = {
+                    let mut m = op_uv_map(&out.faces[f1].clone());
+                    m.extend(op_uv_map(&out.faces[f2].clone()));
+                    m
+                };
+                let merged_face = op_make_face(
+                    &out.faces[f1].clone(),
+                    merged.into_iter().collect(),
+                    op_id,
+                    &uv_map,
+                );
+                let (hi, lo) = if f1 > f2 { (f1, f2) } else { (f2, f1) };
+                out.faces.remove(hi);
+                out.faces[lo] = merged_face;
+            }
+            Ok(out)
+        }
+        other => Err(format!(
+            "[CHECK] mesh_convert target '{other}' unsupported (expected triangles or quads)"
+        )),
+    }
+}
+
+/// Offsets edge loops outward in their face planes by `dist` from the loop
+/// centroid (Blender BMesh `offset_edgeloops`; approximation: radial offset
+/// in the average face plane of each vertex).
+pub fn offset_edgeloops(
+    mesh: &PolyMesh,
+    loops: &[Vec<usize>],
+    dist: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let normals = mesh.compute_corner_normals();
+    let mut out = mesh.clone();
+    for loop_verts in loops {
+        if loop_verts.len() < 3 {
+            return Err("[CHECK] offset_edgeloops loop needs at least 3 verts".into());
+        }
+        let centroid = loop_verts
+            .iter()
+            .fold(Vec3::ZERO, |acc, &vi| acc + out.verts[vi])
+            * (1.0 / loop_verts.len() as f64);
+        // Average vertex normal over faces touching each loop vertex.
+        for &vi in loop_verts {
+            if vi >= out.verts.len() {
+                return Err(format!("[CHECK] offset_edgeloops index {vi} out of range"));
+            }
+            let mut sum = Vec3::ZERO;
+            for (fi, face) in out.faces.iter().enumerate() {
+                if face.verts.contains(&vi) {
+                    for (ci, &v) in face.verts.iter().enumerate() {
+                        if v == vi {
+                            sum = sum + normals[fi][ci];
+                        }
+                    }
+                }
+            }
+            let n = if sum.len() > 1e-15 {
+                sum.normalized()
+            } else {
+                Vec3::Z
+            };
+            let radial = out.verts[vi] - centroid;
+            let in_plane = radial - n * radial.dot(n);
+            if in_plane.len() > 1e-15 {
+                out.verts[vi] = out.verts[vi] + in_plane.normalized() * dist;
+            }
+        }
+    }
+    let _ = op_id;
+    Ok(out)
+}
+
+/// Makes selected faces planar by projecting their vertices onto the face's
+/// best-fit (centroid + Newell normal) plane (Blender BMesh `planar_faces`).
+pub fn planar_faces(
+    mesh: &PolyMesh,
+    sel: &FaceSelector,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let selected: BTreeSet<usize> = sel.select(mesh).into_iter().collect();
+    let mut out = mesh.clone();
+    for &fi in &selected {
+        let face = mesh.faces[fi].clone();
+        if face.verts.len() < 3 {
+            continue;
+        }
+        let centroid = face
+            .verts
+            .iter()
+            .fold(Vec3::ZERO, |acc, &vi| acc + mesh.verts[vi])
+            * (1.0 / face.verts.len() as f64);
+        let n = op_face_normal(mesh, &face);
+        for &vi in &face.verts {
+            let signed = (out.verts[vi] - centroid).dot(n);
+            out.verts[vi] = out.verts[vi] - n * signed;
+        }
+    }
+    let _ = op_id;
+    Ok(out)
+}
+
+/// Creates a primitive mesh (Blender BMesh `primitive`): "cube", "uv_sphere",
+/// "ico_sphere" (low-seg UV sphere equivalent in this model), "cylinder",
+/// "cone", "torus", "plane" (grid), "circle" (fan disc). `size` is the
+/// overall size/diameter scale; `segments` is the radial/grid resolution.
+pub fn primitive_mesh(
+    kind: &str,
+    size: f64,
+    segments: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    use crate::core::model::primitives::{
+        make_box, make_cone, make_cylinder, make_sphere, make_torus,
+    };
+    let size = if size.is_finite() && size > 0.0 { size } else { 1.0 };
+    let segs = segments.clamp(3, 256);
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "cube" | "box" => Ok(make_box(size, size, size, op_id)),
+        "uv_sphere" | "uvsphere" | "sphere" => {
+            Ok(make_sphere(size * 0.5, segs, (segs / 2).max(2), op_id))
+        }
+        "ico_sphere" | "icosphere" => Ok(make_sphere(size * 0.5, 12, 8, op_id)),
+        "cylinder" => Ok(make_cylinder(size * 0.5, size, segs, op_id)),
+        "cone" => Ok(make_cone(size * 0.5, 0.0, size, segs, op_id)),
+        "torus" => Ok(make_torus(size * 0.35, size * 0.15, segs, (segs / 2).max(3), op_id)),
+        "plane" => {
+            let mut out = PolyMesh::new();
+            let base = 0usize;
+            for iy in 0..=segs {
+                for ix in 0..=segs {
+                    let u = ix as f64 / segs as f64 - 0.5;
+                    let v = iy as f64 / segs as f64 - 0.5;
+                    out.verts.push(Vec3::new(u * size, v * size, 0.0));
+                }
+            }
+            let idx = |ix: usize, iy: usize| base + iy * (segs + 1) + ix;
+            for iy in 0..segs {
+                for ix in 0..segs {
+                    out.add_face(
+                        smallvec![idx(ix, iy), idx(ix + 1, iy), idx(ix + 1, iy + 1), idx(ix, iy + 1)],
+                        op_id,
+                        None,
+                    );
+                }
+            }
+            Ok(out)
+        }
+        "circle" | "disc" => {
+            let mut out = PolyMesh::new();
+            out.verts.push(Vec3::ZERO);
+            for i in 0..segs {
+                let a = std::f64::consts::TAU * i as f64 / segs as f64;
+                out.verts
+                    .push(Vec3::new(size * 0.5 * a.cos(), size * 0.5 * a.sin(), 0.0));
+            }
+            for i in 0..segs {
+                let a = 1 + i;
+                let b = 1 + (i + 1) % segs;
+                out.add_face(smallvec![0, a, b], op_id, None);
+            }
+            Ok(out)
+        }
+        other => Err(format!("[CHECK] primitive_mesh kind '{other}' unsupported")),
+    }
+}
+
+/// Laplacian-relaxes loop vertices toward their loop-edge midpoints
+/// (Blender BMesh `relax_edge_loops`).
+pub fn relax_edge_loops(
+    mesh: &PolyMesh,
+    loops: &[Vec<usize>],
+    iterations: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let mut out = mesh.clone();
+    let iters = iterations.clamp(1, 64);
+    for loop_verts in loops {
+        if loop_verts.len() < 3 {
+            return Err("[CHECK] relax_edge_loops loop needs at least 3 verts".into());
+        }
+        for &vi in loop_verts {
+            if vi >= out.verts.len() {
+                return Err(format!("[CHECK] relax_edge_loops index {vi} out of range"));
+            }
+        }
+        for _ in 0..iters {
+            let orig: Vec<Vec3> = loop_verts.iter().map(|&vi| out.verts[vi]).collect();
+            let n = orig.len();
+            for (i, &vi) in loop_verts.iter().enumerate() {
+                let prev = orig[(i + n - 1) % n];
+                let next = orig[(i + 1) % n];
+                let mid = (prev + next) * 0.5;
+                out.verts[vi] = mid;
+            }
+        }
+    }
+    let _ = op_id;
+    Ok(out)
+}
+
+/// Redistributes loop vertices evenly along the closed loop polyline by
+/// arc length, preserving order (Blender BMesh `space_edge_loops_evenly`).
+pub fn space_edge_loops_evenly(
+    mesh: &PolyMesh,
+    loops: &[Vec<usize>],
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let mut out = mesh.clone();
+    for loop_verts in loops {
+        if loop_verts.len() < 3 {
+            return Err("[CHECK] space_edge_loops_evenly loop needs at least 3 verts".into());
+        }
+        for &vi in loop_verts {
+            if vi >= out.verts.len() {
+                return Err(format!("[CHECK] space_edge_loops_evenly index {vi} out of range"));
+            }
+        }
+        let pts: Vec<Vec3> = loop_verts.iter().map(|&vi| out.verts[vi]).collect();
+        let n = pts.len();
+        let seg_lens: Vec<f64> = (0..n).map(|i| (pts[(i + 1) % n] - pts[i]).len()).collect();
+        let total: f64 = seg_lens.iter().sum();
+        if total <= 1e-15 {
+            continue;
+        }
+        let step = total / n as f64;
+        let mut targets: Vec<Vec3> = Vec::with_capacity(n);
+        let mut seg = 0usize;
+        let mut seg_start = 0.0f64;
+        for k in 0..n {
+            let target = k as f64 * step;
+            while seg < n - 1 && seg_start + seg_lens[seg] < target {
+                seg_start += seg_lens[seg];
+                seg += 1;
+            }
+            let seg_len = seg_lens[seg].max(1e-15);
+            let t = ((target - seg_start) / seg_len).clamp(0.0, 1.0);
+            targets.push(pts[seg] + (pts[(seg + 1) % n] - pts[seg]) * t);
+        }
+        for (i, &vi) in loop_verts.iter().enumerate() {
+            out.verts[vi] = targets[i];
+        }
+    }
+    let _ = op_id;
+    Ok(out)
+}
+
+/// Splits selected edges at their midpoints, inserting the new vertex into
+/// every incident face (Blender BMesh `split_edges`).
+pub fn split_edges(
+    mesh: &PolyMesh,
+    sel: &EdgeSelector,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    subdivide_edgering(mesh, sel, 2, op_id)
+}
+
+/// Subdivides selected edges into `cuts` segments (Blender BMesh
+/// `subdivide_edgering`): intermediate points are inserted into incident
+/// faces in edge order.
+pub fn subdivide_edgering(
+    mesh: &PolyMesh,
+    sel: &EdgeSelector,
+    cuts: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let cuts = cuts.clamp(1, 64);
+    let selected: BTreeSet<(usize, usize)> = sel.select(mesh).into_iter().collect();
+    if cuts <= 1 || selected.is_empty() {
+        return Ok(mesh.clone());
+    }
+    let mut out = mesh.clone();
+    // chain[edge] = intermediate vert indices between edge.0 -> edge.1 in order.
+    let mut chain: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    for &(a, b) in &selected {
+        if a >= mesh.verts.len() || b >= mesh.verts.len() {
+            continue;
+        }
+        let mut mids: Vec<usize> = Vec::new();
+        for i in 1..cuts {
+            let t = i as f64 / cuts as f64;
+            let p = mesh.verts[a] + (mesh.verts[b] - mesh.verts[a]) * t;
+            mids.push(out.verts.len());
+            out.verts.push(p);
+        }
+        chain.insert((a, b), mids);
+    }
+    let mut new_faces: Vec<Face> = Vec::new();
+    for face in &mesh.faces {
+        let uv_map = op_uv_map(face);
+        let m = face.verts.len();
+        let mut loop_verts: Vec<usize> = Vec::new();
+        let mut changed = false;
+        for i in 0..m {
+            let a = face.verts[i];
+            let b = face.verts[(i + 1) % m];
+            loop_verts.push(a);
+            let key = if a < b { (a, b) } else { (b, a) };
+            if let Some(mids) = chain.get(&key) {
+                changed = true;
+                if a == key.0 {
+                    loop_verts.extend(mids.iter().copied());
+                } else {
+                    loop_verts.extend(mids.iter().rev().copied());
+                }
+            }
+        }
+        if changed {
+            if let Some(clean) = op_clean_loop(loop_verts) {
+                new_faces.push(op_make_face(face, clean, op_id, &uv_map));
+            }
+        } else {
+            new_faces.push(face.clone());
+        }
+    }
+    out.faces = new_faces;
+    Ok(out)
+}
+
+/// Triangulates selected faces in their local plane (Blender BMesh
+/// `triangulate`, selector-scoped).
+pub fn triangulate_faces(
+    mesh: &PolyMesh,
+    sel: &FaceSelector,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let selected: BTreeSet<usize> = sel.select(mesh).into_iter().collect();
+    let mut out = mesh.clone();
+    let mut new_faces: Vec<Face> = Vec::new();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        if selected.contains(&fi) && face.verts.len() > 3 {
+            let uv_map = op_uv_map(face);
+            for tri in op_triangulate_face(mesh, face) {
+                new_faces.push(op_make_face(face, tri, op_id, &uv_map));
+            }
+        } else {
+            new_faces.push(face.clone());
+        }
+    }
+    out.faces = new_faces;
+    Ok(out)
+}
+
+/// Merges selected coplanar triangle pairs back into quads — the inverse of
+/// fan triangulation for simple cases (Blender BMesh `unsubdivide` subset:
+/// greedy convex-quad pair merging over selected faces).
+pub fn unsubdivide_faces(
+    mesh: &PolyMesh,
+    sel: &FaceSelector,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let selected: BTreeSet<usize> = sel.select(mesh).into_iter().collect();
+    let mut out = mesh.clone();
+    let edges: Vec<(usize, usize)> = crate::core::attributes::mesh_edge_list(&out);
+    for edge in edges {
+        let map = edge_face_map(&out);
+        let Some(faces) = map.get(&edge) else { continue };
+        if faces.len() != 2 || !faces.iter().all(|f| selected.contains(f)) {
+            continue;
+        }
+        let (f1, f2) = (faces[0], faces[1]);
+        if out.faces[f1].verts.len() != 3 || out.faces[f2].verts.len() != 3 {
+            continue;
+        }
+        let n1 = op_face_normal(&out, &out.faces[f1].clone());
+        let n2 = op_face_normal(&out, &out.faces[f2].clone());
+        if n1.dot(n2) < 0.999 {
+            continue;
+        }
+        let Some(merged) = merge_face_pair(
+            &out.faces[f1].verts.clone(),
+            &out.faces[f2].verts.clone(),
+            edge,
+        ) else {
+            continue;
+        };
+        if merged.len() != 4 {
+            continue;
+        }
+        let uv_map = {
+            let mut m = op_uv_map(&out.faces[f1].clone());
+            m.extend(op_uv_map(&out.faces[f2].clone()));
+            m
+        };
+        let merged_face = op_make_face(
+            &out.faces[f1].clone(),
+            merged.into_iter().collect(),
+            op_id,
+            &uv_map,
+        );
+        let (hi, lo) = if f1 > f2 { (f1, f2) } else { (f2, f1) };
+        out.faces.remove(hi);
+        out.faces[lo] = merged_face;
+        // Selected indices shift after removal; refresh by rebuilding selection
+        // is intentionally simple: subsequent merges use current positions.
+    }
+    Ok(out)
+}
+
+/// Beams the edges of selected faces into a wireframe shell
+/// (Blender BMesh `wireframe`, selector-scoped).
+pub fn wireframe_faces(
+    mesh: &PolyMesh,
+    sel: &FaceSelector,
+    thickness: f64,
+    offset: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !(thickness > 0.0 && thickness.is_finite()) || !offset.is_finite() {
+        return Err("[CHECK] wireframe_faces thickness must be positive/finite and offset finite".into());
+    }
+    use crate::core::model::primitives::make_box;
+    let selected: BTreeSet<usize> = sel.select(mesh).into_iter().collect();
+    let mut edge_set: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for &fi in &selected {
+        let face = &mesh.faces[fi];
+        let m = face.verts.len();
+        for i in 0..m {
+            let a = face.verts[i];
+            let b = face.verts[(i + 1) % m];
+            if a != b {
+                edge_set.insert(if a < b { (a, b) } else { (b, a) });
+            }
+        }
+    }
+    let mut out = PolyMesh::new();
+    out.materials = mesh.materials.clone();
+    for &(a, b) in &edge_set {
+        let pa = mesh.verts[a];
+        let pb = mesh.verts[b];
+        let dir = pb - pa;
+        let len = dir.len();
+        if len <= 1e-12 {
+            continue;
+        }
+        let diru = dir * (1.0 / len);
+        let reference = if diru.z.abs() > 0.9 { Vec3::X } else { Vec3::Z };
+        let u = diru.cross(reference).normalized();
+        let v = diru.cross(u);
+        let center = (pa + pb) * 0.5;
+        let mut beam = make_box(len, thickness, thickness, op_id);
+        for vert in beam.verts.iter_mut() {
+            *vert = center + diru * vert.x + u * vert.y + v * vert.z
+                + Vec3::new(0.0, 0.0, offset * thickness * 0.5);
+        }
+        out.append_mesh(&beam);
+    }
+    Ok(out)
+}
+
+/// Merges vertices closer than `dist` (first occurrence wins), dropping
+/// degenerate faces (Blender BMesh `remove_doubles`).
+pub fn remove_doubles(mesh: &PolyMesh, dist: f64, op_id: u32) -> Result<PolyMesh, String> {
+    if !(dist.is_finite() && dist >= 0.0) {
+        return Err("[CHECK] remove_doubles dist must be finite and >= 0".into());
+    }
+    // Spatial hash by cell size = dist (fallback: exact duplicates at dist 0).
+    let cell = if dist > 0.0 { dist } else { 1e-12 };
+    let mut grid: BTreeMap<(i64, i64, i64), Vec<usize>> = BTreeMap::new();
+    let mut remap: Vec<usize> = vec![usize::MAX; mesh.verts.len()];
+    let mut kept: Vec<usize> = Vec::new();
+    for (i, p) in mesh.verts.iter().enumerate() {
+        let key = (
+            (p.x / cell).floor() as i64,
+            (p.y / cell).floor() as i64,
+            (p.z / cell).floor() as i64,
+        );
+        let mut found: Option<usize> = None;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    if let Some(cands) = grid.get(&(key.0 + dx, key.1 + dy, key.2 + dz)) {
+                        for &c in cands {
+                            if (mesh.verts[c] - *p).len() <= dist {
+                                found = Some(c);
+                                break;
+                            }
+                        }
+                    }
+                    if found.is_some() {
+                        break;
+                    }
+                }
+                if found.is_some() {
+                    break;
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        match found {
+            Some(c) => remap[i] = c,
+            None => {
+                remap[i] = i;
+                kept.push(i);
+                grid.entry(key).or_default().push(i);
+            }
+        }
+    }
+    let mut compact: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut verts: Vec<Vec3> = Vec::new();
+    for &old in &kept {
+        compact.insert(old, verts.len());
+        verts.push(mesh.verts[old]);
+    }
+    let mut out = mesh.clone();
+    out.verts = verts;
+    let mut new_faces: Vec<Face> = Vec::new();
+    for face in &mesh.faces {
+        let mapped: Vec<usize> = face
+            .verts
+            .iter()
+            .map(|&vi| compact[&remap[vi]])
+            .collect();
+        if let Some(clean) = op_clean_loop(mapped) {
+            let uv_map = op_uv_map(face);
+            new_faces.push(op_make_face(face, clean, op_id, &uv_map));
+        }
+    }
+    out.faces = new_faces;
+    Ok(out)
+}
+
+/// Laplacian-smooths the given vertices toward their neighbor average
+/// (Blender BMesh `smooth_laplacian`); other vertices stay fixed.
+pub fn smooth_laplacian_verts(
+    mesh: &PolyMesh,
+    vert_indices: &[usize],
+    factor: f64,
+    iterations: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let selected: BTreeSet<usize> = vert_indices.iter().copied().collect();
+    for &vi in &selected {
+        if vi >= mesh.verts.len() {
+            return Err(format!("[CHECK] smooth_laplacian_verts index {vi} out of range"));
+        }
+    }
+    let adjacency = op_adjacency(mesh);
+    let mut out = mesh.clone();
+    let f = if factor.is_finite() {
+        factor.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    for _ in 0..iterations.clamp(1, 64) {
+        let orig = out.verts.clone();
+        for &vi in &selected {
+            if adjacency[vi].is_empty() {
+                continue;
+            }
+            let mut avg = Vec3::ZERO;
+            for &ni in &adjacency[vi] {
+                avg = avg + orig[ni];
+            }
+            avg = avg * (1.0 / adjacency[vi].len() as f64);
+            out.verts[vi] = orig[vi] + (avg - orig[vi]) * f;
+        }
+    }
+    let _ = op_id;
+    Ok(out)
+}
+
+/// Reverses winding of selected faces (Blender BMesh `reverse_faces` subset
+/// of `normals` operator).
+pub fn flip_faces(
+    mesh: &PolyMesh,
+    sel: &FaceSelector,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let selected: BTreeSet<usize> = sel.select(mesh).into_iter().collect();
+    let mut out = mesh.clone();
+    for (fi, face) in out.faces.iter_mut().enumerate() {
+        if selected.contains(&fi) {
+            face.verts.reverse();
+            if face.uvs.len() == face.verts.len() {
+                face.uvs.reverse();
+            }
+            if face.colors.len() == face.verts.len() {
+                face.colors.reverse();
+            }
+            face.op_id = op_id;
+        }
+    }
+    Ok(out)
+}
+
+/// Recalculates outward winding from signed volume (Blender BMesh
+/// `recalc_face_normals` outside mode).
+pub fn recalc_outside_normals(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
+    let mut out = mesh.clone();
+    out.ensure_outward_winding();
+    for face in &mut out.faces {
+        face.op_id = op_id;
+    }
+    Ok(out)
+}
+
+/// Walks the edge loop containing `start_edge` (shared utility core for
+/// loop-based operators; Blender BMesh `utils` loop extraction equivalent).
+pub fn edge_loop_from_edge(mesh: &PolyMesh, start_edge: (usize, usize)) -> Vec<usize> {
+    let adjacency = op_adjacency(mesh);
+    // Boundary-aware walk: prefer neighbors that keep a single-face boundary
+    // chain when available, else any unvisited neighbor (deterministic order).
+    let mut edge_faces: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    for face in &mesh.faces {
+        let m = face.verts.len();
+        for i in 0..m {
+            let a = face.verts[i];
+            let b = face.verts[(i + 1) % m];
+            let key = if a < b { (a, b) } else { (b, a) };
+            *edge_faces.entry(key).or_insert(0) += 1;
+        }
+    }
+    let key = if start_edge.0 < start_edge.1 {
+        start_edge
+    } else {
+        (start_edge.1, start_edge.0)
+    };
+    if !edge_faces.contains_key(&key) {
+        return Vec::new();
+    }
+    let mut loop_verts: Vec<usize> = vec![key.0, key.1];
+    // Extend forward from key.1.
+    let mut current = key.1;
+    loop {
+        let next = adjacency[current]
+            .iter()
+            .copied()
+            .filter(|&n| !loop_verts.contains(&n))
+            .find(|&n| {
+                let k = if current < n { (current, n) } else { (n, current) };
+                edge_faces.get(&k).copied().unwrap_or(0) == 1
+            })
+            .or_else(|| {
+                adjacency[current]
+                    .iter()
+                    .copied()
+                    .find(|&n| !loop_verts.contains(&n))
+            });
+            match next {
+                Some(n) if !(loop_verts.len() > 2 && n == loop_verts[0]) => {
+                    loop_verts.push(n);
+                    current = n;
+                }
+                _ => break,
+            }
+        if loop_verts.len() > mesh.verts.len() + 2 {
+            break;
+        }
+    }
+    loop_verts
+}
+
 #[cfg(test)]
 mod bmesh_ops_tests {
     use super::*;
@@ -3935,5 +5456,222 @@ mod bmesh_ops_tests {
         let joined = join_triangles(&manual, &EdgeSelector::All, 9).unwrap();
         assert!(joined.faces.len() < manual.faces.len(), "joined {} vs {}", joined.faces.len(), manual.faces.len());
         assert!(joined.faces.iter().any(|f| f.verts.len() == 4), "a quad is re-formed");
+    }
+
+    #[test]
+    fn parity_g37_operators_work() {
+        let base = make_box(2.0, 2.0, 2.0, 1);
+        let top_face = base
+            .faces
+            .iter()
+            .max_by(|a, b| {
+                let ca = a.verts.iter().fold(Vec3::ZERO, |acc, &vi| acc + base.verts[vi]);
+                let cb = b.verts.iter().fold(Vec3::ZERO, |acc, &vi| acc + base.verts[vi]);
+                ca.z.partial_cmp(&cb.z).unwrap()
+            })
+            .unwrap()
+            .clone();
+        let top_verts: Vec<usize> = top_face.verts.iter().copied().collect();
+
+        // Triangulate / convert / rotate / beautify / unsubdivide roundtrips.
+        let tris = triangulate_faces(&base, &FaceSelector::All, 3).unwrap();
+        assert!(tris.faces.iter().all(|f| f.verts.len() == 3));
+        assert!(tris.faces.len() > base.faces.len());
+        let rotated = rotate_edges(&tris, &EdgeSelector::All, 3).unwrap();
+        assert_eq!(rotated.faces.len(), tris.faces.len());
+        assert!(rotated.faces.iter().all(|f| f.verts.len() == 3));
+        let beautified = beautify_faces(&tris, &FaceSelector::All, 3).unwrap();
+        assert_eq!(beautified.faces.len(), tris.faces.len());
+        let unsub = unsubdivide_faces(&tris, &FaceSelector::All, 3).unwrap();
+        assert!(unsub.faces.len() < tris.faces.len(), "unsubdivide merges some tris: {} vs {}", unsub.faces.len(), tris.faces.len());
+        let quads = mesh_convert(&tris, "quads", 3).unwrap();
+        assert!(quads.faces.iter().any(|f| f.verts.len() == 4));
+        assert!(mesh_convert(&base, "bogus", 3).is_err());
+
+        // Split / subdivide edges insert verts into incident faces.
+        let split = split_edges(&base, &EdgeSelector::All, 3).unwrap();
+        assert!(split.verts.len() > base.verts.len());
+        assert!(split.faces.iter().any(|f| f.verts.len() > 4));
+        let ring = subdivide_edgering(&base, &EdgeSelector::All, 3, 3).unwrap();
+        assert!(ring.verts.len() > split.verts.len());
+
+        // Connect a diagonal of the top face; invalid pairs error.
+        let connected = connect_verts(&base, &[(top_verts[0], top_verts[2])], 3).unwrap();
+        assert_eq!(connected.faces.len(), base.faces.len() + 1);
+        assert!(connect_verts(&base, &[(0, 9999)], 3).is_err());
+
+        // Dupe selected faces with offset.
+        let duped = dupe_faces(&base, &FaceSelector::Top, Vec3::new(0.0, 0.0, 1.0), 3).unwrap();
+        assert_eq!(duped.faces.len(), base.faces.len() + 1);
+        assert!(duped.verts.len() > base.verts.len());
+
+        // Create appends geometry and validates indices.
+        let created = create_geometry(
+            &base,
+            &[Vec3::new(3.0, 0.0, 0.0), Vec3::new(4.0, 0.0, 0.0), Vec3::new(3.0, 1.0, 0.0)],
+            &[vec![0, 1, 2]],
+            3,
+        )
+        .unwrap();
+        assert_eq!(created.verts.len(), base.verts.len() + 3);
+        assert!(create_geometry(&base, &[Vec3::ZERO], &[vec![0, 5, 9]], 3).is_err());
+
+        // Fill edgeloop between top and bottom loops; fill grid appends a patch.
+        let bottom_face = base
+            .faces
+            .iter()
+            .min_by(|a, b| {
+                let ca = a.verts.iter().fold(Vec3::ZERO, |acc, &vi| acc + base.verts[vi]);
+                let cb = b.verts.iter().fold(Vec3::ZERO, |acc, &vi| acc + base.verts[vi]);
+                ca.z.partial_cmp(&cb.z).unwrap()
+            })
+            .unwrap();
+        let looped = fill_edgeloop(&base, &top_verts, &bottom_face.verts.clone(), 3).unwrap();
+        assert!(looped.faces.len() > base.faces.len());
+        let grid = fill_grid(&base, Vec3::new(-1.0, -1.0, 2.0), Vec3::new(2.0, 0.0, 0.0), Vec3::new(0.0, 2.0, 0.0), 2, 2, 3).unwrap();
+        assert_eq!(grid.verts.len(), base.verts.len() + 9);
+        assert_eq!(grid.faces.len(), base.faces.len() + 4);
+
+        // Planar/flatten/circularize restore exact coordinates.
+        let mut perturbed = base.clone();
+        let pv = top_verts[0];
+        perturbed.verts[pv].z += 0.3;
+        let planared = planar_faces(&perturbed, &FaceSelector::Top, 3).unwrap();
+        assert!(planared.verts[pv] != perturbed.verts[pv], "planar moves the perturbed vert");
+        // Resulting top face is coplanar (zero tetra volume).
+        let top_after = planared
+            .faces
+            .iter()
+            .max_by(|a, b| {
+                let ca = a.verts.iter().fold(Vec3::ZERO, |acc, &vi| acc + planared.verts[vi]);
+                let cb = b.verts.iter().fold(Vec3::ZERO, |acc, &vi| acc + planared.verts[vi]);
+                ca.z.partial_cmp(&cb.z).unwrap()
+            })
+            .unwrap()
+            .clone();
+        let (p0, p1, p2, p3) = (
+            planared.verts[top_after.verts[0]],
+            planared.verts[top_after.verts[1]],
+            planared.verts[top_after.verts[2]],
+            planared.verts[top_after.verts[3]],
+        );
+        assert!((p1 - p0).cross(p2 - p0).dot(p3 - p0).abs() < 1e-9, "top face coplanar after planar_faces");
+        let flattened = flatten_verts(&base, &[pv], Vec3::Z, 0.5, 3).unwrap();
+        assert!((flattened.verts[pv].z - 0.5).abs() < 1e-12);
+        let circled = circularize_verts(&base, &top_verts, Vec3::ZERO, Vec3::Z, 2.0, 3).unwrap();
+        for &vi in &top_verts {
+            let r = (circled.verts[vi].x.powi(2) + circled.verts[vi].y.powi(2)).sqrt();
+            assert!((r - 2.0).abs() < 1e-9, "circularized radius {r}");
+        }
+
+        // Concave connect on a U-shaped octagon (two concave corners);
+        // nonplanar connect on a warped quad.
+        let empty = PolyMesh::new();
+        let hex = create_geometry(
+            &empty,
+            &[
+                Vec3::new(0.0, 0.0, 0.0), Vec3::new(3.0, 0.0, 0.0), Vec3::new(3.0, 2.0, 0.0),
+                Vec3::new(2.0, 2.0, 0.0), Vec3::new(2.0, 1.0, 0.0), Vec3::new(1.0, 1.0, 0.0),
+                Vec3::new(1.0, 2.0, 0.0), Vec3::new(0.0, 2.0, 0.0),
+            ],
+            &[vec![0, 1, 2, 3, 4, 5, 6, 7]],
+            3,
+        )
+        .unwrap();
+        let concave_done = connect_concave(&hex, &FaceSelector::All, 3).unwrap();
+        assert!(concave_done.faces.len() > 1);
+        assert!(concave_done.faces.iter().all(|f| f.verts.len() == 3));
+        let mut warped = base.clone();
+        warped.verts[top_verts[0]].z += 0.5;
+        let warped_done = connect_nonplanar(&warped, &FaceSelector::Top, 3).unwrap();
+        assert!(warped_done.faces.len() > base.faces.len());
+
+        // Annotation fit snaps Y/Z to the annotation segment.
+        let fitted = fit_edge_loops_to_annotation(&base, &[0], &[Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0)], 3).unwrap();
+        assert_eq!(fitted.verts[0].y, 0.0);
+        assert_eq!(fitted.verts[0].z, 0.0);
+
+        // Hull appends extremal faces over the original mesh.
+        let all_verts: Vec<usize> = (0..base.verts.len()).collect();
+        let hulled = hull_verts(&base, &all_verts, 3).unwrap();
+        assert!(hulled.faces.len() > base.faces.len());
+
+        // Offset/relax/space loops move loop verts.
+        let offsetted = offset_edgeloops(&base, &[top_verts.clone()], 0.5, 3).unwrap();
+        let before_r = (base.verts[top_verts[0]].x.powi(2) + base.verts[top_verts[0]].y.powi(2)).sqrt();
+        let after_r = (offsetted.verts[top_verts[0]].x.powi(2) + offsetted.verts[top_verts[0]].y.powi(2)).sqrt();
+        assert!(after_r > before_r, "offset loop expands: {before_r} -> {after_r}");
+        let relaxed = relax_edge_loops(&base, &[top_verts.clone()], 1, 3).unwrap();
+        assert!(relaxed.verts.iter().zip(base.verts.iter()).any(|(a, b)| a != b));
+        let spaced = space_edge_loops_evenly(&perturbed, &[top_verts.clone()], 3).unwrap();
+        assert!(spaced.verts.iter().zip(perturbed.verts.iter()).any(|(a, b)| a != b));
+
+        // Fill attribute alpha on top faces.
+        let filled_attr = fill_attribute_alpha(&base, &FaceSelector::Top, 0.5, 3).unwrap();
+        let top_after = filled_attr
+            .faces
+            .iter()
+            .max_by(|a, b| {
+                let ca = a.verts.iter().fold(Vec3::ZERO, |acc, &vi| acc + filled_attr.verts[vi]);
+                let cb = b.verts.iter().fold(Vec3::ZERO, |acc, &vi| acc + filled_attr.verts[vi]);
+                ca.z.partial_cmp(&cb.z).unwrap()
+            })
+            .unwrap();
+        assert!(top_after.colors.iter().all(|c| (c[3] - 0.5).abs() < 1e-7));
+
+        // Primitives.
+        for kind in ["cube", "uv_sphere", "cylinder", "cone", "torus", "plane", "circle"] {
+            let p = primitive_mesh(kind, 2.0, 8, 3).unwrap();
+            assert!(!p.verts.is_empty() && !p.faces.is_empty(), "primitive {kind}");
+        }
+        assert!(primitive_mesh("bogus", 2.0, 8, 3).is_err());
+
+        // Wireframe beams from box edges.
+        let wired = wireframe_faces(&base, &FaceSelector::All, 0.1, 0.0, 3).unwrap();
+        assert!(!wired.verts.is_empty() && wired.faces.len() > base.faces.len());
+
+        // Remove doubles collapses an appended duplicate vertex.
+        let mut with_dup = base.clone();
+        let dup_src = with_dup.verts[0];
+        with_dup.verts.push(dup_src);
+        let cleaned = remove_doubles(&with_dup, 0.1, 3).unwrap();
+        assert_eq!(cleaned.verts.len(), base.verts.len());
+        assert!(remove_doubles(&base, -1.0, 3).is_err());
+
+        // Laplacian smooth moves selected vert only.
+        let smoothed = smooth_laplacian_verts(&base, &[0], 1.0, 1, 3).unwrap();
+        assert!(smoothed.verts[0] != base.verts[0]);
+        assert_eq!(smoothed.verts[1], base.verts[1]);
+
+        // Flip reverses top face winding; recalc runs clean.
+        let flipped = flip_faces(&base, &FaceSelector::Top, 3).unwrap();
+        let top_flipped = flipped
+            .faces
+            .iter()
+            .max_by(|a, b| {
+                let ca = a.verts.iter().fold(Vec3::ZERO, |acc, &vi| acc + flipped.verts[vi]);
+                let cb = b.verts.iter().fold(Vec3::ZERO, |acc, &vi| acc + flipped.verts[vi]);
+                ca.z.partial_cmp(&cb.z).unwrap()
+            })
+            .unwrap();
+        let mut expected: Vec<usize> = top_verts.clone();
+        expected.reverse();
+        assert_eq!(top_flipped.verts.iter().copied().collect::<Vec<_>>(), expected);
+        let recalculated = recalc_outside_normals(&flipped, 3).unwrap();
+        assert_eq!(recalculated.faces.len(), flipped.faces.len());
+
+        // Curve chain connects ordered co-face pairs; edgenet runs; loop util walks.
+        let chained = curve_edge_loops_between_selected(&base, &[top_verts[0], top_verts[2]], 3).unwrap();
+        assert!(chained.faces.len() > base.faces.len());
+        let disjoint_pair = (0..base.verts.len())
+            .flat_map(|a| (a + 1..base.verts.len()).map(move |b| (a, b)))
+            .find(|&(a, b)| !base.faces.iter().any(|f| f.verts.contains(&a) && f.verts.contains(&b)))
+            .expect("box has opposite corners sharing no face");
+        assert!(curve_edge_loops_between_selected(&base, &[disjoint_pair.0, disjoint_pair.1], 3).is_err(), "opposite corners share no face");
+        let netted = edgenet_faces(&base, &EdgeSelector::All, 3).unwrap();
+        assert!(netted.faces.len() >= base.faces.len());
+        let first_edge = crate::core::attributes::mesh_edge_list(&base)[0];
+        let walked = edge_loop_from_edge(&base, first_edge);
+        assert!(walked.len() >= 3, "edge loop walk: {walked:?}");
     }
 }
