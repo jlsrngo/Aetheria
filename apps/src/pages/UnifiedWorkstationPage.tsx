@@ -6,6 +6,7 @@ import { WorkstationActivityBar, type SidebarView } from "../components/workstat
 import { WorkspaceSearchPanel } from "../components/workstation/search/WorkspaceSearchPanel";
 import { ScriptPanel } from "../components/studio/panels/ScriptPanel";
 import { RenderQueuePanel } from "../components/studio/panels/RenderQueuePanel";
+import { ClipEditorPanel } from "../components/studio/panels/ClipEditorPanel";
 import {
   DetachablePanelShell,
   type FloatingPanelGeometry,
@@ -212,6 +213,14 @@ export function UnifiedWorkstationPage() {
             activeFolder={activeFolder}
             workspaceFiles={workspaceFiles}
             onOpenFileTab={tabs.handleOpenFileTab}
+          />
+        );
+      case "clip":
+        return (
+          <ClipEditorPanel
+            width="100%"
+            isFloating={isFloating}
+            onClose={onCloseAction}
           />
         );
       case "renders":

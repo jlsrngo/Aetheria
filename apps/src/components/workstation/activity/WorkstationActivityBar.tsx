@@ -3,6 +3,7 @@ import {
   FileCode2,
   Files,
   Download,
+  Crosshair,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "../../../lib/utils";
@@ -12,6 +13,7 @@ export type SidebarView =
   | "explorer"
   | "script"
   | "renders"
+  | "clip"
   | "search";
 
 interface WorkstationActivityBarProps {
@@ -41,6 +43,13 @@ const ITEMS: {
     icon: FileCode2,
     neoOn: "bg-sky-300",
     neoOff: "bg-[#FFFDFB] hover:bg-sky-300",
+  },
+  {
+    view: "clip",
+    label: "Clip Editor (Tracking)",
+    icon: Crosshair,
+    neoOn: "bg-[#7CFFB2]",
+    neoOff: "bg-[#FFFDFB] hover:bg-[#7CFFB2]",
   },
   {
     view: "renders",
