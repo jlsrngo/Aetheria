@@ -387,6 +387,232 @@ pub fn gp_length_trim(stroke: &GpStroke, max_length: f32) -> GpStroke {
     }
 }
 
+/// GP modifier: resamples a stroke to even arc-length spacing, interpolating pressure
+/// and vertex-group weights along segments (Blender Subdiv modifier equivalent).
+pub fn gp_subdivide_stroke(stroke: &GpStroke, spacing: f32) -> GpStroke {
+    if stroke.points.len() < 2 || !(spacing > 0.0) {
+        return stroke.clone();
+    }
+    let lerp_point = |a: &GpPoint, b: &GpPoint, t: f32| GpPoint {
+        co: [
+            a.co[0] + (b.co[0] - a.co[0]) * t,
+            a.co[1] + (b.co[1] - a.co[1]) * t,
+            a.co[2] + (b.co[2] - a.co[2]) * t,
+        ],
+        pressure: a.pressure + (b.pressure - a.pressure) * t,
+        vertex_group_weight: a.vertex_group_weight + (b.vertex_group_weight - a.vertex_group_weight) * t,
+    };
+    let mut out: Vec<GpPoint> = vec![stroke.points[0]];
+    let mut next_at = spacing;
+    let mut traveled = 0.0f32;
+    for w in stroke.points.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let dx = b.co[0] - a.co[0];
+        let dy = b.co[1] - a.co[1];
+        let dz = b.co[2] - a.co[2];
+        let seg = (dx * dx + dy * dy + dz * dz).sqrt();
+        if seg <= 1e-12 {
+            continue;
+        }
+        while next_at < traveled + seg {
+            let t = (next_at - traveled) / seg;
+            out.push(lerp_point(&a, &b, t));
+            next_at += spacing;
+        }
+        traveled += seg;
+        out.push(b);
+    }
+    if out.len() < 2 {
+        out.push(*stroke.points.last().unwrap());
+    }
+    GpStroke {
+        points: out,
+        material_index: stroke.material_index,
+        cyclic: stroke.cyclic,
+    }
+}
+
+/// GP modifier: Chaikin smoothing with pressure/weight interpolation (Blender Smooth).
+pub fn gp_smooth_stroke(stroke: &GpStroke, iterations: usize) -> GpStroke {
+    if stroke.points.len() < 3 || iterations == 0 {
+        return stroke.clone();
+    }
+    let lerp_point = |a: &GpPoint, b: &GpPoint, t: f32| GpPoint {
+        co: [
+            a.co[0] + (b.co[0] - a.co[0]) * t,
+            a.co[1] + (b.co[1] - a.co[1]) * t,
+            a.co[2] + (b.co[2] - a.co[2]) * t,
+        ],
+        pressure: a.pressure + (b.pressure - a.pressure) * t,
+        vertex_group_weight: a.vertex_group_weight + (b.vertex_group_weight - a.vertex_group_weight) * t,
+    };
+    let mut current: Vec<GpPoint> = stroke.points.clone();
+    for _ in 0..iterations {
+        let mut next = Vec::with_capacity(current.len() * 2);
+        next.push(current[0]);
+        for w in current.windows(2) {
+            next.push(lerp_point(&w[0], &w[1], 0.25));
+            next.push(lerp_point(&w[0], &w[1], 0.75));
+        }
+        next.push(current[current.len() - 1]);
+        current = next;
+    }
+    GpStroke {
+        points: current,
+        material_index: stroke.material_index,
+        cyclic: stroke.cyclic,
+    }
+}
+
+fn stroke_centroid(stroke: &GpStroke) -> [f32; 3] {
+    if stroke.points.is_empty() {
+        return [0.0, 0.0, 0.0];
+    }
+    let mut sum = [0.0f32; 3];
+    for p in &stroke.points {
+        sum[0] += p.co[0];
+        sum[1] += p.co[1];
+        sum[2] += p.co[2];
+    }
+    let n = stroke.points.len() as f32;
+    [sum[0] / n, sum[1] / n, sum[2] / n]
+}
+
+/// GP modifier: envelope displacement from the stroke centroid, strongest mid-stroke
+/// (Blender Envelope modifier equivalent, sine envelope over normalized index).
+pub fn gp_envelope_stroke(stroke: &GpStroke, amplitude: f32) -> GpStroke {
+    let c = stroke_centroid(stroke);
+    let n = stroke.points.len().max(1);
+    let mut out = stroke.clone();
+    for (i, p) in out.points.iter_mut().enumerate() {
+        let u = i as f32 / (n - 1).max(1) as f32;
+        let scale = 1.0 + amplitude * (std::f32::consts::PI * u).sin();
+        p.co = [
+            c[0] + (p.co[0] - c[0]) * scale,
+            c[1] + (p.co[1] - c[1]) * scale,
+            c[2] + (p.co[2] - c[2]) * scale,
+        ];
+    }
+    out
+}
+
+/// GP modifier: deterministic sinusoidal jitter of stroke points (Blender Noise).
+pub fn gp_noise_stroke(stroke: &GpStroke, scale: f32, strength: f32, seed: f32) -> GpStroke {
+    let mut out = stroke.clone();
+    for (i, p) in out.points.iter_mut().enumerate() {
+        let t = i as f32 * scale + seed;
+        p.co[0] += strength * (t * 1.7).sin();
+        p.co[1] += strength * (t * 2.3 + 1.3).sin();
+        p.co[2] += strength * (t * 2.9 + 2.1).sin();
+    }
+    out
+}
+
+/// GP modifier: offsets a stroke along its 2D (XY) normals (Blender Offset / Outline).
+pub fn gp_offset_stroke(stroke: &GpStroke, distance: f32) -> GpStroke {
+    let pts: Vec<geometry::core::math::Vec3> = stroke
+        .points
+        .iter()
+        .map(|p| geometry::core::math::Vec3::new(p.co[0] as f64, p.co[1] as f64, p.co[2] as f64))
+        .collect();
+    let offset = geometry::grease_pencil::offset_stroke_xy(&pts, distance as f64);
+    let mut out = stroke.clone();
+    for (dst, src) in out.points.iter_mut().zip(offset.iter()) {
+        dst.co = [src.x as f32, src.y as f32, src.z as f32];
+    }
+    out
+}
+
+/// GP modifier: scales stroke opacity via pressure (Blender Opacity).
+pub fn gp_opacity(stroke: &GpStroke, factor: f32) -> GpStroke {
+    gp_thickness(stroke, factor)
+}
+
+/// GP modifier: uniform scale from the stroke centroid (Blender Multiply).
+pub fn gp_multiply_stroke(stroke: &GpStroke, factor: f32) -> GpStroke {
+    let c = stroke_centroid(stroke);
+    let mut out = stroke.clone();
+    for p in &mut out.points {
+        p.co = [
+            c[0] + (p.co[0] - c[0]) * factor,
+            c[1] + (p.co[1] - c[1]) * factor,
+            c[2] + (p.co[2] - c[2]) * factor,
+        ];
+    }
+    out
+}
+
+/// GP modifier: mirrors a stroke across the origin plane of `axis` (Blender Mirror).
+pub fn gp_mirror_stroke(stroke: &GpStroke, axis: char) -> GpStroke {
+    let mut out = stroke.clone();
+    for p in &mut out.points {
+        match axis.to_ascii_lowercase() {
+            'x' => p.co[0] = -p.co[0],
+            'y' => p.co[1] = -p.co[1],
+            _ => p.co[2] = -p.co[2],
+        }
+    }
+    out
+}
+
+/// GP modifier: duplicates a stroke into an array along `step` (Blender Array).
+pub fn gp_array_stroke(stroke: &GpStroke, count: usize, step: [f32; 3]) -> Vec<GpStroke> {
+    let count = count.clamp(1, 256);
+    (0..count)
+        .map(|i| {
+            let mut copy = stroke.clone();
+            let s = i as f32;
+            for p in &mut copy.points {
+                p.co = [p.co[0] + step[0] * s, p.co[1] + step[1] * s, p.co[2] + step[2] * s];
+            }
+            copy
+        })
+        .collect()
+}
+
+/// GP modifier: falloff-weighted hook translation (Blender Hook).
+pub fn gp_hook_stroke(
+    stroke: &GpStroke,
+    center: [f32; 3],
+    falloff_radius: f32,
+    translation: [f32; 3],
+) -> GpStroke {
+    let mut out = stroke.clone();
+    if !(falloff_radius > 0.0) {
+        return out;
+    }
+    for p in &mut out.points {
+        let dx = p.co[0] - center[0];
+        let dy = p.co[1] - center[1];
+        let dz = p.co[2] - center[2];
+        let d = (dx * dx + dy * dy + dz * dz).sqrt();
+        if d >= falloff_radius {
+            continue;
+        }
+        let w = 0.5 * (1.0 + (std::f32::consts::PI * d / falloff_radius).cos());
+        p.co = [
+            p.co[0] + translation[0] * w,
+            p.co[1] + translation[1] * w,
+            p.co[2] + translation[2] * w,
+        ];
+    }
+    out
+}
+
+/// GP modifier: deforms stroke points through a geometry lattice (Blender Lattice).
+pub fn gp_lattice_stroke(stroke: &GpStroke, lattice: &geometry::core::lattice::LatticeObject) -> GpStroke {
+    let mut out = stroke.clone();
+    for p in &mut out.points {
+        let v = lattice.deform_point(geometry::core::math::Vec3::new(
+            p.co[0] as f64,
+            p.co[1] as f64,
+            p.co[2] as f64,
+        ));
+        p.co = [v.x as f32, v.y as f32, v.z as f32];
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,5 +715,67 @@ mod tests {
         assert!(layer.strokes_at(9).is_empty());
         assert_eq!(layer.strokes_at(10).len(), 1);
         assert_eq!(layer.frame_range(), Some((10, 10)));
+    }
+
+    #[test]
+    fn gp_subdivide_smooth_envelope_noise_offset_multiply_mirror_array_hook_lattice() {
+        let line = GpStroke::new(
+            (0..=4)
+                .map(|i| GpPoint::new(i as f32 * 2.0, 0.0, 0.0))
+                .collect(),
+        );
+
+        let subdivided = gp_subdivide_stroke(&line, 1.0);
+        assert!(subdivided.points.len() >= 8, "spacing 1 over length 8: {}", subdivided.points.len());
+        assert_eq!(subdivided.points[0].co, [0.0, 0.0, 0.0]);
+        assert_eq!(subdivided.points.last().unwrap().co, [8.0, 0.0, 0.0]);
+
+        let smoothed = gp_smooth_stroke(&line, 1);
+        assert!(smoothed.points.len() > line.points.len());
+        assert_eq!(smoothed.points[0].co, line.points[0].co);
+        assert_eq!(smoothed.points.last().unwrap().co, line.points.last().unwrap().co);
+
+        let enveloped = gp_envelope_stroke(&line, 0.5);
+        // Middle point bulges away from centroid (4,0,0); endpoints stay (sin envelope ends 0).
+        assert_eq!(enveloped.points[0].co, line.points[0].co);
+        assert!((enveloped.points[2].co[0] - 4.0).abs() < 1e-6, "center is centroid: {:?}", enveloped.points[2].co);
+
+        let noisy = gp_noise_stroke(&line, 1.0, 0.1, 0.0);
+        let noisy2 = gp_noise_stroke(&line, 1.0, 0.1, 0.0);
+        assert_eq!(noisy.points, noisy2.points, "noise is deterministic");
+        assert!(noisy.points.iter().zip(line.points.iter()).any(|(a, b)| a.co != b.co));
+
+        let offset = gp_offset_stroke(&line, 0.5);
+        assert!(offset.points.iter().all(|p| (p.co[1] - 0.5).abs() < 1e-6), "offset +Y: {:?}", offset.points[0].co);
+
+        let multiplied = gp_multiply_stroke(&line, 2.0);
+        assert_eq!(multiplied.points[0].co[0], -4.0);
+        assert_eq!(multiplied.points[4].co[0], 12.0);
+
+        let mirrored = gp_mirror_stroke(&line, 'x');
+        assert_eq!(mirrored.points[1].co[0], -2.0);
+
+        let arrayed = gp_array_stroke(&line, 3, [0.0, 1.0, 0.0]);
+        assert_eq!(arrayed.len(), 3);
+        assert_eq!(arrayed[2].points[0].co, [0.0, 2.0, 0.0]);
+
+        let hooked = gp_hook_stroke(&line, [4.0, 0.0, 0.0], 3.0, [0.0, 1.0, 0.0]);
+        assert!(hooked.points[2].co[1] > 0.9, "hook center moves fully: {:?}", hooked.points[2].co);
+        assert_eq!(hooked.points[0].co[1], 0.0, "outside falloff unchanged");
+
+        let lattice = geometry::core::lattice::LatticeObject::new(
+            "gp_lat",
+            [1, 1, 1],
+            geometry::core::math::Vec3::new(-10.0, -10.0, -10.0),
+            geometry::core::math::Vec3::new(10.0, 10.0, 10.0),
+        )
+        .unwrap();
+        let latticed = gp_lattice_stroke(&line, &lattice);
+        for (a, b) in latticed.points.iter().zip(line.points.iter()) {
+            assert!((a.co[0] - b.co[0]).abs() < 1e-5, "identity lattice preserves points");
+        }
+
+        let opac = gp_opacity(&line, 0.5);
+        assert_eq!(opac.points[0].pressure, 0.5);
     }
 }
