@@ -40,6 +40,10 @@ pub struct FieldContext {
     pub island_id: i64,
     /// UV coordinate of the current corner/face sample (face domains; `[0,0]` elsewhere).
     pub uv: [f64; 2],
+    /// Adjacent element count (neighbors by domain at the evaluation site).
+    pub neighbor_count: f64,
+    /// Whether the current element touches a boundary edge/vertex.
+    pub is_boundary: bool,
 }
 
 impl Default for FieldContext {
@@ -57,6 +61,8 @@ impl Default for FieldContext {
             id: 0,
             island_id: 0,
             uv: [0.0, 0.0],
+            neighbor_count: 0.0,
+            is_boundary: false,
         }
     }
 }
@@ -162,6 +168,10 @@ pub enum FieldExpr {
     UvX,
     /// V coordinate of the current UV sample.
     UvY,
+    /// Adjacent-element count at the current element (Blender topology neighbor inputs).
+    NeighborCount,
+    /// Whether the current element touches a boundary (Blender boundary selections).
+    IsBoundary,
 }
 
 fn default_one_f64() -> f64 {
@@ -298,6 +308,14 @@ impl FieldExpr {
             Self::IslandIndex => ctx.island_id as f64,
             Self::UvX => ctx.uv[0],
             Self::UvY => ctx.uv[1],
+            Self::NeighborCount => ctx.neighbor_count,
+            Self::IsBoundary => {
+                if ctx.is_boundary {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
         }
     }
 }
@@ -331,6 +349,8 @@ pub enum GeoValue {
     Curve(Vec<Vec3>),
     Instances(Vec<GeoInstance>),
     Volume(crate::core::model::geometry_set::VolumeGrid),
+    /// Scalar field reduction result (Field Average/Min/Max nodes).
+    Float(f64),
 }
 
 /// Procedural Geometry Nodes operator node.
@@ -573,6 +593,12 @@ pub enum GeoNodeKind {
         source: String,
         attribute: String,
     },
+    /// Mean of a field over mesh points (Blender Field Average equivalent).
+    FieldAverage { input: String, field: Box<FieldExpr> },
+    /// Minimum of a field over mesh points.
+    FieldMin { input: String, field: Box<FieldExpr> },
+    /// Maximum of a field over mesh points.
+    FieldMax { input: String, field: Box<FieldExpr> },
     /// Quadratic Bézier segment curve (Blender Curve Primitive Quadratic Bezier).
     CurvePrimitiveQuadraticBezier {
         start: [f64; 3],
@@ -777,6 +803,84 @@ fn distribute_points_on_mesh(
         pts.push(PointSample { pos, normal: n, yaw_rad });
     }
     pts
+}
+
+pub(super) struct NeighborInfo {
+    pub vert_counts: Vec<usize>,
+    pub vert_boundary: Vec<bool>,
+    pub face_counts: Vec<usize>,
+    pub face_boundary: Vec<bool>,
+    pub edge_boundary: Vec<bool>,
+    pub edge_counts: Vec<usize>,
+}
+
+pub(super) fn compute_neighbor_info(mesh: &PolyMesh) -> NeighborInfo {
+    let mut vert_neighbors: Vec<std::collections::BTreeSet<usize>> =
+        vec![std::collections::BTreeSet::new(); mesh.verts.len()];
+    let mut edge_faces: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    let mut face_neighbors: Vec<std::collections::BTreeSet<usize>> =
+        vec![std::collections::BTreeSet::new(); mesh.faces.len()];
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let m = face.verts.len();
+        for i in 0..m {
+            let a = face.verts[i];
+            let b = face.verts[(i + 1) % m];
+            if a != b && a < vert_neighbors.len() && b < vert_neighbors.len() {
+                vert_neighbors[a].insert(b);
+                vert_neighbors[b].insert(a);
+            }
+            let key = if a < b { (a, b) } else { (b, a) };
+            edge_faces.entry(key).or_default().push(fi);
+        }
+    }
+    let mut vert_boundary = vec![false; mesh.verts.len()];
+    let mut edge_boundary_map: BTreeMap<(usize, usize), bool> = BTreeMap::new();
+    for ((a, b), faces) in &edge_faces {
+        let boundary = faces.len() == 1;
+        edge_boundary_map.insert((*a, *b), boundary);
+        if boundary {
+            vert_boundary[*a] = true;
+            vert_boundary[*b] = true;
+        }
+    }
+    for faces in edge_faces.values() {
+        if faces.len() >= 2 {
+            for &f in faces {
+                for &g in faces {
+                    if f != g {
+                        face_neighbors[f].insert(g);
+                    }
+                }
+            }
+        }
+    }
+    let edges = crate::core::attributes::mesh_edge_list(mesh);
+    let edge_boundary = edges.iter().map(|e| edge_boundary_map.get(e).copied().unwrap_or(false)).collect();
+    let edge_counts = edges
+        .iter()
+        .map(|e| edge_faces.get(e).map(|f| f.len()).unwrap_or(0))
+        .collect();
+    NeighborInfo {
+        vert_counts: vert_neighbors.iter().map(|s| s.len()).collect(),
+        vert_boundary,
+        face_counts: face_neighbors.iter().map(|s| s.len()).collect(),
+        face_boundary: mesh
+            .faces
+            .iter()
+            .enumerate()
+            .map(|(fi, face)| {
+                let m = face.verts.len();
+                (0..m).any(|i| {
+                    let a = face.verts[i];
+                    let b = face.verts[(i + 1) % m];
+                    let key = if a < b { (a, b) } else { (b, a) };
+                    edge_boundary_map.get(&key).copied().unwrap_or(false)
+                })
+            })
+            .collect(),
+        edge_boundary,
+        edge_counts,
+    }
 }
 
 pub(super) fn compute_island_ids(mesh: &PolyMesh) -> Vec<usize> {
@@ -1110,6 +1214,59 @@ fn mesh_bounds(mesh: &PolyMesh) -> Option<(Vec3, Vec3)> {
     Some((min, max))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FieldReduction {
+    Average,
+    Min,
+    Max,
+}
+
+pub(super) fn reduce_field_over_mesh(
+    graph: &GeometryNodeGraph,
+    input: &str,
+    field: &FieldExpr,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+    reduction: FieldReduction,
+) -> Result<f64, String> {
+    let mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(input, external, visiting, cache)?)?;
+    if mesh.verts.is_empty() {
+        return Err("[CHECK] Field reduction needs a non-empty mesh".into());
+    }
+    let normals = vertex_normals(&mesh);
+    let islands = compute_island_ids(&mesh);
+    let neighbors = compute_neighbor_info(&mesh);
+    let mut acc = match reduction {
+        FieldReduction::Min => f64::INFINITY,
+        FieldReduction::Max => f64::NEG_INFINITY,
+        FieldReduction::Average => 0.0,
+    };
+    for (i, pos) in mesh.verts.iter().enumerate() {
+        let v = field.eval(&FieldContext {
+            index: i,
+            count: mesh.verts.len(),
+            pos: *pos,
+            normal: normals[i],
+            seed: 0,
+            id: i as i64,
+            island_id: islands[i] as i64,
+            neighbor_count: neighbors.vert_counts[i] as f64,
+            is_boundary: neighbors.vert_boundary[i],
+            ..Default::default()
+        });
+        acc = match reduction {
+            FieldReduction::Average => acc + v,
+            FieldReduction::Min => acc.min(v),
+            FieldReduction::Max => acc.max(v),
+        };
+    }
+    Ok(match reduction {
+        FieldReduction::Average => acc / mesh.verts.len() as f64,
+        _ => acc,
+    })
+}
+
 impl GeometryNodeGraph {
     /// Evaluates the DAG bottom-up starting at `output_node`, rejecting cycles with `[CHECK]`.
     pub fn evaluate_mesh(
@@ -1395,6 +1552,7 @@ impl GeometryNodeGraph {
                 };
                 let normals = vertex_normals(&mesh);
                 let islands = compute_island_ids(&mesh);
+                let neighbors = compute_neighbor_info(&mesh);
                 let count = mesh.verts.len();
                 for i in 0..count {
                     let ctx = FieldContext {
@@ -1405,6 +1563,8 @@ impl GeometryNodeGraph {
                         seed: 0,
                         id: i as i64,
                         island_id: islands[i] as i64,
+                        neighbor_count: neighbors.vert_counts[i] as f64,
+                        is_boundary: neighbors.vert_boundary[i],
                     ..Default::default() };
                     let selected = selection_field
                         .as_ref()
@@ -1485,6 +1645,7 @@ impl GeometryNodeGraph {
                     AttributeDomain::Point => {
                         let normals = vertex_normals(&mesh);
                         let islands = compute_island_ids(&mesh);
+                let neighbors = compute_neighbor_info(&mesh);
                         mesh.verts
                             .iter()
                             .enumerate()
@@ -1497,6 +1658,8 @@ impl GeometryNodeGraph {
                                     seed: 0,
                                     id: i as i64,
                                     island_id: islands[i] as i64,
+                        neighbor_count: neighbors.vert_counts[i] as f64,
+                        is_boundary: neighbors.vert_boundary[i],
                                 ..Default::default() })
                             })
                             .collect()
@@ -1781,6 +1944,7 @@ impl GeometryNodeGraph {
                 };
                 let normals = vertex_normals(&mesh);
                 let islands = compute_island_ids(&mesh);
+                let neighbors = compute_neighbor_info(&mesh);
                 let values: Vec<f64> = mesh
                     .verts
                     .iter()
@@ -1794,6 +1958,8 @@ impl GeometryNodeGraph {
                             seed: 0,
                             id: i as i64,
                             island_id: islands[i] as i64,
+                        neighbor_count: neighbors.vert_counts[i] as f64,
+                        is_boundary: neighbors.vert_boundary[i],
                         ..Default::default() })
                     })
                     .collect();
@@ -1862,6 +2028,7 @@ impl GeometryNodeGraph {
                 let mesh = Self::coerce_to_mesh(self.eval_node(input, external, visiting, cache)?)?;
                 let normals = vertex_normals(&mesh);
                 let islands = compute_island_ids(&mesh);
+                let neighbors = compute_neighbor_info(&mesh);
                 let mut remap: BTreeMap<usize, usize> = BTreeMap::new();
                 let mut verts: Vec<Vec3> = Vec::new();
                 for (i, pos) in mesh.verts.iter().enumerate() {
@@ -1873,6 +2040,8 @@ impl GeometryNodeGraph {
                         seed: 0,
                         id: i as i64,
                         island_id: islands[i] as i64,
+                        neighbor_count: neighbors.vert_counts[i] as f64,
+                        is_boundary: neighbors.vert_boundary[i],
                     ..Default::default() };
                     let selected = selection_field.eval(&ctx) > 0.5;
                     if selected == *invert {
@@ -2208,6 +2377,39 @@ impl GeometryNodeGraph {
                 })?;
                 attributes.set(&mesh, 0, copied)?;
                 GeoValue::Attributed { mesh, attributes }
+            }
+            GeoNodeKind::FieldAverage { input, field } => {
+                GeoValue::Float(reduce_field_over_mesh(
+                    self,
+                    input,
+                    field,
+                    external,
+                    visiting,
+                    cache,
+                    FieldReduction::Average,
+                )?)
+            }
+            GeoNodeKind::FieldMin { input, field } => {
+                GeoValue::Float(reduce_field_over_mesh(
+                    self,
+                    input,
+                    field,
+                    external,
+                    visiting,
+                    cache,
+                    FieldReduction::Min,
+                )?)
+            }
+            GeoNodeKind::FieldMax { input, field } => {
+                GeoValue::Float(reduce_field_over_mesh(
+                    self,
+                    input,
+                    field,
+                    external,
+                    visiting,
+                    cache,
+                    FieldReduction::Max,
+                )?)
             }
             GeoNodeKind::CurvePrimitiveQuadraticBezier {
                 start,
@@ -3047,5 +3249,48 @@ mod tests {
             output_node: "pvol".into(),
         };
         assert!(pvol_graph.evaluate_mesh(&BTreeMap::new()).is_err());
+    }
+
+    #[test]
+    fn field_reduction_nodes_average_min_max_and_topology_fields() {
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert("cube".into(), GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 });
+        nodes.insert(
+            "avg".into(),
+            GeoNodeKind::FieldAverage {
+                input: "cube".into(),
+                field: Box::new(FieldExpr::PosX),
+            },
+        );
+        nodes.insert(
+            "maxx".into(),
+            GeoNodeKind::FieldMax {
+                input: "cube".into(),
+                field: Box::new(FieldExpr::PosX),
+            },
+        );
+        nodes.insert(
+            "minnc".into(),
+            GeoNodeKind::FieldMin {
+                input: "cube".into(),
+                field: Box::new(FieldExpr::NeighborCount),
+            },
+        );
+        let graph = GeometryNodeGraph {
+            nodes,
+            output_node: "avg".into(),
+        };
+        let eval_float = |id: &str| -> f64 {
+            let val = graph
+                .eval_node(id, &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+                .unwrap();
+            match val {
+                GeoValue::Float(v) => v,
+                _ => panic!("expected Float for {id}"),
+            }
+        };
+        assert!(eval_float("avg").abs() < 1e-9, "symmetric box PosX average is 0");
+        assert!((eval_float("maxx") - 1.0).abs() < 1e-9);
+        assert!((eval_float("minnc") - 3.0).abs() < 1e-9, "shared box corners have degree 3");
     }
 }

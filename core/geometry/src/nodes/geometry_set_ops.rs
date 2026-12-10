@@ -11,8 +11,8 @@ use crate::core::model::geometry_set::GeometrySet;
 use crate::core::model::pointcloud::PointCloud;
 
 use super::{
-    compute_island_ids, distribute_points_on_mesh, face_centroid_normal, vertex_normals, FieldContext,
-    FieldExpr,
+    compute_island_ids, compute_neighbor_info, distribute_points_on_mesh, face_centroid_normal,
+    vertex_normals, FieldContext, FieldExpr,
 };
 
 fn parse_domain(text: &str) -> Result<AttributeDomain, String> {
@@ -85,6 +85,7 @@ pub fn evaluate_on_domain(
             let mesh = set.mesh.as_ref().ok_or("[CHECK] Geometry set has no mesh component")?;
             let normals = vertex_normals(mesh);
             let islands = compute_island_ids(mesh);
+            let neighbors = compute_neighbor_info(mesh);
             Ok(mesh
                 .verts
                 .iter()
@@ -98,12 +99,15 @@ pub fn evaluate_on_domain(
                         seed,
                         id: i as i64,
                         island_id: islands[i] as i64,
+                        neighbor_count: neighbors.vert_counts[i] as f64,
+                        is_boundary: neighbors.vert_boundary[i],
                     ..Default::default() })
                 })
                 .collect())
         }
         ("mesh", AttributeDomain::Face) => {
             let mesh = set.mesh.as_ref().ok_or("[CHECK] Geometry set has no mesh component")?;
+            let neighbors = compute_neighbor_info(mesh);
             Ok((0..mesh.faces.len())
                 .map(|fi| {
                     let (centroid, normal) = face_centroid_normal(mesh, fi);
@@ -117,6 +121,8 @@ pub fn evaluate_on_domain(
                         face_area: face_area_of(mesh, fi),
                         is_planar: face_is_planar(mesh, fi, centroid, normal),
                         material_index: mesh.faces[fi].mat_id as i64,
+                        neighbor_count: neighbors.face_counts[fi] as f64,
+                        is_boundary: neighbors.face_boundary[fi],
                         id: fi as i64,
                         uv: [uv0[0] as f64, uv0[1] as f64],
                     ..Default::default() })
@@ -128,6 +134,7 @@ pub fn evaluate_on_domain(
             let normals = vertex_normals(mesh);
             let edges = crate::core::attributes::mesh_edge_list(mesh);
             let dihedrals = edge_dihedrals_deg(mesh, &edges);
+            let neighbors = compute_neighbor_info(mesh);
             Ok(edges
                 .iter()
                 .enumerate()
@@ -139,6 +146,8 @@ pub fn evaluate_on_domain(
                         normal: (normals[a] + normals[b]) * 0.5,
                         seed,
                         edge_angle_deg: dihedrals[ei],
+                        neighbor_count: neighbors.edge_counts[ei] as f64,
+                        is_boundary: neighbors.edge_boundary[ei],
                         id: ei as i64,
                     ..Default::default() })
                 })
@@ -464,6 +473,15 @@ mod tests {
         assert_eq!(ids.len(), set.mesh.as_ref().unwrap().verts.len());
         assert_eq!(ids[0], 0.0);
         assert_eq!(ids[ids.len() - 1], (ids.len() - 1) as f64);
+
+        // Topology fields on the closed box: every vertex touches 2 quad neighbors
+        // within its face group and nothing is boundary; each face has 4 neighbors.
+        let ncounts = evaluate_on_domain(&set, "mesh", AttributeDomain::Point, &FieldExpr::NeighborCount, 0).unwrap();
+        assert!(ncounts.iter().all(|v| *v == 3.0), "point neighbor counts: {ncounts:?}");
+        let pboundary = evaluate_on_domain(&set, "mesh", AttributeDomain::Point, &FieldExpr::IsBoundary, 0).unwrap();
+        assert!(pboundary.iter().all(|v| *v == 0.0), "closed box has no boundary verts");
+        let fcounts = evaluate_on_domain(&set, "mesh", AttributeDomain::Face, &FieldExpr::NeighborCount, 0).unwrap();
+        assert!(fcounts.iter().all(|v| *v == 4.0), "cube face neighbor counts: {fcounts:?}");
     }
 
     #[test]
