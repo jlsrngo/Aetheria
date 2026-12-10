@@ -8,6 +8,10 @@ use render_gpu::camera::Camera3D;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub mod strips;
+
+pub use strips::{ResolvedStrip, Strip, StripBlend, StripKind, StripStack};
+
 /// Transition mode applied when exiting a shot into the next shot.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
