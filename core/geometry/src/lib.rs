@@ -18,7 +18,7 @@ pub mod stroke_fx;
 // Expose core modules and primary types at the crate root so internal `core/*` modules and
 // callers can address `geometry::PolyMesh`, `geometry::Scene`, or `geometry::core::*` cleanly.
 pub use core::{
-    adaptive_face_budget, analytic, boolean, bvh, check_sliceability, compute_volumetric_iou,
+    adaptive_face_budget, analytic, attributes, boolean, bvh, check_sliceability, compute_volumetric_iou,
     curves, deform, dyntopo, export, export_opts, fair_mesh_cotangent, features, import, instancing,
     invariants, lattice, math, mesh, mesh_deterministic_hash, metaball, ops, pointcloud, points_inside_winding, primitives,
     quality, remesh, render, repair, repair_topology, scene, sdf, text_object,
