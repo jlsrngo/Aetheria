@@ -75,6 +75,9 @@ pub use core::particles::{
     ParticleRenderInstance, GRAVITY_Y, MAX_PARTICLES_3D,
 };
 pub use core::physics::{ClothSim, ContactEvent};
+pub use core::sim::pointcache::{
+    frame_from_cloth, frame_from_particles, PointCache, PointCacheFrame,
+};
 pub use core::registry::{
     ChannelDomainMeta, ChannelEvaluatorFn, ChannelMeta, ChannelRegistry, ChannelValueType,
     CustomBoneBinding,
