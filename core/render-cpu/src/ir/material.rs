@@ -19,6 +19,7 @@ pub const LOBE_DOUBLE_SIDED: u32 = 1 << 12;
 pub const LOBE_GLOSSY_TINT: u32 = 1 << 13;
 pub const LOBE_ASHIKHMIN_VELVET: u32 = 1 << 14;
 pub const LOBE_MIXED_GLOSSY: u32 = 1 << 15;
+pub const LOBE_HAIR: u32 = 1 << 16;
 
 /// Exact 160-byte (10 × vec4) `#[repr(C)]` OpenPBR v1.1.2 GPU/CPU-shared material parameters.
 /// Matches ASWF OpenPBR Surface v1.1.2, Blender 4.x/5.x Principled BSDF v2, and glTF 2.0 KHR.
@@ -141,7 +142,7 @@ pub const PATH_SPECTRAL_BANDS: [(f32, Vec3); 12] = [
 
 impl OpenPbrParams {
     pub fn recompute_flags(&mut self) {
-        let mut f = self.flags & (LOBE_THIN_WALLED | LOBE_UNLIT | LOBE_ALPHA_MASK | LOBE_ALPHA_BLEND | LOBE_DOUBLE_SIDED | LOBE_GLOSSY_TINT | LOBE_ASHIKHMIN_VELVET | LOBE_MIXED_GLOSSY);
+        let mut f = self.flags & (LOBE_THIN_WALLED | LOBE_UNLIT | LOBE_ALPHA_MASK | LOBE_ALPHA_BLEND | LOBE_DOUBLE_SIDED | LOBE_GLOSSY_TINT | LOBE_ASHIKHMIN_VELVET | LOBE_MIXED_GLOSSY | LOBE_HAIR);
         if self.base_metalness > 1e-4 { f |= LOBE_METAL; }
         if self.transmission_weight > 1e-4 || self.diffuse_transmission_weight > 1e-4 { f |= LOBE_TRANSMISSION; }
         if self.coat_weight > 1e-4 { f |= LOBE_COAT; }
@@ -153,6 +154,28 @@ impl OpenPbrParams {
         }
         if self.specular_anisotropy.abs() > 1e-3 { f |= LOBE_ANISO; }
         self.flags = f;
+    }
+
+    /// Preset helper configuring Principled Hair BSDF (`LOBE_HAIR`) within the 192-byte OpenPBR ABI.
+    /// Encodes longitudinal roughness in `specular_roughness`, azimuthal roughness in `base_diffuse_roughness`,
+    /// cuticle scale tilt (`deg / 90`) in `coat_roughness`, and glint boost in `coat_weight`.
+    pub fn hair(
+        base_color: [f32; 3],
+        longitudinal_roughness: f32,
+        radial_roughness: f32,
+        cuticle_tilt_deg: f32,
+        ior: f32,
+    ) -> Self {
+        let mut p = Self::default();
+        p.base_color = base_color;
+        p.specular_roughness = longitudinal_roughness.clamp(0.05, 0.95);
+        p.base_diffuse_roughness = radial_roughness.clamp(0.05, 0.95);
+        p.coat_roughness = (cuticle_tilt_deg.clamp(-20.0, 20.0) / 90.0).abs().clamp(0.015, 0.35);
+        p.specular_ior = ior.clamp(1.2, 2.0);
+        p.coat_weight = 0.35;
+        p.flags = LOBE_HAIR | LOBE_DOUBLE_SIDED;
+        p.recompute_flags();
+        p
     }
 }
 

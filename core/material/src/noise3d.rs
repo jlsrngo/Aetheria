@@ -113,8 +113,42 @@ pub fn perlin_noise_3d(x: f32, y: f32, z: f32, seed: u32) -> f32 {
     (lerp(y0, y1, uz) * 0.5 + 0.5).clamp(0.0, 1.0)
 }
 
-/// 3D Fractal Brownian Motion over `Value` (`kind = 0`), `Perlin` (`kind = 1`), or `Ridged` (`kind = 2`).
+/// 3D Fractal Brownian Motion over:
+/// - `0`: Value
+/// - `1`: Perlin
+/// - `2`: Ridged
+/// - `3`: Multifractal (multiplicative Perlin cascade)
+/// - `4`: HeteroTerrain (slope-modulated fractal height)
 pub fn fbm_3d(kind: u8, x: f32, y: f32, z: f32, octaves: u32, seed: u32) -> f32 {
+    if kind == 3 {
+        let mut freq = 1.0f32;
+        let mut amp = 0.75f32;
+        let mut acc = 1.0f32;
+        for o in 0..octaves.clamp(1, 8) {
+            let s = seed.wrapping_add(o * 131);
+            let n = perlin_noise_3d(x * freq, y * freq, z * freq, s) * 2.0 - 1.0;
+            acc *= (1.0 + n * amp).clamp(0.15, 2.0);
+            freq *= 2.1;
+            amp *= 0.5;
+        }
+        return (acc * 0.5).clamp(0.0, 1.0);
+    }
+    if kind == 4 {
+        let mut freq = 1.0f32;
+        let mut amp = 0.5f32;
+        let mut acc = (perlin_noise_3d(x, y, z, seed) + 0.15).clamp(0.0, 1.2);
+        let mut norm = 1.0f32;
+        for o in 1..octaves.clamp(1, 8) {
+            let s = seed.wrapping_add(o * 131);
+            freq *= 2.05;
+            let n = perlin_noise_3d(x * freq, y * freq, z * freq, s);
+            let inc = n * amp * acc.clamp(0.0, 1.0);
+            acc += inc;
+            norm += amp;
+            amp *= 0.5;
+        }
+        return (acc / norm.max(1e-5)).clamp(0.0, 1.0);
+    }
     let mut freq = 1.0f32;
     let mut amp = 0.5f32;
     let mut acc = 0.0f32;
@@ -177,4 +211,79 @@ pub fn worley_3d(x: f32, y: f32, z: f32, jitter: f32, seed: u32) -> (f32, f32, f
     let d1 = f1.sqrt();
     let d2 = f2.sqrt();
     (d1, (d2 - d1).max(0.0), best_id)
+}
+
+/// 3D distorted sine wave / marble band pattern in `[0, 1]`.
+pub fn wave_3d(x: f32, y: f32, z: f32, distortion: f32, octaves: u32, seed: u32) -> f32 {
+    let n = fbm_3d(1, x, y, z, octaves.clamp(1, 6), seed) * 2.0 - 1.0;
+    let phase = (x + y + z) * std::f32::consts::TAU + n * distortion * std::f32::consts::PI;
+    (0.5 + 0.5 * phase.sin()).clamp(0.0, 1.0)
+}
+
+/// Oriented 2D Gabor harmonic noise in `[0, 1]`.
+pub fn gabor_2d(u: f32, v: f32, angle_rad: f32, bandwidth: f32, seed: u32) -> f32 {
+    let (sa, ca) = angle_rad.sin_cos();
+    let ru = u * ca + v * sa;
+    let rv = -u * sa + v * ca;
+    let ix = u.floor() as i32;
+    let iy = v.floor() as i32;
+    let bw = bandwidth.clamp(0.25, 4.0);
+    let mut sum = 0.0f32;
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            let cx = ix + dx;
+            let cy = iy + dy;
+            let jx = cx as f32 + hash3_f32(cx, cy, 1, seed);
+            let jy = cy as f32 + hash3_f32(cx, cy, 2, seed);
+            let du = (u - jx) * ca + (v - jy) * sa;
+            let dv = -(u - jx) * sa + (v - jy) * ca;
+            let env = (-bw * (du * du + dv * dv)).exp();
+            let phase = (ru * 1.0 + du * 4.5 + rv * 0.25) * std::f32::consts::PI;
+            sum += env * phase.cos();
+        }
+    }
+    (0.5 + 0.35 * sum).clamp(0.0, 1.0)
+}
+
+/// Brick masonry height / mortar mask (`0.0` in mortar, `[0.35..1.0]` varied per brick).
+pub fn brick_2d(u: f32, v: f32, mortar_size: f32, seed: u32) -> f32 {
+    let row = v.floor() as i32;
+    let stagger = if (row & 1) != 0 { 0.5 } else { 0.0 };
+    let bu = u + stagger;
+    let col = bu.floor() as i32;
+    let fu = bu - bu.floor();
+    let fv = v - v.floor();
+    let m = mortar_size.clamp(0.01, 0.25);
+    if fu < m * 0.5 || fu > 1.0 - m * 0.5 || fv < m || fv > 1.0 - m * 0.5 {
+        return 0.0;
+    }
+    (0.45 + 0.55 * hash3_f32(col, row, 0, seed)).clamp(0.0, 1.0)
+}
+
+/// Normalized triplanar blend weights `[wx, wy, wz]` summing to `1.0`.
+pub fn triplanar_weights(normal: [f32; 3], sharpness: f32) -> [f32; 3] {
+    let p = sharpness.clamp(1.0, 16.0);
+    let ax = normal[0].abs().powf(p);
+    let ay = normal[1].abs().powf(p);
+    let az = normal[2].abs().powf(p);
+    let sum = ax + ay + az;
+    if sum > 1e-8 {
+        [ax / sum, ay / sum, az / sum]
+    } else {
+        [0.0, 0.0, 1.0]
+    }
+}
+
+/// Samples a scalar `eval(px, py, pz)` cleanly using triplanar weights over YZ, XZ, and XY projections.
+pub fn triplanar_sample_scalar(
+    pos: [f32; 3],
+    normal: [f32; 3],
+    sharpness: f32,
+    mut eval_3d: impl FnMut(f32, f32, f32) -> f32,
+) -> f32 {
+    let [wx, wy, wz] = triplanar_weights(normal, sharpness);
+    let vx = if wx > 1e-4 { eval_3d(pos[1], pos[2], pos[0]) } else { 0.0 };
+    let vy = if wy > 1e-4 { eval_3d(pos[0], pos[2], pos[1]) } else { 0.0 };
+    let vz = if wz > 1e-4 { eval_3d(pos[0], pos[1], pos[2]) } else { 0.0 };
+    wx * vx + wy * vy + wz * vz
 }

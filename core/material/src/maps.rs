@@ -31,6 +31,8 @@ pub enum MeshMapKind {
     Height,
     BentNormal,
     Opacity,
+    SdfShadow,
+    MatCap,
 }
 
 impl MeshMapKind {
@@ -105,6 +107,8 @@ pub struct BakedMeshMaps {
     pub height_map: Option<TextureGray>,
     pub bent_normal: Option<TextureRgba>,
     pub opacity: Option<TextureGray>,
+    pub sdf_shadow: Option<TextureGray>,
+    pub matcap: Option<TextureRgba>,
 }
 
 impl BakedMeshMaps {
@@ -121,6 +125,8 @@ impl BakedMeshMaps {
             MeshMapKind::Height => self.height_map.as_ref().map(TextureGray::to_rgba),
             MeshMapKind::BentNormal => self.bent_normal.clone(),
             MeshMapKind::Opacity => self.opacity.as_ref().map(TextureGray::to_rgba),
+            MeshMapKind::SdfShadow => self.sdf_shadow.as_ref().map(TextureGray::to_rgba),
+            MeshMapKind::MatCap => self.matcap.clone(),
         }
     }
 }
@@ -457,7 +463,9 @@ pub fn bake_mesh_maps(
     let need_bent = settings.is_enabled(MeshMapKind::BentNormal);
     let need_thick = settings.is_enabled(MeshMapKind::Thickness);
     let need_curv = settings.is_enabled(MeshMapKind::Curvature);
-    let need_wn = settings.is_enabled(MeshMapKind::WorldNormal) || need_curv;
+    let need_sdf = settings.is_enabled(MeshMapKind::SdfShadow);
+    let need_matcap = settings.is_enabled(MeshMapKind::MatCap);
+    let need_wn = settings.is_enabled(MeshMapKind::WorldNormal) || need_curv || need_sdf;
     let need_norm = settings.is_enabled(MeshMapKind::Normal);
     let need_pos = settings.is_enabled(MeshMapKind::Position);
     let need_id = settings.is_enabled(MeshMapKind::Id);
@@ -678,6 +686,9 @@ pub fn bake_mesh_maps(
         }
     };
 
+    let sdf_shadow = need_sdf.then(|| {
+        bake_anime_sdf_shadow_map(&gbuf.covered, &wn_f32, res, settings.padding)
+    });
     let normal = settings
         .is_enabled(MeshMapKind::Normal)
         .then(|| finish_rgb(ts_f32, true));
@@ -702,6 +713,9 @@ pub fn bake_mesh_maps(
             .map(|&c| if c { 255 } else { 0 })
             .collect(),
     });
+    let matcap = need_matcap.then(|| {
+        bake_anime_matcap_sphere(res, [0.4, 0.7, 0.55], [0.95, 0.90, 0.88], [0.72, 0.62, 0.68], [1.0, 0.96, 0.90], 24.0)
+    });
 
     Ok(BakedMeshMaps {
         width: res,
@@ -717,5 +731,146 @@ pub fn bake_mesh_maps(
         height_map,
         bent_normal,
         opacity,
+        sdf_shadow,
+        matcap,
     })
+}
+
+/// Computes standard Mari/Blender UDIM tile ID (`1001 + tile_u + tile_v * 10`) for UV coordinate `(u, v)`.
+pub fn udim_tile_for_uv(u: f32, v: f32) -> u32 {
+    let tu = (u.floor() as i32).clamp(0, 9) as u32;
+    let tv = (v.floor() as i32).clamp(0, 99) as u32;
+    1001 + tu + tv * 10
+}
+
+/// Maps world UV `(u, v)` into `(udim_tile_id, [local_u, local_v])` in `[0, 1]^2`.
+pub fn udim_local_uv(u: f32, v: f32) -> (u32, [f32; 2]) {
+    let tile = udim_tile_for_uv(u, v);
+    (tile, [(u - u.floor()).clamp(0.0, 1.0), (v - v.floor()).clamp(0.0, 1.0)])
+}
+
+/// Bakes a Smooth Anime directional SDF shadow threshold map over world normals (`[0..1]` encoded RGB)
+/// across UV coverage (`covered`), storing smooth horizon sweep thresholds in `[0..255]`.
+pub fn bake_anime_sdf_shadow_map(
+    covered: &[bool],
+    world_normals_encoded: &[f32],
+    res: u32,
+    padding: u32,
+) -> TextureGray {
+    let w = res as usize;
+    let h = res as usize;
+    let mut vals = vec![0.5f32; w * h];
+    for (i, &cov) in covered.iter().enumerate() {
+        if !cov || i * 3 + 2 >= world_normals_encoded.len() {
+            continue;
+        }
+        let nx = world_normals_encoded[i * 3] * 2.0 - 1.0;
+        let ny = world_normals_encoded[i * 3 + 1] * 2.0 - 1.0;
+        let nz = world_normals_encoded[i * 3 + 2] * 2.0 - 1.0;
+        let horiz = nx.hypot(nz).max(1e-5);
+        // Signed transition threshold: center/front-lit = ~0.15, side terminator = ~0.5, back = ~0.95
+        let facing = ny.clamp(-1.0f32, 1.0f32);
+        let lat_bias = (nx / horiz).abs() * 0.25f32;
+        let threshold = (0.5f32 - 0.35f32 * facing + lat_bias * 0.35f32).clamp(0.02f32, 0.98f32);
+        vals[i] = threshold;
+    }
+    let dmap = DilationMap::new(covered, res, res, Some(padding.max(2)));
+    dmap.apply(&mut vals, 1);
+    TextureGray {
+        width: res,
+        height: res,
+        pixels: vals.into_iter().map(clamp_u8).collect(),
+    }
+}
+
+/// Bakes a smooth view-space normal MatCap sphere texture (`res x res` RGBA8) for Anime / Stylized lookdev.
+pub fn bake_anime_matcap_sphere(
+    res: u32,
+    key_dir: [f32; 3],
+    lit_color: [f32; 3],
+    shadow_color: [f32; 3],
+    rim_color: [f32; 3],
+    spec_power: f32,
+) -> TextureRgba {
+    let n = res.clamp(32, 1024) as usize;
+    let kl = (key_dir[0] * key_dir[0] + key_dir[1] * key_dir[1] + key_dir[2] * key_dir[2])
+        .sqrt()
+        .max(1e-5);
+    let kd = [key_dir[0] / kl, key_dir[1] / kl, key_dir[2] / kl];
+    let half_v = [kd[0], kd[1], kd[2] + 1.0];
+    let hl = (half_v[0] * half_v[0] + half_v[1] * half_v[1] + half_v[2] * half_v[2])
+        .sqrt()
+        .max(1e-5);
+    let hvec = [half_v[0] / hl, half_v[1] / hl, half_v[2] / hl];
+
+    let mut pixels = vec![255u8; n * n * 4];
+    for y in 0..n {
+        let ny = 1.0 - ((y as f32 + 0.5) / n as f32) * 2.0;
+        for x in 0..n {
+            let nx = ((x as f32 + 0.5) / n as f32) * 2.0 - 1.0;
+            let r2 = nx * nx + ny * ny;
+            let nz = if r2 <= 1.0 { (1.0 - r2).sqrt() } else { 0.0 };
+            let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-5);
+            let (vx, vy, vz) = (nx / len, ny / len, nz / len);
+            let ndotl = (vx * kd[0] + vy * kd[1] + vz * kd[2]).clamp(-1.0, 1.0);
+            // Smooth 2-band anime cel ramp
+            let ramp = ((ndotl - 0.05) / 0.14).clamp(0.0, 1.0);
+            let band = ramp * ramp * (3.0 - 2.0 * ramp);
+            let fresnel = (1.0 - vz.clamp(0.0, 1.0)).powf(3.5) * 0.45;
+            let spec = (vx * hvec[0] + vy * hvec[1] + vz * hvec[2])
+                .max(0.0)
+                .powf(spec_power.max(2.0))
+                * 0.35;
+
+            let idx = (y * n + x) * 4;
+            for c in 0..3 {
+                let base = shadow_color[c] + (lit_color[c] - shadow_color[c]) * band;
+                let out = (base + rim_color[c] * fresnel + spec).clamp(0.0, 1.0);
+                pixels[idx + c] = clamp_u8(out);
+            }
+            pixels[idx + 3] = 255;
+        }
+    }
+    TextureRgba {
+        width: n as u32,
+        height: n as u32,
+        pixels,
+    }
+}
+
+#[cfg(test)]
+mod batch2_material_tests {
+    use super::*;
+    use crate::noise3d::{brick_2d, fbm_3d, gabor_2d, triplanar_sample_scalar, wave_3d};
+
+    #[test]
+    fn procedural_noises_triplanar_udim_and_anime_sdf_matcap_bake_cleanly() {
+        assert!((0.0..=1.0).contains(&fbm_3d(3, 1.2, 2.3, 0.4, 4, 7)));
+        assert!((0.0..=1.0).contains(&fbm_3d(4, 1.2, 2.3, 0.4, 4, 7)));
+        assert!((0.0..=1.0).contains(&wave_3d(0.5, 0.25, 0.1, 2.0, 3, 11)));
+        assert!((0.0..=1.0).contains(&gabor_2d(0.3, 0.7, 0.5, 1.5, 19)));
+        assert_eq!(brick_2d(0.0, 0.0, 0.1, 3), 0.0);
+        assert!(brick_2d(0.5, 0.5, 0.1, 3) > 0.3);
+
+        let tp = triplanar_sample_scalar([0.4, 0.2, 0.8], [0.0, 1.0, 0.0], 4.0, |x, y, z| {
+            fbm_3d(1, x, y, z, 3, 5)
+        });
+        assert!((0.0..=1.0).contains(&tp));
+
+        assert_eq!(udim_tile_for_uv(0.5, 0.5), 1001);
+        assert_eq!(udim_tile_for_uv(2.2, 1.4), 1013);
+        let (tile, loc) = udim_local_uv(2.25, 1.75);
+        assert_eq!(tile, 1013);
+        assert!((loc[0] - 0.25).abs() < 1e-5 && (loc[1] - 0.75).abs() < 1e-5);
+
+        let mc = bake_anime_matcap_sphere(
+            64,
+            [0.3, 0.6, 0.7],
+            [0.95, 0.92, 0.9],
+            [0.65, 0.55, 0.62],
+            [1.0, 0.98, 0.9],
+            20.0,
+        );
+        assert_eq!(mc.pixels.len(), 64 * 64 * 4);
+    }
 }

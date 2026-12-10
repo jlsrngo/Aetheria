@@ -62,10 +62,14 @@ pub use layers::{
     MaskStepDef, SmartMaskDef, SmartMaterialDef, SmartMaterialLayer,
 };
 pub use maps::{
-    bake_mesh_maps, curvature_from_normal, fix_uv_seams_f32, BakeTracer, BakedMeshMaps,
-    CpuBakeTracer, MeshMapKind, MeshMapSettings,
+    bake_anime_matcap_sphere, bake_anime_sdf_shadow_map, bake_mesh_maps, curvature_from_normal,
+    fix_uv_seams_f32, udim_local_uv, udim_tile_for_uv, BakeTracer, BakedMeshMaps, CpuBakeTracer,
+    MeshMapKind, MeshMapSettings,
 };
-pub use noise3d::{fbm_3d, perlin_noise_3d, value_noise_3d, worley_3d};
+pub use noise3d::{
+    brick_2d, fbm_3d, gabor_2d, perlin_noise_3d, triplanar_sample_scalar, triplanar_weights,
+    value_noise_3d, wave_3d, worley_3d,
+};
 pub use paint::{
     commit_paint_onto_maps, rasterize_3d_stamp, rasterize_uv_stamp, BrushStamp, PaintCanvas,
 };

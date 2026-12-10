@@ -1,6 +1,6 @@
 //! Rig Constraints, Parametric Control Drivers, and FABRIK IK Solver (`constraints.rs`).
 
-use crate::core::skeleton::RigSkeleton;
+use crate::core::skeleton::{JointLimits, RigSkeleton};
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -54,6 +54,35 @@ pub enum RigConstraint {
         source: String,
         influence: f32,
     },
+    CopyTransforms {
+        name: String,
+        bone: String,
+        source: String,
+        influence: f32,
+    },
+    LimitRotation {
+        name: String,
+        bone: String,
+        min_deg: Vec3,
+        max_deg: Vec3,
+        influence: f32,
+    },
+    LimitLocation {
+        name: String,
+        bone: String,
+        min_pos: Vec3,
+        max_pos: Vec3,
+        influence: f32,
+    },
+    /// Dynamic parent-space switching (hand holding/releasing prop or world space switch).
+    ChildOf {
+        name: String,
+        bone: String,
+        parent_space: String,
+        rest_offset_pos: Vec3,
+        rest_offset_rot: Quat,
+        influence: f32,
+    },
     Driver {
         bone: String,
         channel: DriverChannel,
@@ -69,7 +98,7 @@ pub fn evaluate_rig_constraints(
     controls: &BTreeMap<String, f32>,
     constraints: &[RigConstraint],
 ) -> Result<(), String> {
-    // 1. Apply parametric control drivers first
+    // 1. Apply parametric control drivers + pre-space Limit constraints on input pose
     for c in constraints {
         if let RigConstraint::Driver {
             bone,
@@ -102,6 +131,7 @@ pub fn evaluate_rig_constraints(
             }
         }
     }
+    apply_limit_constraints(skel, constraints);
 
     // 2. CopyRot & AimAt constraints
     for c in constraints {
@@ -163,7 +193,199 @@ pub fn evaluate_rig_constraints(
         }
     }
 
+    // 4. Anatomical LimitRotation & LimitLocation clamping (post-IK),
+    //    then ChildOf / CopyTransforms attachments follow the final limited/IK skeleton poses!
+    apply_limit_constraints(skel, constraints);
+    apply_space_constraints(skel, constraints)?;
+
     Ok(())
+}
+
+fn apply_limit_constraints(skel: &mut RigSkeleton, constraints: &[RigConstraint]) {
+    for c in constraints {
+        match c {
+            RigConstraint::LimitRotation {
+                bone,
+                min_deg,
+                max_deg,
+                influence,
+                ..
+            } => {
+                let inf = influence.clamp(0.0, 1.0);
+                if inf <= 1e-6 {
+                    continue;
+                }
+                if let Some(b) = skel.bones.get_mut(bone) {
+                    let lim = JointLimits::from_deg(*min_deg, *max_deg);
+                    let clamped = lim.clamp_quat(b.local_rot);
+                    b.local_rot = b.local_rot.slerp(clamped, inf).normalize();
+                }
+            }
+            RigConstraint::LimitLocation {
+                bone,
+                min_pos,
+                max_pos,
+                influence,
+                ..
+            } => {
+                let inf = influence.clamp(0.0, 1.0);
+                if inf <= 1e-6 {
+                    continue;
+                }
+                if let Some(b) = skel.bones.get_mut(bone) {
+                    let clamped = b.local_pos.clamp(*min_pos, *max_pos);
+                    b.local_pos = b.local_pos.lerp(clamped, inf);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn apply_space_constraints(
+    skel: &mut RigSkeleton,
+    constraints: &[RigConstraint],
+) -> Result<(), String> {
+    for c in constraints {
+        match c {
+            RigConstraint::ChildOf {
+                bone,
+                parent_space,
+                rest_offset_pos,
+                rest_offset_rot,
+                influence,
+                ..
+            } => {
+                let inf = influence.clamp(0.0, 1.0);
+                if inf <= 1e-6 {
+                    continue;
+                }
+                let poses = skel.evaluate_world_poses()?;
+                if let (Some(space_pose), Some(bone_ref)) =
+                    (poses.get(parent_space), skel.bones.get(bone).cloned())
+                {
+                    let target_wh =
+                        space_pose.world_head + space_pose.world_rot * *rest_offset_pos;
+                    let target_wr =
+                        (space_pose.world_rot * rest_offset_rot.normalize()).normalize();
+                    let (parent_wh, parent_wr, rest_off) = bone_ref
+                        .parent
+                        .as_ref()
+                        .and_then(|pid| {
+                            poses.get(pid).and_then(|pw| {
+                                skel.bones.get(pid).map(|pb| {
+                                    (pw.world_head, pw.world_rot, bone_ref.head - pb.head)
+                                })
+                            })
+                        })
+                        .unwrap_or((Vec3::ZERO, Quat::IDENTITY, bone_ref.head));
+                    let desired_local_pos =
+                        parent_wr.inverse() * (target_wh - parent_wh) - rest_off;
+                    let desired_local_rot = (parent_wr.inverse() * target_wr).normalize();
+                    if let Some(bm) = skel.bones.get_mut(bone) {
+                        bm.local_pos = bm.local_pos.lerp(desired_local_pos, inf);
+                        bm.local_rot = bm.local_rot.slerp(desired_local_rot, inf);
+                    }
+                }
+            }
+            RigConstraint::CopyTransforms {
+                bone,
+                source,
+                influence,
+                ..
+            } => {
+                let inf = influence.clamp(0.0, 1.0);
+                if inf <= 1e-6 {
+                    continue;
+                }
+                let poses = skel.evaluate_world_poses()?;
+                if let (Some(src_pose), Some(bone_ref)) =
+                    (poses.get(source), skel.bones.get(bone).cloned())
+                {
+                    let (parent_wh, parent_wr, rest_off) = bone_ref
+                        .parent
+                        .as_ref()
+                        .and_then(|pid| {
+                            poses.get(pid).and_then(|pw| {
+                                skel.bones.get(pid).map(|pb| {
+                                    (pw.world_head, pw.world_rot, bone_ref.head - pb.head)
+                                })
+                            })
+                        })
+                        .unwrap_or((Vec3::ZERO, Quat::IDENTITY, bone_ref.head));
+                    let desired_local_pos =
+                        parent_wr.inverse() * (src_pose.world_head - parent_wh) - rest_off;
+                    let desired_local_rot = (parent_wr.inverse() * src_pose.world_rot).normalize();
+                    if let Some(bm) = skel.bones.get_mut(bone) {
+                        bm.local_pos = bm.local_pos.lerp(desired_local_pos, inf);
+                        bm.local_rot = bm.local_rot.slerp(desired_local_rot, inf);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Seamless IK->FK Visual Keying Snap: evaluates the active constraint stack non-destructively
+/// and bakes the solved bone local transforms directly back into `skel` (zero visual pop when disabling IK).
+pub fn snap_fk_to_ik(skel: &mut RigSkeleton, constraints: &[RigConstraint]) -> Result<Vec<String>, String> {
+    let mut solved = skel.clone();
+    evaluate_rig_constraints(&mut solved, &BTreeMap::new(), constraints)?;
+    let mut snapped = Vec::new();
+    for (id, solved_bone) in &solved.bones {
+        if let Some(dst) = skel.bones.get_mut(id) {
+            if (dst.local_rot.dot(solved_bone.local_rot).abs() < 0.99999)
+                || dst.local_pos.distance(solved_bone.local_pos) > 1e-5
+            {
+                dst.local_pos = solved_bone.local_pos;
+                dst.local_rot = solved_bone.local_rot.normalize();
+                snapped.push(id.clone());
+            }
+        }
+    }
+    Ok(snapped)
+}
+
+/// Seamless FK->IK Target Snap: samples the live FK world position of `tip_bone` and an optional
+/// mid-chain pole hint (elbow/knee bend plane) so enabling IK preserves the exact current pose.
+pub fn snap_ik_target_from_fk(
+    skel: &RigSkeleton,
+    tip_bone: &str,
+    chain_len: usize,
+) -> Result<(Vec3, Option<Vec3>), String> {
+    let poses = skel.evaluate_world_poses()?;
+    let tip_pose = poses
+        .get(tip_bone)
+        .ok_or_else(|| format!("snap_ik_target_from_fk: bone '{tip_bone}' not found"))?;
+    let target = tip_pose.world_tail;
+
+    let mut chain = Vec::with_capacity(chain_len.max(1));
+    let mut cur = Some(tip_bone.to_string());
+    for _ in 0..chain_len.max(1) {
+        let Some(id) = cur else { break };
+        chain.push(id.clone());
+        cur = skel.bones.get(&id).and_then(|b| b.parent.clone());
+    }
+    chain.reverse();
+
+    let pole = if chain.len() >= 2 {
+        let p_root = poses[&chain[0]].world_head;
+        let p_mid = poses[&chain[1]].world_head;
+        let axis = (target - p_root).normalize_or_zero();
+        let to_mid = p_mid - p_root;
+        let ortho = to_mid - axis * to_mid.dot(axis);
+        if ortho.length_squared() > 1e-6 {
+            Some(p_mid + ortho.normalize() * 0.35)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    Ok((target, pole))
 }
 
 fn solve_fabrik_on_skeleton(

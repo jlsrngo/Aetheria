@@ -2421,3 +2421,57 @@ fn refine_sheet_grid(
 
     (out, warning)
 }
+
+/// Builds a parametric garment cloth panel in XZ (`width x height`) with directional vertical pleats
+/// (`pleat_count`, `pleat_depth`), subtle raised stitched seam/hem border (`hem_width`), and clean shell thickness.
+pub fn make_garment_panel(
+    width: f64,
+    height: f64,
+    thickness: f64,
+    hem_width: f64,
+    pleat_count: usize,
+    pleat_depth: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !width.is_finite() || !height.is_finite() || width <= 1e-4 || height <= 1e-4 {
+        return Err("garment panel width and height must be positive".into());
+    }
+    let cols = (pleat_count.max(1) * 4 + 8).clamp(12, 48);
+    let rows = 12usize;
+    let hem_frac = (hem_width / width.min(height)).clamp(0.0, 0.3);
+    let p_depth = pleat_depth.clamp(-0.25, 0.25);
+    let thick = thickness.abs().clamp(0.001, 0.05);
+
+    let mut grid = Vec::with_capacity(rows);
+    for r in 0..rows {
+        let v = (r as f64) / ((rows - 1) as f64);
+        let z = (v - 0.5) * height;
+        let hem_v = if v < hem_frac || v > 1.0 - hem_frac {
+            thick * 0.45
+        } else {
+            0.0
+        };
+        let mut row = Vec::with_capacity(cols);
+        for c in 0..cols {
+            let u = (c as f64) / ((cols - 1) as f64);
+            let x = (u - 0.5) * width;
+            let pleat = if pleat_count > 0 {
+                // Pleats flare gently toward the bottom hem (`1.0 - v`)
+                let env = (1.0 - v).powf(0.8);
+                (u * (pleat_count as f64) * 2.0 * PI).sin() * p_depth * env
+            } else {
+                0.0
+            };
+            let hem_u = if u < hem_frac || u > 1.0 - hem_frac {
+                thick * 0.45
+            } else {
+                0.0
+            };
+            row.push(Vec3::new(x, pleat + hem_u.max(hem_v), z));
+        }
+        grid.push(row);
+    }
+
+    let shell = make_sheet(&grid, thick, false, op_id)?;
+    Ok(shell)
+}

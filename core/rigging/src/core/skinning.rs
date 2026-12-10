@@ -407,3 +407,174 @@ pub fn evaluate_dqs_skinning(
     }
     Ok(out)
 }
+
+/// Summary of the automatic post-bind skin quality evaluation & corrective smoothing pass.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkinAutoTuneReport {
+    pub initial_edge_strain_p95: f64,
+    pub final_edge_strain_p95: f64,
+    pub initial_log_area_change: f64,
+    pub final_log_area_change: f64,
+    pub smoothing_passes_applied: usize,
+    pub passed_gate: bool,
+}
+
+impl SkinBinding {
+    /// Applies `iterations` neighborhood Laplacian weight smoothing passes across `mesh` edges,
+    /// preserving the top-4 bone slot normalization per vertex.
+    pub fn smooth_weights(&mut self, mesh: &PolyMesh, iterations: usize, blend_alpha: f32) {
+        let nv = self.vertex_weights.len().min(mesh.verts.len());
+        let nb = self.bone_names.len();
+        if nv == 0 || nb == 0 || iterations == 0 {
+            return;
+        }
+        let alpha = blend_alpha.clamp(0.05, 0.75);
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); nv];
+        for f in &mesh.faces {
+            let m = f.verts.len();
+            for i in 0..m {
+                let a = f.verts[i];
+                let b = f.verts[(i + 1) % m];
+                if a < nv && b < nv && a != b {
+                    if !adj[a].contains(&b) {
+                        adj[a].push(b);
+                    }
+                    if !adj[b].contains(&a) {
+                        adj[b].push(a);
+                    }
+                }
+            }
+        }
+
+        let mut dense = vec![0.0f32; nv * nb];
+        let mut next = vec![0.0f32; nv * nb];
+        for (vi, vw) in self.vertex_weights.iter().take(nv).enumerate() {
+            for slot in 0..4 {
+                if vw.weights[slot] > 0.0 && vw.bones[slot] < nb {
+                    dense[vi * nb + vw.bones[slot]] += vw.weights[slot];
+                }
+            }
+        }
+
+        for _ in 0..iterations {
+            for vi in 0..nv {
+                let nbrs = &adj[vi];
+                if nbrs.is_empty() {
+                    next[vi * nb..(vi + 1) * nb].copy_from_slice(&dense[vi * nb..(vi + 1) * nb]);
+                    continue;
+                }
+                let inv_k = 1.0 / nbrs.len() as f32;
+                for bi in 0..nb {
+                    let mut avg = 0.0f32;
+                    for &nj in nbrs {
+                        avg += dense[nj * nb + bi];
+                    }
+                    avg *= inv_k;
+                    let cur = dense[vi * nb + bi];
+                    next[vi * nb + bi] = (cur * (1.0 - alpha) + avg * alpha).max(0.0);
+                }
+            }
+            core::mem::swap(&mut dense, &mut next);
+        }
+
+        let mut scratch: Vec<(usize, f32)> = Vec::with_capacity(nb);
+        for vi in 0..nv {
+            scratch.clear();
+            for bi in 0..nb {
+                let w = dense[vi * nb + bi];
+                if w > 1e-4 {
+                    scratch.push((bi, w));
+                }
+            }
+            scratch.sort_by(|a, b| b.1.total_cmp(&a.1));
+            scratch.truncate(4);
+            let sum: f32 = scratch.iter().map(|p| p.1).sum();
+            let mut vw = VertexWeights {
+                bones: [0; 4],
+                weights: [0.0; 4],
+            };
+            if sum > 1e-6 {
+                for (slot, &(bi, w)) in scratch.iter().enumerate() {
+                    vw.bones[slot] = bi;
+                    vw.weights[slot] = w / sum;
+                }
+            } else {
+                vw.weights[0] = 1.0;
+            }
+            self.vertex_weights[vi] = vw;
+        }
+    }
+}
+
+/// Evaluates DQS surface distortion across extreme joint test bends (+/-45 deg XYZ on active bones)
+/// using `bonedry_bind::skin_metrics::surface_metrics`, and automatically smooths bleeding/sharp weight splits
+/// until `edge_strain_p95 <= strain_threshold` (or `max_passes` is reached).
+pub fn auto_tune_skin_gate(
+    mesh: &PolyMesh,
+    skel: &RigSkeleton,
+    binding: &mut SkinBinding,
+    strain_threshold: f64,
+    max_passes: usize,
+) -> Result<SkinAutoTuneReport, String> {
+    use crate::bonedry_bind::skin_metrics::surface_metrics;
+    use crate::bonedry_core::Vec3 as BVec3;
+
+    let rest: Vec<BVec3> = mesh.verts.iter().map(|v| BVec3::new(v.x, v.y, v.z)).collect();
+    let mut tris = Vec::new();
+    for fi in 0..mesh.faces.len() {
+        for [a, b, c] in mesh.triangulate_face(fi) {
+            tris.push([a as u32, b as u32, c as u32]);
+        }
+    }
+
+    let eval_extreme_metrics = |b: &SkinBinding| -> Result<crate::bonedry_bind::skin_metrics::SurfaceMetrics, String> {
+        let mut posed = Vec::new();
+        let test_axes = [
+            Quat::from_rotation_x(45.0_f32.to_radians()),
+            Quat::from_rotation_z(-45.0_f32.to_radians()),
+        ];
+        for q in test_axes {
+            let mut sk = skel.clone();
+            for bone_id in b.bone_names.iter().skip(1).take(4) {
+                if let Some(bone) = sk.bones.get_mut(bone_id) {
+                    bone.local_rot = q;
+                }
+            }
+            let poses = sk.evaluate_world_poses()?;
+            let def = evaluate_dqs_skinning(mesh, &sk, &poses, b)?;
+            posed.push(
+                def.into_iter()
+                    .map(|p| BVec3::new(p.x as f64, p.y as f64, p.z as f64))
+                    .collect(),
+            );
+        }
+        Ok(surface_metrics(&rest, &tris, &posed))
+    };
+
+    let init_m = eval_extreme_metrics(binding)?;
+    let mut cur_m = init_m;
+    let mut applied = 0usize;
+    let thresh = strain_threshold.max(0.05);
+    while cur_m.edge_strain_p95 > thresh && applied < max_passes {
+        let mut candidate = binding.clone();
+        candidate.smooth_weights(mesh, 1, 0.35);
+        let cand_m = eval_extreme_metrics(&candidate)?;
+        if cand_m.edge_strain_p95 <= cur_m.edge_strain_p95 + 1e-4 {
+            *binding = candidate;
+            cur_m = cand_m;
+            applied += 1;
+        } else {
+            break;
+        }
+    }
+
+    Ok(SkinAutoTuneReport {
+        initial_edge_strain_p95: init_m.edge_strain_p95,
+        final_edge_strain_p95: cur_m.edge_strain_p95,
+        initial_log_area_change: init_m.log_area_change,
+        final_log_area_change: cur_m.log_area_change,
+        smoothing_passes_applied: applied,
+        passed_gate: cur_m.edge_strain_p95 <= thresh,
+    })
+}

@@ -876,6 +876,51 @@ def remap_word_timings(
     return remapped
 
 
+_CONSONANT_VISEME_MAP = {
+    "m": "M",
+    "b": "M",
+    "p": "M",
+    "f": "F",
+    "v": "F",
+}
+
+
+def words_to_viseme_timeline(word_timings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Converts word timings (`start`, `end`, `word`) into discrete phoneme visemes
+    (`A`, `E`, `I`, `O`, `U`, `M`, `F`, `rest`) synchronized with `rigging::shapekeys`.
+    """
+    cues: List[Dict[str, Any]] = []
+    for item in word_timings:
+        word = str(item.get("word") or item.get("text") or "").strip().lower()
+        t0 = float(item.get("start", 0.0))
+        t1 = max(t0 + 0.04, float(item.get("end", t0 + float(item.get("duration", 0.12)))))
+        if not word:
+            cues.append({"time_s": round(t0, 3), "duration_s": round(t1 - t0, 3), "viseme": "rest", "intensity": 0.0})
+            continue
+        visemes: List[str] = []
+        for ch in word:
+            if ch in ("a", "e", "i", "o", "u"):
+                v = ch.upper()
+            elif ch in _CONSONANT_VISEME_MAP:
+                v = _CONSONANT_VISEME_MAP[ch]
+            else:
+                continue
+            if not visemes or visemes[-1] != v:
+                visemes.append(v)
+        if not visemes:
+            visemes = ["A"]
+        seg_dur = (t1 - t0) / len(visemes)
+        for idx, v in enumerate(visemes):
+            cues.append({
+                "time_s": round(t0 + idx * seg_dur, 3),
+                "duration_s": round(max(0.03, seg_dur), 3),
+                "viseme": v,
+                "intensity": 0.9 if v in ("A", "O", "E") else 0.72,
+            })
+    return cues
+
+
 def sanitize_voice_audio(audio_data: np.ndarray, sample_rate: int) -> np.ndarray:
     """
     Sanitizes voiceover audio by trimming any leading click/transient artifacts,

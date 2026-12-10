@@ -6,8 +6,9 @@
 //! - Evaluates deterministically over a base rest mesh without losing topological lineage
 //!   or mutating the original base mesh.
 
-use crate::core::deform::{deform_simple, solidify_mesh};
-use crate::core::ops::{bevel_edges, mirror_mesh, subsurf_catmull_clark_creased};
+use crate::core::deform::{deform_curve, deform_lattice, deform_simple, solidify_mesh, symmetrize_mesh};
+use crate::core::math::Vec3;
+use crate::core::ops::{array_linear, bevel_edges, mirror_mesh, subsurf_catmull_clark_creased};
 use crate::core::repair::repair_topology;
 use crate::core::selector::EdgeSelector;
 use crate::core::PolyMesh;
@@ -76,6 +77,25 @@ pub enum ModifierKind {
     Repair {
         #[serde(default = "default_weld_eps")]
         weld_eps: f64,
+    },
+    Array {
+        count: usize,
+        step: [f64; 3],
+        #[serde(default)]
+        union_all: bool,
+    },
+    Lattice {
+        corners: [[f64; 3]; 8],
+    },
+    Curve {
+        path: Vec<[f64; 3]>,
+        #[serde(default = "default_axis_char")]
+        axis: char,
+    },
+    Symmetrize {
+        axis: MirrorAxis,
+        #[serde(default = "default_enabled")]
+        positive_to_negative: bool,
     },
 }
 
@@ -190,6 +210,34 @@ impl ModifierStack {
                         repair_topology(&cur, *weld_eps, 0.02, true, op_id);
                     repaired
                 }
+                ModifierKind::Array {
+                    count,
+                    step,
+                    union_all,
+                } => array_linear(
+                    &cur,
+                    *count,
+                    Vec3::new(step[0], step[1], step[2]),
+                    *union_all,
+                    op_id,
+                )?,
+                ModifierKind::Lattice { corners } => {
+                    let pts: [Vec3; 8] = std::array::from_fn(|i| {
+                        Vec3::new(corners[i][0], corners[i][1], corners[i][2])
+                    });
+                    deform_lattice(&cur, &pts, op_id)?
+                }
+                ModifierKind::Curve { path, axis } => {
+                    let pts: Vec<Vec3> = path
+                        .iter()
+                        .map(|p| Vec3::new(p[0], p[1], p[2]))
+                        .collect();
+                    deform_curve(&cur, &pts, *axis, op_id)?
+                }
+                ModifierKind::Symmetrize {
+                    axis,
+                    positive_to_negative,
+                } => symmetrize_mesh(&cur, axis.as_char(), *positive_to_negative, op_id)?,
             };
         }
         Ok(cur)
@@ -226,5 +274,56 @@ mod tests {
         let bevel_only = stack.evaluate(&base, 100).expect("bevel only eval");
         assert!(bevel_only.faces.len() < out.faces.len());
         assert!(bevel_only.faces.len() > base.faces.len());
+    }
+
+    #[test]
+    fn array_curve_symmetrize_modifiers_garment_and_new_sculpt_brushes_work() {
+        use crate::core::deform::{deform_sculpt, screw_profile, SculptMode};
+        use crate::core::invariants::MeshInvariants;
+        use crate::core::primitives::make_garment_panel;
+
+        let base = make_box(0.3, 0.3, 0.6, 1);
+        let mut stack = ModifierStack::new();
+        stack.push(
+            "arr",
+            ModifierKind::Array {
+                count: 2,
+                step: [0.5, 0.0, 0.0],
+                union_all: false,
+            },
+        );
+        stack.push(
+            "sym",
+            ModifierKind::Symmetrize {
+                axis: MirrorAxis::X,
+                positive_to_negative: true,
+            },
+        );
+        stack.push(
+            "curve",
+            ModifierKind::Curve {
+                path: vec![[0.0, 0.0, 0.0], [0.0, 0.1, 0.5], [0.2, 0.15, 1.0]],
+                axis: 'z',
+            },
+        );
+        let out = stack.evaluate(&base, 200).expect("extended stack eval");
+        assert!(out.faces.len() >= base.faces.len());
+
+        let clay = deform_sculpt(&base, SculptMode::ClayStrips, Vec3::new(0.0, 0.0, 0.3), 0.35, 0.04, Vec3::ZERO, 0, 10).unwrap();
+        let layer = deform_sculpt(&base, SculptMode::Layer, Vec3::new(0.0, 0.0, 0.3), 0.35, 0.03, Vec3::ZERO, 0, 11).unwrap();
+        let fold = deform_sculpt(&base, SculptMode::ClothFold, Vec3::new(0.0, 0.0, 0.3), 0.35, 0.02, Vec3::Z, 0, 12).unwrap();
+        let scrape = deform_sculpt(&base, SculptMode::MultiplaneScrape, Vec3::new(0.0, 0.0, 0.3), 0.35, 0.5, Vec3::X, 0, 13).unwrap();
+        assert_eq!(clay.verts.len(), base.verts.len());
+        assert_eq!(layer.verts.len(), base.verts.len());
+        assert_eq!(fold.verts.len(), base.verts.len());
+        assert_eq!(scrape.verts.len(), base.verts.len());
+
+        let garment = make_garment_panel(0.8, 0.6, 0.015, 0.04, 4, 0.02, 50).expect("garment panel");
+        let g_inv = MeshInvariants::compute(&garment);
+        assert!(g_inv.watertight && g_inv.non_manifold_edges == 0, "garment panel must be watertight: {:?}", g_inv);
+
+        let helix = screw_profile(&[(0.2, 0.0), (0.3, 0.0), (0.3, 0.08), (0.2, 0.08)], 16, 1.0, 0.3, 60).expect("screw profile");
+        let h_inv = MeshInvariants::compute(&helix);
+        assert!(h_inv.faces > 20 && h_inv.verts > 20);
     }
 }

@@ -1177,6 +1177,10 @@ pub enum SculptMode {
     Flatten,
     Crease,
     Smooth,
+    ClayStrips,
+    Layer,
+    ClothFold,
+    MultiplaneScrape,
 }
 
 fn compute_area_weighted_vertex_normals(mesh: &PolyMesh) -> Vec<Vec3> {
@@ -1309,7 +1313,196 @@ pub fn deform_sculpt(
                 }
             }
         }
+        SculptMode::ClayStrips => {
+            // Compute weighted brush plane normal + fill shallow plateau with squared falloff
+            let mut sum_n = Vec3::ZERO;
+            for (i, v) in out.verts.iter().enumerate() {
+                let d = (*v - center).len();
+                if d < radius {
+                    sum_n = sum_n + normals[i] * wendland_c2_falloff(d, radius);
+                }
+            }
+            let plane_n = if sum_n.len_sq() > 1e-12 {
+                sum_n.normalized()
+            } else {
+                Vec3::Z
+            };
+            let target_h = strength;
+            for v in &mut out.verts {
+                let d = (*v - center).len();
+                if d < radius {
+                    let w = wendland_c2_falloff(d, radius);
+                    let cur_h = (*v - center).dot(plane_n);
+                    let delta = (target_h - cur_h) * (0.65 * w);
+                    *v = *v + plane_n * delta;
+                }
+            }
+        }
+        SculptMode::Layer => {
+            // Clamped height-step plateau relative to rest normal
+            let max_h = strength;
+            for (i, v) in out.verts.iter_mut().enumerate() {
+                let d = (*v - center).len();
+                if d < radius {
+                    let w = wendland_c2_falloff(d, radius);
+                    let disp = (strength * w).clamp(-max_h.abs(), max_h.abs());
+                    *v = *v + normals[i] * disp;
+                }
+            }
+        }
+        SculptMode::ClothFold => {
+            // Directional sinusoidal cloth pleats across tangent perpendicular to stroke direction
+            let n_dir = if dir.len_sq() > 1e-12 {
+                dir.normalized()
+            } else {
+                Vec3::Z
+            };
+            let tangent = if n_dir.z.abs() < 0.9 {
+                n_dir.cross(Vec3::Z).normalized()
+            } else {
+                n_dir.cross(Vec3::X).normalized()
+            };
+            let freq = std::f64::consts::TAU * 2.5 / radius;
+            for (i, v) in out.verts.iter_mut().enumerate() {
+                let d = (*v - center).len();
+                if d < radius {
+                    let w = wendland_c2_falloff(d, radius);
+                    let phase = (*v - center).dot(tangent) * freq;
+                    let fold = phase.sin() * strength * w;
+                    *v = *v + normals[i] * fold;
+                }
+            }
+        }
+        SculptMode::MultiplaneScrape => {
+            // Dual-plane bevel/scrape around a ridge angle around stroke direction
+            let mut sum_n = Vec3::ZERO;
+            for (i, v) in out.verts.iter().enumerate() {
+                let d = (*v - center).len();
+                if d < radius {
+                    sum_n = sum_n + normals[i] * wendland_c2_falloff(d, radius);
+                }
+            }
+            let base_n = if sum_n.len_sq() > 1e-12 {
+                sum_n.normalized()
+            } else {
+                Vec3::Z
+            };
+            let axis = if dir.len_sq() > 1e-12 {
+                let proj = dir - base_n * dir.dot(base_n);
+                if proj.len_sq() > 1e-10 {
+                    proj.normalized()
+                } else {
+                    Vec3::X
+                }
+            } else if base_n.z.abs() < 0.9 {
+                base_n.cross(Vec3::Z).normalized()
+            } else {
+                Vec3::X
+            };
+            let side_dir = base_n.cross(axis).normalized();
+            let s = strength.abs().clamp(0.0, 1.0);
+            let tilt = 0.45f64;
+            for v in &mut out.verts {
+                let d = (*v - center).len();
+                if d < radius {
+                    let w = wendland_c2_falloff(d, radius);
+                    let rel = *v - center;
+                    let side = rel.dot(side_dir);
+                    let plane_n = (base_n + side_dir * (tilt * side.signum())).normalized();
+                    let signed = rel.dot(plane_n);
+                    if signed > 0.0 {
+                        *v = *v - plane_n * (signed * s * w);
+                    }
+                }
+            }
+        }
     }
+    out.ensure_outward_winding();
+    Ok(out)
+}
+
+/// Symmetrizes any mesh cleanly across the `X=0`, `Y=0`, or `Z=0` plane by keeping one half
+/// (`positive_to_negative == true` keeps `+axis` and mirrors to `-axis`) and unioning cleanly.
+pub fn symmetrize_mesh(
+    mesh: &PolyMesh,
+    axis: char,
+    positive_to_negative: bool,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    check_axis(axis)?;
+    if mesh.verts.is_empty() || mesh.faces.is_empty() {
+        return Err("symmetrize: empty mesh".into());
+    }
+    let bb = mesh.aabb();
+    let span = bb.size().len().max(1.0) * 4.0;
+    let mut clipper = crate::primitives::make_box(span, span, span, op_id);
+    let half = span * 0.5;
+    let sign = if positive_to_negative { 1.0 } else { -1.0 };
+    let shift = match axis.to_ascii_lowercase() {
+        'x' => Vec3::new(sign * half, 0.0, 0.0),
+        'y' => Vec3::new(0.0, sign * half, 0.0),
+        _ => Vec3::new(0.0, 0.0, sign * half),
+    };
+    clipper.translate(shift);
+    let kept = crate::boolean::boolean_op(
+        mesh,
+        &clipper,
+        crate::boolean::BoolOp::Intersect,
+        Some("sym_half"),
+        op_id,
+    )?;
+    if kept.faces.is_empty() {
+        return Err("symmetrize: selected half-space has empty geometry".into());
+    }
+    crate::ops::mirror_mesh(&kept, axis, true, op_id)
+}
+
+/// Generates a helical / screw surface along `+Z` by revolving `profile_2d` `(radius, z)`
+/// around Z by `turns` revolutions with axial pitch `height`.
+pub fn screw_profile(
+    profile_2d: &[(f64, f64)],
+    steps: usize,
+    turns: f64,
+    height: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if profile_2d.len() < 3 {
+        return Err("screw: profile requires at least 3 points".into());
+    }
+    let st = steps.clamp(8, 256);
+    let tr = turns.clamp(0.1, 12.0);
+    let h = if height.is_finite() { height } else { 0.0 };
+    let n_prof = profile_2d.len();
+    let mut out = PolyMesh::new();
+    let total_angle = std::f64::consts::TAU * tr;
+
+    for s in 0..=st {
+        let u = (s as f64) / (st as f64);
+        let ang = u * total_angle;
+        let (sa, ca) = ang.sin_cos();
+        let z_off = u * h;
+        for &(r, z0) in profile_2d {
+            out.add_vert(Vec3::new(r * ca, r * sa, z0 + z_off));
+        }
+    }
+    for s in 0..st {
+        let base0 = s * n_prof;
+        let base1 = (s + 1) * n_prof;
+        for i in 0..n_prof {
+            let j = (i + 1) % n_prof;
+            out.add_face(
+                smallvec![base0 + i, base0 + j, base1 + j, base1 + i],
+                op_id,
+                None,
+            );
+        }
+    }
+    // Cap start and end cross-sections
+    let start_cap: SmallVec<[usize; 4]> = (0..n_prof).rev().collect();
+    let end_base = st * n_prof;
+    let end_cap: SmallVec<[usize; 4]> = (0..n_prof).map(|i| end_base + i).collect();
+    out.add_face(start_cap, op_id, None);
+    out.add_face(end_cap, op_id, None);
     out.ensure_outward_winding();
     Ok(out)
 }

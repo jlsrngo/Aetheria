@@ -9,6 +9,31 @@ use glam::Quat;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Standard ARKit/FACS facial blendshape names recognized by `ShapeKeyBank`.
+pub const ARKIT_STANDARD_KEYS: &[&str] = &[
+    "blink_l",
+    "blink_r",
+    "brow_up",
+    "brow_down",
+    "jaw_open",
+    "mouth_wide",
+    "smile",
+    "frown",
+    "cheek_puff",
+];
+
+/// Standard discrete phoneme viseme keys mapped from `core/audio` word/phoneme timings.
+pub const VISEME_PHONEME_KEYS: &[&str] = &[
+    "viseme_rest",
+    "viseme_A",
+    "viseme_E",
+    "viseme_I",
+    "viseme_O",
+    "viseme_U",
+    "viseme_M",
+    "viseme_F",
+];
+
 /// Sparse per-vertex offset entry for one blendshape target.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,6 +58,9 @@ pub struct ShapeKeyTarget {
 pub struct PoseCorrectiveDriver {
     pub shape_key: String,
     pub bone_name: String,
+    /// Optional second bone whose deflection combines with `bone_name` (multi-joint corrective).
+    #[serde(default)]
+    pub secondary_bone_name: Option<String>,
     pub start_angle_deg: f32,
     pub full_angle_deg: f32,
 }
@@ -79,12 +107,62 @@ impl ShapeKeyBank {
                 continue;
             };
             let (_, angle_rad) = q.normalize().to_axis_angle();
-            let angle_deg = angle_rad.to_degrees().abs();
+            let mut angle_deg = angle_rad.to_degrees().abs();
+            if let Some(ref sec_bone) = drv.secondary_bone_name {
+                if let Some(&q2) = bone_rots.get(sec_bone) {
+                    let (_, ang2) = q2.normalize().to_axis_angle();
+                    angle_deg = 0.5 * (angle_deg + ang2.to_degrees().abs());
+                }
+            }
             let span = (drv.full_angle_deg - drv.start_angle_deg).abs().max(1e-3);
             let w = ((angle_deg - drv.start_angle_deg) / span).clamp(0.0, 1.0);
             if let Some(target) = self.targets.get_mut(&drv.shape_key) {
                 target.weight = w;
             }
+        }
+    }
+
+    /// Drives discrete phoneme visemes (`A|E|I|O|U|M|F|rest`) + blink & brow expression channels,
+    /// falling back smoothly onto procedural `jaw_open` / `mouth_wide` when dedicated `viseme_*` shapes are absent.
+    pub fn apply_viseme_weights(&mut self, active_viseme: &str, intensity: f32, blink: f32, brow: f32) {
+        let lvl = intensity.clamp(0.0, 1.0);
+        let norm = active_viseme.trim().to_ascii_uppercase();
+        let target_key = match norm.as_str() {
+            "A" => "viseme_A",
+            "E" => "viseme_E",
+            "I" => "viseme_I",
+            "O" => "viseme_O",
+            "U" => "viseme_U",
+            "M" | "B" | "P" => "viseme_M",
+            "F" | "V" => "viseme_F",
+            _ => "viseme_rest",
+        };
+        for &vk in VISEME_PHONEME_KEYS {
+            let w = if vk == target_key { lvl } else { 0.0 };
+            let _ = self.set_weight(vk, w);
+        }
+        // Fallback procedural jaw/mouth aperture mapping per phoneme category
+        let (jaw, wide) = match norm.as_str() {
+            "A" => (0.85 * lvl, 0.45 * lvl),
+            "E" => (0.45 * lvl, 0.80 * lvl),
+            "I" => (0.25 * lvl, 0.90 * lvl),
+            "O" => (0.70 * lvl, 0.10 * lvl),
+            "U" => (0.45 * lvl, 0.05 * lvl),
+            "M" | "B" | "P" => (0.02 * lvl, 0.10 * lvl),
+            "F" | "V" => (0.15 * lvl, 0.35 * lvl),
+            _ => (0.0, 0.0),
+        };
+        let _ = self.set_weight("jaw_open", jaw);
+        let _ = self.set_weight("mouth_wide", wide);
+        let b_clamp = blink.clamp(0.0, 1.0);
+        let _ = self.set_weight("blink_l", b_clamp);
+        let _ = self.set_weight("blink_r", b_clamp);
+        if brow >= 0.0 {
+            let _ = self.set_weight("brow_up", brow.clamp(0.0, 1.0));
+            let _ = self.set_weight("brow_down", 0.0);
+        } else {
+            let _ = self.set_weight("brow_up", 0.0);
+            let _ = self.set_weight("brow_down", (-brow).clamp(0.0, 1.0));
         }
     }
 
@@ -140,6 +218,7 @@ mod tests {
         bank.pose_drivers.push(PoseCorrectiveDriver {
             shape_key: "elbow_bulge".into(),
             bone_name: "forearm_l".into(),
+            secondary_bone_name: None,
             start_angle_deg: 20.0,
             full_angle_deg: 110.0,
         });

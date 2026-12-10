@@ -202,6 +202,8 @@ pub fn denoise_atrous(buf: &mut RenderBuffers, mode: DenoiseMode) {
                 let np = buf.normal[idx];
                 let zp = buf.depth[idx];
                 let id_p = buf.obj_id[idx];
+                let ap = buf.albedo[idx];
+                let rp = buf.roughness[idx];
 
                 // 3×3 Gaussian pre-filtered variance estimate
                 let mut v_est = 0.0f32;
@@ -247,7 +249,11 @@ pub fn denoise_atrous(buf: &mut RenderBuffers, mode: DenoiseMode) {
                         let dist = ((kx * kx + ky * ky) as f32).sqrt() * step as f32;
                         let w_z = (-(zp - buf.depth[ni]).abs() / (SIGMA_Z * z_grad * dist + 1e-4)).exp();
                         let w_l = (-(lp - cq.luminance()).abs() / sigma_lum).exp();
-                        let w_tot = hx * hy * w_n * w_z * w_l;
+                        // Feature-guided albedo + roughness stopping (preserves painted anime face/eye lines)
+                        let da = ap - buf.albedo[ni];
+                        let w_a = (-da.dot(da) / 0.08).exp();
+                        let w_r = (-(rp - buf.roughness[ni]).abs() / 0.18).exp();
+                        let w_tot = hx * hy * w_n * w_z * w_l * w_a * w_r;
 
                         sum_c += cq * w_tot;
                         sum_v += var_ping[ni] * w_tot * w_tot;

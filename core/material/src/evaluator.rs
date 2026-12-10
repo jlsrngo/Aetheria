@@ -8,7 +8,9 @@ use crate::ir::{
     validate_graph, AttrKind, CellMode, CoordSpace, MaterialGraph, NodeInput, NodeOp, NoiseKind,
     ParamValue, RepeatMode, SdfFrame, SdfShape, ToonOverride,
 };
-use crate::noise3d::{fbm_3d, worley_3d};
+use crate::noise3d::{
+    brick_2d, fbm_3d, gabor_2d, triplanar_sample_scalar, wave_3d, worley_3d,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::{PI, TAU};
 
@@ -312,6 +314,20 @@ fn resolve_coord(
         CoordSpace::Object3d => sample.position_obj,
         CoordSpace::World3d => sample.position_world,
         CoordSpace::Uv => [sample.uv[0], sample.uv[1], 0.0],
+        CoordSpace::Triplanar => {
+            let n = sample.normal;
+            let ax = n[0].abs();
+            let ay = n[1].abs();
+            let az = n[2].abs();
+            let p = sample.position_obj;
+            if ax >= ay && ax >= az {
+                [p[1], p[2], p[0]]
+            } else if ay >= az {
+                [p[0], p[2], p[1]]
+            } else {
+                p
+            }
+        }
     }
 }
 
@@ -419,13 +435,28 @@ fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> Para
             space,
             coord,
         } => {
-            let c = resolve_coord(coord, *space, sample, regs);
-            let (px, py, pz) = (c[0] * *scale, c[1] * *scale, c[2] * *scale);
-            let val = match kind {
+            let eval_kind = |px: f32, py: f32, pz: f32| match kind {
                 NoiseKind::Value => fbm_3d(0, px, py, pz, *octaves, *seed),
                 NoiseKind::Perlin => fbm_3d(1, px, py, pz, *octaves, *seed),
                 NoiseKind::Ridged => fbm_3d(2, px, py, pz, *octaves, *seed),
+                NoiseKind::Multifractal => fbm_3d(3, px, py, pz, *octaves, *seed),
+                NoiseKind::HeteroTerrain => fbm_3d(4, px, py, pz, *octaves, *seed),
                 NoiseKind::Worley => worley_3d(px, py, pz, 1.0, *seed).0.clamp(0.0, 1.0),
+                NoiseKind::Wave => wave_3d(px, py, pz, 2.5, *octaves, *seed),
+                NoiseKind::Gabor => gabor_2d(px, py, 0.45, 1.2, *seed),
+                NoiseKind::Brick => brick_2d(px, py, 0.08, *seed),
+            };
+            let val = if *space == CoordSpace::Triplanar && coord.is_none() {
+                let p = sample.position_obj;
+                triplanar_sample_scalar(
+                    [p[0] * *scale, p[1] * *scale, p[2] * *scale],
+                    sample.normal,
+                    4.0,
+                    eval_kind,
+                )
+            } else {
+                let c = resolve_coord(coord, *space, sample, regs);
+                eval_kind(c[0] * *scale, c[1] * *scale, c[2] * *scale)
             };
             ParamValue::Scalar(val)
         }

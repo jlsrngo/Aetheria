@@ -73,6 +73,7 @@ pub enum CoordSpace {
     Object3d,
     World3d,
     Uv,
+    Triplanar,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +102,11 @@ pub enum NoiseKind {
     Perlin,
     Worley,
     Ridged,
+    Multifractal,
+    HeteroTerrain,
+    Wave,
+    Gabor,
+    Brick,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

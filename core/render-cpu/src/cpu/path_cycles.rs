@@ -7,15 +7,19 @@
 //!   Transparent Architectural Glass shadow approx, Cycles X Shadow Catcher ratio estimator, thin-lens DoF
 
 use crate::cpu::bsdf::{
-    eval_bsdf, eval_bsdf_pdf, intersect_closest_alpha, passes_alpha_mask, sample_bsdf, SurfacePoint,
+    eval_bsdf, eval_bsdf_pdf, fresnel_dielectric, intersect_closest_alpha, passes_alpha_mask,
+    sample_bsdf, SurfacePoint,
 };
 use crate::cpu::env::BakedEnv;
 use crate::cpu::postfx::RenderBuffers;
-use crate::cpu::sampler::{concentric_disk, morton2d, parallel_for_chunks, ZSobolSampler};
+use crate::cpu::sampler::{
+    concentric_disk, morton2d, parallel_for_chunks, sample_cosine_hemisphere, ZSobolSampler,
+};
 use crate::bvh::SceneBvh;
 use crate::ir::{
-    Camera, CameraProjection, Light, LightKind, Ray, RenderConfig, Scene, Vec2, Vec3,
-    LOBE_ALPHA_MASK, LOBE_EMISSION, LOBE_TRANSMISSION, PI, TAU,
+    Camera, CameraProjection, Light, LightKind, Onb, Ray, RenderConfig, Scene, Vec2, Vec3,
+    WorldVolume, INV_PI, LOBE_ALPHA_MASK, LOBE_EMISSION, LOBE_HAIR, LOBE_SSS,
+    LOBE_TRANSMISSION, PI, TAU,
 };
 
 const PT_TILE: usize = 16;
@@ -1096,10 +1100,110 @@ fn trace_path_band(
 
         if bounce == max_bounces { break; }
 
+        // Subsurface Scattering random-walk branch (`LOBE_SSS`)
+        let sss_prob = if front
+            && (sp.flags & LOBE_SSS) != 0
+            && (sp.flags & LOBE_HAIR) == 0
+            && sp.sss_weight > 1e-4
+            && sp.metalness < 0.95
+            && sp.transmission_weight < 0.95
+        {
+            let f_surf = fresnel_dielectric(wo.z.max(1e-4), 1.0, sp.ior) * sp.specular_weight;
+            (sp.sss_weight * (1.0 - sp.metalness) * (1.0 - sp.transmission_weight) * (1.0 - f_surf))
+                .clamp(0.0, 0.85)
+        } else {
+            0.0
+        };
+
+        if sss_prob > 1e-4 && sampler.next_1d() < sss_prob {
+            if let Some((exit_pos, exit_n, walk_weight)) = trace_sss_random_walk(
+                bvh,
+                tri.obj_idx,
+                pos,
+                sp.geom_n,
+                sp.base_color,
+                sp.sss_radius,
+                sp.sss_anisotropy,
+                sampler,
+            ) {
+                let sss_scale = sp.sss_weight * (1.0 - sp.metalness) * (1.0 - sp.transmission_weight);
+                throughput *= walk_weight * (sss_scale / sss_prob);
+                if bounce == 0 {
+                    throughput *= sp.baked_ao;
+                }
+                let exit_shadow_origin = exit_pos + exit_n * 2e-4;
+                // Evaluate Direct NEE at the SSS exit vertex so backlit/delta lights scatter cleanly.
+                if mis_mode != MisMode::BsdfOnly && !scene.lights.is_empty() && light_sampler.total_power > 0.0 {
+                    let (li, l_prob) = light_sampler.pick(sampler.next_1d());
+                    let u_l = sampler.next_2d();
+                    if let Some(ls) = sample_single_light(&scene.lights[li], &scene.textures, exit_shadow_origin, u_l) {
+                        let ndl = exit_n.dot(ls.wi);
+                        if ndl > 1e-5 {
+                            let p_src = ls.pdf * l_prob;
+                            let unocc = throughput * INV_PI * ls.radiance * (ndl / p_src.max(1e-8));
+                            if unocc.max_elem() > 1e-6 {
+                                *sh_tests += 1;
+                                let tr = trace_shadow_transmittance(scene, bvh, has_transmissive, has_alpha_mask, exit_shadow_origin, ls.wi, ls.dist);
+                                if tr.max_elem() > 1e-4 {
+                                    let w_mis = if ls.is_delta || mis_mode == MisMode::NeeOnly {
+                                        1.0
+                                    } else {
+                                        power_heuristic(p_src, ndl * INV_PI)
+                                    };
+                                    let clamped = clamp_indirect(unocc * tr * w_mis, bounce);
+                                    radiance += clamped;
+                                    if band == 0 { l_energy[li] += clamped.luminance() as f64; }
+                                } else {
+                                    *sh_hits += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                if mis_mode != MisMode::BsdfOnly && env.total_weight > 0.0 {
+                    let (wi_e, env_rad, env_pdf) = env.sample(sampler.next_2d());
+                    let ndl = exit_n.dot(wi_e);
+                    if ndl > 1e-5 {
+                        let unocc = throughput * INV_PI * env_rad * (ndl / env_pdf.max(1e-8));
+                        if unocc.max_elem() > 1e-6 {
+                            let tr = trace_shadow_transmittance(scene, bvh, has_transmissive, has_alpha_mask, exit_shadow_origin, wi_e, 1e6);
+                            if tr.max_elem() > 1e-4 {
+                                let w_mis = if mis_mode == MisMode::NeeOnly {
+                                    1.0
+                                } else {
+                                    power_heuristic(env_pdf, ndl * INV_PI)
+                                };
+                                let clamped = clamp_indirect(unocc * tr * w_mis, bounce);
+                                radiance += clamped;
+                                if band == 0 { *e_energy += clamped.luminance() as f64; }
+                            }
+                        }
+                    }
+                }
+                if bounce >= 2 {
+                    let p_survive = throughput.max_elem().clamp(0.05, 0.95);
+                    if sampler.next_1d() > p_survive { break; }
+                    throughput *= 1.0 / p_survive;
+                }
+                let exit_onb = Onb::from_normal(exit_n);
+                let wi_loc = sample_cosine_hemisphere(sampler.next_2d());
+                let wi_world = exit_onb.to_world(wi_loc);
+                last_bsdf_pdf = (wi_loc.z * INV_PI).max(1e-5);
+                last_was_delta = false;
+                ray = Ray::new(exit_shadow_origin, wi_world, 1e-4, 1e6);
+                continue;
+            } else {
+                break;
+            }
+        }
+
         // Sample next BSDF direction
         let u_lobe = sampler.next_1d();
         let u_bsdf = sampler.next_2d();
         let Some(bs) = sample_bsdf(&sp, wo, u_lobe, u_bsdf, front) else { break };
+        if sss_prob > 1e-4 {
+            throughput *= 1.0 / (1.0 - sss_prob);
+        }
 
         // Apply baked Hullyeah AO softly on primary diffuse bounce
         if bounce == 0 && !bs.is_delta {
@@ -1136,6 +1240,91 @@ fn trace_path_band(
 fn clamp_luminance(c: Vec3, max_lum: f32) -> Vec3 {
     let l = c.luminance();
     if l > max_lum && l > 1e-6 { c * (max_lum / l) } else { c }
+}
+
+/// Cycles-style spectral random-walk subsurface scattering inside a single closed mesh (`obj_idx`).
+#[allow(clippy::too_many_arguments)]
+fn trace_sss_random_walk(
+    bvh: &SceneBvh,
+    obj_idx: u32,
+    entry_pos: Vec3,
+    entry_n: Vec3,
+    base_color: Vec3,
+    sss_radius: Vec3,
+    anisotropy: f32,
+    sampler: &mut ZSobolSampler,
+) -> Option<(Vec3, Vec3, Vec3)> {
+    // Pick one RGB wavelength channel proportionally so red penetrates deepest on skin/ears.
+    let rad = sss_radius.clamp(0.0002, 1.5);
+    let ch_u = sampler.next_1d();
+    let ch = if ch_u < 1.0 / 3.0 {
+        0usize
+    } else if ch_u < 2.0 / 3.0 {
+        1usize
+    } else {
+        2usize
+    };
+    let mfp = match ch {
+        0 => rad.x,
+        1 => rad.y,
+        _ => rad.z,
+    };
+    let albedo = base_color.clamp(0.01, 0.99);
+    // Approximate multi-scatter single-scattering albedo conversion (Christensen/Kulla)
+    let ss_albedo = Vec3::new(
+        (1.0 - (-2.0 * albedo.x).exp()).clamp(0.05, 0.98),
+        (1.0 - (-2.0 * albedo.y).exp()).clamp(0.05, 0.98),
+        (1.0 - (-2.0 * albedo.z).exp()).clamp(0.05, 0.98),
+    );
+    let mut ch_weight = 3.0f32;
+    let inward_onb = Onb::from_normal(-entry_n);
+    let mut dir = inward_onb.to_world(sample_cosine_hemisphere(sampler.next_2d()));
+    let mut pos = entry_pos - entry_n * 3e-4;
+    let g = anisotropy.clamp(-0.85, 0.85);
+    let ss_c = match ch {
+        0 => ss_albedo.x,
+        1 => ss_albedo.y,
+        _ => ss_albedo.z,
+    };
+
+    for step in 0..32 {
+        let u = sampler.next_1d().clamp(1e-4, 0.9999);
+        let free_dist = -u.ln() * mfp;
+        let ray = Ray::new(pos, dir, 1e-4, free_dist);
+        if let Some(hit) = bvh.intersect_closest(&ray) {
+            let tri = &bvh.tris[hit.tri_idx as usize];
+            if tri.obj_idx == obj_idx {
+                let exit_pos = ray.at(hit.t);
+                let gn = tri.geom_normal();
+                let exit_n = if dir.dot(gn) >= 0.0 { gn } else { -gn };
+                let mut exit_w = Vec3::ZERO;
+                let w_val = (ch_weight * match ch {
+                    0 => albedo.x,
+                    1 => albedo.y,
+                    _ => albedo.z,
+                })
+                .clamp(0.0, 4.0);
+                match ch {
+                    0 => exit_w.x = w_val,
+                    1 => exit_w.y = w_val,
+                    _ => exit_w.z = w_val,
+                }
+                return Some((exit_pos, exit_n, exit_w));
+            }
+        }
+        pos = pos + dir * free_dist;
+        // PDF (1/mfp)*exp(-t/mfp) cancels medium transmittance exactly; only single-scattering albedo applies.
+        ch_weight *= ss_c;
+        if step >= 4 {
+            let p_rr = ch_weight.clamp(0.05, 0.95);
+            if sampler.next_1d() > p_rr {
+                return None;
+            }
+            ch_weight /= p_rr;
+        }
+        dir = WorldVolume::sample_hg(dir, g, sampler.next_2d());
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1248,5 +1437,110 @@ mod adaptive_tests {
             noisy.add(Vec3::splat((i % 2) as f32), false);
         }
         assert!(!noisy.can_stop(0.02, 8));
+    }
+
+    #[test]
+    fn random_walk_sss_transmits_warm_light_through_thin_slab() {
+        use crate::cpu::env::BakedEnv;
+        use crate::ir::{EnvConfig, EnvPreset, Material, Mesh, OpenPbrParams, Scene, SceneObject};
+        use std::sync::Arc;
+
+        let mut scene = Scene::default();
+        // Thin vertical slab at z in [-0.015, 0.015]
+        let verts = vec![
+            Vec3::new(-0.5, -0.5, -0.015),
+            Vec3::new(0.5, -0.5, -0.015),
+            Vec3::new(0.5, 0.5, -0.015),
+            Vec3::new(-0.5, 0.5, -0.015),
+            Vec3::new(-0.5, -0.5, 0.015),
+            Vec3::new(0.5, -0.5, 0.015),
+            Vec3::new(0.5, 0.5, 0.015),
+            Vec3::new(-0.5, 0.5, 0.015),
+        ];
+        let tris = vec![
+            [0, 2, 1], [0, 3, 2],
+            [4, 5, 6], [4, 6, 7],
+            [0, 1, 5], [0, 5, 4],
+            [2, 3, 7], [2, 7, 6],
+            [1, 2, 6], [1, 6, 5],
+            [3, 0, 4], [3, 4, 7],
+        ];
+        let mut pbr = OpenPbrParams::default();
+        pbr.base_color = [0.95, 0.45, 0.35];
+        pbr.sss_weight = 0.85;
+        pbr.sss_radius = [0.06, 0.025, 0.012];
+        pbr.specular_weight = 0.1;
+        pbr.recompute_flags();
+        scene.materials = vec![Material::from_pbr("skin_sss", pbr)];
+
+        let mut mesh = Mesh::default();
+        mesh.name = "slab".into();
+        mesh.positions = verts;
+        mesh.indices = tris;
+        mesh.tri_materials = vec![0; 12];
+        mesh.ensure_normals();
+        mesh.ensure_uvs();
+        mesh.ensure_tangents();
+        mesh.recompute_bounds();
+        scene.meshes.push(Arc::new(mesh));
+        scene.objects.push(SceneObject::new(1, "slab", 0));
+
+        // Backlight behind the slab (`-Z` side) illuminating the front camera (`+Z`) only via SSS
+        scene.lights.push(Light::point(
+            "back",
+            Vec3::new(0.0, 0.0, -0.35),
+            Vec3::new(1.0, 0.9, 0.8),
+            35.0,
+            0.05,
+        ));
+        scene.camera = Camera {
+            pos: Vec3::new(0.0, 0.0, 1.2),
+            target: Vec3::ZERO,
+            up: Vec3::Y,
+            fov_y_deg: 35.0,
+            ..Camera::default()
+        };
+        let bvh = SceneBvh::build(&scene, false, 0);
+        let env_cfg = EnvConfig {
+            preset: EnvPreset::Solid(Vec3::ZERO),
+            ..EnvConfig::default()
+        };
+        let env = BakedEnv::build(&env_cfg);
+        let cfg = RenderConfig {
+            width: 8,
+            height: 8,
+            spp: 16,
+            max_bounces: 4,
+            ..RenderConfig::default()
+        };
+        let mut hits_back = 0u32;
+        for si in 0..32u32 {
+            let mut s_dbg = ZSobolSampler::new(4, 4, si, 5, 42);
+            if let Some((_, en, _)) = trace_sss_random_walk(
+                &bvh,
+                0,
+                Vec3::new(0.0, 0.0, 0.015),
+                Vec3::Z,
+                Vec3::new(0.95, 0.45, 0.35),
+                Vec3::new(0.06, 0.025, 0.012),
+                0.0,
+                &mut s_dbg,
+            ) {
+                if en.z < -0.5 {
+                    hits_back += 1;
+                }
+            }
+        }
+        assert!(hits_back > 0, "random walk must exit through opposite slab surface");
+
+        let buf = render_path_cycles(&scene, &bvh, &env, &cfg);
+        let center = buf.beauty[4 * 8 + 4];
+        assert!(
+            center.x > 0.002 && center.x > center.z,
+            "backlit SSS slab should transmit warm red scatter: center={:?}, light_energy={:?}, shadow_tests={}",
+            center,
+            buf.light_energy,
+            buf.shadow_tests
+        );
     }
 }

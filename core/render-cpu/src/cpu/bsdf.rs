@@ -12,8 +12,8 @@
 use crate::bvh::{SceneBvh, SceneHit, WorldTri};
 use crate::ir::{
     Material, Onb, OpenPbrParams, Ray, Scene, Texture2D, Vec2, Vec3, INV_PI, LOBE_ALPHA_MASK,
-    LOBE_COAT, LOBE_EMISSION, LOBE_FUZZ, LOBE_METAL, LOBE_THIN_FILM, LOBE_THIN_WALLED,
-    LOBE_TRANSMISSION, PI, TAU,
+    LOBE_COAT, LOBE_EMISSION, LOBE_FUZZ, LOBE_HAIR, LOBE_METAL, LOBE_THIN_FILM,
+    LOBE_THIN_WALLED, LOBE_TRANSMISSION, PI, TAU,
 };
 
 /// Returns `true` if the hit point on `tri` passes glTF `alphaMode: MASK` (or if the material is opaque).
@@ -94,6 +94,9 @@ pub struct SurfacePoint {
     pub thin_film_weight: f32,
     pub thin_film_thickness_nm: f32,
     pub thin_film_ior: f32,
+    pub sss_weight: f32,
+    pub sss_radius: Vec3,
+    pub sss_anisotropy: f32,
     pub emission: Vec3,
     pub baked_ao: f32,
     pub opacity: f32,
@@ -305,6 +308,9 @@ impl SurfacePoint {
             thin_film_weight: p.thin_film_weight.clamp(0.0, 1.0),
             thin_film_thickness_nm: p.thin_film_thickness_nm.max(0.0),
             thin_film_ior: p.thin_film_ior.clamp(1.01, 3.0),
+            sss_weight: p.sss_weight.clamp(0.0, 1.0),
+            sss_radius: Vec3::from_array(p.sss_radius).clamp(0.0001, 2.0),
+            sss_anisotropy: p.sss_anisotropy.clamp(-0.9, 0.9),
             emission,
             baked_ao: baked_ao.clamp(0.05, 1.0),
             opacity: opacity.clamp(0.0, 1.0),
@@ -586,8 +592,100 @@ pub fn sample_ggx_vndf(wo: Vec3, ax: f32, ay: f32, u: Vec2) -> Vec3 {
     Vec3::new(h_std.x * ax, h_std.y * ay, h_std.z.max(1e-5)).normalize()
 }
 
+/// Normalized longitudinal logistic-Gaussian lobe (d'Eon / Chiang) along fiber axis.
+#[inline]
+fn hair_longitudinal_m(theta_h: f32, shift: f32, beta: f32) -> f32 {
+    let v = (beta * beta).max(1e-4);
+    let dt = theta_h - shift;
+    let s = beta.clamp(0.03, 0.95);
+    // Logistic-like normalized lobe bounded cleanly on [-pi/2, pi/2]
+    let exp_term = (-dt * dt / (2.0 * v)).exp();
+    let norm = (s * (TAU).sqrt()).max(1e-4);
+    (exp_term / norm).min(30.0)
+}
+
+/// Evaluates Principled Hair BSDF (`LOBE_HAIR`) combining primary cuticle specular (`R`),
+/// transmitted melanin-absorbed highlight (`TT`), and internal secondary glint (`TRT`).
+pub fn eval_hair_bsdf(sp: &SurfacePoint, wo_w: Vec3, wi_w: Vec3) -> Vec3 {
+    let wo = sp.onb.to_local(wo_w);
+    let wi = sp.onb.to_local(wi_w);
+    if wo.z <= 1e-5 || wi.z <= 1e-5 {
+        return Vec3::ZERO;
+    }
+    let t = sp.onb.t;
+    let b = sp.onb.b;
+    let n = sp.onb.n;
+
+    let sin_to = wo_w.dot(t).clamp(-0.998, 0.998);
+    let sin_ti = wi_w.dot(t).clamp(-0.998, 0.998);
+    let theta_o = sin_to.asin();
+    let theta_i = sin_ti.asin();
+    let theta_h = 0.5 * (theta_o + theta_i);
+    let theta_d = 0.5 * (theta_o - theta_i);
+    let cos_td = theta_d.cos().max(0.08);
+
+    let phi_o = wo_w.dot(b).atan2(wo_w.dot(n));
+    let phi_i = wi_w.dot(b).atan2(wi_w.dot(n));
+    let dphi = (phi_o - phi_i).cos();
+
+    let beta_l = sp.roughness.clamp(0.05, 0.95);
+    let beta_r = sp.diffuse_roughness.clamp(0.08, 0.95);
+    let alpha_cuticle = (sp.coat_roughness * (PI * 0.5)).clamp(0.01, 0.30);
+
+    // Melanin/base-color absorption across cylindrical hair cross-section
+    let sigma_a = Vec3::new(
+        -(sp.base_color.x.clamp(0.02, 0.99)).ln(),
+        -(sp.base_color.y.clamp(0.02, 0.99)).ln(),
+        -(sp.base_color.z.clamp(0.02, 0.99)).ln(),
+    );
+    let trans_path = (-sigma_a * (1.2 / cos_td)).exp();
+    let trans_double = trans_path * trans_path;
+
+    let f0 = fresnel_dielectric(cos_td, 1.0, sp.ior);
+    let inv_f = (1.0 - f0).max(0.0);
+
+    // R lobe (uncolored surface cuticle glint)
+    let m_r = hair_longitudinal_m(theta_h, alpha_cuticle, beta_l * 0.65);
+    let n_r = (0.25 * (1.0 + dphi)).clamp(0.02, 0.55);
+    let lobe_r = Vec3::splat(f0 * m_r * n_r);
+
+    // TT lobe (forward/wrapped colored transmission)
+    let m_tt = hair_longitudinal_m(theta_h, -0.5 * alpha_cuticle, beta_l * 0.5);
+    let n_tt = (0.5 * (1.0 - dphi) / (beta_r + 0.35)).clamp(0.02, 0.85);
+    let lobe_tt = trans_path * (inv_f * inv_f * m_tt * n_tt);
+
+    // TRT lobe (rich colored secondary highlight / glint)
+    let m_trt = hair_longitudinal_m(theta_h, -1.5 * alpha_cuticle, beta_l * 1.1);
+    let glint = ((-((dphi + 0.65).powi(2)) / (2.0 * beta_r * beta_r)).exp()).clamp(0.0, 1.0);
+    let n_trt = 0.25 + sp.coat_weight * 0.45 * glint;
+    let lobe_trt = trans_double * (inv_f * inv_f * f0 * m_trt * n_trt);
+
+    // Base diffuse wrap keeps shadowed strands soft without exceeding energy bounds
+    let soft_diff = sp.base_color * (0.22 * INV_PI * (1.0 - f0));
+
+    ((lobe_r + lobe_tt + lobe_trt) * INV_PI + soft_diff).clamp(0.0, 8.0)
+}
+
+/// PDF matching `sample_hair_bsdf` (weighted cosine hemisphere + longitudinal glint mix).
+#[inline]
+pub fn eval_hair_pdf(sp: &SurfacePoint, wo_w: Vec3, wi_w: Vec3) -> f32 {
+    let wi = sp.onb.to_local(wi_w);
+    if wi.z <= 1e-5 {
+        return 0.0;
+    }
+    let h = (sp.onb.to_local(wo_w) + wi).normalize();
+    let pdf_spec = ggx_d(h, sp.alpha_x.max(0.02), (sp.alpha_y * 0.45).max(0.015))
+        * ggx_g1(sp.onb.to_local(wo_w), sp.alpha_x.max(0.02), (sp.alpha_y * 0.45).max(0.015))
+        / (4.0 * sp.onb.to_local(wo_w).z).max(1e-5);
+    let pdf_diff = wi.z * INV_PI;
+    (0.55 * pdf_spec + 0.45 * pdf_diff).max(1e-7)
+}
+
 /// Evaluate complete OpenPBR v1.1.2 BRDF `f(wo, wi)` in world space (returns `f`, NOT multiplied by cos_theta).
 pub fn eval_bsdf(sp: &SurfacePoint, wo_w: Vec3, wi_w: Vec3) -> Vec3 {
+    if (sp.flags & LOBE_HAIR) != 0 {
+        return eval_hair_bsdf(sp, wo_w, wi_w);
+    }
     let wo = sp.onb.to_local(wo_w);
     let wi = sp.onb.to_local(wi_w);
     if wo.z <= 1e-5 || wi.z <= 1e-5 {
@@ -660,7 +758,7 @@ pub fn eval_bsdf(sp: &SurfacePoint, wo_w: Vec3, wi_w: Vec3) -> Vec3 {
         f_diel_spec = f_spec * (d_ggx * g2 / denom)
             + sp.specular_color * (sp.specular_weight * f_ms_d * f_ms_geom);
 
-        let opaque_w = 1.0 - sp.transmission_weight;
+        let opaque_w = (1.0 - sp.transmission_weight) * (1.0 - sp.sss_weight);
         if opaque_w > 1e-4 {
             // Exact reciprocal dielectric specular directional albedo via split-sum LUT
             let ess5_o = ggx_ess_f5(wo.z, sp.roughness);
@@ -758,6 +856,9 @@ pub struct BsdfSample {
 
 /// Evaluate BSDF PDF for MIS with Direct Light / HDRI sampling.
 pub fn eval_bsdf_pdf(sp: &SurfacePoint, wo_w: Vec3, wi_w: Vec3) -> f32 {
+    if (sp.flags & LOBE_HAIR) != 0 {
+        return eval_hair_pdf(sp, wo_w, wi_w);
+    }
     let wo = sp.onb.to_local(wo_w);
     let wi = sp.onb.to_local(wi_w);
     if wo.z <= 1e-5 || wi.z <= 1e-5 { return 0.0; }
@@ -805,10 +906,36 @@ fn lobe_weights(sp: &SurfacePoint, nov: f32, front_face: bool) -> (f32, f32, f32
     (f_coat / sum, w_spec / sum, w_diff / sum, w_trans / sum)
 }
 
-/// Importance-sample OpenPBR v1.1.2 BSDF (Clearcoat, Anisotropic VNDF GGX, EON Diffuse, Dielectric Transmission).
+/// Importance-sample OpenPBR v1.1.2 BSDF (Clearcoat, Anisotropic VNDF GGX, EON Diffuse, Dielectric Transmission, Principled Hair).
 pub fn sample_bsdf(sp: &SurfacePoint, wo_w: Vec3, u_lobe: f32, u: Vec2, front_face: bool) -> Option<BsdfSample> {
     let wo = sp.onb.to_local(wo_w);
     if wo.z <= 1e-5 { return None; }
+
+    if (sp.flags & LOBE_HAIR) != 0 {
+        let wi_local = if u_lobe < 0.55 {
+            let h = sample_ggx_vndf(wo, sp.alpha_x.max(0.02), (sp.alpha_y * 0.45).max(0.015), u);
+            (-wo).reflect(h).normalize()
+        } else {
+            crate::cpu::sampler::sample_cosine_hemisphere(u)
+        };
+        if wi_local.z <= 1e-5 {
+            return None;
+        }
+        let wi_w = sp.onb.to_world(wi_local);
+        let f = eval_hair_bsdf(sp, wo_w, wi_w);
+        let pdf = eval_hair_pdf(sp, wo_w, wi_w);
+        if pdf <= 1e-7 {
+            return None;
+        }
+        let w_raw = (f * (wi_local.z / pdf)).clamp(0.0, 8.0);
+        return Some(BsdfSample {
+            wi: wi_w,
+            weight: w_raw,
+            pdf,
+            is_delta: false,
+            is_transmission: false,
+        });
+    }
 
     let (w_coat, w_spec, w_diff, w_trans) = lobe_weights(sp, wo.z, front_face);
 
@@ -981,5 +1108,34 @@ mod tests {
                 eprintln!("metal={metal} diff_r={diff_r} rough={rough} spec_w={spec_w} coat_w={coat_w} cos_o={cos_o} => {:.4}", sum / N as f32);
             }
         }
+    }
+
+    #[test]
+    fn principled_hair_bsdf_conserves_energy_and_preserves_tint() {
+        let pbr = OpenPbrParams::hair([0.75, 0.35, 0.15], 0.28, 0.35, 2.5, 1.55);
+        let mat = Material::from_pbr("hair_test", pbr);
+        let sp = SurfacePoint::resolve(
+            &mat,
+            &[],
+            Vec3::ZERO,
+            Vec3::Z,
+            Vec3::Z,
+            [1.0, 0.0, 0.0, 1.0],
+            Vec2::ZERO,
+            true,
+        );
+        let wo = Vec3::new(0.4, 0.1, 0.91).normalize();
+        let mut sum = Vec3::ZERO;
+        const N: u32 = 1024;
+        for i in 0..N {
+            let mut s = crate::cpu::sampler::ZSobolSampler::new(0, 0, i, 7, 42);
+            if let Some(bs) = sample_bsdf(&sp, wo, s.next_1d(), s.next_2d(), true) {
+                sum += bs.weight;
+            }
+        }
+        let avg = sum / N as f32;
+        assert!(avg.is_finite());
+        assert!(avg.x > avg.z && avg.z > 0.0, "warm hair absorption must favor red over blue: {:?}", avg);
+        assert!(avg.max_elem() <= 1.05, "hair directional reflectance must remain bounded: {:?}", avg);
     }
 }
