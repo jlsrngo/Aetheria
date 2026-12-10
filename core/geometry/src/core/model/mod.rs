@@ -6,6 +6,7 @@ pub mod instancing;
 pub mod invariants;
 pub mod mesh;
 pub mod ops;
+pub mod pointcloud;
 pub mod primitives;
 pub mod quality;
 pub mod scene;
