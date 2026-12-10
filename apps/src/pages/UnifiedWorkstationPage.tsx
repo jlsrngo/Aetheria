@@ -8,6 +8,7 @@ import { ScriptPanel } from "../components/studio/panels/ScriptPanel";
 import { RenderQueuePanel } from "../components/studio/panels/RenderQueuePanel";
 import { ClipEditorPanel } from "../components/studio/panels/ClipEditorPanel";
 import { GreasePencilEditorPanel } from "../components/studio/panels/GreasePencilEditorPanel";
+import { AssetBrowserPanel } from "../components/studio/panels/AssetBrowserPanel";
 import {
   DetachablePanelShell,
   type FloatingPanelGeometry,
@@ -214,6 +215,14 @@ export function UnifiedWorkstationPage() {
             activeFolder={activeFolder}
             workspaceFiles={workspaceFiles}
             onOpenFileTab={tabs.handleOpenFileTab}
+          />
+        );
+      case "assets":
+        return (
+          <AssetBrowserPanel
+            width="100%"
+            isFloating={isFloating}
+            onClose={onCloseAction}
           />
         );
       case "grease":

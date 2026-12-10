@@ -5,6 +5,7 @@ import {
   Download,
   Crosshair,
   Brush,
+  Library,
   type LucideIcon,
 } from "lucide-react";
 import { cn } from "../../../lib/utils";
@@ -16,6 +17,7 @@ export type SidebarView =
   | "renders"
   | "clip"
   | "grease"
+  | "assets"
   | "search";
 
 interface WorkstationActivityBarProps {
@@ -45,6 +47,13 @@ const ITEMS: {
     icon: FileCode2,
     neoOn: "bg-sky-300",
     neoOff: "bg-[#FFFDFB] hover:bg-sky-300",
+  },
+  {
+    view: "assets",
+    label: "Asset Browser",
+    icon: Library,
+    neoOn: "bg-[#FFFDFB]",
+    neoOff: "bg-[#FFFDFB] hover:bg-[#E8E0FF]",
   },
   {
     view: "grease",
