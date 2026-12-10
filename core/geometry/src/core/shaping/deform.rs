@@ -1188,6 +1188,10 @@ pub enum SculptMode {
     DrawSharp,
     Rotate,
     Boundary,
+    Fill,
+    Draw,
+    ElasticDeform,
+    Nudge,
 }
 
 fn compute_area_weighted_vertex_normals(mesh: &PolyMesh) -> Vec<Vec3> {
@@ -1581,6 +1585,74 @@ pub fn deform_sculpt(
                 out.verts[i] = orig[i] + tangential * (strength.clamp(0.0, 1.0) * w);
             }
         }
+        SculptMode::Fill => {
+            // Build up toward an absolute target height along the average brush normal.
+            let mut sum_n = Vec3::ZERO;
+            for (i, v) in out.verts.iter().enumerate() {
+                let d = (*v - center).len();
+                if d < radius {
+                    sum_n = sum_n + normals[i] * wendland_c2_falloff(d, radius);
+                }
+            }
+            let plane_n = if sum_n.len_sq() > 1e-12 { sum_n.normalized() } else { Vec3::Z };
+            for v in &mut out.verts {
+                let d = (*v - center).len();
+                if d < radius {
+                    let w = wendland_c2_falloff(d, radius);
+                    let cur_h = (*v - center).dot(plane_n);
+                    let delta = strength - cur_h;
+                    if delta > 0.0 {
+                        *v = *v + plane_n * (delta * 0.65 * w);
+                    }
+                }
+            }
+        }
+        SculptMode::Draw => {
+            // Linear-falloff draw: inflate along normals tapering to zero at brush edge.
+            for (i, v) in out.verts.iter_mut().enumerate() {
+                let d = (*v - center).len();
+                if d < radius {
+                    let w = 1.0 - d / radius;
+                    *v = *v + normals[i] * (strength * w);
+                }
+            }
+        }
+        SculptMode::ElasticDeform => {
+            // Rigid-ish elastic transform: rotate + translate the falloff region as one body.
+            let mut sum_n = Vec3::ZERO;
+            for (i, v) in out.verts.iter().enumerate() {
+                let d = (*v - center).len();
+                if d < radius {
+                    sum_n = sum_n + normals[i] * wendland_c2_falloff(d, radius);
+                }
+            }
+            let axis = if sum_n.len_sq() > 1e-12 { sum_n.normalized() } else { Vec3::Z };
+            let delta = if dir.len_sq() > 1e-12 { dir } else { Vec3::Z };
+            let angle = strength.clamp(-1.5, 1.5) * 0.5;
+            for v in &mut out.verts {
+                let d = (*v - center).len();
+                if d < radius {
+                    let w = wendland_c2_falloff(d, radius);
+                    let rel = *v - center;
+                    let a = angle * w;
+                    let (s, c) = a.sin_cos();
+                    let rotated = rel * c + axis.cross(rel) * s + axis * (rel.dot(axis) * (1.0 - c));
+                    *v = center + rotated + delta * (strength * 0.5 * w);
+                }
+            }
+        }
+        SculptMode::Nudge => {
+            // Tangential grab: stroke direction projected onto each vertex tangent plane.
+            let stroke = if dir.len_sq() > 1e-12 { dir } else { Vec3::X };
+            for (i, v) in out.verts.iter_mut().enumerate() {
+                let d = (*v - center).len();
+                if d < radius {
+                    let w = wendland_c2_falloff(d, radius);
+                    let tangential = stroke - normals[i] * stroke.dot(normals[i]);
+                    *v = *v + tangential * (strength * w);
+                }
+            }
+        }
     }
     out.ensure_outward_winding();
     Ok(out)
@@ -1893,5 +1965,18 @@ mod sculpt_parity_tests {
         // Boundary brush on a closed sphere has no boundary verts: mesh unchanged.
         let bounded = deform_sculpt(&base, SculptMode::Boundary, top, 2.0, 0.7, Vec3::ZERO, 0, 8).unwrap();
         assert!(!moved_any(&base, &bounded), "closed sphere has no boundary verts to relax");
+
+        let filled = deform_sculpt(&base, SculptMode::Fill, top, 0.8, 1.2, Vec3::ZERO, 0, 9).unwrap();
+        assert!(moved_any(&base, &filled));
+        let drawn = deform_sculpt(&base, SculptMode::Draw, top, 0.8, 0.3, Vec3::ZERO, 0, 10).unwrap();
+        assert!(moved_any(&base, &drawn));
+        let elastic = deform_sculpt(&base, SculptMode::ElasticDeform, top, 0.8, 0.6, Vec3::Y, 0, 11).unwrap();
+        assert!(moved_any(&base, &elastic));
+        let nudged = deform_sculpt(&base, SculptMode::Nudge, top, 0.8, 0.3, Vec3::X, 0, 12).unwrap();
+        assert!(moved_any(&base, &nudged));
+        // Nudge is tangential: radii stay close to the unit sphere.
+        for (a, b) in nudged.verts.iter().zip(base.verts.iter()) {
+            assert!((a.len() - b.len()).abs() < 0.3, "nudge radial drift {} -> {}", b.len(), a.len());
+        }
     }
 }
