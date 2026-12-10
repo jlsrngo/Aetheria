@@ -1,5 +1,6 @@
 //! Complete Compositional Rig System (`rig_scene.rs`): Skeleton + Controls + Constraints + Skin Bindings.
 
+use crate::core::clip::Clip;
 use crate::core::constraints::{
     evaluate_rig_constraints, snap_fk_to_ik, snap_ik_target_from_fk, RigConstraint,
 };
@@ -151,6 +152,67 @@ impl RigSystem {
         Ok(updated)
     }
 
+    /// Roadmap M08: retargets a whole `Clip` frame-by-frame from `src` onto this skeleton.
+    ///
+    /// Per clip time, link tracks (matched by link name) become source bone local poses and
+    /// are retargeted with the same rest-frame semantics as [`Self::retarget_pose_from`]
+    /// (world-space rotation deltas, translation scaled by bone-length ratio). Returns
+    /// destination bone local poses per frame, aligned with `clip.times`. This system is
+    /// not mutated.
+    pub fn retarget_clip_from(
+        &self,
+        src: &RigSkeleton,
+        clip: &Clip,
+        bone_map: &BTreeMap<String, String>,
+    ) -> Result<Vec<BTreeMap<String, (Vec3, Quat)>>, String> {
+        if clip.times.is_empty() {
+            return Err("[CHECK] Cannot retarget an empty clip".into());
+        }
+        let mut frames = Vec::with_capacity(clip.times.len());
+        for &t in &clip.times {
+            let mut src_poses: BTreeMap<String, (Vec3, Quat)> = BTreeMap::new();
+            for src_bone in bone_map.keys() {
+                let Some(track) = clip
+                    .link_tracks
+                    .iter()
+                    .find(|tr| &tr.link_name == src_bone)
+                else {
+                    continue;
+                };
+                if let Some(sampled) = clip.sample_link_pose(track.link_id, t) {
+                    let pos = Vec3::new(
+                        sampled.pos.x as f32,
+                        sampled.pos.y as f32,
+                        sampled.pos.z as f32,
+                    );
+                    let rot = Quat::from_xyzw(
+                        sampled.rot.x as f32,
+                        sampled.rot.y as f32,
+                        sampled.rot.z as f32,
+                        sampled.rot.w as f32,
+                    );
+                    src_poses.insert(src_bone.clone(), (pos, rot));
+                }
+            }
+            if src_poses.is_empty() {
+                return Err(format!(
+                    "[CHECK] Clip '{}' has no link tracks matching the retarget bone map at t={t}",
+                    clip.name
+                ));
+            }
+            let mut dst = self.clone();
+            dst.retarget_pose_from(src, &src_poses, bone_map)?;
+            let mut frame = BTreeMap::new();
+            for dst_bone in bone_map.values() {
+                if let Some(bone) = dst.skeleton.bones.get(dst_bone) {
+                    frame.insert(dst_bone.clone(), (bone.local_pos, bone.local_rot));
+                }
+            }
+            frames.push(frame);
+        }
+        Ok(frames)
+    }
+
     /// Runs automatic post-bind skin quality evaluation + corrective weight smoothing on `part_name`.
     pub fn auto_tune_skin(
         &mut self,
@@ -300,5 +362,59 @@ mod tests {
         let updated = tall.retarget_pose_from(&rig.skeleton, &src_poses, &bmap).expect("retarget");
         assert_eq!(updated, vec!["torso".to_string()]);
         assert!((tall.skeleton.bones["torso"].local_pos.y - 0.4).abs() < 1e-4);
+    }
+
+    #[test]
+    fn retarget_clip_scales_every_frame_by_bone_length_ratio() {
+        use crate::core::math::{Quat as MathQuat, Vec3 as MathVec3};
+        use crate::core::{Clip, LinkId, LinkTrack};
+
+        // Source rig: root bone length 1 (head (0,0,0) -> tail (0,1,0) via RigBone::new semantics).
+        let mut src_rig = RigSystem::new();
+        src_rig
+            .skeleton
+            .add_bone(RigBone::new("root", None, Vec3::ZERO, Vec3::Y))
+            .unwrap();
+
+        // Clip with 3 frames; root local pos y grows 0.1 -> 0.2 -> 0.3.
+        let mut clip = Clip::new("wave", 1.0, 2.0, false);
+        assert_eq!(clip.times.len(), 3);
+        clip.link_tracks.push(LinkTrack {
+            link_id: LinkId(0),
+            link_name: "root".into(),
+            positions: vec![
+                MathVec3::new(0.0, 0.1, 0.0),
+                MathVec3::new(0.0, 0.2, 0.0),
+                MathVec3::new(0.0, 0.3, 0.0),
+            ],
+            rotations: vec![MathQuat::IDENTITY; 3],
+            scales: vec![MathVec3::ONE; 3],
+        });
+
+        // Destination rig: torso bone length 2 (twice the source).
+        let mut tall = RigSystem::new();
+        tall.skeleton
+            .add_bone(RigBone::new("torso", None, Vec3::ZERO, Vec3::new(0.0, 2.0, 0.0)))
+            .unwrap();
+        let mut bmap = BTreeMap::new();
+        bmap.insert("root".to_string(), "torso".to_string());
+
+        let frames = tall
+            .retarget_clip_from(&src_rig.skeleton, &clip, &bmap)
+            .expect("clip retarget");
+        assert_eq!(frames.len(), 3);
+        for (i, expected_y) in [0.2f32, 0.4, 0.6].iter().enumerate() {
+            let (pos, rot) = frames[i]["torso"];
+            assert!(
+                (pos.y - expected_y).abs() < 1e-3,
+                "frame {i}: expected scaled y={expected_y}, got {}",
+                pos.y
+            );
+            assert!(rot.angle_between(Quat::IDENTITY) < 1e-4);
+        }
+
+        // Empty clip and unmapped tracks are hard errors.
+        let empty = Clip::new("empty", 1.0, 2.0, false);
+        assert!(tall.retarget_clip_from(&src_rig.skeleton, &empty, &bmap).is_err());
     }
 }
