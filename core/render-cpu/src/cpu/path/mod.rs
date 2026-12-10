@@ -3,6 +3,7 @@
 
 pub mod bsdf;
 pub mod env;
+pub mod light_tree;
 pub mod oracle;
 pub mod path_cycles;
 pub mod sampler;
