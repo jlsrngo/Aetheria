@@ -799,6 +799,227 @@ pub fn gp_shrinkwrap(stroke: &GpStroke, target: &geometry::core::mesh::PolyMesh)
     out
 }
 
+/// GP modifier: assigns one color to every stroke point (Blender Color
+/// modifier equivalent for the vertex-color representation, parity G34).
+pub fn gp_color(stroke: &GpStroke, color: [f32; 4]) -> GpStroke {
+    let mut out = stroke.clone();
+    for p in &mut out.points {
+        p.color = color;
+    }
+    out
+}
+
+/// GP modifier: tints points by a color ramp over arc-length position
+/// (Blender Tint modifier, color-based variant, parity G34). `ramp` stops are
+/// `(position in [0,1], color)`; the sampled ramp color multiplies the point
+/// color per channel. An empty ramp leaves the stroke unchanged.
+pub fn gp_tint_ramp(stroke: &GpStroke, ramp: &[(f32, [f32; 4])]) -> GpStroke {
+    if ramp.is_empty() || stroke.points.len() < 2 {
+        return stroke.clone();
+    }
+    let mut total = 0.0f32;
+    for w in stroke.points.windows(2) {
+        let d = sub3(w[1].co, w[0].co);
+        total += dot3(d, d).sqrt();
+    }
+    if !(total > 0.0) {
+        return stroke.clone();
+    }
+    let sample = |t: f32| -> [f32; 4] {
+        if t <= ramp.first().unwrap().0 {
+            return ramp.first().unwrap().1;
+        }
+        if t >= ramp.last().unwrap().0 {
+            return ramp.last().unwrap().1;
+        }
+        for w in ramp.windows(2) {
+            let (p0, c0) = w[0];
+            let (p1, c1) = w[1];
+            if t >= p0 && t <= p1 {
+                let f = if p1 > p0 { (t - p0) / (p1 - p0) } else { 0.0 };
+                return [
+                    c0[0] + (c1[0] - c0[0]) * f,
+                    c0[1] + (c1[1] - c0[1]) * f,
+                    c0[2] + (c1[2] - c0[2]) * f,
+                    c0[3] + (c1[3] - c0[3]) * f,
+                ];
+            }
+        }
+        ramp.last().unwrap().1
+    };
+    let mut out = stroke.clone();
+    let mut acc = 0.0f32;
+    for (i, p) in out.points.iter_mut().enumerate() {
+        if i > 0 {
+            let d = sub3(stroke.points[i].co, stroke.points[i - 1].co);
+            acc += dot3(d, d).sqrt();
+        }
+        let tint = sample((acc / total).clamp(0.0, 1.0));
+        p.color = [
+            p.color[0] * tint[0],
+            p.color[1] * tint[1],
+            p.color[2] * tint[2],
+            p.color[3] * tint[3],
+        ];
+    }
+    out
+}
+
+/// GP modifier: multiplies point colors by a texture sampled at scaled XY
+/// coordinates (Blender Texture modifier equivalent, parity G34). The sampler
+/// maps `(u, v)` to an RGBA multiplier.
+pub fn gp_texture<F: Fn(f32, f32) -> [f32; 4]>(stroke: &GpStroke, scale: f32, sampler: F) -> GpStroke {
+    let mut out = stroke.clone();
+    for p in &mut out.points {
+        let tex = sampler(p.co[0] * scale, p.co[1] * scale);
+        p.color = [
+            p.color[0] * tex[0],
+            p.color[1] * tex[1],
+            p.color[2] * tex[2],
+            p.color[3] * tex[3],
+        ];
+    }
+    out
+}
+
+/// Checker-pattern texture convenience for [`gp_texture`]: alternating white
+/// and black cells of size `1/scale` in XY (parity G34).
+pub fn gp_texture_checker(stroke: &GpStroke, scale: f32, invert: bool) -> GpStroke {
+    gp_texture(stroke, scale, move |u, v| {
+        let cell = (u.floor() as i64 + v.floor() as i64).rem_euclid(2) == 0;
+        let dark = if invert { cell } else { !cell };
+        if dark {
+            [0.0, 0.0, 0.0, 1.0]
+        } else {
+            [1.0, 1.0, 1.0, 1.0]
+        }
+    })
+}
+
+/// GP modifier: reveals the first `fraction` of the stroke by arc length,
+/// interpolating the cut point (Blender Build modifier equivalent, parity G34).
+pub fn gp_build_stroke(stroke: &GpStroke, fraction: f32) -> GpStroke {
+    let frac = if fraction.is_finite() {
+        fraction.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let mut out = stroke.clone();
+    if frac >= 1.0 || stroke.points.len() < 2 {
+        return out;
+    }
+    if frac <= 0.0 {
+        out.points.clear();
+        return out;
+    }
+    let mut total = 0.0f32;
+    for w in stroke.points.windows(2) {
+        let d = sub3(w[1].co, w[0].co);
+        total += dot3(d, d).sqrt();
+    }
+    let target = frac * total;
+    let mut kept: Vec<GpPoint> = vec![stroke.points[0]];
+    let mut acc = 0.0f32;
+    for w in stroke.points.windows(2) {
+        let d = sub3(w[1].co, w[0].co);
+        let seg = dot3(d, d).sqrt();
+        if acc + seg >= target && seg > 1e-12 {
+            let f = ((target - acc) / seg).clamp(0.0, 1.0);
+            let mut cut = w[0];
+            cut.co = [
+                w[0].co[0] + d[0] * f,
+                w[0].co[1] + d[1] * f,
+                w[0].co[2] + d[2] * f,
+            ];
+            if kept.len() > 1 || f > 0.0 {
+                kept.push(cut);
+            }
+            break;
+        }
+        acc += seg;
+        kept.push(w[1]);
+    }
+    out.points = kept;
+    out
+}
+
+/// GP modifier: builds a closed outline polygon around the stroke at
+/// `thickness` (left side forward, right side reversed; Blender Outline
+/// modifier equivalent, parity G34). Offsets use XY-plane normals.
+pub fn gp_outline_stroke(stroke: &GpStroke, thickness: f32) -> GpStroke {
+    if stroke.points.len() < 2 {
+        return stroke.clone();
+    }
+    let half = (if thickness.is_finite() {
+        thickness
+    } else {
+        0.0
+    })
+    .max(0.0)
+        * 0.5;
+    let n = stroke.points.len();
+    let mut left: Vec<GpPoint> = Vec::with_capacity(n);
+    let mut right: Vec<GpPoint> = Vec::with_capacity(n);
+    for i in 0..n {
+        let prev = stroke.points[i.saturating_sub(1)].co;
+        let next = stroke.points[(i + 1).min(n - 1)].co;
+        let (mut dx, mut dy) = (next[0] - prev[0], next[1] - prev[1]);
+        let len = (dx * dx + dy * dy).sqrt();
+        if len <= 1e-12 {
+            dx = 1.0;
+            dy = 0.0;
+        } else {
+            dx /= len;
+            dy /= len;
+        }
+        let (nx, ny) = (-dy, dx);
+        let mut lp = stroke.points[i];
+        lp.co = [lp.co[0] + nx * half, lp.co[1] + ny * half, lp.co[2]];
+        left.push(lp);
+        let mut rp = stroke.points[i];
+        rp.co = [rp.co[0] - nx * half, rp.co[1] - ny * half, rp.co[2]];
+        right.push(rp);
+    }
+    right.reverse();
+    let mut out = stroke.clone();
+    out.points = left;
+    out.points.extend(right);
+    out.cyclic = true;
+    out
+}
+
+/// GP modifier: deforms points by a bone affine matrix weighted by each
+/// point's vertex-group weight (Blender Armature modifier equivalent,
+/// parity G34). `bone_matrix` is row-major 4x4; points blend linearly
+/// between rest position and transformed position by clamped weight.
+pub fn gp_armature_stroke(stroke: &GpStroke, bone_matrix: &[f32; 16]) -> GpStroke {
+    let mut out = stroke.clone();
+    for p in &mut out.points {
+        let w = p.vertex_group_weight.clamp(0.0, 1.0);
+        if w <= 0.0 {
+            continue;
+        }
+        let (x, y, z) = (p.co[0], p.co[1], p.co[2]);
+        let transformed = [
+            bone_matrix[0] * x + bone_matrix[1] * y + bone_matrix[2] * z + bone_matrix[3],
+            bone_matrix[4] * x + bone_matrix[5] * y + bone_matrix[6] * z + bone_matrix[7],
+            bone_matrix[8] * x + bone_matrix[9] * y + bone_matrix[10] * z + bone_matrix[11],
+        ];
+        let bw = bone_matrix[12] * x + bone_matrix[13] * y + bone_matrix[14] * z + bone_matrix[15];
+        let transformed = if bw.abs() > 1e-12 && (bw - 1.0).abs() > 1e-12 {
+            [transformed[0] / bw, transformed[1] / bw, transformed[2] / bw]
+        } else {
+            transformed
+        };
+        p.co = [
+            p.co[0] + (transformed[0] - p.co[0]) * w,
+            p.co[1] + (transformed[1] - p.co[1]) * w,
+            p.co[2] + (transformed[2] - p.co[2]) * w,
+        ];
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -810,6 +1031,65 @@ mod tests {
                 .map(|[x, y, z]| GpPoint::new(*x, *y, *z))
                 .collect(),
         )
+    }
+
+    #[test]
+    fn gp_color_tint_ramp_texture_build_outline_armature_work() {
+        let s = stroke(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [3.0, 0.0, 0.0]]);
+
+        // gp_color assigns every point color.
+        let colored = gp_color(&s, [0.2, 0.4, 0.6, 0.8]);
+        assert!(colored.points.iter().all(|p| p.color == [0.2, 0.4, 0.6, 0.8]));
+
+        // Ramp tint by arc length (total 3): t = 0, 1/3, 1.
+        let ramped = gp_tint_ramp(
+            &colored,
+            &[(0.0, [1.0, 0.0, 0.0, 1.0]), (1.0, [0.0, 0.0, 1.0, 1.0])],
+        );
+        let close = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() < 1e-5);
+        assert!(close(ramped.points[0].color, [0.2, 0.0, 0.0, 0.8]), "{:?}", ramped.points[0].color);
+        assert!(close(ramped.points[1].color, [0.2 * (2.0 / 3.0), 0.0, 0.6 * (1.0 / 3.0), 0.8]), "{:?}", ramped.points[1].color);
+        assert!(close(ramped.points[2].color, [0.0, 0.0, 0.6, 0.8]), "{:?}", ramped.points[2].color);
+
+        // Checker texture at scale 1: x=0 white, x=1 and x=3 dark cells.
+        let textured = gp_texture_checker(&colored, 1.0, false);
+        assert!(close(textured.points[0].color, [0.2, 0.4, 0.6, 0.8]));
+        assert!(close(textured.points[1].color, [0.0, 0.0, 0.0, 0.8]));
+        assert!(close(textured.points[2].color, [0.0, 0.0, 0.0, 0.8]));
+
+        // Build at 50% of total length 3 cuts at x=1.5 (intermediate vertex kept).
+        let built = gp_build_stroke(&s, 0.5);
+        assert_eq!(built.points.len(), 3);
+        assert_eq!(built.points[1].co[0], 1.0);
+        assert!((built.points[2].co[0] - 1.5).abs() < 1e-5);
+        assert!(gp_build_stroke(&s, 0.0).points.is_empty());
+        assert_eq!(gp_build_stroke(&s, 1.0).points.len(), 3);
+
+        // Outline of a horizontal 2-point stroke at thickness 2 is a closed quad.
+        let line = stroke(&[[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]]);
+        let outline = gp_outline_stroke(&line, 2.0);
+        assert!(outline.cyclic);
+        assert_eq!(outline.points.len(), 4);
+        assert_eq!(outline.points[0].co, [0.0, 1.0, 0.0]);
+        assert_eq!(outline.points[1].co, [2.0, 1.0, 0.0]);
+        assert_eq!(outline.points[2].co, [2.0, -1.0, 0.0]);
+        assert_eq!(outline.points[3].co, [0.0, -1.0, 0.0]);
+
+        // Armature-style translate weighted by vertex_group_weight.
+        let mut weighted = stroke(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [3.0, 0.0, 0.0]]);
+        weighted.points[0].vertex_group_weight = 0.0;
+        weighted.points[1].vertex_group_weight = 0.5;
+        weighted.points[2].vertex_group_weight = 1.0;
+        let mut m = [0.0f32; 16];
+        m[0] = 1.0;
+        m[5] = 1.0;
+        m[10] = 1.0;
+        m[15] = 1.0;
+        m[3] = 10.0;
+        let posed = gp_armature_stroke(&weighted, &m);
+        assert_eq!(posed.points[0].co[0], 0.0);
+        assert!((posed.points[1].co[0] - 6.0).abs() < 1e-5, "{:?}", posed.points[1].co);
+        assert!((posed.points[2].co[0] - 13.0).abs() < 1e-5, "{:?}", posed.points[2].co);
     }
 
     #[test]

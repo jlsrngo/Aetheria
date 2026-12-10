@@ -1740,6 +1740,58 @@ pub struct PointSample {
     pub yaw_rad: f64,
 }
 
+/// One Grease Pencil stroke in graph space (Blender GP component equivalent,
+/// parity G34). Per-point vecs are kept parallel to `points` by constructors
+/// and node evaluation (shorter vecs pad with defaults at read time).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeoGpStroke {
+    pub points: Vec<Vec3>,
+    pub pressures: Vec<f32>,
+    pub colors: Vec<[f32; 4]>,
+    pub softness: Vec<f32>,
+    pub opacity: f32,
+    pub fill_color: [f32; 4],
+    pub fill_opacity: f32,
+    pub cyclic: bool,
+    pub material_index: usize,
+}
+
+impl GeoGpStroke {
+    pub fn new(points: Vec<Vec3>) -> Self {
+        let n = points.len();
+        Self {
+            points,
+            pressures: vec![1.0; n],
+            colors: vec![[1.0; 4]; n],
+            softness: vec![0.0; n],
+            opacity: 1.0,
+            fill_color: [1.0; 4],
+            fill_opacity: 1.0,
+            cyclic: false,
+            material_index: 0,
+        }
+    }
+
+    /// Pads/truncates per-point vecs to `points.len()` with defaults.
+    pub fn normalize_lengths(&mut self) {
+        let n = self.points.len();
+        self.pressures.resize(n, 1.0);
+        self.pressures.truncate(n);
+        self.colors.resize(n, [1.0; 4]);
+        self.colors.truncate(n);
+        self.softness.resize(n, 0.0);
+        self.softness.truncate(n);
+    }
+}
+
+/// Grease Pencil component value: strokes plus datablock-level depth order
+/// (Blender `GREASE_PENCIL_STROKE_ORDER_3D` flag; false = 2D layers order).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GeoGreasePencil {
+    pub strokes: Vec<GeoGpStroke>,
+    pub depth_order_3d: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct GeoInstance {
     pub mesh: PolyMesh,
@@ -1773,6 +1825,9 @@ pub enum GeoValue {
         attributes: GeometryAttributes,
     },
     Instances(Vec<GeoInstance>),
+    /// Grease Pencil strokes (Blender GP component; scene-core owns the
+    /// keyframed datablock, graph GP values are unkeyframed stroke sets).
+    GreasePencil(GeoGreasePencil),
     Volume(crate::core::model::geometry_set::VolumeGrid),
     /// Scalar field reduction result (Field Average/Min/Max nodes).
     Float(f64),
@@ -2240,6 +2295,50 @@ pub enum GeoNodeKind {
         #[serde(default)]
         selection_field: Option<Box<FieldExpr>>,
     },
+    /// Converts a curve into a single-stroke Grease Pencil (Blender Curves to Grease Pencil).
+    CurvesToGreasePencil { curve: String },
+    /// Converts one GP stroke (`stroke_index`, default first) into a curve
+    /// polyline (Blender Grease Pencil to Curves, single-stroke boundary).
+    GreasePencilToCurves {
+        grease_pencil: String,
+        #[serde(default)]
+        stroke_index: usize,
+    },
+    /// Sets GP stroke point colors (mode "stroke", per-point color/opacity
+    /// fields) or fill color/opacity per stroke (mode "fill")
+    /// (Blender Set Grease Pencil Color).
+    SetGreasePencilColor {
+        grease_pencil: String,
+        #[serde(default = "default_gp_color_mode_stroke")]
+        mode: String,
+        color_field: Box<ColorFieldExpr>,
+        #[serde(default)]
+        opacity_field: Option<Box<FieldExpr>>,
+        #[serde(default)]
+        selection_field: Option<Box<FieldExpr>>,
+    },
+    /// Sets per-stroke opacity from a field evaluated per stroke
+    /// (Blender Set Grease Pencil Opacity equivalent).
+    SetGreasePencilOpacity {
+        grease_pencil: String,
+        opacity_field: Box<FieldExpr>,
+        #[serde(default)]
+        selection_field: Option<Box<FieldExpr>>,
+    },
+    /// Sets per-point softness from a point-domain field
+    /// (Blender Set Grease Pencil Softness).
+    SetGreasePencilSoftness {
+        grease_pencil: String,
+        softness_field: Box<FieldExpr>,
+        #[serde(default)]
+        selection_field: Option<Box<FieldExpr>>,
+    },
+    /// Sets GP depth order: "layers_2d" (default order) or "location_3d"
+    /// (Blender Set Grease Pencil Depth Mode).
+    SetGreasePencilDepthMode {
+        grease_pencil: String,
+        mode: String,
+    },
     /// Mean of a field over mesh points (Blender Field Average equivalent).
     FieldAverage { input: String, field: Box<FieldExpr> },
     /// Minimum of a field over mesh points.
@@ -2332,6 +2431,9 @@ fn default_color_mode_rgb() -> String {
 }
 fn default_handle_mode_both() -> String {
     "both".to_string()
+}
+fn default_gp_color_mode_stroke() -> String {
+    "stroke".to_string()
 }
 
 pub mod geometry_set_ops;
@@ -3039,6 +3141,27 @@ impl GeometryNodeGraph {
             }
             other => Err(format!(
                 "[CHECK] expected Curve input, got {:?}",
+                std::mem::discriminant(&other)
+            )),
+        }
+    }
+
+    fn eval_grease_pencil(
+        &self,
+        input: &str,
+        external: &BTreeMap<String, PolyMesh>,
+        visiting: &mut BTreeSet<String>,
+        cache: &mut BTreeMap<String, GeoValue>,
+    ) -> Result<GeoGreasePencil, String> {
+        match self.eval_node(input, external, visiting, cache)? {
+            GeoValue::GreasePencil(mut gp) => {
+                for stroke in &mut gp.strokes {
+                    stroke.normalize_lengths();
+                }
+                Ok(gp)
+            }
+            other => Err(format!(
+                "[CHECK] expected Grease Pencil input, got {:?}",
                 std::mem::discriminant(&other)
             )),
         }
@@ -4893,6 +5016,184 @@ impl GeometryNodeGraph {
                     attributes,
                 }
             }
+            GeoNodeKind::CurvesToGreasePencil { curve } => {
+                let pts = Self::curve_points_of(self.eval_node(curve, external, visiting, cache)?)
+                    .map_err(|_| format!("[CHECK] CurvesToGreasePencil '{node_id}' expected Curve input"))?;
+                GeoValue::GreasePencil(GeoGreasePencil {
+                    strokes: vec![GeoGpStroke::new(pts)],
+                    depth_order_3d: false,
+                })
+            }
+            GeoNodeKind::GreasePencilToCurves {
+                grease_pencil,
+                stroke_index,
+            } => {
+                let gp = self
+                    .eval_grease_pencil(grease_pencil, external, visiting, cache)
+                    .map_err(|e| format!("[CHECK] GreasePencilToCurves '{node_id}': {e}"))?;
+                let stroke = gp.strokes.get(*stroke_index).ok_or_else(|| {
+                    format!(
+                        "[CHECK] GreasePencilToCurves '{node_id}': stroke_index {stroke_index} out of range ({} strokes)",
+                        gp.strokes.len()
+                    )
+                })?;
+                GeoValue::Curve(stroke.points.clone())
+            }
+            GeoNodeKind::SetGreasePencilColor {
+                grease_pencil,
+                mode,
+                color_field,
+                opacity_field,
+                selection_field,
+            } => {
+                let mode_lc = mode.trim().to_ascii_lowercase();
+                if !matches!(mode_lc.as_str(), "stroke" | "fill") {
+                    return Err(format!(
+                        "[CHECK] SetGreasePencilColor '{node_id}': mode must be stroke or fill, got '{mode}'"
+                    ));
+                }
+                let mut gp = self
+                    .eval_grease_pencil(grease_pencil, external, visiting, cache)
+                    .map_err(|e| format!("[CHECK] SetGreasePencilColor '{node_id}': {e}"))?;
+                let splines: Vec<Vec<Vec3>> =
+                    gp.strokes.iter().map(|s| s.points.clone()).collect();
+                let topo = std::sync::Arc::new(CurveTopology::with_types(
+                    &splines,
+                    vec![CurveSplineType::Poly.code(); splines.len()],
+                    Vec::new(),
+                    Vec::new(),
+                ));
+                let parent = FieldContext {
+                    curve_topology: Some(topo.clone()),
+                    ..Default::default()
+                };
+                if mode_lc == "stroke" {
+                    let mut global = 0usize;
+                    for stroke in &mut gp.strokes {
+                        for pi in 0..stroke.points.len() {
+                            let ctx = topo.point_context(global, &parent);
+                            global += 1;
+                            let selected = match selection_field {
+                                Some(sel) => sel.eval(&ctx) > 0.5,
+                                None => true,
+                            };
+                            if selected {
+                                let c = color_field.eval_color(&ctx);
+                                let alpha = opacity_field
+                                    .as_ref()
+                                    .map(|f| f.eval(&ctx).clamp(0.0, 1.0))
+                                    .unwrap_or(c[3].clamp(0.0, 1.0));
+                                stroke.colors[pi] = [c[0] as f32, c[1] as f32, c[2] as f32, alpha as f32];
+                            }
+                        }
+                    }
+                } else {
+                    for (si, stroke) in gp.strokes.iter_mut().enumerate() {
+                        let ctx = topo.curve_context(si, &parent);
+                        let selected = match selection_field {
+                            Some(sel) => sel.eval(&ctx) > 0.5,
+                            None => true,
+                        };
+                        if selected {
+                            let c = color_field.eval_color(&ctx);
+                            // Fill color and fill opacity are separate attributes
+                            // (Blender Set Grease Pencil Color): the opacity field
+                            // never overwrites the color's alpha channel.
+                            let opacity = opacity_field
+                                .as_ref()
+                                .map(|f| f.eval(&ctx).clamp(0.0, 1.0))
+                                .unwrap_or(c[3].clamp(0.0, 1.0));
+                            stroke.fill_color = [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32];
+                            stroke.fill_opacity = opacity as f32;
+                        }
+                    }
+                }
+                GeoValue::GreasePencil(gp)
+            }
+            GeoNodeKind::SetGreasePencilOpacity {
+                grease_pencil,
+                opacity_field,
+                selection_field,
+            } => {
+                let mut gp = self
+                    .eval_grease_pencil(grease_pencil, external, visiting, cache)
+                    .map_err(|e| format!("[CHECK] SetGreasePencilOpacity '{node_id}': {e}"))?;
+                let splines: Vec<Vec<Vec3>> =
+                    gp.strokes.iter().map(|s| s.points.clone()).collect();
+                let topo = std::sync::Arc::new(CurveTopology::with_types(
+                    &splines,
+                    vec![CurveSplineType::Poly.code(); splines.len()],
+                    Vec::new(),
+                    Vec::new(),
+                ));
+                let parent = FieldContext {
+                    curve_topology: Some(topo.clone()),
+                    ..Default::default()
+                };
+                for (si, stroke) in gp.strokes.iter_mut().enumerate() {
+                    let ctx = topo.curve_context(si, &parent);
+                    let selected = match selection_field {
+                        Some(sel) => sel.eval(&ctx) > 0.5,
+                        None => true,
+                    };
+                    if selected {
+                        stroke.opacity = opacity_field.eval(&ctx).clamp(0.0, 1.0) as f32;
+                    }
+                }
+                GeoValue::GreasePencil(gp)
+            }
+            GeoNodeKind::SetGreasePencilSoftness {
+                grease_pencil,
+                softness_field,
+                selection_field,
+            } => {
+                let mut gp = self
+                    .eval_grease_pencil(grease_pencil, external, visiting, cache)
+                    .map_err(|e| format!("[CHECK] SetGreasePencilSoftness '{node_id}': {e}"))?;
+                let splines: Vec<Vec<Vec3>> =
+                    gp.strokes.iter().map(|s| s.points.clone()).collect();
+                let topo = std::sync::Arc::new(CurveTopology::with_types(
+                    &splines,
+                    vec![CurveSplineType::Poly.code(); splines.len()],
+                    Vec::new(),
+                    Vec::new(),
+                ));
+                let parent = FieldContext {
+                    curve_topology: Some(topo.clone()),
+                    ..Default::default()
+                };
+                let mut global = 0usize;
+                for stroke in &mut gp.strokes {
+                    for pi in 0..stroke.points.len() {
+                        let ctx = topo.point_context(global, &parent);
+                        global += 1;
+                        let selected = match selection_field {
+                            Some(sel) => sel.eval(&ctx) > 0.5,
+                            None => true,
+                        };
+                        if selected {
+                            stroke.softness[pi] = softness_field.eval(&ctx).max(0.0) as f32;
+                        }
+                    }
+                }
+                GeoValue::GreasePencil(gp)
+            }
+            GeoNodeKind::SetGreasePencilDepthMode { grease_pencil, mode } => {
+                let depth_3d = match mode.trim().to_ascii_lowercase().as_str() {
+                    "layers_2d" => false,
+                    "location_3d" => true,
+                    other => {
+                        return Err(format!(
+                            "[CHECK] SetGreasePencilDepthMode '{node_id}': unknown mode '{other}' (expected layers_2d or location_3d)"
+                        ))
+                    }
+                };
+                let mut gp = self
+                    .eval_grease_pencil(grease_pencil, external, visiting, cache)
+                    .map_err(|e| format!("[CHECK] SetGreasePencilDepthMode '{node_id}': {e}"))?;
+                gp.depth_order_3d = depth_3d;
+                GeoValue::GreasePencil(gp)
+            }
             GeoNodeKind::FieldAverage { input, field } => {
                 GeoValue::Float(reduce_field_over_mesh(
                     self,
@@ -6531,6 +6832,128 @@ mod tests {
         .evaluate_mesh(&BTreeMap::new())
         .unwrap();
         assert!(!tube.faces.is_empty());
+    }
+
+    #[test]
+    fn grease_pencil_geo_nodes_work() {
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert(
+            "line".into(),
+            GeoNodeKind::LineCurve {
+                points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+            },
+        );
+        nodes.insert(
+            "gp".into(),
+            GeoNodeKind::CurvesToGreasePencil { curve: "line".into() },
+        );
+        nodes.insert(
+            "colored".into(),
+            GeoNodeKind::SetGreasePencilColor {
+                grease_pencil: "gp".into(),
+                mode: "stroke".into(),
+                color_field: Box::new(ColorFieldExpr::CombineColor {
+                    r: Box::new(FieldExpr::PosX),
+                    g: Box::new(FieldExpr::Const { value: 0.0 }),
+                    b: Box::new(FieldExpr::Const { value: 0.0 }),
+                    a: Box::new(FieldExpr::Const { value: 1.0 }),
+                }),
+                opacity_field: None,
+                selection_field: None,
+            },
+        );
+        nodes.insert(
+            "filled".into(),
+            GeoNodeKind::SetGreasePencilColor {
+                grease_pencil: "gp".into(),
+                mode: "fill".into(),
+                color_field: Box::new(ColorFieldExpr::ConstColor { value: [0.0, 1.0, 0.0, 1.0] }),
+                opacity_field: Some(Box::new(FieldExpr::Const { value: 0.25 })),
+                selection_field: None,
+            },
+        );
+        nodes.insert(
+            "soft".into(),
+            GeoNodeKind::SetGreasePencilSoftness {
+                grease_pencil: "gp".into(),
+                softness_field: Box::new(FieldExpr::Index),
+                selection_field: None,
+            },
+        );
+        nodes.insert(
+            "opaque".into(),
+            GeoNodeKind::SetGreasePencilOpacity {
+                grease_pencil: "gp".into(),
+                opacity_field: Box::new(FieldExpr::Const { value: 0.5 }),
+                selection_field: None,
+            },
+        );
+        nodes.insert(
+            "depth".into(),
+            GeoNodeKind::SetGreasePencilDepthMode {
+                grease_pencil: "gp".into(),
+                mode: "location_3d".into(),
+            },
+        );
+        nodes.insert(
+            "back".into(),
+            GeoNodeKind::GreasePencilToCurves {
+                grease_pencil: "colored".into(),
+                stroke_index: 0,
+            },
+        );
+        nodes.insert(
+            "bad_stroke".into(),
+            GeoNodeKind::GreasePencilToCurves {
+                grease_pencil: "gp".into(),
+                stroke_index: 7,
+            },
+        );
+        let graph = GeometryNodeGraph {
+            nodes,
+            output_node: "gp".into(),
+        };
+        let eval_gp = |id: &str| -> GeoGreasePencil {
+            match graph
+                .eval_node(id, &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+                .unwrap()
+            {
+                GeoValue::GreasePencil(gp) => gp,
+                other => panic!("expected GreasePencil for {id}, got {:?}", std::mem::discriminant(&other)),
+            }
+        };
+
+        let gp = eval_gp("gp");
+        assert_eq!(gp.strokes.len(), 1);
+        assert_eq!(gp.strokes[0].points.len(), 3);
+        assert!(!gp.depth_order_3d);
+        let colored = eval_gp("colored");
+        assert_eq!(colored.strokes[0].colors[0], [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(colored.strokes[0].colors[1], [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(colored.strokes[0].colors[2], [2.0, 0.0, 0.0, 1.0]);
+        let filled = eval_gp("filled");
+        assert_eq!(filled.strokes[0].fill_color, [0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(filled.strokes[0].fill_opacity, 0.25);
+        let soft = eval_gp("soft");
+        assert_eq!(soft.strokes[0].softness, vec![0.0, 1.0, 2.0]);
+        let opaque = eval_gp("opaque");
+        assert_eq!(opaque.strokes[0].opacity, 0.5);
+        let depth = eval_gp("depth");
+        assert!(depth.depth_order_3d);
+        // Roundtrip back to curve points.
+        match graph
+            .eval_node("back", &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+            .unwrap()
+        {
+            GeoValue::Curve(pts) => {
+                assert_eq!(pts, vec![Vec3::ZERO, Vec3::X, Vec3::new(2.0, 0.0, 0.0)]);
+            }
+            other => panic!("expected Curve back, got {:?}", std::mem::discriminant(&other)),
+        }
+        assert!(graph
+            .eval_node("bad_stroke", &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+            .unwrap_err()
+            .contains("[CHECK]"));
     }
 
     #[test]
