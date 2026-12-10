@@ -1590,7 +1590,7 @@ mod tests {
         assert!(first_uv[0].abs() <= 1.5 + 1e-6 && first_uv[1] >= 1.5);
 
         // ShapeKey blends toward target (doubled box).
-        let mut target = make_box(4.0, 4.0, 4.0, 1);
+        let target = make_box(4.0, 4.0, 4.0, 1);
         assert_eq!(target.verts.len(), base.verts.len());
         let mut shape_stack = ModifierStack::new();
         shape_stack.push("shape", ModifierKind::ShapeKey { target: Box::new(target.clone()), factor: 0.5 });

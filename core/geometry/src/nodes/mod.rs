@@ -2042,10 +2042,6 @@ mod tests {
         );
 
         let eval_curve = |id: &str| -> Vec<Vec3> {
-            let graph = GeometryNodeGraph {
-                nodes: nodes.clone(),
-                output_node: id.into(),
-            };
             // Curve outputs cannot coerce to Mesh; verify via a FillCurve wrapper instead.
             let mut with_fill = nodes.clone();
             with_fill.insert(

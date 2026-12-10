@@ -7,7 +7,7 @@
 //! edge resolution (displacement is preserved because remeshing runs on sculpted verts).
 
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::core::math::Vec3;
 use crate::core::mesh::PolyMesh;
@@ -63,6 +63,51 @@ pub fn longest_edge_in_region(mesh: &PolyMesh, center: Vec3, radius: f64) -> f64
     longest
 }
 
+/// Splits every edge longer than `max_edge_length` (both endpoints within `radius` of
+/// `center`) by inserting its midpoint into adjacent face loops. Local retessellation
+/// that preserves the sculpted surface exactly along split edges.
+pub fn split_long_edges(
+    mesh: &PolyMesh,
+    center: Vec3,
+    radius: f64,
+    max_edge_length: f64,
+    op_id: u32,
+) -> PolyMesh {
+    let mut midpoints: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    let mut verts = mesh.verts.clone();
+    for (a, b) in collect_edges(mesh) {
+        let (va, vb) = (mesh.verts[a], mesh.verts[b]);
+        if (va - center).len() <= radius
+            && (vb - center).len() <= radius
+            && (vb - va).len() > max_edge_length
+        {
+            midpoints.insert((a, b), verts.len());
+            verts.push((va + vb) * 0.5);
+        }
+    }
+    let mut out = mesh.clone();
+    out.verts = verts;
+    out.faces.clear();
+    for face in &mesh.faces {
+        let m = face.verts.len();
+        let mut new_verts = Vec::with_capacity(m);
+        for i in 0..m {
+            let a = face.verts[i];
+            let b = face.verts[(i + 1) % m];
+            new_verts.push(a);
+            let key = if a < b { (a, b) } else { (b, a) };
+            if let Some(&mid) = midpoints.get(&key) {
+                new_verts.push(mid);
+            }
+        }
+        let mut nf = face.clone();
+        nf.verts = new_verts.into_iter().collect::<smallvec::SmallVec<[usize; 4]>>();
+        nf.op_id = op_id;
+        out.faces.push(nf);
+    }
+    out
+}
+
 /// Whether any edge in the region exceeds `settings.max_edge_length`.
 pub fn needs_retessellation(
     mesh: &PolyMesh,
@@ -111,11 +156,20 @@ pub fn sculpt_dyntopo(
     settings: &DyntopoSettings,
     op_id: u32,
 ) -> Result<(PolyMesh, bool), String> {
-    let sculpted = deform_sculpt(mesh, mode, center, radius, strength, dir, 0, op_id)?;
-    if needs_retessellation(&sculpted, center, radius, settings) {
-        Ok((dyntopo_retessellate(&sculpted, settings, op_id)?, true))
+    let mut current = deform_sculpt(mesh, mode, center, radius, strength, dir, 0, op_id)?;
+    // First try local edge splits (exact surface preservation), voxel-remesh only as fallback.
+    let mut did_split = false;
+    for _ in 0..6 {
+        if !needs_retessellation(&current, center, radius, settings) {
+            break;
+        }
+        current = split_long_edges(&current, center, radius, settings.max_edge_length, op_id);
+        did_split = true;
+    }
+    if needs_retessellation(&current, center, radius, settings) {
+        Ok((dyntopo_retessellate(&current, settings, op_id)?, true))
     } else {
-        Ok((sculpted, false))
+        Ok((current, did_split))
     }
 }
 
