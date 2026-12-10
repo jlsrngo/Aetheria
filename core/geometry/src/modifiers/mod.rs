@@ -12,6 +12,7 @@ use crate::core::ops::{array_linear, bevel_edges, mirror_mesh, subsurf_catmull_c
 use crate::core::repair::repair_topology;
 use crate::core::selector::EdgeSelector;
 use crate::core::PolyMesh;
+use smallvec::smallvec;
 use serde::{Deserialize, Serialize};
 
 /// Mirror axis selector matching `geometry::core::ops::mirror_mesh`.
@@ -97,6 +98,81 @@ pub enum ModifierKind {
         #[serde(default = "default_enabled")]
         positive_to_negative: bool,
     },
+    /// Revolve the mesh around an axis while advancing along it (Blender Screw).
+    Screw {
+        #[serde(default = "default_axis_char")]
+        axis: char,
+        #[serde(default = "default_screw_angle")]
+        angle_deg: f64,
+        #[serde(default = "default_screw_steps")]
+        steps: usize,
+        #[serde(default)]
+        screw_offset: f64,
+        #[serde(default)]
+        merge_vertices: bool,
+    },
+    /// Project vertices toward a sphere surface (Blender Cast).
+    Cast {
+        #[serde(default = "default_one_f64")]
+        factor: f64,
+        #[serde(default)]
+        radius: f64,
+        #[serde(default = "default_enabled")]
+        use_x: bool,
+        #[serde(default = "default_enabled")]
+        use_y: bool,
+        #[serde(default = "default_enabled")]
+        use_z: bool,
+    },
+    /// Laplacian smoothing (Blender Smooth).
+    Smooth {
+        #[serde(default = "default_half_f64")]
+        factor: f64,
+        #[serde(default = "default_smooth_iters")]
+        iterations: usize,
+    },
+    /// Smoothing blended back toward the original shape (Blender CorrectiveSmooth, approximated).
+    CorrectiveSmooth {
+        #[serde(default = "default_half_f64")]
+        factor: f64,
+        #[serde(default = "default_smooth_iters")]
+        iterations: usize,
+    },
+    /// Fan-triangulate every polygon face (Blender Triangulate).
+    Triangulate,
+    /// Traveling sine wave displacement along +Z (Blender Wave).
+    Wave {
+        #[serde(default = "default_wave_height")]
+        height: f64,
+        #[serde(default = "default_wave_width")]
+        width: f64,
+        #[serde(default)]
+        speed: f64,
+        #[serde(default)]
+        time_offset: f64,
+        #[serde(default)]
+        center: [f64; 2],
+    },
+    /// Falloff-weighted translation hook (Blender Hook).
+    Hook {
+        center: [f64; 3],
+        falloff_radius: f64,
+        translation: [f64; 3],
+    },
+    /// Procedural texture displacement (Blender Displace, trig texture v1).
+    Displace {
+        #[serde(default = "default_one_f64")]
+        strength: f64,
+        #[serde(default = "default_half_f64")]
+        mid_level: f64,
+        #[serde(default = "default_displace_dir")]
+        direction: String,
+    },
+    /// Splits vertices at sharp edges (Blender EdgeSplit).
+    EdgeSplit {
+        #[serde(default = "default_split_angle")]
+        split_angle_deg: f64,
+    },
 }
 
 fn default_bevel_segs() -> usize {
@@ -114,6 +190,33 @@ fn default_axis_char() -> char {
 fn default_weld_eps() -> f64 {
     1e-4
 }
+fn default_one_f64() -> f64 {
+    1.0
+}
+fn default_half_f64() -> f64 {
+    0.5
+}
+fn default_screw_angle() -> f64 {
+    360.0
+}
+fn default_screw_steps() -> usize {
+    32
+}
+fn default_smooth_iters() -> usize {
+    1
+}
+fn default_wave_height() -> f64 {
+    0.5
+}
+fn default_wave_width() -> f64 {
+    1.5
+}
+fn default_displace_dir() -> String {
+    "normal".to_string()
+}
+fn default_split_angle() -> f64 {
+    30.0
+}
 
 /// Named, toggleable modifier entry in a [`ModifierStack`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -127,6 +230,379 @@ pub struct ModifierEntry {
 
 fn default_enabled() -> bool {
     true
+}
+
+fn axis_unit(axis: char) -> Result<Vec3, String> {
+    match axis.to_ascii_lowercase() {
+        'x' => Ok(Vec3::X),
+        'y' => Ok(Vec3::Y),
+        'z' => Ok(Vec3::Z),
+        other => Err(format!("[CHECK] modifier axis must be x, y, or z (got '{other}')")),
+    }
+}
+
+fn rotate_about_axis(p: Vec3, axis: Vec3, angle_rad: f64) -> Vec3 {
+    let (s, c) = angle_rad.sin_cos();
+    p * c + axis.cross(p) * s + axis * (p.dot(axis) * (1.0 - c))
+}
+
+fn apply_screw(
+    mesh: &PolyMesh,
+    axis: char,
+    angle_deg: f64,
+    steps: usize,
+    screw_offset: f64,
+    merge_vertices: bool,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if mesh.verts.is_empty() || mesh.faces.is_empty() {
+        return Err("[CHECK] screw modifier needs a non-empty mesh".into());
+    }
+    if !angle_deg.is_finite() || !screw_offset.is_finite() {
+        return Err("[CHECK] screw angle/offset must be finite".into());
+    }
+    let axis = axis_unit(axis)?;
+    let steps = steps.clamp(1, 256);
+    let total_angle = angle_deg.to_radians();
+    let total_advance = screw_offset * (angle_deg / 360.0);
+    let mut out = PolyMesh::new();
+    out.materials = mesh.materials.clone();
+    for s in 0..=steps {
+        let frac = s as f64 / steps as f64;
+        let angle = total_angle * frac;
+        let shift = axis * (total_advance * frac);
+        for v in &mesh.verts {
+            out.verts.push(rotate_about_axis(*v, axis, angle) + shift);
+        }
+    }
+    let n = mesh.verts.len();
+    let at = |step: usize, vi: usize| step * n + vi;
+    for step in 0..steps {
+        for face in &mesh.faces {
+            let m = face.verts.len();
+            if m < 2 {
+                continue;
+            }
+            for i in 0..m {
+                let a = face.verts[i];
+                let b = face.verts[(i + 1) % m];
+                let mut wall = face.clone();
+                wall.verts = smallvec![at(step, a), at(step + 1, a), at(step + 1, b), at(step, b)];
+                wall.op_id = op_id;
+                out.faces.push(wall);
+            }
+        }
+    }
+    if merge_vertices {
+        let (repaired, _rep) = repair_topology(&out, 1e-4, 0.02, true, op_id);
+        Ok(repaired)
+    } else {
+        Ok(out)
+    }
+}
+
+fn apply_cast(mesh: &PolyMesh, factor: f64, radius: f64, use_x: bool, use_y: bool, use_z: bool) -> PolyMesh {
+    let mut out = mesh.clone();
+    if mesh.verts.is_empty() {
+        return out;
+    }
+    let centroid = mesh
+        .verts
+        .iter()
+        .fold(Vec3::ZERO, |acc, v| acc + *v)
+        * (1.0 / mesh.verts.len() as f64);
+    let sphere_r = if radius > 0.0 && radius.is_finite() {
+        radius
+    } else {
+        mesh.verts.iter().map(|v| (*v - centroid).len()).fold(0.0f64, f64::max)
+    };
+    let f = factor.clamp(-1.0, 1.0);
+    for v in out.verts.iter_mut() {
+        let rel = *v - centroid;
+        let len = rel.len();
+        if len <= 1e-12 {
+            continue;
+        }
+        let target = centroid + rel * (sphere_r / len);
+        if use_x {
+            v.x += (target.x - v.x) * f;
+        }
+        if use_y {
+            v.y += (target.y - v.y) * f;
+        }
+        if use_z {
+            v.z += (target.z - v.z) * f;
+        }
+    }
+    out
+}
+
+fn laplacian_positions(mesh: &PolyMesh, factor: f64, iterations: usize) -> Vec<Vec3> {
+    let mut positions = mesh.verts.clone();
+    if positions.is_empty() {
+        return positions;
+    }
+    let mut neighbors: Vec<std::collections::BTreeSet<usize>> =
+        vec![std::collections::BTreeSet::new(); positions.len()];
+    for face in &mesh.faces {
+        let m = face.verts.len();
+        for i in 0..m {
+            let a = face.verts[i];
+            let b = face.verts[(i + 1) % m];
+            if a != b && a < positions.len() && b < positions.len() {
+                neighbors[a].insert(b);
+                neighbors[b].insert(a);
+            }
+        }
+    }
+    let f = factor.clamp(0.0, 1.0);
+    for _ in 0..iterations.max(1) {
+        let prev = positions.clone();
+        for (i, ns) in neighbors.iter().enumerate() {
+            if ns.is_empty() {
+                continue;
+            }
+            let mut avg = Vec3::ZERO;
+            for &ni in ns {
+                avg = avg + prev[ni];
+            }
+            avg = avg * (1.0 / ns.len() as f64);
+            positions[i] = prev[i] + (avg - prev[i]) * f;
+        }
+    }
+    positions
+}
+
+fn apply_smooth(mesh: &PolyMesh, factor: f64, iterations: usize, original: Option<&PolyMesh>) -> PolyMesh {
+    let mut out = mesh.clone();
+    let smoothed = laplacian_positions(mesh, factor, iterations);
+    if let Some(orig) = original {
+        // Corrective: blend smoothed positions back toward the original shape.
+        let keep = factor.clamp(0.0, 1.0);
+        for (i, v) in out.verts.iter_mut().enumerate() {
+            if let Some(o) = orig.verts.get(i) {
+                *v = *o + (smoothed[i] - *o) * keep;
+            }
+        }
+    } else {
+        out.verts = smoothed;
+    }
+    out
+}
+
+fn apply_triangulate(mesh: &PolyMesh) -> PolyMesh {
+    let mut out = mesh.clone();
+    out.faces.clear();
+    for face in &mesh.faces {
+        if face.verts.len() <= 3 {
+            out.faces.push(face.clone());
+            continue;
+        }
+        for i in 1..face.verts.len() - 1 {
+            let mut tri = face.clone();
+            tri.verts = smallvec![face.verts[0], face.verts[i], face.verts[i + 1]];
+            out.faces.push(tri);
+        }
+    }
+    out
+}
+
+fn apply_wave(
+    mesh: &PolyMesh,
+    height: f64,
+    width: f64,
+    speed: f64,
+    time_offset: f64,
+    center: [f64; 2],
+) -> Result<PolyMesh, String> {
+    if !(width > 0.0 && width.is_finite()) || !height.is_finite() || !speed.is_finite() || !time_offset.is_finite() {
+        return Err("[CHECK] wave modifier needs finite height/speed/time and width > 0".into());
+    }
+    let mut out = mesh.clone();
+    for v in out.verts.iter_mut() {
+        let dx = v.x - center[0];
+        let dy = v.y - center[1];
+        let dist = (dx * dx + dy * dy).sqrt();
+        v.z += height * (dist / width * std::f64::consts::TAU - time_offset * speed).sin();
+    }
+    Ok(out)
+}
+
+fn apply_hook(
+    mesh: &PolyMesh,
+    center: [f64; 3],
+    falloff_radius: f64,
+    translation: [f64; 3],
+) -> Result<PolyMesh, String> {
+    if !(falloff_radius > 0.0 && falloff_radius.is_finite())
+        || translation.iter().any(|v| !v.is_finite())
+        || center.iter().any(|v| !v.is_finite())
+    {
+        return Err("[CHECK] hook modifier needs finite center/translation and falloff_radius > 0".into());
+    }
+    let c = Vec3::new(center[0], center[1], center[2]);
+    let t = Vec3::new(translation[0], translation[1], translation[2]);
+    let mut out = mesh.clone();
+    for v in out.verts.iter_mut() {
+        let d = (*v - c).len();
+        if d >= falloff_radius {
+            continue;
+        }
+        let w = 0.5 * (1.0 + (std::f64::consts::PI * d / falloff_radius).cos());
+        *v = *v + t * w;
+    }
+    Ok(out)
+}
+
+fn local_vertex_normals(mesh: &PolyMesh) -> Vec<Vec3> {
+    let mut normals = vec![Vec3::ZERO; mesh.verts.len()];
+    for face in &mesh.faces {
+        if face.verts.len() < 3 {
+            continue;
+        }
+        let a = mesh.verts[face.verts[0]];
+        let b = mesh.verts[face.verts[1]];
+        let c = mesh.verts[face.verts[2]];
+        let n = (b - a).cross(c - a);
+        for &vi in &face.verts {
+            normals[vi] = normals[vi] + n;
+        }
+    }
+    normals
+        .iter()
+        .map(|n| {
+            let len = n.len();
+            if len > 1e-12 {
+                *n * (1.0 / len)
+            } else {
+                Vec3::Z
+            }
+        })
+        .collect()
+}
+
+fn apply_displace(mesh: &PolyMesh, strength: f64, mid_level: f64, direction: &str) -> Result<PolyMesh, String> {
+    if !strength.is_finite() || !mid_level.is_finite() {
+        return Err("[CHECK] displace strength/mid_level must be finite".into());
+    }
+    let dir_kind = direction.trim().to_ascii_lowercase();
+    if !matches!(dir_kind.as_str(), "normal" | "x" | "y" | "z") {
+        return Err(format!("[CHECK] displace direction '{direction}' must be normal/x/y/z"));
+    }
+    let normals = local_vertex_normals(mesh);
+    let mut out = mesh.clone();
+    for (i, v) in out.verts.iter_mut().enumerate() {
+        let tex = (v.x * 2.1).sin() * (v.y * 1.7).sin() * (v.z * 1.3).sin() * 0.5 + 0.5;
+        let amount = (tex - mid_level) * strength;
+        let dir = match dir_kind.as_str() {
+            "x" => Vec3::X,
+            "y" => Vec3::Y,
+            "z" => Vec3::Z,
+            _ => normals[i],
+        };
+        *v = *v + dir * amount;
+    }
+    Ok(out)
+}
+
+fn apply_edge_split(mesh: &PolyMesh, split_angle_deg: f64) -> PolyMesh {
+    let normals = local_vertex_normals(mesh);
+    let face_normal = |fi: usize| -> Vec3 {
+        let face = &mesh.faces[fi];
+        if face.verts.len() < 3 {
+            return Vec3::Z;
+        }
+        let a = mesh.verts[face.verts[0]];
+        let b = mesh.verts[face.verts[1]];
+        let c = mesh.verts[face.verts[2]];
+        let n = (b - a).cross(c - a);
+        let len = n.len();
+        if len > 1e-12 {
+            n * (1.0 / len)
+        } else {
+            Vec3::Z
+        }
+    };
+    // Corner ids in face-major order.
+    let mut corner_offset = Vec::with_capacity(mesh.faces.len() + 1);
+    let mut total = 0usize;
+    for face in &mesh.faces {
+        corner_offset.push(total);
+        total += face.verts.len();
+    }
+    corner_offset.push(total);
+    let mut parent: Vec<usize> = (0..total).collect();
+    fn find(parent: &mut [usize], mut a: usize) -> usize {
+        while parent[a] != a {
+            let next = parent[a];
+            parent[a] = parent[next];
+            a = next;
+        }
+        a
+    }
+    fn union(parent: &mut [usize], a: usize, b: usize) {
+        let (ra, rb) = (find(parent, a), find(parent, b));
+        if ra != rb {
+            parent[rb] = ra;
+        }
+    }
+    // Map undirected edge -> corners at its endpoints.
+    let mut edge_corners: std::collections::BTreeMap<(usize, usize), Vec<(usize, usize)>> =
+        std::collections::BTreeMap::new();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let m = face.verts.len();
+        for ci in 0..m {
+            let a = face.verts[ci];
+            let b = face.verts[(ci + 1) % m];
+            let key = if a < b { (a, b) } else { (b, a) };
+            edge_corners
+                .entry(key)
+                .or_default()
+                .push((fi, corner_offset[fi] + ci));
+        }
+    }
+    let threshold = split_angle_deg.to_radians().cos();
+    for ((a, b), corners) in &edge_corners {
+        if corners.len() != 2 {
+            continue;
+        }
+        let (f1, c1) = corners[0];
+        let (f2, c2) = corners[1];
+        let dot = face_normal(f1).dot(face_normal(f2)).clamp(-1.0, 1.0);
+        if dot >= threshold {
+            // Smooth enough: weld the corner pairs at both endpoints.
+            let next1 = corner_offset[f1] + (c1 - corner_offset[f1] + 1) % mesh.faces[f1].verts.len();
+            let next2 = corner_offset[f2] + (c2 - corner_offset[f2] + 1) % mesh.faces[f2].verts.len();
+            let _ = (a, b);
+            union(&mut parent, c1, c2);
+            union(&mut parent, next1, next2);
+        }
+    }
+    let mut remap: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+    let mut verts: Vec<Vec3> = Vec::new();
+    let mut out = mesh.clone();
+    out.verts.clear();
+    out.faces.clear();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let mut nf = face.clone();
+        nf.verts = face
+            .verts
+            .iter()
+            .enumerate()
+            .map(|(ci, &vi)| {
+                let corner = corner_offset[fi] + ci;
+                let root = find(&mut parent, corner);
+                *remap.entry(root).or_insert_with(|| {
+                    verts.push(mesh.verts[vi]);
+                    verts.len() - 1
+                })
+            })
+            .collect();
+        out.faces.push(nf);
+    }
+    out.verts = verts;
+    let _ = normals;
+    out
 }
 
 /// Ordered non-destructive modifier stack evaluated cleanly against any base [`PolyMesh`].
@@ -238,6 +714,45 @@ impl ModifierStack {
                     axis,
                     positive_to_negative,
                 } => symmetrize_mesh(&cur, axis.as_char(), *positive_to_negative, op_id)?,
+                ModifierKind::Screw {
+                    axis,
+                    angle_deg,
+                    steps,
+                    screw_offset,
+                    merge_vertices,
+                } => apply_screw(&cur, *axis, *angle_deg, *steps, *screw_offset, *merge_vertices, op_id)?,
+                ModifierKind::Cast {
+                    factor,
+                    radius,
+                    use_x,
+                    use_y,
+                    use_z,
+                } => apply_cast(&cur, *factor, *radius, *use_x, *use_y, *use_z),
+                ModifierKind::Smooth { factor, iterations } => {
+                    apply_smooth(&cur, *factor, *iterations, None)
+                }
+                ModifierKind::CorrectiveSmooth { factor, iterations } => {
+                    apply_smooth(&cur, *factor, *iterations, Some(&cur))
+                }
+                ModifierKind::Triangulate => apply_triangulate(&cur),
+                ModifierKind::Wave {
+                    height,
+                    width,
+                    speed,
+                    time_offset,
+                    center,
+                } => apply_wave(&cur, *height, *width, *speed, *time_offset, *center)?,
+                ModifierKind::Hook {
+                    center,
+                    falloff_radius,
+                    translation,
+                } => apply_hook(&cur, *center, *falloff_radius, *translation)?,
+                ModifierKind::Displace {
+                    strength,
+                    mid_level,
+                    direction,
+                } => apply_displace(&cur, *strength, *mid_level, direction)?,
+                ModifierKind::EdgeSplit { split_angle_deg } => apply_edge_split(&cur, *split_angle_deg),
             };
         }
         Ok(cur)
@@ -325,5 +840,80 @@ mod tests {
         let helix = screw_profile(&[(0.2, 0.0), (0.3, 0.0), (0.3, 0.08), (0.2, 0.08)], 16, 1.0, 0.3, 60).expect("screw profile");
         let h_inv = MeshInvariants::compute(&helix);
         assert!(h_inv.faces > 20 && h_inv.verts > 20);
+    }
+
+    #[test]
+    fn extended_modifiers_screw_cast_smooth_triangulate_wave_hook_displace_edgesplit() {
+        use crate::core::model::primitives::make_box;
+        let base = make_box(2.0, 2.0, 2.0, 1);
+
+        // Screw around Z by 360deg advancing 2 in Z: height grows, verts multiply.
+        let mut stack = ModifierStack::new();
+        stack.push("screw", ModifierKind::Screw {
+            axis: 'z', angle_deg: 360.0, steps: 8, screw_offset: 2.0, merge_vertices: false,
+        });
+        let screwed = stack.evaluate(&base, 10).unwrap();
+        assert!(screwed.verts.len() > base.verts.len() * 4);
+        let z_span = screwed.verts.iter().map(|v| v.z).fold(f64::NEG_INFINITY, f64::max)
+            - screwed.verts.iter().map(|v| v.z).fold(f64::INFINITY, f64::min);
+        assert!(z_span > 3.5, "screw advance should extend Z span to ~4, got {z_span}");
+
+        // Cast factor 1 onto sphere radius 5: every vertex lands near radius 5 from centroid (origin).
+        let mut cast_stack = ModifierStack::new();
+        cast_stack.push("cast", ModifierKind::Cast { factor: 1.0, radius: 5.0, use_x: true, use_y: true, use_z: true });
+        let cast = cast_stack.evaluate(&base, 10).unwrap();
+        for v in &cast.verts {
+            assert!((v.len() - 5.0).abs() < 1e-6, "cast vertex radius {}", v.len());
+        }
+
+        // Smooth reduces a spiked vertex height; CorrectiveSmooth keeps some original.
+        let mut spiked = base.clone();
+        spiked.verts[0].z += 1.0;
+        let mut smooth_stack = ModifierStack::new();
+        smooth_stack.push("smooth", ModifierKind::Smooth { factor: 1.0, iterations: 3 });
+        let smoothed = smooth_stack.evaluate(&spiked, 10).unwrap();
+        assert!(smoothed.verts[0].z < spiked.verts[0].z);
+        let mut corr_stack = ModifierStack::new();
+        corr_stack.push("corr", ModifierKind::CorrectiveSmooth { factor: 0.25, iterations: 3 });
+        let corrected = corr_stack.evaluate(&spiked, 10).unwrap();
+        assert!(corrected.verts[0].z > smoothed.verts[0].z, "corrective keeps more original shape");
+
+        // Triangulate: all faces have 3 verts.
+        let mut tri_stack = ModifierStack::new();
+        tri_stack.push("tri", ModifierKind::Triangulate);
+        let tris = tri_stack.evaluate(&base, 10).unwrap();
+        assert!(tris.faces.iter().all(|f| f.verts.len() == 3));
+        assert!(tris.faces.len() > base.faces.len());
+
+        // Wave displaces Z by a sine of XY distance.
+        let mut wave_stack = ModifierStack::new();
+        wave_stack.push("wave", ModifierKind::Wave { height: 0.5, width: 2.0, speed: 0.0, time_offset: 0.0, center: [0.0, 0.0] });
+        let waved = wave_stack.evaluate(&base, 10).unwrap();
+        assert!(waved.verts.iter().zip(base.verts.iter()).any(|(a, b)| (a.z - b.z).abs() > 1e-3));
+
+        // Hook pulls center region toward +X.
+        let mut hook_stack = ModifierStack::new();
+        hook_stack.push("hook", ModifierKind::Hook { center: [0.0, 0.0, 1.0], falloff_radius: 3.0, translation: [0.5, 0.0, 0.0] });
+        let hooked = hook_stack.evaluate(&base, 10).unwrap();
+        assert!(hooked.verts.iter().zip(base.verts.iter()).all(|(a, b)| a.x >= b.x - 1e-9));
+        assert!(hooked.verts.iter().zip(base.verts.iter()).any(|(a, b)| a.x > b.x + 0.05));
+
+        // Displace along normals moves at least some vertices.
+        let mut disp_stack = ModifierStack::new();
+        disp_stack.push("disp", ModifierKind::Displace { strength: 0.4, mid_level: 0.5, direction: "normal".into() });
+        let displaced = disp_stack.evaluate(&base, 10).unwrap();
+        assert!(displaced.verts.iter().zip(base.verts.iter()).any(|(a, b)| (a.x - b.x).abs() > 1e-3 || (a.y - b.y).abs() > 1e-3 || (a.z - b.z).abs() > 1e-3));
+
+        // EdgeSplit at 10 degrees splits box corners (90deg edges): more verts than base.
+        let mut split_stack = ModifierStack::new();
+        split_stack.push("split", ModifierKind::EdgeSplit { split_angle_deg: 10.0 });
+        let split = split_stack.evaluate(&base, 10).unwrap();
+        assert!(split.verts.len() > base.verts.len(), "sharp box edges must split verts: {} vs {}", split.verts.len(), base.verts.len());
+        // At 120 degrees nothing splits (dihedral 90 <= 120 -> welded; verts may merge
+        // the box's per-face duplicates, so compare against the split result instead).
+        let mut nosplit_stack = ModifierStack::new();
+        nosplit_stack.push("nosplit", ModifierKind::EdgeSplit { split_angle_deg: 120.0 });
+        let nosplit = nosplit_stack.evaluate(&base, 10).unwrap();
+        assert!(split.verts.len() > nosplit.verts.len(), "sharp split {} vs welded {}", split.verts.len(), nosplit.verts.len());
     }
 }
