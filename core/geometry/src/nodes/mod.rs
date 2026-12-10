@@ -164,6 +164,10 @@ pub enum FieldExpr {
     MaterialIndex,
     /// Connected-component (island) index of the current element.
     IslandIndex,
+    /// Whether the current element is a spline endpoint (index 0 or last).
+    IsEndpoint,
+    /// Normalized position along the current spline (curve point domains; equals IndexNorm).
+    SplineParameter,
     /// U coordinate of the current UV sample.
     UvX,
     /// V coordinate of the current UV sample.
@@ -233,7 +237,7 @@ impl FieldExpr {
     pub fn eval(&self, ctx: &FieldContext) -> f64 {
         match self {
             Self::Const { value } => *value,
-            Self::IndexNorm => {
+            Self::IndexNorm | Self::SplineParameter => {
                 if ctx.count <= 1 {
                     0.0
                 } else {
@@ -306,6 +310,13 @@ impl FieldExpr {
             }
             Self::MaterialIndex => ctx.material_index as f64,
             Self::IslandIndex => ctx.island_id as f64,
+            Self::IsEndpoint => {
+                if ctx.count > 0 && (ctx.index == 0 || ctx.index + 1 >= ctx.count) {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
             Self::UvX => ctx.uv[0],
             Self::UvY => ctx.uv[1],
             Self::NeighborCount => ctx.neighbor_count,
@@ -592,6 +603,13 @@ pub enum GeoNodeKind {
         input: String,
         source: String,
         attribute: String,
+    },
+    /// Gathers a Float attribute by per-element index field (Blender Sample Index).
+    SampleIndexAttribute {
+        input: String,
+        source_attribute: String,
+        dest_attribute: String,
+        index_field: Box<FieldExpr>,
     },
     /// Mean of a field over mesh points (Blender Field Average equivalent).
     FieldAverage { input: String, field: Box<FieldExpr> },
@@ -2376,6 +2394,75 @@ impl GeometryNodeGraph {
                     format!("[CHECK] TransferAttribute '{node_id}': {e} (source mesh assumed same topology; source verts={})", src_mesh.verts.len())
                 })?;
                 attributes.set(&mesh, 0, copied)?;
+                GeoValue::Attributed { mesh, attributes }
+            }
+            GeoNodeKind::SampleIndexAttribute {
+                input,
+                source_attribute,
+                dest_attribute,
+                index_field,
+            } => {
+                let (mesh, mut attributes) = match self.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (Self::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let source_values: Vec<f64> = {
+                    let attr = attributes
+                        .get(source_attribute)
+                        .ok_or_else(|| format!("[CHECK] SampleIndex '{node_id}': no attribute '{source_attribute}'"))?;
+                    match &attr.storage {
+                        AttributeStorage::Float(v) => v.clone(),
+                        AttributeStorage::Single(inner) => match &**inner {
+                            AttributeStorage::Float(v) => {
+                                vec![v.first().copied().unwrap_or(0.0); mesh.verts.len()]
+                            }
+                            _ => {
+                                return Err(format!(
+                                    "[CHECK] SampleIndex '{node_id}': source attribute must be Float or Single(Float)"
+                                ))
+                            }
+                        },
+                        _ => {
+                            return Err(format!(
+                                "[CHECK] SampleIndex '{node_id}': source attribute must be Float storage"
+                            ))
+                        }
+                    }
+                };
+                let normals = vertex_normals(&mesh);
+                let islands = compute_island_ids(&mesh);
+                let neighbors = compute_neighbor_info(&mesh);
+                let dest_values: Vec<f64> = mesh
+                    .verts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, pos)| {
+                        let ctx = FieldContext {
+                            index: i,
+                            count: mesh.verts.len(),
+                            pos: *pos,
+                            normal: normals[i],
+                            seed: 0,
+                            id: i as i64,
+                            island_id: islands[i] as i64,
+                            neighbor_count: neighbors.vert_counts[i] as f64,
+                            is_boundary: neighbors.vert_boundary[i],
+                            ..Default::default()
+                        };
+                        let idx = index_field.eval(&ctx).round() as i64;
+                        let clamped = idx.clamp(0, source_values.len().saturating_sub(1) as i64) as usize;
+                        source_values[clamped]
+                    })
+                    .collect();
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(
+                        dest_attribute.clone(),
+                        AttributeDomain::Point,
+                        AttributeStorage::Float(dest_values),
+                    ),
+                )?;
                 GeoValue::Attributed { mesh, attributes }
             }
             GeoNodeKind::FieldAverage { input, field } => {

@@ -18,6 +18,13 @@ pub struct GpPoint {
     pub co: [f32; 3],
     pub pressure: f32,
     pub vertex_group_weight: f32,
+    /// Per-point RGBA color (Blender GP vertex color; default opaque white).
+    #[serde(default = "default_gp_color")]
+    pub color: [f32; 4],
+}
+
+fn default_gp_color() -> [f32; 4] {
+    [1.0, 1.0, 1.0, 1.0]
 }
 
 impl GpPoint {
@@ -26,6 +33,7 @@ impl GpPoint {
             co: [x, y, z],
             pressure: 1.0,
             vertex_group_weight: 0.0,
+            color: [1.0, 1.0, 1.0, 1.0],
         }
     }
 }
@@ -270,6 +278,7 @@ pub fn gp_dash_stroke(stroke: &GpStroke, dash_length: f32, gap_length: f32) -> V
         ],
         pressure: a.pressure + (b.pressure - a.pressure) * t,
         vertex_group_weight: a.vertex_group_weight + (b.vertex_group_weight - a.vertex_group_weight) * t,
+        color: [a.color[0] + (b.color[0] - a.color[0]) * t, a.color[1] + (b.color[1] - a.color[1]) * t, a.color[2] + (b.color[2] - a.color[2]) * t, a.color[3] + (b.color[3] - a.color[3]) * t],
     };
     let mut dashes: Vec<GpStroke> = Vec::new();
     let mut current: Vec<GpPoint> = Vec::new();
@@ -374,6 +383,12 @@ pub fn gp_length_trim(stroke: &GpStroke, max_length: f32) -> GpStroke {
                 pressure: a.pressure + (b.pressure - a.pressure) * t,
                 vertex_group_weight: a.vertex_group_weight
                     + (b.vertex_group_weight - a.vertex_group_weight) * t,
+                color: [
+                    a.color[0] + (b.color[0] - a.color[0]) * t,
+                    a.color[1] + (b.color[1] - a.color[1]) * t,
+                    a.color[2] + (b.color[2] - a.color[2]) * t,
+                    a.color[3] + (b.color[3] - a.color[3]) * t,
+                ],
             });
             break;
         }
@@ -401,6 +416,7 @@ pub fn gp_subdivide_stroke(stroke: &GpStroke, spacing: f32) -> GpStroke {
         ],
         pressure: a.pressure + (b.pressure - a.pressure) * t,
         vertex_group_weight: a.vertex_group_weight + (b.vertex_group_weight - a.vertex_group_weight) * t,
+        color: [a.color[0] + (b.color[0] - a.color[0]) * t, a.color[1] + (b.color[1] - a.color[1]) * t, a.color[2] + (b.color[2] - a.color[2]) * t, a.color[3] + (b.color[3] - a.color[3]) * t],
     };
     let mut out: Vec<GpPoint> = vec![stroke.points[0]];
     let mut next_at = spacing;
@@ -445,6 +461,7 @@ pub fn gp_smooth_stroke(stroke: &GpStroke, iterations: usize) -> GpStroke {
         ],
         pressure: a.pressure + (b.pressure - a.pressure) * t,
         vertex_group_weight: a.vertex_group_weight + (b.vertex_group_weight - a.vertex_group_weight) * t,
+        color: [a.color[0] + (b.color[0] - a.color[0]) * t, a.color[1] + (b.color[1] - a.color[1]) * t, a.color[2] + (b.color[2] - a.color[2]) * t, a.color[3] + (b.color[3] - a.color[3]) * t],
     };
     let mut current: Vec<GpPoint> = stroke.points.clone();
     for _ in 0..iterations {
@@ -660,6 +677,128 @@ pub fn gp_weight_proximity(stroke: &GpStroke, center: [f32; 3], radius: f32) -> 
     out
 }
 
+/// GP modifier: multiplies stroke colors by a tint color (Blender Tint modifier equivalent).
+pub fn gp_tint(stroke: &GpStroke, tint: [f32; 4]) -> GpStroke {
+    let mut out = stroke.clone();
+    for p in &mut out.points {
+        p.color = [
+            p.color[0] * tint[0],
+            p.color[1] * tint[1],
+            p.color[2] * tint[2],
+            p.color[3] * tint[3],
+        ];
+    }
+    out
+}
+
+/// GP modifier: maps pressure to a color gradient between `low` and `high`.
+pub fn gp_color_from_pressure(stroke: &GpStroke, low: [f32; 4], high: [f32; 4]) -> GpStroke {
+    let mut out = stroke.clone();
+    for p in &mut out.points {
+        let t = p.pressure.clamp(0.0, 1.0);
+        p.color = [
+            low[0] + (high[0] - low[0]) * t,
+            low[1] + (high[1] - low[1]) * t,
+            low[2] + (high[2] - low[2]) * t,
+            low[3] + (high[3] - low[3]) * t,
+        ];
+    }
+    out
+}
+
+fn sub3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn closest_on_triangle(p: [f32; 3], a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
+    // Ericson's ClosestPtPointTriangle, f32 tuple form.
+    let ab = sub3(b, a);
+    let ac = sub3(c, a);
+    let ap = sub3(p, a);
+    let d1 = dot3(ab, ap);
+    let d2 = dot3(ac, ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = sub3(p, b);
+    let d3 = dot3(ab, bp);
+    let d4 = dot3(ac, bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return [a[0] + ab[0] * v, a[1] + ab[1] * v, a[2] + ab[2] * v];
+    }
+    let cp = sub3(p, c);
+    let d5 = dot3(ab, cp);
+    let d6 = dot3(ac, cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return [a[0] + ac[0] * w, a[1] + ac[1] * w, a[2] + ac[2] * w];
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return [b[0] + (c[0] - b[0]) * w, b[1] + (c[1] - b[1]) * w, b[2] + (c[2] - b[2]) * w];
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let v = vb * denom;
+    let w = vc * denom;
+    [
+        a[0] + ab[0] * v + ac[0] * w,
+        a[1] + ab[1] * v + ac[1] * w,
+        a[2] + ab[2] * v + ac[2] * w,
+    ]
+}
+
+/// GP modifier: projects every stroke point to the nearest point on a target mesh
+/// (Blender Shrinkwrap modifier in Nearest Surface Point mode).
+pub fn gp_shrinkwrap(stroke: &GpStroke, target: &geometry::core::mesh::PolyMesh) -> GpStroke {
+    let mut out = stroke.clone();
+    for p in &mut out.points {
+        let mut best: Option<(f32, [f32; 3])> = None;
+        for face in &target.faces {
+            if face.verts.len() < 3 {
+                continue;
+            }
+            let va = target.verts[face.verts[0]];
+            let a = [va.x as f32, va.y as f32, va.z as f32];
+            for i in 1..face.verts.len() - 1 {
+                let vb = target.verts[face.verts[i]];
+                let vc = target.verts[face.verts[i + 1]];
+                let b = [vb.x as f32, vb.y as f32, vb.z as f32];
+                let c = [vc.x as f32, vc.y as f32, vc.z as f32];
+                let cp = closest_on_triangle(p.co, a, b, c);
+                let dvec = sub3(p.co, cp);
+                let d = dot3(dvec, dvec);
+                if best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, cp));
+                }
+            }
+        }
+        if let Some((_, cp)) = best {
+            p.co = cp;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -843,5 +982,29 @@ mod tests {
         let prox = gp_weight_proximity(&bent, [0.0, 0.0, 0.0], 2.0);
         assert_eq!(prox.points[0].pressure, 1.0, "at center full weight");
         assert!(prox.points[2].pressure < 0.6, "far point damped: {}", prox.points[2].pressure);
+    }
+
+    #[test]
+    fn gp_tint_color_and_shrinkwrap_work() {
+        let mut stroke = GpStroke::new(vec![GpPoint::new(0.0, 0.0, 0.5), GpPoint::new(0.0, 0.0, 0.5)]);
+        stroke.points[0].pressure = 0.0;
+        stroke.points[1].pressure = 1.0;
+
+        let tinted = gp_tint(&stroke, [0.5, 0.25, 1.0, 0.5]);
+        assert_eq!(tinted.points[0].color, [0.5, 0.25, 1.0, 0.5]);
+
+        let colored = gp_color_from_pressure(&stroke, [0.0, 0.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(colored.points[0].color, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(colored.points[1].color, [1.0, 1.0, 1.0, 1.0]);
+
+        // Shrinkwrap: points inside a 2x2x2 box project onto its surface.
+        let target = geometry::core::model::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let wrapped = gp_shrinkwrap(&stroke, &target);
+        for p in &wrapped.points {
+            let on_surface = (p.co[0].abs() - 1.0).abs() < 1e-4
+                || (p.co[1].abs() - 1.0).abs() < 1e-4
+                || (p.co[2].abs() - 1.0).abs() < 1e-4;
+            assert!(on_surface, "point {:?} must lie on box surface", p.co);
+        }
     }
 }
