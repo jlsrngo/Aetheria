@@ -11,10 +11,22 @@ use crate::core::model::geometry_set::GeometrySet;
 use crate::core::model::pointcloud::PointCloud;
 
 use super::{
-    compute_island_ids, compute_neighbor_info, distribute_points_on_mesh, face_centroid_normal,
-    vertex_normals, ColorFieldExpr, FieldContext, FieldExpr, MeshTopology, RotationFieldExpr,
-    VectorFieldExpr,
+    compute_island_ids, compute_neighbor_info, curve_int_attribute, distribute_points_on_mesh,
+    face_centroid_normal, vertex_normals, ColorFieldExpr, CurveTopology, FieldContext, FieldExpr,
+    MeshTopology, RotationFieldExpr, VectorFieldExpr,
 };
+
+/// Builds curve topology for a set from its splines plus the `spline_type`
+/// (Curve domain) and `handle_type_left/right` (Point domain) attributes
+/// when present (parity G33).
+fn curve_topology_of(set: &GeometrySet) -> CurveTopology {
+    let total_points: usize = set.curves.iter().map(|c| c.len()).sum();
+    let type_codes = curve_int_attribute(&set.curve_attributes, "spline_type", set.curves.len(), 0);
+    let left_codes = curve_int_attribute(&set.curve_attributes, "handle_type_left", total_points, 0);
+    let right_codes =
+        curve_int_attribute(&set.curve_attributes, "handle_type_right", total_points, 0);
+    CurveTopology::with_types(&set.curves, type_codes, left_codes, right_codes)
+}
 
 pub(super) fn parse_domain(text: &str) -> Result<AttributeDomain, String> {
     match text.trim().to_ascii_lowercase().as_str() {
@@ -216,41 +228,27 @@ fn domain_contexts(
                 .collect())
         }
         ("curve", AttributeDomain::Point) => {
-            let total: usize = set.curves.iter().map(|c| c.len()).sum();
-            let mut out = Vec::with_capacity(total);
-            let mut idx = 0usize;
-            for curve in &set.curves {
-                for pos in curve {
-                    out.push(FieldContext {
-                        index: idx,
-                        count: total,
-                        pos: *pos,
-                        normal: Vec3::Z,
-                        seed,
-                    ..Default::default() });
-                    idx += 1;
-                }
-            }
-            Ok(out)
+            let topo = std::sync::Arc::new(curve_topology_of(set));
+            let parent = FieldContext {
+                seed,
+                curve_topology: Some(topo.clone()),
+                ..Default::default()
+            };
+            Ok((0..topo.positions.len())
+                .map(|gi| topo.point_context(gi, &parent))
+                .collect())
         }
-        ("curve", AttributeDomain::Curve) => Ok(set
-            .curves
-            .iter()
-            .enumerate()
-            .map(|(i, curve)| {
-                let centroid = curve
-                    .iter()
-                    .fold(Vec3::ZERO, |acc, p| acc + *p)
-                    * (1.0 / curve.len().max(1) as f64);
-                FieldContext {
-                    index: i,
-                    count: set.curves.len(),
-                    pos: centroid,
-                    normal: Vec3::Z,
-                    seed,
-                ..Default::default() }
-            })
-            .collect()),
+        ("curve", AttributeDomain::Curve) => {
+            let topo = std::sync::Arc::new(curve_topology_of(set));
+            let parent = FieldContext {
+                seed,
+                curve_topology: Some(topo.clone()),
+                ..Default::default()
+            };
+            Ok((0..topo.spline_count())
+                .map(|si| topo.curve_context(si, &parent))
+                .collect())
+        }
         ("instance", AttributeDomain::Instance) => Ok(set
             .instances
             .iter()
@@ -451,6 +449,47 @@ pub fn store_curve_lengths(set: &mut GeometrySet) -> Result<(), String> {
         AttributeDomain::Curve,
         AttributeStorage::Float(lengths),
     ))
+}
+
+/// Spline type codes of the set's curves (0=Poly default; Blender Spline Type
+/// materialized as the Curve-domain `spline_type` Int attribute, parity G33).
+pub fn curve_spline_types(set: &GeometrySet) -> Vec<i64> {
+    curve_int_attribute(&set.curve_attributes, "spline_type", set.curves.len(), 0)
+}
+
+/// Stores per-spline type codes (0=Poly, 1=Bezier, 2=Nurbs) as the
+/// Curve-domain `spline_type` attribute; length must match the spline count.
+pub fn set_curve_spline_types(
+    set: &mut GeometrySet,
+    type_codes: &[i64],
+) -> Result<(), String> {
+    if type_codes.len() != set.curves.len() {
+        return Err(format!(
+            "[CHECK] set_curve_spline_types needs {} codes (one per spline), got {}",
+            set.curves.len(),
+            type_codes.len()
+        ));
+    }
+    set.set_curve_attribute(NamedAttribute::new(
+        "spline_type",
+        AttributeDomain::Curve,
+        AttributeStorage::Int(type_codes.to_vec()),
+    ))
+}
+
+/// Endpoint selection over all curve points (Blender Endpoint Selection with
+/// constant sizes): first `start_size` and last `end_size` points per spline.
+pub fn curve_endpoint_selection(set: &GeometrySet, start_size: i64, end_size: i64) -> Vec<f64> {
+    let field = FieldExpr::EndpointSelection {
+        start_size: Box::new(FieldExpr::Const {
+            value: start_size as f64,
+        }),
+        end_size: Box::new(FieldExpr::Const {
+            value: end_size as f64,
+        }),
+    };
+    evaluate_on_domain(set, "curve", AttributeDomain::Point, &field, 0)
+        .unwrap_or_default()
 }
 
 /// Copies a named attribute from `src` to `dst` (same component), validating counts
@@ -954,6 +993,119 @@ mod tests {
             rotations.iter().all(|q| (q[0] - c).abs() < 1e-9 && q[1].abs() < 1e-9 && q[2].abs() < 1e-9 && (q[3] - s).abs() < 1e-9),
             "z90 quaternions: {rotations:?}"
         );
+    }
+
+    #[test]
+    fn curve_topology_fields_endpoint_spline_type_and_handles() {
+        let mut set = GeometrySet::new();
+        set.curves = vec![
+            vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(3.0, 0.0, 0.0),
+                Vec3::new(3.0, 4.0, 0.0),
+            ],
+            vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 2.0, 0.0)],
+        ];
+        let pt = AttributeDomain::Point;
+        fn ev(set: &GeometrySet, domain: AttributeDomain, field: &FieldExpr) -> Vec<f64> {
+            evaluate_on_domain(set, "curve", domain, field, 0).unwrap()
+        }
+
+        // CurveOfPoint / IndexInCurve / SplineIndex / PointIndexInSpline.
+        assert_eq!(ev(&set, pt, &FieldExpr::CurveOfPoint { point_index: None }), vec![0.0, 0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(ev(&set, pt, &FieldExpr::IndexInCurve { point_index: None }), vec![0.0, 1.0, 2.0, 0.0, 1.0]);
+        assert_eq!(ev(&set, pt, &FieldExpr::SplineIndex), vec![0.0, 0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(ev(&set, pt, &FieldExpr::PointIndexInSpline), vec![0.0, 1.0, 2.0, 0.0, 1.0]);
+        // Explicit point index input.
+        assert_eq!(
+            ev(
+                &set,
+                pt,
+                &FieldExpr::CurveOfPoint {
+                    point_index: Some(Box::new(FieldExpr::Const { value: 4.0 })),
+                },
+            ),
+            vec![1.0; 5]
+        );
+
+        // PointsOfCurve with wrapping sort index + totals.
+        let poc_last = ev(
+            &set,
+            pt,
+            &FieldExpr::PointsOfCurve {
+                curve_index: Some(Box::new(FieldExpr::Const { value: 0.0 })),
+                sort_index: Some(Box::new(FieldExpr::Const { value: -1.0 })),
+                sort_weight: None,
+            },
+        );
+        assert!(poc_last.iter().all(|&v| v == 2.0), "curve0 sort -1 is global point 2: {poc_last:?}");
+        let poc_c1 = ev(
+            &set,
+            pt,
+            &FieldExpr::PointsOfCurve {
+                curve_index: Some(Box::new(FieldExpr::Const { value: 1.0 })),
+                sort_index: Some(Box::new(FieldExpr::Const { value: 0.0 })),
+                sort_weight: None,
+            },
+        );
+        assert!(poc_c1.iter().all(|&v| v == 3.0), "curve1 sort 0 is global point 3: {poc_c1:?}");
+        assert_eq!(
+            ev(&set, pt, &FieldExpr::PointsOfCurveTotal { curve_index: Some(Box::new(FieldExpr::Const { value: 0.0 })) }),
+            vec![3.0; 5]
+        );
+        assert_eq!(
+            ev(&set, pt, &FieldExpr::PointsOfCurveTotal { curve_index: Some(Box::new(FieldExpr::Const { value: 99.0 })) }),
+            vec![0.0; 5]
+        );
+
+        // Spline Parameter factor/length by arc length (spline-local).
+        let params = ev(&set, pt, &FieldExpr::SplineParameter);
+        let expected_params = [0.0, 3.0 / 7.0, 1.0, 0.0, 1.0];
+        assert!(
+            params.iter().zip(expected_params).all(|(a, b)| (a - b).abs() < 1e-12),
+            "spline parameters: {params:?}"
+        );
+        assert_eq!(ev(&set, pt, &FieldExpr::SplineLength), vec![0.0, 3.0, 7.0, 0.0, 2.0]);
+        let curve_params = ev(&set, AttributeDomain::Curve, &FieldExpr::SplineParameter);
+        assert!((curve_params[0]).abs() < 1e-12 && (curve_params[1] - 7.0 / 9.0).abs() < 1e-12, "curve-domain params: {curve_params:?}");
+        assert_eq!(ev(&set, AttributeDomain::Curve, &FieldExpr::SplineLength), vec![0.0, 7.0]);
+
+        // Endpoints + EndpointSelection field and set-level helper.
+        assert_eq!(ev(&set, pt, &FieldExpr::IsEndpoint), vec![1.0, 0.0, 1.0, 1.0, 1.0]);
+        let endpoints = FieldExpr::EndpointSelection {
+            start_size: Box::new(FieldExpr::Const { value: 1.0 }),
+            end_size: Box::new(FieldExpr::Const { value: 1.0 }),
+        };
+        assert_eq!(ev(&set, pt, &endpoints), vec![1.0, 0.0, 1.0, 1.0, 1.0]);
+        assert_eq!(curve_endpoint_selection(&set, 2, 0), vec![1.0, 1.0, 0.0, 1.0, 1.0]);
+        assert_eq!(curve_endpoint_selection(&set, 0, 0), vec![0.0; 5]);
+
+        // Spline types via attribute (default Poly=0).
+        assert_eq!(ev(&set, pt, &FieldExpr::SplineType), vec![0.0; 5]);
+        assert_eq!(curve_spline_types(&set), vec![0, 0]);
+        assert!(set_curve_spline_types(&mut set, &[1]).is_err());
+        set_curve_spline_types(&mut set, &[1, 0]).unwrap();
+        assert_eq!(curve_spline_types(&set), vec![1, 0]);
+        assert_eq!(ev(&set, pt, &FieldExpr::SplineType), vec![1.0, 1.0, 1.0, 0.0, 0.0]);
+        assert_eq!(ev(&set, AttributeDomain::Curve, &FieldExpr::SplineType), vec![1.0, 0.0]);
+
+        // Handle type selection: only Bezier splines match; mode left/both.
+        set.set_curve_attribute(NamedAttribute::new(
+            "handle_type_left",
+            AttributeDomain::Point,
+            AttributeStorage::Int(vec![1, 0, 2, 1, 1]),
+        ))
+        .unwrap();
+        let auto_left = FieldExpr::HandleTypeSelection {
+            handle_type: "auto".into(),
+            mode: "left".into(),
+        };
+        assert_eq!(ev(&set, pt, &auto_left), vec![1.0, 0.0, 0.0, 0.0, 0.0]);
+        let free_both = FieldExpr::HandleTypeSelection {
+            handle_type: "free".into(),
+            mode: "both".into(),
+        };
+        assert_eq!(ev(&set, pt, &free_both), vec![1.0, 1.0, 1.0, 0.0, 0.0]);
     }
 
     #[test]

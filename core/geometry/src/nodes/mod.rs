@@ -50,6 +50,18 @@ pub struct FieldContext {
     pub topology: Option<std::sync::Arc<MeshTopology>>,
     /// Global corner index when evaluating in the corner domain, else `-1`.
     pub corner_index: i64,
+    /// Shared curve topology maps for curve fields (Blender curve-topology
+    /// nodes); `None` outside curve evaluation sites.
+    pub curve_topology: Option<std::sync::Arc<CurveTopology>>,
+    /// Spline (curve) index in curve domains, else `-1`.
+    pub spline_index: i64,
+    /// Point index within its spline in the curve point domain, else `-1`.
+    pub point_in_spline: i64,
+    /// Points in the current spline (0 outside curve domains).
+    pub spline_point_count: usize,
+    /// Spline type code of the current spline in curve domains
+    /// (0=Poly, 1=Bezier, 2=Nurbs; see [`CurveSplineType`]).
+    pub spline_type_code: i64,
 }
 
 impl Default for FieldContext {
@@ -71,7 +83,248 @@ impl Default for FieldContext {
             is_boundary: false,
             topology: None,
             corner_index: -1,
+            curve_topology: None,
+            spline_index: -1,
+            point_in_spline: -1,
+            spline_point_count: 0,
+            spline_type_code: 0,
         }
+    }
+}
+
+/// Spline type of a curve (Blender `CurveType` subset, parity G33).
+/// Codes match the `spline_type` curve attribute and [`FieldContext::spline_type_code`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CurveSplineType {
+    #[default]
+    Poly,
+    Bezier,
+    Nurbs,
+}
+
+impl CurveSplineType {
+    pub fn code(&self) -> i64 {
+        match self {
+            Self::Poly => 0,
+            Self::Bezier => 1,
+            Self::Nurbs => 2,
+        }
+    }
+    pub fn from_code(code: i64) -> Self {
+        match code {
+            1 => Self::Bezier,
+            2 => Self::Nurbs,
+            _ => Self::Poly,
+        }
+    }
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "poly" => Some(Self::Poly),
+            "bezier" => Some(Self::Bezier),
+            "nurbs" => Some(Self::Nurbs),
+            _ => None,
+        }
+    }
+}
+
+/// Bezier handle type codes (Blender `BEZIER_HANDLE_*`: Free=0, Auto=1,
+/// Vector=2, Align=3), used by the `handle_type_left/right` curve attributes.
+pub fn curve_handle_type_code(name: &str) -> Option<i64> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "free" => Some(0),
+        "auto" => Some(1),
+        "vector" => Some(2),
+        "align" => Some(3),
+        _ => None,
+    }
+}
+
+/// Curve topology maps backing the Blender curve-topology field nodes
+/// (*Curve of Point*, *Points of Curve*, *Spline Parameter*, *Endpoint
+/// Selection*), parity G33. Points are flattened in spline order.
+#[derive(Debug, Clone)]
+pub struct CurveTopology {
+    /// Flattened point positions in spline order.
+    pub positions: Vec<Vec3>,
+    /// Point offsets per spline (`len == splines + 1`).
+    pub spline_start: Vec<usize>,
+    /// Spline index of every point.
+    pub point_spline: Vec<usize>,
+    /// Index of every point within its spline.
+    pub point_index_in_spline: Vec<usize>,
+    /// Polyline arc length of every spline.
+    pub spline_lengths: Vec<f64>,
+    /// Accumulated length before every spline.
+    pub spline_length_start: Vec<f64>,
+    /// Total arc length over all splines.
+    pub total_length: f64,
+    /// Distance from spline start to every point (arc length prefix).
+    pub point_length_prefix: Vec<f64>,
+    /// Centroid of every spline.
+    pub spline_centroids: Vec<Vec3>,
+    /// Spline type code per spline (0=Poly default).
+    pub spline_type_codes: Vec<i64>,
+    /// Left handle type code per point (0=Free default).
+    pub handle_type_left: Vec<i64>,
+    /// Right handle type code per point (0=Free default).
+    pub handle_type_right: Vec<i64>,
+}
+
+impl CurveTopology {
+    /// Topology for plain polyline splines (all Poly, Free handles).
+    pub fn from_curves(curves: &[Vec<Vec3>]) -> Self {
+        let n = curves.len();
+        Self::with_types(
+            curves,
+            vec![CurveSplineType::Poly.code(); n],
+            Vec::new(),
+            Vec::new(),
+        )
+    }
+
+    /// Topology with explicit per-spline types and per-point handle types
+    /// (empty/short handle vecs pad with Free=0; short type vecs pad Poly).
+    pub fn with_types(
+        curves: &[Vec<Vec3>],
+        spline_type_codes: Vec<i64>,
+        handle_type_left: Vec<i64>,
+        handle_type_right: Vec<i64>,
+    ) -> Self {
+        let total: usize = curves.iter().map(|c| c.len()).sum();
+        let mut positions = Vec::with_capacity(total);
+        let mut spline_start = vec![0usize];
+        let mut point_spline = Vec::with_capacity(total);
+        let mut point_index_in_spline = Vec::with_capacity(total);
+        let mut point_length_prefix = Vec::with_capacity(total);
+        let mut spline_lengths = Vec::with_capacity(curves.len());
+        let mut spline_length_start = Vec::with_capacity(curves.len());
+        let mut spline_centroids = Vec::with_capacity(curves.len());
+        let mut acc = 0.0f64;
+        for (si, spline) in curves.iter().enumerate() {
+            spline_length_start.push(acc);
+            let mut prefix = 0.0f64;
+            for (pi, p) in spline.iter().enumerate() {
+                if pi > 0 {
+                    prefix += (*p - spline[pi - 1]).len();
+                }
+                positions.push(*p);
+                point_spline.push(si);
+                point_index_in_spline.push(pi);
+                point_length_prefix.push(prefix);
+            }
+            spline_lengths.push(prefix);
+            acc += prefix;
+            let centroid = if spline.is_empty() {
+                Vec3::ZERO
+            } else {
+                spline.iter().fold(Vec3::ZERO, |a, p| a + *p) * (1.0 / spline.len() as f64)
+            };
+            spline_centroids.push(centroid);
+            spline_start.push(positions.len());
+        }
+        let mut spline_type_codes = spline_type_codes;
+        spline_type_codes.resize(curves.len(), CurveSplineType::Poly.code());
+        let mut handle_type_left = handle_type_left;
+        handle_type_left.resize(total, 0);
+        handle_type_left.truncate(total);
+        let mut handle_type_right = handle_type_right;
+        handle_type_right.resize(total, 0);
+        handle_type_right.truncate(total);
+        Self {
+            positions,
+            spline_start,
+            point_spline,
+            point_index_in_spline,
+            spline_lengths,
+            spline_length_start,
+            total_length: acc,
+            point_length_prefix,
+            spline_centroids,
+            spline_type_codes,
+            handle_type_left,
+            handle_type_right,
+        }
+    }
+
+    pub fn spline_count(&self) -> usize {
+        self.spline_lengths.len()
+    }
+
+    pub fn point_context(&self, global: usize, parent: &FieldContext) -> FieldContext {
+        let spline = self.point_spline[global];
+        FieldContext {
+            index: global,
+            count: self.positions.len(),
+            pos: self.positions[global],
+            normal: Vec3::Z,
+            seed: parent.seed,
+            id: global as i64,
+            curve_topology: parent.curve_topology.clone(),
+            spline_index: spline as i64,
+            point_in_spline: self.point_index_in_spline[global] as i64,
+            spline_point_count: self.spline_start[spline + 1] - self.spline_start[spline],
+            spline_type_code: self.spline_type_codes[spline],
+            ..Default::default()
+        }
+    }
+
+    pub fn curve_context(&self, spline: usize, parent: &FieldContext) -> FieldContext {
+        FieldContext {
+            index: spline,
+            count: self.spline_count(),
+            pos: self.spline_centroids[spline],
+            normal: Vec3::Z,
+            seed: parent.seed,
+            id: spline as i64,
+            curve_topology: parent.curve_topology.clone(),
+            spline_index: spline as i64,
+            point_in_spline: -1,
+            spline_point_count: self.spline_start[spline + 1] - self.spline_start[spline],
+            spline_type_code: self.spline_type_codes[spline],
+            ..Default::default()
+        }
+    }
+
+    /// Picks a point of `spline` by sort index (negative wraps), optionally
+    /// stable-sorted ascending by `weight` evaluated in the point domain.
+    fn pick_point(
+        &self,
+        spline: usize,
+        sort_index: i64,
+        weight: Option<&FieldExpr>,
+        parent: &FieldContext,
+    ) -> f64 {
+        if spline >= self.spline_count() {
+            return 0.0;
+        }
+        let candidates: Vec<usize> =
+            (self.spline_start[spline]..self.spline_start[spline + 1]).collect();
+        if candidates.is_empty() {
+            return 0.0;
+        }
+        let wrapped = sort_index.rem_euclid(candidates.len() as i64) as usize;
+        if let Some(field) = weight {
+            let weights: Vec<f64> = candidates
+                .iter()
+                .map(|&g| field.eval(&self.point_context(g, parent)))
+                .collect();
+            let mut order: Vec<usize> = (0..candidates.len()).collect();
+            order.sort_by(|&x, &y| {
+                weights[x]
+                    .partial_cmp(&weights[y])
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            candidates[order[wrapped]] as f64
+        } else {
+            candidates[wrapped] as f64
+        }
+    }
+}
+
+fn curve_target_index(field: &Option<Box<FieldExpr>>, ctx: &FieldContext, fallback: f64) -> i64 {
+    match field {
+        Some(f) => f.eval(ctx).round() as i64,
+        None => fallback.round() as i64,
     }
 }
 
@@ -601,6 +854,56 @@ pub enum FieldExpr {
     RotationEulerY { inner: Box<RotationFieldExpr> },
     /// Z Euler angle (radians) of a rotation field.
     RotationEulerZ { inner: Box<RotationFieldExpr> },
+    /// Spline (curve) index of the current element in curve domains (else -1).
+    SplineIndex,
+    /// Index of the current point within its spline in the curve point domain.
+    PointIndexInSpline,
+    /// Spline type code of the current spline in curve domains
+    /// (0=Poly, 1=Bezier, 2=Nurbs; 0 outside curve domains).
+    SplineType,
+    /// Blender *Curve of Point*: spline index of a point (current point by default).
+    CurveOfPoint {
+        #[serde(default)]
+        point_index: Option<Box<FieldExpr>>,
+    },
+    /// Blender *Curve of Point* `Index in Curve` output.
+    IndexInCurve {
+        #[serde(default)]
+        point_index: Option<Box<FieldExpr>>,
+    },
+    /// Blender *Points of Curve*: a point of a spline chosen by sort index
+    /// (negative wraps; `sort_weight` evaluated in the point domain).
+    PointsOfCurve {
+        #[serde(default)]
+        curve_index: Option<Box<FieldExpr>>,
+        #[serde(default)]
+        sort_index: Option<Box<FieldExpr>>,
+        #[serde(default)]
+        sort_weight: Option<Box<FieldExpr>>,
+    },
+    /// Blender *Points of Curve* `Total` output (0 if invalid).
+    PointsOfCurveTotal {
+        #[serde(default)]
+        curve_index: Option<Box<FieldExpr>>,
+    },
+    /// Blender *Spline Parameter* `Length` output: distance along the spline
+    /// for points; accumulated length before the spline in the curve domain.
+    SplineLength,
+    /// Blender *Endpoint Selection*: 1.0 for the first `start_size` and last
+    /// `end_size` points of each spline (sizes are fields evaluated on the
+    /// current spline).
+    EndpointSelection {
+        start_size: Box<FieldExpr>,
+        end_size: Box<FieldExpr>,
+    },
+    /// Blender *Handle Type Selection*: 1.0 when the current Bezier point's
+    /// handle type (`mode`: "left"/"right"/"both") equals `handle_type`
+    /// ("free"/"auto"/"vector"/"align"); non-Bezier splines never match.
+    HandleTypeSelection {
+        handle_type: String,
+        #[serde(default = "default_handle_mode_both")]
+        mode: String,
+    },
 }
 
 fn default_one_f64() -> f64 {
@@ -662,11 +965,45 @@ impl FieldExpr {
     pub fn eval(&self, ctx: &FieldContext) -> f64 {
         match self {
             Self::Const { value } => *value,
-            Self::IndexNorm | Self::SplineParameter => {
+            Self::IndexNorm => {
                 if ctx.count <= 1 {
                     0.0
                 } else {
                     (ctx.index as f64) / ((ctx.count - 1) as f64)
+                }
+            }
+            Self::SplineParameter => {
+                // Blender Spline Parameter Factor: arc-length portion along the
+                // spline (points) or accumulated-length portion (curve domain).
+                // Falls back to IndexNorm outside curve contexts (legacy behavior).
+                match &ctx.curve_topology {
+                    Some(topo) if ctx.point_in_spline >= 0 && ctx.spline_index >= 0 => {
+                        let s = ctx.spline_index as usize;
+                        let len = topo.spline_lengths.get(s).copied().unwrap_or(0.0);
+                        if len > 1e-15 && ctx.index < topo.point_length_prefix.len() {
+                            topo.point_length_prefix[ctx.index] / len
+                        } else {
+                            0.0
+                        }
+                    }
+                    Some(topo) if ctx.spline_index >= 0 => {
+                        let s = ctx.spline_index as usize;
+                        if topo.total_length > 1e-15 {
+                            topo.spline_length_start.get(s).copied().unwrap_or(0.0)
+                                / topo.total_length
+                        } else if topo.spline_count() > 1 {
+                            (s as f64) / ((topo.spline_count() - 1) as f64)
+                        } else {
+                            0.0
+                        }
+                    }
+                    _ => {
+                        if ctx.count <= 1 {
+                            0.0
+                        } else {
+                            (ctx.index as f64) / ((ctx.count - 1) as f64)
+                        }
+                    }
                 }
             }
             Self::PosX => ctx.pos.x,
@@ -736,7 +1073,18 @@ impl FieldExpr {
             Self::MaterialIndex => ctx.material_index as f64,
             Self::IslandIndex => ctx.island_id as f64,
             Self::IsEndpoint => {
-                if ctx.count > 0 && (ctx.index == 0 || ctx.index + 1 >= ctx.count) {
+                // Spline-local endpoint test when curve contexts are present
+                // (multi-spline correct); legacy element-index test otherwise.
+                let endpoint = if ctx.curve_topology.is_some()
+                    && ctx.point_in_spline >= 0
+                    && ctx.spline_point_count > 0
+                {
+                    ctx.point_in_spline == 0
+                        || ctx.point_in_spline + 1 >= ctx.spline_point_count as i64
+                } else {
+                    ctx.count > 0 && (ctx.index == 0 || ctx.index + 1 >= ctx.count)
+                };
+                if endpoint {
                     1.0
                 } else {
                     0.0
@@ -992,6 +1340,155 @@ impl FieldExpr {
             }
             Self::RotationEulerZ { inner } => {
                 quat_to_euler_xyz(inner.eval_rotation(ctx)).z
+            }
+            Self::SplineIndex => ctx.spline_index as f64,
+            Self::PointIndexInSpline => ctx.point_in_spline as f64,
+            Self::SplineType => {
+                if ctx.curve_topology.is_some() {
+                    ctx.spline_type_code as f64
+                } else {
+                    0.0
+                }
+            }
+            Self::CurveOfPoint { point_index } => {
+                let Some(topo) = &ctx.curve_topology else {
+                    return 0.0;
+                };
+                let point = curve_target_index(point_index, ctx, ctx.index as f64);
+                if point < 0 {
+                    0.0
+                } else {
+                    topo.point_spline
+                        .get(point as usize)
+                        .map(|&s| s as f64)
+                        .unwrap_or(0.0)
+                }
+            }
+            Self::IndexInCurve { point_index } => {
+                let Some(topo) = &ctx.curve_topology else {
+                    return 0.0;
+                };
+                let point = curve_target_index(point_index, ctx, ctx.index as f64);
+                if point < 0 {
+                    0.0
+                } else {
+                    topo.point_index_in_spline
+                        .get(point as usize)
+                        .map(|&s| s as f64)
+                        .unwrap_or(0.0)
+                }
+            }
+            Self::PointsOfCurve {
+                curve_index,
+                sort_index,
+                sort_weight,
+            } => {
+                let Some(topo) = &ctx.curve_topology else {
+                    return 0.0;
+                };
+                let fallback = if ctx.spline_index >= 0 {
+                    ctx.spline_index as f64
+                } else {
+                    ctx.index as f64
+                };
+                let curve = curve_target_index(curve_index, ctx, fallback);
+                let sort = curve_target_index(sort_index, ctx, 0.0);
+                if curve < 0 {
+                    0.0
+                } else {
+                    topo.pick_point(curve as usize, sort, sort_weight.as_deref(), ctx)
+                }
+            }
+            Self::PointsOfCurveTotal { curve_index } => {
+                let Some(topo) = &ctx.curve_topology else {
+                    return 0.0;
+                };
+                let fallback = if ctx.spline_index >= 0 {
+                    ctx.spline_index as f64
+                } else {
+                    ctx.index as f64
+                };
+                let curve = curve_target_index(curve_index, ctx, fallback);
+                if curve < 0 || (curve as usize) >= topo.spline_count() {
+                    0.0
+                } else {
+                    let c = curve as usize;
+                    (topo.spline_start[c + 1] - topo.spline_start[c]) as f64
+                }
+            }
+            Self::SplineLength => {
+                let Some(topo) = &ctx.curve_topology else {
+                    return 0.0;
+                };
+                if ctx.point_in_spline >= 0 {
+                    topo.point_length_prefix
+                        .get(ctx.index)
+                        .copied()
+                        .unwrap_or(0.0)
+                } else if ctx.spline_index >= 0 {
+                    topo.spline_length_start
+                        .get(ctx.spline_index as usize)
+                        .copied()
+                        .unwrap_or(0.0)
+                } else {
+                    0.0
+                }
+            }
+            Self::EndpointSelection {
+                start_size,
+                end_size,
+            } => {
+                let (Some(topo), pin, count) = (
+                    &ctx.curve_topology,
+                    ctx.point_in_spline,
+                    ctx.spline_point_count,
+                ) else {
+                    return if start_size.eval(ctx) >= 1.0 || end_size.eval(ctx) >= 1.0 {
+                        // No curve context: fall back to element endpoints when sizes cover them.
+                        if ctx.count > 0 && (ctx.index == 0 || ctx.index + 1 >= ctx.count) {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    } else {
+                        0.0
+                    };
+                };
+                if pin < 0 || count == 0 || ctx.spline_index < 0 {
+                    return 0.0;
+                }
+                let curve_ctx = topo.curve_context(ctx.spline_index as usize, ctx);
+                let start = start_size.eval(&curve_ctx).round().max(0.0) as i64;
+                let end = end_size.eval(&curve_ctx).round().max(0.0) as i64;
+                if pin < start || pin + 1 > count as i64 - end {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            Self::HandleTypeSelection { handle_type, mode } => {
+                let Some(topo) = &ctx.curve_topology else {
+                    return 0.0;
+                };
+                if ctx.point_in_spline < 0 || ctx.spline_type_code != CurveSplineType::Bezier.code() {
+                    return 0.0;
+                }
+                let Some(target) = curve_handle_type_code(handle_type) else {
+                    return 0.0;
+                };
+                let g = ctx.index;
+                let left = topo.handle_type_left.get(g).copied().unwrap_or(0) == target;
+                let right = topo.handle_type_right.get(g).copied().unwrap_or(0) == target;
+                let selected = match mode.trim().to_ascii_lowercase().as_str() {
+                    "left" => left,
+                    "right" => right,
+                    _ => left || right,
+                };
+                if selected {
+                    1.0
+                } else {
+                    0.0
+                }
             }
         }
     }
@@ -1263,10 +1760,51 @@ pub enum GeoValue {
     },
     Points(Vec<PointSample>),
     Curve(Vec<Vec3>),
+    /// Curve with per-point handles, spline type, and named attributes
+    /// (Blender curve component extended with handle/radius graph values,
+    /// parity G33). Plain `Curve` remains the attribute-free polyline form;
+    /// curve-consuming nodes accept both (attributes drop at their boundary,
+    /// mirroring `Attributed` mesh handling).
+    AttributedCurve {
+        points: Vec<Vec3>,
+        handles_left: Vec<Vec3>,
+        handles_right: Vec<Vec3>,
+        spline_type: CurveSplineType,
+        attributes: GeometryAttributes,
+    },
     Instances(Vec<GeoInstance>),
     Volume(crate::core::model::geometry_set::VolumeGrid),
     /// Scalar field reduction result (Field Average/Min/Max nodes).
     Float(f64),
+}
+
+/// Builds an [`GeoValue::AttributedCurve`] with handles on the points and no attributes.
+pub fn attributed_curve_value(points: Vec<Vec3>, spline_type: CurveSplineType) -> GeoValue {
+    GeoValue::AttributedCurve {
+        handles_left: points.clone(),
+        handles_right: points.clone(),
+        points,
+        spline_type,
+        attributes: GeometryAttributes::new(),
+    }
+}
+
+/// Reads an Int curve attribute as codes (Single broadcasts; missing/wrong
+/// storage yields `default` everywhere), used for handle-type attributes.
+fn curve_int_attribute(
+    attributes: &GeometryAttributes,
+    name: &str,
+    expected: usize,
+    default: i64,
+) -> Vec<i64> {
+    match attributes.get(name).map(|a| &a.storage) {
+        Some(AttributeStorage::Int(v)) if v.len() == expected => v.clone(),
+        Some(AttributeStorage::Single(inner)) => match &**inner {
+            AttributeStorage::Int(v) => vec![v.first().copied().unwrap_or(default); expected],
+            _ => vec![default; expected],
+        },
+        _ => vec![default; expected],
+    }
 }
 
 /// Procedural Geometry Nodes operator node.
@@ -1664,6 +2202,44 @@ pub enum GeoNodeKind {
         y_field: Box<FieldExpr>,
         z_field: Box<FieldExpr>,
     },
+    /// Stores a scalar field as a curve attribute (Blender Store Named Attribute
+    /// on curves; `domain`: "point" or "curve"), parity G33.
+    StoreCurveAttribute {
+        curve: String,
+        name: String,
+        #[serde(default = "default_point_domain")]
+        domain: String,
+        value_field: Box<FieldExpr>,
+    },
+    /// Sets per-point handle types ("free"/"auto"/"vector"/"align") for the
+    /// left/right/both handles of selected points (Blender Set Curve Handle Type).
+    SetCurveHandleType {
+        curve: String,
+        handle_type: String,
+        #[serde(default = "default_handle_mode_both")]
+        mode: String,
+        #[serde(default)]
+        selection_field: Option<Box<FieldExpr>>,
+    },
+    /// Sets left or right handle positions from a vector field plus optional
+    /// offset for selected points (Blender Set Curve Handles).
+    SetCurveHandles {
+        curve: String,
+        mode: String,
+        position_field: Box<VectorFieldExpr>,
+        #[serde(default)]
+        offset_field: Option<Box<VectorFieldExpr>>,
+        #[serde(default)]
+        selection_field: Option<Box<FieldExpr>>,
+    },
+    /// Sets the spline type ("poly"/"bezier"/"nurbs") of the curve
+    /// (Blender Spline Type node; single-spline selection in the curve domain).
+    SetCurveSplineType {
+        curve: String,
+        spline_type: String,
+        #[serde(default)]
+        selection_field: Option<Box<FieldExpr>>,
+    },
     /// Mean of a field over mesh points (Blender Field Average equivalent).
     FieldAverage { input: String, field: Box<FieldExpr> },
     /// Minimum of a field over mesh points.
@@ -1753,6 +2329,9 @@ fn default_point_domain() -> String {
 }
 fn default_color_mode_rgb() -> String {
     "rgb".to_string()
+}
+fn default_handle_mode_both() -> String {
+    "both".to_string()
 }
 
 pub mod geometry_set_ops;
@@ -2418,6 +2997,53 @@ impl GeometryNodeGraph {
         }
     }
 
+    /// Extracts polyline points from `Curve` or `AttributedCurve` values.
+    fn curve_points_of(val: GeoValue) -> Result<Vec<Vec3>, String> {
+        match val {
+            GeoValue::Curve(pts) => Ok(pts),
+            GeoValue::AttributedCurve { points, .. } => Ok(points),
+            other => Err(format!(
+                "[CHECK] expected Curve input, got {:?}",
+                std::mem::discriminant(&other)
+            )),
+        }
+    }
+
+    /// Evaluates a curve input into attributed form: plain curves gain
+    /// point handles, `Poly` type, and empty attributes (parity G33).
+    fn eval_curve_attributed(
+        &self,
+        input: &str,
+        external: &BTreeMap<String, PolyMesh>,
+        visiting: &mut BTreeSet<String>,
+        cache: &mut BTreeMap<String, GeoValue>,
+    ) -> Result<(Vec<Vec3>, Vec<Vec3>, Vec<Vec3>, CurveSplineType, GeometryAttributes), String>
+    {
+        match self.eval_node(input, external, visiting, cache)? {
+            GeoValue::AttributedCurve {
+                points,
+                handles_left,
+                handles_right,
+                spline_type,
+                attributes,
+            } => Ok((points, handles_left, handles_right, spline_type, attributes)),
+            GeoValue::Curve(points) => {
+                let handles = points.clone();
+                Ok((
+                    points,
+                    handles.clone(),
+                    handles,
+                    CurveSplineType::Poly,
+                    GeometryAttributes::new(),
+                ))
+            }
+            other => Err(format!(
+                "[CHECK] expected Curve input, got {:?}",
+                std::mem::discriminant(&other)
+            )),
+        }
+    }
+
     fn eval_mesh_attributed(
         &self,
         input: &str,
@@ -2530,10 +3156,8 @@ impl GeometryNodeGraph {
                 tip_scale,
                 radial_segs,
             } => {
-                let val = self.eval_node(curve, external, visiting, cache)?;
-                let GeoValue::Curve(pts) = val else {
-                    return Err(format!("[CHECK] CurveToMesh '{node_id}' expected Curve input"));
-                };
+                let pts = Self::curve_points_of(self.eval_node(curve, external, visiting, cache)?)
+                    .map_err(|_| format!("[CHECK] CurveToMesh '{node_id}' expected Curve input"))?;
                 if pts.len() < 2 {
                     return Err("[CHECK] CurveToMesh requires >= 2 control points".into());
                 }
@@ -2863,9 +3487,8 @@ impl GeometryNodeGraph {
                 if *count < 2 {
                     return Err("[CHECK] ResampleCurve count must be >= 2".into());
                 }
-                let GeoValue::Curve(pts) = self.eval_node(curve, external, visiting, cache)? else {
-                    return Err(format!("[CHECK] ResampleCurve '{node_id}' expected Curve input"));
-                };
+                let pts = Self::curve_points_of(self.eval_node(curve, external, visiting, cache)?)
+                    .map_err(|_| format!("[CHECK] ResampleCurve '{node_id}' expected Curve input"))?;
                 if pts.is_empty() {
                     return Err("[CHECK] ResampleCurve input has no points".into());
                 }
@@ -2879,9 +3502,8 @@ impl GeometryNodeGraph {
                 GeoValue::Curve(out)
             }
             GeoNodeKind::CurveToPoints { curve } => {
-                let GeoValue::Curve(pts) = self.eval_node(curve, external, visiting, cache)? else {
-                    return Err(format!("[CHECK] CurveToPoints '{node_id}' expected Curve input"));
-                };
+                let pts = Self::curve_points_of(self.eval_node(curve, external, visiting, cache)?)
+                    .map_err(|_| format!("[CHECK] CurveToPoints '{node_id}' expected Curve input"))?;
                 let samples: Vec<PointSample> = pts
                     .iter()
                     .enumerate()
@@ -3005,15 +3627,14 @@ impl GeometryNodeGraph {
                     Vec3::new(end_handle[0], end_handle[1], end_handle[2]),
                     Vec3::new(end[0], end[1], end[2]),
                 ];
-                GeoValue::Curve(crate::core::curves::eval_bezier_3d(
-                    &ctrl,
-                    (*resolution).clamp(1, 4096),
-                )?)
+                attributed_curve_value(
+                    crate::core::curves::eval_bezier_3d(&ctrl, (*resolution).clamp(1, 4096))?,
+                    CurveSplineType::Bezier,
+                )
             }
             GeoNodeKind::FillCurve { curve } => {
-                let GeoValue::Curve(pts) = self.eval_node(curve, external, visiting, cache)? else {
-                    return Err(format!("[CHECK] FillCurve '{node_id}' expected Curve input"));
-                };
+                let pts = Self::curve_points_of(self.eval_node(curve, external, visiting, cache)?)
+                    .map_err(|_| format!("[CHECK] FillCurve '{node_id}' expected Curve input"))?;
                 if pts.len() < 3 {
                     return Err("[CHECK] FillCurve needs at least 3 points".into());
                 }
@@ -3040,9 +3661,8 @@ impl GeometryNodeGraph {
                 GeoValue::Mesh(mesh)
             }
             GeoNodeKind::FilletCurve { curve, radius } => {
-                let GeoValue::Curve(pts) = self.eval_node(curve, external, visiting, cache)? else {
-                    return Err(format!("[CHECK] FilletCurve '{node_id}' expected Curve input"));
-                };
+                let pts = Self::curve_points_of(self.eval_node(curve, external, visiting, cache)?)
+                    .map_err(|_| format!("[CHECK] FilletCurve '{node_id}' expected Curve input"))?;
                 GeoValue::Curve(fillet_polyline(&pts, *radius))
             }
             GeoNodeKind::TrimCurve {
@@ -3050,9 +3670,8 @@ impl GeometryNodeGraph {
                 start_u,
                 end_u,
             } => {
-                let GeoValue::Curve(pts) = self.eval_node(curve, external, visiting, cache)? else {
-                    return Err(format!("[CHECK] TrimCurve '{node_id}' expected Curve input"));
-                };
+                let pts = Self::curve_points_of(self.eval_node(curve, external, visiting, cache)?)
+                    .map_err(|_| format!("[CHECK] TrimCurve '{node_id}' expected Curve input"))?;
                 let trimmed = trim_polyline(&pts, *start_u, *end_u);
                 if trimmed.len() < 2 {
                     return Err("[CHECK] TrimCurve range produced fewer than 2 points".into());
@@ -3060,16 +3679,14 @@ impl GeometryNodeGraph {
                 GeoValue::Curve(trimmed)
             }
             GeoNodeKind::ReverseCurve { curve } => {
-                let GeoValue::Curve(mut pts) = self.eval_node(curve, external, visiting, cache)? else {
-                    return Err(format!("[CHECK] ReverseCurve '{node_id}' expected Curve input"));
-                };
+                let mut pts = Self::curve_points_of(self.eval_node(curve, external, visiting, cache)?)
+                    .map_err(|_| format!("[CHECK] ReverseCurve '{node_id}' expected Curve input"))?;
                 pts.reverse();
                 GeoValue::Curve(pts)
             }
             GeoNodeKind::SubdivideCurve { curve, cuts } => {
-                let GeoValue::Curve(pts) = self.eval_node(curve, external, visiting, cache)? else {
-                    return Err(format!("[CHECK] SubdivideCurve '{node_id}' expected Curve input"));
-                };
+                let pts = Self::curve_points_of(self.eval_node(curve, external, visiting, cache)?)
+                    .map_err(|_| format!("[CHECK] SubdivideCurve '{node_id}' expected Curve input"))?;
                 GeoValue::Curve(subdivide_polyline(&pts, (*cuts).clamp(1, 64)))
             }
             GeoNodeKind::SetMaterial {
@@ -4051,6 +4668,231 @@ impl GeometryNodeGraph {
                 )?;
                 GeoValue::Attributed { mesh, attributes }
             }
+            GeoNodeKind::StoreCurveAttribute {
+                curve,
+                name,
+                domain,
+                value_field,
+            } => {
+                if name.trim().is_empty() {
+                    return Err(format!(
+                        "[CHECK] StoreCurveAttribute '{node_id}': attribute name must not be empty"
+                    ));
+                }
+                let (points, handles_left, handles_right, spline_type, mut attributes) =
+                    self.eval_curve_attributed(curve, external, visiting, cache)
+                        .map_err(|e| format!("[CHECK] StoreCurveAttribute '{node_id}': {e}"))?;
+                let dom = match domain.trim().to_ascii_lowercase().as_str() {
+                    "point" => AttributeDomain::Point,
+                    "curve" => AttributeDomain::Curve,
+                    other => {
+                        return Err(format!(
+                            "[CHECK] StoreCurveAttribute '{node_id}' unsupported domain '{other}'"
+                        ))
+                    }
+                };
+                let spline_type_codes = vec![spline_type.code()];
+                let left_codes =
+                    curve_int_attribute(&attributes, "handle_type_left", points.len(), 0);
+                let right_codes =
+                    curve_int_attribute(&attributes, "handle_type_right", points.len(), 0);
+                let topo = std::sync::Arc::new(CurveTopology::with_types(
+                    std::slice::from_ref(&points),
+                    spline_type_codes,
+                    left_codes,
+                    right_codes,
+                ));
+                let parent = FieldContext {
+                    curve_topology: Some(topo.clone()),
+                    ..Default::default()
+                };
+                let values: Vec<f64> = match dom {
+                    AttributeDomain::Point => (0..points.len())
+                        .map(|gi| value_field.eval(&topo.point_context(gi, &parent)))
+                        .collect(),
+                    _ => vec![value_field.eval(&topo.curve_context(0, &parent))],
+                };
+                attributes.attributes.insert(
+                    name.clone(),
+                    NamedAttribute::new(name.clone(), dom, AttributeStorage::Float(values)),
+                );
+                GeoValue::AttributedCurve {
+                    points,
+                    handles_left,
+                    handles_right,
+                    spline_type,
+                    attributes,
+                }
+            }
+            GeoNodeKind::SetCurveHandleType {
+                curve,
+                handle_type,
+                mode,
+                selection_field,
+            } => {
+                let Some(code) = curve_handle_type_code(handle_type) else {
+                    return Err(format!(
+                        "[CHECK] SetCurveHandleType '{node_id}': unknown handle_type '{handle_type}'"
+                    ));
+                };
+                let mode_lc = mode.trim().to_ascii_lowercase();
+                if !matches!(mode_lc.as_str(), "left" | "right" | "both") {
+                    return Err(format!(
+                        "[CHECK] SetCurveHandleType '{node_id}': unknown mode '{mode}'"
+                    ));
+                }
+                let (points, handles_left, handles_right, spline_type, mut attributes) =
+                    self.eval_curve_attributed(curve, external, visiting, cache)
+                        .map_err(|e| format!("[CHECK] SetCurveHandleType '{node_id}': {e}"))?;
+                let mut left_codes =
+                    curve_int_attribute(&attributes, "handle_type_left", points.len(), 0);
+                let mut right_codes =
+                    curve_int_attribute(&attributes, "handle_type_right", points.len(), 0);
+                let parent = FieldContext {
+                    curve_topology: Some(std::sync::Arc::new(CurveTopology::with_types(
+                        std::slice::from_ref(&points),
+                        vec![spline_type.code()],
+                        left_codes.clone(),
+                        right_codes.clone(),
+                    ))),
+                    ..Default::default()
+                };
+                let topo = parent.curve_topology.clone().unwrap();
+                for gi in 0..points.len() {
+                    let selected = match selection_field {
+                        Some(sel) => sel.eval(&topo.point_context(gi, &parent)) > 0.5,
+                        None => true,
+                    };
+                    if selected {
+                        if mode_lc != "right" {
+                            left_codes[gi] = code;
+                        }
+                        if mode_lc != "left" {
+                            right_codes[gi] = code;
+                        }
+                    }
+                }
+                attributes.attributes.insert(
+                    "handle_type_left".to_string(),
+                    NamedAttribute::new(
+                        "handle_type_left",
+                        AttributeDomain::Point,
+                        AttributeStorage::Int(left_codes),
+                    ),
+                );
+                attributes.attributes.insert(
+                    "handle_type_right".to_string(),
+                    NamedAttribute::new(
+                        "handle_type_right",
+                        AttributeDomain::Point,
+                        AttributeStorage::Int(right_codes),
+                    ),
+                );
+                GeoValue::AttributedCurve {
+                    points,
+                    handles_left,
+                    handles_right,
+                    spline_type,
+                    attributes,
+                }
+            }
+            GeoNodeKind::SetCurveHandles {
+                curve,
+                mode,
+                position_field,
+                offset_field,
+                selection_field,
+            } => {
+                let mode_lc = mode.trim().to_ascii_lowercase();
+                if !matches!(mode_lc.as_str(), "left" | "right") {
+                    return Err(format!(
+                        "[CHECK] SetCurveHandles '{node_id}': mode must be left or right, got '{mode}'"
+                    ));
+                }
+                let (points, mut handles_left, mut handles_right, spline_type, attributes) =
+                    self.eval_curve_attributed(curve, external, visiting, cache)
+                        .map_err(|e| format!("[CHECK] SetCurveHandles '{node_id}': {e}"))?;
+                let left_codes =
+                    curve_int_attribute(&attributes, "handle_type_left", points.len(), 0);
+                let right_codes =
+                    curve_int_attribute(&attributes, "handle_type_right", points.len(), 0);
+                let topo = std::sync::Arc::new(CurveTopology::with_types(
+                    std::slice::from_ref(&points),
+                    vec![spline_type.code()],
+                    left_codes,
+                    right_codes,
+                ));
+                let parent = FieldContext {
+                    curve_topology: Some(topo.clone()),
+                    ..Default::default()
+                };
+                for gi in 0..points.len() {
+                    let ctx = topo.point_context(gi, &parent);
+                    let selected = match selection_field {
+                        Some(sel) => sel.eval(&ctx) > 0.5,
+                        None => true,
+                    };
+                    if !selected {
+                        continue;
+                    }
+                    let target = position_field.eval_vec(&ctx)
+                        + offset_field
+                            .as_ref()
+                            .map(|f| f.eval_vec(&ctx))
+                            .unwrap_or(Vec3::ZERO);
+                    if mode_lc == "left" {
+                        if gi < handles_left.len() {
+                            handles_left[gi] = target;
+                        }
+                    } else if gi < handles_right.len() {
+                        handles_right[gi] = target;
+                    }
+                }
+                GeoValue::AttributedCurve {
+                    points,
+                    handles_left,
+                    handles_right,
+                    spline_type,
+                    attributes,
+                }
+            }
+            GeoNodeKind::SetCurveSplineType {
+                curve,
+                spline_type,
+                selection_field,
+            } => {
+                let Some(new_type) = CurveSplineType::from_name(spline_type) else {
+                    return Err(format!(
+                        "[CHECK] SetCurveSplineType '{node_id}': unknown spline_type '{spline_type}'"
+                    ));
+                };
+                let (points, handles_left, handles_right, spline_type, attributes) =
+                    self.eval_curve_attributed(curve, external, visiting, cache)
+                        .map_err(|e| format!("[CHECK] SetCurveSplineType '{node_id}': {e}"))?;
+                let selected = match selection_field {
+                    Some(sel) => {
+                        let topo = std::sync::Arc::new(CurveTopology::with_types(
+                            std::slice::from_ref(&points),
+                            vec![spline_type.code()],
+                            Vec::new(),
+                            Vec::new(),
+                        ));
+                        let parent = FieldContext {
+                            curve_topology: Some(topo.clone()),
+                            ..Default::default()
+                        };
+                        sel.eval(&topo.curve_context(0, &parent)) > 0.5
+                    }
+                    None => true,
+                };
+                GeoValue::AttributedCurve {
+                    points,
+                    handles_left,
+                    handles_right,
+                    spline_type: if selected { new_type } else { spline_type },
+                    attributes,
+                }
+            }
             GeoNodeKind::FieldAverage { input, field } => {
                 GeoValue::Float(reduce_field_over_mesh(
                     self,
@@ -4096,10 +4938,10 @@ impl GeometryNodeGraph {
                 // Quadratic -> cubic conversion: c1 = s + 2/3 (h-s), c2 = e + 2/3 (h-e).
                 let c1 = s + (h - s) * (2.0 / 3.0);
                 let c2 = e + (h - e) * (2.0 / 3.0);
-                GeoValue::Curve(crate::core::curves::eval_bezier_3d(
-                    &[s, c1, c2, e],
-                    (*resolution).clamp(1, 4096),
-                )?)
+                attributed_curve_value(
+                    crate::core::curves::eval_bezier_3d(&[s, c1, c2, e], (*resolution).clamp(1, 4096))?,
+                    CurveSplineType::Bezier,
+                )
             }
             GeoNodeKind::MeshToVolume { mesh, voxel_size } => {
                 let m = Self::coerce_to_mesh(self.eval_node(mesh, external, visiting, cache)?)?;
@@ -5532,6 +6374,163 @@ mod tests {
             }
             other => panic!("expected Attributed lifted, got {:?}", std::mem::discriminant(&other)),
         }
+    }
+
+    #[test]
+    fn curve_topology_and_handle_graph_nodes_work() {
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert(
+            "line".into(),
+            GeoNodeKind::LineCurve {
+                points: vec![[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [3.0, 4.0, 0.0]],
+            },
+        );
+        nodes.insert(
+            "store_sp".into(),
+            GeoNodeKind::StoreCurveAttribute {
+                curve: "line".into(),
+                name: "sp".into(),
+                domain: "point".into(),
+                value_field: Box::new(FieldExpr::SplineParameter),
+            },
+        );
+        nodes.insert(
+            "store_idx".into(),
+            GeoNodeKind::StoreCurveAttribute {
+                curve: "line".into(),
+                name: "idx".into(),
+                domain: "point".into(),
+                value_field: Box::new(FieldExpr::IndexInCurve { point_index: None }),
+            },
+        );
+        nodes.insert(
+            "store_radius".into(),
+            GeoNodeKind::StoreCurveAttribute {
+                curve: "line".into(),
+                name: "radius".into(),
+                domain: "point".into(),
+                value_field: Box::new(FieldExpr::Const { value: 0.25 }),
+            },
+        );
+        nodes.insert(
+            "typed".into(),
+            GeoNodeKind::SetCurveSplineType {
+                curve: "line".into(),
+                spline_type: "bezier".into(),
+                selection_field: None,
+            },
+        );
+        nodes.insert(
+            "store_st".into(),
+            GeoNodeKind::StoreCurveAttribute {
+                curve: "typed".into(),
+                name: "st".into(),
+                domain: "point".into(),
+                value_field: Box::new(FieldExpr::SplineType),
+            },
+        );
+        nodes.insert(
+            "bez".into(),
+            GeoNodeKind::CurvePrimitiveBezierSegment {
+                start: [0.0, 0.0, 0.0],
+                start_handle: [0.0, 1.0, 0.0],
+                end_handle: [1.0, 1.0, 0.0],
+                end: [1.0, 0.0, 0.0],
+                resolution: 4,
+            },
+        );
+        nodes.insert(
+            "handle_types".into(),
+            GeoNodeKind::SetCurveHandleType {
+                curve: "bez".into(),
+                handle_type: "vector".into(),
+                mode: "both".into(),
+                selection_field: None,
+            },
+        );
+        nodes.insert(
+            "handles_moved".into(),
+            GeoNodeKind::SetCurveHandles {
+                curve: "bez".into(),
+                mode: "left".into(),
+                position_field: Box::new(VectorFieldExpr::ConstVec { value: [9.0, 9.0, 9.0] }),
+                offset_field: None,
+                selection_field: None,
+            },
+        );
+        nodes.insert(
+            "tube".into(),
+            GeoNodeKind::CurveToMesh {
+                curve: "store_radius".into(),
+                radius: 0.1,
+                tip_scale: 1.0,
+                radial_segs: 6,
+            },
+        );
+        let graph = GeometryNodeGraph {
+            nodes,
+            output_node: "store_sp".into(),
+        };
+        let eval_value = |id: &str| -> GeoValue {
+            graph
+                .eval_node(id, &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+                .unwrap()
+        };
+        let curve_attr = |id: &str, name: &str| -> Vec<f64> {
+            match eval_value(id) {
+                GeoValue::AttributedCurve { attributes, .. } => {
+                    match &attributes.get(name).unwrap().storage {
+                        AttributeStorage::Float(v) => v.clone(),
+                        other => panic!("expected Float {name}, got {other:?}"),
+                    }
+                }
+                other => panic!("expected AttributedCurve for {id}, got {:?}", std::mem::discriminant(&other)),
+            }
+        };
+
+        // SplineParameter by arc length over the 3-4-5 polyline.
+        let sp = curve_attr("store_sp", "sp");
+        assert!((sp[0]).abs() < 1e-12 && (sp[1] - 3.0 / 7.0).abs() < 1e-12 && (sp[2] - 1.0).abs() < 1e-12, "sp: {sp:?}");
+        assert_eq!(curve_attr("store_idx", "idx"), vec![0.0, 1.0, 2.0]);
+        assert_eq!(curve_attr("store_radius", "radius"), vec![0.25, 0.25, 0.25]);
+        // Spline type graph value: Bezier code 1 after SetCurveSplineType.
+        match eval_value("typed") {
+            GeoValue::AttributedCurve { spline_type, .. } => assert_eq!(spline_type, CurveSplineType::Bezier),
+            other => panic!("expected AttributedCurve typed, got {:?}", std::mem::discriminant(&other)),
+        }
+        assert_eq!(curve_attr("store_st", "st"), vec![1.0, 1.0, 1.0]);
+        // Bezier primitive carries Bezier type; handle types set for all points.
+        match eval_value("handle_types") {
+            GeoValue::AttributedCurve { spline_type, attributes, points, .. } => {
+                assert_eq!(spline_type, CurveSplineType::Bezier);
+                for side in ["handle_type_left", "handle_type_right"] {
+                    match &attributes.get(side).unwrap().storage {
+                        AttributeStorage::Int(v) => {
+                            assert_eq!(v.len(), points.len());
+                            assert!(v.iter().all(|&c| c == 2), "{side} all Vector(2): {v:?}");
+                        }
+                        other => panic!("expected Int {side}, got {other:?}"),
+                    }
+                }
+            }
+            other => panic!("expected AttributedCurve handle_types, got {:?}", std::mem::discriminant(&other)),
+        }
+        // SetCurveHandles left moves every left handle to (9,9,9).
+        match eval_value("handles_moved") {
+            GeoValue::AttributedCurve { handles_left, handles_right, points, .. } => {
+                assert!(handles_left.iter().all(|h| *h == Vec3::new(9.0, 9.0, 9.0)), "left handles moved: {handles_left:?}");
+                assert_eq!(handles_right, points, "right handles untouched");
+            }
+            other => panic!("expected AttributedCurve handles_moved, got {:?}", std::mem::discriminant(&other)),
+        }
+        // AttributedCurve still sweeps to mesh via coerce (attributes drop at boundary).
+        let tube = GeometryNodeGraph {
+            nodes: graph.nodes.clone(),
+            output_node: "tube".into(),
+        }
+        .evaluate_mesh(&BTreeMap::new())
+        .unwrap();
+        assert!(!tube.faces.is_empty());
     }
 
     #[test]
