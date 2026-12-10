@@ -613,6 +613,53 @@ pub fn gp_lattice_stroke(stroke: &GpStroke, lattice: &geometry::core::lattice::L
     out
 }
 
+/// GP modifier: scales pressure by the bend angle at each point (Blender Weight Angle —
+/// sharper bends get lower weight: `weight = (1 - angle/π)^power`, endpoints unchanged).
+pub fn gp_weight_angle(stroke: &GpStroke, power: f32) -> GpStroke {
+    let mut out = stroke.clone();
+    let n = out.points.len();
+    if n < 3 {
+        return out;
+    }
+    for i in 1..n - 1 {
+        let a = out.points[i - 1].co;
+        let b = out.points[i].co;
+        let c = out.points[i + 1].co;
+        let v1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let v2 = [c[0] - b[0], c[1] - b[1], c[2] - b[2]];
+        let l1 = (v1[0] * v1[0] + v1[1] * v1[1] + v1[2] * v1[2]).sqrt();
+        let l2 = (v2[0] * v2[0] + v2[1] * v2[1] + v2[2] * v2[2]).sqrt();
+        if l1 <= 1e-12 || l2 <= 1e-12 {
+            continue;
+        }
+        let cos = ((v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2]) / (l1 * l2)).clamp(-1.0, 1.0);
+        let bend = cos.acos() / std::f32::consts::PI; // 0 straight .. 1 folded back
+        out.points[i].pressure = stroke.points[i].pressure * (1.0 - bend).powf(power.max(0.0));
+    }
+    out
+}
+
+/// GP modifier: scales pressure by distance falloff to a point (Blender Weight Proximity).
+pub fn gp_weight_proximity(stroke: &GpStroke, center: [f32; 3], radius: f32) -> GpStroke {
+    let mut out = stroke.clone();
+    if !(radius > 0.0) {
+        return out;
+    }
+    for p in &mut out.points {
+        let dx = p.co[0] - center[0];
+        let dy = p.co[1] - center[1];
+        let dz = p.co[2] - center[2];
+        let d = (dx * dx + dy * dy + dz * dz).sqrt();
+        let w = if d >= radius {
+            0.0
+        } else {
+            0.5 * (1.0 + (std::f32::consts::PI * d / radius).cos())
+        };
+        p.pressure *= w;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -777,5 +824,24 @@ mod tests {
 
         let opac = gp_opacity(&line, 0.5);
         assert_eq!(opac.points[0].pressure, 0.5);
+    }
+
+    #[test]
+    fn gp_weight_angle_and_proximity_scale_pressure() {
+        // Right-angle bend at the middle point: straight endpoints keep pressure,
+        // the bend point drops to ~(1 - 0.5)^1 = 0.5 of its original.
+        let bent = GpStroke::new(vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(1.0, 0.0, 0.0),
+            GpPoint::new(1.0, 1.0, 0.0),
+        ]);
+        let weighted = gp_weight_angle(&bent, 1.0);
+        assert_eq!(weighted.points[0].pressure, 1.0);
+        assert!((weighted.points[1].pressure - 0.5).abs() < 1e-6, "bend pressure {}", weighted.points[1].pressure);
+        assert_eq!(weighted.points[2].pressure, 1.0);
+
+        let prox = gp_weight_proximity(&bent, [0.0, 0.0, 0.0], 2.0);
+        assert_eq!(prox.points[0].pressure, 1.0, "at center full weight");
+        assert!(prox.points[2].pressure < 0.6, "far point damped: {}", prox.points[2].pressure);
     }
 }
