@@ -217,7 +217,7 @@ fn splitmix64(mut x: u64) -> u64 {
 }
 
 #[inline]
-fn rand01(seed: u64, idx: usize, channel: u64) -> f32 {
+pub(crate) fn rand01(seed: u64, idx: usize, channel: u64) -> f32 {
     let h = splitmix64(
         seed ^ ((idx as u64).wrapping_mul(0x517cc1b727220a95))
             ^ (channel.wrapping_mul(0x94d049bb133111eb)),

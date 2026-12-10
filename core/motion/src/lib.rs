@@ -75,6 +75,10 @@ pub use core::particles::{
     ParticleRenderInstance, GRAVITY_Y, MAX_PARTICLES_3D,
 };
 pub use core::physics::{ClothSim, ContactEvent};
+pub use core::sim::particle_hair::{
+    build_hair_children, emit_hair_roots, generate_hair_system, step_hair_system, HairDistribution,
+    HairEmitterSpec, HairStrand, HairSystem,
+};
 pub use core::sim::pointcache::{
     frame_from_cloth, frame_from_particles, PointCache, PointCacheFrame,
 };

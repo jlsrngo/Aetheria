@@ -4,6 +4,7 @@
 pub mod forma_bridge;
 pub mod jolt_physics;
 pub mod particles;
+pub mod particle_hair;
 pub mod physics;
 pub mod pointcache;
 pub mod secondary_physics;
