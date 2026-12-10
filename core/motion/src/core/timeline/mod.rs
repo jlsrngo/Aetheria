@@ -2,6 +2,7 @@
 //! overlay/NLA evaluation, semantic interaction, and world-level evaluation.
 
 pub mod character_actions;
+pub mod camera_solve;
 pub mod coordinator;
 pub mod driver_eval;
 pub mod interaction;

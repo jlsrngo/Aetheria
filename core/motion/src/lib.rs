@@ -48,6 +48,10 @@ pub use core::interpolation::{
     slerp_shortest_path, tangent_to_yaw_deg, CycleRepeatMode, ExtrapolationMode, FcurveModifier,
     FcurveSpec, FnGeneratorKind, PathSample, ScalarKeyframe, Transform3D,
 };
+pub use core::timeline::camera_solve::{
+    bundle_adjust, mean_reprojection_error, solve_camera_pnp, triangulate_point, BundleAdjustmentConfig,
+    CameraPose,
+};
 pub use core::timeline::driver_eval::{
     evaluate_driver, evaluate_driver_expression, DriverKind, DriverSpec, DriverVariable,
 };
