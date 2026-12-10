@@ -717,6 +717,8 @@ pub enum DenoiseMode {
     Off,
     Fast3x3,
     Atrous5x5,
+    /// Multi-scale auxiliary feature-prefiltered pyramid + À-Trous denoiser (OIDN-class).
+    OidnQuality,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -756,6 +758,8 @@ pub struct RenderConfig {
     pub indirect_clamp: f32,
     /// Secondary-bounce glossy roughness clamping (Filter Glossy; `false` for unbiased verification).
     pub filter_glossy: bool,
+    /// Trace refractive/reflective caustic photon map in Path mode when glass/mirror casters exist.
+    pub caustics_enabled: bool,
 }
 
 impl Default for RenderConfig {
@@ -788,6 +792,7 @@ impl Default for RenderConfig {
             transparent_bg: false,
             indirect_clamp: 10.0,
             filter_glossy: true,
+            caustics_enabled: true,
         }
     }
 }

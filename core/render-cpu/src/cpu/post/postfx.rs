@@ -125,6 +125,10 @@ impl RenderBuffers {
 /// Apply pre-denoise firefly suppression + Still-Frame Welford À-Trous wavelet denoiser.
 pub fn denoise_atrous(buf: &mut RenderBuffers, mode: DenoiseMode) {
     if mode == DenoiseMode::Off { return; }
+    if mode == DenoiseMode::OidnQuality {
+        crate::cpu::post::oidn_denoise::denoise_oidn_quality(buf);
+        return;
+    }
     let w = buf.width as usize;
     let h = buf.height as usize;
     let n = w * h;
@@ -177,7 +181,7 @@ pub fn denoise_atrous(buf: &mut RenderBuffers, mode: DenoiseMode) {
 
     let (passes, is_3x3) = match mode {
         DenoiseMode::Fast3x3 => (4usize, true),
-        DenoiseMode::Atrous5x5 => (5usize, false),
+        DenoiseMode::Atrous5x5 | DenoiseMode::OidnQuality => (5usize, false),
         DenoiseMode::Off => (0, true),
     };
 

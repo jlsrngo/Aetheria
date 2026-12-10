@@ -10,6 +10,7 @@ use crate::cpu::bsdf::{
     eval_bsdf, eval_bsdf_pdf, fresnel_dielectric, intersect_closest_alpha, passes_alpha_mask,
     sample_bsdf, SurfacePoint,
 };
+use crate::cpu::path::caustics::CausticMap;
 use crate::cpu::env::BakedEnv;
 use crate::cpu::postfx::RenderBuffers;
 use crate::cpu::sampler::{
@@ -450,6 +451,11 @@ pub fn render_path_cycles_with_mode(
         .materials
         .iter()
         .any(|m| (m.pbr.flags & LOBE_ALPHA_MASK) != 0) || scene.objects.iter().any(|o| !o.casts_shadow);
+    let caustic_map = if cfg.caustics_enabled && mis_mode == MisMode::FullMis {
+        CausticMap::build(scene, bvh, has_alpha_mask, cfg.seed)
+    } else {
+        None
+    };
 
     // Morton-ordered 16×16 tiles for L1 cache coherence
     let tx_cnt = (w + PT_TILE - 1) / PT_TILE;
@@ -473,6 +479,7 @@ pub fn render_path_cycles_with_mode(
     let obj_id_plane = PixelPlane::new(&mut buf.obj_id);
     let roughness_plane = PixelPlane::new(&mut buf.roughness);
     let variance_plane = PixelPlane::new(&mut buf.variance);
+    let caustic_ref = caustic_map.as_ref();
     let tile_stats = Mutex::new(Vec::<(Vec<f64>, f64, u64, u64, Vec<f32>, u64)>::new());
 
     parallel_for_chunks(tile_coords.len(), |ti| {
@@ -517,7 +524,7 @@ pub fn render_path_cycles_with_mode(
                     );
 
                     let (rad, alpha, primary_info) = trace_path(
-                        scene, bvh, env, &light_sampler, has_transmissive, has_alpha_mask, ray, &mut sampler, cfg, mis_mode,
+                        scene, bvh, env, &light_sampler, caustic_ref, has_transmissive, has_alpha_mask, ray, &mut sampler, cfg, mis_mode,
                         &mut l_energy, &mut e_energy, &mut sh_hits, &mut sh_tests,
                     );
 
@@ -612,6 +619,12 @@ pub(crate) fn render_path_cycles_band(
         .materials
         .iter()
         .any(|m| (m.pbr.flags & LOBE_ALPHA_MASK) != 0) || scene.objects.iter().any(|o| !o.casts_shadow);
+    let caustic_map = if cfg.caustics_enabled {
+        CausticMap::build(scene, bvh, has_alpha_mask, cfg.seed)
+    } else {
+        None
+    };
+    let caustic_ref = caustic_map.as_ref();
 
     use std::sync::Mutex;
     let b_ptr = band_beauty.as_mut_ptr() as usize;
@@ -645,7 +658,7 @@ pub(crate) fn render_path_cycles_band(
                     u_pix, u_lens, cam_r, cam_u, cam_f, half_w, half_h,
                 );
                 let (rad, alpha, primary_info) = trace_path(
-                    scene, bvh, env, &light_sampler, has_transmissive, has_alpha_mask, ray, &mut sampler, cfg, MisMode::FullMis,
+                    scene, bvh, env, &light_sampler, caustic_ref, has_transmissive, has_alpha_mask, ray, &mut sampler, cfg, MisMode::FullMis,
                     &mut l_e, &mut e_e, &mut sh_h, &mut sh_t,
                 );
                 if s == 0 {
@@ -685,6 +698,7 @@ fn trace_path(
     bvh: &SceneBvh,
     env: &BakedEnv,
     light_sampler: &LightSampler,
+    caustic_map: Option<&CausticMap>,
     has_transmissive: bool,
     has_alpha_mask: bool,
     ray: Ray,
@@ -699,7 +713,7 @@ fn trace_path(
     let start = *sampler;
     let mut dispersive_hit = false;
     let mut trace_band = |band, sampler: &mut ZSobolSampler, hit: &mut bool| {
-        trace_path_band(scene, bvh, env, light_sampler, has_transmissive, has_alpha_mask,
+        trace_path_band(scene, bvh, env, light_sampler, caustic_map, has_transmissive, has_alpha_mask,
             ray, sampler, cfg, mis_mode, l_energy, e_energy, sh_hits, sh_tests, band, hit)
     };
     let (base, alpha, primary) = trace_band(0, sampler, &mut dispersive_hit);
@@ -720,6 +734,7 @@ fn trace_path_band(
     bvh: &SceneBvh,
     env: &BakedEnv,
     light_sampler: &LightSampler,
+    caustic_map: Option<&CausticMap>,
     has_transmissive: bool,
     has_alpha_mask: bool,
     mut ray: Ray,
@@ -1029,6 +1044,16 @@ fn trace_path_band(
         if sp.emission.max_elem() > 0.0 {
             let em = throughput * sp.emission;
             radiance += clamp_indirect(em, bounce);
+        }
+
+        // Focused specular-to-diffuse Caustic photon query (M40)
+        if let Some(cm) = caustic_map {
+            if sp.roughness > 0.12 && sp.transmission_weight < 0.5 && sp.metalness < 0.85 {
+                let c_irrad = cm.estimate_radiance(pos, sp.shading_n, &sp);
+                if c_irrad.max_elem() > 1e-6 {
+                    radiance += throughput * c_irrad;
+                }
+            }
         }
 
         if bounce == max_bounces && scene.cycles_sampling.is_none() { break; }
