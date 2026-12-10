@@ -6,6 +6,7 @@
 //! - Evaluates deterministically over a base rest mesh without losing topological lineage
 //!   or mutating the original base mesh.
 
+use crate::core::boolean::{boolean_op, BoolOp};
 use crate::core::deform::{deform_curve, deform_lattice, deform_simple, solidify_mesh, symmetrize_mesh};
 use crate::core::math::Vec3;
 use crate::core::ops::{array_linear, bevel_edges, mirror_mesh, subsurf_catmull_clark_creased};
@@ -44,7 +45,7 @@ pub enum SimpleDeformKind {
 }
 
 /// Single non-destructive modifier descriptor evaluated procedurally against a base [`PolyMesh`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ModifierKind {
     Mirror {
@@ -173,6 +174,39 @@ pub enum ModifierKind {
         #[serde(default = "default_split_angle")]
         split_angle_deg: f64,
     },
+    /// CSG boolean against an inline operand mesh (Blender Boolean).
+    Boolean {
+        other: Box<PolyMesh>,
+        #[serde(default = "default_bool_op")]
+        op: String,
+    },
+    /// Projects vertices onto a target mesh surface (Blender Shrinkwrap, nearest-point mode).
+    Shrinkwrap {
+        target: Box<PolyMesh>,
+        #[serde(default)]
+        offset: f64,
+    },
+    /// Replaces edges with beams (Blender Wireframe).
+    Wireframe {
+        #[serde(default = "default_wire_thickness")]
+        thickness: f64,
+        #[serde(default)]
+        offset: f64,
+    },
+    /// Vertex-clustering decimation (Blender Decimate, collapse ratio kept).
+    Decimate {
+        #[serde(default = "default_one_f64")]
+        ratio: f64,
+    },
+    /// Voxel remesh (Blender Remesh modifier, voxel mode).
+    Remesh {
+        voxel_size: f64,
+    },
+    /// Weighted-normal shading flag (Blender WeightedNormal).
+    WeightedNormal {
+        #[serde(default = "default_one_f64")]
+        weight: f64,
+    },
 }
 
 fn default_bevel_segs() -> usize {
@@ -216,6 +250,74 @@ fn default_displace_dir() -> String {
 }
 fn default_split_angle() -> f64 {
     30.0
+}
+fn default_bool_op() -> String {
+    "union".to_string()
+}
+
+impl PartialEq for ModifierKind {
+    fn eq(&self, other: &Self) -> bool {
+        use ModifierKind::*;
+        match (self, other) {
+            (Mirror { axis: a }, Mirror { axis: b }) => a == b,
+            (Subsurf { levels: a, crease_sharp: b }, Subsurf { levels: c, crease_sharp: d }) => a == c && b == d,
+            (Bevel { width: a, segments: b, selector: c }, Bevel { width: d, segments: e, selector: f }) => a == d && b == e && c == f,
+            (Solidify { thickness: a, offset: b, open_top: c }, Solidify { thickness: d, offset: e, open_top: f }) => a == d && b == e && c == f,
+            (DeformSimple { kind: a, amount: b, axis: c }, DeformSimple { kind: d, amount: e, axis: f }) => a == d && b == e && c == f,
+            (Repair { weld_eps: a }, Repair { weld_eps: b }) => a == b,
+            (Array { count: a, step: b, union_all: c }, Array { count: d, step: e, union_all: f }) => a == d && b == e && c == f,
+            (Lattice { corners: a }, Lattice { corners: b }) => a == b,
+            (Curve { path: a, axis: b }, Curve { path: c, axis: d }) => a == c && b == d,
+            (
+                Symmetrize { axis: a, positive_to_negative: b },
+                Symmetrize { axis: c, positive_to_negative: d },
+            ) => a == c && b == d,
+            (
+                Screw { axis: a, angle_deg: b, steps: c, screw_offset: d, merge_vertices: e },
+                Screw { axis: f, angle_deg: g, steps: h, screw_offset: i, merge_vertices: j },
+            ) => a == f && b == g && c == h && d == i && e == j,
+            (
+                Cast { factor: a, radius: b, use_x: c, use_y: d, use_z: e },
+                Cast { factor: f, radius: g, use_x: h, use_y: i, use_z: j },
+            ) => a == f && b == g && c == h && d == i && e == j,
+            (Smooth { factor: a, iterations: b }, Smooth { factor: c, iterations: d }) => a == c && b == d,
+            (
+                CorrectiveSmooth { factor: a, iterations: b },
+                CorrectiveSmooth { factor: c, iterations: d },
+            ) => a == c && b == d,
+            (Triangulate, Triangulate) => true,
+            (
+                Wave { height: a, width: b, speed: c, time_offset: d, center: e },
+                Wave { height: f, width: g, speed: h, time_offset: i, center: j },
+            ) => a == f && b == g && c == h && d == i && e == j,
+            (
+                Hook { center: a, falloff_radius: b, translation: c },
+                Hook { center: d, falloff_radius: e, translation: f },
+            ) => a == d && b == e && c == f,
+            (
+                Displace { strength: a, mid_level: b, direction: c },
+                Displace { strength: d, mid_level: e, direction: f },
+            ) => a == d && b == e && c == f,
+            (EdgeSplit { split_angle_deg: a }, EdgeSplit { split_angle_deg: b }) => a == b,
+            // Mesh payloads compare by topology size only (PolyMesh has no PartialEq).
+            (
+                Boolean { other: a, op: b },
+                Boolean { other: c, op: d },
+            ) => b == d && a.verts.len() == c.verts.len() && a.faces.len() == c.faces.len(),
+            (
+                Shrinkwrap { target: a, offset: b },
+                Shrinkwrap { target: c, offset: d },
+            ) => b == d && a.verts.len() == c.verts.len() && a.faces.len() == c.faces.len(),
+            (Wireframe { thickness: a, offset: b }, Wireframe { thickness: c, offset: d }) => a == c && b == d,
+            (Decimate { ratio: a }, Decimate { ratio: b }) => a == b,
+            (Remesh { voxel_size: a }, Remesh { voxel_size: b }) => a == b,
+            (WeightedNormal { weight: a }, WeightedNormal { weight: b }) => a == b,
+            _ => false,
+        }
+    }
+}
+fn default_wire_thickness() -> f64 {
+    0.01
 }
 
 /// Named, toggleable modifier entry in a [`ModifierStack`].
@@ -605,6 +707,220 @@ fn apply_edge_split(mesh: &PolyMesh, split_angle_deg: f64) -> PolyMesh {
     out
 }
 
+fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+    // Ericson's ClosestPtPointTriangle.
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = p - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return a + ab * v;
+    }
+    let cp = p - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return a + ac * w;
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return b + (c - b) * w;
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let v = vb * denom;
+    let w = vc * denom;
+    a + ab * v + ac * w
+}
+
+fn closest_point_on_mesh(mesh: &PolyMesh, p: Vec3) -> Option<Vec3> {
+    let mut best: Option<(f64, Vec3)> = None;
+    for face in &mesh.faces {
+        let m = face.verts.len();
+        if m < 3 {
+            continue;
+        }
+        // Fan-triangulate the polygon for closest-point queries.
+        for i in 1..m - 1 {
+            let a = mesh.verts[face.verts[0]];
+            let b = mesh.verts[face.verts[i]];
+            let c = mesh.verts[face.verts[i + 1]];
+            let cp = closest_point_on_triangle(p, a, b, c);
+            let d = (p - cp).len();
+            if best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, cp));
+            }
+        }
+    }
+    best.map(|(_, cp)| cp)
+}
+
+fn apply_shrinkwrap(mesh: &PolyMesh, target: &PolyMesh, offset: f64) -> PolyMesh {
+    let mut out = mesh.clone();
+    for v in out.verts.iter_mut() {
+        if let Some(cp) = closest_point_on_mesh(target, *v) {
+            let away = *v - cp;
+            let dir = if away.len() > 1e-12 { away.normalized() } else { Vec3::Z };
+            *v = cp + dir * offset.max(0.0);
+        }
+    }
+    out
+}
+
+fn apply_wireframe(mesh: &PolyMesh, thickness: f64, offset: f64, op_id: u32) -> Result<PolyMesh, String> {
+    if !(thickness > 0.0 && thickness.is_finite()) || !offset.is_finite() {
+        return Err("[CHECK] wireframe thickness must be positive/finite and offset finite".into());
+    }
+    use crate::core::model::primitives::make_box;
+    let mut out = PolyMesh::new();
+    out.materials = mesh.materials.clone();
+    let normals = local_vertex_normals(mesh);
+    for (a, b) in crate::core::attributes::mesh_edge_list(mesh) {
+        let pa = mesh.verts[a];
+        let pb = mesh.verts[b];
+        let dir = pb - pa;
+        let len = dir.len();
+        if len <= 1e-12 {
+            continue;
+        }
+        let diru = dir * (1.0 / len);
+        let reference = if diru.z.abs() > 0.9 { Vec3::X } else { Vec3::Z };
+        let u = diru.cross(reference).normalized();
+        let v = diru.cross(u);
+        let center = (pa + pb) * 0.5 + (normals[a] + normals[b]) * (offset * thickness * 0.5);
+        let mut beam = make_box(len, thickness, thickness, op_id);
+        for vert in beam.verts.iter_mut() {
+            *vert = center + diru * vert.x + u * vert.y + v * vert.z;
+        }
+        out.append_mesh(&beam);
+    }
+    Ok(out)
+}
+
+fn apply_decimate(mesh: &PolyMesh, ratio: f64, op_id: u32) -> PolyMesh {
+    if mesh.verts.is_empty() || !(ratio > 0.0) {
+        return mesh.clone();
+    }
+    let ratio = ratio.clamp(0.0, 1.0);
+    if ratio >= 1.0 {
+        return mesh.clone();
+    }
+    let (min, max) = {
+        let mut mn = mesh.verts[0];
+        let mut mx = mesh.verts[0];
+        for v in &mesh.verts {
+            mn.x = mn.x.min(v.x);
+            mn.y = mn.y.min(v.y);
+            mn.z = mn.z.min(v.z);
+            mx.x = mx.x.max(v.x);
+            mx.y = mx.y.max(v.y);
+            mx.z = mx.z.max(v.z);
+        }
+        (mn, mx)
+    };
+    let span = (max - min).len().max(1e-9);
+    let target = ((mesh.verts.len() as f64 * ratio).floor() as usize).max(4);
+    let cell = span / (target as f64).cbrt();
+    let mut cells: std::collections::BTreeMap<(i64, i64, i64), Vec<Vec3>> = std::collections::BTreeMap::new();
+    let mut cluster_of: Vec<usize> = Vec::with_capacity(mesh.verts.len());
+    let mut cluster_index: std::collections::BTreeMap<(i64, i64, i64), usize> = std::collections::BTreeMap::new();
+    for v in &mesh.verts {
+        let key = (
+            ((v.x - min.x) / cell).floor() as i64,
+            ((v.y - min.y) / cell).floor() as i64,
+            ((v.z - min.z) / cell).floor() as i64,
+        );
+        let idx = *cluster_index.entry(key).or_insert_with(|| {
+            cells.insert(key, Vec::new());
+            // Compute index from map size would drift; use entry insertion order via len before insert.
+            cells.len() - 1
+        });
+        // BTreeMap entry API gives no order index; cluster ids come from insertion sequence:
+        // (recomputed below by storing per-key vector; ids assigned in first-seen order here)
+        cluster_of.push(idx);
+        cells.get_mut(&key).unwrap().push(*v);
+    }
+    // NOTE: cluster ids from BTreeMap entry order are not first-seen sequential in all cases;
+    // rebuild deterministically: remap keys sorted (BTreeMap iteration order) to sequential ids.
+    let sorted_keys: Vec<(i64, i64, i64)> = cells.keys().copied().collect();
+    let mut remap_key: std::collections::BTreeMap<(i64, i64, i64), usize> = std::collections::BTreeMap::new();
+    let mut verts: Vec<Vec3> = Vec::new();
+    for (new_id, key) in sorted_keys.iter().enumerate() {
+        remap_key.insert(*key, new_id);
+        let members = &cells[key];
+        let mut avg = Vec3::ZERO;
+        for m in members {
+            avg = avg + *m;
+        }
+        verts.push(avg * (1.0 / members.len() as f64));
+    }
+    // Recompute per-vertex cluster via the sorted remap.
+    let cluster_of: Vec<usize> = mesh
+        .verts
+        .iter()
+        .map(|v| {
+            let key = (
+                ((v.x - min.x) / cell).floor() as i64,
+                ((v.y - min.y) / cell).floor() as i64,
+                ((v.z - min.z) / cell).floor() as i64,
+            );
+            remap_key[&key]
+        })
+        .collect();
+    let _ = cluster_of.len();
+
+    let mut out = PolyMesh::new();
+    out.materials = mesh.materials.clone();
+    out.verts = verts;
+    let mut seen_faces: std::collections::BTreeSet<Vec<usize>> = std::collections::BTreeSet::new();
+    for face in &mesh.faces {
+        let mut mapped: Vec<usize> = Vec::new();
+        for &vi in &face.verts {
+            let ci = cluster_of[vi];
+            if mapped.last() != Some(&ci) {
+                mapped.push(ci);
+            }
+        }
+        if mapped.len() >= 3 {
+            // Drop degenerate wrap duplicates.
+            if mapped.first() == mapped.last() {
+                mapped.pop();
+            }
+        }
+        if mapped.len() < 3 {
+            continue;
+        }
+        let mut signature = mapped.clone();
+        signature.sort_unstable();
+        signature.dedup();
+        if signature.len() < 3 || !seen_faces.insert(mapped.clone()) {
+            continue;
+        }
+        let mut nf = face.clone();
+        nf.verts = mapped.into_iter().collect();
+        nf.op_id = op_id;
+        out.faces.push(nf);
+    }
+    out
+}
+
 /// Ordered non-destructive modifier stack evaluated cleanly against any base [`PolyMesh`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -753,6 +1069,29 @@ impl ModifierStack {
                     direction,
                 } => apply_displace(&cur, *strength, *mid_level, direction)?,
                 ModifierKind::EdgeSplit { split_angle_deg } => apply_edge_split(&cur, *split_angle_deg),
+                ModifierKind::Boolean { other, op } => {
+                    let kind = match op.trim().to_ascii_lowercase().as_str() {
+                        "difference" | "diff" | "sub" => BoolOp::Difference,
+                        "intersect" => BoolOp::Intersect,
+                        _ => BoolOp::Union,
+                    };
+                    boolean_op(&cur, other, kind, Some("boolean"), op_id)?
+                }
+                ModifierKind::Shrinkwrap { target, offset } => apply_shrinkwrap(&cur, target, *offset),
+                ModifierKind::Wireframe { thickness, offset } => {
+                    apply_wireframe(&cur, *thickness, *offset, op_id)?
+                }
+                ModifierKind::Decimate { ratio } => apply_decimate(&cur, *ratio, op_id),
+                ModifierKind::Remesh { voxel_size } => {
+                    crate::core::remesh::remesh_voxel(&cur, *voxel_size, op_id)?
+                }
+                ModifierKind::WeightedNormal { weight } => {
+                    let mut out = cur.clone();
+                    if *weight > 0.0 {
+                        out.weighted_normals = true;
+                    }
+                    out
+                }
             };
         }
         Ok(cur)
@@ -915,5 +1254,62 @@ mod tests {
         nosplit_stack.push("nosplit", ModifierKind::EdgeSplit { split_angle_deg: 120.0 });
         let nosplit = nosplit_stack.evaluate(&base, 10).unwrap();
         assert!(split.verts.len() > nosplit.verts.len(), "sharp split {} vs welded {}", split.verts.len(), nosplit.verts.len());
+    }
+
+    #[test]
+    fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
+        use crate::core::model::primitives::{make_box, make_sphere};
+
+        // Boolean union of two overlapping boxes.
+        let a = make_box(2.0, 2.0, 2.0, 1);
+        let mut b = make_box(2.0, 2.0, 2.0, 2);
+        for v in b.verts.iter_mut() {
+            v.x += 1.0;
+        }
+        let mut bool_stack = ModifierStack::new();
+        bool_stack.push("bool", ModifierKind::Boolean { other: Box::new(b.clone()), op: "union".into() });
+        let united = bool_stack.evaluate(&a, 10).unwrap();
+        assert!(!united.faces.is_empty());
+        let max_x = united.verts.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max);
+        assert!(max_x > 1.5, "union must extend to second box: max_x={max_x}");
+
+        // Shrinkwrap: small box verts projected onto a big sphere surface (offset 0.1).
+        let sphere = make_sphere(3.0, 24, 12, 5);
+        let small = make_box(1.0, 1.0, 1.0, 1);
+        let mut wrap_stack = ModifierStack::new();
+        wrap_stack.push("wrap", ModifierKind::Shrinkwrap { target: Box::new(sphere.clone()), offset: 0.1 });
+        let wrapped = wrap_stack.evaluate(&small, 10).unwrap();
+        for v in &wrapped.verts {
+            let r = v.len();
+            assert!((r - 3.1).abs() < 0.3, "wrapped vert radius {r} should sit near sphere+offset");
+        }
+
+        // Wireframe: beams replace the surface (more verts/faces than base box).
+        let mut wire_stack = ModifierStack::new();
+        wire_stack.push("wire", ModifierKind::Wireframe { thickness: 0.1, offset: 0.0 });
+        let wired = wire_stack.evaluate(&a, 10).unwrap();
+        assert!(wired.verts.len() > a.verts.len() * 4);
+        assert!(wired.faces.len() > a.faces.len());
+
+        // Decimate ratio 0.25 reduces vertex count on a subdivided sphere-ish box.
+        let dense = make_sphere(1.0, 24, 12, 1);
+        let mut dec_stack = ModifierStack::new();
+        dec_stack.push("dec", ModifierKind::Decimate { ratio: 0.25 });
+        let decimated = dec_stack.evaluate(&dense, 10).unwrap();
+        assert!(decimated.verts.len() < dense.verts.len(), "{} vs {}", decimated.verts.len(), dense.verts.len());
+        assert!(!decimated.faces.is_empty());
+
+        // Remesh voxel produces a watertight-ish finer mesh from a coarse box.
+        let mut remesh_stack = ModifierStack::new();
+        remesh_stack.push("remesh", ModifierKind::Remesh { voxel_size: 0.3 });
+        let remeshed = remesh_stack.evaluate(&a, 10).unwrap();
+        assert!(remeshed.verts.len() > a.verts.len());
+        assert!(!remeshed.faces.is_empty());
+
+        // WeightedNormal sets the flag only when weight > 0.
+        let mut wn_stack = ModifierStack::new();
+        wn_stack.push("wn", ModifierKind::WeightedNormal { weight: 1.0 });
+        let wn = wn_stack.evaluate(&a, 10).unwrap();
+        assert!(wn.weighted_normals);
     }
 }
