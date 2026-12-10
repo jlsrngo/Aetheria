@@ -48,6 +48,9 @@ pub use core::interpolation::{
     slerp_shortest_path, tangent_to_yaw_deg, CycleRepeatMode, ExtrapolationMode, FcurveModifier,
     FcurveSpec, FnGeneratorKind, PathSample, ScalarKeyframe, Transform3D,
 };
+pub use core::timeline::driver_eval::{
+    evaluate_driver, evaluate_driver_expression, DriverKind, DriverSpec, DriverVariable,
+};
 pub use core::jolt_physics::{
     BodyCreationSettings, BroadPhaseLayer, GroundState, JoltBody, JoltBodyId,
     JoltCharacterVirtual, JoltConstraint, JoltContactManifold, JoltPhysicsSystem, JoltRagdoll,

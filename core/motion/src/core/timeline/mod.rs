@@ -3,6 +3,7 @@
 
 pub mod character_actions;
 pub mod coordinator;
+pub mod driver_eval;
 pub mod interaction;
 pub mod interpolation;
 pub mod kernel;
