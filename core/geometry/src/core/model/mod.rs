@@ -3,6 +3,7 @@
 
 pub mod attributes;
 pub mod features;
+pub mod geometry_set;
 pub mod instancing;
 pub mod invariants;
 pub mod mesh;

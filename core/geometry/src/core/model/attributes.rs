@@ -162,7 +162,7 @@ pub fn mesh_edge_list(mesh: &PolyMesh) -> Vec<(usize, usize)> {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GeometryAttributes {
-    attributes: BTreeMap<String, NamedAttribute>,
+    pub(crate) attributes: BTreeMap<String, NamedAttribute>,
 }
 
 impl GeometryAttributes {
