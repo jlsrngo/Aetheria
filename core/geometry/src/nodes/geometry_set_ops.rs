@@ -298,6 +298,46 @@ pub fn attribute_statistic(
     Ok((min, max, mean, values.len()))
 }
 
+/// Stores a field as the point-domain `radius` curve attribute (Blender Set Curve Radius).
+pub fn set_curve_radius(set: &mut GeometrySet, field: &FieldExpr) -> Result<(), String> {
+    let values = evaluate_on_domain(set, "curve", AttributeDomain::Point, field, 0)?;
+    set.set_curve_attribute(NamedAttribute::new(
+        "radius",
+        AttributeDomain::Point,
+        AttributeStorage::Float(values),
+    ))
+}
+
+/// Stores a field as the point-domain `tilt` curve attribute (Blender Set Curve Tilt).
+pub fn set_curve_tilt(set: &mut GeometrySet, field: &FieldExpr) -> Result<(), String> {
+    let values = evaluate_on_domain(set, "curve", AttributeDomain::Point, field, 0)?;
+    set.set_curve_attribute(NamedAttribute::new(
+        "tilt",
+        AttributeDomain::Point,
+        AttributeStorage::Float(values),
+    ))
+}
+
+/// Arc length of every spline in the set (Blender Curve Length per-spline values).
+pub fn curve_spline_lengths(set: &GeometrySet) -> Vec<f64> {
+    set.curves
+        .iter()
+        .map(|spline| {
+            spline.windows(2).map(|w| (w[1] - w[0]).len()).sum::<f64>()
+        })
+        .collect()
+}
+
+/// Stores per-spline arc lengths as the Curve-domain `length` attribute.
+pub fn store_curve_lengths(set: &mut GeometrySet) -> Result<(), String> {
+    let lengths = curve_spline_lengths(set);
+    set.set_curve_attribute(NamedAttribute::new(
+        "length",
+        AttributeDomain::Curve,
+        AttributeStorage::Float(lengths),
+    ))
+}
+
 /// Copies a named attribute from `src` to `dst` (same component), validating counts
 /// against the destination topology (Transfer Attributes node, same-topology case).
 pub fn transfer_attribute(
@@ -482,6 +522,26 @@ mod tests {
         assert!(pboundary.iter().all(|v| *v == 0.0), "closed box has no boundary verts");
         let fcounts = evaluate_on_domain(&set, "mesh", AttributeDomain::Face, &FieldExpr::NeighborCount, 0).unwrap();
         assert!(fcounts.iter().all(|v| *v == 4.0), "cube face neighbor counts: {fcounts:?}");
+    }
+
+    #[test]
+    fn curve_radius_tilt_and_length_attributes() {
+        let mut set = GeometrySet::new();
+        set.curves = vec![
+            vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)],
+            vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 2.0, 0.0)],
+        ];
+        set_curve_radius(&mut set, &FieldExpr::Const { value: 0.25 }).unwrap();
+        let radius = set.curve_attributes.get("radius").unwrap();
+        assert_eq!(radius.storage.len(), 4);
+        set_curve_tilt(&mut set, &FieldExpr::PosX).unwrap();
+        assert_eq!(set.curve_attributes.get("tilt").unwrap().storage.len(), 4);
+        assert_eq!(curve_spline_lengths(&set), vec![1.0, 2.0]);
+        store_curve_lengths(&mut set).unwrap();
+        assert_eq!(
+            set.curve_attributes.get("length").unwrap().storage,
+            AttributeStorage::Float(vec![1.0, 2.0])
+        );
     }
 
     #[test]
