@@ -1,0 +1,344 @@
+//! Mesh operator: subsurf (`geometry::core::model::ops::subsurf`, parity G41 split).
+
+use super::*;
+use super::bevel::*;
+
+/// Exact Catmull-Clark subdivision (`levels` iterations) on closed manifold polyhedral meshes.
+pub fn subsurf_catmull_clark(mesh: &PolyMesh, levels: usize, op_id: u32) -> PolyMesh {
+    subsurf_catmull_clark_creased(mesh, levels, None, op_id)
+}
+
+/// Crease-aware Catmull-Clark subdivision: when `crease_deg` is `Some(deg)` (e.g. `Some(55.0)`),
+/// edges with dihedral angle >= `deg` act as sharp Hoppe/DeRose semi-sharp creases (preventing
+/// rim/dimension shrinkage on bowls, housings, and mechanical solids).
+pub fn subsurf_catmull_clark_creased(
+    mesh: &PolyMesh,
+    levels: usize,
+    crease_deg: Option<f64>,
+    op_id: u32,
+) -> PolyMesh {
+    let cos_thresh = crease_deg.map(|d| d.to_radians().cos());
+    let mut curr = mesh.clone();
+    for _ in 0..levels.min(4) {
+        curr = catmull_clark_step(&curr, cos_thresh, op_id);
+    }
+    curr
+}
+
+/// Zero-HashMap, sort-based Catmull-Clark subdivision step (with optional sharp-crease preservation).
+fn catmull_clark_step(mesh: &PolyMesh, crease_cos: Option<f64>, op_id: u32) -> PolyMesh {
+    let n_verts = mesh.verts.len();
+    let n_faces = mesh.faces.len();
+
+    let face_normals: Vec<Vec3> = if crease_cos.is_some() {
+        (0..n_faces).map(|fi| mesh.face_normal(fi)).collect()
+    } else {
+        Vec::new()
+    };
+
+    // 1. Face points & vertex-face accumulation in a single pass
+    let mut face_pts: Vec<Vec3> = Vec::with_capacity(n_faces);
+    let mut v_face_sum = vec![Vec3::ZERO; n_verts];
+    let mut v_face_cnt = vec![0u32; n_verts];
+    let mut half_edges: Vec<(u64, u32)> = Vec::with_capacity(n_faces * 4);
+
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        let k = f.verts.len();
+        let mut sum = Vec3::ZERO;
+        for &vi in &f.verts {
+            sum += mesh.verts[vi];
+        }
+        let fp = if k > 0 { sum / (k as f64) } else { Vec3::ZERO };
+        face_pts.push(fp);
+        for i in 0..k {
+            let vi = f.verts[i];
+            let vj = f.verts[(i + 1) % k];
+            v_face_sum[vi] += fp;
+            v_face_cnt[vi] += 1;
+            if vi != vj {
+                let (u, v) = if vi < vj { (vi, vj) } else { (vj, vi) };
+                half_edges.push((((u as u64) << 32) | (v as u64), fi as u32));
+            }
+        }
+    }
+
+    // 2. Sort half-edges to find unique edges, edge points, and vertex-edge averages (zero HashMaps!)
+    half_edges.sort_unstable_by_key(|&(k, _)| k);
+
+    let mut v_edge_sum = vec![Vec3::ZERO; n_verts];
+    let mut v_edge_cnt = vec![0u32; n_verts];
+    let mut v_bnd_sum = vec![Vec3::ZERO; n_verts];
+    let mut v_bnd_cnt = vec![0u32; n_verts];
+
+    let mut edge_keys: Vec<u64> = Vec::with_capacity(half_edges.len() / 2 + 1);
+    let mut edge_pts: Vec<Vec3> = Vec::with_capacity(half_edges.len() / 2 + 1);
+
+    let mut i = 0;
+    let m = half_edges.len();
+    while i < m {
+        let key = half_edges[i].0;
+        let u = (key >> 32) as usize;
+        let v = (key & 0xFFFF_FFFF) as usize;
+        let mut j = i + 1;
+        while j < m && half_edges[j].0 == key {
+            j += 1;
+        }
+        let run = j - i;
+        let mid = (mesh.verts[u] + mesh.verts[v]) * 0.5;
+        let is_sharp_crease = if run == 2 {
+            if let Some(ct) = crease_cos {
+                let f0 = half_edges[i].1 as usize;
+                let f1 = half_edges[i + 1].1 as usize;
+                face_normals[f0].dot(face_normals[f1]) < ct
+            } else {
+                false
+            }
+        } else {
+            true
+        };
+        let ep = if run == 2 && !is_sharp_crease {
+            (mesh.verts[u] + mesh.verts[v] + face_pts[half_edges[i].1 as usize] + face_pts[half_edges[i + 1].1 as usize]) * 0.25
+        } else {
+            mid
+        };
+        edge_keys.push(key);
+        edge_pts.push(ep);
+
+        v_edge_sum[u] += mid;
+        v_edge_cnt[u] += 1;
+        v_edge_sum[v] += mid;
+        v_edge_cnt[v] += 1;
+        if run == 1 || is_sharp_crease {
+            v_bnd_sum[u] += mid;
+            v_bnd_cnt[u] += 1;
+            v_bnd_sum[v] += mid;
+            v_bnd_cnt[v] += 1;
+        }
+        i = j;
+    }
+
+    let n_edges = edge_keys.len();
+    let mut out = PolyMesh::new();
+    out.materials = mesh.materials.clone();
+    out.surfaces = mesh.surfaces.clone();
+    out.smooth_angle_deg = mesh.smooth_angle_deg;
+    out.weighted_normals = mesh.weighted_normals;
+    out.verts.reserve(n_verts + n_faces + n_edges);
+    out.faces.reserve(n_faces * 4);
+
+    // 3. Updated original vertices at indices 0..n_verts (DeRose crease/corner rules!)
+    for vi in 0..n_verts {
+        let p = mesh.verts[vi];
+        let np = if v_bnd_cnt[vi] >= 3 {
+            // Sharp corner (3+ crease edges meet): pin exact vertex position!
+            p
+        } else if v_bnd_cnt[vi] == 2 {
+            // Smooth crease curve: (6*P + v_prev + v_next)/8 = 0.5*P + 0.25*(mid0 + mid1)
+            v_bnd_sum[vi] * 0.25 + p * 0.5
+        } else if v_bnd_cnt[vi] == 1 {
+            (v_bnd_sum[vi] + p) * 0.5
+        } else if v_face_cnt[vi] > 0 && v_edge_cnt[vi] == v_face_cnt[vi] {
+            let n = v_face_cnt[vi] as f64;
+            let inv_n = 1.0 / n;
+            let inv_n2 = inv_n * inv_n;
+            (v_face_sum[vi] + v_edge_sum[vi] * 2.0) * inv_n2 + p * ((n - 3.0) * inv_n)
+        } else {
+            p
+        };
+        out.verts.push(np);
+    }
+
+    // 4. Face points at n_verts..n_verts+n_faces
+    let face_pt_base = out.verts.len();
+    out.verts.extend_from_slice(&face_pts);
+
+    // 5. Edge points at edge_pt_base..edge_pt_base+n_edges (already sorted by edge_key!)
+    let edge_pt_base = out.verts.len();
+    out.verts.extend_from_slice(&edge_pts);
+
+    // 6. Emit one quad per face corner using O(log E) binary search in sorted `edge_keys`
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        let fp_idx = face_pt_base + fi;
+        let k = f.verts.len();
+        for ci in 0..k {
+            let v_curr = f.verts[ci];
+            let v_next = f.verts[(ci + 1) % k];
+            let v_prev = f.verts[(ci + k - 1) % k];
+            let k_next = if v_curr < v_next {
+                ((v_curr as u64) << 32) | (v_next as u64)
+            } else {
+                ((v_next as u64) << 32) | (v_curr as u64)
+            };
+            let k_prev = if v_prev < v_curr {
+                ((v_prev as u64) << 32) | (v_curr as u64)
+            } else {
+                ((v_curr as u64) << 32) | (v_prev as u64)
+            };
+            if v_curr == v_next || v_prev == v_curr {
+                continue;
+            }
+            let Ok(idx_next) = edge_keys.binary_search(&k_next) else { continue };
+            let Ok(idx_prev) = edge_keys.binary_search(&k_prev) else { continue };
+            let e_next = edge_pt_base + idx_next;
+            let e_prev = edge_pt_base + idx_prev;
+            let mut nf = Face::new(smallvec![v_curr, e_next, fp_idx, e_prev], f.lineage, op_id);
+            nf.tags = f.tags.clone();
+            nf.mat_id = f.mat_id;
+            out.faces.push(nf);
+        }
+    }
+    out
+}
+
+/// Hollow a closed solid with wall thickness `t`, optionally opening the top face
+/// (ideal for enclosures, cups, housings).
+pub fn shell_solid(
+    mesh: &PolyMesh,
+    thickness: f64,
+    open_top: bool,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !thickness.is_finite() || thickness <= 1e-9 {
+        return Err("shell thickness must be positive".into());
+    }
+    let bb = mesh.aabb();
+    let sz = bb.size();
+    let sx = (sz.x - 2.0 * thickness) / sz.x.max(1e-9);
+    let sy = (sz.y - 2.0 * thickness) / sz.y.max(1e-9);
+    if sx <= 0.01 || sy <= 0.01 {
+        return Err("shell thickness exceeds part dimensions".into());
+    }
+    if open_top {
+        if thickness >= sz.z * 0.99 {
+            return Err("shell thickness exceeds part height".into());
+        }
+    } else {
+        let sz_s = (sz.z - 2.0 * thickness) / sz.z.max(1e-9);
+        if sz_s <= 0.01 {
+            return Err("shell thickness exceeds part height".into());
+        }
+    }
+
+    if let Some(ZPrismFootprint { z0, z1, outer, holes }) = extract_z_prism_footprint(mesh) {
+        let inner_outer = offset_polygon_2d(&outer, thickness)
+            .ok_or_else(|| "shell thickness exceeds wall or notch width".to_string())?;
+        let mut inner_holes: Vec<Vec<(f64, f64)>> = Vec::with_capacity(holes.len());
+        for hole in &holes {
+            let ih = offset_polygon_2d(hole, thickness)
+                .ok_or_else(|| "shell thickness exceeds hole offset clearance".to_string())?;
+            if !loops_disjoint_and_contained(&inner_outer, &ih) {
+                return Err("shell thickness exceeds wall clearance around hole".into());
+            }
+            for prev in &inner_holes {
+                let overlap = prev.iter().any(|&p| point_in_poly_2d(p, &ih))
+                    || ih.iter().any(|&p| point_in_poly_2d(p, prev))
+                    || (0..prev.len()).any(|i| {
+                        let a = prev[i];
+                        let b = prev[(i + 1) % prev.len()];
+                        (0..ih.len()).any(|j| segs_properly_intersect(a, b, ih[j], ih[(j + 1) % ih.len()]))
+                    });
+                if overlap {
+                    return Err("shell thickness exceeds clearance between adjacent holes".into());
+                }
+            }
+            inner_holes.push(ih);
+        }
+        let z_floor = z0 + thickness;
+        let z_top_ext = if open_top {
+            z1 + thickness.max(0.05 * sz.z.max(1e-6))
+        } else {
+            z1 - thickness
+        };
+        let mut cavity = if inner_holes.is_empty() {
+            make_extrude_2d(&inner_outer, z_floor, z_top_ext, op_id)?
+        } else {
+            make_extrude_2d_with_holes(&inner_outer, &inner_holes, z_floor, z_top_ext, op_id)?
+        };
+        // Offset vertical analytic cylinders (outer curved walls, vertical corner fillets, and
+        // through-hole bosses) inward by `thickness`. Snap polygon-mitered arc vertices onto the
+        // exact analytic offset radius `R ± thickness` (eliminating `t * (sec(theta/2) - 1)` chord
+        // miter drift) so shelled enclosures and cups export as 100% exact analytic B-Reps.
+        let offset_cyls: Vec<(AnalyticSurface, bool, f64)> = collect_z_cylinder_surfaces(mesh)
+            .into_iter()
+            .filter_map(|(surf, ss)| {
+                let r_orig = match surf {
+                    AnalyticSurface::Cylinder { radius, .. } => radius,
+                    _ => return None,
+                };
+                let d = if ss { -thickness } else { thickness };
+                surf.offset(d).map(|off| (off, ss, r_orig))
+            })
+            .collect();
+        if !offset_cyls.is_empty() {
+            // Collect per-vertex incident vertical side-face normals on `cavity`.
+            let nv = cavity.verts.len();
+            let mut v_side_normals: Vec<SmallVec<[Vec3; 2]>> = vec![SmallVec::new(); nv];
+            for fi in 0..cavity.faces.len() {
+                let n = cavity.face_normal(fi);
+                if n.len_sq() > 0.5 && n.z.abs() < 0.25 {
+                    for &vi in &cavity.faces[fi].verts {
+                        v_side_normals[vi].push(n);
+                    }
+                }
+            }
+            for (vi, side_normals) in v_side_normals.iter().enumerate() {
+                if side_normals.is_empty() {
+                    continue;
+                }
+                let p = cavity.verts[vi];
+                for &(surf, ss, r_orig) in &offset_cyls {
+                    let AnalyticSurface::Cylinder { origin, radius: r_off, .. } = surf else {
+                        continue;
+                    };
+                    let dx = p.x - origin.x;
+                    let dy = p.y - origin.y;
+                    let r = dx.hypot(dy);
+                    if r < 1e-9 {
+                        continue;
+                    }
+                    // Polygon-edge mitering shifts inscribed arc vertices strictly inward (`r < r_off`
+                    // for convex `ss=true`, `r > r_off` for concave `ss=false`). At a flat-wall
+                    // tangent point (`r > r_off` for convex), project along the flat wall to the exact
+                    // tangent point (`r == r_off`) instead of pulling it off the flat wall!
+                    let max_miter = (0.12 * thickness).min(0.25 * r_orig).max(1e-4);
+                    if (r - r_off).abs() > max_miter || (r - r_off).abs() < 1e-12 {
+                        continue;
+                    }
+                    let radial = Vec3::new(dx / r, dy / r, 0.0);
+                    let expected_n = if ss { radial } else { -radial };
+                    let inward_sag = if ss { r < r_off } else { r > r_off };
+                    if inward_sag && side_normals.iter().all(|&fnrm| fnrm.dot(expected_n) > 0.85) {
+                        cavity.verts[vi].x = origin.x + radial.x * r_off;
+                        cavity.verts[vi].y = origin.y + radial.y * r_off;
+                        break;
+                    } else if !inward_sag && side_normals.len() == 2 {
+                        // Tangent transition between a flat wall (normal `n_flat` exact at distance
+                        // `r_off` from `origin`) and the first fillet chord: snap strictly along
+                        // the flat wall so the flat wall stays planar AND the fillet touches at `r_off`.
+                        let mut snapped = false;
+                        for &n_flat in side_normals {
+                            let d_flat = (p - origin).dot(n_flat);
+                            if (d_flat.abs() - r_off).abs() < 1e-6 {
+                                let sign = if d_flat >= 0.0 { 1.0 } else { -1.0 };
+                                cavity.verts[vi].x = origin.x + n_flat.x * (sign * r_off);
+                                cavity.verts[vi].y = origin.y + n_flat.y * (sign * r_off);
+                                snapped = true;
+                                break;
+                            }
+                        }
+                        if snapped {
+                            break;
+                        }
+                    }
+                }
+            }
+            let cands: Vec<(AnalyticSurface, bool)> =
+                offset_cyls.iter().map(|&(s, ss, _)| (s, ss)).collect();
+            tag_matching_curved_surfaces(&mut cavity, &cands);
+        }
+        return boolean_op(mesh, &cavity, BoolOp::Difference, Some("cavity"), op_id);
+    }
+
+    crate::deform::solidify_mesh(mesh, thickness, -1.0, open_top, op_id)
+}
+
