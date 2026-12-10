@@ -19,7 +19,7 @@ use smallvec::smallvec;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Context passed into [`FieldExpr::eval`] for every sample point / vertex.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct FieldContext {
     pub index: usize,
     pub count: usize,
@@ -44,6 +44,12 @@ pub struct FieldContext {
     pub neighbor_count: f64,
     /// Whether the current element touches a boundary edge/vertex.
     pub is_boundary: bool,
+    /// Shared mesh topology maps for topology fields (Blender mesh-topology
+    /// nodes); `None` outside mesh evaluation sites, where topology fields
+    /// yield `0.0`.
+    pub topology: Option<std::sync::Arc<MeshTopology>>,
+    /// Global corner index when evaluating in the corner domain, else `-1`.
+    pub corner_index: i64,
 }
 
 impl Default for FieldContext {
@@ -63,7 +69,300 @@ impl Default for FieldContext {
             uv: [0.0, 0.0],
             neighbor_count: 0.0,
             is_boundary: false,
+            topology: None,
+            corner_index: -1,
         }
+    }
+}
+
+/// Mesh topology maps backing the Blender mesh-topology field nodes
+/// (`Corners of Face/Edge/Vertex`, `Edges of Vertex`, `Face/Vertex of Corner`,
+/// `Edges of Corner`, `Offset Corner in Face`), parity G31.
+///
+/// Corners are numbered globally in face order (all corners of face 0, then
+/// face 1, ...), matching `AttributeDomain::FaceCorner` element order.
+/// Out-of-range lookups return the documented defaults (`0` for picked
+/// indices/totals, mirroring Blender's invalid-index behavior).
+#[derive(Debug, Clone)]
+pub struct MeshTopology {
+    /// Undirected edge list (each undirected edge once, sorted endpoints).
+    pub edges: Vec<(usize, usize)>,
+    /// Face index of every corner.
+    pub corner_face: Vec<usize>,
+    /// Index of every corner within its face.
+    pub corner_in_face: Vec<usize>,
+    /// Vertex index of every corner.
+    pub corner_vertex: Vec<usize>,
+    /// Edge after every corner in its face (`-1` when the corner has no edge).
+    pub corner_next_edge: Vec<i64>,
+    /// Edge before every corner in its face (`-1` when none).
+    pub corner_prev_edge: Vec<i64>,
+    /// Corner offsets per face (`len == faces + 1`).
+    pub face_corner_start: Vec<usize>,
+    /// Global corner indices touching each vertex, in corner order.
+    pub vert_corners: Vec<Vec<usize>>,
+    /// Edge indices incident to each vertex, ascending.
+    pub vert_edges: Vec<Vec<usize>>,
+    /// Global corner indices on each edge, in corner (face winding) order.
+    pub edge_corners: Vec<Vec<usize>>,
+    verts: Vec<Vec3>,
+    normals: Vec<Vec3>,
+    face_areas: Vec<f64>,
+    face_planar: Vec<bool>,
+    face_materials: Vec<i64>,
+    corner_uvs: Vec<[f64; 2]>,
+    edge_angles_deg: Vec<f64>,
+    edge_face_count: Vec<usize>,
+    vert_boundary: Vec<bool>,
+    face_boundary: Vec<bool>,
+    edge_boundary: Vec<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TopologyPickKind {
+    Corner,
+    Edge,
+}
+
+impl MeshTopology {
+    /// Builds all topology maps from a mesh in one pass over its faces.
+    pub fn from_mesh(mesh: &PolyMesh) -> Self {
+        let edges = crate::core::attributes::mesh_edge_list(mesh);
+        let mut edge_index: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+        for (ei, e) in edges.iter().enumerate() {
+            edge_index.insert(*e, ei);
+        }
+        let total_corners: usize = mesh.faces.iter().map(|f| f.verts.len()).sum();
+        let mut corner_face = Vec::with_capacity(total_corners);
+        let mut corner_in_face = Vec::with_capacity(total_corners);
+        let mut corner_vertex = Vec::with_capacity(total_corners);
+        let mut corner_next_edge = Vec::with_capacity(total_corners);
+        let mut corner_prev_edge = Vec::with_capacity(total_corners);
+        let mut corner_uvs = Vec::with_capacity(total_corners);
+        let mut face_corner_start = vec![0usize];
+        let mut vert_corners: Vec<Vec<usize>> = vec![Vec::new(); mesh.verts.len()];
+        let mut edge_corners: Vec<Vec<usize>> = vec![Vec::new(); edges.len()];
+        let mut edge_face_count = vec![0usize; edges.len()];
+        let mut edge_faces: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        let mut face_areas = Vec::with_capacity(mesh.faces.len());
+        let mut face_planar = Vec::with_capacity(mesh.faces.len());
+        let mut face_materials = Vec::with_capacity(mesh.faces.len());
+        let mut face_normals = Vec::with_capacity(mesh.faces.len());
+        for (fi, face) in mesh.faces.iter().enumerate() {
+            let (centroid, normal) = face_centroid_normal(mesh, fi);
+            face_normals.push(normal);
+            face_areas.push(geometry_set_ops::face_area_of(mesh, fi));
+            face_planar.push(geometry_set_ops::face_is_planar(mesh, fi, centroid, normal));
+            face_materials.push(face.mat_id as i64);
+            let m = face.verts.len();
+            for (ci, &vi) in face.verts.iter().enumerate() {
+                let corner = corner_face.len();
+                corner_face.push(fi);
+                corner_in_face.push(ci);
+                corner_vertex.push(vi);
+                if vi < vert_corners.len() {
+                    vert_corners[vi].push(corner);
+                }
+                let uv_c = face.uvs.get(ci).copied().unwrap_or([0.0, 0.0]);
+                corner_uvs.push([uv_c[0] as f64, uv_c[1] as f64]);
+                let next_v = face.verts[(ci + 1) % m];
+                let prev_v = face.verts[(ci + m - 1) % m];
+                let next_key = if vi < next_v { (vi, next_v) } else { (next_v, vi) };
+                let prev_key = if prev_v < vi { (prev_v, vi) } else { (vi, prev_v) };
+                let next_ei = if vi == next_v {
+                    None
+                } else {
+                    edge_index.get(&next_key).copied()
+                };
+                let prev_ei = if prev_v == vi {
+                    None
+                } else {
+                    edge_index.get(&prev_key).copied()
+                };
+                corner_next_edge.push(next_ei.map(|e| e as i64).unwrap_or(-1));
+                corner_prev_edge.push(prev_ei.map(|e| e as i64).unwrap_or(-1));
+                if let Some(ei) = next_ei {
+                    edge_corners[ei].push(corner);
+                    edge_face_count[ei] += 1;
+                    edge_faces.entry(ei).or_default().push(fi);
+                }
+            }
+            face_corner_start.push(corner_face.len());
+        }
+        let mut vert_edges: Vec<Vec<usize>> = vec![Vec::new(); mesh.verts.len()];
+        for (ei, &(a, b)) in edges.iter().enumerate() {
+            if a < vert_edges.len() {
+                vert_edges[a].push(ei);
+            }
+            if b < vert_edges.len() {
+                vert_edges[b].push(ei);
+            }
+        }
+        let edge_boundary: Vec<bool> = edge_face_count.iter().map(|&c| c == 1).collect();
+        let mut vert_boundary = vec![false; mesh.verts.len()];
+        for (ei, &(a, b)) in edges.iter().enumerate() {
+            if edge_boundary[ei] {
+                if a < vert_boundary.len() {
+                    vert_boundary[a] = true;
+                }
+                if b < vert_boundary.len() {
+                    vert_boundary[b] = true;
+                }
+            }
+        }
+        let face_boundary: Vec<bool> = (0..mesh.faces.len())
+            .map(|fi| {
+                let (s, e) = (face_corner_start[fi], face_corner_start[fi + 1]);
+                (s..e).any(|c| {
+                    corner_next_edge[c] >= 0 && edge_boundary[corner_next_edge[c] as usize]
+                })
+            })
+            .collect();
+        let edge_angles_deg: Vec<f64> = edges
+            .iter()
+            .enumerate()
+            .map(|(ei, _)| {
+                let faces = edge_faces.get(&ei);
+                match faces {
+                    Some(fs) if fs.len() >= 2 => face_normals[fs[0]]
+                        .dot(face_normals[fs[1]])
+                        .clamp(-1.0, 1.0)
+                        .acos()
+                        .to_degrees(),
+                    _ => 0.0,
+                }
+            })
+            .collect();
+        Self {
+            edges,
+            corner_face,
+            corner_in_face,
+            corner_vertex,
+            corner_next_edge,
+            corner_prev_edge,
+            face_corner_start,
+            vert_corners,
+            vert_edges,
+            edge_corners,
+            verts: mesh.verts.clone(),
+            normals: vertex_normals(mesh),
+            face_areas,
+            face_planar,
+            face_materials,
+            corner_uvs,
+            edge_angles_deg,
+            edge_face_count,
+            vert_boundary,
+            face_boundary,
+            edge_boundary,
+        }
+    }
+
+    pub fn total_corners(&self) -> usize {
+        self.corner_face.len()
+    }
+
+    fn corner_context(&self, corner: usize, parent: &FieldContext) -> FieldContext {
+        let vi = self.corner_vertex[corner];
+        let fi = self.corner_face[corner];
+        FieldContext {
+            index: corner,
+            count: self.total_corners(),
+            pos: self.verts.get(vi).copied().unwrap_or(Vec3::ZERO),
+            normal: self.normals.get(vi).copied().unwrap_or(Vec3::Z),
+            seed: parent.seed,
+            face_area: self.face_areas.get(fi).copied().unwrap_or(0.0),
+            is_planar: self.face_planar.get(fi).copied().unwrap_or(false),
+            material_index: self.face_materials.get(fi).copied().unwrap_or(0),
+            corner_index: corner as i64,
+            uv: self.corner_uvs.get(corner).copied().unwrap_or([0.0, 0.0]),
+            neighbor_count: self.vert_edges.get(vi).map(|v| v.len()).unwrap_or(0) as f64,
+            is_boundary: self.vert_boundary.get(vi).copied().unwrap_or(false)
+                || self.face_boundary.get(fi).copied().unwrap_or(false),
+            topology: parent.topology.clone(),
+            ..Default::default()
+        }
+    }
+
+    fn edge_context(&self, edge: usize, parent: &FieldContext) -> FieldContext {
+        let (a, b) = self.edges[edge];
+        FieldContext {
+            index: edge,
+            count: self.edges.len(),
+            pos: (self.verts.get(a).copied().unwrap_or(Vec3::ZERO)
+                + self.verts.get(b).copied().unwrap_or(Vec3::ZERO))
+                * 0.5,
+            normal: (self.normals.get(a).copied().unwrap_or(Vec3::Z)
+                + self.normals.get(b).copied().unwrap_or(Vec3::Z))
+                * 0.5,
+            seed: parent.seed,
+            edge_angle_deg: self.edge_angles_deg.get(edge).copied().unwrap_or(0.0),
+            neighbor_count: self.edge_face_count.get(edge).copied().unwrap_or(0) as f64,
+            is_boundary: self.edge_boundary.get(edge).copied().unwrap_or(false),
+            topology: parent.topology.clone(),
+            ..Default::default()
+        }
+    }
+
+    /// Picks `candidates[sort_index]` (negative indices wrap), optionally
+    /// stable-sorted ascending by `weight` evaluated in the candidate domain.
+    fn pick(
+        &self,
+        candidates: &[usize],
+        sort_index: i64,
+        weight: Option<&FieldExpr>,
+        parent: &FieldContext,
+        kind: TopologyPickKind,
+    ) -> Option<usize> {
+        if candidates.is_empty() {
+            return None;
+        }
+        let wrapped = sort_index.rem_euclid(candidates.len() as i64) as usize;
+        if let Some(field) = weight {
+            let weights: Vec<f64> = candidates
+                .iter()
+                .map(|&cand| match kind {
+                    TopologyPickKind::Corner => field.eval(&self.corner_context(cand, parent)),
+                    TopologyPickKind::Edge => field.eval(&self.edge_context(cand, parent)),
+                })
+                .collect();
+            let mut order: Vec<usize> = (0..candidates.len()).collect();
+            order.sort_by(|&x, &y| {
+                weights[x]
+                    .partial_cmp(&weights[y])
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            Some(candidates[order[wrapped]])
+        } else {
+            Some(candidates[wrapped])
+        }
+    }
+
+    fn pick_corner(
+        &self,
+        candidates: &[usize],
+        sort_index: i64,
+        weight: Option<&FieldExpr>,
+        parent: &FieldContext,
+    ) -> f64 {
+        self.pick(candidates, sort_index, weight, parent, TopologyPickKind::Corner)
+            .map(|c| c as f64)
+            .unwrap_or(0.0)
+    }
+}
+
+fn topology_target_index(field: &Option<Box<FieldExpr>>, ctx: &FieldContext, fallback: f64) -> i64 {
+    match field {
+        Some(f) => f.eval(ctx).round() as i64,
+        None => fallback.round() as i64,
+    }
+}
+
+fn topology_current_corner(ctx: &FieldContext) -> i64 {
+    if ctx.corner_index >= 0 {
+        ctx.corner_index
+    } else {
+        ctx.index as i64
     }
 }
 
@@ -176,6 +475,99 @@ pub enum FieldExpr {
     NeighborCount,
     /// Whether the current element touches a boundary (Blender boundary selections).
     IsBoundary,
+    /// Global index of the current corner (corner domain; the element index elsewhere).
+    CornerIndex,
+    /// Blender *Corners of Face*: a corner of a face chosen by sort index.
+    /// `face_index` defaults to the context index; negative sort indices wrap;
+    /// `sort_weight` (evaluated in the corner domain) stable-sorts candidates.
+    CornersOfFace {
+        #[serde(default)]
+        face_index: Option<Box<FieldExpr>>,
+        #[serde(default)]
+        sort_index: Option<Box<FieldExpr>>,
+        #[serde(default)]
+        sort_weight: Option<Box<FieldExpr>>,
+    },
+    /// Blender *Corners of Edge*: a corner attached to an edge, chosen by sort index.
+    CornersOfEdge {
+        #[serde(default)]
+        edge_index: Option<Box<FieldExpr>>,
+        #[serde(default)]
+        sort_index: Option<Box<FieldExpr>>,
+        #[serde(default)]
+        sort_weight: Option<Box<FieldExpr>>,
+    },
+    /// Blender *Corners of Vertex*: a corner attached to a vertex, chosen by sort index.
+    CornersOfVertex {
+        #[serde(default)]
+        vertex_index: Option<Box<FieldExpr>>,
+        #[serde(default)]
+        sort_index: Option<Box<FieldExpr>>,
+        #[serde(default)]
+        sort_weight: Option<Box<FieldExpr>>,
+    },
+    /// Blender *Edges of Vertex*: an edge attached to a vertex, chosen by sort index.
+    /// `sort_weight` is evaluated in the edge domain.
+    EdgesOfVertex {
+        #[serde(default)]
+        vertex_index: Option<Box<FieldExpr>>,
+        #[serde(default)]
+        sort_index: Option<Box<FieldExpr>>,
+        #[serde(default)]
+        sort_weight: Option<Box<FieldExpr>>,
+    },
+    /// Blender *Corners of Face* `Total` output: corners per face (0 if invalid).
+    CornersOfFaceTotal {
+        #[serde(default)]
+        face_index: Option<Box<FieldExpr>>,
+    },
+    /// Blender *Corners of Edge* `Total` output: corners per edge (0 if invalid).
+    CornersOfEdgeTotal {
+        #[serde(default)]
+        edge_index: Option<Box<FieldExpr>>,
+    },
+    /// Blender *Corners of Vertex* `Total` output: corners per vertex (0 if invalid).
+    CornersOfVertexTotal {
+        #[serde(default)]
+        vertex_index: Option<Box<FieldExpr>>,
+    },
+    /// Blender *Edges of Vertex* `Total` output: edges per vertex (0 if invalid).
+    EdgesOfVertexTotal {
+        #[serde(default)]
+        vertex_index: Option<Box<FieldExpr>>,
+    },
+    /// Blender *Face of Corner*: face index of a corner (current corner by default).
+    FaceOfCorner {
+        #[serde(default)]
+        corner_index: Option<Box<FieldExpr>>,
+    },
+    /// Blender *Face of Corner* `Index in Face` output.
+    IndexInFace {
+        #[serde(default)]
+        corner_index: Option<Box<FieldExpr>>,
+    },
+    /// Blender *Vertex of Corner*: vertex index of a corner.
+    VertexOfCorner {
+        #[serde(default)]
+        corner_index: Option<Box<FieldExpr>>,
+    },
+    /// Blender *Edges of Corner* `Next Edge Index` output.
+    NextEdgeOfCorner {
+        #[serde(default)]
+        corner_index: Option<Box<FieldExpr>>,
+    },
+    /// Blender *Edges of Corner* `Previous Edge Index` output.
+    PrevEdgeOfCorner {
+        #[serde(default)]
+        corner_index: Option<Box<FieldExpr>>,
+    },
+    /// Blender *Offset Corner in Face*: corner moved by `offset` around its face.
+    OffsetCornerInFace {
+        #[serde(default)]
+        corner_index: Option<Box<FieldExpr>>,
+        #[serde(default)]
+        offset: Option<Box<FieldExpr>>,
+    },
 }
 
 fn default_one_f64() -> f64 {
@@ -326,6 +718,220 @@ impl FieldExpr {
                 } else {
                     0.0
                 }
+            }
+            Self::CornerIndex => topology_current_corner(ctx) as f64,
+            Self::CornersOfFace {
+                face_index,
+                sort_index,
+                sort_weight,
+            } => {
+                let Some(topo) = &ctx.topology else {
+                    return 0.0;
+                };
+                let face = topology_target_index(face_index, ctx, ctx.index as f64);
+                let sort = topology_target_index(sort_index, ctx, 0.0);
+                if face < 0 || (face as usize) >= topo.face_corner_start.len() - 1 {
+                    return 0.0;
+                }
+                let fi = face as usize;
+                let candidates: Vec<usize> =
+                    (topo.face_corner_start[fi]..topo.face_corner_start[fi + 1]).collect();
+                topo.pick_corner(&candidates, sort, sort_weight.as_deref(), ctx)
+            }
+            Self::CornersOfEdge {
+                edge_index,
+                sort_index,
+                sort_weight,
+            } => {
+                let Some(topo) = &ctx.topology else {
+                    return 0.0;
+                };
+                let edge = topology_target_index(edge_index, ctx, ctx.index as f64);
+                let sort = topology_target_index(sort_index, ctx, 0.0);
+                if edge < 0 || (edge as usize) >= topo.edge_corners.len() {
+                    return 0.0;
+                }
+                let candidates = topo.edge_corners[edge as usize].clone();
+                topo.pick_corner(&candidates, sort, sort_weight.as_deref(), ctx)
+            }
+            Self::CornersOfVertex {
+                vertex_index,
+                sort_index,
+                sort_weight,
+            } => {
+                let Some(topo) = &ctx.topology else {
+                    return 0.0;
+                };
+                let vertex = topology_target_index(vertex_index, ctx, ctx.index as f64);
+                let sort = topology_target_index(sort_index, ctx, 0.0);
+                if vertex < 0 || (vertex as usize) >= topo.vert_corners.len() {
+                    return 0.0;
+                }
+                let candidates = topo.vert_corners[vertex as usize].clone();
+                topo.pick_corner(&candidates, sort, sort_weight.as_deref(), ctx)
+            }
+            Self::EdgesOfVertex {
+                vertex_index,
+                sort_index,
+                sort_weight,
+            } => {
+                let Some(topo) = &ctx.topology else {
+                    return 0.0;
+                };
+                let vertex = topology_target_index(vertex_index, ctx, ctx.index as f64);
+                let sort = topology_target_index(sort_index, ctx, 0.0);
+                if vertex < 0 || (vertex as usize) >= topo.vert_edges.len() {
+                    return 0.0;
+                }
+                let candidates = topo.vert_edges[vertex as usize].clone();
+                topo.pick(&candidates, sort, sort_weight.as_deref(), ctx, TopologyPickKind::Edge)
+                    .map(|e| e as f64)
+                    .unwrap_or(0.0)
+            }
+            Self::CornersOfFaceTotal { face_index } => {
+                let Some(topo) = &ctx.topology else {
+                    return 0.0;
+                };
+                let face = topology_target_index(face_index, ctx, ctx.index as f64);
+                if face < 0 || (face as usize) >= topo.face_corner_start.len() - 1 {
+                    0.0
+                } else {
+                    let fi = face as usize;
+                    (topo.face_corner_start[fi + 1] - topo.face_corner_start[fi]) as f64
+                }
+            }
+            Self::CornersOfEdgeTotal { edge_index } => {
+                let Some(topo) = &ctx.topology else {
+                    return 0.0;
+                };
+                let edge = topology_target_index(edge_index, ctx, ctx.index as f64);
+                if edge < 0 || (edge as usize) >= topo.edge_corners.len() {
+                    0.0
+                } else {
+                    topo.edge_corners[edge as usize].len() as f64
+                }
+            }
+            Self::CornersOfVertexTotal { vertex_index } => {
+                let Some(topo) = &ctx.topology else {
+                    return 0.0;
+                };
+                let vertex = topology_target_index(vertex_index, ctx, ctx.index as f64);
+                if vertex < 0 || (vertex as usize) >= topo.vert_corners.len() {
+                    0.0
+                } else {
+                    topo.vert_corners[vertex as usize].len() as f64
+                }
+            }
+            Self::EdgesOfVertexTotal { vertex_index } => {
+                let Some(topo) = &ctx.topology else {
+                    return 0.0;
+                };
+                let vertex = topology_target_index(vertex_index, ctx, ctx.index as f64);
+                if vertex < 0 || (vertex as usize) >= topo.vert_edges.len() {
+                    0.0
+                } else {
+                    topo.vert_edges[vertex as usize].len() as f64
+                }
+            }
+            Self::FaceOfCorner { corner_index } => {
+                let Some(topo) = &ctx.topology else {
+                    return 0.0;
+                };
+                let corner =
+                    topology_target_index(corner_index, ctx, topology_current_corner(ctx) as f64);
+                if corner < 0 {
+                    0.0
+                } else {
+                    topo.corner_face
+                        .get(corner as usize)
+                        .map(|&f| f as f64)
+                        .unwrap_or(0.0)
+                }
+            }
+            Self::IndexInFace { corner_index } => {
+                let Some(topo) = &ctx.topology else {
+                    return 0.0;
+                };
+                let corner =
+                    topology_target_index(corner_index, ctx, topology_current_corner(ctx) as f64);
+                if corner < 0 {
+                    0.0
+                } else {
+                    topo.corner_in_face
+                        .get(corner as usize)
+                        .map(|&f| f as f64)
+                        .unwrap_or(0.0)
+                }
+            }
+            Self::VertexOfCorner { corner_index } => {
+                let Some(topo) = &ctx.topology else {
+                    return 0.0;
+                };
+                let corner =
+                    topology_target_index(corner_index, ctx, topology_current_corner(ctx) as f64);
+                if corner < 0 {
+                    0.0
+                } else {
+                    topo.corner_vertex
+                        .get(corner as usize)
+                        .map(|&f| f as f64)
+                        .unwrap_or(0.0)
+                }
+            }
+            Self::NextEdgeOfCorner { corner_index } => {
+                let Some(topo) = &ctx.topology else {
+                    return 0.0;
+                };
+                let corner =
+                    topology_target_index(corner_index, ctx, topology_current_corner(ctx) as f64);
+                if corner < 0 {
+                    0.0
+                } else {
+                    topo.corner_next_edge
+                        .get(corner as usize)
+                        .map(|&e| if e < 0 { 0.0 } else { e as f64 })
+                        .unwrap_or(0.0)
+                }
+            }
+            Self::PrevEdgeOfCorner { corner_index } => {
+                let Some(topo) = &ctx.topology else {
+                    return 0.0;
+                };
+                let corner =
+                    topology_target_index(corner_index, ctx, topology_current_corner(ctx) as f64);
+                if corner < 0 {
+                    0.0
+                } else {
+                    topo.corner_prev_edge
+                        .get(corner as usize)
+                        .map(|&e| if e < 0 { 0.0 } else { e as f64 })
+                        .unwrap_or(0.0)
+                }
+            }
+            Self::OffsetCornerInFace {
+                corner_index,
+                offset,
+            } => {
+                let Some(topo) = &ctx.topology else {
+                    return 0.0;
+                };
+                let corner =
+                    topology_target_index(corner_index, ctx, topology_current_corner(ctx) as f64);
+                let off = topology_target_index(offset, ctx, 0.0);
+                if corner < 0 || (corner as usize) >= topo.corner_face.len() {
+                    return 0.0;
+                }
+                let c = corner as usize;
+                let fi = topo.corner_face[c];
+                let (start, size) = (
+                    topo.face_corner_start[fi],
+                    topo.face_corner_start[fi + 1] - topo.face_corner_start[fi],
+                );
+                if size == 0 {
+                    return 0.0;
+                }
+                let in_face = (topo.corner_in_face[c] as i64 + off).rem_euclid(size as i64);
+                (start as i64 + in_face) as f64
             }
         }
     }
@@ -611,6 +1217,31 @@ pub enum GeoNodeKind {
         dest_attribute: String,
         index_field: Box<FieldExpr>,
     },
+    /// Evaluates a field on the same mesh at per-element indices and stores the
+    /// result (Blender Evaluate at Index, materialized as an attribute).
+    EvaluateAtIndex {
+        input: String,
+        dest_attribute: String,
+        #[serde(default = "default_point_domain")]
+        domain: String,
+        index_field: Box<FieldExpr>,
+        value_field: Box<FieldExpr>,
+        #[serde(default)]
+        clamp: bool,
+    },
+    /// Evaluates a field on a separate source geometry at per-element indices
+    /// and stores the result on the destination (Blender Sample Index).
+    SampleIndex {
+        input: String,
+        geometry: String,
+        dest_attribute: String,
+        #[serde(default = "default_point_domain")]
+        domain: String,
+        index_field: Box<FieldExpr>,
+        value_field: Box<FieldExpr>,
+        #[serde(default)]
+        clamp: bool,
+    },
     /// Mean of a field over mesh points (Blender Field Average equivalent).
     FieldAverage { input: String, field: Box<FieldExpr> },
     /// Minimum of a field over mesh points.
@@ -695,12 +1326,16 @@ fn default_true_bool() -> bool {
 fn default_rough() -> f32 {
     0.55
 }
+fn default_point_domain() -> String {
+    "point".to_string()
+}
 
 pub mod geometry_set_ops;
 
 pub use geometry_set_ops::{
-    delete_geometry_faces, distribute_points_on_faces_to_pointcloud, evaluate_on_domain,
-    set_position_on_mesh, store_named_attribute, transfer_attribute,
+    delete_geometry_faces, distribute_points_on_faces_to_pointcloud, evaluate_at_index,
+    evaluate_on_domain, sample_index, set_position_on_mesh, store_named_attribute,
+    transfer_attribute,
 };
 
 /// Directed Acyclic Graph of Geometry Nodes evaluated deterministically into a [`PolyMesh`].
@@ -1274,6 +1909,7 @@ pub(super) fn reduce_field_over_mesh(
     let normals = vertex_normals(&mesh);
     let islands = compute_island_ids(&mesh);
     let neighbors = compute_neighbor_info(&mesh);
+    let topology = std::sync::Arc::new(MeshTopology::from_mesh(&mesh));
     let mut acc = match reduction {
         FieldReduction::Min => f64::INFINITY,
         FieldReduction::Max => f64::NEG_INFINITY,
@@ -1290,6 +1926,7 @@ pub(super) fn reduce_field_over_mesh(
             island_id: islands[i] as i64,
             neighbor_count: neighbors.vert_counts[i] as f64,
             is_boundary: neighbors.vert_boundary[i],
+            topology: Some(topology.clone()),
             ..Default::default()
         });
         acc = match reduction {
@@ -1590,6 +2227,7 @@ impl GeometryNodeGraph {
                 let normals = vertex_normals(&mesh);
                 let islands = compute_island_ids(&mesh);
                 let neighbors = compute_neighbor_info(&mesh);
+                let topology = std::sync::Arc::new(MeshTopology::from_mesh(&mesh));
                 let count = mesh.verts.len();
                 for i in 0..count {
                     let ctx = FieldContext {
@@ -1602,6 +2240,7 @@ impl GeometryNodeGraph {
                         island_id: islands[i] as i64,
                         neighbor_count: neighbors.vert_counts[i] as f64,
                         is_boundary: neighbors.vert_boundary[i],
+                        topology: Some(topology.clone()),
                     ..Default::default() };
                     let selected = selection_field
                         .as_ref()
@@ -1622,6 +2261,7 @@ impl GeometryNodeGraph {
                 let mut kept_faces: Vec<crate::core::mesh::Face> = Vec::new();
                 let mut remap: BTreeMap<usize, usize> = BTreeMap::new();
                 let mut verts: Vec<Vec3> = Vec::new();
+                let topology = std::sync::Arc::new(MeshTopology::from_mesh(&mesh));
                 for (fi, face) in mesh.faces.iter().enumerate() {
                     let (centroid, normal) = face_centroid_normal(&mesh, fi);
                     let ctx = FieldContext {
@@ -1634,6 +2274,7 @@ impl GeometryNodeGraph {
                         is_planar: geometry_set_ops::face_is_planar(&mesh, fi, centroid, normal),
                         material_index: face.mat_id as i64,
                         id: fi as i64,
+                        topology: Some(topology.clone()),
                     ..Default::default() };
                     let selected = selection_field.eval(&ctx) > 0.5;
                     if selected == *invert {
@@ -1672,12 +2313,14 @@ impl GeometryNodeGraph {
                     "point" => AttributeDomain::Point,
                     "face" => AttributeDomain::Face,
                     "edge" => AttributeDomain::Edge,
+                    "corner" | "facecorner" | "face_corner" => AttributeDomain::FaceCorner,
                     other => {
                         return Err(format!(
                             "[CHECK] StoreNamedAttribute '{node_id}' unsupported domain '{other}'"
                         ))
                     }
                 };
+                let topology = std::sync::Arc::new(MeshTopology::from_mesh(&mesh));
                 let values: Vec<f64> = match dom {
                     AttributeDomain::Point => {
                         let normals = vertex_normals(&mesh);
@@ -1697,6 +2340,7 @@ impl GeometryNodeGraph {
                                     island_id: islands[i] as i64,
                         neighbor_count: neighbors.vert_counts[i] as f64,
                         is_boundary: neighbors.vert_boundary[i],
+                                    topology: Some(topology.clone()),
                                 ..Default::default() })
                             })
                             .collect()
@@ -1714,6 +2358,7 @@ impl GeometryNodeGraph {
                                 is_planar: geometry_set_ops::face_is_planar(&mesh, fi, centroid, normal),
                                 material_index: mesh.faces[fi].mat_id as i64,
                                 id: fi as i64,
+                                topology: Some(topology.clone()),
                             ..Default::default() })
                         })
                         .collect(),
@@ -1730,9 +2375,41 @@ impl GeometryNodeGraph {
                                     normal: (normals[a] + normals[b]) * 0.5,
                                     seed: 0,
                                     id: ei as i64,
+                                    topology: Some(topology.clone()),
                                 ..Default::default() })
                             })
                             .collect()
+                    }
+                    AttributeDomain::FaceCorner => {
+                        let normals = vertex_normals(&mesh);
+                        let total: usize = mesh.faces.iter().map(|f| f.verts.len()).sum();
+                        let mut corner_values = Vec::with_capacity(total);
+                        let mut corner = 0usize;
+                        for (fi, face) in mesh.faces.iter().enumerate() {
+                            let (centroid, normal) = face_centroid_normal(&mesh, fi);
+                            let area = geometry_set_ops::face_area_of(&mesh, fi);
+                            let planar =
+                                geometry_set_ops::face_is_planar(&mesh, fi, centroid, normal);
+                            for (ci, &vi) in face.verts.iter().enumerate() {
+                                let uv_c = face.uvs.get(ci).copied().unwrap_or([0.0, 0.0]);
+                                corner_values.push(value_field.eval(&FieldContext {
+                                    index: corner,
+                                    count: total,
+                                    pos: mesh.verts[vi],
+                                    normal: normals[vi],
+                                    seed: 0,
+                                    face_area: area,
+                                    is_planar: planar,
+                                    material_index: face.mat_id as i64,
+                                    id: corner as i64,
+                                    uv: [uv_c[0] as f64, uv_c[1] as f64],
+                                    corner_index: corner as i64,
+                                    topology: Some(topology.clone()),
+                                ..Default::default() }));
+                                corner += 1;
+                            }
+                        }
+                        corner_values
                     }
                     _ => unreachable!(),
                 };
@@ -1982,6 +2659,7 @@ impl GeometryNodeGraph {
                 let normals = vertex_normals(&mesh);
                 let islands = compute_island_ids(&mesh);
                 let neighbors = compute_neighbor_info(&mesh);
+                let topology = std::sync::Arc::new(MeshTopology::from_mesh(&mesh));
                 let values: Vec<f64> = mesh
                     .verts
                     .iter()
@@ -1997,6 +2675,7 @@ impl GeometryNodeGraph {
                             island_id: islands[i] as i64,
                         neighbor_count: neighbors.vert_counts[i] as f64,
                         is_boundary: neighbors.vert_boundary[i],
+                            topology: Some(topology.clone()),
                         ..Default::default() })
                     })
                     .collect();
@@ -2066,6 +2745,7 @@ impl GeometryNodeGraph {
                 let normals = vertex_normals(&mesh);
                 let islands = compute_island_ids(&mesh);
                 let neighbors = compute_neighbor_info(&mesh);
+                let topology = std::sync::Arc::new(MeshTopology::from_mesh(&mesh));
                 let mut remap: BTreeMap<usize, usize> = BTreeMap::new();
                 let mut verts: Vec<Vec3> = Vec::new();
                 for (i, pos) in mesh.verts.iter().enumerate() {
@@ -2079,6 +2759,7 @@ impl GeometryNodeGraph {
                         island_id: islands[i] as i64,
                         neighbor_count: neighbors.vert_counts[i] as f64,
                         is_boundary: neighbors.vert_boundary[i],
+                        topology: Some(topology.clone()),
                     ..Default::default() };
                     let selected = selection_field.eval(&ctx) > 0.5;
                     if selected == *invert {
@@ -2448,9 +3129,15 @@ impl GeometryNodeGraph {
                         }
                     }
                 };
+                if source_values.is_empty() {
+                    return Err(format!(
+                        "[CHECK] SampleIndex '{node_id}': source attribute '{source_attribute}' is empty"
+                    ));
+                }
                 let normals = vertex_normals(&mesh);
                 let islands = compute_island_ids(&mesh);
                 let neighbors = compute_neighbor_info(&mesh);
+                let topology = std::sync::Arc::new(MeshTopology::from_mesh(&mesh));
                 let dest_values: Vec<f64> = mesh
                     .verts
                     .iter()
@@ -2466,6 +3153,7 @@ impl GeometryNodeGraph {
                             island_id: islands[i] as i64,
                             neighbor_count: neighbors.vert_counts[i] as f64,
                             is_boundary: neighbors.vert_boundary[i],
+                            topology: Some(topology.clone()),
                             ..Default::default()
                         };
                         let idx = index_field.eval(&ctx).round() as i64;
@@ -2480,6 +3168,85 @@ impl GeometryNodeGraph {
                         dest_attribute.clone(),
                         AttributeDomain::Point,
                         AttributeStorage::Float(dest_values),
+                    ),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            }
+            GeoNodeKind::EvaluateAtIndex {
+                input,
+                dest_attribute,
+                domain,
+                index_field,
+                value_field,
+                clamp,
+            } => {
+                let (mesh, mut attributes) = match self.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (Self::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let dom = geometry_set_ops::parse_domain(domain).map_err(|e| {
+                    format!("[CHECK] EvaluateAtIndex '{node_id}': {e}")
+                })?;
+                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let values = geometry_set_ops::evaluate_at_index(
+                    &set,
+                    dom,
+                    index_field,
+                    value_field,
+                    *clamp,
+                )
+                .map_err(|e| format!("[CHECK] EvaluateAtIndex '{node_id}': {e}"))?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(
+                        dest_attribute.clone(),
+                        dom,
+                        AttributeStorage::Float(values),
+                    ),
+                )?;
+                GeoValue::Attributed { mesh, attributes }
+            }
+            GeoNodeKind::SampleIndex {
+                input,
+                geometry,
+                dest_attribute,
+                domain,
+                index_field,
+                value_field,
+                clamp,
+            } => {
+                let (mesh, mut attributes) = match self.eval_node(input, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (Self::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let (src_mesh, _) = match self.eval_node(geometry, external, visiting, cache)? {
+                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                    other => (Self::coerce_to_mesh(other)?, GeometryAttributes::new()),
+                };
+                let dom = geometry_set_ops::parse_domain(domain).map_err(|e| {
+                    format!("[CHECK] SampleIndex '{node_id}': {e}")
+                })?;
+                let dst_set =
+                    crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+                let src_set =
+                    crate::core::model::geometry_set::GeometrySet::with_mesh(src_mesh);
+                let values = geometry_set_ops::sample_index(
+                    &dst_set,
+                    &src_set,
+                    dom,
+                    index_field,
+                    value_field,
+                    *clamp,
+                )
+                .map_err(|e| format!("[CHECK] SampleIndex '{node_id}': {e}"))?;
+                attributes.set(
+                    &mesh,
+                    0,
+                    NamedAttribute::new(
+                        dest_attribute.clone(),
+                        dom,
+                        AttributeStorage::Float(values),
                     ),
                 )?;
                 GeoValue::Attributed { mesh, attributes }
@@ -3479,6 +4246,151 @@ mod tests {
         assert!(eval_float("avg").abs() < 1e-9, "symmetric box PosX average is 0");
         assert!((eval_float("maxx") - 1.0).abs() < 1e-9);
         assert!((eval_float("minnc") - 3.0).abs() < 1e-9, "shared box corners have degree 3");
+    }
+
+    #[test]
+    fn topology_fields_and_cross_geometry_sample_evaluate_nodes_work() {
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert("cube".into(), GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 });
+        nodes.insert(
+            "linesrc".into(),
+            GeoNodeKind::MeshPrimitiveLine { start: [10.0, 0.0, 0.0], end: [20.0, 0.0, 0.0] },
+        );
+        nodes.insert(
+            "fof".into(),
+            GeoNodeKind::StoreNamedAttribute {
+                input: "cube".into(),
+                name: "fof".into(),
+                domain: "corner".into(),
+                value_field: Box::new(FieldExpr::FaceOfCorner { corner_index: None }),
+            },
+        );
+        nodes.insert(
+            "voc".into(),
+            GeoNodeKind::StoreNamedAttribute {
+                input: "cube".into(),
+                name: "voc".into(),
+                domain: "corner".into(),
+                value_field: Box::new(FieldExpr::VertexOfCorner { corner_index: None }),
+            },
+        );
+        nodes.insert(
+            "covt".into(),
+            GeoNodeKind::StoreNamedAttribute {
+                input: "cube".into(),
+                name: "covt".into(),
+                domain: "point".into(),
+                value_field: Box::new(FieldExpr::CornersOfVertexTotal { vertex_index: None }),
+            },
+        );
+        nodes.insert(
+            "sampled".into(),
+            GeoNodeKind::SampleIndex {
+                input: "cube".into(),
+                geometry: "linesrc".into(),
+                dest_attribute: "sx".into(),
+                domain: "point".into(),
+                index_field: Box::new(FieldExpr::Mod {
+                    a: Box::new(FieldExpr::Index),
+                    b: Box::new(FieldExpr::Const { value: 2.0 }),
+                }),
+                value_field: Box::new(FieldExpr::PosX),
+                clamp: false,
+            },
+        );
+        nodes.insert(
+            "sampled_oob".into(),
+            GeoNodeKind::SampleIndex {
+                input: "cube".into(),
+                geometry: "linesrc".into(),
+                dest_attribute: "sx".into(),
+                domain: "point".into(),
+                index_field: Box::new(FieldExpr::Const { value: 99.0 }),
+                value_field: Box::new(FieldExpr::PosX),
+                clamp: false,
+            },
+        );
+        nodes.insert(
+            "sampled_clamp".into(),
+            GeoNodeKind::SampleIndex {
+                input: "cube".into(),
+                geometry: "linesrc".into(),
+                dest_attribute: "sx".into(),
+                domain: "point".into(),
+                index_field: Box::new(FieldExpr::Const { value: 99.0 }),
+                value_field: Box::new(FieldExpr::PosX),
+                clamp: true,
+            },
+        );
+        nodes.insert(
+            "reversed".into(),
+            GeoNodeKind::EvaluateAtIndex {
+                input: "cube".into(),
+                dest_attribute: "rev".into(),
+                domain: "point".into(),
+                index_field: Box::new(FieldExpr::Sub {
+                    a: Box::new(FieldExpr::Const { value: 7.0 }),
+                    b: Box::new(FieldExpr::Index),
+                }),
+                value_field: Box::new(FieldExpr::PosX),
+                clamp: false,
+            },
+        );
+        nodes.insert(
+            "facearea".into(),
+            GeoNodeKind::EvaluateAtIndex {
+                input: "cube".into(),
+                dest_attribute: "fa".into(),
+                domain: "face".into(),
+                index_field: Box::new(FieldExpr::Const { value: 0.0 }),
+                value_field: Box::new(FieldExpr::FaceArea),
+                clamp: false,
+            },
+        );
+        let graph = GeometryNodeGraph {
+            nodes,
+            output_node: "fof".into(),
+        };
+        let eval_attr = |id: &str, name: &str| -> Vec<f64> {
+            match graph
+                .eval_node(id, &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+                .unwrap()
+            {
+                GeoValue::Attributed { attributes, .. } => match &attributes.get(name).unwrap().storage {
+                    AttributeStorage::Float(v) => v.clone(),
+                    other => panic!("expected Float attribute {name}, got {other:?}"),
+                },
+                other => panic!("expected Attributed for {id}, got {:?}", std::mem::discriminant(&other)),
+            }
+        };
+
+        // Corner-domain topology stores (24 corners of the box).
+        let fof = eval_attr("fof", "fof");
+        assert_eq!(fof.len(), 24);
+        assert_eq!(&fof[0..4], &[0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(&fof[20..24], &[5.0, 5.0, 5.0, 5.0]);
+        let voc = eval_attr("voc", "voc");
+        let cube_mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let expected_voc: Vec<f64> = cube_mesh
+            .faces
+            .iter()
+            .flat_map(|f| f.verts.iter().map(|&v| v as f64))
+            .collect();
+        assert_eq!(voc, expected_voc);
+
+        // Point-domain totals.
+        let covt = eval_attr("covt", "covt");
+        assert_eq!(covt, vec![3.0; cube_mesh.verts.len()]);
+
+        // Cross-geometry SampleIndex by source PosX.
+        assert_eq!(eval_attr("sampled", "sx"), vec![10.0, 20.0, 10.0, 20.0, 10.0, 20.0, 10.0, 20.0]);
+        assert!(eval_attr("sampled_oob", "sx").iter().all(|&v| v == 0.0));
+        assert!(eval_attr("sampled_clamp", "sx").iter().all(|&v| v == 20.0));
+
+        // Same-mesh EvaluateAtIndex (reversed point PosX, face-domain area gather).
+        let expected_rev: Vec<f64> = cube_mesh.verts.iter().rev().map(|v| v.x).collect();
+        assert_eq!(eval_attr("reversed", "rev"), expected_rev);
+        assert_eq!(eval_attr("facearea", "fa"), vec![4.0; 6]);
     }
 
     #[test]

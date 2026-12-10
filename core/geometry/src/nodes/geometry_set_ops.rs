@@ -12,10 +12,10 @@ use crate::core::model::pointcloud::PointCloud;
 
 use super::{
     compute_island_ids, compute_neighbor_info, distribute_points_on_mesh, face_centroid_normal,
-    vertex_normals, FieldContext, FieldExpr,
+    vertex_normals, FieldContext, FieldExpr, MeshTopology,
 };
 
-fn parse_domain(text: &str) -> Result<AttributeDomain, String> {
+pub(super) fn parse_domain(text: &str) -> Result<AttributeDomain, String> {
     match text.trim().to_ascii_lowercase().as_str() {
         "point" => Ok(AttributeDomain::Point),
         "edge" => Ok(AttributeDomain::Edge),
@@ -86,6 +86,7 @@ pub fn evaluate_on_domain(
             let normals = vertex_normals(mesh);
             let islands = compute_island_ids(mesh);
             let neighbors = compute_neighbor_info(mesh);
+            let topology = std::sync::Arc::new(MeshTopology::from_mesh(mesh));
             Ok(mesh
                 .verts
                 .iter()
@@ -101,6 +102,7 @@ pub fn evaluate_on_domain(
                         island_id: islands[i] as i64,
                         neighbor_count: neighbors.vert_counts[i] as f64,
                         is_boundary: neighbors.vert_boundary[i],
+                        topology: Some(topology.clone()),
                     ..Default::default() })
                 })
                 .collect())
@@ -108,6 +110,7 @@ pub fn evaluate_on_domain(
         ("mesh", AttributeDomain::Face) => {
             let mesh = set.mesh.as_ref().ok_or("[CHECK] Geometry set has no mesh component")?;
             let neighbors = compute_neighbor_info(mesh);
+            let topology = std::sync::Arc::new(MeshTopology::from_mesh(mesh));
             Ok((0..mesh.faces.len())
                 .map(|fi| {
                     let (centroid, normal) = face_centroid_normal(mesh, fi);
@@ -125,6 +128,7 @@ pub fn evaluate_on_domain(
                         is_boundary: neighbors.face_boundary[fi],
                         id: fi as i64,
                         uv: [uv0[0] as f64, uv0[1] as f64],
+                        topology: Some(topology.clone()),
                     ..Default::default() })
                 })
                 .collect())
@@ -135,6 +139,7 @@ pub fn evaluate_on_domain(
             let edges = crate::core::attributes::mesh_edge_list(mesh);
             let dihedrals = edge_dihedrals_deg(mesh, &edges);
             let neighbors = compute_neighbor_info(mesh);
+            let topology = std::sync::Arc::new(MeshTopology::from_mesh(mesh));
             Ok(edges
                 .iter()
                 .enumerate()
@@ -149,6 +154,7 @@ pub fn evaluate_on_domain(
                         neighbor_count: neighbors.edge_counts[ei] as f64,
                         is_boundary: neighbors.edge_boundary[ei],
                         id: ei as i64,
+                        topology: Some(topology.clone()),
                     ..Default::default() })
                 })
                 .collect())
@@ -156,6 +162,8 @@ pub fn evaluate_on_domain(
         ("mesh", AttributeDomain::FaceCorner) => {
             let mesh = set.mesh.as_ref().ok_or("[CHECK] Geometry set has no mesh component")?;
             let normals = vertex_normals(mesh);
+            let neighbors = compute_neighbor_info(mesh);
+            let topology = std::sync::Arc::new(MeshTopology::from_mesh(mesh));
             let total: usize = mesh.faces.iter().map(|f| f.verts.len()).sum();
             let mut out = Vec::with_capacity(total);
             let mut corner = 0usize;
@@ -174,8 +182,12 @@ pub fn evaluate_on_domain(
                         face_area: area,
                         is_planar: planar,
                         material_index: face.mat_id as i64,
+                        neighbor_count: neighbors.face_counts[fi] as f64,
+                        is_boundary: neighbors.face_boundary[fi],
                         id: corner as i64,
                         uv: [uv_c[0] as f64, uv_c[1] as f64],
+                        corner_index: corner as i64,
+                        topology: Some(topology.clone()),
                     ..Default::default() }));
                     corner += 1;
                 }
@@ -256,6 +268,52 @@ pub fn evaluate_on_domain(
             "[CHECK] Cannot evaluate domain {dom:?} on component '{comp}'"
         )),
     }
+}
+
+/// Gathers `value_field` evaluated on the source mesh at per-element indices
+/// evaluated on the destination mesh (Blender *Sample Index* / *Evaluate at
+/// Index*). Out-of-range indices yield `0.0`, or clamp to the valid range
+/// when `clamp` is set (Blender's `clamp` option). An empty source domain is
+/// a `[CHECK]` error, matching the field-reduction nodes.
+pub fn sample_index(
+    dst: &GeometrySet,
+    src: &GeometrySet,
+    domain: AttributeDomain,
+    index_field: &FieldExpr,
+    value_field: &FieldExpr,
+    clamp: bool,
+) -> Result<Vec<f64>, String> {
+    let src_values = evaluate_on_domain(src, "mesh", domain, value_field, 0)?;
+    if src_values.is_empty() {
+        return Err("[CHECK] Sample Index source domain is empty".into());
+    }
+    let indices = evaluate_on_domain(dst, "mesh", domain, index_field, 0)?;
+    Ok(indices
+        .iter()
+        .map(|&idx| {
+            let raw = idx.round() as i64;
+            if clamp {
+                let clamped = raw.clamp(0, src_values.len() as i64 - 1);
+                src_values[clamped as usize]
+            } else if raw >= 0 && (raw as usize) < src_values.len() {
+                src_values[raw as usize]
+            } else {
+                0.0
+            }
+        })
+        .collect())
+}
+
+/// Same-mesh gather (Blender *Evaluate at Index*): `value_field` at
+/// `index_field` indices, both evaluated on `set` under `domain`.
+pub fn evaluate_at_index(
+    set: &GeometrySet,
+    domain: AttributeDomain,
+    index_field: &FieldExpr,
+    value_field: &FieldExpr,
+    clamp: bool,
+) -> Result<Vec<f64>, String> {
+    sample_index(set, set, domain, index_field, value_field, clamp)
 }
 
 /// Stores a field evaluation as a named attribute on one component (Store Named Attribute).
@@ -377,6 +435,9 @@ pub fn set_position_on_mesh(
         return Err("[CHECK] Geometry set has no mesh component".into());
     };
     let normals = vertex_normals(mesh);
+    let islands = compute_island_ids(mesh);
+    let neighbors = compute_neighbor_info(mesh);
+    let topology = std::sync::Arc::new(MeshTopology::from_mesh(mesh));
     let count = mesh.verts.len();
     for i in 0..count {
         let ctx = FieldContext {
@@ -385,6 +446,11 @@ pub fn set_position_on_mesh(
             pos: mesh.verts[i],
             normal: normals[i],
             seed: 0,
+            id: i as i64,
+            island_id: islands[i] as i64,
+            neighbor_count: neighbors.vert_counts[i] as f64,
+            is_boundary: neighbors.vert_boundary[i],
+            topology: Some(topology.clone()),
         ..Default::default() };
         let selected = selection_field.map(|f| f.eval(&ctx) > 0.5).unwrap_or(true);
         if selected {
@@ -407,6 +473,7 @@ pub fn delete_geometry_faces(
     let mut remap: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
     let mut verts: Vec<Vec3> = Vec::new();
     let mut faces = Vec::new();
+    let topology = std::sync::Arc::new(MeshTopology::from_mesh(mesh));
     for (fi, face) in mesh.faces.iter().enumerate() {
         let (centroid, normal) = face_centroid_normal(mesh, fi);
         let ctx = FieldContext {
@@ -415,6 +482,11 @@ pub fn delete_geometry_faces(
             pos: centroid,
             normal,
             seed: 0,
+            face_area: face_area_of(mesh, fi),
+            is_planar: face_is_planar(mesh, fi, centroid, normal),
+            material_index: face.mat_id as i64,
+            id: fi as i64,
+            topology: Some(topology.clone()),
         ..Default::default() };
         let selected = selection_field.eval(&ctx) > 0.5;
         if selected != invert {
@@ -542,6 +614,226 @@ mod tests {
             set.curve_attributes.get("length").unwrap().storage,
             AttributeStorage::Float(vec![1.0, 2.0])
         );
+    }
+
+    #[test]
+    fn topology_fields_and_sample_evaluate_index_cross_geometry() {
+        let set = box_set();
+        let mesh = set.mesh.as_ref().unwrap();
+        let corner = AttributeDomain::FaceCorner;
+
+        // FaceOfCorner / IndexInFace in the corner domain (parity G31).
+        let fof = evaluate_on_domain(&set, "mesh", corner, &FieldExpr::FaceOfCorner { corner_index: None }, 0).unwrap();
+        let expected_fof: Vec<f64> = (0..6).flat_map(|fi| std::iter::repeat(fi as f64).take(4)).collect();
+        assert_eq!(fof, expected_fof, "face of corner sequence");
+        let iif = evaluate_on_domain(&set, "mesh", corner, &FieldExpr::IndexInFace { corner_index: None }, 0).unwrap();
+        assert_eq!(iif, vec![0.0, 1.0, 2.0, 3.0].repeat(6), "index in face sequence");
+        let voc = evaluate_on_domain(&set, "mesh", corner, &FieldExpr::VertexOfCorner { corner_index: None }, 0).unwrap();
+        let expected_voc: Vec<f64> = mesh.faces.iter().flat_map(|f| f.verts.iter().map(|&v| v as f64)).collect();
+        assert_eq!(voc, expected_voc, "vertex of corner sequence");
+
+        // OffsetCornerInFace wraps around the face (negative and large offsets).
+        let off_neg = evaluate_on_domain(
+            &set,
+            "mesh",
+            corner,
+            &FieldExpr::OffsetCornerInFace {
+                corner_index: Some(Box::new(FieldExpr::Const { value: 0.0 })),
+                offset: Some(Box::new(FieldExpr::Const { value: -1.0 })),
+            },
+            0,
+        )
+        .unwrap();
+        assert!(off_neg.iter().all(|&v| v == 3.0), "corner 0 offset -1 wraps to 3: {off_neg:?}");
+        let off_fwd = evaluate_on_domain(
+            &set,
+            "mesh",
+            corner,
+            &FieldExpr::OffsetCornerInFace {
+                corner_index: Some(Box::new(FieldExpr::Const { value: 5.0 })),
+                offset: Some(Box::new(FieldExpr::Const { value: 1.0 })),
+            },
+            0,
+        )
+        .unwrap();
+        assert!(off_fwd.iter().all(|&v| v == 6.0), "corner 5 (face1 idx1) offset +1 is 6: {off_fwd:?}");
+
+        // CornersOfFace: sort index wrapping, weighted sort, totals, invalid -> 0.
+        let cof_last = evaluate_on_domain(
+            &set,
+            "mesh",
+            corner,
+            &FieldExpr::CornersOfFace {
+                face_index: Some(Box::new(FieldExpr::Const { value: 0.0 })),
+                sort_index: Some(Box::new(FieldExpr::Const { value: -1.0 })),
+                sort_weight: None,
+            },
+            0,
+        )
+        .unwrap();
+        assert!(cof_last.iter().all(|&v| v == 3.0), "face0 sort -1 is last corner 3: {cof_last:?}");
+        let cof_wrap = evaluate_on_domain(
+            &set,
+            "mesh",
+            corner,
+            &FieldExpr::CornersOfFace {
+                face_index: Some(Box::new(FieldExpr::Const { value: 0.0 })),
+                sort_index: Some(Box::new(FieldExpr::Const { value: 5.0 })),
+                sort_weight: None,
+            },
+            0,
+        )
+        .unwrap();
+        assert!(cof_wrap.iter().all(|&v| v == 1.0), "face0 sort 5 wraps to 1: {cof_wrap:?}");
+        let cof_weighted = evaluate_on_domain(
+            &set,
+            "mesh",
+            corner,
+            &FieldExpr::CornersOfFace {
+                face_index: Some(Box::new(FieldExpr::Const { value: 0.0 })),
+                sort_index: Some(Box::new(FieldExpr::Const { value: 0.0 })),
+                sort_weight: Some(Box::new(FieldExpr::Sub {
+                    a: Box::new(FieldExpr::Const { value: 100.0 }),
+                    b: Box::new(FieldExpr::Index),
+                })),
+            },
+            0,
+        )
+        .unwrap();
+        assert!(cof_weighted.iter().all(|&v| v == 3.0), "descending weights pick corner 3 first: {cof_weighted:?}");
+        let cof_total = evaluate_on_domain(
+            &set,
+            "mesh",
+            corner,
+            &FieldExpr::CornersOfFaceTotal { face_index: Some(Box::new(FieldExpr::Const { value: 0.0 })) },
+            0,
+        )
+        .unwrap();
+        assert!(cof_total.iter().all(|&v| v == 4.0), "quad faces have 4 corners: {cof_total:?}");
+        let cof_invalid = evaluate_on_domain(
+            &set,
+            "mesh",
+            corner,
+            &FieldExpr::CornersOfFace {
+                face_index: Some(Box::new(FieldExpr::Const { value: 99.0 })),
+                sort_index: None,
+                sort_weight: None,
+            },
+            0,
+        )
+        .unwrap();
+        assert!(cof_invalid.iter().all(|&v| v == 0.0), "invalid face yields 0: {cof_invalid:?}");
+
+        // Point/edge totals on the closed box.
+        let cov_total = evaluate_on_domain(&set, "mesh", AttributeDomain::Point, &FieldExpr::CornersOfVertexTotal { vertex_index: None }, 0).unwrap();
+        assert!(cov_total.iter().all(|&v| v == 3.0), "box vertex touches 3 corners: {cov_total:?}");
+        let eov_total = evaluate_on_domain(&set, "mesh", AttributeDomain::Point, &FieldExpr::EdgesOfVertexTotal { vertex_index: None }, 0).unwrap();
+        assert!(eov_total.iter().all(|&v| v == 3.0), "box vertex touches 3 edges: {eov_total:?}");
+        let coe_total = evaluate_on_domain(&set, "mesh", AttributeDomain::Edge, &FieldExpr::CornersOfEdgeTotal { edge_index: None }, 0).unwrap();
+        assert_eq!(coe_total.len(), 12);
+        assert!(coe_total.iter().all(|&v| v == 2.0), "closed box edge has 2 corners: {coe_total:?}");
+
+        // Next/previous edge of corner 0 map to the face0 boundary edges.
+        let edges = crate::core::attributes::mesh_edge_list(mesh);
+        let f0 = &mesh.faces[0].verts;
+        let edge_of = |a: usize, b: usize| {
+            let key = if a < b { (a, b) } else { (b, a) };
+            edges.iter().position(|e| *e == key).unwrap() as f64
+        };
+        let next0 = evaluate_on_domain(
+            &set,
+            "mesh",
+            corner,
+            &FieldExpr::NextEdgeOfCorner { corner_index: Some(Box::new(FieldExpr::Const { value: 0.0 })) },
+            0,
+        )
+        .unwrap();
+        assert!(next0.iter().all(|&v| v == edge_of(f0[0], f0[1])), "next edge of corner0: {next0:?}");
+        let prev0 = evaluate_on_domain(
+            &set,
+            "mesh",
+            corner,
+            &FieldExpr::PrevEdgeOfCorner { corner_index: Some(Box::new(FieldExpr::Const { value: 0.0 })) },
+            0,
+        )
+        .unwrap();
+        assert!(prev0.iter().all(|&v| v == edge_of(f0[3], f0[0])), "prev edge of corner0: {prev0:?}");
+
+        // Cross-geometry Sample Index: source line mesh with verts at x=10,20.
+        let mut src_mesh = PolyMesh::new();
+        src_mesh.verts = vec![Vec3::new(10.0, 0.0, 0.0), Vec3::new(20.0, 0.0, 0.0)];
+        let src = GeometrySet::with_mesh(src_mesh);
+        let sampled = sample_index(
+            &set,
+            &src,
+            AttributeDomain::Point,
+            &FieldExpr::Mod {
+                a: Box::new(FieldExpr::Index),
+                b: Box::new(FieldExpr::Const { value: 2.0 }),
+            },
+            &FieldExpr::PosX,
+            false,
+        )
+        .unwrap();
+        assert_eq!(sampled, vec![10.0, 20.0, 10.0, 20.0, 10.0, 20.0, 10.0, 20.0]);
+
+        // Out-of-range index: default 0 without clamp, clamped otherwise.
+        let oob = sample_index(
+            &set,
+            &src,
+            AttributeDomain::Point,
+            &FieldExpr::Const { value: 99.0 },
+            &FieldExpr::PosX,
+            false,
+        )
+        .unwrap();
+        assert!(oob.iter().all(|&v| v == 0.0), "unclamped out-of-range is 0: {oob:?}");
+        let clamped = sample_index(
+            &set,
+            &src,
+            AttributeDomain::Point,
+            &FieldExpr::Const { value: 99.0 },
+            &FieldExpr::PosX,
+            true,
+        )
+        .unwrap();
+        assert!(clamped.iter().all(|&v| v == 20.0), "clamped out-of-range takes last: {clamped:?}");
+
+        // Same-mesh Evaluate at Index reverses PosX.
+        let reversed = evaluate_at_index(
+            &set,
+            AttributeDomain::Point,
+            &FieldExpr::Sub {
+                a: Box::new(FieldExpr::Const { value: 7.0 }),
+                b: Box::new(FieldExpr::Index),
+            },
+            &FieldExpr::PosX,
+            false,
+        )
+        .unwrap();
+        let expected_rev: Vec<f64> = mesh.verts.iter().rev().map(|v| v.x).collect();
+        assert_eq!(reversed, expected_rev);
+
+        // Face-domain gather and empty-source error.
+        let face_vals = evaluate_at_index(
+            &set,
+            AttributeDomain::Face,
+            &FieldExpr::Const { value: 0.0 },
+            &FieldExpr::FaceArea,
+            false,
+        )
+        .unwrap();
+        assert_eq!(face_vals, vec![4.0; 6]);
+        let empty_src = GeometrySet::with_mesh(PolyMesh::new());
+        assert!(sample_index(
+            &set,
+            &empty_src,
+            AttributeDomain::Point,
+            &FieldExpr::Const { value: 0.0 },
+            &FieldExpr::PosX,
+            false,
+        )
+        .is_err());
     }
 
     #[test]
