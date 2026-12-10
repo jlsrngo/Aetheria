@@ -8,6 +8,7 @@ pub mod interaction;
 pub mod interpolation;
 pub mod mocap_import;
 pub mod kernel;
+pub mod tracking_solve;
 pub mod overlay;
 pub mod runtime;
 pub mod world;

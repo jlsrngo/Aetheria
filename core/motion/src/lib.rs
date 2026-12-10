@@ -54,6 +54,10 @@ pub use core::timeline::driver_eval::{
 pub use core::timeline::mocap_import::{
     bvh_frame_positions, bvh_joint_names, bvh_to_scalar_tracks, parse_bvh, BvhClip, BvhJoint,
 };
+pub use core::timeline::tracking_solve::{
+    autotrack_sequence, detect_corners, track_patch, track_sequence, FeatureTrack, GrayImage,
+    TrackPoint, TrackingConfig,
+};
 pub use core::jolt_physics::{
     BodyCreationSettings, BroadPhaseLayer, GroundState, JoltBody, JoltBodyId,
     JoltCharacterVirtual, JoltConstraint, JoltContactManifold, JoltPhysicsSystem, JoltRagdoll,
