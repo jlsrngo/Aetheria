@@ -18,7 +18,7 @@ pub mod preview;
 pub use blender::blender_bridge;
 pub use assets::{blend, fixtures, loaders};
 pub use path::{bsdf, env, oracle, path_cycles, sampler, volume};
-pub use post::{encode, jpeg, postfx};
+pub use post::{encode, jpeg, ocio, postfx};
 pub use preview::{fast_eevee, realtime};
 
 use crate::bvh::SceneBvh;

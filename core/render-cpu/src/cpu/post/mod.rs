@@ -2,4 +2,5 @@
 
 pub mod encode;
 pub mod jpeg;
+pub mod ocio;
 pub mod postfx;
