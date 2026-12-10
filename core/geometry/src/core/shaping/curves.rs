@@ -591,3 +591,210 @@ pub fn make_sweep_advanced(
     m.ensure_outward_winding();
     Ok(m)
 }
+
+/// Bevel/taper/twist controls for [`make_curve_tube`] (Blender curve bevel settings).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CurveBevelSpec {
+    /// Scales the profile into bevel radius units (Blender `bevel_depth`).
+    pub bevel_depth: f64,
+    /// Chaikin subdivision passes applied to the profile before sweeping.
+    pub bevel_resolution: usize,
+    /// Per-station taper samples along the curve; empty means linear to `scale_end`.
+    pub taper_curve: Vec<f64>,
+    /// Linear taper end scale used when `taper_curve` is empty.
+    pub scale_end: f64,
+    /// Progressive twist over the curve length, in degrees.
+    pub twist_deg: f64,
+    /// Fill the tube ends with cap faces (open curves only).
+    pub fill_caps: bool,
+}
+
+impl Default for CurveBevelSpec {
+    fn default() -> Self {
+        Self {
+            bevel_depth: 1.0,
+            bevel_resolution: 0,
+            taper_curve: Vec::new(),
+            scale_end: 1.0,
+            twist_deg: 0.0,
+            fill_caps: true,
+        }
+    }
+}
+
+fn chaikin_closed_profile(profile: &[(f64, f64)], iterations: usize) -> Vec<(f64, f64)> {
+    let mut current: Vec<(f64, f64)> = profile.to_vec();
+    for _ in 0..iterations {
+        let mut next = Vec::with_capacity(current.len() * 2);
+        for i in 0..current.len() {
+            let a = current[i];
+            let b = current[(i + 1) % current.len()];
+            next.push((a.0 * 0.75 + b.0 * 0.25, a.1 * 0.75 + b.1 * 0.25));
+            next.push((a.0 * 0.25 + b.0 * 0.75, a.1 * 0.25 + b.1 * 0.75));
+        }
+        current = next;
+    }
+    current
+}
+
+/// Sweeps a bevel profile along a curve with per-point radii, taper curve, twist, and
+/// optional end caps (Blender curve-object bevel depth/resolution/taper equivalent).
+pub fn make_curve_tube(
+    centers: &[Vec3],
+    radii: &[f64],
+    profile_2d: &[(f64, f64)],
+    spec: &CurveBevelSpec,
+    closed: bool,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if profile_2d.len() < 3 {
+        return Err("curve tube requires >= 3 profile points".into());
+    }
+    if centers.len() < 2 {
+        return Err("curve tube requires >= 2 center points".into());
+    }
+    if centers.len() > 1024 {
+        return Err("curve tube center path exceeds 1024 points".into());
+    }
+    if radii.len() != centers.len() {
+        return Err(format!(
+            "curve tube radii length {} != centers length {}",
+            radii.len(),
+            centers.len()
+        ));
+    }
+    if radii.iter().any(|r| !r.is_finite() || *r < 0.0) {
+        return Err("curve tube radii must be finite and non-negative".into());
+    }
+    if !(spec.bevel_depth > 0.0 && spec.bevel_depth.is_finite()) {
+        return Err("curve tube bevel_depth must be positive and finite".into());
+    }
+    if spec.taper_curve.iter().any(|v| !v.is_finite() || *v < 0.0) {
+        return Err("curve tube taper values must be finite and non-negative".into());
+    }
+
+    let mut prof = chaikin_closed_profile(profile_2d, spec.bevel_resolution);
+    if poly_area_2d(&prof) < 0.0 {
+        prof.reverse();
+    }
+    let n = centers.len();
+    let twist_rad = spec.twist_deg.to_radians();
+    let taper_at = |u: f64| -> f64 {
+        if spec.taper_curve.is_empty() {
+            1.0 + (spec.scale_end.clamp(0.0, 10.0) - 1.0) * u
+        } else {
+            let last = spec.taper_curve.len() - 1;
+            let x = (u * last as f64).clamp(0.0, last as f64);
+            let lo = x.floor() as usize;
+            let hi = (lo + 1).min(last);
+            let f = x - lo as f64;
+            spec.taper_curve[lo] * (1.0 - f) + spec.taper_curve[hi] * f
+        }
+    };
+    let mut m = PolyMesh::new();
+    let rings = crate::primitives::add_sweep_rings(&mut m, centers, closed, Vec3::Z, "curve_tube", &|i| {
+        let u = (i as f64) / ((n - 1).max(1) as f64);
+        let sc = radii[i] * spec.bevel_depth * taper_at(u);
+        let (st, ct) = (twist_rad * u).sin_cos();
+        prof.iter()
+            .map(|&(px, py)| ((px * ct - py * st) * sc, (px * st + py * ct) * sc))
+            .collect()
+    })?;
+
+    let seg_count = if closed { n } else { n - 1 };
+    let np = prof.len();
+    for i in 0..seg_count {
+        let ni = (i + 1) % n;
+        for j in 0..np {
+            let nj = (j + 1) % np;
+            m.add_face(
+                smallvec![rings[i][j], rings[ni][j], rings[ni][nj], rings[i][nj]],
+                op_id,
+                Some("curve_tube"),
+            );
+        }
+    }
+    if !closed && spec.fill_caps {
+        let start_cap: SmallVec<[usize; 4]> = rings[0].iter().copied().collect();
+        m.add_face(start_cap, op_id, Some("cap_start"));
+        let end_cap: SmallVec<[usize; 4]> = rings[n - 1].iter().rev().copied().collect();
+        m.add_face(end_cap, op_id, Some("cap_end"));
+    }
+    m.ensure_outward_winding();
+    Ok(m)
+}
+
+#[cfg(test)]
+mod curve_tube_tests {
+    use super::*;
+
+    fn square_profile() -> Vec<(f64, f64)> {
+        vec![(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)]
+    }
+
+    fn ring_radius_at(mesh: &PolyMesh, center_x: f64) -> f64 {
+        mesh.verts
+            .iter()
+            .filter(|v| (v.x - center_x).abs() < 1e-9)
+            .map(|v| (v.y * v.y + v.z * v.z).sqrt())
+            .fold(0.0f64, f64::max)
+    }
+
+    #[test]
+    fn tube_radius_bevel_depth_and_taper_curve() {
+        let centers = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+        ];
+        let radii = vec![0.5, 0.5, 0.5];
+        let spec = CurveBevelSpec {
+            bevel_depth: 2.0,
+            taper_curve: vec![1.0, 0.5, 0.25],
+            fill_caps: true,
+            ..Default::default()
+        };
+        let mesh = make_curve_tube(&centers, &radii, &square_profile(), &spec, false, 1).unwrap();
+        // Profile corner at (0.5, 0.5) scaled by radius*depth*taper: ring radius = 0.5*2*taper*sqrt(0.5).
+        let r_start = ring_radius_at(&mesh, 0.0);
+        let r_end = ring_radius_at(&mesh, 2.0);
+        assert!((r_start - 0.707_1).abs() < 0.02, "start ring radius {r_start}");
+        assert!((r_end - 0.176_8).abs() < 0.02, "tapered end ring radius {r_end}");
+        assert!(mesh.faces.iter().any(|f| f.tags.iter().any(|t| t == "cap_start")));
+    }
+
+    #[test]
+    fn twist_rotates_end_profile_and_resolution_refines() {
+        let centers = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0)];
+        let radii = vec![1.0, 1.0];
+        let plain = CurveBevelSpec::default();
+        let mesh_plain = make_curve_tube(&centers, &radii, &square_profile(), &plain, false, 1).unwrap();
+        let twisted = CurveBevelSpec {
+            twist_deg: 45.0,
+            ..Default::default()
+        };
+        let mesh_twist = make_curve_tube(&centers, &radii, &square_profile(), &twisted, false, 1).unwrap();
+        let verts_at_end = |mesh: &PolyMesh| -> Vec<Vec3> {
+            mesh.verts.iter().filter(|v| (v.x - 2.0).abs() < 1e-9).copied().collect()
+        };
+        assert_ne!(verts_at_end(&mesh_plain), verts_at_end(&mesh_twist));
+
+        let refined_spec = CurveBevelSpec {
+            bevel_resolution: 2,
+            ..Default::default()
+        };
+        let refined = make_curve_tube(&centers, &radii, &square_profile(), &refined_spec, false, 1).unwrap();
+        assert!(refined.verts.len() > mesh_plain.verts.len() * 2);
+    }
+
+    #[test]
+    fn invalid_tube_inputs_are_rejected() {
+        let centers = vec![Vec3::ZERO, Vec3::X];
+        let spec = CurveBevelSpec::default();
+        assert!(make_curve_tube(&centers, &[0.5], &square_profile(), &spec, false, 1).is_err());
+        assert!(make_curve_tube(&centers, &[0.5, -1.0], &square_profile(), &spec, false, 1).is_err());
+        assert!(make_curve_tube(&centers, &[0.5, 0.5], &[(0.0, 0.0), (1.0, 0.0)], &spec, false, 1).is_err());
+        let bad_depth = CurveBevelSpec { bevel_depth: 0.0, ..Default::default() };
+        assert!(make_curve_tube(&centers, &[0.5, 0.5], &square_profile(), &bad_depth, false, 1).is_err());
+    }
+}
