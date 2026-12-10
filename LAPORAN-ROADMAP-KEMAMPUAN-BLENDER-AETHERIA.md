@@ -121,3 +121,7 @@ Seluruh pengembangan pada 4 pilar di atas wajib mengikuti aturan `AGENTS.md` dan
 1. **Fix at the Owner:** perubahan algoritma wajib ditaruh di crate pemilik domainnya (`forma-core`, `hullyeah-core`, `bonedry-*`, `rig-core`, `motion-core`, `material-core`, `aetheria-render`, `jolteon-cpu`), bukan membuat solver duplikat di `aetheria-engine` atau JavaScript di `apps/`.
 2. **Isolasi Pure-Leaf Renderer:** `core/aetheria-render` tidak boleh mengimpor crate domain kernel mana pun.
 3. **Single Scene Authority:** `UnifiedScene` tetap menjadi satu-satunya pemilik state scene aktif yang melayani baik Agent/LLM maupun alat manipulasi langsung di Studio UI.
+
+---
+
+> **Status Terkini:** Implementasi inti lintas 4 pilar di crate Rust otoritatif (`render-cpu`, `material`, `rigging`, `geometry`, `conditioning`, `render-gpu`, `motion`, `scene-core`, `studio-host`, `llm-runtime`) telah dijalankan dan dicatat rinci pada [`LAPORAN-IMPLEMENTASI-LANJUTAN-BLENDER-HEADLESS.md`](LAPORAN-IMPLEMENTASI-LANJUTAN-BLENDER-HEADLESS.md) §4.
