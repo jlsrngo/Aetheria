@@ -1,3 +1,5 @@
+import type { FcurveModifierSpec } from "../components/studio/timeline/motionCurveMath";
+
 export type VideoLayerKind =
   | "background"
   | "pattern"
@@ -42,7 +44,8 @@ export interface SerializedFcurveChannel {
   layerId: string;
   label: string;
   property: string;
-  extrapolation: "constant" | "linear" | "cyclic";
+  extrapolation: "constant" | "linear" | "cyclic" | "cycleWithOffset" | "bounce";
+  modifiers?: FcurveModifierSpec[];
   keyframes: Array<{
     id: string;
     frame: number;

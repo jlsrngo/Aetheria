@@ -123,4 +123,90 @@ describe("motionCurveMath (Blender Fase 8 Graph/Dope/NLA/Drivers)", () => {
     expect(overrides.activeNlaStates.hero?.[0]?.phase).toBeCloseTo(0.5, 4);
     expect(overrides.activeNlaStates.hero?.[0]?.weight).toBe(0.8);
   });
+
+  it("evaluates extended extrapolation modes and modifiers (M20 parity with Rust M01)", () => {
+    const kf = (id: string, frame: number, value: number) => ({
+      id,
+      frame,
+      value,
+      interpolation: "linear" as const,
+      handleType: "free" as const,
+      handleLeft: [0, 0] as [number, number],
+      handleRight: [0, 0] as [number, number],
+    });
+    const base: FcurveChannel = {
+      id: "ch",
+      layerId: "l1",
+      label: "X",
+      property: "x",
+      extrapolation: "constant",
+      keyframes: [kf("a", 0, 0), kf("b", 10, 10)],
+    };
+
+    // cycleWithOffset: +1 span per cycle forward, -1 span backward.
+    const off: FcurveChannel = { ...base, extrapolation: "cycleWithOffset" };
+    expect(evaluateFcurveAt(off, 15)).toBeCloseTo(15, 4);
+    expect(evaluateFcurveAt(off, 25)).toBeCloseTo(25, 4);
+    expect(evaluateFcurveAt(off, -5)).toBeCloseTo(-5, 4);
+
+    // bounce mirrors the span.
+    const bounce: FcurveChannel = { ...base, extrapolation: "bounce" };
+    expect(evaluateFcurveAt(bounce, 12.5)).toBeCloseTo(7.5, 4);
+    expect(evaluateFcurveAt(bounce, 25)).toBeCloseTo(5, 4);
+    expect(evaluateFcurveAt(bounce, -2.5)).toBeCloseTo(2.5, 4);
+
+    // Cyclic still wraps without offset.
+    const cyc: FcurveChannel = { ...base, extrapolation: "cyclic" };
+    expect(evaluateFcurveAt(cyc, 15)).toBeCloseTo(5, 4);
+
+    // Generator replaces; additive adds.
+    const gen: FcurveChannel = {
+      ...base,
+      modifiers: [{ type: "generator", coefficients: [0, 0, 1, 2], additive: false }],
+    };
+    expect(evaluateFcurveAt(gen, 5)).toBeCloseTo(7, 4);
+    const genAdd: FcurveChannel = {
+      ...base,
+      modifiers: [{ type: "generator", coefficients: [0, 0, 1, 2], additive: true }],
+    };
+    expect(evaluateFcurveAt(genAdd, 5)).toBeCloseTo(12, 4);
+
+    // Cycles modifier: one absolute repeat, then hold.
+    const cycMod: FcurveChannel = {
+      ...base,
+      modifiers: [{ type: "cycles", before: 0, after: 1, mode: "absolute" }],
+    };
+    expect(evaluateFcurveAt(cycMod, 15)).toBeCloseTo(5, 4);
+    expect(evaluateFcurveAt(cycMod, 25)).toBeCloseTo(10, 4);
+
+    // Limits + Stepped.
+    const lim: FcurveChannel = {
+      ...base,
+      modifiers: [{ type: "limits", min: 0, max: 5 }],
+    };
+    expect(evaluateFcurveAt(lim, 10)).toBeCloseTo(5, 4);
+    const stepped: FcurveChannel = {
+      ...base,
+      modifiers: [{ type: "stepped", step: 5, offset: 0 }],
+    };
+    expect(evaluateFcurveAt(stepped, 7)).toBeCloseTo(5, 4);
+    expect(evaluateFcurveAt(stepped, 4)).toBeCloseTo(0, 4);
+
+    // Noise is deterministic and bounded by strength.
+    const noisy: FcurveChannel = {
+      ...base,
+      modifiers: [{ type: "noise", scale: 0.3, strength: 1, phase: 0.7, depth: 4 }],
+    };
+    const n1 = evaluateFcurveAt(noisy, 3.7);
+    const n2 = evaluateFcurveAt(noisy, 3.7);
+    expect(n1).toBe(n2);
+    expect(Math.abs(n1 - evaluateFcurveAt(base, 3.7))).toBeLessThanOrEqual(1);
+
+    // Envelope multiplies: env(5)=1.5 over base 5 -> 7.5.
+    const env: FcurveChannel = {
+      ...base,
+      modifiers: [{ type: "envelope", points: [[0, 1], [10, 2]], influence: 1 }],
+    };
+    expect(evaluateFcurveAt(env, 5)).toBeCloseTo(7.5, 4);
+  });
 });
