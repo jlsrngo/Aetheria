@@ -1181,6 +1181,10 @@ pub enum SculptMode {
     Layer,
     ClothFold,
     MultiplaneScrape,
+    SnakeHook,
+    Thumb,
+    Pose,
+    SlideRelax,
 }
 
 fn compute_area_weighted_vertex_normals(mesh: &PolyMesh) -> Vec<Vec3> {
@@ -1414,6 +1418,89 @@ pub fn deform_sculpt(
                         *v = *v - plane_n * (signed * s * w);
                     }
                 }
+            }
+        }
+        SculptMode::SnakeHook => {
+            // Extended-falloff pull: tentacle-like drag along stroke direction.
+            let delta = if dir.len_sq() > 1e-12 { dir } else { Vec3::Z };
+            let eff_radius = radius * 1.5;
+            for v in &mut out.verts {
+                let d = (*v - center).len();
+                if d < eff_radius {
+                    let u = 1.0 - d / eff_radius;
+                    let w = u * u * (3.0 - 2.0 * u);
+                    *v = *v + delta * (strength * w);
+                }
+            }
+        }
+        SculptMode::Thumb => {
+            // Push perpendicular to the stroke direction, around the average normal.
+            let stroke_dir = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X };
+            let mut sum_n = Vec3::ZERO;
+            for (i, v) in out.verts.iter().enumerate() {
+                let d = (*v - center).len();
+                if d < radius {
+                    sum_n = sum_n + normals[i] * wendland_c2_falloff(d, radius);
+                }
+            }
+            let avg_n = if sum_n.len_sq() > 1e-12 { sum_n.normalized() } else { Vec3::Z };
+            let push_dir = avg_n.cross(stroke_dir);
+            let push_dir = if push_dir.len_sq() > 1e-12 { push_dir.normalized() } else { Vec3::Y };
+            for v in &mut out.verts {
+                let d = (*v - center).len();
+                if d < radius {
+                    let w = wendland_c2_falloff(d, radius);
+                    *v = *v + push_dir * (strength * w);
+                }
+            }
+        }
+        SculptMode::Pose => {
+            // Rotate the falloff region around the average-normal axis through the center.
+            let mut sum_n = Vec3::ZERO;
+            for (i, v) in out.verts.iter().enumerate() {
+                let d = (*v - center).len();
+                if d < radius {
+                    sum_n = sum_n + normals[i] * wendland_c2_falloff(d, radius);
+                }
+            }
+            let axis = if sum_n.len_sq() > 1e-12 { sum_n.normalized() } else { Vec3::Z };
+            let max_angle = strength.clamp(-1.5, 1.5);
+            for v in &mut out.verts {
+                let d = (*v - center).len();
+                if d < radius {
+                    let w = wendland_c2_falloff(d, radius);
+                    let angle = max_angle * w;
+                    let rel = *v - center;
+                    let (s, c) = angle.sin_cos();
+                    *v = center + rel * c + axis.cross(rel) * s + axis * (rel.dot(axis) * (1.0 - c));
+                }
+            }
+        }
+        SculptMode::SlideRelax => {
+            // Tangential relaxation: neighbor-average displacement projected off the normal.
+            let orig = out.verts.clone();
+            let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); orig.len()];
+            for face in &out.faces {
+                let m = face.verts.len();
+                for i in 0..m {
+                    adjacency[face.verts[i]].push(face.verts[(i + 1) % m]);
+                    adjacency[face.verts[(i + 1) % m]].push(face.verts[i]);
+                }
+            }
+            for i in 0..out.verts.len() {
+                let d = (orig[i] - center).len();
+                if d >= radius || adjacency[i].is_empty() {
+                    continue;
+                }
+                let w = wendland_c2_falloff(d, radius);
+                let mut avg = Vec3::ZERO;
+                for &ni in &adjacency[i] {
+                    avg = avg + orig[ni];
+                }
+                avg = avg * (1.0 / adjacency[i].len() as f64);
+                let delta = avg - orig[i];
+                let tangential = delta - normals[i] * delta.dot(normals[i]);
+                out.verts[i] = orig[i] + tangential * (strength.clamp(0.0, 1.0) * w);
             }
         }
     }
@@ -1687,4 +1774,38 @@ pub fn deform_worley(
     }
     out.ensure_outward_winding();
     Ok(out)
+}
+
+#[cfg(test)]
+mod sculpt_parity_tests {
+    use super::*;
+    use crate::core::model::primitives::make_sphere;
+
+    fn moved_any(a: &PolyMesh, b: &PolyMesh) -> bool {
+        a.verts.iter().zip(b.verts.iter()).any(|(x, y)| (*x - *y).len() > 1e-6)
+    }
+
+    #[test]
+    fn snake_hook_thumb_pose_and_slide_relax_change_geometry() {
+        let base = make_sphere(1.0, 24, 12, 1);
+        let top = Vec3::new(0.0, 1.0, 0.0);
+
+        let hooked = deform_sculpt(&base, SculptMode::SnakeHook, top, 0.8, 0.4, Vec3::new(0.0, 1.0, 0.0), 0, 2).unwrap();
+        assert!(moved_any(&base, &hooked));
+        let hook_max_y = hooked.verts.iter().map(|v| v.y).fold(f64::NEG_INFINITY, f64::max);
+        assert!(hook_max_y > 1.05, "snake hook pulls top verts out: {hook_max_y}");
+
+        let thumbed = deform_sculpt(&base, SculptMode::Thumb, top, 0.8, 0.3, Vec3::X, 0, 3).unwrap();
+        assert!(moved_any(&base, &thumbed));
+
+        let posed = deform_sculpt(&base, SculptMode::Pose, top, 1.2, 0.8, Vec3::ZERO, 0, 4).unwrap();
+        assert!(moved_any(&base, &posed));
+
+        let relaxed = deform_sculpt(&base, SculptMode::SlideRelax, top, 1.2, 0.7, Vec3::ZERO, 0, 5).unwrap();
+        assert!(moved_any(&base, &relaxed));
+        // SlideRelax is tangential: vertex radii stay close to the unit sphere.
+        for (a, b) in relaxed.verts.iter().zip(base.verts.iter()) {
+            assert!((a.len() - b.len()).abs() < 0.25, "radial drift {} -> {}", b.len(), a.len());
+        }
+    }
 }
