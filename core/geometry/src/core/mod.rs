@@ -25,7 +25,7 @@ pub mod render;
 pub mod shaping;
 pub mod surface;
 
-pub use csg::{analytic, boolean, sdf};
+pub use csg::{analytic, boolean, metaball, sdf};
 pub use foundation::{math, units};
 pub use io::{export, export_opts, import, step_brep};
 pub use model::{
