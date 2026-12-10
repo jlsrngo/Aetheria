@@ -6,6 +6,7 @@ pub mod coordinator;
 pub mod driver_eval;
 pub mod interaction;
 pub mod interpolation;
+pub mod mocap_import;
 pub mod kernel;
 pub mod overlay;
 pub mod runtime;

@@ -51,6 +51,9 @@ pub use core::interpolation::{
 pub use core::timeline::driver_eval::{
     evaluate_driver, evaluate_driver_expression, DriverKind, DriverSpec, DriverVariable,
 };
+pub use core::timeline::mocap_import::{
+    bvh_frame_positions, bvh_joint_names, bvh_to_scalar_tracks, parse_bvh, BvhClip, BvhJoint,
+};
 pub use core::jolt_physics::{
     BodyCreationSettings, BroadPhaseLayer, GroundState, JoltBody, JoltBodyId,
     JoltCharacterVirtual, JoltConstraint, JoltContactManifold, JoltPhysicsSystem, JoltRagdoll,
