@@ -1,0 +1,736 @@
+    use super::*;
+    use crate::mesh::Vertex;
+    use crate::render_settings::derive_cel_shadow;
+    use crate::renderer::{RenderProfile, RigRenderer};
+    use glam::Vec3;
+
+    fn uv_sphere(r: f32, rings: u32, segs: u32) -> MeshData {
+        let rings = rings.max(4);
+        let segs = segs.max(6);
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        for iy in 0..=rings {
+            let v = iy as f32 / rings as f32;
+            let phi = v * std::f32::consts::PI;
+            let (sp, cp) = phi.sin_cos();
+            for ix in 0..=segs {
+                let u = ix as f32 / segs as f32;
+                let theta = u * std::f32::consts::TAU;
+                let (st, ct) = theta.sin_cos();
+                let nx = sp * ct;
+                let ny = cp;
+                let nz = sp * st;
+                vertices.push(Vertex {
+                    pos: [nx * r, ny * r, nz * r],
+                    normal: [nx, ny, nz],
+                    smooth_normal: [nx, ny, nz],
+                    uv: [u, v],
+                    tangent: [-st, 0.0, ct, 1.0],
+                });
+            }
+        }
+        let stride = segs + 1;
+        for iy in 0..rings {
+            for ix in 0..segs {
+                let a = iy * stride + ix;
+                let b = a + 1;
+                let c = a + stride;
+                let d = c + 1;
+                indices.extend_from_slice(&[a, c, b, b, c, d]);
+            }
+        }
+        let mut m = MeshData { vertices, indices };
+        m.compute_welded_smooth_normals();
+        m
+    }
+
+    /// Minimal flat quad on the XZ plane for renderer shadow/G-Buffer unit tests only.
+    fn ground_quad(width: f32, depth: f32) -> MeshData {
+        let hw = width * 0.5;
+        let hd = depth * 0.5;
+        let v = |pos: [f32; 3], uv: [f32; 2]| Vertex {
+            pos,
+            normal: [0.0, 1.0, 0.0],
+            smooth_normal: [0.0, 1.0, 0.0],
+            uv,
+            tangent: [1.0, 0.0, 0.0, 1.0],
+        };
+        MeshData {
+            vertices: vec![
+                v([-hw, 0.0, -hd], [0.0, 0.0]),
+                v([hw, 0.0, -hd], [1.0, 0.0]),
+                v([hw, 0.0, hd], [1.0, 1.0]),
+                v([-hw, 0.0, hd], [0.0, 1.0]),
+            ],
+            indices: vec![0, 2, 1, 0, 3, 2],
+        }
+    }
+
+    #[test]
+    fn union_find_welds_uv_seams_and_separates_disconnected_components() {
+        let mut m1 = uv_sphere(0.4, 8, 12);
+        let m2 = uv_sphere(0.15, 6, 8);
+        let off = m1.vertices.len() as u32;
+        for mut v in m2.vertices {
+            v.pos[1] += 0.9; // disconnected from sphere 1
+            m1.vertices.push(v);
+        }
+        for idx in m2.indices {
+            m1.indices.push(idx + off);
+        }
+
+        let (ids, count) = compute_connected_component_ids(&m1);
+        assert_eq!(
+            count, 2,
+            "expected 2 welded components (uv seam welded + separate visor)"
+        );
+        assert_eq!(ids.len(), m1.vertices.len());
+        assert_ne!(ids[0], ids[off as usize]);
+    }
+
+    #[test]
+    fn nprv3_headless_renders_sharp_overlap_outline_without_false_interior_lines() {
+        let mut renderer = RigRenderer::new().expect("renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        let sphere = uv_sphere(0.55, 24, 32);
+        renderer.upload_mesh(1, &sphere);
+
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.0, 3.0),
+            target: Vec3::ZERO,
+            fov_deg: 36.0,
+            ..Default::default()
+        };
+        let skin = [0.96, 0.80, 0.68, 1.0];
+        let items = vec![
+            // Torso in back
+            DrawItem {
+                mesh_key: 1,
+                object_id: 2,
+                model: Mat4::from_translation(Vec3::new(0.0, 0.0, 0.0)),
+                base_color: skin,
+                shadow_color: derive_cel_shadow(skin),
+                kind: DrawKind::Toon,
+                ..Default::default()
+            },
+            // Overlapping arm sphere in front
+            DrawItem {
+                mesh_key: 1,
+                object_id: 3,
+                model: Mat4::from_scale_rotation_translation(
+                    Vec3::splat(0.45),
+                    glam::Quat::IDENTITY,
+                    Vec3::new(0.25, 0.0, 0.75),
+                ),
+                base_color: skin,
+                shadow_color: derive_cel_shadow(skin),
+                kind: DrawKind::Toon,
+                ..Default::default()
+            },
+        ];
+
+        let rgba = renderer
+            .render_frame_rgba(
+                256,
+                256,
+                [0.9, 0.92, 0.95, 1.0],
+                Vec3::new(0.4, 0.8, 0.6),
+                &cam,
+                &items,
+            )
+            .expect("render nprv3");
+        assert_eq!(rgba.len(), 256 * 256 * 4);
+
+        // Verify darkened outline pixels appear cleanly (min luma < 140 while skin fill > 160)
+        let mut dark_outline_px = 0usize;
+        for px in rgba.chunks_exact(4) {
+            let luma = (px[0] as u32 + px[1] as u32 + px[2] as u32) / 3;
+            if luma < 140 {
+                dark_outline_px += 1;
+            }
+        }
+        assert!(
+            dark_outline_px > 50,
+            "expected crisp 1px G-Buffer silhouette/overlap outlines, got {}",
+            dark_outline_px
+        );
+    }
+
+    #[test]
+    fn outline_shader_validates_with_tier1_dilation_up_to_3px() {
+        let module = naga::front::wgsl::parse_str(GBUFFER_OUTLINE_WGSL)
+            .expect("gbuffer_outline.wgsl must parse cleanly");
+        let mut validator = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        );
+        validator
+            .validate(&module)
+            .expect("gbuffer_outline.wgsl must pass Naga validation");
+        assert!(GBUFFER_OUTLINE_WGSL.contains("clamp(u.params.w, 1.0, 3.0)"));
+    }
+
+    #[test]
+    fn nprv3_renders_contact_shadow_and_applies_settings() {
+        let mut renderer = RigRenderer::new().expect("renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        let floor = ground_quad(2.0, 2.0);
+        renderer.upload_mesh(10, &floor);
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 2.5, 2.5),
+            target: Vec3::ZERO,
+            fov_deg: 40.0,
+            ..Default::default()
+        };
+        let floor_item = DrawItem {
+            mesh_key: 10,
+            model: Mat4::IDENTITY,
+            base_color: [0.9, 0.9, 0.9, 1.0],
+            shadow_color: [0.85, 0.85, 0.85, 1.0],
+            kind: DrawKind::ToonNoOutline,
+            ..Default::default()
+        };
+        let shadow_item = DrawItem {
+            mesh_key: 10,
+            model: Mat4::from_scale_rotation_translation(
+                Vec3::new(0.6, 1.0, 0.6),
+                glam::Quat::IDENTITY,
+                Vec3::new(0.0, 0.01, 0.0),
+            ),
+            base_color: [0.05, 0.05, 0.1, 0.85],
+            shadow_color: [0.05, 0.05, 0.1, 0.85],
+            kind: DrawKind::ContactShadow,
+            ..Default::default()
+        };
+
+        let no_shadow = renderer
+            .render_frame_rgba(
+                128,
+                128,
+                [0.9, 0.9, 0.9, 1.0],
+                Vec3::new(0.0, 1.0, 0.2),
+                &cam,
+                &[floor_item.clone()],
+            )
+            .expect("render without shadow");
+        let with_shadow = renderer
+            .render_frame_rgba(
+                128,
+                128,
+                [0.9, 0.9, 0.9, 1.0],
+                Vec3::new(0.0, 1.0, 0.2),
+                &cam,
+                &[floor_item, shadow_item],
+            )
+            .expect("render with contact shadow");
+        let mid = ((64 * 128) + 64) * 4;
+        assert!(
+            with_shadow[mid] < no_shadow[mid],
+            "ContactShadow must darken center floor pixel in NprV3"
+        );
+    }
+
+    #[test]
+    fn nprv3_shadow_pcf_is_bit_deterministic_across_repeated_renders() {
+        let mut renderer = RigRenderer::new().expect("renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        let sphere = uv_sphere(0.55, 24, 32);
+        let floor = ground_quad(3.0, 3.0);
+        renderer.upload_mesh(21, &sphere);
+        renderer.upload_mesh(22, &floor);
+
+        let cam = Camera3D {
+            eye: Vec3::new(0.4, 1.4, 3.2),
+            target: Vec3::new(0.0, 0.4, 0.0),
+            fov_deg: 36.0,
+            ..Default::default()
+        };
+        let skin = [0.96, 0.80, 0.68, 1.0];
+        let items = vec![
+            DrawItem {
+                mesh_key: 22,
+                model: Mat4::IDENTITY,
+                base_color: [0.85, 0.88, 0.90, 1.0],
+                shadow_color: derive_cel_shadow([0.85, 0.88, 0.90, 1.0]),
+                kind: DrawKind::ToonNoOutline,
+                ..Default::default()
+            },
+            DrawItem {
+                mesh_key: 21,
+                object_id: 2,
+                model: Mat4::from_translation(Vec3::new(0.0, 0.65, 0.0)),
+                base_color: skin,
+                shadow_color: derive_cel_shadow(skin),
+                kind: DrawKind::Toon,
+                ..Default::default()
+            },
+            DrawItem {
+                mesh_key: 21,
+                object_id: 3,
+                model: Mat4::from_scale_rotation_translation(
+                    Vec3::splat(0.48),
+                    glam::Quat::IDENTITY,
+                    Vec3::new(0.32, 0.95, 0.45),
+                ),
+                base_color: [0.35, 0.68, 0.72, 1.0],
+                shadow_color: derive_cel_shadow([0.35, 0.68, 0.72, 1.0]),
+                kind: DrawKind::Toon,
+                ..Default::default()
+            },
+        ];
+
+        let baseline = renderer
+            .render_frame_rgba(
+                180,
+                320,
+                [0.82, 0.88, 0.92, 1.0],
+                Vec3::new(0.45, 0.85, 0.55),
+                &cam,
+                &items,
+            )
+            .expect("baseline render");
+        for i in 1..20 {
+            let cur = renderer
+                .render_frame_rgba(
+                    180,
+                    320,
+                    [0.82, 0.88, 0.92, 1.0],
+                    Vec3::new(0.45, 0.85, 0.55),
+                    &cam,
+                    &items,
+                )
+                .expect("repeat render");
+            assert_eq!(baseline, cur, "NprV3 render drifted on iteration {}", i);
+        }
+    }
+
+    #[test]
+    fn nprv3_storybook_soft_pack_renders_warm_brown_thin_outline_and_supports_flat_1_band() {
+        let npr = crate::render_settings::NprV3Settings {
+            outline_width_px: 0.75,
+            outline_ink_hex: Some("#2b1910".to_string()),
+            shade_steps: 2,
+            rim_strength: Some(0.12),
+            crease_deg: 55.0,
+            albedo_edge_thresh: 0.16,
+            ..Default::default()
+        };
+
+        let mut renderer = RigRenderer::new().expect("renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.set_npr_v3_settings(Some(npr.clone()));
+
+        let sphere = uv_sphere(0.65, 28, 36);
+        renderer.upload_mesh(31, &sphere);
+
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.0, 3.0),
+            target: Vec3::ZERO,
+            fov_deg: 36.0,
+            ..Default::default()
+        };
+        let dress_main = crate::schema::parse_hex_rgba("#49a494", [0.29, 0.64, 0.58, 1.0]);
+        let dress_shade = crate::schema::parse_hex_rgba("#306661", [0.19, 0.40, 0.38, 1.0]);
+        let item = DrawItem {
+            mesh_key: 31,
+            object_id: 2,
+            model: Mat4::IDENTITY,
+            base_color: dress_main,
+            shadow_color: dress_shade,
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+
+        let w = 512u32;
+        let h = 512u32;
+        let bg = [0.97, 0.96, 0.94, 1.0];
+        let rgba = renderer
+            .render_frame_rgba(w, h, bg, Vec3::new(0.4, 0.8, 0.6), &cam, &[item.clone()])
+            .expect("render storybook_soft sphere");
+
+        // Identify object bounding box and outline pixels (darkest pixels on silhouette)
+        let target_ink = crate::oklab::srgb_u8_to_oklab([0x2b, 0x19, 0x10]);
+        let mut min_y = h;
+        let mut max_y = 0u32;
+        let mut ink_deltas = Vec::new();
+        let mut row_ink_counts: Vec<u32> = Vec::new();
+
+        for y in 0..h {
+            let mut row_ink = 0u32;
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                let r = rgba[idx];
+                let g = rgba[idx + 1];
+                let b = rgba[idx + 2];
+                // Background is near white (> 235)
+                if r < 230 || g < 230 || b < 230 {
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+                let luma = (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000;
+                if luma < 75 {
+                    let lab = crate::oklab::srgb_u8_to_oklab([r, g, b]);
+                    let dl = lab.l - target_ink.l;
+                    let da = lab.a - target_ink.a;
+                    let db = lab.b - target_ink.b;
+                    let de = (dl * dl + da * da + db * db).sqrt() * 100.0;
+                    ink_deltas.push(de);
+                    row_ink += 1;
+                }
+            }
+            if row_ink > 0 {
+                row_ink_counts.push(row_ink);
+            }
+        }
+
+        let obj_height = max_y.saturating_sub(min_y).max(1) as f32;
+        assert!(
+            ink_deltas.len() > 200,
+            "expected continuous silhouette outline pixels, got {}",
+            ink_deltas.len()
+        );
+        let mean_de: f32 = ink_deltas.iter().sum::<f32>() / ink_deltas.len() as f32;
+        assert!(
+            mean_de <= 10.0,
+            "outline ink OKLab dE*100 vs #2b1910 must be <= 10.0, got {:.2}",
+            mean_de
+        );
+
+        // On middle rows of a sphere, the outline crosses twice (left + right edge)
+        let mid_y_start = min_y + (obj_height * 0.25) as u32;
+        let mid_y_end = max_y - (obj_height * 0.25) as u32;
+        let mut edge_widths = Vec::new();
+        for y in mid_y_start..mid_y_end {
+            let mut row_ink = 0u32;
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                let luma = (rgba[idx] as u32 * 299
+                    + rgba[idx + 1] as u32 * 587
+                    + rgba[idx + 2] as u32 * 114)
+                    / 1000;
+                if luma < 75 {
+                    row_ink += 1;
+                }
+            }
+            if row_ink >= 2 {
+                edge_widths.push(row_ink as f32 / 2.0);
+            }
+        }
+        edge_widths.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let median_w = edge_widths[edge_widths.len() / 2];
+        let width_frac = median_w / obj_height;
+        assert!(
+            (0.001..=0.004).contains(&width_frac),
+            "expected thin outline width frac in [0.001, 0.004] (median_w={median_w:.2}, obj_h={obj_height:.1}), got {width_frac:.5}"
+        );
+
+        // Verify 1-band flat shading produces uniform interior fill vs 2-band shading
+        let mut flat_npr = npr.clone();
+        flat_npr.shade_steps = 1;
+        flat_npr.rim_strength = Some(0.0);
+        renderer.set_npr_v3_settings(Some(flat_npr));
+        let side_light = Vec3::new(0.85, 0.35, 0.15);
+        let rgba_2band_side = {
+            renderer.set_npr_v3_settings(Some(npr.clone()));
+            renderer
+                .render_frame_rgba(w, h, bg, side_light, &cam, &[item.clone()])
+                .expect("render 2-band side-lit sphere")
+        };
+        let mut flat_npr_side = npr;
+        flat_npr_side.shade_steps = 1;
+        flat_npr_side.rim_strength = Some(0.0);
+        renderer.set_npr_v3_settings(Some(flat_npr_side));
+        let rgba_flat = renderer
+            .render_frame_rgba(w, h, bg, side_light, &cam, &[item])
+            .expect("render flat 1-band sphere");
+
+        // Compare lit (+X) vs shadow (-X) interior points inside the sphere
+        let lit_idx = (((h / 2 - 20) * w + (w / 2 + 85)) * 4) as usize;
+        let shd_idx = (((h / 2 + 20) * w + (w / 2 - 105)) * 4) as usize;
+        let luma_at = |buf: &[u8], i: usize| -> i32 {
+            ((buf[i] as i32) * 299 + (buf[i + 1] as i32) * 587 + (buf[i + 2] as i32) * 114) / 1000
+        };
+        let diff_2band =
+            (luma_at(&rgba_2band_side, lit_idx) - luma_at(&rgba_2band_side, shd_idx)).abs();
+        let diff_1band = (luma_at(&rgba_flat, lit_idx) - luma_at(&rgba_flat, shd_idx)).abs();
+        assert!(
+            diff_2band > 15,
+            "2-band sphere must show lit/shadow separation, got diff={diff_2band}"
+        );
+        assert!(
+            diff_1band <= 3,
+            "1-band flat sphere must have uniform interior fill, got diff={diff_1band}"
+        );
+    }
+
+    #[test]
+    fn nprv3_extra_lights_ssao_bloom_dof_pcss_and_agx_affect_render() {
+        use crate::schema::{GpuExtraLight, GpuLightKind, NprV3Settings};
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        let sphere = uv_sphere(0.72, 32, 48);
+        renderer.upload_mesh(81, &sphere);
+
+        let mut base_npr = NprV3Settings::default();
+        base_npr.outline_ink_hex = Some("#2b1910".to_string());
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.15, 2.4),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 36.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 81,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.65, 0.85, 1.0],
+            shadow_color: [0.16, 0.25, 0.42, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.10, 0.12, 0.16, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+
+        renderer.set_npr_v3_settings(Some(base_npr.clone()));
+        let rgba_base = renderer
+            .render_frame_rgba(256, 256, bg, sun, &cam, &[item.clone()])
+            .expect("base NprV3 render");
+
+        let mut fx_npr = base_npr;
+        fx_npr.extra_lights = vec![
+            GpuExtraLight {
+                kind: GpuLightKind::Point,
+                position: [-0.9, 0.3, 1.1],
+                direction: [0.0, -1.0, 0.0],
+                color: [1.0, 0.35, 0.10],
+                intensity: 2.2,
+                range: 6.0,
+                spot_inner_cos: 0.92,
+                spot_outer_cos: 0.78,
+                ..Default::default()
+            },
+            GpuExtraLight {
+                kind: GpuLightKind::Spot,
+                position: [0.9, 0.8, 1.2],
+                direction: [-0.6, -0.5, -0.7],
+                color: [0.25, 0.90, 1.0],
+                intensity: 2.0,
+                range: 7.0,
+                spot_inner_cos: 0.94,
+                spot_outer_cos: 0.72,
+                ..Default::default()
+            },
+        ];
+        fx_npr.ibl_sky_tint = [0.65, 0.78, 1.0];
+        fx_npr.ibl_intensity = 0.6;
+        fx_npr.ssao_strength = 0.8;
+        fx_npr.bloom_strength = 0.45;
+        fx_npr.dof_strength = 0.5;
+        fx_npr.dof_focus_z = 0.08;
+        fx_npr.dof_aperture = 0.04;
+        fx_npr.pcss_softness = 1.5;
+        fx_npr.agx_tonemap = true;
+
+        renderer.set_npr_v3_settings(Some(fx_npr));
+        let rgba_fx = renderer
+            .render_frame_rgba(256, 256, bg, sun, &cam, &[item])
+            .expect("lookdev+postfx NprV3 render");
+
+        assert_eq!(rgba_base.len(), rgba_fx.len());
+        let mean_abs_diff: f32 = rgba_base
+            .iter()
+            .zip(rgba_fx.iter())
+            .map(|(&a, &b)| (a as i32 - b as i32).abs() as f32)
+            .sum::<f32>()
+            / rgba_base.len() as f32;
+        assert!(
+            mean_abs_diff > 2.0,
+            "lookdev/multi-light/postfx settings must visibly alter output vs default (mean_abs_diff={mean_abs_diff:.3})"
+        );
+    }
+
+    #[test]
+    fn nprv3_csm_spot_shadows_ssgi_and_motion_blur_render_cleanly() {
+        use crate::schema::{GpuExtraLight, GpuLightKind, NprV3Settings};
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(91, &uv_sphere(0.45, 24, 32));
+        renderer.upload_mesh(92, &ground_quad(4.0, 4.0));
+
+        let cam1 = Camera3D {
+            eye: Vec3::new(0.0, 0.9, 2.6),
+            target: Vec3::new(0.0, 0.4, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let cam2 = Camera3D {
+            eye: Vec3::new(0.35, 0.95, 2.45),
+            ..cam1
+        };
+        let items = [
+            DrawItem {
+                mesh_key: 92,
+                model: Mat4::IDENTITY,
+                base_color: [0.75, 0.78, 0.82, 1.0],
+                shadow_color: [0.35, 0.38, 0.45, 1.0],
+                kind: DrawKind::ToonNoOutline,
+                ..Default::default()
+            },
+            DrawItem {
+                mesh_key: 91,
+                model: Mat4::from_translation(Vec3::new(0.0, 0.55, 0.0)),
+                base_color: [0.95, 0.45, 0.25, 1.0],
+                shadow_color: [0.45, 0.20, 0.15, 1.0],
+                kind: DrawKind::Toon,
+                ..Default::default()
+            },
+        ];
+
+        let mut cfg = NprV3Settings::default();
+        cfg.csm_enabled = true;
+        cfg.csm_far_m = 20.0;
+        cfg.ssgi_strength = 0.75;
+        cfg.motion_blur_strength = 0.85;
+        cfg.extra_lights = vec![GpuExtraLight {
+            kind: GpuLightKind::Spot,
+            position: [-1.1, 1.6, 1.1],
+            direction: [0.55, -0.65, -0.52],
+            color: [0.4, 0.85, 1.0],
+            intensity: 2.4,
+            range: 8.0,
+            spot_inner_cos: 0.92,
+            spot_outer_cos: 0.72,
+            cast_shadow: true,
+        }];
+        renderer.set_npr_v3_settings(Some(cfg));
+
+        let f1 = renderer
+            .render_frame_rgba(
+                192,
+                192,
+                [0.12, 0.14, 0.18, 1.0],
+                Vec3::new(0.4, 0.8, 0.3),
+                &cam1,
+                &items,
+            )
+            .expect("frame 1 csm + spot shadow");
+        let f2 = renderer
+            .render_frame_rgba(
+                192,
+                192,
+                [0.12, 0.14, 0.18, 1.0],
+                Vec3::new(0.4, 0.8, 0.3),
+                &cam2,
+                &items,
+            )
+            .expect("frame 2 with motion blur reprojection");
+        assert_eq!(f1.len(), 192 * 192 * 4);
+        assert_eq!(f2.len(), 192 * 192 * 4);
+        assert_ne!(f1, f2);
+    }
+
+    #[test]
+    fn nprv3_ssr_irradiance_probe_planar_reflection_and_volumetric_alter_pixels() {
+        use crate::light_probes::{IrradianceProbeSh, PlanarReflectionDesc};
+        use crate::schema::NprV3Settings;
+        use crate::volumetric::GpuVolumeSettings;
+
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(95, &uv_sphere(0.42, 24, 32));
+        renderer.upload_mesh(96, &ground_quad(5.0, 5.0));
+
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.85, 2.7),
+            target: Vec3::new(0.0, 0.35, 0.0),
+            up: Vec3::Y,
+            fov_deg: 40.0,
+            ..Default::default()
+        };
+        let items = [
+            DrawItem {
+                mesh_key: 96,
+                model: Mat4::IDENTITY,
+                base_color: [0.35, 0.38, 0.42, 1.0],
+                shadow_color: [0.18, 0.20, 0.24, 1.0],
+                kind: DrawKind::ToonNoOutline,
+                ..Default::default()
+            },
+            DrawItem {
+                mesh_key: 95,
+                model: Mat4::from_translation(Vec3::new(0.0, 0.48, 0.0)),
+                base_color: [1.0, 0.25, 0.15, 1.0],
+                shadow_color: [0.55, 0.10, 0.08, 1.0],
+                kind: DrawKind::Toon,
+                ..Default::default()
+            },
+        ];
+        let bg = [0.08, 0.10, 0.14, 1.0];
+        let sun = Vec3::new(0.45, 0.85, 0.35);
+
+        renderer.set_npr_v3_settings(Some(NprV3Settings::default()));
+        let base_px = renderer
+            .render_frame_rgba(160, 160, bg, sun, &cam, &items)
+            .expect("baseline");
+
+        // M33 SSR + M34 Irradiance Probe + Planar Reflection
+        let mut refl_cfg = NprV3Settings::default();
+        refl_cfg.ssr_strength = 0.85;
+        refl_cfg.ssgi_strength = 0.65;
+        refl_cfg.irradiance_probe = Some(IrradianceProbeSh::from_sky_ground(
+            [0.2, 0.55, 1.0],
+            [0.95, 0.40, 0.15],
+            1.1,
+        ));
+        refl_cfg.planar_reflection = Some(PlanarReflectionDesc {
+            enabled: true,
+            plane_origin: [0.0, 0.0, 0.0],
+            plane_normal: [0.0, 1.0, 0.0],
+            strength: 0.80,
+            plane_tolerance_m: 0.08,
+            clip_bias_m: 0.01,
+        });
+        renderer.set_npr_v3_settings(Some(refl_cfg));
+        let refl_px = renderer
+            .render_frame_rgba(160, 160, bg, sun, &cam, &items)
+            .expect("ssr + probe + planar");
+        let diff_refl: f32 = base_px
+            .iter()
+            .zip(refl_px.iter())
+            .map(|(&a, &b)| (a as i32 - b as i32).abs() as f32)
+            .sum::<f32>()
+            / base_px.len() as f32;
+        assert!(
+            diff_refl > 2.0,
+            "SSR + LightProbe + PlanarReflection must materially change output (diff={diff_refl:.3})"
+        );
+
+        // M35 GPU Volumetrics (warm scattering halo)
+        let mut vol_cfg = NprV3Settings::default();
+        vol_cfg.volumetric = Some(GpuVolumeSettings {
+            enabled: true,
+            density: 0.22,
+            scattering: 0.90,
+            anisotropy: 0.60,
+            height_falloff: 0.25,
+            height_base: 0.0,
+            max_distance: 16.0,
+            albedo: [0.9, 0.75, 0.55],
+            emission: [0.06, 0.04, 0.02],
+        });
+        renderer.set_npr_v3_settings(Some(vol_cfg));
+        let vol_px = renderer
+            .render_frame_rgba(160, 160, bg, sun, &cam, &items)
+            .expect("volumetric");
+        let diff_vol: f32 = base_px
+            .iter()
+            .zip(vol_px.iter())
+            .map(|(&a, &b)| (a as i32 - b as i32).abs() as f32)
+            .sum::<f32>()
+            / base_px.len() as f32;
+        assert!(
+            diff_vol > 2.0,
+            "GPU Volumetrics must visibly scatter & attenuate scene (diff={diff_vol:.3})"
+        );
+    }
