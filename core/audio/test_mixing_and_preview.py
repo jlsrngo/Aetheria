@@ -11,6 +11,7 @@ THIS_DIR = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(THIS_DIR))
 
 from mixing_engine import MixTrack, db_to_linear, mix_tracks, peak_normalize  # noqa: E402
+from preview_engine import render_preview, waveform_peaks  # noqa: E402
 
 
 class TestMixingEngine(unittest.TestCase):
@@ -67,6 +68,33 @@ class TestMixingEngine(unittest.TestCase):
         self.assertAlmostEqual(max(abs(v) for v in normalized), 1.0)
         self.assertEqual(peak_normalize([]), [])
         self.assertRaises(ValueError, mix_tracks, [], 0)
+
+
+class TestPreviewEngine(unittest.TestCase):
+    def test_chunks_levels_and_waveform(self):
+        track = MixTrack(name="tone", samples=[0.5] * 10000, pan=-1.0)
+        preview = render_preview([track], sample_rate=48000, chunk_frames=4096, waveform_buckets=10)
+        self.assertEqual(preview.total_frames, 10000)
+        self.assertEqual(len(preview.chunks), 3)  # 4096 + 4096 + 1808
+        self.assertEqual(preview.chunks[0].start_frame, 0)
+        self.assertEqual(preview.chunks[2].start_frame, 8192)
+        self.assertEqual(len(preview.chunks[2].samples), 1808 * 2)
+        # Hard-left pan: left channel constant 0.5, right silent -> rms over interleaved.
+        self.assertAlmostEqual(preview.chunks[0].peak, 0.5)
+        self.assertAlmostEqual(preview.chunks[0].rms, 0.5 / math.sqrt(2.0), places=9)
+        self.assertEqual(len(preview.waveform_peaks), 10)
+        lo, hi = preview.waveform_peaks[0]
+        self.assertAlmostEqual(lo, 0.25)
+        self.assertAlmostEqual(hi, 0.25)
+
+    def test_empty_preview_and_waveform_edges(self):
+        preview = render_preview([], sample_rate=44100)
+        self.assertEqual(preview.total_frames, 0)
+        self.assertEqual(preview.chunks, [])
+        self.assertEqual(preview.waveform_peaks, [])
+        self.assertEqual(waveform_peaks([], 8), [])
+        self.assertRaises(ValueError, waveform_peaks, [0.0, 0.0], 0)
+        self.assertRaises(ValueError, render_preview, [], 44100, 0)
 
 
 if __name__ == "__main__":
