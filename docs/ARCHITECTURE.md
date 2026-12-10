@@ -43,7 +43,7 @@ Every new file must land in exactly one place from the ladder below — never at
 
 **Decision ladder (top to bottom — stop at the first rung that fits):**
 
-1. **Extend an existing module** in the owning crate (§3 routing table). Default choice.
+1. **New feature file in the existing concern group** — one feature (node kind, field family, operator, modifier, brush, or sculpt mode) per `snake_case.rs` file in the owning crate (§3 routing table); the central enum/registry and dispatch stay in the group `mod.rs` (or its graph module), while the feature's declaration, evaluation, and in-file tests live in the feature file. Default choice.
 2. **New module in an existing concern group** — new file under `src/core/<group>/` (module recipe below).
 3. **New concern group** — only when ≥3 related files or a distinct responsibility boundary justifies it (group recipe below).
 4. **Crate-level domain folder** (`geometry/modifiers/`, `rigging/{bind,solve,lint,shapekeys}/`) — only for a sibling subsystem with its own public surface at crate root.
@@ -51,7 +51,7 @@ Every new file must land in exactly one place from the ladder below — never at
 
 **Module recipe (3D domain kernels):**
 
-- One responsibility per file, `snake_case.rs`, inside its concern group — no `utils`/`helpers`/`common` dump files.
+- One feature per file, `snake_case.rs`, inside its concern group: each node kind, field family, operator, modifier, brush, or sculpt mode owns its file holding its declaration, evaluation, and in-file tests; the group `mod.rs` holds only the central enum/registry, dispatch, and re-exports — no `utils`/`helpers`/`common` dump files, and no multi-feature accumulator files. When a module file grows past roughly 1,500 lines or mixes responsibilities, split it feature-by-feature along existing seams (pure moves + re-exports, public paths unchanged) in the same change that would otherwise grow it further.
 - Declare `pub mod <name>;` in the group `mod.rs`. If the new file is a submodule of an existing module (`mod x;` → `x/*.rs`, e.g. `render/camera.rs`, `mesh/weld_tests.rs`), keep the Rust-2018 sibling layout.
 - **Path stability:** re-export the module at `core::<name>` in `src/core/mod.rs` (`pub use <group>::<name>;`) and re-export public types at the crate root in `lib.rs`. Regrouping files later must never break `crate::<module>::…` or external `motion::world`-style paths.
 - Algorithms/evaluators only in `core/`. **Never import `crate::lang` from `core/`** — the dependency is one-way (`lang` → `core`). Declarative grammar, GBNF embedding, parsing, and transactional evaluation belong in `src/lang/` (facade over `core` IR types; grammar files stay in `grammar/*.gbnf`).

@@ -47,7 +47,7 @@ Companion geometry-pipeline authorities:
 
 ### Adding a new module in `core/geometry`
 
-General rules live in [ARCHITECTURE.md](ARCHITECTURE.md) §3; below is the geometry-specific placement map. If no row fits, extend an existing module instead of inventing a new folder.
+General rules live in [ARCHITECTURE.md](ARCHITECTURE.md) §3; below is the geometry-specific placement map. If no row fits, extend an existing module instead of inventing a new folder. Geometry follows the feature-file convention of §3: one node kind, field family, operator, modifier, brush, or sculpt mode per `snake_case.rs` file in its concern folder (e.g. `nodes/<feature>.rs`, `modifiers/<modifier>.rs`, `core/model/ops/<operator>.rs`), with the central enum and dispatch kept in the folder `mod.rs` or graph module, the feature's evaluation and in-file tests in the feature file, and public paths preserved by re-export. Multi-feature accumulator files are split along existing seams instead of grown further.
 
 | New module kind | Exact folder | Declare / re-export |
 |---|---|---|
