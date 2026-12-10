@@ -106,6 +106,8 @@ pub fn rig_studio_tool_definition() -> Value {
         "backend": { "type": "string", "enum": ["wgpu", "jolteon_cpu"], "description": "For `unified_render_video`: 3D render backend (`wgpu` fast GPU default or `jolteon_cpu` offline OpenPBR)." },
         "cameraOrbitDeg": { "type": "number", "description": "For `unified_render_video`: starting camera orbit angle in degrees (default 0)." },
         "cameraEndOrbitDeg": { "type": "number", "description": "For `unified_render_video`: optional ending camera orbit angle in degrees for smooth turntable/camera motion." },
+        "lookdevFx": { "type": "object", "description": "Optional `NprV3Settings` JSON (`extraLights`, `iblIntensity`, `ssaoStrength`, `bloomStrength`, `dofStrength`, `pcssSoftness`, `agxTonemap`) for `unified_character` lookdev." },
+        "visemeTrack": { "type": "array", "description": "Optional phoneme lip-sync track `[[timeS, phoneme, intensity], ...]` (`A|E|I|O|U|M|F|rest`)." },
         "audioTracks": {
             "type": "array",
             "description": "For `unified_render_video`: optional workspace-relative audio/SFX/voice tracks (`[{ path, startS, volume }]`) muxed directly into the MP4.",
@@ -1310,6 +1312,17 @@ fn execute_unified_character_action(workspace_dir: &str, args: &Value) -> Value 
         Err(e) => return json!({ "ok": false, "error": e }),
     };
     let skin_quality = scene.evaluate_skin_quality().unwrap_or_default();
+
+    if let Some(lookdev_val) = args.get("lookdevFx") {
+        if let Ok(npr) = serde_json::from_value::<render_gpu::schema::NprV3Settings>(lookdev_val.clone()) {
+            scene.set_lookdev_settings(npr);
+        }
+    }
+    if let Some(vis_val) = args.get("visemeTrack") {
+        if let Ok(vis) = serde_json::from_value::<Vec<(f32, String, f32)>>(vis_val.clone()) {
+            scene.set_viseme_track(vis);
+        }
+    }
 
     let mut exported_path: Option<String> = None;
     if let Some(rel_out) = forma_str_arg(args, "outputPath") {

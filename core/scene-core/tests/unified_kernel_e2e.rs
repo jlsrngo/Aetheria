@@ -787,6 +787,7 @@ fn fase5_modifier_strokefx_shapekey_brush_sequencer_compositor_wiring() {
     sk.pose_drivers.push(PoseCorrectiveDriver {
         shape_key: "spine_puff".into(),
         bone_name: "spine".into(),
+        secondary_bone_name: None,
         start_angle_deg: 10.0,
         full_angle_deg: 60.0,
     });
@@ -898,6 +899,7 @@ fn fase5_modifier_strokefx_shapekey_brush_sequencer_compositor_wiring() {
                 camera_end: None,
                 transition_out: ShotTransition::CrossDissolve { duration_s: 0.2 },
                 scene_time_offset_s: 0.0,
+                ..Default::default()
             },
             ShotClip {
                 id: "close".into(),
@@ -910,6 +912,7 @@ fn fase5_modifier_strokefx_shapekey_brush_sequencer_compositor_wiring() {
                 camera_end: None,
                 transition_out: ShotTransition::Cut,
                 scene_time_offset_s: 0.1,
+                ..Default::default()
             },
         ],
     };
@@ -962,6 +965,65 @@ fn fase5_modifier_strokefx_shapekey_brush_sequencer_compositor_wiring() {
     assert_eq!(rms.len(), 4);
     assert!((rms[2].0 - 0.7).abs() < 1e-4);
     assert!((rms[2].1 - 0.85).abs() < 1e-4);
+}
+
+#[test]
+fn headless_lookdev_particles_visemes_and_material_tracks_execute_end_to_end() {
+    use render_gpu::camera::Camera3D;
+    use render_gpu::renderer::RigRenderer;
+    use render_gpu::schema::{GpuExtraLight, GpuLightKind, NprV3Settings};
+
+    let mut scene = scene_core::demo_fixtures::build_canonical_humanoid_fixture("lookdev_e2e")
+        .expect("canonical humanoid fixture");
+    scene.set_viseme_track(vec![(0.0, "rest".into(), 0.0), (0.5, "A".into(), 0.9)]);
+    scene.add_material_keyframe("torso", "metallic", 0.0, 0.1);
+    scene.add_material_keyframe("torso", "metallic", 1.0, 0.9);
+
+    let f0 = scene.evaluate_at(0.0).expect("eval 0");
+    let f1 = scene.evaluate_at(1.0).expect("eval 1");
+    assert!((f0.parts["torso"].metallic - 0.1).abs() < 1e-4);
+    assert!((f1.parts["torso"].metallic - 0.9).abs() < 1e-4);
+
+    let eid = motion::available_emitter_ids().into_iter().next().expect("emitter preset");
+    let spec = motion::load_emitter_preset(&eid).expect("emitter spec").clone();
+    scene.add_particle_emitter("fx_sparks", [0.0, 1.0, 0.2], spec, 1.0);
+
+    let mut fx = NprV3Settings::default();
+    fx.extra_lights = vec![GpuExtraLight {
+        kind: GpuLightKind::Point,
+        position: [-1.0, 1.2, 1.2],
+        direction: [0.0, -1.0, 0.0],
+        color: [1.0, 0.45, 0.15],
+        intensity: 1.8,
+        range: 6.0,
+        spot_inner_cos: 0.92,
+        spot_outer_cos: 0.78,
+    }];
+    fx.ssao_strength = 0.6;
+    fx.bloom_strength = 0.35;
+    fx.agx_tonemap = true;
+    scene.set_lookdev_settings(fx);
+
+    let mut renderer = RigRenderer::new().expect("wgpu renderer");
+    let cam = Camera3D {
+        eye: Vec3::new(0.0, 1.0, 2.8),
+        target: Vec3::new(0.0, 0.9, 0.0),
+        up: Vec3::Y,
+        fov_deg: 38.0,
+        ..Default::default()
+    };
+    let (_, rgba) = scene
+        .render_frame_rgba(
+            &mut renderer,
+            128,
+            128,
+            &cam,
+            0.35,
+            [0.08, 0.10, 0.14, 1.0],
+            Vec3::new(0.4, 0.8, 0.5).normalize(),
+        )
+        .expect("render with lookdev + particles");
+    assert_eq!(rgba.len(), 128 * 128 * 4);
 }
 
 

@@ -64,6 +64,66 @@ pub struct Particle3dSample {
     pub age_norm: f32,
 }
 
+/// GPU-ready column-major instance record linking `motion::particles` to `render-gpu` instancing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParticleRenderInstance {
+    pub transform: [[f32; 4]; 4],
+    pub color: [f32; 4],
+    pub sprite_kind: String,
+    pub age_norm: f32,
+}
+
+/// Lightweight bounding capsule for multi-character crowd separation in Y-up meters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CharacterCapsule {
+    pub entity_id: String,
+    pub center_xz: [f32; 2],
+    pub y_min: f32,
+    pub y_max: f32,
+    pub radius: f32,
+}
+
+/// Resolves pairwise horizontal overlaps between character bounding capsules with overlapping Y ranges.
+pub fn resolve_multi_character_capsule_separation(characters: &mut [CharacterCapsule]) {
+    let n = characters.len();
+    for _iter in 0..3 {
+        let mut any = false;
+        for i in 0..n {
+            for j in (i + 1)..n {
+                if characters[i].y_max <= characters[j].y_min
+                    || characters[j].y_max <= characters[i].y_min
+                {
+                    continue;
+                }
+                let min_dist = (characters[i].radius + characters[j].radius).max(0.01);
+                let dx = characters[j].center_xz[0] - characters[i].center_xz[0];
+                let dz = characters[j].center_xz[1] - characters[i].center_xz[1];
+                let d2 = dx * dx + dz * dz;
+                if d2 >= min_dist * min_dist {
+                    continue;
+                }
+                let (nx, nz, dist) = if d2 > 1e-8 {
+                    let d = d2.sqrt();
+                    (dx / d, dz / d, d)
+                } else {
+                    (1.0, 0.0, 0.0)
+                };
+                let push = (min_dist - dist) * 0.5;
+                characters[i].center_xz[0] -= nx * push;
+                characters[i].center_xz[1] -= nz * push;
+                characters[j].center_xz[0] += nx * push;
+                characters[j].center_xz[1] += nz * push;
+                any = true;
+            }
+        }
+        if !any {
+            break;
+        }
+    }
+}
+
 fn embedded_emitters() -> &'static BTreeMap<String, EmitterSpecV1> {
     static CACHE: OnceLock<BTreeMap<String, EmitterSpecV1>> = OnceLock::new();
     CACHE.get_or_init(|| {
@@ -324,4 +384,69 @@ pub fn evaluate_emitter_particles(
         });
     }
     Ok(out)
+}
+
+/// Converts evaluated emitter particles into GPU-ready column-major 4x4 transform instances.
+pub fn extract_particle_render_instances(
+    spec: &EmitterSpecV1,
+    origin: Vec3,
+    t_rel: f32,
+    duration_sec: f32,
+    intensity: f32,
+    seed_override: Option<u64>,
+) -> Result<Vec<ParticleRenderInstance>, String> {
+    let samples =
+        evaluate_emitter_particles(spec, origin, t_rel, duration_sec, intensity, seed_override)?;
+    Ok(samples
+        .into_iter()
+        .map(|s| {
+            let m = glam::Mat4::from_scale_rotation_translation(
+                Vec3::splat(s.size),
+                glam::Quat::IDENTITY,
+                s.world_pos,
+            );
+            ParticleRenderInstance {
+                transform: m.to_cols_array_2d(),
+                color: s.color,
+                sprite_kind: spec.sprite_kind.clone(),
+                age_norm: s.age_norm,
+            }
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn particle_render_instances_and_crowd_capsules_work() {
+        let id = available_emitter_ids().into_iter().next().expect("embedded emitter");
+        let spec = load_emitter_preset(&id).expect("spec");
+        let instances = extract_particle_render_instances(&spec, Vec3::ZERO, 0.25, 2.0, 1.0, Some(7))
+            .expect("instances");
+        assert!(!instances.is_empty());
+        assert!(instances.iter().all(|p| p.transform[3][3] == 1.0));
+
+        let mut actors = vec![
+            CharacterCapsule {
+                entity_id: "hero_a".into(),
+                center_xz: [0.0, 0.0],
+                y_min: 0.0,
+                y_max: 1.7,
+                radius: 0.35,
+            },
+            CharacterCapsule {
+                entity_id: "hero_b".into(),
+                center_xz: [0.1, 0.0],
+                y_min: 0.0,
+                y_max: 1.7,
+                radius: 0.35,
+            },
+        ];
+        resolve_multi_character_capsule_separation(&mut actors);
+        let dx = actors[1].center_xz[0] - actors[0].center_xz[0];
+        let dz = actors[1].center_xz[1] - actors[0].center_xz[1];
+        assert!((dx * dx + dz * dz).sqrt() >= 0.699);
+    }
 }

@@ -232,6 +232,12 @@ pub struct UnifiedScene {
     pub lipsync_rms_track: Vec<(f32, f32)>,
     /// Smile bias `[0..1]` mixed during RMS lip-sync evaluation.
     pub lipsync_smile_bias: f32,
+    /// Optional sorted `(time_s, phoneme, intensity)` viseme lip-sync track (`A|E|I|O|U|M|F|rest`).
+    pub viseme_track: Vec<(f32, String, f32)>,
+    /// Procedural 3D particle emitters (`(id, origin_yup, spec, intensity)`) evaluated via `motion-core`.
+    pub emitter_specs: Vec<(String, [f32; 3], motion::EmitterSpecV1, f32)>,
+    /// Animated material parameter keyframes `(entity_id, param_name, time_s, value)`.
+    pub material_keyframes: Vec<(String, String, f32, f32)>,
     /// Optional multi-shot camera & transition timeline (`scene_core::sequencer::ShotSequencer`).
     pub sequencer: Option<crate::sequencer::ShotSequencer>,
     /// Optional post-render lookdev pass chain (`scene_core::compositor::CompositorStack`).
@@ -357,6 +363,9 @@ impl UnifiedScene {
             modifier_stacks,
             lipsync_rms_track: Vec::new(),
             lipsync_smile_bias: 0.0,
+            viseme_track: Vec::new(),
+            emitter_specs: Vec::new(),
+            material_keyframes: Vec::new(),
             sequencer: None,
             compositor: None,
         };
@@ -440,6 +449,9 @@ impl UnifiedScene {
             modifier_stacks: BTreeMap::new(),
             lipsync_rms_track: Vec::new(),
             lipsync_smile_bias: 0.0,
+            viseme_track: Vec::new(),
+            emitter_specs: Vec::new(),
+            material_keyframes: Vec::new(),
             sequencer: None,
             compositor: None,
         })
@@ -1103,6 +1115,93 @@ impl UnifiedScene {
         let dt = (t1 - t0).max(1e-6);
         let u = ((t - t0) / dt).clamp(0.0, 1.0);
         Some((r0 + (r1 - r0) * u).clamp(0.0, 1.0))
+    }
+
+    /// Sets sorted phoneme viseme track entries `(time_s, phoneme, intensity)` driving `ShapeKeyBank`.
+    pub fn set_viseme_track(&mut self, mut track: Vec<(f32, String, f32)>) {
+        track.retain(|(t, _, w)| t.is_finite() && w.is_finite());
+        track.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self.viseme_track = track;
+        self.depsgraph.mark_pose_dirty();
+        self.datablocks.invalidate_frames();
+    }
+
+    /// Samples active `(phoneme, intensity)` at `time_s`, if a viseme track is configured.
+    pub fn sample_viseme_at(&self, time_s: f32) -> Option<(&str, f32)> {
+        if self.viseme_track.is_empty() {
+            return None;
+        }
+        let t = time_s.max(0.0);
+        let idx = self
+            .viseme_track
+            .partition_point(|(kt, _, _)| *kt <= t)
+            .saturating_sub(1);
+        let (_, ref ph, w) = self.viseme_track[idx];
+        Some((ph.as_str(), w.clamp(0.0, 1.0)))
+    }
+
+    /// Attaches a procedural `motion::EmitterSpecV1` particle system rendered natively into `NprV3`.
+    pub fn add_particle_emitter(
+        &mut self,
+        id: &str,
+        origin_yup: [f32; 3],
+        spec: motion::EmitterSpecV1,
+        intensity: f32,
+    ) {
+        self.emitter_specs.retain(|(eid, _, _, _)| eid != id);
+        self.emitter_specs
+            .push((id.to_string(), origin_yup, spec, intensity.max(0.0)));
+        self.datablocks.invalidate_frames();
+    }
+
+    /// Adds an animated material parameter keyframe (`metallic`, `roughness`, `emissive`, `base_r/g/b`).
+    pub fn add_material_keyframe(&mut self, entity_id: &str, param: &str, time_s: f32, value: f32) {
+        if !time_s.is_finite() || !value.is_finite() {
+            return;
+        }
+        self.material_keyframes.push((
+            entity_id.to_string(),
+            param.trim().to_ascii_lowercase(),
+            time_s.max(0.0),
+            value,
+        ));
+        self.material_keyframes.sort_by(|a, b| a.2.total_cmp(&b.2));
+        self.datablocks.invalidate_frames();
+    }
+
+    fn sample_material_param(&self, entity_id: &str, param: &str, time_s: f32) -> Option<f32> {
+        let mut keys: Vec<(f32, f32)> = self
+            .material_keyframes
+            .iter()
+            .filter(|(e, p, _, _)| e == entity_id && p == param)
+            .map(|(_, _, t, v)| (*t, *v))
+            .collect();
+        if keys.is_empty() {
+            return None;
+        }
+        keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let t = time_s.max(0.0);
+        if t <= keys[0].0 {
+            return Some(keys[0].1);
+        }
+        if t >= keys[keys.len() - 1].0 {
+            return Some(keys[keys.len() - 1].1);
+        }
+        let idx = keys
+            .partition_point(|&(kt, _)| kt <= t)
+            .saturating_sub(1)
+            .min(keys.len().saturating_sub(2));
+        let (t0, v0) = keys[idx];
+        let (t1, v1) = keys[idx + 1];
+        let u = ((t - t0) / (t1 - t0).max(1e-5)).clamp(0.0, 1.0);
+        Some(v0 + (v1 - v0) * u)
+    }
+
+    /// Applies `NprV3Settings` (multi-light Point/Spot, IBL, PCSS, SSAO, Bloom, DoF, AgX) and selects `RenderProfile::NprV3`.
+    pub fn set_lookdev_settings(&mut self, settings: NprV3Settings) {
+        self.render_profile = Some(RenderProfile::NprV3);
+        self.npr_v3_settings = Some(settings);
+        self.datablocks.invalidate_frames();
     }
 
     /// Applies an interactive viewport brush (`sculpt`, `weight_paint`, or `texture_paint`)
@@ -2384,9 +2483,14 @@ impl UnifiedScene {
                 .map(|(k, b)| (k.clone(), b.local_rot))
                 .collect();
             let rms_opt = self.sample_lipsync_rms(time_s.max(0.0));
+            let viseme_opt = self
+                .sample_viseme_at(time_s.max(0.0))
+                .map(|(p, w)| (p.to_string(), w));
             for bank in rig.shape_keys.values_mut() {
                 bank.evaluate_pose_drivers(&bone_rots);
-                if let Some(rms) = rms_opt {
+                if let Some((ref ph, w)) = viseme_opt {
+                    bank.apply_viseme_weights(ph, w, 0.0, 0.0);
+                } else if let Some(rms) = rms_opt {
                     bank.apply_lipsync_rms(rms, self.lipsync_smile_bias);
                 }
             }
@@ -2425,13 +2529,38 @@ impl UnifiedScene {
             });
             let eval_poly: &PolyMesh = morphed_poly_opt.as_ref().unwrap_or(poly.as_ref());
 
-            let (base_color, metallic, roughness, emissive) = eval_poly
+            let (mut base_color, mut metallic, mut roughness, mut emissive) = eval_poly
                 .faces
                 .first()
                 .and_then(|f| eval_poly.materials.get(f.mat_id as usize))
                 .or_else(|| eval_poly.materials.first())
                 .map(|m| (m.color, m.metallic, m.roughness, m.emissive))
                 .unwrap_or(([0.78, 0.78, 0.80, 1.0], 0.05, 0.55, [0.0; 3]));
+            if !self.material_keyframes.is_empty() {
+                if let Some(m) = self.sample_material_param(&ent.id, "metallic", time_s) {
+                    metallic = m.clamp(0.0, 1.0);
+                }
+                if let Some(r) = self.sample_material_param(&ent.id, "roughness", time_s) {
+                    roughness = r.clamp(0.04, 1.0);
+                }
+                if let Some(em) = self.sample_material_param(&ent.id, "emissive", time_s) {
+                    let s = em.max(0.0);
+                    emissive = [
+                        base_color[0] * s,
+                        base_color[1] * s,
+                        base_color[2] * s,
+                    ];
+                }
+                if let Some(r) = self.sample_material_param(&ent.id, "base_r", time_s) {
+                    base_color[0] = r.clamp(0.0, 1.0);
+                }
+                if let Some(g) = self.sample_material_param(&ent.id, "base_g", time_s) {
+                    base_color[1] = g.clamp(0.0, 1.0);
+                }
+                if let Some(b) = self.sample_material_param(&ent.id, "base_b", time_s) {
+                    base_color[2] = b.clamp(0.0, 1.0);
+                }
+            }
 
             let mesh_data = if let Some(sb) = self.active_cloths.get(&ent.id) {
                 let simulated = sb.to_forma_mesh(eval_poly);
@@ -2876,6 +3005,39 @@ impl UnifiedScene {
                 head_forward: head_fwd_yup,
                 ..DrawItem::default()
             });
+        }
+
+        if !self.emitter_specs.is_empty() {
+            const PARTICLE_MESH_KEY: u64 = 999_900;
+            let sphere_poly = geometry::core::primitives::make_sphere(1.0, 8, 6, 1);
+            let p_mesh = poly_mesh_to_mesh_data(&sphere_poly);
+            renderer.upload_mesh(PARTICLE_MESH_KEY, &p_mesh);
+            let dur = self.motion_duration_s.max(2.0);
+            for (_, origin, spec, intensity) in &self.emitter_specs {
+                if let Ok(instances) = motion::extract_particle_render_instances(
+                    spec,
+                    Vec3::from_array(*origin),
+                    time_s.max(0.0),
+                    dur,
+                    *intensity,
+                    None,
+                ) {
+                    for inst in instances {
+                        let c = inst.color;
+                        items.push(DrawItem {
+                            mesh_key: PARTICLE_MESH_KEY,
+                            model: Mat4::from_cols_array_2d(&inst.transform),
+                            base_color: c,
+                            shadow_color: c,
+                            outline_width: 0.0,
+                            rim_strength: 0.0,
+                            kind: DrawKind::ToonNoOutline,
+                            emissive_factor: [c[0] * 0.35, c[1] * 0.35, c[2] * 0.35],
+                            ..DrawItem::default()
+                        });
+                    }
+                }
+            }
         }
 
         if let Some(rp) = self.render_profile {

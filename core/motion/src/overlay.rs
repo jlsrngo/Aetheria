@@ -276,6 +276,117 @@ impl MotionPersonalitySpec {
     }
 }
 
+/// Non-linear Animation (NLA) sequence strip scheduling a sampled keyframe sequence with fade-in/out.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NlaMotionClip {
+    pub id: String,
+    pub start_s: f32,
+    pub duration_s: f32,
+    #[serde(default)]
+    pub blend_in_s: f32,
+    #[serde(default)]
+    pub blend_out_s: f32,
+    #[serde(default)]
+    pub priority: i32,
+    #[serde(default)]
+    pub stage: LayerStage,
+    #[serde(default)]
+    pub blend_mode: BlendMode,
+    /// Sorted `(local_time_s, MotionLayer)` keyframes.
+    pub keyframes: Vec<(f32, MotionLayer)>,
+}
+
+fn sample_nla_clip_at(clip: &NlaMotionClip, global_t: f32) -> Option<MotionLayer> {
+    let dur = clip.duration_s.max(1e-4);
+    let local_t = global_t - clip.start_s;
+    if local_t < 0.0 || local_t > dur || clip.keyframes.is_empty() {
+        return None;
+    }
+    let fade_in = if clip.blend_in_s > 1e-4 && local_t < clip.blend_in_s {
+        let u = (local_t / clip.blend_in_s).clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
+    } else {
+        1.0
+    };
+    let rem = dur - local_t;
+    let fade_out = if clip.blend_out_s > 1e-4 && rem < clip.blend_out_s {
+        let u = (rem / clip.blend_out_s).clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
+    } else {
+        1.0
+    };
+    let env_w = (fade_in * fade_out).clamp(0.0, 1.0);
+    if env_w <= 1e-5 {
+        return None;
+    }
+
+    let kfs = &clip.keyframes;
+    let (a, b, alpha) = if kfs.len() == 1 || local_t <= kfs[0].0 {
+        (&kfs[0].1, &kfs[0].1, 0.0)
+    } else if local_t >= kfs[kfs.len() - 1].0 {
+        let last = &kfs[kfs.len() - 1].1;
+        (last, last, 0.0)
+    } else {
+        let mut idx = 0usize;
+        while idx + 1 < kfs.len() && kfs[idx + 1].0 < local_t {
+            idx += 1;
+        }
+        let (t0, l0) = &kfs[idx];
+        let (t1, l1) = &kfs[(idx + 1).min(kfs.len() - 1)];
+        let span = (t1 - t0).max(1e-5);
+        (l0, l1, ((local_t - t0) / span).clamp(0.0, 1.0))
+    };
+
+    let mut out = a.clone();
+    out.id = clip.id.clone();
+    out.stage = clip.stage;
+    out.priority = clip.priority;
+    out.blend_mode = clip.blend_mode;
+    out.weight = (a.weight + (b.weight - a.weight) * alpha).clamp(0.0, 1.0) * env_w;
+
+    for (ch, &vb) in &b.channels {
+        let va = *a.channels.get(ch).unwrap_or(&0.0);
+        out.channels.insert(ch.clone(), va + (vb - va) * alpha);
+    }
+    for (bone, &qb) in &b.bone_rot_offsets {
+        let qa = *a.bone_rot_offsets.get(bone).unwrap_or(&Quat::IDENTITY);
+        out.bone_rot_offsets
+            .insert(bone.clone(), slerp_shortest_path(qa, qb, alpha));
+    }
+    out.root_motion = match (a.root_motion, b.root_motion) {
+        (Some(ra), Some(rb)) => Some(RootMotionState {
+            pos: ra.pos.lerp(rb.pos, alpha),
+            yaw_rad: lerp_angle_shortest(ra.yaw_rad, rb.yaw_rad, alpha),
+            velocity: ra.velocity.lerp(rb.velocity, alpha),
+        }),
+        (Some(ra), None) => Some(ra),
+        (None, Some(rb)) => Some(rb),
+        (None, None) => None,
+    };
+    Some(out)
+}
+
+/// Evaluates an NLA clip track with automatic blend-in/blend-out crossfades at `time_s`.
+pub fn evaluate_nla_timeline(clips: &[NlaMotionClip], time_s: f32) -> EvaluatedCharacterPose {
+    let active_layers: Vec<MotionLayer> = clips
+        .iter()
+        .filter_map(|c| sample_nla_clip_at(c, time_s))
+        .collect();
+    evaluate_character_layer_stack(&active_layers)
+}
+
+/// Separates accumulated root motion travel from body layers so animations can drive in-place
+/// skeletons while world navigation moves the character root transform independently.
+pub fn extract_root_motion(layers: &[MotionLayer]) -> (RootMotionState, Vec<MotionLayer>) {
+    let evaluated = evaluate_character_layer_stack(layers);
+    let mut in_place = layers.to_vec();
+    for layer in &mut in_place {
+        layer.root_motion = None;
+    }
+    (evaluated.root, in_place)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,5 +499,72 @@ mod tests {
             ..confident
         };
         assert!(bad_p.validate().unwrap_err().contains("[CHECK]"));
+    }
+
+    #[test]
+    fn nla_timeline_crossfades_and_extract_root_motion_separates_travel() {
+        let mut walk_kf0 = MotionLayer {
+            id: "w".into(),
+            stage: LayerStage::Locomotion,
+            weight: 1.0,
+            root_motion: Some(RootMotionState {
+                pos: Vec3::new(0.0, 0.0, 0.0),
+                yaw_rad: 0.0,
+                velocity: Vec3::new(0.0, 0.0, 1.0),
+            }),
+            ..Default::default()
+        };
+        walk_kf0.bone_rot_offsets.insert("thigh_l".into(), Quat::IDENTITY);
+        let mut walk_kf1 = walk_kf0.clone();
+        walk_kf1.root_motion.as_mut().unwrap().pos = Vec3::new(0.0, 0.0, 2.0);
+        walk_kf1
+            .bone_rot_offsets
+            .insert("thigh_l".into(), Quat::from_rotation_x(0.6));
+
+        let mut wave_kf = MotionLayer {
+            id: "wave".into(),
+            stage: LayerStage::Action,
+            weight: 1.0,
+            ..Default::default()
+        };
+        wave_kf
+            .bone_rot_offsets
+            .insert("upper_arm_r".into(), Quat::from_rotation_z(1.2));
+
+        let clips = vec![
+            NlaMotionClip {
+                id: "walk_strip".into(),
+                start_s: 0.0,
+                duration_s: 2.0,
+                blend_in_s: 0.0,
+                blend_out_s: 0.5,
+                priority: 0,
+                stage: LayerStage::Locomotion,
+                blend_mode: BlendMode::Override,
+                keyframes: vec![(0.0, walk_kf0.clone()), (2.0, walk_kf1.clone())],
+            },
+            NlaMotionClip {
+                id: "wave_strip".into(),
+                start_s: 1.5,
+                duration_s: 1.0,
+                blend_in_s: 0.5,
+                blend_out_s: 0.0,
+                priority: 1,
+                stage: LayerStage::Action,
+                blend_mode: BlendMode::Additive,
+                keyframes: vec![(0.0, wave_kf)],
+            },
+        ];
+
+        let mid = evaluate_nla_timeline(&clips, 1.75);
+        assert!(mid.root.pos.z > 1.5 && mid.root.pos.z < 1.9);
+        assert!(mid.active_layers.iter().any(|s| s == "walk_strip"));
+        assert!(mid.active_layers.iter().any(|s| s == "wave_strip"));
+
+        let (root, in_place) = extract_root_motion(&[walk_kf1]);
+        assert!((root.pos.z - 2.0).abs() < 1e-5);
+        assert!(in_place[0].root_motion.is_none());
+        let body_eval = evaluate_character_layer_stack(&in_place);
+        assert!((body_eval.root.pos.z).abs() < 1e-6);
     }
 }

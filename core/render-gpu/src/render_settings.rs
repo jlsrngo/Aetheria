@@ -2,6 +2,44 @@
 
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuLightKind {
+    Point,
+    Spot,
+}
+
+/// Dynamic Point or Spot light evaluated in the GPU multi-light cel/MToon pass (`NprV3`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuExtraLight {
+    pub kind: GpuLightKind,
+    pub position: [f32; 3],
+    #[serde(default = "default_spot_dir")]
+    pub direction: [f32; 3],
+    pub color: [f32; 3],
+    pub intensity: f32,
+    #[serde(default = "default_light_range")]
+    pub range: f32,
+    #[serde(default = "default_spot_inner_cos")]
+    pub spot_inner_cos: f32,
+    #[serde(default = "default_spot_outer_cos")]
+    pub spot_outer_cos: f32,
+}
+
+fn default_spot_dir() -> [f32; 3] {
+    [0.0, -1.0, 0.0]
+}
+fn default_light_range() -> f32 {
+    8.0
+}
+fn default_spot_inner_cos() -> f32 {
+    0.92
+}
+fn default_spot_outer_cos() -> f32 {
+    0.78
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NprV3Settings {
@@ -21,6 +59,33 @@ pub struct NprV3Settings {
     pub outline_darken: f32,
     #[serde(alias = "shadeSteps")]
     pub shade_steps: u32,
+    #[serde(alias = "extraLights", default)]
+    pub extra_lights: Vec<GpuExtraLight>,
+    #[serde(alias = "ssaoStrength", default)]
+    pub ssao_strength: f32,
+    #[serde(alias = "iblSkyTint", default)]
+    pub ibl_sky_tint: [f32; 3],
+    #[serde(alias = "iblIntensity", default)]
+    pub ibl_intensity: f32,
+    #[serde(alias = "bloomStrength", default)]
+    pub bloom_strength: f32,
+    #[serde(alias = "dofStrength", default)]
+    pub dof_strength: f32,
+    #[serde(alias = "dofFocusZ", default = "default_dof_focus_z")]
+    pub dof_focus_z: f32,
+    #[serde(alias = "dofAperture", default = "default_dof_aperture")]
+    pub dof_aperture: f32,
+    #[serde(alias = "pcssSoftness", default)]
+    pub pcss_softness: f32,
+    #[serde(alias = "agxTonemap", default)]
+    pub agx_tonemap: bool,
+}
+
+fn default_dof_focus_z() -> f32 {
+    0.35
+}
+fn default_dof_aperture() -> f32 {
+    0.025
 }
 
 impl Default for NprV3Settings {
@@ -34,6 +99,16 @@ impl Default for NprV3Settings {
             albedo_edge_thresh: 0.14,
             outline_darken: 0.50,
             shade_steps: 2,
+            extra_lights: Vec::new(),
+            ssao_strength: 0.0,
+            ibl_sky_tint: [0.0, 0.0, 0.0],
+            ibl_intensity: 0.0,
+            bloom_strength: 0.0,
+            dof_strength: 0.0,
+            dof_focus_z: default_dof_focus_z(),
+            dof_aperture: default_dof_aperture(),
+            pcss_softness: 0.0,
+            agx_tonemap: false,
         }
     }
 }
@@ -102,6 +177,16 @@ impl NprV3Settings {
         }
         if let Some(ref ink) = self.outline_ink_hex {
             parse_strict_hex_rgb(ink)?;
+        }
+        if !self.ssao_strength.is_finite()
+            || !self.ibl_intensity.is_finite()
+            || !self.bloom_strength.is_finite()
+            || !self.dof_strength.is_finite()
+            || !self.dof_focus_z.is_finite()
+            || !self.dof_aperture.is_finite()
+            || !self.pcss_softness.is_finite()
+        {
+            return Err("[CHECK] npr_v3_settings lighting/postfx contains non-finite value".into());
         }
         Ok(())
     }

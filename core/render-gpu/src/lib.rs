@@ -16,7 +16,8 @@ pub mod renderer;
 pub use camera::Camera3D;
 pub use mesh::{compute_uv_tangents, MeshData, Vertex};
 pub use render_settings::{
-    derive_cel_shadow, parse_hex_rgba, parse_strict_hex_rgb, NprV3Settings,
+    derive_cel_shadow, parse_hex_rgba, parse_strict_hex_rgb, GpuExtraLight, GpuLightKind,
+    NprV3Settings,
 };
 pub use render_settings as schema;
 pub use renderer::{DrawItem, DrawKind, RenderProfile, RigRenderer, TextureColorSpace};

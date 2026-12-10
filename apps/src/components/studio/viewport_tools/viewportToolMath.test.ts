@@ -37,4 +37,20 @@ describe("viewportToolMath", () => {
     expect(clampBrushRadius(-1)).toBe(0.01);
     expect(clampBrushStrength(5)).toBe(1.0);
   });
+
+  it("supports optional grid/angle snap and local/world orientation", () => {
+    const snappedT = buildGizmoEditPayload("s1", "prop", "translate", 0, 1, 2.0, {
+      gridSnap: true,
+      snapIncrement: 0.05,
+      orientation: "local",
+    });
+    expect(snappedT.translate).toEqual([0.1, 0, 0]);
+    expect(snappedT.orientation).toBe("local");
+
+    const snappedR = buildGizmoEditPayload("s1", "prop", "rotate", 1, 1, 1.0, {
+      gridSnap: true,
+      snapIncrement: 15,
+    });
+    expect(snappedR.rotateDeg).toEqual([0, 15, 0]);
+  });
 });

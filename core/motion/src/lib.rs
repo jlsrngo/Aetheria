@@ -72,12 +72,15 @@ pub use motion_ir::{
     MotionOpKind, SolverConfigIr, MOTION_GRAMMAR_SPEC,
 };
 pub use overlay::{
-    evaluate_character_layer_stack, BlendMode, EvaluatedCharacterPose, LayerStage, MotionLayer,
-    MotionPersonalitySpec, RootMotionState,
+    evaluate_character_layer_stack, evaluate_nla_timeline, extract_root_motion, BlendMode,
+    EvaluatedCharacterPose, LayerStage, MotionLayer, MotionPersonalitySpec, NlaMotionClip,
+    RootMotionState,
 };
 pub use particles::{
-    available_emitter_ids, evaluate_emitter_particles, load_emitter_preset, validate_emitter_spec,
-    EmitterSourceShape, EmitterSpecV1, Particle3dSample, GRAVITY_Y, MAX_PARTICLES_3D,
+    available_emitter_ids, evaluate_emitter_particles, extract_particle_render_instances,
+    load_emitter_preset, resolve_multi_character_capsule_separation, validate_emitter_spec,
+    CharacterCapsule, EmitterSourceShape, EmitterSpecV1, Particle3dSample,
+    ParticleRenderInstance, GRAVITY_Y, MAX_PARTICLES_3D,
 };
 pub use physics::{ClothSim, ContactEvent};
 pub use registry::{

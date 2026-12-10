@@ -7,6 +7,17 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Auxiliary AOV channel identifier for selective compositor passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AovChannel {
+    Combined,
+    Depth,
+    Normal,
+    ObjectMask,
+    Specular,
+}
+
 /// Single post-render compositor pass executed on RGBA8 image buffers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -35,6 +46,28 @@ pub enum CompositorPass {
         #[serde(default = "default_vignette_softness")]
         softness: f32,
     },
+    DepthFog {
+        #[serde(default = "default_fog_color")]
+        color: [f32; 3],
+        #[serde(default = "default_fog_density")]
+        density: f32,
+        #[serde(default)]
+        start_depth: f32,
+    },
+    ObjectMaskGlow {
+        target_id: u8,
+        #[serde(default = "default_tint")]
+        tint: [f32; 3],
+        #[serde(default = "default_bloom_intensity")]
+        intensity: f32,
+    },
+}
+
+fn default_fog_color() -> [f32; 3] {
+    [0.82, 0.88, 0.96]
+}
+fn default_fog_density() -> f32 {
+    0.45
 }
 
 fn default_one() -> f32 {
@@ -98,6 +131,18 @@ impl CompositorStack {
 
     /// Executes all configured passes in-place over an `RGBA8` pixel buffer (`width * height * 4`).
     pub fn apply_rgba8(&self, width: u32, height: u32, rgba: &mut [u8]) -> Result<(), String> {
+        self.apply_rgba8_with_channels(width, height, rgba, None, None)
+    }
+
+    /// Executes all configured passes with optional auxiliary AOV channels (`depth` in `[0..1]`, `object_mask`).
+    pub fn apply_rgba8_with_channels(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &mut [u8],
+        depth_buf: Option<&[f32]>,
+        mask_buf: Option<&[u8]>,
+    ) -> Result<(), String> {
         if !self.enabled || self.passes.is_empty() {
             return Ok(());
         }
@@ -110,6 +155,16 @@ impl CompositorStack {
                 rgba.len(),
                 expected
             ));
+        }
+        if let Some(d) = depth_buf {
+            if d.len() != w * h {
+                return Err(format!("compositor: depth buffer len {} != {}", d.len(), w * h));
+            }
+        }
+        if let Some(m) = mask_buf {
+            if m.len() != w * h {
+                return Err(format!("compositor: mask buffer len {} != {}", m.len(), w * h));
+            }
         }
         if w == 0 || h == 0 {
             return Ok(());
@@ -132,9 +187,87 @@ impl CompositorStack {
                     intensity,
                     softness,
                 } => apply_vignette_pass(w, h, rgba, *intensity, *softness),
+                CompositorPass::DepthFog {
+                    color,
+                    density,
+                    start_depth,
+                } => apply_depth_fog_pass(w, h, rgba, depth_buf, *color, *density, *start_depth),
+                CompositorPass::ObjectMaskGlow {
+                    target_id,
+                    tint,
+                    intensity,
+                } => apply_object_mask_glow(w, h, rgba, mask_buf, *target_id, *tint, *intensity),
             }
         }
         Ok(())
+    }
+}
+
+fn apply_depth_fog_pass(
+    w: usize,
+    h: usize,
+    rgba: &mut [u8],
+    depth_buf: Option<&[f32]>,
+    color: [f32; 3],
+    density: f32,
+    start_depth: f32,
+) {
+    let dens = density.clamp(0.0, 2.0);
+    if dens <= 1e-4 {
+        return;
+    }
+    let start = start_depth.clamp(0.0, 0.99);
+    for i in 0..(w * h) {
+        let z = depth_buf
+            .map(|d| d[i].clamp(0.0, 1.0))
+            .unwrap_or_else(|| {
+                let y = i / w;
+                1.0 - (y as f32 / (h.max(1) as f32))
+            });
+        let span = ((z - start) / (1.0 - start).max(1e-3)).clamp(0.0, 1.0);
+        let fog = (1.0 - (-span * dens * 2.0).exp()).clamp(0.0, 1.0);
+        let p = &mut rgba[i * 4..i * 4 + 4];
+        p[0] = ((p[0] as f32) * (1.0 - fog) + color[0].clamp(0.0, 1.0) * 255.0 * fog)
+            .clamp(0.0, 255.0)
+            .round() as u8;
+        p[1] = ((p[1] as f32) * (1.0 - fog) + color[1].clamp(0.0, 1.0) * 255.0 * fog)
+            .clamp(0.0, 255.0)
+            .round() as u8;
+        p[2] = ((p[2] as f32) * (1.0 - fog) + color[2].clamp(0.0, 1.0) * 255.0 * fog)
+            .clamp(0.0, 255.0)
+            .round() as u8;
+    }
+}
+
+fn apply_object_mask_glow(
+    w: usize,
+    h: usize,
+    rgba: &mut [u8],
+    mask_buf: Option<&[u8]>,
+    target_id: u8,
+    tint: [f32; 3],
+    intensity: f32,
+) {
+    let Some(mask) = mask_buf else {
+        return;
+    };
+    let gain = intensity.clamp(0.0, 2.0);
+    if gain <= 1e-4 {
+        return;
+    }
+    for i in 0..(w * h) {
+        if mask[i] == target_id {
+            let p = &mut rgba[i * 4..i * 4 + 4];
+            p[0] = ((p[0] as f32) + tint[0].clamp(0.0, 1.0) * 255.0 * gain * 0.35)
+                .clamp(0.0, 255.0)
+                .round() as u8;
+            p[1] = ((p[1] as f32) + tint[1].clamp(0.0, 1.0) * 255.0 * gain * 0.35)
+                .clamp(0.0, 255.0)
+                .round() as u8;
+            p[2] = ((p[2] as f32) + tint[2].clamp(0.0, 1.0) * 255.0 * gain * 0.35)
+                .clamp(0.0, 255.0)
+                .round() as u8;
+        }
     }
 }
 
@@ -301,5 +434,33 @@ mod tests {
             buf[neighbor] > 0,
             "bloom pass should glow onto adjacent pixels"
         );
+    }
+
+    #[test]
+    fn compositor_depth_fog_and_mask_glow_channels_work() {
+        let mut rgba = vec![40u8, 40, 40, 255, 40, 40, 40, 255];
+        let depth = [0.05f32, 0.95f32];
+        let mask = [0u8, 3u8];
+        let stack = CompositorStack {
+            enabled: true,
+            passes: vec![
+                CompositorPass::DepthFog {
+                    color: [1.0, 1.0, 1.0],
+                    density: 1.0,
+                    start_depth: 0.1,
+                },
+                CompositorPass::ObjectMaskGlow {
+                    target_id: 3,
+                    tint: [1.0, 0.5, 0.0],
+                    intensity: 0.8,
+                },
+            ],
+        };
+        stack
+            .apply_rgba8_with_channels(2, 1, &mut rgba, Some(&depth), Some(&mask))
+            .expect("aov compositor");
+        assert_eq!(rgba[0], 40);
+        assert!(rgba[4] > rgba[0] && rgba[4] > rgba[6]);
+        let _ = AovChannel::Depth;
     }
 }

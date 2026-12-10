@@ -5,6 +5,17 @@
 //   @location(2) albedo:    Rgba8Unorm  (pre-lighting flat sRGB albedo + alpha)
 //   @location(3) object_id: R32Uint     (component/draw ID for Tier 3 boundary outlines)
 
+struct GbLightUniform {
+    // xyz = position, w = kind (0 = disabled, 1 = point, 2 = spot)
+    pos_kind: vec4<f32>,
+    // xyz = direction, w = range
+    dir_range: vec4<f32>,
+    // rgb = linear color, w = intensity
+    color_intensity: vec4<f32>,
+    // x = spot_inner_cos, y = spot_outer_cos, z,w = unused
+    spot_params: vec4<f32>,
+};
+
 struct GbFrameUniform {
     view_proj: mat4x4<f32>,
     view: mat4x4<f32>,
@@ -14,6 +25,11 @@ struct GbFrameUniform {
     light_view_proj: mat4x4<f32>,
     // x = scene_radius, y = tan_half_fov, z = ssaa_h, w = outline_darken
     scene_params: vec4<f32>,
+    // x = extra_light_count, y = pcss_softness, z,w = unused
+    light_meta: vec4<f32>,
+    // rgb = ibl_sky_tint, w = ibl_intensity
+    ibl_params: vec4<f32>,
+    extra_lights: array<GbLightUniform, 8>,
 };
 
 struct GbObjectUniform {
@@ -188,10 +204,16 @@ fn sample_shadow_pcf(world_pos: vec3<f32>, n: vec3<f32>, l: vec3<f32>) -> f32 {
     let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
     let depth = ndc.z;
     let texel = 1.0 / 2048.0;
+    let pcss = clamp(frame.light_meta.y, 0.0, 4.0);
+    let radius = 1.35 + pcss * 3.5;
+    let angle = select(0.0, hash31(floor(world_pos * 120.0)) * 6.2831853, pcss > 0.001);
+    let ca = cos(angle);
+    let sa = sin(angle);
     var acc = 0.0;
     for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
         for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
-            let off = vec2<f32>(f32(dx), f32(dy)) * texel * 1.35;
+            let base_off = vec2<f32>(f32(dx), f32(dy)) * texel * radius;
+            let off = vec2<f32>(base_off.x * ca - base_off.y * sa, base_off.x * sa + base_off.y * ca);
             acc = acc + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + off, depth - 0.0012);
         }
     }
@@ -199,6 +221,52 @@ fn sample_shadow_pcf(world_pos: vec3<f32>, n: vec3<f32>, l: vec3<f32>) -> f32 {
         return 1.0;
     }
     return acc / 9.0;
+}
+
+fn eval_extra_lights_and_ibl(
+    world_pos: vec3<f32>,
+    n: vec3<f32>,
+    v: vec3<f32>,
+    albedo_lin: vec3<f32>,
+    eff_rough: f32,
+    is_flat_band: bool,
+) -> vec3<f32> {
+    var accum = vec3<f32>(0.0);
+    let count = min(u32(max(frame.light_meta.x, 0.0) + 0.5), 8u);
+    for (var i: u32 = 0u; i < count; i = i + 1u) {
+        let lgt = frame.extra_lights[i];
+        if (lgt.pos_kind.w < 0.5 || lgt.color_intensity.w <= 0.0) {
+            continue;
+        }
+        let to_l = lgt.pos_kind.xyz - world_pos;
+        let dist = length(to_l);
+        let range = max(lgt.dir_range.w, 0.05);
+        if (dist >= range) {
+            continue;
+        }
+        let ldir = to_l / max(dist, 1e-4);
+        let ratio = clamp(dist / range, 0.0, 1.0);
+        let win = pow(max(1.0 - ratio * ratio, 0.0), 2.0);
+        var att = (win / (1.0 + dist * dist * 0.25)) * lgt.color_intensity.w;
+        if (lgt.pos_kind.w > 1.5) {
+            let sdir = normalize(lgt.dir_range.xyz);
+            let cos_theta = dot(-ldir, sdir);
+            att = att * smoothstep(lgt.spot_params.y, max(lgt.spot_params.x, lgt.spot_params.y + 1e-3), cos_theta);
+        }
+        let ndotl_l = dot(n, ldir);
+        let diff = select(smoothstep(0.02, 0.28, ndotl_l), 1.0, is_flat_band);
+        let h_l = normalize(ldir + v);
+        let spec_pow = mix(6.0, 48.0, 1.0 - clamp(eff_rough, 0.04, 1.0));
+        let spec = select(pow(max(dot(n, h_l), 0.0), spec_pow) * 0.25 * (1.0 - eff_rough), 0.0, is_flat_band);
+        accum = accum + (albedo_lin * diff + vec3<f32>(spec)) * lgt.color_intensity.rgb * att;
+    }
+    if (frame.ibl_params.w > 0.001) {
+        let hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+        let sky_col = srgb_to_linear_vec3(frame.ibl_params.rgb);
+        let ground_col = sky_col * 0.28;
+        accum = accum + mix(ground_col, sky_col, hemi) * albedo_lin * frame.ibl_params.w * 0.35;
+    }
+    return accum;
 }
 
 @fragment
@@ -375,6 +443,9 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
             col = clamp(col + vec3<f32>(1.0, 0.97, 0.92) * anime_sheen * 0.22 * p_str, vec3<f32>(0.0), vec3<f32>(1.0));
             col = apply_painterly_finish(col, in.world_pos, in.clip_pos.xy, ndotl, p_str);
         }
+        if (frame.light_meta.x > 0.5 || frame.ibl_params.w > 0.001) {
+            col = clamp(col + eval_extra_lights_and_ibl(in.world_pos, n, v, albedo_lin, eff_rough, is_flat_band), vec3<f32>(0.0), vec3<f32>(2.0));
+        }
         if (obj.emissive_factor.w > 0.5) {
             col = col + tex_emissive.rgb * obj.emissive_factor.rgb;
         } else {
@@ -450,6 +521,9 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
     let ndotv = max(dot(n, v), 0.0);
     let rim = pow(1.0 - ndotv, 3.0) * smoothstep(-0.1, 0.45, ndotl) * obj.params.y;
     col = clamp(col + vec3<f32>(0.98, 0.94, 0.86) * rim * 0.35, vec3<f32>(0.0), vec3<f32>(1.0));
+    if (frame.light_meta.x > 0.5 || frame.ibl_params.w > 0.001) {
+        col = clamp(col + eval_extra_lights_and_ibl(in.world_pos, n, v, b_col, eff_rough, is_flat_band), vec3<f32>(0.0), vec3<f32>(2.0));
+    }
     col = col + obj.emissive_factor.rgb;
     col = linear_to_srgb_vec3(anime_filmic_tonemap(col));
 

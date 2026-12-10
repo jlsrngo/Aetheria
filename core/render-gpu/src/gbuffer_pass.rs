@@ -20,6 +20,15 @@ pub const MEDOID_RESOLVE_WGSL: &str = include_str!("shaders/medoid_resolve.wgsl"
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct GbLightUniform {
+    pos_kind: [f32; 4],
+    dir_range: [f32; 4],
+    color_intensity: [f32; 4],
+    spot_params: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct GbFrameUniform {
     view_proj: [[f32; 4]; 4],
     view: [[f32; 4]; 4],
@@ -28,6 +37,9 @@ struct GbFrameUniform {
     fog_color: [f32; 4],
     light_view_proj: [[f32; 4]; 4],
     scene_params: [f32; 4],
+    light_meta: [f32; 4],
+    ibl_params: [f32; 4],
+    extra_lights: [GbLightUniform; 8],
 }
 
 #[repr(C)]
@@ -61,6 +73,8 @@ struct OutlineUniform {
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct ResolveUniform {
     dims: [f32; 4],
+    post_params: [f32; 4],
+    post_extra: [f32; 4],
 }
 
 struct DisjointSet {
@@ -171,6 +185,7 @@ struct GbufferTargets {
     outline_bg: wgpu::BindGroup,
     outline_ubuf: wgpu::Buffer,
     resolve_bg: wgpu::BindGroup,
+    resolve_ubuf: wgpu::Buffer,
     readback_buf: wgpu::Buffer,
     padded_bytes_per_row: u32,
 }
@@ -502,6 +517,16 @@ impl GbufferPipeline {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
 
@@ -517,7 +542,8 @@ impl GbufferPipeline {
         let contact_shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("nprv3-contact-shadow-shader"),
             source: wgpu::ShaderSource::Wgsl(r#"
-struct Frame { view_proj: mat4x4<f32>, view: mat4x4<f32>, camera_pos: vec4<f32>, light_dir: vec4<f32>, fog_color: vec4<f32>, light_view_proj: mat4x4<f32>, scene_params: vec4<f32> };
+struct GbLight { pos_kind: vec4<f32>, dir_range: vec4<f32>, color_intensity: vec4<f32>, spot_params: vec4<f32> };
+struct Frame { view_proj: mat4x4<f32>, view: mat4x4<f32>, camera_pos: vec4<f32>, light_dir: vec4<f32>, fog_color: vec4<f32>, light_view_proj: mat4x4<f32>, scene_params: vec4<f32>, light_meta: vec4<f32>, ibl_params: vec4<f32>, extra_lights: array<GbLight, 8> };
 struct Object { model: mat4x4<f32>, base_color: vec4<f32>, shadow_color: vec4<f32>, outline_color: vec4<f32>, params: vec4<f32>, rim_color: vec4<f32>, mtoon_params: vec4<f32>, uv_transform: vec4<f32>, material_flags: vec4<f32>, emissive_factor: vec4<f32>, extra_material: vec4<f32>, pbr_factors: vec4<f32>, id_info: vec4<u32> };
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(0) var<uniform> object: Object;
@@ -798,8 +824,10 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             label: Some("nprv3-resolve-ubuf"),
             contents: bytemuck::bytes_of(&ResolveUniform {
                 dims: [ssaa_w as f32, ssaa_h as f32, ssaa_scale as f32, 0.0],
+                post_params: [0.0; 4],
+                post_extra: [0.0; 4],
             }),
-            usage: wgpu::BufferUsages::UNIFORM,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let resolve_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("nprv3-resolve-bg"),
@@ -812,6 +840,10 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(&outlined_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&normal_view),
                 },
             ],
         });
@@ -842,6 +874,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             outline_bg,
             outline_ubuf,
             resolve_bg,
+            resolve_ubuf,
             readback_buf,
             padded_bytes_per_row,
         });
@@ -882,10 +915,59 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             camera,
         );
         queue.write_buffer(&t.outline_ubuf, 0, bytemuck::bytes_of(&outline_u));
+        let resolve_u = ResolveUniform {
+            dims: [
+                (t.out_w * t.ssaa_scale) as f32,
+                (t.out_h * t.ssaa_scale) as f32,
+                t.ssaa_scale as f32,
+                0.0,
+            ],
+            post_params: [
+                settings.ssao_strength.clamp(0.0, 2.0),
+                settings.bloom_strength.clamp(0.0, 2.0),
+                settings.dof_strength.clamp(0.0, 2.0),
+                settings.dof_focus_z.clamp(0.0, 1.0),
+            ],
+            post_extra: [
+                settings.dof_aperture.max(0.001),
+                if settings.agx_tonemap { 1.0 } else { 0.0 },
+                0.0,
+                0.0,
+            ],
+        };
+        queue.write_buffer(&t.resolve_ubuf, 0, bytemuck::bytes_of(&resolve_u));
         let aspect = width as f32 / height as f32;
         let view_mat = Mat4::look_at_rh(camera.eye, camera.target, camera.up);
         let tan_half_fov = (camera.fov_deg.to_radians() * 0.5).tan().max(0.05);
         let scene_rad = camera.eye.distance(camera.target).max(16.0);
+
+        let mut packed_lights = [GbLightUniform {
+            pos_kind: [0.0; 4],
+            dir_range: [0.0, -1.0, 0.0, 1.0],
+            color_intensity: [0.0; 4],
+            spot_params: [0.92, 0.78, 0.0, 0.0],
+        }; 8];
+        let light_count = settings.extra_lights.len().min(8);
+        for (dst, src) in packed_lights.iter_mut().zip(settings.extra_lights.iter().take(8)) {
+            let kind_f = match src.kind {
+                crate::schema::GpuLightKind::Point => 1.0,
+                crate::schema::GpuLightKind::Spot => 2.0,
+            };
+            dst.pos_kind = [src.position[0], src.position[1], src.position[2], kind_f];
+            dst.dir_range = [
+                src.direction[0],
+                src.direction[1],
+                src.direction[2],
+                src.range.max(0.05),
+            ];
+            dst.color_intensity = [
+                src.color[0].max(0.0),
+                src.color[1].max(0.0),
+                src.color[2].max(0.0),
+                src.intensity.max(0.0),
+            ];
+            dst.spot_params = [src.spot_inner_cos, src.spot_outer_cos, 0.0, 0.0];
+        }
 
         let gb_frame_u = GbFrameUniform {
             view_proj: camera.view_proj(aspect).to_cols_array_2d(),
@@ -900,6 +982,19 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 t.ssaa_h as f32,
                 settings_opt.map(|s| s.shade_steps as f32).unwrap_or(0.50),
             ],
+            light_meta: [
+                light_count as f32,
+                settings.pcss_softness.clamp(0.0, 4.0),
+                0.0,
+                0.0,
+            ],
+            ibl_params: [
+                settings.ibl_sky_tint[0].max(0.0),
+                settings.ibl_sky_tint[1].max(0.0),
+                settings.ibl_sky_tint[2].max(0.0),
+                settings.ibl_intensity.max(0.0),
+            ],
+            extra_lights: packed_lights,
         };
         let frame_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("nprv3-frame-ubuf"),
@@ -1903,6 +1998,90 @@ mod tests {
         assert!(
             diff_1band <= 3,
             "1-band flat sphere must have uniform interior fill, got diff={diff_1band}"
+        );
+    }
+
+    #[test]
+    fn nprv3_extra_lights_ssao_bloom_dof_pcss_and_agx_affect_render() {
+        use crate::schema::{GpuExtraLight, GpuLightKind, NprV3Settings};
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        let sphere = uv_sphere(0.72, 32, 48);
+        renderer.upload_mesh(81, &sphere);
+
+        let mut base_npr = NprV3Settings::default();
+        base_npr.outline_ink_hex = Some("#2b1910".to_string());
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.15, 2.4),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 36.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 81,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.65, 0.85, 1.0],
+            shadow_color: [0.16, 0.25, 0.42, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.10, 0.12, 0.16, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+
+        renderer.set_npr_v3_settings(Some(base_npr.clone()));
+        let rgba_base = renderer
+            .render_frame_rgba(256, 256, bg, sun, &cam, &[item.clone()])
+            .expect("base NprV3 render");
+
+        let mut fx_npr = base_npr;
+        fx_npr.extra_lights = vec![
+            GpuExtraLight {
+                kind: GpuLightKind::Point,
+                position: [-0.9, 0.3, 1.1],
+                direction: [0.0, -1.0, 0.0],
+                color: [1.0, 0.35, 0.10],
+                intensity: 2.2,
+                range: 6.0,
+                spot_inner_cos: 0.92,
+                spot_outer_cos: 0.78,
+            },
+            GpuExtraLight {
+                kind: GpuLightKind::Spot,
+                position: [0.9, 0.8, 1.2],
+                direction: [-0.6, -0.5, -0.7],
+                color: [0.25, 0.90, 1.0],
+                intensity: 2.0,
+                range: 7.0,
+                spot_inner_cos: 0.94,
+                spot_outer_cos: 0.72,
+            },
+        ];
+        fx_npr.ibl_sky_tint = [0.65, 0.78, 1.0];
+        fx_npr.ibl_intensity = 0.6;
+        fx_npr.ssao_strength = 0.8;
+        fx_npr.bloom_strength = 0.45;
+        fx_npr.dof_strength = 0.5;
+        fx_npr.dof_focus_z = 0.08;
+        fx_npr.dof_aperture = 0.04;
+        fx_npr.pcss_softness = 1.5;
+        fx_npr.agx_tonemap = true;
+
+        renderer.set_npr_v3_settings(Some(fx_npr));
+        let rgba_fx = renderer
+            .render_frame_rgba(256, 256, bg, sun, &cam, &[item])
+            .expect("lookdev+postfx NprV3 render");
+
+        assert_eq!(rgba_base.len(), rgba_fx.len());
+        let mean_abs_diff: f32 = rgba_base
+            .iter()
+            .zip(rgba_fx.iter())
+            .map(|(&a, &b)| (a as i32 - b as i32).abs() as f32)
+            .sum::<f32>()
+            / rgba_base.len() as f32;
+        assert!(
+            mean_abs_diff > 2.0,
+            "lookdev/multi-light/postfx settings must visibly alter output vs default (mean_abs_diff={mean_abs_diff:.3})"
         );
     }
 }

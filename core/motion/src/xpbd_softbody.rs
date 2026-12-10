@@ -17,7 +17,7 @@ use geometry::core::math::Vec3 as FVec3;
 use geometry::core::PolyMesh;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,6 +30,8 @@ pub struct XpbdSoftBodyConfig {
     pub ground_y: f32,
     pub friction: f32,
     pub lra_max_stretch_factor: f32,
+    #[serde(default)]
+    pub self_collision_thickness: f32,
 }
 
 impl Default for XpbdSoftBodyConfig {
@@ -43,6 +45,7 @@ impl Default for XpbdSoftBodyConfig {
             ground_y: 0.0,
             friction: 0.35,
             lra_max_stretch_factor: 1.08,
+            self_collision_thickness: 0.0,
         }
     }
 }
@@ -413,6 +416,11 @@ impl XpbdSoftBody {
                 self.positions[sb.vertex] = p.to_array();
             }
 
+            // 5b. Deterministic spatial-hash cloth self-collision pass
+            if self.config.self_collision_thickness > 1e-5 {
+                self.solve_self_collisions(self.config.self_collision_thickness, 0.25);
+            }
+
             // 6. Sphere + ground-plane collisions with tangential friction
             let fric = self.config.friction.clamp(0.0, 1.0);
             for i in 0..nv {
@@ -452,6 +460,87 @@ impl XpbdSoftBody {
                 let p = Vec3::from_array(self.positions[i]);
                 let prev = Vec3::from_array(self.prev_positions[i]);
                 self.velocities[i] = ((p - prev) * inv_h).to_array();
+            }
+        }
+    }
+
+    /// Deterministic O(n) spatial-hash vertex-vs-vertex self-collision pass excluding immediate edge neighbors.
+    pub fn solve_self_collisions(&mut self, thickness: f32, damping: f32) {
+        let nv = self.positions.len();
+        if nv < 2 || !thickness.is_finite() || thickness <= 1e-5 {
+            return;
+        }
+        let cell_size = thickness.max(1e-3);
+        let inv_cell = 1.0 / cell_size;
+        let min_dist2 = thickness * thickness;
+        let damp = damping.clamp(0.0, 0.95);
+
+        let mut adjacent: BTreeSet<(usize, usize)> = BTreeSet::new();
+        for e in &self.edges {
+            let a = e.v0.min(e.v1);
+            let b = e.v0.max(e.v1);
+            adjacent.insert((a, b));
+        }
+
+        let mut grid: BTreeMap<(i32, i32, i32), Vec<usize>> = BTreeMap::new();
+        for (i, p) in self.positions.iter().enumerate() {
+            let key = (
+                (p[0] * inv_cell).floor() as i32,
+                (p[1] * inv_cell).floor() as i32,
+                (p[2] * inv_cell).floor() as i32,
+            );
+            grid.entry(key).or_default().push(i);
+        }
+
+        for i in 0..nv {
+            let wi = self.inv_mass[i];
+            let p_i = Vec3::from_array(self.positions[i]);
+            let key = (
+                (p_i.x * inv_cell).floor() as i32,
+                (p_i.y * inv_cell).floor() as i32,
+                (p_i.z * inv_cell).floor() as i32,
+            );
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        let Some(bucket) = grid.get(&(key.0 + dx, key.1 + dy, key.2 + dz)) else {
+                            continue;
+                        };
+                        for &j in bucket {
+                            if j <= i {
+                                continue;
+                            }
+                            let wj = self.inv_mass[j];
+                            let w_sum = wi + wj;
+                            if w_sum <= 1e-8 || adjacent.contains(&(i, j)) {
+                                continue;
+                            }
+                            let pi = Vec3::from_array(self.positions[i]);
+                            let pj = Vec3::from_array(self.positions[j]);
+                            let delta = pi - pj;
+                            let d2 = delta.length_squared();
+                            if d2 >= min_dist2 || d2 <= 1e-12 {
+                                continue;
+                            }
+                            let dist = d2.sqrt();
+                            let n = delta / dist;
+                            let corr = thickness - dist;
+                            let si = wi / w_sum;
+                            let sj = wj / w_sum;
+                            self.positions[i] = (pi + n * (corr * si)).to_array();
+                            self.positions[j] = (pj - n * (corr * sj)).to_array();
+                            if damp > 0.0 {
+                                let vi = pi - Vec3::from_array(self.prev_positions[i]);
+                                let vj = pj - Vec3::from_array(self.prev_positions[j]);
+                                let v_avg = (vi + vj) * 0.5;
+                                let pi_new = Vec3::from_array(self.positions[i]);
+                                let pj_new = Vec3::from_array(self.positions[j]);
+                                self.prev_positions[i] = (pi_new - (vi + (v_avg - vi) * damp)).to_array();
+                                self.prev_positions[j] = (pj_new - (vj + (v_avg - vj) * damp)).to_array();
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -800,5 +889,32 @@ mod tests {
         // 3. Round-trip cleanly back to Forma PolyMesh
         let draped = sb1.to_forma_mesh(&sheet);
         assert_eq!(draped.verts.len(), sheet.verts.len());
+    }
+
+    #[test]
+    fn xpbd_cloth_self_collision_separates_overlapping_sheets() {
+        let rows_a = vec![
+            vec![FVec3::new(-0.1, 1.0, 0.0), FVec3::new(0.1, 1.0, 0.0)],
+            vec![FVec3::new(-0.1, 0.8, 0.0), FVec3::new(0.1, 0.8, 0.0)],
+        ];
+        let mut sheet = make_sheet(&rows_a, 0.01, false, 1).expect("sheet");
+        // Fold bottom row close to top vertices (< self_collision_thickness)
+        sheet.verts[2].z = 0.005;
+        sheet.verts[3].z = 0.005;
+        sheet.verts[2].y = 1.0;
+        sheet.verts[3].y = 1.0;
+
+        let mut cfg = XpbdSoftBodyConfig::default();
+        cfg.gravity = [0.0, 0.0, 0.0];
+        cfg.self_collision_thickness = 0.06;
+        let mut sb = XpbdSoftBody::from_forma_mesh(&sheet, &[0, 1], cfg);
+        // Remove edge between folded pair so it tests non-adjacent cloth folding
+        sb.edges.retain(|e| !((e.v0 == 0 && e.v1 == 2) || (e.v0 == 2 && e.v1 == 0) || (e.v0 == 1 && e.v1 == 3) || (e.v0 == 3 && e.v1 == 1)));
+        sb.step(1.0 / 60.0, &[]);
+        let d02 = (Vec3::from_array(sb.positions[0]) - Vec3::from_array(sb.positions[2])).length();
+        assert!(
+            d02 >= 0.055,
+            "self-collision must separate folded cloth vertices to ~thickness (got d={d02})"
+        );
     }
 }

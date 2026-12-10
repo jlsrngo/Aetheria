@@ -9,8 +9,9 @@ use crate::video_export::{AudioTrackSpec, UnifiedVideoRenderRequest, UnifiedVide
 use glam::Vec3;
 use render_gpu::camera::Camera3D;
 use render_gpu::renderer::{RenderProfile, RigRenderer};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 pub const MAX_ACTIVE_UNIFIED_SCENES: usize = 16;
@@ -222,5 +223,180 @@ pub fn render_registered_scene_video_on_disk(
     } else {
         with_cached_rig_renderer(|renderer| scene.render_video_mp4(Some(renderer), &vreq))
             .map_err(|e| (400, e))
+    }
+}
+
+/// Procedural surface-scatter instance generated from an arbitrary Forma `PolyMesh`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScatteredInstance {
+    pub transform: [[f32; 4]; 4],
+    pub normal_yup: [f32; 3],
+    pub scale: f32,
+    pub seed_hash: u64,
+}
+
+fn splitmix64_scatter(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e3779b97f4a7c15);
+    let mut z = x;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+    z ^ (z >> 31)
+}
+
+fn rand01_scatter(seed: u64, idx: usize, ch: u64) -> f32 {
+    let h = splitmix64_scatter(seed ^ ((idx as u64).wrapping_mul(0x517cc1b727220a95)) ^ ch);
+    ((h >> 40) as f32) / ((1u32 << 24) as f32)
+}
+
+/// Area-weighted deterministic procedural surface scatter over any Forma `PolyMesh`
+/// outputting Y-up Studio column-major 4x4 instance transforms.
+pub fn scatter_instances_on_mesh(
+    mesh: &geometry::core::PolyMesh,
+    count: usize,
+    min_scale: f32,
+    max_scale: f32,
+    normal_align: f32,
+    seed: u64,
+) -> Vec<ScatteredInstance> {
+    if count == 0 || mesh.faces.is_empty() || mesh.verts.is_empty() {
+        return Vec::new();
+    }
+    let mut tris: Vec<([Vec3; 3], Vec3, f32)> = Vec::new();
+    let mut total_area = 0.0f32;
+    let to_yup = |v: geometry::core::math::Vec3| -> Vec3 {
+        Vec3::from_array(crate::bridges::forma_bridge::z_up_to_y_up(v))
+    };
+    for face in &mesh.faces {
+        if face.verts.len() < 3 {
+            continue;
+        }
+        let v0 = to_yup(mesh.verts[face.verts[0]]);
+        for k in 1..(face.verts.len() - 1) {
+            let v1 = to_yup(mesh.verts[face.verts[k]]);
+            let v2 = to_yup(mesh.verts[face.verts[k + 1]]);
+            let cross = (v1 - v0).cross(v2 - v0);
+            let area = cross.length() * 0.5;
+            if area > 1e-8 && area.is_finite() {
+                let n = cross.normalize_or_zero();
+                total_area += area;
+                tris.push(([v0, v1, v2], n, total_area));
+            }
+        }
+    }
+    if tris.is_empty() || total_area <= 1e-8 {
+        return Vec::new();
+    }
+    let lo_s = min_scale.min(max_scale).max(0.01);
+    let hi_s = min_scale.max(max_scale).max(lo_s);
+    let align_w = normal_align.clamp(0.0, 1.0);
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let pick_a = rand01_scatter(seed, i, 1) * total_area;
+        let tri_idx = tris
+            .partition_point(|t| t.2 < pick_a)
+            .min(tris.len().saturating_sub(1));
+        let (pts, nrm, _) = tris[tri_idx];
+        let r1 = rand01_scatter(seed, i, 2).sqrt();
+        let r2 = rand01_scatter(seed, i, 3);
+        let w0 = 1.0 - r1;
+        let w1 = r1 * (1.0 - r2);
+        let w2 = r1 * r2;
+        let pos = pts[0] * w0 + pts[1] * w1 + pts[2] * w2;
+        let up_dir = Vec3::Y.lerp(nrm, align_w).normalize_or_zero();
+        let align_q = glam::Quat::from_rotation_arc(Vec3::Y, up_dir);
+        let yaw_q = glam::Quat::from_rotation_y(rand01_scatter(seed, i, 4) * std::f32::consts::TAU);
+        let scale = lo_s + (hi_s - lo_s) * rand01_scatter(seed, i, 5);
+        let mat = glam::Mat4::from_scale_rotation_translation(
+            Vec3::splat(scale),
+            (align_q * yaw_q).normalize(),
+            pos,
+        );
+        out.push(ScatteredInstance {
+            transform: mat.to_cols_array_2d(),
+            normal_yup: up_dir.to_array(),
+            scale,
+            seed_hash: splitmix64_scatter(seed ^ (i as u64)),
+        });
+    }
+    out
+}
+
+/// Workspace-isolated reusable `ConstructionIr` asset prefab entry.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrefabCatalogEntry {
+    pub id: String,
+    pub kind: String,
+    pub description: String,
+    pub construction_ir_json: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PrefabCatalog {
+    pub entries: BTreeMap<String, PrefabCatalogEntry>,
+}
+
+impl PrefabCatalog {
+    pub fn register(&mut self, entry: PrefabCatalogEntry) -> Result<(), String> {
+        let _: crate::construction::ConstructionIr =
+            serde_json::from_str(&entry.construction_ir_json)
+                .map_err(|e| format!("[CHECK] prefab '{}' invalid ConstructionIr: {e}", entry.id))?;
+        self.entries.insert(entry.id.clone(), entry);
+        Ok(())
+    }
+
+    pub fn spawn_ir(&self, id: &str) -> Result<crate::construction::ConstructionIr, String> {
+        let entry = self
+            .entries
+            .get(id)
+            .ok_or_else(|| format!("[CHECK] prefab '{id}' not found in catalog"))?;
+        serde_json::from_str(&entry.construction_ir_json)
+            .map_err(|e| format!("[CHECK] prefab '{id}' parse failed: {e}"))
+    }
+
+    /// Loads a `*.prefab.json` strictly within `ws_root` using canonical prefix containment.
+    pub fn load_from_workspace(
+        &mut self,
+        ws_root: &Path,
+        rel_path: &str,
+    ) -> Result<PrefabCatalogEntry, String> {
+        let clean = rel_path.trim();
+        if clean.is_empty() || Path::new(clean).is_absolute() {
+            return Err("[CHECK] prefab rel_path must be non-empty relative path".into());
+        }
+        let canon_root = std::fs::canonicalize(ws_root)
+            .map_err(|e| format!("[CHECK] invalid workspace root: {e}"))?;
+        let candidate = ws_root.join(clean);
+        let canon_file = std::fs::canonicalize(&candidate)
+            .map_err(|e| format!("[CHECK] prefab file not found: {e}"))?;
+        if !canon_file.starts_with(&canon_root) {
+            return Err("[CHECK] workspace isolation violation for prefab path".into());
+        }
+        let raw = std::fs::read_to_string(&canon_file)
+            .map_err(|e| format!("[CHECK] failed reading prefab: {e}"))?;
+        let entry: PrefabCatalogEntry = serde_json::from_str(&raw)
+            .map_err(|e| format!("[CHECK] invalid prefab json: {e}"))?;
+        self.register(entry.clone())?;
+        Ok(entry)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scatter_instances_on_mesh_and_prefab_catalog_isolation_work() {
+        let floor = geometry::core::primitives::make_box(4.0, 4.0, 0.2, 1);
+        let instances = scatter_instances_on_mesh(&floor, 12, 0.8, 1.4, 1.0, 42);
+        assert_eq!(instances.len(), 12);
+        assert!(instances.iter().all(|inst| inst.transform[3][3] == 1.0));
+
+        let mut cat = PrefabCatalog::default();
+        let err = cat
+            .load_from_workspace(Path::new("."), "../outside.prefab.json")
+            .unwrap_err();
+        assert!(err.contains("[CHECK]"));
     }
 }

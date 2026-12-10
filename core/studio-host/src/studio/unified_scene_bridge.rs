@@ -257,6 +257,15 @@ pub struct UnifiedEditRequest {
     /// Lip-sync RMS `(time_s, rms)` envelope samples driving facial `ShapeKeyBank`.
     pub lipsync_rms_track: Option<Vec<(f32, f32)>>,
     pub lipsync_smile_bias: Option<f32>,
+    /// Phoneme viseme timeline `(time_s, phoneme, intensity)` driving facial `ShapeKeyBank`.
+    #[serde(default)]
+    pub viseme_track: Option<Vec<(f32, String, f32)>>,
+    /// Dynamic GPU lookdev & postFX settings (`extraLights`, `ssaoStrength`, `bloomStrength`, `dofStrength`, `pcssSoftness`, `agxTonemap`).
+    #[serde(default)]
+    pub lookdev_fx: Option<render_gpu::schema::NprV3Settings>,
+    /// Convenience dynamic point/spot lights merged into active `NprV3Settings.extra_lights`.
+    #[serde(default)]
+    pub extra_lights: Option<Vec<render_gpu::schema::GpuExtraLight>>,
     /// Multi-shot sequencer timeline (`scene_core::sequencer::ShotSequencer`).
     pub sequencer: Option<scene_core::sequencer::ShotSequencer>,
     /// Post-render compositor pass chain (`scene_core::compositor::CompositorStack`).
@@ -1215,6 +1224,20 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
         if let Some(ref rms_track) = req.lipsync_rms_track {
             let bias = req.lipsync_smile_bias.unwrap_or(scene.lipsync_smile_bias);
             scene.set_lipsync_rms_track(rms_track.clone(), bias);
+        }
+        if let Some(ref visemes) = req.viseme_track {
+            scene.set_viseme_track(visemes.clone());
+        }
+        if let Some(ref fx) = req.lookdev_fx {
+            let mut merged = fx.clone();
+            if let Some(ref lights) = req.extra_lights {
+                merged.extra_lights = lights.clone();
+            }
+            scene.set_lookdev_settings(merged);
+        } else if let Some(ref lights) = req.extra_lights {
+            let mut cur = scene.npr_v3_settings.clone().unwrap_or_default();
+            cur.extra_lights = lights.clone();
+            scene.set_lookdev_settings(cur);
         }
         if let Some(ref seq_shots) = req.sequencer {
             scene.sequencer = Some(seq_shots.clone());
