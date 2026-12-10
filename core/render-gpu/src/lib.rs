@@ -15,10 +15,13 @@ pub mod pipeline;
 pub mod scene;
 
 pub use color::oklab;
-pub use pipeline::{csm_shadows, gbuffer_pass, render_settings, renderer};
+pub use pipeline::{
+    csm_shadows, gbuffer_pass, light_probes, render_settings, renderer, ssgi_ssr, volumetric,
+};
 pub use scene::{camera, mesh};
 
 pub use camera::Camera3D;
+pub use light_probes::{IrradianceProbeSh, PlanarReflectionDesc};
 pub use mesh::{compute_uv_tangents, MeshData, Vertex};
 pub use render_settings::{
     derive_cel_shadow, parse_hex_rgba, parse_strict_hex_rgb, GpuExtraLight, GpuLightKind,
@@ -26,6 +29,8 @@ pub use render_settings::{
 };
 pub use render_settings as schema;
 pub use renderer::{DrawItem, DrawKind, RenderProfile, RigRenderer, TextureColorSpace};
+pub use ssgi_ssr::SsgiSsrSettings;
+pub use volumetric::GpuVolumeSettings;
 
 /// Encodes an RGBA8 pixel buffer (`width * height * 4`) to PNG bytes.
 pub fn encode_rgba_png(width: u32, height: u32, rgba: Vec<u8>) -> Result<Vec<u8>, String> {

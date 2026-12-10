@@ -1,6 +1,10 @@
-//! GPU Pipeline — forward/G-buffer renderers, cascade shadow maps, and NPR render settings.
+//! GPU Pipeline — forward/G-buffer renderers, cascade shadow maps, light probes,
+//! screen-space GI/SSR, volumetrics, and NPR render settings.
 
 pub mod csm_shadows;
 pub mod gbuffer_pass;
+pub mod light_probes;
 pub mod render_settings;
 pub mod renderer;
+pub mod ssgi_ssr;
+pub mod volumetric;

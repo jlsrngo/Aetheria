@@ -31,6 +31,11 @@ struct GbFrameUniform {
     ibl_params: vec4<f32>,
     // x = csm_enabled (>0.5), y,z,w = cascade split distances (meters)
     csm_meta: vec4<f32>,
+    // xyz = reflection plane unit normal, w = -dot(plane_origin, plane_normal)
+    clip_plane: vec4<f32>,
+    // x = sh9_enabled (>0.5), y = sh9_intensity, z = clip_plane_enabled (>0.5), w = clip_bias
+    probe_meta: vec4<f32>,
+    probe_sh: array<vec4<f32>, 9>,
     extra_lights: array<GbLightUniform, 8>,
     csm_view_projs: array<mat4x4<f32>, 3>,
     extra_light_shadow_vps: array<mat4x4<f32>, 5>,
@@ -286,6 +291,28 @@ fn sample_extra_light_shadow(world_pos: vec3<f32>, n: vec3<f32>, slot_f: f32) ->
     return acc / 9.0;
 }
 
+fn eval_sh9_irradiance(n: vec3<f32>) -> vec3<f32> {
+    let x = n.x;
+    let y = n.y;
+    let z = n.z;
+    var basis = array<f32, 9>(
+        0.2820948 * 1.0,
+        (0.4886025 * y) * (2.0 / 3.0),
+        (0.4886025 * z) * (2.0 / 3.0),
+        (0.4886025 * x) * (2.0 / 3.0),
+        (1.0925484 * x * y) * 0.25,
+        (1.0925484 * y * z) * 0.25,
+        (0.3153916 * (3.0 * z * z - 1.0)) * 0.25,
+        (1.0925484 * x * z) * 0.25,
+        (0.5462742 * (x * x - y * y)) * 0.25,
+    );
+    var acc = vec3<f32>(0.0);
+    for (var k: u32 = 0u; k < 9u; k = k + 1u) {
+        acc = acc + frame.probe_sh[k].rgb * basis[k];
+    }
+    return max(acc, vec3<f32>(0.0)) * max(frame.probe_meta.y, 0.0);
+}
+
 fn eval_extra_lights_and_ibl(
     world_pos: vec3<f32>,
     n: vec3<f32>,
@@ -330,11 +357,16 @@ fn eval_extra_lights_and_ibl(
         let ground_col = sky_col * 0.28;
         accum = accum + mix(ground_col, sky_col, hemi) * albedo_lin * frame.ibl_params.w * 0.35;
     }
+    if (frame.probe_meta.x > 0.5) {
+        accum = accum + eval_sh9_irradiance(n) * albedo_lin;
+    }
     return accum;
 }
 
-@fragment
-fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
+fn shade_gbuffer_inner(in: VsOut, front_facing: bool) -> GBufferOut {
+    if (frame.probe_meta.z > 0.5 && (dot(in.world_pos, frame.clip_plane.xyz) + frame.clip_plane.w) < -frame.probe_meta.w) {
+        discard;
+    }
     var out: GBufferOut;
     let geom_n = normalize(in.world_normal);
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
@@ -507,7 +539,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
             col = clamp(col + vec3<f32>(1.0, 0.97, 0.92) * anime_sheen * 0.22 * p_str, vec3<f32>(0.0), vec3<f32>(1.0));
             col = apply_painterly_finish(col, in.world_pos, in.clip_pos.xy, ndotl, p_str);
         }
-        if (frame.light_meta.x > 0.5 || frame.ibl_params.w > 0.001) {
+        if (frame.light_meta.x > 0.5 || frame.ibl_params.w > 0.001 || frame.probe_meta.x > 0.5) {
             col = clamp(col + eval_extra_lights_and_ibl(in.world_pos, n, v, albedo_lin, eff_rough, is_flat_band), vec3<f32>(0.0), vec3<f32>(2.0));
         }
         if (obj.emissive_factor.w > 0.5) {
@@ -585,7 +617,7 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
     let ndotv = max(dot(n, v), 0.0);
     let rim = pow(1.0 - ndotv, 3.0) * smoothstep(-0.1, 0.45, ndotl) * obj.params.y;
     col = clamp(col + vec3<f32>(0.98, 0.94, 0.86) * rim * 0.35, vec3<f32>(0.0), vec3<f32>(1.0));
-    if (frame.light_meta.x > 0.5 || frame.ibl_params.w > 0.001) {
+    if (frame.light_meta.x > 0.5 || frame.ibl_params.w > 0.001 || frame.probe_meta.x > 0.5) {
         col = clamp(col + eval_extra_lights_and_ibl(in.world_pos, n, v, b_col, eff_rough, is_flat_band), vec3<f32>(0.0), vec3<f32>(2.0));
     }
     col = col + obj.emissive_factor.rgb;
@@ -602,4 +634,14 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
     out.normal_z = vec4<f32>(vn, norm_z);
     out.object_id = obj.id_info.x;
     return out;
+}
+
+@fragment
+fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
+    return shade_gbuffer_inner(in, front_facing);
+}
+
+@fragment
+fn fs_planar_refl(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    return shade_gbuffer_inner(in, front_facing).shaded;
 }

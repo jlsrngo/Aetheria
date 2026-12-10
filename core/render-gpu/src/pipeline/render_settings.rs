@@ -103,8 +103,16 @@ pub struct NprV3Settings {
     pub csm_far_m: f32,
     #[serde(alias = "ssgiStrength", default)]
     pub ssgi_strength: f32,
+    #[serde(alias = "ssrStrength", default)]
+    pub ssr_strength: f32,
     #[serde(alias = "motionBlurStrength", default)]
     pub motion_blur_strength: f32,
+    #[serde(alias = "irradianceProbe", default, skip_serializing_if = "Option::is_none")]
+    pub irradiance_probe: Option<crate::pipeline::light_probes::IrradianceProbeSh>,
+    #[serde(alias = "planarReflection", default, skip_serializing_if = "Option::is_none")]
+    pub planar_reflection: Option<crate::pipeline::light_probes::PlanarReflectionDesc>,
+    #[serde(alias = "volumetric", default, skip_serializing_if = "Option::is_none")]
+    pub volumetric: Option<crate::pipeline::volumetric::GpuVolumeSettings>,
 }
 
 fn default_csm_far_m() -> f32 {
@@ -142,7 +150,11 @@ impl Default for NprV3Settings {
             csm_enabled: false,
             csm_far_m: default_csm_far_m(),
             ssgi_strength: 0.0,
+            ssr_strength: 0.0,
             motion_blur_strength: 0.0,
+            irradiance_probe: None,
+            planar_reflection: None,
+            volumetric: None,
         }
     }
 }
@@ -219,8 +231,19 @@ impl NprV3Settings {
             || !self.dof_focus_z.is_finite()
             || !self.dof_aperture.is_finite()
             || !self.pcss_softness.is_finite()
+            || !self.ssr_strength.is_finite()
+            || self.ssr_strength < 0.0
         {
-            return Err("[CHECK] npr_v3_settings lighting/postfx contains non-finite value".into());
+            return Err("[CHECK] npr_v3_settings lighting/postfx contains invalid value".into());
+        }
+        if let Some(ref probe) = self.irradiance_probe {
+            probe.validate()?;
+        }
+        if let Some(ref pr) = self.planar_reflection {
+            pr.validate()?;
+        }
+        if let Some(ref vol) = self.volumetric {
+            vol.validate()?;
         }
         Ok(())
     }

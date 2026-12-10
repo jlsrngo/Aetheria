@@ -1,23 +1,47 @@
-// Pilar 2 Pass 3: Perceptual OKLab Medoid SSAA Downsample Resolve (`S x S -> 1`, `S = 2`).
-// Picks the actual crisp sample within each `2x2` SSAA block minimizing sum of OKLab distances,
-// preventing grey MSAA halo blur around 1px anime ink outlines.
+// Pilar 2 Pass 3: Perceptual OKLab Medoid SSAA Downsample Resolve (`S x S -> 1`, `S = 2`),
+// plus GPU Post-FX & Blender-parity EEVEE passes:
+// - M33: Multi-Horizon GTAO + Raymarched SSR + Horizon-Aware SSGI
+// - M34: Planar Reflection Mirror Compositing
+// - M35: Shadowed Height-Exponential Volumetric Scattering & Extinction
 
 struct ResolveUniform {
     // x = ssaa_w, y = ssaa_h, z = ssaa_scale (2), w = unused
     dims: vec4<f32>,
     // x = ssao_strength, y = bloom_strength, z = dof_strength, w = dof_focus_z
     post_params: vec4<f32>,
-    // x = dof_aperture, y = agx_flag (>0.5 enables AgX tonemap), z = ssgi_strength, w = motion_blur_strength
+    // x = dof_aperture, y = agx_flag (>0.5), z = ssgi_strength, w = motion_blur_strength
     post_extra: vec4<f32>,
-    // x = scene_rad, y = has_prev_vp (>0.5), z,w = unused
+    // x = scene_rad, y = has_prev_vp (>0.5), z = ssr_strength, w = planar_refl_strength
     fx_meta: vec4<f32>,
+    // xyz = planar normal, w = -dot(planar_origin, planar_normal)
+    planar_plane: vec4<f32>,
+    // x = plane_tol_m, y = vol_density, z = vol_scattering, w = vol_anisotropy
+    planar_opts: vec4<f32>,
+    // x = vol_height_falloff, y = vol_height_base, z = vol_max_dist, w = unused
+    vol_ext: vec4<f32>,
+    // rgb = vol_albedo, w = unused
+    vol_albedo: vec4<f32>,
+    // rgb = vol_emission, w = unused
+    vol_emission: vec4<f32>,
+    // xyz = sun light_dir (normalized toward light), w = unused
+    vol_sun_dir: vec4<f32>,
+    // xyz = camera world eye position
+    camera_pos: vec4<f32>,
+    // xyz = camera forward unit vector
+    cam_forward: vec4<f32>,
+    view_proj: mat4x4<f32>,
     inv_view_proj: mat4x4<f32>,
     prev_view_proj: mat4x4<f32>,
+    light_view_proj: mat4x4<f32>,
+    inv_view: mat4x4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: ResolveUniform;
 @group(0) @binding(1) var ssaa_tex: texture_2d<f32>;
 @group(0) @binding(2) var normal_z_tex: texture_2d<f32>;
+@group(0) @binding(3) var planar_refl_tex: texture_2d<f32>;
+@group(0) @binding(4) var shadow_map: texture_depth_2d;
+@group(0) @binding(5) var shadow_sampler: sampler_comparison;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -75,6 +99,17 @@ fn agx_tonemap(col: vec3<f32>) -> vec3<f32> {
     return clamp(outset * s, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+fn schlick_fresnel(cos_theta: f32, f0: f32) -> f32 {
+    return clamp(f0 + (1.0 - f0) * pow(1.0 - clamp(cos_theta, 0.0, 1.0), 5.0), 0.0, 1.0);
+}
+
+fn eval_hg_phase(cos_theta: f32, g_in: f32) -> f32 {
+    let g = clamp(g_in, -0.9, 0.9);
+    let g2 = g * g;
+    let denom = max(1.0 + g2 - 2.0 * g * cos_theta, 1e-4);
+    return (1.0 - g2) / (12.5663706 * denom * sqrt(denom));
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let s = i32(clamp(u.dims.z, 1.0, 2.0));
@@ -117,13 +152,30 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let agx_on = u.post_extra.y > 0.5;
     let ssgi_str = max(u.post_extra.z, 0.0);
     let mb_str = max(u.post_extra.w, 0.0);
-    if (ssao_str <= 1e-4 && bloom_str <= 1e-4 && dof_str <= 1e-4 && !agx_on && ssgi_str <= 1e-4 && mb_str <= 1e-4) {
+    let ssr_str = max(u.fx_meta.z, 0.0);
+    let planar_str = max(u.fx_meta.w, 0.0);
+    let vol_dens = max(u.planar_opts.y, 0.0);
+    if (ssao_str <= 1e-4 && bloom_str <= 1e-4 && dof_str <= 1e-4 && !agx_on && ssgi_str <= 1e-4 && mb_str <= 1e-4 && ssr_str <= 1e-4 && planar_str <= 1e-4 && vol_dens <= 1e-4) {
         return base_col;
     }
 
     var rgb = base_col.rgb;
     let center_nz = textureLoad(normal_z_tex, clamp(base_c, vec2<i32>(0, 0), max_c), 0);
     let center_z = center_nz.w;
+    let out_dims = max(u.dims.xy / f32(s), vec2<f32>(1.0));
+    let cur_uv = vec2<f32>(in.pos.xy) / out_dims;
+    let scene_rad = max(u.fx_meta.x, 0.1);
+
+    // Reconstruct exact world ray & world surface point from linear view depth (`norm_z * scene_rad`)
+    let far_h = u.inv_view_proj * vec4<f32>(cur_uv.x * 2.0 - 1.0, 1.0 - cur_uv.y * 2.0, 0.999, 1.0);
+    let far_p = far_h.xyz / max(abs(far_h.w), 1e-4);
+    let ray_dir = normalize(far_p - u.camera_pos.xyz);
+    let cam_fwd = normalize(u.cam_forward.xyz + vec3<f32>(0.0, 0.0, -1e-6));
+    let cos_fwd = max(dot(ray_dir, cam_fwd), 0.1);
+    let world_dist = select(u.vol_ext.z, (center_z * scene_rad) / cos_fwd, center_z < 0.995);
+    let world_p = u.camera_pos.xyz + ray_dir * world_dist;
+    let view_n = normalize(center_nz.xyz + vec3<f32>(1e-5));
+    let world_n = normalize((u.inv_view * vec4<f32>(view_n, 0.0)).xyz + vec3<f32>(1e-5));
 
     var dirs = array<vec2<i32>, 8>(
         vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1),
@@ -151,50 +203,104 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
     }
 
-    // 2. Screen-Space Ambient Occlusion (horizon depth cavities in view-space Z)
+    // 2. Multi-Horizon GTAO Ambient Occlusion (M33)
     if (ssao_str > 1e-4 && center_z < 0.995) {
         var occ = 0.0;
-        let step_px = 4 * s;
         for (var k = 0u; k < 8u; k = k + 1u) {
-            let sc = clamp(base_c + dirs[k] * step_px, vec2<i32>(0, 0), max_c);
-            let nz_q = textureLoad(normal_z_tex, sc, 0);
-            let dz = center_z - nz_q.w;
-            if (nz_q.w < 0.995 && dz > 0.002 && dz < 0.055) {
-                let n_align = max(dot(normalize(center_nz.xyz + vec3<f32>(1e-5)), normalize(nz_q.xyz + vec3<f32>(1e-5))), 0.0);
-                occ = occ + (1.0 - n_align * 0.65) * smoothstep(0.055, 0.002, dz);
+            var horizon_h = 0.0;
+            for (var ring = 1; ring <= 2; ring = ring + 1) {
+                let sc = clamp(base_c + dirs[k] * (ring * 4 * s), vec2<i32>(0, 0), max_c);
+                let nz_q = textureLoad(normal_z_tex, sc, 0);
+                let dz = center_z - nz_q.w;
+                if (nz_q.w < 0.995 && dz > 0.0015 && dz < 0.075) {
+                    let qn = normalize(nz_q.xyz + vec3<f32>(1e-5));
+                    let n_align = max(dot(view_n, qn), 0.0);
+                    let h_sample = (1.0 - n_align * 0.6) * smoothstep(0.075, 0.0015, dz);
+                    horizon_h = max(horizon_h, h_sample);
+                }
             }
+            occ = occ + horizon_h;
         }
-        let ao = clamp(1.0 - (occ / 8.0) * ssao_str * 1.4, 0.25, 1.0);
+        let ao = clamp(1.0 - (occ / 8.0) * ssao_str * 1.45, 0.22, 1.0);
         rgb = rgb * ao;
     }
 
-    // 2b. Single-bounce Screen-Space Global Illumination (SSGI) indirect color bleed
+    // 2b. Horizon-Aware 2-Ring SSGI Indirect Bounce (M33)
     if (ssgi_str > 1e-4 && center_z < 0.995) {
         var gi = vec3<f32>(0.0);
-        let cn = normalize(center_nz.xyz + vec3<f32>(1e-5));
-        let gi_step = 7 * s;
+        var w_gi = 0.0;
         for (var k = 0u; k < 8u; k = k + 1u) {
-            let sc = clamp(base_c + dirs[k] * gi_step, vec2<i32>(0, 0), max_c);
-            let nz_q = textureLoad(normal_z_tex, sc, 0);
-            if (nz_q.w < 0.995) {
-                let c_q = textureLoad(ssaa_tex, sc, 0).rgb;
-                let qn = normalize(nz_q.xyz + vec3<f32>(1e-5));
-                let w_depth = smoothstep(0.18, 0.0, abs(center_z - nz_q.w));
-                let w_face = 1.0 - max(dot(cn, qn), 0.0) * 0.55;
-                gi = gi + c_q * w_depth * w_face;
+            for (var ring = 1; ring <= 2; ring = ring + 1) {
+                let sc = clamp(base_c + dirs[k] * (ring * 6 * s), vec2<i32>(0, 0), max_c);
+                let nz_q = textureLoad(normal_z_tex, sc, 0);
+                if (nz_q.w < 0.995) {
+                    let c_q = textureLoad(ssaa_tex, sc, 0).rgb;
+                    let qn = normalize(nz_q.xyz + vec3<f32>(1e-5));
+                    let w_depth = smoothstep(0.22, 0.0, abs(center_z - nz_q.w));
+                    let w_face = 1.0 - max(dot(view_n, qn), 0.0) * 0.55;
+                    let w = w_depth * w_face / f32(ring);
+                    gi = gi + c_q * w;
+                    w_gi = w_gi + w;
+                }
             }
         }
-        rgb = clamp(rgb + (gi / 8.0) * ssgi_str * 0.45, vec3<f32>(0.0), vec3<f32>(1.5));
+        if (w_gi > 1e-5) {
+            rgb = clamp(rgb + (gi / 8.0) * ssgi_str * 0.48, vec3<f32>(0.0), vec3<f32>(1.5));
+        }
     }
 
-    // 2c. Reprojection Camera Motion Blur along per-pixel velocity vector
+    // 2c. Real World-Ray Screen-Space Reflections (SSR, M33)
+    if (ssr_str > 1e-4 && center_z < 0.995) {
+        let refl_dir = normalize(reflect(ray_dir, world_n));
+        let max_dist_m = 4.5;
+        let thickness = 0.28 / scene_rad;
+        var hit_col = vec3<f32>(0.0);
+        var hit_w = 0.0;
+        for (var step_i = 1; step_i <= 16; step_i = step_i + 1) {
+            let frac = f32(step_i) / 16.0;
+            let march_p = world_p + refl_dir * (frac * frac * max_dist_m + 0.04);
+            let clip_q = u.view_proj * vec4<f32>(march_p, 1.0);
+            if (clip_q.w <= 1e-4) {
+                break;
+            }
+            let ndc_q = clip_q.xy / clip_q.w;
+            let uv_q = vec2<f32>(ndc_q.x * 0.5 + 0.5, 0.5 - ndc_q.y * 0.5);
+            if (uv_q.x < 0.02 || uv_q.x > 0.98 || uv_q.y < 0.02 || uv_q.y > 0.98) {
+                break;
+            }
+            let sc_q = clamp(vec2<i32>(uv_q * u.dims.xy), vec2<i32>(0, 0), max_c);
+            let nz_q = textureLoad(normal_z_tex, sc_q, 0);
+            let ray_z = clamp(dot(march_p - u.camera_pos.xyz, cam_fwd) / scene_rad, 0.0, 1.0);
+            if (nz_q.w < 0.995 && ray_z >= nz_q.w && (ray_z - nz_q.w) < thickness) {
+                hit_col = textureLoad(ssaa_tex, sc_q, 0).rgb;
+                let edge_fade = smoothstep(0.0, 0.12, min(min(uv_q.x, 1.0 - uv_q.x), min(uv_q.y, 1.0 - uv_q.y)));
+                let fresnel = schlick_fresnel(max(dot(-ray_dir, world_n), 0.0), 0.08);
+                hit_w = clamp(fresnel * edge_fade * ssr_str, 0.0, 0.92);
+                break;
+            }
+        }
+        rgb = mix(rgb, hit_col, hit_w);
+    }
+
+    // 2d. Planar Mirror Reflection Composite (M34)
+    if (planar_str > 1e-4 && center_z < 0.995) {
+        let pn = normalize(u.planar_plane.xyz + vec3<f32>(0.0, 1e-6, 0.0));
+        let p_dist = abs(dot(world_p, pn) + u.planar_plane.w);
+        let n_align = dot(world_n, pn);
+        let tol = max(u.planar_opts.x, 0.01);
+        if (p_dist <= tol && n_align > 0.72) {
+            let p_dims = vec2<i32>(textureDimensions(planar_refl_tex, 0));
+            let pc = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0, 0), p_dims - vec2<i32>(1, 1));
+            let refl_px = textureLoad(planar_refl_tex, pc, 0);
+            let mask_plane = smoothstep(tol, 0.0, p_dist) * smoothstep(0.72, 0.92, n_align);
+            let fresnel = schlick_fresnel(max(dot(-ray_dir, pn), 0.0), 0.18);
+            let blend_w = clamp(mask_plane * fresnel * planar_str * refl_px.a, 0.0, 0.92);
+            rgb = mix(rgb, refl_px.rgb, blend_w);
+        }
+    }
+
+    // 2e. Reprojection Camera Motion Blur along per-pixel velocity vector
     if (mb_str > 1e-4 && u.fx_meta.y > 0.5 && center_z < 0.995) {
-        let out_dims = max(u.dims.xy / f32(s), vec2<f32>(1.0));
-        let cur_uv = vec2<f32>(in.pos.xy) / out_dims;
-        let ndc_z = clamp(center_z * 0.98 + 0.01, 0.01, 0.99);
-        let cur_ndc = vec4<f32>(cur_uv.x * 2.0 - 1.0, 1.0 - cur_uv.y * 2.0, ndc_z, 1.0);
-        let world_h = u.inv_view_proj * cur_ndc;
-        let world_p = world_h.xyz / max(abs(world_h.w), 1e-4);
         let prev_clip = u.prev_view_proj * vec4<f32>(world_p, 1.0);
         if (prev_clip.w > 1e-4) {
             let prev_ndc = prev_clip.xy / prev_clip.w;
@@ -224,6 +330,42 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             glow = glow + c * bright;
         }
         rgb = clamp(rgb + (glow / 8.0) * bloom_str, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+
+    // 3b. Shadowed Height-Exponential GPU Volumetrics (M35)
+    if (vol_dens > 1e-4) {
+        let max_march = min(world_dist, max(u.vol_ext.z, 0.5));
+        let steps = 16;
+        let dt = max_march / f32(steps);
+        let sun_dir = normalize(u.vol_sun_dir.xyz + vec3<f32>(0.0, 1e-5, 0.0));
+        let phase = eval_hg_phase(dot(-ray_dir, sun_dir), u.planar_opts.w);
+        var tr = 1.0;
+        var in_scatter = vec3<f32>(0.0);
+        let jitter = fract(sin(dot(in.pos.xy, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+        for (var st = 0; st < steps; st = st + 1) {
+            let t = (f32(st) + 0.25 + 0.5 * jitter) * dt;
+            let sp = u.camera_pos.xyz + ray_dir * t;
+            let dy = max(sp.y - u.vol_ext.y, 0.0);
+            let local_d = vol_dens * exp(-max(u.vol_ext.x, 0.0) * dy);
+            if (local_d > 1e-5) {
+                let lp = u.light_view_proj * vec4<f32>(sp, 1.0);
+                let l_ndc = lp.xyz / max(lp.w, 1e-4);
+                let l_uv = vec2<f32>(l_ndc.x * 0.5 + 0.5, 0.5 - l_ndc.y * 0.5);
+                var vis = 1.0;
+                if (l_uv.x > 0.01 && l_uv.x < 0.99 && l_uv.y > 0.01 && l_uv.y < 0.99 && l_ndc.z > 0.0 && l_ndc.z < 1.0) {
+                    vis = textureSampleCompareLevel(shadow_map, shadow_sampler, l_uv, l_ndc.z - 0.002);
+                }
+                let step_tr = exp(-local_d * dt);
+                let scatter_src = u.vol_albedo.rgb * u.planar_opts.z * (0.28 + 1.4 * vis * phase) + u.vol_emission.rgb;
+                let step_integ = scatter_src * ((1.0 - step_tr) / max(local_d, 1e-4)) * local_d;
+                in_scatter = in_scatter + step_integ * tr;
+                tr = tr * step_tr;
+                if (tr < 0.02) {
+                    break;
+                }
+            }
+        }
+        rgb = clamp(rgb * tr + in_scatter, vec3<f32>(0.0), vec3<f32>(1.5));
     }
 
     // 4. Optional Blender AgX filmic curve

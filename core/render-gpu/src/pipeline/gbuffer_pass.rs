@@ -39,7 +39,11 @@ struct GbFrameUniform {
     scene_params: [f32; 4],
     light_meta: [f32; 4],
     ibl_params: [f32; 4],
+    // x = csm_enabled (>0.5), y,z,w = cascade split distances (meters)
     csm_meta: [f32; 4],
+    clip_plane: [f32; 4],
+    probe_meta: [f32; 4],
+    probe_sh: [[f32; 4]; 9],
     extra_lights: [GbLightUniform; 8],
     csm_view_projs: [[[f32; 4]; 4]; 3],
     extra_light_shadow_vps: [[[f32; 4]; 4]; 5],
@@ -79,8 +83,19 @@ struct ResolveUniform {
     post_params: [f32; 4],
     post_extra: [f32; 4],
     fx_meta: [f32; 4],
+    planar_plane: [f32; 4],
+    planar_opts: [f32; 4],
+    vol_ext: [f32; 4],
+    vol_albedo: [f32; 4],
+    vol_emission: [f32; 4],
+    vol_sun_dir: [f32; 4],
+    camera_pos: [f32; 4],
+    cam_forward: [f32; 4],
+    view_proj: [[f32; 4]; 4],
     inv_view_proj: [[f32; 4]; 4],
     prev_view_proj: [[f32; 4]; 4],
+    light_view_proj: [[f32; 4]; 4],
+    inv_view: [[f32; 4]; 4],
 }
 
 struct DisjointSet {
@@ -186,11 +201,12 @@ struct GbufferTargets {
     object_id_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
     outlined_view: wgpu::TextureView,
+    planar_refl_view: wgpu::TextureView,
+    planar_refl_depth_view: wgpu::TextureView,
     final_tex: wgpu::Texture,
     final_view: wgpu::TextureView,
     outline_bg: wgpu::BindGroup,
     outline_ubuf: wgpu::Buffer,
-    resolve_bg: wgpu::BindGroup,
     resolve_ubuf: wgpu::Buffer,
     readback_buf: wgpu::Buffer,
     padded_bytes_per_row: u32,
@@ -207,6 +223,7 @@ pub(crate) struct GbufferPipeline {
     alpha_pipeline: wgpu::RenderPipeline,
     alpha_mtoon_cull_pipeline: wgpu::RenderPipeline,
     alpha_mtoon_nocull_pipeline: wgpu::RenderPipeline,
+    planar_refl_pipeline: wgpu::RenderPipeline,
     outline_pipeline: wgpu::RenderPipeline,
     resolve_pipeline: wgpu::RenderPipeline,
     contact_shadow_pipeline: wgpu::RenderPipeline,
@@ -421,6 +438,46 @@ impl GbufferPipeline {
             wgpu::ColorWrites::empty(),
             Default::default(),
         );
+        let planar_refl_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("nprv3-planar-refl-pipeline"),
+            layout: Some(&gb_pl_layout),
+            vertex: wgpu::VertexState {
+                module: &gb_shader,
+                entry_point: Some("vs_main"),
+                buffers: std::slice::from_ref(vertex_layout),
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &gb_shader,
+                entry_point: Some("fs_planar_refl"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: 1,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            multiview: None,
+            cache: None,
+        });
 
         let outline_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("nprv3-outline-bgl"),
@@ -546,6 +603,32 @@ impl GbufferPipeline {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
             ],
         });
 
@@ -562,7 +645,7 @@ impl GbufferPipeline {
             label: Some("nprv3-contact-shadow-shader"),
             source: wgpu::ShaderSource::Wgsl(r#"
 struct GbLight { pos_kind: vec4<f32>, dir_range: vec4<f32>, color_intensity: vec4<f32>, spot_params: vec4<f32> };
-struct Frame { view_proj: mat4x4<f32>, view: mat4x4<f32>, camera_pos: vec4<f32>, light_dir: vec4<f32>, fog_color: vec4<f32>, light_view_proj: mat4x4<f32>, scene_params: vec4<f32>, light_meta: vec4<f32>, ibl_params: vec4<f32>, csm_meta: vec4<f32>, extra_lights: array<GbLight, 8>, csm_view_projs: array<mat4x4<f32>, 3>, extra_light_shadow_vps: array<mat4x4<f32>, 5> };
+struct Frame { view_proj: mat4x4<f32>, view: mat4x4<f32>, camera_pos: vec4<f32>, light_dir: vec4<f32>, fog_color: vec4<f32>, light_view_proj: mat4x4<f32>, scene_params: vec4<f32>, light_meta: vec4<f32>, ibl_params: vec4<f32>, csm_meta: vec4<f32>, clip_plane: vec4<f32>, probe_meta: vec4<f32>, probe_sh: array<vec4<f32>, 9>, extra_lights: array<GbLight, 8>, csm_view_projs: array<mat4x4<f32>, 3>, extra_light_shadow_vps: array<mat4x4<f32>, 5> };
 struct Object { model: mat4x4<f32>, base_color: vec4<f32>, shadow_color: vec4<f32>, outline_color: vec4<f32>, params: vec4<f32>, rim_color: vec4<f32>, mtoon_params: vec4<f32>, uv_transform: vec4<f32>, material_flags: vec4<f32>, emissive_factor: vec4<f32>, extra_material: vec4<f32>, pbr_factors: vec4<f32>, id_info: vec4<u32> };
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(0) var<uniform> object: Object;
@@ -691,6 +774,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             alpha_pipeline,
             alpha_mtoon_cull_pipeline,
             alpha_mtoon_nocull_pipeline,
+            planar_refl_pipeline,
             outline_pipeline,
             resolve_pipeline,
             contact_shadow_pipeline,
@@ -819,6 +903,26 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             wgpu::TextureFormat::Rgba8Unorm,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
+        let planar_refl_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("nprv3-planar-refl"),
+            size: out_size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let planar_refl_depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("nprv3-planar-refl-depth"),
+            size: out_size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
         let final_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("nprv3-final"),
             size: out_size,
@@ -836,6 +940,8 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         let object_id_view = object_id_tex.create_view(&Default::default());
         let depth_view = depth_tex.create_view(&Default::default());
         let outlined_view = outlined_tex.create_view(&Default::default());
+        let planar_refl_view = planar_refl_tex.create_view(&Default::default());
+        let planar_refl_depth_view = planar_refl_depth_tex.create_view(&Default::default());
         let final_view = final_tex.create_view(&Default::default());
 
         let outline_ubuf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -880,28 +986,21 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 post_params: [0.0; 4],
                 post_extra: [0.0; 4],
                 fx_meta: [0.0; 4],
+                planar_plane: [0.0, 1.0, 0.0, 0.0],
+                planar_opts: [0.0; 4],
+                vol_ext: [0.0; 4],
+                vol_albedo: [0.0; 4],
+                vol_emission: [0.0; 4],
+                vol_sun_dir: [0.0, 1.0, 0.0, 0.0],
+                camera_pos: [0.0; 4],
+                cam_forward: [0.0, 0.0, -1.0, 0.0],
+                view_proj: Mat4::IDENTITY.to_cols_array_2d(),
                 inv_view_proj: Mat4::IDENTITY.to_cols_array_2d(),
                 prev_view_proj: Mat4::IDENTITY.to_cols_array_2d(),
+                light_view_proj: Mat4::IDENTITY.to_cols_array_2d(),
+                inv_view: Mat4::IDENTITY.to_cols_array_2d(),
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-        let resolve_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("nprv3-resolve-bg"),
-            layout: &self.resolve_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: resolve_ubuf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&outlined_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&normal_view),
-                },
-            ],
         });
 
         let unpadded = out_w * 4;
@@ -925,11 +1024,12 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             object_id_view,
             depth_view,
             outlined_view,
+            planar_refl_view,
+            planar_refl_depth_view,
             final_tex,
             final_view,
             outline_bg,
             outline_ubuf,
-            resolve_bg,
             resolve_ubuf,
             readback_buf,
             padded_bytes_per_row,
@@ -975,10 +1075,45 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         queue.write_buffer(&t.outline_ubuf, 0, bytemuck::bytes_of(&outline_u));
         let aspect = width as f32 / height as f32;
         let view_mat = Mat4::look_at_rh(camera.eye, camera.target, camera.up);
+        let inv_view_mat = view_mat.inverse();
+        let cam_fwd = (camera.target - camera.eye).normalize_or_zero();
         let cur_vp = camera.view_proj(aspect);
         let inv_vp = cur_vp.inverse();
         let tan_half_fov = (camera.fov_deg.to_radians() * 0.5).tan().max(0.05);
         let scene_rad = camera.eye.distance(camera.target).max(16.0);
+
+        let pr_active = settings
+            .planar_reflection
+            .as_ref()
+            .filter(|p| p.enabled && p.strength > 1e-4)
+            .copied();
+        let (pr_plane_n, pr_plane_d, pr_str, pr_tol) = if let Some(pr) = pr_active {
+            let n = glam::Vec3::from_array(pr.plane_normal).normalize_or_zero();
+            let o = glam::Vec3::from_array(pr.plane_origin);
+            (n, -o.dot(n), pr.strength.clamp(0.0, 1.0), pr.plane_tolerance_m.max(0.01))
+        } else {
+            (glam::Vec3::Y, 0.0, 0.0, 0.05)
+        };
+        let vol_active = settings
+            .volumetric
+            .as_ref()
+            .filter(|v| v.enabled && v.density > 1e-5)
+            .copied();
+        let (vol_dens, vol_scat, vol_g, vol_falloff, vol_base, vol_max_d, vol_alb, vol_emit) =
+            if let Some(v) = vol_active {
+                (
+                    v.density.max(0.0),
+                    v.scattering.max(0.0),
+                    v.anisotropy.clamp(-0.9, 0.9),
+                    v.height_falloff.max(0.0),
+                    v.height_base,
+                    v.max_distance.max(0.5),
+                    v.albedo,
+                    v.emission,
+                )
+            } else {
+                (0.0, 0.0, 0.0, 0.0, 0.0, 24.0, [0.0; 3], [0.0; 3])
+            };
 
         let resolve_u = ResolveUniform {
             dims: [
@@ -1002,16 +1137,57 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             fx_meta: [
                 scene_rad,
                 if t.prev_view_proj.is_some() { 1.0 } else { 0.0 },
-                0.0,
-                0.0,
+                settings.ssr_strength.clamp(0.0, 2.0),
+                pr_str,
             ],
+            planar_plane: [pr_plane_n.x, pr_plane_n.y, pr_plane_n.z, pr_plane_d],
+            planar_opts: [pr_tol, vol_dens, vol_scat, vol_g],
+            vol_ext: [vol_falloff, vol_base, vol_max_d, 0.0],
+            vol_albedo: [vol_alb[0], vol_alb[1], vol_alb[2], 0.0],
+            vol_emission: [vol_emit[0], vol_emit[1], vol_emit[2], 0.0],
+            vol_sun_dir: [light_dir.x, light_dir.y, light_dir.z, 0.0],
+            camera_pos: [camera.eye.x, camera.eye.y, camera.eye.z, 1.0],
+            cam_forward: [cam_fwd.x, cam_fwd.y, cam_fwd.z, 0.0],
+            view_proj: cur_vp.to_cols_array_2d(),
             inv_view_proj: inv_vp.to_cols_array_2d(),
             prev_view_proj: t
                 .prev_view_proj
                 .unwrap_or(cur_vp)
                 .to_cols_array_2d(),
+            light_view_proj: light_vp.to_cols_array_2d(),
+            inv_view: inv_view_mat.to_cols_array_2d(),
         };
         queue.write_buffer(&t.resolve_ubuf, 0, bytemuck::bytes_of(&resolve_u));
+        let resolve_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("nprv3-resolve-bg"),
+            layout: &self.resolve_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: t.resolve_ubuf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&t.outlined_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&t.normal_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&t.planar_refl_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(shadow_map_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(shadow_sampler),
+                },
+            ],
+        });
 
         let (csm_vps_mat, csm_splits) = if settings.csm_enabled {
             crate::csm_shadows::compute_csm_cascades(camera, aspect, light_dir, settings.csm_far_m)
@@ -1059,6 +1235,17 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             dst.spot_params = [src.spot_inner_cos, src.spot_outer_cos, shadow_slot, 0.0];
         }
 
+        let (probe_enabled, probe_intensity, probe_sh) =
+            if let Some(ref p) = settings.irradiance_probe {
+                (
+                    if p.enabled { 1.0 } else { 0.0 },
+                    p.intensity.max(0.0),
+                    p.sh_coeffs,
+                )
+            } else {
+                (0.0, 0.0, [[0.0; 4]; 9])
+            };
+
         let gb_frame_u = GbFrameUniform {
             view_proj: cur_vp.to_cols_array_2d(),
             view: view_mat.to_cols_array_2d(),
@@ -1090,6 +1277,9 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 csm_splits[1],
                 csm_splits[2],
             ],
+            clip_plane: [pr_plane_n.x, pr_plane_n.y, pr_plane_n.z, pr_plane_d],
+            probe_meta: [probe_enabled, probe_intensity, 0.0, 0.005],
+            probe_sh,
             extra_lights: packed_lights,
             csm_view_projs: [
                 csm_vps_mat[0].to_cols_array_2d(),
@@ -1370,6 +1560,94 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                         lpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                         lpass.draw_indexed(0..gm.index_count, 0, 0..1);
                     }
+                }
+            }
+        }
+
+        // Pass 0c: Optional Planar Mirror Reflection Pass (M34)
+        if let Some(pr) = pr_active {
+            let p0 = glam::Vec3::from_array(pr.plane_origin);
+            let pn = glam::Vec3::from_array(pr.plane_normal).normalize_or_zero();
+            let refl_m = crate::light_probes::compute_reflection_matrix(p0, pn);
+            let refl_vp = cur_vp * refl_m;
+            let refl_v = view_mat * refl_m;
+            let refl_eye = refl_m.transform_point3(camera.eye);
+            let refl_frame_u = GbFrameUniform {
+                view_proj: refl_vp.to_cols_array_2d(),
+                view: refl_v.to_cols_array_2d(),
+                camera_pos: [refl_eye.x, refl_eye.y, refl_eye.z, 2.0],
+                probe_meta: [probe_enabled, probe_intensity, 1.0, pr.clip_bias_m.max(0.001)],
+                ..gb_frame_u
+            };
+            let refl_frame_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("nprv3-planar-refl-frame-ubuf"),
+                contents: bytemuck::bytes_of(&refl_frame_u),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            let refl_frame_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("nprv3-planar-refl-frame-bg"),
+                layout: &self.gb_frame_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: refl_frame_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(shadow_map_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(shadow_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&self.shadow_array_view),
+                    },
+                ],
+            });
+            let mut pr_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("nprv3-planar-reflection-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.planar_refl_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t.planar_refl_depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                occlusion_query_set: None,
+                timestamp_writes: None,
+            });
+            pr_pass.set_pipeline(&self.planar_refl_pipeline);
+            pr_pass.set_bind_group(0, &refl_frame_bg, &[]);
+            for (i, item) in items.iter().enumerate() {
+                if item.alpha_blend
+                    || !matches!(
+                        item.kind,
+                        DrawKind::Toon | DrawKind::ToonNoOutline | DrawKind::MToon | DrawKind::MToonNoOutline
+                    )
+                {
+                    continue;
+                }
+                if let Some(gm) = meshes.get(&item.mesh_key) {
+                    pr_pass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
+                    pr_pass.set_bind_group(
+                        2,
+                        item_bgs.get(i).copied().unwrap_or(default_tex_bg_v2),
+                        &[],
+                    );
+                    pr_pass.set_vertex_buffer(0, gm.vbuf.slice(..));
+                    pr_pass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    pr_pass.draw_indexed(0..gm.index_count, 0, 0..1);
                 }
             }
         }
@@ -1674,7 +1952,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 timestamp_writes: None,
             });
             rpass.set_pipeline(&self.resolve_pipeline);
-            rpass.set_bind_group(0, &t.resolve_bg, &[]);
+            rpass.set_bind_group(0, &resolve_bg, &[]);
             rpass.draw(0..3, 0..1);
         }
 
@@ -2361,5 +2639,110 @@ mod tests {
         assert_eq!(f1.len(), 192 * 192 * 4);
         assert_eq!(f2.len(), 192 * 192 * 4);
         assert_ne!(f1, f2);
+    }
+
+    #[test]
+    fn nprv3_ssr_irradiance_probe_planar_reflection_and_volumetric_alter_pixels() {
+        use crate::light_probes::{IrradianceProbeSh, PlanarReflectionDesc};
+        use crate::schema::NprV3Settings;
+        use crate::volumetric::GpuVolumeSettings;
+
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(95, &uv_sphere(0.42, 24, 32));
+        renderer.upload_mesh(96, &ground_quad(5.0, 5.0));
+
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.85, 2.7),
+            target: Vec3::new(0.0, 0.35, 0.0),
+            up: Vec3::Y,
+            fov_deg: 40.0,
+            ..Default::default()
+        };
+        let items = [
+            DrawItem {
+                mesh_key: 96,
+                model: Mat4::IDENTITY,
+                base_color: [0.35, 0.38, 0.42, 1.0],
+                shadow_color: [0.18, 0.20, 0.24, 1.0],
+                kind: DrawKind::ToonNoOutline,
+                ..Default::default()
+            },
+            DrawItem {
+                mesh_key: 95,
+                model: Mat4::from_translation(Vec3::new(0.0, 0.48, 0.0)),
+                base_color: [1.0, 0.25, 0.15, 1.0],
+                shadow_color: [0.55, 0.10, 0.08, 1.0],
+                kind: DrawKind::Toon,
+                ..Default::default()
+            },
+        ];
+        let bg = [0.08, 0.10, 0.14, 1.0];
+        let sun = Vec3::new(0.45, 0.85, 0.35);
+
+        renderer.set_npr_v3_settings(Some(NprV3Settings::default()));
+        let base_px = renderer
+            .render_frame_rgba(160, 160, bg, sun, &cam, &items)
+            .expect("baseline");
+
+        // M33 SSR + M34 Irradiance Probe + Planar Reflection
+        let mut refl_cfg = NprV3Settings::default();
+        refl_cfg.ssr_strength = 0.85;
+        refl_cfg.ssgi_strength = 0.65;
+        refl_cfg.irradiance_probe = Some(IrradianceProbeSh::from_sky_ground(
+            [0.2, 0.55, 1.0],
+            [0.95, 0.40, 0.15],
+            1.1,
+        ));
+        refl_cfg.planar_reflection = Some(PlanarReflectionDesc {
+            enabled: true,
+            plane_origin: [0.0, 0.0, 0.0],
+            plane_normal: [0.0, 1.0, 0.0],
+            strength: 0.80,
+            plane_tolerance_m: 0.08,
+            clip_bias_m: 0.01,
+        });
+        renderer.set_npr_v3_settings(Some(refl_cfg));
+        let refl_px = renderer
+            .render_frame_rgba(160, 160, bg, sun, &cam, &items)
+            .expect("ssr + probe + planar");
+        let diff_refl: f32 = base_px
+            .iter()
+            .zip(refl_px.iter())
+            .map(|(&a, &b)| (a as i32 - b as i32).abs() as f32)
+            .sum::<f32>()
+            / base_px.len() as f32;
+        assert!(
+            diff_refl > 2.0,
+            "SSR + LightProbe + PlanarReflection must materially change output (diff={diff_refl:.3})"
+        );
+
+        // M35 GPU Volumetrics (warm scattering halo)
+        let mut vol_cfg = NprV3Settings::default();
+        vol_cfg.volumetric = Some(GpuVolumeSettings {
+            enabled: true,
+            density: 0.22,
+            scattering: 0.90,
+            anisotropy: 0.60,
+            height_falloff: 0.25,
+            height_base: 0.0,
+            max_distance: 16.0,
+            albedo: [0.9, 0.75, 0.55],
+            emission: [0.06, 0.04, 0.02],
+        });
+        renderer.set_npr_v3_settings(Some(vol_cfg));
+        let vol_px = renderer
+            .render_frame_rgba(160, 160, bg, sun, &cam, &items)
+            .expect("volumetric");
+        let diff_vol: f32 = base_px
+            .iter()
+            .zip(vol_px.iter())
+            .map(|(&a, &b)| (a as i32 - b as i32).abs() as f32)
+            .sum::<f32>()
+            / base_px.len() as f32;
+        assert!(
+            diff_vol > 2.0,
+            "GPU Volumetrics must visibly scatter & attenuate scene (diff={diff_vol:.3})"
+        );
     }
 }
