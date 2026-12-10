@@ -207,6 +207,45 @@ pub enum ModifierKind {
         #[serde(default = "default_one_f64")]
         weight: f64,
     },
+    /// Uniform scale build factor from centroid (Blender Build, static frame).
+    Build {
+        #[serde(default = "default_one_f64")]
+        factor: f64,
+    },
+    /// Per-face explosion along face normals with deterministic per-face amounts (Blender Explode).
+    Explode {
+        #[serde(default = "default_one_f64")]
+        factor: f64,
+    },
+    /// Rotates vertices around an arbitrary axis through a center with distance falloff (Blender Warp).
+    Warp {
+        center: [f64; 3],
+        axis: [f64; 3],
+        angle_deg: f64,
+        falloff_radius: f64,
+    },
+    /// Planar XY UV projection (Blender UVProject, camera-less top projection).
+    UVProject {
+        #[serde(default = "default_one_f64")]
+        scale: f64,
+        #[serde(default)]
+        offset: [f64; 2],
+    },
+    /// Blends toward a stored shape-key target mesh (Blender ShapeKey).
+    ShapeKey {
+        target: Box<PolyMesh>,
+        #[serde(default = "default_one_f64")]
+        factor: f64,
+    },
+    /// Copies nearest-face vertex colors from a source mesh (Blender DataTransfer, color subset).
+    DataTransfer {
+        source: Box<PolyMesh>,
+    },
+    /// Skin volume from edges + vertex spheres (Blender Skin, simplified).
+    Skin {
+        #[serde(default = "default_skin_radius")]
+        radius: f64,
+    },
 }
 
 fn default_bevel_segs() -> usize {
@@ -312,12 +351,34 @@ impl PartialEq for ModifierKind {
             (Decimate { ratio: a }, Decimate { ratio: b }) => a == b,
             (Remesh { voxel_size: a }, Remesh { voxel_size: b }) => a == b,
             (WeightedNormal { weight: a }, WeightedNormal { weight: b }) => a == b,
+            (Build { factor: a }, Build { factor: b }) => a == b,
+            (Explode { factor: a }, Explode { factor: b }) => a == b,
+            (
+                Warp { center: a, axis: b, angle_deg: c, falloff_radius: d },
+                Warp { center: e, axis: f, angle_deg: g, falloff_radius: h },
+            ) => a == e && b == f && c == g && d == h,
+            (
+                UVProject { scale: a, offset: b },
+                UVProject { scale: c, offset: d },
+            ) => a == c && b == d,
+            (
+                ShapeKey { target: a, factor: b },
+                ShapeKey { target: c, factor: d },
+            ) => b == d && a.verts.len() == c.verts.len() && a.faces.len() == c.faces.len(),
+            (
+                DataTransfer { source: a },
+                DataTransfer { source: c },
+            ) => a.verts.len() == c.verts.len() && a.faces.len() == c.faces.len(),
+            (Skin { radius: a }, Skin { radius: b }) => a == b,
             _ => false,
         }
     }
 }
 fn default_wire_thickness() -> f64 {
     0.01
+}
+fn default_skin_radius() -> f64 {
+    0.1
 }
 
 /// Named, toggleable modifier entry in a [`ModifierStack`].
@@ -921,6 +982,147 @@ fn apply_decimate(mesh: &PolyMesh, ratio: f64, op_id: u32) -> PolyMesh {
     out
 }
 
+fn apply_explode(mesh: &PolyMesh, factor: f64) -> PolyMesh {
+    let mut out = PolyMesh::new();
+    out.materials = mesh.materials.clone();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let (_, normal) = {
+            let a = mesh.verts[face.verts[0]];
+            let b = mesh.verts[face.verts[1.min(face.verts.len() - 1)]];
+            let c = mesh.verts[face.verts[2.min(face.verts.len() - 1)]];
+            let n = (b - a).cross(c - a);
+            let len = n.len();
+            (a, if len > 1e-12 { n * (1.0 / len) } else { Vec3::Z })
+        };
+        let hash = ((fi as u32).wrapping_mul(2654435761) % 1000) as f64 / 1000.0;
+        let amount = factor * (0.25 + 0.75 * hash);
+        let base = out.verts.len();
+        let mut nf = face.clone();
+        nf.verts = face
+            .verts
+            .iter()
+            .map(|&vi| {
+                out.verts.push(mesh.verts[vi] + normal * amount);
+                base + out.verts.len() - base - 1
+            })
+            .collect();
+        // Fix indices: pushed sequentially from base.
+        let start = base;
+        nf.verts = (0..face.verts.len()).map(|k| start + k).collect();
+        out.faces.push(nf);
+    }
+    out
+}
+
+fn apply_warp(mesh: &PolyMesh, center: [f64; 3], axis: [f64; 3], angle_deg: f64, falloff_radius: f64) -> PolyMesh {
+    let mut out = mesh.clone();
+    let c = Vec3::new(center[0], center[1], center[2]);
+    let a = Vec3::new(axis[0], axis[1], axis[2]);
+    let a_len = a.len();
+    if a_len <= 1e-12 || !(falloff_radius > 0.0) {
+        return out;
+    }
+    let axis_u = a * (1.0 / a_len);
+    for v in out.verts.iter_mut() {
+        let rel = *v - c;
+        let d = rel.len();
+        let w = if d >= falloff_radius {
+            0.0
+        } else {
+            0.5 * (1.0 + (std::f64::consts::PI * d / falloff_radius).cos())
+        };
+        *v = c + rotate_about_axis(rel, axis_u, angle_deg.to_radians() * w);
+    }
+    out
+}
+
+fn apply_uv_project(mesh: &PolyMesh, scale: f64, offset: [f64; 2]) -> PolyMesh {
+    let mut out = mesh.clone();
+    for face in &mut out.faces {
+        face.uvs = face
+            .verts
+            .iter()
+            .map(|&vi| {
+                let v = mesh.verts[vi];
+                [(v.x * scale + offset[0]) as f32, (v.y * scale + offset[1]) as f32]
+            })
+            .collect();
+    }
+    out
+}
+
+fn apply_shape_key(mesh: &PolyMesh, target: &PolyMesh, factor: f64) -> Result<PolyMesh, String> {
+    if target.verts.len() != mesh.verts.len() {
+        return Err(format!(
+            "[CHECK] ShapeKey target vertex count {} != base {}",
+            target.verts.len(),
+            mesh.verts.len()
+        ));
+    }
+    let f = factor.clamp(0.0, 1.0);
+    let mut out = mesh.clone();
+    for (v, t) in out.verts.iter_mut().zip(target.verts.iter()) {
+        *v = *v + (*t - *v) * f;
+    }
+    Ok(out)
+}
+
+fn apply_data_transfer(mesh: &PolyMesh, source: &PolyMesh) -> PolyMesh {
+    let mut out = mesh.clone();
+    let src_colors: Vec<[f32; 4]> = source
+        .faces
+        .iter()
+        .map(|f| f.colors.first().copied().unwrap_or([1.0, 1.0, 1.0, 1.0]))
+        .collect();
+    for (fi, face) in out.faces.iter_mut().enumerate() {
+        let centroid = {
+            let src_face = &mesh.faces[fi];
+            src_face
+                .verts
+                .iter()
+                .fold(Vec3::ZERO, |acc, &vi| acc + mesh.verts[vi])
+                * (1.0 / src_face.verts.len().max(1) as f64)
+        };
+        let mut best: Option<(f64, usize)> = None;
+        for (si, sface) in source.faces.iter().enumerate() {
+            if sface.verts.len() < 3 {
+                continue;
+            }
+            let sc = sface
+                .verts
+                .iter()
+                .fold(Vec3::ZERO, |acc, &vi| acc + source.verts[vi])
+                * (1.0 / sface.verts.len() as f64);
+            let d = (sc - centroid).len();
+            if best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, si));
+            }
+        }
+        let color = best
+            .map(|(_, si)| src_colors[si])
+            .unwrap_or([1.0, 1.0, 1.0, 1.0]);
+        face.colors = vec![color; face.verts.len()];
+    }
+    out
+}
+
+fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<PolyMesh, String> {
+    if !(radius > 0.0 && radius.is_finite()) {
+        return Err("[CHECK] skin radius must be positive and finite".into());
+    }
+    use crate::core::model::primitives::make_sphere;
+    let beams = apply_wireframe(mesh, radius * 2.0, 0.0, op_id)?;
+    let mut out = beams;
+    for v in &mesh.verts {
+        let mut joint = make_sphere(radius, 12, 8, op_id);
+        for vert in joint.verts.iter_mut() {
+            *vert = *vert + *v;
+        }
+        out.append_mesh(&joint);
+    }
+    Ok(out)
+}
+
 /// Ordered non-destructive modifier stack evaluated cleanly against any base [`PolyMesh`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1092,6 +1294,35 @@ impl ModifierStack {
                     }
                     out
                 }
+                ModifierKind::Build { factor } => {
+                    let mut out = cur.clone();
+                    if !out.verts.is_empty() {
+                        let centroid = out
+                            .verts
+                            .iter()
+                            .fold(Vec3::ZERO, |acc, v| acc + *v)
+                            * (1.0 / out.verts.len() as f64);
+                        for v in out.verts.iter_mut() {
+                            *v = centroid + (*v - centroid) * *factor;
+                        }
+                    }
+                    out
+                }
+                ModifierKind::Explode { factor } => apply_explode(&cur, *factor),
+                ModifierKind::Warp {
+                    center,
+                    axis,
+                    angle_deg,
+                    falloff_radius,
+                } => apply_warp(&cur, *center, *axis, *angle_deg, *falloff_radius),
+                ModifierKind::UVProject { scale, offset } => {
+                    apply_uv_project(&cur, *scale, *offset)
+                }
+                ModifierKind::ShapeKey { target, factor } => {
+                    apply_shape_key(&cur, target, *factor)?
+                }
+                ModifierKind::DataTransfer { source } => apply_data_transfer(&cur, source),
+                ModifierKind::Skin { radius } => apply_skin(&cur, *radius, op_id)?,
             };
         }
         Ok(cur)
@@ -1311,5 +1542,84 @@ mod tests {
         wn_stack.push("wn", ModifierKind::WeightedNormal { weight: 1.0 });
         let wn = wn_stack.evaluate(&a, 10).unwrap();
         assert!(wn.weighted_normals);
+    }
+
+    #[test]
+    fn build_explode_warp_uvproject_shapekey_datatransfer_skin() {
+        use crate::core::model::primitives::{make_box, make_sphere};
+        let base = make_box(2.0, 2.0, 2.0, 1);
+
+        // Build scales from centroid.
+        let mut build_stack = ModifierStack::new();
+        build_stack.push("build", ModifierKind::Build { factor: 0.5 });
+        let built = build_stack.evaluate(&base, 10).unwrap();
+        let built_span = built.verts.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max)
+            - built.verts.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
+        assert!((built_span - 1.0).abs() < 1e-9, "scaled span {built_span}");
+
+        // Explode duplicates verts per face and moves faces apart.
+        let mut explode_stack = ModifierStack::new();
+        explode_stack.push("explode", ModifierKind::Explode { factor: 1.0 });
+        let exploded = explode_stack.evaluate(&base, 10).unwrap();
+        assert!(exploded.verts.len() > base.verts.len());
+        assert_eq!(exploded.faces.len(), base.faces.len());
+
+        // Warp rotates around Z through origin by 90deg: (1,0,0) -> (0,1,0) at center weight.
+        let mut warp_stack = ModifierStack::new();
+        warp_stack.push("warp", ModifierKind::Warp {
+            center: [0.0, 0.0, 0.0], axis: [0.0, 0.0, 1.0], angle_deg: 90.0, falloff_radius: 10.0,
+        });
+        let probe = make_box(2.0, 2.0, 2.0, 1);
+        let warped = warp_stack.evaluate(&probe, 10).unwrap();
+        // A corner originally at +X extreme should now have its extreme on +Y instead.
+        let max_x_warped = warped.verts.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max);
+        let max_y_warped = warped.verts.iter().map(|v| v.y).fold(f64::NEG_INFINITY, f64::max);
+        assert!(max_y_warped > 0.9, "warped max_y={max_y_warped}");
+        let _ = max_x_warped;
+        assert!(
+            warped.verts.iter().zip(probe.verts.iter()).any(|(a, b)| (a.x - b.x).abs() > 0.5 || (a.y - b.y).abs() > 0.5),
+            "warp must move corner verts substantially"
+        );
+
+        // UVProject uses XY coordinates.
+        let mut uv_stack = ModifierStack::new();
+        uv_stack.push("uv", ModifierKind::UVProject { scale: 0.5, offset: [1.0, 2.0] });
+        let uvp = uv_stack.evaluate(&base, 10).unwrap();
+        assert!(uvp.faces.iter().all(|f| f.uvs.len() == f.verts.len()));
+        let first_uv = uvp.faces[0].uvs[0];
+        assert!(first_uv[0].abs() <= 1.5 + 1e-6 && first_uv[1] >= 1.5);
+
+        // ShapeKey blends toward target (doubled box).
+        let mut target = make_box(4.0, 4.0, 4.0, 1);
+        assert_eq!(target.verts.len(), base.verts.len());
+        let mut shape_stack = ModifierStack::new();
+        shape_stack.push("shape", ModifierKind::ShapeKey { target: Box::new(target.clone()), factor: 0.5 });
+        let shaped = shape_stack.evaluate(&base, 10).unwrap();
+        let mid_span = shaped.verts.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max)
+            - shaped.verts.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
+        assert!((mid_span - 3.0).abs() < 1e-6, "half-blend span {mid_span}");
+        let bad_shape = {
+            let mut s = ModifierStack::new();
+            s.push("shape", ModifierKind::ShapeKey { target: Box::new(make_sphere(1.0, 8, 6, 1)), factor: 0.5 });
+            s
+        };
+        assert!(bad_shape.evaluate(&base, 10).is_err());
+
+        // DataTransfer copies nearest source face colors.
+        let mut source = make_box(4.0, 4.0, 4.0, 1);
+        for f in &mut source.faces {
+            f.colors = vec![[1.0, 0.0, 0.0, 1.0]; f.verts.len()];
+        }
+        let mut dt_stack = ModifierStack::new();
+        dt_stack.push("dt", ModifierKind::DataTransfer { source: Box::new(source) });
+        let transferred = dt_stack.evaluate(&base, 10).unwrap();
+        assert!(transferred.faces.iter().all(|f| f.colors.first() == Some(&[1.0, 0.0, 0.0, 1.0])));
+
+        // Skin grows beams + joint spheres beyond the base mesh.
+        let mut skin_stack = ModifierStack::new();
+        skin_stack.push("skin", ModifierKind::Skin { radius: 0.2 });
+        let skinned = skin_stack.evaluate(&base, 10).unwrap();
+        assert!(skinned.verts.len() > base.verts.len() * 4);
+        assert!(!skinned.faces.is_empty());
     }
 }
