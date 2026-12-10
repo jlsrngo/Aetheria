@@ -1194,6 +1194,17 @@ pub enum SculptMode {
     Nudge,
     Mask,
     FaceSets,
+    Clay,
+    ClayThumb,
+    TopologyRake,
+    DrawVectorDisplacement,
+    EnhanceDetails,
+    MultiresDisplacementEraser,
+    MultiresDisplacementSmear,
+    SceneProject,
+    SmoothMask,
+    SurfaceSmooth,
+    TopologySlide,
 }
 
 fn compute_area_weighted_vertex_normals(mesh: &PolyMesh) -> Vec<Vec3> {
@@ -1236,6 +1247,44 @@ fn wendland_c2_falloff(dist: f64, radius: f64) -> f64 {
     let u = (dist / radius).clamp(0.0, 1.0);
     let om = 1.0 - u;
     om * om * om * om * (4.0 * u + 1.0)
+}
+
+/// Vertex adjacency (neighbors via shared face edges, with duplicates) for sculpt modes.
+fn sculpt_adjacency(mesh: &PolyMesh) -> Vec<Vec<usize>> {
+    let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); mesh.verts.len()];
+    for face in &mesh.faces {
+        let m = face.verts.len();
+        for i in 0..m {
+            let a = face.verts[i];
+            let b = face.verts[(i + 1) % m];
+            if a < adjacency.len() && b < adjacency.len() && a != b {
+                adjacency[a].push(b);
+                adjacency[b].push(a);
+            }
+        }
+    }
+    adjacency
+}
+
+/// Weighted average brush normal (falloff-weighted sum of vertex normals in radius).
+fn sculpt_avg_normal(
+    verts: &[Vec3],
+    normals: &[Vec3],
+    center: Vec3,
+    radius: f64,
+) -> Vec3 {
+    let mut sum = Vec3::ZERO;
+    for (i, v) in verts.iter().enumerate() {
+        let d = (*v - center).len();
+        if d < radius {
+            sum = sum + normals[i] * wendland_c2_falloff(d, radius);
+        }
+    }
+    if sum.len_sq() > 1e-12 {
+        sum.normalized()
+    } else {
+        Vec3::Z
+    }
 }
 
 /// Declarative localized sculpting & proportional deformation around `center` within `radius`.
@@ -1751,6 +1800,268 @@ pub fn deform_sculpt(
                 }
             }
         }
+        SculptMode::Clay => {
+            // Smooth incremental build-up along vertex normals, squared falloff (Clay).
+            for (i, v) in out.verts.iter_mut().enumerate() {
+                let d = (*v - center).len();
+                if d < radius {
+                    let w = wendland_c2_falloff(d, radius);
+                    *v = *v + normals[i] * (strength * w * w);
+                }
+            }
+        }
+        SculptMode::ClayThumb => {
+            // Thumb-print push perpendicular to the stroke direction (Clay Thumb):
+            // direction is avg-normal × stroke, applied with squared falloff.
+            let stroke_dir = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X };
+            let avg_n = sculpt_avg_normal(&out.verts, &normals, center, radius);
+            let push_dir = avg_n.cross(stroke_dir);
+            let push_dir = if push_dir.len_sq() > 1e-12 {
+                push_dir.normalized()
+            } else {
+                Vec3::Y
+            };
+            for v in &mut out.verts {
+                let d = (*v - center).len();
+                if d < radius {
+                    let w = wendland_c2_falloff(d, radius);
+                    *v = *v + push_dir * (strength * w * w);
+                }
+            }
+        }
+        SculptMode::TopologyRake => {
+            // Rake topology along the stroke: slide each vertex toward its
+            // neighbor most aligned with the stroke direction (BMesh topology rake).
+            let stroke = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X };
+            let orig = out.verts.clone();
+            let adjacency = sculpt_adjacency(&out);
+            let s = strength.clamp(0.0, 1.0);
+            for i in 0..out.verts.len() {
+                let d = (orig[i] - center).len();
+                if d >= radius || adjacency[i].is_empty() {
+                    continue;
+                }
+                let w = wendland_c2_falloff(d, radius);
+                let tangential = stroke - normals[i] * stroke.dot(normals[i]);
+                let tlen = tangential.len();
+                if tlen <= 1e-12 {
+                    continue;
+                }
+                let tdir = tangential * (1.0 / tlen);
+                let mut best: Option<(f64, Vec3)> = None;
+                for &ni in &adjacency[i] {
+                    let edge = orig[ni] - orig[i];
+                    let elen = edge.len();
+                    if elen <= 1e-12 {
+                        continue;
+                    }
+                    let align = edge.dot(tdir) / elen;
+                    if best.is_none_or(|(ba, _)| align > ba) {
+                        best = Some((align, edge));
+                    }
+                }
+                if let Some((align, edge)) = best {
+                    if align > 0.0 {
+                        out.verts[i] = orig[i] + edge * (s * w * align.min(1.0));
+                    }
+                }
+            }
+        }
+        SculptMode::DrawVectorDisplacement => {
+            // Displace along a normalized direction vector with linear falloff
+            // (Draw Vector Displacement); zero dir falls back to brush +Z.
+            let dir_unit = if dir.len_sq() > 1e-12 {
+                dir.normalized()
+            } else {
+                Vec3::Z
+            };
+            for v in &mut out.verts {
+                let d = (*v - center).len();
+                if d < radius {
+                    let w = 1.0 - d / radius;
+                    *v = *v + dir_unit * (strength * w);
+                }
+            }
+        }
+        SculptMode::EnhanceDetails => {
+            // Unsharp-mask detail: amplify deviation from the neighbor average.
+            let orig = out.verts.clone();
+            let adjacency = sculpt_adjacency(&out);
+            let s = strength.clamp(0.0, 1.0);
+            for i in 0..out.verts.len() {
+                let d = (orig[i] - center).len();
+                if d >= radius || adjacency[i].is_empty() {
+                    continue;
+                }
+                let w = wendland_c2_falloff(d, radius);
+                let mut avg = Vec3::ZERO;
+                for &ni in &adjacency[i] {
+                    avg = avg + orig[ni];
+                }
+                avg = avg * (1.0 / adjacency[i].len() as f64);
+                out.verts[i] = orig[i] + (orig[i] - avg) * (s * w);
+            }
+        }
+        SculptMode::MultiresDisplacementEraser => {
+            // Relax normal-direction displacement present in the (subdivided)
+            // mesh toward the neighbor-average surface (Multires displacement eraser).
+            let orig = out.verts.clone();
+            let adjacency = sculpt_adjacency(&out);
+            let s = strength.clamp(0.0, 1.0);
+            for i in 0..out.verts.len() {
+                let d = (orig[i] - center).len();
+                if d >= radius || adjacency[i].is_empty() {
+                    continue;
+                }
+                let w = wendland_c2_falloff(d, radius);
+                let mut avg = Vec3::ZERO;
+                for &ni in &adjacency[i] {
+                    avg = avg + orig[ni];
+                }
+                avg = avg * (1.0 / adjacency[i].len() as f64);
+                let delta = avg - orig[i];
+                let normal_delta = normals[i] * delta.dot(normals[i]);
+                out.verts[i] = orig[i] + normal_delta * (s * w);
+            }
+        }
+        SculptMode::MultiresDisplacementSmear => {
+            // Smear displacement along the stroke direction: tangential move
+            // toward the neighbor average plus a stroke-direction drag.
+            let orig = out.verts.clone();
+            let adjacency = sculpt_adjacency(&out);
+            let stroke = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X };
+            let s = strength.clamp(0.0, 1.0);
+            for i in 0..out.verts.len() {
+                let d = (orig[i] - center).len();
+                if d >= radius || adjacency[i].is_empty() {
+                    continue;
+                }
+                let w = wendland_c2_falloff(d, radius);
+                let mut avg = Vec3::ZERO;
+                for &ni in &adjacency[i] {
+                    avg = avg + orig[ni];
+                }
+                avg = avg * (1.0 / adjacency[i].len() as f64);
+                let delta = avg - orig[i];
+                let tangential = delta - normals[i] * delta.dot(normals[i]);
+                let stroke_t = stroke - normals[i] * stroke.dot(normals[i]);
+                out.verts[i] = orig[i] + (tangential + stroke_t * 0.25) * (s * w);
+            }
+        }
+        SculptMode::SceneProject => {
+            // Headless approximation of Scene Project (no scene meshes in this
+            // signature): project toward the brush plane through the center,
+            // perpendicular to the projection direction (dir, else avg normal).
+            let ray_dir = if dir.len_sq() > 1e-12 {
+                dir.normalized()
+            } else {
+                sculpt_avg_normal(&out.verts, &normals, center, radius)
+            };
+            let s = strength.clamp(0.0, 1.0);
+            for v in &mut out.verts {
+                let d = (*v - center).len();
+                if d < radius {
+                    let w = 1.0 - d / radius;
+                    let signed = (*v - center).dot(ray_dir);
+                    *v = *v - ray_dir * (signed * s * w);
+                }
+            }
+        }
+        SculptMode::SmoothMask => {
+            // Blur face-corner mask alpha toward edge-neighbor face averages.
+            let s = strength.clamp(0.0, 1.0);
+            let face_alpha: Vec<f64> = out
+                .faces
+                .iter()
+                .map(|f| {
+                    if f.colors.len() == f.verts.len() && !f.colors.is_empty() {
+                        f.colors.iter().map(|c| c[3] as f64).sum::<f64>() / f.colors.len() as f64
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            let mut edge_faces: std::collections::BTreeMap<(usize, usize), Vec<usize>> =
+                std::collections::BTreeMap::new();
+            for (fi, face) in out.faces.iter().enumerate() {
+                let m = face.verts.len();
+                for i in 0..m {
+                    let a = face.verts[i];
+                    let b = face.verts[(i + 1) % m];
+                    let key = if a < b { (a, b) } else { (b, a) };
+                    edge_faces.entry(key).or_default().push(fi);
+                }
+            }
+            let mut face_neighbors: Vec<Vec<usize>> = vec![Vec::new(); out.faces.len()];
+            for faces in edge_faces.values() {
+                for &f in faces {
+                    for &g in faces {
+                        if f != g {
+                            face_neighbors[f].push(g);
+                        }
+                    }
+                }
+            }
+            for fi in 0..out.faces.len() {
+                let centroid = out.faces[fi]
+                    .verts
+                    .iter()
+                    .fold(Vec3::ZERO, |acc, &vi| acc + out.verts[vi])
+                    * (1.0 / out.faces[fi].verts.len().max(1) as f64);
+                let d = (centroid - center).len();
+                if d >= radius || face_neighbors[fi].is_empty() {
+                    continue;
+                }
+                let w = wendland_c2_falloff(d, radius);
+                let avg: f64 = face_neighbors[fi].iter().map(|&g| face_alpha[g]).sum::<f64>()
+                    / face_neighbors[fi].len() as f64;
+                let new_alpha = (face_alpha[fi] + (avg - face_alpha[fi]) * s * w).clamp(0.0, 1.0) as f32;
+                let face = &mut out.faces[fi];
+                if face.colors.len() != face.verts.len() {
+                    face.colors = vec![[1.0, 1.0, 1.0, 0.0]; face.verts.len()];
+                }
+                for c in &mut face.colors {
+                    c[3] = new_alpha;
+                }
+            }
+        }
+        SculptMode::SurfaceSmooth => {
+            // Tangential-only smoothing: move toward the neighbor average
+            // projected onto the tangent plane (preserves surface detail/volume
+            // better than full Laplacian Smooth).
+            let orig = out.verts.clone();
+            let adjacency = sculpt_adjacency(&out);
+            let s = strength.clamp(0.0, 1.0);
+            for i in 0..out.verts.len() {
+                let d = (orig[i] - center).len();
+                if d >= radius || adjacency[i].is_empty() {
+                    continue;
+                }
+                let w = wendland_c2_falloff(d, radius);
+                let mut avg = Vec3::ZERO;
+                for &ni in &adjacency[i] {
+                    avg = avg + orig[ni];
+                }
+                avg = avg * (1.0 / adjacency[i].len() as f64);
+                let delta = avg - orig[i];
+                let tangential = delta - normals[i] * delta.dot(normals[i]);
+                out.verts[i] = orig[i] + tangential * (s * w * 0.5);
+            }
+        }
+        SculptMode::TopologySlide => {
+            // Slide vertices along the surface in the stroke direction,
+            // staying on the tangent plane (Topology Slide approximation).
+            let stroke_dir = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X };
+            let s = strength.clamp(0.0, 1.0);
+            for (i, v) in out.verts.iter_mut().enumerate() {
+                let d = (*v - center).len();
+                if d < radius {
+                    let w = wendland_c2_falloff(d, radius);
+                    let tangential = stroke_dir - normals[i] * stroke_dir.dot(normals[i]);
+                    *v = *v + tangential * (s * w);
+                }
+            }
+        }
     }
     out.ensure_outward_winding();
     Ok(out)
@@ -2087,5 +2398,66 @@ mod sculpt_parity_tests {
         assert!(faced.faces.iter().all(|f| !f.colors.is_empty()));
         let first_color = faced.faces[0].colors[0];
         assert!(faced.faces.iter().all(|f| f.colors.iter().all(|c| *c == first_color)));
+    }
+
+    #[test]
+    fn remaining_brushes_change_geometry_as_documented() {
+        let base = make_sphere(1.0, 24, 12, 1);
+        let top = Vec3::new(0.0, 1.0, 0.0);
+
+        // Clay builds up along normals near the top.
+        let clay = deform_sculpt(&base, SculptMode::Clay, top, 0.8, 0.2, Vec3::ZERO, 0, 21).unwrap();
+        assert!(moved_any(&base, &clay));
+        assert!(clay.verts.iter().map(|v| v.y).fold(f64::NEG_INFINITY, f64::max) > 1.02);
+
+        let thumb = deform_sculpt(&base, SculptMode::ClayThumb, top, 0.8, 0.3, Vec3::X, 0, 22).unwrap();
+        assert!(moved_any(&base, &thumb));
+
+        // Topology rake/slide move verts tangentially (radii roughly preserved).
+        for (mode, seed) in [
+            (SculptMode::TopologyRake, 23),
+            (SculptMode::TopologySlide, 24),
+            (SculptMode::SurfaceSmooth, 25),
+        ] {
+            let out = deform_sculpt(&base, mode, top, 1.0, 0.7, Vec3::X, 0, seed).unwrap();
+            assert!(moved_any(&base, &out), "{mode:?} must move verts");
+            for (a, b) in out.verts.iter().zip(base.verts.iter()) {
+                assert!((a.len() - b.len()).abs() < 0.45, "{mode:?} radial drift {} -> {}", b.len(), a.len());
+            }
+        }
+
+        // Draw vector displacement moves along +X near the top.
+        let dvd = deform_sculpt(&base, SculptMode::DrawVectorDisplacement, top, 0.8, 0.3, Vec3::X, 0, 26).unwrap();
+        assert!(moved_any(&base, &dvd));
+        let top_vert = dvd
+            .verts
+            .iter()
+            .max_by(|a, b| a.y.partial_cmp(&b.y).unwrap())
+            .unwrap();
+        assert!(top_vert.x > 0.05, "top verts displaced toward +X: {top_vert:?}");
+
+        // Enhance details / multires eraser / smear move verts on a displaced sphere.
+        let displaced_base = deform_sculpt(&base, SculptMode::Inflate, top, 1.2, 0.2, Vec3::ZERO, 0, 27).unwrap();
+        for (mode, seed) in [
+            (SculptMode::EnhanceDetails, 28),
+            (SculptMode::MultiresDisplacementEraser, 29),
+            (SculptMode::MultiresDisplacementSmear, 30),
+        ] {
+            let out = deform_sculpt(&displaced_base, mode, top, 1.0, 0.7, Vec3::X, 0, seed).unwrap();
+            assert!(moved_any(&displaced_base, &out), "{mode:?} must move verts");
+        }
+
+        // Scene project flattens toward the brush plane (verts near top move in Y toward center plane y=1... plane through top perpendicular Y: y values shrink toward 1 from above-side verts).
+        let projected = deform_sculpt(&base, SculptMode::SceneProject, top, 1.2, 1.0, Vec3::Y, 0, 31).unwrap();
+        assert!(moved_any(&base, &projected));
+
+        // SmoothMask blurs painted alpha: after Mask, SmoothMask spreads alpha to neighbors.
+        let masked = deform_sculpt(&base, SculptMode::Mask, Vec3::new(0.0, 1.0, 0.0), 0.8, 1.0, Vec3::ZERO, 0, 32).unwrap();
+        let smoothed = deform_sculpt(&masked, SculptMode::SmoothMask, top, 1.6, 1.0, Vec3::ZERO, 0, 33).unwrap();
+        let max_alpha_before = masked.faces.iter().flat_map(|f| f.colors.iter()).map(|c| c[3]).fold(0.0f32, f32::max);
+        let nonzero_before = masked.faces.iter().filter(|f| f.colors.iter().any(|c| c[3] > 0.01)).count();
+        let nonzero_after = smoothed.faces.iter().filter(|f| f.colors.iter().any(|c| c[3] > 0.01)).count();
+        assert!(max_alpha_before > 0.5);
+        assert!(nonzero_after >= nonzero_before, "smooth mask spreads alpha: {nonzero_before} -> {nonzero_after}");
     }
 }
