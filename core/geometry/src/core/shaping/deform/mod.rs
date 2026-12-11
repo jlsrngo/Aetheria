@@ -1,0 +1,24 @@
+//! Pure-Rust Mesh Modifiers:
+//! - True normal-offset `solidify_mesh` (angle-weighted vertex pseudonormals + miter clamping)
+//! - Non-linear deformers: `deform_simple` (bend, twist, taper), `deform_curve`, `deform_lattice`
+//!   with automatic edge pre-subdivision so coarse primitives deform smoothly!
+use crate::math::Vec3;
+use crate::mesh::PolyMesh;
+
+pub mod sculpt;
+
+pub use sculpt::{deform_sculpt, SculptMode};
+
+mod deformers;
+mod noise;
+mod solidify;
+
+#[cfg(test)]
+mod tests;
+
+pub use deformers::{
+    deform_curve, deform_lattice, deform_simple, screw_profile, subdivide_for_deform,
+    symmetrize_mesh,
+};
+pub use noise::{deform_noise, deform_worley, worley_noise_3d};
+pub use solidify::solidify_mesh;

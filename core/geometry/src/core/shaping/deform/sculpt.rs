@@ -101,12 +101,7 @@ fn sculpt_adjacency(mesh: &PolyMesh) -> Vec<Vec<usize>> {
 }
 
 /// Weighted average brush normal (falloff-weighted sum of vertex normals in radius).
-fn sculpt_avg_normal(
-    verts: &[Vec3],
-    normals: &[Vec3],
-    center: Vec3,
-    radius: f64,
-) -> Vec3 {
+fn sculpt_avg_normal(verts: &[Vec3], normals: &[Vec3], center: Vec3, radius: f64) -> Vec3 {
     let mut sum = Vec3::ZERO;
     for (i, v) in verts.iter().enumerate() {
         let d = (*v - center).len();
@@ -136,7 +131,9 @@ pub fn deform_sculpt(
         return Err("sculpt: empty mesh".into());
     }
     if !radius.is_finite() || radius <= 1e-6 {
-        return Err(format!("sculpt: radius must be finite and > 0 (got {radius})"));
+        return Err(format!(
+            "sculpt: radius must be finite and > 0 (got {radius})"
+        ));
     }
     if !strength.is_finite() {
         return Err(format!("sculpt: strength must be finite (got {strength})"));
@@ -189,7 +186,11 @@ pub fn deform_sculpt(
                         sum = sum + normals[i] * wendland_c2_falloff(d, radius);
                     }
                 }
-                if sum.len_sq() > 1e-12 { sum.normalized() } else { Vec3::Z }
+                if sum.len_sq() > 1e-12 {
+                    sum.normalized()
+                } else {
+                    Vec3::Z
+                }
             };
             let s = strength.clamp(0.0, 1.0);
             for v in &mut out.verts {
@@ -344,7 +345,11 @@ pub fn deform_sculpt(
         }
         SculptMode::Thumb => {
             // Push perpendicular to the stroke direction, around the average normal.
-            let stroke_dir = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X };
+            let stroke_dir = if dir.len_sq() > 1e-12 {
+                dir.normalized()
+            } else {
+                Vec3::X
+            };
             let mut sum_n = Vec3::ZERO;
             for (i, v) in out.verts.iter().enumerate() {
                 let d = (*v - center).len();
@@ -352,9 +357,17 @@ pub fn deform_sculpt(
                     sum_n = sum_n + normals[i] * wendland_c2_falloff(d, radius);
                 }
             }
-            let avg_n = if sum_n.len_sq() > 1e-12 { sum_n.normalized() } else { Vec3::Z };
+            let avg_n = if sum_n.len_sq() > 1e-12 {
+                sum_n.normalized()
+            } else {
+                Vec3::Z
+            };
             let push_dir = avg_n.cross(stroke_dir);
-            let push_dir = if push_dir.len_sq() > 1e-12 { push_dir.normalized() } else { Vec3::Y };
+            let push_dir = if push_dir.len_sq() > 1e-12 {
+                push_dir.normalized()
+            } else {
+                Vec3::Y
+            };
             for v in &mut out.verts {
                 let d = (*v - center).len();
                 if d < radius {
@@ -372,7 +385,11 @@ pub fn deform_sculpt(
                     sum_n = sum_n + normals[i] * wendland_c2_falloff(d, radius);
                 }
             }
-            let axis = if sum_n.len_sq() > 1e-12 { sum_n.normalized() } else { Vec3::Z };
+            let axis = if sum_n.len_sq() > 1e-12 {
+                sum_n.normalized()
+            } else {
+                Vec3::Z
+            };
             let max_angle = strength.clamp(-1.5, 1.5);
             for v in &mut out.verts {
                 let d = (*v - center).len();
@@ -381,7 +398,8 @@ pub fn deform_sculpt(
                     let angle = max_angle * w;
                     let rel = *v - center;
                     let (s, c) = angle.sin_cos();
-                    *v = center + rel * c + axis.cross(rel) * s + axis * (rel.dot(axis) * (1.0 - c));
+                    *v =
+                        center + rel * c + axis.cross(rel) * s + axis * (rel.dot(axis) * (1.0 - c));
                 }
             }
         }
@@ -426,7 +444,11 @@ pub fn deform_sculpt(
         }
         SculptMode::Rotate => {
             // Rotate the falloff region around the stroke-direction axis (Rotate brush).
-            let axis = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::Z };
+            let axis = if dir.len_sq() > 1e-12 {
+                dir.normalized()
+            } else {
+                Vec3::Z
+            };
             let max_angle = strength.clamp(-1.5, 1.5);
             for v in &mut out.verts {
                 let d = (*v - center).len();
@@ -435,7 +457,8 @@ pub fn deform_sculpt(
                     let angle = max_angle * w;
                     let rel = *v - center;
                     let (s, c) = angle.sin_cos();
-                    *v = center + rel * c + axis.cross(rel) * s + axis * (rel.dot(axis) * (1.0 - c));
+                    *v =
+                        center + rel * c + axis.cross(rel) * s + axis * (rel.dot(axis) * (1.0 - c));
                 }
             }
         }
@@ -496,7 +519,11 @@ pub fn deform_sculpt(
                     sum_n = sum_n + normals[i] * wendland_c2_falloff(d, radius);
                 }
             }
-            let plane_n = if sum_n.len_sq() > 1e-12 { sum_n.normalized() } else { Vec3::Z };
+            let plane_n = if sum_n.len_sq() > 1e-12 {
+                sum_n.normalized()
+            } else {
+                Vec3::Z
+            };
             for v in &mut out.verts {
                 let d = (*v - center).len();
                 if d < radius {
@@ -528,7 +555,11 @@ pub fn deform_sculpt(
                     sum_n = sum_n + normals[i] * wendland_c2_falloff(d, radius);
                 }
             }
-            let axis = if sum_n.len_sq() > 1e-12 { sum_n.normalized() } else { Vec3::Z };
+            let axis = if sum_n.len_sq() > 1e-12 {
+                sum_n.normalized()
+            } else {
+                Vec3::Z
+            };
             let delta = if dir.len_sq() > 1e-12 { dir } else { Vec3::Z };
             let angle = strength.clamp(-1.5, 1.5) * 0.5;
             for v in &mut out.verts {
@@ -538,7 +569,8 @@ pub fn deform_sculpt(
                     let rel = *v - center;
                     let a = angle * w;
                     let (s, c) = a.sin_cos();
-                    let rotated = rel * c + axis.cross(rel) * s + axis * (rel.dot(axis) * (1.0 - c));
+                    let rotated =
+                        rel * c + axis.cross(rel) * s + axis * (rel.dot(axis) * (1.0 - c));
                     *v = center + rotated + delta * (strength * 0.5 * w);
                 }
             }
@@ -606,7 +638,8 @@ pub fn deform_sculpt(
                         edge_faces.entry(key).or_default().push(fi);
                     }
                 }
-                let mut visited: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+                let mut visited: std::collections::BTreeSet<usize> =
+                    std::collections::BTreeSet::new();
                 let mut stack = vec![seed_face];
                 visited.insert(seed_face);
                 while let Some(fi) = stack.pop() {
@@ -647,7 +680,11 @@ pub fn deform_sculpt(
         SculptMode::ClayThumb => {
             // Thumb-print push perpendicular to the stroke direction (Clay Thumb):
             // direction is avg-normal × stroke, applied with squared falloff.
-            let stroke_dir = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X };
+            let stroke_dir = if dir.len_sq() > 1e-12 {
+                dir.normalized()
+            } else {
+                Vec3::X
+            };
             let avg_n = sculpt_avg_normal(&out.verts, &normals, center, radius);
             let push_dir = avg_n.cross(stroke_dir);
             let push_dir = if push_dir.len_sq() > 1e-12 {
@@ -666,7 +703,11 @@ pub fn deform_sculpt(
         SculptMode::TopologyRake => {
             // Rake topology along the stroke: slide each vertex toward its
             // neighbor most aligned with the stroke direction (BMesh topology rake).
-            let stroke = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X };
+            let stroke = if dir.len_sq() > 1e-12 {
+                dir.normalized()
+            } else {
+                Vec3::X
+            };
             let orig = out.verts.clone();
             let adjacency = sculpt_adjacency(&out);
             let s = strength.clamp(0.0, 1.0);
@@ -763,7 +804,11 @@ pub fn deform_sculpt(
             // toward the neighbor average plus a stroke-direction drag.
             let orig = out.verts.clone();
             let adjacency = sculpt_adjacency(&out);
-            let stroke = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X };
+            let stroke = if dir.len_sq() > 1e-12 {
+                dir.normalized()
+            } else {
+                Vec3::X
+            };
             let s = strength.clamp(0.0, 1.0);
             for i in 0..out.verts.len() {
                 let d = (orig[i] - center).len();
@@ -847,9 +892,13 @@ pub fn deform_sculpt(
                     continue;
                 }
                 let w = wendland_c2_falloff(d, radius);
-                let avg: f64 = face_neighbors[fi].iter().map(|&g| face_alpha[g]).sum::<f64>()
+                let avg: f64 = face_neighbors[fi]
+                    .iter()
+                    .map(|&g| face_alpha[g])
+                    .sum::<f64>()
                     / face_neighbors[fi].len() as f64;
-                let new_alpha = (face_alpha[fi] + (avg - face_alpha[fi]) * s * w).clamp(0.0, 1.0) as f32;
+                let new_alpha =
+                    (face_alpha[fi] + (avg - face_alpha[fi]) * s * w).clamp(0.0, 1.0) as f32;
                 let face = &mut out.faces[fi];
                 if face.colors.len() != face.verts.len() {
                     face.colors = vec![[1.0, 1.0, 1.0, 0.0]; face.verts.len()];
@@ -885,7 +934,11 @@ pub fn deform_sculpt(
         SculptMode::TopologySlide => {
             // Slide vertices along the surface in the stroke direction,
             // staying on the tangent plane (Topology Slide approximation).
-            let stroke_dir = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X };
+            let stroke_dir = if dir.len_sq() > 1e-12 {
+                dir.normalized()
+            } else {
+                Vec3::X
+            };
             let s = strength.clamp(0.0, 1.0);
             for (i, v) in out.verts.iter_mut().enumerate() {
                 let d = (*v - center).len();
@@ -900,4 +953,3 @@ pub fn deform_sculpt(
     out.ensure_outward_winding();
     Ok(out)
 }
-
