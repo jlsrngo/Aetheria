@@ -1,0 +1,173 @@
+//! Body creation settings and live rigid-body state.
+use super::shape::JoltShape;
+use super::types::{BroadPhaseLayer, JoltBodyId, MotionType};
+use glam::{Mat3, Quat, Vec3};
+use serde::{Deserialize, Serialize};
+
+/// Creation settings mirroring `JPH::BodyCreationSettings`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BodyCreationSettings {
+    pub label: String,
+    pub shape: JoltShape,
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub motion_type: MotionType,
+    pub layer: BroadPhaseLayer,
+    pub mass: f32,
+    pub friction: f32,
+    pub restitution: f32,
+    pub linear_damping: f32,
+    pub angular_damping: f32,
+    pub gravity_factor: f32,
+    /// Optional exact polyhedral inverse inertia diagonal (e.g. Blow & Binstock from Forma mesh).
+    #[serde(default)]
+    pub local_inv_inertia_override: Option<Vec3>,
+}
+
+impl BodyCreationSettings {
+    pub fn static_plane(label: impl Into<String>, normal: Vec3, offset: f32) -> Self {
+        Self {
+            label: label.into(),
+            shape: JoltShape::Plane {
+                normal: normal.normalize_or_zero(),
+                offset,
+            },
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            motion_type: MotionType::Static,
+            layer: BroadPhaseLayer::NonMoving,
+            mass: 0.0,
+            friction: 0.65,
+            restitution: 0.1,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+            gravity_factor: 0.0,
+            local_inv_inertia_override: None,
+        }
+    }
+
+    pub fn static_box(label: impl Into<String>, position: Vec3, half_extents: Vec3) -> Self {
+        Self {
+            label: label.into(),
+            shape: JoltShape::Box { half_extents },
+            position,
+            rotation: Quat::IDENTITY,
+            motion_type: MotionType::Static,
+            layer: BroadPhaseLayer::NonMoving,
+            mass: 0.0,
+            friction: 0.65,
+            restitution: 0.1,
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+            gravity_factor: 0.0,
+            local_inv_inertia_override: None,
+        }
+    }
+
+    pub fn dynamic_sphere(
+        label: impl Into<String>,
+        position: Vec3,
+        radius: f32,
+        mass: f32,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            shape: JoltShape::Sphere { radius },
+            position,
+            rotation: Quat::IDENTITY,
+            motion_type: MotionType::Dynamic,
+            layer: BroadPhaseLayer::Moving,
+            mass: mass.max(1e-3),
+            friction: 0.5,
+            restitution: 0.25,
+            linear_damping: 0.05,
+            angular_damping: 0.08,
+            gravity_factor: 1.0,
+            local_inv_inertia_override: None,
+        }
+    }
+
+    pub fn dynamic_box(
+        label: impl Into<String>,
+        position: Vec3,
+        half_extents: Vec3,
+        mass: f32,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            shape: JoltShape::Box { half_extents },
+            position,
+            rotation: Quat::IDENTITY,
+            motion_type: MotionType::Dynamic,
+            layer: BroadPhaseLayer::Moving,
+            mass: mass.max(1e-3),
+            friction: 0.55,
+            restitution: 0.15,
+            linear_damping: 0.05,
+            angular_damping: 0.08,
+            gravity_factor: 1.0,
+            local_inv_inertia_override: None,
+        }
+    }
+
+    pub fn dynamic_capsule(
+        label: impl Into<String>,
+        position: Vec3,
+        half_height: f32,
+        radius: f32,
+        mass: f32,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            shape: JoltShape::Capsule {
+                half_height,
+                radius,
+            },
+            position,
+            rotation: Quat::IDENTITY,
+            motion_type: MotionType::Dynamic,
+            layer: BroadPhaseLayer::Moving,
+            mass: mass.max(1e-3),
+            friction: 0.55,
+            restitution: 0.1,
+            linear_damping: 0.06,
+            angular_damping: 0.12,
+            gravity_factor: 1.0,
+            local_inv_inertia_override: None,
+        }
+    }
+}
+
+/// Live rigid body stored inside [`JoltPhysicsSystem`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JoltBody {
+    pub id: JoltBodyId,
+    pub label: String,
+    pub shape: JoltShape,
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub linear_velocity: Vec3,
+    pub angular_velocity: Vec3,
+    pub force: Vec3,
+    pub torque: Vec3,
+    pub motion_type: MotionType,
+    pub layer: BroadPhaseLayer,
+    pub inv_mass: f32,
+    pub local_inv_inertia: Vec3,
+    pub friction: f32,
+    pub restitution: f32,
+    pub linear_damping: f32,
+    pub angular_damping: f32,
+    pub gravity_factor: f32,
+}
+
+impl JoltBody {
+    pub(super) fn world_inv_inertia(&self) -> Mat3 {
+        if self.inv_mass <= 0.0 {
+            return Mat3::ZERO;
+        }
+        let r = Mat3::from_quat(self.rotation);
+        let d = Mat3::from_diagonal(self.local_inv_inertia);
+        r * d * r.transpose()
+    }
+}
