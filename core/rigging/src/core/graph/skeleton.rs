@@ -521,7 +521,7 @@ impl RigBone {
 
 /// Gram-Schmidt polar split of a linear part into (rotation, axis scales);
 /// shear between columns is discarded (the FixShear basis).
-fn polar_parts(l: Mat3) -> (Mat3, Vec3) {
+pub(crate) fn polar_parts(l: Mat3) -> (Mat3, Vec3) {
     let (c0, c1, c2) = (l.col(0), l.col(1), l.col(2));
     let s0 = c0.length();
     let u0 = if s0 > 1e-9 { c0 / s0 } else { Vec3::X };

@@ -275,6 +275,42 @@ pub enum RigConstraint {
         preserve_volume: bool,
         influence: f32,
     },
+    /// Spline IK along a polyline path (kernel parity K-RIG7; evaluated by
+    /// the sequential stack evaluator, ignored by the legacy phased path).
+    SplineIk {
+        name: String,
+        /// Tip bone of the chain.
+        bone: String,
+        /// Bones in the chain counting up from the tip (0 = no-op, as in Blender).
+        chain_len: usize,
+        /// Tessellated curve points in armature space.
+        path: Vec<Vec3>,
+        /// Per-point curve radii (empty = all 1.0).
+        #[serde(default)]
+        path_radii: Vec<f32>,
+        #[serde(default)]
+        even_splits: bool,
+        y_scale_mode: super::constraints_stack::SplineYScaleMode,
+        xz_scale_mode: super::constraints_stack::SplineXzScaleMode,
+        #[serde(default = "default_true_bool")]
+        use_original_scale: bool,
+        #[serde(default)]
+        no_root: bool,
+        #[serde(default)]
+        no_curve_radius: bool,
+        #[serde(default = "default_one_f32_rig")]
+        bulge: f32,
+        #[serde(default)]
+        use_bulge_min: bool,
+        bulge_min: f32,
+        #[serde(default)]
+        use_bulge_max: bool,
+        #[serde(default = "default_one_f32_rig")]
+        bulge_max: f32,
+        #[serde(default)]
+        bulge_smooth: f32,
+        influence: f32,
+    },
 }
 
 fn default_true_bool() -> bool {

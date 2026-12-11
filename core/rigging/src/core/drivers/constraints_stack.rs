@@ -175,6 +175,30 @@ impl FreeAxis {
     }
 }
 
+/// SplineIK Y-scale mode (Blender `CONSTRAINT_SPLINEIK_YS_*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SplineYScaleMode {
+    /// Bones stretch to fit curve fractions (Blender default).
+    #[default]
+    FitCurve,
+    /// Bone length preserved via sphere intersection; pose scale carried.
+    Original,
+    /// Bone length preserved via sphere intersection at rest length.
+    FitRadius,
+}
+
+/// SplineIK XZ scale mode (Blender `CONSTRAINT_SPLINEIK_XZS_*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SplineXzScaleMode {
+    #[default]
+    None,
+    Original,
+    Inverse,
+    Volumetric,
+}
+
 /// Pivot activation axis gate (Blender `PIVOTCON_AXIS_*`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -277,6 +301,14 @@ fn rest_offset_of(skel: &RigSkeleton, bone: &RigBone) -> Vec3 {
     }
 }
 
+fn parent_lin_of(skel: &RigSkeleton, poses: &BTreeMap<String, BoneWorldPose>, bone: &RigBone) -> Mat3 {
+    bone.parent
+        .as_ref()
+        .and_then(|p| poses.get(p))
+        .map(|pp| mat4_lin_of(pp.skin_mat))
+        .unwrap_or(Mat3::IDENTITY)
+}
+
 /// Writes desired world head/rotation into local channels (blended).
 fn set_local_from_world(
     skel: &mut RigSkeleton,
@@ -291,7 +323,8 @@ fn set_local_from_world(
     };
     let (pwh, pwr) = parent_world(skel, poses, &bone_ref);
     let rest_off = rest_offset_of(skel, &bone_ref);
-    let desired_pos = pwr.inverse() * (want_head - pwh) - rest_off;
+    let parent_lin = parent_lin_of(skel, poses, &bone_ref);
+    let desired_pos = parent_lin.inverse() * (want_head - pwh) - rest_off;
     let desired_rot = (pwr.inverse() * want_rot).normalize();
     if let Some(b) = skel.bones.get_mut(bone_id) {
         b.local_pos = b.local_pos.lerp(desired_pos, inf);
@@ -310,9 +343,10 @@ fn set_local_pos_from_world(
     let Some(bone_ref) = skel.bones.get(bone_id).cloned() else {
         return;
     };
-    let (pwh, pwr) = parent_world(skel, poses, &bone_ref);
+    let (pwh, _pwr) = parent_world(skel, poses, &bone_ref);
     let rest_off = rest_offset_of(skel, &bone_ref);
-    let desired_pos = pwr.inverse() * (want_head - pwh) - rest_off;
+    let parent_lin = parent_lin_of(skel, poses, &bone_ref);
+    let desired_pos = parent_lin.inverse() * (want_head - pwh) - rest_off;
     if let Some(b) = skel.bones.get_mut(bone_id) {
         b.local_pos = b.local_pos.lerp(desired_pos, inf);
     }
@@ -379,7 +413,8 @@ fn kind_influence(kind: &RigConstraint) -> f32 {
         | RigConstraint::Shrinkwrap { influence, .. }
         | RigConstraint::Pivot { influence, .. }
         | RigConstraint::Action { influence, .. }
-        | RigConstraint::Armature { influence, .. } => *influence,
+        | RigConstraint::Armature { influence, .. }
+        | RigConstraint::SplineIk { influence, .. } => *influence,
         RigConstraint::Driver { .. } => 1.0,
     };
     if inf.is_finite() {
@@ -1099,6 +1134,44 @@ fn evaluate_entry(
                 }
             }
         }
+        RigConstraint::SplineIk {
+            bone,
+            chain_len,
+            path,
+            path_radii,
+            even_splits,
+            y_scale_mode,
+            xz_scale_mode,
+            use_original_scale,
+            no_curve_radius,
+            bulge,
+            use_bulge_min,
+            bulge_min,
+            use_bulge_max,
+            bulge_max,
+            bulge_smooth,
+            ..
+        } => {
+            solve_spline_ik(
+                skel,
+                bone,
+                *chain_len,
+                path,
+                path_radii,
+                *even_splits,
+                *y_scale_mode,
+                *xz_scale_mode,
+                *use_original_scale,
+                *no_curve_radius,
+                *bulge,
+                *use_bulge_min,
+                *bulge_min,
+                *use_bulge_max,
+                *bulge_max,
+                *bulge_smooth,
+                inf,
+            )?;
+        }
         RigConstraint::ChildOf {
             bone,
             parent_space,
@@ -1167,6 +1240,427 @@ fn evaluate_entry(
         }
     }
     Ok(())
+}
+
+fn polar_parts_pub(l: Mat3) -> (Mat3, Vec3) {
+    crate::core::graph::skeleton::polar_parts(l)
+}
+
+fn mat4_lin_of(m: Mat4) -> Mat3 {
+    Mat3::from_cols(
+        Vec3::new(m.col(0).x, m.col(0).y, m.col(0).z),
+        Vec3::new(m.col(1).x, m.col(1).y, m.col(1).z),
+        Vec3::new(m.col(2).x, m.col(2).y, m.col(2).z),
+    )
+}
+
+/// Sets a bone's channels from a desired world head + linear part,
+/// blending position by `inf_pos` and rotation/scale by `inf_rot`.
+fn set_bone_from_desired(
+    skel: &mut RigSkeleton,
+    poses: &BTreeMap<String, BoneWorldPose>,
+    bone_id: &str,
+    want_head: Vec3,
+    want_lin: Mat3,
+    inf_pos: f32,
+    inf_rot: f32,
+) {
+    let Some(bone_ref) = skel.bones.get(bone_id).cloned() else {
+        return;
+    };
+    let (pwh, pwr) = parent_world(skel, poses, &bone_ref);
+    let parent_lin = bone_ref
+        .parent
+        .as_ref()
+        .and_then(|p| poses.get(p))
+        .map(|pp| mat4_lin_of(pp.skin_mat))
+        .unwrap_or(Mat3::IDENTITY);
+    let rest_off = rest_offset_of(skel, &bone_ref);
+    let _ = pwr;
+    let desired_pos = parent_lin.inverse() * (want_head - pwh) - rest_off;
+    let local_lin = parent_lin.inverse() * want_lin;
+    let (rloc, scales) = polar_parts_pub(local_lin);
+    let desired_rot = mat3_to_quat(rloc);
+    if let Some(b) = skel.bones.get_mut(bone_id) {
+        b.local_pos = b.local_pos.lerp(desired_pos, inf_pos);
+        b.set_local_rotation(b.local_rotation().slerp(desired_rot, inf_rot));
+        b.scale = b.scale.lerp(scales, inf_rot);
+    }
+}
+
+fn path_cumlen(path: &[Vec3]) -> Vec<f32> {
+    let mut cum = vec![0.0f32; path.len()];
+    for i in 1..path.len() {
+        cum[i] = cum[i - 1] + (path[i] - path[i - 1]).length();
+    }
+    cum
+}
+
+fn path_point_at(path: &[Vec3], cum: &[f32], t: f32) -> (Vec3, usize, f32) {
+    let total = *cum.last().unwrap_or(&0.0);
+    if total <= 1e-12 || path.is_empty() {
+        return (path.first().copied().unwrap_or(Vec3::ZERO), 0, 0.0);
+    }
+    let target = (t.clamp(0.0, 1.0)) * total;
+    let mut i = 0usize;
+    while i + 1 < path.len() - 1 + 1 && i + 1 < cum.len() && cum[i + 1] < target {
+        i += 1;
+    }
+    if i + 1 >= path.len() {
+        return (*path.last().unwrap(), path.len() - 1, 0.0);
+    }
+    let seg = (cum[i + 1] - cum[i]).max(1e-12);
+    let f = ((target - cum[i]) / seg).clamp(0.0, 1.0);
+    (path[i].lerp(path[i + 1], f), i, f)
+}
+
+fn path_radius_at(radii: &[f32], seg: usize, frac: f32) -> f32 {
+    if radii.is_empty() {
+        return 1.0;
+    }
+    let r0 = radii[seg.min(radii.len() - 1)];
+    let r1 = radii[(seg + 1).min(radii.len() - 1)];
+    r0 + (r1 - r0) * frac
+}
+
+/// Sphere–polyline intersection (Blender `position_tail_on_spline`
+/// simplified): walk segments from `start_seg` for the first crossing of
+/// the sphere of `radius` around `head`, solve on that segment
+/// (extrapolating the last segment if the path ends inside the sphere).
+fn sphere_tail_on_path(
+    path: &[Vec3],
+    cum: &[f32],
+    head: Vec3,
+    radius: f32,
+    start_seg: usize,
+) -> (Vec3, f32, usize) {
+    let total = *cum.last().unwrap_or(&0.0);
+    for seg in start_seg..path.len().saturating_sub(1) {
+        let (a, b) = (path[seg], path[seg + 1]);
+        let ab = b - a;
+        let len2 = ab.length_squared();
+        if len2 <= 1e-18 {
+            continue;
+        }
+        // |a + t*ab - head|^2 = radius^2
+        let ao = a - head;
+        let ba = ab.dot(ao);
+        let cc = ao.length_squared() - radius * radius;
+        let disc = ba * ba - len2 * cc;
+        if disc < 0.0 {
+            continue;
+        }
+        let sqrt_disc = disc.sqrt();
+        let t = (-ba + sqrt_disc) / len2;
+        if (0.0..=1.0).contains(&t) || seg == path.len() - 2 {
+            let tt = t.clamp(0.0, 1.0).max(0.0);
+            let tail = a + ab * tt;
+            let pos = if total > 1e-12 {
+                (cum[seg] + tt * (cum[seg + 1] - cum[seg])) / total
+            } else {
+                0.0
+            };
+            return (tail, pos, seg);
+        }
+    }
+    (*path.last().unwrap(), 1.0, path.len().saturating_sub(2))
+}
+
+/// Spline IK solver (kernel parity K-RIG7), ported from
+/// `splineik_evaluate_bone` / `position_tail_on_spline` /
+/// `splineik_evaluate_init` (armature_update.cc at the pin), adapted to
+/// this crate's sequential stack evaluation: bones are processed
+/// root→tip with poses re-evaluated per bone (the `locrot_offset`
+/// accumulation of Blender). Path points are armature-space (the
+/// curve-object transform of Blender's `apply_curve_transform` is the
+/// caller's responsibility; `no_root` is stored but math-neutral here).
+#[allow(clippy::too_many_arguments)]
+fn solve_spline_ik(
+    skel: &mut RigSkeleton,
+    tip_bone: &str,
+    chain_len: usize,
+    path: &[Vec3],
+    path_radii: &[f32],
+    even_splits: bool,
+    y_mode: SplineYScaleMode,
+    xz_mode: SplineXzScaleMode,
+    use_original_scale: bool,
+    no_curve_radius: bool,
+    bulge_exp: f32,
+    use_bulge_min: bool,
+    bulge_min: f32,
+    use_bulge_max: bool,
+    bulge_max: f32,
+    bulge_smooth: f32,
+    inf: f32,
+) -> Result<usize, String> {
+    if chain_len == 0 || path.len() < 2 {
+        return Ok(0);
+    }
+    if path.iter().any(|p| !p.is_finite()) {
+        return Err("[CHECK] splineik: path contains a non-finite point".into());
+    }
+    // Chain tip→root collection, then root→tip processing order.
+    let mut chain_tip_first: Vec<String> = Vec::new();
+    let mut cur = Some(tip_bone.to_string());
+    while chain_tip_first.len() < chain_len {
+        let Some(id) = cur else { break };
+        let b = skel
+            .bones
+            .get(&id)
+            .ok_or_else(|| format!("[CHECK] splineik: bone '{id}' does not exist"))?;
+        chain_tip_first.push(id.clone());
+        cur = b.parent.clone();
+    }
+    if chain_tip_first.is_empty() {
+        return Ok(0);
+    }
+    let chain: Vec<String> = chain_tip_first.iter().rev().cloned().collect();
+    let segcount = chain.len();
+    let rest_lengths: Vec<f32> = chain.iter().map(|id| skel.bones[id].length()).collect();
+    let totlength: f32 = rest_lengths.iter().sum();
+
+    // Binding fractions per bone (root order).
+    let fracs: Vec<f32> = if even_splits || totlength <= 1e-12 {
+        vec![1.0 / segcount as f32; segcount]
+    } else {
+        rest_lengths.iter().map(|l| l / totlength).collect()
+    };
+    let cum = path_cumlen(path);
+    let path_total = *cum.last().unwrap_or(&0.0);
+    let curve_scale_global = if y_mode != SplineYScaleMode::FitCurve && path_total > 1e-12 {
+        totlength / path_total
+    } else {
+        1.0
+    };
+
+    let mut curve_pos = 0.0f32;
+    let mut prev_tail: Option<Vec3> = None;
+    let mut prev_seg_idx = 0usize;
+    let mut affected = 0usize;
+
+    for idx in 0..segcount {
+        let bone_id = &chain[idx];
+        let poses = skel.evaluate_world_poses()?;
+        let Some(pose) = poses.get(bone_id).copied() else {
+            continue;
+        };
+        let bone_ref = &skel.bones[bone_id];
+        let rest_len = bone_ref.length();
+        let point_start = curve_pos;
+        // Zero-length bones only move to the curve point (Blender early-out).
+        if rest_len < 1e-6 {
+            let (p, _, _) = path_point_at(path, &cum, point_start);
+            if let Some(bone_ref) = skel.bones.get(bone_id).cloned() {
+                let (pwh, pwr) = parent_world(skel, &poses, &bone_ref);
+                let rest_off = rest_offset_of(skel, &bone_ref);
+                if let Some(b) = skel.bones.get_mut(bone_id) {
+                    b.local_pos = pwr.inverse() * (p - pwh) - rest_off;
+                }
+            }
+            prev_tail = Some(p);
+            affected += 1;
+            continue;
+        }
+        let bone_len_pose = (pose.world_tail - pose.world_head).length();
+        let pose_scale = if rest_len > 1e-12 {
+            bone_len_pose / rest_len
+        } else {
+            1.0
+        };
+        let base_scale = if y_mode == SplineYScaleMode::Original {
+            pose_scale
+        } else {
+            1.0
+        };
+        let frac_i = fracs[idx];
+        let point_end = point_start + frac_i * base_scale * curve_scale_global;
+
+        let (head_target, head_radius) = if point_start <= 0.0 {
+            let (p, seg, f) = path_point_at(path, &cum, 0.0);
+            (p, path_radius_at(path_radii, seg, f))
+        } else {
+            (prev_tail.unwrap_or(pose.world_head), prev_radius(path_radii, &cum, point_start))
+        };
+
+        let (tail_target, tail_radius) = if y_mode == SplineYScaleMode::FitCurve {
+            let (p, seg, f) = path_point_at(path, &cum, point_end);
+            curve_pos = point_end;
+            (p, path_radius_at(path_radii, seg, f))
+        } else {
+            let sphere_radius = if y_mode == SplineYScaleMode::Original {
+                bone_len_pose
+            } else {
+                rest_len
+            };
+            let (tail, new_pos, seg_idx) =
+                sphere_tail_on_path(path, &cum, head_target, sphere_radius, prev_seg_idx);
+            prev_seg_idx = seg_idx;
+            curve_pos = new_pos;
+            let (_, seg_r, frac_r) = path_point_at(path, &cum, new_pos);
+            (tail, path_radius_at(path_radii, seg_r, frac_r))
+        };
+
+        let spline_vec = tail_target - head_target;
+        let scale_fac = spline_vec.length() / rest_len;
+        let mut tail_blend = 1.0f32;
+        let eff_end = curve_pos;
+        if eff_end >= 1.0 {
+            let span = (eff_end - point_start).max(1e-9);
+            tail_blend = ((1.0 - point_start) / span).clamp(0.0, 1.0);
+        }
+
+        if spline_vec.length_squared() > 1e-18 {
+            // Rotation: shortest arc from current Y to spline direction,
+            // angle scaled by influence * tail blend (Blender Step 3).
+            let rmat = Mat3::from_quat(pose.world_rot);
+            // Bone direction in world space (identity rest frames here, so
+            // this is world_rot applied to the rest direction — Blender's
+            // bone-frame Y axis).
+            let y_axis = (pose.world_rot * bone_ref.rest_dir()).normalize_or_zero();
+            let want_dir = spline_vec.normalize();
+            let raxis_raw = y_axis.cross(want_dir);
+            let (raxis, rangle) = if raxis_raw.length_squared() <= 1e-12 {
+                let dot = y_axis.dot(want_dir).clamp(-1.0, 1.0);
+                if dot.acos() < std::f32::consts::PI - 0.01 {
+                    (Vec3::ZERO, 0.0f32)
+                } else {
+                    // Opposite vectors: rotate about the second-largest axis
+                    // component basis (Blender axis_sort fallback).
+                    let mut order = [0usize, 1, 2];
+                    let comps = [want_dir.x.abs(), want_dir.y.abs(), want_dir.z.abs()];
+                    order.sort_by(|&a, &b| comps[a].total_cmp(&comps[b]));
+                    let mut tmp = Vec3::ZERO;
+                    match order[1] {
+                        0 => tmp.x = 1.0,
+                        1 => tmp.y = 1.0,
+                        _ => tmp.z = 1.0,
+                    }
+                    let ax = y_axis.cross(tmp);
+                    if ax.length_squared() <= 1e-12 {
+                        (Vec3::ZERO, 0.0f32)
+                    } else {
+                        (ax.normalize(), std::f32::consts::PI)
+                    }
+                }
+            } else {
+                let dot = y_axis.dot(want_dir).clamp(-1.0, 1.0);
+                (raxis_raw.normalize(), dot.acos())
+            };
+            let dmat = if rangle == 0.0 {
+                Mat3::IDENTITY
+            } else {
+                Mat3::from_axis_angle(raxis, rangle * inf * tail_blend)
+            };
+            let mut pose_lin = dmat * rmat;
+            // Orthonormalize columns (Blender normalize_m3), then scale.
+            let (rot_only, col_scales) = polar_parts_pub(pose_lin);
+            let _ = col_scales;
+            pose_lin = rot_only;
+            let mut sx = 1.0f32;
+            let mut sz = 1.0f32;
+            let mut sf = scale_fac;
+            if xz_mode == SplineXzScaleMode::Original || use_original_scale {
+                let orig_lin = mat4_lin_of(pose.skin_mat);
+                sx = orig_lin.col(0).length();
+                sz = orig_lin.col(2).length();
+                if pose_scale > 1e-9 {
+                    sf /= pose_scale;
+                }
+            }
+            match xz_mode {
+                SplineXzScaleMode::None | SplineXzScaleMode::Original => {}
+                SplineXzScaleMode::Inverse => {
+                    let s = if sf.abs() > 1e-12 {
+                        (1.0 / sf.abs()).clamp(0.0001, 100000.0)
+                    } else {
+                        1.0
+                    };
+                    sx *= s;
+                    sz *= s;
+                }
+                SplineXzScaleMode::Volumetric => {
+                    if sf.abs() > 1e-12 {
+                        let mut bulge = (1.0 / sf.abs()).powf(bulge_exp);
+                        if bulge > 1.0 && use_bulge_max {
+                            let bmax = bulge_max.max(1.0);
+                            let hard = bulge.min(bmax);
+                            let range = bmax - 1.0;
+                            let soft = if range > 1e-12 {
+                                1.0 + range * ((bulge - 1.0) / range).atan()
+                                    / std::f32::consts::FRAC_PI_2
+                            } else {
+                                bulge
+                            };
+                            bulge =
+                                hard + (soft - hard) * bulge_smooth.clamp(0.0, 1.0);
+                        }
+                        if bulge < 1.0 && use_bulge_min {
+                            let bmin = bulge_min.clamp(0.0, 1.0);
+                            let hard = bulge.max(bmin);
+                            let range = 1.0 - bmin;
+                            let soft = if range > 1e-12 {
+                                1.0 - range * ((1.0 - bulge) / range).atan()
+                                    / std::f32::consts::FRAC_PI_2
+                            } else {
+                                bulge
+                            };
+                            bulge =
+                                hard + (soft - hard) * bulge_smooth.clamp(0.0, 1.0);
+                        }
+                        let s = bulge.sqrt();
+                        sx *= s;
+                        sz *= s;
+                    }
+                }
+            }
+            if !no_curve_radius {
+                let radius = (head_radius + tail_radius) * 0.5;
+                sx *= radius;
+                sz *= radius;
+            }
+            // Length scaling runs along the bone's rest direction in local
+            // space (this crate's identity-rest model), XZ compensation on
+            // the perpendicular bone-frame axes — Blender scales matrix
+            // columns because its bone frame Y is the length axis.
+            let dir_local = bone_ref.rest_dir();
+            let a2_raw = dir_local.cross(Vec3::Z);
+            let a2 = if a2_raw.length_squared() > 1e-12 {
+                a2_raw.normalize()
+            } else {
+                dir_local.cross(Vec3::X).normalize()
+            };
+            let a3 = dir_local.cross(a2);
+            let outer = |a: Vec3, b: Vec3| -> Mat3 {
+                Mat3::from_cols(a * b.x, a * b.y, a * b.z)
+            };
+            let s_local = outer(dir_local, dir_local) * scale_fac
+                + outer(a2, a2) * sx
+                + outer(a3, a3) * sz;
+            let want_lin = pose_lin * s_local;
+            set_bone_from_desired(
+                skel,
+                &poses,
+                bone_id,
+                head_target,
+                want_lin,
+                inf,
+                inf * tail_blend,
+            );
+            affected += 1;
+        }
+        prev_tail = Some(tail_target);
+    }
+    Ok(affected)
+}
+
+fn prev_radius(radii: &[f32], cum: &[f32], curve_pos: f32) -> f32 {
+    let _ = cum;
+    if radii.is_empty() {
+        1.0
+    } else {
+        radii[(curve_pos * (radii.len() - 1) as f32).round() as usize % radii.len()]
+    }
 }
 
 #[cfg(test)]
@@ -1596,5 +2090,170 @@ mod tests {
         skel.bones.get_mut("c").unwrap().local_pos = Vec3::ZERO;
         eval_one(&mut skel, e);
         assert_eq!(skel.bones["c"].local_pos, Vec3::ZERO);
+    }
+
+    fn x_chain() -> RigSkeleton {
+        let mut skel = RigSkeleton::new();
+        skel.add_bone(RigBone::new("b0", None, Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0)))
+            .unwrap();
+        skel.add_bone(RigBone::new(
+            "b1",
+            Some("b0".into()),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+        ))
+        .unwrap();
+        skel.add_bone(RigBone::new(
+            "b2",
+            Some("b1".into()),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(3.0, 0.0, 0.0),
+        ))
+        .unwrap();
+        skel
+    }
+
+    fn spline_entry(
+        path: Vec<Vec3>,
+        even: bool,
+        y_mode: SplineYScaleMode,
+        xz_mode: SplineXzScaleMode,
+    ) -> RigConstraintEntry {
+        entry(
+            "splineik",
+            RigConstraint::SplineIk {
+                name: "splineik".into(),
+                bone: "b2".into(),
+                chain_len: 3,
+                path,
+                path_radii: Vec::new(),
+                even_splits: even,
+                y_scale_mode: y_mode,
+                xz_scale_mode: xz_mode,
+                use_original_scale: false,
+                no_root: false,
+                no_curve_radius: false,
+                bulge: 1.0,
+                use_bulge_min: false,
+                bulge_min: 0.0,
+                use_bulge_max: false,
+                bulge_max: 1.0,
+                bulge_smooth: 0.0,
+                influence: 1.0,
+            },
+        )
+    }
+
+    fn dist_point_to_polyline(p: Vec3, path: &[Vec3]) -> f32 {
+        let mut best = f32::INFINITY;
+        for w in path.windows(2) {
+            let ab = w[1] - w[0];
+            let t = if ab.length_squared() > 1e-12 {
+                ((p - w[0]).dot(ab) / ab.length_squared()).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            best = best.min((p - w[0].lerp(w[1], t)).length());
+        }
+        best
+    }
+
+    #[test]
+    fn splineik_fitcurve_follows_path() {
+        let mut skel = x_chain();
+        let path = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.5, 0.0),
+            Vec3::new(2.0, 0.5, 0.0),
+            Vec3::new(3.0, 0.0, 0.0),
+        ];
+        let poses = eval_one(
+            &mut skel,
+            spline_entry(path.clone(), false, SplineYScaleMode::FitCurve, SplineXzScaleMode::None),
+        );
+        for id in ["b0", "b1", "b2"] {
+            let d = dist_point_to_polyline(poses[id].world_head, &path);
+            assert!(d < 0.05, "{id} head off path by {d}: {:?}", poses[id].world_head);
+        }
+        let d = dist_point_to_polyline(poses["b2"].world_tail, &path);
+        assert!(d < 0.05, "tip tail off path by {d}");
+        assert!(
+            (poses["b2"].world_tail - Vec3::new(3.0, 0.0, 0.0)).length() < 0.05,
+            "tip at path end: {:?}",
+            poses["b2"].world_tail
+        );
+        // Middle bone must actually bend (head above the X axis).
+        assert!(poses["b1"].world_head.y > 0.3, "b1 head y={}", poses["b1"].world_head.y);
+    }
+
+    #[test]
+    fn splineik_binding_proportional_vs_even() {
+        let build = |even: bool| -> RigSkeleton {
+            let mut skel = RigSkeleton::new();
+            skel.add_bone(RigBone::new("b0", None, Vec3::ZERO, Vec3::new(0.5, 0.0, 0.0)))
+                .unwrap();
+            skel.add_bone(RigBone::new(
+                "b1",
+                Some("b0".into()),
+                Vec3::new(0.5, 0.0, 0.0),
+                Vec3::new(1.5, 0.0, 0.0),
+            ))
+            .unwrap();
+            skel.add_bone(RigBone::new(
+                "b2",
+                Some("b1".into()),
+                Vec3::new(1.5, 0.0, 0.0),
+                Vec3::new(3.0, 0.0, 0.0),
+            ))
+            .unwrap();
+            let path = vec![Vec3::ZERO, Vec3::new(3.0, 0.0, 0.0)];
+            eval_one(
+                &mut skel,
+                spline_entry(path, even, SplineYScaleMode::FitCurve, SplineXzScaleMode::None),
+            );
+            skel
+        };
+        // Proportional: joints at cumulative length fractions 0.5/3, 1.5/3.
+        let prop = build(false).evaluate_world_poses().unwrap();
+        assert!((prop["b1"].world_head.x - 0.5).abs() < 0.05, "prop b1 x={}", prop["b1"].world_head.x);
+        assert!((prop["b2"].world_head.x - 1.5).abs() < 0.05, "prop b2 x={}", prop["b2"].world_head.x);
+        // Even splits: joints at thirds.
+        let even = build(true).evaluate_world_poses().unwrap();
+        assert!((even["b1"].world_head.x - 1.0).abs() < 0.05, "even b1 x={}", even["b1"].world_head.x);
+        assert!((even["b2"].world_head.x - 2.0).abs() < 0.05, "even b2 x={}", even["b2"].world_head.x);
+    }
+
+    #[test]
+    fn splineik_original_mode_preserves_bone_lengths() {
+        let mut skel = x_chain();
+        // Path shorter than the chain (length 2 vs chain 3).
+        let path = vec![Vec3::ZERO, Vec3::new(2.0, 0.0, 0.0)];
+        let poses = eval_one(
+            &mut skel,
+            spline_entry(path, false, SplineYScaleMode::Original, SplineXzScaleMode::None),
+        );
+        for id in ["b0", "b1", "b2"] {
+            let len = (poses[id].world_tail - poses[id].world_head).length();
+            assert!((len - 1.0).abs() < 0.1, "{id} length preserved: {len}");
+        }
+        // Tip extrapolates past the path end with preserved length.
+        assert!(poses["b2"].world_tail.x > 2.3, "tip beyond path end: {:?}", poses["b2"].world_tail);
+    }
+
+    #[test]
+    fn splineik_inverse_xz_volume_compensation() {
+        let mut skel = x_chain();
+        // Path twice the chain length: stretch factor 2, inverse XZ = 0.5.
+        let path = vec![Vec3::ZERO, Vec3::new(6.0, 0.0, 0.0)];
+        eval_one(
+            &mut skel,
+            spline_entry(path, false, SplineYScaleMode::FitCurve, SplineXzScaleMode::Inverse),
+        );
+        let s = skel.bones["b0"].scale;
+        // Chain runs along +X here: length stretch lands on scale.x,
+        // inverse-XZ compensation on the perpendicular y/z components.
+        assert!((s.x - 2.0).abs() < 0.2, "fit-curve X stretch: {s:?}");
+        assert!((s.y - 0.5).abs() < 0.15, "inverse XZ y scale: {s:?}");
+        assert!((s.z - 0.5).abs() < 0.15, "inverse XZ z scale: {s:?}");
     }
 }
