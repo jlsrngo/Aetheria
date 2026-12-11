@@ -3,9 +3,154 @@
 //! Supports ANY rig topology (humanoid, quadruped, dragon, spider, vehicle, mech, prop)
 //! without hardcoded bone enums.
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+/// How a bone inherits its parent's pose scale (Blender
+/// `eBone_InheritScaleMode`, kernel parity K-RIG1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum InheritScaleMode {
+    /// Parent scale inherited fully (including shear).
+    #[default]
+    Full,
+    /// Parent scale inherited with shear removed (orthogonalized axes).
+    FixShear,
+    /// Uniform average of the parent's axis scales.
+    Average,
+    /// No scale inheritance from the parent.
+    None,
+    /// Only the parent scale along the bone (Y) axis is inherited.
+    Aligned,
+    /// Legacy no-inherit behavior (compositionally identical to `None` here).
+    NoneLegacy,
+}
+
+fn default_one_vec3() -> Vec3 {
+    Vec3::ONE
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// A named bone collection (Blender `BoneCollection`): organizational
+/// grouping with its own visibility and solo toggle. Bones may belong to
+/// several collections at once.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoneCollection {
+    pub name: String,
+    pub bones: BTreeSet<String>,
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    #[serde(default)]
+    pub solo: bool,
+}
+
+/// Rotation matrix taking +Y to `vec` with twist `roll` about `vec`
+/// (Blender `vec_roll_to_mat3`, armature.cc at the pinned revision,
+/// translated to this crate's column-vector Mat3 convention:
+/// `M = B * R_axis(vec, roll)` with B the shortest-arc Y→vec basis).
+pub fn vec_roll_to_mat3(vec: Vec3, roll: f32) -> Mat3 {
+    let len = vec.length();
+    if !(len > 1e-12) || !len.is_finite() {
+        return Mat3::IDENTITY;
+    }
+    let nor = vec / len;
+    let (x, y, z) = (nor.x, nor.y, nor.z);
+    const SAFE_THRESHOLD: f32 = 6.1e-3;
+    const CRITICAL_THRESHOLD_SQ: f32 = 2.5e-4 * 2.5e-4;
+    let mut theta = 1.0 + y;
+    let theta_alt = x * x + z * z;
+    // B in column-vector convention (transpose of Blender's row listing).
+    let b: Mat3 = if theta > SAFE_THRESHOLD || theta_alt > CRITICAL_THRESHOLD_SQ {
+        if theta <= SAFE_THRESHOLD {
+            theta = theta_alt * 0.5 + theta_alt * theta_alt * 0.125;
+        }
+        let b00 = 1.0 - x * x / theta;
+        let b22 = 1.0 - z * z / theta;
+        let b02 = -x * z / theta;
+        Mat3::from_cols(
+            Vec3::new(b00, -x, b02),
+            Vec3::new(x, y, z),
+            Vec3::new(b02, -z, b22),
+        )
+    } else {
+        Mat3::from_cols(
+            Vec3::new(-1.0, 0.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        )
+    };
+    let roll_mat = Mat3::from_axis_angle(nor, roll);
+    // Roll first aligns Y to `nor` (b), then twists about `nor` itself, so
+    // the bone axis is roll-invariant: M * Y == nor for every roll.
+    roll_mat * b
+}
+
+fn mat3_to_quat(m: Mat3) -> Quat {
+    let (m00, m01, m02) = (m.x_axis.x, m.y_axis.x, m.z_axis.x);
+    let (m10, m11, m12) = (m.x_axis.y, m.y_axis.y, m.z_axis.y);
+    let (m20, m21, m22) = (m.x_axis.z, m.y_axis.z, m.z_axis.z);
+    let trace = m00 + m11 + m22;
+    let q = if trace > 0.0 {
+        let s = (trace + 1.0).sqrt() * 2.0;
+        Quat::from_xyzw(
+            (m21 - m12) / s,
+            (m02 - m20) / s,
+            (m10 - m01) / s,
+            0.25 * s,
+        )
+    } else if m00 > m11 && m00 > m22 {
+        let s = (1.0 + m00 - m11 - m22).sqrt() * 2.0;
+        Quat::from_xyzw(
+            0.25 * s,
+            (m01 + m10) / s,
+            (m02 + m20) / s,
+            (m21 - m12) / s,
+        )
+    } else if m11 > m22 {
+        let s = (1.0 + m11 - m00 - m22).sqrt() * 2.0;
+        Quat::from_xyzw(
+            (m01 + m10) / s,
+            0.25 * s,
+            (m12 + m21) / s,
+            (m02 - m20) / s,
+        )
+    } else {
+        let s = (1.0 + m22 - m00 - m11).sqrt() * 2.0;
+        Quat::from_xyzw(
+            (m02 + m20) / s,
+            (m12 + m21) / s,
+            0.25 * s,
+            (m10 - m01) / s,
+        )
+    };
+    q.normalize()
+}
+
+/// Inverse of [`vec_roll_to_mat3`]: recovers `(bone_direction, roll)` from a
+/// bone orientation matrix (Blender `mat3_to_vec_roll`).
+pub fn mat3_to_vec_roll(mat: Mat3) -> (Vec3, f32) {
+    let vec = mat.y_axis;
+    let len = vec.length();
+    if !(len > 1e-12) {
+        return (Vec3::Y, 0.0);
+    }
+    let nor = vec / len;
+    let b = vec_roll_to_mat3(nor, 0.0);
+    let roll_mat = mat * b.inverse();
+    let q = mat3_to_quat(roll_mat);
+    let (qx, qy, qz, qw) = (q.x, q.y, q.z, q.w);
+    let (qx, qy, qz, qw) = if qw < 0.0 {
+        (-qx, -qy, -qz, -qw)
+    } else {
+        (qx, qy, qz, qw)
+    };
+    let twist_sin = qx * nor.x + qy * nor.y + qz * nor.z;
+    let roll = 2.0 * twist_sin.atan2(qw);
+    (nor, roll)
+}
 
 /// Angular joint limits in radians around local XYZ axes.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -54,6 +199,29 @@ pub struct RigBone {
     pub local_rot: Quat,
     /// Optional local XYZ angular limits.
     pub limits: Option<JointLimits>,
+    /// Bone roll angle in radians (twist about the head→tail axis in the
+    /// Blender rest frame; see [`vec_roll_to_mat3`]). Pose composition keeps
+    /// this crate's identity-rest-frame convention, so roll is authored
+    /// data consumed via [`RigBone::rest_orientation`], not yet folded into
+    /// `evaluate_world_poses` (documented deviation, kernel parity K-RIG1).
+    #[serde(default)]
+    pub roll: f32,
+    /// Hinge flag: when true the bone does not inherit its parent's pose
+    /// rotation (Blender `BONE_HINGE`).
+    #[serde(default)]
+    pub hinge: bool,
+    /// Parent-scale inheritance mode for pose composition.
+    #[serde(default)]
+    pub inherit_scale: InheritScaleMode,
+    /// Local pose scale (Blender pose bone scale channel).
+    #[serde(default = "default_one_vec3")]
+    pub scale: Vec3,
+    /// Whether the bone deforms geometry (`BONE_NO_DEFORM` inverted).
+    #[serde(default = "default_true")]
+    pub deform: bool,
+    /// Edit-time connected flag (head locked to parent tail in rest pose).
+    #[serde(default)]
+    pub connected: bool,
 }
 
 impl RigBone {
@@ -66,7 +234,19 @@ impl RigBone {
             local_pos: Vec3::ZERO,
             local_rot: Quat::IDENTITY,
             limits: None,
+            roll: 0.0,
+            hinge: false,
+            inherit_scale: InheritScaleMode::Full,
+            scale: Vec3::ONE,
+            deform: true,
+            connected: false,
         }
+    }
+
+    /// Blender rest orientation of this bone (Y along head→tail, twisted by
+    /// `roll`) as a quaternion.
+    pub fn rest_orientation(&self) -> Quat {
+        mat3_to_quat(vec_roll_to_mat3(self.tail - self.head, self.roll))
     }
 
     pub fn length(&self) -> f32 {
@@ -83,10 +263,64 @@ impl RigBone {
     }
 }
 
+/// Gram-Schmidt polar split of a linear part into (rotation, axis scales);
+/// shear between columns is discarded (the FixShear basis).
+fn polar_parts(l: Mat3) -> (Mat3, Vec3) {
+    let (c0, c1, c2) = (l.col(0), l.col(1), l.col(2));
+    let s0 = c0.length();
+    let u0 = if s0 > 1e-9 { c0 / s0 } else { Vec3::X };
+    let c1p = c1 - u0 * c1.dot(u0);
+    let s1 = c1p.length();
+    let u1 = if s1 > 1e-9 {
+        c1p / s1
+    } else {
+        let t = if u0.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+        (t - u0 * t.dot(u0)).normalize()
+    };
+    let u2 = u0.cross(u1);
+    let s2 = c2.length();
+    (Mat3::from_cols(u0, u1, u2), Vec3::new(s0, s1, s2))
+}
+
+/// Diagonal scale matrix (this glam version's `Mat3::from_scale` is not
+/// Vec3-based, so build it from columns directly).
+fn diag3(s: Vec3) -> Mat3 {
+    Mat3::from_cols(
+        Vec3::new(s.x, 0.0, 0.0),
+        Vec3::new(0.0, s.y, 0.0),
+        Vec3::new(0.0, 0.0, s.z),
+    )
+}
+
+/// Parent linear part as inherited by a child under `mode` (kernel parity
+/// K-RIG1; Blender's matrix-level modes approximated at the polar level —
+/// see the deviation note in `evaluate_world_poses` docs).
+fn inherit_linear_part(parent_lin: Mat3, mode: InheritScaleMode) -> Mat3 {
+    match mode {
+        InheritScaleMode::Full => parent_lin,
+        InheritScaleMode::None | InheritScaleMode::NoneLegacy => Mat3::IDENTITY,
+        InheritScaleMode::FixShear => {
+            let (r, s) = polar_parts(parent_lin);
+            r * diag3(s)
+        }
+        InheritScaleMode::Average => {
+            let (r, s) = polar_parts(parent_lin);
+            r * diag3(Vec3::splat((s.x + s.y + s.z) / 3.0))
+        }
+        InheritScaleMode::Aligned => {
+            let (r, s) = polar_parts(parent_lin);
+            r * diag3(Vec3::new(1.0, s.y, 1.0))
+        }
+    }
+}
+
 /// Arbitrary DAG skeleton supporting any creature, character, vehicle, or mechanism.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RigSkeleton {
     pub bones: BTreeMap<String, RigBone>,
+    /// Organizational bone collections (kernel parity K-RIG1 subset).
+    #[serde(default)]
+    pub collections: Vec<BoneCollection>,
 }
 
 impl RigSkeleton {
@@ -103,6 +337,78 @@ impl RigSkeleton {
         }
         self.bones.insert(bone.id.clone(), bone);
         Ok(())
+    }
+
+    /// Adds a bone collection; returns its index. Names must be unique.
+    pub fn add_collection(&mut self, name: impl Into<String>) -> Result<usize, String> {
+        let name = name.into();
+        if name.trim().is_empty() {
+            return Err("bone collection name cannot be empty".into());
+        }
+        if self.collections.iter().any(|c| c.name == name) {
+            return Err(format!("bone collection '{name}' already exists"));
+        }
+        self.collections.push(BoneCollection {
+            name,
+            bones: BTreeSet::new(),
+            visible: true,
+            solo: false,
+        });
+        Ok(self.collections.len() - 1)
+    }
+
+    pub fn assign_bone_to_collection(
+        &mut self,
+        bone_id: &str,
+        collection: usize,
+    ) -> Result<(), String> {
+        if !self.bones.contains_key(bone_id) {
+            return Err(format!("bone '{bone_id}' does not exist"));
+        }
+        let Some(coll) = self.collections.get_mut(collection) else {
+            return Err(format!("bone collection index {collection} out of range"));
+        };
+        coll.bones.insert(bone_id.to_string());
+        Ok(())
+    }
+
+    pub fn set_collection_visible(&mut self, collection: usize, visible: bool) -> Result<(), String> {
+        let Some(coll) = self.collections.get_mut(collection) else {
+            return Err(format!("bone collection index {collection} out of range"));
+        };
+        coll.visible = visible;
+        Ok(())
+    }
+
+    pub fn set_collection_solo(&mut self, collection: usize, solo: bool) -> Result<(), String> {
+        let Some(coll) = self.collections.get_mut(collection) else {
+            return Err(format!("bone collection index {collection} out of range"));
+        };
+        coll.solo = solo;
+        Ok(())
+    }
+
+    /// Effective UI visibility of a bone: when any collection is soloed,
+    /// only bones in a soloed collection show; otherwise a bone shows when
+    /// it belongs to at least one visible collection, or to none at all
+    /// (unassigned bones are always visible outside solo mode).
+    pub fn is_bone_visible(&self, bone_id: &str) -> bool {
+        let any_solo = self.collections.iter().any(|c| c.solo);
+        if any_solo {
+            return self
+                .collections
+                .iter()
+                .any(|c| c.solo && c.bones.contains(bone_id));
+        }
+        let mut assigned = false;
+        let mut visible = false;
+        for c in &self.collections {
+            if c.bones.contains(bone_id) {
+                assigned = true;
+                visible |= c.visible;
+            }
+        }
+        !assigned || visible
     }
 
     /// Creates a connected N-segment bone chain (`{prefix}_0`, `{prefix}_1`, ...) along `pts`.
@@ -162,6 +468,17 @@ impl RigSkeleton {
                 }
             });
             let mut nb = RigBone::new(new_id, new_parent, mirror_v(b.head), mirror_v(b.tail));
+            // Mirror flips handedness across x/z: roll sign flips there.
+            nb.roll = if matches!(axis.to_ascii_lowercase(), 'x' | 'z') {
+                -b.roll
+            } else {
+                b.roll
+            };
+            nb.hinge = b.hinge;
+            nb.inherit_scale = b.inherit_scale;
+            nb.scale = b.scale;
+            nb.deform = b.deform;
+            nb.connected = b.connected;
             nb.limits = b.limits.map(|lim| match axis.to_ascii_lowercase() {
                 'x' => JointLimits {
                     min_rad: Vec3::new(lim.min_rad.x, -lim.max_rad.y, -lim.max_rad.z),
@@ -233,28 +550,57 @@ impl RigSkeleton {
     pub fn evaluate_world_poses(&self) -> Result<BTreeMap<String, BoneWorldPose>, String> {
         let order = self.topo_order()?;
         let mut out: BTreeMap<String, BoneWorldPose> = BTreeMap::new();
+        let mut lin_map: BTreeMap<String, Mat3> = BTreeMap::new();
         for id in &order {
             let b = &self.bones[id];
             let local_r = match b.limits {
                 Some(lim) => lim.clamp_quat(b.local_rot.normalize()),
                 None => b.local_rot.normalize(),
             };
-            let (world_head, world_rot) =
+            // Pose scale + inherit-scale modes + hinge (kernel parity
+            // K-RIG1). With unit scales, `Full` inheritance and no hinge
+            // this reduces exactly to the historical rotation-only chain.
+            let (world_head, world_rot, lin) =
                 match b.parent.as_ref().and_then(|p| out.get(p).map(|pw| (p, pw))) {
                     Some((parent_id, pw)) => {
                         let parent_b = &self.bones[parent_id];
+                        let parent_lin = lin_map[parent_id.as_str()];
+                        let inherited = inherit_linear_part(parent_lin, b.inherit_scale);
                         let rest_offset = b.head - parent_b.head;
-                        let wh = pw.world_head + pw.world_rot * (rest_offset + b.local_pos);
-                        let wr = (pw.world_rot * local_r).normalize();
-                        (wh, wr)
+                        // Hinge bones still attach at the parent's moved head
+                        // (full parent linear part moves the offset), but
+                        // their rotation/scale chain starts fresh.
+                        let offset_lin = if b.hinge { parent_lin } else { inherited };
+                        let wh = pw.world_head + offset_lin * (rest_offset + b.local_pos);
+                        let (wr, child_lin) = if b.hinge {
+                            (
+                                local_r,
+                                Mat3::from_quat(local_r) * diag3(b.scale),
+                            )
+                        } else {
+                            (
+                                (pw.world_rot * local_r).normalize(),
+                                inherited
+                                    * Mat3::from_quat(local_r)
+                                    * diag3(b.scale),
+                            )
+                        };
+                        (wh, wr, child_lin)
                     }
-                    None => (b.head + b.local_pos, local_r),
+                    None => {
+                        let lin = Mat3::from_quat(local_r) * diag3(b.scale);
+                        (b.head + b.local_pos, local_r, lin)
+                    }
                 };
-            let world_tail = world_head + world_rot * (b.tail - b.head);
-            // Skinning matrix maps rest point p -> world_head + world_rot * (p - b.head)
-            let skin_mat = Mat4::from_translation(world_head)
-                * Mat4::from_quat(world_rot)
-                * Mat4::from_translation(-b.head);
+            lin_map.insert(id.clone(), lin);
+            let world_tail = world_head + lin * (b.tail - b.head);
+            // Skinning matrix maps rest point p -> world_head + lin * (p - b.head)
+            let skin_mat = Mat4::from_cols(
+                lin.col(0).extend(0.0),
+                lin.col(1).extend(0.0),
+                lin.col(2).extend(0.0),
+                world_head.extend(1.0),
+            ) * Mat4::from_translation(-b.head);
             out.insert(
                 id.clone(),
                 BoneWorldPose {
@@ -308,4 +654,187 @@ pub fn evaluate_indexed_fk(
         }
     }
     (world_pos, world_rot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quat_angle(q: Quat) -> f32 {
+        2.0 * q.w.clamp(-1.0, 1.0).acos()
+    }
+
+    fn mat4_linear(m: Mat4) -> Mat3 {
+        Mat3::from_cols(
+            Vec3::new(m.col(0).x, m.col(0).y, m.col(0).z),
+            Vec3::new(m.col(1).x, m.col(1).y, m.col(1).z),
+            Vec3::new(m.col(2).x, m.col(2).y, m.col(2).z),
+        )
+    }
+
+    fn angle_diff(a: f32, b: f32) -> f32 {
+        let d = (a - b).rem_euclid(std::f32::consts::TAU);
+        if d > std::f32::consts::PI {
+            std::f32::consts::TAU - d
+        } else {
+            d
+        }
+    }
+
+    #[test]
+    fn vec_roll_round_trip_and_axis() {
+        for (vec, roll) in [
+            (Vec3::new(1.0, 0.0, 0.0), 0.0f32),
+            (Vec3::new(0.0, 1.0, 0.0), 0.7),
+            (Vec3::new(0.0, 0.0, 1.0), -1.2),
+            (Vec3::new(1.0, 2.0, 3.0), 2.9),
+            (Vec3::new(-2.0, 1.0, 0.5), -0.4),
+            (Vec3::new(0.0, -1.0, 0.0), 1.1),
+            (Vec3::new(0.01, -1.0, 0.02), 0.3),
+        ] {
+            let m = vec_roll_to_mat3(vec, roll);
+            let axis = vec.normalize();
+            // Bone axis invariant: M * Y == direction.
+            assert!(
+                (m.y_axis - axis).length() < 1e-5,
+                "vec {vec:?} roll {roll}: Y image {:?} != {axis:?}",
+                m.y_axis
+            );
+            // Orthonormal with det +1.
+            let cols = [m.x_axis, m.y_axis, m.z_axis];
+            for c in cols {
+                assert!((c.length() - 1.0).abs() < 1e-5);
+            }
+            assert!(m.determinant() > 0.999, "det={}", m.determinant());
+            let (v2, roll2) = mat3_to_vec_roll(m);
+            assert!((v2 - axis).length() < 1e-5, "round-trip vec {v2:?} != {axis:?}");
+            assert!(
+                angle_diff(roll2, roll) < 1e-4,
+                "round-trip roll {roll2} != {roll} (vec {vec:?})"
+            );
+        }
+        // Rest orientation of a +Y bone with roll 0 is identity.
+        let mut bone = RigBone::new("b", None, Vec3::ZERO, Vec3::new(0.0, 2.0, 0.0));
+        assert!(quat_angle(bone.rest_orientation()) < 1e-3);
+        bone.roll = 0.5;
+        let q = bone.rest_orientation();
+        assert!((q * Vec3::Y - Vec3::Y).length() < 1e-6, "roll keeps +Y axis");
+        assert!(quat_angle(q) > 0.4 && quat_angle(q) < 0.6, "roll angle {}", quat_angle(q));
+    }
+
+    fn chain_with_child_scale(mode: InheritScaleMode, hinge: bool) -> RigSkeleton {
+        let mut skel = RigSkeleton::new();
+        let mut parent = RigBone::new("p", None, Vec3::ZERO, Vec3::new(0.0, 2.0, 0.0));
+        parent.scale = Vec3::new(2.0, 3.0, 4.0);
+        let mut child =
+            RigBone::new("c", Some("p".into()), Vec3::new(0.0, 2.0, 0.0), Vec3::new(0.0, 4.0, 0.0));
+        child.local_pos = Vec3::new(1.0, 0.0, 0.0);
+        child.inherit_scale = mode;
+        child.hinge = hinge;
+        skel.add_bone(parent).unwrap();
+        skel.add_bone(child).unwrap();
+        skel
+    }
+
+    #[test]
+    fn inherit_scale_modes_compose_offsets() {
+        let cases: [(InheritScaleMode, Vec3); 5] = [
+            // parent scale diag(2,3,4), rest offset (1,2,0) incl local_pos x=1
+            (InheritScaleMode::Full, Vec3::new(2.0, 6.0, 0.0)),
+            (InheritScaleMode::Average, Vec3::new(3.0, 6.0, 0.0)),
+            (InheritScaleMode::None, Vec3::new(1.0, 2.0, 0.0)),
+            (InheritScaleMode::NoneLegacy, Vec3::new(1.0, 2.0, 0.0)),
+            (InheritScaleMode::Aligned, Vec3::new(1.0, 6.0, 0.0)),
+        ];
+        for (mode, want_head) in cases {
+            let skel = chain_with_child_scale(mode, false);
+            let poses = skel.evaluate_world_poses().unwrap();
+            let c = poses["c"];
+            assert!(
+                (c.world_head - want_head).length() < 1e-5,
+                "{mode:?}: head {:?} != {want_head:?}",
+                c.world_head
+            );
+            // Skinning matrix maps the child's rest head onto its world head.
+            let mapped = c.skin_mat.transform_point3(Vec3::new(0.0, 2.0, 0.0));
+            assert!((mapped - c.world_head).length() < 1e-5, "{mode:?} skin head {mapped:?}");
+        }
+        // FixShear: shear-free linear part (orthogonal columns) in a sheared chain.
+        let mut skel = RigSkeleton::new();
+        let mut root = RigBone::new("r", None, Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0));
+        root.scale = Vec3::new(2.0, 1.0, 1.0);
+        let mut mid =
+            RigBone::new("m", Some("r".into()), Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 2.0, 0.0));
+        mid.local_rot = Quat::from_axis_angle(Vec3::Z, std::f32::consts::FRAC_PI_4);
+        let mut leaf =
+            RigBone::new("l", Some("m".into()), Vec3::new(0.0, 2.0, 0.0), Vec3::new(0.0, 3.0, 0.0));
+        leaf.inherit_scale = InheritScaleMode::FixShear;
+        skel.add_bone(root).unwrap();
+        skel.add_bone(mid).unwrap();
+        skel.add_bone(leaf).unwrap();
+        let poses = skel.evaluate_world_poses().unwrap();
+        let lin = mat4_linear(poses["l"].skin_mat);
+        assert!(
+            lin.col(0).dot(lin.col(1)).abs() < 1e-5,
+            "FixShear columns must be orthogonal, dot={}",
+            lin.col(0).dot(lin.col(1))
+        );
+    }
+
+    #[test]
+    fn hinge_drops_parent_rotation_inheritance() {
+        let mut skel = RigSkeleton::new();
+        let mut parent = RigBone::new("p", None, Vec3::ZERO, Vec3::new(0.0, 2.0, 0.0));
+        parent.local_rot = Quat::from_axis_angle(Vec3::Z, std::f32::consts::FRAC_PI_2);
+        let mut child =
+            RigBone::new("c", Some("p".into()), Vec3::new(0.0, 2.0, 0.0), Vec3::new(0.0, 4.0, 0.0));
+        child.hinge = true;
+        skel.add_bone(parent).unwrap();
+        skel.add_bone(child).unwrap();
+        let poses = skel.evaluate_world_poses().unwrap();
+        // Head still follows the rotated parent offset...
+        assert!(
+            (poses["c"].world_head - Vec3::new(-2.0, 0.0, 0.0)).length() < 1e-5,
+            "hinge head {:?}",
+            poses["c"].world_head
+        );
+        // ...but rotation is the child's own identity, not the parent's 90°.
+        assert!(
+            quat_angle(poses["c"].world_rot) < 1e-6,
+            "hinge world_rot angle {}",
+            quat_angle(poses["c"].world_rot)
+        );
+    }
+
+    #[test]
+    fn bone_collections_visibility_and_solo() {
+        let mut skel = RigSkeleton::new();
+        skel.add_bone(RigBone::new("a", None, Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0)))
+            .unwrap();
+        skel.add_bone(RigBone::new(
+            "b",
+            Some("a".into()),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 2.0, 0.0),
+        ))
+        .unwrap();
+        let face = skel.add_collection("Face").unwrap();
+        let rig = skel.add_collection("Rig").unwrap();
+        skel.assign_bone_to_collection("b", face).unwrap();
+        assert!(skel.is_bone_visible("b"));
+        assert!(skel.is_bone_visible("a"), "unassigned bones show by default");
+        skel.set_collection_visible(face, false).unwrap();
+        assert!(!skel.is_bone_visible("b"));
+        assert!(skel.is_bone_visible("a"));
+        skel.set_collection_visible(face, true).unwrap();
+        // Solo on the other collection hides everything except its bones.
+        skel.assign_bone_to_collection("a", rig).unwrap();
+        skel.set_collection_solo(rig, true).unwrap();
+        assert!(skel.is_bone_visible("a"));
+        assert!(!skel.is_bone_visible("b"), "solo hides non-solo collections");
+        // Errors.
+        assert!(skel.add_collection("Face").is_err());
+        assert!(skel.assign_bone_to_collection("nope", face).is_err());
+        assert!(skel.assign_bone_to_collection("a", 99).is_err());
+    }
 }

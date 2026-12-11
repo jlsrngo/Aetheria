@@ -32,6 +32,12 @@ pub struct SdlsConfig {
     pub avoid_collisions: bool,
     /// Minimum surface clearance in meters when `avoid_collisions` is enabled.
     pub collision_margin: f64,
+    /// iTaSC-style smooth joint-limit weighting margin in joint units
+    /// (kernel parity II.2): DOF steps are scaled by a linear ramp that
+    /// reaches 0 at a range limit and 1 at `margin` away from it, so joints
+    /// decelerate into limits instead of only hitting the active-set wall.
+    /// `0.0` disables the weighting (historical behavior).
+    pub joint_limit_weight_margin: f64,
 }
 
 impl Default for SdlsConfig {
@@ -43,8 +49,25 @@ impl Default for SdlsConfig {
             nullspace_lambda: 0.05,
             avoid_collisions: false,
             collision_margin: 0.004,
+            joint_limit_weight_margin: 0.0,
         }
     }
+}
+
+/// Smooth directional joint-limit weight in `[0, 1]` (iTaSC-style): a step
+/// is damped only when it moves *toward* the nearest limit — 0 at the
+/// limit, ramping linearly to 1 at `margin` away from it. Steps moving
+/// away from both limits are unweighted, so a joint resting on a limit can
+/// still leave it. Unbounded joints and non-positive margins weight 1.
+pub(crate) fn joint_limit_weight(q: f64, range: Option<(f64, f64)>, margin: f64, dq: f64) -> f64 {
+    let Some((lo, hi)) = range else {
+        return 1.0;
+    };
+    if !(margin > 0.0) || dq == 0.0 {
+        return 1.0;
+    }
+    let prox = if dq > 0.0 { hi - q } else { q - lo };
+    (prox / margin).clamp(0.0, 1.0)
 }
 
 #[derive(Debug, Clone)]
@@ -417,6 +440,24 @@ pub fn solve_sdls_ik(
             }
         }
 
+        // 4c. iTaSC-style smooth joint-limit weighting (kernel parity II.2):
+        // scale steps by proximity to range limits so joints decelerate
+        // into their stops; disabled when the margin is 0.
+        if config.joint_limit_weight_margin > 0.0 {
+            for (col, &jid) in active_joints.iter().enumerate() {
+                let range = match rig.joints[jid.0].kind {
+                    JointKind::Hinge { range, .. } | JointKind::Slider { range, .. } => range,
+                    _ => None,
+                };
+                dq_total[col] *= joint_limit_weight(
+                    q[jid.0],
+                    range,
+                    config.joint_limit_weight_margin,
+                    dq_total[col],
+                );
+            }
+        }
+
         // 5. Apply joint updates and clamp to box limits
         for (col, &jid) in active_joints.iter().enumerate() {
             q[jid.0] += dq_total[col];
@@ -445,5 +486,104 @@ pub fn solve_sdls_ik(
         final_error_m: final_err,
         iterations: iters_done,
         converged: final_err <= config.tolerance_m,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bind::{bind_rigid_assembly, PartInput};
+    use crate::core::{JointKind, TriMesh};
+    use std::sync::Arc;
+
+    #[test]
+    fn joint_limit_weight_is_directional() {
+        let range = Some((0.0, 1.0));
+        // Moving away from the lo limit at the limit itself: unweighted.
+        assert_eq!(joint_limit_weight(0.0, range, 0.5, 0.1), 1.0);
+        // Moving toward hi at the limit: fully damped.
+        assert_eq!(joint_limit_weight(1.0, range, 0.5, 0.1), 0.0);
+        // Halfway into the margin: linear ramp.
+        assert!((joint_limit_weight(0.75, range, 0.5, 0.1) - 0.5).abs() < 1e-12);
+        assert!((joint_limit_weight(0.25, range, 0.5, -0.1) - 0.5).abs() < 1e-12);
+        // Far from the approached limit: full weight.
+        assert_eq!(joint_limit_weight(0.25, range, 0.5, 0.1), 1.0);
+        // Disabled margin / unbounded joint: no effect.
+        assert_eq!(joint_limit_weight(0.99, range, 0.0, 0.1), 1.0);
+        assert_eq!(joint_limit_weight(0.99, None, 0.5, 0.1), 1.0);
+    }
+
+    fn single_hinge_rig(range: Option<(f64, f64)>) -> (RigGraph, LinkId) {
+        let part = |name: &str, center: Vec3| PartInput {
+            name: name.into(),
+            mesh: Arc::new(TriMesh::make_box(name, 1.0, 0.1, 0.1)),
+            rest_world: Transform::from_pos(center),
+            tags: Vec::new(),
+        };
+        let parts = vec![
+            part("base", Vec3::new(0.0, 0.0, 0.0)),
+            part("arm", Vec3::new(0.5, 0.0, 0.0)),
+        ];
+        let mut rig = bind_rigid_assembly("w_arm", &parts, Some("base"), 1000.0).unwrap();
+        let base = rig.link_id("base").unwrap();
+        let arm = rig.link_id("arm").unwrap();
+        rig.add_joint_world(
+            "j0",
+            base,
+            arm,
+            JointKind::Hinge { axis: Vec3::Z, range },
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::Z,
+            0.2,
+        );
+        (rig, arm)
+    }
+
+    #[test]
+    fn sdls_limit_weighting_decelerates_into_stop() {
+        let (rig, arm) = single_hinge_rig(Some((0.0, 1.0)));
+        let target = EffectorTarget {
+            link_id: arm,
+            local_tip: Vec3::new(0.5, 0.0, 0.0),
+            // Tip target at 2.0 rad — beyond the 1.0 rad joint limit.
+            target_world: Vec3::new(2.0f64.cos(), 2.0f64.sin(), 0.0),
+            weight: 1.0,
+        };
+        let q0 = vec![0.0; rig.joints.len()];
+        let cfg_off = SdlsConfig {
+            max_iterations: 12,
+            tolerance_m: 1e-6,
+            joint_limit_weight_margin: 0.0,
+            ..Default::default()
+        };
+        let off = solve_sdls_ik(&rig, &q0, &[target.clone()], None, &cfg_off);
+        assert!(off.joint_values[0] > 0.999, "unweighted hits the stop: {}", off.joint_values[0]);
+
+        let cfg_on = SdlsConfig {
+            max_iterations: 3,
+            joint_limit_weight_margin: 2.0,
+            ..cfg_off
+        };
+        let on = solve_sdls_ik(&rig, &q0, &[target], None, &cfg_on);
+        assert!(
+            on.joint_values[0] > 0.3 && on.joint_values[0] < 0.99,
+            "weighted approach decelerates below the stop: {}",
+            on.joint_values[0]
+        );
+
+        // Reachable target still converges with weighting enabled.
+        let (rig2, arm2) = single_hinge_rig(Some((0.0, 1.0)));
+        let reachable = EffectorTarget {
+            link_id: arm2,
+            local_tip: Vec3::new(0.5, 0.0, 0.0),
+            target_world: Vec3::new(0.5f64.cos(), 0.5f64.sin(), 0.0),
+            weight: 1.0,
+        };
+        let cfg_conv = SdlsConfig {
+            joint_limit_weight_margin: 0.5,
+            ..Default::default()
+        };
+        let ok = solve_sdls_ik(&rig2, &vec![0.0; rig2.joints.len()], &[reachable], None, &cfg_conv);
+        assert!(ok.converged, "reachable target must converge, err={}", ok.final_error_m);
     }
 }

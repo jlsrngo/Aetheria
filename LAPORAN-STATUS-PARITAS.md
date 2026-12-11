@@ -33,7 +33,8 @@ yang ditambahkan pada commit `58ba6dc`.
 | §7 curve handles | Evaluasi handle dihormati: `resolve_curve_handles` mengikuti `calchandleNurb_intern` pin (Auto: tvec×2.5614 + clamp 5× + mirror endpoint; Vector: ±dvec/3; Align: kolinear pelestari panjang, skip bila Free) + `sample_attributed_curve` (Bezier 12 seg/span) di `curve_points_of` sehingga semua konsumen kurva (CurveToPoints/Resample/Fillet/…) mengevaluasi handle+tipe, bukan polyline kontrol mentah | `24badc6` |
 | §5 hair curves + grooming | `nodes/hair.rs`: `HairStrand` (points+radii per-point+handles+root_face+parent_guide), distribusi root area-weighted seeded, interpolasi anak dari guide (jitter+c helix curl+variasi panjang/radius deterministik), grooming deklaratif comb-direction/smooth/straighten/length scale+clamp (root terpin), ekspor AttributedCurve (atribut `radius`), point-data motion, dan tube mesh per-point radii via `make_curve_tube` | `702f49b` |
 | §6 wajah | Face-set sebagai data: `face_set_ids` (komponen terhubung via shared-edge, id stabil), `connected_face_component`, `extract_face_sets` → mesh baru (data face utuh), `face_set_sculpt_mask` kompatibel `SculptParams::mask` (restrict inside/outside); landmark-guided retopo di conditioning: kurva landmark di-snap ke vertex terdekat + shortest-path edge bila tak bersebelahan, edge constraint dilarang di-merge pairing quadrify dan dilarang di-flip retopo (endpointnya terkunci dari relaksasi) | `96b7429` |
-| II.1 Grease Pencil | Inbetweening K-GP8 di `grease_pencil/interpolate.rs`: `compute_auto_flip` persis pin (uji perpotongan XY + sudut 15° + dot), `sample_stroke_padded` (distribusi proporsional panjang / arc-equidistant), interpolasi posisi+handle+radius+warna dengan 11 famili easing × In/Out/InOut (formula BLI persis, default operator back=1.702 amp/period=0.15) + post-smooth, `interpolate_sequence`; Simplify K-GP18: mode Fixed (2^step)/Adaptive/Sample/Merge (klaster arc-length interior-only) | push ini |
+| II.1 Grease Pencil | Inbetweening K-GP8 di `grease_pencil/interpolate.rs`: `compute_auto_flip` persis pin (uji perpotongan XY + sudut 15° + dot), `sample_stroke_padded` (distribusi proporsional panjang / arc-equidistant), interpolasi posisi+handle+radius+warna dengan 11 famili easing × In/Out/InOut (formula BLI persis, default operator back=1.702 amp/period=0.15) + post-smooth, `interpolate_sequence`; Simplify K-GP18: mode Fixed (2^step)/Adaptive/Sample/Merge (klaster arc-length interior-only) | `57a216c` |
+| II.2 Rigging | K-RIG1 subset di `skeleton.rs`: `vec_roll_to_mat3`/`mat3_to_vec_roll` rumus pin (round-trip teruji), field `roll/hinge/inherit_scale(6 mode)/scale/deform/connected` di `RigBone` (serde-default), komposisi pose `evaluate_world_poses` menghormati hinge + 6 mode inherit-scale via polar dekomposisi linear-part parent (skin_mat kini memuat skala), `BoneCollection` + visibility/solo di `RigSkeleton`; K-RIG6 subset: iTaSC-style directional joint-limit weighting di SDLS (`joint_limit_weight_margin`, default off) | push ini |
 
 Bagian I per-section: §3 selesai (K3+K4), §8 selesai (K6). §1 bevel umum selesai di
 level kernel (profil segmen arbitrer + clamp `limit_offset`-ekuivalen yang sudah ada);
@@ -41,7 +42,7 @@ gate watertight terverifikasi pada box `All` segs=4.
 
 ## 2. Belum dikerjakan (antrean lanjut)
 
-1. **Bagian II.2–II.7** — dikerjakan per dokumen section secara berurutan (II.1 selesai di bawah).
+1. **Bagian II.3–II.7** — dikerjakan per dokumen section secara berurutan (II.1, II.2 selesai di bawah).
 2. **Gate akhir kampanye** — `cargo check --workspace --tests` + `npm run test:fast` 1×
    (belum dijalankan sejak sebelum rangkaian kernel ini; terakhir penuh sebelum G77).
 
@@ -70,7 +71,13 @@ extract/mask persis; jalur `all_quads` mensubdivisi face residual dengan
 edge asal tetap ada sebagai rantai kolinear (tidak diuji khusus); II.1:
 `GpLayer::strokes_at` scene-core tetap evaluasi hold (kernel inbetweening di
 level geometry; integrasi layer belum diubah), post-smooth memakai Chaikin
-lalu di-pad kembali ke jumlah titik hasil padding.
+lalu di-pad kembali ke jumlah titik hasil padding; II.2: `roll` disimpan +
+konversi/rest-orientation tersedia tetapi belum dilipat ke komposisi pose
+(konvensi rest-frame identitas Aetheria dipertahankan agar rig lama tidak
+berubah), mode inherit-scale diaproksimasi pada level polar Gram-Schmidt
+(bukan dekomposisi matriks penuh `armature.cc`; `NONE_LEGACY`=`NONE`
+komposisional), SDLS weighting adalah kernel solver (wiring iTaSC sebagai
+mode solver `RigConstraint` belum dikerjakan).
 
 ## 3. Aturan cara pengerjaan (berlaku untuk lanjutan)
 
