@@ -1,0 +1,439 @@
+//! Public boolean entry points, normalization, and perturbation retries.
+use super::prelude::*;
+use super::*;
+
+/// Execute a scale-invariant, tolerance-guided BVH-localized CSG boolean operation
+/// between two closed solids, with post-assembly manifold repair and perturbation retries.
+/// Largest combined-extent / thinnest-operand-dimension ratio handled by normalizing to the
+/// combined extent. Past it the operands are normalized to the thin feature instead.
+pub(crate) const BOOL_FEATURE_RATIO: f64 = 32.0;
+/// Upper bound on normalized coordinates (keeps absolute tolerances far above f64 round-off).
+pub(crate) const BOOL_MAX_NORM_EXTENT: f64 = 1.0e6;
+
+pub(crate) fn is_clean_solid(m: &PolyMesh) -> bool {
+    if m.faces.is_empty() {
+        return true;
+    }
+    let inv = crate::invariants::MeshInvariants::compute(m);
+    inv.watertight
+        && inv.consistent_winding
+        && inv.non_manifold_edges == 0
+        && inv.boundary_edges == 0
+        && inv.nan_verts == 0
+}
+
+pub(crate) fn boolean_op_base(
+    a: &PolyMesh,
+    b: &PolyMesh,
+    op: BoolOp,
+    b_name: Option<&str>,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let res = boolean_op_unchecked(a, b, op, b_name, op_id)?;
+    if let Some(msg) = silent_noop_reason(a, b, op, &res) {
+        return Err(msg);
+    }
+    Ok(res)
+}
+
+/// Runs `boolean_op` with deterministic coplanar SoS micro-perturbation fallback when
+/// the direct boolean result has topological defects.
+pub fn boolean_op(
+    a: &PolyMesh,
+    b: &PolyMesh,
+    op: BoolOp,
+    b_name: Option<&str>,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let base = boolean_op_base(a, b, op, b_name, op_id);
+    if let Ok(ref m) = base {
+        if is_clean_solid(m) {
+            return base;
+        }
+    }
+
+    let (ba, bb) = (a.aabb(), b.aabb());
+    if !ba.is_valid() || !bb.is_valid() {
+        return base;
+    }
+    let scale = (ba.max.max(bb.max) - ba.min.min(bb.min)).len().max(1e-6);
+
+    // Deterministic irrational micro-perturbations (~2e-6 .. 2e-4 of scene scale)
+    // to break exact coplanar/grazing face-edge alignments without altering volume beyond ~1e-4.
+    const PERTURBS: [([f64; 3], f64); 5] = [
+        ([1.7320508e-6, -2.2360679e-6, 1.4142135e-6], 1.0 + 1.1e-6),
+        ([-2.6457513e-6, 1.7320508e-6, -1.9129311e-6], 1.0 - 1.3e-6),
+        ([3.1622776e-6, 2.4494897e-6, -2.8284271e-6], 1.0 + 2.3e-6),
+        ([-5.1961524e-6, -3.7416573e-6, 4.1231056e-6], 1.0 + 3.7e-6),
+        ([1.4142135e-4, -1.7320508e-4, 1.1547005e-4], 1.0 + 1.3e-4),
+    ];
+
+    let center_b = b.aabb().center();
+    for &(shift, s_fac) in &PERTURBS {
+        let mut b_nudged = b.clone();
+        let d = Vec3::new(shift[0] * scale, shift[1] * scale, shift[2] * scale);
+        b_nudged.translate(Vec3::new(-center_b.x, -center_b.y, -center_b.z));
+        b_nudged.scale(Vec3::new(s_fac, s_fac, s_fac));
+        b_nudged.translate(center_b + d);
+        if let Ok(cand) = boolean_op_base(a, &b_nudged, op, b_name, op_id) {
+            if is_clean_solid(&cand) {
+                return Ok(cand);
+            }
+        }
+    }
+
+    if let Ok(ref m) = base {
+        let inv = crate::invariants::MeshInvariants::compute(m);
+        if inv.boundary_edges > 0 && inv.boundary_edges <= 32 && inv.non_manifold_edges == 0 {
+            let (repaired, _) = crate::repair::repair_topology(m, 1e-6, 0.0, true, op_id);
+            if is_clean_solid(&repaired) && !has_self_intersections(&repaired) {
+                return Ok(repaired);
+            }
+        }
+    }
+
+    base
+}
+
+/// Safety net against a boolean that silently returns operand A untouched (or nothing) although
+/// the geometry contradicts it. Only runs when the result looks unchanged or empty, so it is
+/// free otherwise.
+pub(crate) fn silent_noop_reason(
+    a: &PolyMesh,
+    b: &PolyMesh,
+    op: BoolOp,
+    res: &PolyMesh,
+) -> Option<String> {
+    if a.faces.is_empty() || b.faces.is_empty() {
+        return None;
+    }
+    if res.faces.is_empty() {
+        return match op {
+            // Everything removed: wrong if some of A lies measurably outside B.
+            BoolOp::Difference => surface_sample_decisive(b, a, false).map(|_| {
+                "cut: removed the whole part although it extends outside the cutter (boolean failed; rescale or split the operation)".to_string()
+            }),
+            BoolOp::Intersect => surface_sample_decisive(a, b, true).map(|ratio| {
+                format!("intersect: returned nothing although the operands overlap (size ratio {ratio:.1e} is beyond what the boolean tolerance resolves; rescale or split the operation)")
+            }),
+            BoolOp::Union => None,
+        };
+    }
+    let unchanged = !matches!(op, BoolOp::Intersect)
+        && res.verts.len() == a.verts.len()
+        && res.faces.len() <= a.faces.len().max(1) * 2
+        && {
+            let (va, vr) = (a.signed_volume(), res.signed_volume());
+            (va - vr).abs() <= 1e-12 * va.abs()
+        };
+    if !unchanged {
+        return None;
+    }
+    // For cut the evidence is a point of B well inside A; for union, well outside A.
+    let want_inside = matches!(op, BoolOp::Difference);
+    let ratio = surface_sample_decisive(a, b, want_inside)?;
+    let (name, what) = if want_inside {
+        (
+            "cut",
+            "removed no material although the cutter penetrates the part",
+        )
+    } else {
+        (
+            "add",
+            "added nothing although the tool extends outside the part",
+        )
+    };
+    let pair_hint = diagnose_boolean_pair(a, b, op)
+        .map(|h| format!("; {h}"))
+        .unwrap_or_default();
+    Some(format!(
+        "{name}: {what} (part/tool size ratio {ratio:.1e} is beyond what the boolean tolerance resolves; rescale or split the operation){pair_hint}"
+    ))
+}
+
+pub(crate) fn boolean_op_unchecked(
+    a: &PolyMesh,
+    b: &PolyMesh,
+    op: BoolOp,
+    b_name: Option<&str>,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let bb_a = a.aabb();
+    let bb_b = b.aabb();
+    if !bb_a.is_valid() || !bb_b.is_valid() {
+        return Ok(match op {
+            BoolOp::Union => {
+                if bb_a.is_valid() {
+                    a.clone()
+                } else {
+                    b.clone()
+                }
+            }
+            BoolOp::Difference => a.clone(),
+            BoolOp::Intersect => PolyMesh::new(),
+        });
+    }
+
+    let cmin = bb_a.min.min(bb_b.min);
+    let cmax = bb_a.max.max(bb_b.max);
+    let center = (cmin + cmax) * 0.5;
+    let ext = cmax - cmin;
+    let scale = ext.x.max(ext.y).max(ext.z).max(1e-9);
+    let rel_eps = 1e-5 * scale;
+
+    if !bb_a.overlaps(&bb_b, rel_eps) {
+        return Ok(match op {
+            BoolOp::Union => {
+                let mut out = a.clone();
+                out.append_mesh(b);
+                out
+            }
+            BoolOp::Difference => a.clone(),
+            BoolOp::Intersect => PolyMesh::new(),
+        });
+    }
+
+    // The kernel's weld/coplanarity tolerances are absolute in normalized space, so they must
+    // be small against the smallest operand feature, not against the combined extent: a 2 mm
+    // cutter in a 10 m part normalized to the part would fall below them and be dropped whole.
+    // When the extents are far apart, normalize to the thinnest operand dimension instead.
+    let feature = {
+        let floor = scale * 1e-12;
+        let mut f = scale;
+        for bb in [&bb_a, &bb_b] {
+            let s = bb.size();
+            for d in [s.x, s.y, s.z] {
+                if d > floor && d < f {
+                    f = d;
+                }
+            }
+        }
+        f
+    };
+    let extreme_ratio = scale > BOOL_FEATURE_RATIO * feature;
+    let scale = if extreme_ratio {
+        (feature * BOOL_FEATURE_RATIO).max(scale / BOOL_MAX_NORM_EXTENT)
+    } else {
+        scale
+    };
+    // Normalize both operands around their combined AABB center whenever the geometry is far
+    // from unit scale, far from the origin, or has an extreme part/tool feature ratio.
+    let needs_norm = !(0.25..=8.0).contains(&scale) || center.len() > 1e3 || extreme_ratio;
+    let (an_buf, bn_buf);
+    let (a_ref, b_ref): (&PolyMesh, &PolyMesh) = if needs_norm {
+        let inv_scale = 1.0 / scale;
+        let mut an = a.clone();
+        for v in &mut an.verts {
+            *v = (*v - center) * inv_scale;
+        }
+        let mut bn = b.clone();
+        for v in &mut bn.verts {
+            *v = (*v - center) * inv_scale;
+        }
+        an_buf = an;
+        bn_buf = bn;
+        (&an_buf, &bn_buf)
+    } else {
+        (a, b)
+    };
+
+    let unnormalize = |mut m: PolyMesh| -> PolyMesh {
+        if needs_norm {
+            for v in &mut m.verts {
+                *v = *v * scale + center;
+            }
+        }
+        m
+    };
+
+    let tag_str = b_name.map(|n| format!("bool:{n}"));
+    let mut prep_a = PreparedCsgA::new(a_ref, b_ref);
+    let (res, bad0) = prep_a.run(b_ref, op, tag_str.as_deref(), op_id);
+    if bad0 == 0 && !res.faces.is_empty() {
+        return Ok(unnormalize(res));
+    }
+    // A clean empty result is a real answer for cut/intersect (the tool swallows the part, or the
+    // operands only touch). Perturbing the tool here would leave a zero-thickness skin behind.
+    // `silent_noop_reason` separately rejects an empty result that the geometry contradicts.
+    if bad0 == 0 && res.faces.is_empty() && !matches!(op, BoolOp::Union) {
+        return Ok(res);
+    }
+
+    // Deterministic perturbation retry on grazing curved seams (only reached when exact pass has bad/unoriented edges)
+    let perturbations = [
+        (
+            Vec3::new(1.37e-5, -2.11e-5, 1.73e-5),
+            1.0 + 1.9e-5,
+            (0.0, 0.0, 0.0),
+        ),
+        (
+            Vec3::new(-2.91e-5, 1.63e-5, -1.49e-5),
+            1.0 - 2.3e-5,
+            (0.0, 0.0, 0.0),
+        ),
+        (
+            Vec3::new(3.13e-5, 2.71e-5, -2.29e-5),
+            1.0 + 3.7e-5,
+            (0.013, -0.017, 0.011),
+        ),
+        (
+            Vec3::new(-4.19e-5, -3.53e-5, 2.81e-5),
+            1.0 - 4.1e-5,
+            (-0.019, 0.014, -0.016),
+        ),
+    ];
+    let mut best = res;
+    let mut best_bad = bad0;
+    let c = b_ref.aabb().center();
+    let mut bp = b_ref.clone();
+    let w_pivot = if needs_norm { c * scale + center } else { c };
+
+    for (shift, sc, (rx, ry, rz)) in perturbations {
+        let rot = if rx != 0.0 || ry != 0.0 || rz != 0.0 {
+            Some(Vec3::euler_xyz_deg_matrix(rx, ry, rz))
+        } else {
+            None
+        };
+        for (dst, &src) in bp.verts.iter_mut().zip(&b_ref.verts) {
+            let mut rel = (src - c) * sc;
+            if let Some(ref m) = rot {
+                rel = rel.mul_mat3(m);
+            }
+            *dst = c + rel + shift;
+        }
+        if !b_ref.surfaces.is_empty() {
+            let w_shift = if needs_norm { shift * scale } else { shift };
+            bp.surfaces.clear();
+            bp.surfaces.reserve(b_ref.surfaces.len());
+            for s in &b_ref.surfaces {
+                bp.surfaces.push(
+                    s.similarity_transformed(w_pivot, sc, rot.as_ref(), w_shift)
+                        .unwrap_or(*s),
+                );
+            }
+        }
+        let (cand, bad) = prep_a.run(&bp, op, tag_str.as_deref(), op_id);
+        if bad == 0 && !cand.faces.is_empty() {
+            // The tool was nudged by up to ~1e-4 of its size. A cut/intersect result no thicker
+            // than that nudge is the nudge itself (coincident or merely touching operands), not
+            // geometry: the true result is empty.
+            if !matches!(op, BoolOp::Union) {
+                let area: f64 = (0..cand.faces.len()).map(|fi| cand.face_area(fi)).sum();
+                let bs = bp.aabb().size();
+                let b_ext = bs.x.max(bs.y).max(bs.z);
+                let thickness = 2.0 * cand.signed_volume().abs() / area.max(1e-300);
+                if thickness < 5e-4 * b_ext + 1e-4 {
+                    return Ok(PolyMesh::new());
+                }
+            }
+            return Ok(unnormalize(cand));
+        }
+        if bad < best_bad {
+            best_bad = bad;
+            best = cand;
+        }
+    }
+
+    Ok(unnormalize(best))
+}
+
+/// Apply a pairwise-disjoint group of tools in one batch, automatically falling back to
+/// binary-split sub-batches (down to sequential cuts) if the combined batch yields any bad edges.
+pub(crate) fn apply_disjoint_group(
+    a: &PolyMesh,
+    group: &[&PolyMesh],
+    op: BoolOp,
+    b_name: Option<&str>,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if group.is_empty() {
+        return Ok(a.clone());
+    }
+    if group.len() == 1 {
+        return boolean_op(a, group[0], op, b_name, op_id);
+    }
+    let mut merged = group[0].clone();
+    for t in &group[1..] {
+        merged.append_mesh(t);
+    }
+    if let Ok(cand) = boolean_op(a, &merged, op, b_name, op_id) {
+        if count_bad_or_unoriented_edges(&cand) == 0 && !cand.faces.is_empty() {
+            return Ok(cand);
+        }
+    }
+    // Automatic binary-split fallback so multi-hole batches never fail when sequential cuts pass!
+    let mid = group.len() / 2;
+    let left = apply_disjoint_group(a, &group[..mid], op, b_name, op_id)?;
+    apply_disjoint_group(&left, &group[mid..], op, b_name, op_id)
+}
+
+/// Batch boolean of `a` with multiple tool meshes.
+/// Pairwise-disjoint tools are chunked (up to 4 tools / 256 faces per pass) into fast BVH boolean
+/// passes with automatic binary-split fallback on any grazing seam, while overlapping tools run sequentially.
+pub fn boolean_batch(
+    a: &PolyMesh,
+    tools: &[PolyMesh],
+    op: BoolOp,
+    b_name: Option<&str>,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if tools.is_empty() {
+        return Ok(a.clone());
+    }
+    if tools.len() == 1 {
+        return boolean_op(a, &tools[0], op, b_name, op_id);
+    }
+    if op == BoolOp::Intersect {
+        let mut acc = a.clone();
+        for t in tools {
+            acc = boolean_op(&acc, t, op, b_name, op_id)?;
+        }
+        return Ok(acc);
+    }
+    // Partition tools into bounded pairwise-disjoint batches (keeps 4-hole flanges in 1 pass
+    // while preventing 8-20+ hole rows from shattering 2 giant plate triangles with 500+ planes).
+    const MAX_BATCH_TOOLS: usize = 4;
+    const MAX_BATCH_FACES: usize = 256;
+    let target_scale = a.aabb().size().len().max(1e-6);
+    let disj_eps = (1e-4_f64).min(1e-4 * target_scale);
+    let bbs: Vec<Aabb> = tools.iter().map(|t| t.aabb()).collect();
+    let mut used = vec![false; tools.len()];
+    let mut acc = a.clone();
+    for i in 0..tools.len() {
+        if used[i] {
+            continue;
+        }
+        used[i] = true;
+        let mut group: Vec<&PolyMesh> = vec![&tools[i]];
+        let mut group_faces = tools[i].faces.len();
+        let mut batch_bbs = vec![bbs[i]];
+        let mut group_bb = bbs[i];
+        let mut min_tool_dim = bbs[i].size().len();
+        for j in (i + 1)..tools.len() {
+            if used[j] || group.len() >= MAX_BATCH_TOOLS {
+                continue;
+            }
+            if group_faces + tools[j].faces.len() > MAX_BATCH_FACES {
+                continue;
+            }
+            if !batch_bbs.iter().any(|bb| bb.overlaps(&bbs[j], disj_eps)) {
+                let mut next_bb = group_bb;
+                next_bb.include(bbs[j].min);
+                next_bb.include(bbs[j].max);
+                let next_min = min_tool_dim.min(bbs[j].size().len());
+                // Avoid merging tiny tools across a huge span that would defeat extreme_ratio normalization.
+                if next_min < 0.04 * next_bb.size().len() {
+                    continue;
+                }
+                group.push(&tools[j]);
+                group_faces += tools[j].faces.len();
+                batch_bbs.push(bbs[j]);
+                group_bb = next_bb;
+                min_tool_dim = next_min;
+                used[j] = true;
+            }
+        }
+        acc = apply_disjoint_group(&acc, &group, op, b_name, op_id)?;
+    }
+    Ok(acc)
+}
