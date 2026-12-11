@@ -1,0 +1,533 @@
+//! Sector-based general polyhedral chamfer for arbitrary selected edges.
+use super::super::*;
+
+/// Sector-based general polyhedral chamfer for arbitrary selected edges.
+///
+/// Around each vertex touched by `>= 2` selected edges, the cyclic fan of incident faces is
+/// partitioned into contiguous sectors separated by selected edges. Faces sharing an *unselected*
+/// edge stay welded on the same offset vertex (so triangulated flat caps never crack or self-intersect),
+/// while each selected edge receives a clean bevel strip and `>= 3`-selected-edge corners receive
+/// a topologically ordered corner polygon.
+pub(crate) fn bevel_general_polyhedron(
+    mesh: &PolyMesh,
+    selected_edges: &[(usize, usize)],
+    width: f64,
+    op_id: u32,
+) -> Result<(PolyMesh, Option<f64>), String> {
+    let sel_set: HashSet<(usize, usize)> = selected_edges.iter().copied().collect();
+    let mut out = PolyMesh::new();
+    out.materials = mesh.materials.clone();
+    out.surfaces = mesh.surfaces.clone();
+    out.smooth_angle_deg = mesh.smooth_angle_deg;
+    out.weighted_normals = mesh.weighted_normals;
+
+    let mut affected_verts: HashSet<usize> = HashSet::new();
+    for &(u, v) in &sel_set {
+        affected_verts.insert(u);
+        affected_verts.insert(v);
+    }
+
+    let face_normals: Vec<Vec3> = (0..mesh.faces.len())
+        .map(|fi| mesh.face_normal(fi))
+        .collect();
+
+    // Build per-vertex incident face records: (fi, prev_v, next_v)
+    let mut v_inc: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); mesh.verts.len()];
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        let n = f.verts.len();
+        for i in 0..n {
+            let v = f.verts[i];
+            let prev = f.verts[(i + n - 1) % n];
+            let next = f.verts[(i + 1) % n];
+            v_inc[v].push((fi, prev, next));
+        }
+    }
+
+    // Track output vertex list for every (fi, orig_v) (1 vertex normally; 2 vertices on cap faces
+    // meeting an isolated beveled edge endpoint), plus tentative displacement from orig_v
+    // so we can perform a global triangle-flip safety clamp before finalizing coordinates.
+    let mut face_corner_map: HashMap<(usize, usize), SmallVec<[usize; 2]>> = HashMap::new();
+    let mut out_orig_pos: Vec<Vec3> = Vec::new();
+    let mut out_disp: Vec<Vec3> = Vec::new();
+    let mut corner_polys: Vec<SmallVec<[usize; 4]>> = Vec::new();
+    let mut min_clamped_w: Option<f64> = None;
+
+    let mut add_out_vert = |orig: Vec3, disp: Vec3| -> usize {
+        let idx = out.add_vert(orig + disp);
+        out_orig_pos.push(orig);
+        out_disp.push(disp);
+        idx
+    };
+
+    for (vi, (&p, inc)) in mesh.verts.iter().zip(&v_inc).enumerate() {
+        if !affected_verts.contains(&vi) {
+            let nvi = add_out_vert(p, Vec3::ZERO);
+            for &(fi, _, _) in inc {
+                face_corner_map.insert((fi, vi), smallvec![nvi]);
+            }
+            continue;
+        }
+
+        if inc.is_empty() {
+            continue;
+        }
+
+        // Walk the cyclic face fan around `vi` using half-edge pairing (next_v of F_k == prev_v of F_{k+1}).
+        let mut by_prev: HashMap<usize, (usize, usize)> = HashMap::with_capacity(inc.len());
+        let mut fan_valid = true;
+        for &(fi, prev_v, next_v) in inc {
+            if by_prev.insert(prev_v, (fi, next_v)).is_some() {
+                fan_valid = false;
+                break;
+            }
+        }
+
+        let mut fan: Vec<(usize, usize, usize)> = Vec::with_capacity(inc.len()); // (fi, prev_v, next_v)
+        if fan_valid {
+            // Incident faces were inserted in face index order.
+            let (start_fi, start_prev, start_next) = inc[0];
+            let mut cur_fi = start_fi;
+            let mut cur_prev = start_prev;
+            let mut cur_next = start_next;
+            for _ in 0..inc.len() {
+                fan.push((cur_fi, cur_prev, cur_next));
+                if let Some(&(nfi, nnext)) = by_prev.get(&cur_next) {
+                    cur_prev = cur_next;
+                    cur_fi = nfi;
+                    cur_next = nnext;
+                } else {
+                    fan_valid = false;
+                    break;
+                }
+            }
+            if cur_fi != start_fi || fan.len() != inc.len() {
+                fan_valid = false;
+            }
+        }
+
+        if !fan_valid {
+            let nvi = add_out_vert(p, Vec3::ZERO);
+            for &(fi, _, _) in inc {
+                face_corner_map.insert((fi, vi), smallvec![nvi]);
+            }
+            continue;
+        }
+
+        let d = fan.len();
+        let sel_pos: Vec<usize> = (0..d)
+            .filter(|&k| sel_set.contains(&edge_key(vi, fan[k].2)))
+            .collect();
+
+        if sel_pos.is_empty() {
+            let nvi = add_out_vert(p, Vec3::ZERO);
+            for &(fi, _, _) in &fan {
+                face_corner_map.insert((fi, vi), smallvec![nvi]);
+            }
+            continue;
+        }
+
+        if sel_pos.len() == 1 {
+            // Isolated selected edge endpoint (e.g. vertical edges on a boolean union where the
+            // cap edges are not selected): split the corner along the two flanking non-selected
+            // edges so the bevel strip ends cleanly in-plane on the cap face(s).
+            let s = sel_pos[0];
+            let rec_left = fan[s];
+            let rec_right = fan[(s + 1) % d];
+            let w_sel = rec_left.2;
+            let w_left = rec_left.1;
+            let w_right = rec_right.2;
+            let v_sel = mesh.verts[w_sel] - p;
+            let v_left = mesh.verts[w_left] - p;
+            let v_right = mesh.verts[w_right] - p;
+            let l_sel = v_sel.len();
+            let l_left = v_left.len();
+            let l_right = v_right.len();
+            let u_sel = if l_sel > 1e-12 {
+                v_sel / l_sel
+            } else {
+                Vec3::ZERO
+            };
+            let u_left = if l_left > 1e-12 {
+                v_left / l_left
+            } else {
+                Vec3::ZERO
+            };
+            let u_right = if l_right > 1e-12 {
+                v_right / l_right
+            } else {
+                Vec3::ZERO
+            };
+            let sin_left = u_left.cross(u_sel).len();
+            let sin_right = u_right.cross(u_sel).len();
+            let collinear_cap = d >= 4 && u_left.cross(u_right).len() <= 1e-3;
+            if l_left <= 1e-12
+                || l_right <= 1e-12
+                || sin_left <= 1e-3
+                || sin_right <= 1e-3
+                || collinear_cap
+            {
+                // Degenerate or straight T-junction endpoint: keep welded so the bevel tapers.
+                let nvi = add_out_vert(p, Vec3::ZERO);
+                for &(fi, _, _) in &fan {
+                    face_corner_map.insert((fi, vi), smallvec![nvi]);
+                }
+                continue;
+            }
+            let frac_left = if affected_verts.contains(&w_left) {
+                0.45
+            } else {
+                0.85
+            };
+            let frac_right = if affected_verts.contains(&w_right) {
+                0.45
+            } else {
+                0.85
+            };
+            let t_left = (width / sin_left.max(0.35)).min(frac_left * l_left);
+            let t_right = (width / sin_right.max(0.35)).min(frac_right * l_right);
+            if t_left * sin_left < width - 1e-9 {
+                let eff = t_left * sin_left;
+                min_clamped_w = Some(min_clamped_w.map_or(eff, |cur| cur.min(eff)));
+            }
+            if t_right * sin_right < width - 1e-9 {
+                let eff = t_right * sin_right;
+                min_clamped_w = Some(min_clamped_w.map_or(eff, |cur| cur.min(eff)));
+            }
+            let vl = add_out_vert(p, u_left * t_left);
+            let vr = add_out_vert(p, u_right * t_right);
+            face_corner_map.insert((rec_left.0, vi), smallvec![vl]);
+            face_corner_map.insert((rec_right.0, vi), smallvec![vr]);
+            if d == 3 {
+                let f_cap = fan[(s + 2) % 3].0;
+                face_corner_map.insert((f_cap, vi), smallvec![vr, vl]);
+            } else {
+                let vm = add_out_vert(p, Vec3::ZERO);
+                let start_cap = (s + 2) % d;
+                let end_cap = (s + d - 1) % d;
+                face_corner_map.insert((fan[start_cap].0, vi), smallvec![vr, vm]);
+                face_corner_map.insert((fan[end_cap].0, vi), smallvec![vm, vl]);
+                let mut k = (start_cap + 1) % d;
+                while k != end_cap {
+                    face_corner_map.insert((fan[k].0, vi), smallvec![vm]);
+                    k = (k + 1) % d;
+                }
+                corner_polys.push(smallvec![vl, vm, vr]);
+            }
+            continue;
+        }
+
+        let m = sel_pos.len();
+        let mut sector_verts: Vec<usize> = Vec::with_capacity(m);
+        for s in 0..m {
+            let start_k = (sel_pos[s] + 1) % d;
+            let end_k = sel_pos[(s + 1) % m];
+            let mut sec_indices: Vec<usize> = Vec::new();
+            let mut k = start_k;
+            loop {
+                sec_indices.push(k);
+                if k == end_k {
+                    break;
+                }
+                k = (k + 1) % d;
+            }
+
+            let first_rec = fan[start_k];
+            let last_rec = fan[end_k];
+            let w_in = first_rec.1; // selected spoke entering first face
+            let w_out = last_rec.2; // selected spoke leaving last face
+            let v_in = mesh.verts[w_in] - p;
+            let v_out = mesh.verts[w_out] - p;
+            let l_in = v_in.len().max(1e-12);
+            let l_out = v_out.len().max(1e-12);
+            let u_in = v_in / l_in;
+            let u_out = v_out / l_out;
+
+            let n_first = face_normals[first_rec.0];
+            let n_last = face_normals[last_rec.0];
+            let all_coplanar = sec_indices
+                .iter()
+                .all(|&idx| face_normals[fan[idx].0].dot(n_first) > 0.995);
+
+            let dir_scale = if all_coplanar {
+                let mut n_avg = Vec3::ZERO;
+                for &idx in &sec_indices {
+                    n_avg += face_normals[fan[idx].0];
+                }
+                let n_s = if n_avg.len_sq() > 1e-12 {
+                    n_avg.normalized()
+                } else {
+                    n_first
+                };
+                let m_in = u_in.cross(n_s).normalized();
+                let m_out = n_s.cross(u_out).normalized();
+                let denom = 1.0 + m_in.dot(m_out);
+                if denom > 0.15 {
+                    let miter = (m_in + m_out) / denom;
+                    let ml = miter.len();
+                    if ml > 2.5 {
+                        miter * (2.5 / ml)
+                    } else {
+                        miter
+                    }
+                } else {
+                    let avg = m_in + m_out;
+                    if avg.len_sq() > 1e-12 {
+                        avg.normalized()
+                    } else {
+                        (u_in + u_out).normalized()
+                    }
+                }
+            } else {
+                // Non-coplanar sector (e.g. cylinder/box side wall): slide along plane-plane crease line
+                let m_in = u_in.cross(n_first).normalized();
+                let m_out = n_last.cross(u_out).normalized();
+                let m_avg = m_in + m_out;
+                let mut crease = n_first.cross(n_last);
+                if crease.len_sq() > 1e-10 {
+                    crease = crease.normalized();
+                    if crease.dot(m_avg) < 0.0 {
+                        crease = -crease;
+                    }
+                    let sin_in = crease.cross(u_in).len();
+                    let sin_out = crease.cross(u_out).len();
+                    let avg_sin = (0.5 * (sin_in + sin_out)).max(0.4);
+                    let scale = (1.0 / avg_sin).min(2.5);
+                    crease * scale
+                } else if m_avg.len_sq() > 1e-12 {
+                    m_avg.normalized()
+                } else {
+                    Vec3::ZERO
+                }
+            };
+
+            // Clamp effective width so displacement never crosses adjacent edges in this sector
+            let mut max_w = width;
+            // Bounding selected edges (only when moving toward them, e.g. 3-edge corners)
+            let p_in = dir_scale.dot(u_in);
+            if p_in > 1e-6 {
+                max_w = max_w.min(0.45 * l_in / p_in);
+            }
+            let p_out = dir_scale.dot(u_out);
+            if p_out > 1e-6 {
+                max_w = max_w.min(0.45 * l_out / p_out);
+            }
+            // Interior unselected spoke edges of the sector
+            for &idx in &sec_indices[..sec_indices.len().saturating_sub(1)] {
+                let wk = fan[idx].2;
+                let vk = mesh.verts[wk] - p;
+                let lk = vk.len();
+                if lk > 1e-12 {
+                    let uk = vk / lk;
+                    let pk = dir_scale.dot(uk);
+                    if pk > 1e-6 {
+                        let frac = if affected_verts.contains(&wk) {
+                            0.45
+                        } else {
+                            0.85
+                        };
+                        max_w = max_w.min(frac * lk / pk);
+                    }
+                }
+            }
+            if max_w < width - 1e-9 {
+                min_clamped_w = Some(min_clamped_w.map_or(max_w, |cur| cur.min(max_w)));
+            }
+
+            let nvi = add_out_vert(p, dir_scale * max_w);
+            sector_verts.push(nvi);
+            for &idx in &sec_indices {
+                face_corner_map.insert((fan[idx].0, vi), smallvec![nvi]);
+            }
+        }
+
+        if m >= 3 {
+            // Reverse fan sector order so every corner polygon edge opposes its incident bevel quad.
+            let poly: SmallVec<[usize; 4]> = sector_verts.into_iter().rev().collect();
+            corner_polys.push(poly);
+        }
+    }
+
+    // Global face-orientation safety guard: ensure no original mesh triangle flips or collapses
+    // (e.g. a narrow boolean triangulation sliver on a flat cap next to a hole).
+    let mut global_scale = 1.0f64;
+    for (fi, &n_orig) in face_normals.iter().enumerate() {
+        if n_orig.len_sq() < 1e-12 {
+            continue;
+        }
+        // Check each triangulated sub-triangle of the face using every mapped corner variant.
+        for [ia, ib, ic] in mesh.triangulate_face(fi) {
+            let Some(mas) = face_corner_map.get(&(fi, ia)) else {
+                continue;
+            };
+            let Some(mbs) = face_corner_map.get(&(fi, ib)) else {
+                continue;
+            };
+            let Some(mcs) = face_corner_map.get(&(fi, ic)) else {
+                continue;
+            };
+            let orig_2a = (mesh.verts[ib] - mesh.verts[ia])
+                .cross(mesh.verts[ic] - mesh.verts[ia])
+                .dot(n_orig);
+            if orig_2a <= 1e-12 {
+                continue;
+            }
+            let min_2a = 0.05 * orig_2a;
+            for &ma in mas {
+                for &mb in mbs {
+                    for &mc in mcs {
+                        if out_disp[ma].len_sq() < 1e-24
+                            && out_disp[mb].len_sq() < 1e-24
+                            && out_disp[mc].len_sq() < 1e-24
+                        {
+                            continue;
+                        }
+                        let eval_2a = |t: f64| -> f64 {
+                            let pa = out_orig_pos[ma] + out_disp[ma] * t;
+                            let pb = out_orig_pos[mb] + out_disp[mb] * t;
+                            let pc = out_orig_pos[mc] + out_disp[mc] * t;
+                            (pb - pa).cross(pc - pa).dot(n_orig)
+                        };
+                        if eval_2a(global_scale) < min_2a {
+                            let mut lo = 0.0f64;
+                            let mut hi = global_scale;
+                            for _ in 0..16 {
+                                let mid = 0.5 * (lo + hi);
+                                if eval_2a(mid) >= min_2a {
+                                    lo = mid;
+                                } else {
+                                    hi = mid;
+                                }
+                            }
+                            global_scale = lo;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if global_scale < 1.0 - 1e-6 {
+        let clamped = width * global_scale;
+        min_clamped_w = Some(min_clamped_w.map_or(clamped, |cur| cur.min(clamped)));
+        for vi in 0..out.verts.len() {
+            out.verts[vi] = out_orig_pos[vi] + out_disp[vi] * global_scale;
+        }
+    }
+
+    // 1. Emit original faces with their sector-mapped vertices
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        let mut new_fv: SmallVec<[usize; 4]> = SmallVec::with_capacity(f.verts.len());
+        for &v in &f.verts {
+            if let Some(nvs) = face_corner_map.get(&(fi, v)) {
+                for &nvi in nvs {
+                    if new_fv.last().copied() != Some(nvi) {
+                        new_fv.push(nvi);
+                    }
+                }
+            }
+        }
+        if new_fv.len() > 1 && new_fv.first() == new_fv.last() {
+            new_fv.pop();
+        }
+        if new_fv.len() >= 3 {
+            let out_fi = out.add_face_with_tags(new_fv, op_id, Some(f.lineage), &f.tags);
+            out.faces[out_fi].mat_id = f.mat_id;
+            out.faces[out_fi].surface = f.surface;
+        }
+    }
+
+    // 2. Emit bevel strips ONLY across selected edges (deterministic sorted order)
+    let adj = mesh.build_adjacency();
+    let mut sorted_sel: Vec<(usize, usize)> = sel_set.iter().copied().collect();
+    sorted_sel.sort_unstable();
+    let mut strips_emitted = 0usize;
+    for (u, v) in sorted_sel {
+        let Some(inc_faces) = adj.edge_faces.get(&(u, v)) else {
+            continue;
+        };
+        if inc_faces.len() != 2 {
+            continue;
+        }
+        let f0 = inc_faces[0];
+        let f1 = inc_faces[1];
+        let fv0 = &mesh.faces[f0].verts;
+        let mut forward = false;
+        for i in 0..fv0.len() {
+            if fv0[i] == u && fv0[(i + 1) % fv0.len()] == v {
+                forward = true;
+                break;
+            }
+        }
+        let (a, b) = if forward { (u, v) } else { (v, u) };
+        // `f0` traverses `a -> b`: its corner at `a` leaves along `(a, b)` (last mapped vert),
+        // and its corner at `b` enters along `(a, b)` (first mapped vert). Opposite for `f1`.
+        let a0 = face_corner_map
+            .get(&(f0, a))
+            .and_then(|v| v.last().copied());
+        let b0 = face_corner_map
+            .get(&(f0, b))
+            .and_then(|v| v.first().copied());
+        let b1 = face_corner_map
+            .get(&(f1, b))
+            .and_then(|v| v.last().copied());
+        let a1 = face_corner_map
+            .get(&(f1, a))
+            .and_then(|v| v.first().copied());
+        if let (Some(a0), Some(b0), Some(b1), Some(a1)) = (a0, b0, b1, a1) {
+            let mut quad: SmallVec<[usize; 4]> = SmallVec::new();
+            for x in [a0, a1, b1, b0] {
+                if quad.last().copied() != Some(x) {
+                    quad.push(x);
+                }
+            }
+            if quad.len() > 1 && quad.first() == quad.last() {
+                quad.pop();
+            }
+            if quad.len() >= 3 {
+                out.add_face(quad, op_id, Some("bevel"));
+                strips_emitted += 1;
+            }
+        }
+    }
+
+    if strips_emitted == 0 {
+        return Err(
+            "bevel: selected edges could not be beveled at this width (0 bevel strips emitted)"
+                .into(),
+        );
+    }
+
+    // 3. Emit vertex corner polygons at >= 3-selected-edge junctions
+    for poly in corner_polys {
+        if poly.len() >= 3 {
+            out.add_face(poly, op_id, Some("bevel_corner"));
+        }
+    }
+
+    let weld_eps = (mesh.aabb().size().len() * 1e-8).clamp(1e-12, 1e-7);
+    out.weld_and_clean(weld_eps);
+    out.ensure_outward_winding();
+
+    // Tag newly created planar chamfer & corner faces with exact `AnalyticSurface::Plane` so
+    // general polyhedron chamfers (e.g. `box | bevel("all", w)`) lift cleanly to analytic STEP.
+    let planarity_tol = (out.aabb().size().len() * 1e-5).max(1e-7);
+    for fi in 0..out.faces.len() {
+        if out.faces[fi].surface.is_some() || out.faces[fi].verts.len() < 3 {
+            continue;
+        }
+        let fnrm = out.face_normal(fi);
+        if fnrm.len_sq() < 0.5 {
+            continue;
+        }
+        let p0 = out.verts[out.faces[fi].verts[0]];
+        let is_planar = out.faces[fi]
+            .verts
+            .iter()
+            .all(|&vi| (out.verts[vi] - p0).dot(fnrm).abs() <= planarity_tol);
+        if is_planar {
+            let sid = out.add_surface(AnalyticSurface::plane(p0, fnrm));
+            out.faces[fi].surface = Some(SurfaceRef::new(sid, true));
+        }
+    }
+    Ok((out, min_clamped_w))
+}
