@@ -53,6 +53,152 @@ pub fn curve_handle_type_code(name: &str) -> Option<i64> {
     }
 }
 
+/// Segments per Bezier span when an attributed Bezier curve is sampled to a
+/// polyline (Blender's default `resolution_u` for curves).
+pub const CURVE_BEZIER_RESOLUTION: usize = 12;
+
+/// Resolves effective Bezier handle positions from stored handles and
+/// per-point handle-type codes, following Blender's `calchandleNurb_intern`
+/// (pinned revision, non-FCurve form):
+/// - Auto (1, also 5/AutoAnim): direction from unit neighbor vectors,
+///   length scaled by `2.5614` with the 5x neighbor clamp; endpoints mirror
+///   the missing neighbor across the point.
+/// - Vector (2): handle at one third of the vector to the neighbor point.
+/// - Align (3, also 4): handles made collinear preserving each length,
+///   right-side direction winning (graph evaluation has no editor
+///   selection); skipped entirely when either side is Free, as in Blender.
+/// - Free (0) and unknown codes: stored handle used as-is.
+///
+/// Short handle vecs pad with the point itself. Returns `(left, right)`
+/// effective handle positions aligned with `points`.
+pub fn resolve_curve_handles(
+    points: &[Vec3],
+    handles_left: &[Vec3],
+    handles_right: &[Vec3],
+    left_codes: &[i64],
+    right_codes: &[i64],
+) -> (Vec<Vec3>, Vec<Vec3>) {
+    let n = points.len();
+    let stored = |handles: &[Vec3], i: usize| handles.get(i).copied().unwrap_or(points[i]);
+    let code = |codes: &[i64], i: usize| codes.get(i).copied().unwrap_or(0);
+    let mut left: Vec<Vec3> = (0..n).map(|i| stored(handles_left, i)).collect();
+    let mut right: Vec<Vec3> = (0..n).map(|i| stored(handles_right, i)).collect();
+    if n < 2 {
+        return (left, right);
+    }
+    let is_auto = |c: i64| c == 1 || c == 5;
+    let is_align = |c: i64| c == 3 || c == 4;
+    for i in 0..n {
+        let p2 = points[i];
+        let p1 = if i > 0 {
+            points[i - 1]
+        } else {
+            p2 * 2.0 - points[i + 1]
+        };
+        let p3 = if i + 1 < n {
+            points[i + 1]
+        } else {
+            p2 * 2.0 - points[i - 1]
+        };
+        let dvec_a = p2 - p1;
+        let dvec_b = p3 - p2;
+        let mut len_a = dvec_a.len();
+        if len_a == 0.0 {
+            len_a = 1.0;
+        }
+        let mut len_b = dvec_b.len();
+        if len_b == 0.0 {
+            len_b = 1.0;
+        }
+        let (cl, cr) = (code(left_codes, i), code(right_codes, i));
+        let (mut h1, mut h2) = (left[i], right[i]);
+
+        if is_auto(cl) || is_auto(cr) {
+            let tvec = dvec_b / len_b + dvec_a / len_a;
+            let len = tvec.len() * 2.5614;
+            if len != 0.0 {
+                let la = len_a.min(5.0 * len_b);
+                let lb = len_b.min(5.0 * la);
+                if is_auto(cl) {
+                    h1 = p2 - tvec * (la / len);
+                }
+                if is_auto(cr) {
+                    h2 = p2 + tvec * (lb / len);
+                }
+            }
+        }
+        if cl == 2 {
+            h1 = p2 - dvec_a / 3.0;
+        }
+        if cr == 2 {
+            h2 = p2 + dvec_b / 3.0;
+        }
+        // Align step: skipped when a side is Free or neither side aligns.
+        if cl != 0 && cr != 0 && (is_align(cl) || is_align(cr)) {
+            let mut la = (h1 - p2).len();
+            if la == 0.0 {
+                la = 1.0;
+            }
+            let mut lb = (h2 - p2).len();
+            if lb == 0.0 {
+                lb = 1.0;
+            }
+            let ratio = la / lb;
+            // No editor selection in graph evaluation: Blender's else branch
+            // aligns the left handle to the right handle first, then back.
+            if is_align(cl) && lb > 1e-5 {
+                h1 = p2 + (p2 - h2) * ratio;
+            }
+            if is_align(cr) && la > 1e-5 {
+                h2 = p2 + (p2 - h1) / ratio;
+            }
+        }
+        left[i] = h1;
+        right[i] = h2;
+    }
+    (left, right)
+}
+
+/// Samples an attributed curve to a polyline, respecting spline type and
+/// handle types (kernel parity §7): Bezier spans are sampled with resolved
+/// handles at [`CURVE_BEZIER_RESOLUTION`] segments per span; Poly/Nurbs and
+/// degenerate inputs return the control points unchanged.
+pub fn sample_attributed_curve(
+    points: &[Vec3],
+    handles_left: &[Vec3],
+    handles_right: &[Vec3],
+    spline_type: CurveSplineType,
+    attributes: &GeometryAttributes,
+) -> Vec<Vec3> {
+    if spline_type != CurveSplineType::Bezier || points.len() < 2 {
+        return points.to_vec();
+    }
+    let left_codes = curve_int_attribute(attributes, "handle_type_left", points.len(), 0);
+    let right_codes = curve_int_attribute(attributes, "handle_type_right", points.len(), 0);
+    let (eff_left, eff_right) =
+        resolve_curve_handles(points, handles_left, handles_right, &left_codes, &right_codes);
+    let mut out: Vec<Vec3> = Vec::with_capacity(1 + (points.len() - 1) * CURVE_BEZIER_RESOLUTION);
+    for i in 0..points.len() - 1 {
+        let ctrl = [points[i], eff_right[i], eff_left[i + 1], points[i + 1]];
+        match crate::core::curves::eval_bezier_3d(&ctrl, CURVE_BEZIER_RESOLUTION) {
+            Ok(sampled) => {
+                if i == 0 {
+                    out.extend_from_slice(&sampled);
+                } else {
+                    out.extend_from_slice(&sampled[1..]);
+                }
+            }
+            Err(_) => {
+                if out.last() != Some(&points[i]) {
+                    out.push(points[i]);
+                }
+                out.push(points[i + 1]);
+            }
+        }
+    }
+    out
+}
+
 /// Curve topology maps backing the Blender curve-topology field nodes
 /// (*Curve of Point*, *Points of Curve*, *Spline Parameter*, *Endpoint
 /// Selection*), parity G33. Points are flattened in spline order.
@@ -371,5 +517,122 @@ pub(crate) fn subdivide_polyline(points: &[Vec3], cuts: usize) -> Vec<Vec3> {
     }
     out.push(points[points.len() - 1]);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::attributes::{AttributeDomain, NamedAttribute};
+
+    fn v(x: f64, y: f64, z: f64) -> Vec3 {
+        Vec3::new(x, y, z)
+    }
+
+    #[test]
+    fn resolve_auto_handles_follow_blender_formula() {
+        // Right-angle corner: tvec = (1,1,0), len = sqrt(2) * 2.5614.
+        let points = vec![v(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(1.0, 1.0, 0.0)];
+        let handles = points.clone(); // stored handles deliberately unused for Auto
+        let (left, right) = resolve_curve_handles(
+            &points,
+            &handles,
+            &handles,
+            &[0, 1, 0],
+            &[0, 1, 0],
+        );
+        let len = std::f64::consts::SQRT_2 * 2.5614;
+        let expect_l = v(1.0, 0.0, 0.0) - Vec3::new(1.0 / len, 1.0 / len, 0.0);
+        let expect_r = v(1.0, 0.0, 0.0) + Vec3::new(1.0 / len, 1.0 / len, 0.0);
+        assert!((left[1] - expect_l).len() < 1e-12, "left {:?} != {expect_l:?}", left[1]);
+        assert!((right[1] - expect_r).len() < 1e-12, "right {:?} != {expect_r:?}", right[1]);
+        // Endpoint Auto mirrors the missing neighbor: first point's right
+        // handle lies along +X toward the next point.
+        let (l0, r0) = resolve_curve_handles(&points, &handles, &handles, &[1, 0, 0], &[1, 0, 0]);
+        let len_end = 2.0 * 2.5614;
+        let expect_r0 = v(2.0 / len_end, 0.0, 0.0);
+        assert!((r0[0] - expect_r0).len() < 1e-12, "endpoint right {:?} != {expect_r0:?}", r0[0]);
+        assert!((l0[0] - v(-2.0 / len_end, 0.0, 0.0)).len() < 1e-12);
+    }
+
+    #[test]
+    fn resolve_vector_and_align_handles() {
+        let points = vec![v(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(1.0, 1.0, 0.0)];
+        let handles = points.clone();
+        let (left, right) = resolve_curve_handles(
+            &points,
+            &handles,
+            &handles,
+            &[0, 2, 0],
+            &[0, 2, 0],
+        );
+        assert!((left[1] - v(2.0 / 3.0, 0.0, 0.0)).len() < 1e-12, "vector left {:?}", left[1]);
+        assert!((right[1] - v(1.0, 1.0 / 3.0, 0.0)).len() < 1e-12, "vector right {:?}", right[1]);
+
+        // Align: lengths preserved, both handles on the right handle's line.
+        let pts = vec![v(-3.0, 0.0, 0.0), v(0.0, 0.0, 0.0), v(3.0, 0.0, 0.0)];
+        let hl = vec![v(-3.0, 0.0, 0.0), v(-1.0, 1.0, 0.0), v(3.0, 0.0, 0.0)];
+        let hr = vec![v(-3.0, 0.0, 0.0), v(2.0, 0.0, 0.0), v(3.0, 0.0, 0.0)];
+        let (l, r) = resolve_curve_handles(&pts, &hl, &hr, &[0, 3, 0], &[0, 3, 0]);
+        assert!((l[1] - v(-std::f64::consts::SQRT_2, 0.0, 0.0)).len() < 1e-12, "aligned left {:?}", l[1]);
+        assert_eq!(r[1], v(2.0, 0.0, 0.0));
+        // Align is skipped entirely when the other side is Free (Blender).
+        let (l2, r2) = resolve_curve_handles(&pts, &hl, &hr, &[0, 3, 0], &[0, 0, 0]);
+        assert_eq!(l2[1], v(-1.0, 1.0, 0.0));
+        assert_eq!(r2[1], v(2.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn sample_bezier_curve_uses_resolved_handles() {
+        let points = vec![v(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(1.0, 1.0, 0.0)];
+        let handles = points.clone();
+        let mut attrs = GeometryAttributes::new();
+        attrs.attributes.insert(
+            "handle_type_left".to_string(),
+            NamedAttribute::new(
+                "handle_type_left",
+                AttributeDomain::Point,
+                AttributeStorage::Int(vec![0, 1, 0]),
+            ),
+        );
+        attrs.attributes.insert(
+            "handle_type_right".to_string(),
+            NamedAttribute::new(
+                "handle_type_right",
+                AttributeDomain::Point,
+                AttributeStorage::Int(vec![1, 1, 0]),
+            ),
+        );
+        let sampled = sample_attributed_curve(
+            &points,
+            &handles,
+            &handles,
+            CurveSplineType::Bezier,
+            &attrs,
+        );
+        assert_eq!(sampled.len(), 1 + 2 * CURVE_BEZIER_RESOLUTION);
+        assert_eq!(sampled[0], points[0]);
+        assert_eq!(sampled[CURVE_BEZIER_RESOLUTION], points[1]);
+        assert_eq!(*sampled.last().unwrap(), points[2]);
+        // Span-0 midpoint (t=0.5) from the Blender Auto formulas, computed
+        // independently here: ctrl = (P0, HR0_auto, HL1_auto, P1).
+        let len_mid = std::f64::consts::SQRT_2 * 2.5614;
+        let hr0 = Vec3::new(2.0 / (2.0 * 2.5614), 0.0, 0.0);
+        let hl1 = v(1.0, 0.0, 0.0) - Vec3::new(1.0 / len_mid, 1.0 / len_mid, 0.0);
+        let expect_mid = (points[0] + hr0 * 3.0 + hl1 * 3.0 + points[1]) * 0.125;
+        let got_mid = sampled[CURVE_BEZIER_RESOLUTION / 2];
+        assert!(
+            (got_mid - expect_mid).len() < 1e-12,
+            "midpoint {got_mid:?} != {expect_mid:?}"
+        );
+        // Poly curves pass control points through untouched.
+        let poly = sample_attributed_curve(
+            &points,
+            &handles,
+            &handles,
+            CurveSplineType::Poly,
+            &attrs,
+        );
+        assert_eq!(poly, points);
+    }
 }
 

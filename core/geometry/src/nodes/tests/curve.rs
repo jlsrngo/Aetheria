@@ -294,3 +294,63 @@
         assert!(!tube.faces.is_empty());
     }
 
+    #[test]
+    fn bezier_curve_to_points_respects_auto_handles() {
+        // Kernel parity §7: CurveToPoints must sample through resolved
+        // handles, not return the raw control points.
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert(
+            "line".into(),
+            GeoNodeKind::LineCurve {
+                points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+            },
+        );
+        nodes.insert(
+            "typed".into(),
+            GeoNodeKind::SetCurveSplineType {
+                curve: "line".into(),
+                spline_type: "bezier".into(),
+                selection_field: None,
+            },
+        );
+        nodes.insert(
+            "auto".into(),
+            GeoNodeKind::SetCurveHandleType {
+                curve: "typed".into(),
+                handle_type: "auto".into(),
+                mode: "both".into(),
+                selection_field: None,
+            },
+        );
+        nodes.insert(
+            "pts".into(),
+            GeoNodeKind::CurveToPoints { curve: "auto".into() },
+        );
+        nodes.insert(
+            "verts".into(),
+            GeoNodeKind::PointsToVertices { points: "pts".into() },
+        );
+        let graph = GeometryNodeGraph {
+            nodes,
+            output_node: "verts".into(),
+        };
+        let mesh = graph.evaluate_mesh(&BTreeMap::new()).unwrap();
+        assert_eq!(mesh.verts.len(), 25, "2 spans x 12 + 1: {:?}", mesh.verts);
+        assert_eq!(mesh.verts[0], Vec3::new(0.0, 0.0, 0.0));
+        assert_eq!(mesh.verts[12], Vec3::new(1.0, 0.0, 0.0));
+        assert_eq!(mesh.verts[24], Vec3::new(1.0, 1.0, 0.0));
+        // Span-0 midpoint from Blender's Auto formulas (see curve.rs tests):
+        // straight-line midpoint would be (0.5, 0, 0); the handled curve
+        // bulges below the axis toward the auto right handle of P1.
+        let len_mid = std::f64::consts::SQRT_2 * 2.5614;
+        let hr0 = Vec3::new(2.0 / (2.0 * 2.5614), 0.0, 0.0);
+        let hl1 = Vec3::new(1.0, 0.0, 0.0) - Vec3::new(1.0 / len_mid, 1.0 / len_mid, 0.0);
+        let expect_mid = (Vec3::ZERO + hr0 * 3.0 + hl1 * 3.0 + Vec3::new(1.0, 0.0, 0.0)) * 0.125;
+        assert!(
+            (mesh.verts[6] - expect_mid).len() < 1e-9,
+            "midpoint {:?} != {expect_mid:?}",
+            mesh.verts[6]
+        );
+        assert!(mesh.verts[6].y < -0.05, "handled midpoint must bulge off the polyline");
+    }
+

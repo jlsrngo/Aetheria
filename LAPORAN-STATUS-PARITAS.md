@@ -29,7 +29,8 @@ yang ditambahkan pada commit `58ba6dc`.
 | K16 bevel vertex-only (vmesh) | `build_boundary_vertex_only`: BoundVert per edge terinsiden via `slide_dist`, profil antar-BoundVert dengan vertex asal sebagai middle (unit-square map superellipse), `M_POLY` seg=1 / `M_ADJ` seg>1 dengan center `find_profile_fullness` (tabel circle + regresi), `M_NONE` untuk vertex 2-edge, clamp `vertex_collide_offset` (kedua ujung terpilih bertemu di midpoint) | `e3a155f` |
 | K7 boolean predicates | Predikat adaptif gaya Shewchuk `orient2d_sign`/`orient3d_sign`: filter f64 (bound konservatif `2^-40` × Σ|term|) + fallback eksak BigInt (mantissa×2^exp, skala bersama); dipakai di `point_in_tri_3d`, `clip_poly_2d_halfplane`, sign-test `tris_overlap_3d`; orkestrasi BVH+repair tetap | `d1bf16e` |
 | §4 dyntopo lokal sejati | Jalur stroke lokal murni (tanpa fallback voxel global): collapse edge pendek `< max*0.4` (`EDGE_LENGTH_MIN_FACTOR` pin) ke endpoint terpilih (boundary-preference, guard link/flip/duplicate-face) lalu split edge panjang yang segmennya beririsan bola kuas di midpoint, iterasi collapse→split sampai stabil; `dyntopo_retessellate` voxel tetap sebagai API whole-mesh eksplisit | `50c7434` |
-| §9 akselerasi sculpt | Grid lookup lokal di `deform_sculpt_inner`: affected-set via counting-sort grid seragam (cell=radius, margin 1 sel + predikat eksak `len()<radius` identik brute force; fallback brute-force <4096 vert/non-finite), loop mode di-skip di luar affected-set (SnakeHook query 1.5×radius); benchmark terukur ≥500k tris di `benchmarks/sculpt-locality/results.md` | push ini |
+| §9 akselerasi sculpt | Grid lookup lokal di `deform_sculpt_inner`: affected-set via counting-sort grid seragam (cell=radius, margin 1 sel + predikat eksak `len()<radius` identik brute force; fallback brute-force <4096 vert/non-finite), loop mode di-skip di luar affected-set (SnakeHook query 1.5×radius); benchmark terukur ≥500k tris di `benchmarks/sculpt-locality/results.md` | `0051717` |
+| §7 curve handles | Evaluasi handle dihormati: `resolve_curve_handles` mengikuti `calchandleNurb_intern` pin (Auto: tvec×2.5614 + clamp 5× + mirror endpoint; Vector: ±dvec/3; Align: kolinear pelestari panjang, skip bila Free) + `sample_attributed_curve` (Bezier 12 seg/span) di `curve_points_of` sehingga semua konsumen kurva (CurveToPoints/Resample/Fillet/…) mengevaluasi handle+tipe, bukan polyline kontrol mentah | push ini |
 
 Bagian I per-section: §3 selesai (K3+K4), §8 selesai (K6). §1 bevel umum selesai di
 level kernel (profil segmen arbitrer + clamp `limit_offset`-ekuivalen yang sudah ada);
@@ -37,12 +38,11 @@ gate watertight terverifikasi pada box `All` segs=4.
 
 ## 2. Belum dikerjakan (antrean lanjut)
 
-1. **§7 curve handles** — handle type (Auto/Free/Vector/Aligned) sebagai data domain kurva di nodes.
-2. **§5 hair curves + grooming deklaratif** — belum ada node kurva rambut sama sekali.
-3. **§6 wajah** — landmark-guided retopo + face-set extract/restrict workflow.
-4. **Bagian II** — 8 dokumen spesifikasi sudah ada (`58ba6dc`), implementasi per section baru
+1. **§5 hair curves + grooming deklaratif** — belum ada node kurva rambut sama sekali.
+2. **§6 wajah** — landmark-guided retopo + face-set extract/restrict workflow.
+3. **Bagian II** — 8 dokumen spesifikasi sudah ada (`58ba6dc`), implementasi per section baru
    dimulai dari kernel geometri di atas; dikerjakan per dokumen section secara berurutan.
-5. **Gate akhir kampanye** — `cargo check --workspace --tests` + `npm run test:fast` 1×
+4. **Gate akhir kampanye** — `cargo check --workspace --tests` + `npm run test:fast` 1×
    (belum dijalankan sejak sebelum rangkaian kernel ini; terakhir penuh sebelum G77).
 
 Deviasi yang disengaja & terdokumentasi di kode: TargetProject shrinkwrap = fallback

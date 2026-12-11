@@ -47,7 +47,8 @@ pub use value::{
 pub use vector_field::VectorFieldExpr;
 
 pub(crate) use curve::{
-    arc_points, curve_int_attribute, fillet_polyline, subdivide_polyline, trim_polyline,
+    arc_points, curve_int_attribute, fillet_polyline, resolve_curve_handles, sample_attributed_curve,
+    subdivide_polyline, trim_polyline,
 };
 pub(crate) use field::hash_unit_f64;
 pub(crate) use graph::distribute_points_on_mesh;

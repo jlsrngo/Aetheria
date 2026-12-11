@@ -956,10 +956,24 @@ impl GeometryNodeGraph {
     }
 
     /// Extracts polyline points from `Curve` or `AttributedCurve` values.
+    /// Attributed Bezier curves are sampled through their resolved handles
+    /// (kernel parity §7); Poly/Nurbs curves pass their points through.
     pub(super) fn curve_points_of(val: GeoValue) -> Result<Vec<Vec3>, String> {
         match val {
             GeoValue::Curve(pts) => Ok(pts),
-            GeoValue::AttributedCurve { points, .. } => Ok(points),
+            GeoValue::AttributedCurve {
+                points,
+                handles_left,
+                handles_right,
+                spline_type,
+                attributes,
+            } => Ok(sample_attributed_curve(
+                &points,
+                &handles_left,
+                &handles_right,
+                spline_type,
+                &attributes,
+            )),
             other => Err(format!(
                 "[CHECK] expected Curve input, got {:?}",
                 std::mem::discriminant(&other)
