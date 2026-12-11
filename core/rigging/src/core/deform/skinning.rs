@@ -534,6 +534,272 @@ pub fn bind_forma_mesh_bone_heat(
     })
 }
 
+/// Bounded Biharmonic Weights parameters (kernel parity K-RIG11).
+#[derive(Debug, Clone, Copy)]
+pub struct BbwParams {
+    /// Handle region radius as a fraction of each bone's rest length:
+    /// vertices closer than this to a bone segment are its handles (when
+    /// also the closest bone). Default 0.25.
+    pub handle_radius_scale: f32,
+    /// Active-set iteration cap.
+    pub max_iterations: usize,
+}
+
+impl Default for BbwParams {
+    fn default() -> Self {
+        Self {
+            handle_radius_scale: 0.25,
+            max_iterations: 64,
+        }
+    }
+}
+
+/// Bounded Biharmonic Weights (Jacobson, Baran, Popović & Sorkine-Hornung,
+/// SIGGRAPH 2011; kernel parity K-RIG11). Per bone, minimizes the
+/// bilaplacian energy `½ wᵀ LᵀL w` (symmetric cotangent Laplacian `L`)
+/// subject to handle interpolation (w=1 on the bone's handle vertices,
+/// w=0 on other bones' handles) and box bounds `0 ≤ w ≤ 1`, solved with a
+/// dense active-set method; weights are then normalized to a partition of
+/// unity and truncated to top-4 influences (Blender has no BBW solver at
+/// the pinned revision — `SkinMethod::Bbw` was an enum stub — so this
+/// follows the paper/libigl formulation directly).
+/// Meshes above 1500 vertices fall back to bone-heat weights.
+pub fn compute_bbw_weights(
+    mesh: &PolyMesh,
+    skel: &RigSkeleton,
+    bone_names: &[String],
+    params: &BbwParams,
+) -> Result<Vec<VertexWeights>, String> {
+    if mesh.verts.is_empty() || bone_names.is_empty() {
+        return Err("[CHECK] bbw: mesh or bone list is empty".into());
+    }
+    let bones: Vec<&crate::core::skeleton::RigBone> = bone_names
+        .iter()
+        .map(|id| {
+            skel.bones
+                .get(id)
+                .ok_or_else(|| format!("[CHECK] bbw: missing bone '{id}'"))
+        })
+        .collect::<Result<_, _>>()?;
+    let positions: Vec<Vec3> = mesh
+        .verts
+        .iter()
+        .map(|v| Vec3::new(v.x as f32, v.y as f32, v.z as f32))
+        .collect();
+    let n = positions.len();
+    if n > 1500 {
+        return compute_bone_heat_weights(mesh, skel, bone_names);
+    }
+
+    // Triangulated corners.
+    let mut tris: Vec<[usize; 3]> = Vec::new();
+    for fi in 0..mesh.faces.len() {
+        for tri in mesh.triangulate_face_corners(fi) {
+            let f = &mesh.faces[fi].verts;
+            tris.push([f[tri[0]], f[tri[1]], f[tri[2]]]);
+        }
+    }
+
+    // Symmetric cotangent Laplacian (stiffness form).
+    let mut lap = vec![0.0f64; n * n];
+    for t in &tris {
+        let (i1, i2, i3) = (t[0], t[1], t[2]);
+        let (pa, pb, pc) = (positions[i1], positions[i2], positions[i3]);
+        let w1 = cotan_weight(pa, pb, pc);
+        let w2 = cotan_weight(pb, pc, pa);
+        let w3 = cotan_weight(pc, pa, pb);
+        // Edge (i2,i3) weight w1, (i3,i1) w2, (i1,i2) w3.
+        lap[i2 * n + i3] -= w1;
+        lap[i3 * n + i2] -= w1;
+        lap[i3 * n + i1] -= w2;
+        lap[i1 * n + i3] -= w2;
+        lap[i1 * n + i2] -= w3;
+        lap[i2 * n + i1] -= w3;
+        lap[i1 * n + i1] += w2 + w3;
+        lap[i2 * n + i2] += w1 + w3;
+        lap[i3 * n + i3] += w1 + w2;
+    }
+    let quad: Vec<f64> = {
+        let mut q = vec![0.0f64; n * n];
+        for i in 0..n {
+            for k in 0..n {
+                let lik = lap[i * n + k];
+                if lik == 0.0 {
+                    continue;
+                }
+                for j in 0..n {
+                    q[i * n + j] += lik * lap[k * n + j];
+                }
+            }
+        }
+        q
+    };
+
+    // Handle assignment: closest bone within radius-scaled distance.
+    let segs: Vec<(Vec3, Vec3)> = bones.iter().map(|b| (b.head, b.tail)).collect();
+    let mut handle_of: Vec<Option<usize>> = vec![None; n];
+    for (vi, &p) in positions.iter().enumerate() {
+        let mut best: Option<(usize, f32)> = None;
+        for (si, &(a, b)) in segs.iter().enumerate() {
+            let d = point_segment_distance(p, a, b);
+            let radius = (b - a).length() * params.handle_radius_scale;
+            if d <= radius.max(1e-6) && best.is_none_or(|(_, bd)| d < bd) {
+                best = Some((si, d));
+            }
+        }
+        handle_of[vi] = best.map(|(si, _)| si);
+    }
+
+    let solve_bone = |target: usize| -> Result<Vec<f32>, String> {
+        // Fixed values: own handles 1, other handles 0; active bounds tracked.
+        let mut fixed: Vec<Option<f64>> = handle_of
+            .iter()
+            .map(|h| match h {
+                Some(si) if *si == target => Some(1.0),
+                Some(_) => Some(0.0),
+                None => None,
+            })
+            .collect();
+        let mut w = vec![0.0f64; n];
+        let mut active_sign: Vec<i32> = vec![0; n]; // -1 at lower 0, +1 at upper 1
+        for _iter in 0..params.max_iterations.max(1) {
+            let free: Vec<usize> = (0..n).filter(|&i| fixed[i].is_none()).collect();
+            if free.is_empty() {
+                break;
+            }
+            let m = free.len();
+            let mut sub = vec![0.0f64; m * m];
+            let mut rhs = vec![0.0f64; m];
+            for (a, &fi) in free.iter().enumerate() {
+                for (b, &fj) in free.iter().enumerate() {
+                    sub[a * m + b] = quad[fi * n + fj];
+                }
+                let mut acc = 0.0f64;
+                for k in 0..n {
+                    if let Some(fv) = fixed[k] {
+                        acc -= quad[fi * n + k] * fv;
+                    }
+                }
+                rhs[a] = acc;
+            }
+            // Tiny jitter retry for singular free blocks.
+            let solve_sub = |sub: &[f64]| -> Option<Vec<f64>> {
+                let mut lu = sub.to_vec();
+                let mut piv = vec![0usize; m];
+                if lu_factor(&mut lu, m, &mut piv).is_err() {
+                    return None;
+                }
+                Some(lu_solve(&lu, m, &piv, &rhs))
+            };
+            let sol = match solve_sub(&sub) {
+                Some(s) => s,
+                None => {
+                    for i in 0..m {
+                        sub[i * m + i] += 1e-9;
+                    }
+                    solve_sub(&sub).ok_or_else(|| {
+                        "[CHECK] bbw: singular biharmonic system".to_string()
+                    })?
+                }
+            };
+            for (a, &fi) in free.iter().enumerate() {
+                w[fi] = sol[a];
+            }
+            for i in 0..n {
+                if let Some(fv) = fixed[i] {
+                    w[i] = fv;
+                }
+            }
+            // Activate bound violators.
+            let mut changed = false;
+            for &fi in &free {
+                if w[fi] < 0.0 {
+                    w[fi] = 0.0;
+                    fixed[fi] = Some(0.0);
+                    active_sign[fi] = -1;
+                    changed = true;
+                } else if w[fi] > 1.0 {
+                    w[fi] = 1.0;
+                    fixed[fi] = Some(1.0);
+                    active_sign[fi] = 1;
+                    changed = true;
+                }
+            }
+            if changed {
+                continue;
+            }
+            // Release check: gradient sign at active bounds.
+            let mut release: Option<usize> = None;
+            let mut worst = 0.0f64;
+            for i in 0..n {
+                if active_sign[i] == 0 {
+                    continue;
+                }
+                let mut g = 0.0f64;
+                for k in 0..n {
+                    g += quad[i * n + k] * w[k];
+                }
+                // At lower bound optimum needs g >= 0; at upper g <= 0.
+                let violation = if active_sign[i] < 0 { -g } else { g };
+                if violation > worst {
+                    worst = violation;
+                    release = Some(i);
+                }
+            }
+            match release {
+                Some(i) => {
+                    fixed[i] = None;
+                    active_sign[i] = 0;
+                }
+                None => break,
+            }
+        }
+        Ok(w
+            .iter()
+            .map(|&v| v.clamp(0.0, 1.0) as f32)
+            .collect())
+    };
+
+    let mut dense: Vec<Vec<f32>> = vec![vec![0.0; bones.len()]; n];
+    for si in 0..bones.len() {
+        let w = solve_bone(si)?;
+        for vi in 0..n {
+            dense[vi][si] = w[vi];
+        }
+    }
+    Ok(dense.iter().map(|f| factors_to_vertex_weights(f)).collect())
+}
+
+/// Binds a Forma mesh with Bounded Biharmonic Weights (kernel parity K-RIG11).
+pub fn bind_forma_mesh_bbw(
+    part_name: impl Into<String>,
+    mesh: &PolyMesh,
+    skel: &RigSkeleton,
+    allowed_bones: Option<&[String]>,
+    params: &BbwParams,
+) -> Result<SkinBinding, String> {
+    let bone_names: Vec<String> = match allowed_bones {
+        Some(list) if !list.is_empty() => {
+            for b in list {
+                if !skel.bones.contains_key(b) {
+                    return Err(format!("[CHECK] bind_bbw: allowed bone '{b}' not found"));
+                }
+            }
+            list.to_vec()
+        }
+        _ => skel.topo_order()?,
+    };
+    if bone_names.is_empty() {
+        return Err("[CHECK] bind_bbw: skeleton has no bones".into());
+    }
+    let vertex_weights = compute_bbw_weights(mesh, skel, &bone_names, params)?;
+    Ok(SkinBinding {
+        part_name: part_name.into(),
+        bone_names,
+        vertex_weights,
+    })
+}
+
 /// Rigidly binds every vertex of `mesh` with weight 1.0 to `bone_id` (ideal for props, wheels, doors, helmets).
 pub fn bind_forma_mesh_rigid(
     part_name: impl Into<String>,
@@ -1706,5 +1972,47 @@ mod tests {
         }
         // Wall center (vert 4 at (0,0,0)) is dominated by the far bone below.
         assert!(weight_of(&weights[4], 0) > 0.5, "wall center far weight {}", weight_of(&weights[4], 0));
+    }
+
+    #[test]
+    fn bbw_handles_bounds_and_transition() {
+        let mesh = grid_mesh(7, 3, 0.5, 0.0);
+        let mut skel = RigSkeleton::new();
+        skel.add_bone(RigBone::new("b0", None, Vec3::new(0.0, 0.5, 0.0), Vec3::new(1.0, 0.5, 0.0)))
+            .unwrap();
+        skel.add_bone(RigBone::new(
+            "b1",
+            Some("b0".into()),
+            Vec3::new(2.0, 0.5, 0.0),
+            Vec3::new(3.0, 0.5, 0.0),
+        ))
+        .unwrap();
+        let names = vec!["b0".to_string(), "b1".to_string()];
+        let weights = compute_bbw_weights(&mesh, &skel, &names, &BbwParams::default()).unwrap();
+        let at = |x: usize, y: usize| y * 7 + x;
+        // Handles: verts on b0's segment are pure b0; on b1's pure b1.
+        assert!(weight_of(&weights[at(1, 1)], 0) > 0.99, "handle b0 pure");
+        assert!(weight_of(&weights[at(5, 1)], 1) > 0.99, "handle b1 pure");
+        // Every weight bounded and normalized.
+        for (vi, vw) in weights.iter().enumerate() {
+            let s: f32 = vw.weights.iter().sum();
+            assert!((s - 1.0).abs() < 1e-4, "vert {vi} sum {s}");
+            assert!(vw.weights.iter().all(|&w| (0.0..=1.0).contains(&w)));
+        }
+        // Smooth monotone transition across the middle column.
+        let mut prev = 2.0f32;
+        for x in 0..7 {
+            let w0 = weight_of(&weights[at(x, 1)], 0);
+            assert!(w0 <= prev + 1e-4, "monotone at x={x}: {w0} > {prev}");
+            prev = w0;
+        }
+        let mid0 = weight_of(&weights[at(3, 1)], 0);
+        assert!(mid0 > 0.15 && mid0 < 0.85, "middle blends: {mid0}");
+        // Validation.
+        assert!(compute_bbw_weights(&PolyMesh::new(), &skel, &names, &BbwParams::default()).is_err());
+        assert!(compute_bbw_weights(&mesh, &skel, &["nope".into()], &BbwParams::default()).is_err());
+        // Binding entry point.
+        let binding = bind_forma_mesh_bbw("p", &mesh, &skel, Some(&names), &BbwParams::default()).unwrap();
+        assert_eq!(binding.vertex_weights.len(), mesh.verts.len());
     }
 }
