@@ -54,6 +54,15 @@ Bagian ini adalah jalur eksekusi yang disahkan untuk menutup gap di Â§1â€�
 | K16 | **Bevel vertex-only (vmesh)** — `bmesh_bevel.cc` jalur `vmesh_method`: bevel vertex via irisan bidang-bidang face tetangga (mode Fan/Intersect) | Matematika irisan bidang per vertex + aturan batas | Tidak ada jalur vmesh (hanya edge/face bevel jalur prism + sector-fan umum) | `core/geometry/src/core/model/ops/bevel/` |
 | K17 | **Modeling placement kernels** — slide edges/faces di sepanjang loop/face (`bmesh` edgeloop/inline tools), loop-cut placement, subdivide fractal placement (seeded), proportional-editing falloff berbasis jarak graf (hanya bila transform interaktif dikejar) | Matematika penempatan sepanjang loop/edge + kurva falloff jarak-graf | `space_edge_loops_evenly` ada (tetangga dekat); slide/loop-cut/fractal/proportional belum ada sebagai kernel | `core/geometry/src/core/model/ops/` |
 | K18 | **Knife cut** â€” `editors/mesh/editmesh_knife.cc`: potong mesh mengikuti polyline pisau (interseksi segmen pisau dengan edges/faces, lalu split sepanjang hasil interseksi) | Matematika interseksi segmen-bidang + aturan split hasil potong (detail diekstrak dari file yang sama saat implementasi) | **Tidak ada** â€” tidak ada operasi knife di `core/geometry/src/core/model/ops/` | `core/geometry/src/core/model/ops/` |
+### Pendalaman per-op Section 1 (sub-kernel hasil ekstraksi file Blender)
+
+- **Inset** (`bmo_inset.cc`, 1.378 baris): dua jalur terpisah â€” `bmo_inset_individual_exec` dan `bmo_inset_region_exec` â€” masing-masing dengan slot `thickness`/`depth`, ditambah interpolasi data loop dari face asal (`bm_interp_face_store`) dan penolong panjang edge rata-rata. Kernel yang diselaraskan: penanganan sudut per jalur (individual vs region), bukan satu rumus offset seragam.
+- **Join triangles** (`bmo_join_triangles.cc`, 1.151 baris): graf neighbor-info per edge (`JoinEdgesNeighborInfo`), kriteria delimit (`DelimitData`: material/crease/sharp/seam/UV per `bm_edge_is_delimit`), dan reprioritisasi face berdasarkan error (`reprioritize_face_neighbors`). Aetheria `join_triangles` ada; kernel delimit + prioritas error adalah yang diselaraskan.
+- **Bridge** (`bmo_bridge.cc`): penyelarasan rotasi loop terbaik antar dua loop (`bm_bridge_best_rotation`) sebelum penghubungan; mode `use_cyclic`/`use_merge`. Kernel: pencarian rotasi loop optimal.
+- **Knife** (`editors/mesh/editmesh_knife.cc`, 4.933 baris â€” K18): inti algoritmanya adalah raycast BVH atas polyline potong, pengurutan hit sepanjang garis potong (`linehit_compare`), resolusi face bersama antar segmen, dan split face mengikuti hasil interseksi. Lapisan interaksi di sekitarnya (drawing, angle snapping, ortho locking) adalah `[C]` dan tidak diambil; kernel yang diambil hanya interseksi + split-nya sebagai operasi deklaratif.
+- **Subdivide edgering** (`bmo_subdivide_edgering.cc`, 40 KB): subdivisi ring dengan tipe sudut quad â€” kernel: aturan interpolasi ring + penanganan quad corner; detail diekstrak saat implementasi.
+- **Dissolve** (`bmo_dissolve.cc`): mode limited memakai kriteria sudut yang sama keluarga dengan K10; mode verts/edges/faces terpisah â€” Aetheria sudah punya ketiganya, yang diselaraskan adalah ambang limited-nya.
+- **Primitive census**: Blender `bmo_primitive.cc` (98 KB) memuat cube/circle/cylinder/cone/grid/ico-sphere/uv-sphere/monkey/torus. Aetheria memiliki 32 fungsi `make_*` (box, cylinder, cone, sphere, torus, capsule, loft/sheet/sweep/thread/pipe/tube, garment, text, gear, ribbon) â€” cakupan lebihnya justru di generator prosedural; yang tidak ada padanannya adalah mesh monkey/Suzanne sebagai primitif bawaan.
 ### Yang sengaja TIDAK diambil (substrat tetap milik Aetheria)
 
 - Struktur BMesh: half-edge + radial navigation (`l->radial_next`), `BM_elem_index_*`, flag `BMO_*`, CustomData layer offsets.
@@ -65,6 +74,20 @@ Bagian ini adalah jalur eksekusi yang disahkan untuk menutup gap di Â§1â€�
 
 Setiap K-item hanya boleh diklaim "setara" bila lulus oracle test-nya: satu mesh uji yang sama menghasilkan keputusan/output yang sama (flip sequence untuk K1, titik profil untuk K2, posisi center untuk K4, field displacement untuk K5, ketebalan terukur untuk K6) dalam toleransi yang ditulis di test tersebut. Tanpa oracle, status item tetap "parsial" apa pun rumus yang dipakai.
 
+## 1C. Sensus GeoNodes: 293 file Blender vs GeoNodeKind Aetheria
+
+Blender `source/blender/nodes/geometry/nodes/` berisi **293 file** pada pin `065ab41f`. Aetheria mengimplementasikan node sebagai varian `GeoNodeKind` (**87 varian** terhitung di `nodes/graph.rs`) dengan `FieldExpr` **75 varian** â€” bukan file-per-node, jadi perbandingan jumlah bersifat indikatif, bukan 1:1. Kategori terbesar Blender (dari listing tree): input ~37, curve ~26, mesh ~24, set ~22, grid ~17, grease pencil 8, sample 7, sdf 7, import 7, tool 6, field 5.
+
+**Sudah tercover kuat:** input fields dasar, curve primitives/ops + topology fields (CornersOfEdge/FaceOfCorner/VertexOfCorner ada sejak G31), set/delete, mesh primitives, distribute, instances, atribut (store/rename/remove/blur/transfer/evaluate-on-domain), volume/SDF conversion, UV inputs, switch, join/realize, field reductions (average/min-max/variance).
+
+**Yang belum ada padanannya (kernel yang perlu diambil/diimplementasi):**
+- Sistem **bundle/closure/list** baru Blender (`node_geo_*bundle*`, `closure`, `combine_list`, `join_bundle`, `separate_bundle`, `evaluate_closure`) â€” model data nilai komposit yang tidak punya padanan di `FieldExpr` skalar saat ini.
+- **Separate/combine** vector/color/rotation/scale â€” butuh sistem vector field (lihat Â§7 untuk sisi kurva).
+- **Grid-operator family** (`node_geo_grid_*`, 17 file: advect, clip, curl, divergence, gradient, laplacian, median, poisson, prune, dilate/erode, topology_boolean) â€” Aetheria punya volume/SDF primitives dan solver Poisson di tempat lain, tetapi bukan sebagai node grid yang dapat dirangkai.
+- **Evaluate lintas-geometri** (`evaluate_at_index`, `evaluate_closure`) dan sample cross-geometry penuh â€” sample same-mesh sudah ada versi terbatasnya.
+- **Simulation node** sebagai zona state di graf (point-cache M03 sudah ada di motion, tetapi bukan sebagai node), **XPBD solver node**, **bake node** viewport.
+- **Import nodes** (`import_csv/obj/ply/spz/stl/text/vdb`) â€” loader formatnya ada di IO Aetheria, bentuk nodenya tidak.
+- **Gizmo/tool/viewer nodes** â€” by design di luar scope headless (UI).
 ## 1. Bevel mesh umum `[A]`
 
 **Gap terverifikasi:** Blender `BM_mesh_bevel` (`source/blender/bmesh/tools/bmesh_bevel.cc`, 282 KB) adalah general offsetting engine: `_offset_type` (Amount/Percent/Width), `_profile_type` (Superellipse/Custom memakai `CurveProfile`), segments, miter inner/outer (Sharp/Patch/Average), spread, loop-slide, `clamp_overlap` iteratif dengan reduksi offset otomatis, harden normals, bobot per-vertex/edge, dan `vmesh_method`. Aetheria bevel sekarang: jalur exact (fillet melingkar/chamfer multi-segmen) hanya untuk Z-prism/box/cylinder; mesh umum memakai sector-fan 1 segmen dengan warning bila `segments > 1`.
@@ -206,10 +229,10 @@ Bagian I (Â§0â€“Â§12) mengaudit Section 1 secara mendalam. Bagian II in
 
 - **Blender:** `editors/grease_pencil/` (GPv3: drawing, layers/frames, sculpt/paint tools, modifiers), `blenkernel` GP geometry, `editors/gpencil_legacy/` (beku). Inti datanya adalah stroke curves berekstensi atribut per-point (position, radius, opacity, color) per layer/frame.
 - **Aetheria:** datablock GP di `core/scene-core/src/grease_pencil/`, operasi GP di `core/geometry/src/grease_pencil/`, GP geo-nodes teruji (`nodes/tests/grease_sdf.rs`).
+- **Sudah ada (terverifikasi di kode):** `simplify_stroke`, `smooth_stroke`, `resample_stroke`, `offset_stroke_xy`, `triangulate_fill` (geometry), serta `gp_thickness`, `gp_tint`, `gp_tint_ramp` (scene-core).
 - **Kernel yang masih perlu diselaraskan:**
-  - Simplifikasi stroke (thinning berbasis jarak deviasi) dan smoothing kurva per-stroke.
-  - Interpolasi antar-frame (inbetweening titik stroke) sebagai kernel tweening deklaratif.
-  - Modifier GP berbasis warna/ketebalan (tint/dash/noise pada stroke) sebagai operasi atas atribut stroke.
+  - Interpolasi antar-frame (inbetweening/tweening titik stroke antar keyframe) sebagai kernel tweening deklaratif â€” evaluasi frame saat ini masih hold (frame menampilkan stroke set ter-keyframe terakhir).
+  - Penyelarasan semantik ambang simplifikasi yang sudah ada terhadap kriteria Blender (jarak + rasio) â€” kernel ada, parameterisasi yang diselaraskan.
   - Editor menggambar 2D interaktif penuh `[C]` â€” di luar target headless; yang dikejar hanya perilaku backend di atas.
 
 ## II.2 Rigging & Skinning (Section 3) â€” inti setara, dua kernel tersisa
@@ -226,7 +249,7 @@ Bagian I (Â§0â€“Â§12) mengaudit Section 1 secara mendalam. Bagian II in
 - **Blender:** `animrig/intern/fcurve.cc` (evaluasi keyframe + auto-clamped handles), `fcurve_driver.cc` (driver), `keyframing*.cc`, `nla.cc`; editor di `editors/animation/`, `space_graph/`, `space_action/`, `space_nla/`.
 - **Aetheria:** `core/motion/src/core/timeline/` lengkap (interpolation + F-Curve modifiers, driver_eval, coordinator NLA, mocap_import, tracking_solve, camera_solve); Studio `MotionEditorSuite` punya mode graph/dope/nla/drivers yang hidup.
 - **Kernel yang masih perlu diselaraskan:**
-  - Auto-clamped handle Bezier (panjang handle dari tetangga dengan clamp ala `fcurve.cc`) bila kurva Aetheria belum memakai aturan yang sama.
+  - Tipe handle Bezier sebagai data kurva (Auto/AutoClamped/Vector/Aligned/Free) dan perhitungan auto-clamped handles dari tetangga (Blender `fcurve.cc`): evaluator cubic-Bezier per-keyframe sudah ada di Aetheria (`eval_cubic_bezier`), tetapi konsep tipe handle belum ada padanannya — kernel yang diambil adalah aturan panjang handle, bukan evaluatornya.
   - Rumus per-tipe F-Curve modifier (Generator/Envelope/Cycles/Noise/Limits/Stepped/Smooth per `DNA_anim_enums.h`) dan urutan evaluasinya terhadap extrapolasi.
   - Blend-mode NLA (Replace/Add/Subtract/Multiply + influence + extrapolasi strip) sebagai rumus pencampuran nilai.
   - Aturan auto-keyframing (`keyframing_auto.cc`: channel mana ter-key saat transform) â€” spesifikasi perilaku, bukan kernel berat.
@@ -241,13 +264,14 @@ Bagian I (Â§0â€“Â§12) mengaudit Section 1 secara mendalam. Bagian II in
   - Margin/dilation bake (grow margin Blender vs `DilationMap` Aetheria â€” selaraskan semantik radius dan mode).
   - Tangent-space normal dari bake: konvensi glTF Y+ sudah dipakai kedua sisi; yang tersisa adalah kesetaraan basis pantul pada seam UV (dibuktikan oracle bake_gates yang sudah ada).
   - Shader Editor GUI `[C]` â€” minimal by design; kontraknya adalah IR DAG, bukan graf visual.
+  - Sensus katalog: Blender memiliki **101 file** node shader pada pin ini; Aetheria memiliki **29 varian `NodeOp`**. Kategori yang belum ada padanannya antara lain: BSDF per-jenis sebagai node (glass/glossy/metallic/refraction/sheen/toon/translucent â€” di Aetheria tertampung sebagai parameter material/preset, bukan node), keluarga light nodes baru (light accumulation/evaluation/falloff/info, ray portal, IES), node raycast/shadow-raycast, vector displacement, wavelength/blackbody/bevel, keluarga volume (absorption/scatter/principled/coefficients), dan node kurva warna (color curves).
 
 ## II.5 Physics & Simulation (Section 6) â€” solver beda kelas yang disengaja, fluid penuh belum ada
 
 - **Blender:** `simulation/intern/` (implicit mass-spring legacy `SIM_mass_spring.cc` + `hair_volume.cc` dengan Eigen/constrained-CG), cloth/softbody/particle_system/dynamicpaint di blenkernel, rigidbody (Bullet), `intern/mantaflow` (fluida).
 - **Aetheria:** XPBD cloth + self-collision, strands + particle hair, Jolt rigid/ragdoll/character, partikel terintegrasi render, `volume_sim` + VDB.
 - **Kernel yang masih perlu diselaraskan:**
-  - Hair volume self-collision berbasis grid (`hair_volume.cc`) â€” kernel repulsion antar-strand bila fidelitas rambut tebal dibutuhkan; Aetheria saat ini bertumpu pada strand XPBD.
+  - Volumetric hair interaction (`simulation/intern/hair_volume.cc`, terverifikasi dari kode): grid kontinuum density/velocity (resampling titik helai ke grid, blend PIC/FLIP) dengan pressure-Poisson solve (Eigen CG) ala Petrovic/McAdams — kernel yang bisa diambil adalah transfer density/velocity + solve tekanannya bila kopling rambut-tebal dibutuhkan; Aetheria saat ini bertumpu pada strand XPBD per-helai tanpa kopling volumetrik.
   - Dynamic paint (transfer berat permukaan via kuas proksimitas) â€” belum ada.
   - Mantaflow: solver grid fluida penuh (advection semi-Lagrangian + pressure projection) â€” **belum ada dan bukan kernel kecil**; keputusan produk terpisah (sudah dicatat opsional sejak roadmap awal).
   - Catatan kelas: XPBD (position-based) vs implicit Euler Blender (mass-spring) menghasilkan perilaku numerik berbeda pada simulasi kaku â€” keduanya benar secara fungsional untuk targetnya; penyetaraan yang dikejar adalah perilaku (rest-shape, bent resistance), bukan kesamaan langkah solver.
@@ -257,7 +281,7 @@ Bagian I (Â§0â€“Â§12) mengaudit Section 1 secara mendalam. Bagian II in
 - **Blender:** `intern/cycles/kernel` (path tracing, light tree, SSS random-walk, hair, OIDN denoiser), `draw/engines/eevee` (raytraced shadows/reflections, volumetrics, light probes, motion blur), `render/intern` (pipeline, bake).
 - **Aetheria:** `core/render-gpu` (toon G-buffer, multi-light point/spot, CSM/PCSS, SSAO, DoF, bloom, AgX, volumetric & light-probe modules), `core/render-cpu` (path_cycles OpenPBR/SSS/hair/transmisi/MIS/light-tree, caustics, volume/VDB).
 - **Kernel yang masih perlu diselaraskan:**
-  - Denoiser: Ã -trous edge-stopping Aetheria vs OIDN (learned kernel) â€” penyetaraan 1:1 tidak mungkin dan tidak dikejar; targetnya anggaran kualitas visual, dinyatakan jujur sebagai gap fidelitas.
+  - Denoiser: Aetheria sudah memiliki denoiser gaya-OIDN multi-skala Rust murni (`oidn_denoise.rs`: prefilter cross-bilateral + pyramid Laplacian 3-level + poles a-trous) di samping a-trous polos — beda kelas dari OIDN learned-kernel Intel tetap ada (analitik vs terlatih), jadi targetnya adalah anggaran kualitas visual yang dinyatakan jujur sebagai gap fidelitas, bukan ketiadaan fitur.
   - EEVEE raytrace/shadow tracing steps & reflection math vs pass SSGI/SSR Aetheria â€” selaraskan langkah tracing dan sampling pada pass yang setara.
   - Integrasi volumetrik GPU (raymarch froxel density) vs jalur volume CPU/VDB Aetheria â€” selaraskan intergrasi langkah pada jalur GPU bila dipakai.
   - Motion blur & depth-of-field sample weighting â€” samakan semantik waktu buka rana bila diaktifkan di jalur produksi.
@@ -271,7 +295,19 @@ Bagian I (Â§0â€“Â§12) mengaudit Section 1 secara mendalam. Bagian II in
   - Strip retiming: kurva remap waktu strip (evaluasi waktu berskala) dari `strip_retiming.cc`.
   - Effects strip & strip modifiers:formula pencampuran antar-strip per tipe efek (cross dissolve family).
   - Proxy/prefetch/cache sequencer adalah infra performa, bukan kernel â€” tidak dikejar (render headless langsung).
+  - Sensus katalog: Blender memiliki **87 file** node compositor pada pin ini; Aetheria memiliki **6 varian `CompNode`** (Blur, DilateErode, ColorBalance, BrightContrast, MixWith, MaskMultiply). Keluarga yang belum ada: keying (chroma/color/difference/luminance/distance/double-edge), distorsi (lens distortion, movie distortion, displace, corner-pin, plane-track deform, stabilize), matte/mask (box/ellipse/mask/ID/cryptomatte/double-edge), filter lanjutan (bilateral blur, bokeh blur/image, convolve, glare, kuwahara, inpaint, despeckle), dan operasi utilitas (crop, flip, rotate, scale, translate, pixelate, posterize, levels, normalize, viewer). Rumus per node umumnya sederhana (operasi citra per-piksel/uar) â€” yang mahal adalah luasnya katalog, bukan kedalaman tiap rumus.
 
 ## II.8 Kesimpulan Bagian II
 
 Dengan Bagian I, peta kebutuhan setara-Blender kini lengkap dalam dua lapis: **Â§1Aâ€“Â§9** untuk geometri rumit (Section 1), dan **Â§II.1â€“Â§II.7** untuk tujuh section sisanya. Pola yang berulang di semua section sama: **katalog fungsinya sudah ada dan terbukti jalan; yang tersisa adalah (a) fidelitas kernel per algoritma, (b) ekor panjang katalog (node/shader/compositor/operator), (c) dua keputusan kelas-sistem (boolean eksak, fluida mantaflow), dan (d) permukaan interaktif yang memang sengaja tidak dikejar** oleh desain headless/LLM-driven. Tidak ada section yang tertinggal di nol â€” dan tidak ada section yang sudah 1:1 setara dengan Blender desktop.
+
+## II.9 Domain tetangga yang ikut tercatat (di luar delapan section)
+
+- **Format IO**: Blender `source/blender/io/` (usd, alembic, fbx, obj, ply, stl) vs Aetheria: conditioning io (obj/stl/glb/gltf/usda/usdz/urdf/mjcf/godot), geometry io (export glb/obj/stl/3mf/step/blend, import, alembic), render-cpu loaders. Gap utama: **FBX** (sengaja di-skip sebagai format lisensi/kompleksitas), PLY/SPZ hanya di sisi node import Blender (loader Aetheria sebagian ada). Alembic cache animasi sudah ada (M44 terverifikasi file-nya).
+- **Vertex groups sebagai substrat**: mesh Aetheria **tidak memiliki vertex groups** (pencarian `vertex_group` di `core/geometry/src` = nol hasil); bobot skin hidup di rigging bindings. Dampaknya: modifier Blender berbasis vertex group (WeightVG edit/mix penuh, bevel weights, vertex-group-driven deform) hanya bisa didekati via atribut warna â€” keputusan substrat yang harus diambil sadar bila paritas itu dikejar, bukan gap kernel lepas.
+- **Text objects**: sudah ada (`text_object.rs` + `make_text_3d`) â€” bukan gap.
+- **Pointcloud**: sudah ada (`pointcloud.rs`, M27 terverifikasi) â€” bukan gap.
+
+## II.10 Kesimpulan sensus lengkap
+
+Dengan Bagian I + Â§1A/Â§1B/Â§1C + Bagian II ini, dokumen kini memuat sensus kebutuhan per section pada pin `065ab41f`: Section 1 pada kedalaman sub-kernel per op, Section 2â€“8 pada kedalaman inventaris + kernel kunci, ditambah domain tetangga di II.9. Yang tersisa adalah eksekusi per item (dengan oracle per kernel) dan refresh sensus ini setiap kali pin Blender bergeser â€” bukan pemetaan ulang dari nol.
