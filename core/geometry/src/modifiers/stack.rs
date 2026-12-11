@@ -199,7 +199,7 @@ impl ModifierStack {
                         *length_weighted,
                     )?
                 }
-                ModifierKind::Triangulate => apply_triangulate(&cur),
+                ModifierKind::Triangulate => apply_triangulate(&cur, op_id),
                 ModifierKind::Wave {
                     height,
                     width,

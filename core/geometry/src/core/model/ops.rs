@@ -50,7 +50,9 @@ pub use connect::{
     connect_concave, connect_nonplanar, connect_pair, connect_verts,
     curve_edge_loops_between_selected, edgenet_faces, fill_edgeloop,
 };
-pub use convert::{mesh_convert, triangulate_faces, unsubdivide_faces};
+pub use convert::{
+    mesh_convert, triangulate_faces, triangulate_faces_with_method, unsubdivide_faces,
+};
 pub use create::{create_geometry, dupe_faces, fill_grid, hull_verts, primitive_mesh};
 pub use edge_ops::{
     beautify_faces, edge_loop_from_edge, rotate_edges, split_edges, subdivide_edgering,
@@ -630,14 +632,115 @@ pub(super) fn op_face_normal(mesh: &PolyMesh, face: &Face) -> Vec3 {
     }
 }
 
-/// Ear-clips a face in its local 2D plane (shared by triangulate/connect ops).
+/// Quad diagonal criterion for triangulate (Blender `BM_face_triangulate`
+/// quad methods, kernel parity K9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QuadTriangulateMethod {
+    /// Angle-beauty diagonal (Blender default): concave quads use the inside
+    /// diagonal (`is_quad_flip_v3`), convex quads the diagonal whose flip
+    /// would increase the dihedral angle across it (`BM_verts_calc_rotate_beauty`).
+    #[default]
+    Beauty,
+    /// Always the first diagonal (verts 0-2).
+    Fixed,
+    /// Always the alternate diagonal (verts 1-3).
+    Alternate,
+    /// Shorter diagonal (ties go to Alternate, matching Blender's strict `>`).
+    ShortEdge,
+    /// Longer diagonal (ties go to Alternate, matching Blender's strict `<`).
+    LongEdge,
+}
+
+/// Blender `is_quad_flip_v3`: bit 0 / bit 1 mark which diagonal of the
+/// (possibly concave) quad in cycle order `v1..v4` lies inside the quad.
+/// Arguments are positions in cycle order.
+fn op_is_quad_flip(v1: Vec3, v2: Vec3, v3: Vec3, v4: Vec3) -> u32 {
+    let d12 = v1 - v2;
+    let d23 = v2 - v3;
+    let d34 = v3 - v4;
+    let d41 = v4 - v1;
+    let mut ret = 0u32;
+    if d12.cross(d23).dot(d34.cross(d41)) < 0.0 {
+        ret |= 1 << 0;
+    }
+    if d23.cross(d34).dot(d41.cross(d12)) < 0.0 {
+        ret |= 1 << 1;
+    }
+    ret
+}
+
+/// Chooses the diagonal (local index pair `(0, 2)` or `(1, 3)`) for a quad
+/// with positions in face cycle order, per Blender `BM_face_triangulate`.
+pub(super) fn op_quad_diagonal(pos: [Vec3; 4], method: QuadTriangulateMethod) -> (usize, usize) {
+    match method {
+        QuadTriangulateMethod::Fixed => (0, 2),
+        QuadTriangulateMethod::Alternate => (1, 3),
+        QuadTriangulateMethod::ShortEdge => {
+            let d02 = (pos[0] - pos[2]).len_sq();
+            let d13 = (pos[1] - pos[3]).len_sq();
+            if d13 > d02 {
+                (0, 2)
+            } else {
+                (1, 3)
+            }
+        }
+        QuadTriangulateMethod::LongEdge => {
+            let d02 = (pos[0] - pos[2]).len_sq();
+            let d13 = (pos[1] - pos[3]).len_sq();
+            if d13 < d02 {
+                (0, 2)
+            } else {
+                (1, 3)
+            }
+        }
+        QuadTriangulateMethod::Beauty => {
+            // Blender evaluates the flip flags and beauty cost on the quad
+            // rotated by one vertex: (1, 2, 3, 0) in face-local indices.
+            let (p1, p2, p3, p4) = (pos[1], pos[2], pos[3], pos[0]);
+            let flip = op_is_quad_flip(p1, p2, p3, p4);
+            if flip & (1 << 0) != 0 {
+                (0, 2)
+            } else if flip & (1 << 1) != 0 {
+                (1, 3)
+            } else {
+                // `Some(cost) > 0` keeps diagonal (0,2); `None` is Blender's
+                // FLT_MAX degenerate cost, which also keeps (0,2).
+                match edge_ops::beautify_angle_cost(p1, p2, p3, p4) {
+                    Some(cost) if cost <= 0.0 => (1, 3),
+                    _ => (0, 2),
+                }
+            }
+        }
+    }
+}
+
+/// Ear-clips a face in its local 2D plane (shared by triangulate/connect ops);
+/// quads use the Beauty diagonal criterion (kernel parity K9).
 pub(super) fn op_triangulate_face(mesh: &PolyMesh, face: &Face) -> Vec<SmallVec<[usize; 4]>> {
+    op_triangulate_face_with_method(mesh, face, QuadTriangulateMethod::Beauty)
+}
+
+/// Triangulates one face; quads follow `method` (kernel parity K9), n-gons
+/// keep the local-plane ear-clip path.
+pub(super) fn op_triangulate_face_with_method(
+    mesh: &PolyMesh,
+    face: &Face,
+    method: QuadTriangulateMethod,
+) -> Vec<SmallVec<[usize; 4]>> {
     let n = face.verts.len();
     if n < 3 {
         return Vec::new();
     }
     if n == 3 {
         return vec![face.verts.clone()];
+    }
+    if n == 4 {
+        let (a, b, c, d) = (face.verts[0], face.verts[1], face.verts[2], face.verts[3]);
+        let pos = [mesh.verts[a], mesh.verts[b], mesh.verts[c], mesh.verts[d]];
+        return match op_quad_diagonal(pos, method) {
+            (0, 2) => vec![smallvec![a, b, c], smallvec![a, c, d]],
+            _ => vec![smallvec![b, c, d], smallvec![b, d, a]],
+        };
     }
     let origin = mesh.verts[face.verts[0]];
     let normal = op_face_normal(mesh, face);

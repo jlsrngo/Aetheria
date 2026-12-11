@@ -84,7 +84,7 @@ pub fn rotate_edges(mesh: &PolyMesh, sel: &EdgeSelector, op_id: u32) -> Result<P
 /// diagonal; a flip improves the mesh iff cost < 0. Returns `None` when any of the
 /// four candidate triangles is degenerate (Blender returns `FLT_MAX`: never flip).
 /// Arguments are quad vertices in cycle order `p1..p4`; the current diagonal is p2-p4.
-fn beautify_angle_cost(p1: Vec3, p2: Vec3, p3: Vec3, p4: Vec3) -> Option<f64> {
+pub(super) fn beautify_angle_cost(p1: Vec3, p2: Vec3, p3: Vec3, p4: Vec3) -> Option<f64> {
     fn tri_normal(a: Vec3, b: Vec3, c: Vec3) -> Option<Vec3> {
         let n = (b - a).cross(c - a);
         let len = n.len();

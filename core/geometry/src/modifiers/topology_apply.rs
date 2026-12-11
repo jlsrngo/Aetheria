@@ -1,27 +1,16 @@
 //! Topology/surface modifiers (triangulate, edge split, shrinkwrap, multires, wireframe, decimate).
 use crate::core::math::Vec3;
-use crate::core::ops::subsurf_catmull_clark_creased;
+use crate::core::ops::{subsurf_catmull_clark_creased, triangulate_faces};
+use crate::core::selector::FaceSelector;
 use crate::core::PolyMesh;
-use smallvec::smallvec;
 
 use super::helpers::{closest_point_on_mesh, closest_point_on_triangle, local_vertex_normals};
 use super::types::MultiresLayer;
 
-pub(crate) fn apply_triangulate(mesh: &PolyMesh) -> PolyMesh {
-    let mut out = mesh.clone();
-    out.faces.clear();
-    for face in &mesh.faces {
-        if face.verts.len() <= 3 {
-            out.faces.push(face.clone());
-            continue;
-        }
-        for i in 1..face.verts.len() - 1 {
-            let mut tri = face.clone();
-            tri.verts = smallvec![face.verts[0], face.verts[i], face.verts[i + 1]];
-            out.faces.push(tri);
-        }
-    }
-    out
+/// Blender Triangulate modifier defaults: Beauty quad criterion + ngon
+/// ear-clip via the shared `triangulate_faces` kernel (parity K9).
+pub(crate) fn apply_triangulate(mesh: &PolyMesh, op_id: u32) -> PolyMesh {
+    triangulate_faces(mesh, &FaceSelector::All, op_id).unwrap_or_else(|_| mesh.clone())
 }
 
 pub(crate) fn apply_edge_split(mesh: &PolyMesh, split_angle_deg: f64) -> PolyMesh {
