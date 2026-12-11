@@ -167,7 +167,13 @@ pub fn choose_bake_resolution(mesh: &PolyMesh, params: &BakeParams) -> u32 {
     let pow2 = 1u32
         .checked_shl(log_val.clamp(4, 12) as u32)
         .unwrap_or(params.max_res);
-    pow2.clamp(params.min_res.max(16), params.max_res.clamp(64, 2048))
+    // `clamp` panics when min > max, so normalize inverted bounds first: the
+    // (already clamped) maximum is the hard ceiling and the minimum is pulled
+    // down to it. For sane configs (min_res <= max_res) this is the identity.
+    let lo = params.min_res.max(16);
+    let hi = params.max_res.clamp(64, 2048);
+    let lo = lo.min(hi);
+    pow2.clamp(lo, hi)
 }
 
 /// Validates that every per-vertex `VertexSurfaceSignals` attribute has exactly one value
@@ -230,6 +236,12 @@ fn bake_material_with_threads(
     let corner_tangents = compute_mesh_tangents(part_name, mesh)?;
     validate_surface_signals(signals, mesh.verts.len())?;
 
+    if params.min_res > params.max_res {
+        return Err(format!(
+            "[CHECK] bake params min_res ({}) must not exceed max_res ({})",
+            params.min_res, params.max_res
+        ));
+    }
     let res = choose_bake_resolution(mesh, params);
     let w = res as usize;
     let h = res as usize;
@@ -843,6 +855,61 @@ mod tests {
             serial.emissive.as_ref().map(|t| &t.pixels),
             parallel.emissive.as_ref().map(|t| &t.pixels),
             "emissive differs serial vs parallel"
+        );
+    }
+
+    /// Regression: inverted resolution bounds must never panic `clamp`.
+    /// `choose_bake_resolution` normalizes (max is the hard ceiling), so the
+    /// result stays within the clamped maximum.
+    #[test]
+    fn choose_bake_resolution_tolerates_inverted_min_max() {
+        let quad = test_quad();
+        let inverted = BakeParams {
+            texels_per_meter: 512.0,
+            min_res: 2048,
+            max_res: 128,
+            padding: 8,
+            normal_strength: 1.0,
+        };
+        assert_eq!(choose_bake_resolution(&quad, &inverted), 128);
+
+        // Zero-ish bounds are clamped to the sane floor instead of panicking.
+        let degenerate = BakeParams {
+            min_res: 0,
+            max_res: 0,
+            ..inverted
+        };
+        assert_eq!(choose_bake_resolution(&quad, &degenerate), 64);
+    }
+
+    /// Regression: normal config resolution is unchanged by the bounds hardening.
+    #[test]
+    fn choose_bake_resolution_normal_config_unchanged() {
+        let quad = test_quad();
+        // 1x1 m quad with full UV coverage at 512 texels/m -> ideal 512 (pow2),
+        // inside the default [128, 2048] window.
+        assert_eq!(choose_bake_resolution(&quad, &BakeParams::default()), 512);
+        // Fixed min == max config pins the resolution exactly.
+        assert_eq!(choose_bake_resolution(&quad, &test_params()), 128);
+    }
+
+    /// Regression: `bake_material` rejects inverted params with a clear error
+    /// instead of panicking inside `choose_bake_resolution`.
+    #[test]
+    fn bake_material_rejects_inverted_resolution_params() {
+        let quad = test_quad();
+        let signals = full_signals(&quad);
+        let compiled = test_compiled();
+        let inverted = BakeParams {
+            min_res: 2048,
+            max_res: 128,
+            ..test_params()
+        };
+        let err = bake_material("inverted", &quad, &signals, &compiled, &inverted)
+            .expect_err("inverted min/max_res must be rejected");
+        assert!(
+            err.contains("[CHECK]") && err.contains("min_res") && err.contains("max_res"),
+            "got: {err}"
         );
     }
 }
