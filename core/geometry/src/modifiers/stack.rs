@@ -238,9 +238,30 @@ impl ModifierStack {
                     };
                     boolean_op(&cur, other, kind, Some("boolean"), op_id)?
                 }
-                ModifierKind::Shrinkwrap { target, offset } => {
-                    apply_shrinkwrap(&cur, target, *offset)
-                }
+                ModifierKind::Shrinkwrap {
+                    target,
+                    offset,
+                    method,
+                    snap_mode,
+                    project_axis,
+                    project_limit,
+                    allow_positive_direction,
+                    allow_negative_direction,
+                } => apply_shrinkwrap_ex(
+                    &cur,
+                    target,
+                    *offset,
+                    ShrinkwrapOptions {
+                        method: *method,
+                        snap_mode: *snap_mode,
+                        project_axis: project_axis
+                            .as_ref()
+                            .map(|a| Vec3::new(a[0], a[1], a[2])),
+                        project_limit: *project_limit,
+                        allow_positive: *allow_positive_direction,
+                        allow_negative: *allow_negative_direction,
+                    },
+                )?,
                 ModifierKind::Wireframe { thickness, offset } => {
                     apply_wireframe(&cur, *thickness, *offset, op_id)?
                 }

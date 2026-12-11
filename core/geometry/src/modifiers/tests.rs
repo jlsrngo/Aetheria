@@ -361,6 +361,12 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
         ModifierKind::Shrinkwrap {
             target: Box::new(sphere.clone()),
             offset: 0.1,
+            method: ShrinkwrapMethod::NearestSurface,
+            snap_mode: ShrinkwrapSnapMode::OnSurface,
+            project_axis: None,
+            project_limit: 0.0,
+            allow_positive_direction: true,
+            allow_negative_direction: false,
         },
     );
     let wrapped = wrap_stack.evaluate(&small, 10).unwrap();
@@ -867,6 +873,197 @@ fn multires_layers_surface_and_normal_edit_work() {
         let m = a.x.abs().max(a.y.abs()).max(a.z.abs());
         assert!((m - 1.5).abs() < 1e-6, "halfway vertex {a:?} (base {b:?})");
     }
+}
+
+fn shrinkwrap_plane_target() -> crate::core::PolyMesh {
+    // Single quad in z=0 spanning x,y in [-2,2], CCW seen from +Z.
+    let mut mesh = crate::core::PolyMesh::new();
+    for &(x, y) in &[(-2.0, -2.0), (2.0, -2.0), (2.0, 2.0), (-2.0, 2.0)] {
+        mesh.add_vert(Vec3::new(x, y, 0.0));
+    }
+    mesh.faces
+        .push(crate::core::Face::new(smallvec::smallvec![0, 1, 2, 3], 1, 1));
+    mesh
+}
+
+fn shrinkwrap_stack(
+    target: crate::core::PolyMesh,
+    offset: f64,
+    method: ShrinkwrapMethod,
+    snap_mode: ShrinkwrapSnapMode,
+) -> ModifierStack {
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "wrap",
+        ModifierKind::Shrinkwrap {
+            target: Box::new(target),
+            offset,
+            method,
+            snap_mode,
+            project_axis: None,
+            project_limit: 0.0,
+            allow_positive_direction: true,
+            allow_negative_direction: false,
+        },
+    );
+    stack
+}
+
+#[test]
+fn shrinkwrap_snap_modes_match_blender_side_semantics() {
+    let target = shrinkwrap_plane_target();
+    let mut src = crate::core::PolyMesh::new();
+    src.add_vert(Vec3::new(0.5, 0.5, 2.0));
+    // OnSurface: pulled to offset above the plane along the hit-to-point line.
+    let on = shrinkwrap_stack(
+        target.clone(),
+        0.1,
+        ShrinkwrapMethod::NearestSurface,
+        ShrinkwrapSnapMode::OnSurface,
+    )
+    .evaluate(&src, 1)
+    .unwrap();
+    assert!((on.verts[0] - Vec3::new(0.5, 0.5, 0.1)).len() < 1e-12, "{:?}", on.verts[0]);
+    // Inside: forced to the inner side at distance `offset` below the plane.
+    let inside = shrinkwrap_stack(
+        target.clone(),
+        0.1,
+        ShrinkwrapMethod::NearestSurface,
+        ShrinkwrapSnapMode::Inside,
+    )
+    .evaluate(&src, 1)
+    .unwrap();
+    assert!(
+        (inside.verts[0] - Vec3::new(0.5, 0.5, -0.1)).len() < 1e-12,
+        "{:?}",
+        inside.verts[0]
+    );
+    // Outside: already 2.0 away on the outer side, beyond the goal -> unchanged.
+    let outside = shrinkwrap_stack(
+        target.clone(),
+        0.1,
+        ShrinkwrapMethod::NearestSurface,
+        ShrinkwrapSnapMode::Outside,
+    )
+    .evaluate(&src, 1)
+    .unwrap();
+    assert!((outside.verts[0] - Vec3::new(0.5, 0.5, 2.0)).len() < 1e-12);
+    // AboveSurface at a point whose nearest hit is the quad edge: offset runs
+    // along the smooth normal (+Z), not along the hit-to-point line.
+    let mut edge_src = crate::core::PolyMesh::new();
+    edge_src.add_vert(Vec3::new(3.0, 0.5, 2.0));
+    let above = shrinkwrap_stack(
+        target.clone(),
+        0.1,
+        ShrinkwrapMethod::NearestSurface,
+        ShrinkwrapSnapMode::AboveSurface,
+    )
+    .evaluate(&edge_src, 1)
+    .unwrap();
+    assert!(
+        (above.verts[0].z - 0.1).abs() < 1e-12 && (above.verts[0].x - 2.0).abs() < 1e-12,
+        "above-surface edge hit: {:?}",
+        above.verts[0]
+    );
+    let on_edge = shrinkwrap_stack(
+        target,
+        0.1,
+        ShrinkwrapMethod::NearestSurface,
+        ShrinkwrapSnapMode::OnSurface,
+    )
+    .evaluate(&edge_src, 1)
+    .unwrap();
+    assert!(
+        on_edge.verts[0].z < 0.1,
+        "on-surface follows hit-to-point line: {:?}",
+        on_edge.verts[0]
+    );
+}
+
+#[test]
+fn shrinkwrap_nearest_vertex_and_project_modes() {
+    // NearestVertex: result sits `offset` from the snapped vertex along the
+    // point-to-vertex line (Blender weight adjustment), snap mode ignored.
+    let mut tri = crate::core::PolyMesh::new();
+    for &(x, y) in &[(0.0, 0.0), (2.0, 0.0), (0.0, 2.0)] {
+        tri.add_vert(Vec3::new(x, y, 0.0));
+    }
+    tri.faces
+        .push(crate::core::Face::new(smallvec::smallvec![0, 1, 2], 1, 1));
+    let mut src = crate::core::PolyMesh::new();
+    let p = Vec3::new(0.1, 0.1, 1.0);
+    src.add_vert(p);
+    let out = shrinkwrap_stack(
+        tri,
+        0.01,
+        ShrinkwrapMethod::NearestVertex,
+        ShrinkwrapSnapMode::AboveSurface,
+    )
+    .evaluate(&src, 1)
+    .unwrap();
+    let expect = p * (0.01 / p.len());
+    assert!(
+        (out.verts[0] - expect).len() < 1e-9,
+        "nearest vertex: {:?} vs {expect:?}",
+        out.verts[0]
+    );
+
+    // Project along +Z only: a point below the plane misses looking up... it
+    // hits looking up (+Z from below reaches the plane). Restrict to negative
+    // direction only and the same point misses entirely.
+    let target = shrinkwrap_plane_target();
+    let mut below = crate::core::PolyMesh::new();
+    below.add_vert(Vec3::new(0.5, 0.5, -2.0));
+    let mut pos_only = shrinkwrap_stack(
+        target.clone(),
+        0.0,
+        ShrinkwrapMethod::Project,
+        ShrinkwrapSnapMode::OnSurface,
+    );
+    pos_only.modifiers[0].kind = ModifierKind::Shrinkwrap {
+        target: Box::new(target.clone()),
+        offset: 0.0,
+        method: ShrinkwrapMethod::Project,
+        snap_mode: ShrinkwrapSnapMode::OnSurface,
+        project_axis: Some([0.0, 0.0, 1.0]),
+        project_limit: 0.0,
+        allow_positive_direction: true,
+        allow_negative_direction: false,
+    };
+    let hit = pos_only.evaluate(&below, 1).unwrap();
+    assert!((hit.verts[0] - Vec3::new(0.5, 0.5, 0.0)).len() < 1e-12, "{:?}", hit.verts[0]);
+    let mut neg_only = pos_only.clone();
+    if let ModifierKind::Shrinkwrap {
+        allow_positive_direction,
+        allow_negative_direction,
+        ..
+    } = &mut neg_only.modifiers[0].kind
+    {
+        *allow_positive_direction = false;
+        *allow_negative_direction = true;
+    }
+    let miss = neg_only.evaluate(&below, 1).unwrap();
+    assert!(
+        (miss.verts[0] - Vec3::new(0.5, 0.5, -2.0)).len() < 1e-12,
+        "negative-only from below misses: {:?}",
+        miss.verts[0]
+    );
+    // Project limit: hit farther than the limit is rejected.
+    let mut limited = pos_only.clone();
+    if let ModifierKind::Shrinkwrap { project_limit, .. } = &mut limited.modifiers[0].kind {
+        *project_limit = 1.0;
+    }
+    let rejected = limited.evaluate(&below, 1).unwrap();
+    assert!((rejected.verts[0] - below.verts[0]).len() < 1e-12);
+    // Non-finite offset is a CHECK error at stack evaluation.
+    let mut bad = shrinkwrap_stack(
+        target,
+        f64::NAN,
+        ShrinkwrapMethod::NearestSurface,
+        ShrinkwrapSnapMode::OnSurface,
+    );
+    assert!(bad.evaluate(&below, 1).is_err());
+    let _ = &mut bad;
 }
 
 fn corrective_grid() -> crate::core::PolyMesh {

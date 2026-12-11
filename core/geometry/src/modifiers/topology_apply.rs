@@ -4,8 +4,8 @@ use crate::core::ops::{subsurf_catmull_clark_creased, triangulate_faces};
 use crate::core::selector::FaceSelector;
 use crate::core::PolyMesh;
 
-use super::helpers::{closest_point_on_mesh, closest_point_on_triangle, local_vertex_normals};
-use super::types::MultiresLayer;
+use super::helpers::{closest_point_on_triangle, local_vertex_normals};
+use super::types::{MultiresLayer, ShrinkwrapMethod, ShrinkwrapSnapMode};
 
 /// Blender Triangulate modifier defaults: Beauty quad criterion + ngon
 /// ear-clip via the shared `triangulate_faces` kernel (parity K9).
@@ -115,20 +115,367 @@ pub(crate) fn apply_edge_split(mesh: &PolyMesh, split_angle_deg: f64) -> PolyMes
     out
 }
 
-pub(crate) fn apply_shrinkwrap(mesh: &PolyMesh, target: &PolyMesh, offset: f64) -> PolyMesh {
-    let mut out = mesh.clone();
-    for v in out.verts.iter_mut() {
-        if let Some(cp) = closest_point_on_mesh(target, *v) {
-            let away = *v - cp;
-            let dir = if away.len() > 1e-12 {
-                away.normalized()
-            } else {
-                Vec3::Z
-            };
-            *v = cp + dir * offset.max(0.0);
+/// Resolved shrinkwrap parameters (kernel parity K14).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ShrinkwrapOptions {
+    pub method: ShrinkwrapMethod,
+    pub snap_mode: ShrinkwrapSnapMode,
+    pub project_axis: Option<Vec3>,
+    pub project_limit: f64,
+    pub allow_positive: bool,
+    pub allow_negative: bool,
+}
+
+impl Default for ShrinkwrapOptions {
+    fn default() -> Self {
+        Self {
+            method: ShrinkwrapMethod::NearestSurface,
+            snap_mode: ShrinkwrapSnapMode::OnSurface,
+            project_axis: None,
+            project_limit: 0.0,
+            allow_positive: true,
+            allow_negative: false,
         }
     }
-    out
+}
+
+fn shrinkwrap_vertex_normals(mesh: &PolyMesh) -> Vec<Vec3> {
+    let mut acc = vec![Vec3::ZERO; mesh.verts.len()];
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let fnrm = mesh.face_normal(fi);
+        if fnrm.len_sq() < 1e-24 {
+            continue;
+        }
+        let k = face.verts.len();
+        for ci in 0..k {
+            let vi = face.verts[ci];
+            if vi >= acc.len() {
+                continue;
+            }
+            let p = mesh.verts[vi];
+            let e1 = (mesh.verts[face.verts[(ci + k - 1) % k]] - p).normalized();
+            let e2 = (mesh.verts[face.verts[(ci + 1) % k]] - p).normalized();
+            if e1.len_sq() < 1e-24 || e2.len_sq() < 1e-24 {
+                continue;
+            }
+            let ang = e1.dot(e2).clamp(-1.0, 1.0).acos().max(f32::EPSILON as f64);
+            acc[vi] += fnrm * ang;
+        }
+    }
+    acc.iter().map(|n| n.normalized()).collect()
+}
+
+struct ShrinkHit {
+    point: Vec3,
+    face_normal: Vec3,
+    smooth_normal: Vec3,
+}
+
+fn shrinkwrap_barycentric(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> [f64; 3] {
+    let (v0, v1, v2) = (b - a, c - a, p - a);
+    let (d00, d01, d11) = (v0.dot(v0), v0.dot(v1), v1.dot(v1));
+    let (d20, d21) = (v2.dot(v0), v2.dot(v1));
+    let denom = d00 * d11 - d01 * d01;
+    if denom.abs() < 1e-24 {
+        return [1.0, 0.0, 0.0];
+    }
+    let v = (d11 * d20 - d01 * d21) / denom;
+    let w = (d00 * d21 - d01 * d20) / denom;
+    [1.0 - v - w, v, w]
+}
+
+fn shrinkwrap_smooth_normal(
+    tri: [usize; 3],
+    bary: [f64; 3],
+    vnormals: &[Vec3],
+    face_normal: Vec3,
+) -> Vec3 {
+    let mut n = Vec3::ZERO;
+    for i in 0..3 {
+        if let Some(vn) = vnormals.get(tri[i]) {
+            n += *vn * bary[i];
+        }
+    }
+    let l = n.len();
+    if l > 1e-12 {
+        n / l
+    } else {
+        face_normal
+    }
+}
+
+fn shrinkwrap_nearest_surface_hit(
+    target: &PolyMesh,
+    point: Vec3,
+    vnormals: &[Vec3],
+) -> Option<ShrinkHit> {
+    let mut best: Option<(f64, ShrinkHit)> = None;
+    for face in &target.faces {
+        let m = face.verts.len();
+        if m < 3 {
+            continue;
+        }
+        for i in 1..m - 1 {
+            let tri = [face.verts[0], face.verts[i], face.verts[i + 1]];
+            let (a, b, c) = (target.verts[tri[0]], target.verts[tri[1]], target.verts[tri[2]]);
+            let cp = closest_point_on_triangle(point, a, b, c);
+            let d2 = (point - cp).len_sq();
+            if best.as_ref().is_some_and(|(bd, _)| d2 >= *bd) {
+                continue;
+            }
+            let fnrm = (b - a).cross(c - a).normalized();
+            if fnrm.len_sq() < 1e-24 {
+                continue;
+            }
+            let bary = shrinkwrap_barycentric(cp, a, b, c);
+            let smooth = shrinkwrap_smooth_normal(tri, bary, vnormals, fnrm);
+            best = Some((
+                d2,
+                ShrinkHit {
+                    point: cp,
+                    face_normal: fnrm,
+                    smooth_normal: smooth,
+                },
+            ));
+        }
+    }
+    best.map(|(_, h)| h)
+}
+
+fn shrinkwrap_ray_hit(
+    target: &PolyMesh,
+    origin: Vec3,
+    dir: Vec3,
+    vnormals: &[Vec3],
+) -> Option<(f64, ShrinkHit)> {
+    // Möller–Trumbore over fan triangles; `dir` must be unit length.
+    let mut best: Option<(f64, ShrinkHit)> = None;
+    for face in &target.faces {
+        let m = face.verts.len();
+        if m < 3 {
+            continue;
+        }
+        for i in 1..m - 1 {
+            let tri = [face.verts[0], face.verts[i], face.verts[i + 1]];
+            let (a, b, c) = (target.verts[tri[0]], target.verts[tri[1]], target.verts[tri[2]]);
+            let e1 = b - a;
+            let e2 = c - a;
+            let pvec = dir.cross(e2);
+            let det = e1.dot(pvec);
+            if det.abs() < 1e-15 {
+                continue;
+            }
+            let inv = 1.0 / det;
+            let tvec = origin - a;
+            let u = tvec.dot(pvec) * inv;
+            if !(0.0..=1.0).contains(&u) {
+                continue;
+            }
+            let qvec = tvec.cross(e1);
+            let v = dir.dot(qvec) * inv;
+            if v < 0.0 || u + v > 1.0 {
+                continue;
+            }
+            let t = e2.dot(qvec) * inv;
+            if t < 0.0 || !t.is_finite() {
+                continue;
+            }
+            if best.as_ref().is_some_and(|(bd, _)| t >= *bd) {
+                continue;
+            }
+            let fnrm = e1.cross(e2).normalized();
+            if fnrm.len_sq() < 1e-24 {
+                continue;
+            }
+            let bary = [1.0 - u - v, u, v];
+            let smooth = shrinkwrap_smooth_normal(tri, bary, vnormals, fnrm);
+            best = Some((
+                t,
+                ShrinkHit {
+                    point: origin + dir * t,
+                    face_normal: fnrm,
+                    smooth_normal: smooth,
+                },
+            ));
+        }
+    }
+    best
+}
+
+/// Blender `shrinkwrap_snap_with_side` (kernel parity K14).
+fn shrinkwrap_snap_with_side(
+    point: Vec3,
+    hit: Vec3,
+    hit_no: Vec3,
+    goal: f64,
+    forcesign_in: f64,
+    forcesnap: bool,
+) -> Vec3 {
+    let delta = point - hit;
+    let dist = delta.len();
+    if dist < f32::EPSILON as f64 {
+        if forcesnap || goal > 0.0 {
+            hit + hit_no * (goal * forcesign_in)
+        } else {
+            hit
+        }
+    } else {
+        let dsign = delta.dot(hit_no).signum();
+        let forcesign = if forcesign_in == 0.0 {
+            dsign
+        } else {
+            forcesign_in
+        };
+        if forcesnap || dsign * dist * forcesign < goal {
+            let mut dir = delta * (dsign / dist);
+            let dist_epsilon = (goal.abs() + (hit.x.abs() + hit.y.abs() + hit.z.abs())) * 1e-4;
+            if dist < dist_epsilon {
+                let f = dist / dist_epsilon;
+                dir = hit_no * (1.0 - f) + dir * f;
+            }
+            hit + dir * (goal * forcesign)
+        } else {
+            point
+        }
+    }
+}
+
+fn shrinkwrap_snap(
+    mode: ShrinkwrapSnapMode,
+    point: Vec3,
+    hit: &ShrinkHit,
+    goal: f64,
+) -> Vec3 {
+    match mode {
+        ShrinkwrapSnapMode::OnSurface => {
+            if goal != 0.0 {
+                shrinkwrap_snap_with_side(point, hit.point, hit.face_normal, goal, 0.0, true)
+            } else {
+                hit.point
+            }
+        }
+        ShrinkwrapSnapMode::Inside => {
+            shrinkwrap_snap_with_side(point, hit.point, hit.face_normal, goal, -1.0, false)
+        }
+        ShrinkwrapSnapMode::Outside => {
+            shrinkwrap_snap_with_side(point, hit.point, hit.face_normal, goal, 1.0, false)
+        }
+        ShrinkwrapSnapMode::OutsideSurface => {
+            if goal != 0.0 {
+                shrinkwrap_snap_with_side(point, hit.point, hit.face_normal, goal, 1.0, true)
+            } else {
+                hit.point
+            }
+        }
+        ShrinkwrapSnapMode::AboveSurface => {
+            if goal != 0.0 {
+                hit.point + hit.smooth_normal * goal
+            } else {
+                hit.point
+            }
+        }
+    }
+}
+
+/// Shrinkwrap with explicit method/snap-mode options (kernel parity K14).
+/// `TargetProject` currently falls back to nearest-surface search: Blender's
+/// boundary-correspondence Newton solver has no substrate equivalent here, so
+/// the closest-surface point with the requested snap mode is used instead
+/// (documented deviation, not a silent rename).
+pub(crate) fn apply_shrinkwrap_ex(
+    mesh: &PolyMesh,
+    target: &PolyMesh,
+    offset: f64,
+    opts: ShrinkwrapOptions,
+) -> Result<PolyMesh, String> {
+    if !offset.is_finite() {
+        return Err("[CHECK] Shrinkwrap offset must be finite".into());
+    }
+    if !opts.project_limit.is_finite() || opts.project_limit < 0.0 {
+        return Err("[CHECK] Shrinkwrap project_limit must be finite and >= 0".into());
+    }
+    let project_axis = match opts.project_axis {
+        Some(a) => {
+            if !a.is_finite() || a.len_sq() < 1e-24 {
+                return Err("[CHECK] Shrinkwrap project_axis must be finite and non-zero".into());
+            }
+            Some(a.normalized())
+        }
+        None => None,
+    };
+    let mut out = mesh.clone();
+    if target.faces.is_empty() || mesh.verts.is_empty() {
+        return Ok(out);
+    }
+    let vnormals = shrinkwrap_vertex_normals(target);
+    let mesh_vnormals = if opts.method == ShrinkwrapMethod::Project && project_axis.is_none() {
+        shrinkwrap_vertex_normals(mesh)
+    } else {
+        Vec::new()
+    };
+    for (i, v) in out.verts.iter_mut().enumerate() {
+        let p = *v;
+        let new = match opts.method {
+            ShrinkwrapMethod::NearestVertex => {
+                let mut best: Option<(f64, Vec3)> = None;
+                for &tp in &target.verts {
+                    let d2 = (p - tp).len_sq();
+                    if best.as_ref().is_none_or(|(bd, _)| d2 < *bd) {
+                        best = Some((d2, tp));
+                    }
+                }
+                match best {
+                    Some((d2, hitp)) => {
+                        if d2 > f32::EPSILON as f64 {
+                            let dist = d2.sqrt();
+                            let w = (dist - offset) / dist;
+                            p + (hitp - p) * w
+                        } else {
+                            hitp
+                        }
+                    }
+                    None => p,
+                }
+            }
+            ShrinkwrapMethod::Project => {
+                let axis = match project_axis {
+                    Some(a) => a,
+                    None => mesh_vnormals.get(i).copied().unwrap_or(Vec3::Z),
+                };
+                if axis.len_sq() < 1e-24 {
+                    p
+                } else {
+                    let mut best: Option<(f64, ShrinkHit)> = None;
+                    if opts.allow_positive {
+                        best = shrinkwrap_ray_hit(target, p, axis, &vnormals);
+                    }
+                    if opts.allow_negative {
+                        if let Some(h) = shrinkwrap_ray_hit(target, p, axis * -1.0, &vnormals) {
+                            if best.as_ref().is_none_or(|(bd, _)| h.0 < *bd) {
+                                best = Some(h);
+                            }
+                        }
+                    }
+                    match best {
+                        Some((d, hit))
+                            if opts.project_limit == 0.0 || d <= opts.project_limit =>
+                        {
+                            shrinkwrap_snap(opts.snap_mode, p, &hit, offset)
+                        }
+                        _ => p,
+                    }
+                }
+            }
+            ShrinkwrapMethod::NearestSurface | ShrinkwrapMethod::TargetProject => {
+                match shrinkwrap_nearest_surface_hit(target, p, &vnormals) {
+                    Some(hit) => shrinkwrap_snap(opts.snap_mode, p, &hit, offset),
+                    None => p,
+                }
+            }
+        };
+        *v = new;
+    }
+    Ok(out)
 }
 
 /// Multires with stored displacement layers (parity G35): Catmull-Clark to

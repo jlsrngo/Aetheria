@@ -22,6 +22,41 @@ impl MirrorAxis {
     }
 }
 
+/// Shrinkwrap search method (Blender `shrinkType`, kernel parity K14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ShrinkwrapMethod {
+    /// Closest point on the target surface (BVH nearest in Blender).
+    #[default]
+    NearestSurface,
+    /// Closest target vertex (snap-mode independent in Blender).
+    NearestVertex,
+    /// Ray projection along an axis / vertex normals with optional limit.
+    Project,
+    /// Blender's boundary-correspondence projection; on the Aetheria substrate
+    /// this currently falls back to nearest-surface search (see
+    /// `apply_shrinkwrap_ex` documentation).
+    TargetProject,
+}
+
+/// Shrinkwrap snap mode (Blender `shrinkMode`, kernel parity K14): how the
+/// `offset` distance is applied relative to the hit point and its normal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ShrinkwrapSnapMode {
+    /// Offset along the hit-to-point line, preserving the point's side.
+    #[default]
+    OnSurface,
+    /// Keep the point on the inner side, at least `offset` from the surface.
+    Inside,
+    /// Keep the point on the outer side, at least `offset` from the surface.
+    Outside,
+    /// Like `Outside` but always snap onto the offset surface.
+    OutsideSurface,
+    /// Offset along the interpolated smooth target normal at the hit.
+    AboveSurface,
+}
+
 /// Non-linear bend/twist/taper modifier variants delegating to `deform_simple`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -188,11 +223,28 @@ pub enum ModifierKind {
         #[serde(default = "default_bool_op")]
         op: String,
     },
-    /// Projects vertices onto a target mesh surface (Blender Shrinkwrap, nearest-point mode).
+    /// Projects vertices onto a target mesh surface (Blender Shrinkwrap;
+    /// kernel parity K14: method + snap-mode aware, see `ShrinkwrapMethod` /
+    /// `ShrinkwrapSnapMode`).
     Shrinkwrap {
         target: Box<PolyMesh>,
         #[serde(default)]
         offset: f64,
+        #[serde(default)]
+        method: ShrinkwrapMethod,
+        #[serde(default)]
+        snap_mode: ShrinkwrapSnapMode,
+        /// Projection axis for `Project` method; `None` projects over each
+        /// vertex's own normal (Blender `MOD_SHRINKWRAP_PROJECT_OVER_NORMAL`).
+        #[serde(default)]
+        project_axis: Option<[f64; 3]>,
+        /// Maximum ray length for `Project` (0 = unlimited).
+        #[serde(default)]
+        project_limit: f64,
+        #[serde(default = "default_enabled")]
+        allow_positive_direction: bool,
+        #[serde(default)]
+        allow_negative_direction: bool,
     },
     /// Replaces edges with beams (Blender Wireframe).
     Wireframe {
@@ -549,12 +601,34 @@ impl PartialEq for ModifierKind {
                 Shrinkwrap {
                     target: a,
                     offset: b,
+                    method: c,
+                    snap_mode: d,
+                    project_axis: e,
+                    project_limit: f,
+                    allow_positive_direction: g,
+                    allow_negative_direction: h,
                 },
                 Shrinkwrap {
-                    target: c,
-                    offset: d,
+                    target: i,
+                    offset: j,
+                    method: k,
+                    snap_mode: l,
+                    project_axis: m,
+                    project_limit: n,
+                    allow_positive_direction: o,
+                    allow_negative_direction: p,
                 },
-            ) => b == d && a.verts.len() == c.verts.len() && a.faces.len() == c.faces.len(),
+            ) => {
+                b == j
+                    && c == k
+                    && d == l
+                    && e == m
+                    && f == n
+                    && g == o
+                    && h == p
+                    && a.verts.len() == i.verts.len()
+                    && a.faces.len() == i.faces.len()
+            }
             (
                 Wireframe {
                     thickness: a,
