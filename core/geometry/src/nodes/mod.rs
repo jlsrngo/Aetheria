@@ -24,6 +24,7 @@ pub mod eval_volume;
 pub mod field;
 pub mod geometry_set_ops;
 pub mod graph;
+pub mod hair;
 pub mod rotation_field;
 pub mod topology;
 pub mod value;
@@ -39,6 +40,11 @@ pub use geometry_set_ops::{
     transfer_attribute,
 };
 pub use graph::{GeoNodeKind, GeometryNodeGraph};
+pub use hair::{
+    clamp_hair_length, comb_hair_direction, distribute_hair_roots, hair_strands_to_tube_mesh,
+    interpolate_hair_curves, scale_hair_length, smooth_hair, straighten_hair, HairCurveSet,
+    HairInterpolateParams, HairStrand,
+};
 pub use rotation_field::RotationFieldExpr;
 pub use topology::MeshTopology;
 pub use value::{
