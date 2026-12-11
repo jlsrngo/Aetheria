@@ -15,7 +15,8 @@ K-RIG1–K-RIG24). Indeks semua domain: `LAPORAN-STATUS-PARITAS.md`.
 | K-RIG4 constraint stack | `drivers/constraints_stack.rs`: `RigConstraintEntry` (name/enabled/influence/owner+target `ConstraintSpace`/constinv) dievaluasi sekuensial per-entry (stack order, pose segar per entry); 18 varian baru di `RigConstraint`: CopyLocation (mask/invert/offset, space World vs channel), CopyScale (power/offset), CopyRotation (Replace/Add/Before/After), DampedTrack (shortest-arc `damptrack_do_transform`), LockedTrack (proyeksi bidang per `locktrack_evaluate`), TrackTo (port `vectomat` + up/target-Z-up), LimitScale, LimitDistance (Inside/Outside/OnSurface), Floor/MinMax (pos/neg + use_rotation), StretchTo (bulge pangkat + volume X/Z/XZ), MaintainVolume (Strict/Uniform/SingleAxis), FollowPath, ClampTo, Shrinkwrap (segmen tulang), Pivot (gate rot-axis + koreksi proyeksi), Action (channel values), Armature (blend berbobot + preserve volume); `compute_child_of_inverse` helper. Evaluator legacy bertahap tidak diubah | `8c85fbd` |
 | K-RIG5 standard IK | Upgrade `IkChain` + FABRIK solver: `chain_len=0` = sampai root, `use_tail` (target di head tip), `pole_angle_rad` (rotasi bidang tekuk pole + seeding titik tengah untuk konfigurasi kolinear), `ik_stretch` per-bone (elongasi segmen + writeback skala relatif-parent anti-compounding), `ik_stiffness` follow-factor + `ik_lock` + `ik_limit_min/max` per-bone di writeback Euler, `rot_weight` orientasi akhir; wiring lang `ik` (pole_angle/rot_weight/use_tail kwargs) | `465f0b0` |
 | K-RIG6 wiring iTaSC | `IkSolverKind {Fabrik, Itasc}` di `IkChain.solver` (serde default Fabrik) + dispatch `solve_ik_chain`; solver iTaSC skeleton-native baru (`solve/ik_itasc_skeleton.rs`): Jacobian twist 3-DOF/bone (sumbu frame parent), task posisi+orientasi berbobot diselesaikan WDLS via SVD filter `σ/(σ²+λ²)`, locks/stiffness/limit-weighting/IK-limits diaplikasikan per-step; wiring lang `solver=itasc` | `b6a79c9` |
-| K-RIG7 Spline IK | Varian `SplineIk` + solver di `constraints_stack.rs` mengikuti `armature_update.cc` pin: binding parameter per-bone (proporsional panjang vs even splits), mode Y FitCurve/Original/FitRadius (sphere-intersection untuk dua terakhir), rotasi shortest-arc berbobot influence×tail-blend, skala XZ None/Original/Inverse/Volumetric (bulge + soft min/max), radius kurva opsional; path sebagai polyline armature-space | push ini |
+| K-RIG7 Spline IK | Varian `SplineIk` + solver di `constraints_stack.rs` mengikuti `armature_update.cc` pin: binding parameter per-bone (proporsional panjang vs even splits), mode Y FitCurve/Original/FitRadius (sphere-intersection untuk dua terakhir), rotasi shortest-arc berbobot influence×tail-blend, skala XZ None/Original/Inverse/Volumetric (bulge + soft min/max), radius kurva opsional; path sebagai polyline armature-space | `1e5e7b0` |
+| K-RIG8 snap/switch | Pole recovery geometris di bend plane saat ini (jarak = panjang tulang tengah, arah dari offset tekukan) pada `snap_ik_target_from_fk` + `snap_ik_setup_from_fk` (target+pole+stretch ratios); `snap_fk_to_ik` kini menyalin skala; `bake_visual_keying` (bake stack ter-evaluasi ke channel semua bone); ParentSwitch keep-transform: `compute_parent_switch` menangkap offset `blend⁻¹·bone_world` dan `apply_parent_switch` menerapkannya (no-pop saat capture, mengikuti target bergerak sesudahnya) + delegasi `RigSystem` | push ini |
 
 ## Keputusan pengerjaan (pemilik, 2026-12-11)
 
@@ -36,23 +37,22 @@ K-RIG1–K-RIG24). Indeks semua domain: `LAPORAN-STATUS-PARITAS.md`.
 Mengikuti tabel kernel di dokumen induk, terverifikasi satu per satu
 (K-RIG1, K-RIG2, K-RIG3, K-RIG4 sudah lengkap di atas):
 
-1. K-RIG8 FK/IK snapping dengan pole recovery + SwitchParent/visual keying.
-2. K-RIG9 deform mixer: Bone Envelopes, DQS scale/shear correction, multi-modifier blending.
-3. K-RIG10 Bone Heat penuh (Laplacian (L−H)w=Hp + BVH ray visibility).
-4. K-RIG11 BBW + Envelope Weighting.
-5. K-RIG12 secondary deformers/dynamic weight/mask modifiers.
-6. K-RIG13 weight paint brushes + selection masking + transfer weights.
-7. K-RIG14 twist bone extraction di `RigSystem`/Rig-Pipe.
-8. K-RIG15 shape keys penuh (relative chaining, vgroup mask, pin, folders, glTF targets).
-9. K-RIG16 driver system (Distance/RotDiff/Prop, combination shapes, RBF/PSD).
-10. K-RIG17 facial rig standar (ARKit 52 names lengkap + super_face).
-11. K-RIG18 Rigify 3-tier generator engine — *generator minimal* per keputusan pemilik.
-12. K-RIG19 katalog metarig/feature sets — *generator minimal* per keputusan pemilik.
-13. K-RIG20 bone widgets (WGT-*) + warna koleksi.
-14. K-RIG21 pose library & breakdown tools.
-15. K-RIG22 retargeting proporsi + foot-locking + motion paths.
-16. K-RIG23 interaksi pose viewport — UI hanya untuk viewport per keputusan pemilik (kernel picking/display math + permukaan viewport seperlunya).
-17. K-RIG24 GBNF `rig_studio` ekspansi + serialisasi glTF/VRM lengkap (targets).
+1. K-RIG9 deform mixer: Bone Envelopes, DQS scale/shear correction, multi-modifier blending.
+2. K-RIG10 Bone Heat penuh (Laplacian (L−H)w=Hp + BVH ray visibility).
+3. K-RIG11 BBW + Envelope Weighting.
+4. K-RIG12 secondary deformers/dynamic weight/mask modifiers.
+5. K-RIG13 weight paint brushes + selection masking + transfer weights.
+6. K-RIG14 twist bone extraction di `RigSystem`/Rig-Pipe.
+7. K-RIG15 shape keys penuh (relative chaining, vgroup mask, pin, folders, glTF targets).
+8. K-RIG16 driver system (Distance/RotDiff/Prop, combination shapes, RBF/PSD).
+9. K-RIG17 facial rig standar (ARKit 52 names lengkap + super_face).
+10. K-RIG18 Rigify 3-tier generator engine — *generator minimal* per keputusan pemilik.
+11. K-RIG19 katalog metarig/feature sets — *generator minimal* per keputusan pemilik.
+12. K-RIG20 bone widgets (WGT-*) + warna koleksi.
+13. K-RIG21 pose library & breakdown tools.
+14. K-RIG22 retargeting proporsi + foot-locking + motion paths.
+15. K-RIG23 interaksi pose viewport — UI hanya untuk viewport per keputusan pemilik (kernel picking/display math + permukaan viewport seperlunya).
+16. K-RIG24 GBNF `rig_studio` ekspansi + serialisasi glTF/VRM lengkap (targets).
 
 ## Deviasi yang disengaja & terdokumentasi di kode
 
@@ -92,3 +92,6 @@ netral secara matematis di substrat ini); sphere-intersection memakai
 penyelesaian kuadratik per segmen (Blender memakai secant pada tabel
 tessellasi); konversi posisi→channel mengasumsikan pewarisan skala Full
 dari parent (mode inherit lain pada bone parent dapat menggeser hasil).
+K-RIG8: heel pivot kaki (Rigify) tidak dihitung sebagai field terpisah —
+setup snap mengembalikan stretch ratios per-bone; pole recovery memakai
+jarak satu panjang tulang tengah (bukan konstanta arbitrary lama).

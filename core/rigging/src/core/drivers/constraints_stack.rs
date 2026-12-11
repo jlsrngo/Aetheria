@@ -356,38 +356,6 @@ fn pose_mat_of(bone: &RigBone, pose: &BoneWorldPose) -> Mat4 {
     pose.skin_mat * Mat4::from_translation(bone.head)
 }
 
-fn space_matrix(
-    skel: &RigSkeleton,
-    poses: &BTreeMap<String, BoneWorldPose>,
-    target_bone: &str,
-    space: ConstraintSpace,
-    constinv: Option<Mat4>,
-) -> Option<Mat4> {
-    match space {
-        ConstraintSpace::World => Some(Mat4::IDENTITY),
-        ConstraintSpace::Custom => Some(constinv.unwrap_or(Mat4::IDENTITY)),
-        ConstraintSpace::Pose => {
-            let bone = skel.bones.get(target_bone)?;
-            let pose = poses.get(target_bone)?;
-            Some(pose_mat_of(bone, pose))
-        }
-        ConstraintSpace::LocalWithParent => {
-            let bone = skel.bones.get(target_bone)?;
-            let parent_id = bone.parent.as_ref()?;
-            let pbone = skel.bones.get(parent_id)?;
-            let ppose = poses.get(parent_id)?;
-            Some(pose_mat_of(pbone, ppose))
-        }
-        ConstraintSpace::Local => {
-            let bone = skel.bones.get(target_bone)?;
-            Some(
-                Mat4::from_translation(bone.head)
-                    * Mat4::from_quat(bone.rest_orientation()),
-            )
-        }
-    }
-}
-
 fn kind_influence(kind: &RigConstraint) -> f32 {
     let inf = match kind {
         RigConstraint::IkChain { weight, .. } => *weight,

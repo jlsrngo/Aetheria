@@ -95,6 +95,42 @@ impl RigSystem {
         snap_ik_target_from_fk(&self.skeleton, tip_bone, chain_len)
     }
 
+    /// Full FK->IK snap setup (recovered pole + per-bone stretch ratios).
+    pub fn snap_ik_setup_from_fk(
+        &self,
+        tip_bone: &str,
+        chain_len: usize,
+    ) -> Result<crate::core::drivers::constraints::IkSnapSetup, String> {
+        crate::core::drivers::constraints::snap_ik_setup_from_fk(
+            &self.skeleton,
+            tip_bone,
+            chain_len,
+        )
+    }
+
+    /// Bakes the evaluated constraint stack into bone channels (visual keying).
+    pub fn bake_visual_keying(&mut self) -> Result<Vec<String>, String> {
+        crate::core::drivers::constraints::bake_visual_keying(&mut self.skeleton, &self.constraints)
+    }
+
+    /// Captures a keep-transform dynamic parent switch for `bone`.
+    pub fn compute_parent_switch(
+        &self,
+        bone: &str,
+        targets: &[(String, f32)],
+    ) -> Result<crate::core::drivers::constraints::ParentSwitch, String> {
+        crate::core::drivers::constraints::compute_parent_switch(&self.skeleton, bone, targets)
+    }
+
+    /// Applies a captured parent switch at the given influence.
+    pub fn apply_parent_switch(
+        &mut self,
+        switch: &crate::core::drivers::constraints::ParentSwitch,
+        influence: f32,
+    ) -> Result<(), String> {
+        crate::core::drivers::constraints::apply_parent_switch(&mut self.skeleton, switch, influence)
+    }
+
     /// Rest-frame invariant runtime pose retargeting from `src` onto `self.skeleton` via `bone_map`
     /// (`src_bone -> dst_bone`), scaling local translation deltas by matching bone length ratio.
     pub fn retarget_pose_from(

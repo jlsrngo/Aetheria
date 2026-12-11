@@ -1,7 +1,7 @@
 //! Rig Constraints, Parametric Control Drivers, and FABRIK IK Solver (`constraints.rs`).
 
-use crate::core::skeleton::{JointLimits, RigSkeleton};
-use glam::{Quat, Vec3};
+use crate::core::skeleton::{BoneWorldPose, JointLimits, RigSkeleton};
+use glam::{Mat3, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -586,11 +586,13 @@ pub fn snap_fk_to_ik(skel: &mut RigSkeleton, constraints: &[RigConstraint]) -> R
     let mut snapped = Vec::new();
     for (id, solved_bone) in &solved.bones {
         if let Some(dst) = skel.bones.get_mut(id) {
-            if (dst.local_rot.dot(solved_bone.local_rot).abs() < 0.99999)
+            if dst.local_rot.dot(solved_bone.local_rot).abs() < 0.99999
                 || dst.local_pos.distance(solved_bone.local_pos) > 1e-5
+                || (dst.scale - solved_bone.scale).length() > 1e-5
             {
                 dst.local_pos = solved_bone.local_pos;
-                dst.local_rot = solved_bone.local_rot.normalize();
+                dst.scale = solved_bone.scale;
+                dst.set_local_rotation(solved_bone.local_rotation());
                 snapped.push(id.clone());
             }
         }
@@ -620,22 +622,265 @@ pub fn snap_ik_target_from_fk(
     }
     chain.reverse();
 
-    let pole = if chain.len() >= 2 {
-        let p_root = poses[&chain[0]].world_head;
-        let p_mid = poses[&chain[1]].world_head;
-        let axis = (target - p_root).normalize_or_zero();
-        let to_mid = p_mid - p_root;
-        let ortho = to_mid - axis * to_mid.dot(axis);
-        if ortho.length_squared() > 1e-6 {
-            Some(p_mid + ortho.normalize() * 0.35)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
+    let pole = recover_pole_position(&poses, &chain, target);
     Ok((target, pole))
+}
+
+/// Recovers a pole target in the chain's current bend plane (kernel parity
+/// K-RIG8): the pole sits one mid-bone length away from the first joint
+/// along the direction the joint already bends off the root→tip axis, so
+/// enabling IK with this pole reproduces the current bend plane without a
+/// pop. Falls back to an arbitrary perpendicular when the chain is straight.
+fn recover_pole_position(
+    poses: &BTreeMap<String, BoneWorldPose>,
+    chain: &[String],
+    target: Vec3,
+) -> Option<Vec3> {
+    if chain.len() < 2 {
+        return None;
+    }
+    let p_root = poses[&chain[0]].world_head;
+    let p_mid = poses[&chain[1]].world_head;
+    let axis = (target - p_root).normalize_or_zero();
+    if axis.length_squared() <= 1e-8 {
+        return None;
+    }
+    let to_mid = p_mid - p_root;
+    let mut ortho = to_mid - axis * to_mid.dot(axis);
+    if ortho.length_squared() <= 1e-8 {
+        // Straight chain: pick any perpendicular (bend plane is free).
+        ortho = axis.cross(Vec3::Z);
+        if ortho.length_squared() <= 1e-8 {
+            ortho = axis.cross(Vec3::X);
+        }
+        if ortho.length_squared() <= 1e-8 {
+            return None;
+        }
+    }
+    let mid_len = (poses[&chain[1]].world_tail - p_mid).length().max(1e-5);
+    Some(p_mid + ortho.normalize() * mid_len)
+}
+
+/// Full FK→IK snap setup (kernel parity K-RIG8): effector target at the tip
+/// bone's tail, recovered pole position in the current bend plane, and the
+/// per-bone posed/rest length ratios (stretch) of the chain.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IkSnapSetup {
+    pub target: Vec3,
+    pub pole: Option<Vec3>,
+    /// Posed/rest length ratio per chain bone (root→tip order).
+    pub stretch_factors: Vec<f64>,
+}
+
+pub fn snap_ik_setup_from_fk(
+    skel: &RigSkeleton,
+    tip_bone: &str,
+    chain_len: usize,
+) -> Result<IkSnapSetup, String> {
+    let poses = skel.evaluate_world_poses()?;
+    let tip_pose = poses
+        .get(tip_bone)
+        .ok_or_else(|| format!("snap_ik_setup_from_fk: bone '{tip_bone}' not found"))?;
+    let target = tip_pose.world_tail;
+    let mut chain = Vec::new();
+    let mut cur = Some(tip_bone.to_string());
+    let limit = if chain_len == 0 { usize::MAX } else { chain_len };
+    while chain.len() < limit {
+        let Some(id) = cur else { break };
+        chain.push(id.clone());
+        cur = skel.bones.get(&id).and_then(|b| b.parent.clone());
+    }
+    chain.reverse();
+    let pole = recover_pole_position(&poses, &chain, target);
+    let stretch_factors = chain
+        .iter()
+        .map(|id| {
+            let p = &poses[id];
+            let posed = (p.world_tail - p.world_head).length() as f64;
+            let rest = skel.bones[id].length() as f64;
+            if rest > 1e-9 {
+                posed / rest
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    Ok(IkSnapSetup {
+        target,
+        pole,
+        stretch_factors,
+    })
+}
+
+/// Bakes the fully evaluated constraint stack pose into bone channels
+/// (visual keying, kernel parity K-RIG8): every bone's solved
+/// pos/rot/scale is copied back. Returns ids whose channels changed.
+pub fn bake_visual_keying(
+    skel: &mut RigSkeleton,
+    constraints: &[RigConstraint],
+) -> Result<Vec<String>, String> {
+    let mut solved = skel.clone();
+    evaluate_rig_constraints(&mut solved, &BTreeMap::new(), constraints)?;
+    let mut changed = Vec::new();
+    for (id, solved_bone) in &solved.bones {
+        if let Some(dst) = skel.bones.get_mut(id) {
+            let rot_changed = dst.local_rot.dot(solved_bone.local_rot).abs() < 0.99999;
+            let pos_changed = dst.local_pos.distance(solved_bone.local_pos) > 1e-5;
+            let scale_changed = (dst.scale - solved_bone.scale).length() > 1e-5;
+            if rot_changed || pos_changed || scale_changed {
+                dst.local_pos = solved_bone.local_pos;
+                dst.scale = solved_bone.scale;
+                dst.set_local_rotation(solved_bone.local_rotation());
+                changed.push(id.clone());
+            }
+        }
+    }
+    Ok(changed)
+}
+
+/// Dynamic parent switching state (kernel parity K-RIG8; Blender
+/// SwitchParentBuilder): a bone rigged to a weighted blend of target bones
+/// through a keep-transform offset captured at switch time.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParentSwitch {
+    pub bone: String,
+    pub targets: Vec<(String, f32)>,
+    pub offset_pos: Vec3,
+    pub offset_rot: Quat,
+    pub offset_scale: Vec3,
+}
+
+fn blend_target_world(
+    skel: &RigSkeleton,
+    poses: &BTreeMap<String, BoneWorldPose>,
+    targets: &[(String, f32)],
+) -> Result<(Vec3, Quat, Vec3), String> {
+    let mut wsum = 0.0f32;
+    let mut head = Vec3::ZERO;
+    let mut scale = Vec3::ZERO;
+    let mut acc = Quat::IDENTITY;
+    for (id, w) in targets {
+        if *w <= 0.0 || !w.is_finite() {
+            continue;
+        }
+        let (Some(p), Some(b)) = (poses.get(id), skel.bones.get(id)) else {
+            return Err(format!("[CHECK] parent switch: target bone '{id}' not found"));
+        };
+        wsum += *w;
+        head += p.world_head * *w;
+        scale += b.scale * *w;
+        acc = acc.slerp(p.world_rot, *w / wsum);
+    }
+    if wsum <= 1e-9 {
+        return Err("[CHECK] parent switch: target weights sum to zero".into());
+    }
+    Ok((head / wsum, acc.normalize(), scale / wsum))
+}
+
+/// Captures a keep-transform offset from the current blended target pose.
+pub fn compute_parent_switch(
+    skel: &RigSkeleton,
+    bone: &str,
+    targets: &[(String, f32)],
+) -> Result<ParentSwitch, String> {
+    let poses = skel.evaluate_world_poses()?;
+    let bone_ref = skel
+        .bones
+        .get(bone)
+        .ok_or_else(|| format!("[CHECK] parent switch: bone '{bone}' does not exist"))?;
+    let bone_pose = poses
+        .get(bone)
+        .ok_or_else(|| format!("[CHECK] parent switch: bone '{bone}' has no pose"))?;
+    let (thead, trot, tscale) = blend_target_world(skel, &poses, targets)?;
+    let blend_mat = Mat4::from_cols(
+        (trot * Vec3::X * tscale.x).extend(0.0),
+        (trot * Vec3::Y * tscale.y).extend(0.0),
+        (trot * Vec3::Z * tscale.z).extend(0.0),
+        thead.extend(1.0),
+    );
+    let bone_mat = bone_pose.skin_mat * Mat4::from_translation(bone_ref.head);
+    let offset = blend_mat.inverse() * bone_mat;
+    let lin = Mat3::from_cols(
+        Vec3::new(offset.col(0).x, offset.col(0).y, offset.col(0).z),
+        Vec3::new(offset.col(1).x, offset.col(1).y, offset.col(1).z),
+        Vec3::new(offset.col(2).x, offset.col(2).y, offset.col(2).z),
+    );
+    let (rot_part, scales) = crate::core::graph::skeleton::polar_parts(lin);
+    Ok(ParentSwitch {
+        bone: bone.to_string(),
+        targets: targets.to_vec(),
+        offset_pos: Vec3::new(offset.col(3).x, offset.col(3).y, offset.col(3).z),
+        offset_rot: crate::core::graph::skeleton::mat3_to_quat(rot_part),
+        offset_scale: scales,
+    })
+}
+
+/// Applies a captured parent switch: the bone's world transform becomes
+/// `blend(targets) * offset`, blended by `influence` (1 = full switch,
+/// and applying right after capture is a no-pop operation by construction).
+pub fn apply_parent_switch(
+    skel: &mut RigSkeleton,
+    switch: &ParentSwitch,
+    influence: f32,
+) -> Result<(), String> {
+    let poses = skel.evaluate_world_poses()?;
+    let bone_ref = skel
+        .bones
+        .get(&switch.bone)
+        .ok_or_else(|| format!("[CHECK] parent switch: bone '{}' does not exist", switch.bone))?
+        .clone();
+    let (thead, trot, tscale) = blend_target_world(skel, &poses, &switch.targets)?;
+    let blend_mat = Mat4::from_cols(
+        (trot * Vec3::X * tscale.x).extend(0.0),
+        (trot * Vec3::Y * tscale.y).extend(0.0),
+        (trot * Vec3::Z * tscale.z).extend(0.0),
+        thead.extend(1.0),
+    );
+    let offset_mat = Mat4::from_cols(
+        (switch.offset_rot * Vec3::X * switch.offset_scale.x).extend(0.0),
+        (switch.offset_rot * Vec3::Y * switch.offset_scale.y).extend(0.0),
+        (switch.offset_rot * Vec3::Z * switch.offset_scale.z).extend(0.0),
+        switch.offset_pos.extend(1.0),
+    );
+    let desired = blend_mat * offset_mat;
+    let want_head = Vec3::new(desired.col(3).x, desired.col(3).y, desired.col(3).z);
+    let want_lin = Mat3::from_cols(
+        Vec3::new(desired.col(0).x, desired.col(0).y, desired.col(0).z),
+        Vec3::new(desired.col(1).x, desired.col(1).y, desired.col(1).z),
+        Vec3::new(desired.col(2).x, desired.col(2).y, desired.col(2).z),
+    );
+    let (pwh, pwr) = match bone_ref.parent.as_ref().and_then(|p| poses.get(p)) {
+        Some(pw) => (pw.world_head, pw.world_rot),
+        None => (Vec3::ZERO, Quat::IDENTITY),
+    };
+    let parent_lin = bone_ref
+        .parent
+        .as_ref()
+        .and_then(|p| poses.get(p))
+        .map(|pp| {
+            Mat3::from_cols(
+                Vec3::new(pp.skin_mat.col(0).x, pp.skin_mat.col(0).y, pp.skin_mat.col(0).z),
+                Vec3::new(pp.skin_mat.col(1).x, pp.skin_mat.col(1).y, pp.skin_mat.col(1).z),
+                Vec3::new(pp.skin_mat.col(2).x, pp.skin_mat.col(2).y, pp.skin_mat.col(2).z),
+            )
+        })
+        .unwrap_or(Mat3::IDENTITY);
+    let rest_off = match bone_ref.parent.as_ref().and_then(|p| skel.bones.get(p)) {
+        Some(pb) => bone_ref.head - pb.head,
+        None => bone_ref.head,
+    };
+    let inf = influence.clamp(0.0, 1.0);
+    let desired_pos = parent_lin.inverse() * (want_head - pwh) - rest_off;
+    let local_lin = parent_lin.inverse() * want_lin;
+    let (rloc, scales) = crate::core::graph::skeleton::polar_parts(local_lin);
+    let desired_rot = crate::core::graph::skeleton::mat3_to_quat(rloc);
+    let _ = pwr;
+    if let Some(b) = skel.bones.get_mut(&switch.bone) {
+        b.local_pos = b.local_pos.lerp(desired_pos, inf);
+        b.set_local_rotation(b.local_rotation().slerp(desired_rot, inf));
+        b.scale = b.scale.lerp(scales, inf);
+    }
+    Ok(())
 }
 
 /// Standard-IK parameters carried by `RigConstraint::IkChain`
@@ -1073,5 +1318,105 @@ mod tests {
             "rot_weight=1 lets tip orientation follow: {}",
             quat_angle(poses["b2"].world_rot)
         );
+    }
+
+    #[test]
+    fn snap_setup_recovers_pole_in_bend_plane() {
+        let mut skel = chain3();
+        // Bend the chain: b0 +30deg, b1 -50deg about Z.
+        skel.bones.get_mut("b0").unwrap().local_rot =
+            Quat::from_axis_angle(Vec3::Z, 30f32.to_radians());
+        skel.bones.get_mut("b1").unwrap().local_rot =
+            Quat::from_axis_angle(Vec3::Z, -50f32.to_radians());
+        let setup = snap_ik_setup_from_fk(&skel, "b2", 3).unwrap();
+        let poses = skel.evaluate_world_poses().unwrap();
+        let pole = setup.pole.expect("bent chain must recover a pole");
+        let root = poses["b0"].world_head;
+        let mid = poses["b1"].world_head;
+        let axis = (setup.target - root).normalize();
+        // Pole offset from the joint is perpendicular to root->target axis
+        // and aligned with the joint's existing bend offset direction.
+        let off = pole - mid;
+        assert!(off.dot(axis).abs() < 1e-4, "pole offset perpendicular: {}", off.dot(axis));
+        let bend_dir = mid - root - axis * (mid - root).dot(axis);
+        assert!(bend_dir.length() > 0.05, "fixture must actually bend");
+        assert!(off.normalize().dot(bend_dir.normalize()) > 0.999, "pole follows bend dir");
+        // Distance = mid bone length (1.0).
+        assert!((off.length() - 1.0).abs() < 1e-4, "pole distance {}", off.length());
+        assert_eq!(setup.stretch_factors.len(), 3);
+        assert!(setup.stretch_factors.iter().all(|f| (*f - 1.0).abs() < 1e-4));
+    }
+
+    #[test]
+    fn snap_fk_to_ik_copies_scale_and_bakes() {
+        // Stretch IK changes scales; snap must copy them into FK channels.
+        let mut skel = chain3();
+        for b in skel.bones.values_mut() {
+            b.ik_stretch = 1.0;
+        }
+        let cons = vec![RigConstraint::IkChain {
+            name: "ik".into(),
+            tip_bone: "b2".into(),
+            chain_len: 3,
+            target: Vec3::new(4.5, 0.0, 0.0),
+            pole: None,
+            weight: 1.0,
+            pole_angle_rad: 0.0,
+            use_tail: true,
+            rot_weight: 1.0,
+            solver: IkSolverKind::Fabrik,
+        }];
+        let snapped = snap_fk_to_ik(&mut skel, &cons).unwrap();
+        assert!(!snapped.is_empty());
+        assert!(
+            skel.bones["b0"].scale.x > 1.2,
+            "snap copies stretch scale: {}",
+            skel.bones["b0"].scale.x
+        );
+        // Visual keying bake on a fresh skeleton reaches the same pose.
+        let mut skel2 = chain3();
+        for b in skel2.bones.values_mut() {
+            b.ik_stretch = 1.0;
+        }
+        let baked = bake_visual_keying(&mut skel2, &cons).unwrap();
+        assert!(!baked.is_empty());
+        assert_eq!(skel2.bones["b0"].scale, skel.bones["b0"].scale);
+    }
+
+    #[test]
+    fn parent_switch_no_pop_then_follows() {
+        let mut skel = RigSkeleton::new();
+        skel.add_bone(RigBone::new("root", None, Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0)))
+            .unwrap();
+        skel.add_bone(RigBone::new(
+            "hand",
+            Some("root".into()),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 1.5, 0.0),
+        ))
+        .unwrap();
+        skel.add_bone(RigBone::new(
+            "prop",
+            None,
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(1.0, 1.5, 0.0),
+        ))
+        .unwrap();
+        let before = skel.evaluate_world_poses().unwrap()["prop"].world_head;
+        let switch = compute_parent_switch(&skel, "prop", &[("hand".to_string(), 1.0)]).unwrap();
+        apply_parent_switch(&mut skel, &switch, 1.0).unwrap();
+        let after = skel.evaluate_world_poses().unwrap()["prop"].world_head;
+        assert!((after - before).length() < 1e-4, "no-pop switch: {before:?} -> {after:?}");
+        // Move the hand; the prop must follow by the same delta.
+        skel.bones.get_mut("hand").unwrap().local_pos.y += 2.0;
+        apply_parent_switch(&mut skel, &switch, 1.0).unwrap();
+        let followed = skel.evaluate_world_poses().unwrap()["prop"].world_head;
+        assert!(
+            (followed - before - Vec3::new(0.0, 2.0, 0.0)).length() < 1e-4,
+            "prop follows hand delta: {followed:?} vs {before:?}"
+        );
+        // Validation.
+        assert!(compute_parent_switch(&skel, "prop", &[]).is_err());
+        assert!(compute_parent_switch(&skel, "nope", &[("hand".into(), 1.0)]).is_err());
     }
 }
