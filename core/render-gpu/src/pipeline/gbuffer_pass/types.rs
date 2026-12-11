@@ -1,0 +1,109 @@
+//! WGSL sources, uniform layouts, and G-buffer render targets.
+use super::prelude::*;
+
+pub const TOON_GBUFFER_WGSL: &str = include_str!("../../shaders/toon_gbuffer.wgsl");
+pub const GBUFFER_OUTLINE_WGSL: &str = include_str!("../../shaders/gbuffer_outline.wgsl");
+pub const MEDOID_RESOLVE_WGSL: &str = include_str!("../../shaders/medoid_resolve.wgsl");
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub(crate) struct GbLightUniform {
+    pub(crate) pos_kind: [f32; 4],
+    pub(crate) dir_range: [f32; 4],
+    pub(crate) color_intensity: [f32; 4],
+    pub(crate) spot_params: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub(crate) struct GbFrameUniform {
+    pub(crate) view_proj: [[f32; 4]; 4],
+    pub(crate) view: [[f32; 4]; 4],
+    pub(crate) camera_pos: [f32; 4],
+    pub(crate) light_dir: [f32; 4],
+    pub(crate) fog_color: [f32; 4],
+    pub(crate) light_view_proj: [[f32; 4]; 4],
+    pub(crate) scene_params: [f32; 4],
+    pub(crate) light_meta: [f32; 4],
+    pub(crate) ibl_params: [f32; 4],
+    // x = csm_enabled (>0.5), y,z,w = cascade split distances (meters)
+    pub(crate) csm_meta: [f32; 4],
+    pub(crate) clip_plane: [f32; 4],
+    pub(crate) probe_meta: [f32; 4],
+    pub(crate) probe_sh: [[f32; 4]; 9],
+    pub(crate) extra_lights: [GbLightUniform; 8],
+    pub(crate) csm_view_projs: [[[f32; 4]; 4]; 3],
+    pub(crate) extra_light_shadow_vps: [[[f32; 4]; 4]; 5],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub(crate) struct GbObjectUniform {
+    pub(crate) model: [[f32; 4]; 4],
+    pub(crate) base_color: [f32; 4],
+    pub(crate) shadow_color: [f32; 4],
+    pub(crate) outline_color: [f32; 4],
+    pub(crate) params: [f32; 4],
+    pub(crate) rim_color: [f32; 4],
+    pub(crate) mtoon_params: [f32; 4],
+    pub(crate) uv_transform: [f32; 4],
+    pub(crate) material_flags: [f32; 4],
+    pub(crate) emissive_factor: [f32; 4],
+    pub(crate) extra_material: [f32; 4],
+    pub(crate) pbr_factors: [f32; 4],
+    pub(crate) head_forward: [f32; 4],
+    pub(crate) id_info: [u32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub(crate) struct OutlineUniform {
+    pub(crate) dims: [f32; 4],
+    pub(crate) params: [f32; 4],
+    pub(crate) ink_color: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub(crate) struct ResolveUniform {
+    pub(crate) dims: [f32; 4],
+    pub(crate) post_params: [f32; 4],
+    pub(crate) post_extra: [f32; 4],
+    pub(crate) fx_meta: [f32; 4],
+    pub(crate) planar_plane: [f32; 4],
+    pub(crate) planar_opts: [f32; 4],
+    pub(crate) vol_ext: [f32; 4],
+    pub(crate) vol_albedo: [f32; 4],
+    pub(crate) vol_emission: [f32; 4],
+    pub(crate) vol_sun_dir: [f32; 4],
+    pub(crate) camera_pos: [f32; 4],
+    pub(crate) cam_forward: [f32; 4],
+    pub(crate) view_proj: [[f32; 4]; 4],
+    pub(crate) inv_view_proj: [[f32; 4]; 4],
+    pub(crate) prev_view_proj: [[f32; 4]; 4],
+    pub(crate) light_view_proj: [[f32; 4]; 4],
+    pub(crate) inv_view: [[f32; 4]; 4],
+}
+
+pub(crate) struct GbufferTargets {
+    pub(crate) out_w: u32,
+    pub(crate) out_h: u32,
+    pub(crate) ssaa_scale: u32,
+    pub(crate) ssaa_h: u32,
+    pub(crate) shaded_view: wgpu::TextureView,
+    pub(crate) normal_view: wgpu::TextureView,
+    pub(crate) albedo_view: wgpu::TextureView,
+    pub(crate) object_id_view: wgpu::TextureView,
+    pub(crate) depth_view: wgpu::TextureView,
+    pub(crate) outlined_view: wgpu::TextureView,
+    pub(crate) planar_refl_view: wgpu::TextureView,
+    pub(crate) planar_refl_depth_view: wgpu::TextureView,
+    pub(crate) final_tex: wgpu::Texture,
+    pub(crate) final_view: wgpu::TextureView,
+    pub(crate) outline_bg: wgpu::BindGroup,
+    pub(crate) outline_ubuf: wgpu::Buffer,
+    pub(crate) resolve_ubuf: wgpu::Buffer,
+    pub(crate) readback_buf: wgpu::Buffer,
+    pub(crate) padded_bytes_per_row: u32,
+    pub(crate) prev_view_proj: Option<Mat4>,
+}
