@@ -1,0 +1,300 @@
+//! Modifier stack evaluation dispatch.
+use crate::core::boolean::{boolean_op, BoolOp};
+use crate::core::deform::{
+    deform_curve, deform_lattice, deform_simple, solidify_mesh, symmetrize_mesh,
+};
+use crate::core::math::Vec3;
+use crate::core::ops::{array_linear, bevel_edges, mirror_mesh, subsurf_catmull_clark_creased};
+use crate::core::repair::repair_topology;
+use crate::core::selector::EdgeSelector;
+use crate::core::PolyMesh;
+use serde::{Deserialize, Serialize};
+
+use super::deform_apply::*;
+use super::topology_apply::*;
+use super::transfer_apply::*;
+use super::types::{EvaluatedMesh, ModifierEntry, ModifierKind, SimpleDeformKind};
+
+/// Ordered non-destructive modifier stack evaluated cleanly against any base [`PolyMesh`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModifierStack {
+    pub modifiers: Vec<ModifierEntry>,
+}
+
+impl ModifierStack {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(&mut self, id: impl Into<String>, kind: ModifierKind) {
+        self.modifiers.push(ModifierEntry {
+            id: id.into(),
+            enabled: true,
+            kind,
+        });
+    }
+
+    pub fn set_enabled(&mut self, id: &str, enabled: bool) -> bool {
+        if let Some(m) = self.modifiers.iter_mut().find(|m| m.id == id) {
+            m.enabled = enabled;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Evaluates every enabled modifier sequentially without mutating `base`.
+    pub fn evaluate(&self, base: &PolyMesh, base_op_id: u32) -> Result<PolyMesh, String> {
+        Ok(self
+            .evaluate_evaluated(EvaluatedMesh::from_mesh(base.clone()), base_op_id)?
+            .mesh)
+    }
+
+    /// Evaluates over an [`EvaluatedMesh`] (parity G35): attributes, corner
+    /// custom normals, and multires displacement layers flow through the
+    /// stack. After each step, custom data that no longer validates is
+    /// dropped: corner normals whose length mismatches the new corner count,
+    /// and multires layers when a non-Subsurf/Multires modifier changes the
+    /// vertex count.
+    pub fn evaluate_evaluated(
+        &self,
+        base: EvaluatedMesh,
+        base_op_id: u32,
+    ) -> Result<EvaluatedMesh, String> {
+        let EvaluatedMesh {
+            mesh: mut cur,
+            attributes,
+            mut corner_custom_normals,
+            mut multires_layers,
+        } = base;
+        for (idx, entry) in self.modifiers.iter().enumerate() {
+            if !entry.enabled {
+                continue;
+            }
+            let op_id = base_op_id.saturating_add((idx as u32) + 1);
+            let verts_before = cur.verts.len();
+            cur = match &entry.kind {
+                ModifierKind::Mirror { axis } => mirror_mesh(&cur, axis.as_char(), true, op_id)?,
+                ModifierKind::Subsurf {
+                    levels,
+                    crease_sharp,
+                } => subsurf_catmull_clark_creased(
+                    &cur,
+                    (*levels).clamp(1, 3) as usize,
+                    crease_sharp.then_some(55.0),
+                    op_id,
+                ),
+                ModifierKind::Bevel {
+                    width,
+                    segments,
+                    selector,
+                } => {
+                    let sel = match selector.trim().to_ascii_lowercase().as_str() {
+                        "top_rim" => EdgeSelector::TopRim,
+                        "bottom_rim" => EdgeSelector::BottomRim,
+                        "outer_rim" => EdgeSelector::OuterRim,
+                        "vertical" => EdgeSelector::Vertical,
+                        "sharp" => EdgeSelector::Sharp { min_deg: 35.0 },
+                        _ => EdgeSelector::All,
+                    };
+                    bevel_edges(&cur, &sel, *width, (*segments).clamp(1, 8), op_id)?
+                }
+                ModifierKind::Solidify {
+                    thickness,
+                    offset,
+                    open_top,
+                } => solidify_mesh(&cur, *thickness, *offset, *open_top, op_id)?,
+                ModifierKind::DeformSimple { kind, amount, axis } => {
+                    let (mode_str, angle_deg, factor) = match kind {
+                        SimpleDeformKind::Bend => ("bend", *amount, 0.0),
+                        SimpleDeformKind::Twist => ("twist", *amount, 0.0),
+                        SimpleDeformKind::Taper => ("taper", 0.0, *amount),
+                    };
+                    deform_simple(&cur, mode_str, *axis, angle_deg, factor, 6, op_id)?
+                }
+                ModifierKind::Repair { weld_eps } => {
+                    let (repaired, _rep) = repair_topology(&cur, *weld_eps, 0.02, true, op_id);
+                    repaired
+                }
+                ModifierKind::Array {
+                    count,
+                    step,
+                    union_all,
+                } => array_linear(
+                    &cur,
+                    *count,
+                    Vec3::new(step[0], step[1], step[2]),
+                    *union_all,
+                    op_id,
+                )?,
+                ModifierKind::Lattice { corners } => {
+                    let pts: [Vec3; 8] = std::array::from_fn(|i| {
+                        Vec3::new(corners[i][0], corners[i][1], corners[i][2])
+                    });
+                    deform_lattice(&cur, &pts, op_id)?
+                }
+                ModifierKind::Curve { path, axis } => {
+                    let pts: Vec<Vec3> = path.iter().map(|p| Vec3::new(p[0], p[1], p[2])).collect();
+                    deform_curve(&cur, &pts, *axis, op_id)?
+                }
+                ModifierKind::Symmetrize {
+                    axis,
+                    positive_to_negative,
+                } => symmetrize_mesh(&cur, axis.as_char(), *positive_to_negative, op_id)?,
+                ModifierKind::Screw {
+                    axis,
+                    angle_deg,
+                    steps,
+                    screw_offset,
+                    merge_vertices,
+                } => apply_screw(
+                    &cur,
+                    *axis,
+                    *angle_deg,
+                    *steps,
+                    *screw_offset,
+                    *merge_vertices,
+                    op_id,
+                )?,
+                ModifierKind::Cast {
+                    factor,
+                    radius,
+                    use_x,
+                    use_y,
+                    use_z,
+                } => apply_cast(&cur, *factor, *radius, *use_x, *use_y, *use_z),
+                ModifierKind::Smooth { factor, iterations } => {
+                    apply_smooth(&cur, *factor, *iterations, None)
+                }
+                ModifierKind::CorrectiveSmooth { factor, iterations } => {
+                    apply_smooth(&cur, *factor, *iterations, Some(&cur))
+                }
+                ModifierKind::Triangulate => apply_triangulate(&cur),
+                ModifierKind::Wave {
+                    height,
+                    width,
+                    speed,
+                    time_offset,
+                    center,
+                } => apply_wave(&cur, *height, *width, *speed, *time_offset, *center)?,
+                ModifierKind::Hook {
+                    center,
+                    falloff_radius,
+                    translation,
+                } => apply_hook(&cur, *center, *falloff_radius, *translation)?,
+                ModifierKind::Displace {
+                    strength,
+                    mid_level,
+                    direction,
+                } => apply_displace(&cur, *strength, *mid_level, direction)?,
+                ModifierKind::EdgeSplit { split_angle_deg } => {
+                    apply_edge_split(&cur, *split_angle_deg)
+                }
+                ModifierKind::Boolean { other, op } => {
+                    let kind = match op.trim().to_ascii_lowercase().as_str() {
+                        "difference" | "diff" | "sub" => BoolOp::Difference,
+                        "intersect" => BoolOp::Intersect,
+                        _ => BoolOp::Union,
+                    };
+                    boolean_op(&cur, other, kind, Some("boolean"), op_id)?
+                }
+                ModifierKind::Shrinkwrap { target, offset } => {
+                    apply_shrinkwrap(&cur, target, *offset)
+                }
+                ModifierKind::Wireframe { thickness, offset } => {
+                    apply_wireframe(&cur, *thickness, *offset, op_id)?
+                }
+                ModifierKind::Decimate { ratio } => apply_decimate(&cur, *ratio, op_id),
+                ModifierKind::Remesh { voxel_size } => {
+                    crate::core::remesh::remesh_voxel(&cur, *voxel_size, op_id)?
+                }
+                ModifierKind::WeightedNormal { weight } => {
+                    let mut out = cur.clone();
+                    if *weight > 0.0 {
+                        out.weighted_normals = true;
+                    }
+                    out
+                }
+                ModifierKind::Build { factor } => {
+                    let mut out = cur.clone();
+                    if !out.verts.is_empty() {
+                        let centroid = out.verts.iter().fold(Vec3::ZERO, |acc, v| acc + *v)
+                            * (1.0 / out.verts.len() as f64);
+                        for v in out.verts.iter_mut() {
+                            *v = centroid + (*v - centroid) * *factor;
+                        }
+                    }
+                    out
+                }
+                ModifierKind::Explode { factor } => apply_explode(&cur, *factor),
+                ModifierKind::Warp {
+                    center,
+                    axis,
+                    angle_deg,
+                    falloff_radius,
+                } => apply_warp(&cur, *center, *axis, *angle_deg, *falloff_radius),
+                ModifierKind::UVProject { scale, offset } => {
+                    apply_uv_project(&cur, *scale, *offset)
+                }
+                ModifierKind::ShapeKey { target, factor } => {
+                    apply_shape_key(&cur, target, *factor)?
+                }
+                ModifierKind::DataTransfer { source } => apply_data_transfer(&cur, source),
+                ModifierKind::Skin { radius } => apply_skin(&cur, *radius, op_id)?,
+                ModifierKind::MeshCache { path, frame } => apply_mesh_cache(&cur, path, *frame)?,
+                ModifierKind::UVWarp { object } => apply_uv_warp(&cur, object),
+                ModifierKind::WeightVGProximity {
+                    center,
+                    falloff_radius,
+                } => apply_weight_proximity(&cur, *center, *falloff_radius),
+                ModifierKind::Mask {
+                    center,
+                    falloff_radius,
+                    invert,
+                } => apply_mask(&cur, *center, *falloff_radius, *invert),
+                ModifierKind::Multires {
+                    levels,
+                    strength,
+                    apply_displacements,
+                } => apply_multires(
+                    &cur,
+                    &multires_layers,
+                    *levels,
+                    *strength,
+                    *apply_displacements,
+                    op_id,
+                )?,
+                ModifierKind::Surface {
+                    target,
+                    offset,
+                    factor,
+                } => apply_surface(&cur, target, *offset, *factor),
+                ModifierKind::NormalEdit { mode, center, axis } => {
+                    corner_custom_normals =
+                        Some(normal_edit_corner_normals(&cur, mode, *center, *axis)?);
+                    cur.clone()
+                }
+            };
+            if let Some(normals) = &corner_custom_normals {
+                let corners_now: usize = cur.faces.iter().map(|f| f.verts.len()).sum();
+                if normals.len() != corners_now {
+                    corner_custom_normals = None;
+                }
+            }
+            let preserves_layers = matches!(
+                entry.kind,
+                ModifierKind::Multires { .. } | ModifierKind::Subsurf { .. }
+            );
+            if !preserves_layers && cur.verts.len() != verts_before {
+                multires_layers.clear();
+            }
+        }
+        Ok(EvaluatedMesh {
+            mesh: cur,
+            attributes,
+            corner_custom_normals,
+            multires_layers,
+        })
+    }
+}

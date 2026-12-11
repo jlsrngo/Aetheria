@@ -1,0 +1,713 @@
+//! Modifier kind/entry types, serde defaults, and evaluated-mesh result.
+use crate::core::attributes::GeometryAttributes;
+use crate::core::math::Vec3;
+use crate::core::PolyMesh;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorAxis {
+    X,
+    Y,
+    Z,
+}
+
+impl MirrorAxis {
+    pub fn as_char(self) -> char {
+        match self {
+            Self::X => 'x',
+            Self::Y => 'y',
+            Self::Z => 'z',
+        }
+    }
+}
+
+/// Non-linear bend/twist/taper modifier variants delegating to `deform_simple`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SimpleDeformKind {
+    Bend,
+    Twist,
+    Taper,
+}
+
+/// Single non-destructive modifier descriptor evaluated procedurally against a base [`PolyMesh`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ModifierKind {
+    Mirror {
+        axis: MirrorAxis,
+    },
+    Subsurf {
+        levels: u8,
+        #[serde(default)]
+        crease_sharp: bool,
+    },
+    Bevel {
+        width: f64,
+        #[serde(default = "default_bevel_segs")]
+        segments: usize,
+        #[serde(default = "default_bevel_selector")]
+        selector: String,
+    },
+    Solidify {
+        thickness: f64,
+        #[serde(default = "default_solidify_offset")]
+        offset: f64,
+        #[serde(default)]
+        open_top: bool,
+    },
+    DeformSimple {
+        kind: SimpleDeformKind,
+        amount: f64,
+        #[serde(default = "default_axis_char")]
+        axis: char,
+    },
+    Repair {
+        #[serde(default = "default_weld_eps")]
+        weld_eps: f64,
+    },
+    Array {
+        count: usize,
+        step: [f64; 3],
+        #[serde(default)]
+        union_all: bool,
+    },
+    Lattice {
+        corners: [[f64; 3]; 8],
+    },
+    Curve {
+        path: Vec<[f64; 3]>,
+        #[serde(default = "default_axis_char")]
+        axis: char,
+    },
+    Symmetrize {
+        axis: MirrorAxis,
+        #[serde(default = "default_enabled")]
+        positive_to_negative: bool,
+    },
+    /// Revolve the mesh around an axis while advancing along it (Blender Screw).
+    Screw {
+        #[serde(default = "default_axis_char")]
+        axis: char,
+        #[serde(default = "default_screw_angle")]
+        angle_deg: f64,
+        #[serde(default = "default_screw_steps")]
+        steps: usize,
+        #[serde(default)]
+        screw_offset: f64,
+        #[serde(default)]
+        merge_vertices: bool,
+    },
+    /// Project vertices toward a sphere surface (Blender Cast).
+    Cast {
+        #[serde(default = "default_one_f64")]
+        factor: f64,
+        #[serde(default)]
+        radius: f64,
+        #[serde(default = "default_enabled")]
+        use_x: bool,
+        #[serde(default = "default_enabled")]
+        use_y: bool,
+        #[serde(default = "default_enabled")]
+        use_z: bool,
+    },
+    /// Laplacian smoothing (Blender Smooth).
+    Smooth {
+        #[serde(default = "default_half_f64")]
+        factor: f64,
+        #[serde(default = "default_smooth_iters")]
+        iterations: usize,
+    },
+    /// Smoothing blended back toward the original shape (Blender CorrectiveSmooth, approximated).
+    CorrectiveSmooth {
+        #[serde(default = "default_half_f64")]
+        factor: f64,
+        #[serde(default = "default_smooth_iters")]
+        iterations: usize,
+    },
+    /// Fan-triangulate every polygon face (Blender Triangulate).
+    Triangulate,
+    /// Traveling sine wave displacement along +Z (Blender Wave).
+    Wave {
+        #[serde(default = "default_wave_height")]
+        height: f64,
+        #[serde(default = "default_wave_width")]
+        width: f64,
+        #[serde(default)]
+        speed: f64,
+        #[serde(default)]
+        time_offset: f64,
+        #[serde(default)]
+        center: [f64; 2],
+    },
+    /// Falloff-weighted translation hook (Blender Hook).
+    Hook {
+        center: [f64; 3],
+        falloff_radius: f64,
+        translation: [f64; 3],
+    },
+    /// Procedural texture displacement (Blender Displace, trig texture v1).
+    Displace {
+        #[serde(default = "default_one_f64")]
+        strength: f64,
+        #[serde(default = "default_half_f64")]
+        mid_level: f64,
+        #[serde(default = "default_displace_dir")]
+        direction: String,
+    },
+    /// Splits vertices at sharp edges (Blender EdgeSplit).
+    EdgeSplit {
+        #[serde(default = "default_split_angle")]
+        split_angle_deg: f64,
+    },
+    /// CSG boolean against an inline operand mesh (Blender Boolean).
+    Boolean {
+        other: Box<PolyMesh>,
+        #[serde(default = "default_bool_op")]
+        op: String,
+    },
+    /// Projects vertices onto a target mesh surface (Blender Shrinkwrap, nearest-point mode).
+    Shrinkwrap {
+        target: Box<PolyMesh>,
+        #[serde(default)]
+        offset: f64,
+    },
+    /// Replaces edges with beams (Blender Wireframe).
+    Wireframe {
+        #[serde(default = "default_wire_thickness")]
+        thickness: f64,
+        #[serde(default)]
+        offset: f64,
+    },
+    /// Vertex-clustering decimation (Blender Decimate, collapse ratio kept).
+    Decimate {
+        #[serde(default = "default_one_f64")]
+        ratio: f64,
+    },
+    /// Voxel remesh (Blender Remesh modifier, voxel mode).
+    Remesh {
+        voxel_size: f64,
+    },
+    /// Weighted-normal shading flag (Blender WeightedNormal).
+    WeightedNormal {
+        #[serde(default = "default_one_f64")]
+        weight: f64,
+    },
+    /// Uniform scale build factor from centroid (Blender Build, static frame).
+    Build {
+        #[serde(default = "default_one_f64")]
+        factor: f64,
+    },
+    /// Per-face explosion along face normals with deterministic per-face amounts (Blender Explode).
+    Explode {
+        #[serde(default = "default_one_f64")]
+        factor: f64,
+    },
+    /// Rotates vertices around an arbitrary axis through a center with distance falloff (Blender Warp).
+    Warp {
+        center: [f64; 3],
+        axis: [f64; 3],
+        angle_deg: f64,
+        falloff_radius: f64,
+    },
+    /// Planar XY UV projection (Blender UVProject, camera-less top projection).
+    UVProject {
+        #[serde(default = "default_one_f64")]
+        scale: f64,
+        #[serde(default)]
+        offset: [f64; 2],
+    },
+    /// Blends toward a stored shape-key target mesh (Blender ShapeKey).
+    ShapeKey {
+        target: Box<PolyMesh>,
+        #[serde(default = "default_one_f64")]
+        factor: f64,
+    },
+    /// Copies nearest-face vertex colors from a source mesh (Blender DataTransfer, color subset).
+    DataTransfer {
+        source: Box<PolyMesh>,
+    },
+    /// Skin volume from edges + vertex spheres (Blender Skin, simplified).
+    Skin {
+        #[serde(default = "default_skin_radius")]
+        radius: f64,
+    },
+    /// Loads vertex positions for `frame` from a JSON mesh-cache file (Blender MeshCache, JSON subset).
+    MeshCache {
+        path: String,
+        frame: usize,
+    },
+    /// Warps UVs by nearest source-mesh vertex UVs (Blender UVWarp, approximated).
+    UVWarp {
+        object: Box<PolyMesh>,
+    },
+    /// Stores proximity weights as grayscale vertex colors (Blender WeightVGProximity, color-encoded).
+    WeightVGProximity {
+        center: [f64; 3],
+        falloff_radius: f64,
+    },
+    /// Deletes faces whose centroid falls inside the falloff sphere (Blender Mask, inverted by default-off).
+    Mask {
+        center: [f64; 3],
+        falloff_radius: f64,
+        #[serde(default)]
+        invert: bool,
+    },
+    /// Catmull-Clark subdivision levels with optional stored displacement
+    /// layers from the evaluated container (parity G35). A layer whose
+    /// displacement count mismatches the subdivided mesh is a `[CHECK]` error.
+    Multires {
+        levels: usize,
+        #[serde(default = "default_one_f64")]
+        strength: f64,
+        #[serde(default = "default_enabled")]
+        apply_displacements: bool,
+    },
+    /// Moves vertices toward the closest point on a target surface snapshot
+    /// (supplied per evaluation by the caller) plus `offset` along the target
+    /// face normal, blended by `factor` (parity G35).
+    Surface {
+        target: Box<PolyMesh>,
+        #[serde(default)]
+        offset: f64,
+        #[serde(default = "default_one_f64")]
+        factor: f64,
+    },
+    /// Computes per-corner custom normals into the evaluated container
+    /// (mode: "radial" from `center`, "flatten" along `axis`, "face" = face
+    /// normal); positions unchanged (parity G35).
+    NormalEdit {
+        #[serde(default = "default_normal_edit_mode")]
+        mode: String,
+        #[serde(default)]
+        center: [f64; 3],
+        #[serde(default = "default_z_axis")]
+        axis: [f64; 3],
+    },
+}
+
+fn default_normal_edit_mode() -> String {
+    "radial".to_string()
+}
+fn default_z_axis() -> [f64; 3] {
+    [0.0, 0.0, 1.0]
+}
+
+fn default_bevel_segs() -> usize {
+    1
+}
+fn default_bevel_selector() -> String {
+    "all".to_string()
+}
+fn default_solidify_offset() -> f64 {
+    -1.0
+}
+fn default_axis_char() -> char {
+    'z'
+}
+fn default_weld_eps() -> f64 {
+    1e-4
+}
+fn default_one_f64() -> f64 {
+    1.0
+}
+fn default_half_f64() -> f64 {
+    0.5
+}
+fn default_screw_angle() -> f64 {
+    360.0
+}
+fn default_screw_steps() -> usize {
+    32
+}
+fn default_smooth_iters() -> usize {
+    1
+}
+fn default_wave_height() -> f64 {
+    0.5
+}
+fn default_wave_width() -> f64 {
+    1.5
+}
+fn default_displace_dir() -> String {
+    "normal".to_string()
+}
+fn default_split_angle() -> f64 {
+    30.0
+}
+fn default_bool_op() -> String {
+    "union".to_string()
+}
+
+impl PartialEq for ModifierKind {
+    fn eq(&self, other: &Self) -> bool {
+        use ModifierKind::*;
+        match (self, other) {
+            (Mirror { axis: a }, Mirror { axis: b }) => a == b,
+            (
+                Subsurf {
+                    levels: a,
+                    crease_sharp: b,
+                },
+                Subsurf {
+                    levels: c,
+                    crease_sharp: d,
+                },
+            ) => a == c && b == d,
+            (
+                Bevel {
+                    width: a,
+                    segments: b,
+                    selector: c,
+                },
+                Bevel {
+                    width: d,
+                    segments: e,
+                    selector: f,
+                },
+            ) => a == d && b == e && c == f,
+            (
+                Solidify {
+                    thickness: a,
+                    offset: b,
+                    open_top: c,
+                },
+                Solidify {
+                    thickness: d,
+                    offset: e,
+                    open_top: f,
+                },
+            ) => a == d && b == e && c == f,
+            (
+                DeformSimple {
+                    kind: a,
+                    amount: b,
+                    axis: c,
+                },
+                DeformSimple {
+                    kind: d,
+                    amount: e,
+                    axis: f,
+                },
+            ) => a == d && b == e && c == f,
+            (Repair { weld_eps: a }, Repair { weld_eps: b }) => a == b,
+            (
+                Array {
+                    count: a,
+                    step: b,
+                    union_all: c,
+                },
+                Array {
+                    count: d,
+                    step: e,
+                    union_all: f,
+                },
+            ) => a == d && b == e && c == f,
+            (Lattice { corners: a }, Lattice { corners: b }) => a == b,
+            (Curve { path: a, axis: b }, Curve { path: c, axis: d }) => a == c && b == d,
+            (
+                Symmetrize {
+                    axis: a,
+                    positive_to_negative: b,
+                },
+                Symmetrize {
+                    axis: c,
+                    positive_to_negative: d,
+                },
+            ) => a == c && b == d,
+            (
+                Screw {
+                    axis: a,
+                    angle_deg: b,
+                    steps: c,
+                    screw_offset: d,
+                    merge_vertices: e,
+                },
+                Screw {
+                    axis: f,
+                    angle_deg: g,
+                    steps: h,
+                    screw_offset: i,
+                    merge_vertices: j,
+                },
+            ) => a == f && b == g && c == h && d == i && e == j,
+            (
+                Cast {
+                    factor: a,
+                    radius: b,
+                    use_x: c,
+                    use_y: d,
+                    use_z: e,
+                },
+                Cast {
+                    factor: f,
+                    radius: g,
+                    use_x: h,
+                    use_y: i,
+                    use_z: j,
+                },
+            ) => a == f && b == g && c == h && d == i && e == j,
+            (
+                Smooth {
+                    factor: a,
+                    iterations: b,
+                },
+                Smooth {
+                    factor: c,
+                    iterations: d,
+                },
+            ) => a == c && b == d,
+            (
+                CorrectiveSmooth {
+                    factor: a,
+                    iterations: b,
+                },
+                CorrectiveSmooth {
+                    factor: c,
+                    iterations: d,
+                },
+            ) => a == c && b == d,
+            (Triangulate, Triangulate) => true,
+            (
+                Wave {
+                    height: a,
+                    width: b,
+                    speed: c,
+                    time_offset: d,
+                    center: e,
+                },
+                Wave {
+                    height: f,
+                    width: g,
+                    speed: h,
+                    time_offset: i,
+                    center: j,
+                },
+            ) => a == f && b == g && c == h && d == i && e == j,
+            (
+                Hook {
+                    center: a,
+                    falloff_radius: b,
+                    translation: c,
+                },
+                Hook {
+                    center: d,
+                    falloff_radius: e,
+                    translation: f,
+                },
+            ) => a == d && b == e && c == f,
+            (
+                Displace {
+                    strength: a,
+                    mid_level: b,
+                    direction: c,
+                },
+                Displace {
+                    strength: d,
+                    mid_level: e,
+                    direction: f,
+                },
+            ) => a == d && b == e && c == f,
+            (EdgeSplit { split_angle_deg: a }, EdgeSplit { split_angle_deg: b }) => a == b,
+            // Mesh payloads compare by topology size only (PolyMesh has no PartialEq).
+            (Boolean { other: a, op: b }, Boolean { other: c, op: d }) => {
+                b == d && a.verts.len() == c.verts.len() && a.faces.len() == c.faces.len()
+            }
+            (
+                Shrinkwrap {
+                    target: a,
+                    offset: b,
+                },
+                Shrinkwrap {
+                    target: c,
+                    offset: d,
+                },
+            ) => b == d && a.verts.len() == c.verts.len() && a.faces.len() == c.faces.len(),
+            (
+                Wireframe {
+                    thickness: a,
+                    offset: b,
+                },
+                Wireframe {
+                    thickness: c,
+                    offset: d,
+                },
+            ) => a == c && b == d,
+            (Decimate { ratio: a }, Decimate { ratio: b }) => a == b,
+            (Remesh { voxel_size: a }, Remesh { voxel_size: b }) => a == b,
+            (WeightedNormal { weight: a }, WeightedNormal { weight: b }) => a == b,
+            (Build { factor: a }, Build { factor: b }) => a == b,
+            (Explode { factor: a }, Explode { factor: b }) => a == b,
+            (
+                Warp {
+                    center: a,
+                    axis: b,
+                    angle_deg: c,
+                    falloff_radius: d,
+                },
+                Warp {
+                    center: e,
+                    axis: f,
+                    angle_deg: g,
+                    falloff_radius: h,
+                },
+            ) => a == e && b == f && c == g && d == h,
+            (
+                UVProject {
+                    scale: a,
+                    offset: b,
+                },
+                UVProject {
+                    scale: c,
+                    offset: d,
+                },
+            ) => a == c && b == d,
+            (
+                ShapeKey {
+                    target: a,
+                    factor: b,
+                },
+                ShapeKey {
+                    target: c,
+                    factor: d,
+                },
+            ) => b == d && a.verts.len() == c.verts.len() && a.faces.len() == c.faces.len(),
+            (DataTransfer { source: a }, DataTransfer { source: c }) => {
+                a.verts.len() == c.verts.len() && a.faces.len() == c.faces.len()
+            }
+            (Skin { radius: a }, Skin { radius: b }) => a == b,
+            (MeshCache { path: a, frame: b }, MeshCache { path: c, frame: d }) => a == c && b == d,
+            (UVWarp { object: a }, UVWarp { object: c }) => {
+                a.verts.len() == c.verts.len() && a.faces.len() == c.faces.len()
+            }
+            (
+                WeightVGProximity {
+                    center: a,
+                    falloff_radius: b,
+                },
+                WeightVGProximity {
+                    center: c,
+                    falloff_radius: d,
+                },
+            ) => a == c && b == d,
+            (
+                Mask {
+                    center: a,
+                    falloff_radius: b,
+                    invert: c,
+                },
+                Mask {
+                    center: d,
+                    falloff_radius: e,
+                    invert: f,
+                },
+            ) => a == d && b == e && c == f,
+            (
+                Multires {
+                    levels: a,
+                    strength: b,
+                    apply_displacements: c,
+                },
+                Multires {
+                    levels: d,
+                    strength: e,
+                    apply_displacements: f,
+                },
+            ) => a == d && b == e && c == f,
+            (
+                Surface {
+                    target: a,
+                    offset: b,
+                    factor: c,
+                },
+                Surface {
+                    target: d,
+                    offset: e,
+                    factor: f,
+                },
+            ) => {
+                b == e && c == f && a.verts.len() == d.verts.len() && a.faces.len() == d.faces.len()
+            }
+            (
+                NormalEdit {
+                    mode: a,
+                    center: b,
+                    axis: c,
+                },
+                NormalEdit {
+                    mode: d,
+                    center: e,
+                    axis: f,
+                },
+            ) => a == d && b == e && c == f,
+            _ => false,
+        }
+    }
+}
+fn default_wire_thickness() -> f64 {
+    0.01
+}
+fn default_skin_radius() -> f64 {
+    0.1
+}
+
+/// Named, toggleable modifier entry in a [`ModifierStack`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModifierEntry {
+    pub id: String,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    pub kind: ModifierKind,
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+/// One stored multires displacement layer (parity G35): per-vertex
+/// displacements aligned to Catmull-Clark output at `level` (1..=3) computed
+/// from the stack base mesh, in deterministic subdivided vertex order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MultiresLayer {
+    pub level: usize,
+    pub displacements: Vec<Vec3>,
+}
+
+/// Evaluated mesh flowing through the modifier stack (parity G35): the mesh
+/// plus named attributes, per-corner custom normals, and multires
+/// displacement layers — the custom-data container evaluated-mesh pipelines
+/// carry through declarative modifier stacks. Topology-changing modifiers
+/// drop custom data that no longer validates (corner normals whose length
+/// no longer matches the corner count; multires layers when a
+/// non-Subsurf/Multires modifier changes the vertex count).
+#[derive(Debug, Clone, Default)]
+pub struct EvaluatedMesh {
+    pub mesh: PolyMesh,
+    pub attributes: GeometryAttributes,
+    pub corner_custom_normals: Option<Vec<Vec3>>,
+    pub multires_layers: Vec<MultiresLayer>,
+}
+
+impl EvaluatedMesh {
+    pub fn from_mesh(mesh: PolyMesh) -> Self {
+        Self {
+            mesh,
+            ..Default::default()
+        }
+    }
+
+    pub fn total_corners(&self) -> usize {
+        self.mesh.faces.iter().map(|f| f.verts.len()).sum()
+    }
+
+    /// Stores (replacing) the displacement layer for `level`.
+    pub fn set_multires_layer(&mut self, level: usize, displacements: Vec<Vec3>) {
+        self.multires_layers.retain(|l| l.level != level);
+        self.multires_layers.push(MultiresLayer {
+            level,
+            displacements,
+        });
+    }
+}
