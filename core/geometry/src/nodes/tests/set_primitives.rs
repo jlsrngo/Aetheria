@@ -1,0 +1,204 @@
+    use super::super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn set_ops_extrude_delete_points_and_primitives_work() {
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert("cube".into(), GeoNodeKind::Cube { sx: 1.0, sy: 1.0, sz: 1.0 });
+        nodes.insert(
+            "mat".into(),
+            GeoNodeKind::SetMaterial { input: "cube".into(), material_index: 3 },
+        );
+        nodes.insert(
+            "shade".into(),
+            GeoNodeKind::SetShadeSmooth { input: "mat".into(), smooth: true },
+        );
+        nodes.insert(
+            "idattr".into(),
+            GeoNodeKind::SetId {
+                input: "shade".into(),
+                id_field: Box::new(FieldExpr::IslandIndex),
+            },
+        );
+        nodes.insert(
+            "extruded".into(),
+            GeoNodeKind::ExtrudeMesh { input: "idattr".into(), offset: [0.0, 0.0, 0.5] },
+        );
+        let graph = GeometryNodeGraph {
+            nodes: nodes.clone(),
+            output_node: "extruded".into(),
+        };
+        let out = graph.evaluate_mesh(&BTreeMap::new()).unwrap();
+        assert!(out.faces.iter().all(|f| f.mat_id == 3));
+        assert_eq!(out.smooth_angle_deg, Some(180.0));
+        let z_span = out.verts.iter().map(|v| v.z).fold(f64::NEG_INFINITY, f64::max)
+            - out.verts.iter().map(|v| v.z).fold(f64::INFINITY, f64::min);
+        assert!(z_span > 1.4, "extrude +Z by 0.5 grows span: {z_span}");
+
+        // Cylinder primitive: verts on radius 2, z in [0, 3].
+        let mut cyl_nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        cyl_nodes.insert(
+            "cyl".into(),
+            GeoNodeKind::MeshPrimitiveCylinder { radius: 2.0, depth: 3.0, vertices: 8 },
+        );
+        let cyl_graph = GeometryNodeGraph {
+            nodes: cyl_nodes,
+            output_node: "cyl".into(),
+        };
+        let cyl = cyl_graph.evaluate_mesh(&BTreeMap::new()).unwrap();
+        for v in &cyl.verts {
+            let r = (v.x * v.x + v.y * v.y).sqrt();
+            assert!(r < 2.01 && v.z >= -1e-9 && v.z <= 3.0 + 1e-9, "v={v:?}");
+        }
+
+        // DeletePoints removes half the verts (selection by X>0 keeps x<=0 side... use Const via PosX field inverted).
+        let mut del_nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        del_nodes.insert("cube".into(), GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 });
+        del_nodes.insert(
+            "del".into(),
+            GeoNodeKind::DeletePoints {
+                input: "cube".into(),
+                selection_field: Box::new(FieldExpr::PosX),
+                invert: false,
+            },
+        );
+        let del_graph = GeometryNodeGraph {
+            nodes: del_nodes,
+            output_node: "del".into(),
+        };
+        let kept = del_graph.evaluate_mesh(&BTreeMap::new()).unwrap();
+        assert!(kept.verts.iter().all(|v| v.x <= 0.0 + 1e-9), "only x<=0 verts survive PosX>0.5 selection delete");
+
+        // PointsToVertices via MeshToPoints chain.
+        let mut chain: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        chain.insert("cube".into(), GeoNodeKind::Cube { sx: 1.0, sy: 1.0, sz: 1.0 });
+        chain.insert("pts".into(), GeoNodeKind::MeshToPoints { mesh: "cube".into() });
+        chain.insert("verts".into(), GeoNodeKind::PointsToVertices { points: "pts".into() });
+        let chain_graph = GeometryNodeGraph {
+            nodes: chain,
+            output_node: "verts".into(),
+        };
+        let verts_only = chain_graph.evaluate_mesh(&BTreeMap::new()).unwrap();
+        assert!(!verts_only.verts.is_empty() && verts_only.faces.is_empty());
+    }
+
+    #[test]
+    fn ico_circle_line_distribute_and_conversions_work() {
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert(
+            "ico".into(),
+            GeoNodeKind::MeshPrimitiveIcoSphere { radius: 2.0, subdivisions: 1 },
+        );
+        nodes.insert(
+            "disc".into(),
+            GeoNodeKind::MeshPrimitiveCircle { radius: 1.5, vertices: 8 },
+        );
+        nodes.insert(
+            "line".into(),
+            GeoNodeKind::MeshPrimitiveLine { start: [0.0, 0.0, 0.0], end: [1.0, 2.0, 3.0] },
+        );
+        nodes.insert("cube".into(), GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 });
+        nodes.insert(
+            "grid_pts".into(),
+            GeoNodeKind::DistributePointsInGrid {
+                mesh: "cube".into(),
+                grid_resolution: [4, 4, 4],
+            },
+        );
+        nodes.insert(
+            "vol_pts".into(),
+            GeoNodeKind::DistributePointsInVolume {
+                mesh: "cube".into(),
+                count: 8,
+                seed: 5,
+            },
+        );
+        nodes.insert(
+            "curve_pts".into(),
+            GeoNodeKind::PointsToCurves { points: "vol_pts".into() },
+        );
+        nodes.insert(
+            "inst".into(),
+            GeoNodeKind::GeometryToInstance { geometry: "cube".into() },
+        );
+        nodes.insert(
+            "realized".into(),
+            GeoNodeKind::RealizeInstances { instances: "inst".into() },
+        );
+
+        let eval = |id: &str| {
+            GeometryNodeGraph {
+                nodes: nodes.clone(),
+                output_node: id.into(),
+            }
+            .evaluate_mesh(&BTreeMap::new())
+            .unwrap()
+        };
+
+        let ico = eval("ico");
+        assert!(ico.verts.len() >= 42, "icosphere subdiv1 verts {}", ico.verts.len());
+        for v in &ico.verts {
+            assert!((v.len() - 2.0).abs() < 1e-6, "ico vertex on sphere: {v:?}");
+        }
+
+        let disc = eval("disc");
+        assert_eq!(disc.verts.len(), 9);
+        assert_eq!(disc.faces.len(), 8);
+
+        let line = eval("line");
+        assert_eq!(line.verts.len(), 2);
+        assert!(line.faces.is_empty());
+
+        // Grid distribution inside the 2x2x2 cube keeps interior points only.
+        let grid_graph = GeometryNodeGraph {
+            nodes: nodes.clone(),
+            output_node: "grid_pts".into(),
+        };
+        // Points output cannot coerce to mesh; use PointsToCurves wrapper to observe.
+        let mut wrap_nodes = nodes.clone();
+        wrap_nodes.insert(
+            "grid_curve".into(),
+            GeoNodeKind::PointsToCurves { points: "grid_pts".into() },
+        );
+        wrap_nodes.insert(
+            "grid_fill".into(),
+            GeoNodeKind::FillCurve { curve: "grid_curve".into() },
+        );
+        let grid_mesh = GeometryNodeGraph {
+            nodes: wrap_nodes,
+            output_node: "grid_fill".into(),
+        }
+        .evaluate_mesh(&BTreeMap::new())
+        .unwrap();
+        assert!(grid_mesh.verts.len() > 10, "grid points inside cube: {}", grid_mesh.verts.len());
+        for v in &grid_mesh.verts {
+            assert!(v.x.abs() <= 1.0 + 1e-9 && v.y.abs() <= 1.0 + 1e-9 && v.z.abs() <= 1.0 + 1e-9);
+        }
+        let _ = grid_graph;
+
+        let realized = eval("realized");
+        assert!(!realized.verts.is_empty() && !realized.faces.is_empty());
+
+        // MeshToCurve on an open disc (fan mesh has a boundary ring).
+        let mut sheet_nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        sheet_nodes.insert(
+            "disc".into(),
+            GeoNodeKind::MeshPrimitiveCircle { radius: 1.0, vertices: 8 },
+        );
+        sheet_nodes.insert(
+            "bcurve".into(),
+            GeoNodeKind::MeshToCurve { mesh: "disc".into() },
+        );
+        sheet_nodes.insert(
+            "bfill".into(),
+            GeoNodeKind::FillCurve { curve: "bcurve".into() },
+        );
+        let sheet_mesh = GeometryNodeGraph {
+            nodes: sheet_nodes,
+            output_node: "bfill".into(),
+        }
+        .evaluate_mesh(&BTreeMap::new())
+        .unwrap();
+        assert!(!sheet_mesh.faces.is_empty());
+    }
+

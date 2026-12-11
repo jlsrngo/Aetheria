@@ -1,0 +1,171 @@
+    use super::super::*;
+    use crate::core::math::Vec3;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn grease_pencil_geo_nodes_work() {
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert(
+            "line".into(),
+            GeoNodeKind::LineCurve {
+                points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+            },
+        );
+        nodes.insert(
+            "gp".into(),
+            GeoNodeKind::CurvesToGreasePencil { curve: "line".into() },
+        );
+        nodes.insert(
+            "colored".into(),
+            GeoNodeKind::SetGreasePencilColor {
+                grease_pencil: "gp".into(),
+                mode: "stroke".into(),
+                color_field: Box::new(ColorFieldExpr::CombineColor {
+                    r: Box::new(FieldExpr::PosX),
+                    g: Box::new(FieldExpr::Const { value: 0.0 }),
+                    b: Box::new(FieldExpr::Const { value: 0.0 }),
+                    a: Box::new(FieldExpr::Const { value: 1.0 }),
+                }),
+                opacity_field: None,
+                selection_field: None,
+            },
+        );
+        nodes.insert(
+            "filled".into(),
+            GeoNodeKind::SetGreasePencilColor {
+                grease_pencil: "gp".into(),
+                mode: "fill".into(),
+                color_field: Box::new(ColorFieldExpr::ConstColor { value: [0.0, 1.0, 0.0, 1.0] }),
+                opacity_field: Some(Box::new(FieldExpr::Const { value: 0.25 })),
+                selection_field: None,
+            },
+        );
+        nodes.insert(
+            "soft".into(),
+            GeoNodeKind::SetGreasePencilSoftness {
+                grease_pencil: "gp".into(),
+                softness_field: Box::new(FieldExpr::Index),
+                selection_field: None,
+            },
+        );
+        nodes.insert(
+            "opaque".into(),
+            GeoNodeKind::SetGreasePencilOpacity {
+                grease_pencil: "gp".into(),
+                opacity_field: Box::new(FieldExpr::Const { value: 0.5 }),
+                selection_field: None,
+            },
+        );
+        nodes.insert(
+            "depth".into(),
+            GeoNodeKind::SetGreasePencilDepthMode {
+                grease_pencil: "gp".into(),
+                mode: "location_3d".into(),
+            },
+        );
+        nodes.insert(
+            "back".into(),
+            GeoNodeKind::GreasePencilToCurves {
+                grease_pencil: "colored".into(),
+                stroke_index: 0,
+            },
+        );
+        nodes.insert(
+            "bad_stroke".into(),
+            GeoNodeKind::GreasePencilToCurves {
+                grease_pencil: "gp".into(),
+                stroke_index: 7,
+            },
+        );
+        let graph = GeometryNodeGraph {
+            nodes,
+            output_node: "gp".into(),
+        };
+        let eval_gp = |id: &str| -> GeoGreasePencil {
+            match graph
+                .eval_node(id, &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+                .unwrap()
+            {
+                GeoValue::GreasePencil(gp) => gp,
+                other => panic!("expected GreasePencil for {id}, got {:?}", std::mem::discriminant(&other)),
+            }
+        };
+
+        let gp = eval_gp("gp");
+        assert_eq!(gp.strokes.len(), 1);
+        assert_eq!(gp.strokes[0].points.len(), 3);
+        assert!(!gp.depth_order_3d);
+        let colored = eval_gp("colored");
+        assert_eq!(colored.strokes[0].colors[0], [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(colored.strokes[0].colors[1], [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(colored.strokes[0].colors[2], [2.0, 0.0, 0.0, 1.0]);
+        let filled = eval_gp("filled");
+        assert_eq!(filled.strokes[0].fill_color, [0.0, 1.0, 0.0, 1.0]);
+        assert_eq!(filled.strokes[0].fill_opacity, 0.25);
+        let soft = eval_gp("soft");
+        assert_eq!(soft.strokes[0].softness, vec![0.0, 1.0, 2.0]);
+        let opaque = eval_gp("opaque");
+        assert_eq!(opaque.strokes[0].opacity, 0.5);
+        let depth = eval_gp("depth");
+        assert!(depth.depth_order_3d);
+        // Roundtrip back to curve points.
+        match graph
+            .eval_node("back", &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+            .unwrap()
+        {
+            GeoValue::Curve(pts) => {
+                assert_eq!(pts, vec![Vec3::ZERO, Vec3::X, Vec3::new(2.0, 0.0, 0.0)]);
+            }
+            other => panic!("expected Curve back, got {:?}", std::mem::discriminant(&other)),
+        }
+        assert!(graph
+            .eval_node("bad_stroke", &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+            .unwrap_err()
+            .contains("[CHECK]"));
+    }
+
+    #[test]
+    fn sdf_volume_primitives_convert_to_mesh() {
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert(
+            "sdf".into(),
+            GeoNodeKind::SdfSphereVolume {
+                center: [0.0, 0.0, 0.0],
+                radius: 1.0,
+                voxel_size: 0.25,
+                padding: 0.5,
+            },
+        );
+        nodes.insert(
+            "back".into(),
+            GeoNodeKind::VolumeToMesh { volume: "sdf".into(), threshold: 0.5 },
+        );
+        nodes.insert(
+            "boxvol".into(),
+            GeoNodeKind::SdfBoxVolume {
+                min: [-0.5, -0.5, -0.5],
+                max: [0.5, 0.5, 0.5],
+                voxel_size: 0.25,
+                padding: 0.25,
+            },
+        );
+        nodes.insert(
+            "boxback".into(),
+            GeoNodeKind::VolumeToMesh { volume: "boxvol".into(), threshold: 0.5 },
+        );
+        let sphere_graph = GeometryNodeGraph {
+            nodes: nodes.clone(),
+            output_node: "back".into(),
+        };
+        let sphere_mesh = sphere_graph.evaluate_mesh(&BTreeMap::new()).unwrap();
+        assert!(!sphere_mesh.faces.is_empty());
+        let max_r = sphere_mesh.verts.iter().map(|v| v.len()).fold(0.0f64, f64::max);
+        assert!(max_r > 0.8 && max_r < 1.4, "sphere volume mesh radius {max_r}");
+
+        let box_graph = GeometryNodeGraph {
+            nodes: nodes.clone(),
+            output_node: "boxback".into(),
+        };
+        let box_mesh = box_graph.evaluate_mesh(&BTreeMap::new()).unwrap();
+        assert!(!box_mesh.faces.is_empty());
+    }
