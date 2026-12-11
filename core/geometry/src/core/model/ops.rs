@@ -615,7 +615,9 @@ pub(super) fn op_split_loop(loop_verts: &[usize], a: usize, b: usize) -> Option<
 }
 
 /// Flips one interior edge when the shared quad is convex; returns true if flipped.
-/// Shared core of rotate-edges and beautify.
+/// Shared core of rotate-edges and beautify. The replacement triangles use the
+/// *other* diagonal of the quad (opposite vertices), unlike a merge-and-resplit
+/// along the same diagonal.
 pub(super) fn op_try_flip_edge(out: &mut PolyMesh, edge: (usize, usize), op_id: u32) -> bool {
     let map = edge_face_map(out);
     let Some(faces) = map.get(&edge) else {
@@ -628,26 +630,26 @@ pub(super) fn op_try_flip_edge(out: &mut PolyMesh, edge: (usize, usize), op_id: 
     if out.faces[f1].verts.len() != 3 || out.faces[f2].verts.len() != 3 {
         return false;
     }
-    let Some(quad) = merge_face_pair(
-        &out.faces[f1].verts.clone(),
-        &out.faces[f2].verts.clone(),
-        edge,
-    ) else {
+    let opp = |fi: usize| -> Option<usize> {
+        out.faces[fi]
+            .verts
+            .iter()
+            .copied()
+            .find(|v| *v != edge.0 && *v != edge.1)
+    };
+    let (Some(o1), Some(o2)) = (opp(f1), opp(f2)) else {
         return false;
     };
-    if quad.len() != 4 {
-        return false;
-    }
-    // Both replacement triangles must be non-degenerate (convex quad diagonal).
+    // Quad cycle is [edge.0, o1, edge.1, o2]; the flip replaces diagonal
+    // (edge.0, edge.1) with (o1, o2). Both replacement triangles must be
+    // non-degenerate (convex quad, new diagonal inside the quad).
     let tri_area = |a: usize, b: usize, c: usize, mesh: &PolyMesh| {
         (mesh.verts[b] - mesh.verts[a])
             .cross(mesh.verts[c] - mesh.verts[a])
             .len()
             * 0.5
     };
-    if tri_area(quad[0], quad[1], quad[2], out) <= 1e-12
-        || tri_area(quad[0], quad[2], quad[3], out) <= 1e-12
-    {
+    if tri_area(edge.0, o1, o2, out) <= 1e-12 || tri_area(o1, edge.1, o2, out) <= 1e-12 {
         return false;
     }
     let mut uv_map = op_uv_map(&out.faces[f1].clone());
@@ -656,13 +658,13 @@ pub(super) fn op_try_flip_edge(out: &mut PolyMesh, edge: (usize, usize), op_id: 
     let template2 = out.faces[f2].clone();
     let t1 = op_make_face(
         &template1,
-        smallvec![quad[0], quad[1], quad[2]],
+        smallvec![edge.0, o1, o2],
         op_id,
         &uv_map,
     );
     let t2 = op_make_face(
         &template2,
-        smallvec![quad[0], quad[2], quad[3]],
+        smallvec![o1, edge.1, o2],
         op_id,
         &uv_map,
     );

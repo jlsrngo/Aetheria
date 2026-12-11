@@ -1,14 +1,11 @@
 //! BMesh-style operators: edge_ops (`geometry::core::model::ops::edge_ops`, parity G39 split).
 
 use super::*;
+use std::collections::{BinaryHeap, HashSet};
 
 /// Splits selected edges at their midpoints, inserting the new vertex into
 /// every incident face (Blender BMesh `split_edges`).
-pub fn split_edges(
-    mesh: &PolyMesh,
-    sel: &EdgeSelector,
-    op_id: u32,
-) -> Result<PolyMesh, String> {
+pub fn split_edges(mesh: &PolyMesh, sel: &EdgeSelector, op_id: u32) -> Result<PolyMesh, String> {
     subdivide_edgering(mesh, sel, 2, op_id)
 }
 /// Subdivides selected edges into `cuts` segments (Blender BMesh
@@ -82,51 +79,160 @@ pub fn rotate_edges(mesh: &PolyMesh, sel: &EdgeSelector, op_id: u32) -> Result<P
     }
     Ok(out)
 }
+/// Blender `BM_verts_calc_rotate_beauty` angle method (kernel parity K1):
+/// cost = dihedral angle across the *new* diagonal minus that across the current
+/// diagonal; a flip improves the mesh iff cost < 0. Returns `None` when any of the
+/// four candidate triangles is degenerate (Blender returns `FLT_MAX`: never flip).
+/// Arguments are quad vertices in cycle order `p1..p4`; the current diagonal is p2-p4.
+fn beautify_angle_cost(p1: Vec3, p2: Vec3, p3: Vec3, p4: Vec3) -> Option<f64> {
+    fn tri_normal(a: Vec3, b: Vec3, c: Vec3) -> Option<Vec3> {
+        let n = (b - a).cross(c - a);
+        let len = n.len();
+        if len <= 1e-12 {
+            None
+        } else {
+            Some(n / len)
+        }
+    }
+    fn angle_between(a: Vec3, b: Vec3) -> f64 {
+        a.dot(b).clamp(-1.0, 1.0).acos()
+    }
+    let cur_a = tri_normal(p2, p3, p4)?;
+    let cur_b = tri_normal(p2, p4, p1)?;
+    let new_a = tri_normal(p1, p2, p3)?;
+    let new_b = tri_normal(p1, p3, p4)?;
+    Some(angle_between(new_a, new_b) - angle_between(cur_a, cur_b))
+}
+
+fn beautify_sorted_pair(a: usize, b: usize) -> (usize, usize) {
+    if a <= b {
+        (a, b)
+    } else {
+        (b, a)
+    }
+}
+
+/// Quad cycle `[v1, v2, v3, v4]` around `edge` (current diagonal v2-v4), or `None`
+/// when the edge is not shared by exactly two selected triangles.
+fn beautify_quad(
+    mesh: &PolyMesh,
+    edge: (usize, usize),
+    selected: &BTreeSet<usize>,
+) -> Option<[usize; 4]> {
+    let map = edge_face_map(mesh);
+    let faces = map.get(&edge)?;
+    if faces.len() != 2 || !faces.iter().all(|f| selected.contains(f)) {
+        return None;
+    }
+    let opp = |fi: usize| -> Option<usize> {
+        let f = &mesh.faces[fi];
+        if f.verts.len() != 3 {
+            return None;
+        }
+        f.verts
+            .iter()
+            .copied()
+            .find(|v| *v != edge.0 && *v != edge.1)
+    };
+    let o1 = opp(faces[0])?;
+    let o2 = opp(faces[1])?;
+    Some([o1, edge.0, o2, edge.1])
+}
+
+fn beautify_edge_cost(
+    mesh: &PolyMesh,
+    edge: (usize, usize),
+    selected: &BTreeSet<usize>,
+) -> Option<f64> {
+    let quad = beautify_quad(mesh, edge, selected)?;
+    beautify_angle_cost(
+        mesh.verts[quad[0]],
+        mesh.verts[quad[1]],
+        mesh.verts[quad[2]],
+        mesh.verts[quad[3]],
+    )
+}
+
 /// Flips selected interior edges when the flip improves triangle quality
-/// (opposite-angle sum > 180°, the Delaunay criterion; Blender `beautify`).
+/// (Blender BMesh `beautify`, angle method): repeatedly applies the steepest
+/// dihedral-angle improvement (heap order) with per-configuration state memory
+/// so no already-visited diagonal configuration is ever revisited (Blender
+/// `EdRotState` anti-loop guard).
 pub fn beautify_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result<PolyMesh, String> {
     let selected: BTreeSet<usize> = sel.select(mesh).into_iter().collect();
     let mut out = mesh.clone();
-    for _pass in 0..10 {
-        let mut flipped_any = false;
-        let edges: Vec<(usize, usize)> = crate::core::attributes::mesh_edge_list(&out);
-        for edge in edges {
-            let map = edge_face_map(&out);
-            let Some(faces) = map.get(&edge) else { continue };
-            if faces.len() != 2 || !faces.iter().all(|f| selected.contains(f)) {
-                continue;
-            }
-            let (f1, f2) = (faces[0], faces[1]);
-            if out.faces[f1].verts.len() != 3 || out.faces[f2].verts.len() != 3 {
-                continue;
-            }
-            let opp = |fi: usize, skip: (usize, usize)| {
-                out.faces[fi]
-                    .verts
-                    .iter()
-                    .copied()
-                    .find(|v| *v != skip.0 && *v != skip.1)
-            };
-            let (Some(c), Some(d)) = (opp(f1, edge), opp(f2, edge)) else {
-                continue;
-            };
-            let angle_at = |p: Vec3, a: Vec3, b: Vec3| {
-                let u = (a - p).normalized();
-                let v = (b - p).normalized();
-                if u.len() <= 1e-15 || v.len() <= 1e-15 {
-                    0.0
-                } else {
-                    u.dot(v).clamp(-1.0, 1.0).acos()
-                }
-            };
-            let sum = angle_at(out.verts[c], out.verts[edge.0], out.verts[edge.1])
-                + angle_at(out.verts[d], out.verts[edge.0], out.verts[edge.1]);
-            if sum > PI && op_try_flip_edge(&mut out, edge, op_id) {
-                flipped_any = true;
+
+    #[derive(PartialEq)]
+    struct Candidate {
+        cost: f64,
+        edge: (usize, usize),
+    }
+    impl Eq for Candidate {}
+    impl PartialOrd for Candidate {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for Candidate {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            self.cost
+                .total_cmp(&other.cost)
+                .then_with(|| self.edge.cmp(&other.edge))
+        }
+    }
+
+    let mut heap: BinaryHeap<std::cmp::Reverse<Candidate>> = BinaryHeap::new();
+    let mut visited: HashSet<((usize, usize), (usize, usize))> = HashSet::new();
+    for edge in crate::core::attributes::mesh_edge_list(&out) {
+        if let Some(cost) = beautify_edge_cost(&out, edge, &selected) {
+            if cost < 0.0 {
+                heap.push(std::cmp::Reverse(Candidate { cost, edge }));
             }
         }
-        if !flipped_any {
-            break;
+    }
+
+    while let Some(std::cmp::Reverse(cand)) = heap.pop() {
+        let Some(cur) = beautify_edge_cost(&out, cand.edge, &selected) else {
+            continue;
+        };
+        if cur >= 0.0 {
+            continue;
+        }
+        if (cur - cand.cost).abs() > 1e-12 {
+            heap.push(std::cmp::Reverse(Candidate {
+                cost: cur,
+                edge: cand.edge,
+            }));
+            continue;
+        }
+        let Some(quad) = beautify_quad(&out, cand.edge, &selected) else {
+            continue;
+        };
+        // Resulting configuration state (new diagonal + its opposite pair).
+        let resulting = (
+            beautify_sorted_pair(quad[0], quad[2]),
+            beautify_sorted_pair(quad[1], quad[3]),
+        );
+        if visited.contains(&resulting) {
+            continue;
+        }
+        if !op_try_flip_edge(&mut out, cand.edge, op_id) {
+            continue;
+        }
+        visited.insert(resulting);
+        for neighbor in [
+            (quad[0], quad[1]),
+            (quad[1], quad[2]),
+            (quad[2], quad[3]),
+            (quad[3], quad[0]),
+            (quad[0], quad[2]),
+        ] {
+            let e = beautify_sorted_pair(neighbor.0, neighbor.1);
+            if let Some(cost) = beautify_edge_cost(&out, e, &selected) {
+                if cost < 0.0 {
+                    heap.push(std::cmp::Reverse(Candidate { cost, edge: e }));
+                }
+            }
         }
     }
     Ok(out)
@@ -141,7 +247,9 @@ pub fn wireframe_faces(
     op_id: u32,
 ) -> Result<PolyMesh, String> {
     if !(thickness > 0.0 && thickness.is_finite()) || !offset.is_finite() {
-        return Err("[CHECK] wireframe_faces thickness must be positive/finite and offset finite".into());
+        return Err(
+            "[CHECK] wireframe_faces thickness must be positive/finite and offset finite".into(),
+        );
     }
     use crate::core::model::primitives::make_box;
     let selected: BTreeSet<usize> = sel.select(mesh).into_iter().collect();
@@ -174,7 +282,10 @@ pub fn wireframe_faces(
         let center = (pa + pb) * 0.5;
         let mut beam = make_box(len, thickness, thickness, op_id);
         for vert in beam.verts.iter_mut() {
-            *vert = center + diru * vert.x + u * vert.y + v * vert.z
+            *vert = center
+                + diru * vert.x
+                + u * vert.y
+                + v * vert.z
                 + Vec3::new(0.0, 0.0, offset * thickness * 0.5);
         }
         out.append_mesh(&beam);
@@ -214,7 +325,11 @@ pub fn edge_loop_from_edge(mesh: &PolyMesh, start_edge: (usize, usize)) -> Vec<u
             .copied()
             .filter(|&n| !loop_verts.contains(&n))
             .find(|&n| {
-                let k = if current < n { (current, n) } else { (n, current) };
+                let k = if current < n {
+                    (current, n)
+                } else {
+                    (n, current)
+                };
                 edge_faces.get(&k).copied().unwrap_or(0) == 1
             })
             .or_else(|| {
@@ -223,16 +338,88 @@ pub fn edge_loop_from_edge(mesh: &PolyMesh, start_edge: (usize, usize)) -> Vec<u
                     .copied()
                     .find(|&n| !loop_verts.contains(&n))
             });
-            match next {
-                Some(n) if !(loop_verts.len() > 2 && n == loop_verts[0]) => {
-                    loop_verts.push(n);
-                    current = n;
-                }
-                _ => break,
+        match next {
+            Some(n) if !(loop_verts.len() > 2 && n == loop_verts[0]) => {
+                loop_verts.push(n);
+                current = n;
             }
+            _ => break,
+        }
         if loop_verts.len() > mesh.verts.len() + 2 {
             break;
         }
     }
     loop_verts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn two_tri_quad(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> PolyMesh {
+        let mut mesh = PolyMesh::new();
+        let va = mesh.add_vert(a);
+        let vb = mesh.add_vert(b);
+        let vc = mesh.add_vert(c);
+        let vd = mesh.add_vert(d);
+        mesh.faces.push(Face::new(smallvec::smallvec![va, vb, vc], 1, 1));
+        mesh.faces.push(Face::new(smallvec::smallvec![va, vc, vd], 1, 1));
+        mesh
+    }
+
+    fn has_diagonal(mesh: &PolyMesh, x: usize, y: usize) -> bool {
+        mesh.faces
+            .iter()
+            .any(|f| f.verts.contains(&x) && f.verts.contains(&y))
+    }
+
+    #[test]
+    fn beautify_angle_cost_signs_match_blender_kernel() {
+        // Cycle order [opp1, e0, opp2, e1] = [B, A, D, C] for diagonal A-C fixtures.
+        // Fixture B (Blender flips, Delaunay does not): cost < 0.
+        let b = Vec3::new(0.0, 1.0, 3.0);
+        let a = Vec3::new(-1.0, 0.0, 0.0);
+        let d = Vec3::new(0.0, -1.0, 1.0);
+        let c = Vec3::new(1.0, 0.0, 0.0);
+        assert!(beautify_angle_cost(b, a, d, c).unwrap() < 0.0);
+        // Fixture A (Delaunay would flip, Blender angle cost does not): cost > 0.
+        let b2 = Vec3::new(0.0, 1.0, 1.5);
+        let d2 = Vec3::new(0.0, -1.0, 0.1);
+        assert!(beautify_angle_cost(b2, a, d2, c).unwrap() > 0.0);
+        // Planar square: both diagonals equivalent, cost == 0.
+        let p1 = Vec3::new(0.0, 1.0, 0.0);
+        let p2 = Vec3::new(0.0, 0.0, 0.0);
+        let p3 = Vec3::new(1.0, 1.0, 0.0);
+        let p4 = Vec3::new(1.0, 0.0, 0.0);
+        assert!(beautify_angle_cost(p1, p2, p3, p4).unwrap().abs() < 1e-12);
+        // Degenerate replacement triangle -> None (never flip).
+        assert!(beautify_angle_cost(Vec3::ZERO, Vec3::ZERO, Vec3::X, Vec3::Y).is_none());
+    }
+
+    #[test]
+    fn beautify_faces_matches_blender_angle_method_on_skew_quads() {
+        // Diagonal A-C is the ridge; Blender angle cost improves by flipping to B-D,
+        // while the opposite-angle (Delaunay) sum stays below 180 degrees.
+        let mesh = two_tri_quad(
+            Vec3::new(-1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 3.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, -1.0, 1.0),
+        );
+        let out = beautify_faces(&mesh, &FaceSelector::All, 1).unwrap();
+        assert!(has_diagonal(&out, 1, 3), "expected flip to B-D diagonal");
+        assert!(!has_diagonal(&out, 0, 2));
+
+        // Opposite-angle sum > 180 degrees (Delaunay would flip) but Blender
+        // angle cost > 0 (no flip): the A-C diagonal must be retained.
+        let mesh = two_tri_quad(
+            Vec3::new(-1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 1.5),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.1),
+        );
+        let out = beautify_faces(&mesh, &FaceSelector::All, 1).unwrap();
+        assert!(has_diagonal(&out, 0, 2), "expected A-C diagonal retained");
+        assert!(!has_diagonal(&out, 1, 3));
+    }
 }
