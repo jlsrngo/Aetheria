@@ -42,6 +42,7 @@ pub mod connect;
 pub mod convert;
 pub mod create;
 pub mod edge_ops;
+pub mod placement;
 pub mod transform_verts;
 
 pub use cleanup::{
@@ -58,6 +59,10 @@ pub use create::{create_geometry, dupe_faces, fill_grid, hull_verts, primitive_m
 pub use edge_ops::{
     beautify_faces, edge_loop_from_edge, rotate_edges, split_edges, subdivide_edgering,
     wireframe_faces,
+};
+pub use placement::{
+    apply_proportional_translation, proportional_weights, slide_vert_along_edge,
+    subdivide_fractal, ProportionalFalloff,
 };
 pub use transform_verts::{
     circularize_verts, fit_edge_loops_to_annotation, flatten_verts, offset_edgeloops, planar_faces,
