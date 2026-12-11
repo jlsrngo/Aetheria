@@ -328,14 +328,18 @@ mod tests {
     }
 
     #[test]
-    fn test_fallback_bevel_segs_warning() {
+    fn test_bevel_segs_general_path_no_fallback_warning() {
+        // Kernel parity K2: segs > 1 on the general path now builds real
+        // multi-segment profile rings instead of falling back to a chamfer.
         let mut s = Scene::new();
         s.strict_manifold = true;
         let obs = eval_script(&mut s, Dialect::Pipe, "a = box(2, 2, 2) | bevel(all, 0.3, segs=4)").unwrap();
         assert!(obs.ok);
         assert!(
-            obs.warnings.iter().any(|w| w.contains("fell back to 1-segment chamfer")),
-            "expected fallback warning, got {:?}",
+            !obs.warnings
+                .iter()
+                .any(|w| w.contains("fell back to 1-segment chamfer")),
+            "multi-segment bevel must not fall back, got {:?}",
             obs.warnings
         );
     }

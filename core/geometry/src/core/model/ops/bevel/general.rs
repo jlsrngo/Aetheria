@@ -8,10 +8,57 @@ use super::super::*;
 /// edge stay welded on the same offset vertex (so triangulated flat caps never crack or self-intersect),
 /// while each selected edge receives a clean bevel strip and `>= 3`-selected-edge corners receive
 /// a topologically ordered corner polygon.
+/// Superellipse bevel profile samples `(s, c)` with `s^r + c^r = 1` in the
+/// first quadrant, arc-length equalized (Blender `calculate_profile` spacing,
+/// kernel parity K2). `segments == 1` degenerates to the chamfer endpoints.
+fn bevel_profile_samples(segments: usize, super_r: f64) -> Vec<(f64, f64)> {
+    if segments <= 1 {
+        return vec![(1.0, 0.0), (0.0, 1.0)];
+    }
+    let r = super_r.clamp(0.05, 1e4);
+    let exp = 2.0 / r;
+    let n = 128usize;
+    let mut dense: Vec<(f64, f64)> = Vec::with_capacity(n + 1);
+    for i in 0..=n {
+        let th = (i as f64 / n as f64) * std::f64::consts::FRAC_PI_2;
+        dense.push((th.cos().abs().powf(exp), th.sin().abs().powf(exp)));
+    }
+    let mut cum = vec![0.0f64; dense.len()];
+    for i in 1..dense.len() {
+        let d = (dense[i].0 - dense[i - 1].0).powi(2) + (dense[i].1 - dense[i - 1].1).powi(2);
+        cum[i] = cum[i - 1] + d.sqrt();
+    }
+    let total = *cum.last().unwrap_or(&0.0);
+    let mut out_v: Vec<(f64, f64)> = Vec::with_capacity(segments + 1);
+    for j in 0..=segments {
+        let target = total * j as f64 / segments as f64;
+        let seg = cum.partition_point(|&c| c < target).clamp(1, dense.len() - 1);
+        let t0 = cum[seg - 1];
+        let t1 = cum[seg];
+        let f = if t1 > t0 {
+            ((target - t0) / (t1 - t0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        out_v.push((
+            dense[seg - 1].0 + (dense[seg].0 - dense[seg - 1].0) * f,
+            dense[seg - 1].1 + (dense[seg].1 - dense[seg - 1].1) * f,
+        ));
+    }
+    // Pin exact endpoints.
+    out_v[0] = (1.0, 0.0);
+    if let Some(last) = out_v.last_mut() {
+        *last = (0.0, 1.0);
+    }
+    out_v
+}
+
 pub(crate) fn bevel_general_polyhedron(
     mesh: &PolyMesh,
     selected_edges: &[(usize, usize)],
     width: f64,
+    segments: usize,
+    super_r: f64,
     op_id: u32,
 ) -> Result<(PolyMesh, Option<f64>), String> {
     let sel_set: HashSet<(usize, usize)> = selected_edges.iter().copied().collect();
@@ -50,6 +97,11 @@ pub(crate) fn bevel_general_polyhedron(
     let mut out_orig_pos: Vec<Vec3> = Vec::new();
     let mut out_disp: Vec<Vec3> = Vec::new();
     let mut corner_polys: Vec<SmallVec<[usize; 4]>> = Vec::new();
+    // Multi-segment corner patches (kernel parity K2): sector order per
+    // >= 3-edge junction (for corner fans) and isolated-endpoint fan records
+    // (center vert, edge key, junction vert).
+    let mut corner_sectors: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut isolated_patches: Vec<(usize, (usize, usize), usize)> = Vec::new();
     let mut min_clamped_w: Option<f64> = None;
 
     let mut add_out_vert = |orig: Vec3, disp: Vec3| -> usize {
@@ -211,7 +263,11 @@ pub(crate) fn bevel_general_polyhedron(
                     face_corner_map.insert((fan[k].0, vi), smallvec![vm]);
                     k = (k + 1) % d;
                 }
-                corner_polys.push(smallvec![vl, vm, vr]);
+                if segments > 1 {
+                    isolated_patches.push((vm, edge_key(vi, w_sel), vi));
+                } else {
+                    corner_polys.push(smallvec![vl, vm, vr]);
+                }
             }
             continue;
         }
@@ -341,9 +397,13 @@ pub(crate) fn bevel_general_polyhedron(
         }
 
         if m >= 3 {
-            // Reverse fan sector order so every corner polygon edge opposes its incident bevel quad.
-            let poly: SmallVec<[usize; 4]> = sector_verts.into_iter().rev().collect();
-            corner_polys.push(poly);
+            if segments > 1 {
+                corner_sectors.insert(vi, sector_verts);
+            } else {
+                // Reverse fan sector order so every corner polygon edge opposes its incident bevel quad.
+                let poly: SmallVec<[usize; 4]> = sector_verts.into_iter().rev().collect();
+                corner_polys.push(poly);
+            }
         }
     }
 
@@ -437,6 +497,9 @@ pub(crate) fn bevel_general_polyhedron(
     }
 
     // 2. Emit bevel strips ONLY across selected edges (deterministic sorted order)
+    let profile_samples = bevel_profile_samples(segments, super_r);
+    // Lateral ring polylines per selected edge ((u,v) sorted) for corner fans.
+    let mut edge_rings: HashMap<(usize, usize), (Vec<usize>, Vec<usize>)> = HashMap::new();
     let adj = mesh.build_adjacency();
     let mut sorted_sel: Vec<(usize, usize)> = sel_set.iter().copied().collect();
     sorted_sel.sort_unstable();
@@ -474,18 +537,51 @@ pub(crate) fn bevel_general_polyhedron(
             .get(&(f1, a))
             .and_then(|v| v.first().copied());
         if let (Some(a0), Some(b0), Some(b1), Some(a1)) = (a0, b0, b1, a1) {
-            let mut quad: SmallVec<[usize; 4]> = SmallVec::new();
-            for x in [a0, a1, b1, b0] {
-                if quad.last().copied() != Some(x) {
-                    quad.push(x);
+            // Profile rings between the face-offset endpoints (kernel parity
+            // K2): ring j interpolates along the superellipse arc in each edge
+            // cross-section; segments == 1 degenerates to the chamfer quad.
+            // Rings are built in strip-oriented terms: a0/a1 are the sector
+            // verts at oriented endpoint `a`, b0/b1 at endpoint `b`.
+            let (ea, eb) = (mesh.verts[a], mesh.verts[b]);
+            let (au, bu, av, bv) = (out.verts[a0], out.verts[a1], out.verts[b0], out.verts[b1]);
+            let mut rings: Vec<(usize, usize)> = vec![(a0, b0)];
+            let mut ring_a: Vec<usize> = vec![a0];
+            let mut ring_b: Vec<usize> = vec![b0];
+            for &(scoef, ccoef) in profile_samples.iter().skip(1).take(profile_samples.len() - 2) {
+                // Arc about the offset-corner center (ea + dA + dB): endpoints
+                // reproduce A/B exactly; r=2 bulges toward the sharp edge,
+                // r=1 is the straight chamfer, r>2 hugs the corner (K2).
+                let pu = out.add_vert(ea + (au - ea) * (1.0 - ccoef) + (bu - ea) * (1.0 - scoef));
+                let pv = out.add_vert(eb + (av - eb) * (1.0 - ccoef) + (bv - eb) * (1.0 - scoef));
+                rings.push((pu, pv));
+                ring_a.push(pu);
+                ring_b.push(pv);
+            }
+            rings.push((a1, b1));
+            ring_a.push(a1);
+            ring_b.push(b1);
+            // Store by sorted edge key with (min-end ring, max-end ring).
+            if a == u {
+                edge_rings.insert((u, v), (ring_a, ring_b));
+            } else {
+                edge_rings.insert((u, v), (ring_b, ring_a));
+            }
+            for pair in rings.windows(2) {
+                let (u0, v0) = pair[0];
+                let (u1, v1) = pair[1];
+                let mut quad: SmallVec<[usize; 4]> = SmallVec::new();
+                for x in [u0, u1, v1, v0] {
+                    if quad.last().copied() != Some(x) {
+                        quad.push(x);
+                    }
                 }
-            }
-            if quad.len() > 1 && quad.first() == quad.last() {
-                quad.pop();
-            }
-            if quad.len() >= 3 {
-                out.add_face(quad, op_id, Some("bevel"));
-                strips_emitted += 1;
+                if quad.len() > 1 && quad.first() == quad.last() {
+                    quad.pop();
+                }
+                if quad.len() >= 3 {
+                    out.add_face(quad, op_id, Some("bevel"));
+                    strips_emitted += 1;
+                }
             }
         }
     }
@@ -497,10 +593,89 @@ pub(crate) fn bevel_general_polyhedron(
         );
     }
 
-    // 3. Emit vertex corner polygons at >= 3-selected-edge junctions
-    for poly in corner_polys {
-        if poly.len() >= 3 {
-            out.add_face(poly, op_id, Some("bevel_corner"));
+    // 3. Emit vertex corner patches at >= 3-selected-edge junctions.
+    // Single-segment: flat sector polygon (historical). Multi-segment: fan
+    // from a corner center over the strip lateral polylines (kernel parity K2).
+    if segments > 1 {
+        let lateral_polyline =
+            |edge_rings: &HashMap<(usize, usize), (Vec<usize>, Vec<usize>)>,
+             vi: usize,
+             e: &(usize, usize)|
+             -> Option<Vec<usize>> {
+                let (rings_u, rings_v) = edge_rings.get(e)?;
+                if vi == e.0 {
+                    Some(rings_u.clone())
+                } else if vi == e.1 {
+                    Some(rings_v.clone())
+                } else {
+                    None
+                }
+            };
+        for (vi, sectors) in &corner_sectors {
+            // Reversed sector order opposes the strip lateral directions,
+            // matching the historical corner-polygon winding.
+            let secs: Vec<usize> = sectors.iter().rev().copied().collect();
+            let mut loop_pts: Vec<usize> = Vec::new();
+            let mut complete = secs.len() >= 3;
+            for k in 0..secs.len() {
+                let (sa, sb) = (secs[k], secs[(k + 1) % secs.len()]);
+                let mut found: Option<Vec<usize>> = None;
+                for (&e, _) in edge_rings.iter() {
+                    if e.0 != *vi && e.1 != *vi {
+                        continue;
+                    }
+                    let Some(mut poly) = lateral_polyline(&edge_rings, *vi, &e) else {
+                        continue;
+                    };
+                    if poly.first() == Some(&sb) && poly.last() == Some(&sa) {
+                        poly.reverse();
+                    }
+                    if poly.first() == Some(&sa) && poly.last() == Some(&sb) {
+                        found = Some(poly);
+                        break;
+                    }
+                }
+                match found {
+                    Some(poly) => {
+                        loop_pts.extend_from_slice(&poly[..poly.len() - 1]);
+                    }
+                    None => {
+                        complete = false;
+                        break;
+                    }
+                }
+            }
+            if !complete || loop_pts.len() < 3 {
+                continue;
+            }
+            let center_pos = secs
+                .iter()
+                .map(|&s| out.verts[s])
+                .fold(Vec3::ZERO, |acc, p| acc + p)
+                * (1.0 / secs.len() as f64);
+            let center = out.add_vert(center_pos);
+            for i in 0..loop_pts.len() {
+                let (a, b) = (loop_pts[i], loop_pts[(i + 1) % loop_pts.len()]);
+                if a != b {
+                    out.add_face(smallvec![center, a, b], op_id, Some("bevel_corner"));
+                }
+            }
+        }
+        // Isolated-endpoint patches: fan from the welded middle vert over the
+        // strip lateral polyline (strip order A->B, fan opposes it).
+        for (vm, e, vi) in &isolated_patches {
+            let Some(poly) = lateral_polyline(&edge_rings, *vi, e) else {
+                continue;
+            };
+            for pair in poly.windows(2) {
+                out.add_face(smallvec![*vm, pair[1], pair[0]], op_id, Some("bevel_corner"));
+            }
+        }
+    } else {
+        for poly in corner_polys {
+            if poly.len() >= 3 {
+                out.add_face(poly, op_id, Some("bevel_corner"));
+            }
         }
     }
 
@@ -530,4 +705,82 @@ pub(crate) fn bevel_general_polyhedron(
         }
     }
     Ok((out, min_clamped_w))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folded_sheet() -> PolyMesh {
+        crate::core::primitives::make_box(2.0, 2.0, 2.0, 1)
+    }
+
+    #[test]
+    fn bevel_profile_superellipse_shapes_the_strip() {
+        let mesh = folded_sheet();
+        let strip_mid_xy = |super_r: f64| -> f64 {
+            let out = crate::core::ops::bevel_edges_with_profile(
+                &mesh,
+                &EdgeSelector::All,
+                0.4,
+                4,
+                super_r,
+                1,
+            )
+            .unwrap();
+            // Sum of (x+y+z) over new verts in the (+,+,+) corner region:
+            // identical sector verts in both runs, so the difference isolates
+            // the profile ring bulge (r=4 hugs the corner, r=1 cuts across).
+            out.verts
+                .iter()
+                .filter(|p| {
+                    p.x > 0.3
+                        && p.y > 0.3
+                        && p.z > 0.3
+                        && mesh.verts.iter().all(|&o| (o - **p).len() > 1e-9)
+                })
+                .map(|p| p.x + p.y + p.z)
+                .sum()
+        };
+        let line_mid = strip_mid_xy(1.0);
+        let square_mid = strip_mid_xy(4.0);
+        assert!(
+            square_mid > line_mid + 0.05,
+            "r=4 bulges toward the corner: line={line_mid} square={square_mid}"
+        );
+        // Segment count drives strip face count (12 box edges x segments).
+        let seg1 = crate::core::ops::bevel_edges_with_profile(&mesh, &EdgeSelector::All, 0.4, 1, 2.0, 1).unwrap();
+        let seg4 = crate::core::ops::bevel_edges_with_profile(&mesh, &EdgeSelector::All, 0.4, 4, 2.0, 1).unwrap();
+        let bevel_faces = |m: &PolyMesh| m.faces.iter().filter(|f| f.has_tag("bevel")).count();
+        assert_eq!(bevel_faces(&seg1), 12);
+        assert_eq!(bevel_faces(&seg4), 48);
+        // Invalid profile exponent is a CHECK error.
+        assert!(crate::core::ops::bevel_edges_with_profile(
+            &mesh,
+            &EdgeSelector::All,
+            0.4,
+            2,
+            0.0,
+            1
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn bevel_profile_samples_endpoints_and_spacing() {
+        let s1 = bevel_profile_samples(1, 2.0);
+        assert_eq!(s1, vec![(1.0, 0.0), (0.0, 1.0)]);
+        let s4 = bevel_profile_samples(4, 2.0);
+        assert_eq!(s4.len(), 5);
+        assert_eq!(s4[0], (1.0, 0.0));
+        assert_eq!(s4[4], (0.0, 1.0));
+        // Circle midpoint is near (cos45, sin45) (equal chords).
+        assert!((s4[2].0 - std::f64::consts::FRAC_1_SQRT_2).abs() < 0.05);
+        assert!((s4[2].1 - std::f64::consts::FRAC_1_SQRT_2).abs() < 0.05);
+        // Line profile midpoints lie on s + c = 1.
+        let sl = bevel_profile_samples(4, 1.0);
+        for &(s, c) in &sl {
+            assert!((s + c - 1.0).abs() < 1e-9);
+        }
+    }
 }

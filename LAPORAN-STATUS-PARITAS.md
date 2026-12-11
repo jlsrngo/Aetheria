@@ -1,0 +1,90 @@
+# Laporan Status Paritas Blender — Ringkasan & Aturan Kerja
+
+Tanggal: 2026-12-11 · Pin Blender: `065ab41fcccc5451775000235a745af0d48f4cb2`
+Dokumen induk (per section, di root repo): `DOKUMENTASI-GEOMETRI-RUMIT-SETARA-BLENDER.md`
+(Bagian I: geometri rumit; Bagian II: audit Section 2–8) dan 8 dokumen per-section
+(grease pencil, rigging, animation, shading, physics, rendering, compositing, workflow)
+yang ditambahkan pada commit `58ba6dc`.
+
+## 1. Sudah selesai (Bagian I, per kernel — satu commit terverifikasi per area)
+
+| Kernel | Isi | Commit |
+|---|---|---|
+| K1 beautify | Angle-cost Blender + heap steepest-descent + anti-loop; perbaikan `op_try_flip_edge` yang sebelumnya no-op | `9538998` |
+| K2 bevel profil | Strip multi-segmen superellipse (r=1 line, 2 circle, >2 square) pada jalur umum arbitrer; corner fan; `bevel_edges_with_profile`; fallback-warning dihapus | push ini |
+| K3 inset/extrude | Inset individual vs region, even (miter) vs unit-bisector, relative offset; `extrude_verts`/`extrude_edges` | `4805933` |
+| K4 poke | Center median/median-weighted/bounds + relative offset | `abfd144` |
+| K5 sculpt falloff | `SculptFalloff` terparameter (WendlandC2 default legacy), mask + face-set restriction (`SculptParams`), stroke path dab interpolation | `fdd4aa3` |
+| K6 solidify even-thickness (§8) | Multiplier sudut `1/|cos|` berbobot sudut sudut (tanpa clamp), `rim_crease` tagging, opsi modifier | `99ebbf9` |
+| K8 laplacian smooth | Sistem implisit cotangent Blender (dense solve + fallback eksplisit >1500 unknown, guard panjang edge) | `1b2eea0` |
+| K9 triangulate | Beauty (flip-flag precedence + angle cost), Fixed/Alternate/Short/Long dengan tie-breaking strict | `5579661` |
+| K10 limited dissolve | Heap dua fase Blender, delimiter material/UV, union-boundary merge | `e3d0ac3` |
+| K11 per-brush sculpt | Elastic grab (difusi displacement Laplacian), pose FK-lite sumbu tekuk, vertex-mask blur, surface-smooth angle masking, topology slide edge-aligned | `bbc66fa` |
+| K12 laplacian deform | Modifier baru: cotangent L + differential coordinates + anchor least-squares + iterasi rotasi (cap dense 1200 vert) | `9eb6f5b` |
+| K13 corrective smooth | Delta-mush penuh: delta cache tangent-frame per-loop, `scale`, length-weighted, rest = stack-base/explisit | `889324c` |
+| K14 shrinkwrap | Method nearest-surface/vertex/project + 5 snap mode (`snap_with_side` persis Blender) | `4b28ee8` |
+| K15 array fit | Count `(length+1e-6)/dist+1`, arc-length kurva, relative offset bounds | `f1cce34` |
+| K17 placement | Slide vert along edge, fractal subdivide seeded deterministik, proportional weights graph-distance (Dijkstra) | `17b2761` |
+| K18 knife cut | Interseksi segmen–segitiga (termasuk coplanar), chain per-face, split face + UV | `83d9d82` |
+
+Bagian I per-section: §3 selesai (K3+K4), §8 selesai (K6). §1 bevel umum selesai di
+level kernel (profil segmen arbitrer + clamp `limit_offset`-ekuivalen yang sudah ada);
+gate watertight terverifikasi pada box `All` segs=4.
+
+## 2. Belum dikerjakan (antrean lanjut)
+
+1. **K16 bevel vmesh** — jalur vertex-only bevel (fan/intersect irisan bidang), Bagian I §1 fase lanjut.
+2. **K7 boolean predicates** — tanda determinan adaptif (gaya Shewchuk) untuk klasifikasi
+   interseksi/on-surface; orkestrasi BVH+repair tetap. Keputusan Fase D (§2) belum dieksekusi.
+3. **§4 dyntopo lokal sejati** — split/collapse lokal di region kuas (kini fallback remesh voxel global).
+4. **§9 akselerasi sculpt** — lookup BVH/grid lokal + benchmark terukur di `benchmarks/`.
+5. **§7 curve handles** — handle type (Auto/Free/Vector/Aligned) sebagai data domain kurva di nodes.
+6. **§5 hair curves + grooming deklaratif** — belum ada node kurva rambut sama sekali.
+7. **§6 wajah** — landmark-guided retopo + face-set extract/restrict workflow.
+8. **Bagian II** — 8 dokumen spesifikasi sudah ada (`58ba6dc`), implementasi per section baru
+   dimulai dari kernel geometri di atas; dikerjakan per dokumen section secara berurutan.
+9. **Gate akhir kampanye** — `cargo check --workspace --tests` + `npm run test:fast` 1×
+   (belum dijalankan sejak sebelum rangkaian kernel ini; terakhir penuh sebelum G77).
+
+Deviasi yang disengaja & terdokumentasi di kode: TargetProject shrinkwrap = fallback
+nearest-surface (belum ada solver korespondensi boundary); pose = FK-lite satu-joint;
+fractal subdivide = fan centroid (bukan quad-preserving); knife tanpa split untuk chain
+<2 titik boundary (endpoint di interior face).
+
+## 3. Aturan cara pengerjaan (berlaku untuk lanjutan)
+
+1. **Satu area = satu commit terverifikasi.** Ambil rumus perilaku dari file sumber Blender
+   pada pin yang sama (raw fetch), implementasikan idiomatis di Rust di owner crate-nya
+   (fix-at-the-owner); jangan port substrat Blender (BMesh/PBVH/GMP) dan jangan buat
+   solver/engine paralel di luar owner.
+2. **Oracle test diskriminatif wajib.** Fixture yang membuktikan hasil berbeda dari
+   implementasi lama (bukan hanya "tidak error"): nilai analitis, simetri,
+   identitas rigid, atau tanda biaya kernel. Tanpa oracle, status tetap "parsial".
+3. **Pertahankan API & skema.** Signature publik tidak berubah kecuali tambahan baru;
+   field serde baru wajib `#[serde(default)]` agar JSON lama tetap ter-deserialisasi;
+   error validasi memakai prefiks `[CHECK]`.
+4. **Jangan lemahkan test/baseline** untuk membuat gate hijau; perbaiki di owner-nya.
+   Test lama yang mengunci perilaku hasil-alignment diubah maksudnya secara eksplisit.
+5. **Rangkaian verifikasi per area:** test fokus (`cargo test -p <crate> --lib -- <filter>`)
+   → test crate penuh → `cargo check --workspace --tests` bila menyentuh API lintas crate.
+   `test:fast` hanya 1× di akhir rangkaian pada tree beku. Dilarang `--release` untuk dev/E2E,
+   dilarang dua perintah Cargo bersamaan, jangan edit `Cargo.toml` tanpa alasan spesifik.
+6. **Edit file besar** memakai script bedah per-rentang (PowerShell di `%TEMP%\opencode\`)
+   atau edit terarah; hati-hati: (a) jangan jalankan `rustfmt` pada module root
+   (`ops.rs`) — memformat 14 submodule sekaligus; (b) output `Write-Output` di dalam
+   fungsi PowerShell ikut tertangkap ke array hasil dan merusak file — hindari.
+7. **Dokumentasikan deviasi** di doc-comment kode pada commit yang sama (bukan diam-diam).
+
+## 4. Aturan push
+
+1. Push **hanya** bila verifikasi area lulus penuh; commit per area dengan pesan
+   `feat(<scope>): ... (kernel K#)` (1–2 topik, lihat `AGENTS.md` §2).
+2. Stage **file spesifik saja** (`git add <paths>`), jangan `git add -A` — cegah file
+   asing ikut ter-commit.
+3. Sebelum push selalu `git log --oneline -3` + `git status --short`: repo ini bisa
+   menerima commit eksternal di tengah jalan (contoh `58ba6dc`); push normal (fast-forward)
+   selama tidak divergen — jangan force-push.
+4. Urutan: `git add` → `git commit` → `git push origin main` → verifikasi
+   `git log --oneline -2` menampilkan commit baru di puncak.
+5. Pengecualian sekali ini (atas instruksi pemilik, 2026-12-11): K2 + laporan ini
+   di-push dalam satu commit.

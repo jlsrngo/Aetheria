@@ -20,6 +20,26 @@ pub fn bevel_edges(
 
 /// Bevel selected edges, optionally returning a non-fatal warning (e.g. when `segments > 1`
 /// is requested on the general 1-segment chamfer fallback).
+/// Bevel with an explicit superellipse profile exponent (`super_r`: 1 = line
+/// chamfer, 2 = circular, >2 bulging square-ish; kernel parity K2). The
+/// profile applies to the general polyhedron path; the prism-exact paths
+/// (vertical/rim selectors) keep their exact circular profile.
+pub fn bevel_edges_with_profile(
+    mesh: &PolyMesh,
+    sel: &EdgeSelector,
+    width: f64,
+    segments: usize,
+    super_r: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !super_r.is_finite() || super_r <= 0.0 {
+        return Err(format!(
+            "[CHECK] bevel super_r must be finite and > 0 (got {super_r})"
+        ));
+    }
+    bevel_edges_unchecked(mesh, sel, width, segments, super_r, op_id).map(|(m, _)| m)
+}
+
 pub fn bevel_edges_with_warning(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
@@ -27,7 +47,7 @@ pub fn bevel_edges_with_warning(
     segments: usize,
     op_id: u32,
 ) -> Result<(PolyMesh, Option<String>), String> {
-    let (out, warning) = bevel_edges_unchecked(mesh, sel, width, segments, op_id)?;
+    let (out, warning) = bevel_edges_unchecked(mesh, sel, width, segments, 2.0, op_id)?;
     // Never trade a closed solid for an open or non-manifold one. When the edges leave
     // almost no room (the width collapses to ~0), the chamfer can tear the surface instead.
     let before = crate::invariants::MeshInvariants::compute(mesh);
@@ -78,6 +98,7 @@ pub(crate) fn bevel_edges_unchecked(
     sel: &EdgeSelector,
     width: f64,
     segments: usize,
+    super_r: f64,
     op_id: u32,
 ) -> Result<(PolyMesh, Option<String>), String> {
     if width <= 1e-7 {
@@ -146,13 +167,9 @@ pub(crate) fn bevel_edges_unchecked(
         }
     }
 
-    // General path: chamfer/bevel arbitrary selected edges via vertex-split & corner bridging
-    if segments > 1 {
-        warnings.push(format!(
-            "bevel: segs={segments} is only supported on prism/rim edges; fell back to 1-segment chamfer"
-        ));
-    }
-    let (out, clamped_w) = bevel_general_polyhedron(mesh, &edges, width, op_id)?;
+    // General path: multi-segment superellipse-profile bevel of arbitrary
+    // selected edges via vertex-split & corner bridging (kernel parity K2).
+    let (out, clamped_w) = bevel_general_polyhedron(mesh, &edges, width, segments, super_r, op_id)?;
     if let Some(w_used) = clamped_w {
         warnings.push(format!(
             "bevel: width={width} clamped to {w_used:.4} to fit edge geometry"
