@@ -25,7 +25,8 @@ K-RIG1–K-RIG24). Indeks semua domain: `LAPORAN-STATUS-PARITAS.md`.
 | K-RIG15 shape keys penuh | `ShapeKeyTarget`: slider_min/max (default 0/1, clamp di set_weight, unlock −1..2 via field), mute, locked (menolak set_weight), relative_from (delta efektif = delta − delta referensi), vertex_group mask via `apply_in_place_masked`, folder UI; bank: pin override, absolut timeline `evaluate_timeline` (Linear/Cardinal/BSpline/CatmullRom uniform) + `retime`, `duplicate_key`, `join_as_shapes` (∑w·δ muted-skip), `apply_to_basis` (bake + flatten), `blend_from_shape`, `mirror_shape_key` (pairs + offset mirror), `shape_key_vertex_normals`, `gltf_morph_targets/weights` (dense delta basis-relative ter-resolve) | `b158a3a` |
 | K-RIG16 drivers + RBF/PSD | `drivers/driver_system.rs`: variabel TransformChannel (Pose/World × Rot/Pos/Scale), Distance, RotDiff, LocDiff, SingleProp, CustomProp (typed); kombinasi Single/Sum/Average/Min/Max + scale/offset; target ShapeKey/BoneChannel/CustomProp (typed write-back); `evaluate_driver_system` dari satu snapshot pose; RBF Gaussian + PSD descriptor sudut joint (`pose_descriptor`) dengan normalisasi partisi; wiring `RigSystem.drivers/rbf_systems` + `evaluate()` preview (bone targets) & `evaluate_drivers_in_place()` | `f7db521` |
 | K-RIG17 facial ARKit52 + super_face | `ARKIT_BLENDSHAPE_KEYS` 52 nama kanonis Apple (urutan dokumentasi) + aliasing dua arah legacy↔ARKit (`set_weight_aliased`, `apply_arkit_weights`, `arkit_weights`) dan dual-set di jalur viseme/lipsync lama; `RigSkeleton::build_super_face` 19 tulang (super_face/jaw_master kontrol non-deform + chin/jaw/nose/brow_inner/brow_outer/eye/cheek/mouth_corner/lip/tongue) berbasis forward/up orthonormal dengan penamaan `.L/.R` yang kompatibel symmetrize | `a1b8aa2` |
-| K-RIG18 Rigify generator minimal | `core/generate/rigify.rs` 8-stage: extract fitur dari koleksi `rigify_*`/prop numerik `rigify_type`, layer FK (nama metarig) → ORG → DEF → MCH, kontrol IK target/pole, wiring (IkChain ORG bertarget bone dinamis `target_bone` baru, CopyTransforms ORG→DEF, CopyRotation FK→ORG switchable, StretchTo MCH), face super_face di bawah head FK, register widget specs (geometri di K-RIG20); `apply_ik_fk_switch` untuk blending switch; `IkChain.target_bone` dinamis di kedua backend | push ini |
+| K-RIG18 Rigify generator minimal | `core/generate/rigify.rs` 8-stage: extract fitur dari koleksi `rigify_*`/prop numerik `rigify_type`, layer FK (nama metarig) → ORG → DEF → MCH, kontrol IK target/pole, wiring (IkChain ORG bertarget bone dinamis `target_bone` baru, CopyTransforms ORG→DEF, CopyRotation FK→ORG switchable, StretchTo MCH), face super_face di bawah head FK, register widget specs (geometri di K-RIG20); `apply_ik_fk_switch` untuk blending switch; `IkChain.target_bone` dinamis di kedua backend | `93ab288` |
+| K-RIG19 metarig catalog minimal | `core/generate/catalog.rs`: feature composers `add_spine_head_feature`/`add_limb_feature` (tagging koleksi `rigify_*`) + preset `human` (spine/head + arm/leg ×2 + super_face), `quadruped` (spine horizontal + 4 leg), `bird` (sayap sbg arm + kaki pendek), `fish` (spine horizontal + sirip ekor); `build_metarig`/`metarig_catalog`; keempat preset terverifikasi menghasilkan rig valid via `generate_rigify` | push ini |
 | K-RIG14 twist wiring | Counterpart `RigSystem` untuk `bind::bake_twist_bones`: `bake_twist_bones_for_mesh` (insert chain twist bones limb→t1→…→tK, children reparent ke twist terakhir, redistribusi bobot per-bin proyeksi segmen) + `distribute_twist_pose` (dekomposisi swing-twist `swing=arc(a,q·a)`, limb mempertahankan swing, twist dibagikan inkremental `1/K` per twist bone) + wrapper `RigSystem::bake_twist_bones/distribute_twist_pose`; jalur RigGraph lama tidak diubah | push ini |
 ## Keputusan pengerjaan (pemilik, 2026-12-11)
 
@@ -46,12 +47,11 @@ K-RIG1–K-RIG24). Indeks semua domain: `LAPORAN-STATUS-PARITAS.md`.
 Mengikuti tabel kernel di dokumen induk, terverifikasi satu per satu
 (K-RIG1, K-RIG2, K-RIG3, K-RIG4 sudah lengkap di atas):
 
-1. K-RIG19 katalog metarig/feature sets — *generator minimal* per keputusan pemilik.
-2. K-RIG20 bone widgets (WGT-*) + warna koleksi.
-3. K-RIG21 pose library & breakdown tools.
-4. K-RIG22 retargeting proporsi + foot-locking + motion paths.
-5. K-RIG23 interaksi pose viewport — UI hanya untuk viewport per keputusan pemilik (kernel picking/display math + permukaan viewport seperlunya).
-6. K-RIG24 GBNF `rig_studio` ekspansi + serialisasi glTF/VRM lengkap (targets).
+1. K-RIG20 bone widgets (WGT-*) + warna koleksi.
+2. K-RIG21 pose library & breakdown tools.
+3. K-RIG22 retargeting proporsi + foot-locking + motion paths.
+4. K-RIG23 interaksi pose viewport — UI hanya untuk viewport per keputusan pemilik (kernel picking/display math + permukaan viewport seperlunya).
+5. K-RIG24 GBNF `rig_studio` ekspansi + serialisasi glTF/VRM lengkap (targets).
 
 ## Deviasi yang disengaja & terdokumentasi di kode
 
@@ -101,6 +101,9 @@ K-RIG18: generator minimal sesuai keputusan pemilik (bukan katalog Rigify
 penuh); pole IK memakai posisi statis snapshot generate (target bone
 dinamis hanya untuk target efekor); fitur dikenali dari koleksi
 `rigify_*`/kode prop numerik (bukan custom-prop string Rigify Blender).
+K-RIG19: katalog minimal 4 preset (human/quadruped/bird/fish) sesuai
+keputusan pemilik; proporsi preset adalah default authored (bukan digitize
+Rigify persis); fish tanpa fitur limb (hanya spine/head/ekor).
 K-RIG4: konversi space disederhanakan pada level channel pose Aetheria
 (World/Pose/LocalWithParent/Local/Custom sebagai matriks space sumber lalu
 konversi parent biasa — bukan evaluasi matriks penuh Blender per-space);

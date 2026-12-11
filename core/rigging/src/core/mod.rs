@@ -39,6 +39,9 @@ pub use drivers::driver_system::{
     evaluate_driver_system, evaluate_rbf_system, pose_descriptor, DriverCombination,
     DriverInstance, DriverSpace, DriverTarget, DriverVariable, DrvChannel, RbfCenter, RbfSystem,
 };
+pub use generate::catalog::{
+    add_limb_feature, add_spine_head_feature, build_metarig, metarig_catalog, tag_metarig_bones,
+};
 pub use generate::rigify::{
     apply_ik_fk_switch, generate_rigify, RigifyOutput, RigifyWidgetSpec, WidgetKind,
 };
