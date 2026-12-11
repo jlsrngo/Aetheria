@@ -107,6 +107,120 @@ pub fn extrude_faces(
     Ok(out)
 }
 
+/// Extrudes selected vertices (Blender BMesh `extrude_vert_indiv`, kernel parity K3):
+/// each selected vertex is duplicated at `+offset`, and every face incident to
+/// it is remapped onto the duplicate (the Blender duplicate-and-move outcome —
+/// incident faces stretch to the moved vertex; the original vertex remains,
+/// connected only by the new implicit edge).
+pub fn extrude_verts(
+    mesh: &PolyMesh,
+    vert_indices: &[usize],
+    offset: Vec3,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !offset.is_finite() {
+        return Err("[CHECK] extrude_verts offset must be finite".into());
+    }
+    let mut selected: Vec<usize> = vert_indices.to_vec();
+    selected.sort_unstable();
+    selected.dedup();
+    if selected.is_empty() {
+        return Err("extrude_verts: no vertices selected".into());
+    }
+    for &vi in &selected {
+        if vi >= mesh.verts.len() {
+            return Err(format!("[CHECK] extrude_verts index {vi} out of range"));
+        }
+    }
+    let mut out = mesh.clone();
+    let mut dup: HashMap<usize, usize> = HashMap::new();
+    for &v in &selected {
+        let nv = out.add_vert(mesh.verts[v] + offset);
+        dup.insert(v, nv);
+    }
+    for face in &mut out.faces {
+        let mut touched = false;
+        for vi in &mut face.verts {
+            if let Some(&nv) = dup.get(vi) {
+                *vi = nv;
+                touched = true;
+            }
+        }
+        if touched {
+            face.op_id = op_id;
+        }
+    }
+    Ok(out)
+}
+
+/// Extrudes selected edges (Blender BMesh `extrude_edge_only`, kernel parity K3):
+/// edge endpoints are duplicated at `+offset`, faces incident to a selected
+/// edge are remapped onto the duplicates, and a wall quad connects each
+/// original edge to its duplicate (winding taken from an incident face).
+pub fn extrude_edges(
+    mesh: &PolyMesh,
+    sel: &EdgeSelector,
+    offset: Vec3,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !offset.is_finite() {
+        return Err("[CHECK] extrude_edges offset must be finite".into());
+    }
+    let mut edges: Vec<(usize, usize)> = sel.select(mesh);
+    edges.sort_unstable();
+    edges.dedup();
+    if edges.is_empty() {
+        return Err("extrude_edges: edge selector matched 0 edges".into());
+    }
+    let edge_set: HashSet<(usize, usize)> = edges.iter().copied().collect();
+    // Incident faces per edge (for remapping and wall winding/material).
+    let map = edge_face_map(mesh);
+    let mut out = mesh.clone();
+    let mut dup: HashMap<usize, usize> = HashMap::new();
+    let mut endpoints: Vec<usize> = edges.iter().flat_map(|&(a, b)| [a, b]).collect();
+    endpoints.sort_unstable();
+    endpoints.dedup();
+    for v in endpoints {
+        let nv = out.add_vert(mesh.verts[v] + offset);
+        dup.insert(v, nv);
+    }
+    for face in &mut out.faces {
+        let m = face.verts.len();
+        let incident = (0..m).any(|i| {
+            let a = face.verts[i];
+            let b = face.verts[(i + 1) % m];
+            edge_set.contains(&(a.min(b), a.max(b)))
+        });
+        if incident {
+            for vi in &mut face.verts {
+                if let Some(&nv) = dup.get(vi) {
+                    *vi = nv;
+                }
+            }
+            face.op_id = op_id;
+        }
+    }
+    for &(a, b) in &edges {
+        let (da, db) = (dup[&a], dup[&b]);
+        let mut verts = smallvec![a, b, db, da];
+        let mut mat_id = 0;
+        if let Some(faces) = map.get(&(a, b)) {
+            if let Some(&fi) = faces.first() {
+                mat_id = mesh.faces[fi].mat_id;
+                let fv = &mesh.faces[fi].verts;
+                let m = fv.len();
+                let forward = (0..m).any(|i| fv[i] == a && fv[(i + 1) % m] == b);
+                if !forward {
+                    verts = smallvec![b, a, da, db];
+                }
+            }
+        }
+        let wall_fi = out.add_face(verts, op_id, Some("wall"));
+        out.faces[wall_fi].mat_id = mat_id;
+    }
+    Ok(out)
+}
+
 /// Inward `extrude`: removes the prism swept by the selected faces along `offset`.
 fn extrude_inward_pocket(
     mesh: &PolyMesh,
@@ -167,5 +281,63 @@ fn extrude_inward_pocket(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extrude_verts_pulls_incident_faces_to_duplicate() {
+        let base = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let orig = base.verts[0];
+        let out = extrude_verts(&base, &[0], Vec3::new(0.0, 0.0, 1.0), 5).unwrap();
+        assert_eq!(out.verts.len(), base.verts.len() + 1);
+        let dup_idx = base.verts.len();
+        assert_eq!(out.verts[dup_idx], orig + Vec3::new(0.0, 0.0, 1.0));
+        // Every face that contained vertex 0 now contains the duplicate; the
+        // original vertex itself remains in the vertex list.
+        let before = base.faces.iter().filter(|f| f.verts.contains(&0)).count();
+        let after = out.faces.iter().filter(|f| f.verts.contains(&dup_idx)).count();
+        assert_eq!(before, after);
+        assert!(before >= 2);
+        assert!(!out.faces.iter().any(|f| f.verts.contains(&0)));
+        // Errors: empty selection, out-of-range index, non-finite offset.
+        assert!(extrude_verts(&base, &[], Vec3::Z, 5).is_err());
+        assert!(extrude_verts(&base, &[999], Vec3::Z, 5).is_err());
+        assert!(extrude_verts(&base, &[0], Vec3::new(f64::NAN, 0.0, 0.0), 5).is_err());
+    }
+
+    #[test]
+    fn extrude_edges_builds_wall_and_moves_incident_face() {
+        // Single quad: extruding all four edges up by 1 yields the moved cap
+        // plus four walls (an open tube).
+        let mut mesh = PolyMesh::new();
+        for &(x, y) in &[(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            mesh.add_vert(Vec3::new(x, y, 0.0));
+        }
+        mesh.faces.push(Face::new(smallvec![0, 1, 2, 3], 1, 1));
+        let out = extrude_edges(&mesh, &EdgeSelector::All, Vec3::new(0.0, 0.0, 1.0), 5).unwrap();
+        assert_eq!(out.verts.len(), 8);
+        assert_eq!(out.faces.len(), 5, "cap + 4 walls");
+        assert_eq!(out.faces.iter().filter(|f| f.has_tag("wall")).count(), 4);
+        // Cap references only duplicated vertices (indices >= 4), all at z=1.
+        let cap = out
+            .faces
+            .iter()
+            .find(|f| f.verts.iter().all(|&v| v >= 4))
+            .expect("moved cap");
+        assert_eq!(cap.verts.len(), 4);
+        for &v in &cap.verts {
+            assert!((out.verts[v].z - 1.0).abs() < 1e-12);
+        }
+        assert!(extrude_edges(
+            &mesh,
+            &EdgeSelector::All,
+            Vec3::new(f64::INFINITY, 0.0, 0.0),
+            5
+        )
+        .is_err());
+    }
 }
 
