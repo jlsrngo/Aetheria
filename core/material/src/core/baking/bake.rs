@@ -200,27 +200,49 @@ pub fn bake_material(
     let mut height_map = TextureGray::filled(res, res, 128);
     let mut ao_map = TextureGray::filled(res, res, 255);
     let mut opacity_map = TextureGray::filled(res, res, 255);
-    let mut has_emissive = false;
     let mut emissive_buf = TextureRgba::filled(res, res, [0, 0, 0, 0]);
     let mut covered = vec![false; w * h];
     let mut best_bary_err = vec![f32::INFINITY; w * h];
-    let mut final_alpha = vec![255u8; w * h];
 
-    let tex_step_m = (1.0 / params.texels_per_meter.max(16.0)).clamp(1e-4, 0.01);
-    let mut regs: Vec<ParamValue> = Vec::with_capacity(64);
-    let mut regs_h: Vec<ParamValue> = Vec::with_capacity(64);
+    #[derive(Clone, Copy)]
+    struct TriSetup {
+        fi: u32,
+        vi: [usize; 3],
+        p: [[f32; 3]; 3],
+        n: [[f32; 3]; 3],
+        t: [[f32; 4]; 3],
+        handedness: f32,
+        e_u: [f32; 3],
+        e_v: [f32; 3],
+        g00: f32,
+        g01: f32,
+        g11: f32,
+        g_det: f32,
+    }
 
+    #[derive(Clone, Copy)]
+    struct RasterHit {
+        tri_idx: u32,
+        cb: [f32; 3],
+        u: f32,
+        v: f32,
+    }
+
+    let mut face_tags: Vec<BTreeSet<String>> = Vec::with_capacity(mesh.faces.len());
+    let mut face_mats: Vec<u32> = Vec::with_capacity(mesh.faces.len());
+    let mut tri_setups: Vec<TriSetup> = Vec::with_capacity(mesh.faces.len() * 2);
+    let mut winners: Vec<Option<RasterHit>> = vec![None; w * h];
+
+    // Pass 1: Fast deterministic UV rasterization collecting only the winning triangle per texel (zero overdraw shading)
     for (fi, f) in mesh.faces.iter().enumerate() {
-        let mut face_tags = BTreeSet::new();
+        let mut tags = BTreeSet::new();
         for t in &f.tags {
-            face_tags.insert(t.clone());
+            tags.insert(t.clone());
         }
+        face_tags.push(tags);
+        face_mats.push(f.mat_id as u32);
         let fnorm = f32_to_arr(mesh.face_normal(fi));
-        let mut sample = SurfaceSample {
-            tags: face_tags,
-            mat_id: f.mat_id as u32,
-            ..SurfaceSample::default()
-        };
+
         for [c0, c1, c2] in mesh.triangulate_face_corners(fi) {
             let vi0 = f.verts[c0];
             let vi1 = f.verts[c1];
@@ -237,7 +259,6 @@ pub fn bake_material(
                 continue;
             }
 
-            // Per-triangle world->UV Jacobian so 4-tap height derivatives perturb UV as well as 3D pos
             let dp1 = sub_f3(p1, p0);
             let dp2 = sub_f3(p2, p0);
             let du1 = u1[0] - u0[0];
@@ -255,18 +276,6 @@ pub fn bake_material(
                 (eu, ev, g00, g01, g11, gdet)
             } else {
                 ([0.0; 3], [0.0; 3], 0.0, 0.0, 0.0, 0.0)
-            };
-            let uv_delta_for_world_step = |step: [f32; 3]| -> [f32; 2] {
-                if g_det.abs() <= 1e-16 {
-                    return [0.0, 0.0];
-                }
-                let r0 = dot_f3(step, e_u);
-                let r1 = dot_f3(step, e_v);
-                let inv = 1.0 / g_det;
-                [
-                    ((g11 * r0 - g01 * r1) * inv).clamp(-0.1, 0.1),
-                    ((-g01 * r0 + g00 * r1) * inv).clamp(-0.1, 0.1),
-                ]
             };
 
             let n0 = corner_normals
@@ -290,7 +299,21 @@ pub fn bake_material(
             let t0 = corner_tangents[fi][c0];
             let t1 = corner_tangents[fi][c1];
             let t2 = corner_tangents[fi][c2];
-            let handedness = t0[3];
+            let tri_setup_idx = tri_setups.len() as u32;
+            tri_setups.push(TriSetup {
+                fi: fi as u32,
+                vi: [vi0, vi1, vi2],
+                p: [p0, p1, p2],
+                n: [n0, n1, n2],
+                t: [t0, t1, t2],
+                handedness: t0[3],
+                e_u,
+                e_v,
+                g00,
+                g01,
+                g11,
+                g_det,
+            });
 
             let min_u = u0[0].min(u1[0]).min(u2[0]).clamp(0.0, 1.0);
             let max_u = u0[0].max(u1[0]).max(u2[0]).clamp(0.0, 1.0);
@@ -322,7 +345,6 @@ pub fn bake_material(
                     }
                     best_bary_err[idx] = err;
                     covered[idx] = true;
-
                     let (cb0, cb1, cb2) = if inside_strict {
                         (b0.max(0.0), b1.max(0.0), b2.max(0.0))
                     } else {
@@ -332,31 +354,111 @@ pub fn bake_material(
                         let s = (c0_c + c1_c + c2_c).max(1e-6);
                         (c0_c / s, c1_c / s, c2_c / s)
                     };
+                    winners[idx] = Some(RasterHit {
+                        tri_idx: tri_setup_idx,
+                        cb: [cb0, cb1, cb2],
+                        u,
+                        v,
+                    });
+                }
+            }
+        }
+    }
 
+    // Pass 2: Parallel row-partitioned shader evaluation + optional 4-tap normal finite differences
+    let tex_step_m = (1.0 / params.texels_per_meter.max(16.0)).clamp(1e-4, 0.01);
+    let const_height = compiled.has_constant_height();
+    let n_threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8);
+    let rows_per_chunk = ((h + n_threads - 1) / n_threads).max(1);
+    let chunk_px = rows_per_chunk * w;
+    let chunk_rgba = chunk_px * 4;
+    let has_emissive_atomic = std::sync::atomic::AtomicBool::new(false);
+
+    let uv_delta_for_world_step = |ts: &TriSetup, step: [f32; 3]| -> [f32; 2] {
+        if ts.g_det.abs() <= 1e-16 {
+            return [0.0, 0.0];
+        }
+        let r0 = dot_f3(step, ts.e_u);
+        let r1 = dot_f3(step, ts.e_v);
+        let inv = 1.0 / ts.g_det;
+        [
+            ((ts.g11 * r0 - ts.g01 * r1) * inv).clamp(-0.1, 0.1),
+            ((-ts.g01 * r0 + ts.g00 * r1) * inv).clamp(-0.1, 0.1),
+        ]
+    };
+
+    std::thread::scope(|scope| {
+        let win_chunks = winners.chunks(chunk_px);
+        let alb_chunks = albedo.pixels.chunks_mut(chunk_rgba);
+        let nrm_chunks = normal.pixels.chunks_mut(chunk_rgba);
+        let orm_chunks = orm.pixels.chunks_mut(chunk_rgba);
+        let h_chunks = height_map.pixels.chunks_mut(chunk_px);
+        let ao_chunks = ao_map.pixels.chunks_mut(chunk_px);
+        let op_chunks = opacity_map.pixels.chunks_mut(chunk_px);
+        let em_chunks = emissive_buf.pixels.chunks_mut(chunk_rgba);
+
+        for (win_c, (alb_c, (nrm_c, (orm_c, (h_c, (ao_c, (op_c, em_c))))))) in win_chunks.zip(
+            alb_chunks.zip(
+                nrm_chunks.zip(
+                    orm_chunks.zip(
+                        h_chunks.zip(ao_chunks.zip(op_chunks.zip(em_chunks))),
+                    ),
+                ),
+            ),
+        ) {
+            let tri_setups_ref = &tri_setups;
+            let face_tags_ref = &face_tags;
+            let face_mats_ref = &face_mats;
+            let has_em_ref = &has_emissive_atomic;
+
+            scope.spawn(move || {
+                let mut regs: Vec<ParamValue> = Vec::with_capacity(64);
+                let mut regs_h: Vec<ParamValue> = Vec::with_capacity(64);
+                let mut sample = SurfaceSample::default();
+                let mut last_fi: u32 = u32::MAX;
+                let mut local_emissive = false;
+
+                for (local_idx, hit_opt) in win_c.iter().enumerate() {
+                    let Some(hit) = *hit_opt else {
+                        continue;
+                    };
+                    let ts = &tri_setups_ref[hit.tri_idx as usize];
+                    if ts.fi != last_fi {
+                        last_fi = ts.fi;
+                        sample.tags = face_tags_ref[ts.fi as usize].clone();
+                        sample.mat_id = face_mats_ref[ts.fi as usize];
+                    }
+
+                    let [cb0, cb1, cb2] = hit.cb;
+                    let [vi0, vi1, vi2] = ts.vi;
                     let pos = [
-                        p0[0] * cb0 + p1[0] * cb1 + p2[0] * cb2,
-                        p0[1] * cb0 + p1[1] * cb1 + p2[1] * cb2,
-                        p0[2] * cb0 + p1[2] * cb1 + p2[2] * cb2,
+                        ts.p[0][0] * cb0 + ts.p[1][0] * cb1 + ts.p[2][0] * cb2,
+                        ts.p[0][1] * cb0 + ts.p[1][1] * cb1 + ts.p[2][1] * cb2,
+                        ts.p[0][2] * cb0 + ts.p[1][2] * cb1 + ts.p[2][2] * cb2,
                     ];
                     let n_vec = normalize_f3([
-                        n0[0] * cb0 + n1[0] * cb1 + n2[0] * cb2,
-                        n0[1] * cb0 + n1[1] * cb1 + n2[1] * cb2,
-                        n0[2] * cb0 + n1[2] * cb1 + n2[2] * cb2,
+                        ts.n[0][0] * cb0 + ts.n[1][0] * cb1 + ts.n[2][0] * cb2,
+                        ts.n[0][1] * cb0 + ts.n[1][1] * cb1 + ts.n[2][1] * cb2,
+                        ts.n[0][2] * cb0 + ts.n[1][2] * cb1 + ts.n[2][2] * cb2,
                     ]);
                     let t_raw = [
-                        t0[0] * cb0 + t1[0] * cb1 + t2[0] * cb2,
-                        t0[1] * cb0 + t1[1] * cb1 + t2[1] * cb2,
-                        t0[2] * cb0 + t1[2] * cb1 + t2[2] * cb2,
+                        ts.t[0][0] * cb0 + ts.t[1][0] * cb1 + ts.t[2][0] * cb2,
+                        ts.t[0][1] * cb0 + ts.t[1][1] * cb1 + ts.t[2][1] * cb2,
+                        ts.t[0][2] * cb0 + ts.t[1][2] * cb1 + ts.t[2][2] * cb2,
                     ];
-                    let t_ortho = normalize_f3(sub_f3(t_raw, mul_f3(n_vec, dot_f3(n_vec, t_raw))));
-                    let b_vec = normalize_f3(mul_f3(cross_f3(n_vec, t_ortho), handedness));
+                    let t_ortho =
+                        normalize_f3(sub_f3(t_raw, mul_f3(n_vec, dot_f3(n_vec, t_raw))));
+                    let b_vec = normalize_f3(mul_f3(cross_f3(n_vec, t_ortho), ts.handedness));
 
                     sample.position_obj = pos;
                     sample.position_world = pos;
                     sample.normal = n_vec;
                     sample.tangent = t_ortho;
                     sample.bitangent = b_vec;
-                    sample.uv = [u, v];
+                    sample.uv = [hit.u, hit.v];
                     sample.axis_height = signals.axis_height[vi0] * cb0
                         + signals.axis_height[vi1] * cb1
                         + signals.axis_height[vi2] * cb2;
@@ -366,9 +468,10 @@ pub fn bake_material(
                     sample.curvature = signals.curvature[vi0] * cb0
                         + signals.curvature[vi1] * cb1
                         + signals.curvature[vi2] * cb2;
-                    sample.ao =
-                        (signals.ao[vi0] * cb0 + signals.ao[vi1] * cb1 + signals.ao[vi2] * cb2)
-                            .clamp(0.0, 1.0);
+                    sample.ao = (signals.ao[vi0] * cb0
+                        + signals.ao[vi1] * cb1
+                        + signals.ao[vi2] * cb2)
+                        .clamp(0.0, 1.0);
                     sample.edge_wear = (signals.edge_wear[vi0] * cb0
                         + signals.edge_wear[vi1] * cb1
                         + signals.edge_wear[vi2] * cb2)
@@ -402,93 +505,89 @@ pub fn bake_material(
                     ]);
 
                     let ev = compiled.evaluate_into(&sample, &mut regs);
-                    let px_u = px as u32;
-                    let py_u = py as u32;
-                    albedo.set(
-                        px_u,
-                        py_u,
-                        [
-                            linear_to_srgb(ev.base_color[0]),
-                            linear_to_srgb(ev.base_color[1]),
-                            linear_to_srgb(ev.base_color[2]),
-                            1.0,
-                        ],
-                    );
-                    let a_u8 = clamp_u8(ev.opacity);
-                    final_alpha[idx] = a_u8;
-                    ao_map.pixels[idx] = clamp_u8(ev.ao);
-                    opacity_map.pixels[idx] = a_u8;
-                    height_map.pixels[idx] = clamp_u8(compiled.evaluate_height_into(&sample, &mut regs_h));
+                    let px_off = local_idx * 4;
+                    alb_c[px_off] = clamp_u8(linear_to_srgb(ev.base_color[0]));
+                    alb_c[px_off + 1] = clamp_u8(linear_to_srgb(ev.base_color[1]));
+                    alb_c[px_off + 2] = clamp_u8(linear_to_srgb(ev.base_color[2]));
+                    alb_c[px_off + 3] = 255;
 
-                    let o_i = idx * 4;
-                    orm.pixels[o_i] = clamp_u8(ev.ao);
-                    orm.pixels[o_i + 1] = clamp_u8(ev.roughness);
-                    orm.pixels[o_i + 2] = clamp_u8(ev.metallic);
-                    orm.pixels[o_i + 3] = 255;
+                    let a_u8 = clamp_u8(ev.opacity);
+                    let ao_u8 = clamp_u8(ev.ao);
+                    ao_c[local_idx] = ao_u8;
+                    op_c[local_idx] = a_u8;
+                    h_c[local_idx] = clamp_u8(ev.height);
+
+                    orm_c[px_off] = ao_u8;
+                    orm_c[px_off + 1] = clamp_u8(ev.roughness);
+                    orm_c[px_off + 2] = clamp_u8(ev.metallic);
+                    orm_c[px_off + 3] = 255;
 
                     if ev.emissive.iter().any(|&v| v > 1e-4) {
-                        has_emissive = true;
-                        emissive_buf.set(
-                            px_u,
-                            py_u,
-                            [
-                                linear_to_srgb(ev.emissive[0]),
-                                linear_to_srgb(ev.emissive[1]),
-                                linear_to_srgb(ev.emissive[2]),
-                                1.0,
-                            ],
-                        );
+                        local_emissive = true;
+                        em_c[px_off] = clamp_u8(linear_to_srgb(ev.emissive[0]));
+                        em_c[px_off + 1] = clamp_u8(linear_to_srgb(ev.emissive[1]));
+                        em_c[px_off + 2] = clamp_u8(linear_to_srgb(ev.emissive[2]));
+                        em_c[px_off + 3] = 255;
                     } else {
-                        emissive_buf.set(px_u, py_u, [0.0, 0.0, 0.0, 1.0]);
+                        em_c[px_off] = 0;
+                        em_c[px_off + 1] = 0;
+                        em_c[px_off + 2] = 0;
+                        em_c[px_off + 3] = 255;
                     }
 
-                    // 4-tap 3D + inverse-Jacobian UV finite-difference normal (OpenGL Y+ glTF convention)
-                    let t_step = mul_f3(t_ortho, tex_step_m);
-                    let b_step = mul_f3(b_vec, tex_step_m);
-                    let duv_t = uv_delta_for_world_step(t_step);
-                    let duv_b = uv_delta_for_world_step(b_step);
+                    if const_height {
+                        nrm_c[px_off] = 128;
+                        nrm_c[px_off + 1] = 128;
+                        nrm_c[px_off + 2] = 255;
+                        nrm_c[px_off + 3] = 255;
+                    } else {
+                        let t_step = mul_f3(t_ortho, tex_step_m);
+                        let b_step = mul_f3(b_vec, tex_step_m);
+                        let duv_t = uv_delta_for_world_step(ts, t_step);
+                        let duv_b = uv_delta_for_world_step(ts, b_step);
 
-                    let tp = add_f3(pos, t_step);
-                    sample.position_obj = tp;
-                    sample.position_world = tp;
-                    sample.uv = [u + duv_t[0], v + duv_t[1]];
-                    let h_tp = compiled.evaluate_height_into(&sample, &mut regs_h);
+                        let tp = add_f3(pos, t_step);
+                        sample.position_obj = tp;
+                        sample.position_world = tp;
+                        sample.uv = [hit.u + duv_t[0], hit.v + duv_t[1]];
+                        let h_tp = compiled.evaluate_height_into(&sample, &mut regs_h);
 
-                    let tm = sub_f3(pos, t_step);
-                    sample.position_obj = tm;
-                    sample.position_world = tm;
-                    sample.uv = [u - duv_t[0], v - duv_t[1]];
-                    let h_tm = compiled.evaluate_height_into(&sample, &mut regs_h);
+                        let tm = sub_f3(pos, t_step);
+                        sample.position_obj = tm;
+                        sample.position_world = tm;
+                        sample.uv = [hit.u - duv_t[0], hit.v - duv_t[1]];
+                        let h_tm = compiled.evaluate_height_into(&sample, &mut regs_h);
 
-                    let bp = add_f3(pos, b_step);
-                    sample.position_obj = bp;
-                    sample.position_world = bp;
-                    sample.uv = [u + duv_b[0], v + duv_b[1]];
-                    let h_bp = compiled.evaluate_height_into(&sample, &mut regs_h);
+                        let bp = add_f3(pos, b_step);
+                        sample.position_obj = bp;
+                        sample.position_world = bp;
+                        sample.uv = [hit.u + duv_b[0], hit.v + duv_b[1]];
+                        let h_bp = compiled.evaluate_height_into(&sample, &mut regs_h);
 
-                    let bm = sub_f3(pos, b_step);
-                    sample.position_obj = bm;
-                    sample.position_world = bm;
-                    sample.uv = [u - duv_b[0], v - duv_b[1]];
-                    let h_bm = compiled.evaluate_height_into(&sample, &mut regs_h);
+                        let bm = sub_f3(pos, b_step);
+                        sample.position_obj = bm;
+                        sample.position_world = bm;
+                        sample.uv = [hit.u - duv_b[0], hit.v - duv_b[1]];
+                        let h_bm = compiled.evaluate_height_into(&sample, &mut regs_h);
 
-                    let dh_dt = ((h_tp - h_tm) / (2.0 * tex_step_m)) * params.normal_strength;
-                    let dh_db = ((h_bp - h_bm) / (2.0 * tex_step_m)) * params.normal_strength;
-                    let n_ts = normalize_f3([-dh_dt, -dh_db, 1.0]);
-                    normal.set(
-                        px_u,
-                        py_u,
-                        [
-                            n_ts[0] * 0.5 + 0.5,
-                            n_ts[1] * 0.5 + 0.5,
-                            n_ts[2] * 0.5 + 0.5,
-                            1.0,
-                        ],
-                    );
+                        let dh_dt = ((h_tp - h_tm) / (2.0 * tex_step_m)) * params.normal_strength;
+                        let dh_db = ((h_bp - h_bm) / (2.0 * tex_step_m)) * params.normal_strength;
+                        let n_ts = normalize_f3([-dh_dt, -dh_db, 1.0]);
+                        nrm_c[px_off] = clamp_u8(n_ts[0] * 0.5 + 0.5);
+                        nrm_c[px_off + 1] = clamp_u8(n_ts[1] * 0.5 + 0.5);
+                        nrm_c[px_off + 2] = clamp_u8(n_ts[2] * 0.5 + 0.5);
+                        nrm_c[px_off + 3] = 255;
+                    }
                 }
-            }
+
+                if local_emissive {
+                    has_em_ref.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            });
         }
-    }
+    });
+
+    let has_emissive = has_emissive_atomic.load(std::sync::atomic::Ordering::Relaxed);
 
     let mip_levels = (res as f32).log2().floor() as u32;
     let pad = params
@@ -508,7 +607,6 @@ pub fn bake_material(
     }
 
     // Re-normalize every normal map texel (including dilated gutter & default pixels) and seal alphas
-    let _ = final_alpha;
     for (i, &a) in opacity_map.pixels.iter().enumerate() {
         albedo.pixels[i * 4 + 3] = a;
         let n_i = i * 4;

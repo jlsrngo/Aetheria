@@ -72,6 +72,9 @@ opt-level = 2
 [profile.test.package.motion]
 opt-level = 2
 
+[profile.test.package.material]
+opt-level = 2
+
 [profile.test.package.scene-core]
 opt-level = 1
 

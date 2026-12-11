@@ -1312,4 +1312,12 @@ impl CompiledGraph {
         }
         self.out_height.eval(regs).as_scalar()
     }
+
+    /// Returns `true` when `outputs.height` depends only on constant ops, so tangent-plane
+    /// height derivatives are identically zero across the mesh.
+    pub fn has_constant_height(&self) -> bool {
+        self.height_op_indices
+            .iter()
+            .all(|&i| matches!(self.ops[i], CompiledOp::Const(_)))
+    }
 }
