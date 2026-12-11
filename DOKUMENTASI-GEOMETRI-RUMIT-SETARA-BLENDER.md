@@ -53,6 +53,7 @@ Bagian ini adalah jalur eksekusi yang disahkan untuk menutup gap di Â§1â€�
 | K15 | **Array fit-to-curve arc-length** — `MOD_array.cc`: parameterisasi panjang busur kurva untuk fit-to-curve-length, object offset | Parameterisasi panjang busur + penempatan instans | Constant offset & radial saja | `core/geometry/src/core/model/ops/mirror_array.rs` |
 | K16 | **Bevel vertex-only (vmesh)** — `bmesh_bevel.cc` jalur `vmesh_method`: bevel vertex via irisan bidang-bidang face tetangga (mode Fan/Intersect) | Matematika irisan bidang per vertex + aturan batas | Tidak ada jalur vmesh (hanya edge/face bevel jalur prism + sector-fan umum) | `core/geometry/src/core/model/ops/bevel/` |
 | K17 | **Modeling placement kernels** — slide edges/faces di sepanjang loop/face (`bmesh` edgeloop/inline tools), loop-cut placement, subdivide fractal placement (seeded), proportional-editing falloff berbasis jarak graf (hanya bila transform interaktif dikejar) | Matematika penempatan sepanjang loop/edge + kurva falloff jarak-graf | `space_edge_loops_evenly` ada (tetangga dekat); slide/loop-cut/fractal/proportional belum ada sebagai kernel | `core/geometry/src/core/model/ops/` |
+| K18 | **Knife cut** â€” `editors/mesh/editmesh_knife.cc`: potong mesh mengikuti polyline pisau (interseksi segmen pisau dengan edges/faces, lalu split sepanjang hasil interseksi) | Matematika interseksi segmen-bidang + aturan split hasil potong (detail diekstrak dari file yang sama saat implementasi) | **Tidak ada** â€” tidak ada operasi knife di `core/geometry/src/core/model/ops/` | `core/geometry/src/core/model/ops/` |
 ### Yang sengaja TIDAK diambil (substrat tetap milik Aetheria)
 
 - Struktur BMesh: half-edge + radial navigation (`l->radial_next`), `BM_elem_index_*`, flag `BMO_*`, CustomData layer offsets.
@@ -194,3 +195,83 @@ Setiap K-item hanya boleh diklaim "setara" bila lulus oracle test-nya: satu mesh
 ## 12. Cara verifikasi berlaku untuk semua item
 
 Per item: (1) test geometri dengan metrik (`WT=true, NM=0`, volume/area analitis, simetri), (2) bandingkan dengan referensi perilaku Blender pada commit yang sama (`065ab41f`) untuk kasus uji yang sama — hasil akhir dibandingkan, bukan kode, (3) `cargo check -p <crate> --tests` + `cargo test -p <crate>`, (4) commit per item (`feat(geometry): ... (parity G)`), (5) full gate `cargo check --workspace --tests` lalu `npm run test:fast` 1× di akhir rangkaian — sesuai `AGENTS.md` §2.
+
+---
+
+# Bagian II â€” Audit Sekali Jalan: Section 2â€“8 (pin Blender yang sama `065ab41f`)
+
+Bagian I (Â§0â€“Â§12) mengaudit Section 1 secara mendalam. Bagian II ini adalah sensus untuk section tersisa dari daftar kemampuan produksi animasi (Grease Pencil, Rigging, Animation editors, Shading/UV, Physics, Rendering, Compositing/VSE) dengan kedalaman **inventarisasi terverifikasi + spot-read algoritma kunci per section** â€” bukan pembacaan baris-per-baris seluruh file (katalog Blender untuk section-section ini berjumlah ratusan file; kedalaman per file dinyatakan jujur per klaim di bawah). Prinsip yang sama berlaku: kernel diambil sebagai spesifikasi rumus, substrat tetap milik Aetheria, bukti penyetaraan = oracle test.
+
+## II.1 Grease Pencil (Section 2) â€” backend setara besar, editor interaktif terbatas
+
+- **Blender:** `editors/grease_pencil/` (GPv3: drawing, layers/frames, sculpt/paint tools, modifiers), `blenkernel` GP geometry, `editors/gpencil_legacy/` (beku). Inti datanya adalah stroke curves berekstensi atribut per-point (position, radius, opacity, color) per layer/frame.
+- **Aetheria:** datablock GP di `core/scene-core/src/grease_pencil/`, operasi GP di `core/geometry/src/grease_pencil/`, GP geo-nodes teruji (`nodes/tests/grease_sdf.rs`).
+- **Kernel yang masih perlu diselaraskan:**
+  - Simplifikasi stroke (thinning berbasis jarak deviasi) dan smoothing kurva per-stroke.
+  - Interpolasi antar-frame (inbetweening titik stroke) sebagai kernel tweening deklaratif.
+  - Modifier GP berbasis warna/ketebalan (tint/dash/noise pada stroke) sebagai operasi atas atribut stroke.
+  - Editor menggambar 2D interaktif penuh `[C]` â€” di luar target headless; yang dikejar hanya perilaku backend di atas.
+
+## II.2 Rigging & Skinning (Section 3) â€” inti setara, dua kernel tersisa
+
+- **Blender:** `animrig/intern/` (action, fcurve, keyframing, evaluation, pose, visualkey, bone_collections), `blenkernel` armature/constraint, `ikplugin/intern` (iTaSC + iksolver).
+- **Aetheria:** `RigConstraint` sudah mencakup IkChain+pole, AimAt, CopyRot, **CopyTransforms, LimitRotation/LimitLocation**, ChildOf/space-switch (terverifikasi di `core/drivers/constraints.rs`), FABRIK/SDLS/2-bone di `solve/`, twist baking, shapekeys ARKit/viseme, whole-body IK (`solve/whole_body_ik.rs`).
+- **Kernel yang masih perlu diselaraskan:**
+  - Konvergensi iTaSC (Jacobian pseudo-inverse dengan posture task + joint-limit weighting sebagai kernel iterasi) vs solver whole-body Aetheria â€” selaraskan skema iterasi/bobot bila fidelitas pose kompleks dibutuhkan.
+  - Mode inherit rotation/scale per-tulang dalam komposisi matriks pose (urutan evaluasi channel Blender di `animrig/evaluation.cc`).
+  - Bone collections sebagai model data organisasi (tanpa matematika; nilai untuk workflow, bukan perilaku).
+
+## II.3 Animation & Motion Editor (Section 4) â€” backend setara, editor ada dalam bentuk ringkas
+
+- **Blender:** `animrig/intern/fcurve.cc` (evaluasi keyframe + auto-clamped handles), `fcurve_driver.cc` (driver), `keyframing*.cc`, `nla.cc`; editor di `editors/animation/`, `space_graph/`, `space_action/`, `space_nla/`.
+- **Aetheria:** `core/motion/src/core/timeline/` lengkap (interpolation + F-Curve modifiers, driver_eval, coordinator NLA, mocap_import, tracking_solve, camera_solve); Studio `MotionEditorSuite` punya mode graph/dope/nla/drivers yang hidup.
+- **Kernel yang masih perlu diselaraskan:**
+  - Auto-clamped handle Bezier (panjang handle dari tetangga dengan clamp ala `fcurve.cc`) bila kurva Aetheria belum memakai aturan yang sama.
+  - Rumus per-tipe F-Curve modifier (Generator/Envelope/Cycles/Noise/Limits/Stepped/Smooth per `DNA_anim_enums.h`) dan urutan evaluasinya terhadap extrapolasi.
+  - Blend-mode NLA (Replace/Add/Subtract/Multiply + influence + extrapolasi strip) sebagai rumus pencampuran nilai.
+  - Aturan auto-keyframing (`keyframing_auto.cc`: channel mana ter-key saat transform) â€” spesifikasi perilaku, bukan kernel berat.
+  - Kedalaman editor interaktif (seleksi keyframe, drag handle semantics) `[C]` â€” terbatas by design.
+
+## II.4 Shading, Texturing & UV (Section 5) â€” backend setara, katalog node adalah ekor panjangnya
+
+- **Blender:** `nodes/shader/nodes/` (~seratus file node), `render/intern/bake.cc` + multires bake, `editors/uvedit/`, paint image 3D di sculpt_paint.
+- **Aetheria:** MaterialGraph IR + procedural (termasuk Worley/triplanar/multifractal), bake semua channel + mesh maps, paint canvas, LSCM unwrap + pack.
+- **Kernel yang masih perlu diselaraskan:**
+  - Katalog node shader per node (rumus node per file; sensus per node saat implementasi â€” yang sudah sekeluarga: noise families, fresnel, math nodes).
+  - Margin/dilation bake (grow margin Blender vs `DilationMap` Aetheria â€” selaraskan semantik radius dan mode).
+  - Tangent-space normal dari bake: konvensi glTF Y+ sudah dipakai kedua sisi; yang tersisa adalah kesetaraan basis pantul pada seam UV (dibuktikan oracle bake_gates yang sudah ada).
+  - Shader Editor GUI `[C]` â€” minimal by design; kontraknya adalah IR DAG, bukan graf visual.
+
+## II.5 Physics & Simulation (Section 6) â€” solver beda kelas yang disengaja, fluid penuh belum ada
+
+- **Blender:** `simulation/intern/` (implicit mass-spring legacy `SIM_mass_spring.cc` + `hair_volume.cc` dengan Eigen/constrained-CG), cloth/softbody/particle_system/dynamicpaint di blenkernel, rigidbody (Bullet), `intern/mantaflow` (fluida).
+- **Aetheria:** XPBD cloth + self-collision, strands + particle hair, Jolt rigid/ragdoll/character, partikel terintegrasi render, `volume_sim` + VDB.
+- **Kernel yang masih perlu diselaraskan:**
+  - Hair volume self-collision berbasis grid (`hair_volume.cc`) â€” kernel repulsion antar-strand bila fidelitas rambut tebal dibutuhkan; Aetheria saat ini bertumpu pada strand XPBD.
+  - Dynamic paint (transfer berat permukaan via kuas proksimitas) â€” belum ada.
+  - Mantaflow: solver grid fluida penuh (advection semi-Lagrangian + pressure projection) â€” **belum ada dan bukan kernel kecil**; keputusan produk terpisah (sudah dicatat opsional sejak roadmap awal).
+  - Catatan kelas: XPBD (position-based) vs implicit Euler Blender (mass-spring) menghasilkan perilaku numerik berbeda pada simulasi kaku â€” keduanya benar secara fungsional untuk targetnya; penyetaraan yang dikejar adalah perilaku (rest-shape, bent resistance), bukan kesamaan langkah solver.
+
+## II.6 Rendering (Section 7) â€” kedua engine ada dengan padanan peran
+
+- **Blender:** `intern/cycles/kernel` (path tracing, light tree, SSS random-walk, hair, OIDN denoiser), `draw/engines/eevee` (raytraced shadows/reflections, volumetrics, light probes, motion blur), `render/intern` (pipeline, bake).
+- **Aetheria:** `core/render-gpu` (toon G-buffer, multi-light point/spot, CSM/PCSS, SSAO, DoF, bloom, AgX, volumetric & light-probe modules), `core/render-cpu` (path_cycles OpenPBR/SSS/hair/transmisi/MIS/light-tree, caustics, volume/VDB).
+- **Kernel yang masih perlu diselaraskan:**
+  - Denoiser: Ã -trous edge-stopping Aetheria vs OIDN (learned kernel) â€” penyetaraan 1:1 tidak mungkin dan tidak dikejar; targetnya anggaran kualitas visual, dinyatakan jujur sebagai gap fidelitas.
+  - EEVEE raytrace/shadow tracing steps & reflection math vs pass SSGI/SSR Aetheria â€” selaraskan langkah tracing dan sampling pada pass yang setara.
+  - Integrasi volumetrik GPU (raymarch froxel density) vs jalur volume CPU/VDB Aetheria â€” selaraskan intergrasi langkah pada jalur GPU bila dipakai.
+  - Motion blur & depth-of-field sample weighting â€” samakan semantik waktu buka rana bila diaktifkan di jalur produksi.
+
+## II.7 Compositing & Video Editing (Section 8) â€” backend ada, katalog node adalah ekor panjangnya
+
+- **Blender:** `compositor/nodes/` (~seratus node), `sequencer/intern/` (`render.cc` 84 KB, `strip_retiming.cc`, efek & modifier strip, proxy/prefetch/cache).
+- **Aetheria:** `CompositorGraph`/`CompNode` di scene-core, sequencer strips, AOV channels, mux FFmpeg; render per-frame + encode PNG/EXR tersedia (image sequence bisa dihasilkan, jalur utama tetap direct-to-video).
+- **Kernel yang masih perlu diselaraskan:**
+  - Katalog node compositor per node (glare, lens distortion, defocus, color balance, mask â€” rumus per node umumnya sederhana; sensus per node saat implementasi).
+  - Strip retiming: kurva remap waktu strip (evaluasi waktu berskala) dari `strip_retiming.cc`.
+  - Effects strip & strip modifiers:formula pencampuran antar-strip per tipe efek (cross dissolve family).
+  - Proxy/prefetch/cache sequencer adalah infra performa, bukan kernel â€” tidak dikejar (render headless langsung).
+
+## II.8 Kesimpulan Bagian II
+
+Dengan Bagian I, peta kebutuhan setara-Blender kini lengkap dalam dua lapis: **Â§1Aâ€“Â§9** untuk geometri rumit (Section 1), dan **Â§II.1â€“Â§II.7** untuk tujuh section sisanya. Pola yang berulang di semua section sama: **katalog fungsinya sudah ada dan terbukti jalan; yang tersisa adalah (a) fidelitas kernel per algoritma, (b) ekor panjang katalog (node/shader/compositor/operator), (c) dua keputusan kelas-sistem (boolean eksak, fluida mantaflow), dan (d) permukaan interaktif yang memang sengaja tidak dikejar** oleh desain headless/LLM-driven. Tidak ada section yang tertinggal di nol â€” dan tidak ada section yang sudah 1:1 setara dengan Blender desktop.
