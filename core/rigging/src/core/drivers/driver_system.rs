@@ -29,6 +29,22 @@ pub enum DrvChannel {
 }
 
 impl DrvChannel {
+    /// Parses lang-style channel names (`rot_x`, `pos_y`, `scale_z`, …).
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "rot_x" | "rx" => Some(DrvChannel::RotX),
+            "rot_y" | "ry" => Some(DrvChannel::RotY),
+            "rot_z" | "rz" => Some(DrvChannel::RotZ),
+            "pos_x" | "px" | "loc_x" => Some(DrvChannel::PosX),
+            "pos_y" | "py" | "loc_y" => Some(DrvChannel::PosY),
+            "pos_z" | "pz" | "loc_z" => Some(DrvChannel::PosZ),
+            "scale_x" | "sx" => Some(DrvChannel::ScaleX),
+            "scale_y" | "sy" => Some(DrvChannel::ScaleY),
+            "scale_z" | "sz" => Some(DrvChannel::ScaleZ),
+            _ => None,
+        }
+    }
+
     fn axis(self) -> usize {
         match self {
             DrvChannel::RotX | DrvChannel::PosX | DrvChannel::ScaleX => 0,

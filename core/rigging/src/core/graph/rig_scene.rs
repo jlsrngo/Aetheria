@@ -28,6 +28,65 @@ pub struct RigSystem {
     pub rbf_systems: Vec<crate::core::drivers::driver_system::RbfSystem>,
 }
 
+/// Whether a constraint kind is evaluated by the sequential stack pass
+/// (everything except the legacy phased kinds).
+fn is_stack_evaluated_kind(c: &crate::core::drivers::constraints::RigConstraint) -> bool {
+    use crate::core::drivers::constraints::RigConstraint as C;
+    matches!(
+        c,
+        C::CopyLocation { .. }
+            | C::CopyScale { .. }
+            | C::CopyRotation { .. }
+            | C::DampedTrack { .. }
+            | C::LockedTrack { .. }
+            | C::TrackTo { .. }
+            | C::LimitScale { .. }
+            | C::LimitDistance { .. }
+            | C::Floor { .. }
+            | C::StretchTo { .. }
+            | C::MaintainVolume { .. }
+            | C::FollowPath { .. }
+            | C::ClampTo { .. }
+            | C::Shrinkwrap { .. }
+            | C::Pivot { .. }
+            | C::Action { .. }
+            | C::Armature { .. }
+            | C::SplineIk { .. }
+    )
+}
+
+fn constraint_kind_name(c: &crate::core::drivers::constraints::RigConstraint) -> String {
+    use crate::core::drivers::constraints::RigConstraint as C;
+    match c {
+        C::IkChain { name, .. }
+        | C::AimAt { name, .. }
+        | C::CopyRot { name, .. }
+        | C::CopyTransforms { name, .. }
+        | C::LimitRotation { name, .. }
+        | C::LimitLocation { name, .. }
+        | C::ChildOf { name, .. }
+        | C::CopyLocation { name, .. }
+        | C::CopyScale { name, .. }
+        | C::CopyRotation { name, .. }
+        | C::DampedTrack { name, .. }
+        | C::LockedTrack { name, .. }
+        | C::TrackTo { name, .. }
+        | C::LimitScale { name, .. }
+        | C::LimitDistance { name, .. }
+        | C::Floor { name, .. }
+        | C::StretchTo { name, .. }
+        | C::MaintainVolume { name, .. }
+        | C::FollowPath { name, .. }
+        | C::ClampTo { name, .. }
+        | C::Shrinkwrap { name, .. }
+        | C::Pivot { name, .. }
+        | C::Action { name, .. }
+        | C::Armature { name, .. }
+        | C::SplineIk { name, .. } => name.clone(),
+        C::Driver { .. } => "driver".to_string(),
+    }
+}
+
 impl RigSystem {
     pub fn new() -> Self {
         Self::default()
@@ -65,6 +124,29 @@ impl RigSystem {
         let mut eval_skel = self.skeleton.clone();
         let _ = eval_skel.topo_order()?;
         evaluate_rig_constraints(&mut eval_skel, &self.controls, &self.constraints)?;
+        // Stack-evaluated constraint kinds (K-RIG4+) apply after the legacy
+        // phased pass, in stack order (kernel parity K-RIG24 wiring).
+        {
+            let new_entries: Vec<crate::core::drivers::constraints_stack::RigConstraintEntry> =
+                self.constraints
+                    .iter()
+                    .filter(|c| is_stack_evaluated_kind(c))
+                    .cloned()
+                    .map(|k| {
+                        crate::core::drivers::constraints_stack::RigConstraintEntry::new(
+                            constraint_kind_name(&k),
+                            k,
+                        )
+                    })
+                    .collect();
+            if !new_entries.is_empty() {
+                crate::core::drivers::constraints_stack::evaluate_rig_constraint_entries(
+                    &mut eval_skel,
+                    &self.controls,
+                    &new_entries,
+                )?;
+            }
+        }
         // Driver system (bone-channel targets affect the returned poses;
         // shape-key targets are evaluated on a bank clone for the preview).
         if !self.drivers.is_empty() || !self.rbf_systems.is_empty() {

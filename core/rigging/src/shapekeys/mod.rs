@@ -250,6 +250,26 @@ pub fn shape_key_vertex_normals(positions: &[[f32; 3]], faces: &[[usize; 3]]) ->
     normals
 }
 
+/// Maps an ARKit blendshape name to its VRM expression preset name when a
+/// confident equivalent exists (kernel parity K-RIG24; other ARKit shapes
+/// have no VRM preset and return `None`).
+pub fn vrm_expression_for_arkit(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "jawOpen" => "aa",
+        "eyeBlinkLeft" => "blinkLeft",
+        "eyeBlinkRight" => "blinkRight",
+        "mouthSmileLeft" | "mouthSmileRight" => "happy",
+        "mouthFrownLeft" | "mouthFrownRight" => "sad",
+        "browInnerUp" => "surprised",
+        "browDownLeft" | "browDownRight" | "noseSneerLeft" | "noseSneerRight" => "angry",
+        "eyeLookUpLeft" | "eyeLookUpRight" => "lookUp",
+        "eyeLookDownLeft" | "eyeLookDownRight" => "lookDown",
+        "eyeLookInLeft" | "eyeLookInRight" => "lookLeft",
+        "eyeLookOutLeft" | "eyeLookOutRight" => "lookRight",
+        _ => return None,
+    })
+}
+
 /// Automatic pose-driven corrective rule linking a joint's angular deflection to a shape key weight.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

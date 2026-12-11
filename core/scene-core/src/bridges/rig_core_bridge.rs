@@ -304,6 +304,43 @@ pub fn export_arbitrary_rig_glb_with_materials_and_animation(
     let mut buffer_views: Vec<Value> = Vec::new();
     let mut accessors: Vec<Value> = Vec::new();
 
+    // Global morph target names (union across bound parts' banks, in
+    // first-appearance order; per-part banks are name-sorted BTreeMaps).
+    let mut global_target_names: Vec<String> = Vec::new();
+    for part_name in rig.bindings.keys() {
+        if let Some(bank) = rig.shape_keys.get(part_name) {
+            for tname in bank.targets.keys() {
+                if !global_target_names.contains(tname) {
+                    global_target_names.push(tname.clone());
+                }
+            }
+        }
+    }
+    // Mesh-level morph weights: first part bank containing each target
+    // wins (muted targets export weight 0).
+    let morph_weights: Vec<f32> = global_target_names
+        .iter()
+        .map(|tname| {
+            for part_name in rig.bindings.keys() {
+                if let Some(bank) = rig.shape_keys.get(part_name) {
+                    if let Some(t) = bank.targets.get(tname) {
+                        return if t.mute { 0.0 } else { t.clamped_weight() };
+                    }
+                }
+            }
+            0.0
+        })
+        .collect();
+    let vrm_presets: BTreeMap<String, Vec<usize>> = {
+        let mut map: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (i, tname) in global_target_names.iter().enumerate() {
+            if let Some(preset) = rigging::shapekeys::vrm_expression_for_arkit(tname) {
+                map.entry(preset.to_string()).or_default().push(i);
+            }
+        }
+        map
+    };
+
     // Build primitives and glTF materials for every bound mesh part (converting Forma Z-up -> glTF Y-up).
     let mut primitives: Vec<Value> = Vec::new();
     let mut gltf_materials: Vec<Value> = Vec::new();
@@ -513,6 +550,107 @@ pub fn export_arbitrary_rig_glb_with_materials_and_animation(
             "type": "VEC4"
         }));
 
+        // Morph targets (kernel parity K-RIG24): POSITION + NORMAL deltas
+        // per global target name (union across parts, zero-filled where a
+        // part lacks the target), in corner-vertex order.
+        let morph_bank = rig.shape_keys.get(part_name);
+        let mut prim_targets: Vec<Value> = Vec::new();
+        if !global_target_names.is_empty() {
+            // Source-vertex triangles for morphed-normal computation.
+            let mut src_tris: Vec<[usize; 3]> = Vec::new();
+            for (fi, face) in poly.faces.iter().enumerate() {
+                for &[c0, c1, c2] in &face_tris[fi] {
+                    src_tris.push([face.verts[c0], face.verts[c1], face.verts[c2]]);
+                }
+            }
+            let base_normals_yup = rigging::shapekeys::shape_key_vertex_normals(
+                &pos_yup,
+                &src_tris,
+            );
+            for tname in &global_target_names {
+                let morph = morph_bank.and_then(|bank| {
+                    bank.targets
+                        .get(tname)
+                        .map(|t| (bank.gltf_morph_targets(pos_yup.len()), t))
+                });
+                let (mut tpos_bytes, mut tnrm_bytes) = (Vec::with_capacity(nv * 12), Vec::with_capacity(nv * 12));
+                let mut tmin = [f32::INFINITY; 3];
+                let mut tmax = [f32::NEG_INFINITY; 3];
+                let morphed_normals: Vec<[f32; 3]> = match &morph {
+                    Some((targets, _)) => {
+                        let target = targets.iter().find(|t| &t.name == tname).unwrap();
+                        let morphed_pos: Vec<[f32; 3]> = pos_yup
+                            .iter()
+                            .zip(&target.positions)
+                            .map(|(p, d)| {
+                                let dy = z_up_to_y_up(geometry::core::math::Vec3::new(
+                                    d[0] as f64,
+                                    d[1] as f64,
+                                    d[2] as f64,
+                                ));
+                                [p[0] + dy[0] as f32, p[1] + dy[1] as f32, p[2] + dy[2] as f32]
+                            })
+                            .collect();
+                        rigging::shapekeys::shape_key_vertex_normals(&morphed_pos, &src_tris)
+                    }
+                    None => Vec::new(),
+                };
+                for ci in 0..nv {
+                    let vi = corner_src_verts[ci];
+                    let delta_yup: [f32; 3] = match &morph {
+                        Some((targets, _)) => {
+                            let target = targets.iter().find(|t| &t.name == tname).unwrap();
+                            let d = target.positions.get(vi).copied().unwrap_or([0.0; 3]);
+                            let dy = z_up_to_y_up(geometry::core::math::Vec3::new(
+                                d[0] as f64,
+                                d[1] as f64,
+                                d[2] as f64,
+                            ));
+                            [dy[0] as f32, dy[1] as f32, dy[2] as f32]
+                        }
+                        None => [0.0; 3],
+                    };
+                    for k in 0..3 {
+                        tmin[k] = tmin[k].min(delta_yup[k]);
+                        tmax[k] = tmax[k].max(delta_yup[k]);
+                        tpos_bytes.extend_from_slice(&delta_yup[k].to_le_bytes());
+                    }
+                    let nd: [f32; 3] = if morphed_normals.is_empty() {
+                        [0.0; 3]
+                    } else {
+                        let mn = morphed_normals[vi];
+                        let bn = base_normals_yup
+                            .get(vi)
+                            .copied()
+                            .unwrap_or([0.0, 1.0, 0.0]);
+                        [mn[0] - bn[0], mn[1] - bn[1], mn[2] - bn[2]]
+                    };
+                    for k in 0..3 {
+                        tnrm_bytes.extend_from_slice(&nd[k].to_le_bytes());
+                    }
+                }
+                let bv_tpos = push_glb_view(&mut bin, &mut buffer_views, &tpos_bytes, Some(34962));
+                let acc_tpos = accessors.len();
+                accessors.push(json!({
+                    "bufferView": bv_tpos,
+                    "componentType": 5126,
+                    "count": nv,
+                    "type": "VEC3",
+                    "min": if tmin.iter().all(|v| v.is_finite()) { tmin } else { [0.0, 0.0, 0.0] },
+                    "max": if tmax.iter().all(|v| v.is_finite()) { tmax } else { [0.0, 0.0, 0.0] }
+                }));
+                let bv_tnrm = push_glb_view(&mut bin, &mut buffer_views, &tnrm_bytes, Some(34962));
+                let acc_tnrm = accessors.len();
+                accessors.push(json!({
+                    "bufferView": bv_tnrm,
+                    "componentType": 5126,
+                    "count": nv,
+                    "type": "VEC3"
+                }));
+                prim_targets.push(json!({ "POSITION": acc_tpos, "NORMAL": acc_tnrm }));
+            }
+        }
+
         let bv_idx = push_glb_view(&mut bin, &mut buffer_views, &idx_bytes, Some(34963));
         let acc_idx = accessors.len();
         accessors.push(json!({
@@ -626,7 +764,7 @@ pub fn export_arbitrary_rig_glb_with_materials_and_animation(
             }));
         }
 
-        primitives.push(json!({
+        let mut prim_json = json!({
             "attributes": {
                 "POSITION": acc_pos,
                 "NORMAL": acc_nrm,
@@ -638,7 +776,11 @@ pub fn export_arbitrary_rig_glb_with_materials_and_animation(
             "indices": acc_idx,
             "material": mat_idx,
             "mode": 4
-        }));
+        });
+        if !prim_targets.is_empty() {
+            prim_json["targets"] = json!(prim_targets);
+        }
+        primitives.push(prim_json);
     }
 
     if primitives.is_empty() {
@@ -856,7 +998,15 @@ pub fn export_arbitrary_rig_glb_with_materials_and_animation(
         "scenes": [{ "nodes": scene_nodes }],
         "nodes": nodes,
         "materials": gltf_materials,
-        "meshes": [{ "name": "arbitrary_rig_mesh", "primitives": primitives }],
+        "meshes": [{
+            "name": "arbitrary_rig_mesh",
+            "primitives": primitives,
+            "weights": morph_weights,
+            "extras": {
+                "targetNames": global_target_names,
+                "vrmExpressionPresets": vrm_presets,
+            }
+        }],
         "skins": [{
             "name": "arbitrary_rig_skin",
             "inverseBindMatrices": acc_ibm,
@@ -1202,5 +1352,73 @@ mod tests {
             let sum = w[0] + w[1] + w[2] + w[3];
             assert!((sum - 1.0).abs() < 1e-3, "non-unit weight sum: {sum}");
         }
+    }
+
+    #[test]
+    fn glb_export_includes_morph_targets_and_vrm_presets() {
+        use rigging::shapekeys::{ShapeKeyBank, ShapeKeyDelta};
+        let mut rig = rigging::RigSystem::new();
+        rig.skeleton
+            .add_bone(rigging::RigBone::new(
+                "root",
+                None,
+                Vec3::ZERO,
+                Vec3::new(0.0, 0.0, 1.0),
+            ))
+            .unwrap();
+        let mut mesh = PolyMesh::new();
+        for p in [(0.0f64, 0.0f64, 0.0f64), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)] {
+            mesh.add_vert(geometry::core::math::Vec3::new(p.0, p.1, p.2));
+        }
+        mesh.faces.push(geometry::core::model::mesh::Face::new(
+            vec![0usize, 1, 2].into_iter().collect::<Vec<usize>>(),
+            0,
+            1,
+        ));
+        let binding = rigging::SkinBinding {
+            part_name: "p".into(),
+            bone_names: vec!["root".into()],
+            vertex_weights: vec![
+                rigging::VertexWeights { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0] };
+                3
+            ],
+        };
+        rig.bindings.insert("p".into(), binding);
+        let mut bank = ShapeKeyBank::new();
+        bank.insert_target(
+            "jawOpen",
+            vec![ShapeKeyDelta {
+                vertex_index: 0,
+                offset: [0.0, 0.0, 0.5],
+            }],
+        );
+        bank.set_weight("jawOpen", 0.5);
+        rig.shape_keys.insert("p".into(), bank);
+
+        let mut meshes = BTreeMap::new();
+        meshes.insert("p".to_string(), mesh);
+        let glb = export_arbitrary_rig_glb_bytes(&meshes, &rig).unwrap();
+        // Parse the JSON chunk.
+        let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let json: serde_json::Value =
+            serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+        let prim = &json["meshes"][0]["primitives"][0];
+        let targets = prim["targets"].as_array().expect("primitive targets present");
+        assert_eq!(targets.len(), 1);
+        assert!(targets[0].get("POSITION").is_some(), "morph POSITION accessor");
+        assert!(targets[0].get("NORMAL").is_some(), "morph NORMAL accessor");
+        assert_eq!(json["meshes"][0]["weights"], serde_json::json!([0.5]));
+        assert_eq!(
+            json["meshes"][0]["extras"]["targetNames"],
+            serde_json::json!(["jawOpen"])
+        );
+        assert_eq!(
+            json["meshes"][0]["extras"]["vrmExpressionPresets"]["aa"],
+            serde_json::json!([0])
+        );
+        // Morph POSITION min/max present (required by glTF spec).
+        let acc_idx = targets[0]["POSITION"].as_u64().unwrap() as usize;
+        let acc = &json["accessors"][acc_idx];
+        assert!(acc.get("min").is_some() && acc.get("max").is_some(), "morph acc bounds: {acc}");
     }
 }

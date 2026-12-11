@@ -7,8 +7,9 @@
 use geometry::core::PolyMesh;
 use glam::{Quat, Vec3};
 use crate::core::{
-    bind_forma_mesh_auto, bind_forma_mesh_geodesic_voxel, bind_forma_mesh_rigid, DriverChannel,
-    JointLimits, RigBone, RigConstraint, RigSystem,
+    bind_forma_mesh_auto, bind_forma_mesh_bbw, bind_forma_mesh_bone_heat,
+    bind_forma_mesh_geodesic_voxel, bind_forma_mesh_rigid, DriverChannel, JointLimits, RigBone,
+    RigConstraint, RigSystem,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -644,6 +645,484 @@ fn execute_stmt(
                 rig.bindings.insert(part.to_string(), binding);
             }
         }
+        "bind_heat" => {
+            let part = require_arg(op, args, 0, "part")?.as_str()?;
+            let allowed: Option<Vec<String>> = match get_arg(args, 1, "bones") {
+                Some(v) => {
+                    let list = v.as_list()?;
+                    let mut names = Vec::with_capacity(list.len());
+                    for item in list {
+                        let bn = item.as_str()?.to_string();
+                        if !rig.skeleton.bones.contains_key(&bn) {
+                            return Err(format!("bind_heat: bone '{bn}' not found"));
+                        }
+                        names.push(bn);
+                    }
+                    Some(names)
+                }
+                None => None,
+            };
+            if let Some(mesh_map) = meshes {
+                let mesh = mesh_map
+                    .get(part)
+                    .ok_or_else(|| format!("bind_heat: mesh part '{part}' not provided"))?;
+                let binding =
+                    bind_forma_mesh_bone_heat(part, mesh, &rig.skeleton, allowed.as_deref())?;
+                rig.bindings.insert(part.to_string(), binding);
+            }
+        }
+        "bind_bbw" => {
+            let part = require_arg(op, args, 0, "part")?.as_str()?;
+            let allowed: Option<Vec<String>> = match get_arg(args, 1, "bones") {
+                Some(v) => {
+                    let list = v.as_list()?;
+                    let mut names = Vec::with_capacity(list.len());
+                    for item in list {
+                        let bn = item.as_str()?.to_string();
+                        if !rig.skeleton.bones.contains_key(&bn) {
+                            return Err(format!("bind_bbw: bone '{bn}' not found"));
+                        }
+                        names.push(bn);
+                    }
+                    Some(names)
+                }
+                None => None,
+            };
+            let handle_radius = get_arg(args, 2, "handle_radius")
+                .map(|v| v.as_num())
+                .transpose()?
+                .unwrap_or(0.25);
+            if let Some(mesh_map) = meshes {
+                let mesh = mesh_map
+                    .get(part)
+                    .ok_or_else(|| format!("bind_bbw: mesh part '{part}' not provided"))?;
+                let params = crate::core::BbwParams {
+                    handle_radius_scale: handle_radius,
+                    ..Default::default()
+                };
+                let binding =
+                    bind_forma_mesh_bbw(part, mesh, &rig.skeleton, allowed.as_deref(), &params)?;
+                rig.bindings.insert(part.to_string(), binding);
+            }
+        }
+        "track" => {
+            use crate::core::drivers::constraints_stack::{TrackAxis, TrackUp};
+            let name = require_arg(op, args, 0, "name")?.as_str()?.to_string();
+            let bone = require_arg(op, args, 1, "bone")?.as_str()?.to_string();
+            let target_bone = require_arg(op, args, 2, "target_bone")?.as_str()?.to_string();
+            let mode = get_arg(args, 3, "mode")
+                .map(|v| v.as_opt_str())
+                .transpose()?
+                .flatten()
+                .unwrap_or_else(|| "damped".to_string());
+            let axis_str = get_arg(args, 4, "axis")
+                .map(|v| v.as_opt_str())
+                .transpose()?
+                .flatten()
+                .unwrap_or_else(|| "y".to_string());
+            let track_axis = match axis_str.trim().to_ascii_lowercase().as_str() {
+                "x" => TrackAxis::PosX,
+                "-x" => TrackAxis::NegX,
+                "y" => TrackAxis::PosY,
+                "-y" => TrackAxis::NegY,
+                "z" => TrackAxis::PosZ,
+                "-z" => TrackAxis::NegZ,
+                other => return Err(format!("track: invalid axis '{other}'")),
+            };
+            let influence = get_arg(args, 6, "influence")
+                .map(|v| v.as_num())
+                .transpose()?
+                .unwrap_or(1.0);
+            for b in [&bone, &target_bone] {
+                if !rig.skeleton.bones.contains_key(b) {
+                    return Err(format!("track: bone '{b}' not found"));
+                }
+            }
+            let kind = match mode.trim().to_ascii_lowercase().as_str() {
+                "damped" => RigConstraint::DampedTrack {
+                    name: name.clone(),
+                    bone,
+                    target_bone,
+                    track_axis,
+                    influence,
+                },
+                "locked" => {
+                    let lock_str = get_arg(args, 5, "lock_axis")
+                        .map(|v| v.as_opt_str())
+                        .transpose()?
+                        .flatten()
+                        .unwrap_or_else(|| "z".to_string());
+                    let lock_axis = match lock_str.trim().to_ascii_lowercase().as_str() {
+                        "x" => TrackAxis::PosX,
+                        "-x" => TrackAxis::NegX,
+                        "y" => TrackAxis::PosY,
+                        "-y" => TrackAxis::NegY,
+                        "z" => TrackAxis::PosZ,
+                        "-z" => TrackAxis::NegZ,
+                        other => return Err(format!("track: invalid lock_axis '{other}'")),
+                    };
+                    RigConstraint::LockedTrack {
+                        name: name.clone(),
+                        bone,
+                        target_bone,
+                        track_axis,
+                        lock_axis,
+                        influence,
+                    }
+                }
+                "trackto" => {
+                    let up_str = get_arg(args, 5, "up")
+                        .map(|v| v.as_opt_str())
+                        .transpose()?
+                        .flatten()
+                        .unwrap_or_else(|| "y".to_string());
+                    let up_axis = match up_str.trim().to_ascii_lowercase().as_str() {
+                        "x" => TrackUp::X,
+                        "z" => TrackUp::Z,
+                        _ => TrackUp::Y,
+                    };
+                    RigConstraint::TrackTo {
+                        name: name.clone(),
+                        bone,
+                        target_bone,
+                        track_axis,
+                        up_axis,
+                        use_target_z_up: false,
+                        influence,
+                    }
+                }
+                other => return Err(format!("track: unknown mode '{other}' (damped|locked|trackto)")),
+            };
+            let _ = name;
+            rig.constraints.push(kind);
+        }
+        "copy_loc" => {
+            let name = require_arg(op, args, 0, "name")?.as_str()?.to_string();
+            let bone = require_arg(op, args, 1, "bone")?.as_str()?.to_string();
+            let source = require_arg(op, args, 2, "source")?.as_str()?.to_string();
+            let influence = get_arg(args, 3, "influence")
+                .map(|v| v.as_num())
+                .transpose()?
+                .unwrap_or(1.0);
+            rig.constraints.push(RigConstraint::CopyLocation {
+                name,
+                bone,
+                source,
+                use_x: true,
+                use_y: true,
+                use_z: true,
+                invert_x: false,
+                invert_y: false,
+                invert_z: false,
+                offset: Vec3::ZERO,
+                influence,
+            });
+        }
+        "copy_scale" => {
+            let name = require_arg(op, args, 0, "name")?.as_str()?.to_string();
+            let bone = require_arg(op, args, 1, "bone")?.as_str()?.to_string();
+            let source = require_arg(op, args, 2, "source")?.as_str()?.to_string();
+            let influence = get_arg(args, 3, "influence")
+                .map(|v| v.as_num())
+                .transpose()?
+                .unwrap_or(1.0);
+            rig.constraints.push(RigConstraint::CopyScale {
+                name,
+                bone,
+                source,
+                use_x: true,
+                use_y: true,
+                use_z: true,
+                power: Vec3::ONE,
+                offset: Vec3::ZERO,
+                influence,
+            });
+        }
+        "limit_scale" => {
+            let name = require_arg(op, args, 0, "name")?.as_str()?.to_string();
+            let bone = require_arg(op, args, 1, "bone")?.as_str()?.to_string();
+            let min_scale = require_arg(op, args, 2, "min")?.as_vec3()?;
+            let max_scale = require_arg(op, args, 3, "max")?.as_vec3()?;
+            let influence = get_arg(args, 4, "influence")
+                .map(|v| v.as_num())
+                .transpose()?
+                .unwrap_or(1.0);
+            rig.constraints.push(RigConstraint::LimitScale {
+                name,
+                bone,
+                min_scale,
+                max_scale,
+                influence,
+            });
+        }
+        "floor" => {
+            use crate::core::drivers::constraints_stack::MinMaxAxis;
+            let name = require_arg(op, args, 0, "name")?.as_str()?.to_string();
+            let bone = require_arg(op, args, 1, "bone")?.as_str()?.to_string();
+            let target_bone = get_arg(args, 2, "target_bone")
+                .map(|v| v.as_opt_str())
+                .transpose()?
+                .flatten();
+            let axis_str = get_arg(args, 3, "axis")
+                .map(|v| v.as_opt_str())
+                .transpose()?
+                .flatten()
+                .unwrap_or_else(|| "z+".to_string());
+            let axis = match axis_str.trim().to_ascii_lowercase().as_str() {
+                "x+" => MinMaxAxis::PosX,
+                "x-" => MinMaxAxis::NegX,
+                "y+" => MinMaxAxis::PosY,
+                "y-" => MinMaxAxis::NegY,
+                "z-" => MinMaxAxis::NegZ,
+                _ => MinMaxAxis::PosZ,
+            };
+            let offset = get_arg(args, 4, "offset")
+                .map(|v| v.as_num())
+                .transpose()?
+                .unwrap_or(0.0);
+            let influence = get_arg(args, 5, "influence")
+                .map(|v| v.as_num())
+                .transpose()?
+                .unwrap_or(1.0);
+            rig.constraints.push(RigConstraint::Floor {
+                name,
+                bone,
+                target_bone,
+                axis,
+                offset,
+                use_rotation: false,
+                influence,
+            });
+        }
+        "stretch_to" => {
+            use crate::core::drivers::constraints_stack::StretchVolumeMode;
+            let name = require_arg(op, args, 0, "name")?.as_str()?.to_string();
+            let bone = require_arg(op, args, 1, "bone")?.as_str()?.to_string();
+            let target_bone = require_arg(op, args, 2, "target_bone")?.as_str()?.to_string();
+            let rest_length = get_arg(args, 3, "rest_length")
+                .map(|v| v.as_num())
+                .transpose()?
+                .unwrap_or_else(|| {
+                    rig.skeleton
+                        .bones
+                        .get(&bone)
+                        .map(|b| b.length())
+                        .unwrap_or(0.0)
+                });
+            let influence = get_arg(args, 4, "influence")
+                .map(|v| v.as_num())
+                .transpose()?
+                .unwrap_or(1.0);
+            rig.constraints.push(RigConstraint::StretchTo {
+                name,
+                bone,
+                target_bone,
+                rest_length,
+                bulge: 1.0,
+                volume_mode: StretchVolumeMode::Xz,
+                influence,
+            });
+        }
+        "shapekey" => {
+            let part = require_arg(op, args, 0, "part")?.as_str()?.to_string();
+            let key = require_arg(op, args, 1, "key")?.as_str()?.to_string();
+            let value = require_arg(op, args, 2, "value")?.as_num()?;
+            let bank = rig.shape_keys.entry(part).or_default();
+            if !bank.targets.contains_key(&key) {
+                bank.insert_target(key.clone(), Vec::new());
+            }
+            if !bank.set_weight(&key, value) {
+                return Err(format!("shapekey: key '{key}' is locked"));
+            }
+        }
+        "driver2" => {
+            use crate::core::drivers::driver_system::{
+                DriverCombination, DriverInstance, DriverTarget, DriverVariable, DrvChannel,
+            };
+            let name = require_arg(op, args, 0, "name")?.as_str()?.to_string();
+            let bone = require_arg(op, args, 1, "bone")?.as_str()?.to_string();
+            let ch_str = require_arg(op, args, 2, "channel")?.as_str()?;
+            let channel = DrvChannel::parse(ch_str)
+                .ok_or_else(|| format!("driver2: invalid channel '{ch_str}'"))?;
+            let ctrl = require_arg(op, args, 3, "ctrl")?.as_str()?.to_string();
+            let scale = get_arg(args, 4, "scale")
+                .map(|v| v.as_num())
+                .transpose()?
+                .unwrap_or(1.0);
+            let offset = get_arg(args, 5, "offset")
+                .map(|v| v.as_num())
+                .transpose()?
+                .unwrap_or(0.0);
+            rig.drivers.push(DriverInstance {
+                name,
+                variables: vec![DriverVariable::SingleProp { control: ctrl }],
+                combination: DriverCombination::Single,
+                scale,
+                offset,
+                target: DriverTarget::BoneChannel { bone, channel },
+            });
+        }
+        "rbf" => {
+            use crate::core::drivers::driver_system::RbfSystem;
+            let name = require_arg(op, args, 0, "name")?.as_str()?.to_string();
+            let sigma = get_arg(args, 1, "sigma")
+                .map(|v| v.as_num())
+                .transpose()?
+                .unwrap_or(1.0);
+            if !rig.rbf_systems.iter().any(|s| s.name == name) {
+                rig.rbf_systems.push(RbfSystem {
+                    name,
+                    centers: Vec::new(),
+                    sigma,
+                    normalize: true,
+                });
+            }
+        }
+        "rbf_center" => {
+            use crate::core::drivers::driver_system::RbfCenter;
+            let system_name = require_arg(op, args, 0, "system")?.as_str()?.to_string();
+            let center_name = require_arg(op, args, 1, "center")?.as_str()?.to_string();
+            let input_vals = require_arg(op, args, 2, "input")?.as_list()?;
+            let mut input = Vec::with_capacity(input_vals.len());
+            for v in input_vals {
+                input.push(v.as_num()?);
+            }
+            let key = require_arg(op, args, 3, "key")?.as_str()?.to_string();
+            let value = require_arg(op, args, 4, "value")?.as_num()?;
+            let system = rig
+                .rbf_systems
+                .iter_mut()
+                .find(|s| s.name == system_name)
+                .ok_or_else(|| format!("rbf_center: system '{system_name}' not declared (rbf op first)"))?;
+            let center = match system.centers.iter_mut().find(|c| c.name == center_name) {
+                Some(c) => {
+                    if c.input.len() != input.len() {
+                        return Err(format!(
+                            "rbf_center: center '{center_name}' input dimension mismatch"
+                        ));
+                    }
+                    c
+                }
+                None => {
+                    system.centers.push(RbfCenter {
+                        name: center_name.clone(),
+                        input,
+                        shape_weights: Default::default(),
+                    });
+                    system.centers.last_mut().unwrap()
+                }
+            };
+            center.shape_weights.insert(key, value);
+        }
+        "generate" => {
+            if !rig.skeleton.bones.is_empty() {
+                return Err("generate: skeleton already has bones".into());
+            }
+            let metarig = require_arg(op, args, 0, "metarig")?.as_str()?;
+            let meta = crate::core::generate::catalog::build_metarig(metarig)?;
+            let out = crate::core::generate::rigify::generate_rigify(&meta)?;
+            rig.skeleton = out.skeleton;
+            for entry in out.constraints {
+                rig.constraints.push(entry.kind);
+            }
+        }
+        "twist" => {
+            let bone = require_arg(op, args, 0, "bone")?.as_str()?.to_string();
+            let count = get_arg(args, 1, "count")
+                .map(|v| v.as_num())
+                .transpose()?
+                .map(|n| (n.round() as usize).clamp(1, 6))
+                .unwrap_or(2);
+            let part = require_arg(op, args, 2, "part")?.as_str()?.to_string();
+            if let Some(mesh_map) = meshes {
+                let mesh = mesh_map
+                    .get(&part)
+                    .ok_or_else(|| format!("twist: mesh part '{part}' not provided"))?;
+                rig.bake_twist_bones(&bone, count, &part, mesh)?;
+            }
+        }
+        "widget" => {
+            let bone_id = require_arg(op, args, 0, "bone")?.as_str()?;
+            let kind_str = require_arg(op, args, 1, "kind")?.as_str()?;
+            let kind = match kind_str.trim().to_ascii_lowercase().as_str() {
+                "oct" | "octahedron" => crate::core::graph::widgets::BoneWidgetKind::Octahedron,
+                "box" => crate::core::graph::widgets::BoneWidgetKind::Box,
+                "sphere" => crate::core::graph::widgets::BoneWidgetKind::Sphere,
+                "cone" => crate::core::graph::widgets::BoneWidgetKind::Cone,
+                "cylinder" => crate::core::graph::widgets::BoneWidgetKind::Cylinder,
+                "diamond" => crate::core::graph::widgets::BoneWidgetKind::Diamond,
+                "arrow" => crate::core::graph::widgets::BoneWidgetKind::Arrow,
+                other => return Err(format!("widget: unknown kind '{other}'")),
+            };
+            let bone = rig
+                .skeleton
+                .bones
+                .get_mut(bone_id)
+                .ok_or_else(|| format!("widget: bone '{bone_id}' not found"))?;
+            bone.custom_shape = Some(kind.canonical_name().to_string());
+        }
+        "collect" => {
+            let name = require_arg(op, args, 0, "name")?.as_str()?.to_string();
+            let list = require_arg(op, args, 1, "bones")?.as_list()?;
+            let mut ids = Vec::new();
+            for item in list {
+                let bn = item.as_str()?.to_string();
+                if !rig.skeleton.bones.contains_key(&bn) {
+                    return Err(format!("collect: bone '{bn}' not found"));
+                }
+                ids.push(bn);
+            }
+            let idx = rig.skeleton.add_collection(name)?;
+            for id in &ids {
+                rig.skeleton.assign_bone_to_collection(id, idx)?;
+            }
+        }
+        "inherit_scale" => {
+            use crate::core::graph::skeleton::InheritScaleMode;
+            let bone_id = require_arg(op, args, 0, "bone")?.as_str()?;
+            let mode_str = require_arg(op, args, 1, "mode")?.as_str()?;
+            let mode = match mode_str.trim().to_ascii_lowercase().as_str() {
+                "full" => InheritScaleMode::Full,
+                "fix_shear" => InheritScaleMode::FixShear,
+                "average" => InheritScaleMode::Average,
+                "none" => InheritScaleMode::None,
+                "aligned" => InheritScaleMode::Aligned,
+                "none_legacy" => InheritScaleMode::NoneLegacy,
+                other => return Err(format!("inherit_scale: unknown mode '{other}'")),
+            };
+            let bone = rig
+                .skeleton
+                .bones
+                .get_mut(bone_id)
+                .ok_or_else(|| format!("inherit_scale: bone '{bone_id}' not found"))?;
+            bone.inherit_scale = mode;
+        }
+        "bbone" => {
+            let bone_id = require_arg(op, args, 0, "bone")?.as_str()?;
+            let segments = get_arg(args, 1, "segments")
+                .map(|v| v.as_num())
+                .transpose()?
+                .map(|n| n.round() as i64)
+                .unwrap_or(1);
+            let curve_in_x = get_arg(args, 2, "curve_in_x")
+                .map(|v| v.as_num())
+                .transpose()?
+                .unwrap_or(0.0);
+            let curve_out_x = get_arg(args, 3, "curve_out_x")
+                .map(|v| v.as_num())
+                .transpose()?
+                .unwrap_or(0.0);
+            let bone = rig
+                .skeleton
+                .bones
+                .get_mut(bone_id)
+                .ok_or_else(|| format!("bbone: bone '{bone_id}' not found"))?;
+            let mut settings = bone.bbone.take().unwrap_or_default();
+            settings.segments = segments;
+            settings.curve_in_x = curve_in_x;
+            settings.curve_out_x = curve_out_x;
+            bone.bbone = Some(settings);
+        }
         other => {
             return Err(format!("unknown Rig-Pipe op '{other}'"));
         }
@@ -704,4 +1183,83 @@ fn eval_rig_script_inner(
 
     *rig = working;
     Ok(obs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rig_lang_expanded_ops_execute() {
+        let mut rig = RigSystem::new();
+        let script = r#"
+            bone("root", head=(0,0,0), tail=(0,0,1))
+            bone("tip", parent="root", head=(0,0,1), tail=(0,0,2))
+            bone("goal", head=(1,0,1), tail=(1,0,2))
+            track("aim", "tip", "goal", mode="damped", axis="y")
+            copy_loc("cl", "tip", "root")
+            limit_scale("ls", "tip", min=(0.5,0.5,0.5), max=(2,2,2))
+            stretch_to("st", "tip", "goal")
+            shapekey("face", "jawOpen", 0.7)
+            ctrl("amt", 25.0)
+            driver2("drv", "tip", "rot_z", "amt")
+            rbf("expr", sigma=10.0)
+            rbf_center("expr", "open", input=[30.0], key="jawOpen", value=1.0)
+            widget("tip", kind="oct")
+            collect("grp", bones=["tip"])
+            inherit_scale("tip", mode="aligned")
+            bbone("tip", segments=4, curve_in_x=0.2)
+        "#;
+        let obs = eval_rig_script(&mut rig, script).unwrap();
+        assert_eq!(obs.bone_count, 3);
+        assert!(rig.constraints.iter().any(|c| matches!(c, RigConstraint::DampedTrack { .. })));
+        assert!(rig.constraints.iter().any(|c| matches!(c, RigConstraint::CopyLocation { .. })));
+        assert!(rig.constraints.iter().any(|c| matches!(c, RigConstraint::LimitScale { .. })));
+        assert!(rig.constraints.iter().any(|c| matches!(c, RigConstraint::StretchTo { .. })));
+        assert_eq!(rig.shape_keys["face"].targets["jawOpen"].weight, 0.7);
+        assert_eq!(rig.drivers.len(), 1);
+        assert_eq!(rig.rbf_systems.len(), 1);
+        assert_eq!(rig.rbf_systems[0].centers.len(), 1);
+        assert_eq!(rig.skeleton.bones["tip"].custom_shape.as_deref(), Some("WGT-oct"));
+        assert!(rig.skeleton.collections.iter().any(|c| c.name == "grp"));
+        assert_eq!(
+            rig.skeleton.bones["tip"].inherit_scale,
+            crate::core::graph::skeleton::InheritScaleMode::Aligned
+        );
+        let bb = rig.skeleton.bones["tip"].bbone.as_ref().unwrap();
+        assert_eq!(bb.segments, 4);
+        assert!((bb.curve_in_x - 0.2).abs() < 1e-6);
+        // Unknown op still errors transactionally.
+        let before = rig.skeleton.bones.len();
+        assert!(eval_rig_script(&mut rig, "frobnicate()").is_err());
+        assert_eq!(rig.skeleton.bones.len(), before);
+    }
+
+    #[test]
+    fn rig_lang_generate_and_track_evaluates() {
+        // generate op builds a full rig from the catalog.
+        let mut rig = RigSystem::new();
+        eval_rig_script(&mut rig, "generate(metarig=\"human\")").unwrap();
+        assert!(rig.skeleton.bones.contains_key("DEF-spine"));
+        assert!(rig.skeleton.bones.contains_key("super_face"));
+        assert!(!rig.constraints.is_empty());
+
+        // Track constraint created via script affects evaluate() poses
+        // (stack-evaluated kind wired through RigSystem::evaluate).
+        let mut rig2 = RigSystem::new();
+        eval_rig_script(
+            &mut rig2,
+            r#"
+            bone("root", head=(0,0,0), tail=(1,0,0))
+            bone("tip", parent="root", head=(1,0,0), tail=(2,0,0))
+            bone("goal", head=(1,3,0), tail=(1,4,0))
+            track("aim", "tip", "goal", mode="damped", axis="y")
+            "#,
+        )
+        .unwrap();
+        let poses = rig2.evaluate().unwrap();
+        let aimed = (poses["tip"].world_rot * Vec3::Y).normalize_or_zero();
+        let want = (Vec3::new(1.0, 3.0, 0.0) - Vec3::new(1.0, 0.0, 0.0)).normalize();
+        assert!((aimed - want).length() < 0.15, "damped track aims Y at goal: {aimed:?} vs {want:?}");
+    }
 }

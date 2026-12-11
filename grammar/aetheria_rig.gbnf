@@ -8,6 +8,10 @@ stmt      ::= rig-call
 rig-call  ::= op-name "(" ws arg-list? ws ")"
 op-name   ::= "bone" | "chain" | "mirror" | "ik" | "aim" | "copy_rot"
             | "limit" | "ctrl" | "driver" | "pose" | "bind_rigid" | "bind_auto" | "bind_gvb"
+            | "bind_heat" | "bind_bbw" | "track" | "copy_loc" | "copy_scale"
+            | "limit_scale" | "floor" | "stretch_to" | "shapekey" | "driver2"
+            | "rbf" | "rbf_center" | "generate" | "twist" | "widget" | "collect"
+            | "inherit_scale" | "bbone"
 
 arg-list  ::= arg (ws "," ws arg)*
 arg       ::= (ident ws "=" ws)? value
