@@ -1,6 +1,7 @@
 //! BMesh-style operators: cleanup (`geometry::core::model::ops::cleanup`, parity G39 split).
 
 use super::*;
+use crate::modifiers::helpers::{cotangent_weight, solve_dense_system};
 
 /// Merges vertices closer than `dist` (first occurrence wins), dropping
 /// degenerate faces (Blender BMesh `remove_doubles`).
@@ -75,67 +76,11 @@ pub fn remove_doubles(mesh: &PolyMesh, dist: f64, op_id: u32) -> Result<PolyMesh
     out.faces = new_faces;
     Ok(out)
 }
-/// Blender `cotangent_tri_weight_v3`: cotangent of the angle at `p`.
-fn laplacian_cot(p: Vec3, q: Vec3, r: Vec3) -> f64 {
-    let u = q - p;
-    let v = r - p;
-    let c_len = u.cross(v).len();
-    if c_len > f32::EPSILON as f64 {
-        u.dot(v) / c_len
-    } else {
-        0.0
-    }
-}
-
 struct LaplacianLoop {
     prev: usize,
     curr: usize,
     next: usize,
     f: [f64; 3],
-}
-
-/// Dense Gaussian elimination (partial pivoting) for 3 right-hand sides.
-fn laplacian_solve_dense(mut a: Vec<Vec<f64>>, mut rhs: Vec<[f64; 3]>) -> Option<Vec<[f64; 3]>> {
-    let n = rhs.len();
-    for col in 0..n {
-        let pivot = (col..n).max_by(|&x, &y| {
-            a[x][col]
-                .abs()
-                .partial_cmp(&a[y][col].abs())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })?;
-        if a[pivot][col].abs() < 1e-14 {
-            return None;
-        }
-        if pivot != col {
-            a.swap(pivot, col);
-            rhs.swap(pivot, col);
-        }
-        let inv = 1.0 / a[col][col];
-        for row in (col + 1)..n {
-            let fac = a[row][col] * inv;
-            if fac == 0.0 {
-                continue;
-            }
-            for k in col..n {
-                a[row][k] -= fac * a[col][k];
-            }
-            for c in 0..3 {
-                rhs[row][c] -= fac * rhs[col][c];
-            }
-        }
-    }
-    let mut x = vec![[0.0f64; 3]; n];
-    for i in (0..n).rev() {
-        for c in 0..3 {
-            let mut s = rhs[i][c];
-            for k in (i + 1)..n {
-                s -= a[i][k] * x[k][c];
-            }
-            x[i][c] = s / a[i][i];
-        }
-    }
-    Some(x)
 }
 
 /// One implicit cotangent-Laplacian sweep (Blender `bmo_smooth_laplacian_vert_exec`
@@ -234,9 +179,9 @@ fn laplacian_implicit_sweep(
             ring_areas[prev] += areaf;
             ring_areas[curr] += areaf;
             ring_areas[next] += areaf;
-            let w1 = laplacian_cot(pc, pn, pp) / 2.0;
-            let w2 = laplacian_cot(pn, pp, pc) / 2.0;
-            let w3 = laplacian_cot(pp, pc, pn) / 2.0;
+            let w1 = cotangent_weight(pc, pn, pp) / 2.0;
+            let w2 = cotangent_weight(pn, pp, pc) / 2.0;
+            let w3 = cotangent_weight(pp, pc, pn) / 2.0;
             vweights[prev] += w1 + w2;
             vweights[curr] += w2 + w3;
             vweights[next] += w1 + w3;
@@ -395,7 +340,7 @@ fn laplacian_implicit_sweep(
         }
     }
 
-    let Some(solution) = laplacian_solve_dense(mat, rhs) else {
+    let Some(solution) = solve_dense_system(mat, rhs) else {
         return positions.clone();
     };
     let mut out = positions.clone();

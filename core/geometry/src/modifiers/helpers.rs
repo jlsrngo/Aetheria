@@ -2,6 +2,69 @@
 use crate::core::math::Vec3;
 use crate::core::PolyMesh;
 
+/// Blender `cotangent_tri_weight_v3`: cotangent of the angle at `p`
+/// (0 when the triangle is degenerate). Shared by the implicit Laplacian
+/// smoothing (K8) and anchored Laplacian deform (K12) kernels.
+pub(crate) fn cotangent_weight(p: Vec3, q: Vec3, r: Vec3) -> f64 {
+    let u = q - p;
+    let v = r - p;
+    let c_len = u.cross(v).len();
+    if c_len > f32::EPSILON as f64 {
+        u.dot(v) / c_len
+    } else {
+        0.0
+    }
+}
+
+/// Dense Gaussian elimination with partial pivoting for three right-hand
+/// sides; `None` when the system is (near-)singular. Shared linear solver
+/// for the K8/K12 Laplacian kernels (substrate-size meshes only).
+pub(crate) fn solve_dense_system(
+    mut a: Vec<Vec<f64>>,
+    mut rhs: Vec<[f64; 3]>,
+) -> Option<Vec<[f64; 3]>> {
+    let n = rhs.len();
+    for col in 0..n {
+        let pivot = (col..n).max_by(|&x, &y| {
+            a[x][col]
+                .abs()
+                .partial_cmp(&a[y][col].abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })?;
+        if a[pivot][col].abs() < 1e-14 {
+            return None;
+        }
+        if pivot != col {
+            a.swap(pivot, col);
+            rhs.swap(pivot, col);
+        }
+        let inv = 1.0 / a[col][col];
+        for row in (col + 1)..n {
+            let fac = a[row][col] * inv;
+            if fac == 0.0 {
+                continue;
+            }
+            for k in col..n {
+                a[row][k] -= fac * a[col][k];
+            }
+            for c in 0..3 {
+                rhs[row][c] -= fac * rhs[col][c];
+            }
+        }
+    }
+    let mut x = vec![[0.0f64; 3]; n];
+    for i in (0..n).rev() {
+        for c in 0..3 {
+            let mut s = rhs[i][c];
+            for k in (i + 1)..n {
+                s -= a[i][k] * x[k][c];
+            }
+            x[i][c] = s / a[i][i];
+        }
+    }
+    Some(x)
+}
+
 pub(crate) fn axis_unit(axis: char) -> Result<Vec3, String> {
     match axis.to_ascii_lowercase() {
         'x' => Ok(Vec3::X),

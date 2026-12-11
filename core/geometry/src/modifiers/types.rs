@@ -195,6 +195,18 @@ pub enum ModifierKind {
         #[serde(default)]
         rest: Option<Box<PolyMesh>>,
     },
+    /// Anchored Laplacian deform (Blender LaplacianDeform, kernel parity K12):
+    /// harmonic deformation of the rest shape (`rest`, or the stack-base mesh
+    /// when `None`) pinned at `anchors` to their positions in the deformed
+    /// input mesh. `iterations` is Blender's rotation repeat count (default 1).
+    LaplacianDeform {
+        #[serde(default)]
+        anchors: Vec<usize>,
+        #[serde(default)]
+        rest: Option<Box<PolyMesh>>,
+        #[serde(default = "default_one_usize")]
+        iterations: usize,
+    },
     /// Fan-triangulate every polygon face (Blender Triangulate).
     Triangulate,
     /// Traveling sine wave displacement along +Z (Blender Wave).
@@ -398,6 +410,9 @@ fn default_weld_eps() -> f64 {
 fn default_one_f64() -> f64 {
     1.0
 }
+fn default_one_usize() -> usize {
+    1
+}
 fn default_half_f64() -> f64 {
     0.5
 }
@@ -580,6 +595,18 @@ impl PartialEq for ModifierKind {
                     rest: j,
                 },
             ) => a == f && b == g && c == h && d == i && rest_shape_eq(e, j),
+            (
+                LaplacianDeform {
+                    anchors: a,
+                    rest: b,
+                    iterations: c,
+                },
+                LaplacianDeform {
+                    anchors: d,
+                    rest: e,
+                    iterations: f,
+                },
+            ) => a == d && c == f && rest_shape_eq(b, e),
             (Triangulate, Triangulate) => true,
             (
                 Wave {

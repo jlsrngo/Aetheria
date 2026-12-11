@@ -6,7 +6,10 @@ use smallvec::smallvec;
 
 use std::collections::BTreeSet;
 
-use super::helpers::{axis_unit, laplacian_positions, local_vertex_normals, rotate_about_axis};
+use super::helpers::{
+    axis_unit, cotangent_weight, laplacian_positions, local_vertex_normals, rotate_about_axis,
+    solve_dense_system,
+};
 
 pub(crate) fn apply_screw(
     mesh: &PolyMesh,
@@ -199,6 +202,215 @@ fn corrective_edges(mesh: &PolyMesh, vert_count: usize) -> Vec<(usize, usize)> {
         }
     }
     edges.into_iter().collect()
+}
+
+/// Anchored Laplacian deform (Blender `MOD_laplaciandeform`, kernel parity K12):
+/// solve `L x = delta_rotated(rest)` in the least-squares sense with anchor
+/// rows pinning `anchors` to their positions in the deformed input `mesh`,
+/// where `L` is the cotangent Laplacian of the rest shape (`rest`) and
+/// `delta` its differential coordinates. `iterations` extra solves re-rotate
+/// the differential coordinates into the current solution's local frames
+/// (Blender `rotateDifferentialCoordinates`, `repeat` default 1). The dense
+/// substrate solver caps the mesh at 1200 vertices.
+pub(crate) fn apply_laplacian_deform(
+    mesh: &PolyMesh,
+    rest: &[Vec3],
+    anchors: &[usize],
+    iterations: usize,
+) -> Result<PolyMesh, String> {
+    let nv = mesh.verts.len();
+    if rest.len() != nv {
+        return Err(format!(
+            "[CHECK] LaplacianDeform rest vertex count mismatch: {} rest vs {nv} deformed",
+            rest.len()
+        ));
+    }
+    if rest.iter().any(|p| !p.is_finite()) {
+        return Err("[CHECK] LaplacianDeform rest positions must be finite".into());
+    }
+    if anchors.is_empty() {
+        return Err("[CHECK] LaplacianDeform needs at least one anchor vertex".into());
+    }
+    let mut anchor_set: Vec<usize> = anchors.to_vec();
+    anchor_set.sort_unstable();
+    anchor_set.dedup();
+    for &a in &anchor_set {
+        if a >= nv {
+            return Err(format!("[CHECK] LaplacianDeform anchor index {a} out of range"));
+        }
+    }
+    if nv > 1200 {
+        return Err(format!(
+            "[CHECK] LaplacianDeform mesh has {nv} vertices; dense solve cap is 1200"
+        ));
+    }
+    let mut out = mesh.clone();
+    if nv == 0 {
+        return Ok(out);
+    }
+
+    // Fan triangles over the rest topology.
+    let mut tris: Vec<[usize; 3]> = Vec::new();
+    for face in &mesh.faces {
+        let m = face.verts.len();
+        if m < 3 {
+            continue;
+        }
+        for i in 1..m - 1 {
+            tris.push([face.verts[0], face.verts[i], face.verts[i + 1]]);
+        }
+    }
+
+    // Cotangent Laplacian L and differential coordinates delta on the rest shape.
+    let mut lap = vec![vec![0.0f64; nv]; nv];
+    let mut delta = vec![Vec3::ZERO; nv];
+    let mut no_acc = vec![Vec3::ZERO; nv];
+    let mut ring: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); nv];
+    for tri in &tris {
+        let (a, b, c) = (rest[tri[0]], rest[tri[1]], rest[tri[2]]);
+        let tn = (b - a).cross(c - a).normalized();
+        if tn.len_sq() > 1e-24 {
+            for &vi in tri {
+                no_acc[vi] += tn;
+            }
+        }
+        for j in 0..3 {
+            let (i0, i1, i2) = (tri[j], tri[(j + 1) % 3], tri[(j + 2) % 3]);
+            ring[i0].insert(i1);
+            ring[i0].insert(i2);
+            let w2 = cotangent_weight(rest[i2], rest[i0], rest[i1]);
+            let w3 = cotangent_weight(rest[i1], rest[i2], rest[i0]);
+            lap[i0][i0] += w2 + w3;
+            lap[i0][i1] -= w2;
+            lap[i0][i2] -= w3;
+            delta[i0] += rest[i0] * (w2 + w3) - rest[i1] * w2 - rest[i2] * w3;
+        }
+    }
+    let v_normals: Vec<Vec3> = no_acc.iter().map(|n| n.normalized()).collect();
+    // Most-tangent ring neighbor per vertex (Blender `computeImplictRotations`).
+    let mut unit_verts = vec![0usize; nv];
+    for i in 0..nv {
+        unit_verts[i] = i;
+        let mut best = f64::INFINITY;
+        for &nb in &ring[i] {
+            let d = rest[nb] - rest[i];
+            if d.len_sq() < 1e-24 {
+                continue;
+            }
+            let m = d.normalized().dot(v_normals[i]).abs();
+            if m < best {
+                best = m;
+                unit_verts[i] = nb;
+            }
+        }
+    }
+
+    // Sparse rows of L for normal-equation assembly.
+    let lap_rows: Vec<Vec<(usize, f64)>> = lap
+        .iter()
+        .map(|row| {
+            row.iter()
+                .enumerate()
+                .filter(|(_, &v)| v != 0.0)
+                .map(|(j, &v)| (j, v))
+                .collect()
+        })
+        .collect();
+    let is_anchor: Vec<bool> = {
+        let mut flags = vec![false; nv];
+        for &a in &anchor_set {
+            flags[a] = true;
+        }
+        flags
+    };
+    let solve_once = |delta_rot: &[Vec3]| -> Option<Vec<Vec3>> {
+        let mut mat = vec![vec![0.0f64; nv]; nv];
+        let mut rhs = vec![[0.0f64; 3]; nv];
+        for (r, row) in lap_rows.iter().enumerate() {
+            for &(i, li) in row {
+                rhs[i][0] += li * delta_rot[r].x;
+                rhs[i][1] += li * delta_rot[r].y;
+                rhs[i][2] += li * delta_rot[r].z;
+                for &(j, lj) in row {
+                    mat[i][j] += li * lj;
+                }
+            }
+        }
+        for &a in &anchor_set {
+            mat[a][a] += 1.0;
+            rhs[a][0] += mesh.verts[a].x;
+            rhs[a][1] += mesh.verts[a].y;
+            rhs[a][2] += mesh.verts[a].z;
+        }
+        // Isolated vertices (zero L row, unanchored) stay at their input position.
+        for i in 0..nv {
+            if lap_rows[i].is_empty() && !is_anchor[i] {
+                mat[i][i] += 1.0;
+                rhs[i][0] += mesh.verts[i].x;
+                rhs[i][1] += mesh.verts[i].y;
+                rhs[i][2] += mesh.verts[i].z;
+            }
+        }
+        solve_dense_system(mat, rhs)
+            .map(|sol| sol.iter().map(|s| Vec3::new(s[0], s[1], s[2])).collect())
+    };
+
+    let Some(mut solution) = solve_once(&delta) else {
+        return Err("[CHECK] LaplacianDeform linear system is singular".into());
+    };
+    for _ in 0..iterations {
+        // Rotate differential coordinates into the current solution's frames.
+        let mut rotated = delta.clone();
+        for i in 0..nv {
+            let ni = v_normals[i];
+            let pi = rest[i];
+            let pj = rest[unit_verts[i]];
+            let raw = pj - pi;
+            let uij = raw - ni * raw.dot(ni);
+            if ni.len_sq() < 1e-24 || uij.len_sq() < 1e-24 {
+                continue;
+            }
+            let uij = uij.normalized();
+            let e2 = ni.cross(uij);
+            let (alpha, beta, gamma) = (ni.dot(delta[i]), uij.dot(delta[i]), e2.dot(delta[i]));
+            // Deformed frame from the current solution.
+            let mut ni2 = Vec3::ZERO;
+            for face in &mesh.faces {
+                if face.verts.contains(&i) {
+                    let m = face.verts.len();
+                    for t in 1..m - 1 {
+                        let (a, b, c) = (
+                            solution[face.verts[0]],
+                            solution[face.verts[t]],
+                            solution[face.verts[t + 1]],
+                        );
+                        ni2 += (b - a).cross(c - a).normalized();
+                    }
+                }
+            }
+            let ni2 = ni2.normalized();
+            if ni2.len_sq() < 1e-24 {
+                continue;
+            }
+            let raw2 = solution[unit_verts[i]] - solution[i];
+            let uij2_raw = raw2 - ni2 * raw2.dot(ni2);
+            if uij2_raw.len_sq() < 1e-24 {
+                continue;
+            }
+            let uij2 = uij2_raw.normalized();
+            let e22 = ni2.cross(uij2);
+            let rot = ni2 * alpha + uij2 * beta + e22 * gamma;
+            if rot.len_sq() > f32::EPSILON as f64 {
+                rotated[i] = rot;
+            }
+        }
+        let Some(next) = solve_once(&rotated) else {
+            return Err("[CHECK] LaplacianDeform linear system is singular".into());
+        };
+        solution = next;
+    }
+    out.verts = solution;
+    Ok(out)
 }
 
 /// Blender `smooth_iter` (`smooth_iter__simple` / `smooth_iter__length_weight`)

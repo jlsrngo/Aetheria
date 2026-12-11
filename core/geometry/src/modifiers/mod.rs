@@ -5,7 +5,7 @@
 //!   `Solidify`, `DeformSimple`, `Repair`).
 //! - Evaluates deterministically over a base rest mesh without losing topological lineage
 mod deform_apply;
-mod helpers;
+pub(crate) mod helpers;
 mod stack;
 mod topology_apply;
 mod transfer_apply;

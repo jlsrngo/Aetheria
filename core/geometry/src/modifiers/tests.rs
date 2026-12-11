@@ -1109,6 +1109,149 @@ fn array_fit_and_relative_offset_match_blender_kernels() {
     assert!((max_x - 9.0).abs() < 1e-12, "relative offset max_x={max_x}");
 }
 
+#[test]
+fn laplacian_deform_identity_rigid_and_harmonic_bend() {
+    let rest = corrective_grid();
+    let rest_verts: Vec<Vec3> = rest.verts.clone();
+
+    // Identity: anchors at rest positions reproduce the rest shape exactly.
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "lap",
+        ModifierKind::LaplacianDeform {
+            anchors: vec![0, 8],
+            rest: Some(Box::new(rest.clone())),
+            iterations: 3,
+        },
+    );
+    let same = stack.evaluate(&rest, 1).unwrap();
+    for (a, b) in same.verts.iter().zip(&rest_verts) {
+        assert!((*a - *b).len() < 1e-9, "identity: {a:?} vs {b:?}");
+    }
+
+    // Rigid: deformed input is the rest shape rotated 25 deg about X and
+    // translated; with corner anchors and rotation iterations the harmonic
+    // solution reproduces the rigid placement (Blender's iteration converges
+    // gradually for large global rotations, so this uses a moderate angle).
+    let (sin25, cos25) = 25f64.to_radians().sin_cos();
+    let mut rigid = rest.clone();
+    rigid.verts = rest_verts
+        .iter()
+        .map(|&p| {
+            Vec3::new(
+                p.x + 2.0,
+                p.y * cos25 - p.z * sin25 + 1.0,
+                p.y * sin25 + p.z * cos25 - 1.0,
+            )
+        })
+        .collect();
+    let mut rstack = ModifierStack::new();
+    rstack.push(
+        "lap",
+        ModifierKind::LaplacianDeform {
+            anchors: vec![0, 2, 6, 8],
+            rest: Some(Box::new(rest.clone())),
+            iterations: 30,
+        },
+    );
+    let rout = rstack.evaluate(&rigid, 1).unwrap();
+    let max_err = rout
+        .verts
+        .iter()
+        .zip(&rigid.verts)
+        .map(|(a, b)| (*a - *b).len())
+        .fold(0.0f64, f64::max);
+    assert!(max_err < 1e-3, "rigid reproduction max_err={max_err}");
+
+    // Harmonic bend: deformed input has the left column raised unevenly
+    // (0.3 / 0.5 / 0.3); pinned at those anchors, the rest (flat) shape bends
+    // smoothly — heights decay from the anchored edge to the free edge.
+    let mut deformed = rest.clone();
+    deformed.verts[0].z = 0.3;
+    deformed.verts[3].z = 0.5;
+    deformed.verts[6].z = 0.3;
+    let mut bend = ModifierStack::new();
+    bend.push(
+        "lap",
+        ModifierKind::LaplacianDeform {
+            anchors: vec![0, 3, 6],
+            rest: Some(Box::new(rest.clone())),
+            iterations: 5,
+        },
+    );
+    let bout = bend.evaluate(&deformed, 1).unwrap();
+    // Anchors softly pinned near their targets.
+    assert!((bout.verts[3].z - 0.5).abs() < 0.2, "anchor z={}", bout.verts[3].z);
+    assert!((bout.verts[0].z - 0.3).abs() < 0.2, "anchor z={}", bout.verts[0].z);
+    // The bend spreads over the sheet (center lifted) while local edge
+    // lengths stay close to the rest shape (differential coordinates are
+    // preserved up to the frame rotation).
+    assert!(bout.verts[4].z > 0.2, "center lifted: z={}", bout.verts[4].z);
+    let mut checked_edges = 0usize;
+    for face in &rest.faces {
+        let m = face.verts.len();
+        for i in 0..m {
+            let (a, b) = (face.verts[i], face.verts[(i + 1) % m]);
+            let lr = (rest_verts[a] - rest_verts[b]).len();
+            let lo = (bout.verts[a] - bout.verts[b]).len();
+            assert!(
+                (lo / lr - 1.0).abs() < 0.25,
+                "edge {a}-{b} stretched: {lr} -> {lo}"
+            );
+            checked_edges += 1;
+        }
+    }
+    assert!(checked_edges > 0);
+    // rest=None uses the stack-base mesh as the rest shape: identity here.
+    let mut base_rest = ModifierStack::new();
+    base_rest.push(
+        "lap",
+        ModifierKind::LaplacianDeform {
+            anchors: vec![0, 8],
+            rest: None,
+            iterations: 2,
+        },
+    );
+    let bout2 = base_rest.evaluate(&rest, 1).unwrap();
+    for (a, b) in bout2.verts.iter().zip(&rest_verts) {
+        assert!((*a - *b).len() < 1e-9);
+    }
+
+    // Errors: empty anchors, out-of-range anchor, rest mismatch.
+    let mut empty = ModifierStack::new();
+    empty.push(
+        "lap",
+        ModifierKind::LaplacianDeform {
+            anchors: vec![],
+            rest: Some(Box::new(rest.clone())),
+            iterations: 1,
+        },
+    );
+    assert!(empty.evaluate(&rest, 1).is_err());
+    let mut bad_idx = ModifierStack::new();
+    bad_idx.push(
+        "lap",
+        ModifierKind::LaplacianDeform {
+            anchors: vec![999],
+            rest: Some(Box::new(rest.clone())),
+            iterations: 1,
+        },
+    );
+    assert!(bad_idx.evaluate(&rest, 1).is_err());
+    let mut small_rest = rest.clone();
+    small_rest.verts.pop();
+    let mut mismatch = ModifierStack::new();
+    mismatch.push(
+        "lap",
+        ModifierKind::LaplacianDeform {
+            anchors: vec![0],
+            rest: Some(Box::new(small_rest)),
+            iterations: 1,
+        },
+    );
+    assert!(mismatch.evaluate(&rest, 1).is_err());
+}
+
 fn corrective_grid() -> crate::core::PolyMesh {
     // 3x3 grid in the XY plane; vertex index = row * 3 + col, coords in {-1, 0, 1}.
     let mut mesh = crate::core::PolyMesh::new();

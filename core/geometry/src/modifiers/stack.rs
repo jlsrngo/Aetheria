@@ -77,6 +77,7 @@ impl ModifierStack {
             matches!(
                 &entry.kind,
                 ModifierKind::CorrectiveSmooth { rest: None, .. }
+                    | ModifierKind::LaplacianDeform { rest: None, .. }
             )
         }) {
             cur.verts.clone()
@@ -228,6 +229,17 @@ impl ModifierStack {
                         *scale,
                         *length_weighted,
                     )?
+                }
+                ModifierKind::LaplacianDeform {
+                    anchors,
+                    rest,
+                    iterations,
+                } => {
+                    let rest_verts: &[Vec3] = match rest {
+                        Some(rest_mesh) => &rest_mesh.verts,
+                        None => &stack_base_verts,
+                    };
+                    apply_laplacian_deform(&cur, rest_verts, anchors, *iterations)?
                 }
                 ModifierKind::Triangulate => apply_triangulate(&cur, op_id),
                 ModifierKind::Wave {
