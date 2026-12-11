@@ -1,0 +1,131 @@
+//! `rig_studio` tool schema definition.
+use serde_json::{json, Value};
+
+pub fn rig_studio_tool_definition() -> Value {
+    let mut props = match json!({
+        "action": {
+            "type": "string",
+            "enum": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "universal_build", "unified_character", "unified_set_motion", "unified_render_video"],
+            "description": "Operation: `describe`, Forma tools (`forma_pipe`, `forma_tx`, `forma_inspect`, `forma_export`), `universal_build`, `unified_character` (full 6-engine pipeline), `unified_set_motion` (apply `aetheria.universal-motion/v1` doc to a registered `sceneId`), and `unified_render_video` (native 3D scene -> wgpu/Jolteon frame loop -> FFmpeg H.264 MP4 + optional audio/SFX tracks)."
+        },
+        "topic": { "type": "string", "enum": ["capabilities", "styles", "plan", "forma_pipe", "character_forma", "forma_compact", "forma_gbnf", "material", "deform", "curves", "uv", "remesh", "scene", "print"], "description": "For `describe`: compact engine topic or Forma progressive spec topic." }
+    }) {
+        Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    };
+    if let Value::Object(extra_forma) = json!({
+        "script": { "type": "string", "description": "For `forma_pipe` / `forma_export`: Forma-Pipe (`Dialect::Pipe`) or Compact DSL (`Dialect::Compact`) script." },
+        "dialect": { "type": "string", "enum": ["pipe", "compact"], "description": "For `forma_pipe`: DSL dialect (`pipe` default)." },
+        "strict": { "type": "boolean", "description": "For `forma_pipe`: reject non-manifold / non-watertight solids (default true)." },
+        "session": { "type": "boolean", "description": "For `forma_pipe`: reuse persistent workspace Forma session across calls (default true; false = ephemeral)." },
+        "assets": { "type": "array", "items": { "type": "string" }, "description": "Workspace-relative asset paths preloaded into Forma session memory for `load(...)`." },
+        "txAction": { "type": "string", "enum": ["checkpoint", "rollback", "undo", "reset", "status"], "description": "For `forma_tx`: transaction command on the workspace Forma session." },
+        "tag": { "type": "string", "description": "For `forma_tx` (`checkpoint`/`rollback`): snapshot tag name." },
+        "lint": { "type": "boolean", "description": "For `forma_inspect`: run full scene lint on the active workspace Forma session." },
+        "scene": { "type": "boolean", "description": "For `forma_pipe` / `forma_export`: export all named parts as a multi-part scene." },
+        "part": { "type": "string", "description": "Optional part name to inspect/export from Forma scene." },
+        "inputPath": { "type": "string", "description": "Workspace-relative `.glb`/`.obj`/`.stl` file for `forma_inspect` or `forma_export`." },
+        "referencePath": { "type": "string", "description": "Optional workspace-relative reference `.glb`/`.obj`/`.stl` for `forma_inspect` quantitative comparison (Chamfer, Hausdorff, Volumetric IoU, Normal Consistency)." },
+        "outputPath": { "type": "string", "description": "Workspace-relative destination file for `forma_export` / `unified_character` / `unified_render_video` (`.glb`, `.obj`, `.stl`, `.step`, `.3mf`, `.svg`, `.png`, `.blend`, `.mp4`)." },
+        "outputPaths": { "type": "array", "items": { "type": "string" }, "description": "Batch workspace-relative destination files for `forma_pipe` / `forma_export`." },
+        "outputFormat": { "type": "string", "enum": ["glb", "obj", "stl", "step", "3mf", "svg", "png", "blend"], "description": "Target export format for `forma_export` or `forma_pipe`." },
+        "unit": { "type": "string", "enum": ["m", "cm", "mm", "um", "in", "ft"], "description": "Model unit for Forma inspection/export (default `m`)." },
+        "size": { "type": "integer", "description": "Optional PNG preview resolution for `forma_export` / `forma_pipe` (default 256)." },
+        "view": { "type": "string", "description": "Optional preview view angle (`iso`, `front`, `top`, `side`) for `forma_export`." }
+    }) {
+        props.extend(extra_forma);
+    }
+    if let Value::Object(extra_universal) = json!({
+        "constructionIr": {
+            "type": "object",
+            "description": "Required for `universal_build` and production `unified_character`: structured domain-agnostic `ConstructionIr` JSON (`objectId`, `description`, `unit`, `materials`, `components`, `constraints`, optional `referenceHints`)."
+        },
+        "materialPath": {
+            "type": "string",
+            "description": "Optional workspace-relative `.material.json` document applied during material baking."
+        },
+        "materialDoc": {
+            "type": "string",
+            "description": "Optional inline `MaterialDocument` JSON string applied during `unified_character` material baking."
+        },
+        "stylePack": {
+            "type": "string",
+            "description": "Optional StylePack ID (see `describe(topic: \"styles\")`) or workspace-relative `.style.json` applied during `unified_character`."
+        },
+        "rigScript": {
+            "type": "string",
+            "description": "Optional custom Rig-Lang script (skeleton, IK chains, constraints, `bind_gvb`) applied during `unified_character`."
+        },
+        "motionDoc": {
+            "description": "Optional `aetheria.universal-motion/v1` JSON object or JSON string compiled and baked via Motion Core into `UnifiedScene` (`unified_character` or `unified_set_motion`)."
+        },
+        "ragdollEnabled": {
+            "type": "boolean",
+            "description": "For `unified_character`: enable JoltPhysics articulated ragdoll simulation (default false)."
+        },
+        "conditionAll": {
+            "type": "boolean",
+            "description": "For `unified_character`: run Hullyeah topological repair on all entities instead of only primary structural entities (default false)."
+        },
+        "prompt": {
+            "type": "string",
+            "description": "For `unified_character`: natural-language action description applied on top of `constructionIr`."
+        },
+        "useDemoFixture": {
+            "type": "boolean",
+            "description": "For `unified_character`: explicit opt-in (`false` by default) to build the isolated 17-part humanoid demo fixture when `constructionIr` is omitted."
+        },
+        "sequence": {
+            "type": "object",
+            "description": "For `unified_character`: explicit `CharacterActionSequence` JSON (`actor`, `duration`, `sequence`)."
+        },
+        "conditionTorso": {
+            "type": "boolean",
+            "description": "For `unified_character`: run generalized Hullyeah conditioning on primary structural parts (torso/chest/body/head/chassis or largest part; default true)."
+        },
+        "bakeMaterials": {
+            "type": "boolean",
+            "description": "For `unified_character`: bake Material Core PBR maps (default true)."
+        },
+        "sceneId": {
+            "type": "string",
+            "description": "For `unified_set_motion` / `unified_render_video`: registered `UnifiedScene` ID returned by `unified_character` or `/api/studio/unified/build`."
+        },
+        "width": { "type": "integer", "description": "For `unified_render_video`: video width in pixels (default 720, even)." },
+        "height": { "type": "integer", "description": "For `unified_render_video`: video height in pixels (default 720, even)." },
+        "fps": { "type": "integer", "description": "For `unified_render_video`: frame rate (default 24, max 60)." },
+        "duration": { "type": "number", "description": "For `unified_render_video`: clip duration in seconds (default scene motion duration)." },
+        "backend": { "type": "string", "enum": ["wgpu", "jolteon_cpu"], "description": "For `unified_render_video`: 3D render backend (`wgpu` fast GPU default or `jolteon_cpu` offline OpenPBR)." },
+        "cameraOrbitDeg": { "type": "number", "description": "For `unified_render_video`: starting camera orbit angle in degrees (default 0)." },
+        "cameraEndOrbitDeg": { "type": "number", "description": "For `unified_render_video`: optional ending camera orbit angle in degrees for smooth turntable/camera motion." },
+        "lookdevFx": { "type": "object", "description": "Optional `NprV3Settings` JSON (`extraLights`, `iblIntensity`, `ssaoStrength`, `bloomStrength`, `dofStrength`, `pcssSoftness`, `agxTonemap`) for `unified_character` lookdev." },
+        "visemeTrack": { "type": "array", "description": "Optional phoneme lip-sync track `[[timeS, phoneme, intensity], ...]` (`A|E|I|O|U|M|F|rest`)." },
+        "audioTracks": {
+            "type": "array",
+            "description": "For `unified_render_video`: optional workspace-relative audio/SFX/voice tracks (`[{ path, startS, volume }]`) muxed directly into the MP4.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "startS": { "type": "number" },
+                    "volume": { "type": "number" }
+                },
+                "required": ["path"]
+            }
+        }
+    }) {
+        props.extend(extra_universal);
+    }
+    json!({
+        "type": "function",
+        "function": {
+            "name": "rig_studio",
+            "description": "Drives Aetheria's single-authority 3D engine pipeline (ConstructionIr -> Sculta/Forma -> Hullyeah -> BoneDry/RigCore -> Motion Core -> Material Core -> Jolteon/wgpu Render -> GLB).",
+            "parameters": {
+                "type": "object",
+                "properties": Value::Object(props),
+                "required": ["action"]
+            }
+        }
+    })
+}
