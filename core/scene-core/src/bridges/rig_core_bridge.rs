@@ -6,7 +6,22 @@ use super::forma_bridge::z_up_to_y_up;
 use geometry::core::math::Vec3 as FVec3;
 use geometry::core::PolyMesh;
 use glam::Vec3;
-use rigging::{evaluate_dqs_skinning, evaluate_lbs_skinning, BoneWorldPose, RigSystem};
+use rigging::{
+    compute_cor_centers, evaluate_cor_skinning, evaluate_dqs_skinning,
+    evaluate_dqs_skinning_scaled, evaluate_lbs_skinning, BoneWorldPose, RigSystem,
+};
+
+/// Skinning deform mode for the Forma→GPU bridge (kernel parity K-RIG9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DeformMode {
+    #[default]
+    Lbs,
+    Dqs,
+    /// DQS with scale/shear correction (rigging `evaluate_dqs_skinning_scaled`).
+    DqsScaled,
+    /// Le & Hodgins centers-of-rotation skinning (rigging CoR kernel).
+    Cor,
+}
 use rigging::lang::{eval_rig_script_with_meshes, RigObservation};
 use std::collections::BTreeMap;
 
@@ -19,15 +34,43 @@ pub fn build_skinned_mesh_data_with_poses(
     part_name: &str,
     use_dqs: bool,
 ) -> Result<MeshData, String> {
+    build_skinned_mesh_data_with_poses_mode(
+        mesh,
+        rig,
+        poses,
+        part_name,
+        if use_dqs {
+            DeformMode::Dqs
+        } else {
+            DeformMode::Lbs
+        },
+    )
+}
+
+/// Mode-explicit variant (kernel parity K-RIG9): LBS / DQS / scale-corrected
+/// DQS / CoR dispatch.
+pub fn build_skinned_mesh_data_with_poses_mode(
+    mesh: &PolyMesh,
+    rig: &RigSystem,
+    poses: &BTreeMap<String, BoneWorldPose>,
+    part_name: &str,
+    mode: DeformMode,
+) -> Result<MeshData, String> {
     let binding = rig
         .bindings
         .get(part_name)
         .ok_or_else(|| format!("rig_core_bridge: no SkinBinding found for part '{part_name}'"))?;
 
-    let deformed = if use_dqs {
-        evaluate_dqs_skinning(mesh, &rig.skeleton, poses, binding)?
-    } else {
-        evaluate_lbs_skinning(mesh, poses, binding)?
+    let deformed = match mode {
+        DeformMode::Lbs => evaluate_lbs_skinning(mesh, poses, binding)?,
+        DeformMode::Dqs => evaluate_dqs_skinning(mesh, &rig.skeleton, poses, binding)?,
+        DeformMode::DqsScaled => {
+            evaluate_dqs_skinning_scaled(mesh, &rig.skeleton, poses, binding)?
+        }
+        DeformMode::Cor => {
+            let centers = compute_cor_centers(mesh, binding, 0.1);
+            evaluate_cor_skinning(mesh, poses, binding, &centers)?
+        }
     };
     let deformed_yup: Vec<Vec3> = deformed
         .iter()

@@ -409,6 +409,14 @@ pub struct RigBone {
     pub ik_limit_min: Option<Vec3>,
     #[serde(default)]
     pub ik_limit_max: Option<Vec3>,
+    /// Envelope weight multiplier for envelope-based skinning
+    /// (Blender `Bone.weight`, kernel parity K-RIG9).
+    #[serde(default = "default_one_f32")]
+    pub envelope_weight: f32,
+    /// Multiply vertex-group weights by envelope falloff for this bone
+    /// (Blender `BONE_MULT_VG_ENV`).
+    #[serde(default)]
+    pub mult_vg_env: bool,
 }
 
 fn default_ik_stiffness() -> [f32; 3] {
@@ -459,6 +467,8 @@ impl RigBone {
             ik_lock: [false; 3],
             ik_limit_min: None,
             ik_limit_max: None,
+            envelope_weight: 1.0,
+            mult_vg_env: false,
         }
     }
 
@@ -1171,12 +1181,16 @@ impl RigSkeleton {
             nb.ik_lock = b.ik_lock;
             nb.ik_limit_min = b.ik_limit_min;
             nb.ik_limit_max = b.ik_limit_max;
+            nb.envelope_weight = b.envelope_weight;
+            nb.mult_vg_env = b.mult_vg_env;
             nb.bone_color = b.bone_color;
             nb.ik_stretch = b.ik_stretch;
             nb.ik_stiffness = b.ik_stiffness;
             nb.ik_lock = b.ik_lock;
             nb.ik_limit_min = b.ik_limit_min;
             nb.ik_limit_max = b.ik_limit_max;
+            nb.envelope_weight = b.envelope_weight;
+            nb.mult_vg_env = b.mult_vg_env;
             nb.draw_type = b.draw_type;
             nb.use_in_front = b.use_in_front;
             nb.head_radius = b.head_radius;

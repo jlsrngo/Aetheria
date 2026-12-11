@@ -59,8 +59,10 @@ pub use rig::{
 pub use rig_scene::RigSystem;
 pub use skeleton::{evaluate_indexed_fk, BoneWorldPose, JointLimits, RigBone, RigSkeleton};
 pub use skinning::{
-    bind_forma_mesh_auto, bind_forma_mesh_rigid, compute_heat_auto_weights,
-    compute_inverse_quartic_weights, evaluate_dqs_skinning, evaluate_lbs_skinning,
-    point_segment_distance, DualQuat, SkinBinding, VertexWeights,
+    bind_forma_mesh_auto, bind_forma_mesh_rigid, bone_envelope_weight, compute_envelope_factors,
+    compute_envelope_weights, compute_heat_auto_weights, compute_inverse_quartic_weights,
+    evaluate_deform_stack, evaluate_dqs_skinning, evaluate_dqs_skinning_scaled,
+    evaluate_lbs_skinning, mix_envelope_weights, point_segment_distance, DeformStackEntry,
+    DeformStackKind, DualQuat, EnvelopeMixMode, SkinBinding, VertexWeights,
 };
 pub use tx::{SceneDomain, SceneState, TxStore};

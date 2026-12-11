@@ -3,7 +3,8 @@
 //! Binds any `geometry::core::PolyMesh` to any arbitrary `RigSkeleton` (humanoid, creature,
 //! vehicle, mech) and evaluates volume-preserving Dual Quaternion Skinning (DQS) or LBS.
 
-use crate::core::skeleton::{BoneWorldPose, RigSkeleton};
+use crate::core::graph::skeleton::mat3_to_quat;
+use crate::core::skeleton::{polar_parts, BoneWorldPose, RigSkeleton};
 use geometry::core::PolyMesh;
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -408,6 +409,378 @@ pub fn evaluate_dqs_skinning(
     Ok(out)
 }
 
+/// Envelope falloff for one bone capsule (Blender `bone_envelope_falloff` +
+/// `distfactor_to_bone`, `armature_deform.cc` at the pin): full weight
+/// inside the lerped head→tail radius, quadratic decay to zero at
+/// radius + falloff distance.
+pub fn bone_envelope_weight(
+    p: Vec3,
+    head: Vec3,
+    tail: Vec3,
+    radius_head: f32,
+    radius_tail: f32,
+    falloff: f32,
+) -> f32 {
+    let axis = tail - head;
+    let len = axis.length();
+    let dir = if len > 1e-9 { axis / len } else { Vec3::Y };
+    let height = (p - head).dot(dir);
+    let (dist_sq, radius) = if height < 0.0 {
+        ((p - head).length_squared(), radius_head)
+    } else if height > len {
+        ((p - tail).length_squared(), radius_tail)
+    } else {
+        let r = if len > 1e-12 {
+            radius_head + (radius_tail - radius_head) * (height / len)
+        } else {
+            radius_head
+        };
+        ((p - head).length_squared() - height * height, r)
+    };
+    if dist_sq < radius * radius {
+        return 1.0;
+    }
+    if falloff == 0.0 || dist_sq >= (radius + falloff) * (radius + falloff) {
+        return 0.0;
+    }
+    let de = dist_sq.sqrt() - radius;
+    (1.0 - (de * de) / (falloff * falloff)).clamp(0.0, 1.0)
+}
+
+/// Raw envelope factors per vertex per binding bone (before top-4
+/// truncation): `bone_envelope_weight * bone.envelope_weight`, zero for
+/// non-deform bones (Blender `dist_bone_deform` weight accumulation).
+pub fn compute_envelope_factors(
+    mesh: &PolyMesh,
+    skel: &RigSkeleton,
+    bone_names: &[String],
+) -> Result<Vec<Vec<f32>>, String> {
+    let bones: Vec<&crate::core::skeleton::RigBone> = bone_names
+        .iter()
+        .map(|id| {
+            skel.bones
+                .get(id)
+                .ok_or_else(|| format!("[CHECK] envelope weights: missing bone '{id}'"))
+        })
+        .collect::<Result<_, _>>()?;
+    let mut out = Vec::with_capacity(mesh.verts.len());
+    for v in &mesh.verts {
+        let p = Vec3::new(v.x as f32, v.y as f32, v.z as f32);
+        out.push(
+            bones
+                .iter()
+                .map(|b| {
+                    if !b.deform || b.envelope_weight == 0.0 {
+                        0.0
+                    } else {
+                        bone_envelope_weight(
+                            p,
+                            b.head,
+                            b.tail,
+                            b.head_radius,
+                            b.tail_radius,
+                            b.envelope_dist,
+                        ) * b.envelope_weight
+                    }
+                })
+                .collect(),
+        );
+    }
+    Ok(out)
+}
+
+fn factors_to_vertex_weights(factors: &[f32]) -> VertexWeights {
+    let mut idx: Vec<usize> = (0..factors.len()).filter(|&i| factors[i] > 1e-9).collect();
+    idx.sort_by(|&a, &b| factors[b].total_cmp(&factors[a]));
+    idx.truncate(4);
+    let sum: f32 = idx.iter().map(|&i| factors[i]).sum();
+    let mut vw = VertexWeights {
+        bones: [0; 4],
+        weights: [0.0; 4],
+    };
+    if sum <= 1e-9 {
+        vw.weights[0] = 1.0;
+        return vw;
+    }
+    for (slot, &bi) in idx.iter().enumerate() {
+        vw.bones[slot] = bi;
+        vw.weights[slot] = factors[bi] / sum;
+    }
+    vw
+}
+
+/// Top-4 normalized vertex weights purely from envelope factors.
+pub fn compute_envelope_weights(
+    mesh: &PolyMesh,
+    skel: &RigSkeleton,
+    bone_names: &[String],
+) -> Result<Vec<VertexWeights>, String> {
+    let factors = compute_envelope_factors(mesh, skel, bone_names)?;
+    Ok(factors.iter().map(|f| factors_to_vertex_weights(f)).collect())
+}
+
+/// How envelope factors combine with vertex-group weights (kernel parity
+/// K-RIG9; Blender `BONE_MULT_VG_ENV` + envelope fallback semantics).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EnvelopeMixMode {
+    /// Envelope weights replace vertex-group weights entirely.
+    Replace,
+    /// Multiply VG weights by envelope factors on bones flagged
+    /// `mult_vg_env` only (Blender per-bone flag), then renormalize.
+    Multiply,
+    /// Fallback: use envelope weights only where the VG total is ~zero
+    /// (Blender's `deformed == false` envelope path).
+    Fallback,
+}
+
+/// Mixes envelope factors into a binding copy (kernel parity K-RIG9).
+pub fn mix_envelope_weights(
+    binding: &SkinBinding,
+    factors: &[Vec<f32>],
+    skel: &RigSkeleton,
+    mode: EnvelopeMixMode,
+) -> Result<SkinBinding, String> {
+    if factors.len() != binding.vertex_weights.len() {
+        return Err(format!(
+            "[CHECK] mix_envelope_weights: factors {} != verts {}",
+            factors.len(),
+            binding.vertex_weights.len()
+        ));
+    }
+    let mut out = binding.clone();
+    for (vi, vw) in out.vertex_weights.iter_mut().enumerate() {
+        let fac = &factors[vi];
+        match mode {
+            EnvelopeMixMode::Replace => {
+                *vw = factors_to_vertex_weights(fac);
+            }
+            EnvelopeMixMode::Multiply => {
+                let mut sum = 0.0f32;
+                for slot in 0..4 {
+                    let bi = vw.bones[slot] as usize;
+                    let bone_id = &binding.bone_names[bi];
+                    let mult = skel
+                        .bones
+                        .get(bone_id)
+                        .map(|b| b.mult_vg_env)
+                        .unwrap_or(false);
+                    if mult {
+                        vw.weights[slot] *= fac[bi];
+                    }
+                    sum += vw.weights[slot];
+                }
+                if sum > 1e-9 {
+                    for w in &mut vw.weights {
+                        *w /= sum;
+                    }
+                }
+            }
+            EnvelopeMixMode::Fallback => {
+                let total: f32 = vw.weights.iter().sum();
+                if total <= 1e-4 {
+                    *vw = factors_to_vertex_weights(fac);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Scale/shear-corrected DQS (kernel parity K-RIG9): rigid dual-quaternion
+/// blend from each bone's polar rotation/translation, plus a blended
+/// scale/shear correction `R_blend (S_blend - I) R_blend^T (p_rigid - c)`
+/// around the weighted bone-pivot center `c`. For a single bone this
+/// reproduces the full skin matrix exactly (including non-uniform scale);
+/// Blender's pivot-dual-quaternion formulation is approximated by this
+/// decomposition (documented deviation).
+pub fn evaluate_dqs_skinning_scaled(
+    mesh: &PolyMesh,
+    skel: &RigSkeleton,
+    poses: &BTreeMap<String, BoneWorldPose>,
+    binding: &SkinBinding,
+) -> Result<Vec<Vec3>, String> {
+    if binding.vertex_weights.len() != mesh.verts.len() {
+        return Err("[CHECK] DQS-scaled skinning: vertex count mismatch with SkinBinding".into());
+    }
+    struct BoneDq {
+        dq: DualQuat,
+        shear: glam::Mat3,
+    }
+    let mut bone_data: Vec<BoneDq> = Vec::with_capacity(binding.bone_names.len());
+    let mut bone_pivots: Vec<Vec3> = Vec::with_capacity(binding.bone_names.len());
+    for id in &binding.bone_names {
+        let b = skel
+            .bones
+            .get(id)
+            .ok_or_else(|| format!("[CHECK] DQS-scaled skinning: missing bone '{id}'"))?;
+        let p = poses
+            .get(id)
+            .ok_or_else(|| format!("[CHECK] DQS-scaled skinning: missing pose for bone '{id}'"))?;
+        let m = p.skin_mat;
+        let lin = glam::Mat3::from_cols(
+            Vec3::new(m.col(0).x, m.col(0).y, m.col(0).z),
+            Vec3::new(m.col(1).x, m.col(1).y, m.col(1).z),
+            Vec3::new(m.col(2).x, m.col(2).y, m.col(2).z),
+        );
+        let (rot_part, _) = crate::core::graph::skeleton::polar_parts(lin);
+        let rot = crate::core::graph::skeleton::mat3_to_quat(rot_part);
+        let t = Vec3::new(m.col(3).x, m.col(3).y, m.col(3).z);
+        let shear = rot_part.transpose() * lin;
+        bone_data.push(BoneDq {
+            dq: DualQuat::from_rot_translation(rot, t),
+            shear,
+        });
+        bone_pivots.push(p.world_head);
+        let _ = b;
+    }
+    let mut out = Vec::with_capacity(mesh.verts.len());
+    for (vi, v) in mesh.verts.iter().enumerate() {
+        let p = Vec3::new(v.x as f32, v.y as f32, v.z as f32);
+        let vw = binding.vertex_weights[vi];
+        let mut acc = DualQuat::ZERO;
+        let mut s_blend = glam::Mat3::ZERO;
+        let mut pivot = Vec3::ZERO;
+        let mut total_w = 0.0f32;
+        for slot in 0..4 {
+            let w = vw.weights[slot];
+            if w <= 0.0 {
+                continue;
+            }
+            let bi = vw.bones[slot] as usize;
+            if total_w == 0.0 {
+                let dq = &bone_data[bi].dq;
+                acc.rot = Quat::from_xyzw(
+                    dq.rot.x * w,
+                    dq.rot.y * w,
+                    dq.rot.z * w,
+                    dq.rot.w * w,
+                );
+                acc.dual = dq.dual.map(|d| d * w);
+            } else {
+                acc.add_weighted(&bone_data[bi].dq, w);
+            }
+            s_blend += bone_data[bi].shear * w;
+            pivot += bone_pivots[bi] * w;
+            total_w += w;
+        }
+        if total_w <= 1e-8 {
+            out.push(p);
+            continue;
+        }
+        s_blend /= total_w;
+        pivot /= total_w;
+        acc.normalize_by(total_w);
+        let (p_rigid, _) = acc.transform_point_and_normal(p, Vec3::Y);
+        let r_blend = glam::Mat3::from_quat(acc.rot.normalize());
+        let corrected =
+            p_rigid + r_blend * (s_blend - glam::Mat3::IDENTITY) * r_blend.transpose() * (p_rigid - pivot);
+        out.push(corrected);
+    }
+    Ok(out)
+}
+
+/// One stage of a multi-modifier deform stack (kernel parity K-RIG9;
+/// Blender multi-modifier armature behaviour: sequential application with
+/// per-vertex mask blending against the previous stage's result).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DeformStackKind {
+    Lbs,
+    Dqs,
+    DqsScaled,
+    Cor,
+}
+
+/// One deform-stack entry: skinning kind + influence + optional per-vertex
+/// mask (`invert_mask` flips mask semantics, Blender `invert_vgroup`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeformStackEntry {
+    pub kind: DeformStackKind,
+    #[serde(default = "default_one_f32_skin")]
+    pub influence: f32,
+    #[serde(default)]
+    pub mask: Option<Vec<f32>>,
+    #[serde(default)]
+    pub invert_mask: bool,
+}
+
+fn default_one_f32_skin() -> f32 {
+    1.0
+}
+
+/// Evaluates a sequential multi-modifier deform stack: each stage skins the
+/// previous stage's output (compounding transforms, as Blender multi
+/// armature modifiers do), blended by per-vertex mask against the previous
+/// result, then scaled toward the stage input by `influence`.
+pub fn evaluate_deform_stack(
+    mesh: &PolyMesh,
+    skel: &RigSkeleton,
+    poses: &BTreeMap<String, BoneWorldPose>,
+    binding: &SkinBinding,
+    stack: &[DeformStackEntry],
+) -> Result<Vec<Vec3>, String> {
+    if binding.vertex_weights.len() != mesh.verts.len() {
+        return Err("[CHECK] deform stack: vertex count mismatch with SkinBinding".into());
+    }
+    let mut current: Vec<Vec3> = mesh
+        .verts
+        .iter()
+        .map(|v| Vec3::new(v.x as f32, v.y as f32, v.z as f32))
+        .collect();
+    for entry in stack {
+        let mut stage_mesh = mesh.clone();
+        for (i, p) in current.iter().enumerate() {
+            stage_mesh.verts[i].x = p.x as f64;
+            stage_mesh.verts[i].y = p.y as f64;
+            stage_mesh.verts[i].z = p.z as f64;
+        }
+        let staged = match entry.kind {
+            DeformStackKind::Lbs => evaluate_lbs_skinning(&stage_mesh, poses, binding)?,
+            DeformStackKind::Dqs => evaluate_dqs_skinning(&stage_mesh, skel, poses, binding)?,
+            DeformStackKind::DqsScaled => {
+                evaluate_dqs_skinning_scaled(&stage_mesh, skel, poses, binding)?
+            }
+            DeformStackKind::Cor => {
+                let mut centers = crate::core::deform::gvb::compute_cor_centers(
+                    mesh,
+                    binding,
+                    0.1,
+                );
+                if centers.len() != current.len() {
+                    // No triangles to derive centers from: fall back to the
+                    // current points (CoR degenerates to rigid-motion blend).
+                    centers = current.clone();
+                }
+                crate::core::deform::gvb::evaluate_cor_skinning(
+                    &stage_mesh,
+                    poses,
+                    binding,
+                    &centers,
+                )?
+            }
+        };
+        let inf = entry.influence.clamp(0.0, 1.0);
+        for i in 0..current.len() {
+            let prevco_w = match &entry.mask {
+                Some(mask) => {
+                    let m = mask.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                    if entry.invert_mask {
+                        m
+                    } else {
+                        1.0 - m
+                    }
+                }
+                None => 0.0,
+            };
+            let blended = staged[i].lerp(current[i], prevco_w);
+            current[i] = current[i].lerp(blended, inf);
+        }
+    }
+    Ok(current)
+}
+
 /// Summary of the automatic post-bind skin quality evaluation & corrective smoothing pass.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -577,4 +950,209 @@ pub fn auto_tune_skin_gate(
         smoothing_passes_applied: applied,
         passed_gate: cur_m.edge_strain_p95 <= thresh,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::skeleton::RigBone;
+
+    fn mesh_with_verts(pts: &[(f64, f64, f64)]) -> PolyMesh {
+        let mut m = PolyMesh::new();
+        for &(x, y, z) in pts {
+            m.add_vert(geometry::core::math::Vec3::new(x, y, z));
+        }
+        m
+    }
+
+    fn two_bone_skeleton() -> RigSkeleton {
+        let mut skel = RigSkeleton::new();
+        skel.add_bone(RigBone::new("b0", None, Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0)))
+            .unwrap();
+        skel.add_bone(RigBone::new(
+            "b1",
+            Some("b0".into()),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+        ))
+        .unwrap();
+        skel
+    }
+
+    #[test]
+    fn envelope_falloff_exact_values() {
+        let head = Vec3::ZERO;
+        let tail = Vec3::new(1.0, 0.0, 0.0);
+        // Inside radius.
+        assert_eq!(bone_envelope_weight(Vec3::new(0.5, 0.1, 0.0), head, tail, 0.2, 0.2, 0.4), 1.0);
+        // Halfway through falloff shell: 1 - (0.2/0.4)^2 = 0.75.
+        let f = bone_envelope_weight(Vec3::new(0.5, 0.4, 0.0), head, tail, 0.2, 0.2, 0.4);
+        assert!((f - 0.75).abs() < 1e-6, "falloff {f}");
+        // Beyond shell.
+        assert_eq!(bone_envelope_weight(Vec3::new(0.5, 0.7, 0.0), head, tail, 0.2, 0.2, 0.4), 0.0);
+        // Past tail: distance to tail point, tail radius.
+        let f = bone_envelope_weight(Vec3::new(1.3, 0.0, 0.0), head, tail, 0.2, 0.2, 0.4);
+        assert!((f - 0.9375).abs() < 1e-6, "past-tail {f}");
+        // Zero falloff: hard capsule.
+        assert_eq!(bone_envelope_weight(Vec3::new(0.5, 0.3, 0.0), head, tail, 0.2, 0.2, 0.0), 0.0);
+    }
+
+    #[test]
+    fn envelope_weights_and_mixing() {
+        let mut skel = two_bone_skeleton();
+        for b in skel.bones.values_mut() {
+            b.head_radius = 0.2;
+            b.tail_radius = 0.2;
+            b.envelope_dist = 0.4;
+        }
+        let mesh = mesh_with_verts(&[(0.5, 0.4, 0.0)]);
+        let names = vec!["b0".to_string(), "b1".to_string()];
+        let factors = compute_envelope_factors(&mesh, &skel, &names).unwrap();
+        // b0 segment along X at y=0: fac 0.75 (see falloff test);
+        // b1 segment starts at x=1: point height<0 -> head sphere dist
+        // sqrt(0.5^2+0.4^2)=0.64 > r+falloff=0.6 -> 0.
+        assert!((factors[0][0] - 0.75).abs() < 1e-6, "factors {:?}", factors[0]);
+        assert_eq!(factors[0][1], 0.0);
+
+        let weights = compute_envelope_weights(&mesh, &skel, &names).unwrap();
+        assert_eq!(weights[0].bones[0], 0);
+        assert!((weights[0].weights[0] - 1.0).abs() < 1e-6);
+
+        // Multiply mode respects per-bone mult_vg_env flag.
+        let binding = SkinBinding {
+            part_name: "p".into(),
+            bone_names: names.clone(),
+            vertex_weights: vec![VertexWeights {
+                bones: [0, 1, 0, 0],
+                weights: [0.5, 0.5, 0.0, 0.0],
+            }],
+        };
+        skel.bones.get_mut("b1").unwrap().mult_vg_env = true;
+        let mixed = mix_envelope_weights(&binding, &factors, &skel, EnvelopeMixMode::Multiply).unwrap();
+        // b0 unflagged keeps 0.5; b1 flagged * fac 0 -> renormalized b0 = 1.
+        assert!((mixed.vertex_weights[0].weights[0] - 1.0).abs() < 1e-6);
+        assert_eq!(mixed.vertex_weights[0].weights[1], 0.0);
+
+        // Fallback mode: zero VG weights take envelope weights.
+        let empty_binding = SkinBinding {
+            part_name: "p".into(),
+            bone_names: names.clone(),
+            vertex_weights: vec![VertexWeights {
+                bones: [0, 0, 0, 0],
+                weights: [0.0; 4],
+            }],
+        };
+        let mixed = mix_envelope_weights(
+            &empty_binding,
+            &factors,
+            &skel,
+            EnvelopeMixMode::Fallback,
+        )
+        .unwrap();
+        assert!((mixed.vertex_weights[0].weights[0] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn dqs_scaled_single_bone_exact_and_twist_volume() {
+        // Single bone with X scale 2: scaled DQS reproduces the full matrix.
+        let mut skel = RigSkeleton::new();
+        let mut b0 = RigBone::new("b0", None, Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0));
+        b0.scale = Vec3::new(2.0, 1.0, 1.0);
+        skel.add_bone(b0).unwrap();
+        let poses = skel.evaluate_world_poses().unwrap();
+        let mesh = mesh_with_verts(&[(1.0, 0.0, 0.0)]);
+        let binding = SkinBinding {
+            part_name: "p".into(),
+            bone_names: vec!["b0".into()],
+            vertex_weights: vec![VertexWeights {
+                bones: [0, 0, 0, 0],
+                weights: [1.0, 0.0, 0.0, 0.0],
+            }],
+        };
+        let scaled = evaluate_dqs_skinning_scaled(&mesh, &skel, &poses, &binding).unwrap();
+        assert!((scaled[0] - Vec3::new(2.0, 0.0, 0.0)).length() < 1e-4, "scaled {:?}", scaled[0]);
+        let rigid = evaluate_dqs_skinning(&mesh, &skel, &poses, &binding).unwrap();
+        assert!((rigid[0] - Vec3::new(1.0, 0.0, 0.0)).length() < 1e-4, "rigid ignores scale: {:?}", rigid[0]);
+
+        // Twist preservation: midpoint of a 180° twist keeps its radius
+        // under DQS (LBS collapses it to the axis).
+        let mut skel = two_bone_skeleton();
+        skel.bones.get_mut("b1").unwrap().local_rot =
+            Quat::from_axis_angle(Vec3::X, std::f32::consts::PI);
+        let poses = skel.evaluate_world_poses().unwrap();
+        let mesh = mesh_with_verts(&[(1.0, 0.5, 0.0)]);
+        let binding = SkinBinding {
+            part_name: "p".into(),
+            bone_names: vec!["b0".into(), "b1".into()],
+            vertex_weights: vec![VertexWeights {
+                bones: [0, 1, 0, 0],
+                weights: [0.5, 0.5, 0.0, 0.0],
+            }],
+        };
+        let lbs = evaluate_lbs_skinning(&mesh, &poses, &binding).unwrap();
+        assert!(lbs[0].y.abs() < 0.05 && lbs[0].z.abs() < 0.05, "LBS collapses: {:?}", lbs[0]);
+        let dqs = evaluate_dqs_skinning_scaled(&mesh, &skel, &poses, &binding).unwrap();
+        let radial = (dqs[0].y * dqs[0].y + dqs[0].z * dqs[0].z).sqrt();
+        assert!(radial > 0.35, "DQS preserves twist radius: {radial} ({:?})", dqs[0]);
+    }
+
+    #[test]
+    fn deform_stack_compounds_and_masks() {
+        let mut skel = RigSkeleton::new();
+        let mut b0 = RigBone::new("b0", None, Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0));
+        b0.scale = Vec3::new(2.0, 1.0, 1.0);
+        skel.add_bone(b0).unwrap();
+        let poses = skel.evaluate_world_poses().unwrap();
+        let mesh = mesh_with_verts(&[(1.0, 0.0, 0.0)]);
+        let binding = SkinBinding {
+            part_name: "p".into(),
+            bone_names: vec!["b0".into()],
+            vertex_weights: vec![VertexWeights {
+                bones: [0, 0, 0, 0],
+                weights: [1.0, 0.0, 0.0, 0.0],
+            }],
+        };
+        let entry = |kind: DeformStackKind, mask: Option<Vec<f32>>| DeformStackEntry {
+            kind,
+            influence: 1.0,
+            mask,
+            invert_mask: false,
+        };
+        // LBS stage -> (2,0,0); DqsScaled stage on that -> (4,0,0).
+        let out = evaluate_deform_stack(
+            &mesh,
+            &skel,
+            &poses,
+            &binding,
+            &[
+                entry(DeformStackKind::Lbs, None),
+                entry(DeformStackKind::DqsScaled, None),
+            ],
+        )
+        .unwrap();
+        assert!((out[0] - Vec3::new(4.0, 0.0, 0.0)).length() < 1e-3, "stack compound {:?}", out[0]);
+        // Mask 0 on stage 2 blocks it entirely (prev result kept).
+        let out = evaluate_deform_stack(
+            &mesh,
+            &skel,
+            &poses,
+            &binding,
+            &[
+                entry(DeformStackKind::Lbs, None),
+                entry(DeformStackKind::DqsScaled, Some(vec![0.0])),
+            ],
+        )
+        .unwrap();
+        assert!((out[0] - Vec3::new(2.0, 0.0, 0.0)).length() < 1e-3, "masked stage {:?}", out[0]);
+        // Cor stage smoke test: finite output, no panic.
+        let out = evaluate_deform_stack(
+            &mesh,
+            &skel,
+            &poses,
+            &binding,
+            &[entry(DeformStackKind::Cor, None)],
+        )
+        .unwrap();
+        assert!(out[0].is_finite(), "cor finite {:?}", out[0]);
+    }
 }

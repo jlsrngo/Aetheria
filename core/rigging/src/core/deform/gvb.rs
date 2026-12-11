@@ -199,12 +199,13 @@ pub fn evaluate_cor_skinning(
         let pose = poses
             .get(id)
             .ok_or_else(|| format!("CoR skinning: missing pose for bone '{id}'"))?;
-        let (_s, rot, trans) = pose.skin_mat.to_scale_rotation_translation();
+        let (s, rot, trans) = pose.skin_mat.to_scale_rotation_translation();
         let q = rot.normalize();
-        bone_world_tfs.push(BTransform::from_pos_rot(
-            to_bvec3(trans),
-            BQuat::from_xyzw(q.x as f64, q.y as f64, q.z as f64, q.w as f64),
-        ));
+        bone_world_tfs.push(BTransform {
+            pos: to_bvec3(trans),
+            rot: BQuat::from_xyzw(q.x as f64, q.y as f64, q.z as f64, q.w as f64),
+            scale: to_bvec3(s),
+        });
     }
 
     let skinned = build_skinned_mesh(mesh, binding, Some(cor_centers));
@@ -229,12 +230,13 @@ pub(crate) fn evaluate_lbs_skinning_mesh(
         let pose = poses
             .get(id)
             .ok_or_else(|| format!("LBS skinning: missing pose for bone '{id}'"))?;
-        let (_s, rot, trans) = pose.skin_mat.to_scale_rotation_translation();
+        let (s, rot, trans) = pose.skin_mat.to_scale_rotation_translation();
         let q = rot.normalize();
-        bone_world_tfs.push(BTransform::from_pos_rot(
-            to_bvec3(trans),
-            BQuat::from_xyzw(q.x as f64, q.y as f64, q.z as f64, q.w as f64),
-        ));
+        bone_world_tfs.push(BTransform {
+            pos: to_bvec3(trans),
+            rot: BQuat::from_xyzw(q.x as f64, q.y as f64, q.z as f64, q.w as f64),
+            scale: to_bvec3(s),
+        });
     }
     let skinned = build_skinned_mesh(mesh, binding, None);
     Ok(bd_deform_lbs(&skinned, &bone_world_tfs)
