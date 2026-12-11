@@ -26,7 +26,8 @@ yang ditambahkan pada commit `58ba6dc`.
 | K15 array fit | Count `(length+1e-6)/dist+1`, arc-length kurva, relative offset bounds | `f1cce34` |
 | K17 placement | Slide vert along edge, fractal subdivide seeded deterministik, proportional weights graph-distance (Dijkstra) | `17b2761` |
 | K18 knife cut | Interseksi segmen–segitiga (termasuk coplanar), chain per-face, split face + UV | `83d9d82` |
-| K16 bevel vertex-only (vmesh) | `build_boundary_vertex_only`: BoundVert per edge terinsiden via `slide_dist`, profil antar-BoundVert dengan vertex asal sebagai middle (unit-square map superellipse), `M_POLY` seg=1 / `M_ADJ` seg>1 dengan center `find_profile_fullness` (tabel circle + regresi), `M_NONE` untuk vertex 2-edge, clamp `vertex_collide_offset` (kedua ujung terpilih bertemu di midpoint) | push ini |
+| K16 bevel vertex-only (vmesh) | `build_boundary_vertex_only`: BoundVert per edge terinsiden via `slide_dist`, profil antar-BoundVert dengan vertex asal sebagai middle (unit-square map superellipse), `M_POLY` seg=1 / `M_ADJ` seg>1 dengan center `find_profile_fullness` (tabel circle + regresi), `M_NONE` untuk vertex 2-edge, clamp `vertex_collide_offset` (kedua ujung terpilih bertemu di midpoint) | `e3a155f` |
+| K7 boolean predicates | Predikat adaptif gaya Shewchuk `orient2d_sign`/`orient3d_sign`: filter f64 (bound konservatif `2^-40` × Σ|term|) + fallback eksak BigInt (mantissa×2^exp, skala bersama); dipakai di `point_in_tri_3d`, `clip_poly_2d_halfplane`, sign-test `tris_overlap_3d`; orkestrasi BVH+repair tetap | push ini |
 
 Bagian I per-section: §3 selesai (K3+K4), §8 selesai (K6). §1 bevel umum selesai di
 level kernel (profil segmen arbitrer + clamp `limit_offset`-ekuivalen yang sudah ada);
@@ -34,16 +35,14 @@ gate watertight terverifikasi pada box `All` segs=4.
 
 ## 2. Belum dikerjakan (antrean lanjut)
 
-1. **K7 boolean predicates** — tanda determinan adaptif (gaya Shewchuk) untuk klasifikasi
-   interseksi/on-surface; orkestrasi BVH+repair tetap. Keputusan Fase D (§2) belum dieksekusi.
-2. **§4 dyntopo lokal sejati** — split/collapse lokal di region kuas (kini fallback remesh voxel global).
-3. **§9 akselerasi sculpt** — lookup BVH/grid lokal + benchmark terukur di `benchmarks/`.
-4. **§7 curve handles** — handle type (Auto/Free/Vector/Aligned) sebagai data domain kurva di nodes.
-5. **§5 hair curves + grooming deklaratif** — belum ada node kurva rambut sama sekali.
-6. **§6 wajah** — landmark-guided retopo + face-set extract/restrict workflow.
-7. **Bagian II** — 8 dokumen spesifikasi sudah ada (`58ba6dc`), implementasi per section baru
+1. **§4 dyntopo lokal sejati** — split/collapse lokal di region kuas (kini fallback remesh voxel global).
+2. **§9 akselerasi sculpt** — lookup BVH/grid lokal + benchmark terukur di `benchmarks/`.
+3. **§7 curve handles** — handle type (Auto/Free/Vector/Aligned) sebagai data domain kurva di nodes.
+4. **§5 hair curves + grooming deklaratif** — belum ada node kurva rambut sama sekali.
+5. **§6 wajah** — landmark-guided retopo + face-set extract/restrict workflow.
+6. **Bagian II** — 8 dokumen spesifikasi sudah ada (`58ba6dc`), implementasi per section baru
    dimulai dari kernel geometri di atas; dikerjakan per dokumen section secara berurutan.
-8. **Gate akhir kampanye** — `cargo check --workspace --tests` + `npm run test:fast` 1×
+7. **Gate akhir kampanye** — `cargo check --workspace --tests` + `npm run test:fast` 1×
    (belum dijalankan sejak sebelum rangkaian kernel ini; terakhir penuh sebelum G77).
 
 Deviasi yang disengaja & terdokumentasi di kode: TargetProject shrinkwrap = fallback

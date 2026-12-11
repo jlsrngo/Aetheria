@@ -28,6 +28,34 @@ fn point_in_tri_tolerance_is_a_distance_even_past_a_short_edge() {
 }
 
 #[test]
+fn point_in_tri_exact_signs_both_windings() {
+    // Kernel K7: projected orient2d signs must respect the triangle's own
+    // orientation for both windings (normal +z here, -z below).
+    for t in [
+        Tri::from_verts(
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            0, 0, 0, None,
+        )
+        .unwrap(),
+        Tri::from_verts(
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            0, 0, 0, None,
+        )
+        .unwrap(),
+    ] {
+        assert!(point_in_tri_3d(Vec3::new(0.25, 0.25, 0.0), &t));
+        assert!(point_in_tri_3d(Vec3::new(0.0, 0.5, 0.0), &t)); // on edge x=0
+        assert!(point_in_tri_3d(Vec3::new(0.5, 0.5, 0.0), &t)); // on hypotenuse x+y=1
+        assert!(!point_in_tri_3d(Vec3::new(-0.25, 0.25, 0.0), &t));
+        assert!(!point_in_tri_3d(Vec3::new(0.75, 0.75, 0.0), &t));
+    }
+}
+
+#[test]
 fn actionable_bad_edge_pair_and_self_intersection_diagnostics() {
     // 1. Open box missing top face at z = +0.5 -> pinpoints centroid & coplanar plane
     let mut open_box = crate::primitives::make_box(2.0, 2.0, 1.0, 1);

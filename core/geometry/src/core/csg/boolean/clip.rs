@@ -354,11 +354,33 @@ pub(crate) fn point_in_tri_3d(p: Vec3, t: &Tri) -> bool {
     let e0 = t.v[1] - t.v[0];
     let e1 = t.v[2] - t.v[1];
     let e2 = t.v[0] - t.v[2];
-    let c0 = e0.cross(p - t.v[0]).dot(t.normal);
-    let c1 = e1.cross(p - t.v[1]).dot(t.normal);
-    let c2 = e2.cross(p - t.v[2]).dot(t.normal);
-    if c0 >= 0.0 && c1 >= 0.0 && c2 >= 0.0 {
-        return true;
+    // Exact edge-side signs (kernel K7): orient2d on the dominant-axis
+    // projection replaces cross . normalized-normal. Every edge orient must
+    // share the triangle's own projected orientation sign (or be zero);
+    // this is the caller-visible contract for near-plane points.
+    let n = t.normal;
+    let proj = |q: Vec3| -> (f64, f64) {
+        if n.x.abs() >= n.y.abs() && n.x.abs() >= n.z.abs() {
+            (q.y, q.z)
+        } else if n.y.abs() >= n.z.abs() {
+            (q.z, q.x)
+        } else {
+            (q.x, q.y)
+        }
+    };
+    let base = orient2d_sign(proj(t.v[0]), proj(t.v[1]), proj(t.v[2]));
+    if base != 0 {
+        let inside = (0..3).all(|i| {
+            let s = orient2d_sign(
+                proj(t.v[i]),
+                proj(t.v[(i + 1) % 3]),
+                proj(p),
+            );
+            s == 0 || s == base
+        });
+        if inside {
+            return true;
+        }
     }
     // Outside, `p` is in when within 1e-7 of an edge, the edge itself and not its line: past a
     // needle's sharp corner both long edges' lines stay that close for far longer than the needle.
@@ -389,13 +411,15 @@ pub(crate) fn clip_poly_2d_halfplane(
     let mut prev_s = side(prev);
     for &curr in poly {
         let curr_s = side(curr);
-        let prev_in = prev_s >= 0.0;
-        let curr_in = curr_s >= 0.0;
+        // Exact in/out decision via orient2d (kernel K7); the f64 side values
+        // only parameterize the crossing point (clamped to the segment).
+        let prev_in = orient2d_sign(a, b, prev) >= 0;
+        let curr_in = orient2d_sign(a, b, curr) >= 0;
         if curr_in {
             if !prev_in {
                 let denom = prev_s - curr_s;
                 if denom.abs() > 1e-18 {
-                    let t = prev_s / denom;
+                    let t = (prev_s / denom).clamp(0.0, 1.0);
                     out.push((
                         prev.0 + (curr.0 - prev.0) * t,
                         prev.1 + (curr.1 - prev.1) * t,
@@ -406,7 +430,7 @@ pub(crate) fn clip_poly_2d_halfplane(
         } else if prev_in {
             let denom = prev_s - curr_s;
             if denom.abs() > 1e-18 {
-                let t = prev_s / denom;
+                let t = (prev_s / denom).clamp(0.0, 1.0);
                 out.push((
                     prev.0 + (curr.0 - prev.0) * t,
                     prev.1 + (curr.1 - prev.1) * t,
@@ -436,13 +460,10 @@ pub(crate) fn coplanar_tris_overlap_area(a: &[Vec3; 3], b: &[Vec3; 3], n: Vec3) 
     };
     let mut pa = [proj(a[0]), proj(a[1]), proj(a[2])];
     let mut pb = [proj(b[0]), proj(b[1]), proj(b[2])];
-    let cross2 = |p0: (f64, f64), p1: (f64, f64), p2: (f64, f64)| -> f64 {
-        (p1.0 - p0.0) * (p2.1 - p0.1) - (p1.1 - p0.1) * (p2.0 - p0.0)
-    };
-    if cross2(pa[0], pa[1], pa[2]) < 0.0 {
+    if orient2d_sign(pa[0], pa[1], pa[2]) < 0 {
         pa.swap(1, 2);
     }
-    if cross2(pb[0], pb[1], pb[2]) < 0.0 {
+    if orient2d_sign(pb[0], pb[1], pb[2]) < 0 {
         pb.swap(1, 2);
     }
     let mut poly: SmallVec<[(f64, f64); 8]> = SmallVec::from_slice(&pa);
@@ -529,10 +550,20 @@ pub(crate) fn tris_overlap_3d(a: &Tri, b: &Tri, scale: f64) -> bool {
         return area > area_eps;
     }
     // Non-parallel planes: a triangle strictly on one side of the other's plane cannot intersect it.
-    if (da[0] > 0.0 && da[1] > 0.0 && da[2] > 0.0)
-        || (da[0] < 0.0 && da[1] < 0.0 && da[2] < 0.0)
-        || (db[0] > 0.0 && db[1] > 0.0 && db[2] > 0.0)
-        || (db[0] < 0.0 && db[1] < 0.0 && db[2] < 0.0)
+    // Exact signs (kernel K7): sign of `da[i]` is orient3d(b, a.v[i]) since
+    // `b.normal` is a positive-scaled cross product of b's edges.
+    let sa = [
+        orient3d_sign(b.v[0], b.v[1], b.v[2], a.v[0]),
+        orient3d_sign(b.v[0], b.v[1], b.v[2], a.v[1]),
+        orient3d_sign(b.v[0], b.v[1], b.v[2], a.v[2]),
+    ];
+    let sb = [
+        orient3d_sign(a.v[0], a.v[1], a.v[2], b.v[0]),
+        orient3d_sign(a.v[0], a.v[1], a.v[2], b.v[1]),
+        orient3d_sign(a.v[0], a.v[1], a.v[2], b.v[2]),
+    ];
+    if (sa.iter().all(|&s| s > 0) || sa.iter().all(|&s| s < 0))
+        || (sb.iter().all(|&s| s > 0) || sb.iter().all(|&s| s < 0))
     {
         return false;
     }
