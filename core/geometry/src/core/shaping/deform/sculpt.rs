@@ -642,7 +642,11 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Pose => {
-            // Rotate the falloff region around the average-normal axis through the center.
+            // Pose bend (kernel parity K11, FK-lite): rotate around the bend
+            // axis perpendicular to the limb direction (`dir`) through the
+            // joint (`center`), with the rotation angle tapered by the brush
+            // falloff — the single-joint reduction of Blender's pose FK when
+            // no bone chain is supplied.
             let mut sum_n = Vec3::ZERO;
             for (i, v) in out.verts.iter().enumerate() {
                 let d = (*v - center).len();
@@ -650,10 +654,21 @@ fn deform_sculpt_inner(
                     sum_n = sum_n + normals[i] * falloff.evaluate(d, radius);
                 }
             }
-            let axis = if sum_n.len_sq() > 1e-12 {
+            let avg_axis = if sum_n.len_sq() > 1e-12 {
                 sum_n.normalized()
             } else {
                 Vec3::Z
+            };
+            let limb = if dir.len_sq() > 1e-12 {
+                dir.normalized()
+            } else {
+                Vec3::X
+            };
+            let bend_axis = limb.cross(avg_axis);
+            let axis = if bend_axis.len_sq() > 1e-12 {
+                bend_axis.normalized()
+            } else {
+                avg_axis
             };
             let max_angle = strength.clamp(-1.5, 1.5);
             for v in &mut out.verts {
@@ -812,32 +827,41 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::ElasticDeform => {
-            // Rigid-ish elastic transform: rotate + translate the falloff region as one body.
-            let mut sum_n = Vec3::ZERO;
-            for (i, v) in out.verts.iter().enumerate() {
-                let d = (*v - center).len();
-                if d < radius {
-                    sum_n = sum_n + normals[i] * falloff.evaluate(d, radius);
-                }
-            }
-            let axis = if sum_n.len_sq() > 1e-12 {
-                sum_n.normalized()
-            } else {
-                Vec3::Z
-            };
+            // Elastic grab (Blender grab.cc elastic deform, kernel parity K11):
+            // the grabbed core (inner half-radius) is pinned to the full
+            // falloff displacement; the displacement field then relaxes over
+            // the mesh by Jacobi Laplacian averaging, propagating deformation
+            // elastically beyond the brush radius while preserving detail.
             let delta = if dir.len_sq() > 1e-12 { dir } else { Vec3::Z };
-            let angle = strength.clamp(-1.5, 1.5) * 0.5;
-            for v in &mut out.verts {
-                let d = (*v - center).len();
+            let orig = out.verts.clone();
+            let adjacency = sculpt_adjacency(&out);
+            let mut disp: Vec<Vec3> = vec![Vec3::ZERO; orig.len()];
+            let mut pinned = vec![false; orig.len()];
+            for i in 0..orig.len() {
+                let d = (orig[i] - center).len();
                 if d < radius {
                     let w = falloff.evaluate(d, radius);
-                    let rel = *v - center;
-                    let a = angle * w;
-                    let (s, c) = a.sin_cos();
-                    let rotated =
-                        rel * c + axis.cross(rel) * s + axis * (rel.dot(axis) * (1.0 - c));
-                    *v = center + rotated + delta * (strength * 0.5 * w);
+                    disp[i] = delta * (strength * w);
+                    if d < radius * 0.5 {
+                        pinned[i] = true;
+                    }
                 }
+            }
+            for _ in 0..16 {
+                let prev = disp.clone();
+                for i in 0..orig.len() {
+                    if pinned[i] || adjacency[i].is_empty() {
+                        continue;
+                    }
+                    let mut avg = Vec3::ZERO;
+                    for &ni in &adjacency[i] {
+                        avg += prev[ni];
+                    }
+                    disp[i] = avg * (1.0 / adjacency[i].len() as f64);
+                }
+            }
+            for i in 0..out.verts.len() {
+                out.verts[i] = orig[i] + disp[i];
             }
         }
         SculptMode::Nudge => {
@@ -1112,73 +1136,68 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::SmoothMask => {
-            // Blur face-corner mask alpha toward edge-neighbor face averages.
+            // Vertex-mask blur (Blender smooth_mask.cc, kernel parity K11):
+            // per-vertex mask = mean corner alpha at the vertex; blur toward
+            // the neighbor-mean mask by strength * falloff, write back per corner.
             let s = strength.clamp(0.0, 1.0);
-            let face_alpha: Vec<f64> = out
-                .faces
-                .iter()
-                .map(|f| {
-                    if f.colors.len() == f.verts.len() && !f.colors.is_empty() {
-                        f.colors.iter().map(|c| c[3] as f64).sum::<f64>() / f.colors.len() as f64
-                    } else {
-                        0.0
-                    }
-                })
-                .collect();
-            let mut edge_faces: std::collections::BTreeMap<(usize, usize), Vec<usize>> =
-                std::collections::BTreeMap::new();
-            for (fi, face) in out.faces.iter().enumerate() {
-                let m = face.verts.len();
-                for i in 0..m {
-                    let a = face.verts[i];
-                    let b = face.verts[(i + 1) % m];
-                    let key = if a < b { (a, b) } else { (b, a) };
-                    edge_faces.entry(key).or_default().push(fi);
-                }
-            }
-            let mut face_neighbors: Vec<Vec<usize>> = vec![Vec::new(); out.faces.len()];
-            for faces in edge_faces.values() {
-                for &f in faces {
-                    for &g in faces {
-                        if f != g {
-                            face_neighbors[f].push(g);
+            let nv = out.verts.len();
+            let mut mask = vec![0.0f64; nv];
+            let mut cnt = vec![0.0f64; nv];
+            for face in &out.faces {
+                if face.colors.len() == face.verts.len() {
+                    for (ci, &vi) in face.verts.iter().enumerate() {
+                        if vi < nv {
+                            mask[vi] += face.colors[ci][3] as f64;
+                            cnt[vi] += 1.0;
                         }
                     }
                 }
             }
-            for fi in 0..out.faces.len() {
-                let centroid = out.faces[fi]
-                    .verts
-                    .iter()
-                    .fold(Vec3::ZERO, |acc, &vi| acc + out.verts[vi])
-                    * (1.0 / out.faces[fi].verts.len().max(1) as f64);
-                let d = (centroid - center).len();
-                if d >= radius || face_neighbors[fi].is_empty() {
+            for i in 0..nv {
+                if cnt[i] > 0.0 {
+                    mask[i] /= cnt[i];
+                }
+            }
+            let adjacency = sculpt_adjacency(&out);
+            let orig_mask = mask.clone();
+            for i in 0..nv {
+                let d = (out.verts[i] - center).len();
+                if d >= radius || adjacency[i].is_empty() {
                     continue;
                 }
                 let w = falloff.evaluate(d, radius);
-                let avg: f64 = face_neighbors[fi]
-                    .iter()
-                    .map(|&g| face_alpha[g])
-                    .sum::<f64>()
-                    / face_neighbors[fi].len() as f64;
-                let new_alpha =
-                    (face_alpha[fi] + (avg - face_alpha[fi]) * s * w).clamp(0.0, 1.0) as f32;
-                let face = &mut out.faces[fi];
+                let mut seen = std::collections::BTreeSet::new();
+                let mut sum = 0.0f64;
+                let mut n = 0.0f64;
+                for &ni in &adjacency[i] {
+                    if seen.insert(ni) {
+                        sum += orig_mask[ni];
+                        n += 1.0;
+                    }
+                }
+                if n > 0.0 {
+                    mask[i] = (orig_mask[i] + (sum / n - orig_mask[i]) * s * w).clamp(0.0, 1.0);
+                }
+            }
+            for face in &mut out.faces {
                 if face.colors.len() != face.verts.len() {
                     face.colors = vec![[1.0, 1.0, 1.0, 0.0]; face.verts.len()];
                 }
-                for c in &mut face.colors {
-                    c[3] = new_alpha;
+                for (ci, &vi) in face.verts.iter().enumerate() {
+                    if vi < nv {
+                        face.colors[ci][3] = mask[vi] as f32;
+                    }
                 }
             }
         }
         SculptMode::SurfaceSmooth => {
-            // Tangential-only smoothing: move toward the neighbor average
-            // projected onto the tangent plane (preserves surface detail/volume
-            // better than full Laplacian Smooth).
+            // Tangential-only smoothing with angle masking (kernel parity K11,
+            // Blender surface_smooth): move toward the neighbor average
+            // projected onto the tangent plane, weighted by how much the
+            // vertex normal faces the brush average normal.
             let orig = out.verts.clone();
             let adjacency = sculpt_adjacency(&out);
+            let brush_avg = sculpt_avg_normal(&orig, &normals, center, radius, falloff);
             let s = strength.clamp(0.0, 1.0);
             for i in 0..out.verts.len() {
                 let d = (orig[i] - center).len();
@@ -1193,24 +1212,53 @@ fn deform_sculpt_inner(
                 avg = avg * (1.0 / adjacency[i].len() as f64);
                 let delta = avg - orig[i];
                 let tangential = delta - normals[i] * delta.dot(normals[i]);
-                out.verts[i] = orig[i] + tangential * (s * w * 0.5);
+                let facing_raw = normals[i].dot(brush_avg).clamp(0.0, 1.0);
+                let facing_t = ((facing_raw - 0.2) / 0.6).clamp(0.0, 1.0);
+                let facing = facing_t * facing_t * (3.0 - 2.0 * facing_t);
+                out.verts[i] = orig[i] + tangential * (s * w * 0.5 * facing);
             }
         }
         SculptMode::TopologySlide => {
-            // Slide vertices along the surface in the stroke direction,
-            // staying on the tangent plane (Topology Slide approximation).
+            // Topology slide (kernel parity K11): slide each vertex along the
+            // surface toward its neighbor most aligned with the stroke
+            // direction (tangent-flow displacement along existing edges),
+            // instead of translating freely in the tangent plane.
             let stroke_dir = if dir.len_sq() > 1e-12 {
                 dir.normalized()
             } else {
                 Vec3::X
             };
             let s = strength.clamp(0.0, 1.0);
-            for (i, v) in out.verts.iter_mut().enumerate() {
-                let d = (*v - center).len();
-                if d < radius {
-                    let w = falloff.evaluate(d, radius);
-                    let tangential = stroke_dir - normals[i] * stroke_dir.dot(normals[i]);
-                    *v = *v + tangential * (s * w);
+            let orig = out.verts.clone();
+            let adjacency = sculpt_adjacency(&out);
+            for i in 0..out.verts.len() {
+                let d = (orig[i] - center).len();
+                if d >= radius || adjacency[i].is_empty() {
+                    continue;
+                }
+                let w = falloff.evaluate(d, radius);
+                let tangential = stroke_dir - normals[i] * stroke_dir.dot(normals[i]);
+                let tlen = tangential.len();
+                if tlen <= 1e-12 {
+                    continue;
+                }
+                let tdir = tangential * (1.0 / tlen);
+                let mut best: Option<(f64, Vec3)> = None;
+                for &ni in &adjacency[i] {
+                    let edge = orig[ni] - orig[i];
+                    let elen = edge.len();
+                    if elen <= 1e-12 {
+                        continue;
+                    }
+                    let align = edge.dot(tdir) / elen;
+                    if best.is_none_or(|(ba, _)| align > ba) {
+                        best = Some((align, edge));
+                    }
+                }
+                if let Some((align, edge)) = best {
+                    if align > 0.0 {
+                        out.verts[i] = orig[i] + edge * (s * w);
+                    }
                 }
             }
         }

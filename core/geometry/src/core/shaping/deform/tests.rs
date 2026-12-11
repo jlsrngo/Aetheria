@@ -489,3 +489,97 @@ fn sculpt_stroke_interpolates_dabs_along_path() {
     )
     .is_err());
 }
+
+fn flat_strip() -> PolyMesh {
+    // 3x2 grid in z=0, verts (x, y, 0), x in 0..3, y in 0..2, CCW from +Z.
+    let mut mesh = PolyMesh::new();
+    for y in 0..2 {
+        for x in 0..3 {
+            mesh.add_vert(Vec3::new(x as f64, y as f64, 0.0));
+        }
+    }
+    mesh.faces.push(crate::core::Face::new(smallvec::smallvec![0, 1, 4, 3], 1, 1));
+    mesh.faces.push(crate::core::Face::new(smallvec::smallvec![1, 2, 5, 4], 1, 1));
+    mesh
+}
+
+#[test]
+fn elastic_grab_propagates_beyond_brush_radius() {
+    let base = make_sphere(1.0, 24, 12, 1);
+    let center = Vec3::new(0.0, 1.0, 0.0);
+    let elastic = deform_sculpt(&base, SculptMode::ElasticDeform, center, 0.8, 0.6, Vec3::Y, 0, 1).unwrap();
+    let grab = deform_sculpt(&base, SculptMode::Grab, center, 0.8, 0.6, Vec3::Y, 0, 1).unwrap();
+    // Far-side vertices (distance > 1.5 from center): Grab leaves them fixed,
+    // elastic propagation moves them slightly.
+    let mut elastic_far = 0.0f64;
+    for i in 0..base.verts.len() {
+        let b = base.verts[i];
+        if (b - center).len() > 1.5 {
+            assert!((grab.verts[i] - b).len() < 1e-12, "grab must not touch far verts");
+            elastic_far = elastic_far.max((elastic.verts[i] - b).len());
+        }
+    }
+    assert!(elastic_far > 1e-4, "elastic displacement should diffuse far: {elastic_far}");
+    // Core displacement is still dominated by the pinned region.
+    assert!(moved_any(&base, &elastic));
+}
+
+#[test]
+fn pose_bends_around_limb_perpendicular_axis() {
+    let base = flat_strip();
+    let out = deform_sculpt(
+        &base,
+        SculptMode::Pose,
+        Vec3::new(0.0, 0.5, 0.0),
+        3.0,
+        1.2,
+        Vec3::X,
+        0,
+        1,
+    )
+    .unwrap();
+    // Limb along +X bends upward (+Z) at the tip (old axis was the normal,
+    // which would twist in-plane instead); the joint column stays flat.
+    assert!(out.verts[2].z > 0.05, "tip z={}", out.verts[2].z);
+    assert!(out.verts[5].z > 0.05, "tip z={}", out.verts[5].z);
+    assert!(out.verts[0].z.abs() < 1e-9 && out.verts[3].z.abs() < 1e-9);
+}
+
+#[test]
+fn topology_slide_moves_along_best_aligned_edge() {
+    let base = flat_strip();
+    let out = deform_sculpt(
+        &base,
+        SculptMode::TopologySlide,
+        Vec3::new(1.0, 0.5, 0.0),
+        2.0,
+        1.0,
+        Vec3::X,
+        0,
+        1,
+    )
+    .unwrap();
+    // Vertex (1,0) idx1: distance 0.5 from center -> Wendland w; slides along
+    // its +X edge by edge_len * strength * w, staying in the plane.
+    let w = SculptFalloff::WendlandC2.evaluate(0.5, 2.0);
+    assert!((out.verts[1].x - (1.0 + w)).abs() < 1e-12, "slide x={}", out.verts[1].x);
+    assert!(out.verts[1].z.abs() < 1e-12);
+    // Vertex (0,0) has no +X-aligned downhill benefit beyond its edge to (1,0):
+    // it also slides +X (best neighbor is (1,0)).
+    assert!(out.verts[0].x > 0.0);
+}
+
+#[test]
+fn surface_smooth_masks_by_facing_angle() {
+    let base = make_sphere(1.0, 24, 12, 1);
+    let center = Vec3::new(0.0, 1.0, 0.0);
+    let out = deform_sculpt(&base, SculptMode::SurfaceSmooth, center, 2.5, 1.0, Vec3::Z, 0, 1).unwrap();
+    // Back-facing vertices (y < -0.5 on the unit sphere) get zero displacement
+    // from the angle mask despite being inside the brush radius.
+    for (a, b) in out.verts.iter().zip(&base.verts) {
+        if b.y < -0.5 {
+            assert!((*a - *b).len() < 1e-9, "back-facing vert moved: {a:?} vs {b:?}");
+        }
+    }
+    assert!(moved_any(&base, &out), "front-facing region still smooths");
+}
