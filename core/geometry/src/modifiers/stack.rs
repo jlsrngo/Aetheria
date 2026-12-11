@@ -1,7 +1,7 @@
 //! Modifier stack evaluation dispatch.
 use crate::core::boolean::{boolean_op, BoolOp};
 use crate::core::deform::{
-    deform_curve, deform_lattice, deform_simple, solidify_mesh, symmetrize_mesh,
+    deform_curve, deform_lattice, deform_simple, solidify_mesh_ex, symmetrize_mesh,
 };
 use crate::core::math::Vec3;
 use crate::core::ops::{array_linear, bevel_edges, mirror_mesh, subsurf_catmull_clark_creased};
@@ -116,7 +116,17 @@ impl ModifierStack {
                     thickness,
                     offset,
                     open_top,
-                } => solidify_mesh(&cur, *thickness, *offset, *open_top, op_id)?,
+                    even_thickness,
+                    rim_crease,
+                } => solidify_mesh_ex(
+                    &cur,
+                    *thickness,
+                    *offset,
+                    *open_top,
+                    *even_thickness,
+                    *rim_crease,
+                    op_id,
+                )?,
                 ModifierKind::DeformSimple { kind, amount, axis } => {
                     let (mode_str, angle_deg, factor) = match kind {
                         SimpleDeformKind::Bend => ("bend", *amount, 0.0),

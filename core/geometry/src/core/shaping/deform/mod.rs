@@ -21,4 +21,4 @@ pub use deformers::{
     symmetrize_mesh,
 };
 pub use noise::{deform_noise, deform_worley, worley_noise_3d};
-pub use solidify::solidify_mesh;
+pub use solidify::{solidify_mesh, solidify_mesh_ex};

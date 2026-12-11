@@ -56,6 +56,13 @@ pub enum ModifierKind {
         offset: f64,
         #[serde(default)]
         open_top: bool,
+        /// Blender `use_even_offset`: constant perpendicular thickness via
+        /// corner-angle-weighted 1/|cos| multipliers (kernel parity K6).
+        #[serde(default)]
+        even_thickness: bool,
+        /// Tag rim faces with `rim_crease` (Blender `edge_crease_rim`).
+        #[serde(default)]
+        rim_crease: bool,
     },
     DeformSimple {
         kind: SimpleDeformKind,
@@ -386,13 +393,17 @@ impl PartialEq for ModifierKind {
                     thickness: a,
                     offset: b,
                     open_top: c,
+                    even_thickness: d,
+                    rim_crease: e,
                 },
                 Solidify {
-                    thickness: d,
-                    offset: e,
-                    open_top: f,
+                    thickness: f,
+                    offset: g,
+                    open_top: h,
+                    even_thickness: i,
+                    rim_crease: j,
                 },
-            ) => a == d && b == e && c == f,
+            ) => a == f && b == g && c == h && d == i && e == j,
             (
                 DeformSimple {
                     kind: a,

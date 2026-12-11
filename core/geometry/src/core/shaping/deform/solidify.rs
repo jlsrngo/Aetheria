@@ -4,6 +4,55 @@ use crate::core::math::Vec3;
 use crate::mesh::{edge_key, PolyMesh};
 use smallvec::{smallvec, SmallVec};
 
+/// Blender even-thickness multipliers (`MOD_solidify_extrude`, kernel parity K6):
+/// per vertex, the corner-angle-weighted mean of
+/// `shell_v3v3_normalized_to_dist(n_v, n_f) = 1/|cos(n_v . n_f)|` over incident
+/// faces, so offsetting along `n_v` by `thickness * m(v)` keeps the
+/// perpendicular distance to each incident face plane at `thickness`
+/// (exactly, when the incident cosines agree). `v_unit` holds the
+/// angle-weighted unit vertex normals over the same face set.
+fn solidify_even_multipliers(mesh: &PolyMesh, faces: &[usize], v_unit: &[Vec3]) -> Vec<f64> {
+    let nv = mesh.verts.len();
+    let mut accum = vec![0.0f64; nv];
+    let mut weighted = vec![0.0f64; nv];
+    for &fi in faces {
+        let f = &mesh.faces[fi];
+        let fnrm = mesh.face_normal(fi);
+        if fnrm.len_sq() < 1e-12 {
+            continue;
+        }
+        let k = f.verts.len();
+        for ci in 0..k {
+            let vi = f.verts[ci];
+            if vi >= nv {
+                continue;
+            }
+            let p = mesh.verts[vi];
+            let prev = mesh.verts[f.verts[(ci + k - 1) % k]];
+            let next = mesh.verts[f.verts[(ci + 1) % k]];
+            let e1 = (prev - p).normalized();
+            let e2 = (next - p).normalized();
+            if e1.len_sq() < 1e-24 || e2.len_sq() < 1e-24 {
+                continue;
+            }
+            let ang = e1.dot(e2).clamp(-1.0, 1.0).acos().max(f32::EPSILON as f64);
+            accum[vi] += ang;
+            let c = v_unit[vi].dot(fnrm).abs();
+            let fac = if c < 1e-8 { 1.0 } else { 1.0 / c };
+            weighted[vi] += ang * fac;
+        }
+    }
+    (0..nv)
+        .map(|vi| {
+            if accum[vi] > 0.0 {
+                weighted[vi] / accum[vi]
+            } else {
+                1.0
+            }
+        })
+        .collect()
+}
+
 /// True normal-offset Solidify modifier (angle-weighted vertex pseudonormals + miter clamping).
 /// Works cleanly on concave L-shapes, curved vaults, and open shells without AABB distortion!
 /// When `open_top == true` on a closed solid, removes top faces (`normal.z > 0.85` at `z_max`) first,
@@ -13,6 +62,24 @@ pub fn solidify_mesh(
     thickness: f64,
     offset: f64,
     open_top: bool,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    solidify_mesh_ex(mesh, thickness, offset, open_top, false, false, op_id)
+}
+
+/// [`solidify_mesh`] with explicit even-thickness mode and rim crease output
+/// (kernel parity K6, Blender `MOD_solidify` `use_even_offset` / `edge_crease_rim`):
+/// - `even_thickness`: per-vertex displacement scaled by the Blender
+///   [`solidify_even_multipliers`] instead of the clamped min-dot miter;
+/// - `rim_crease`: tag rim faces with `rim_crease` (in addition to `rim`) in
+///   the main builder (the trimmed-Z-caps fallback path does not tag).
+pub fn solidify_mesh_ex(
+    mesh: &PolyMesh,
+    thickness: f64,
+    offset: f64,
+    open_top: bool,
+    even_thickness: bool,
+    rim_crease: bool,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
     if thickness.abs() < 1e-9 {
@@ -76,22 +143,33 @@ pub fn solidify_mesh(
         }
     }
 
-    // Even-thickness offset: d_v = thickness / mean(dot(n_v, n_f)), miter-clamped to [1.0, 2.2]
+    // Displacement along the pseudonormal: min-dot miter clamped to [1.0, 2.2]
+    // by default; Blender even-thickness multipliers when `even_thickness`.
+    let v_unit: Vec<Vec3> = v_norm.iter().map(|n| n.normalized()).collect();
+    let even_mult: Vec<f64> = if even_thickness {
+        solidify_even_multipliers(mesh, &keep_faces, &v_unit)
+    } else {
+        vec![1.0; nv]
+    };
     let mut v_disp = vec![Vec3::ZERO; nv];
     for vi in 0..nv {
-        let n = v_norm[vi].normalized();
+        let n = v_unit[vi];
         if n.len_sq() < 1e-12 {
             continue;
         }
-        let mut min_dot = 1.0f64;
-        for &fnrm in &v_face_normals[vi] {
-            let d = n.dot(fnrm);
-            if d > 0.1 {
-                min_dot = min_dot.min(d);
+        if even_thickness {
+            v_disp[vi] = n * (thickness * even_mult[vi]);
+        } else {
+            let mut min_dot = 1.0f64;
+            for &fnrm in &v_face_normals[vi] {
+                let d = n.dot(fnrm);
+                if d > 0.1 {
+                    min_dot = min_dot.min(d);
+                }
             }
+            let miter = (1.0 / min_dot.max(0.45)).clamp(1.0, 2.2);
+            v_disp[vi] = n * (thickness * miter);
         }
-        let miter = (1.0 / min_dot.max(0.45)).clamp(1.0, 2.2);
-        v_disp[vi] = n * (thickness * miter);
     }
 
     // offset in [-1.0, +1.0]: -1.0 = inward only, 0.0 = centered, +1.0 = outward only
@@ -213,6 +291,7 @@ pub fn solidify_mesh(
                         outer_fac,
                         inner_fac,
                         open_top,
+                        even_thickness,
                         op_id,
                     ) {
                         return Ok(trimmed);
@@ -239,7 +318,10 @@ pub fn solidify_mesh(
             let ib = inner_map[b].expect("boundary vertex mapped to inner shell");
             let ia = inner_map[a].expect("boundary vertex mapped to inner shell");
             // Outer face uses (oa -> ob), inner reversed face uses (ib -> ia), so rim uses (ob -> oa -> ia -> ib)
-            out.add_face(smallvec![ob, oa, ia, ib], op_id, Some("rim"));
+            let rim_fi = out.add_face(smallvec![ob, oa, ia, ib], op_id, Some("rim"));
+            if rim_crease {
+                out.faces[rim_fi].add_tag("rim_crease");
+            }
         }
     }
 
@@ -614,6 +696,7 @@ fn solidify_trimmed_z_caps(
     outer_fac: f64,
     inner_fac: f64,
     open_top: bool,
+    even_thickness: bool,
     op_id: u32,
 ) -> Option<PolyMesh> {
     let bb = mesh.aabb();
@@ -691,21 +774,31 @@ fn solidify_trimmed_z_caps(
             v_face_normals[vi].push(fnrm);
         }
     }
+    let v_unit_side: Vec<Vec3> = v_norm.iter().map(|n| n.normalized()).collect();
+    let even_mult_side: Vec<f64> = if even_thickness {
+        solidify_even_multipliers(mesh, &side_faces, &v_unit_side)
+    } else {
+        vec![1.0; nv]
+    };
     let mut v_disp_side = vec![Vec3::ZERO; nv];
     for vi in 0..nv {
-        let n = v_norm[vi].normalized();
+        let n = v_unit_side[vi];
         if n.len_sq() < 1e-12 {
             continue;
         }
-        let mut min_dot = 1.0f64;
-        for &fnrm in &v_face_normals[vi] {
-            let d = n.dot(fnrm);
-            if d > 0.1 {
-                min_dot = min_dot.min(d);
+        if even_thickness {
+            v_disp_side[vi] = n * (thickness * even_mult_side[vi]);
+        } else {
+            let mut min_dot = 1.0f64;
+            for &fnrm in &v_face_normals[vi] {
+                let d = n.dot(fnrm);
+                if d > 0.1 {
+                    min_dot = min_dot.min(d);
+                }
             }
+            let miter = (1.0 / min_dot.max(0.45)).clamp(1.0, 2.2);
+            v_disp_side[vi] = n * (thickness * miter);
         }
-        let miter = (1.0 / min_dot.max(0.45)).clamp(1.0, 2.2);
-        v_disp_side[vi] = n * (thickness * miter);
     }
 
     let mut wall = PolyMesh::new();
@@ -843,4 +936,135 @@ fn solidify_trimmed_z_caps(
         return None;
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::mesh::Face;
+
+    fn roof_strip(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> PolyMesh {
+        // 3 columns along X x 3 cross-section points (y,z) = a (left), b (ridge), c (right).
+        let mut mesh = PolyMesh::new();
+        for x in [0.0f64, 1.0, 2.0] {
+            for &(y, z) in &[a, b, c] {
+                mesh.add_vert(Vec3::new(x, y, z));
+            }
+        }
+        let idx = |xi: usize, ri: usize| xi * 3 + ri;
+        for xi in 0..2 {
+            // Left slope quad: A_i, A_i+1, B_i+1, B_i
+            mesh.faces.push(Face::new(
+                smallvec![idx(xi, 0), idx(xi + 1, 0), idx(xi + 1, 1), idx(xi, 1)],
+                1,
+                1,
+            ));
+            // Right slope quad: B_i, B_i+1, C_i+1, C_i (consistent winding)
+            mesh.faces.push(Face::new(
+                smallvec![idx(xi, 1), idx(xi + 2 - 1, 1), idx(xi + 1, 2), idx(xi, 2)],
+                1,
+                1,
+            ));
+        }
+        mesh
+    }
+
+    fn find_vert(mesh: &PolyMesh, expect: Vec3) -> Option<usize> {
+        mesh.verts
+            .iter()
+            .position(|&p| (p - expect).len() < 1e-9)
+    }
+
+    #[test]
+    fn solidify_even_thickness_matches_blender_multiplier_on_asymmetric_ridge() {
+        // Bent sheet: left slope drops 0.5 over 1.5, right drops 0.5 over 1.0,
+        // and the right slope only covers x in [1,2]. At the ridge vertex x=1
+        // the corner-angle weights are 2:1 (left:right), so the Blender
+        // angle-weighted multiplier differs from the legacy min-dot miter.
+        let mut mesh = PolyMesh::new();
+        // Rows: A (left edge), B (ridge), C (right edge, x=1..2 only).
+        for x in [0.0f64, 1.0, 2.0] {
+            mesh.add_vert(Vec3::new(x, -1.5, 0.0)); // A: 0,1,2
+        }
+        for x in [0.0f64, 1.0, 2.0] {
+            mesh.add_vert(Vec3::new(x, 0.0, 0.5)); // B: 3,4,5
+        }
+        mesh.add_vert(Vec3::new(1.0, 1.0, 0.0)); // C at x=1: 6
+        mesh.add_vert(Vec3::new(2.0, 1.0, 0.0)); // C at x=2: 7
+        // Left slope quads [A_i, A_{i+1}, B_{i+1}, B_i]
+        mesh.faces.push(Face::new(smallvec![0, 1, 4, 3], 1, 1));
+        mesh.faces.push(Face::new(smallvec![1, 2, 5, 4], 1, 1));
+        // Right slope quad over x in [1,2] only: [B_1, B_2, C_2, C_1]
+        mesh.faces.push(Face::new(smallvec![4, 5, 7, 6], 1, 1));
+
+        let t = 0.1f64;
+        // Independent oracle from the Blender formulas: slope normals, then
+        // n_v = angle-weighted normal (weights pi, pi/2 at ridge x=1 since all
+        // corners are right angles), m = weighted mean of 1/|cos(n_v . n_f)|.
+        let bl = Vec3::new(0.0, -1.5, -0.5).normalized();
+        let br = Vec3::new(0.0, 1.0, -0.5).normalized();
+        let mut nl = Vec3::X.cross(bl).normalized();
+        if nl.z < 0.0 {
+            nl = -nl;
+        }
+        let mut nr = br.cross(Vec3::X).normalized();
+        if nr.z < 0.0 {
+            nr = -nr;
+        }
+        let nv = (nl * 2.0 + nr).normalized();
+        let m = (2.0 / nv.dot(nl).abs() + 1.0 / nv.dot(nr).abs()) / 3.0;
+        let ridge = Vec3::new(1.0, 0.0, 0.5);
+        let expect_inner = ridge - nv * (t * m);
+        let out = solidify_mesh_ex(&mesh, t, -1.0, false, true, false, 1).unwrap();
+        assert!(
+            find_vert(&out, expect_inner).is_some(),
+            "even inner ridge at {expect_inner:?}; verts={:?}",
+            out.verts
+        );
+        // Legacy clamped min-dot miter predicts a genuinely different point.
+        let min_dot = nv.dot(nl).min(nv.dot(nr));
+        let legacy = ridge - nv * (t * (1.0 / min_dot.max(0.45)).clamp(1.0, 2.2));
+        assert!(
+            (legacy - expect_inner).len() > 1e-3,
+            "fixture must discriminate even vs legacy: legacy={legacy:?} even={expect_inner:?}"
+        );
+        let legacy_out = solidify_mesh_ex(&mesh, t, -1.0, false, false, false, 1).unwrap();
+        assert!(find_vert(&legacy_out, expect_inner).is_none());
+        assert!(find_vert(&legacy_out, legacy).is_some());
+    }
+
+    #[test]
+    fn solidify_even_thickness_constant_on_symmetric_roof() {
+        let mesh = roof_strip((-1.0, 0.0), (0.0, 1.0), (1.0, 0.0));
+        let t = 0.1f64;
+        let out = solidify_mesh_ex(&mesh, t, -1.0, false, true, false, 1).unwrap();
+        // Inner ridge vertex: straight down by t*sqrt(2) from the apex.
+        let inner = find_vert(&out, Vec3::new(1.0, 0.0, 1.0 - t * std::f64::consts::SQRT_2))
+            .expect("inner ridge vertex");
+        let p = out.verts[inner];
+        // Perpendicular distances to both original slope planes equal t.
+        let a0 = Vec3::new(0.0, -1.0, 0.0);
+        let ridge0 = Vec3::new(0.0, 0.0, 1.0);
+        let nl = Vec3::new(0.0, -1.0, 1.0).normalized();
+        let nr = Vec3::new(0.0, 1.0, 1.0).normalized();
+        let dl = ((p - a0).dot(nl)).abs();
+        let dr = ((p - ridge0).dot(nr)).abs();
+        assert!((dl - t).abs() < 1e-9, "left distance {dl}");
+        assert!((dr - t).abs() < 1e-9, "right distance {dr}");
+    }
+
+    #[test]
+    fn solidify_rim_crease_tags_rim_faces() {
+        let mut mesh = PolyMesh::new();
+        for &(x, y) in &[(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            mesh.add_vert(Vec3::new(x, y, 0.0));
+        }
+        mesh.faces.push(Face::new(smallvec![0, 1, 2, 3], 1, 1));
+        let creased = solidify_mesh_ex(&mesh, 0.1, 0.0, false, true, true, 1).unwrap();
+        let rims: Vec<&Face> = creased.faces.iter().filter(|f| f.has_tag("rim")).collect();
+        assert!(!rims.is_empty());
+        assert!(rims.iter().all(|f| f.has_tag("rim_crease")));
+        let plain = solidify_mesh_ex(&mesh, 0.1, 0.0, false, false, false, 1).unwrap();
+        assert!(!plain.faces.iter().any(|f| f.has_tag("rim_crease")));
+    }
 }
