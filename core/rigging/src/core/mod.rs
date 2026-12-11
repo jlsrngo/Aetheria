@@ -15,7 +15,12 @@ pub mod graph;
 pub use anim::{addon, clip, cloth, d2, dsl, dsl_spec, gamedev};
 pub use deform::{gvb, skinning};
 pub use drivers::constraints;
-pub use graph::{bridge, colliders, math, mesh, pose_library, rig, rig_scene, skeleton, tx, widgets};
+pub use graph::{bridge, colliders, math, mesh, picking, pose_library, rig, rig_scene, skeleton, tx, widgets};
+pub use picking::{
+    bone_effectively_visible, bone_screen_positions, bones_in_box, bones_in_frustum,
+    bones_in_lasso, bones_to_selection_set, pick_bone, pick_bones_sorted, set_collection_solo,
+    set_collection_visible,
+};
 pub use widgets::{
     assign_widget_shapes, collect_widget_meshes, generate_widget_mesh, widget_mesh_for_bone,
     BoneWidgetKind,
