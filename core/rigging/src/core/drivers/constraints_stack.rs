@@ -1144,17 +1144,23 @@ fn evaluate_entry(
             chain_len,
             target,
             pole,
-            weight,
+            pole_angle_rad,
+            use_tail,
+            rot_weight,
             ..
         } => {
-            let _ = weight;
             solve_fabrik_on_skeleton(
                 skel,
                 tip_bone,
-                (*chain_len).max(1),
+                *chain_len,
                 *target,
                 *pole,
                 inf,
+                &crate::core::drivers::constraints::IkChainParams {
+                    pole_angle_rad: *pole_angle_rad,
+                    use_tail: *use_tail,
+                    rot_weight: *rot_weight,
+                },
             )?;
         }
     }

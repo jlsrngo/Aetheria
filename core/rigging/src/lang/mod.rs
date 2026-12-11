@@ -423,6 +423,20 @@ fn execute_stmt(
             if !rig.skeleton.bones.contains_key(&tip_bone) {
                 return Err(format!("ik: tip bone '{tip_bone}' not found"));
             }
+            let pole_angle_rad = get_arg(args, 6, "pole_angle")
+                .map(|v| v.as_num())
+                .transpose()?
+                .unwrap_or(0.0)
+                .to_radians();
+            let rot_weight = get_arg(args, 7, "rot_weight")
+                .map(|v| v.as_num())
+                .transpose()?
+                .unwrap_or(1.0);
+            let use_tail = get_arg(args, 8, "use_tail")
+                .map(|v| v.as_num())
+                .transpose()?
+                .map(|n| n != 0.0)
+                .unwrap_or(true);
             rig.constraints.push(RigConstraint::IkChain {
                 name,
                 tip_bone,
@@ -430,6 +444,9 @@ fn execute_stmt(
                 target,
                 pole,
                 weight,
+                pole_angle_rad,
+                use_tail,
+                rot_weight,
             });
         }
         "aim" => {

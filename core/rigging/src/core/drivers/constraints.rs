@@ -37,10 +37,21 @@ pub enum RigConstraint {
     IkChain {
         name: String,
         tip_bone: String,
+        /// Bone count from the tip; `0` means up to the root (Blender semantics).
         chain_len: usize,
         target: Vec3,
         pole: Option<Vec3>,
         weight: f32,
+        /// Pole-plane rotation about the root→target axis, radians.
+        #[serde(default)]
+        pole_angle_rad: f32,
+        /// Target applies to the tip bone's tail (true) or head (false).
+        #[serde(default = "default_true_bool")]
+        use_tail: bool,
+        /// End-effector orientation weight: 1 = fully solver-driven,
+        /// 0 = keep the tip bone's original world orientation.
+        #[serde(default = "default_one_f32_rig")]
+        rot_weight: f32,
     },
     AimAt {
         name: String,
@@ -357,10 +368,25 @@ pub fn evaluate_rig_constraints(
             target,
             pole,
             weight,
+            pole_angle_rad,
+            use_tail,
+            rot_weight,
             ..
         } = c
         {
-            solve_fabrik_on_skeleton(skel, tip_bone, (*chain_len).max(1), *target, *pole, *weight)?;
+            solve_fabrik_on_skeleton(
+                skel,
+                tip_bone,
+                *chain_len,
+                *target,
+                *pole,
+                *weight,
+                &IkChainParams {
+                    pole_angle_rad: *pole_angle_rad,
+                    use_tail: *use_tail,
+                    rot_weight: *rot_weight,
+                },
+            )?;
         }
     }
 
@@ -559,6 +585,25 @@ pub fn snap_ik_target_from_fk(
     Ok((target, pole))
 }
 
+/// Standard-IK parameters carried by `RigConstraint::IkChain`
+/// (kernel parity K-RIG5).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct IkChainParams {
+    pub pole_angle_rad: f32,
+    pub use_tail: bool,
+    pub rot_weight: f32,
+}
+
+impl Default for IkChainParams {
+    fn default() -> Self {
+        Self {
+            pole_angle_rad: 0.0,
+            use_tail: true,
+            rot_weight: 1.0,
+        }
+    }
+}
+
 pub(crate) fn solve_fabrik_on_skeleton(
     skel: &mut RigSkeleton,
     tip_bone: &str,
@@ -566,11 +611,14 @@ pub(crate) fn solve_fabrik_on_skeleton(
     target: Vec3,
     pole: Option<Vec3>,
     weight: f32,
+    params: &IkChainParams,
 ) -> Result<(), String> {
-    // Walk up parent pointers from tip_bone to build chain [root_of_chain ..= tip_bone]
-    let mut chain = Vec::with_capacity(chain_len);
+    // Walk up parent pointers from tip_bone to build chain [root_of_chain ..= tip_bone].
+    // chain_len == 0 means "up to the root" (Blender semantics).
+    let limit = if chain_len == 0 { usize::MAX } else { chain_len };
+    let mut chain = Vec::new();
     let mut cur = Some(tip_bone.to_string());
-    for _ in 0..chain_len {
+    while chain.len() < limit {
         let Some(id) = cur else { break };
         let b = skel
             .bones
@@ -584,8 +632,12 @@ pub(crate) fn solve_fabrik_on_skeleton(
     if n == 0 {
         return Ok(());
     }
+    // End-effector point index in pts (heads 0..n-1 plus tail at n).
+    let end_idx = if params.use_tail { n } else { n - 1 };
 
     let poses = skel.evaluate_world_poses()?;
+    let orig_locals: Vec<Quat> = chain.iter().map(|id| skel.bones[id].local_rotation()).collect();
+    let orig_tip_world_rot = poses[tip_bone].world_rot;
     let mut pts = Vec::with_capacity(n + 1);
     let mut lengths = Vec::with_capacity(n);
     for id in &chain {
@@ -596,8 +648,34 @@ pub(crate) fn solve_fabrik_on_skeleton(
     pts.push(poses[&chain[n - 1]].world_tail);
 
     let root = pts[0];
-    let total_len: f32 = lengths.iter().sum();
-    let eff_target = pts[n].lerp(target, weight.clamp(0.0, 1.0));
+    let eff_target = pts[end_idx].lerp(target, weight.clamp(0.0, 1.0));
+
+    // Per-bone IK stretch: elongate segments toward an out-of-reach target.
+    let mut stretch_factors = vec![1.0f32; n];
+    {
+        let total: f32 = lengths[..end_idx].iter().sum();
+        let dist = (eff_target - root).length();
+        if dist > total && total > 1e-9 {
+            let excess = dist / total;
+            for i in 0..end_idx {
+                let st = skel.bones[&chain[i]].ik_stretch.clamp(0.0, 1.0);
+                stretch_factors[i] = 1.0 + st * (excess - 1.0);
+                lengths[i] *= stretch_factors[i];
+            }
+        }
+    }
+    let total_len: f32 = lengths[..end_idx].iter().sum();
+
+    // Pole point with bend-plane rotation applied about the chain axis.
+    let pole_pt = pole.map(|p| {
+        if params.pole_angle_rad.abs() > 1e-9 {
+            let axis = (eff_target - root).normalize_or_zero();
+            if axis.length_squared() > 1e-8 {
+                return root + Quat::from_axis_angle(axis, params.pole_angle_rad) * (p - root);
+            }
+        }
+        p
+    });
 
     if (eff_target - root).length() >= total_len {
         let dir = (eff_target - root).normalize_or_zero();
@@ -607,60 +685,304 @@ pub(crate) fn solve_fabrik_on_skeleton(
             Vec3::Z
         };
         pts[0] = root;
-        for i in 0..n {
+        for i in 0..end_idx {
             pts[i + 1] = pts[i] + d * lengths[i];
         }
     } else {
         // Delegate runtime FABRIK solving to BoneDry's `solve` backend via `bridge`.
+        let sub: Vec<Vec3> = pts[..=end_idx].to_vec();
         let (solved_pts, _err_m, _reachable) =
-            crate::core::bridge::solve_cone_limited_fabrik_chain(&pts, eff_target, None, 32);
-        if solved_pts.len() == pts.len() {
-            pts = solved_pts;
+            crate::core::bridge::solve_cone_limited_fabrik_chain(&sub, eff_target, None, 32);
+        if solved_pts.len() == sub.len() {
+            pts[..=end_idx].copy_from_slice(&solved_pts);
         }
         // Optional pole-vector bend hint for 2+ bone chains
-        if let (Some(pole_pt), true) = (pole, n >= 2) {
-            let axis = (pts[n] - pts[0]).normalize_or_zero();
+        if let (Some(pole_pt), true) = (pole_pt, end_idx >= 2) {
+            let axis = (pts[end_idx] - pts[0]).normalize_or_zero();
             if axis.length_squared() > 1e-8 {
-                let mid = pts[1];
-                let to_mid = mid - pts[0];
-                let proj_mid = to_mid - axis * to_mid.dot(axis);
                 let to_pole = pole_pt - pts[0];
                 let proj_pole = to_pole - axis * to_pole.dot(axis);
-                if proj_mid.length_squared() > 1e-8 && proj_pole.length_squared() > 1e-8 {
-                    let q_pole =
-                        Quat::from_rotation_arc(proj_mid.normalize(), proj_pole.normalize());
-                    let p0 = pts[0];
-                    for pt in pts.iter_mut().take(n).skip(1) {
-                        *pt = p0 + q_pole * (*pt - p0);
+                if proj_pole.length_squared() > 1e-8 {
+                    // Seed the first joint off-axis toward the pole when the
+                    // FABRIK solution is perfectly straight (proj_mid ~ 0):
+                    // rotation about the axis cannot create a bend from a
+                    // collinear configuration.
+                    let mid = pts[1];
+                    let to_mid = mid - pts[0];
+                    let proj_mid = to_mid - axis * to_mid.dot(axis);
+                    if proj_mid.length_squared() <= 1e-8 {
+                        pts[1] = pts[0]
+                            + axis * lengths[0]
+                            + proj_pole.normalize() * lengths[0] * 0.5;
+                    }
+                    let mid = pts[1];
+                    let to_mid = mid - pts[0];
+                    let proj_mid = to_mid - axis * to_mid.dot(axis);
+                    if proj_mid.length_squared() > 1e-8 {
+                        let q_pole =
+                            Quat::from_rotation_arc(proj_mid.normalize(), proj_pole.normalize());
+                        let p0 = pts[0];
+                        for pt in pts.iter_mut().take(end_idx).skip(1) {
+                            *pt = p0 + q_pole * (*pt - p0);
+                        }
                     }
                 }
             }
         }
     }
 
-    // Write back local rotations along the solved chain
+    // Write back local rotations along the solved chain, with per-bone
+    // IK stiffness follow factors, axis locks and IK-only limits applied
+    // on Euler-XYZ components (documented approximation of Blender's
+    // Jacobian-space stiffness/lock handling).
     let mut parent_world_rot = skel.bones[&chain[0]]
         .parent
         .as_ref()
         .and_then(|p| poses.get(p))
         .map(|pw| pw.world_rot)
         .unwrap_or(Quat::IDENTITY);
+    let mut tip_parent_world = parent_world_rot;
+    let mut tip_solved_world = parent_world_rot;
 
-    for i in 0..n {
+    for i in 0..end_idx {
         let id = &chain[i];
         let rest_dir = skel.bones[id].rest_dir();
         let solved_dir = (pts[i + 1] - pts[i]).normalize_or_zero();
-        if solved_dir.length_squared() > 1e-8 {
-            let world_rot = Quat::from_rotation_arc(rest_dir, solved_dir);
-            let mut local_rot = (parent_world_rot.inverse() * world_rot).normalize();
-            if let Some(lim) = skel.bones[id].limits {
-                local_rot = lim.clamp_quat(local_rot);
+        if solved_dir.length_squared() <= 1e-8 {
+            continue;
+        }
+        let world_rot = Quat::from_rotation_arc(rest_dir, solved_dir);
+        let solved_local = (parent_world_rot.inverse() * world_rot).normalize();
+        let orig_local = orig_locals[i];
+        let (mut ex, mut ey, mut ez) = solved_local.to_euler(glam::EulerRot::XYZ);
+        let (ox, oy, oz) = orig_local.to_euler(glam::EulerRot::XYZ);
+        let bone = &skel.bones[id];
+        let mut comps = [ex, ey, ez];
+        let orig_comps = [ox, oy, oz];
+        for c in 0..3 {
+            if bone.ik_lock[c] {
+                comps[c] = orig_comps[c];
+            } else {
+                let follow = bone.ik_stiffness[c].clamp(0.0, 1.0);
+                comps[c] = orig_comps[c] + (comps[c] - orig_comps[c]) * follow;
             }
-            if let Some(b) = skel.bones.get_mut(id) {
-                b.local_rot = local_rot;
+            if let (Some(mn), Some(mx)) = (bone.ik_limit_min, bone.ik_limit_max) {
+                let (lo, hi) = match c {
+                    0 => (mn.x, mx.x),
+                    1 => (mn.y, mx.y),
+                    _ => (mn.z, mx.z),
+                };
+                comps[c] = comps[c].clamp(lo.min(hi), lo.max(hi));
             }
-            parent_world_rot = (parent_world_rot * local_rot).normalize();
+        }
+        (ex, ey, ez) = (comps[0], comps[1], comps[2]);
+        let mut local_rot = Quat::from_euler(glam::EulerRot::XYZ, ex, ey, ez).normalize();
+        if let Some(lim) = skel.bones[id].limits {
+            local_rot = lim.clamp_quat(local_rot);
+        }
+        if i + 1 == end_idx {
+            tip_parent_world = parent_world_rot;
+        }
+        if let Some(b) = skel.bones.get_mut(id) {
+            b.set_local_rotation(local_rot);
+            if stretch_factors[i] > 1.0 + 1e-9 {
+                // Own-scale factor relative to the accumulated parent stretch
+                // (inherited linear parts already carry ancestors' factors,
+                // so writing the full factor here would compound lengths).
+                let parent_factor = if i > 0 { stretch_factors[i - 1] } else { 1.0 };
+                let own_factor = stretch_factors[i] / parent_factor.max(1e-9);
+                let dir = b.rest_dir();
+                let par = b.scale.dot(dir);
+                b.scale += dir * (par * (own_factor - 1.0));
+            }
+        }
+        parent_world_rot = (parent_world_rot * local_rot).normalize();
+        tip_solved_world = parent_world_rot;
+    }
+
+    // End-effector orientation weight: blend the tip bone's world rotation
+    // back toward its pre-solve orientation.
+    let rot_w = params.rot_weight.clamp(0.0, 1.0);
+    if rot_w < 0.999 && end_idx >= 1 {
+        let tip_id = &chain[end_idx - 1];
+        let desired_world = tip_solved_world.slerp(orig_tip_world_rot, 1.0 - rot_w);
+        let mut local_rot = (tip_parent_world.inverse() * desired_world).normalize();
+        if let Some(lim) = skel.bones[tip_id].limits {
+            local_rot = lim.clamp_quat(local_rot);
+        }
+        if let Some(b) = skel.bones.get_mut(tip_id) {
+            b.set_local_rotation(local_rot);
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::graph::skeleton::RigBone;
+    use std::collections::BTreeMap;
+
+    fn chain3() -> RigSkeleton {
+        let mut skel = RigSkeleton::new();
+        skel.add_bone(RigBone::new("b0", None, Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0)))
+            .unwrap();
+        skel.add_bone(RigBone::new(
+            "b1",
+            Some("b0".into()),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+        ))
+        .unwrap();
+        skel.add_bone(RigBone::new(
+            "b2",
+            Some("b1".into()),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(3.0, 0.0, 0.0),
+        ))
+        .unwrap();
+        skel
+    }
+
+    fn ik(
+        skel: &mut RigSkeleton,
+        chain_len: usize,
+        target: Vec3,
+        pole: Option<Vec3>,
+        pole_angle_rad: f32,
+        use_tail: bool,
+        rot_weight: f32,
+    ) {
+        let cons = vec![RigConstraint::IkChain {
+            name: "ik".into(),
+            tip_bone: "b2".into(),
+            chain_len,
+            target,
+            pole,
+            weight: 1.0,
+            pole_angle_rad,
+            use_tail,
+            rot_weight,
+        }];
+        evaluate_rig_constraints(skel, &BTreeMap::new(), &cons).unwrap();
+    }
+
+    fn quat_angle(q: Quat) -> f32 {
+        2.0 * q.w.clamp(-1.0, 1.0).acos()
+    }
+
+    #[test]
+    fn ik_chain_len_zero_and_use_tail() {
+        let mut skel = chain3();
+        ik(&mut skel, 0, Vec3::new(1.5, 1.0, 0.0), None, 0.0, true, 1.0);
+        let poses = skel.evaluate_world_poses().unwrap();
+        let d = (poses["b2"].world_tail - Vec3::new(1.5, 1.0, 0.0)).length();
+        assert!(d < 0.08, "chain_len=0 (to root) tip reach dist={d}");
+
+        let mut skel = chain3();
+        ik(&mut skel, 3, Vec3::new(2.0, 0.6, 0.0), None, 0.0, false, 1.0);
+        let poses = skel.evaluate_world_poses().unwrap();
+        let dh = (poses["b2"].world_head - Vec3::new(2.0, 0.6, 0.0)).length();
+        assert!(dh < 0.15, "use_tail=false head reach dist={dh}");
+        let dt = (poses["b2"].world_tail - Vec3::new(2.0, 0.6, 0.0)).length();
+        assert!(dt > 0.5, "tail should overshoot past head target, dist={dt}");
+    }
+
+    #[test]
+    fn ik_pole_angle_flips_bend_plane() {
+        let bend_y = |angle: f32| -> f32 {
+            let mut skel = chain3();
+            ik(
+                &mut skel,
+                3,
+                Vec3::new(1.5, 0.0, 0.0),
+                Some(Vec3::new(1.5, 1.0, 0.0)),
+                angle,
+                true,
+                1.0,
+            );
+            skel.evaluate_world_poses().unwrap()["b1"].world_head.y
+        };
+        assert!(bend_y(0.0) > 0.08, "pole up bends +Y: {}", bend_y(0.0));
+        assert!(bend_y(std::f32::consts::PI) < -0.08, "pole angle pi bends -Y");
+    }
+
+    #[test]
+    fn ik_stretch_elongates_beyond_reach() {
+        let mut skel = chain3();
+        ik(&mut skel, 3, Vec3::new(4.5, 0.0, 0.0), None, 0.0, true, 1.0);
+        let poses = skel.evaluate_world_poses().unwrap();
+        assert!(
+            (poses["b2"].world_tail - Vec3::new(4.5, 0.0, 0.0)).length() > 1.0,
+            "no-stretch tip must fall short: {:?}",
+            poses["b2"].world_tail
+        );
+
+        let mut skel = chain3();
+        for b in skel.bones.values_mut() {
+            b.ik_stretch = 1.0;
+        }
+        ik(&mut skel, 3, Vec3::new(4.5, 0.0, 0.0), None, 0.0, true, 1.0);
+        let poses = skel.evaluate_world_poses().unwrap();
+        let d = (poses["b2"].world_tail - Vec3::new(4.5, 0.0, 0.0)).length();
+        assert!(d < 0.15, "stretch reaches target, dist={d}");
+        assert!(
+            (skel.bones["b0"].scale.x - 1.5).abs() < 0.2,
+            "b0 stretched scale.x={}",
+            skel.bones["b0"].scale.x
+        );
+    }
+
+    #[test]
+    fn ik_stiffness_lock_and_limits() {
+        // Stiffness 0 on b1: its local rotation holds the original pose.
+        let mut skel = chain3();
+        skel.bones.get_mut("b1").unwrap().ik_stiffness = [0.0, 0.0, 0.0];
+        ik(&mut skel, 3, Vec3::new(1.5, 1.0, 0.0), None, 0.0, true, 1.0);
+        assert!(quat_angle(skel.bones["b1"].local_rotation()) < 1e-4, "stiff b1 holds");
+
+        // Lock Z on b1: solved Euler Z component stays at the original (0).
+        let mut skel = chain3();
+        skel.bones.get_mut("b1").unwrap().ik_lock = [false, false, true];
+        ik(&mut skel, 3, Vec3::new(1.5, 1.0, 0.0), None, 0.0, true, 1.0);
+        let (_, _, ez) = skel.bones["b1"].local_rotation().to_euler(glam::EulerRot::XYZ);
+        assert!(ez.abs() < 1e-4, "locked Z euler: {ez}");
+
+        // IK limits clamp the solved Euler Z to +-0.1 rad.
+        let mut skel = chain3();
+        {
+            let b = skel.bones.get_mut("b1").unwrap();
+            b.ik_limit_min = Some(Vec3::new(-1.0, -1.0, -0.1));
+            b.ik_limit_max = Some(Vec3::new(1.0, 1.0, 0.1));
+        }
+        ik(&mut skel, 3, Vec3::new(1.5, 1.5, 0.0), None, 0.0, true, 1.0);
+        let (_, _, ez) = skel.bones["b1"].local_rotation().to_euler(glam::EulerRot::XYZ);
+        assert!(ez.abs() <= 0.1001, "ik limit clamps Z euler: {ez}");
+    }
+
+    #[test]
+    fn ik_rot_weight_preserves_tip_orientation() {
+        let mut skel = chain3();
+        ik(&mut skel, 3, Vec3::new(1.5, 1.0, 0.0), None, 0.0, true, 0.0);
+        let poses = skel.evaluate_world_poses().unwrap();
+        assert!(
+            quat_angle(poses["b2"].world_rot) < 1e-3,
+            "rot_weight=0 keeps tip orientation: {}",
+            quat_angle(poses["b2"].world_rot)
+        );
+        // Orientation-first trade-off of the FABRIK substrate: the tip head
+        // must land near the solved chain end (within one bone length of the
+        // target) while orientation is preserved exactly.
+        let dh = (poses["b2"].world_head - Vec3::new(1.5, 1.0, 0.0)).length();
+        assert!(dh < 1.05, "head near solved position, dist={dh}");
+
+        let mut skel = chain3();
+        ik(&mut skel, 3, Vec3::new(1.5, 1.0, 0.0), None, 0.0, true, 1.0);
+        let poses = skel.evaluate_world_poses().unwrap();
+        assert!(
+            quat_angle(poses["b2"].world_rot) > 0.1,
+            "rot_weight=1 lets tip orientation follow: {}",
+            quat_angle(poses["b2"].world_rot)
+        );
+    }
 }

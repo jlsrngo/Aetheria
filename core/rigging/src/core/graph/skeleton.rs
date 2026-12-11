@@ -391,6 +391,28 @@ pub struct RigBone {
     /// (kernel parity K-RIG2, see `super::bbone`).
     #[serde(default)]
     pub bbone: Option<super::bbone::BBoneSettings>,
+    /// IK stretch factor 0..1: how much this bone elongates when the chain
+    /// target is out of reach (Blender `ikstretch`, kernel parity K-RIG5).
+    #[serde(default)]
+    pub ik_stretch: f32,
+    /// Per-axis IK rotation follow factors 0..1 (1 = fully follows the
+    /// solver, 0 = holds the original rotation; Blender `ik_stiffness`
+    /// semantics normalized to follow factors — see K-RIG5 solver notes).
+    #[serde(default = "default_ik_stiffness")]
+    pub ik_stiffness: [f32; 3],
+    /// Per-axis IK rotation locks (solved Euler components revert to the
+    /// pre-solve pose on locked axes).
+    #[serde(default)]
+    pub ik_lock: [bool; 3],
+    /// IK-only angular limits in radians (separate from pose `limits`).
+    #[serde(default)]
+    pub ik_limit_min: Option<Vec3>,
+    #[serde(default)]
+    pub ik_limit_max: Option<Vec3>,
+}
+
+fn default_ik_stiffness() -> [f32; 3] {
+    [1.0, 1.0, 1.0]
 }
 
 fn default_z_axis() -> Vec3 {
@@ -432,6 +454,11 @@ impl RigBone {
             envelope_dist: 0.0,
             custom_shape: None,
             bbone: None,
+            ik_stretch: 0.0,
+            ik_stiffness: [1.0, 1.0, 1.0],
+            ik_lock: [false; 3],
+            ik_limit_min: None,
+            ik_limit_max: None,
         }
     }
 
@@ -1139,7 +1166,17 @@ impl RigSkeleton {
             nb.lock_rot = b.lock_rot;
             nb.lock_scale = b.lock_scale;
             nb.lock_rot_w = b.lock_rot_w;
+            nb.ik_stretch = b.ik_stretch;
+            nb.ik_stiffness = b.ik_stiffness;
+            nb.ik_lock = b.ik_lock;
+            nb.ik_limit_min = b.ik_limit_min;
+            nb.ik_limit_max = b.ik_limit_max;
             nb.bone_color = b.bone_color;
+            nb.ik_stretch = b.ik_stretch;
+            nb.ik_stiffness = b.ik_stiffness;
+            nb.ik_lock = b.ik_lock;
+            nb.ik_limit_min = b.ik_limit_min;
+            nb.ik_limit_max = b.ik_limit_max;
             nb.draw_type = b.draw_type;
             nb.use_in_front = b.use_in_front;
             nb.head_radius = b.head_radius;
