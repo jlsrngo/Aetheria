@@ -2,6 +2,7 @@
 use crate::bvh::TriBvh;
 use crate::math::Vec3;
 use crate::mesh::Mesh;
+use std::collections::BTreeSet;
 
 use super::field::compute_cross_field;
 use super::matching::{
@@ -14,7 +15,17 @@ use super::types::{CandidateEdge, QuadFace, QuadOptions, QuadReport, uv_dist_sq,
 /// Pair adjacent manifold triangles into a clean quad-dominant polygonal representation while
 /// leaving `mesh.tris` untouched for downstream triangle-only engines (glTF, physics, BVH, baking).
 pub fn quadrify_mesh(mesh: &Mesh, opts: QuadOptions) -> QuadReport {
-    quadrify_mesh_with_field(mesh, opts, None)
+    quadrify_mesh_with_field(mesh, opts, None, None)
+}
+
+/// [`quadrify_mesh`] with landmark constraint edges never merged across
+/// (kernel parity §6; edges from `super::landmarks::landmark_constraint_edges`).
+pub(crate) fn quadrify_mesh_constrained(
+    mesh: &Mesh,
+    opts: QuadOptions,
+    constraints: &BTreeSet<(usize, usize)>,
+) -> QuadReport {
+    quadrify_mesh_with_field(mesh, opts, None, Some(constraints))
 }
 
 /// Field-aligned quad retopology (`retopo=true` and/or `all_quads=true`): computes a crease-locked
@@ -22,16 +33,40 @@ pub fn quadrify_mesh(mesh: &Mesh, opts: QuadOptions) -> QuadReport {
 /// BVH-projected tangential relaxation, scores quad pairing against the cross-field, and optionally
 /// splits residual triangles into a `100%` all-quad manifold mesh.
 pub fn quadrify_retopo(mesh: &mut Mesh, opts: QuadOptions) -> QuadReport {
+    quadrify_retopo_impl(mesh, opts, None)
+}
+
+/// [`quadrify_retopo`] with landmark constraint edges preserved through both
+/// the flip phase and the pairing phase (kernel parity §6).
+pub(crate) fn quadrify_retopo_constrained(
+    mesh: &mut Mesh,
+    opts: QuadOptions,
+    constraints: &BTreeSet<(usize, usize)>,
+) -> QuadReport {
+    quadrify_retopo_impl(mesh, opts, Some(constraints))
+}
+
+fn quadrify_retopo_impl(
+    mesh: &mut Mesh,
+    opts: QuadOptions,
+    constraints: Option<&BTreeSet<(usize, usize)>>,
+) -> QuadReport {
     if !opts.retopo && !opts.all_quads {
-        return quadrify_mesh(mesh, opts);
+        return match constraints {
+            Some(c) => quadrify_mesh_constrained(mesh, opts, c),
+            None => quadrify_mesh(mesh, opts),
+        };
     }
     if mesh.tris.len() < 2 {
-        return quadrify_mesh(mesh, opts);
+        return match constraints {
+            Some(c) => quadrify_mesh_constrained(mesh, opts, c),
+            None => quadrify_mesh(mesh, opts),
+        };
     }
     let ref_bvh = TriBvh::build(mesh);
     let field = if opts.retopo {
         let cf = compute_cross_field(mesh, opts.max_angle_deg, opts.preserve_uvs);
-        retopo_align_triangles(mesh, &ref_bvh, &cf, opts.max_angle_deg, opts.preserve_uvs);
+        retopo_align_triangles(mesh, &ref_bvh, &cf, opts.max_angle_deg, opts.preserve_uvs, constraints);
         Some(compute_cross_field(
             mesh,
             opts.max_angle_deg,
@@ -41,7 +76,7 @@ pub fn quadrify_retopo(mesh: &mut Mesh, opts: QuadOptions) -> QuadReport {
         None
     };
 
-    let qr = quadrify_mesh_with_field(mesh, opts, field.as_deref());
+    let qr = quadrify_mesh_with_field(mesh, opts, field.as_deref(), constraints);
     if opts.all_quads && (!qr.quads.is_empty() || !qr.residual_tris.is_empty()) {
         subdivide_to_all_quads(mesh, &ref_bvh, &qr)
     } else {
@@ -53,6 +88,7 @@ fn quadrify_mesh_with_field(
     mesh: &Mesh,
     opts: QuadOptions,
     cross_field: Option<&[(Vec3, Vec3)]>,
+    constraints: Option<&BTreeSet<(usize, usize)>>,
 ) -> QuadReport {
     let f_cnt = mesh.tris.len();
     if f_cnt < 2 {
@@ -112,12 +148,17 @@ fn quadrify_mesh_with_field(
             if fwd0 != fwd1 {
                 let t0 = (d0 & 0x7FFF_FFFF) as usize;
                 let t1 = (d1 & 0x7FFF_FFFF) as usize;
+                let u = (key >> 32) as usize;
+                let v = (key & 0xFFFF_FFFF) as usize;
+                // Landmark constraint edges are hard quad boundaries: never
+                // pair triangles across them (kernel parity §6). Expressed
+                // as a condition conjunct — a `continue` here would skip the
+                // `i = j` advance below and loop forever.
                 if t0 != t1
                     && (!has_mats || mesh.tri_mat[t0] == mesh.tri_mat[t1])
                     && (!has_parts || mesh.tri_part[t0] == mesh.tri_part[t1])
+                    && !constraints.is_some_and(|c| c.contains(&(u, v)))
                 {
-                    let u = (key >> 32) as usize;
-                    let v = (key & 0xFFFF_FFFF) as usize;
                     if let Some(cand) = evaluate_candidate(
                         mesh,
                         t0,

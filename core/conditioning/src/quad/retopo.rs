@@ -16,6 +16,7 @@ pub(crate) fn retopo_align_triangles(
     cross_field: &[(Vec3, Vec3)],
     crease_deg: f64,
     preserve_uvs: bool,
+    forbidden: Option<&std::collections::BTreeSet<(usize, usize)>>,
 ) {
     let nv = mesh.verts.len();
     let nf = mesh.tris.len();
@@ -75,6 +76,13 @@ pub(crate) fn retopo_align_triangles(
             let u = (key >> 32) as usize;
             let v = (key & 0xFFFF_FFFF) as usize;
             if edge_cnt.get(&key).copied().unwrap_or(0) != 2 || t1 == usize::MAX || t0 == t1 {
+                locked_v[u] = true;
+                locked_v[v] = true;
+                continue;
+            }
+            // Landmark constraint edges (kernel parity §6): never flipped
+            // away and locked against tangential relaxation.
+            if forbidden.is_some_and(|f| f.contains(&(u.min(v), u.max(v)))) {
                 locked_v[u] = true;
                 locked_v[v] = true;
                 continue;

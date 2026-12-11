@@ -31,7 +31,8 @@ yang ditambahkan pada commit `58ba6dc`.
 | §4 dyntopo lokal sejati | Jalur stroke lokal murni (tanpa fallback voxel global): collapse edge pendek `< max*0.4` (`EDGE_LENGTH_MIN_FACTOR` pin) ke endpoint terpilih (boundary-preference, guard link/flip/duplicate-face) lalu split edge panjang yang segmennya beririsan bola kuas di midpoint, iterasi collapse→split sampai stabil; `dyntopo_retessellate` voxel tetap sebagai API whole-mesh eksplisit | `50c7434` |
 | §9 akselerasi sculpt | Grid lookup lokal di `deform_sculpt_inner`: affected-set via counting-sort grid seragam (cell=radius, margin 1 sel + predikat eksak `len()<radius` identik brute force; fallback brute-force <4096 vert/non-finite), loop mode di-skip di luar affected-set (SnakeHook query 1.5×radius); benchmark terukur ≥500k tris di `benchmarks/sculpt-locality/results.md` | `0051717` |
 | §7 curve handles | Evaluasi handle dihormati: `resolve_curve_handles` mengikuti `calchandleNurb_intern` pin (Auto: tvec×2.5614 + clamp 5× + mirror endpoint; Vector: ±dvec/3; Align: kolinear pelestari panjang, skip bila Free) + `sample_attributed_curve` (Bezier 12 seg/span) di `curve_points_of` sehingga semua konsumen kurva (CurveToPoints/Resample/Fillet/…) mengevaluasi handle+tipe, bukan polyline kontrol mentah | `24badc6` |
-| §5 hair curves + grooming | `nodes/hair.rs`: `HairStrand` (points+radii per-point+handles+root_face+parent_guide), distribusi root area-weighted seeded, interpolasi anak dari guide (jitter+c helix curl+variasi panjang/radius deterministik), grooming deklaratif comb-direction/smooth/straighten/length scale+clamp (root terpin), ekspor AttributedCurve (atribut `radius`), point-data motion, dan tube mesh per-point radii via `make_curve_tube` | push ini |
+| §5 hair curves + grooming | `nodes/hair.rs`: `HairStrand` (points+radii per-point+handles+root_face+parent_guide), distribusi root area-weighted seeded, interpolasi anak dari guide (jitter+c helix curl+variasi panjang/radius deterministik), grooming deklaratif comb-direction/smooth/straighten/length scale+clamp (root terpin), ekspor AttributedCurve (atribut `radius`), point-data motion, dan tube mesh per-point radii via `make_curve_tube` | `702f49b` |
+| §6 wajah | Face-set sebagai data: `face_set_ids` (komponen terhubung via shared-edge, id stabil), `connected_face_component`, `extract_face_sets` → mesh baru (data face utuh), `face_set_sculpt_mask` kompatibel `SculptParams::mask` (restrict inside/outside); landmark-guided retopo di conditioning: kurva landmark di-snap ke vertex terdekat + shortest-path edge bila tak bersebelahan, edge constraint dilarang di-merge pairing quadrify dan dilarang di-flip retopo (endpointnya terkunci dari relaksasi) | push ini |
 
 Bagian I per-section: §3 selesai (K3+K4), §8 selesai (K6). §1 bevel umum selesai di
 level kernel (profil segmen arbitrer + clamp `limit_offset`-ekuivalen yang sudah ada);
@@ -39,10 +40,9 @@ gate watertight terverifikasi pada box `All` segs=4.
 
 ## 2. Belum dikerjakan (antrean lanjut)
 
-1. **§6 wajah** — landmark-guided retopo + face-set extract/restrict workflow.
-2. **Bagian II** — 8 dokumen spesifikasi sudah ada (`58ba6dc`), implementasi per section baru
+1. **Bagian II** — 8 dokumen spesifikasi sudah ada (`58ba6dc`), implementasi per section baru
    dimulai dari kernel geometri di atas; dikerjakan per dokumen section secara berurutan.
-3. **Gate akhir kampanye** — `cargo check --workspace --tests` + `npm run test:fast` 1×
+2. **Gate akhir kampanye** — `cargo check --workspace --tests` + `npm run test:fast` 1×
    (belum dijalankan sejak sebelum rangkaian kernel ini; terakhir penuh sebelum G77).
 
 Deviasi yang disengaja & terdokumentasi di kode: TargetProject shrinkwrap = fallback
@@ -63,7 +63,11 @@ di `benchmarks/sculpt-locality/results.md`; §5: braid belum diimplementasikan
 simulasi berupa point-data (konstruksi `HairStrand` motion di bridge, tanpa
 dependensi geometry→motion), render via tube mesh (bukan kurva langsung ke
 hair BSDF), dan gate pipeline penuh kepala→simulasi→render belum diklaim
-sebagai satu alur uji.
+sebagai satu alur uji; §6: primitif wajah prosedural tidak dikerjakan
+(keputusan produk per dokumen), gate deformasi ekspresi bentuk-kepala penuh
+belum diklaim — oracle §6 = constraint dihormati pairing/flip + face-set
+extract/mask persis; jalur `all_quads` mensubdivisi face residual dengan
+edge asal tetap ada sebagai rantai kolinear (tidak diuji khusus).
 
 ## 3. Aturan cara pengerjaan (berlaku untuk lanjutan)
 

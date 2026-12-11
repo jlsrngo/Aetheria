@@ -5,8 +5,12 @@
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 
+pub mod face_sets;
 pub mod sculpt;
 
+pub use face_sets::{
+    connected_face_component, extract_face_sets, face_set_ids, face_set_sculpt_mask,
+};
 pub use sculpt::{
     deform_sculpt, deform_sculpt_ex, deform_sculpt_stroke, SculptFalloff, SculptMode, SculptParams,
 };

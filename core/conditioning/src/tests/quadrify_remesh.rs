@@ -636,3 +636,127 @@ fn quadrify_field_aligned_retopo_and_all_quads_produce_clean_manifold_quads() {
     );
     assert!(m_all.has_uvs(), "all_quads must preserve UVs");
 }
+
+fn grid_plane_mesh(n: usize) -> Mesh {
+    // n x n points in z=0, spacing 1, CCW triangles.
+    let mut m = Mesh::new("grid");
+    for y in 0..n {
+        for x in 0..n {
+            m.verts.push(Vec3::new(x as f64, y as f64, 0.0));
+        }
+    }
+    for y in 0..n - 1 {
+        for x in 0..n - 1 {
+            let a = y * n + x;
+            let (b, c, d) = (a + 1, a + n + 1, a + n);
+            m.tris.push([a, b, c]);
+            m.tris.push([a, c, d]);
+        }
+    }
+    m
+}
+
+fn quad_crosses(q: &crate::quad::QuadFace, a: usize, b: usize) -> bool {
+    (q.verts[0] == a && q.verts[2] == b)
+        || (q.verts[0] == b && q.verts[2] == a)
+        || (q.verts[1] == a && q.verts[3] == b)
+        || (q.verts[1] == b && q.verts[3] == a)
+}
+
+#[test]
+fn landmark_constraints_are_respected_as_quad_boundaries() {
+    use crate::quad::{landmark_constraint_edges, quadrify_mesh_with_landmarks};
+    use std::collections::BTreeSet;
+
+    let mesh = grid_plane_mesh(5);
+    // Landmark loop along the middle row (y = 2), exact surface points.
+    let curve: Vec<Vec3> = (0..5).map(|x| Vec3::new(x as f64, 2.0, 0.0)).collect();
+    let constraints = landmark_constraint_edges(&mesh, &[curve.clone()]).unwrap();
+    let expected: BTreeSet<(usize, usize)> = [(10, 11), (11, 12), (12, 13), (13, 14)].into();
+    assert_eq!(constraints, expected);
+
+    let qr = quadrify_mesh_with_landmarks(&mesh, QuadOptions::default(), &[curve]).unwrap();
+    assert!(!qr.quads.is_empty(), "pairing should still form quads elsewhere");
+    for q in &qr.quads {
+        for &(a, b) in &expected {
+            assert!(
+                !quad_crosses(q, a, b),
+                "quad {:?} merged across landmark edge ({a},{b})",
+                q.verts
+            );
+        }
+    }
+
+    // Diagonal shortcut curve: snapped endpoints are not mesh-adjacent, so
+    // the constraint must route along a mesh-edge path between them.
+    let diag = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 4.0, 0.0)];
+    let path_edges = landmark_constraint_edges(&mesh, &[diag]).unwrap();
+    assert!(path_edges.len() > 1);
+    // Constraint graph connects corner vert 0 to corner vert 24.
+    let mut adj: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+    for &(a, b) in &path_edges {
+        adj.entry(a).or_default().push(b);
+        adj.entry(b).or_default().push(a);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut stack = vec![0usize];
+    seen.insert(0);
+    while let Some(u) = stack.pop() {
+        if u == 24 {
+            break;
+        }
+        if let Some(ns) = adj.get(&u) {
+            for &w in ns {
+                if seen.insert(w) {
+                    stack.push(w);
+                }
+            }
+        }
+    }
+    assert!(seen.contains(&24), "constraint path must connect the corners");
+
+    // Validation errors.
+    assert!(landmark_constraint_edges(&mesh, &[]).unwrap_err().contains("[CHECK]"));
+    assert!(landmark_constraint_edges(&mesh, &[vec![Vec3::ZERO]])
+        .unwrap_err()
+        .contains("[CHECK]"));
+    assert!(landmark_constraint_edges(
+        &mesh,
+        &[vec![Vec3::ZERO, Vec3::new(f64::NAN, 0.0, 0.0)]]
+    )
+    .unwrap_err()
+    .contains("[CHECK]"));
+}
+
+#[test]
+fn landmark_constraints_survive_retopo_flips() {
+    use crate::quad::quadrify_retopo_with_landmarks;
+
+    let mut mesh = grid_plane_mesh(5);
+    let curve: Vec<Vec3> = (0..5).map(|x| Vec3::new(x as f64, 2.0, 0.0)).collect();
+    let expected: [(usize, usize); 4] = [(10, 11), (11, 12), (12, 13), (13, 14)];
+    let qr = quadrify_retopo_with_landmarks(
+        &mut mesh,
+        QuadOptions { retopo: true, ..Default::default() },
+        &[curve],
+    )
+    .unwrap();
+    for q in &qr.quads {
+        for &(a, b) in &expected {
+            assert!(
+                !quad_crosses(q, a, b),
+                "retopo quad {:?} merged across landmark edge ({a},{b})",
+                q.verts
+            );
+        }
+    }
+    // The constraint edges themselves still exist in the retopo'd mesh.
+    for &(a, b) in &expected {
+        assert!(
+            mesh.tris
+                .iter()
+                .any(|t| t.contains(&a) && t.contains(&b)),
+            "landmark edge ({a},{b}) was flipped away"
+        );
+    }
+}
