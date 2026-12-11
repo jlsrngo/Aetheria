@@ -90,6 +90,177 @@ pub enum RigConstraint {
         multiplier: f32,
         offset: f32,
     },
+    // --- Blender-style stack additions (kernel parity K-RIG4). Evaluated
+    // per-bone in stack order by `constraints_stack::evaluate_rig_constraint_entries`;
+    // the legacy phased `evaluate_rig_constraints` ignores these variants.
+    CopyLocation {
+        name: String,
+        bone: String,
+        source: String,
+        #[serde(default = "default_true_bool")]
+        use_x: bool,
+        #[serde(default = "default_true_bool")]
+        use_y: bool,
+        #[serde(default = "default_true_bool")]
+        use_z: bool,
+        #[serde(default)]
+        invert_x: bool,
+        #[serde(default)]
+        invert_y: bool,
+        #[serde(default)]
+        invert_z: bool,
+        #[serde(default)]
+        offset: Vec3,
+        influence: f32,
+    },
+    CopyScale {
+        name: String,
+        bone: String,
+        source: String,
+        #[serde(default = "default_true_bool")]
+        use_x: bool,
+        #[serde(default = "default_true_bool")]
+        use_y: bool,
+        #[serde(default = "default_true_bool")]
+        use_z: bool,
+        #[serde(default = "default_one_vec3_rig")]
+        power: Vec3,
+        #[serde(default)]
+        offset: Vec3,
+        influence: f32,
+    },
+    CopyRotation {
+        name: String,
+        bone: String,
+        source: String,
+        mix: super::constraints_stack::CopyMixMode,
+        influence: f32,
+    },
+    DampedTrack {
+        name: String,
+        bone: String,
+        target_bone: String,
+        track_axis: super::constraints_stack::TrackAxis,
+        influence: f32,
+    },
+    LockedTrack {
+        name: String,
+        bone: String,
+        target_bone: String,
+        track_axis: super::constraints_stack::TrackAxis,
+        lock_axis: super::constraints_stack::TrackAxis,
+        influence: f32,
+    },
+    TrackTo {
+        name: String,
+        bone: String,
+        target_bone: String,
+        track_axis: super::constraints_stack::TrackAxis,
+        up_axis: super::constraints_stack::TrackUp,
+        #[serde(default)]
+        use_target_z_up: bool,
+        influence: f32,
+    },
+    LimitScale {
+        name: String,
+        bone: String,
+        min_scale: Vec3,
+        max_scale: Vec3,
+        influence: f32,
+    },
+    LimitDistance {
+        name: String,
+        bone: String,
+        target_bone: String,
+        distance: f32,
+        mode: super::constraints_stack::LimitDistanceMode,
+        influence: f32,
+    },
+    Floor {
+        name: String,
+        bone: String,
+        target_bone: Option<String>,
+        axis: super::constraints_stack::MinMaxAxis,
+        offset: f32,
+        #[serde(default)]
+        use_rotation: bool,
+        influence: f32,
+    },
+    StretchTo {
+        name: String,
+        bone: String,
+        target_bone: String,
+        rest_length: f32,
+        bulge: f32,
+        volume_mode: super::constraints_stack::StretchVolumeMode,
+        influence: f32,
+    },
+    MaintainVolume {
+        name: String,
+        bone: String,
+        #[serde(default = "default_one_f32_rig")]
+        volume: f32,
+        mode: super::constraints_stack::MaintainVolumeMode,
+        free_axis: super::constraints_stack::FreeAxis,
+        influence: f32,
+    },
+    FollowPath {
+        name: String,
+        bone: String,
+        path: Vec<Vec3>,
+        offset: f32,
+        #[serde(default)]
+        follow_rotation: bool,
+        influence: f32,
+    },
+    ClampTo {
+        name: String,
+        bone: String,
+        target_bone: String,
+        influence: f32,
+    },
+    Shrinkwrap {
+        name: String,
+        bone: String,
+        target_bone: String,
+        influence: f32,
+    },
+    Pivot {
+        name: String,
+        bone: String,
+        target_bone: Option<String>,
+        offset: Vec3,
+        #[serde(default)]
+        offset_absolute: bool,
+        rot_axis: super::constraints_stack::PivotAxis,
+        influence: f32,
+    },
+    Action {
+        name: String,
+        bone: String,
+        channel_values: std::collections::BTreeMap<String, f32>,
+        influence: f32,
+    },
+    Armature {
+        name: String,
+        bone: String,
+        targets: Vec<(String, f32)>,
+        #[serde(default)]
+        preserve_volume: bool,
+        influence: f32,
+    },
+}
+
+fn default_true_bool() -> bool {
+    true
+}
+
+fn default_one_vec3_rig() -> Vec3 {
+    Vec3::ONE
+}
+
+fn default_one_f32_rig() -> f32 {
+    1.0
 }
 
 /// Evaluates all drivers and constraints (AimAt, CopyRot, FABRIK IK) onto `skel`.
@@ -388,7 +559,7 @@ pub fn snap_ik_target_from_fk(
     Ok((target, pole))
 }
 
-fn solve_fabrik_on_skeleton(
+pub(crate) fn solve_fabrik_on_skeleton(
     skel: &mut RigSkeleton,
     tip_bone: &str,
     chain_len: usize,
