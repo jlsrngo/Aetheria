@@ -34,6 +34,116 @@ fn default_true() -> bool {
     true
 }
 
+/// Per-bone rotation channel mode (Blender `bPoseChannel.rotmode` subset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RotationMode {
+    #[default]
+    Quaternion,
+    Euler(EulerOrder),
+    AxisAngle,
+}
+
+/// Euler rotation order (Blender `eEulerRotationMode` subset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum EulerOrder {
+    #[default]
+    XYZ,
+    XZY,
+    YXZ,
+    YZX,
+    ZXY,
+    ZYX,
+}
+
+impl EulerOrder {
+    pub fn to_glam(self) -> glam::EulerRot {
+        match self {
+            EulerOrder::XYZ => glam::EulerRot::XYZ,
+            EulerOrder::XZY => glam::EulerRot::XZY,
+            EulerOrder::YXZ => glam::EulerRot::YXZ,
+            EulerOrder::YZX => glam::EulerRot::YZX,
+            EulerOrder::ZXY => glam::EulerRot::ZXY,
+            EulerOrder::ZYX => glam::EulerRot::ZYX,
+        }
+    }
+}
+
+/// Bone display type (Blender `eBone_DisplayType` subset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum BoneDrawType {
+    #[default]
+    Octahedral,
+    Stick,
+    BBone,
+    Envelope,
+    Wire,
+}
+
+/// Typed per-bone custom property with UI/edit ranges (Blender bone custom
+/// properties: value + min/max/soft defaults; kernel parity K-RIG1).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum BoneCustomProp {
+    Float {
+        value: f32,
+        #[serde(default)]
+        min: f32,
+        #[serde(default = "default_one_f32")]
+        max: f32,
+        #[serde(default)]
+        soft_min: f32,
+        #[serde(default = "default_one_f32")]
+        soft_max: f32,
+        #[serde(default)]
+        default: f32,
+    },
+    Int {
+        value: i64,
+        #[serde(default)]
+        min: i64,
+        #[serde(default = "default_one_i64")]
+        max: i64,
+        #[serde(default)]
+        soft_min: i64,
+        #[serde(default = "default_one_i64")]
+        soft_max: i64,
+        #[serde(default)]
+        default: i64,
+    },
+    Bool {
+        value: bool,
+        #[serde(default)]
+        default: bool,
+    },
+}
+
+fn default_one_f32() -> f32 {
+    1.0
+}
+
+fn default_one_i64() -> i64 {
+    1
+}
+
+/// Custom bone display color (Blender `BoneColor`: theme preset index plus
+/// custom normal/select/active colors; kernel parity K-RIG1). Preset
+/// palette values are UI-theme data and are not reproduced here — custom
+/// colors are stored verbatim.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct BoneColor {
+    pub preset: u8,
+    pub normal: [f32; 3],
+    pub select: [f32; 3],
+    pub active: [f32; 3],
+}
+
+/// A named bone selection set (Blender selection sets on the armature).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoneSelectionSet {
+    pub name: String,
+    pub bones: BTreeSet<String>,
+}
+
 /// A named bone collection (Blender `BoneCollection`): organizational
 /// grouping with its own visibility and solo toggle. Bones may belong to
 /// several collections at once.
@@ -222,6 +332,65 @@ pub struct RigBone {
     /// Edit-time connected flag (head locked to parent tail in rest pose).
     #[serde(default)]
     pub connected: bool,
+    /// Pose location is expressed in the bone's own frame rather than the
+    /// parent frame during composition (Blender `BONE_LOCAL_LOCATION`).
+    #[serde(default)]
+    pub local_location: bool,
+    /// Relative parenting edit flag (Blender `BONE_RELATIVE_PARENTING`).
+    /// Stored data only: under this crate's identity-rest-frame pose
+    /// convention it has no compositional effect (documented deviation).
+    #[serde(default)]
+    pub relative_parenting: bool,
+    /// Rotation channel representation (Blender `rotmode`).
+    #[serde(default)]
+    pub rotation_mode: RotationMode,
+    /// Euler channel (radians), synced from `local_rot` by
+    /// [`RigBone::set_local_rotation`]; authoritative when
+    /// `rotation_mode` is Euler.
+    #[serde(default)]
+    pub euler_rot: Vec3,
+    /// Axis-angle channel axis (authoritative in AxisAngle mode).
+    #[serde(default = "default_z_axis")]
+    pub axis_angle_axis: Vec3,
+    /// Axis-angle channel angle in radians.
+    #[serde(default)]
+    pub axis_angle_angle: f32,
+    /// Per-bone typed custom properties.
+    #[serde(default)]
+    pub custom_props: BTreeMap<String, BoneCustomProp>,
+    /// Transform channel locks (Blender pose channel locks).
+    #[serde(default)]
+    pub lock_loc: [bool; 3],
+    #[serde(default)]
+    pub lock_rot: [bool; 3],
+    #[serde(default)]
+    pub lock_scale: [bool; 3],
+    /// Locks the quaternion W (rotation angle) channel.
+    #[serde(default)]
+    pub lock_rot_w: bool,
+    /// Custom display color, when assigned.
+    #[serde(default)]
+    pub bone_color: Option<BoneColor>,
+    /// Viewport display type.
+    #[serde(default)]
+    pub draw_type: BoneDrawType,
+    /// Draw bone in front of the mesh (X-Ray).
+    #[serde(default)]
+    pub use_in_front: bool,
+    /// Envelope radii/dist for envelope weighting (kernel K-RIG9/11 use).
+    #[serde(default)]
+    pub head_radius: f32,
+    #[serde(default)]
+    pub tail_radius: f32,
+    #[serde(default)]
+    pub envelope_dist: f32,
+    /// Custom shape widget name (geometry kernel K-RIG20 builds these).
+    #[serde(default)]
+    pub custom_shape: Option<String>,
+}
+
+fn default_z_axis() -> Vec3 {
+    Vec3::Z
 }
 
 impl RigBone {
@@ -240,7 +409,62 @@ impl RigBone {
             scale: Vec3::ONE,
             deform: true,
             connected: false,
+            local_location: false,
+            relative_parenting: false,
+            rotation_mode: RotationMode::Quaternion,
+            euler_rot: Vec3::ZERO,
+            axis_angle_axis: Vec3::Z,
+            axis_angle_angle: 0.0,
+            custom_props: BTreeMap::new(),
+            lock_loc: [false; 3],
+            lock_rot: [false; 3],
+            lock_scale: [false; 3],
+            lock_rot_w: false,
+            bone_color: None,
+            draw_type: BoneDrawType::Octahedral,
+            use_in_front: false,
+            head_radius: 0.0,
+            tail_radius: 0.0,
+            envelope_dist: 0.0,
+            custom_shape: None,
         }
+    }
+
+    /// Resolved local pose rotation from the authoritative channel for
+    /// `rotation_mode` (kernel parity K-RIG1).
+    pub fn local_rotation(&self) -> Quat {
+        match self.rotation_mode {
+            RotationMode::Quaternion => self.local_rot,
+            RotationMode::Euler(order) => {
+                Quat::from_euler(order.to_glam(), self.euler_rot.x, self.euler_rot.y, self.euler_rot.z)
+            }
+            RotationMode::AxisAngle => {
+                let axis = self.axis_angle_axis;
+                let axis = if axis.length_squared() > 1e-12 {
+                    axis.normalize()
+                } else {
+                    Vec3::Z
+                };
+                Quat::from_axis_angle(axis, self.axis_angle_angle)
+            }
+        }
+    }
+
+    /// Sets the pose rotation from a quaternion, syncing the Euler and
+    /// axis-angle channels (Euler synced in the bone's Euler order, XYZ
+    /// when in Quaternion mode).
+    pub fn set_local_rotation(&mut self, q: Quat) {
+        let q = q.normalize();
+        self.local_rot = q;
+        let order = match self.rotation_mode {
+            RotationMode::Euler(order) => order,
+            _ => EulerOrder::XYZ,
+        };
+        let (x, y, z) = q.to_euler(order.to_glam());
+        self.euler_rot = Vec3::new(x, y, z);
+        let (axis, angle) = q.to_axis_angle();
+        self.axis_angle_axis = axis;
+        self.axis_angle_angle = angle;
     }
 
     /// Blender rest orientation of this bone (Y along head→tail, twisted by
@@ -321,6 +545,13 @@ pub struct RigSkeleton {
     /// Organizational bone collections (kernel parity K-RIG1 subset).
     #[serde(default)]
     pub collections: Vec<BoneCollection>,
+    /// Named bone selection sets (kernel parity K-RIG1).
+    #[serde(default)]
+    pub selection_sets: Vec<BoneSelectionSet>,
+    /// Rest-position display mode: pose evaluation uses rest channels
+    /// (Blender armature `rest_position`).
+    #[serde(default)]
+    pub rest_position: bool,
 }
 
 impl RigSkeleton {
@@ -409,6 +640,37 @@ impl RigSkeleton {
             }
         }
         !assigned || visible
+    }
+
+    /// Adds a bone selection set; returns its index. Names must be unique.
+    pub fn add_selection_set(&mut self, name: impl Into<String>) -> Result<usize, String> {
+        let name = name.into();
+        if name.trim().is_empty() {
+            return Err("selection set name cannot be empty".into());
+        }
+        if self.selection_sets.iter().any(|s| s.name == name) {
+            return Err(format!("selection set '{name}' already exists"));
+        }
+        self.selection_sets.push(BoneSelectionSet {
+            name,
+            bones: BTreeSet::new(),
+        });
+        Ok(self.selection_sets.len() - 1)
+    }
+
+    pub fn assign_bone_to_selection_set(
+        &mut self,
+        bone_id: &str,
+        set: usize,
+    ) -> Result<(), String> {
+        if !self.bones.contains_key(bone_id) {
+            return Err(format!("bone '{bone_id}' does not exist"));
+        }
+        let Some(s) = self.selection_sets.get_mut(set) else {
+            return Err(format!("selection set index {set} out of range"));
+        };
+        s.bones.insert(bone_id.to_string());
+        Ok(())
     }
 
     /// Creates a connected N-segment bone chain (`{prefix}_0`, `{prefix}_1`, ...) along `pts`.
@@ -553,9 +815,60 @@ impl RigSkeleton {
         let mut lin_map: BTreeMap<String, Mat3> = BTreeMap::new();
         for id in &order {
             let b = &self.bones[id];
+            // Rest-position display evaluates rest channels (kernel K-RIG1).
+            let (mut eff_pos, mut eff_scale) = if self.rest_position {
+                (Vec3::ZERO, Vec3::ONE)
+            } else {
+                (b.local_pos, b.scale)
+            };
+            if !self.rest_position {
+                // Transform locks mask channels (Blender pose locks).
+                for i in 0..3 {
+                    if b.lock_loc[i] {
+                        eff_pos = match i {
+                            0 => Vec3::new(0.0, eff_pos.y, eff_pos.z),
+                            1 => Vec3::new(eff_pos.x, 0.0, eff_pos.z),
+                            _ => Vec3::new(eff_pos.x, eff_pos.y, 0.0),
+                        };
+                    }
+                    if b.lock_scale[i] {
+                        eff_scale = match i {
+                            0 => Vec3::new(1.0, eff_scale.y, eff_scale.z),
+                            1 => Vec3::new(eff_scale.x, 1.0, eff_scale.z),
+                            _ => Vec3::new(eff_scale.x, eff_scale.y, 1.0),
+                        };
+                    }
+                }
+            }
+            let mut local_r = if self.rest_position {
+                Quat::IDENTITY
+            } else {
+                b.local_rotation()
+            };
+            if !self.rest_position {
+                if b.lock_rot_w {
+                    // W channel locked: rotation angle pinned to zero
+                    // (documented simplification of Blender's W lock).
+                    local_r = Quat::IDENTITY;
+                } else if b.lock_rot != [false; 3] {
+                    // Axis locks mask the XYZ Euler components (documented
+                    // approximation for non-Euler rotation modes).
+                    let (mut ex, mut ey, mut ez) = local_r.to_euler(glam::EulerRot::XYZ);
+                    if b.lock_rot[0] {
+                        ex = 0.0;
+                    }
+                    if b.lock_rot[1] {
+                        ey = 0.0;
+                    }
+                    if b.lock_rot[2] {
+                        ez = 0.0;
+                    }
+                    local_r = Quat::from_euler(glam::EulerRot::XYZ, ex, ey, ez);
+                }
+            }
             let local_r = match b.limits {
-                Some(lim) => lim.clamp_quat(b.local_rot.normalize()),
-                None => b.local_rot.normalize(),
+                Some(lim) => lim.clamp_quat(local_r.normalize()),
+                None => local_r.normalize(),
             };
             // Pose scale + inherit-scale modes + hinge (kernel parity
             // K-RIG1). With unit scales, `Full` inheritance and no hinge
@@ -571,25 +884,31 @@ impl RigSkeleton {
                         // (full parent linear part moves the offset), but
                         // their rotation/scale chain starts fresh.
                         let offset_lin = if b.hinge { parent_lin } else { inherited };
-                        let wh = pw.world_head + offset_lin * (rest_offset + b.local_pos);
+                        // Local-location bones add their pose translation in
+                        // their own frame instead of the parent-rotated frame.
+                        let wh = if b.local_location && !self.rest_position {
+                            pw.world_head + offset_lin * rest_offset + eff_pos
+                        } else {
+                            pw.world_head + offset_lin * (rest_offset + eff_pos)
+                        };
                         let (wr, child_lin) = if b.hinge {
                             (
                                 local_r,
-                                Mat3::from_quat(local_r) * diag3(b.scale),
+                                Mat3::from_quat(local_r) * diag3(eff_scale),
                             )
                         } else {
                             (
                                 (pw.world_rot * local_r).normalize(),
                                 inherited
                                     * Mat3::from_quat(local_r)
-                                    * diag3(b.scale),
+                                    * diag3(eff_scale),
                             )
                         };
                         (wh, wr, child_lin)
                     }
                     None => {
-                        let lin = Mat3::from_quat(local_r) * diag3(b.scale);
-                        (b.head + b.local_pos, local_r, lin)
+                        let lin = Mat3::from_quat(local_r) * diag3(eff_scale);
+                        (b.head + eff_pos, local_r, lin)
                     }
                 };
             lin_map.insert(id.clone(), lin);
@@ -654,6 +973,13 @@ pub fn evaluate_indexed_fk(
         }
     }
     (world_pos, world_rot)
+}
+
+/// Object-to-bone (PARBONE) follower transform (kernel parity K-RIG1):
+/// a rigid prop whose rest world matrix is `follower_rest` follows its bone
+/// through the bone's rest→pose skinning delta (`Keep Transform` binding).
+pub fn parbone_world_transform(pose: &BoneWorldPose, follower_rest: Mat4) -> Mat4 {
+    pose.skin_mat * follower_rest
 }
 
 #[cfg(test)]
@@ -836,5 +1162,147 @@ mod tests {
         assert!(skel.add_collection("Face").is_err());
         assert!(skel.assign_bone_to_collection("nope", face).is_err());
         assert!(skel.assign_bone_to_collection("a", 99).is_err());
+    }
+
+    #[test]
+    fn rotation_modes_and_sync() {
+        let mut bone = RigBone::new("b", None, Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0));
+        // Euler mode authoritative.
+        bone.rotation_mode = RotationMode::Euler(EulerOrder::XYZ);
+        bone.euler_rot = Vec3::new(0.0, 0.0, std::f32::consts::FRAC_PI_2);
+        let q = bone.local_rotation();
+        assert!((q * Vec3::X - Vec3::Y).length() < 1e-6, "euler Z90 maps X to Y: {:?}", q * Vec3::X);
+        // AxisAngle mode authoritative.
+        bone.rotation_mode = RotationMode::AxisAngle;
+        bone.axis_angle_axis = Vec3::X;
+        bone.axis_angle_angle = std::f32::consts::FRAC_PI_2;
+        let q = bone.local_rotation();
+        assert!((q * Vec3::Y - Vec3::Z).length() < 1e-6, "axis-angle X90 maps Y to Z");
+        // Setter syncs all channels.
+        bone.rotation_mode = RotationMode::Quaternion;
+        let src = Quat::from_axis_angle(Vec3::Z, 0.5);
+        bone.set_local_rotation(src);
+        assert!((bone.local_rot - src).length() < 1e-6);
+        assert!((bone.euler_rot.z - 0.5).abs() < 1e-5);
+        assert!((bone.axis_angle_axis - Vec3::Z).length() < 1e-5);
+        assert!((bone.axis_angle_angle - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn locks_and_local_location_and_rest_position() {
+        // lock_loc masks translation components.
+        let mut skel = RigSkeleton::new();
+        let mut root = RigBone::new("r", None, Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0));
+        root.local_pos = Vec3::new(1.0, 2.0, 3.0);
+        root.lock_loc = [true, false, true];
+        skel.add_bone(root).unwrap();
+        let poses = skel.evaluate_world_poses().unwrap();
+        assert_eq!(poses["r"].world_head, Vec3::new(0.0, 2.0, 0.0));
+
+        // lock_rot z zeroes Z euler component; lock_rot_w zeroes rotation.
+        let mut skel = RigSkeleton::new();
+        let mut b = RigBone::new("r", None, Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0));
+        b.local_rot = Quat::from_axis_angle(Vec3::Z, 0.8);
+        b.lock_rot = [false, false, true];
+        skel.add_bone(b.clone()).unwrap();
+        let poses = skel.evaluate_world_poses().unwrap();
+        assert!(quat_angle(poses["r"].world_rot) < 1e-5, "lock_rot z must zero the spin");
+        b.lock_rot = [false; 3];
+        b.lock_rot_w = true;
+        let mut skel2 = RigSkeleton::new();
+        skel2.add_bone(b).unwrap();
+        let poses2 = skel2.evaluate_world_poses().unwrap();
+        assert!(quat_angle(poses2["r"].world_rot) < 1e-5, "lock_rot_w must zero rotation");
+
+        // local_location: pose translation added in own frame.
+        let build = |local_location: bool| {
+            let mut skel = RigSkeleton::new();
+            let mut p = RigBone::new("p", None, Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0));
+            p.local_rot = Quat::from_axis_angle(Vec3::Z, std::f32::consts::FRAC_PI_2);
+            let mut c =
+                RigBone::new("c", Some("p".into()), Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 2.0, 0.0));
+            c.local_pos = Vec3::new(1.0, 0.0, 0.0);
+            c.local_location = local_location;
+            skel.add_bone(p).unwrap();
+            skel.add_bone(c).unwrap();
+            skel.evaluate_world_poses().unwrap()["c"].world_head
+        };
+        assert!((build(false) - Vec3::new(-1.0, 1.0, 0.0)).length() < 1e-5);
+        assert!((build(true) - Vec3::new(0.0, 0.0, 0.0)).length() < 1e-5);
+
+        // rest_position evaluates rest channels.
+        let mut skel = RigSkeleton::new();
+        let mut b = RigBone::new("r", None, Vec3::new(1.0, 2.0, 3.0), Vec3::new(1.0, 3.0, 3.0));
+        b.local_pos = Vec3::new(5.0, 0.0, 0.0);
+        b.local_rot = Quat::from_axis_angle(Vec3::X, 1.0);
+        b.scale = Vec3::new(3.0, 3.0, 3.0);
+        skel.add_bone(b).unwrap();
+        skel.rest_position = true;
+        let poses = skel.evaluate_world_poses().unwrap();
+        assert_eq!(poses["r"].world_head, Vec3::new(1.0, 2.0, 3.0));
+        assert!(quat_angle(poses["r"].world_rot) < 1e-6);
+        assert_eq!(poses["r"].world_tail, Vec3::new(1.0, 3.0, 3.0));
+    }
+
+    #[test]
+    fn custom_props_color_and_selection_sets() {
+        let mut bone = RigBone::new("b", None, Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0));
+        bone.custom_props.insert(
+            "jaw_open".into(),
+            BoneCustomProp::Float {
+                value: 0.25,
+                min: 0.0,
+                max: 1.0,
+                soft_min: 0.0,
+                soft_max: 1.0,
+                default: 0.0,
+            },
+        );
+        bone.custom_props.insert(
+            "mirror".into(),
+            BoneCustomProp::Bool { value: true, default: false },
+        );
+        bone.bone_color = Some(BoneColor {
+            preset: 0,
+            normal: [0.5, 0.5, 0.5],
+            select: [1.0, 0.6, 0.0],
+            active: [1.0, 1.0, 0.2],
+        });
+        let json = serde_json::to_string(&bone).unwrap();
+        let back: RigBone = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.custom_props.len(), 2);
+        assert_eq!(back.bone_color.unwrap().select, [1.0, 0.6, 0.0]);
+        assert_eq!(back.rotation_mode, RotationMode::Quaternion);
+        assert_eq!(back.scale, Vec3::ONE);
+
+        // Old JSON without the new fields still loads with defaults.
+        let old_json = r#"{"id":"old","parent":null,"head":[0.0,0.0,0.0],"tail":[0.0,1.0,0.0],"local_pos":[0.0,0.0,0.0],"local_rot":[0.0,0.0,0.0,1.0],"limits":null}"#;
+        let legacy: RigBone = serde_json::from_str(old_json).unwrap();
+        assert!(legacy.deform && !legacy.hinge && !legacy.connected);
+        assert_eq!(legacy.inherit_scale, InheritScaleMode::Full);
+        assert_eq!(legacy.scale, Vec3::ONE);
+        assert!(legacy.custom_props.is_empty());
+
+        let mut skel = RigSkeleton::new();
+        skel.add_bone(RigBone::new("a", None, Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0)))
+            .unwrap();
+        let set = skel.add_selection_set("Face").unwrap();
+        skel.assign_bone_to_selection_set("a", set).unwrap();
+        assert!(skel.selection_sets[set].bones.contains("a"));
+        assert!(skel.add_selection_set("Face").is_err());
+        assert!(skel.assign_bone_to_selection_set("a", 99).is_err());
+    }
+
+    #[test]
+    fn parbone_follower_follows_skin_delta() {
+        let mut skel = RigSkeleton::new();
+        let mut b = RigBone::new("r", None, Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0));
+        b.local_rot = Quat::from_axis_angle(Vec3::Z, std::f32::consts::FRAC_PI_2);
+        skel.add_bone(b).unwrap();
+        let poses = skel.evaluate_world_poses().unwrap();
+        let follower_rest = Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0));
+        let world = parbone_world_transform(&poses["r"], follower_rest);
+        let moved = world.transform_point3(Vec3::ZERO);
+        assert!((moved - Vec3::new(0.0, 5.0, 0.0)).length() < 1e-5, "prop at {moved:?}");
     }
 }

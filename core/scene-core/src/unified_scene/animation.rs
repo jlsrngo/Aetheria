@@ -242,6 +242,7 @@ impl UnifiedScene {
             SceneEntity {
                 id: entity_id.to_string(),
                 parent_id: None,
+                parent_bone: None,
                 role: role.to_string(),
                 rig_group: None,
                 material_id: None,

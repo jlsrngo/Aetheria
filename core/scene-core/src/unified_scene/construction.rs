@@ -20,6 +20,7 @@ impl UnifiedScene {
             let entity = SceneEntity {
                 id: id.clone(),
                 parent_id: comp.and_then(|c| c.parent.clone()),
+                parent_bone: None,
                 role: comp.map(|c| c.role.clone()).unwrap_or_default(),
                 rig_group: comp.and_then(|c| c.rig_group.clone()),
                 material_id: comp.and_then(|c| c.material.clone()),
@@ -121,6 +122,7 @@ impl UnifiedScene {
                 SceneEntity {
                     id: id.clone(),
                     parent_id: None,
+                    parent_bone: None,
                     role: "part".to_string(),
                     rig_group: None,
                     material_id: None,

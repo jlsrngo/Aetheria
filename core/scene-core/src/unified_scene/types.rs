@@ -94,6 +94,10 @@ pub struct BodyCapsuleSummary {
 pub struct SceneEntity {
     pub id: String,
     pub parent_id: Option<String>,
+    /// PARBONE: rigidly follow this bone's rest→pose delta (kernel parity
+    /// K-RIG1; Blender object-to-bone parenting with keep transform).
+    #[serde(default)]
+    pub parent_bone: Option<String>,
     pub role: String,
     pub rig_group: Option<String>,
     pub material_id: Option<String>,

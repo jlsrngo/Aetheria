@@ -511,7 +511,7 @@ impl UnifiedScene {
                 }
             }
 
-            let mesh_data = if let Some(sb) = self.active_cloths.get(&ent.id) {
+            let mut mesh_data = if let Some(sb) = self.active_cloths.get(&ent.id) {
                 let simulated = sb.to_forma_mesh(eval_poly);
                 poly_mesh_to_mesh_data(&simulated)
             } else if let Some(ref rig) = working_rig {
@@ -556,6 +556,14 @@ impl UnifiedScene {
                 (*cached_mesh).clone()
             };
 
+            // PARBONE (kernel parity K-RIG1): rigid follower entities ride
+            // their bone's rest→pose skinning delta (keep-transform binding).
+            if let Some(bone_id) = &ent.parent_bone {
+                if let Some(pose) = poses.get(bone_id) {
+                    apply_parbone_transform(&mut mesh_data, pose);
+                }
+            }
+
             parts.insert(
                 ent.id.clone(),
                 EvaluatedPartGeometry {
@@ -575,5 +583,61 @@ impl UnifiedScene {
             motion_applied_bones,
             parts,
         })
+    }
+}
+
+/// Applies a bone's rest→pose skinning delta to a rigid follower mesh
+/// (PARBONE, kernel parity K-RIG1): positions ride the full skin matrix,
+/// normals ride its linear part (renormalized).
+fn apply_parbone_transform(mesh_data: &mut MeshData, pose: &BoneWorldPose) {
+    let m = pose.skin_mat;
+    let lin = glam::Mat3::from_cols(
+        Vec3::new(m.col(0).x, m.col(0).y, m.col(0).z),
+        Vec3::new(m.col(1).x, m.col(1).y, m.col(1).z),
+        Vec3::new(m.col(2).x, m.col(2).y, m.col(2).z),
+    );
+    let rot_normal = |n: [f32; 3]| -> [f32; 3] {
+        let v = lin * Vec3::from_array(n);
+        if v.length_squared() > 1e-12 {
+            v.normalize().to_array()
+        } else {
+            n
+        }
+    };
+    for v in &mut mesh_data.vertices {
+        v.pos = m.transform_point3(Vec3::from_array(v.pos)).to_array();
+        v.normal = rot_normal(v.normal);
+        v.smooth_normal = rot_normal(v.smooth_normal);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use render_gpu::mesh::Vertex;
+
+    #[test]
+    fn parbone_transform_moves_vertices_with_bone_delta() {
+        let mut md = MeshData {
+            vertices: vec![Vertex {
+                pos: [1.0, 0.0, 0.0],
+                normal: [1.0, 0.0, 0.0],
+                smooth_normal: [1.0, 0.0, 0.0],
+                uv: [0.0, 0.0],
+                tangent: [0.0, 0.0, 0.0, 1.0],
+            }],
+            indices: Vec::new(),
+        };
+        let pose = BoneWorldPose {
+            world_head: Vec3::ZERO,
+            world_tail: Vec3::Y,
+            world_rot: glam::Quat::from_axis_angle(Vec3::Z, std::f32::consts::FRAC_PI_2),
+            skin_mat: Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2),
+        };
+        apply_parbone_transform(&mut md, &pose);
+        let p = Vec3::from_array(md.vertices[0].pos);
+        assert!((p - Vec3::new(0.0, 1.0, 0.0)).length() < 1e-6, "pos {p:?}");
+        let n = Vec3::from_array(md.vertices[0].normal);
+        assert!((n - Vec3::new(0.0, 1.0, 0.0)).length() < 1e-6, "normal {n:?}");
     }
 }

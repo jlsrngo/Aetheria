@@ -12,7 +12,8 @@ K-RIG1–K-RIG24). Indeks semua domain: `LAPORAN-STATUS-PARITAS.md`.
 
 ## Belum dikerjakan (antrean domain rigging)
 
-Mengikuti tabel kernel di dokumen induk, terverifikasi satu per satu:
+Mengikuti tabel kernel di dokumen induk, terverifikasi satu per satu
+(K-RIG1 sudah lengkap di atas):
 
 1. K-RIG2 Bendy Bones spline bersegmen (Auto/Absolute/Relative/Tangent handles, ease, scale in/out).
 2. K-RIG3 naming conventions, symmetrize penuh, apply-pose-as-rest.
@@ -30,12 +31,12 @@ Mengikuti tabel kernel di dokumen induk, terverifikasi satu per satu:
 14. K-RIG15 shape keys penuh (relative chaining, vgroup mask, pin, folders, glTF targets).
 15. K-RIG16 driver system (Distance/RotDiff/Prop, combination shapes, RBF/PSD).
 16. K-RIG17 facial rig standar (ARKit 52 names lengkap + super_face).
-17. K-RIG18 Rigify 3-tier generator engine.
-18. K-RIG19 katalog metarig/feature sets.
+17. K-RIG18 Rigify 3-tier generator engine — *generator minimal* per keputusan pemilik.
+18. K-RIG19 katalog metarig/feature sets — *generator minimal* per keputusan pemilik.
 19. K-RIG20 bone widgets (WGT-*) + warna koleksi.
 20. K-RIG21 pose library & breakdown tools.
 21. K-RIG22 retargeting proporsi + foot-locking + motion paths.
-22. K-RIG23 interaksi pose viewport (termasuk UI — di luar kernel headless).
+22. K-RIG23 interaksi pose viewport — UI hanya untuk viewport per keputusan pemilik (kernel picking/display math + permukaan viewport seperlunya).
 23. K-RIG24 GBNF `rig_studio` ekspansi + serialisasi glTF/VRM lengkap (targets).
 
 ## Deviasi yang disengaja & terdokumentasi di kode
