@@ -19,6 +19,45 @@ Item yang sudah setara algoritma dan **tidak perlu disentuh** (baseline audit): 
 
 ---
 
+## 1A. Kernel Matematika yang Diambil dari Blender â€” Arsitektur Tetap Milik Aetheria
+
+Bagian ini adalah jalur eksekusi yang disahkan untuk menutup gap di Â§1â€“Â§9: **ambil rumus/perilaku kernel dari kode Blender sebagai spesifikasi, tulis ulang secara idiomatik di atas substrat Aetheria (PolyMesh f64, sistem atribut, IR) â€” substrat Blender tidak ikut diport.**
+
+### Aturan main (berlaku untuk semua kernel di bawah)
+
+1. **Sumber kebenaran rumus = kode Blender pada pin `065ab41f`.** Setiap kernel mencantumkan file/fungsi Blender asalnya; rumus tidak dikarang dari ingatan.
+2. **Tulis ulang, jangan salin teks.** Implementasi Rust baru di owner Aetheria dengan tipe Aetheria (`Vec3` f64, `PolyMesh`), bukan transliterasi C++.
+3. **Definisi input diselaraskan eksplisit.** Rumus yang sama dengan input berbeda (mis. vertex normal rata-rata-sudut vs rata-rata-area) menghasilkan keputusan berbeda â€” metode input dicatat per kernel.
+4. **Presisi dipertahankan f64** (keputusan sadar; Blender f32). Pada kasus batas di mana f32/f64 dapat memilih cabang berbeda, perilaku Aetheria didokumentasikan di test, bukan dianggap otomatis identik.
+5. **Kebijakan degeneratif mengikuti kernel asal** (contoh: cost tak-hingga berarti "jangan flip"), diterjemahkan ke idiom Rust (`Option`/skip dengan alasan yang sama).
+6. **Bukti penyetaraan = oracle test**: input uji yang sama dimasukkan ke rumus referensi (dihitung dari spesifikasi Blender) dan ke implementasi Aetheria; hasil harus cocok dalam toleransi yang dinyatakan per test. Tanpa oracle, item tidak diklaim setara.
+
+### Kernel yang diambil (Section 1)
+
+| # | Kernel (asal Blender @ `065ab41f`) | Yang diambil | Kondisi Aetheria kini | Owner |
+|---|---|---|---|---|
+| K1 | **Beautify cost** â€” `bmesh_beautify.cc`: `bm_edge_calc_rotate_beauty__angle` (delta sudut dihedral kedua triangulasi) + metode area `BLI_polyfill_2d_beautify`, driver heap steepest-descent + memori state per-edge (`EdRotState`) anti-loop | Rumus biaya angle & area, urutan pemilihan heap, aturan terminasi berbasis state-memory | Kriteria Delaunay lokal (jumlah sudut berhadapan > Ï€), maks 10 pass sekuensial â€” kernel berbeda, hasil bisa berbeda pada kasus tertentu | `core/geometry/src/core/model/ops/edge_ops.rs` |
+| K2 | **Bevel profile & miter** â€” `bmesh_bevel.cc`: kurva profil superellipse per segmen, matematika miter inner/outer, iterasi `limit_offset` (reduksi offset otomatis saat tabrakan) | Fungsi titik profil per segmen; rumus titik miter; strategi iterasi clamp | Profil exact hanya untuk Z-prism; umum sector-fan 1-segmen | `core/geometry/src/core/model/ops/bevel/` |
+| K3 | **Inset corner/even-offset** â€” `bmo_inset.cc` (detail diekstrak saat implementasi dari file yang sama) | Penanganan sudut saat offset (miter per sudut), koreksi even-offset | Offset polygon uniform di bidang face | `core/geometry/src/core/model/ops/inset.rs` |
+| K4 | **Poke center modes** â€” `bmo_poke.cc`: `BM_face_calc_center_median`, `_median_weighted`, `_bounds`, + relative offset (skala offset = rata-rata jarak centerâ†’vert) | Ketiga rumus center + aturan skala relative-offset | Centroid (median) saja, offset absolut | `core/geometry/src/core/model/ops.rs` (`poke_faces`) |
+| K5 | **Sculpt falloff & displacement per brush** â€” `editors/sculpt_paint/brush.cc` (evaluasi kurva falloff) + `brushes/*.cc` per mode (mis. `clay.cc`: proyeksi closest-to-plane Ã— strength Ã— factor) | Keluarga kurva falloff sebagai parameter; rumus displacement per mode dari file brush masing-masing | Satu falloff Wendland C2 untuk semua mode; rumus mode disederhanakan | `core/geometry/src/core/shaping/deform/sculpt.rs` |
+| K6 | **Solidify even-thickness** â€” `MOD_solidify.cc`: koreksi offset agar jarak tegak lurus antar-shell konstan | Rumus koreksi ketebalan (faktor sudut antara arah offset dan normal) | Miter-clamping pseudonormal; exact hanya jalur prism | `core/geometry/src/core/shaping/deform/solidify.rs` |
+| K7 | **Boolean robust predicates** â€” `BLI_mesh_boolean.hh`/`mesh_boolean.cc`: tanda determinan eksak untuk klasifikasi interseksi/on-surface | *Perilaku tanda* predikat (adaptif presisi, gaya Shewchuk) untuk klasifikasi; **bukan** kernel IMesh/GMP utuh â€” orkestrasi tetap BVH+repair Aetheria (keputusan Fase D di Â§2 tetap berlaku) | Toleransi absolut f64 | `core/geometry/src/core/csg/boolean/` |
+| K8 | **Laplacian smooth iteration** â€” `bmo_smooth_laplacian.cc`: skema iterasi Laplacian dengan bobot & opsi preserve | Skema pembobotan iterasi (detail diekstrak dari file yang sama saat implementasi) | `smooth_laplacian_verts` versi sendiri | `core/geometry/src/core/model/ops/cleanup.rs` |
+| K9 | **Triangulate quad criterion** â€” `bmesh_triangulate.cc`: pemilihan diagonal quad (terpendek/seimbang) | Kriteria pemilihan diagonal | `triangulate_faces` kriteria sendiri | `core/geometry/src/core/model/ops/convert.rs` |
+| K10 | **Limited-dissolve angle criterion** â€” `bmo_dissolve.cc` mode limited | Kriteria sudut untuk melarutkan tepi coplanar | `simplify_coplanar_mesh` berbasis sudut (sudah sekeluarga) â€” selaraskan ambang & parameterisasi | `core/geometry/src/core/csg/boolean/repair/coplanar.rs` |
+
+### Yang sengaja TIDAK diambil (substrat tetap milik Aetheria)
+
+- Struktur BMesh: half-edge + radial navigation (`l->radial_next`), `BM_elem_index_*`, flag `BMO_*`, CustomData layer offsets.
+- Infra blenlib: `BLI_heap`/`BLI_mempool` (diganti struktur std yang setara di Rust), `IMesh` arena + GMP (kecuali keputusan terpisah di Â§2 Fase D).
+- PBVH (Mesh/Grids/BMesh nodes), depsgraph, dna/curveprofile types sebagai tipe data â€” kurva profil bevel diimplementasikan sebagai nilai Rust biasa, bukan DNA struct.
+- Konvensi f32 Blender â€” semua kernel ditulis ulang dalam f64 Aetheria dengan kebijakan kasus batas yang dinyatakan per test (aturan main no. 4).
+
+### Verifikasi per kernel
+
+Setiap K-item hanya boleh diklaim "setara" bila lulus oracle test-nya: satu mesh uji yang sama menghasilkan keputusan/output yang sama (flip sequence untuk K1, titik profil untuk K2, posisi center untuk K4, field displacement untuk K5, ketebalan terukur untuk K6) dalam toleransi yang ditulis di test tersebut. Tanpa oracle, status item tetap "parsial" apa pun rumus yang dipakai.
+
 ## 1. Bevel mesh umum `[A]`
 
 **Gap terverifikasi:** Blender `BM_mesh_bevel` (`source/blender/bmesh/tools/bmesh_bevel.cc`, 282 KB) adalah general offsetting engine: `_offset_type` (Amount/Percent/Width), `_profile_type` (Superellipse/Custom memakai `CurveProfile`), segments, miter inner/outer (Sharp/Patch/Average), spread, loop-slide, `clamp_overlap` iteratif dengan reduksi offset otomatis, harden normals, bobot per-vertex/edge, dan `vmesh_method`. Aetheria bevel sekarang: jalur exact (fillet melingkar/chamfer multi-segmen) hanya untuk Z-prism/box/cylinder; mesh umum memakai sector-fan 1 segmen dengan warning bila `segments > 1`.
