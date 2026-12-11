@@ -61,8 +61,42 @@ pub use transform_verts::{
     relax_edge_loops, space_edge_loops_evenly,
 };
 
+/// Center calculation mode for [`poke_faces_with_mode`]
+/// (Blender BMesh `poke` center modes, `BM_face_calc_center_*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PokeCenterMode {
+    /// Average of the face vertices (`BM_face_calc_center_median`).
+    #[default]
+    Median,
+    /// Average weighted by the lengths of the two incident face edges per
+    /// vertex (`BM_face_calc_center_median_weighted`).
+    MedianWeighted,
+    /// Midpoint of the face vertices' axis-aligned bounding box
+    /// (`BM_face_calc_center_bounds`).
+    Bounds,
+}
+
 /// Pokes selected faces around a new center vertex (Blender BMesh `poke` operator).
+/// Equivalent to `poke_faces_with_mode(.., Median, false, 0.0, ..)`.
 pub fn poke_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result<PolyMesh, String> {
+    poke_faces_with_mode(mesh, sel, PokeCenterMode::Median, false, 0.0, op_id)
+}
+
+/// Pokes selected faces around a new center vertex computed per `center_mode`,
+/// displaced along the face normal by `offset` (scaled by the average
+/// center-to-vertex distance when `use_relative_offset` is set, matching
+/// Blender BMesh `poke` semantics).
+pub fn poke_faces_with_mode(
+    mesh: &PolyMesh,
+    sel: &FaceSelector,
+    center_mode: PokeCenterMode,
+    use_relative_offset: bool,
+    offset: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !offset.is_finite() {
+        return Err(format!("poke: offset must be finite (got {offset})"));
+    }
     let selected: std::collections::BTreeSet<usize> = sel.select(mesh).into_iter().collect();
     let mut out = mesh.clone();
     let mut new_faces = Vec::new();
@@ -75,24 +109,97 @@ pub fn poke_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result<Pol
             new_faces.push(face.clone());
             continue;
         }
-        let centroid = face
-            .verts
-            .iter()
-            .fold(Vec3::ZERO, |acc, &vi| acc + mesh.verts[vi])
-            * (1.0 / face.verts.len() as f64);
-        let center_idx = out.verts.len();
-        out.verts.push(centroid);
-        let center_uv = if face.uvs.len() == face.verts.len() && !face.uvs.is_empty() {
-            let mut sum = [0.0f32; 2];
-            for uv in &face.uvs {
-                sum[0] += uv[0];
-                sum[1] += uv[1];
+        let n = face.verts.len();
+        // Per-vertex weights for the weighted median (lengths of the two
+        // incident face edges), mirroring `BM_face_calc_center_median_weighted`.
+        let weights: Vec<f64> = (0..n)
+            .map(|i| {
+                let prev = face.verts[(i + n - 1) % n];
+                let curr = face.verts[i];
+                let next = face.verts[(i + 1) % n];
+                (mesh.verts[curr] - mesh.verts[prev]).len()
+                    + (mesh.verts[next] - mesh.verts[curr]).len()
+            })
+            .collect();
+        let center = match center_mode {
+            PokeCenterMode::Median => {
+                face.verts
+                    .iter()
+                    .fold(Vec3::ZERO, |acc, &vi| acc + mesh.verts[vi])
+                    * (1.0 / n as f64)
             }
-            [sum[0] / face.uvs.len() as f32, sum[1] / face.uvs.len() as f32]
+            PokeCenterMode::MedianWeighted => {
+                let totw: f64 = weights.iter().sum();
+                if totw != 0.0 {
+                    face.verts
+                        .iter()
+                        .zip(&weights)
+                        .fold(Vec3::ZERO, |acc, (&vi, &w)| acc + mesh.verts[vi] * w)
+                        * (1.0 / totw)
+                } else {
+                    // Blender leaves the zero-initialized center untouched here.
+                    Vec3::ZERO
+                }
+            }
+            PokeCenterMode::Bounds => {
+                let (mut lo, mut hi) = (Vec3::splat(f64::INFINITY), Vec3::splat(f64::NEG_INFINITY));
+                for &vi in &face.verts {
+                    let v = mesh.verts[vi];
+                    lo = Vec3::new(lo.x.min(v.x), lo.y.min(v.y), lo.z.min(v.z));
+                    hi = Vec3::new(hi.x.max(v.x), hi.y.max(v.y), hi.z.max(v.z));
+                }
+                (lo + hi) * 0.5
+            }
+        };
+        let offset_fac = if use_relative_offset {
+            face.verts
+                .iter()
+                .map(|&vi| (mesh.verts[vi] - center).len())
+                .sum::<f64>()
+                / n as f64
+        } else {
+            1.0
+        };
+        let center = center + mesh.face_normal(fi) * (offset * offset_fac);
+        let center_idx = out.verts.len();
+        out.verts.push(center);
+        let center_uv = if face.uvs.len() == n && !face.uvs.is_empty() {
+            match center_mode {
+                PokeCenterMode::MedianWeighted => {
+                    let totw: f64 = weights.iter().sum();
+                    if totw != 0.0 {
+                        let mut sum = [0.0f32; 2];
+                        for (uv, &w) in face.uvs.iter().zip(&weights) {
+                            sum[0] += uv[0] * w as f32;
+                            sum[1] += uv[1] * w as f32;
+                        }
+                        [sum[0] / totw as f32, sum[1] / totw as f32]
+                    } else {
+                        [0.0, 0.0]
+                    }
+                }
+                PokeCenterMode::Bounds => {
+                    let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+                    for uv in &face.uvs {
+                        lo[0] = lo[0].min(uv[0]);
+                        lo[1] = lo[1].min(uv[1]);
+                        hi[0] = hi[0].max(uv[0]);
+                        hi[1] = hi[1].max(uv[1]);
+                    }
+                    [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5]
+                }
+                PokeCenterMode::Median => {
+                    let mut sum = [0.0f32; 2];
+                    for uv in &face.uvs {
+                        sum[0] += uv[0];
+                        sum[1] += uv[1];
+                    }
+                    [sum[0] / n as f32, sum[1] / n as f32]
+                }
+            }
         } else {
             [0.0, 0.0]
         };
-        let n = face.verts.len();
         for i in 0..n {
             let a = face.verts[i];
             let b = face.verts[(i + 1) % n];
@@ -715,6 +822,45 @@ mod bmesh_ops_tests {
         assert!(spun.verts.len() > base.verts.len());
         assert!(spun.faces.len() > base.faces.len());
         assert!(spin_verts(&base, &[], Vec3::ZERO, Vec3::Z, 90.0, 2, 0.0, 7).is_err());
+    }
+    #[test]
+    fn poke_center_modes_match_blender_formulas() {
+        // Asymmetric quad: median != bounds != median-weighted centers.
+        let mut mesh = PolyMesh::new();
+        let a = mesh.add_vert(Vec3::new(0.0, 0.0, 0.0));
+        let b = mesh.add_vert(Vec3::new(3.0, 0.0, 0.0));
+        let c = mesh.add_vert(Vec3::new(1.0, 1.0, 0.0));
+        let d = mesh.add_vert(Vec3::new(0.0, 1.0, 0.0));
+        let mut f = Face::new(smallvec::smallvec![a, b, c, d], 1, 1);
+        f.uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        mesh.faces.push(f);
+
+        let center_of = |mode, relative, offset| {
+            let out =
+                poke_faces_with_mode(&mesh, &FaceSelector::All, mode, relative, offset, 1).unwrap();
+            out.verts[4]
+        };
+        let median = center_of(PokeCenterMode::Median, false, 0.0);
+        assert!(
+            (median.x - 1.0).abs() < 1e-12 && (median.y - 0.5).abs() < 1e-12 && median.z.abs() < 1e-12,
+            "median {median:?}"
+        );
+        let bounds = center_of(PokeCenterMode::Bounds, false, 0.0);
+        assert!(
+            (bounds.x - 1.5).abs() < 1e-12 && (bounds.y - 0.5).abs() < 1e-12,
+            "bounds {bounds:?}"
+        );
+        let weighted = center_of(PokeCenterMode::MedianWeighted, false, 0.0);
+        assert!(
+            (weighted.x - 1.309017).abs() < 1e-5 && (weighted.y - 0.361806).abs() < 1e-5,
+            "weighted {weighted:?}"
+        );
+        // Relative offset: displacement = offset * avg(center->verts distance) along +Z.
+        let rel = center_of(PokeCenterMode::Median, true, 0.1);
+        assert!((rel.z - 0.119941).abs() < 1e-5, "relative offset z {rel:?}");
+        // Absolute offset ignores distance scaling.
+        let abs = center_of(PokeCenterMode::Median, false, 0.2);
+        assert!((abs.z - 0.2).abs() < 1e-12, "absolute offset z {abs:?}");
     }
 
     #[test]
