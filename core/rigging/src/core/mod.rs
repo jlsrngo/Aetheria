@@ -65,6 +65,7 @@ pub use skinning::{
     compute_envelope_weights, compute_heat_auto_weights, compute_inverse_quartic_weights,
     evaluate_deform_stack, evaluate_dqs_skinning, evaluate_dqs_skinning_scaled,
     evaluate_lbs_skinning, mix_envelope_weights, point_segment_distance, BbwParams,
-    DeformStackEntry, DeformStackKind, DualQuat, EnvelopeMixMode, SkinBinding, VertexWeights,
+    DeformStackEntry, DeformStackKind, DualQuat, EnvelopeMixMode, MeshDeformBinding,
+    SkinBinding, SurfaceDeformPin, VertexWeights, WeightEditFalloff, WeightMixMode,
 };
 pub use tx::{SceneDomain, SceneState, TxStore};

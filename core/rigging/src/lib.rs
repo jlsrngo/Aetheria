@@ -24,7 +24,7 @@ pub use core::{
     detect_skin_collapse, evaluate_cor_skinning, evaluate_deform_stack, evaluate_dqs_skinning,
     evaluate_dqs_skinning_scaled, evaluate_forma_skin_quality, evaluate_indexed_fk,
     evaluate_lbs_skinning, mix_envelope_weights, BbwParams, DeformStackEntry, DeformStackKind,
-    EnvelopeMixMode,
+    EnvelopeMixMode, MeshDeformBinding, SurfaceDeformPin, WeightEditFalloff, WeightMixMode,
     evaluate_rig_constraints, forma_poly_to_rig_mesh, gvb, lint_rig_hygiene,
     point_segment_distance, rig_scene, skeleton, skinning, solve_cone_limited_fabrik_chain,
     solve_two_bone_analytic_ik, BodyCapsuleCollider, BodySphereCollider, BoneWorldPose,

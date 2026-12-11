@@ -1447,6 +1447,422 @@ pub fn evaluate_deform_stack(
     Ok(current)
 }
 
+/// Mean-value coordinates of point `p` w.r.t. a closed cage (Floater edge
+/// formula for 3D: `w_j = Σ_{k∈N(j)} 2·tan(θ_jk/2)/|p−c_j|`, normalized).
+/// Returns per-cage-vertex weights (dense, aligned with `cage_verts`).
+/// Used by MeshDeform (kernel parity K-RIG12); Blender's harmonic cage
+/// solve is approximated by MVC here (documented deviation).
+pub fn cage_mean_value_weights(
+    p: Vec3,
+    cage_verts: &[Vec3],
+    cage_faces: &[[usize; 3]],
+) -> Vec<f32> {
+    let n = cage_verts.len();
+    let mut neighbors: Vec<std::collections::BTreeSet<usize>> = vec![Default::default(); n];
+    for f in cage_faces {
+        for k in 0..3 {
+            let (a, b) = (f[k], f[(k + 1) % 3]);
+            if a < n && b < n && a != b {
+                neighbors[a].insert(b);
+                neighbors[b].insert(a);
+            }
+        }
+    }
+    let mut w = vec![0.0f64; n];
+    for j in 0..n {
+        let cj = cage_verts[j];
+        let r = (p - cj).length() as f64;
+        if r < 1e-12 {
+            let mut unit = vec![0.0f32; n];
+            unit[j] = 1.0;
+            return unit;
+        }
+        let mut sum = 0.0f64;
+        for &k in &neighbors[j] {
+            let v1 = cj - p;
+            let v2 = cage_verts[k] - p;
+            let l1 = v1.length() as f64;
+            let l2 = v2.length() as f64;
+            if l1 < 1e-12 || l2 < 1e-12 {
+                continue;
+            }
+            let cos_t = ((v1.dot(v2) as f64) / (l1 * l2)).clamp(-1.0, 1.0);
+            let theta = cos_t.acos();
+            sum += 2.0 * (theta * 0.5).tan();
+        }
+        w[j] = sum / r;
+    }
+    let total: f64 = w.iter().sum();
+    if total.abs() > 1e-18 {
+        for wi in &mut w {
+            *wi /= total;
+        }
+    }
+    w.into_iter().map(|v| v as f32).collect()
+}
+
+/// Axis-aligned bounding box cage around `mesh` expanded by `margin`
+/// (8 corners, 12 triangles) for MeshDeform binding.
+pub fn bounding_box_cage(mesh: &PolyMesh, margin: f32) -> (Vec<Vec3>, Vec<[usize; 3]>) {
+    let mut mn = Vec3::splat(f32::INFINITY);
+    let mut mx = Vec3::splat(f32::NEG_INFINITY);
+    for v in &mesh.verts {
+        let p = Vec3::new(v.x as f32, v.y as f32, v.z as f32);
+        mn = mn.min(p);
+        mx = mx.max(p);
+    }
+    if !mn.is_finite() {
+        mn = Vec3::ZERO;
+        mx = Vec3::ONE;
+    }
+    let m = Vec3::splat(margin.max(0.0));
+    let (mn, mx) = (mn - m, mx + m);
+    let verts = vec![
+        Vec3::new(mn.x, mn.y, mn.z),
+        Vec3::new(mx.x, mn.y, mn.z),
+        Vec3::new(mx.x, mx.y, mn.z),
+        Vec3::new(mn.x, mx.y, mn.z),
+        Vec3::new(mn.x, mn.y, mx.z),
+        Vec3::new(mx.x, mn.y, mx.z),
+        Vec3::new(mx.x, mx.y, mx.z),
+        Vec3::new(mn.x, mx.y, mx.z),
+    ];
+    let faces = vec![
+        [0, 2, 1],
+        [0, 3, 2],
+        [4, 5, 6],
+        [4, 6, 7],
+        [0, 1, 5],
+        [0, 5, 4],
+        [2, 3, 7],
+        [2, 7, 6],
+        [1, 2, 6],
+        [1, 6, 5],
+        [0, 4, 7],
+        [0, 7, 3],
+    ];
+    (verts, faces)
+}
+
+/// MeshDeform binding: per-vertex MVC weights over cage vertices.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeshDeformBinding {
+    pub cage_verts: Vec<Vec3>,
+    pub cage_faces: Vec<[usize; 3]>,
+    /// Dense per-vertex cage weights (aligned with cage_verts).
+    pub weights: Vec<Vec<f32>>,
+}
+
+/// Binds a mesh to a cage with mean-value coordinates (kernel parity K-RIG12).
+pub fn bind_mesh_deform(
+    mesh: &PolyMesh,
+    cage_verts: &[Vec3],
+    cage_faces: &[[usize; 3]],
+) -> Result<MeshDeformBinding, String> {
+    if cage_verts.len() < 4 || cage_faces.is_empty() {
+        return Err("[CHECK] mesh deform: cage needs verts and faces".into());
+    }
+    let weights = mesh
+        .verts
+        .iter()
+        .map(|v| {
+            cage_mean_value_weights(
+                Vec3::new(v.x as f32, v.y as f32, v.z as f32),
+                cage_verts,
+                cage_faces,
+            )
+        })
+        .collect();
+    Ok(MeshDeformBinding {
+        cage_verts: cage_verts.to_vec(),
+        cage_faces: cage_faces.to_vec(),
+        weights,
+    })
+}
+
+/// Evaluates MeshDeform: `p' = Σ w_j·c'_j + (p − Σ w_j·c_j)` (translation
+/// invariant MVC interpolation of the posed cage).
+pub fn evaluate_mesh_deform(
+    mesh: &PolyMesh,
+    binding: &MeshDeformBinding,
+    cage_posed: &[Vec3],
+) -> Result<Vec<Vec3>, String> {
+    if cage_posed.len() != binding.cage_verts.len() {
+        return Err("[CHECK] mesh deform: posed cage size mismatch".into());
+    }
+    if binding.weights.len() != mesh.verts.len() {
+        return Err("[CHECK] mesh deform: binding vertex count mismatch".into());
+    }
+    let mut out = Vec::with_capacity(mesh.verts.len());
+    for (vi, v) in mesh.verts.iter().enumerate() {
+        let p = Vec3::new(v.x as f32, v.y as f32, v.z as f32);
+        let mut posed = Vec3::ZERO;
+        let mut rest_blend = Vec3::ZERO;
+        for (j, &w) in binding.weights[vi].iter().enumerate() {
+            posed += cage_posed[j] * w;
+            rest_blend += binding.cage_verts[j] * w;
+        }
+        out.push(posed + (p - rest_blend));
+    }
+    Ok(out)
+}
+
+/// SurfaceDeform binding: nearest target triangle + barycentric coords.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurfaceDeformPin {
+    pub tri: [usize; 3],
+    pub bary: [f32; 3],
+}
+
+fn closest_point_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, [f32; 3]) {
+    // Ericson-style closest point with barycentric output.
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return (a, [1.0, 0.0, 0.0]);
+    }
+    let bp = p - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return (b, [0.0, 1.0, 0.0]);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = if d1 - d3 != 0.0 { d1 / (d1 - d3) } else { 0.0 };
+        return (a + ab * v, [1.0 - v, v, 0.0]);
+    }
+    let cp = p - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return (c, [0.0, 0.0, 1.0]);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = if d2 - d6 != 0.0 { d2 / (d2 - d6) } else { 0.0 };
+        return (a + ac * w, [1.0 - w, 0.0, w]);
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = if (d4 - d3) - (d5 - d6) != 0.0 {
+            (d4 - d3) / ((d4 - d3) - (d5 - d6))
+        } else {
+            0.0
+        };
+        return (b + (c - b) * w, [0.0, 1.0 - w, w]);
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let v = vb * denom;
+    let w = vc * denom;
+    (a + ab * v + ac * w, [1.0 - v - w, v, w])
+}
+
+/// Binds each mesh vertex to its nearest target triangle (kernel parity
+/// K-RIG12 SurfaceDeform). Target faces are index triples into `target_verts`.
+pub fn bind_surface_deform(
+    mesh: &PolyMesh,
+    target_verts: &[Vec3],
+    target_faces: &[[usize; 3]],
+) -> Result<Vec<SurfaceDeformPin>, String> {
+    if target_faces.is_empty() {
+        return Err("[CHECK] surface deform: target has no faces".into());
+    }
+    let mut out = Vec::with_capacity(mesh.verts.len());
+    for v in &mesh.verts {
+        let p = Vec3::new(v.x as f32, v.y as f32, v.z as f32);
+        let mut best: Option<(f32, [usize; 3], [f32; 3])> = None;
+        for tri in target_faces {
+            let (a, b, c) = (
+                target_verts[tri[0]],
+                target_verts[tri[1]],
+                target_verts[tri[2]],
+            );
+            let (closest, bary) = closest_point_triangle(p, a, b, c);
+            let d = (p - closest).length_squared();
+            if best.is_none_or(|(bd, _, _)| d < bd) {
+                best = Some((d, *tri, bary));
+            }
+        }
+        let (_, tri, bary) = best.unwrap();
+        out.push(SurfaceDeformPin { tri, bary });
+    }
+    Ok(out)
+}
+
+/// Evaluates SurfaceDeform: `p' = Σ bary_i·posed_i + (p − Σ bary_i·rest_i)`.
+pub fn evaluate_surface_deform(
+    mesh: &PolyMesh,
+    pins: &[SurfaceDeformPin],
+    target_rest: &[Vec3],
+    target_posed: &[Vec3],
+) -> Result<Vec<Vec3>, String> {
+    if pins.len() != mesh.verts.len() || target_rest.len() != target_posed.len() {
+        return Err("[CHECK] surface deform: pin/rest/posed size mismatch".into());
+    }
+    let mut out = Vec::with_capacity(mesh.verts.len());
+    for (vi, pin) in pins.iter().enumerate() {
+        let p = Vec3::new(
+            mesh.verts[vi].x as f32,
+            mesh.verts[vi].y as f32,
+            mesh.verts[vi].z as f32,
+        );
+        let mut posed = Vec3::ZERO;
+        let mut rest = Vec3::ZERO;
+        for k in 0..3 {
+            posed += target_posed[pin.tri[k]] * pin.bary[k];
+            rest += target_rest[pin.tri[k]] * pin.bary[k];
+        }
+        out.push(posed + (p - rest));
+    }
+    Ok(out)
+}
+
+/// WeightVG Edit remap falloff (Blender `WeightVGEdit` falloffs subset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WeightEditFalloff {
+    Linear,
+    Smooth,
+}
+
+/// WeightVG Edit: remaps every weight through `[min, max]` with the given
+/// falloff, then renormalizes per vertex (kernel parity K-RIG12).
+pub fn weight_vg_edit(
+    binding: &mut SkinBinding,
+    min_w: f32,
+    max_w: f32,
+    falloff: WeightEditFalloff,
+) {
+    let span = (max_w - min_w).max(1e-9);
+    for vw in &mut binding.vertex_weights {
+        for w in &mut vw.weights {
+            let t = ((*w - min_w) / span).clamp(0.0, 1.0);
+            *w = match falloff {
+                WeightEditFalloff::Linear => t,
+                WeightEditFalloff::Smooth => t * t * (3.0 - 2.0 * t),
+            };
+        }
+        let sum: f32 = vw.weights.iter().sum();
+        if sum > 1e-9 {
+            for w in &mut vw.weights {
+                *w /= sum;
+            }
+        }
+    }
+}
+
+/// How two bindings' weights combine (Blender WeightVGMix modes subset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WeightMixMode {
+    Add,
+    Subtract,
+    Multiply,
+    Average,
+}
+
+/// WeightVG Mix: combines `other` into `binding` per bone (bone lists must
+/// match), then renormalizes per vertex (kernel parity K-RIG12).
+pub fn weight_vg_mix(
+    binding: &mut SkinBinding,
+    other: &SkinBinding,
+    factor: f32,
+    mode: WeightMixMode,
+) -> Result<(), String> {
+    if binding.bone_names != other.bone_names
+        || binding.vertex_weights.len() != other.vertex_weights.len()
+    {
+        return Err("[CHECK] weight_vg_mix: bone lists or vertex counts differ".into());
+    }
+    let f = factor.clamp(0.0, 1.0);
+    for (a, b) in binding
+        .vertex_weights
+        .iter_mut()
+        .zip(&other.vertex_weights)
+    {
+        // Dense combine over the union of slots, then top-4 renormalize.
+        // Zero-weight slots are padding and must not overwrite real entries.
+        let mut dense = vec![0.0f32; binding.bone_names.len()];
+        for slot in 0..4 {
+            if a.weights[slot] > 1e-9 {
+                dense[a.bones[slot] as usize] = a.weights[slot];
+            }
+        }
+        for slot in 0..4 {
+            let ob_w = b.weights[slot];
+            if ob_w <= 1e-9 && mode != WeightMixMode::Multiply {
+                continue;
+            }
+            let ob = b.bones[slot] as usize;
+            let cur = dense[ob];
+            dense[ob] = match mode {
+                WeightMixMode::Add => cur + ob_w * f,
+                WeightMixMode::Subtract => cur - ob_w * f,
+                WeightMixMode::Multiply => cur * (1.0 + (ob_w - 1.0) * f),
+                WeightMixMode::Average => cur + (ob_w - cur) * f,
+            };
+        }
+        *a = factors_to_vertex_weights(&dense);
+    }
+    Ok(())
+}
+
+/// WeightVG Proximity: weights from envelope-style falloff to bone segments
+/// with the given proximity range (kernel parity K-RIG12; Blender measures
+/// distance to a target object — bone segments are the available proxy).
+pub fn weight_vg_proximity(
+    binding: &mut SkinBinding,
+    mesh: &PolyMesh,
+    skel: &RigSkeleton,
+    range: f32,
+) -> Result<(), String> {
+    let bones: Vec<&crate::core::skeleton::RigBone> = binding
+        .bone_names
+        .iter()
+        .map(|id| {
+            skel.bones
+                .get(id)
+                .ok_or_else(|| format!("[CHECK] weight_vg_proximity: missing bone '{id}'"))
+        })
+        .collect::<Result<_, _>>()?;
+    for (vi, v) in mesh.verts.iter().enumerate() {
+        let p = Vec3::new(v.x as f32, v.y as f32, v.z as f32);
+        let factors: Vec<f32> = bones
+            .iter()
+            .map(|b| bone_envelope_weight(p, b.head, b.tail, 0.0, 0.0, range))
+            .collect();
+        if let Some(vw) = binding.vertex_weights.get_mut(vi) {
+            *vw = factors_to_vertex_weights(&factors);
+        }
+    }
+    Ok(())
+}
+
+/// Per-vertex mask (weight of `bone_name`) for deform-stack masking
+/// (kernel parity K-RIG12 Mask modifier support).
+pub fn bone_weight_mask(binding: &SkinBinding, bone_name: &str) -> Result<Vec<f32>, String> {
+    let Some(slot) = binding.bone_names.iter().position(|n| n == bone_name) else {
+        return Err(format!("[CHECK] bone_weight_mask: bone '{bone_name}' not in binding"));
+    };
+    Ok(binding
+        .vertex_weights
+        .iter()
+        .map(|vw| {
+            let mut s = 0.0f32;
+            for k in 0..4 {
+                if vw.bones[k] == slot {
+                    s += vw.weights[k];
+                }
+            }
+            s
+        })
+        .collect())
+}
+
 /// Summary of the automatic post-bind skin quality evaluation & corrective smoothing pass.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2014,5 +2430,107 @@ mod tests {
         // Binding entry point.
         let binding = bind_forma_mesh_bbw("p", &mesh, &skel, Some(&names), &BbwParams::default()).unwrap();
         assert_eq!(binding.vertex_weights.len(), mesh.verts.len());
+    }
+
+    #[test]
+    fn mesh_deform_cage_linear_precision_and_translation() {
+        // Unit box cage [-1,1]^3 from bounding_box_cage of a tiny mesh.
+        let inner = mesh_with_verts(&[(0.25, 0.1, -0.2)]);
+        let (cage_verts, cage_faces) = bounding_box_cage(&inner, 0.75);
+        let binding = bind_mesh_deform(&inner, &cage_verts, &cage_faces).unwrap();
+        let w = &binding.weights[0];
+        // Partition of unity.
+        let sum: f32 = w.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-5, "mvc partition {sum}");
+        // Linear precision: Σ w_j c_j == p (holds for MVC on convex cages).
+        let mut recon = Vec3::ZERO;
+        for (j, &wj) in w.iter().enumerate() {
+            recon += cage_verts[j] * wj;
+        }
+        assert!(
+            (recon - Vec3::new(0.25, 0.1, -0.2)).length() < 1e-4,
+            "mvc linear precision: {recon:?}"
+        );
+        // Uniform cage translation moves the point by the same vector.
+        let posed: Vec<Vec3> = cage_verts.iter().map(|c| *c + Vec3::new(0.0, 2.0, 0.0)).collect();
+        let out = evaluate_mesh_deform(&inner, &binding, &posed).unwrap();
+        assert!((out[0] - Vec3::new(0.25, 2.1, -0.2)).length() < 1e-4, "translated {:?}", out[0]);
+        // Identity posed cage leaves the point unchanged.
+        let out = evaluate_mesh_deform(&inner, &binding, &cage_verts).unwrap();
+        assert!((out[0] - Vec3::new(0.25, 0.1, -0.2)).length() < 1e-4);
+    }
+
+    #[test]
+    fn surface_deform_barycentric_translation() {
+        // Target: single triangle in z=0; mesh verts above it.
+        let target_rest = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(0.0, 2.0, 0.0),
+        ];
+        let mesh = mesh_with_verts(&[(0.5, 0.5, 1.0), (3.0, 3.0, 1.0)]);
+        let pins = bind_surface_deform(&mesh, &target_rest, &[[0, 1, 2]]).unwrap();
+        assert_eq!(pins.len(), 2);
+        assert!(pins[0].bary.iter().all(|b| *b >= -1e-6 && *b <= 1.0 + 1e-6));
+        let bary_sum: f32 = pins[0].bary.iter().sum();
+        assert!((bary_sum - 1.0).abs() < 1e-5);
+        // Translate target by (0,0,5): both verts follow by the same delta.
+        let posed: Vec<Vec3> = target_rest.iter().map(|p| *p + Vec3::new(0.0, 0.0, 5.0)).collect();
+        let out = evaluate_surface_deform(&mesh, &pins, &target_rest, &posed).unwrap();
+        assert!((out[0] - Vec3::new(0.5, 0.5, 6.0)).length() < 1e-4, "surf deform {:?}", out[0]);
+        assert!((out[1] - Vec3::new(3.0, 3.0, 6.0)).length() < 1e-4, "clamped vert {:?}", out[1]);
+    }
+
+    #[test]
+    fn dynamic_weight_modifiers() {
+        let mut binding = SkinBinding {
+            part_name: "p".into(),
+            bone_names: vec!["b0".into(), "b1".into()],
+            vertex_weights: vec![VertexWeights {
+                bones: [0, 1, 0, 0],
+                weights: [0.8, 0.2, 0.0, 0.0],
+            }],
+        };
+        // Edit: remap [0.2..0.8] linear -> 0.8 maps to 1.0, 0.2 maps to 0.0.
+        let mut edited = binding.clone();
+        weight_vg_edit(&mut edited, 0.2, 0.8, WeightEditFalloff::Linear);
+        assert!((edited.vertex_weights[0].weights[0] - 1.0).abs() < 1e-6);
+        assert_eq!(edited.vertex_weights[0].weights[1], 0.0);
+
+        // Mix average at factor 0.5 with swapped weights -> equalized.
+        let other = SkinBinding {
+            part_name: "p".into(),
+            bone_names: vec!["b0".into(), "b1".into()],
+            vertex_weights: vec![VertexWeights {
+                bones: [1, 0, 0, 0],
+                weights: [0.8, 0.2, 0.0, 0.0],
+            }],
+        };
+        weight_vg_mix(&mut binding, &other, 0.5, WeightMixMode::Average).unwrap();
+        let w0 = weight_of(&binding.vertex_weights[0], 0);
+        let w1 = weight_of(&binding.vertex_weights[0], 1);
+        assert!((w0 - 0.5).abs() < 1e-5 && (w1 - 0.5).abs() < 1e-5, "averaged {w0} {w1}");
+        // Mismatched bone lists are rejected.
+        let mut bad = other.clone();
+        bad.bone_names = vec!["x".into()];
+        assert!(weight_vg_mix(&mut binding, &bad, 0.5, WeightMixMode::Add).is_err());
+
+        // Proximity: vertex near b0 segment gets b0 weight.
+        let skel = two_bone_skeleton();
+        let mesh = mesh_with_verts(&[(0.0, 0.1, 0.0), (2.0, 0.1, 0.0)]);
+        let mut prox_binding = SkinBinding {
+            part_name: "p".into(),
+            bone_names: vec!["b0".into(), "b1".into()],
+            vertex_weights: vec![
+                VertexWeights { bones: [0, 0, 0, 0], weights: [1.0, 0.0, 0.0, 0.0] },
+                VertexWeights { bones: [1, 0, 0, 0], weights: [1.0, 0.0, 0.0, 0.0] },
+            ],
+        };
+        weight_vg_proximity(&mut prox_binding, &mesh, &skel, 1.0).unwrap();
+        assert!(weight_of(&prox_binding.vertex_weights[0], 0) > 0.8, "near b0 wins");
+        // Mask helper.
+        let mask = bone_weight_mask(&prox_binding, "b0").unwrap();
+        assert!(mask[0] > 0.8 && mask[1] < 0.2, "mask {mask:?}");
+        assert!(bone_weight_mask(&prox_binding, "nope").is_err());
     }
 }
