@@ -114,6 +114,19 @@ pub enum ModifierKind {
         step: [f64; 3],
         #[serde(default)]
         union_all: bool,
+        /// Fit total length instead of fixed count (Blender `MOD_ARR_FITLENGTH`).
+        #[serde(default)]
+        fit_length: Option<f64>,
+        /// Evaluated curve path for fit-to-curve-length (Blender
+        /// `MOD_ARR_FITCURVE`); empty means no curve fit.
+        #[serde(default)]
+        curve_points: Vec<[f64; 3]>,
+        #[serde(default)]
+        curve_closed: bool,
+        /// Relative offset factors: effective step adds `factor * bounds_size`
+        /// per axis (Blender `MOD_ARR_OFF_RELATIVE`).
+        #[serde(default)]
+        relative_scale: Option<[f64; 3]>,
     },
     Lattice {
         corners: [[f64; 3]; 8],
@@ -474,13 +487,29 @@ impl PartialEq for ModifierKind {
                     count: a,
                     step: b,
                     union_all: c,
+                    fit_length: d,
+                    curve_points: e,
+                    curve_closed: f,
+                    relative_scale: g,
                 },
                 Array {
-                    count: d,
-                    step: e,
-                    union_all: f,
+                    count: h,
+                    step: i,
+                    union_all: j,
+                    fit_length: k,
+                    curve_points: l,
+                    curve_closed: m,
+                    relative_scale: n,
                 },
-            ) => a == d && b == e && c == f,
+            ) => {
+                a == h
+                    && b == i
+                    && c == j
+                    && d == k
+                    && e == l
+                    && f == m
+                    && g == n
+            }
             (Lattice { corners: a }, Lattice { corners: b }) => a == b,
             (Curve { path: a, axis: b }, Curve { path: c, axis: d }) => a == c && b == d,
             (

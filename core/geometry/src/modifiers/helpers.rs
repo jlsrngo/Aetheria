@@ -124,24 +124,4 @@ pub(crate) fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> V
     a + ab * v + ac * w
 }
 
-pub(crate) fn closest_point_on_mesh(mesh: &PolyMesh, p: Vec3) -> Option<Vec3> {
-    let mut best: Option<(f64, Vec3)> = None;
-    for face in &mesh.faces {
-        let m = face.verts.len();
-        if m < 3 {
-            continue;
-        }
-        // Fan-triangulate the polygon for closest-point queries.
-        for i in 1..m - 1 {
-            let a = mesh.verts[face.verts[0]];
-            let b = mesh.verts[face.verts[i]];
-            let c = mesh.verts[face.verts[i + 1]];
-            let cp = closest_point_on_triangle(p, a, b, c);
-            let d = (p - cp).len();
-            if best.is_none_or(|(bd, _)| d < bd) {
-                best = Some((d, cp));
-            }
-        }
-    }
-    best.map(|(_, cp)| cp)
-}
+

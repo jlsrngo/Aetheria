@@ -49,6 +49,10 @@ fn array_curve_symmetrize_modifiers_garment_and_new_sculpt_brushes_work() {
             count: 2,
             step: [0.5, 0.0, 0.0],
             union_all: false,
+            fit_length: None,
+            curve_points: Vec::new(),
+            curve_closed: false,
+            relative_scale: None,
         },
     );
     stack.push(
@@ -1064,6 +1068,45 @@ fn shrinkwrap_nearest_vertex_and_project_modes() {
     );
     assert!(bad.evaluate(&below, 1).is_err());
     let _ = &mut bad;
+}
+
+#[test]
+fn array_fit_and_relative_offset_match_blender_kernels() {
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    // Fit length 10 with step 3 -> 4 instances (count formula).
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "arr",
+        ModifierKind::Array {
+            count: 1,
+            step: [3.0, 0.0, 0.0],
+            union_all: false,
+            fit_length: Some(10.0),
+            curve_points: Vec::new(),
+            curve_closed: false,
+            relative_scale: None,
+        },
+    );
+    let out = stack.evaluate(&base, 1).unwrap();
+    assert_eq!(out.verts.len(), base.verts.len() * 4);
+    // Relative offset: step_x = 0 + 2.0 * bounds.x (bounds.x = 2) = 4; fixed
+    // count 3 -> instances at x offsets 0, 4, 8 (max x = 1+8 = 9).
+    let mut rel_stack = ModifierStack::new();
+    rel_stack.push(
+        "arr",
+        ModifierKind::Array {
+            count: 3,
+            step: [0.0, 0.0, 0.0],
+            union_all: false,
+            fit_length: None,
+            curve_points: Vec::new(),
+            curve_closed: false,
+            relative_scale: Some([2.0, 0.0, 0.0]),
+        },
+    );
+    let rel = rel_stack.evaluate(&base, 1).unwrap();
+    let max_x = rel.verts.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max);
+    assert!((max_x - 9.0).abs() < 1e-12, "relative offset max_x={max_x}");
 }
 
 fn corrective_grid() -> crate::core::PolyMesh {

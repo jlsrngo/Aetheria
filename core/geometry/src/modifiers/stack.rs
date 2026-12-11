@@ -4,7 +4,10 @@ use crate::core::deform::{
     deform_curve, deform_lattice, deform_simple, solidify_mesh_ex, symmetrize_mesh,
 };
 use crate::core::math::Vec3;
-use crate::core::ops::{array_linear, bevel_edges, mirror_mesh, subsurf_catmull_clark_creased};
+use crate::core::ops::{
+    array_fit_curve, array_fit_length, array_linear, bevel_edges, mirror_mesh,
+    subsurf_catmull_clark_creased,
+};
 use crate::core::repair::repair_topology;
 use crate::core::selector::EdgeSelector;
 use crate::core::PolyMesh;
@@ -143,13 +146,30 @@ impl ModifierStack {
                     count,
                     step,
                     union_all,
-                } => array_linear(
-                    &cur,
-                    *count,
-                    Vec3::new(step[0], step[1], step[2]),
-                    *union_all,
-                    op_id,
-                )?,
+                    fit_length,
+                    curve_points,
+                    curve_closed,
+                    relative_scale,
+                } => {
+                    let mut eff_step = Vec3::new(step[0], step[1], step[2]);
+                    if let Some(rel) = relative_scale {
+                        let size = cur.aabb().size();
+                        eff_step.x += rel[0] * size.x;
+                        eff_step.y += rel[1] * size.y;
+                        eff_step.z += rel[2] * size.z;
+                    }
+                    if curve_points.len() >= 2 {
+                        let pts: Vec<Vec3> = curve_points
+                            .iter()
+                            .map(|p| Vec3::new(p[0], p[1], p[2]))
+                            .collect();
+                        array_fit_curve(&cur, &pts, *curve_closed, eff_step, *union_all, op_id)?
+                    } else if let Some(fit_len) = fit_length {
+                        array_fit_length(&cur, *fit_len, eff_step, *union_all, op_id)?
+                    } else {
+                        array_linear(&cur, *count, eff_step, *union_all, op_id)?
+                    }
+                }
                 ModifierKind::Lattice { corners } => {
                     let pts: [Vec3; 8] = std::array::from_fn(|i| {
                         Vec3::new(corners[i][0], corners[i][1], corners[i][2])

@@ -30,8 +30,9 @@ pub use decimate::decimate_mesh;
 pub use extrude::{extrude_edges, extrude_faces, extrude_verts};
 pub use inset::{inset_faces, inset_faces_with_options, InsetOptions};
 pub use mirror_array::{
-    array_linear, array_linear_bounded, array_radial, array_radial_ex, array_radial_ex_bounded,
-    array_radial_with_radius, mirror_mesh,
+    array_fit_curve, array_fit_length, array_linear, array_linear_bounded, array_radial,
+    array_radial_ex, array_radial_ex_bounded, array_radial_with_radius, curve_path_length,
+    mirror_mesh,
 };
 pub use smooth_repair::{bridge_face_loops, repair_mesh, taubin_smooth_in_place};
 pub use subsurf::{shell_solid, subsurf_catmull_clark, subsurf_catmull_clark_creased};
