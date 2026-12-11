@@ -67,8 +67,9 @@ pub use skinning::{
     evaluate_lbs_skinning, mix_envelope_weights, point_segment_distance, BbwParams,
     DeformStackEntry, DeformStackKind, DualQuat, EnvelopeMixMode, MeshDeformBinding,
     SkinBinding, SurfaceDeformPin, VertexWeights, WeightBrushMode, WeightEditFalloff,
-    WeightFalloff, WeightMixMode, WeightTransferMode, bone_weight_mask, clean_weights,
-    compute_mirror_pairs, levels_weights, limit_total_weights, mirror_weights,
+    WeightFalloff, WeightMixMode, WeightTransferMode, bake_twist_bones_for_mesh,
+    bone_weight_mask, clean_weights, compute_mirror_pairs, distribute_twist_pose,
+    levels_weights, limit_total_weights, mirror_weights,
     normalize_all_weights, prune_bone_weights, quantize_weights, selection_mask_from_faces,
     transfer_weights, weight_paint_stroke, weight_vg_edit, weight_vg_mix, weight_vg_proximity,
 };

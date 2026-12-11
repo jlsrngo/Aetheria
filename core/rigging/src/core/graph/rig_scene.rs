@@ -131,6 +131,39 @@ impl RigSystem {
         crate::core::drivers::constraints::apply_parent_switch(&mut self.skeleton, switch, influence)
     }
 
+    /// Inserts twist bones along `bone` and redistributes `part_name`
+    /// binding weights by projection bin (kernel parity K-RIG14).
+    pub fn bake_twist_bones(
+        &mut self,
+        bone: &str,
+        count: usize,
+        part_name: &str,
+        mesh: &geometry::core::PolyMesh,
+    ) -> Result<Vec<String>, String> {
+        let binding = self
+            .bindings
+            .get_mut(part_name)
+            .ok_or_else(|| format!("[CHECK] bake_twist_bones: no binding for part '{part_name}'"))?;
+        let slice = std::slice::from_mut(binding);
+        crate::core::deform::skinning::bake_twist_bones_for_mesh(
+            &mut self.skeleton,
+            slice,
+            mesh,
+            bone,
+            count,
+        )
+    }
+
+    /// Distributes the limb bone's current twist across its twist bones
+    /// (swing stays on the limb bone; see `distribute_twist_pose`).
+    pub fn distribute_twist_pose(
+        &mut self,
+        bone: &str,
+        twist_ids: &[String],
+    ) -> Result<usize, String> {
+        crate::core::deform::skinning::distribute_twist_pose(&mut self.skeleton, bone, twist_ids)
+    }
+
     /// Rest-frame invariant runtime pose retargeting from `src` onto `self.skeleton` via `bone_map`
     /// (`src_bone -> dst_bone`), scaling local translation deltas by matching bone length ratio.
     pub fn retarget_pose_from(

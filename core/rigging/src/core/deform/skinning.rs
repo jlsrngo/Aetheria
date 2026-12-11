@@ -4,7 +4,7 @@
 //! vehicle, mech) and evaluates volume-preserving Dual Quaternion Skinning (DQS) or LBS.
 
 use crate::core::graph::skeleton::mat3_to_quat;
-use crate::core::skeleton::{polar_parts, BoneWorldPose, RigSkeleton};
+use crate::core::skeleton::{polar_parts, BoneWorldPose, RigBone, RigSkeleton};
 use geometry::core::PolyMesh;
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -2460,6 +2460,161 @@ pub fn transfer_weights(
     })
 }
 
+/// Mesh-aware twist bake: inserts twist bones (see
+/// `bake_twist_bones_skeleton`) and redistributes weights using actual
+/// vertex positions projected onto the limb segment.
+pub fn bake_twist_bones_for_mesh(
+    skel: &mut RigSkeleton,
+    bindings: &mut [SkinBinding],
+    mesh: &PolyMesh,
+    bone: &str,
+    count: usize,
+) -> Result<Vec<String>, String> {
+    let k = count.clamp(1, 6);
+    let twist_ids = bake_twist_bones_insert_only(skel, bone, k)?;
+    let (head, tail) = {
+        let b = &skel.bones[bone];
+        (b.head, b.tail)
+    };
+    let axis = tail - head;
+    let len = axis.length().max(1e-9);
+    let dir = axis / len;
+    for binding in bindings.iter_mut() {
+        let Some(limb_slot) = binding.bone_names.iter().position(|n| n == bone) else {
+            continue;
+        };
+        for tid in &twist_ids {
+            if !binding.bone_names.contains(tid) {
+                binding.bone_names.push(tid.clone());
+            }
+        }
+        let twist_slots: Vec<usize> = twist_ids
+            .iter()
+            .map(|tid| binding.bone_names.iter().position(|n| n == tid).unwrap())
+            .collect();
+        for (vi, vw) in binding.vertex_weights.iter_mut().enumerate() {
+            let Some(slot) = (0..4).find(|&s| vw.bones[s] == limb_slot && vw.weights[s] > 1e-9) else {
+                continue;
+            };
+            let w = vw.weights[slot];
+            let p = Vec3::new(
+                mesh.verts[vi].x as f32,
+                mesh.verts[vi].y as f32,
+                mesh.verts[vi].z as f32,
+            );
+            let u = ((p - head).dot(dir) / len).clamp(0.0, 0.9999);
+            let bin = ((u * k as f32).floor() as usize).min(k - 1);
+            vw.bones[slot] = twist_slots[bin];
+            let _ = w;
+        }
+    }
+    Ok(twist_ids)
+}
+
+fn bake_twist_bones_insert_only(
+    skel: &mut RigSkeleton,
+    bone: &str,
+    k: usize,
+) -> Result<Vec<String>, String> {
+    let limb = skel
+        .bones
+        .get(bone)
+        .ok_or_else(|| format!("[CHECK] bake_twist_bones: bone '{bone}' does not exist"))?
+        .clone();
+    let (head, tail) = (limb.head, limb.tail);
+    let children: Vec<String> = skel
+        .bones
+        .values()
+        .filter(|b| b.parent.as_deref() == Some(bone))
+        .map(|b| b.id.clone())
+        .collect();
+    let mut twist_ids: Vec<String> = Vec::with_capacity(k);
+    let mut parent = bone.to_string();
+    for i in 0..k {
+        let id = format!("{bone}_twist_{}", i + 1);
+        if skel.bones.contains_key(&id) {
+            return Err(format!("[CHECK] bake_twist_bones: twist bone '{id}' already exists"));
+        }
+        let h = head.lerp(tail, i as f32 / k as f32);
+        let t = head.lerp(tail, (i + 1) as f32 / k as f32);
+        let mut nb = RigBone::new(id.clone(), Some(parent.clone()), h, t);
+        nb.connected = true;
+        skel.add_bone(nb)?;
+        twist_ids.push(id.clone());
+        parent = id;
+    }
+    let last = twist_ids.last().cloned().unwrap();
+    for child_id in &children {
+        if let Some(cb) = skel.bones.get_mut(child_id) {
+            cb.parent = Some(last.clone());
+        }
+    }
+    Ok(twist_ids)
+}
+
+/// Swing-twist decomposition of `q` about unit `axis`:
+/// returns `(swing, twist)` with `q = swing * twist`, where `swing` is the
+/// shortest arc taking `axis` to `q * axis` and `twist` rotates about
+/// `axis` itself (so `twist * axis == axis`).
+fn swing_twist(q: Quat, axis: Vec3) -> (Quat, Quat) {
+    let a = axis.normalize_or_zero();
+    if a.length_squared() <= 1e-12 {
+        return (q, Quat::IDENTITY);
+    }
+    let swing = Quat::from_rotation_arc(a, (q * a).normalize_or_zero());
+    let twist = swing.inverse() * q;
+    (swing, twist)
+}
+
+/// Distributes the limb bone's twist (about its rest direction) across its
+/// twist bones for the current pose (kernel parity K-RIG14): the limb
+/// keeps only the swing part; each twist bone receives an equal
+/// incremental share `1/K` of the twist delta in its local channel
+/// (chain-parented, so shares accumulate to the full twist). Returns count.
+pub fn distribute_twist_pose(
+    skel: &mut RigSkeleton,
+    bone: &str,
+    twist_ids: &[String],
+) -> Result<usize, String> {
+    if twist_ids.is_empty() {
+        return Ok(0);
+    }
+    let poses = skel.evaluate_world_poses()?;
+    let bone_ref = skel
+        .bones
+        .get(bone)
+        .ok_or_else(|| format!("[CHECK] distribute_twist: bone '{bone}' does not exist"))?
+        .clone();
+    let bone_pose = poses
+        .get(bone)
+        .ok_or_else(|| format!("[CHECK] distribute_twist: bone '{bone}' has no pose"))?;
+    let parent_wr = bone_ref
+        .parent
+        .as_ref()
+        .and_then(|p| poses.get(p))
+        .map(|pw| pw.world_rot)
+        .unwrap_or(Quat::IDENTITY);
+    // Delta in parent frame relative to rest (identity rest frames here).
+    let delta_local = (parent_wr.inverse() * bone_pose.world_rot).normalize();
+    let axis_local = bone_ref.rest_dir();
+    let (swing, twist) = swing_twist(delta_local, axis_local);
+    // Limb keeps swing only.
+    if let Some(b) = skel.bones.get_mut(bone) {
+        b.set_local_rotation(swing);
+    }
+    // Each twist bone gets an equal incremental share of the twist
+    // rotation vector (chain-parented: shares accumulate to the full twist).
+    let (twist_axis, twist_angle) = twist.to_axis_angle();
+    let share = twist_angle / twist_ids.len() as f32;
+    let step_q = Quat::from_axis_angle(twist_axis, share);
+    for tid in twist_ids {
+        if let Some(b) = skel.bones.get_mut(tid) {
+            b.set_local_rotation(step_q);
+        }
+    }
+    Ok(twist_ids.len())
+}
+
 /// Summary of the automatic post-bind skin quality evaluation & corrective smoothing pass.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -3375,5 +3530,144 @@ mod tests {
         let out = transfer_weights(&src_tri, &src_b, &dst_pt, &names, WeightTransferMode::Projected).unwrap();
         let s: f32 = out.vertex_weights[0].weights.iter().sum();
         assert!((s - 1.0).abs() < 1e-4 && out.vertex_weights[0].weights.iter().all(|w| w.is_finite()));
+    }
+
+    fn twist_chain() -> RigSkeleton {
+        let mut skel = RigSkeleton::new();
+        skel.add_bone(RigBone::new("b0", None, Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0)))
+            .unwrap();
+        skel.add_bone(RigBone::new(
+            "b1",
+            Some("b0".into()),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+        ))
+        .unwrap();
+        skel.add_bone(RigBone::new(
+            "b2",
+            Some("b1".into()),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(3.0, 0.0, 0.0),
+        ))
+        .unwrap();
+        skel
+    }
+
+    #[test]
+    fn twist_bake_inserts_chain_and_redistributes() {
+        let mut skel = twist_chain();
+        let mesh = mesh_with_verts(&[(1.1, 0.0, 0.0), (1.9, 0.0, 0.0), (0.5, 0.0, 0.0)]);
+        let mut binding = SkinBinding {
+            part_name: "p".into(),
+            bone_names: vec!["b0".into(), "b1".into(), "b2".into()],
+            vertex_weights: vec![
+                VertexWeights { bones: [1, 0, 0, 0], weights: [1.0, 0.0, 0.0, 0.0] },
+                VertexWeights { bones: [1, 0, 0, 0], weights: [1.0, 0.0, 0.0, 0.0] },
+                VertexWeights { bones: [0, 1, 0, 0], weights: [1.0, 0.0, 0.0, 0.0] },
+            ],
+        };
+        let ids = bake_twist_bones_for_mesh(
+            &mut skel,
+            std::slice::from_mut(&mut binding),
+            &mesh,
+            "b1",
+            2,
+        )
+        .unwrap();
+        assert_eq!(ids, vec!["b1_twist_1".to_string(), "b1_twist_2".to_string()]);
+        // Chain parenting: b1 -> t1 -> t2 -> b2 (original child reparented).
+        assert_eq!(skel.bones["b1_twist_1"].parent.as_deref(), Some("b1"));
+        assert_eq!(skel.bones["b1_twist_2"].parent.as_deref(), Some("b1_twist_1"));
+        assert_eq!(skel.bones["b2"].parent.as_deref(), Some("b1_twist_2"));
+        assert_eq!(skel.bones["b1_twist_1"].head, Vec3::new(1.0, 0.0, 0.0));
+        assert_eq!(skel.bones["b1_twist_1"].tail, Vec3::new(1.5, 0.0, 0.0));
+        // Weight redistribution by projection bin.
+        let slot_of = |vw: &VertexWeights, name: &str| -> usize {
+            binding.bone_names.iter().position(|n| n == name).unwrap()
+        };
+        assert_eq!(binding.vertex_weights[0].bones[0], slot_of(&binding.vertex_weights[0], "b1_twist_1"));
+        assert_eq!(binding.vertex_weights[1].bones[0], slot_of(&binding.vertex_weights[1], "b1_twist_2"));
+        assert_eq!(weight_of(&binding.vertex_weights[2], 0), 1.0, "b0 vertex untouched");
+        // Errors.
+        assert!(bake_twist_bones_for_mesh(
+            &mut skel,
+            std::slice::from_mut(&mut binding),
+            &mesh,
+            "b1",
+            2,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn twist_distribution_splits_twist_keeps_swing() {
+        let mut skel = twist_chain();
+        let mesh = mesh_with_verts(&[(1.5, 0.0, 0.0)]);
+        let mut binding = SkinBinding {
+            part_name: "p".into(),
+            bone_names: vec!["b0".into(), "b1".into(), "b2".into()],
+            vertex_weights: vec![VertexWeights {
+                bones: [1, 0, 0, 0],
+                weights: [1.0, 0.0, 0.0, 0.0],
+            }],
+        };
+        let ids = bake_twist_bones_for_mesh(
+            &mut skel,
+            std::slice::from_mut(&mut binding),
+            &mesh,
+            "b1",
+            2,
+        )
+        .unwrap();
+        // Pure twist about the bone axis (+X): swing is identity, twist
+        // distributes in equal thirds (K=2 -> shares of 90deg/3).
+        skel.bones.get_mut("b1").unwrap().local_rot =
+            Quat::from_axis_angle(Vec3::X, std::f32::consts::FRAC_PI_2);
+        distribute_twist_pose(&mut skel, "b1", &ids).unwrap();
+        let q_angle = |q: Quat| 2.0 * q.w.clamp(-1.0, 1.0).acos();
+        assert!(q_angle(skel.bones["b1"].local_rotation()) < 1e-3, "limb keeps swing only");
+        for tid in &ids {
+            let tq = skel.bones[tid].local_rotation();
+            // K=2 incremental shares of the 90° twist: 45° each.
+            assert!(
+                (q_angle(tq) - std::f32::consts::FRAC_PI_4).abs() < 1e-3,
+                "twist share 45deg: {} got {}",
+                tid,
+                q_angle(tq)
+            );
+        }
+        // Cumulative orientation at the tip is back to the full 90° twist.
+        let poses = skel.evaluate_world_poses().unwrap();
+        assert!(
+            (q_angle(poses["b2"].world_rot) - std::f32::consts::FRAC_PI_2).abs() < 1e-3,
+            "tip cumulative twist {}",
+            q_angle(poses["b2"].world_rot)
+        );
+
+        // Swing + twist: swing stays on the limb, twist distributes.
+        let mut skel = twist_chain();
+        let mut binding2 = SkinBinding {
+            part_name: "p".into(),
+            bone_names: vec!["b0".into(), "b1".into(), "b2".into()],
+            vertex_weights: vec![VertexWeights {
+                bones: [1, 0, 0, 0],
+                weights: [1.0, 0.0, 0.0, 0.0],
+            }],
+        };
+        let ids2 = bake_twist_bones_for_mesh(
+            &mut skel,
+            std::slice::from_mut(&mut binding2),
+            &mesh,
+            "b1",
+            2,
+        )
+        .unwrap();
+        skel.bones.get_mut("b1").unwrap().local_rot =
+            Quat::from_axis_angle(Vec3::Z, std::f32::consts::FRAC_PI_2)
+                * Quat::from_axis_angle(Vec3::X, std::f32::consts::FRAC_PI_2);
+        distribute_twist_pose(&mut skel, "b1", &ids2).unwrap();
+        let poses = skel.evaluate_world_poses().unwrap();
+        let dir = (poses["b1"].world_tail - poses["b1"].world_head).normalize();
+        assert!((dir - Vec3::Y).length() < 1e-3, "swing keeps limb pointing +Y: {dir:?}");
     }
 }
