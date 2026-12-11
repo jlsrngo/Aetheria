@@ -1,0 +1,48 @@
+# Laporan Status Paritas Blender — Rigging (Section 3)
+
+Tanggal: 2026-12-11 · Pin Blender: `065ab41fcccc5451775000235a745af0d48f4cb2`
+Dokumen induk: `DOKUMENTASI-RIGGING-SKINNING-SETARA-BLENDER.md` (kernel
+K-RIG1–K-RIG24). Indeks semua domain: `LAPORAN-STATUS-PARITAS.md`.
+
+## Sudah selesai (per kernel — satu commit terverifikasi per area)
+
+| Kernel | Isi | Commit |
+|---|---|---|
+| II.2 / K-RIG1 subset + K-RIG6 subset | `vec_roll_to_mat3`/`mat3_to_vec_roll` rumus pin (round-trip teruji); field `roll/hinge/inherit_scale(6 mode)/scale/deform/connected` di `RigBone` (serde-default, JSON lama tetap terbaca); komposisi pose `evaluate_world_poses` menghormati hinge + 6 mode inherit-scale via polar dekomposisi linear-part parent (`skin_mat` kini memuat skala; default lama identik saat scale=1 & Full); `BoneCollection` + visibility/solo semantics di `RigSkeleton`; iTaSC-style directional joint-limit weighting di SDLS (`joint_limit_weight_margin`, default off = perilaku lama) | `e7d2537` |
+
+## Belum dikerjakan (antrean domain rigging)
+
+Mengikuti tabel kernel di dokumen induk, terverifikasi satu per satu:
+
+1. K-RIG2 Bendy Bones spline bersegmen (Auto/Absolute/Relative/Tangent handles, ease, scale in/out).
+2. K-RIG3 naming conventions, symmetrize penuh, apply-pose-as-rest.
+3. K-RIG4 constraint stack lengkap (30 tipe) + konversi 5 space.
+4. K-RIG5 standard IK pole target/stretch/stiffness + wiring ke `RigSystem`.
+5. K-RIG6 wiring iTaSC/SDLS sebagai mode solver `RigConstraint` (kernel solver SDLS sudah ada).
+6. K-RIG7 Spline IK.
+7. K-RIG8 FK/IK snapping dengan pole recovery + SwitchParent/visual keying.
+8. K-RIG9 deform mixer: Bone Envelopes, DQS scale/shear correction, multi-modifier blending.
+9. K-RIG10 Bone Heat penuh (Laplacian (L−H)w=Hp + BVH ray visibility).
+10. K-RIG11 BBW + Envelope Weighting.
+11. K-RIG12 secondary deformers/dynamic weight/mask modifiers.
+12. K-RIG13 weight paint brushes + selection masking + transfer weights.
+13. K-RIG14 twist bone extraction di `RigSystem`/Rig-Pipe.
+14. K-RIG15 shape keys penuh (relative chaining, vgroup mask, pin, folders, glTF targets).
+15. K-RIG16 driver system (Distance/RotDiff/Prop, combination shapes, RBF/PSD).
+16. K-RIG17 facial rig standar (ARKit 52 names lengkap + super_face).
+17. K-RIG18 Rigify 3-tier generator engine.
+18. K-RIG19 katalog metarig/feature sets.
+19. K-RIG20 bone widgets (WGT-*) + warna koleksi.
+20. K-RIG21 pose library & breakdown tools.
+21. K-RIG22 retargeting proporsi + foot-locking + motion paths.
+22. K-RIG23 interaksi pose viewport (termasuk UI — di luar kernel headless).
+23. K-RIG24 GBNF `rig_studio` ekspansi + serialisasi glTF/VRM lengkap (targets).
+
+## Deviasi yang disengaja & terdokumentasi di kode
+
+`roll` disimpan + konversi/rest-orientation tersedia tetapi belum dilipat ke
+komposisi pose (konvensi rest-frame identitas Aetheria dipertahankan agar rig
+lama tidak berubah); mode inherit-scale diaproksimasi pada level polar
+Gram-Schmidt (bukan dekomposisi matriks penuh `armature.cc`;
+`NONE_LEGACY`=`NONE` komposisional); SDLS weighting adalah kernel solver
+(wiring iTaSC sebagai mode solver `RigConstraint` belum dikerjakan).
