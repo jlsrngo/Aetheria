@@ -9,7 +9,65 @@ use glam::Quat;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// Standard ARKit/FACS facial blendshape names recognized by `ShapeKeyBank`.
+/// Canonical ARKit 52 blendshape names in Apple documentation order
+/// (`ARFaceAnchor.BlendShapeLocation`, kernel parity K-RIG17). Left/right
+/// refer to the character's own sides.
+pub const ARKIT_BLENDSHAPE_KEYS: &[&str] = &[
+    "eyeBlinkLeft",
+    "eyeLookDownLeft",
+    "eyeLookInLeft",
+    "eyeLookOutLeft",
+    "eyeLookUpLeft",
+    "eyeSquintLeft",
+    "eyeWideLeft",
+    "eyeBlinkRight",
+    "eyeLookDownRight",
+    "eyeLookInRight",
+    "eyeLookOutRight",
+    "eyeLookUpRight",
+    "eyeSquintRight",
+    "eyeWideRight",
+    "jawForward",
+    "jawLeft",
+    "jawRight",
+    "jawOpen",
+    "mouthClose",
+    "mouthFunnel",
+    "mouthPucker",
+    "mouthLeft",
+    "mouthRight",
+    "mouthSmileLeft",
+    "mouthSmileRight",
+    "mouthFrownLeft",
+    "mouthFrownRight",
+    "mouthDimpleLeft",
+    "mouthDimpleRight",
+    "mouthStretchLeft",
+    "mouthStretchRight",
+    "mouthRollLower",
+    "mouthRollUpper",
+    "mouthShrugLower",
+    "mouthShrugUpper",
+    "mouthPressLeft",
+    "mouthPressRight",
+    "mouthLowerDownLeft",
+    "mouthLowerDownRight",
+    "mouthUpperUpLeft",
+    "mouthUpperUpRight",
+    "browDownLeft",
+    "browDownRight",
+    "browInnerUp",
+    "browOuterUpLeft",
+    "browOuterUpRight",
+    "cheekPuff",
+    "cheekSquintLeft",
+    "cheekSquintRight",
+    "noseSneerLeft",
+    "noseSneerRight",
+    "tongueOut",
+];
+
+/// Legacy (pre-K-RIG17) facial key names recognized by `ShapeKeyBank`.
 pub const ARKIT_STANDARD_KEYS: &[&str] = &[
     "blink_l",
     "blink_r",
@@ -268,6 +326,84 @@ impl ShapeKeyBank {
     /// Pins a key at a fixed evaluation value (Blender pin). `None` unpins.
     pub fn set_pin(&mut self, pin: Option<(String, f32)>) {
         self.pin = pin;
+    }
+
+    /// Legacy key name(s) corresponding to an ARKit blendshape (kernel
+    /// parity K-RIG17 aliasing; empty when no legacy equivalent).
+    pub fn legacy_aliases_for_arkit(name: &str) -> &'static [&'static str] {
+        match name {
+            "eyeBlinkLeft" => &["blink_l"],
+            "eyeBlinkRight" => &["blink_r"],
+            "jawOpen" => &["jaw_open"],
+            "browInnerUp" => &["brow_up"],
+            "browDownLeft" | "browDownRight" => &["brow_down"],
+            "mouthSmileLeft" | "mouthSmileRight" => &["smile"],
+            "mouthFrownLeft" | "mouthFrownRight" => &["frown"],
+            "mouthStretchLeft" | "mouthStretchRight" => &["mouth_wide"],
+            "cheekPuff" => &["cheek_puff"],
+            _ => &[],
+        }
+    }
+
+    /// ARKit name(s) corresponding to a legacy key (reverse alias).
+    pub fn arkit_aliases_for_legacy(name: &str) -> &'static [&'static str] {
+        match name {
+            "blink_l" => &["eyeBlinkLeft"],
+            "blink_r" => &["eyeBlinkRight"],
+            "jaw_open" => &["jawOpen"],
+            "brow_up" => &["browInnerUp"],
+            "brow_down" => &["browDownLeft", "browDownRight"],
+            "smile" => &["mouthSmileLeft", "mouthSmileRight"],
+            "frown" => &["mouthFrownLeft", "mouthFrownRight"],
+            "mouth_wide" => &["mouthStretchLeft", "mouthStretchRight"],
+            "cheek_puff" => &["cheekPuff"],
+            _ => &[],
+        }
+    }
+
+    /// Sets an ARKit-named weight, falling back to its legacy alias when
+    /// the ARKit target is absent. Returns true when any target was set.
+    pub fn set_weight_aliased(&mut self, arkit_name: &str, weight: f32) -> bool {
+        if self.set_weight(arkit_name, weight) {
+            return true;
+        }
+        let mut any = false;
+        for legacy in Self::legacy_aliases_for_arkit(arkit_name) {
+            any |= self.set_weight(legacy, weight);
+        }
+        any
+    }
+
+    /// Applies ARKit blendshape weights (by canonical name) to this bank,
+    /// using legacy aliases when the ARKit target is absent.
+    /// Returns the number of targets set.
+    pub fn apply_arkit_weights(&mut self, weights: &BTreeMap<String, f32>) -> usize {
+        let mut applied = 0;
+        for (name, &w) in weights {
+            if self.set_weight_aliased(name, w) {
+                applied += 1;
+            }
+        }
+        applied
+    }
+
+    /// Reads effective ARKit weights for every canonical name present in
+    /// the bank (directly or via a legacy alias). Absent keys are omitted.
+    pub fn arkit_weights(&self) -> BTreeMap<String, f32> {
+        let mut out = BTreeMap::new();
+        for &name in ARKIT_BLENDSHAPE_KEYS {
+            if let Some(t) = self.targets.get(name) {
+                out.insert(name.to_string(), t.clamped_weight());
+                continue;
+            }
+            for legacy in Self::legacy_aliases_for_arkit(name) {
+                if let Some(t) = self.targets.get(*legacy) {
+                    out.insert(name.to_string(), t.clamped_weight());
+                    break;
+                }
+            }
+        }
+        out
     }
 
     /// Duplicates a target under a new name (clone incl. weight reset to 0).
@@ -577,6 +713,18 @@ impl ShapeKeyBank {
             let _ = self.set_weight("brow_up", 0.0);
             let _ = self.set_weight("brow_down", (-brow).clamp(0.0, 1.0));
         }
+        // K-RIG17: mirror the same values onto canonical ARKit targets
+        // when present (legacy targets above remain authoritative).
+        let _ = self.set_weight_aliased("jawOpen", jaw);
+        let _ = self.set_weight_aliased("mouthStretchLeft", wide);
+        let _ = self.set_weight_aliased("mouthStretchRight", wide);
+        let _ = self.set_weight_aliased("eyeBlinkLeft", b_clamp);
+        let _ = self.set_weight_aliased("eyeBlinkRight", b_clamp);
+        let brow_up_w = brow.clamp(0.0, 1.0);
+        let brow_down_w = (-brow).clamp(0.0, 1.0);
+        let _ = self.set_weight_aliased("browInnerUp", brow_up_w);
+        let _ = self.set_weight_aliased("browDownLeft", brow_down_w);
+        let _ = self.set_weight_aliased("browDownRight", brow_down_w);
     }
 
     /// Drives standard lip-sync facial shape keys (`jaw_open`, `mouth_wide`, `smile`)
@@ -587,6 +735,12 @@ impl ShapeKeyBank {
         let _ = self.set_weight("jaw_open", smooth);
         let _ = self.set_weight("mouth_wide", (smooth * 0.65).clamp(0.0, 1.0));
         let _ = self.set_weight("smile", smile_bias.clamp(0.0, 1.0));
+        // K-RIG17 ARKit aliases.
+        let _ = self.set_weight_aliased("jawOpen", smooth);
+        let _ = self.set_weight_aliased("mouthStretchLeft", (smooth * 0.65).clamp(0.0, 1.0));
+        let _ = self.set_weight_aliased("mouthStretchRight", (smooth * 0.65).clamp(0.0, 1.0));
+        let _ = self.set_weight_aliased("mouthSmileLeft", smile_bias.clamp(0.0, 1.0));
+        let _ = self.set_weight_aliased("mouthSmileRight", smile_bias.clamp(0.0, 1.0));
     }
 
     /// Accumulates weighted shape-key displacements in-place over deformed
@@ -858,5 +1012,85 @@ mod tests {
             &[[0, 1, 2]],
         );
         assert!((normals[0][2] - 1.0).abs() < 1e-6, "normal {:?}", normals[0]);
+    }
+
+    #[test]
+    fn arkit52_canonical_list_and_aliasing() {
+        assert_eq!(ARKIT_BLENDSHAPE_KEYS.len(), 52);
+        let uniq: std::collections::BTreeSet<_> = ARKIT_BLENDSHAPE_KEYS.iter().collect();
+        assert_eq!(uniq.len(), 52, "no duplicates");
+        assert!(ARKIT_BLENDSHAPE_KEYS.contains(&"eyeBlinkLeft"));
+        assert!(ARKIT_BLENDSHAPE_KEYS.contains(&"tongueOut"));
+        assert!(ARKIT_BLENDSHAPE_KEYS.contains(&"mouthUpperUpLeft"));
+
+        // Bank with only ARKit names: legacy drivers dual-set them.
+        let mut bank = ShapeKeyBank::new();
+        bank.insert_target("eyeBlinkLeft", vec![delta(0, 0.0, 0.0, 1.0)]);
+        bank.insert_target("jawOpen", vec![delta(0, 0.0, 0.0, 1.0)]);
+        bank.insert_target("mouthSmileLeft", vec![delta(0, 0.0, 0.0, 1.0)]);
+        bank.insert_target("mouthSmileRight", vec![delta(0, 0.0, 0.0, 1.0)]);
+        bank.apply_viseme_weights("rest", 0.0, 1.0, 0.0);
+        assert_eq!(bank.targets["eyeBlinkLeft"].weight, 1.0, "blink aliased to ARKit");
+        bank.apply_lipsync_rms(1.0, 0.8);
+        assert!(bank.targets["jawOpen"].weight > 0.9, "jawOpen aliased");
+        assert_eq!(bank.targets["mouthSmileLeft"].weight, 0.8);
+        assert_eq!(bank.targets["mouthSmileRight"].weight, 0.8);
+
+        // Bank with only legacy names: apply_arkit_weights aliases back.
+        let mut legacy = ShapeKeyBank::new();
+        legacy.insert_target("jaw_open", vec![delta(0, 0.0, 0.0, 1.0)]);
+        legacy.insert_target("blink_l", vec![delta(0, 0.0, 0.0, 1.0)]);
+        let applied = legacy.apply_arkit_weights(
+            &[("jawOpen".to_string(), 0.7), ("eyeBlinkLeft".to_string(), 0.3)]
+                .into_iter()
+                .collect(),
+        );
+        assert_eq!(applied, 2);
+        assert_eq!(legacy.targets["jaw_open"].weight, 0.7);
+        let readback = legacy.arkit_weights();
+        assert_eq!(readback.get("jawOpen"), Some(&0.7));
+        assert_eq!(readback.get("eyeBlinkLeft"), Some(&0.3));
+    }
+
+    #[test]
+    fn super_face_hierarchy_and_placement() {
+        use crate::core::graph::skeleton::{side_of, BoneSide, RigSkeleton};
+        let mut skel = RigSkeleton::new();
+        let ids = skel
+            .build_super_face(
+                glam::Vec3::new(0.0, 0.0, 1.6),
+                glam::Vec3::Y,
+                glam::Vec3::Z,
+                0.2,
+            )
+            .unwrap();
+        assert_eq!(ids.len(), 19, "super_face bone count: {ids:?}");
+        assert!(!skel.bones["super_face"].deform, "master control is non-deform");
+        assert!(!skel.bones["jaw_master"].deform);
+        assert!(skel.bones["eye.L"].deform);
+        assert_eq!(skel.bones["chin"].parent.as_deref(), Some("jaw_master"));
+        assert_eq!(skel.bones["lip_lower"].parent.as_deref(), Some("jaw_master"));
+        assert_eq!(skel.bones["eye.R"].parent.as_deref(), Some("super_face"));
+        // eye.L head = center + basis offset (-0.27, 0.10, 0.44)*0.2 with
+        // r=X, u=Z, f=Y -> (-0.054, 0.088, 1.62).
+        let expect_eye = glam::Vec3::new(-0.054, 0.088, 1.62);
+        let got = skel.bones["eye.L"].head;
+        assert!((got - expect_eye).length() < 1e-5, "eye.L head {got:?} vs {expect_eye:?}");
+        // Left-side bones are symmetrizable (side_of detects .L).
+        let left_count = skel
+            .bones
+            .keys()
+            .filter(|n| side_of(n) == Some(BoneSide::Left))
+            .count();
+        assert_eq!(left_count, 6, "jaw/brow_inner/brow_outer/eye/cheek/mouth_corner .L");
+        // Duplicate build is rejected.
+        assert!(skel
+            .build_super_face(glam::Vec3::ZERO, glam::Vec3::Y, glam::Vec3::Z, 0.2)
+            .is_err());
+        // Degenerate basis rejected.
+        let mut skel2 = RigSkeleton::new();
+        assert!(skel2
+            .build_super_face(glam::Vec3::ZERO, glam::Vec3::Y, glam::Vec3::Y, 0.2)
+            .is_err());
     }
 }

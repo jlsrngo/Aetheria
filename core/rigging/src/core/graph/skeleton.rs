@@ -1472,6 +1472,75 @@ impl RigSkeleton {
         Ok(order)
     }
 
+    /// Builds a canonical super_face facial bone hierarchy (kernel parity
+    /// K-RIG17; Rigify-inspired subset — not a bone-for-bone Rigify clone):
+    /// `super_face`/`jaw_master` controls (non-deform) with brow/eye/cheek/
+    /// nose/mouth/lip/jaw/tongue deform bones placed anatomically around
+    /// `center` using the `forward`/`up` basis scaled by `scale`.
+    /// Returns created bone ids in creation order.
+    pub fn build_super_face(
+        &mut self,
+        center: Vec3,
+        forward: Vec3,
+        up: Vec3,
+        scale: f32,
+    ) -> Result<Vec<String>, String> {
+        if self.bones.contains_key("super_face") {
+            return Err("[CHECK] build_super_face: 'super_face' already exists".into());
+        }
+        let f = forward.normalize_or_zero();
+        let u0 = up.normalize_or_zero();
+        if f.length_squared() <= 1e-9 || u0.length_squared() <= 1e-9 {
+            return Err("[CHECK] build_super_face: forward/up must be non-zero".into());
+        }
+        let r_raw = f.cross(u0);
+        if r_raw.length_squared() <= 1e-9 {
+            return Err("[CHECK] build_super_face: forward and up must not be parallel".into());
+        }
+        let r = r_raw.normalize();
+        let u = r.cross(f);
+        let s = scale.max(1e-6);
+        let pos = |x: f32, y: f32, z: f32| -> Vec3 {
+            center + r * (x * s) + u * (y * s) + f * (z * s)
+        };
+        // (name, parent, head(x,y,z), tail(x,y,z), deform) in basis coords:
+        // x = right, y = up, z = forward.
+        let defs: Vec<(&str, Option<&str>, (f32, f32, f32), (f32, f32, f32), bool)> = vec![
+            ("super_face", None, (0.0, 0.55, -0.10), (0.0, 0.78, -0.10), false),
+            ("jaw_master", Some("super_face"), (0.0, -0.40, -0.05), (0.0, -0.62, 0.0), false),
+            ("chin", Some("jaw_master"), (0.0, -0.52, 0.32), (0.0, -0.72, 0.28), true),
+            ("jaw.L", Some("jaw_master"), (-0.42, -0.22, -0.08), (-0.48, -0.38, 0.12), true),
+            ("jaw.R", Some("jaw_master"), (0.42, -0.22, -0.08), (0.48, -0.38, 0.12), true),
+            ("nose", Some("super_face"), (0.0, -0.02, 0.48), (0.0, -0.18, 0.54), true),
+            ("brow_inner.L", Some("super_face"), (-0.12, 0.30, 0.42), (-0.22, 0.28, 0.45), true),
+            ("brow_inner.R", Some("super_face"), (0.12, 0.30, 0.42), (0.22, 0.28, 0.45), true),
+            ("brow_outer.L", Some("super_face"), (-0.30, 0.28, 0.40), (-0.42, 0.25, 0.36), true),
+            ("brow_outer.R", Some("super_face"), (0.30, 0.28, 0.40), (0.42, 0.25, 0.36), true),
+            ("eye.L", Some("super_face"), (-0.27, 0.10, 0.44), (-0.27, 0.19, 0.48), true),
+            ("eye.R", Some("super_face"), (0.27, 0.10, 0.44), (0.27, 0.19, 0.48), true),
+            ("cheek.L", Some("super_face"), (-0.40, -0.04, 0.30), (-0.48, -0.12, 0.34), true),
+            ("cheek.R", Some("super_face"), (0.40, -0.04, 0.30), (0.48, -0.12, 0.34), true),
+            ("mouth_corner.L", Some("super_face"), (-0.28, -0.30, 0.46), (-0.36, -0.28, 0.48), true),
+            ("mouth_corner.R", Some("super_face"), (0.28, -0.30, 0.46), (0.36, -0.28, 0.48), true),
+            ("lip_upper", Some("super_face"), (0.0, -0.22, 0.50), (0.0, -0.16, 0.54), true),
+            ("lip_lower", Some("jaw_master"), (0.0, -0.40, 0.46), (0.0, -0.34, 0.50), true),
+            ("tongue", Some("jaw_master"), (0.0, -0.36, 0.22), (0.0, -0.28, 0.48), true),
+        ];
+        let mut ids = Vec::with_capacity(defs.len());
+        for (name, parent, (hx, hy, hz), (tx, ty, tz), deform) in defs {
+            let mut b = RigBone::new(
+                name,
+                parent.map(|p| p.to_string()),
+                pos(hx, hy, hz),
+                pos(tx, ty, tz),
+            );
+            b.deform = deform;
+            self.add_bone(b)?;
+            ids.push(name.to_string());
+        }
+        Ok(ids)
+    }
+
     /// Evaluates world-space pose transforms `(world_head, world_rot, world_tail)` and
     /// skinning delta transforms `(delta_rot, delta_mat)` for every bone in topological order.
     pub fn evaluate_world_poses(&self) -> Result<BTreeMap<String, BoneWorldPose>, String> {
