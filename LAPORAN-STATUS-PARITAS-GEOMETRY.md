@@ -38,6 +38,36 @@ Bagian I per-section: §3 selesai (K3+K4), §8 selesai (K6). §1 bevel umum sele
 level kernel (profil segmen arbitrer + clamp `limit_offset`-ekuivalen yang sudah ada);
 gate watertight terverifikasi pada box `All` segs=4.
 
+## Belum selesai (sisa Bagian I yang masih terbuka)
+
+Kernel K1–K18 di atas **bukan** berarti dokumen geometri selesai 100%. Sisa
+yang tercatat di Bagian I §1C/§2 dan belum dikerjakan:
+
+- **§1C GeoNodes census:** sistem bundle/closure/list (`closure`, `combine_list`,
+  `join_bundle`, `evaluate_closure`), separate/combine vector/color/rotation
+  sebagai sistem vector-field penuh, keluarga 17 grid operators
+  (`node_geo_grid_*`: advect/clip/curl/divergence/gradient/laplacian/median/
+  poisson/prune/dilate/erode/topology_boolean), evaluate lintas-geometri penuh
+  (`evaluate_at_index`/`evaluate_closure` same-mesh terbatas sudah ada),
+  simulation-node sebagai zona state di graf + XPBD solver node + bake viewport,
+  import nodes (`import_csv/obj/ply/spz/stl/text/vdb` sebagai node).
+  Gizmo/tool/viewer nodes tidak dikejar (di luar scope headless, per dokumen).
+- **§2 Boolean Fase D:** kernel aritmetika eksak terbatas (rasional untuk
+  klasifikasi) belum dikerjakan — K7 yang selesai adalah predikat adaptif
+  Shewchuk (opsi 1 bertahap); keputusan arsitektur Fase D tetap menunggu
+  kasus nyata/persetujuan terpisah sesuai dokumen.
+- **§5 gate pipeline penuh** (kepala→interpolate→2 gaya→simulasi→render
+  sebagai satu alur uji) dan **§6 gate ekspresi bentuk-kepala penuh** belum
+  diklaim (lihat deviasi di bawah); primitif wajah prosedural adalah
+  keputusan produk yang belum diambil.
+- **Grease Pencil (Section 2) sisa:** dari 25 kernel K-GP di dokumennya,
+  baru K-GP8 + K-GP18 yang selesai. Belum: penyatuan datablock ke
+  `UnifiedScene` (§1), pipeline render GPU (§2), pencahayaan 3D (§3),
+  material/fill multi-kurva + compositing layer (§4), onion skinning +
+  multi-frame editing (§5 sebagian), jembatan Rig2D + armature multi-bone
+  (§6), edit ops/primitif/boolean 2D/trace (§7), paritas 25 modifier (§8),
+  9 shader FX (§9), export produksi (§10).
+
 ## Deviasi yang disengaja & terdokumentasi di kode
 
 TargetProject shrinkwrap = fallback nearest-surface (belum ada solver korespondensi
