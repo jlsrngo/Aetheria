@@ -25,7 +25,10 @@ pub mod mirror_array;
 pub mod smooth_repair;
 pub mod subsurf;
 pub mod vcolor;
-pub use bevel::{bevel_edges, bevel_edges_with_profile, bevel_edges_with_warning};
+pub use bevel::{
+    bevel_edges, bevel_edges_with_profile, bevel_edges_with_warning, bevel_vertices,
+    bevel_vertices_with_warning,
+};
 pub use decimate::decimate_mesh;
 pub use extrude::{extrude_edges, extrude_faces, extrude_verts};
 pub use inset::{inset_faces, inset_faces_with_options, InsetOptions};

@@ -1,0 +1,651 @@
+//! Vertex-only bevel (kernel parity K16): Blender `build_boundary_vertex_only`
+//! (`bmesh_bevel.cc` at pin `065ab41f…`) — one boundary vertex per incident edge
+//! at `slide_dist(edge, v, offset)`, boundary profiles between consecutive
+//! boundary verts with the original vertex as profile middle
+//! (`set_profile_params`, affect-vertices case), filled as `M_POLY` for
+//! `segments == 1` and as the `M_ADJ` vertex mesh for `segments > 1` with the
+//! center placed by `find_profile_fullness`. Two-edge vertices take the
+//! `M_NONE` path (`bevel_vert_two_edges`): profile points are inserted into the
+//! incident faces and no patch face is emitted. Offset clamping follows
+//! `vertex_collide_offset` (both selected ends meet at the edge midpoint).
+//!
+//! Documented deviations from the pin:
+//! - The `M_ADJ` interior is a fan from the fullness center over the profiled
+//!   boundary loop. Blender instead builds a Catmull-Clark `cubic_subdiv`
+//!   grid; the fan matches its `seg == 2` topology (center vert joined to every
+//!   boundary/profile vert) and keeps the same boundary arcs and center.
+//! - `find_profile_fullness` is clamped to `[0, 1]`; Blender's square-profile
+//!   cases bypass `adj_vmesh` via special paths, while the bare regression
+//!   extrapolates the center past the original vertex.
+//! - `vmesh_method == Cutoff` is ignored by Blender for vertex-only bevels at
+//!   this pin (`build_boundary_vertex_only` always selects `M_POLY`/`M_ADJ`;
+//!   cutoff only applies to edge-bevel corners in `build_boundary`), so this
+//!   API exposes no cutoff method. The parity doc's "Fan/Intersect" naming
+//!   does not match the pin's `ADJ`/`CUTOFF` enum.
+//! - Vertices whose incident faces do not form a single fan cycle are left
+//!   unbeveled (same fallback as the general edge path).
+
+use super::super::*;
+use super::general::bevel_profile_samples;
+
+/// Center fraction from the boundvert centroid toward the original vertex
+/// (Blender `find_profile_fullness`, non-custom profiles).
+fn vertex_bevel_fullness(segments: usize, super_r: f64) -> f64 {
+    // Precalculated fullness for the circle profile (r == 2), nsegs 1..=11.
+    const CIRCLE_FULLNESS: [f64; 11] = [
+        0.0, 0.559, 0.642, 0.551, 0.646, 0.624, 0.646, 0.619, 0.647, 0.639, 0.647,
+    ];
+    let fullness = if (super_r - 1.0).abs() < 1e-4 {
+        0.0 // PRO_LINE_R
+    } else if (super_r - 2.0).abs() < 1e-4 && (1..=11).contains(&segments) {
+        CIRCLE_FULLNESS[segments - 1]
+    } else {
+        // `bp.pro_super_r = -log(2) / log(sqrt(profile))` inverted; linear
+        // regression fit (separate for even/odd segment counts).
+        let profile = 2f64.powf(-2.0 / super_r);
+        if segments % 2 == 0 {
+            2.4506 * profile - 0.000003 * segments as f64 - 0.6266
+        } else {
+            2.3635 * profile + 0.000152 * segments as f64 - 0.6060
+        }
+    };
+    fullness.clamp(0.0, 1.0)
+}
+
+enum VertexPatch {
+    /// `M_POLY`: flat polygon over the boundary loop (patch order).
+    Poly(Vec<usize>),
+    /// `M_ADJ`: fan from the fullness center over the profiled boundary loop.
+    Fan { center: usize, loop_pts: Vec<usize> },
+}
+
+/// Bevel selected vertices only (Blender affect-type "Vertices", kernel K16).
+/// `verts` are mesh vertex indices; boundary points land on every incident
+/// edge at distance `width` from the vertex (clamped so two selected ends of
+/// an edge meet at most at its midpoint). `super_r` is the superellipse
+/// profile exponent (1 = line chamfer, 2 = circular, >2 bulging).
+pub fn bevel_vertices(
+    mesh: &PolyMesh,
+    verts: &[usize],
+    width: f64,
+    segments: usize,
+    super_r: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    bevel_vertices_with_warning(mesh, verts, width, segments, super_r, op_id).map(|(m, _)| m)
+}
+
+/// [`bevel_vertices`] with a non-fatal warning (e.g. width clamped to fit).
+pub fn bevel_vertices_with_warning(
+    mesh: &PolyMesh,
+    verts: &[usize],
+    width: f64,
+    segments: usize,
+    super_r: f64,
+    op_id: u32,
+) -> Result<(PolyMesh, Option<String>), String> {
+    if !super_r.is_finite() || super_r <= 0.0 {
+        return Err(format!(
+            "[CHECK] bevel_vertices super_r must be finite and > 0 (got {super_r})"
+        ));
+    }
+    if width <= 1e-7 {
+        return Ok((mesh.clone(), None));
+    }
+    if verts.is_empty() {
+        return Err("[CHECK] bevel_vertices: no vertices selected".into());
+    }
+    let mut sel: Vec<usize> = Vec::with_capacity(verts.len());
+    for &vi in verts {
+        if vi >= mesh.verts.len() {
+            return Err(format!(
+                "[CHECK] bevel_vertices: vertex index {vi} out of range (mesh has {} verts)",
+                mesh.verts.len()
+            ));
+        }
+        if !sel.contains(&vi) {
+            sel.push(vi);
+        }
+    }
+    let mut warnings: Vec<String> = Vec::new();
+    let clamped_segs = segments.clamp(1, 8);
+    if segments != clamped_segs {
+        warnings.push(format!(
+            "bevel_vertices: segs={segments} clamped to {clamped_segs} (supported range 1..=8)"
+        ));
+    }
+    let (out, inner) = bevel_vertices_unchecked(mesh, &sel, width, clamped_segs, super_r, op_id)?;
+    if let Some(w) = inner {
+        warnings.push(w);
+    }
+    let warning = if warnings.is_empty() {
+        None
+    } else {
+        Some(warnings.join("; "))
+    };
+    // Same never-trade-a-closed-solid guard as the edge bevel entry.
+    let before = crate::invariants::MeshInvariants::compute(mesh);
+    if before.watertight && before.non_manifold_edges == 0 {
+        let after = crate::invariants::MeshInvariants::compute(&out);
+        if !after.watertight || after.non_manifold_edges > 0 {
+            let room = warning
+                .as_deref()
+                .filter(|w| w.contains("width=") && w.contains("clamped to"))
+                .map(|_| " (there is almost no room between these edges)")
+                .unwrap_or("");
+            return Err(format!(
+                "bevel_vertices: width={width} would leave an open surface ({} boundary, {} non-manifold edges){room}; \
+                 use a smaller width or select fewer vertices",
+                after.boundary_edges, after.non_manifold_edges
+            ));
+        }
+        if warning
+            .as_deref()
+            .is_some_and(|w| w.contains("width=") && w.contains("clamped to"))
+        {
+            use crate::boolean::{
+                check_self_intersections_with_witness, OverlapCheck, SELF_INTERSECTION_BUDGET,
+            };
+            if let (OverlapCheck::Overlap, at) =
+                check_self_intersections_with_witness(&out, SELF_INTERSECTION_BUDGET)
+            {
+                if check_self_intersections_with_witness(mesh, SELF_INTERSECTION_BUDGET).0
+                    == OverlapCheck::Clear
+                {
+                    let near = at
+                        .filter(|p| p.is_finite())
+                        .map(|p| format!(" near ({:.3}, {:.3}, {:.3})", p.x, p.y, p.z))
+                        .unwrap_or_default();
+                    return Err(format!(
+                        "bevel_vertices: width={width} folds faces through each other{near} (there is almost no room between \
+                         these edges); use a smaller width or select fewer vertices"
+                    ));
+                }
+            }
+        }
+    }
+    Ok((out, warning))
+}
+
+fn bevel_vertices_unchecked(
+    mesh: &PolyMesh,
+    verts: &[usize],
+    width: f64,
+    segments: usize,
+    super_r: f64,
+    op_id: u32,
+) -> Result<(PolyMesh, Option<String>), String> {
+    let sel_set: HashSet<usize> = verts.iter().copied().collect();
+
+    // Incident edges per vertex (from face edges present in the adjacency).
+    let adj = mesh.build_adjacency();
+    let mut neighbors: Vec<Vec<usize>> = vec![Vec::new(); mesh.verts.len()];
+    for &(u, v) in adj.edge_faces.keys() {
+        neighbors[u].push(v);
+        neighbors[v].push(u);
+    }
+
+    // Global collision clamp (`vertex_collide_offset` + `bevel_limit_offset`
+    // for affect-vertices): an edge whose both ends are selected allows at
+    // most half its length per end; a single selected end allows the length.
+    let mut w_eff = width;
+    for &vi in &sel_set {
+        let p = mesh.verts[vi];
+        for &u in &neighbors[vi] {
+            let len = (mesh.verts[u] - p).len();
+            if len <= 1e-12 {
+                continue;
+            }
+            let kb = if sel_set.contains(&u) { 1.0 } else { 0.0 };
+            // ka == 1 for this (selected) end.
+            w_eff = w_eff.min(len / (1.0 + kb));
+        }
+    }
+    let mut warnings: Vec<String> = Vec::new();
+    if w_eff < width - 1e-9 {
+        warnings.push(format!(
+            "bevel_vertices: width={width} clamped to {w_eff:.4} to fit edge geometry"
+        ));
+    }
+
+    let mut out = PolyMesh::new();
+    out.materials = mesh.materials.clone();
+    out.surfaces = mesh.surfaces.clone();
+    out.smooth_angle_deg = mesh.smooth_angle_deg;
+    out.weighted_normals = mesh.weighted_normals;
+
+    // Per-vertex incident face records: (fi, prev_v, next_v).
+    let mut v_inc: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new(); mesh.verts.len()];
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        let n = f.verts.len();
+        for i in 0..n {
+            let v = f.verts[i];
+            let prev = f.verts[(i + n - 1) % n];
+            let next = f.verts[(i + 1) % n];
+            v_inc[v].push((fi, prev, next));
+        }
+    }
+
+    let mut face_corner_map: HashMap<(usize, usize), SmallVec<[usize; 8]>> = HashMap::new();
+    let mut patches: Vec<VertexPatch> = Vec::new();
+    let mut beveled_any = false;
+    let profile_samples = bevel_profile_samples(segments, super_r);
+
+    for (vi, &p) in mesh.verts.iter().enumerate() {
+        let inc = &v_inc[vi];
+        if !sel_set.contains(&vi) || inc.len() < 2 {
+            let nvi = out.add_vert(p);
+            for &(fi, _, _) in inc {
+                face_corner_map.insert((fi, vi), smallvec![nvi]);
+            }
+            continue;
+        }
+
+        // Cyclic face fan around `vi` via half-edge pairing (as in the
+        // general edge path); non-cyclic fans are left unbeveled.
+        let mut by_prev: HashMap<usize, (usize, usize)> = HashMap::with_capacity(inc.len());
+        let mut fan_valid = true;
+        for &(fi, prev_v, next_v) in inc {
+            if by_prev.insert(prev_v, (fi, next_v)).is_some() {
+                fan_valid = false;
+                break;
+            }
+        }
+        let mut fan: Vec<(usize, usize, usize)> = Vec::with_capacity(inc.len());
+        if fan_valid {
+            let (start_fi, start_prev, start_next) = inc[0];
+            let (mut cur_fi, mut cur_prev, mut cur_next) = (start_fi, start_prev, start_next);
+            for _ in 0..inc.len() {
+                fan.push((cur_fi, cur_prev, cur_next));
+                if let Some(&(nfi, nnext)) = by_prev.get(&cur_next) {
+                    cur_prev = cur_next;
+                    cur_fi = nfi;
+                    cur_next = nnext;
+                } else {
+                    fan_valid = false;
+                    break;
+                }
+            }
+            if cur_fi != start_fi || fan.len() != inc.len() {
+                fan_valid = false;
+            }
+        }
+        if !fan_valid {
+            let nvi = out.add_vert(p);
+            for &(fi, _, _) in inc {
+                face_corner_map.insert((fi, vi), smallvec![nvi]);
+            }
+            continue;
+        }
+
+        let d = fan.len();
+        if d < 2 {
+            let nvi = out.add_vert(p);
+            for &(fi, _, _) in inc {
+                face_corner_map.insert((fi, vi), smallvec![nvi]);
+            }
+            continue;
+        }
+
+        // Boundary verts: one per spoke, slid along the edge by `w_eff`
+        // (`slide_dist`, capped just short of the far end).
+        let mut bound: Vec<usize> = Vec::with_capacity(d);
+        let mut bound_pos: Vec<Vec3> = Vec::with_capacity(d);
+        for k in 0..d {
+            let spoke = fan[k].2;
+            let dir = mesh.verts[spoke] - p;
+            let len = dir.len();
+            let slide = if len > 1e-12 {
+                w_eff.min(len * (1.0 - 1e-9))
+            } else {
+                0.0
+            };
+            let bp = if len > 1e-12 {
+                p + dir * (slide / len)
+            } else {
+                p
+            };
+            bound.push(out.add_vert(bp));
+            bound_pos.push(bp);
+        }
+
+        // Boundary arcs per sector: face fan[k] runs from spoke k-1 to spoke
+        // k, so its arc goes B[k-1] -> B[k] with the original vertex as the
+        // profile middle (unit-square map over superellipse samples).
+        let mut sector_chains: Vec<SmallVec<[usize; 8]>> = Vec::with_capacity(d);
+        for k in 0..d {
+            let prev_k = (k + d - 1) % d;
+            let (va, vb) = (bound_pos[prev_k], bound_pos[k]);
+            let mut chain: SmallVec<[usize; 8]> = smallvec![bound[prev_k]];
+            for &(s, c) in profile_samples.iter().skip(1).take(profile_samples.len() - 2) {
+                let co = va * (1.0 - c) + vb * (1.0 - s) + p * (c + s - 1.0);
+                chain.push(out.add_vert(co));
+            }
+            chain.push(bound[k]);
+            face_corner_map.insert((fan[k].0, vi), chain.clone());
+            sector_chains.push(chain);
+        }
+        beveled_any = true;
+
+        if d == 2 {
+            // M_NONE: incident faces carry the profile; no patch face.
+            continue;
+        }
+
+        // Patch loop in patch order (opposes every incident face chain):
+        // sectors are traversed in reverse sector order, each arc reversed.
+        let mut loop_pts: Vec<usize> = Vec::new();
+        for k in (0..d).rev() {
+            let chain = &sector_chains[k];
+            for &idx in chain.iter().rev().take(chain.len() - 1) {
+                loop_pts.push(idx);
+            }
+        }
+
+        if segments == 1 {
+            patches.push(VertexPatch::Poly(loop_pts));
+        } else {
+            let bound_center = bound_pos
+                .iter()
+                .fold(Vec3::ZERO, |acc, &bp| acc + bp)
+                * (1.0 / d as f64);
+            let fullness = vertex_bevel_fullness(segments, super_r);
+            let center_pos = bound_center + (p - bound_center) * fullness;
+            let center = out.add_vert(center_pos);
+            patches.push(VertexPatch::Fan { center, loop_pts });
+        }
+    }
+
+    if !beveled_any {
+        return Err(
+            "[CHECK] bevel_vertices: no selected vertex could be beveled \
+             (each needs >= 2 incident edges in a single face fan)"
+                .into(),
+        );
+    }
+
+    // Emit original faces with their corner chains substituted.
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        let mut new_fv: SmallVec<[usize; 4]> = SmallVec::with_capacity(f.verts.len() + 4);
+        for &v in &f.verts {
+            if let Some(nvs) = face_corner_map.get(&(fi, v)) {
+                for &nvi in nvs {
+                    if new_fv.last().copied() != Some(nvi) {
+                        new_fv.push(nvi);
+                    }
+                }
+            }
+        }
+        if new_fv.len() > 1 && new_fv.first() == new_fv.last() {
+            new_fv.pop();
+        }
+        if new_fv.len() >= 3 {
+            let out_fi = out.add_face_with_tags(new_fv, op_id, Some(f.lineage), &f.tags);
+            out.faces[out_fi].mat_id = f.mat_id;
+            out.faces[out_fi].surface = f.surface;
+        }
+    }
+
+    // Emit vertex patches.
+    for patch in &patches {
+        match patch {
+            VertexPatch::Poly(loop_pts) => {
+                let mut poly: SmallVec<[usize; 4]> = SmallVec::new();
+                for &idx in loop_pts {
+                    if poly.last().copied() != Some(idx) {
+                        poly.push(idx);
+                    }
+                }
+                if poly.len() > 1 && poly.first() == poly.last() {
+                    poly.pop();
+                }
+                if poly.len() >= 3 {
+                    out.add_face(poly, op_id, Some("bevel_vertex"));
+                }
+            }
+            VertexPatch::Fan { center, loop_pts } => {
+                for i in 0..loop_pts.len() {
+                    let (a, b) = (loop_pts[i], loop_pts[(i + 1) % loop_pts.len()]);
+                    if a != *center && b != *center && a != b {
+                        out.add_face(smallvec![*center, a, b], op_id, Some("bevel_vertex"));
+                    }
+                }
+            }
+        }
+    }
+
+    let weld_eps = (mesh.aabb().size().len() * 1e-8).clamp(1e-12, 1e-7);
+    out.weld_and_clean(weld_eps);
+    out.ensure_outward_winding();
+
+    // Tag planar new faces with exact `AnalyticSurface::Plane` (as the
+    // general edge path does), so flat patches lift cleanly to analytic STEP.
+    let planarity_tol = (out.aabb().size().len() * 1e-5).max(1e-7);
+    for fi in 0..out.faces.len() {
+        if out.faces[fi].surface.is_some() || out.faces[fi].verts.len() < 3 {
+            continue;
+        }
+        let fnrm = out.face_normal(fi);
+        if fnrm.len_sq() < 0.5 {
+            continue;
+        }
+        let p0 = out.verts[out.faces[fi].verts[0]];
+        let is_planar = out.faces[fi]
+            .verts
+            .iter()
+            .all(|&vi| (out.verts[vi] - p0).dot(fnrm).abs() <= planarity_tol);
+        if is_planar {
+            let sid = out.add_surface(AnalyticSurface::plane(p0, fnrm));
+            out.faces[fi].surface = Some(SurfaceRef::new(sid, true));
+        }
+    }
+
+    Ok((
+        out,
+        if warnings.is_empty() {
+            None
+        } else {
+            Some(warnings.join("; "))
+        },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn corner_index(mesh: &PolyMesh, x: f64, y: f64, z: f64) -> usize {
+        mesh.verts
+            .iter()
+            .position(|p| (p.x - x).abs() < 1e-12 && (p.y - y).abs() < 1e-12 && (p.z - z).abs() < 1e-12)
+            .expect("corner exists")
+    }
+
+    fn assert_watertight(mesh: &PolyMesh) {
+        let inv = crate::invariants::MeshInvariants::compute(mesh);
+        assert!(inv.watertight, "not watertight: {inv:?}");
+        assert_eq!(inv.non_manifold_edges, 0, "non-manifold: {inv:?}");
+    }
+
+    fn has_vert_near(mesh: &PolyMesh, p: Vec3, tol: f64) -> bool {
+        mesh.verts.iter().any(|&v| (v - p).len() < tol)
+    }
+
+    #[test]
+    fn bevel_vertices_cube_corner_seg1_exact_chamfer() {
+        let mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let v = corner_index(&mesh, 1.0, 1.0, 1.0);
+        let out = bevel_vertices(&mesh, &[v], 0.5, 1, 2.0, 1).unwrap();
+        assert_watertight(&out);
+        // Removed tetrahedron: apex (1,1,1), legs 0.5 along each edge.
+        let expected_vol = 8.0 - 0.5f64.powi(3) / 6.0;
+        assert!(
+            (out.signed_volume() - expected_vol).abs() < 1e-9,
+            "vol {} != {expected_vol}",
+            out.signed_volume()
+        );
+        // The sharp vertex itself is gone (discriminative vs no-op).
+        assert!(!has_vert_near(&out, Vec3::new(1.0, 1.0, 1.0), 1e-9));
+        // Patch is the chamfer triangle on the three slide points, facing out.
+        let patch = out
+            .faces
+            .iter()
+            .filter(|f| f.has_tag("bevel_vertex"))
+            .find(|f| f.verts.len() == 3)
+            .expect("seg1 chamfer patch triangle");
+        let mut pts: Vec<Vec3> = patch.verts.iter().map(|&i| out.verts[i]).collect();
+        pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+        let expected = [
+            Vec3::new(0.5, 1.0, 1.0),
+            Vec3::new(1.0, 0.5, 1.0),
+            Vec3::new(1.0, 1.0, 0.5),
+        ];
+        for (got, want) in pts.iter().zip(expected.iter()) {
+            assert!(
+                (*got - *want).len() < 1e-12,
+                "patch vert {got:?} != {want:?}"
+            );
+        }
+        let fi = out.faces.iter().position(|f| std::ptr::eq(f, patch)).unwrap();
+        let n = out.face_normal(fi);
+        assert!(
+            n.dot(Vec3::new(1.0, 1.0, 1.0)) > 0.9,
+            "patch normal {n:?} should face out along the corner diagonal"
+        );
+    }
+
+    #[test]
+    fn bevel_vertices_adjacent_corners_clamp_and_meet() {
+        let mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let a = corner_index(&mesh, 1.0, 1.0, 1.0);
+        let b = corner_index(&mesh, 1.0, 1.0, -1.0);
+        let (out, warn) = bevel_vertices_with_warning(&mesh, &[a, b], 1.5, 1, 2.0, 1).unwrap();
+        let warn = warn.expect("width must be clamped (edge length 2, both ends selected)");
+        assert!(warn.contains("width=1.5 clamped to 1.0000"), "warn={warn}");
+        assert_watertight(&out);
+        // Two disjoint corner tetrahedra of leg 1 (they share only the
+        // midpoint (1,1,0) of the common edge).
+        let expected_vol = 8.0 - 2.0 * (1.0f64 / 6.0);
+        assert!(
+            (out.signed_volume() - expected_vol).abs() < 1e-9,
+            "vol {} != {expected_vol}",
+            out.signed_volume()
+        );
+        // The two slide points meet and weld into exactly one vertex.
+        let near_mid = out
+            .verts
+            .iter()
+            .filter(|p| (**p - Vec3::new(1.0, 1.0, 0.0)).len() < 1e-9)
+            .count();
+        assert_eq!(near_mid, 1, "slide points should weld at the edge midpoint");
+    }
+
+    #[test]
+    fn bevel_vertices_seg4_circle_fullness_center_and_arc() {
+        let mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let v = corner_index(&mesh, 1.0, 1.0, 1.0);
+        let w = 0.6;
+        let seg4 = bevel_vertices(&mesh, &[v], w, 4, 2.0, 1).unwrap();
+        assert_watertight(&seg4);
+        // Boundverts B_i on the three edges; fullness(4, circle) = 0.551
+        // (Blender table) from boundvert centroid toward the vertex.
+        let b1 = Vec3::new(1.0 - w, 1.0, 1.0);
+        let b2 = Vec3::new(1.0, 1.0 - w, 1.0);
+        let b3 = Vec3::new(1.0, 1.0, 1.0 - w);
+        let centroid = (b1 + b2 + b3) * (1.0 / 3.0);
+        let center = centroid + (Vec3::new(1.0, 1.0, 1.0) - centroid) * 0.551;
+        assert!(
+            has_vert_near(&seg4, center, 1e-9),
+            "fullness center {center:?} missing"
+        );
+        // Boundary arc midpoint on the z=1 face (superellipse unit-square
+        // map at s=c=cos45): va*(1-c) + vb*(1-s) + v*(c+s-1).
+        let q = std::f64::consts::FRAC_1_SQRT_2;
+        let arc_mid = b1 * (1.0 - q) + b2 * (1.0 - q) + Vec3::new(1.0, 1.0, 1.0) * (2.0 * q - 1.0);
+        assert!(
+            has_vert_near(&seg4, arc_mid, 1e-9),
+            "arc midpoint {arc_mid:?} missing"
+        );
+        // Rounded patch hugs the corner, so less volume is removed than the
+        // flat seg-1 chamfer at the same width (but something still removed).
+        let seg1 = bevel_vertices(&mesh, &[v], w, 1, 2.0, 1).unwrap();
+        assert!(
+            seg4.signed_volume() > seg1.signed_volume() + 1e-6,
+            "seg4 vol {} should exceed seg1 vol {}",
+            seg4.signed_volume(),
+            seg1.signed_volume()
+        );
+        assert!(seg4.signed_volume() < 8.0);
+        // Line profile (r=1): straight arcs + fullness 0, so the multi-seg
+        // patch is the same surface as the seg-1 chamfer (triangulated fan).
+        let line4 = bevel_vertices(&mesh, &[v], w, 4, 1.0, 1).unwrap();
+        assert_watertight(&line4);
+        assert!(
+            (line4.signed_volume() - seg1.signed_volume()).abs() < 1e-9,
+            "line vol {} != seg1 vol {}",
+            line4.signed_volume(),
+            seg1.signed_volume()
+        );
+        assert!(has_vert_near(&line4, centroid, 1e-9), "line center = centroid");
+    }
+
+    #[test]
+    fn bevel_vertices_two_edge_vertex_has_no_patch_face() {
+        // Pillow of two triangles: vertex 0 has exactly two incident edges
+        // (Blender M_NONE case); its profile points go into both faces and
+        // no patch face is emitted.
+        let mut mesh = PolyMesh::new();
+        let v0 = mesh.add_vert(Vec3::new(0.0, 0.0, 0.0));
+        let va = mesh.add_vert(Vec3::new(2.0, 0.0, 0.0));
+        let vb = mesh.add_vert(Vec3::new(0.0, 2.0, 0.0));
+        mesh.add_face(smallvec![v0, va, vb], 1, Some("a"));
+        mesh.add_face(smallvec![vb, va, v0], 1, Some("b"));
+        let out = bevel_vertices(&mesh, &[v0], 0.5, 2, 2.0, 1).unwrap();
+        assert_watertight(&out);
+        assert!(
+            out.faces.iter().all(|f| !f.has_tag("bevel_vertex")),
+            "two-edge vertex must not emit a patch face"
+        );
+        // Boundverts at distance 0.5 along both edges + profile midpoint.
+        assert!(has_vert_near(&out, Vec3::new(0.5, 0.0, 0.0), 1e-12));
+        assert!(has_vert_near(&out, Vec3::new(0.0, 0.5, 0.0), 1e-12));
+        let q = std::f64::consts::FRAC_1_SQRT_2;
+        let mid = Vec3::new(0.5, 0.0, 0.0) * (1.0 - q)
+            + Vec3::new(0.0, 0.5, 0.0) * (1.0 - q)
+            + Vec3::ZERO * (2.0 * q - 1.0);
+        assert!(has_vert_near(&out, mid, 1e-12), "profile midpoint {mid:?} missing");
+        assert!(!has_vert_near(&out, Vec3::ZERO, 1e-9), "original vertex gone");
+    }
+
+    #[test]
+    fn bevel_vertices_validation_and_noop_width() {
+        let mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let v = corner_index(&mesh, 1.0, 1.0, 1.0);
+        let err = bevel_vertices(&mesh, &[v], 0.5, 1, 0.0, 1).unwrap_err();
+        assert!(err.contains("[CHECK]"), "err={err}");
+        let err = bevel_vertices(&mesh, &[], 0.5, 1, 2.0, 1).unwrap_err();
+        assert!(err.contains("[CHECK]"), "err={err}");
+        let err = bevel_vertices(&mesh, &[usize::MAX], 0.5, 1, 2.0, 1).unwrap_err();
+        assert!(err.contains("[CHECK]") && err.contains("out of range"), "err={err}");
+        // Isolated vertex: nothing to bevel.
+        let mut lone = PolyMesh::new();
+        lone.add_vert(Vec3::new(0.0, 0.0, 0.0));
+        let err = bevel_vertices(&lone, &[0], 0.5, 1, 2.0, 1).unwrap_err();
+        assert!(err.contains("[CHECK]"), "err={err}");
+        // Tiny width is a no-op clone (mirrors the edge bevel entry).
+        let out = bevel_vertices(&mesh, &[v], 1e-8, 1, 2.0, 1).unwrap();
+        assert_eq!(out.verts.len(), mesh.verts.len());
+        assert_eq!(out.faces.len(), mesh.faces.len());
+    }
+
+    #[test]
+    fn vertex_bevel_fullness_matches_blender_table() {
+        assert_eq!(vertex_bevel_fullness(1, 2.0), 0.0);
+        assert_eq!(vertex_bevel_fullness(2, 2.0), 0.559);
+        assert_eq!(vertex_bevel_fullness(4, 2.0), 0.551);
+        assert_eq!(vertex_bevel_fullness(11, 2.0), 0.647);
+        assert_eq!(vertex_bevel_fullness(4, 1.0), 0.0);
+        // Square profile: regression extrapolates > 1, clamped per deviation note.
+        assert_eq!(vertex_bevel_fullness(4, 1e4), 1.0);
+    }
+}

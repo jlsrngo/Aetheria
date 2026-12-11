@@ -26,6 +26,7 @@ yang ditambahkan pada commit `58ba6dc`.
 | K15 array fit | Count `(length+1e-6)/dist+1`, arc-length kurva, relative offset bounds | `f1cce34` |
 | K17 placement | Slide vert along edge, fractal subdivide seeded deterministik, proportional weights graph-distance (Dijkstra) | `17b2761` |
 | K18 knife cut | Interseksi segmen–segitiga (termasuk coplanar), chain per-face, split face + UV | `83d9d82` |
+| K16 bevel vertex-only (vmesh) | `build_boundary_vertex_only`: BoundVert per edge terinsiden via `slide_dist`, profil antar-BoundVert dengan vertex asal sebagai middle (unit-square map superellipse), `M_POLY` seg=1 / `M_ADJ` seg>1 dengan center `find_profile_fullness` (tabel circle + regresi), `M_NONE` untuk vertex 2-edge, clamp `vertex_collide_offset` (kedua ujung terpilih bertemu di midpoint) | push ini |
 
 Bagian I per-section: §3 selesai (K3+K4), §8 selesai (K6). §1 bevel umum selesai di
 level kernel (profil segmen arbitrer + clamp `limit_offset`-ekuivalen yang sudah ada);
@@ -33,23 +34,25 @@ gate watertight terverifikasi pada box `All` segs=4.
 
 ## 2. Belum dikerjakan (antrean lanjut)
 
-1. **K16 bevel vmesh** — jalur vertex-only bevel (fan/intersect irisan bidang), Bagian I §1 fase lanjut.
-2. **K7 boolean predicates** — tanda determinan adaptif (gaya Shewchuk) untuk klasifikasi
+1. **K7 boolean predicates** — tanda determinan adaptif (gaya Shewchuk) untuk klasifikasi
    interseksi/on-surface; orkestrasi BVH+repair tetap. Keputusan Fase D (§2) belum dieksekusi.
-3. **§4 dyntopo lokal sejati** — split/collapse lokal di region kuas (kini fallback remesh voxel global).
-4. **§9 akselerasi sculpt** — lookup BVH/grid lokal + benchmark terukur di `benchmarks/`.
-5. **§7 curve handles** — handle type (Auto/Free/Vector/Aligned) sebagai data domain kurva di nodes.
-6. **§5 hair curves + grooming deklaratif** — belum ada node kurva rambut sama sekali.
-7. **§6 wajah** — landmark-guided retopo + face-set extract/restrict workflow.
-8. **Bagian II** — 8 dokumen spesifikasi sudah ada (`58ba6dc`), implementasi per section baru
+2. **§4 dyntopo lokal sejati** — split/collapse lokal di region kuas (kini fallback remesh voxel global).
+3. **§9 akselerasi sculpt** — lookup BVH/grid lokal + benchmark terukur di `benchmarks/`.
+4. **§7 curve handles** — handle type (Auto/Free/Vector/Aligned) sebagai data domain kurva di nodes.
+5. **§5 hair curves + grooming deklaratif** — belum ada node kurva rambut sama sekali.
+6. **§6 wajah** — landmark-guided retopo + face-set extract/restrict workflow.
+7. **Bagian II** — 8 dokumen spesifikasi sudah ada (`58ba6dc`), implementasi per section baru
    dimulai dari kernel geometri di atas; dikerjakan per dokumen section secara berurutan.
-9. **Gate akhir kampanye** — `cargo check --workspace --tests` + `npm run test:fast` 1×
+8. **Gate akhir kampanye** — `cargo check --workspace --tests` + `npm run test:fast` 1×
    (belum dijalankan sejak sebelum rangkaian kernel ini; terakhir penuh sebelum G77).
 
 Deviasi yang disengaja & terdokumentasi di kode: TargetProject shrinkwrap = fallback
 nearest-surface (belum ada solver korespondensi boundary); pose = FK-lite satu-joint;
 fractal subdivide = fan centroid (bukan quad-preserving); knife tanpa split untuk chain
-<2 titik boundary (endpoint di interior face).
+<2 titik boundary (endpoint di interior face); bevel vertex-only: interior `M_ADJ` =
+fan dari center fullness (bukan grid `cubic_subdiv`), fullness di-clamp `[0,1]`, dan
+`vmesh_method=Cutoff` diabaikan Blender untuk vertex-only pada pin ini (nama
+"Fan/Intersect" di tabel Bagian I tidak cocok dengan enum pin `ADJ`/`CUTOFF`).
 
 ## 3. Aturan cara pengerjaan (berlaku untuk lanjutan)
 

@@ -11,7 +11,7 @@ use super::super::*;
 /// Superellipse bevel profile samples `(s, c)` with `s^r + c^r = 1` in the
 /// first quadrant, arc-length equalized (Blender `calculate_profile` spacing,
 /// kernel parity K2). `segments == 1` degenerates to the chamfer endpoints.
-fn bevel_profile_samples(segments: usize, super_r: f64) -> Vec<(f64, f64)> {
+pub(crate) fn bevel_profile_samples(segments: usize, super_r: f64) -> Vec<(f64, f64)> {
     if segments <= 1 {
         return vec![(1.0, 0.0), (0.0, 1.0)];
     }
