@@ -18,11 +18,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
 
 function runCmd(cmd, args, envPatch = {}) {
+  const env = { ...process.env, ...envPatch };
   const res = spawnSync(cmd, args, {
     cwd: ROOT,
     stdio: "inherit",
     shell: false,
-    env: { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS || "1", ...envPatch },
+    env,
   });
   if (res.status !== 0) {
     throw new Error(`Command failed (${res.status}): ${cmd} ${args.join(" ")}`);
@@ -35,34 +36,38 @@ function getGitCommit() {
 }
 
 function main() {
-  if (process.env.AETHERIA_VISUAL_SKIP_MOTION === "1") {
-    console.log("[visual-regression] 1/3 Skipping motion (already covered by workspace test)...");
+  if (process.env.AETHERIA_VISUAL_COVERED_BY_WORKSPACE === "1") {
+    console.log("[visual-regression] Already covered by preceding `cargo test --workspace` pass; writing report.");
   } else {
-    console.log("[visual-regression] 1/3 Running motion determinism & physics tests...");
-    runCmd("cargo", ["test", "-p", "motion"]);
+    if (process.env.AETHERIA_VISUAL_SKIP_MOTION === "1") {
+      console.log("[visual-regression] 1/3 Skipping motion (already covered by workspace test)...");
+    } else {
+      console.log("[visual-regression] 1/3 Running motion determinism & physics tests...");
+      runCmd("cargo", ["test", "-p", "motion"]);
+    }
+
+    console.log("[visual-regression] 2/3 Running scene-core native 3D pipeline E2E suites...");
+    runCmd("cargo", [
+      "test",
+      "-p",
+      "scene-core",
+      "--test",
+      "unified_kernel_e2e",
+      "--test",
+      "universal_pipeline_e2e",
+    ]);
+
+    console.log("[visual-regression] 3/3 Running studio-host runtime authority & depsgraph E2E suites...");
+    runCmd("cargo", [
+      "test",
+      "-p",
+      "studio-host",
+      "--test",
+      "runtime_authority_and_character_benchmark_e2e",
+      "--test",
+      "scene_core_depsgraph_and_boundaries_e2e",
+    ]);
   }
-
-  console.log("[visual-regression] 2/3 Running scene-core native 3D pipeline E2E suites...");
-  runCmd("cargo", [
-    "test",
-    "-p",
-    "scene-core",
-    "--test",
-    "unified_kernel_e2e",
-    "--test",
-    "universal_pipeline_e2e",
-  ]);
-
-  console.log("[visual-regression] 3/3 Running studio-host runtime authority & depsgraph E2E suites...");
-  runCmd("cargo", [
-    "test",
-    "-p",
-    "studio-host",
-    "--test",
-    "runtime_authority_and_character_benchmark_e2e",
-    "--test",
-    "scene_core_depsgraph_and_boundaries_e2e",
-  ]);
 
   const commit = getGitCommit();
   const scratchDir = path.join(ROOT, "scratch");

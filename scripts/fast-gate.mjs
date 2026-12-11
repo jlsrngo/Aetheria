@@ -279,7 +279,10 @@ async function runPlan(plan) {
           if (plan.visualRegression) {
             await run(process.execPath, [visualScript], {
               label: "visual-regression",
-              env: { AETHERIA_VISUAL_SKIP_MOTION: plan.skipMotionInVisual ? "1" : "0" },
+              env: {
+                AETHERIA_VISUAL_SKIP_MOTION: plan.skipMotionInVisual ? "1" : "0",
+                AETHERIA_VISUAL_COVERED_BY_WORKSPACE: plan.cargoWorkspace && rustUnitOk ? "1" : "0",
+              },
             }).then(record);
           }
         })(),
