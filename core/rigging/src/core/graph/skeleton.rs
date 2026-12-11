@@ -543,6 +543,211 @@ fn inherit_linear_part(parent_lin: Mat3, mode: InheritScaleMode) -> Mat3 {
     }
 }
 
+/// Bone name side (Blender `BLI_string_flip_side_name` tokens).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoneSide {
+    Left,
+    Right,
+}
+
+fn is_name_sep(c: char) -> bool {
+    matches!(c, '.' | ' ' | '-' | '_')
+}
+
+/// Detects the side token of a bone name (port of the token search in
+/// Blender `BLI_string_flip_side_name`, `string_utils.cc` at the pin):
+/// trailing separator+L/R, leading L/R+separator, or a `left`/`right`
+/// word at either end (case-insensitive). Names shorter than 3 chars
+/// never match.
+pub fn side_of(name: &str) -> Option<BoneSide> {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() < 3 {
+        return None;
+    }
+    // Trailing ".###" number extension is ignored for detection.
+    let mut end = chars.len();
+    if chars[end - 1].is_ascii_digit() {
+        if let Some(dot) = chars.iter().rposition(|&c| c == '.') {
+            if chars[dot + 1..].iter().all(|c| c.is_ascii_digit()) {
+                end = dot;
+            }
+        }
+    }
+    if end >= 2 && is_name_sep(chars[end - 2]) {
+        match chars[end - 1] {
+            'l' | 'L' => return Some(BoneSide::Left),
+            'r' | 'R' => return Some(BoneSide::Right),
+            _ => {}
+        }
+    }
+    if is_name_sep(chars[1]) {
+        match chars[0] {
+            'l' | 'L' => return Some(BoneSide::Left),
+            'r' | 'R' => return Some(BoneSide::Right),
+            _ => {}
+        }
+    }
+    if end > 5 {
+        let body: String = chars[..end].iter().copied().collect::<String>().to_lowercase();
+        if body.starts_with("right") || body.ends_with("right") {
+            return Some(BoneSide::Right);
+        }
+        if body.starts_with("left") || body.ends_with("left") {
+            return Some(BoneSide::Left);
+        }
+    }
+    None
+}
+
+/// Flips the side token of a bone name (port of
+/// `BLI_string_flip_side_name`): separator+L/R suffix or prefix, or a
+/// `left`/`right` word at either end preserving case pattern
+/// (lowercase → lowercase, ALLCAPS → ALLCAPS, else Capitalized).
+/// `strip_number` drops a trailing `.###` extension. Returns `None`
+/// when the name carries no side token.
+pub fn flip_side_name(name: &str, strip_number: bool) -> Option<String> {
+    let chars: Vec<char> = name.chars().collect();
+    if chars.len() < 3 {
+        return None;
+    }
+    let mut core_end = chars.len();
+    let mut number = String::new();
+    if chars[core_end - 1].is_ascii_digit() {
+        if let Some(dot) = chars.iter().rposition(|&c| c == '.') {
+            if chars[dot + 1..].iter().all(|c| c.is_ascii_digit()) {
+                if !strip_number {
+                    number = chars[dot..].iter().collect();
+                }
+                core_end = dot;
+            }
+        }
+    }
+    let core: String = chars[..core_end].iter().collect();
+    let core_chars: Vec<char> = core.chars().collect();
+    // Suffix separator + L/R.
+    if core_end >= 2 && is_name_sep(core_chars[core_end - 2]) {
+        let flipped = match core_chars[core_end - 1] {
+            'l' => Some('r'),
+            'r' => Some('l'),
+            'L' => Some('R'),
+            'R' => Some('L'),
+            _ => None,
+        };
+        if let Some(f) = flipped {
+            let mut out: String = core_chars[..core_end - 1].iter().collect();
+            out.push(f);
+            out.push_str(&number);
+            return Some(out);
+        }
+    }
+    // Prefix L/R + separator.
+    if core_chars.len() > 1 && is_name_sep(core_chars[1]) {
+        let flipped = match core_chars[0] {
+            'l' => Some('r'),
+            'r' => Some('l'),
+            'L' => Some('R'),
+            'R' => Some('L'),
+            _ => None,
+        };
+        if let Some(f) = flipped {
+            let mut out = String::new();
+            out.push(f);
+            out.push_str(&core_chars[1..].iter().collect::<String>());
+            out.push_str(&number);
+            return Some(out);
+        }
+    }
+    // left/right word at either end.
+    if core_end > 5 {
+        let lower = core.to_lowercase();
+        let case_replacement = |word: &str, matched: &str| -> String {
+            if matched.chars().next().is_some_and(|c| c.is_lowercase()) {
+                word.to_string()
+            } else if matched.chars().nth(1).is_some_and(|c| c.is_uppercase()) {
+                word.to_uppercase()
+            } else {
+                let mut w = word.to_string();
+                if let Some(first) = w.get_mut(0..1) {
+                    first.make_ascii_uppercase();
+                }
+                w
+            }
+        };
+        if let Some(idx) = lower.find("right") {
+            if idx == 0 || idx == lower.len() - 5 {
+                let matched = &core[idx..idx + 5];
+                let mut out = String::new();
+                out.push_str(&core[..idx]);
+                out.push_str(&case_replacement("left", matched));
+                out.push_str(&core[idx + 5..]);
+                out.push_str(&number);
+                return Some(out);
+            }
+        }
+        if let Some(idx) = lower.find("left") {
+            if idx == 0 || idx == lower.len() - 4 {
+                let matched = &core[idx..idx + 4];
+                let mut out = String::new();
+                out.push_str(&core[..idx]);
+                out.push_str(&case_replacement("right", matched));
+                out.push_str(&core[idx + 4..]);
+                out.push_str(&number);
+                return Some(out);
+            }
+        }
+    }
+    None
+}
+
+/// Removes any side token from a bone name (for auto-name suffixing):
+/// strips a trailing/leading L/R token or left/right word, keeping
+/// separators and any `.###` number handling like [`flip_side_name`]
+/// with `strip_number = true`.
+pub fn strip_side_token(name: &str) -> String {
+    let Some(side) = side_of(name) else {
+        return name.to_string();
+    };
+    let flipped = flip_side_name(name, true).unwrap_or_else(|| name.to_string());
+    let _ = side;
+    // Recompute by removing the token flip_side_name just identified:
+    // easiest faithful route — remove the same token span again on the
+    // flipped name via side detection on the flipped token.
+    let chars: Vec<char> = flipped.chars().collect();
+    if chars.len() >= 2 && is_name_sep(chars[chars.len() - 2]) {
+        return chars[..chars.len() - 1].iter().collect();
+    }
+    if chars.len() > 1 && is_name_sep(chars[1]) {
+        return chars[1..].iter().collect();
+    }
+    let lower: String = chars.iter().collect::<String>().to_lowercase();
+    if let Some(idx) = lower.find("left").filter(|&i| i == 0 || i == lower.len() - 4) {
+        let mut out: String = chars[..idx].iter().collect();
+        out.extend(chars[idx + 4..].iter());
+        return out;
+    }
+    if let Some(idx) = lower.find("right").filter(|&i| i == 0 || i == lower.len() - 5) {
+        let mut out: String = chars[..idx].iter().collect();
+        out.extend(chars[idx + 5..].iter());
+        return out;
+    }
+    flipped
+}
+
+/// Roll recalculation modes (Blender armature roll ops subset).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RecalcRollMode {
+    /// Align bone Z with the parent bone's direction.
+    Tangent,
+    ZPos,
+    ZNeg,
+    XPos,
+    XNeg,
+    /// Align Z with the given view direction.
+    View(Vec3),
+    /// Align Z toward the given cursor point.
+    Cursor(Vec3),
+}
+
 /// Arbitrary DAG skeleton supporting any creature, character, vehicle, or mechanism.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RigSkeleton {
@@ -765,6 +970,409 @@ impl RigSkeleton {
             created += 1;
         }
         Ok(created)
+    }
+
+    /// Renames a bone and rewrites every reference (parents, collections,
+    /// selection sets, B-Bone prev/next). Internal helper for naming ops.
+    fn rename_bone_internal(&mut self, old: &str, new: &str) {
+        if old == new {
+            return;
+        }
+        let Some(mut bone) = self.bones.remove(old) else {
+            return;
+        };
+        bone.id = new.to_string();
+        if let Some(p) = bone.parent.as_deref() {
+            if p == old {
+                bone.parent = Some(new.to_string());
+            }
+        }
+        self.bones.insert(new.to_string(), bone);
+        for b in self.bones.values_mut() {
+            if b.parent.as_deref() == Some(old) {
+                b.parent = Some(new.to_string());
+            }
+            if let Some(bb) = &mut b.bbone {
+                if bb.prev_bone.as_deref() == Some(old) {
+                    bb.prev_bone = Some(new.to_string());
+                }
+                if bb.next_bone.as_deref() == Some(old) {
+                    bb.next_bone = Some(new.to_string());
+                }
+            }
+        }
+        for c in &mut self.collections {
+            if c.bones.remove(old) {
+                c.bones.insert(new.to_string());
+            }
+        }
+        for s in &mut self.selection_sets {
+            if s.bones.remove(old) {
+                s.bones.insert(new.to_string());
+            }
+        }
+    }
+
+    /// Auto-name bones by position along an axis (Blender
+    /// `ARMATURE_OT_autoside_names`): strips any existing side token, then
+    /// suffixes by the sign of the bone midpoint on `axis`
+    /// (x: `.L`/`.R`, y: `.F`/`.B`, z: `.T`/`.B`). Bones centered on the
+    /// axis plane are left unchanged. Returns the rename count.
+    pub fn auto_name_by_axis(&mut self, axis: char) -> Result<usize, String> {
+        let axis = axis.to_ascii_lowercase();
+        if !matches!(axis, 'x' | 'y' | 'z') {
+            return Err(format!("[CHECK] auto_name_by_axis: axis must be x/y/z (got '{axis}')"));
+        }
+        let ids: Vec<String> = self.bones.keys().cloned().collect();
+        let mut renamed = 0usize;
+        for id in ids {
+            let Some(bone) = self.bones.get(&id) else {
+                continue;
+            };
+            let mid = (bone.head + bone.tail) * 0.5;
+            let coord = match axis {
+                'x' => mid.x,
+                'y' => mid.y,
+                _ => mid.z,
+            };
+            if coord.abs() <= 1e-6 {
+                continue;
+            }
+            let suffix = match axis {
+                'x' => {
+                    if coord < 0.0 {
+                        ".L"
+                    } else {
+                        ".R"
+                    }
+                }
+                'y' => {
+                    if coord < 0.0 {
+                        ".F"
+                    } else {
+                        ".B"
+                    }
+                }
+                _ => {
+                    if coord > 0.0 {
+                        ".T"
+                    } else {
+                        ".B"
+                    }
+                }
+            };
+            let stripped = strip_side_token(&id);
+            let mut candidate = format!("{stripped}{suffix}");
+            let mut n = 1u32;
+            while self.bones.contains_key(&candidate) && candidate != id {
+                candidate = format!("{stripped}{suffix}.{n:03}");
+                n += 1;
+            }
+            if candidate != id {
+                self.rename_bone_internal(&id, &candidate);
+                renamed += 1;
+            }
+        }
+        Ok(renamed)
+    }
+
+    /// Full symmetrize (kernel parity K-RIG3): for every bone with a Left
+    /// side token, creates the mirrored Right counterpart (name via
+    /// [`flip_side_name`], head/tail mirrored across the axis plane through
+    /// the origin, roll/B-Bone curve offsets sign-flipped per axis, limits
+    /// mirrored, custom props/color/collections/selection sets carried
+    /// over). Existing counterparts are skipped. Returns created count.
+    pub fn symmetrize_skeleton(&mut self, axis: char) -> Result<usize, String> {
+        let axis = axis.to_ascii_lowercase();
+        if !matches!(axis, 'x' | 'y' | 'z') {
+            return Err(format!("[CHECK] symmetrize_skeleton: axis must be x/y/z (got '{axis}')"));
+        }
+        let mirror_v = |v: Vec3| -> Vec3 {
+            match axis {
+                'x' => Vec3::new(-v.x, v.y, v.z),
+                'y' => Vec3::new(v.x, -v.y, v.z),
+                _ => Vec3::new(v.x, v.y, -v.z),
+            }
+        };
+        let sources: Vec<RigBone> = self
+            .bones
+            .values()
+            .filter(|b| side_of(&b.id) == Some(BoneSide::Left))
+            .cloned()
+            .collect();
+        // Name mapping first (two-pass): children created before their
+        // mirrored parent still resolve to the mirrored parent's name.
+        let name_map: BTreeMap<String, String> = sources
+            .iter()
+            .filter_map(|b| flip_side_name(&b.id, true).map(|n| (b.id.clone(), n)))
+            .collect();
+        let mut created = 0usize;
+        for b in sources {
+            let Some(new_id) = name_map.get(&b.id).cloned() else {
+                continue;
+            };
+            if self.bones.contains_key(&new_id) {
+                continue;
+            }
+            let new_parent = b.parent.as_ref().map(|p| {
+                name_map
+                    .get(p)
+                    .cloned()
+                    .unwrap_or_else(|| p.clone())
+            });
+            let mut nb = RigBone::new(new_id.clone(), new_parent, mirror_v(b.head), mirror_v(b.tail));
+            nb.local_pos = mirror_v(b.local_pos);
+            nb.roll = if matches!(axis, 'x' | 'z') { -b.roll } else { b.roll };
+            nb.hinge = b.hinge;
+            nb.inherit_scale = b.inherit_scale;
+            nb.scale = b.scale;
+            nb.deform = b.deform;
+            nb.connected = b.connected;
+            nb.local_location = b.local_location;
+            nb.relative_parenting = b.relative_parenting;
+            nb.rotation_mode = b.rotation_mode;
+            nb.euler_rot = mirror_v(b.euler_rot);
+            nb.axis_angle_axis = mirror_v(b.axis_angle_axis);
+            nb.axis_angle_angle = b.axis_angle_angle;
+            nb.custom_props = b.custom_props.clone();
+            nb.lock_loc = b.lock_loc;
+            nb.lock_rot = b.lock_rot;
+            nb.lock_scale = b.lock_scale;
+            nb.lock_rot_w = b.lock_rot_w;
+            nb.bone_color = b.bone_color;
+            nb.draw_type = b.draw_type;
+            nb.use_in_front = b.use_in_front;
+            nb.head_radius = b.head_radius;
+            nb.tail_radius = b.tail_radius;
+            nb.envelope_dist = b.envelope_dist;
+            nb.custom_shape = b.custom_shape.clone();
+            if let Some(bb) = &b.bbone {
+                let mut mbb = bb.clone();
+                match axis {
+                    'x' => {
+                        mbb.curve_in_x = -bb.curve_in_x;
+                        mbb.curve_out_x = -bb.curve_out_x;
+                    }
+                    'z' => {
+                        mbb.curve_in_z = -bb.curve_in_z;
+                        mbb.curve_out_z = -bb.curve_out_z;
+                    }
+                    _ => {}
+                }
+                nb.bbone = Some(mbb);
+            }
+            nb.limits = b.limits.map(|lim| match axis {
+                'x' => JointLimits {
+                    min_rad: Vec3::new(lim.min_rad.x, -lim.max_rad.y, -lim.max_rad.z),
+                    max_rad: Vec3::new(lim.max_rad.x, -lim.min_rad.y, -lim.min_rad.z),
+                },
+                'y' => JointLimits {
+                    min_rad: Vec3::new(-lim.max_rad.x, lim.min_rad.y, -lim.max_rad.z),
+                    max_rad: Vec3::new(-lim.max_rad.x, lim.max_rad.y, -lim.min_rad.z),
+                },
+                _ => JointLimits {
+                    min_rad: Vec3::new(-lim.max_rad.x, -lim.max_rad.y, lim.min_rad.z),
+                    max_rad: Vec3::new(-lim.max_rad.x, -lim.max_rad.y, lim.max_rad.z),
+                },
+            });
+            self.add_bone(nb)?;
+            let coll_hits: Vec<usize> = self
+                .collections
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.bones.contains(&b.id))
+                .map(|(ci, _)| ci)
+                .collect();
+            for ci in coll_hits {
+                let _ = self.assign_bone_to_collection(&new_id, ci);
+            }
+            let set_hits: Vec<usize> = self
+                .selection_sets
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.bones.contains(&b.id))
+                .map(|(si, _)| si)
+                .collect();
+            for si in set_hits {
+                let _ = self.assign_bone_to_selection_set(&new_id, si);
+            }
+            created += 1;
+        }
+        Ok(created)
+    }
+
+    /// Recalculates bone rolls (kernel parity K-RIG3): aligns the bone
+    /// frame's Z (or X for XPos/XNeg) with the mode direction, then stores
+    /// the extracted roll. Tangent aligns Z with the parent bone direction.
+    pub fn recalculate_roll(&mut self, mode: RecalcRollMode) -> usize {
+        let order = match self.topo_order() {
+            Ok(o) => o,
+            Err(_) => return 0,
+        };
+        let mut count = 0usize;
+        for id in &order {
+            let Some(bone) = self.bones.get(id) else {
+                continue;
+            };
+            let dir = bone.rest_dir();
+            let desired: Option<Vec3> = match &mode {
+                RecalcRollMode::Tangent => bone
+                    .parent
+                    .as_ref()
+                    .and_then(|p| self.bones.get(p))
+                    .map(|pb| pb.rest_dir()),
+                RecalcRollMode::ZPos => Some(Vec3::Z),
+                RecalcRollMode::ZNeg => Some(-Vec3::Z),
+                RecalcRollMode::XPos => Some(Vec3::X),
+                RecalcRollMode::XNeg => Some(-Vec3::X),
+                RecalcRollMode::View(v) => Some(*v),
+                RecalcRollMode::Cursor(p) => Some(*p - bone.head),
+            };
+            let Some(axis) = desired else { continue };
+            let proj = axis - dir * axis.dot(dir);
+            if proj.length_squared() <= 1e-12 {
+                if let Some(b) = self.bones.get_mut(id) {
+                    b.roll = 0.0;
+                    count += 1;
+                }
+                continue;
+            }
+            let frame = match &mode {
+                RecalcRollMode::XPos | RecalcRollMode::XNeg => {
+                    let x_axis = proj.normalize();
+                    let z_axis = x_axis.cross(dir);
+                    Mat3::from_cols(x_axis, dir, z_axis)
+                }
+                _ => {
+                    let z_axis = proj.normalize();
+                    let x_axis = dir.cross(z_axis);
+                    Mat3::from_cols(x_axis, dir, z_axis)
+                }
+            };
+            let (_, roll) = mat3_to_vec_roll(frame);
+            if let Some(b) = self.bones.get_mut(id) {
+                b.roll = roll;
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// Flips local quaternions into the +W hemisphere (same rotation,
+    /// shortest-path friendly). Returns the number flipped.
+    pub fn flip_quaternions(&mut self) -> usize {
+        let mut count = 0usize;
+        for bone in self.bones.values_mut() {
+            if bone.local_rot.w < 0.0 {
+                let q = -bone.local_rot;
+                bone.set_local_rotation(q);
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// Applies the current pose as the rest pose (kernel parity K-RIG3):
+    /// selected bones (all when `selected` is `None`) get posed
+    /// head/tail as their new rest geometry and zeroed pose channels.
+    /// Returns the number of bones baked.
+    pub fn apply_pose_as_rest_pose(
+        &mut self,
+        selected: Option<&[String]>,
+    ) -> Result<usize, String> {
+        let poses = self.evaluate_world_poses()?;
+        let targets: Vec<String> = match selected {
+            Some(sel) => {
+                for id in sel {
+                    if !self.bones.contains_key(id) {
+                        return Err(format!("[CHECK] apply_pose_as_rest_pose: bone '{id}' does not exist"));
+                    }
+                }
+                sel.to_vec()
+            }
+            None => self.bones.keys().cloned().collect(),
+        };
+        for id in &targets {
+            if let (Some(bone), Some(pose)) = (self.bones.get_mut(id), poses.get(id)) {
+                bone.head = pose.world_head;
+                bone.tail = pose.world_tail;
+                bone.local_pos = Vec3::ZERO;
+                bone.scale = Vec3::ONE;
+                bone.set_local_rotation(Quat::IDENTITY);
+            }
+        }
+        Ok(targets.len())
+    }
+
+    /// Subdivides a bone into `cuts` segments along its rest axis
+    /// (Blender Subdivide). The first segment keeps the original id's
+    /// settings; children of the original bone reparent to the last segment.
+    pub fn subdivide_bone(&mut self, bone_id: &str, cuts: usize) -> Result<Vec<String>, String> {
+        if cuts < 2 {
+            return Err("[CHECK] subdivide_bone: cuts must be >= 2".into());
+        }
+        let orig = self
+            .bones
+            .remove(bone_id)
+            .ok_or_else(|| format!("[CHECK] subdivide_bone: bone '{bone_id}' does not exist"))?;
+        let mut ids = Vec::with_capacity(cuts);
+        let mut parent = orig.parent.clone();
+        for i in 0..cuts {
+            let f0 = i as f32 / cuts as f32;
+            let f1 = (i + 1) as f32 / cuts as f32;
+            let head = orig.head.lerp(orig.tail, f0);
+            let tail = orig.head.lerp(orig.tail, f1);
+            let id = if i == 0 {
+                bone_id.to_string()
+            } else {
+                format!("{bone_id}_{i}")
+            };
+            let mut nb = if i == 0 {
+                orig.clone()
+            } else {
+                RigBone::new(id.clone(), parent.clone(), head, tail)
+            };
+            nb.id = id.clone();
+            nb.parent = parent.clone();
+            nb.head = head;
+            nb.tail = tail;
+            self.bones.insert(id.clone(), nb);
+            parent = Some(id.clone());
+            ids.push(id);
+        }
+        let last = ids.last().cloned().unwrap();
+        for b in self.bones.values_mut() {
+            if b.parent.as_deref() == Some(bone_id) && !ids.contains(&b.id) {
+                b.parent = Some(last.clone());
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Extrudes a child bone from `bone_id`'s tail along its rest direction
+    /// (Blender Extrude). Returns the new bone id.
+    pub fn extrude_bone(&mut self, bone_id: &str, new_id: &str) -> Result<String, String> {
+        let (head, tail) = {
+            let b = self
+                .bones
+                .get(bone_id)
+                .ok_or_else(|| format!("[CHECK] extrude_bone: bone '{bone_id}' does not exist"))?;
+            (b.tail, b.tail + (b.tail - b.head))
+        };
+        let mut nb = RigBone::new(new_id, Some(bone_id.into()), head, tail);
+        nb.connected = true;
+        self.add_bone(nb)?;
+        Ok(new_id.to_string())
+    }
+
+    /// Swaps head/tail of a bone (Blender Switch Direction).
+    pub fn switch_direction(&mut self, bone_id: &str) -> Result<(), String> {
+        let b = self
+            .bones
+            .get_mut(bone_id)
+            .ok_or_else(|| format!("[CHECK] switch_direction: bone '{bone_id}' does not exist"))?;
+        std::mem::swap(&mut b.head, &mut b.tail);
+        Ok(())
     }
 
     /// Topological sort of bones (parents strictly before children). Rejects cycles and missing parents.
@@ -1297,6 +1905,133 @@ mod tests {
         assert!(skel.selection_sets[set].bones.contains("a"));
         assert!(skel.add_selection_set("Face").is_err());
         assert!(skel.assign_bone_to_selection_set("a", 99).is_err());
+    }
+
+    #[test]
+    fn side_name_flip_and_autoside() {
+        assert_eq!(side_of("hand.L"), Some(BoneSide::Left));
+        assert_eq!(side_of("hand_R"), Some(BoneSide::Right));
+        assert_eq!(side_of("hand"), None);
+        assert_eq!(side_of("handl"), None);
+        assert_eq!(flip_side_name("hand.L", true).as_deref(), Some("hand.R"));
+        assert_eq!(flip_side_name("hand_r", true).as_deref(), Some("hand_l"));
+        assert_eq!(flip_side_name("L_hand", true).as_deref(), Some("R_hand"));
+        assert_eq!(flip_side_name("handLeft", true).as_deref(), Some("handRight"));
+        assert_eq!(flip_side_name("RightHand", true).as_deref(), Some("LeftHand"));
+        assert_eq!(flip_side_name("handRIGHT", true).as_deref(), Some("handLEFT"));
+        assert_eq!(flip_side_name("hand", true), None);
+        assert_eq!(flip_side_name("hand.L.001", true).as_deref(), Some("hand.R"));
+        assert_eq!(flip_side_name("hand.L.001", false).as_deref(), Some("hand.R.001"));
+
+        let mut skel = RigSkeleton::new();
+        skel.add_bone(RigBone::new("arm", None, Vec3::new(-2.0, 0.0, 0.0), Vec3::new(-1.0, 0.0, 0.0)))
+            .unwrap();
+        skel.add_bone(RigBone::new("leg", None, Vec3::new(2.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)))
+            .unwrap();
+        skel.add_bone(RigBone::new("spine", None, Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0)))
+            .unwrap();
+        let renamed = skel.auto_name_by_axis('x').unwrap();
+        assert_eq!(renamed, 2);
+        assert!(skel.bones.contains_key("arm.L"));
+        assert!(skel.bones.contains_key("leg.R"));
+        assert!(skel.bones.contains_key("spine"), "center bones unchanged");
+        assert!(skel.auto_name_by_axis('q').is_err());
+    }
+
+    #[test]
+    fn symmetrize_and_rest_pose_and_roll_recalc() {
+        let mut skel = RigSkeleton::new();
+        let mut upper = RigBone::new(
+            "upper.L",
+            None,
+            Vec3::new(-0.5, 0.0, 0.0),
+            Vec3::new(-1.5, 0.0, 0.0),
+        );
+        upper.roll = 0.3;
+        upper.limits = Some(JointLimits {
+            min_rad: Vec3::new(-1.0, -0.5, -0.2),
+            max_rad: Vec3::new(1.0, 0.5, 0.2),
+        });
+        let mut fore = RigBone::new(
+            "fore.L",
+            Some("upper.L".into()),
+            Vec3::new(-1.5, 0.0, 0.0),
+            Vec3::new(-2.5, 0.0, 0.0),
+        );
+        fore.bbone = Some(super::super::bbone::BBoneSettings {
+            segments: 4,
+            curve_in_x: 0.4,
+            ..Default::default()
+        });
+        skel.add_bone(upper).unwrap();
+        skel.add_bone(fore).unwrap();
+        let coll = skel.add_collection("Arms").unwrap();
+        skel.assign_bone_to_collection("fore.L", coll).unwrap();
+
+        let created = skel.symmetrize_skeleton('x').unwrap();
+        assert_eq!(created, 2);
+        let upper_r = &skel.bones["upper.R"];
+        assert_eq!(upper_r.head, Vec3::new(0.5, 0.0, 0.0));
+        assert!((upper_r.roll + 0.3).abs() < 1e-6, "x-mirror flips roll sign: {}", upper_r.roll);
+        let lim = upper_r.limits.unwrap();
+        assert_eq!(lim.min_rad.y, -0.5);
+        assert_eq!(lim.max_rad.y, 0.5);
+        let fore_r = &skel.bones["fore.R"];
+        assert_eq!(fore_r.parent.as_deref(), Some("upper.R"));
+        assert_eq!(fore_r.bbone.as_ref().unwrap().curve_in_x, -0.4);
+        assert!(skel.collections[coll].bones.contains("fore.R"));
+        // Idempotent: second symmetrize creates nothing.
+        assert_eq!(skel.symmetrize_skeleton('x').unwrap(), 0);
+
+        // Recalculate roll: bone along +Y with ZPos keeps roll 0 (Z already +Z);
+        // bone along +X with ZPos gains a roll whose frame Z is world +Z.
+        let mut skel2 = RigSkeleton::new();
+        skel2.add_bone(RigBone::new("b", None, Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0)))
+            .unwrap();
+        let n = skel2.recalculate_roll(RecalcRollMode::ZPos);
+        assert_eq!(n, 1);
+        let b = &skel2.bones["b"];
+        let frame = vec_roll_to_mat3(Vec3::X, b.roll);
+        assert!((frame.z_axis - Vec3::Z).length() < 1e-5, "ZPos frame Z: {:?}", frame.z_axis);
+
+        // flip_quaternions: w<0 becomes w>0 with identical rotation.
+        let mut skel3 = RigSkeleton::new();
+        let mut fb = RigBone::new("r", None, Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0));
+        fb.local_rot = Quat::from_axis_angle(Vec3::Z, 4.0);
+        assert!(fb.local_rot.w < 0.0);
+        skel3.add_bone(fb).unwrap();
+        assert_eq!(skel3.flip_quaternions(), 1);
+        let q = skel3.bones["r"].local_rot;
+        assert!(q.w > 0.0);
+        assert!((q * Vec3::X - Quat::from_axis_angle(Vec3::Z, 4.0) * Vec3::X).length() < 1e-6);
+
+        // Apply pose as rest: posed heads/tails become rest, channels zeroed,
+        // re-evaluation reproduces the same world heads.
+        let mut skel4 = RigSkeleton::new();
+        let mut p = RigBone::new("p", None, Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0));
+        p.local_rot = Quat::from_axis_angle(Vec3::Z, std::f32::consts::FRAC_PI_2);
+        skel4.add_bone(p).unwrap();
+        let before = skel4.evaluate_world_poses().unwrap()["p"].world_tail;
+        assert_eq!(skel4.apply_pose_as_rest_pose(None).unwrap(), 1);
+        let bone = &skel4.bones["p"];
+        assert_eq!(bone.tail, before);
+        assert_eq!(bone.local_pos, Vec3::ZERO);
+        let after = skel4.evaluate_world_poses().unwrap()["p"].world_tail;
+        assert!((after - before).length() < 1e-6);
+
+        // Subdivide / extrude / switch_direction basics.
+        let mut skel5 = RigSkeleton::new();
+        skel5.add_bone(RigBone::new("a", None, Vec3::ZERO, Vec3::new(0.0, 2.0, 0.0)))
+            .unwrap();
+        let ids = skel5.subdivide_bone("a", 2).unwrap();
+        assert_eq!(ids, vec!["a".to_string(), "a_1".to_string()]);
+        assert_eq!(skel5.bones["a"].tail, Vec3::new(0.0, 1.0, 0.0));
+        assert_eq!(skel5.bones["a_1"].parent.as_deref(), Some("a"));
+        skel5.extrude_bone("a_1", "tip").unwrap();
+        assert_eq!(skel5.bones["tip"].head, Vec3::new(0.0, 2.0, 0.0));
+        skel5.switch_direction("tip").unwrap();
+        assert_eq!(skel5.bones["tip"].head, Vec3::new(0.0, 3.0, 0.0));
+        assert!(skel5.subdivide_bone("a", 1).is_err());
     }
 
     #[test]
