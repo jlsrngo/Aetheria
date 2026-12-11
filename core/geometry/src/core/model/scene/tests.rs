@@ -1,5 +1,13 @@
     use super::*;
     use crate::features::extract_features;
+    use super::types::CachedPart;
+    use crate::boolean::OverlapCheck;
+    use crate::instancing::Trs;
+    use crate::invariants::MeshInvariants;
+    use crate::math::Vec3;
+    use crate::primitives;
+    use crate::units::Unit;
+    use std::sync::Arc;
 
     #[test]
     fn cached_part_persists_across_snapshots_and_unverified_still_checks_self_ix() {
