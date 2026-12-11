@@ -76,7 +76,10 @@ pub use rig::{
     MassProperties, PistonSpec, RigGraph, SkinnedMesh, TendonSpec,
 };
 pub use rig_scene::RigSystem;
-pub use skeleton::{evaluate_indexed_fk, BoneWorldPose, JointLimits, RigBone, RigSkeleton};
+pub use skeleton::{
+    bone_head_trajectory, evaluate_indexed_fk, motion_path_tangents, resample_path_uniform,
+    BoneWorldPose, JointLimits, RigBone, RigSkeleton,
+};
 pub use skinning::{
     bind_forma_mesh_auto, bind_forma_mesh_bbw, bind_forma_mesh_bone_heat,
     bind_forma_mesh_rigid, bone_envelope_weight, compute_bbw_weights, compute_bone_heat_weights,

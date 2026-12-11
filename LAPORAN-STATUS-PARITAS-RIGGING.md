@@ -28,6 +28,8 @@ K-RIG1–K-RIG24). Indeks semua domain: `LAPORAN-STATUS-PARITAS.md`.
 | K-RIG18 Rigify generator minimal | `core/generate/rigify.rs` 8-stage: extract fitur dari koleksi `rigify_*`/prop numerik `rigify_type`, layer FK (nama metarig) → ORG → DEF → MCH, kontrol IK target/pole, wiring (IkChain ORG bertarget bone dinamis `target_bone` baru, CopyTransforms ORG→DEF, CopyRotation FK→ORG switchable, StretchTo MCH), face super_face di bawah head FK, register widget specs (geometri di K-RIG20); `apply_ik_fk_switch` untuk blending switch; `IkChain.target_bone` dinamis di kedua backend | `93ab288` |
 | K-RIG19 metarig catalog minimal | `core/generate/catalog.rs`: feature composers `add_spine_head_feature`/`add_limb_feature` (tagging koleksi `rigify_*`) + preset `human` (spine/head + arm/leg ×2 + super_face), `quadruped` (spine horizontal + 4 leg), `bird` (sayap sbg arm + kaki pendek), `fish` (spine horizontal + sirip ekor); `build_metarig`/`metarig_catalog`; keempat preset terverifikasi menghasilkan rig valid via `generate_rigify` | `5631c27` |
 | K-RIG20 bone widgets | `core/graph/widgets.rs`: generator prosedural 7 bentuk (octahedron/box/sphere/cone/cylinder/diamond/arrow) dalam ruang tulang satuan (origin head, +Y sepanjang tulang), penempatan via rest frame + `widget_scale`/`widget_offset` per-bone baru, konversi nama kanonis `WGT-*` + mapping dari spec Rigify K-RIG18 (`assign_widget_shapes`), koleksi via `collect_widget_meshes`; field widget disalin oleh mirror/symmetrize | `cf77f02` |
+| K-RIG21 pose library + breakdown | `core/graph/pose_library.rs`: capture pose lokal (filter bone opsional), apply ter-blend (lerp/slerp), blend antar-asset (union tulang), mirror pose antar-sisi (nama flip + refleksi posisi/rotasi konjugasi), `PoseLibrary` CRUD + sampling breakdown waktu antar pose bertanda waktu (clamp di ujung) | `83e580d` |
+| K-RIG22 retarget/foot-lock/motion-paths | `retarget_pose_full` proporsi-sadar (rotasi delta dunia dengan parent world segar per-bone, translasi skala rasio panjang per-bone + rasio akar opsional, transfer skala opsional); `lock_foot` IK plant (solve rantai root→foot ke target statis use_tail=false lalu align orientasi foot tentang head-nya); motion paths: `bone_head_trajectory` lintas frame skeleton, `motion_path_tangents` (beda pusat), `resample_path_uniform` (arc-length seragam, ujung dipertahankan) | push ini |
 | K-RIG21 pose library + breakdown | `core/graph/pose_library.rs`: capture pose lokal (filter bone opsional), apply ter-blend (lerp/slerp), blend antar-asset (union tulang), mirror pose antar-sisi (nama flip + refleksi posisi/rotasi konjugasi), `PoseLibrary` CRUD + sampling breakdown waktu antar pose bertanda waktu (clamp di ujung) | push ini |
 | K-RIG14 twist wiring | Counterpart `RigSystem` untuk `bind::bake_twist_bones`: `bake_twist_bones_for_mesh` (insert chain twist bones limb→t1→…→tK, children reparent ke twist terakhir, redistribusi bobot per-bin proyeksi segmen) + `distribute_twist_pose` (dekomposisi swing-twist `swing=arc(a,q·a)`, limb mempertahankan swing, twist dibagikan inkremental `1/K` per twist bone) + wrapper `RigSystem::bake_twist_bones/distribute_twist_pose`; jalur RigGraph lama tidak diubah | push ini |
 ## Keputusan pengerjaan (pemilik, 2026-12-11)
@@ -49,9 +51,8 @@ K-RIG1–K-RIG24). Indeks semua domain: `LAPORAN-STATUS-PARITAS.md`.
 Mengikuti tabel kernel di dokumen induk, terverifikasi satu per satu
 (K-RIG1, K-RIG2, K-RIG3, K-RIG4 sudah lengkap di atas):
 
-1. K-RIG22 retargeting proporsi + foot-locking + motion paths.
-2. K-RIG23 interaksi pose viewport — UI hanya untuk viewport per keputusan pemilik (kernel picking/display math + permukaan viewport seperlunya).
-3. K-RIG24 GBNF `rig_studio` ekspansi + serialisasi glTF/VRM lengkap (targets).
+1. K-RIG23 interaksi pose viewport — UI hanya untuk viewport per keputusan pemilik (kernel picking/display math + permukaan viewport seperlunya).
+2. K-RIG24 GBNF `rig_studio` ekspansi + serialisasi glTF/VRM lengkap (targets).
 
 ## Deviasi yang disengaja & terdokumentasi di kode
 
@@ -111,6 +112,10 @@ K-RIG21: pose library adalah snapshot channel lokal RigSkeleton (bukan
 Action Blender di substrat RigGraph/Clip — jalur Clip lama tidak diubah);
 sampling breakdown memakai blend linier antar pose bertanda waktu
 terdekat.
+K-RIG22: foot locking memakai FABRIK use_tail=false + align orientasi
+lokal (bukan solver IK dua-tulang analitik Rigify); retarget penuh
+memakai propagasi parent segar per-bone (lebih lambat dari snapshot lama
+di `retarget_pose_from` yang dipertahankan untuk kompatibilitas).
 K-RIG4: konversi space disederhanakan pada level channel pose Aetheria
 (World/Pose/LocalWithParent/Local/Custom sebagai matriks space sumber lalu
 konversi parent biasa — bukan evaluasi matriks penuh Blender per-space);

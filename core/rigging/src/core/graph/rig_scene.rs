@@ -274,6 +274,161 @@ impl RigSystem {
         Ok(updated)
     }
 
+    /// Proportion-aware retarget (kernel parity K-RIG22): like
+    /// `retarget_pose_from` but transfers rotation through freshly
+    /// evaluated parent world rotations (correct propagation along the
+    /// destination chain), scales local translations by per-bone length
+    /// ratios, and optionally transfers bone scale channels. Root
+    /// translation additionally scales by the mapped root pairs' length
+    /// ratio when `scale_root_translation` is set.
+    pub fn retarget_pose_full(
+        &mut self,
+        src: &RigSkeleton,
+        src_poses: &BTreeMap<String, (Vec3, Quat)>,
+        bone_map: &BTreeMap<String, String>,
+        transfer_scale: bool,
+        scale_root_translation: bool,
+    ) -> Result<Vec<String>, String> {
+        let mut src_eval = src.clone();
+        for (bid, (p, r)) in src_poses {
+            if let Some(b) = src_eval.bones.get_mut(bid) {
+                b.local_pos = *p;
+                b.set_local_rotation(*r);
+            }
+        }
+        let src_rest = src.evaluate_world_poses()?;
+        let src_world = src_eval.evaluate_world_poses()?;
+        let dst_rest = self.skeleton.evaluate_world_poses()?;
+        // Root-pair length ratio for whole-body translation scaling.
+        let root_ratio = {
+            let mut ratio = 1.0f32;
+            for (s, d) in bone_map.iter() {
+                let s_root = src.bones.get(s).is_some_and(|b| b.parent.is_none());
+                let d_root = self.skeleton.bones.get(d).is_some_and(|b| b.parent.is_none());
+                if s_root && d_root {
+                    let sl = src.bones[s].length().max(1e-4);
+                    let dl = self.skeleton.bones[d].length().max(1e-4);
+                    ratio = dl / sl;
+                    break;
+                }
+            }
+            ratio
+        };
+
+        let mut updated = Vec::new();
+        let dst_order = self.skeleton.topo_order()?;
+        for dst_id in dst_order {
+            let Some(src_id) = bone_map
+                .iter()
+                .find(|(_, d)| *d == &dst_id)
+                .map(|(s, _)| s.clone())
+            else {
+                continue;
+            };
+            let (Some(sw), Some(sr), Some(dr)) = (
+                src_world.get(&src_id),
+                src_rest.get(&src_id),
+                dst_rest.get(&dst_id),
+            ) else {
+                continue;
+            };
+            // Fresh destination poses reflect already-retargeted parents.
+            let dst_now = self.skeleton.evaluate_world_poses()?;
+            let q_delta_world = (sw.world_rot * sr.world_rot.inverse()).normalize();
+            let parent_wr = self.skeleton.bones[&dst_id]
+                .parent
+                .as_ref()
+                .and_then(|pid| dst_now.get(pid))
+                .map(|p| p.world_rot)
+                .unwrap_or(Quat::IDENTITY);
+            let target_world_rot = (q_delta_world * dr.world_rot).normalize();
+            let dst_local_rot = (parent_wr.inverse() * target_world_rot).normalize();
+            let src_len = src.bones.get(&src_id).map(|b| b.length()).unwrap_or(1.0).max(1e-4);
+            let dst_len = self.skeleton.bones[&dst_id].length().max(1e-4);
+            let ratio = dst_len / src_len;
+            let is_root = self.skeleton.bones[&dst_id].parent.is_none();
+            let scale_factor = if is_root && scale_root_translation {
+                root_ratio
+            } else {
+                ratio
+            };
+            let src_local_pos = src_poses.get(&src_id).map(|(p, _)| *p).unwrap_or(Vec3::ZERO);
+            let src_scale = src.bones.get(&src_id).map(|b| b.scale).unwrap_or(Vec3::ONE);
+            if let Some(dst_bone) = self.skeleton.bones.get_mut(&dst_id) {
+                dst_bone.set_local_rotation(dst_local_rot);
+                dst_bone.local_pos = src_local_pos * scale_factor;
+                if transfer_scale {
+                    dst_bone.scale = src_scale;
+                }
+                updated.push(dst_id);
+            }
+        }
+        Ok(updated)
+    }
+
+    /// Foot locking (kernel parity K-RIG22): pins `foot_bone`'s head and
+    /// orientation to the target plant pose by solving the leg chain
+    /// (from `chain_root` to the foot) with the IK solver, then aligning
+    /// the foot bone's world rotation about its own head. Returns the
+    /// final foot-head error vector (target − actual).
+    pub fn lock_foot(
+        &mut self,
+        foot_bone: &str,
+        chain_root: &str,
+        target_head: Vec3,
+        target_rot: Quat,
+    ) -> Result<Vec3, String> {
+        // Walk foot -> chain_root to count the chain.
+        let mut chain_len = 0usize;
+        let mut cur = Some(foot_bone.to_string());
+        let mut found_root = false;
+        while let Some(id) = cur {
+            chain_len += 1;
+            if id == chain_root {
+                found_root = true;
+                break;
+            }
+            cur = self.skeleton.bones.get(&id).and_then(|b| b.parent.clone());
+            if chain_len > 512 {
+                break;
+            }
+        }
+        if !found_root {
+            return Err(format!(
+                "[CHECK] lock_foot: '{chain_root}' is not an ancestor of '{foot_bone}'"
+            ));
+        }
+        crate::core::drivers::constraints::solve_ik_chain(
+            &mut self.skeleton,
+            foot_bone,
+            chain_len,
+            target_head,
+            None,
+            1.0,
+            &crate::core::drivers::constraints::IkChainParams {
+                pole_angle_rad: 0.0,
+                use_tail: false,
+                rot_weight: 1.0,
+                solver: crate::core::drivers::constraints::IkSolverKind::Fabrik,
+                target_bone: None,
+            },
+        )?;
+        // Align foot orientation about its own head (position-invariant).
+        let poses = self.skeleton.evaluate_world_poses()?;
+        let parent_wr = self.skeleton.bones[foot_bone]
+            .parent
+            .as_ref()
+            .and_then(|p| poses.get(p))
+            .map(|p| p.world_rot)
+            .unwrap_or(Quat::IDENTITY);
+        let desired_local = (parent_wr.inverse() * target_rot).normalize();
+        if let Some(b) = self.skeleton.bones.get_mut(foot_bone) {
+            b.set_local_rotation(desired_local);
+        }
+        let after = self.skeleton.evaluate_world_poses()?;
+        Ok(target_head - after[foot_bone].world_head)
+    }
+
     /// Roadmap M08: retargets a whole `Clip` frame-by-frame from `src` onto this skeleton.
     ///
     /// Per clip time, link tracks (matched by link name) become source bone local poses and
@@ -484,6 +639,117 @@ mod tests {
         let updated = tall.retarget_pose_from(&rig.skeleton, &src_poses, &bmap).expect("retarget");
         assert_eq!(updated, vec!["torso".to_string()]);
         assert!((tall.skeleton.bones["torso"].local_pos.y - 0.4).abs() < 1e-4);
+    }
+
+    #[test]
+    fn retarget_full_transfers_rotation_scale_and_proportions() {
+        // Source: hips->spine unit bones; destination twice as tall.
+        let mut src = RigSystem::new();
+        src.skeleton
+            .add_bone(RigBone::new("hips", None, Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0)))
+            .unwrap();
+        src.skeleton
+            .add_bone(RigBone::new("spine", Some("hips".into()), Vec3::Y, Vec3::new(0.0, 2.0, 0.0)))
+            .unwrap();
+        src.skeleton.bones.get_mut("spine").unwrap().scale = Vec3::new(1.5, 1.0, 1.0);
+
+        let mut dst = RigSystem::new();
+        dst.skeleton
+            .add_bone(RigBone::new("pelvis", None, Vec3::ZERO, Vec3::new(0.0, 2.0, 0.0)))
+            .unwrap();
+        dst.skeleton
+            .add_bone(RigBone::new("chest", Some("pelvis".into()), Vec3::new(0.0, 2.0, 0.0), Vec3::new(0.0, 4.0, 0.0)))
+            .unwrap();
+
+        let mut src_poses = BTreeMap::new();
+        src_poses.insert(
+            "hips".to_string(),
+            (Vec3::new(0.0, 0.1, 0.0), Quat::IDENTITY),
+        );
+        src_poses.insert(
+            "spine".to_string(),
+            (Vec3::new(0.2, 0.0, 0.0), Quat::from_rotation_z(90f32.to_radians())),
+        );
+        let map: BTreeMap<String, String> = [
+            ("hips".to_string(), "pelvis".to_string()),
+            ("spine".to_string(), "chest".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        let updated = dst
+            .retarget_pose_full(&src.skeleton, &src_poses, &map, true, true)
+            .unwrap();
+        assert_eq!(updated.len(), 2);
+        // Root translation scaled by height ratio (2x): 0.1 -> 0.2.
+        assert!((dst.skeleton.bones["pelvis"].local_pos.y - 0.2).abs() < 1e-5);
+        // Spine local translation scaled by bone ratio (2x): 0.2 -> 0.4.
+        assert!((dst.skeleton.bones["chest"].local_pos.x - 0.4).abs() < 1e-5);
+        // Rotation transferred (world delta over dest rest = RotZ90 local here).
+        let (ex, ey, ez) = dst.skeleton.bones["chest"].local_rotation().to_euler(glam::EulerRot::XYZ);
+        assert!((ez.to_degrees() - 90.0).abs() < 1e-3, "chest rz {ez} ex={ex} ey={ey}");
+        // Scale transferred.
+        assert_eq!(dst.skeleton.bones["chest"].scale, Vec3::new(1.5, 1.0, 1.0));
+    }
+
+    #[test]
+    fn foot_lock_plants_foot_while_body_moves() {
+        let mut rig = RigSystem::new();
+        rig.skeleton
+            .add_bone(RigBone::new("pelvis", None, Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, 0.9)))
+            .unwrap();
+        rig.skeleton
+            .add_bone(RigBone::new("thigh", Some("pelvis".into()), Vec3::new(0.0, 0.0, 0.9), Vec3::new(0.0, 0.0, 0.5)))
+            .unwrap();
+        rig.skeleton
+            .add_bone(RigBone::new("shin", Some("thigh".into()), Vec3::new(0.0, 0.0, 0.5), Vec3::new(0.0, 0.0, 0.1)))
+            .unwrap();
+        rig.skeleton
+            .add_bone(RigBone::new("foot", Some("shin".into()), Vec3::new(0.0, 0.0, 0.1), Vec3::new(0.0, 0.15, 0.05)))
+            .unwrap();
+        let plant = Vec3::new(0.0, 0.0, 0.1);
+        // Body shifts sideways; foot follows (unlocked).
+        rig.skeleton.bones.get_mut("pelvis").unwrap().local_pos.x = 0.3;
+        let err = rig.lock_foot("foot", "pelvis", plant, Quat::IDENTITY).unwrap();
+        assert!(err.length() < 0.06, "foot planted, err {err:?}");
+        let poses = rig.skeleton.evaluate_world_poses().unwrap();
+        assert!((poses["foot"].world_head - plant).length() < 0.06, "foot head {:?}", poses["foot"].world_head);
+        let ang = 2.0 * poses["foot"].world_rot.w.clamp(-1.0, 1.0).acos();
+        assert!(ang < 0.1, "foot orientation restored: {ang}");
+        // Ancestor validation.
+        assert!(rig.lock_foot("foot", "thigh", plant, Quat::IDENTITY).is_ok());
+        assert!(rig.lock_foot("pelvis", "foot", plant, Quat::IDENTITY).is_err());
+    }
+
+    #[test]
+    fn motion_paths_trajectory_tangents_resample() {
+        use crate::core::graph::skeleton::{
+            bone_head_trajectory, motion_path_tangents, resample_path_uniform,
+        };
+        let mut frames = Vec::new();
+        for i in 0..3 {
+            let mut s = RigSkeleton::new();
+            let mut b = RigBone::new(
+                "tip",
+                None,
+                Vec3::new(i as f32, (i * i) as f32 * 0.5, 0.0),
+                Vec3::new(i as f32, (i * i) as f32 * 0.5 + 1.0, 0.0),
+            );
+            b.local_pos = Vec3::ZERO;
+            s.add_bone(b).unwrap();
+            frames.push(s);
+        }
+        let pts = bone_head_trajectory(&frames, "tip").unwrap();
+        assert_eq!(pts.len(), 3);
+        assert_eq!(pts[2], Vec3::new(2.0, 2.0, 0.0));
+        let tangents = motion_path_tangents(&pts);
+        // Middle tangent = direction (2,0)->(0,2) normalized: (2,2)/|..|.
+        let expect = Vec3::new(2.0, 2.0, 0.0).normalize();
+        assert!((tangents[1] - expect).length() < 1e-5, "tangent {:?}", tangents[1]);
+        let resampled = resample_path_uniform(&pts, 1.0);
+        assert_eq!(resampled.first(), pts.first());
+        assert_eq!(resampled.last(), pts.last());
+        assert!(resampled.len() >= 4, "resampled points {}", resampled.len());
+        assert!(bone_head_trajectory(&frames, "nope").is_err());
     }
 
     #[test]

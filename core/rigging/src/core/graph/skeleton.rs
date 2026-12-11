@@ -1721,6 +1721,67 @@ pub fn evaluate_indexed_fk(
     (world_pos, world_rot)
 }
 
+/// Bone-head trajectory across a sequence of frame skeletons
+/// (kernel parity K-RIG22 motion paths).
+pub fn bone_head_trajectory(
+    frames: &[RigSkeleton],
+    bone_id: &str,
+) -> Result<Vec<Vec3>, String> {
+    let mut out = Vec::with_capacity(frames.len());
+    for (i, frame) in frames.iter().enumerate() {
+        let poses = frame.evaluate_world_poses()?;
+        let pose = poses
+            .get(bone_id)
+            .ok_or_else(|| format!("[CHECK] motion path: frame {i} has no bone '{bone_id}'"))?;
+        out.push(pose.world_head);
+    }
+    Ok(out)
+}
+
+/// Per-point tangents of a trajectory (central differences, ends clamped).
+pub fn motion_path_tangents(points: &[Vec3]) -> Vec<Vec3> {
+    if points.len() < 2 {
+        return vec![Vec3::ZERO; points.len()];
+    }
+    (0..points.len())
+        .map(|i| {
+            let a = points[i.saturating_sub(1)];
+            let b = points[(i + 1).min(points.len() - 1)];
+            (b - a).normalize_or_zero()
+        })
+        .collect()
+}
+
+/// Uniform arc-length resampling of a path (keeps both endpoints).
+pub fn resample_path_uniform(points: &[Vec3], spacing: f32) -> Vec<Vec3> {
+    if points.len() < 2 || spacing <= 0.0 {
+        return points.to_vec();
+    }
+    let mut total = 0.0f32;
+    let mut cum = vec![0.0f32; points.len()];
+    for i in 1..points.len() {
+        total += (points[i] - points[i - 1]).length();
+        cum[i] = total;
+    }
+    if total <= 1e-9 {
+        return points.to_vec();
+    }
+    let mut out = vec![points[0]];
+    let mut seg = 1usize;
+    let mut d = spacing;
+    while d < total {
+        while seg < points.len() - 1 && cum[seg] < d {
+            seg += 1;
+        }
+        let seg_len = (cum[seg] - cum[seg - 1]).max(1e-12);
+        let u = ((d - cum[seg - 1]) / seg_len).clamp(0.0, 1.0);
+        out.push(points[seg - 1].lerp(points[seg], u));
+        d += spacing;
+    }
+    out.push(*points.last().unwrap());
+    out
+}
+
 /// Object-to-bone (PARBONE) follower transform (kernel parity K-RIG1):
 /// a rigid prop whose rest world matrix is `follower_rest` follows its bone
 /// through the bone's rest→pose skinning delta (`Keep Transform` binding).
