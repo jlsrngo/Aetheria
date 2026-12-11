@@ -364,29 +364,128 @@ pub fn spin_verts(
     Ok(out)
 }
 
-fn rotate_loop_to(loop_verts: &[usize], start: usize) -> Option<Vec<usize>> {
-    let pos = loop_verts.iter().position(|&v| v == start)?;
-    let mut out: Vec<usize> = loop_verts[pos..].to_vec();
-    out.extend_from_slice(&loop_verts[..pos]);
-    Some(out)
-}
-
 pub(super) fn merge_face_pair(a: &[usize], b: &[usize], edge: (usize, usize)) -> Option<Vec<usize>> {
     let (ea, eb) = edge;
-    let a_rot = rotate_loop_to(a, eb)?;
-    let b_rot = rotate_loop_to(b, ea)?;
-    // a_rot: [eb, ..., ea], b_rot: [ea, ..., eb]; merged drops b_rot's first (ea dup)
-    // and last (eb dup of merged start).
-    if a_rot.len() < 2 || b_rot.len() < 2 {
+    // Directed segment of `loopv` from `from` to `to` following loop order.
+    fn segment(loopv: &[usize], from: usize, to: usize) -> Option<Vec<usize>> {
+        let start = loopv.iter().position(|&v| v == from)?;
+        let mut out = Vec::new();
+        let mut i = start;
+        loop {
+            out.push(loopv[i]);
+            if loopv[i] == to {
+                break;
+            }
+            i = (i + 1) % loopv.len();
+            if out.len() > loopv.len() {
+                return None;
+            }
+        }
+        Some(out)
+    }
+    // The shared edge is traversed tail->head in each loop; for consistently
+    // wound faces head_a == tail_b and tail_a == head_b, so the merged cycle
+    // is segment_a(head_a -> tail_a) followed by segment_b(tail_a -> head_a)
+    // (each the long way around its loop), dropping the duplicated junction
+    // vertices. (The previous rotation-based construction assumed one specific
+    // traversal direction for the first face and could emit a duplicated
+    // vertex for the opposite winding.)
+    let traverses = |loopv: &[usize], from: usize, to: usize| -> bool {
+        loopv
+            .iter()
+            .position(|&v| v == from)
+            .is_some_and(|i| loopv[(i + 1) % loopv.len()] == to)
+    };
+    let (head_a, tail_a) = if traverses(a, ea, eb) {
+        (eb, ea)
+    } else if traverses(a, eb, ea) {
+        (ea, eb)
+    } else {
+        return None;
+    };
+    let a_forward = segment(a, head_a, tail_a)?;
+    let b_forward = segment(b, tail_a, head_a)?;
+    if a_forward.len() < 3 || b_forward.len() < 3 {
         return None;
     }
-    let mut merged = a_rot;
-    merged.extend_from_slice(&b_rot[1..b_rot.len() - 1]);
+    let mut merged = a_forward;
+    merged.extend_from_slice(&b_forward[1..b_forward.len() - 1]);
     if merged.len() < 3 {
         None
     } else {
         Some(merged)
     }
+}
+
+/// Boundary loop of the union of faces `f1` and `f2`: undirected loop edges
+/// occurring in exactly one of the two faces, walked into a cycle (oriented
+/// like `f1`). Handles faces sharing a whole path of edges, where a
+/// single-edge splice would duplicate vertices. `None` when the boundary is
+/// not a single simple cycle.
+pub(super) fn dissolve_union_loop(mesh: &PolyMesh, f1: usize, f2: usize) -> Option<Vec<usize>> {
+    let sorted = |a: usize, b: usize| if a < b { (a, b) } else { (b, a) };
+    let mut count: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    for fi in [f1, f2] {
+        let verts = &mesh.faces[fi].verts;
+        let m = verts.len();
+        if m < 3 {
+            return None;
+        }
+        for i in 0..m {
+            let a = verts[i];
+            let b = verts[(i + 1) % m];
+            if a == b {
+                return None;
+            }
+            *count.entry(sorted(a, b)).or_default() += 1;
+        }
+    }
+    let mut adjacency: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (&(a, b), &c) in &count {
+        if c == 1 {
+            adjacency.entry(a).or_default().push(b);
+            adjacency.entry(b).or_default().push(a);
+        }
+    }
+    if adjacency.is_empty() || adjacency.values().any(|ns| ns.len() != 2) {
+        return None;
+    }
+    let start = *adjacency.keys().next()?;
+    let mut loop_out = vec![start];
+    let mut prev = usize::MAX;
+    let mut curr = start;
+    loop {
+        let ns = &adjacency[&curr];
+        let next = if ns[0] != prev { ns[0] } else { ns[1] };
+        if next == start {
+            break;
+        }
+        if loop_out.contains(&next) || loop_out.len() > adjacency.len() {
+            return None;
+        }
+        loop_out.push(next);
+        prev = curr;
+        curr = next;
+    }
+    if loop_out.len() != adjacency.len() || loop_out.len() < 3 {
+        return None;
+    }
+    // Orient like f1: compare Newell normals.
+    let newell = |verts: &[usize]| -> Vec3 {
+        let mut n = Vec3::ZERO;
+        let m = verts.len();
+        for i in 0..m {
+            let a = mesh.verts[verts[i]];
+            let b = mesh.verts[verts[(i + 1) % m]];
+            n += a.cross(b);
+        }
+        n
+    };
+    let a_verts: Vec<usize> = mesh.faces[f1].verts.iter().copied().collect();
+    if newell(&loop_out).dot(newell(&a_verts)) < 0.0 {
+        loop_out.reverse();
+    }
+    Some(loop_out)
 }
 
 pub(super) fn edge_face_map(mesh: &PolyMesh) -> BTreeMap<(usize, usize), Vec<usize>> {
@@ -432,6 +531,375 @@ pub fn dissolve_edges(mesh: &PolyMesh, sel: &EdgeSelector, op_id: u32) -> Result
         let (hi, lo) = if f1 > f2 { (f1, f2) } else { (f2, f1) };
         out.faces.remove(hi);
         out.faces[lo] = merged_face;
+    }
+    Ok(out)
+}
+
+/// Options for [`dissolve_limited`] (Blender `dissolve_limit` operator slots).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DissolveLimitedOptions {
+    /// Angle limit in degrees; clamped to [0, 90] like Blender's pi/2 clamp.
+    pub angle_limit_deg: f64,
+    /// Never dissolve across material / analytic-surface boundaries.
+    pub delimit_material: bool,
+    /// Never dissolve across UV seams.
+    pub delimit_uv: bool,
+}
+
+impl Default for DissolveLimitedOptions {
+    fn default() -> Self {
+        Self {
+            angle_limit_deg: 5.0,
+            delimit_material: true,
+            delimit_uv: true,
+        }
+    }
+}
+
+fn dissolve_uv_contiguous(mesh: &PolyMesh, f1: usize, f2: usize, edge: (usize, usize)) -> bool {
+    let uv_at = |fi: usize, v: usize| -> Option<[f32; 2]> {
+        let f = &mesh.faces[fi];
+        if f.uvs.len() != f.verts.len() {
+            return None;
+        }
+        f.verts.iter().position(|&x| x == v).map(|i| f.uvs[i])
+    };
+    match (
+        uv_at(f1, edge.0),
+        uv_at(f2, edge.0),
+        uv_at(f1, edge.1),
+        uv_at(f2, edge.1),
+    ) {
+        (Some(a1), Some(a2), Some(b1), Some(b2)) => a1 == a2 && b1 == b2,
+        _ => true,
+    }
+}
+
+fn dissolve_edge_delimiter(
+    mesh: &PolyMesh,
+    f1: usize,
+    f2: usize,
+    edge: (usize, usize),
+    opts: DissolveLimitedOptions,
+) -> bool {
+    if opts.delimit_material {
+        let (fa, fb) = (&mesh.faces[f1], &mesh.faces[f2]);
+        if fa.mat_id != fb.mat_id || fa.surface != fb.surface {
+            return true;
+        }
+    }
+    opts.delimit_uv && !dissolve_uv_contiguous(mesh, f1, f2, edge)
+}
+
+/// Blender `bm_edge_calc_dissolve_error`: `-dot(n1, n2)` for contiguous edges,
+/// `dot(n1, n2)` otherwise; `None` for non-manifold or delimited edges.
+fn dissolve_edge_cost(
+    mesh: &PolyMesh,
+    edge: (usize, usize),
+    opts: DissolveLimitedOptions,
+) -> Option<f64> {
+    let map = edge_face_map(mesh);
+    let faces = map.get(&edge)?;
+    if faces.len() != 2 {
+        return None;
+    }
+    let (f1, f2) = (faces[0], faces[1]);
+    if dissolve_edge_delimiter(mesh, f1, f2, edge, opts) {
+        return None;
+    }
+    let dot = mesh
+        .face_normal(f1)
+        .dot(mesh.face_normal(f2))
+        .clamp(-1.0, 1.0);
+    Some(if dissolve_uv_contiguous(mesh, f1, f2, edge) {
+        -dot
+    } else {
+        dot
+    })
+}
+
+fn dissolve_vert_neighbors(mesh: &PolyMesh, v: usize) -> Vec<usize> {
+    let mut nbrs = Vec::new();
+    for face in &mesh.faces {
+        let m = face.verts.len();
+        for i in 0..m {
+            if face.verts[i] == v {
+                for &w in &[face.verts[(i + m - 1) % m], face.verts[(i + 1) % m]] {
+                    if w != v && !nbrs.contains(&w) {
+                        nbrs.push(w);
+                    }
+                }
+            }
+        }
+    }
+    nbrs.sort_unstable();
+    nbrs
+}
+
+/// Blender `bm_vert_edge_face_angle`: (pi - angle at v) times, when the vertex
+/// touches a manifold edge and is not a delimiter, the face angle across its
+/// first manifold edge, normalized by pi/2.
+fn dissolve_vert_cost(mesh: &PolyMesh, v: usize, opts: DissolveLimitedOptions) -> f64 {
+    let nbrs = dissolve_vert_neighbors(mesh, v);
+    let half_pi = std::f64::consts::FRAC_PI_2;
+    let angle_edge = if nbrs.len() == 2 {
+        let a = mesh.verts[nbrs[0]] - mesh.verts[v];
+        let b = mesh.verts[nbrs[1]] - mesh.verts[v];
+        if a.len() <= 1e-15 || b.len() <= 1e-15 {
+            half_pi
+        } else {
+            std::f64::consts::PI - a.normalized().dot(b.normalized()).clamp(-1.0, 1.0).acos()
+        }
+    } else {
+        half_pi
+    };
+    let mut face_angle: Option<f64> = None;
+    let mut vert_delimiter = false;
+    let mut incident: Vec<(usize, usize)> = Vec::new();
+    for face in &mesh.faces {
+        let m = face.verts.len();
+        if face.verts.contains(&v) {
+            for i in 0..m {
+                let a = face.verts[i];
+                let b = face.verts[(i + 1) % m];
+                if a == v || b == v {
+                    let e = if a < b { (a, b) } else { (b, a) };
+                    if !incident.contains(&e) {
+                        incident.push(e);
+                    }
+                }
+            }
+        }
+    }
+    incident.sort_unstable();
+    let map = edge_face_map(mesh);
+    for e in incident {
+        let Some(faces) = map.get(&e) else { continue };
+        if faces.len() != 2 {
+            continue;
+        }
+        if dissolve_edge_delimiter(mesh, faces[0], faces[1], e, opts) {
+            vert_delimiter = true;
+        }
+        if face_angle.is_none() {
+            let dot = mesh
+                .face_normal(faces[0])
+                .dot(mesh.face_normal(faces[1]))
+                .clamp(-1.0, 1.0);
+            face_angle = Some(dot.acos());
+        }
+    }
+    match face_angle {
+        Some(fa) if !vert_delimiter => angle_edge * fa / half_pi,
+        _ => angle_edge,
+    }
+}
+
+/// Limited dissolve (Blender BMesh `dissolve_limit` / `BM_mesh_decimate_dissolve_ex`,
+/// kernel parity K10): steepest-first heap over edge costs `-cos(face_angle)`
+/// against `-cos(angle_limit)`, merging face pairs; then a heap over degree-2
+/// vertices by `bm_vert_edge_face_angle`, collapsing vertices whose cost is
+/// below the angle limit. Material/surface and UV delimiters are honored when
+/// enabled in `opts`.
+pub fn dissolve_limited(
+    mesh: &PolyMesh,
+    sel: &EdgeSelector,
+    opts: DissolveLimitedOptions,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    use crate::core::selector::EdgeSelector;
+    if !opts.angle_limit_deg.is_finite() {
+        return Err("[CHECK] dissolve_limited angle_limit must be finite".into());
+    }
+    let limit_rad = opts.angle_limit_deg.clamp(0.0, 90.0).to_radians();
+    let threshold = -limit_rad.cos();
+    let mut out = mesh.clone();
+    let candidate_edges: Vec<(usize, usize)> = sel.select(mesh);
+
+    #[derive(PartialEq)]
+    struct Cand {
+        cost: f64,
+        edge: (usize, usize),
+    }
+    impl Eq for Cand {}
+    impl PartialOrd for Cand {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for Cand {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            self.cost
+                .total_cmp(&other.cost)
+                .then_with(|| self.edge.cmp(&other.edge))
+        }
+    }
+    use std::collections::BinaryHeap;
+    let mut heap: BinaryHeap<std::cmp::Reverse<Cand>> = BinaryHeap::new();
+    for &e in &candidate_edges {
+        if let Some(c) = dissolve_edge_cost(&out, e, opts) {
+            heap.push(std::cmp::Reverse(Cand { cost: c, edge: e }));
+        }
+    }
+    while let Some(std::cmp::Reverse(cand)) = heap.pop() {
+        let Some(cur) = dissolve_edge_cost(&out, cand.edge, opts) else {
+            continue;
+        };
+        if (cur - cand.cost).abs() > 1e-15 {
+            heap.push(std::cmp::Reverse(Cand {
+                cost: cur,
+                edge: cand.edge,
+            }));
+            continue;
+        }
+        if cur >= threshold {
+            continue;
+        }
+        let map = edge_face_map(&out);
+        let Some(faces) = map.get(&cand.edge) else {
+            continue;
+        };
+        if faces.len() != 2 {
+            continue;
+        }
+        let (f1, f2) = (faces[0], faces[1]);
+        // Union-boundary loop: also handles faces that came to share a whole
+        // path of edges through earlier merges (single-edge splice would
+        // duplicate vertices there).
+        let Some(merged) = dissolve_union_loop(&out, f1, f2).or_else(|| {
+            merge_face_pair(
+                &out.faces[f1].verts.clone(),
+                &out.faces[f2].verts.clone(),
+                cand.edge,
+            )
+        }) else {
+            continue;
+        };
+        if merged.len() < 3 {
+            continue;
+        }
+        let mut distinct = true;
+        for i in 0..merged.len() {
+            for j in (i + 1)..merged.len() {
+                if merged[i] == merged[j] {
+                    distinct = false;
+                }
+            }
+        }
+        if !distinct {
+            continue;
+        }
+        let mut uv_map = op_uv_map(&out.faces[f1].clone());
+        uv_map.extend(op_uv_map(&out.faces[f2].clone()));
+        let merged_face = op_make_face(
+            &out.faces[f1].clone(),
+            merged.into_iter().collect(),
+            op_id,
+            &uv_map,
+        );
+        let (hi, lo) = if f1 > f2 { (f1, f2) } else { (f2, f1) };
+        out.faces.remove(hi);
+        out.faces[lo] = merged_face;
+    }
+
+    // Vert phase: degree-2 vertices (edge pairs) by bm_vert_edge_face_angle.
+    let mut vert_candidates: Vec<usize> = Vec::new();
+    for &(a, b) in &candidate_edges {
+        for v in [a, b] {
+            if v < out.verts.len() && !vert_candidates.contains(&v) {
+                vert_candidates.push(v);
+            }
+        }
+    }
+    #[derive(PartialEq)]
+    struct VCand {
+        cost: f64,
+        vert: usize,
+    }
+    impl Eq for VCand {}
+    impl PartialOrd for VCand {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for VCand {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            self.cost.total_cmp(&other.cost).then_with(|| self.vert.cmp(&other.vert))
+        }
+    }
+    let mut vheap: BinaryHeap<std::cmp::Reverse<VCand>> = BinaryHeap::new();
+    for &v in &vert_candidates {
+        vheap.push(std::cmp::Reverse(VCand {
+            cost: dissolve_vert_cost(&out, v, opts),
+            vert: v,
+        }));
+    }
+    let mut dead = vec![false; out.verts.len()];
+    while let Some(std::cmp::Reverse(cand)) = vheap.pop() {
+        let v = cand.vert;
+        if v >= out.verts.len() || dead[v] {
+            continue;
+        }
+        let cur = dissolve_vert_cost(&out, v, opts);
+        if (cur - cand.cost).abs() > 1e-15 {
+            vheap.push(std::cmp::Reverse(VCand { cost: cur, vert: v }));
+            continue;
+        }
+        if cur >= limit_rad {
+            continue;
+        }
+        let nbrs = dissolve_vert_neighbors(&out, v);
+        if nbrs.len() != 2 {
+            continue;
+        }
+        let mut valid = true;
+        for face in &out.faces {
+            let count = face.verts.iter().filter(|&&x| x == v).count();
+            if count > 1 || (count == 1 && face.verts.len() < 4) {
+                valid = false;
+                break;
+            }
+        }
+        if !valid {
+            continue;
+        }
+        for face in &mut out.faces {
+            if let Some(pos) = face.verts.iter().position(|&x| x == v) {
+                face.verts.remove(pos);
+                if face.uvs.len() == face.verts.len() + 1 {
+                    face.uvs.remove(pos);
+                }
+                if face.colors.len() == face.verts.len() + 1 {
+                    face.colors.remove(pos);
+                }
+                face.op_id = op_id;
+            }
+        }
+        dead[v] = true;
+        for &nb in &nbrs {
+            if vert_candidates.contains(&nb) && !dead[nb] {
+                vheap.push(std::cmp::Reverse(VCand {
+                    cost: dissolve_vert_cost(&out, nb, opts),
+                    vert: nb,
+                }));
+            }
+        }
+    }
+    if dead.iter().any(|&d| d) {
+        let mut remap = vec![usize::MAX; out.verts.len()];
+        let mut verts = Vec::new();
+        for (i, &p) in out.verts.iter().enumerate() {
+            if !dead[i] {
+                remap[i] = verts.len();
+                verts.push(p);
+            }
+        }
+        out.verts = verts;
+        for face in &mut out.faces {
+            for vi in &mut face.verts {
+                *vi = remap[*vi];
+            }
+        }
     }
     Ok(out)
 }
@@ -995,6 +1463,125 @@ mod bmesh_ops_tests {
         let joined = join_triangles(&manual, &EdgeSelector::All, 9).unwrap();
         assert!(joined.faces.len() < manual.faces.len(), "joined {} vs {}", joined.faces.len(), manual.faces.len());
         assert!(joined.faces.iter().any(|f| f.verts.len() == 4), "a quad is re-formed");
+    }
+
+    #[test]
+    fn dissolve_limited_matches_blender_angle_criterion() {
+        use crate::core::selector::EdgeSelector;
+        let grid = |pts: &[(f64, f64, f64)], faces: &[[usize; 4]]| {
+            let mut mesh = crate::mesh::PolyMesh::new();
+            for &(x, y, z) in pts {
+                mesh.add_vert(Vec3::new(x, y, z));
+            }
+            for f in faces {
+                mesh.faces
+                    .push(Face::new(smallvec![f[0], f[1], f[2], f[3]], 1, 1));
+            }
+            mesh
+        };
+        // Coplanar 3x3 grid (4 quads): internal edges merge, then collinear
+        // boundary edge-midpoints dissolve, leaving one quad of area 4.
+        let flat = grid(
+            &[
+                (-1.0, -1.0, 0.0),
+                (0.0, -1.0, 0.0),
+                (1.0, -1.0, 0.0),
+                (-1.0, 0.0, 0.0),
+                (0.0, 0.0, 0.0),
+                (1.0, 0.0, 0.0),
+                (-1.0, 1.0, 0.0),
+                (0.0, 1.0, 0.0),
+                (1.0, 1.0, 0.0),
+            ],
+            &[[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]],
+        );
+        let merged = dissolve_limited(&flat, &EdgeSelector::All, DissolveLimitedOptions::default(), 9).unwrap();
+        assert_eq!(merged.faces.len(), 1, "coplanar grid dissolves to one face");
+        assert_eq!(merged.faces[0].verts.len(), 4, "collinear boundary verts dissolved: {:?}", merged.faces[0].verts);
+        let area = (0..4)
+            .map(|i| {
+                let a = merged.verts[merged.faces[0].verts[i]];
+                let b = merged.verts[merged.faces[0].verts[(i + 1) % 4]];
+                a.x * b.y - b.x * a.y
+            })
+            .sum::<f64>()
+            * 0.5;
+        assert!((area.abs() - 4.0).abs() < 1e-12, "area {area}");
+
+        // Cube: 90-degree face angles are never dissolved at limit 45.
+        let cube = make_box(2.0, 2.0, 2.0, 1);
+        let kept = dissolve_limited(
+            &cube,
+            &EdgeSelector::All,
+            DissolveLimitedOptions { angle_limit_deg: 45.0, ..Default::default() },
+            9,
+        )
+        .unwrap();
+        assert_eq!(kept.faces.len(), cube.faces.len());
+
+        // Folded pair at 30 degrees: limit 5 keeps, limit 45 dissolves.
+        let c30 = 30f64.to_radians().cos();
+        let s30 = 30f64.to_radians().sin();
+        let folded = grid(
+            &[
+                (0.0, 0.0, 0.0),
+                (1.0, 0.0, 0.0),
+                (1.0, 1.0, 0.0),
+                (0.0, 1.0, 0.0),
+                (1.0, -c30, s30),
+                (0.0, -c30, s30),
+            ],
+            &[[0, 1, 2, 3], [1, 0, 5, 4]],
+        );
+        let keep = dissolve_limited(&folded, &EdgeSelector::All, DissolveLimitedOptions::default(), 9).unwrap();
+        assert_eq!(keep.faces.len(), 2, "30deg > 5deg limit");
+        let gone = dissolve_limited(
+            &folded,
+            &EdgeSelector::All,
+            DissolveLimitedOptions { angle_limit_deg: 45.0, ..Default::default() },
+            9,
+        )
+        .unwrap();
+        assert_eq!(gone.faces.len(), 1, "30deg < 45deg limit");
+
+        // Material delimiter blocks the shared edge at any limit when enabled.
+        let mut two_mat = grid(
+            &[
+                (0.0, 0.0, 0.0),
+                (1.0, 0.0, 0.0),
+                (2.0, 0.0, 0.0),
+                (0.0, 1.0, 0.0),
+                (1.0, 1.0, 0.0),
+                (2.0, 1.0, 0.0),
+            ],
+            &[[0, 1, 4, 3], [1, 2, 5, 4]],
+        );
+        two_mat.faces[1].mat_id = 2;
+        let blocked = dissolve_limited(
+            &two_mat,
+            &EdgeSelector::All,
+            DissolveLimitedOptions { angle_limit_deg: 45.0, delimit_material: true, delimit_uv: false },
+            9,
+        )
+        .unwrap();
+        assert_eq!(blocked.faces.len(), 2, "material delimiter");
+        let open = dissolve_limited(
+            &two_mat,
+            &EdgeSelector::All,
+            DissolveLimitedOptions { angle_limit_deg: 45.0, delimit_material: false, delimit_uv: false },
+            9,
+        )
+        .unwrap();
+        assert_eq!(open.faces.len(), 1, "delimiter disabled dissolves");
+
+        // Non-finite limit is a CHECK error.
+        assert!(dissolve_limited(
+            &flat,
+            &EdgeSelector::All,
+            DissolveLimitedOptions { angle_limit_deg: f64::NAN, ..Default::default() },
+            9,
+        )
+        .is_err());
     }
 
     #[test]
