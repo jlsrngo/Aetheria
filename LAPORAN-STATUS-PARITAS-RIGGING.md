@@ -22,7 +22,8 @@ K-RIG1–K-RIG24). Indeks semua domain: `LAPORAN-STATUS-PARITAS.md`.
 | K-RIG11 BBW | `compute_bbw_weights` mengikuti Jacobson et al. 2011 (Blender tidak punya solver BBW di pin — enum stub): energi bilaplacian `½wᵀLᵀLw` dari Laplacian cotangent simetris, handle = vertex terdekat per bone dalam radius `0.25·panjang`, active-set QP padat dengan handle constraints 1/0 + box bounds [0,1] + release berbasis gradien, normalisasi partisi kesatuan + top-4; fallback bone-heat >1500 vert; `bind_forma_mesh_bbw`. Envelope weighting sudah selesai di K-RIG9 | `492e3a0` |
 | K-RIG12 secondary deformers | MeshDeform MVC: `cage_mean_value_weights` (formula edge Floater 3D, linear-precision teruji di box cage) + `bounding_box_cage`/`bind_mesh_deform`/`evaluate_mesh_deform` (bentuk translation-invariant); SurfaceDeform: binding barycentric segitiga terdekat (Ericson closest-point) + evaluasi delta-preserving; dynamic weight modifiers (sudah selesai di commit ini): `weight_vg_edit` (remap Linear/Smooth), `weight_vg_mix` (Add/Subtract/Multiply/Average dengan dense combine anti slot-nol), `weight_vg_proximity` (falloff envelope ke segmen tulang), `bone_weight_mask` untuk masking deform-stack. CorrectiveSmooth/LaplacianDeform/Lattice/Mask-sphere sudah ada di geometry modifiers (K12/K13) dan tidak diduplikasi | `1bf54b7` |
 | K-RIG13 brushes/transfer/hygiene | `weight_paint_stroke` (Mix/Add/Subtract/Blur/Average/Smear/GradientLinear × falloff Sphere/Linear/Smooth/Constant, path polyline, backface culling via normal·view, selection mask) dengan renormalisasi top-4 substrat; hygiene: normalize/clean/limit-total/quantize/levels/prune; `compute_mirror_pairs` (nearest mirrored) + `mirror_weights`; `transfer_weights` NearestVertex/NearestFaceInterpolated/Projected(ray ±normal)/Topology dengan align nama bone | `23365d8` |
-| K-RIG15 shape keys penuh | `ShapeKeyTarget`: slider_min/max (default 0/1, clamp di set_weight, unlock −1..2 via field), mute, locked (menolak set_weight), relative_from (delta efektif = delta − delta referensi), vertex_group mask via `apply_in_place_masked`, folder UI; bank: pin override, absolut timeline `evaluate_timeline` (Linear/Cardinal/BSpline/CatmullRom uniform) + `retime`, `duplicate_key`, `join_as_shapes` (∑w·δ muted-skip), `apply_to_basis` (bake + flatten), `blend_from_shape`, `mirror_shape_key` (pairs + offset mirror), `shape_key_vertex_normals`, `gltf_morph_targets/weights` (dense delta basis-relative ter-resolve) | push ini |
+| K-RIG15 shape keys penuh | `ShapeKeyTarget`: slider_min/max (default 0/1, clamp di set_weight, unlock −1..2 via field), mute, locked (menolak set_weight), relative_from (delta efektif = delta − delta referensi), vertex_group mask via `apply_in_place_masked`, folder UI; bank: pin override, absolut timeline `evaluate_timeline` (Linear/Cardinal/BSpline/CatmullRom uniform) + `retime`, `duplicate_key`, `join_as_shapes` (∑w·δ muted-skip), `apply_to_basis` (bake + flatten), `blend_from_shape`, `mirror_shape_key` (pairs + offset mirror), `shape_key_vertex_normals`, `gltf_morph_targets/weights` (dense delta basis-relative ter-resolve) | `b158a3a` |
+| K-RIG16 drivers + RBF/PSD | `drivers/driver_system.rs`: variabel TransformChannel (Pose/World × Rot/Pos/Scale), Distance, RotDiff, LocDiff, SingleProp, CustomProp (typed); kombinasi Single/Sum/Average/Min/Max + scale/offset; target ShapeKey/BoneChannel/CustomProp (typed write-back); `evaluate_driver_system` dari satu snapshot pose; RBF Gaussian + PSD descriptor sudut joint (`pose_descriptor`) dengan normalisasi partisi; wiring `RigSystem.drivers/rbf_systems` + `evaluate()` preview (bone targets) & `evaluate_drivers_in_place()` | push ini |
 | K-RIG14 twist wiring | Counterpart `RigSystem` untuk `bind::bake_twist_bones`: `bake_twist_bones_for_mesh` (insert chain twist bones limb→t1→…→tK, children reparent ke twist terakhir, redistribusi bobot per-bin proyeksi segmen) + `distribute_twist_pose` (dekomposisi swing-twist `swing=arc(a,q·a)`, limb mempertahankan swing, twist dibagikan inkremental `1/K` per twist bone) + wrapper `RigSystem::bake_twist_bones/distribute_twist_pose`; jalur RigGraph lama tidak diubah | push ini |
 ## Keputusan pengerjaan (pemilik, 2026-12-11)
 
@@ -43,15 +44,14 @@ K-RIG1–K-RIG24). Indeks semua domain: `LAPORAN-STATUS-PARITAS.md`.
 Mengikuti tabel kernel di dokumen induk, terverifikasi satu per satu
 (K-RIG1, K-RIG2, K-RIG3, K-RIG4 sudah lengkap di atas):
 
-1. K-RIG16 driver system (Distance/RotDiff/Prop, combination shapes, RBF/PSD).
-2. K-RIG17 facial rig standar (ARKit 52 names lengkap + super_face).
-3. K-RIG18 Rigify 3-tier generator engine — *generator minimal* per keputusan pemilik.
-4. K-RIG19 katalog metarig/feature sets — *generator minimal* per keputusan pemilik.
-5. K-RIG20 bone widgets (WGT-*) + warna koleksi.
-6. K-RIG21 pose library & breakdown tools.
-7. K-RIG22 retargeting proporsi + foot-locking + motion paths.
-8. K-RIG23 interaksi pose viewport — UI hanya untuk viewport per keputusan pemilik (kernel picking/display math + permukaan viewport seperlunya).
-9. K-RIG24 GBNF `rig_studio` ekspansi + serialisasi glTF/VRM lengkap (targets).
+1. K-RIG17 facial rig standar (ARKit 52 names lengkap + super_face).
+2. K-RIG18 Rigify 3-tier generator engine — *generator minimal* per keputusan pemilik.
+3. K-RIG19 katalog metarig/feature sets — *generator minimal* per keputusan pemilik.
+4. K-RIG20 bone widgets (WGT-*) + warna koleksi.
+5. K-RIG21 pose library & breakdown tools.
+6. K-RIG22 retargeting proporsi + foot-locking + motion paths.
+7. K-RIG23 interaksi pose viewport — UI hanya untuk viewport per keputusan pemilik (kernel picking/display math + permukaan viewport seperlunya).
+8. K-RIG24 GBNF `rig_studio` ekspansi + serialisasi glTF/VRM lengkap (targets).
 
 ## Deviasi yang disengaja & terdokumentasi di kode
 
@@ -89,6 +89,11 @@ K-RIG15: interpolasi timeline memakai knot seragam antar-segmen (bukan
 evaluasi basis waktu kontinu Blender per-frame); urutan target glTF
 alfabetis (BTreeMap bank — urutan kreasi Blender tidak dipertahankan
 substrat lama); pin diartikan override nilai evaluasi.
+K-RIG16: nilai variabel dibaca dari satu snapshot pose per evaluasi sistem
+(prop custom dibaca segar per driver); target shape-key yang hilang
+di-skip diam-diam (driver rusak Blender juga diabaikan); RBF descriptor
+memakai nama bone terurut alfabetis di RigSystem (pusat harus authored
+dengan urutan yang sama).
 K-RIG4: konversi space disederhanakan pada level channel pose Aetheria
 (World/Pose/LocalWithParent/Local/Custom sebagai matriks space sumber lalu
 konversi parent biasa — bukan evaluasi matriks penuh Blender per-space);

@@ -34,6 +34,10 @@ pub use colliders::{
     BodySphereCollider,
 };
 pub use constraints::{evaluate_rig_constraints, DriverChannel, RigConstraint};
+pub use drivers::driver_system::{
+    evaluate_driver_system, evaluate_rbf_system, pose_descriptor, DriverCombination,
+    DriverInstance, DriverSpace, DriverTarget, DriverVariable, DrvChannel, RbfCenter, RbfSystem,
+};
 pub use d2::{
     Aabb2, Clip2D, ClothGarment2D, ClothPin2D, ClothTrack2D, DeformMode2D, DrawOrderEvent2D,
     EqualityConstraint2D, IkConstraint2D, IkSolver2DKind, Joint2D, JointKind2D, JointTrack2D,

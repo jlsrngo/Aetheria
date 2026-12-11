@@ -20,6 +20,12 @@ pub struct RigSystem {
     pub bindings: BTreeMap<String, SkinBinding>,
     #[serde(default)]
     pub shape_keys: BTreeMap<String, crate::shapekeys::ShapeKeyBank>,
+    /// Full driver system instances (kernel parity K-RIG16).
+    #[serde(default)]
+    pub drivers: Vec<crate::core::drivers::driver_system::DriverInstance>,
+    /// RBF/PSD corrective systems (kernel parity K-RIG16).
+    #[serde(default)]
+    pub rbf_systems: Vec<crate::core::drivers::driver_system::RbfSystem>,
 }
 
 impl RigSystem {
@@ -59,7 +65,54 @@ impl RigSystem {
         let mut eval_skel = self.skeleton.clone();
         let _ = eval_skel.topo_order()?;
         evaluate_rig_constraints(&mut eval_skel, &self.controls, &self.constraints)?;
+        // Driver system (bone-channel targets affect the returned poses;
+        // shape-key targets are evaluated on a bank clone for the preview).
+        if !self.drivers.is_empty() || !self.rbf_systems.is_empty() {
+            let mut banks_clone = self.shape_keys.clone();
+            crate::core::drivers::driver_system::evaluate_driver_system(
+                &mut eval_skel,
+                &self.controls,
+                &self.drivers,
+                &mut banks_clone,
+            )?;
+            Self::evaluate_rbf_into(&eval_skel, &self.rbf_systems, &mut banks_clone)?;
+        }
         eval_skel.evaluate_world_poses()
+    }
+
+    fn evaluate_rbf_into(
+        skel: &RigSkeleton,
+        systems: &[crate::core::drivers::driver_system::RbfSystem],
+        banks: &mut BTreeMap<String, crate::shapekeys::ShapeKeyBank>,
+    ) -> Result<(), String> {
+        if systems.is_empty() {
+            return Ok(());
+        }
+        let mut bone_names: Vec<String> = skel.bones.keys().cloned().collect();
+        bone_names.sort();
+        let desc = crate::core::drivers::driver_system::pose_descriptor(skel, &bone_names)?;
+        for system in systems {
+            for bank in banks.values_mut() {
+                crate::core::drivers::driver_system::evaluate_rbf_system(system, &desc, bank)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Evaluates the full driver system in place: bone-channel and
+    /// custom-prop targets mutate the skeleton; shape-key targets write
+    /// into `shape_keys` banks; RBF/PSD correctives blend afterwards.
+    /// Returns the number of applied drivers.
+    pub fn evaluate_drivers_in_place(&mut self) -> Result<usize, String> {
+        let applied = crate::core::drivers::driver_system::evaluate_driver_system(
+            &mut self.skeleton,
+            &self.controls.clone(),
+            &self.drivers.clone(),
+            &mut self.shape_keys,
+        )?;
+        let skel_snapshot = self.skeleton.clone();
+        Self::evaluate_rbf_into(&skel_snapshot, &self.rbf_systems.clone(), &mut self.shape_keys)?;
+        Ok(applied)
     }
 
     /// Runs `lint` track hygiene & skin weight validation over this rig system.
