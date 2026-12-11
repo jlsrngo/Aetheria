@@ -15,29 +15,28 @@ K-RIG1–K-RIG24). Indeks semua domain: `LAPORAN-STATUS-PARITAS.md`.
 Mengikuti tabel kernel di dokumen induk, terverifikasi satu per satu
 (K-RIG1 sudah lengkap di atas):
 
-1. K-RIG2 Bendy Bones spline bersegmen (Auto/Absolute/Relative/Tangent handles, ease, scale in/out).
-2. K-RIG3 naming conventions, symmetrize penuh, apply-pose-as-rest.
-3. K-RIG4 constraint stack lengkap (30 tipe) + konversi 5 space.
-4. K-RIG5 standard IK pole target/stretch/stiffness + wiring ke `RigSystem`.
-5. K-RIG6 wiring iTaSC/SDLS sebagai mode solver `RigConstraint` (kernel solver SDLS sudah ada).
-6. K-RIG7 Spline IK.
-7. K-RIG8 FK/IK snapping dengan pole recovery + SwitchParent/visual keying.
-8. K-RIG9 deform mixer: Bone Envelopes, DQS scale/shear correction, multi-modifier blending.
-9. K-RIG10 Bone Heat penuh (Laplacian (L−H)w=Hp + BVH ray visibility).
-10. K-RIG11 BBW + Envelope Weighting.
-11. K-RIG12 secondary deformers/dynamic weight/mask modifiers.
-12. K-RIG13 weight paint brushes + selection masking + transfer weights.
-13. K-RIG14 twist bone extraction di `RigSystem`/Rig-Pipe.
-14. K-RIG15 shape keys penuh (relative chaining, vgroup mask, pin, folders, glTF targets).
-15. K-RIG16 driver system (Distance/RotDiff/Prop, combination shapes, RBF/PSD).
-16. K-RIG17 facial rig standar (ARKit 52 names lengkap + super_face).
-17. K-RIG18 Rigify 3-tier generator engine — *generator minimal* per keputusan pemilik.
-18. K-RIG19 katalog metarig/feature sets — *generator minimal* per keputusan pemilik.
-19. K-RIG20 bone widgets (WGT-*) + warna koleksi.
-20. K-RIG21 pose library & breakdown tools.
-21. K-RIG22 retargeting proporsi + foot-locking + motion paths.
-22. K-RIG23 interaksi pose viewport — UI hanya untuk viewport per keputusan pemilik (kernel picking/display math + permukaan viewport seperlunya).
-23. K-RIG24 GBNF `rig_studio` ekspansi + serialisasi glTF/VRM lengkap (targets).
+1. K-RIG3 naming conventions, symmetrize penuh, apply-pose-as-rest.
+2. K-RIG4 constraint stack lengkap (30 tipe) + konversi 5 space.
+3. K-RIG5 standard IK pole target/stretch/stiffness + wiring ke `RigSystem`.
+4. K-RIG6 wiring iTaSC/SDLS sebagai mode solver `RigConstraint` (kernel solver SDLS sudah ada).
+5. K-RIG7 Spline IK.
+6. K-RIG8 FK/IK snapping dengan pole recovery + SwitchParent/visual keying.
+7. K-RIG9 deform mixer: Bone Envelopes, DQS scale/shear correction, multi-modifier blending.
+8. K-RIG10 Bone Heat penuh (Laplacian (L−H)w=Hp + BVH ray visibility).
+9. K-RIG11 BBW + Envelope Weighting.
+10. K-RIG12 secondary deformers/dynamic weight/mask modifiers.
+11. K-RIG13 weight paint brushes + selection masking + transfer weights.
+12. K-RIG14 twist bone extraction di `RigSystem`/Rig-Pipe.
+13. K-RIG15 shape keys penuh (relative chaining, vgroup mask, pin, folders, glTF targets).
+14. K-RIG16 driver system (Distance/RotDiff/Prop, combination shapes, RBF/PSD).
+15. K-RIG17 facial rig standar (ARKit 52 names lengkap + super_face).
+16. K-RIG18 Rigify 3-tier generator engine — *generator minimal* per keputusan pemilik.
+17. K-RIG19 katalog metarig/feature sets — *generator minimal* per keputusan pemilik.
+18. K-RIG20 bone widgets (WGT-*) + warna koleksi.
+19. K-RIG21 pose library & breakdown tools.
+20. K-RIG22 retargeting proporsi + foot-locking + motion paths.
+21. K-RIG23 interaksi pose viewport — UI hanya untuk viewport per keputusan pemilik (kernel picking/display math + permukaan viewport seperlunya).
+22. K-RIG24 GBNF `rig_studio` ekspansi + serialisasi glTF/VRM lengkap (targets).
 
 ## Deviasi yang disengaja & terdokumentasi di kode
 
@@ -46,4 +45,9 @@ komposisi pose (konvensi rest-frame identitas Aetheria dipertahankan agar rig
 lama tidak berubah); mode inherit-scale diaproksimasi pada level polar
 Gram-Schmidt (bukan dekomposisi matriks penuh `armature.cc`;
 `NONE_LEGACY`=`NONE` komposisional); SDLS weighting adalah kernel solver
-(wiring iTaSC sebagai mode solver `RigConstraint` belum dikerjakan).
+(wiring iTaSC sebagai mode solver `RigConstraint` belum dikerjakan);
+K-RIG2: blend segmen memakai lerp/slerp (Blender memakai dual-quaternion),
+koreksi skala terpisah (`scalemats`) dihilangkan karena skala berjalan lewat
+invers matriks pose penuh secara konsisten, dan integrasi ke skin deformer
+per-vertex (segment indexing di jalur LBS/DQS) adalah pekerjaan K-RIG9 —
+K-RIG2 menyediakan evaluator segmen + `deform_point_bbone`.

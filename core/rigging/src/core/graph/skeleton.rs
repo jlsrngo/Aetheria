@@ -198,7 +198,7 @@ pub fn vec_roll_to_mat3(vec: Vec3, roll: f32) -> Mat3 {
     roll_mat * b
 }
 
-fn mat3_to_quat(m: Mat3) -> Quat {
+pub(crate) fn mat3_to_quat(m: Mat3) -> Quat {
     let (m00, m01, m02) = (m.x_axis.x, m.y_axis.x, m.z_axis.x);
     let (m10, m11, m12) = (m.x_axis.y, m.y_axis.y, m.z_axis.y);
     let (m20, m21, m22) = (m.x_axis.z, m.y_axis.z, m.z_axis.z);
@@ -387,6 +387,10 @@ pub struct RigBone {
     /// Custom shape widget name (geometry kernel K-RIG20 builds these).
     #[serde(default)]
     pub custom_shape: Option<String>,
+    /// Bendy Bone settings; `None` or `segments <= 1` means a straight bone
+    /// (kernel parity K-RIG2, see `super::bbone`).
+    #[serde(default)]
+    pub bbone: Option<super::bbone::BBoneSettings>,
 }
 
 fn default_z_axis() -> Vec3 {
@@ -427,6 +431,7 @@ impl RigBone {
             tail_radius: 0.0,
             envelope_dist: 0.0,
             custom_shape: None,
+            bbone: None,
         }
     }
 
@@ -741,6 +746,7 @@ impl RigSkeleton {
             nb.scale = b.scale;
             nb.deform = b.deform;
             nb.connected = b.connected;
+            nb.bbone = b.bbone.clone();
             nb.limits = b.limits.map(|lim| match axis.to_ascii_lowercase() {
                 'x' => JointLimits {
                     min_rad: Vec3::new(lim.min_rad.x, -lim.max_rad.y, -lim.max_rad.z),
