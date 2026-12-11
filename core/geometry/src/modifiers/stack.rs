@@ -68,6 +68,18 @@ impl ModifierStack {
             mut corner_custom_normals,
             mut multires_layers,
         } = base;
+        // Rest shape for CorrectiveSmooth entries without an explicit rest mesh
+        // (Blender ORCO rest source): the undeformed mesh entering the stack.
+        let stack_base_verts: Vec<Vec3> = if self.modifiers.iter().any(|entry| {
+            matches!(
+                &entry.kind,
+                ModifierKind::CorrectiveSmooth { rest: None, .. }
+            )
+        }) {
+            cur.verts.clone()
+        } else {
+            Vec::new()
+        };
         for (idx, entry) in self.modifiers.iter().enumerate() {
             if !entry.enabled {
                 continue;
@@ -165,10 +177,27 @@ impl ModifierStack {
                     use_z,
                 } => apply_cast(&cur, *factor, *radius, *use_x, *use_y, *use_z),
                 ModifierKind::Smooth { factor, iterations } => {
-                    apply_smooth(&cur, *factor, *iterations, None)
+                    apply_smooth(&cur, *factor, *iterations)
                 }
-                ModifierKind::CorrectiveSmooth { factor, iterations } => {
-                    apply_smooth(&cur, *factor, *iterations, Some(&cur))
+                ModifierKind::CorrectiveSmooth {
+                    factor,
+                    iterations,
+                    scale,
+                    length_weighted,
+                    rest,
+                } => {
+                    let rest_verts: &[Vec3] = match rest {
+                        Some(rest_mesh) => &rest_mesh.verts,
+                        None => &stack_base_verts,
+                    };
+                    apply_corrective_smooth(
+                        &cur,
+                        rest_verts,
+                        *factor,
+                        *iterations,
+                        *scale,
+                        *length_weighted,
+                    )?
                 }
                 ModifierKind::Triangulate => apply_triangulate(&cur),
                 ModifierKind::Wave {

@@ -211,6 +211,9 @@ fn extended_modifiers_screw_cast_smooth_triangulate_wave_hook_displace_edgesplit
         ModifierKind::CorrectiveSmooth {
             factor: 0.25,
             iterations: 3,
+            scale: 1.0,
+            length_weighted: false,
+            rest: None,
         },
     );
     let corrected = corr_stack.evaluate(&spiked, 10).unwrap();
@@ -863,5 +866,203 @@ fn multires_layers_surface_and_normal_edit_work() {
     for (a, b) in halfway.verts.iter().zip(base.verts.iter()) {
         let m = a.x.abs().max(a.y.abs()).max(a.z.abs());
         assert!((m - 1.5).abs() < 1e-6, "halfway vertex {a:?} (base {b:?})");
+    }
+}
+
+fn corrective_grid() -> crate::core::PolyMesh {
+    // 3x3 grid in the XY plane; vertex index = row * 3 + col, coords in {-1, 0, 1}.
+    let mut mesh = crate::core::PolyMesh::new();
+    for row in 0..3 {
+        for col in 0..3 {
+            mesh.add_vert(Vec3::new(col as f64 - 1.0, row as f64 - 1.0, 0.0));
+        }
+    }
+    for row in 0..2 {
+        for col in 0..2 {
+            let a = row * 3 + col;
+            let b = a + 1;
+            let c = a + 3;
+            let d = a + 4;
+            mesh.faces
+                .push(crate::core::Face::new(smallvec::smallvec![a, b, d, c], 1, 1));
+        }
+    }
+    mesh
+}
+
+#[test]
+fn corrective_smooth_is_identity_when_rest_equals_input() {
+    // Blender delta-mush: with the rest shape equal to the deformed input and
+    // scale = 1, the cached delta exactly cancels the smoothing (both smooth
+    // types). The old approximated blend smoothed the spike instead.
+    let mut mesh = corrective_grid();
+    mesh.verts[4].z += 1.0;
+    mesh.verts[0].z += 0.3;
+    for length_weighted in [false, true] {
+        let mut stack = ModifierStack::new();
+        stack.push(
+            "corr",
+            ModifierKind::CorrectiveSmooth {
+                factor: 0.8,
+                iterations: 2,
+                scale: 1.0,
+                length_weighted,
+                rest: None,
+            },
+        );
+        let out = stack.evaluate(&mesh, 10).unwrap();
+        for (o, i) in out.verts.iter().zip(&mesh.verts) {
+            assert!(
+                (*o - *i).len() < 1e-9,
+                "rest==input must be identity (length_weighted={length_weighted}): {o:?} vs {i:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn corrective_smooth_scale_zero_matches_plain_smooth() {
+    let mut mesh = corrective_grid();
+    mesh.verts[4].z += 1.0;
+    let mut corr = ModifierStack::new();
+    corr.push(
+        "corr",
+        ModifierKind::CorrectiveSmooth {
+            factor: 0.6,
+            iterations: 2,
+            scale: 0.0,
+            length_weighted: false,
+            rest: None,
+        },
+    );
+    let corrected = corr.evaluate(&mesh, 10).unwrap();
+    let mut smooth = ModifierStack::new();
+    smooth.push(
+        "smooth",
+        ModifierKind::Smooth {
+            factor: 0.6,
+            iterations: 2,
+        },
+    );
+    let smoothed = smooth.evaluate(&mesh, 10).unwrap();
+    for (a, b) in corrected.verts.iter().zip(&smoothed.verts) {
+        assert!(
+            (*a - *b).len() < 1e-12,
+            "scale=0 corrective must equal plain smooth: {a:?} vs {b:?}"
+        );
+    }
+}
+
+#[test]
+fn corrective_smooth_preserves_rigid_bend_and_removes_spike() {
+    let rest = corrective_grid();
+    // Deformed = rest rotated 90 degrees about X ((x,y,z) -> (x,-z,y)).
+    let mut rigid = rest.clone();
+    for v in rigid.verts.iter_mut() {
+        let (x, y, z) = (v.x, v.y, v.z);
+        *v = Vec3::new(x, -z, y);
+    }
+    // Pure rigid deformation is preserved exactly: smoothing is equivariant
+    // and the delta restore through the rotated tangent frames reconstructs
+    // the deformed positions (plain Smooth pulls corners inward by ~0.7).
+    let mut rigid_stack = ModifierStack::new();
+    rigid_stack.push(
+        "corr",
+        ModifierKind::CorrectiveSmooth {
+            factor: 1.0,
+            iterations: 1,
+            scale: 1.0,
+            length_weighted: false,
+            rest: Some(Box::new(rest.clone())),
+        },
+    );
+    let rigid_out = rigid_stack.evaluate(&rigid, 10).unwrap();
+    for (o, d) in rigid_out.verts.iter().zip(&rigid.verts) {
+        assert!(
+            (*o - *d).len() < 1e-9,
+            "rigid deformation must be preserved exactly: {o:?} vs {d:?}"
+        );
+    }
+    // Add a spike at the center vertex along the deformed normal (+Y).
+    let mut deformed = rigid;
+    deformed.verts[4].y += 0.25;
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "corr",
+        ModifierKind::CorrectiveSmooth {
+            factor: 1.0,
+            iterations: 1,
+            scale: 1.0,
+            length_weighted: false,
+            rest: Some(Box::new(rest)),
+        },
+    );
+    let out = stack.evaluate(&deformed, 10).unwrap();
+    // Spike removed: the center delta is zero (regular grid), so the smoothed
+    // deformed center (in the rotated plane) is the final position.
+    assert!(
+        out.verts[4].y.abs() < 1e-9,
+        "spike removed, center y={}",
+        out.verts[4].y
+    );
+    assert!(out.verts[4].x.abs() < 1e-9 && out.verts[4].z.abs() < 1e-9);
+    // Corners are outside the spike neighborhood: the rigid placement is
+    // restored far better than by plain Smooth (which pulls them inward).
+    let mut smooth = ModifierStack::new();
+    smooth.push(
+        "s",
+        ModifierKind::Smooth {
+            factor: 1.0,
+            iterations: 1,
+        },
+    );
+    let smoothed = smooth.evaluate(&deformed, 10).unwrap();
+    for &ci in &[0usize, 2, 6, 8] {
+        let err_corr = (out.verts[ci] - deformed.verts[ci]).len();
+        let err_smooth = (smoothed.verts[ci] - deformed.verts[ci]).len();
+        assert!(
+            err_corr < 0.6 * err_smooth,
+            "corner {ci}: corrective err {err_corr} must be well below smooth err {err_smooth}"
+        );
+    }
+}
+
+#[test]
+fn corrective_smooth_rest_mismatch_and_nonfinite_are_check_errors() {
+    let mesh = corrective_grid();
+    let mut small_rest = corrective_grid();
+    small_rest.verts.pop();
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "corr",
+        ModifierKind::CorrectiveSmooth {
+            factor: 0.5,
+            iterations: 1,
+            scale: 1.0,
+            length_weighted: false,
+            rest: Some(Box::new(small_rest)),
+        },
+    );
+    match stack.evaluate(&mesh, 10) {
+        Ok(_) => panic!("rest count mismatch must error"),
+        Err(e) => assert!(
+            e.contains("CorrectiveSmooth") && e.contains("mismatch"),
+            "unexpected error: {e}"
+        ),
+    }
+    let mut nan_stack = ModifierStack::new();
+    nan_stack.push(
+        "corr",
+        ModifierKind::CorrectiveSmooth {
+            factor: f64::NAN,
+            iterations: 1,
+            scale: 1.0,
+            length_weighted: false,
+            rest: None,
+        },
+    );
+    match nan_stack.evaluate(&mesh, 10) {
+        Ok(_) => panic!("non-finite factor must error"),
+        Err(e) => assert!(e.contains("finite"), "unexpected error: {e}"),
     }
 }

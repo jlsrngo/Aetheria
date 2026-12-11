@@ -4,6 +4,8 @@ use crate::core::repair::repair_topology;
 use crate::core::PolyMesh;
 use smallvec::smallvec;
 
+use std::collections::BTreeSet;
+
 use super::helpers::{axis_unit, laplacian_positions, local_vertex_normals, rotate_about_axis};
 
 pub(crate) fn apply_screw(
@@ -104,26 +106,233 @@ pub(crate) fn apply_cast(
     out
 }
 
-pub(crate) fn apply_smooth(
-    mesh: &PolyMesh,
-    factor: f64,
-    iterations: usize,
-    original: Option<&PolyMesh>,
-) -> PolyMesh {
+pub(crate) fn apply_smooth(mesh: &PolyMesh, factor: f64, iterations: usize) -> PolyMesh {
     let mut out = mesh.clone();
-    let smoothed = laplacian_positions(mesh, factor, iterations);
-    if let Some(orig) = original {
-        // Corrective: blend smoothed positions back toward the original shape.
-        let keep = factor.clamp(0.0, 1.0);
-        for (i, v) in out.verts.iter_mut().enumerate() {
-            if let Some(o) = orig.verts.get(i) {
-                *v = *o + (smoothed[i] - *o) * keep;
+    out.verts = laplacian_positions(mesh, factor, iterations);
+    out
+}
+
+/// Orthonormal tangent basis at one face corner (one `BMLoop`), following
+/// Blender `calc_tangent_loop` in `MOD_correctivesmooth.cc`: columns are
+/// `normalize(prev_dir + next_dir)`, `normalize(cross) x col0`, and
+/// `normalize(prev_dir x next_dir)`. `weight` is the corner angle; invalid
+/// (near-parallel or degenerate) corners get the identity basis, weight 0.
+#[derive(Clone, Copy)]
+struct TangentBasis {
+    cols: [Vec3; 3],
+    weight: f64,
+}
+
+fn tangent_basis(prev_dir: Vec3, next_dir: Vec3) -> TangentBasis {
+    let invalid = TangentBasis {
+        cols: [Vec3::X, Vec3::Y, Vec3::Z],
+        weight: 0.0,
+    };
+    let prev_len = prev_dir.len();
+    let next_len = next_dir.len();
+    if prev_len <= 1e-12 || next_len <= 1e-12 {
+        return invalid;
+    }
+    let prev = prev_dir * (1.0 / prev_len);
+    let next = next_dir * (1.0 / next_len);
+    // Blender rejects directions equal within `FLT_EPSILON * 10` per component.
+    let eps = f32::EPSILON as f64 * 10.0;
+    if (prev.x - next.x).abs() < eps
+        && (prev.y - next.y).abs() < eps
+        && (prev.z - next.z).abs() < eps
+    {
+        return invalid;
+    }
+    let b2_raw = prev.cross(next);
+    let b2_len = b2_raw.len();
+    if b2_len <= 1e-12 {
+        // Straight-through corner (opposite dirs): Blender's basis degenerates
+        // here; contribute nothing instead.
+        return invalid;
+    }
+    let b2 = b2_raw * (1.0 / b2_len);
+    let b0_raw = prev + next;
+    let b0_len = b0_raw.len();
+    if b0_len <= 1e-12 {
+        return invalid;
+    }
+    let b0 = b0_raw * (1.0 / b0_len);
+    let b1_raw = b2.cross(b0);
+    let b1_len = b1_raw.len();
+    if b1_len <= 1e-12 {
+        return invalid;
+    }
+    let b1 = b1_raw * (1.0 / b1_len);
+    TangentBasis {
+        cols: [b0, b1, b2],
+        weight: prev.dot(next).clamp(-1.0, 1.0).acos(),
+    }
+}
+
+fn loop_tangent_bases(positions: &[Vec3], mesh: &PolyMesh) -> Vec<TangentBasis> {
+    let mut bases = Vec::with_capacity(mesh.faces.iter().map(|f| f.verts.len()).sum());
+    for face in &mesh.faces {
+        let m = face.verts.len();
+        for i in 0..m {
+            let curr = face.verts[i];
+            let prev = face.verts[(i + m - 1) % m];
+            let next = face.verts[(i + 1) % m];
+            bases.push(tangent_basis(
+                positions[prev] - positions[curr],
+                positions[next] - positions[curr],
+            ));
+        }
+    }
+    bases
+}
+
+fn corrective_edges(mesh: &PolyMesh, vert_count: usize) -> Vec<(usize, usize)> {
+    let mut edges = BTreeSet::new();
+    for face in &mesh.faces {
+        let m = face.verts.len();
+        for i in 0..m {
+            let a = face.verts[i];
+            let b = face.verts[(i + 1) % m];
+            if a != b && a < vert_count && b < vert_count {
+                edges.insert(if a < b { (a, b) } else { (b, a) });
+            }
+        }
+    }
+    edges.into_iter().collect()
+}
+
+/// Blender `smooth_iter` (`smooth_iter__simple` / `smooth_iter__length_weight`)
+/// applied to an arbitrary position array over `mesh` topology. Iterations are
+/// honored exactly (0 = no smoothing), unlike the plain Smooth modifier.
+fn smooth_positions(
+    positions: &[Vec3],
+    edges: &[(usize, usize)],
+    lambda: f64,
+    iterations: usize,
+    length_weighted: bool,
+) -> Vec<Vec3> {
+    let mut pos = positions.to_vec();
+    if pos.is_empty() || iterations == 0 {
+        return pos;
+    }
+    let lam = lambda.clamp(0.0, 1.0);
+    if lam == 0.0 {
+        return pos;
+    }
+    let mut neighbors: Vec<Vec<usize>> = vec![Vec::new(); pos.len()];
+    for &(a, b) in edges {
+        neighbors[a].push(b);
+        neighbors[b].push(a);
+    }
+    if length_weighted {
+        let eps = f32::EPSILON as f64 * 10.0;
+        for _ in 0..iterations {
+            let prev = pos.clone();
+            let mut delta = vec![Vec3::ZERO; pos.len()];
+            let mut len_sum = vec![0.0f64; pos.len()];
+            for &(a, b) in edges {
+                let d = prev[b] - prev[a];
+                let len = d.len();
+                let weighted = d * len;
+                delta[a] += weighted;
+                delta[b] = delta[b] - weighted;
+                len_sum[a] += len;
+                len_sum[b] += len;
+            }
+            for i in 0..pos.len() {
+                let div = len_sum[i] * neighbors[i].len() as f64;
+                if div > eps {
+                    pos[i] = prev[i] + delta[i] * (2.0 * lam / div);
+                }
             }
         }
     } else {
-        out.verts = smoothed;
+        for _ in 0..iterations {
+            let prev = pos.clone();
+            for i in 0..pos.len() {
+                if neighbors[i].is_empty() {
+                    continue;
+                }
+                let mut avg = Vec3::ZERO;
+                for &ni in &neighbors[i] {
+                    avg += prev[ni];
+                }
+                avg = avg * (1.0 / neighbors[i].len() as f64);
+                pos[i] = prev[i] + (avg - prev[i]) * lam;
+            }
+        }
     }
-    out
+    pos
+}
+
+/// Blender CorrectiveSmooth (delta-mush, kernel parity K13) on the Aetheria
+/// substrate: smooth the rest shape, store `rest - smoothed(rest)` per loop in
+/// rest tangent frames (delta cache), smooth the deformed mesh, then add the
+/// delta back through the deformed tangent frames, weighted by corner angle
+/// per loop and scaled by `scale`. Rigid deformations are preserved exactly;
+/// high-frequency artifacts are smoothed away. `rest` must align 1:1 with the
+/// deformed mesh vertices, otherwise this is a `[CHECK]` error.
+pub(crate) fn apply_corrective_smooth(
+    mesh: &PolyMesh,
+    rest: &[Vec3],
+    factor: f64,
+    iterations: usize,
+    scale: f64,
+    length_weighted: bool,
+) -> Result<PolyMesh, String> {
+    if !factor.is_finite() || !scale.is_finite() {
+        return Err("[CHECK] CorrectiveSmooth factor/scale must be finite".into());
+    }
+    if rest.len() != mesh.verts.len() {
+        return Err(format!(
+            "[CHECK] CorrectiveSmooth rest vertex count mismatch: {} rest vs {} deformed",
+            rest.len(),
+            mesh.verts.len()
+        ));
+    }
+    let mut out = mesh.clone();
+    if mesh.verts.is_empty() {
+        return Ok(out);
+    }
+    let lambda = factor.clamp(0.0, 1.0);
+    let edges = corrective_edges(mesh, mesh.verts.len());
+    let loop_verts: Vec<usize> = mesh
+        .faces
+        .iter()
+        .flat_map(|f| f.verts.iter().copied())
+        .collect();
+
+    let smooth_rest = smooth_positions(rest, &edges, lambda, iterations, length_weighted);
+    let rest_bases = loop_tangent_bases(&smooth_rest, mesh);
+    let mut delta_cache: Vec<Vec3> = Vec::with_capacity(loop_verts.len());
+    for (li, &v) in loop_verts.iter().enumerate() {
+        let delta = rest[v] - smooth_rest[v];
+        let b = rest_bases[li];
+        delta_cache.push(Vec3::new(
+            delta.dot(b.cols[0]),
+            delta.dot(b.cols[1]),
+            delta.dot(b.cols[2]),
+        ));
+    }
+
+    let smoothed = smooth_positions(&mesh.verts, &edges, lambda, iterations, length_weighted);
+    let def_bases = loop_tangent_bases(&smoothed, mesh);
+    let mut weight_sum = vec![0.0f64; mesh.verts.len()];
+    for (li, &v) in loop_verts.iter().enumerate() {
+        weight_sum[v] += def_bases[li].weight;
+    }
+    let mut verts = smoothed;
+    for (li, &v) in loop_verts.iter().enumerate() {
+        let b = def_bases[li];
+        if b.weight <= 0.0 || weight_sum[v] <= 0.0 {
+            continue;
+        }
+        let d = delta_cache[li];
+        let world = b.cols[0] * d.x + b.cols[1] * d.y + b.cols[2] * d.z;
+        verts[v] += world * (b.weight / weight_sum[v] * scale);
+    }
+    out.verts = verts;
+    Ok(out)
 }
 
 pub(crate) fn apply_wave(

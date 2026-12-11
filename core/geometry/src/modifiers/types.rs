@@ -119,12 +119,26 @@ pub enum ModifierKind {
         #[serde(default = "default_smooth_iters")]
         iterations: usize,
     },
-    /// Smoothing blended back toward the original shape (Blender CorrectiveSmooth, approximated).
+    /// Delta-mush smoothing (Blender CorrectiveSmooth, kernel parity K13):
+    /// the rest-shape delta (`rest - smoothed(rest)`) is captured in per-loop
+    /// tangent frames, then re-applied to the smoothed deformed mesh scaled
+    /// by `scale`. `factor` is Blender's smoothing lambda. With `rest: None`
+    /// the rest shape is the mesh entering the stack (Blender ORCO rest
+    /// source), so a lone CorrectiveSmooth at `scale = 1` is the identity and
+    /// `scale = 0` reduces to plain Smooth. A rest shape whose vertex count
+    /// differs from the deformed mesh is a `[CHECK]` error (Blender reports a
+    /// modifier error and leaves positions untouched).
     CorrectiveSmooth {
         #[serde(default = "default_half_f64")]
         factor: f64,
         #[serde(default = "default_smooth_iters")]
         iterations: usize,
+        #[serde(default = "default_one_f64")]
+        scale: f64,
+        #[serde(default)]
+        length_weighted: bool,
+        #[serde(default)]
+        rest: Option<Box<PolyMesh>>,
     },
     /// Fan-triangulate every polygon face (Blender Triangulate).
     Triangulate,
@@ -462,12 +476,18 @@ impl PartialEq for ModifierKind {
                 CorrectiveSmooth {
                     factor: a,
                     iterations: b,
+                    scale: c,
+                    length_weighted: d,
+                    rest: e,
                 },
                 CorrectiveSmooth {
-                    factor: c,
-                    iterations: d,
+                    factor: f,
+                    iterations: g,
+                    scale: h,
+                    length_weighted: i,
+                    rest: j,
                 },
-            ) => a == c && b == d,
+            ) => a == f && b == g && c == h && d == i && rest_shape_eq(e, j),
             (Triangulate, Triangulate) => true,
             (
                 Wave {
@@ -643,6 +663,13 @@ impl PartialEq for ModifierKind {
             ) => a == d && b == e && c == f,
             _ => false,
         }
+    }
+}
+fn rest_shape_eq(a: &Option<Box<PolyMesh>>, b: &Option<Box<PolyMesh>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => x.verts.len() == y.verts.len() && x.faces.len() == y.faces.len(),
+        _ => false,
     }
 }
 fn default_wire_thickness() -> f64 {
