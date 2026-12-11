@@ -1,0 +1,579 @@
+//! Rig hygiene, UV unwrap, material baking, and frame evaluation.
+use super::prelude::*;
+use super::*;
+
+impl UnifiedScene {
+    /// Runs `lint` rig track hygiene & skin weight validation on the active `RigSystem`.
+    pub fn lint_rig_hygiene(&self) -> Result<RigHygieneReport, String> {
+        let rig = self
+            .rig
+            .as_ref()
+            .ok_or_else(|| "[CHECK] lint_rig_hygiene: no RigSystem attached".to_string())?;
+        Ok(rig.lint_hygiene())
+    }
+
+    /// Evaluates per-part LBS skinning quality metrics via `rigging::bind::skin_quality`
+    /// (`fragility`, stretch/normal variance, ARAP membrane energy) across all bound parts.
+    pub fn evaluate_skin_quality(&self) -> Result<BTreeMap<String, SkinQualityReport>, String> {
+        let rig = self
+            .rig
+            .as_ref()
+            .ok_or_else(|| "[CHECK] evaluate_skin_quality: no RigSystem attached".to_string())?;
+        let cfg = SkinPoseConfig {
+            n_poses: 8,
+            max_angle: 0.45,
+            seed: 42,
+        };
+        let mut reports = BTreeMap::new();
+        for (part_id, binding) in &rig.bindings {
+            if binding.bone_names.len() < 2 {
+                continue;
+            }
+            if let Ok(poly) = self.session.get_poly_part(part_id) {
+                if let Ok(rep) =
+                    evaluate_forma_skin_quality(part_id, &poly, &rig.skeleton, binding, &cfg)
+                {
+                    reports.insert(part_id.clone(), rep);
+                }
+            }
+        }
+        Ok(reports)
+    }
+
+    /// Runs Hullyeah topological repair conditioning on primary structural entities (generalized by
+    /// `role`/`id` for arbitrary characters, creatures, vehicles, or props — or all entities when
+    /// `condition_all == true`) instead of hardcoding entity ID `"torso"`.
+    pub fn condition_primary_parts_with_hullyeah(
+        &mut self,
+        condition_all: bool,
+    ) -> Result<Vec<ConditioningProvenance>, String> {
+        let target_ids: Vec<String> = if condition_all {
+            self.build_order.clone()
+        } else {
+            let mut matched: Vec<String> = self
+                .build_order
+                .iter()
+                .filter(|id| {
+                    let id_low = id.to_ascii_lowercase();
+                    let role_low = self
+                        .entities
+                        .get(*id)
+                        .map(|e| e.role.to_ascii_lowercase())
+                        .unwrap_or_default();
+                    let is_primary = |s: &str| {
+                        s.contains("torso")
+                            || s.contains("chest")
+                            || s.contains("body")
+                            || s.contains("head")
+                            || s.contains("pelvis")
+                            || s.contains("chassis")
+                            || s.contains("hull")
+                    };
+                    is_primary(&id_low) || is_primary(&role_low)
+                })
+                .cloned()
+                .collect();
+            if matched.is_empty() {
+                // Fallback for arbitrary props/creatures: condition the largest-volume part
+                if let Some(largest) = self.build_order.iter().max_by(|a, b| {
+                    let vol = |id: &str| {
+                        self.entities
+                            .get(id)
+                            .map(|e| {
+                                let d = [
+                                    (e.bounds.1[0] - e.bounds.0[0]).abs(),
+                                    (e.bounds.1[1] - e.bounds.0[1]).abs(),
+                                    (e.bounds.1[2] - e.bounds.0[2]).abs(),
+                                ];
+                                d[0] * d[1] * d[2]
+                            })
+                            .unwrap_or(0.0)
+                    };
+                    vol(a).total_cmp(&vol(b))
+                }) {
+                    matched.push(largest.clone());
+                }
+            }
+            matched
+        };
+
+        let mut provs = Vec::with_capacity(target_ids.len());
+        for id in target_ids {
+            let prov = self.condition_part_with_hullyeah(
+                &id,
+                ConditioningOp::Repair {
+                    weld_eps: 1e-4,
+                    max_hole_edges: 16,
+                },
+            )?;
+            provs.push(prov);
+        }
+        Ok(provs)
+    }
+
+    /// Collects clones of all effective Forma `PolyMesh` parts (including non-destructive modifiers).
+    pub fn collect_poly_meshes(&self) -> Result<BTreeMap<String, PolyMesh>, String> {
+        let mut meshes = BTreeMap::new();
+        for id in &self.build_order {
+            let poly = self.effective_poly_part(id)?;
+            meshes.insert(id.clone(), (*poly).clone());
+        }
+        Ok(meshes)
+    }
+
+    /// Unwraps and packs missing face-corner UVs via Hullyeah (`conditioning::uv::unwrap_and_pack_uvs`
+    /// near-linear MaxRects/Skyline packer), falling back to `geometry::core::uv::unwrap_lscm` on tiny/degenerate meshes.
+    /// Consults [`SceneDepsgraph`] so clean entities are skipped incrementally.
+    /// Returns the number of parts unwrapped.
+    pub fn unwrap_missing_uvs(&mut self) -> Result<usize, String> {
+        let mut unwrapped = 0usize;
+        let ids = self.build_order.clone();
+        for id in ids {
+            let poly = self.session.get_poly_part(&id)?;
+            let geom_hash = mesh_deterministic_hash(&poly);
+            if !self.depsgraph.needs_uv_unwrap(&id, geom_hash) {
+                self.depsgraph.record_uv_hit();
+                continue;
+            }
+            if poly_has_uvs(&poly) {
+                self.depsgraph.mark_part_uv_clean(&id, geom_hash, false);
+                self.depsgraph.record_uv_hit();
+                continue;
+            }
+            let mut cloned = (*poly).clone();
+            if hullyeah_unwrap_and_pack_forma_mesh(&mut cloned, 45.0, 0.015).is_err() {
+                geometry::core::uv::unwrap_lscm(&mut cloned, 45.0, 0.015)
+                    .map_err(|e| format!("unified_scene uv unwrap failed on '{id}': {e}"))?;
+            }
+            let post_hash = mesh_deterministic_hash(&cloned);
+            self.session.set_poly_part(&id, cloned)?;
+            self.depsgraph.mark_part_uv_clean(&id, post_hash, true);
+            self.depsgraph.record_uv_miss();
+            self.datablocks.invalidate_entity_materials(&id);
+            self.datablocks.invalidate_frames();
+            unwrapped += 1;
+        }
+        Ok(unwrapped)
+    }
+
+    /// Evaluates a Rig-Lang script against all current Forma meshes in this scene.
+    pub fn set_rig_script(&mut self, rig_script: &str) -> Result<RigObservation, String> {
+        let meshes = self.collect_poly_meshes()?;
+        let mut rig = RigSystem::new();
+        let obs = eval_rig_script_with_meshes(&mut rig, rig_script, &meshes)?;
+        self.rig = Some(rig);
+        self.depsgraph.mark_rig_dirty();
+        self.depsgraph.mark_all_rig_clean();
+        self.datablocks.invalidate_frames();
+        Ok(obs)
+    }
+
+    /// Compiles and bakes a `UniversalMotionDoc` JSON timeline into `motion::SimulationWorld`.
+    pub fn set_motion_doc(
+        &mut self,
+        motion_json: &str,
+        bake_duration_s: f32,
+    ) -> Result<usize, String> {
+        let mut world = eval_motion_json(motion_json)?;
+        let dur = bake_duration_s.max(0.1);
+        let frames = world.bake(dur);
+        self.motion = Some(world);
+        self.motion_duration_s = dur;
+        self.depsgraph.mark_pose_dirty();
+        self.datablocks.invalidate_frames();
+        Ok(frames)
+    }
+
+    /// Evaluates a Material-Lang JSON document into `material::lang::MaterialSystem`
+    /// and invalidates ONLY Material Core baked datablocks (leaving Geometry, UV, Rig, and Pose clean).
+    pub fn set_material_doc(&mut self, material_json: &str) -> Result<(), String> {
+        let mut sys = MaterialSystem::new();
+        let registry = PresetRegistry::builtin();
+        eval_material_doc(&mut sys, &registry, material_json)?;
+        self.material_system = Some(sys);
+        self.baked_materials.clear();
+        self.datablocks.clear_materials();
+        self.depsgraph.mark_material_dirty();
+        Ok(())
+    }
+
+    /// Unwraps missing UVs incrementally and bakes Material Core textures ONLY for dirty/uncached
+    /// entities via [`SceneDepsgraph`] + [`DatablockStore`], applying active `self.face_look`
+    /// overrides from `StylePack::face_style` when present.
+    pub fn bake_materials(&mut self) -> Result<usize, String> {
+        if self.material_system.is_none() {
+            return Ok(0);
+        }
+        self.unwrap_missing_uvs()?;
+        let registry = PresetRegistry::builtin();
+        let mat_rev = self.depsgraph.revisions().mat_rev;
+        let style_hash = self.compute_style_bake_hash();
+        let ids = self.build_order.clone();
+
+        for id in &ids {
+            let Some(ent) = self.entities.get(id).cloned() else {
+                continue;
+            };
+            let poly = self.effective_poly_part(&ent.id)?;
+            let geom_hash = mesh_deterministic_hash(&poly);
+            let key = MaterialDatablockKey {
+                entity_id: ent.id.clone(),
+                geom_hash,
+                mat_rev,
+                style_hash,
+            };
+
+            if !self.depsgraph.needs_material_bake(&ent.id, geom_hash) {
+                if let Some(cached) = self.datablocks.get_material(&key) {
+                    self.depsgraph.record_material_hit();
+                    if !self.baked_materials.contains_key(&ent.id) {
+                        self.baked_materials
+                            .insert(ent.id.clone(), (cached.maps.clone(), cached.toon_override));
+                    }
+                    continue;
+                }
+            }
+
+            let Some(ref mat_sys) = self.material_system else {
+                break;
+            };
+            let face_look = self.face_look.as_ref();
+            let base_rgba = poly
+                .faces
+                .first()
+                .and_then(|f| poly.materials.get(f.mat_id as usize))
+                .map(|m| m.color)
+                .unwrap_or([0.8, 0.8, 0.8, 1.0]);
+            self.depsgraph.record_material_miss();
+            if let Some((maps, toon_override)) = bake_part_with_material_system_ext(
+                &ent.id,
+                ent.rig_group.as_deref(),
+                &poly,
+                base_rgba,
+                mat_sys,
+                &registry,
+                face_look,
+            )? {
+                self.datablocks.insert_material(
+                    key,
+                    Arc::new(BakedMaterialDatablock {
+                        maps: maps.clone(),
+                        toon_override,
+                    }),
+                );
+                self.baked_materials
+                    .insert(ent.id.clone(), (maps, toon_override));
+            } else {
+                self.baked_materials.remove(&ent.id);
+            }
+            self.depsgraph.mark_part_material_clean(&ent.id, geom_hash);
+        }
+
+        self.baked_materials
+            .retain(|k, _| self.entities.contains_key(k));
+        Ok(self.baked_materials.len())
+    }
+
+    /// Evaluates Motion at `time_s`, applies bone transforms to a transient copy of `RigSystem`,
+    /// runs single-pass `rig.evaluate()`, and builds DQS-deformed `MeshData` for every bound part,
+    /// returning a shared `Arc<EvaluatedSceneFrame>` cached in [`DatablockStore`].
+    pub fn evaluate_at_shared(&self, time_s: f32) -> Result<Arc<EvaluatedSceneFrame>, String> {
+        let clamped_t = time_s.max(0.0);
+        let frame_key = EvaluatedFrameKey {
+            pose_rev: self.depsgraph.revisions().pose_rev,
+            time_us: (clamped_t * 1_000_000.0).round() as i64,
+            state_hash: self.compute_frame_state_hash(),
+        };
+        if let Some(cached) = self.datablocks.get_frame(&frame_key) {
+            self.depsgraph.record_pose_hit();
+            return Ok(cached);
+        }
+        self.depsgraph.record_pose_miss();
+        let frame = self.evaluate_at_uncached(time_s)?;
+        let shared = Arc::new(frame);
+        self.datablocks.insert_frame(frame_key, Arc::clone(&shared));
+        Ok(shared)
+    }
+
+    /// Evaluates Motion at `time_s`, returning an owned [`EvaluatedSceneFrame`] backed by the
+    /// incremental [`DatablockStore`] cache.
+    pub fn evaluate_at(&self, time_s: f32) -> Result<EvaluatedSceneFrame, String> {
+        self.evaluate_at_shared(time_s).map(|arc| (*arc).clone())
+    }
+
+    pub(crate) fn evaluate_at_uncached(&self, time_s: f32) -> Result<EvaluatedSceneFrame, String> {
+        let mut motion_applied_bones = Vec::new();
+        let mut working_rig = self.rig.clone();
+
+        if let (Some(ref world), Some(ref mut rig)) = (&self.motion, &mut working_rig) {
+            if let Some(snap) = world.sample_interpolated(time_s.max(0.0)) {
+                let pose_map = SimulationWorld::snapshot_to_pose_map(&snap);
+                motion_applied_bones = rig.apply_bone_poses(&pose_map);
+            }
+        }
+
+        // Apply editable per-bone keyframe overrides (`MVC §2.7`) smoothly on top of SimulationWorld.
+        if let Some(ref mut rig) = working_rig {
+            let kf_overrides = self.sample_bone_keyframe_overrides(time_s.max(0.0));
+            for (bname, (pos_off, rot_q)) in kf_overrides {
+                if let Some(b) = rig.skeleton.bones.get_mut(&bname) {
+                    b.local_pos += pos_off;
+                    b.local_rot = (b.local_rot * rot_q).normalize();
+                    if !motion_applied_bones.iter().any(|x| x == &bname) {
+                        motion_applied_bones.push(bname);
+                    }
+                }
+            }
+        }
+
+        // Consume authoritative JoltPhysics outputs (ragdoll + ground/character controller)
+        // directly into the transient working rig so evaluated poses & rendered meshes reflect physics.
+        if let Some(ref mut rig) = working_rig {
+            let ragdoll_active =
+                if let (Some(ref ragdoll), Some(ref jw)) = (&self.jolt_ragdoll, &self.jolt_world) {
+                    let rag_poses = ragdoll.to_pose_map(jw);
+                    // Convert Y-up Jolt deltas -> Forma Z-up (`+X -> +X`, `+Y -> +Z`, `+Z -> -Y`)
+                    let c_y2z = glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+                    let c_inv = c_y2z.inverse();
+                    let root_delta_yup = rag_poses
+                        .get("pelvis")
+                        .or_else(|| rag_poses.get("root"))
+                        .map(|(dp, _)| *dp)
+                        .unwrap_or(Vec3::ZERO);
+                    let root_delta_zup =
+                        Vec3::new(root_delta_yup.x, -root_delta_yup.z, root_delta_yup.y);
+                    let root_name = if rig.skeleton.bones.contains_key("root") {
+                        Some("root".to_string())
+                    } else {
+                        rig.skeleton
+                            .bones
+                            .iter()
+                            .find(|(_, b)| b.parent.is_none())
+                            .map(|(k, _)| k.clone())
+                    };
+                    if let Some(rname) = root_name {
+                        if let Some(rb) = rig.skeleton.bones.get_mut(&rname) {
+                            rb.local_pos += root_delta_zup;
+                        }
+                    }
+                    for (bone_name, (_pos_yup, rot_yup)) in rag_poses {
+                        if let Some(b) = rig.skeleton.bones.get_mut(&bone_name) {
+                            let rest_q = self
+                                .jolt_ragdoll_rest_rots
+                                .get(&bone_name)
+                                .copied()
+                                .unwrap_or(glam::Quat::IDENTITY);
+                            let delta_yup = (rot_yup * rest_q.inverse()).normalize();
+                            let delta_zup = (c_y2z * delta_yup * c_inv).normalize();
+                            b.local_rot = delta_zup;
+                        }
+                    }
+                    true
+                } else {
+                    false
+                };
+            if !ragdoll_active {
+                if let Some(ref ch) = self.jolt_character {
+                    let prelim_poses = rig.evaluate()?;
+                    // Lowest foot/bone point in Forma Z-up space
+                    let mut lowest_z = f32::INFINITY;
+                    for (bname, wp) in &prelim_poses {
+                        if bname.starts_with("foot") || bname.starts_with("shin") {
+                            lowest_z = lowest_z.min(wp.world_head.z).min(wp.world_tail.z);
+                        }
+                    }
+                    if !lowest_z.is_finite() {
+                        for wp in prelim_poses.values() {
+                            lowest_z = lowest_z.min(wp.world_head.z).min(wp.world_tail.z);
+                        }
+                    }
+                    let root_name = if rig.skeleton.bones.contains_key("root") {
+                        Some("root".to_string())
+                    } else {
+                        rig.skeleton
+                            .bones
+                            .iter()
+                            .find(|(_, b)| b.parent.is_none())
+                            .map(|(k, _)| k.clone())
+                    };
+                    if let Some(rname) = root_name {
+                        if let Some(root_bone) = rig.skeleton.bones.get_mut(&rname) {
+                            // Authoritative Jolt ground plane height & horizontal displacement -> Forma Z-up.
+                            // Always enforce anti-penetration / elevated floor lift (`dz > 0`); only pull
+                            // downward (`dz < 0`) when the Jolt floor itself is lowered below rest and landed,
+                            // so normal swing/jump foot lift above y=0 is never snapped down.
+                            let target_foot_z = ch.foot_y();
+                            let jolt_dx = ch.position.x - self.jolt_origin_xz[0];
+                            let jolt_dy = -(ch.position.z - self.jolt_origin_xz[1]);
+                            if lowest_z.is_finite() {
+                                let dz = target_foot_z - lowest_z;
+                                if let Some(gy) = self.jolt_ground_y {
+                                    if dz > 1e-4 {
+                                        root_bone.local_pos.z += dz;
+                                    } else if dz < -1e-4
+                                        && gy < -1e-3
+                                        && ch.ground_state == GroundState::OnGround
+                                    {
+                                        root_bone.local_pos.z += dz;
+                                    }
+                                }
+                            }
+                            if jolt_dx.abs() > 1e-4 || jolt_dy.abs() > 1e-4 {
+                                root_bone.local_pos.x += jolt_dx;
+                                root_bone.local_pos.y += jolt_dy;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(ref mut rig) = working_rig {
+            let bone_rots: BTreeMap<String, glam::Quat> = rig
+                .skeleton
+                .bones
+                .iter()
+                .map(|(k, b)| (k.clone(), b.local_rot))
+                .collect();
+            let rms_opt = self.sample_lipsync_rms(time_s.max(0.0));
+            let viseme_opt = self
+                .sample_viseme_at(time_s.max(0.0))
+                .map(|(p, w)| (p.to_string(), w));
+            for bank in rig.shape_keys.values_mut() {
+                bank.evaluate_pose_drivers(&bone_rots);
+                if let Some((ref ph, w)) = viseme_opt {
+                    bank.apply_viseme_weights(ph, w, 0.0, 0.0);
+                } else if let Some(rms) = rms_opt {
+                    bank.apply_lipsync_rms(rms, self.lipsync_smile_bias);
+                }
+            }
+        }
+
+        let poses = if let Some(ref rig) = working_rig {
+            rig.evaluate()?
+        } else {
+            BTreeMap::new()
+        };
+
+        let mut parts = BTreeMap::new();
+        for id in &self.build_order {
+            let Some(ent) = self.entities.get(id) else {
+                continue;
+            };
+            let poly = self.effective_poly_part(&ent.id)?;
+            let active_bank = working_rig
+                .as_ref()
+                .and_then(|r| r.shape_keys.get(&ent.forma_part))
+                .filter(|b| b.targets.values().any(|t| t.weight.clamp(0.0, 1.0) > 1e-6));
+            let morphed_poly_opt: Option<PolyMesh> = active_bank.map(|bank| {
+                let mut cloned = (*poly).clone();
+                let mut pos_buf: Vec<[f32; 3]> = cloned
+                    .verts
+                    .iter()
+                    .map(|v| [v.x as f32, v.y as f32, v.z as f32])
+                    .collect();
+                bank.apply_in_place(&mut pos_buf);
+                for (v, np) in cloned.verts.iter_mut().zip(pos_buf.into_iter()) {
+                    v.x = np[0] as f64;
+                    v.y = np[1] as f64;
+                    v.z = np[2] as f64;
+                }
+                cloned
+            });
+            let eval_poly: &PolyMesh = morphed_poly_opt.as_ref().unwrap_or(poly.as_ref());
+
+            let (mut base_color, mut metallic, mut roughness, mut emissive) = eval_poly
+                .faces
+                .first()
+                .and_then(|f| eval_poly.materials.get(f.mat_id as usize))
+                .or_else(|| eval_poly.materials.first())
+                .map(|m| (m.color, m.metallic, m.roughness, m.emissive))
+                .unwrap_or(([0.78, 0.78, 0.80, 1.0], 0.05, 0.55, [0.0; 3]));
+            if !self.material_keyframes.is_empty() {
+                if let Some(m) = self.sample_material_param(&ent.id, "metallic", time_s) {
+                    metallic = m.clamp(0.0, 1.0);
+                }
+                if let Some(r) = self.sample_material_param(&ent.id, "roughness", time_s) {
+                    roughness = r.clamp(0.04, 1.0);
+                }
+                if let Some(em) = self.sample_material_param(&ent.id, "emissive", time_s) {
+                    let s = em.max(0.0);
+                    emissive = [base_color[0] * s, base_color[1] * s, base_color[2] * s];
+                }
+                if let Some(r) = self.sample_material_param(&ent.id, "base_r", time_s) {
+                    base_color[0] = r.clamp(0.0, 1.0);
+                }
+                if let Some(g) = self.sample_material_param(&ent.id, "base_g", time_s) {
+                    base_color[1] = g.clamp(0.0, 1.0);
+                }
+                if let Some(b) = self.sample_material_param(&ent.id, "base_b", time_s) {
+                    base_color[2] = b.clamp(0.0, 1.0);
+                }
+            }
+
+            let mesh_data = if let Some(sb) = self.active_cloths.get(&ent.id) {
+                let simulated = sb.to_forma_mesh(eval_poly);
+                poly_mesh_to_mesh_data(&simulated)
+            } else if let Some(ref rig) = working_rig {
+                if rig.bindings.contains_key(&ent.forma_part) {
+                    build_skinned_mesh_data_with_poses(
+                        eval_poly,
+                        rig,
+                        &poses,
+                        &ent.forma_part,
+                        true,
+                    )?
+                } else if morphed_poly_opt.is_some() {
+                    poly_mesh_to_mesh_data(eval_poly)
+                } else {
+                    let geom_hash = mesh_deterministic_hash(eval_poly);
+                    let (cached_mesh, hit) =
+                        self.datablocks
+                            .get_or_build_rest_mesh(&ent.id, geom_hash, || {
+                                poly_mesh_to_mesh_data(eval_poly)
+                            });
+                    if hit {
+                        self.depsgraph.record_mesh_view_hit();
+                    } else {
+                        self.depsgraph.record_mesh_view_miss();
+                    }
+                    (*cached_mesh).clone()
+                }
+            } else if morphed_poly_opt.is_some() {
+                poly_mesh_to_mesh_data(eval_poly)
+            } else {
+                let geom_hash = mesh_deterministic_hash(eval_poly);
+                let (cached_mesh, hit) =
+                    self.datablocks
+                        .get_or_build_rest_mesh(&ent.id, geom_hash, || {
+                            poly_mesh_to_mesh_data(eval_poly)
+                        });
+                if hit {
+                    self.depsgraph.record_mesh_view_hit();
+                } else {
+                    self.depsgraph.record_mesh_view_miss();
+                }
+                (*cached_mesh).clone()
+            };
+
+            parts.insert(
+                ent.id.clone(),
+                EvaluatedPartGeometry {
+                    entity_id: ent.id.clone(),
+                    mesh_data,
+                    base_color,
+                    metallic,
+                    roughness,
+                    emissive,
+                },
+            );
+        }
+
+        Ok(EvaluatedSceneFrame {
+            time_s,
+            poses,
+            motion_applied_bones,
+            parts,
+        })
+    }
+}

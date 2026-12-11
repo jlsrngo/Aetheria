@@ -1,0 +1,191 @@
+//! Public unified-scene data model and evaluated-frame records.
+use super::prelude::*;
+
+/// Generic rendering/shading style parameters for [`UnifiedScene`] (data-driven via `StylePackSpec`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualStyleSpec {
+    pub face_preset: String,
+    pub outline_color: [f32; 4],
+    pub outline_width: f32,
+    pub shade_shift: f32,
+    pub shade_toony: f32,
+    pub rim_strength: f32,
+    pub shadow_tint: [f32; 3],
+    pub normal_scale: f32,
+    pub background_color: [f32; 4],
+}
+
+impl Default for VisualStyleSpec {
+    fn default() -> Self {
+        Self {
+            face_preset: "anchored_visage_stylized".to_string(),
+            outline_color: [0.16, 0.11, 0.09, 1.0],
+            outline_width: 0.0028,
+            shade_shift: -0.08,
+            shade_toony: 0.78,
+            rim_strength: 0.24,
+            shadow_tint: [0.76, 0.70, 0.68],
+            normal_scale: 0.14,
+            background_color: [0.96, 0.95, 0.93, 1.0],
+        }
+    }
+}
+
+/// Selectable final render backend for [`UnifiedScene`]:
+/// `AetheriaWgpu` (primary real-time GPU renderer) or `JolteonCpu` (optional offline CPU OpenPBR & visual oracle).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "backend", rename_all = "snake_case")]
+pub enum RenderBackend {
+    AetheriaWgpu,
+    JolteonCpu { path_traced: bool, spp: u32 },
+}
+
+/// High-level semantic character action verbs & sequence specs (re-exported from `motion-core`).
+pub use motion::{CharacterActionKind, CharacterActionSequence, CharacterActionStep};
+
+/// Editable per-bone keyframe track entry layered smoothly over the compiled action sequence (`MVC §2.7`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoneKeyframe {
+    pub bone: String,
+    pub time_s: f32,
+    /// Additive Euler XYZ rotation in degrees in Forma Z-up bone space.
+    pub rotation_deg: [f32; 3],
+    /// Optional additive position offset `[dx, dy, dz]` in meters (Forma Z-up).
+    #[serde(default)]
+    pub position_offset: Option<[f32; 3]>,
+    /// Optional interpolation curve name (`smoothstep` default, `linear`, `ease_in_out`).
+    #[serde(default)]
+    pub ease: Option<String>,
+}
+
+/// Portable cloth attachment specification shared between Rust `motion-core::XpbdSoftBody`
+/// and browser `apps/src/lib/physics/tinyNedoAdapter.ts` (`TinyNedoClothAdapter`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClothBindingSpec {
+    pub entity_id: String,
+    pub parent_bone: String,
+    pub pinned_vertices: Vec<usize>,
+    pub gravity: [f32; 3],
+    pub damping: f32,
+    pub stiffness: f32,
+    /// Real Forma rest mesh positions converted to glTF/Studio Y-up meters for `TinyNedoClothAdapter`.
+    #[serde(default)]
+    pub rest_positions_yup: Vec<[f32; 3]>,
+    /// Real Forma triangulated cloth indices for `TinyNedoClothAdapter`.
+    #[serde(default)]
+    pub indices: Vec<u32>,
+}
+
+/// Live bone-aligned body collision capsule in Y-up meters shared with Studio's `TinyNedoClothAdapter`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BodyCapsuleSummary {
+    pub a: [f32; 3],
+    pub b: [f32; 3],
+    pub radius: f32,
+}
+
+/// Stable entity record inside [`UnifiedScene`] referencing its owning subsystem artifacts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneEntity {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub role: String,
+    pub rig_group: Option<String>,
+    pub material_id: Option<String>,
+    pub forma_part: String,
+    pub mesh_revision: u64,
+    pub conditioning_provenance: Option<ConditioningProvenance>,
+    pub bounds: ([f64; 3], [f64; 3]),
+}
+
+/// Deformed/rest render mesh + scalar PBR properties for one evaluated entity.
+#[derive(Debug, Clone)]
+pub struct EvaluatedPartGeometry {
+    pub entity_id: String,
+    pub mesh_data: MeshData,
+    /// Display sRGB RGBA base color read from Forma `PolyMesh`.
+    pub base_color: [f32; 4],
+    pub metallic: f32,
+    pub roughness: f32,
+    pub emissive: [f32; 3],
+}
+
+/// Complete causal frame evaluation result across Motion -> Rig -> Forma Skinning.
+#[derive(Debug, Clone)]
+pub struct EvaluatedSceneFrame {
+    pub time_s: f32,
+    pub poses: BTreeMap<String, BoneWorldPose>,
+    pub motion_applied_bones: Vec<String>,
+    pub parts: BTreeMap<String, EvaluatedPartGeometry>,
+}
+
+/// Unified multi-kernel scene graph linking Construction, Forma, Rig, Motion, Material Core, and Render.
+pub struct UnifiedScene {
+    pub object_id: String,
+    pub entities: BTreeMap<String, SceneEntity>,
+    pub build_order: Vec<String>,
+    pub session: FormaSession,
+    pub rig: Option<RigSystem>,
+    pub motion: Option<SimulationWorld>,
+    pub motion_duration_s: f32,
+    pub material_system: Option<MaterialSystem>,
+    pub baked_materials: BTreeMap<String, (BakedMaterialMaps, Option<ToonOverride>)>,
+    pub construction_result: Option<ConstructionBuildResult>,
+    /// Pure-Rust JoltPhysics world synced behind Motion Core's `PhysicsAdapter` contract.
+    pub jolt_world: Option<JoltPhysicsSystem>,
+    /// Optional Jolt capsule character controller driving ground contact and obstacle response.
+    pub jolt_character: Option<JoltCharacterVirtual>,
+    /// Optional Jolt articulated ragdoll bound to rig bones.
+    pub jolt_ragdoll: Option<JoltRagdoll>,
+    /// Rest orientations of ragdoll capsule bodies (Y-up) for zero-pop delta rotation mapping.
+    pub jolt_ragdoll_rest_rots: BTreeMap<String, glam::Quat>,
+    /// Authoritative ground plane height (`Some(y)`) configured on `jolt_world`.
+    pub jolt_ground_y: Option<f32>,
+    /// Initial horizontal XZ origin of `jolt_character` for relative physics-driven root offset.
+    pub jolt_origin_xz: [f32; 2],
+    /// Portable cloth binding specs exported to Studio / `TinyNedoClothAdapter`.
+    pub cloth_bindings: BTreeMap<String, ClothBindingSpec>,
+    /// Native pure-Rust XPBD soft-body instances synchronized with `UnifiedScene` entities.
+    pub active_cloths: BTreeMap<String, XpbdSoftBody>,
+    /// Last evaluated timestamp for deterministic cloth scrub resets.
+    pub last_cloth_time_s: f32,
+    /// Editable per-bone keyframe tracks layered on top of `SimulationWorld` (`MVC §2.7`).
+    pub bone_keyframes: Vec<BoneKeyframe>,
+    /// Provenance tags of compiled animation phases (`anticipation`, `follow_through`, `facial_articulation`, etc.).
+    pub motion_phase_tags: Vec<String>,
+    /// Data-driven visual/outline/toon style profile consumed by the renderer (`RENDER.md`).
+    pub visual_style: VisualStyleSpec,
+    /// Optional style pack ID resolved via `world_catalog::resolve_style_pack`.
+    pub style_id: Option<String>,
+    /// Optional render profile override supplied by an applied style pack.
+    pub render_profile: Option<RenderProfile>,
+    /// Optional NprV3 outline/shading settings supplied by an applied style pack.
+    pub npr_v3_settings: Option<NprV3Settings>,
+    /// Optional continuous facial style parameters resolved from the active style pack.
+    pub face_look: Option<FaceLook>,
+    /// Incremental dependency graph tracking per-entity and scene-level revisions & dirty flags.
+    pub depsgraph: SceneDepsgraph,
+    /// Shared `Arc`-backed datablock cache for canonical rest meshes, baked materials, and evaluated frames.
+    pub datablocks: DatablockStore,
+    /// Non-destructive procedural modifier stacks per entity (`geometry::modifiers::ModifierStack`).
+    pub modifier_stacks: BTreeMap<String, geometry::modifiers::ModifierStack>,
+    /// Optional sorted `(time_s, rms)` envelope samples driving facial lip-sync shape keys.
+    pub lipsync_rms_track: Vec<(f32, f32)>,
+    /// Smile bias `[0..1]` mixed during RMS lip-sync evaluation.
+    pub lipsync_smile_bias: f32,
+    /// Optional sorted `(time_s, phoneme, intensity)` viseme lip-sync track (`A|E|I|O|U|M|F|rest`).
+    pub viseme_track: Vec<(f32, String, f32)>,
+    /// Procedural 3D particle emitters (`(id, origin_yup, spec, intensity)`) evaluated via `motion-core`.
+    pub emitter_specs: Vec<(String, [f32; 3], motion::EmitterSpecV1, f32)>,
+    /// Animated material parameter keyframes `(entity_id, param_name, time_s, value)`.
+    pub material_keyframes: Vec<(String, String, f32, f32)>,
+    /// Optional multi-shot camera & transition timeline (`scene_core::sequencer::ShotSequencer`).
+    pub sequencer: Option<crate::sequencer::ShotSequencer>,
+    /// Optional post-render lookdev pass chain (`scene_core::compositor::CompositorStack`).
+    pub compositor: Option<crate::compositor::CompositorStack>,
+}
