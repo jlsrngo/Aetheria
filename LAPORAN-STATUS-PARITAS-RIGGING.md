@@ -1,6 +1,8 @@
 # Laporan Status Paritas Blender — Rigging (Section 3)
 
 Tanggal: 2026-12-11 · Pin Blender: `065ab41fcccc5451775000235a745af0d48f4cb2`
+**Status: SELESAI** — K-RIG1–K-RIG24 semua selesai (gate akhir dokumen:
+`cargo test -p rigging` penuh lulus + `cargo check --workspace --tests` lulus).
 Dokumen induk: `DOKUMENTASI-RIGGING-SKINNING-SETARA-BLENDER.md` (kernel
 K-RIG1–K-RIG24). Indeks semua domain: `LAPORAN-STATUS-PARITAS.md`.
 

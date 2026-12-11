@@ -13,7 +13,7 @@ antrean lintas domain, dan aturan kerja global.
 | Domain | Laporan status | Dokumen spesifikasi | Isi ringkas |
 |---|---|---|---|
 | Geometry (Section 1) | [`LAPORAN-STATUS-PARITAS-GEOMETRY.md`](LAPORAN-STATUS-PARITAS-GEOMETRY.md) | `DOKUMENTASI-GEOMETRI-RUMIT-SETARA-BLENDER.md` (Bagian I) | Kernel K1–K18, §3–§9, II.1 Grease Pencil — **selesai** |
-| Rigging (Section 3) | [`LAPORAN-STATUS-PARITAS-RIGGING.md`](LAPORAN-STATUS-PARITAS-RIGGING.md) | `DOKUMENTASI-RIGGING-SKINNING-SETARA-BLENDER.md` | II.2 K-RIG1/K-RIG6 subset selesai; K-RIG2–24 antre di laporan rigging |
+| Rigging (Section 3) | [`LAPORAN-STATUS-PARITAS-RIGGING.md`](LAPORAN-STATUS-PARITAS-RIGGING.md) | `DOKUMENTASI-RIGGING-SKINNING-SETARA-BLENDER.md` | **SELESAI** — K-RIG1–K-RIG24 tuntas, gate akhir dokumen lulus |
 | Animation (Section 4) | *(belum dibuat — buat saat II.3 dimulai)* | `DOKUMENTASI-ANIMATION-MOTION-SETARA-BLENDER.md` | II.3 |
 | Shading/UV (Section 5) | *(belum dibuat)* | `DOKUMENTASI-SHADING-TEXTURING-UV-SETARA-BLENDER.md` | II.4 |
 | Physics (Section 6) | *(belum dibuat)* | `DOKUMENTASI-PHYSICS-SIMULATION-GEONODES-SETARA-BLENDER.md` | II.5 |
