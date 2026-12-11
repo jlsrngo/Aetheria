@@ -83,6 +83,63 @@ fn wendland_c2_falloff(dist: f64, radius: f64) -> f64 {
     om * om * om * om * (4.0 * u + 1.0)
 }
 
+/// Brush falloff curve family (kernel parity K5; Blender's editable falloff
+/// curve evaluated from the same normalized distance `d / radius`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SculptFalloff {
+    /// Wendland C2 `(1-u)^4 (4u+1)` — the historical Aetheria default.
+    #[default]
+    WendlandC2,
+    /// Smoothstep `1 - (3u^2 - 2u^3)`.
+    Smoothstep,
+    /// Quadratic `(1-u)^2`.
+    Quadratic,
+    /// Linear `1-u`.
+    Linear,
+    /// Sphere `sqrt(1-u^2)`.
+    Sphere,
+    /// Cosine `(1 + cos(pi u)) / 2`.
+    Cosine,
+    /// Constant `1` inside the radius.
+    Constant,
+}
+
+impl SculptFalloff {
+    pub fn evaluate(self, dist: f64, radius: f64) -> f64 {
+        if !(radius > 0.0) {
+            return 0.0;
+        }
+        let u = (dist / radius).clamp(0.0, 1.0);
+        match self {
+            SculptFalloff::WendlandC2 => wendland_c2_falloff(dist, radius),
+            SculptFalloff::Smoothstep => 1.0 - u * u * (3.0 - 2.0 * u),
+            SculptFalloff::Quadratic => {
+                let om = 1.0 - u;
+                om * om
+            }
+            SculptFalloff::Linear => 1.0 - u,
+            SculptFalloff::Sphere => (1.0 - u * u).max(0.0).sqrt(),
+            SculptFalloff::Cosine => 0.5 * (1.0 + (std::f64::consts::PI * u).cos()),
+            SculptFalloff::Constant => 1.0,
+        }
+    }
+}
+
+/// Extra sculpt evaluation parameters (kernel parity K5): falloff family plus
+/// automask restrictions (mask layer and face-set restriction), applied as a
+/// per-vertex displacement weight in `[0, 1]` after the brush displacement.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SculptParams<'a> {
+    pub falloff: SculptFalloff,
+    /// Per-vertex mask in `[0, 1]` (1 = fully protected), aligned with the
+    /// (possibly subdivided) mesh evaluated by the brush.
+    pub mask: Option<&'a [f32]>,
+    /// Restrict sculpting to the connected face component (shared edges)
+    /// containing the face nearest this seed point (Aetheria FaceSets mode
+    /// semantics); vertices outside the component get weight 0.
+    pub restrict_seed: Option<Vec3>,
+}
+
 /// Vertex adjacency (neighbors via shared face edges, with duplicates) for sculpt modes.
 fn sculpt_adjacency(mesh: &PolyMesh) -> Vec<Vec<usize>> {
     let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); mesh.verts.len()];
@@ -101,12 +158,18 @@ fn sculpt_adjacency(mesh: &PolyMesh) -> Vec<Vec<usize>> {
 }
 
 /// Weighted average brush normal (falloff-weighted sum of vertex normals in radius).
-fn sculpt_avg_normal(verts: &[Vec3], normals: &[Vec3], center: Vec3, radius: f64) -> Vec3 {
+fn sculpt_avg_normal(
+    verts: &[Vec3],
+    normals: &[Vec3],
+    center: Vec3,
+    radius: f64,
+    falloff: SculptFalloff,
+) -> Vec3 {
     let mut sum = Vec3::ZERO;
     for (i, v) in verts.iter().enumerate() {
         let d = (*v - center).len();
         if d < radius {
-            sum = sum + normals[i] * wendland_c2_falloff(d, radius);
+            sum = sum + normals[i] * falloff.evaluate(d, radius);
         }
     }
     if sum.len_sq() > 1e-12 {
@@ -116,7 +179,8 @@ fn sculpt_avg_normal(verts: &[Vec3], normals: &[Vec3], center: Vec3, radius: f64
     }
 }
 
-/// Declarative localized sculpting & proportional deformation around `center` within `radius`.
+/// Declarative localized sculpting & proportional deformation around `center`
+/// within `radius` (historical defaults: Wendland C2 falloff, no mask).
 pub fn deform_sculpt(
     mesh: &PolyMesh,
     mode: SculptMode,
@@ -125,6 +189,207 @@ pub fn deform_sculpt(
     strength: f64,
     dir: Vec3,
     subdivs: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    deform_sculpt_ex(
+        mesh,
+        mode,
+        center,
+        radius,
+        strength,
+        dir,
+        subdivs,
+        SculptParams::default(),
+        op_id,
+    )
+}
+
+/// [`deform_sculpt`] with explicit falloff/automask parameters (kernel parity
+/// K5): the brush runs on the (possibly subdivided) base mesh, then vertex
+/// displacements are blended by the mask / face-set restriction weights.
+pub fn deform_sculpt_ex(
+    mesh: &PolyMesh,
+    mode: SculptMode,
+    center: Vec3,
+    radius: f64,
+    strength: f64,
+    dir: Vec3,
+    subdivs: usize,
+    params: SculptParams<'_>,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    let base = if subdivs > 0 {
+        crate::ops::subsurf_catmull_clark(mesh, subdivs.min(2), op_id)
+    } else {
+        mesh.clone()
+    };
+    if let Some(mask) = params.mask {
+        if mask.len() != base.verts.len() {
+            return Err(format!(
+                "[CHECK] sculpt mask has {} entries but mesh has {} vertices",
+                mask.len(),
+                base.verts.len()
+            ));
+        }
+        if mask.iter().any(|m| !m.is_finite()) {
+            return Err("[CHECK] sculpt mask entries must be finite".into());
+        }
+    }
+    let mut result = deform_sculpt_inner(
+        &base,
+        mode,
+        center,
+        radius,
+        strength,
+        dir,
+        0,
+        params.falloff,
+        op_id,
+    )?;
+    if params.mask.is_some() || params.restrict_seed.is_some() {
+        let mut weights = vec![1.0f64; base.verts.len()];
+        if let Some(mask) = params.mask {
+            for (i, &m) in mask.iter().enumerate() {
+                weights[i] *= 1.0 - (m as f64).clamp(0.0, 1.0);
+            }
+        }
+        if let Some(seed) = params.restrict_seed {
+            // Connected face component (shared edges) containing the face
+            // nearest the seed point (FaceSets mode semantics).
+            let mut seed_face = 0usize;
+            let mut best = f64::INFINITY;
+            for (fi, face) in base.faces.iter().enumerate() {
+                let centroid = face
+                    .verts
+                    .iter()
+                    .map(|&vi| base.verts[vi])
+                    .fold(Vec3::ZERO, |acc, p| acc + p)
+                    * (1.0 / face.verts.len().max(1) as f64);
+                let d = (centroid - seed).len();
+                if d < best {
+                    best = d;
+                    seed_face = fi;
+                }
+            }
+            let mut edge_faces: std::collections::BTreeMap<(usize, usize), Vec<usize>> =
+                std::collections::BTreeMap::new();
+            for (fi, face) in base.faces.iter().enumerate() {
+                let m = face.verts.len();
+                for i in 0..m {
+                    let (a, b) = (face.verts[i], face.verts[(i + 1) % m]);
+                    let key = if a < b { (a, b) } else { (b, a) };
+                    edge_faces.entry(key).or_default().push(fi);
+                }
+            }
+            let mut component: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+            let mut stack = vec![seed_face];
+            component.insert(seed_face);
+            while let Some(fi) = stack.pop() {
+                let face = &base.faces[fi];
+                let m = face.verts.len();
+                for i in 0..m {
+                    let (a, b) = (face.verts[i], face.verts[(i + 1) % m]);
+                    let key = if a < b { (a, b) } else { (b, a) };
+                    if let Some(neighbors) = edge_faces.get(&key) {
+                        for &nb in neighbors {
+                            if component.insert(nb) {
+                                stack.push(nb);
+                            }
+                        }
+                    }
+                }
+            }
+            let mut in_component = vec![false; base.verts.len()];
+            for &fi in &component {
+                for &v in &base.faces[fi].verts {
+                    if v < in_component.len() {
+                        in_component[v] = true;
+                    }
+                }
+            }
+            for (i, w) in weights.iter_mut().enumerate() {
+                if !in_component[i] {
+                    *w = 0.0;
+                }
+            }
+        }
+        for i in 0..result.verts.len() {
+            result.verts[i] = base.verts[i] + (result.verts[i] - base.verts[i]) * weights[i];
+        }
+    }
+    Ok(result)
+}
+
+/// Stroke sculpting along a path (kernel parity K5): dabs are placed along the
+/// polyline at `radius * 0.25` spacing and applied sequentially, so a curved
+/// stroke deforms continuously instead of as discrete dots. Subdivision (if
+/// requested) is applied once up front; `params.mask` aligns with that mesh.
+pub fn deform_sculpt_stroke(
+    mesh: &PolyMesh,
+    mode: SculptMode,
+    path: &[Vec3],
+    radius: f64,
+    strength: f64,
+    dir: Vec3,
+    subdivs: usize,
+    params: SculptParams<'_>,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if path.is_empty() {
+        return Err("[CHECK] sculpt stroke path must not be empty".into());
+    }
+    if path.iter().any(|p| !p.is_finite()) {
+        return Err("[CHECK] sculpt stroke path points must be finite".into());
+    }
+    if !radius.is_finite() || radius <= 1e-6 {
+        return Err(format!(
+            "sculpt: radius must be finite and > 0 (got {radius})"
+        ));
+    }
+    let spacing = radius * 0.25;
+    let mut centers: Vec<Vec3> = vec![path[0]];
+    let mut carry = 0.0f64;
+    for seg in path.windows(2) {
+        let (a, b) = (seg[0], seg[1]);
+        let len = (b - a).len();
+        if len < 1e-15 {
+            continue;
+        }
+        let dirv = (b - a) / len;
+        let mut d = spacing - carry;
+        while d < len {
+            centers.push(a + (b - a) * (d / len));
+            d += spacing;
+        }
+        carry = len - (d - spacing);
+        let _ = dirv;
+    }
+    if centers.last() != path.last() {
+        centers.push(*path.last().unwrap());
+    }
+    if centers.len() > 512 {
+        return Err("[CHECK] sculpt stroke exceeds 512 dabs; increase radius or shorten path".into());
+    }
+    let mut cur = if subdivs > 0 {
+        crate::ops::subsurf_catmull_clark(mesh, subdivs.min(2), op_id)
+    } else {
+        mesh.clone()
+    };
+    for c in centers {
+        cur = deform_sculpt_ex(&cur, mode, c, radius, strength, dir, 0, params, op_id)?;
+    }
+    Ok(cur)
+}
+
+fn deform_sculpt_inner(
+    mesh: &PolyMesh,
+    mode: SculptMode,
+    center: Vec3,
+    radius: f64,
+    strength: f64,
+    dir: Vec3,
+    subdivs: usize,
+    falloff: SculptFalloff,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
@@ -150,7 +415,7 @@ pub fn deform_sculpt(
             for (i, v) in out.verts.iter_mut().enumerate() {
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = wendland_c2_falloff(d, radius);
+                    let w = falloff.evaluate(d, radius);
                     *v = *v + normals[i] * (strength * w);
                 }
             }
@@ -160,7 +425,7 @@ pub fn deform_sculpt(
             for v in &mut out.verts {
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = wendland_c2_falloff(d, radius);
+                    let w = falloff.evaluate(d, radius);
                     *v = *v + delta * (strength * w);
                 }
             }
@@ -170,7 +435,7 @@ pub fn deform_sculpt(
             for v in &mut out.verts {
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = wendland_c2_falloff(d, radius);
+                    let w = falloff.evaluate(d, radius);
                     *v = *v + (center - *v) * (s * w);
                 }
             }
@@ -183,7 +448,7 @@ pub fn deform_sculpt(
                 for (i, v) in out.verts.iter().enumerate() {
                     let d = (*v - center).len();
                     if d < radius {
-                        sum = sum + normals[i] * wendland_c2_falloff(d, radius);
+                        sum = sum + normals[i] * falloff.evaluate(d, radius);
                     }
                 }
                 if sum.len_sq() > 1e-12 {
@@ -196,7 +461,7 @@ pub fn deform_sculpt(
             for v in &mut out.verts {
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = wendland_c2_falloff(d, radius);
+                    let w = falloff.evaluate(d, radius);
                     let signed = (*v - center).dot(plane_n);
                     *v = *v - plane_n * (signed * s * w);
                 }
@@ -206,7 +471,7 @@ pub fn deform_sculpt(
             for (i, v) in out.verts.iter_mut().enumerate() {
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = wendland_c2_falloff(d, radius);
+                    let w = falloff.evaluate(d, radius);
                     let pinch = (center - *v) * (0.40 * strength.abs().min(0.85) * w);
                     let indent = normals[i] * (-strength * w);
                     *v = *v + pinch + indent;
@@ -222,7 +487,7 @@ pub fn deform_sculpt(
                 if d >= radius {
                     out.verts[i] = orig[i];
                 } else {
-                    let w = wendland_c2_falloff(d, radius);
+                    let w = falloff.evaluate(d, radius);
                     out.verts[i] = orig[i] + (out.verts[i] - orig[i]) * w;
                 }
             }
@@ -233,7 +498,7 @@ pub fn deform_sculpt(
             for (i, v) in out.verts.iter().enumerate() {
                 let d = (*v - center).len();
                 if d < radius {
-                    sum_n = sum_n + normals[i] * wendland_c2_falloff(d, radius);
+                    sum_n = sum_n + normals[i] * falloff.evaluate(d, radius);
                 }
             }
             let plane_n = if sum_n.len_sq() > 1e-12 {
@@ -245,7 +510,7 @@ pub fn deform_sculpt(
             for v in &mut out.verts {
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = wendland_c2_falloff(d, radius);
+                    let w = falloff.evaluate(d, radius);
                     let cur_h = (*v - center).dot(plane_n);
                     let delta = (target_h - cur_h) * (0.65 * w);
                     *v = *v + plane_n * delta;
@@ -258,7 +523,7 @@ pub fn deform_sculpt(
             for (i, v) in out.verts.iter_mut().enumerate() {
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = wendland_c2_falloff(d, radius);
+                    let w = falloff.evaluate(d, radius);
                     let disp = (strength * w).clamp(-max_h.abs(), max_h.abs());
                     *v = *v + normals[i] * disp;
                 }
@@ -280,7 +545,7 @@ pub fn deform_sculpt(
             for (i, v) in out.verts.iter_mut().enumerate() {
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = wendland_c2_falloff(d, radius);
+                    let w = falloff.evaluate(d, radius);
                     let phase = (*v - center).dot(tangent) * freq;
                     let fold = phase.sin() * strength * w;
                     *v = *v + normals[i] * fold;
@@ -293,7 +558,7 @@ pub fn deform_sculpt(
             for (i, v) in out.verts.iter().enumerate() {
                 let d = (*v - center).len();
                 if d < radius {
-                    sum_n = sum_n + normals[i] * wendland_c2_falloff(d, radius);
+                    sum_n = sum_n + normals[i] * falloff.evaluate(d, radius);
                 }
             }
             let base_n = if sum_n.len_sq() > 1e-12 {
@@ -319,7 +584,7 @@ pub fn deform_sculpt(
             for v in &mut out.verts {
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = wendland_c2_falloff(d, radius);
+                    let w = falloff.evaluate(d, radius);
                     let rel = *v - center;
                     let side = rel.dot(side_dir);
                     let plane_n = (base_n + side_dir * (tilt * side.signum())).normalized();
@@ -354,7 +619,7 @@ pub fn deform_sculpt(
             for (i, v) in out.verts.iter().enumerate() {
                 let d = (*v - center).len();
                 if d < radius {
-                    sum_n = sum_n + normals[i] * wendland_c2_falloff(d, radius);
+                    sum_n = sum_n + normals[i] * falloff.evaluate(d, radius);
                 }
             }
             let avg_n = if sum_n.len_sq() > 1e-12 {
@@ -371,7 +636,7 @@ pub fn deform_sculpt(
             for v in &mut out.verts {
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = wendland_c2_falloff(d, radius);
+                    let w = falloff.evaluate(d, radius);
                     *v = *v + push_dir * (strength * w);
                 }
             }
@@ -382,7 +647,7 @@ pub fn deform_sculpt(
             for (i, v) in out.verts.iter().enumerate() {
                 let d = (*v - center).len();
                 if d < radius {
-                    sum_n = sum_n + normals[i] * wendland_c2_falloff(d, radius);
+                    sum_n = sum_n + normals[i] * falloff.evaluate(d, radius);
                 }
             }
             let axis = if sum_n.len_sq() > 1e-12 {
@@ -394,7 +659,7 @@ pub fn deform_sculpt(
             for v in &mut out.verts {
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = wendland_c2_falloff(d, radius);
+                    let w = falloff.evaluate(d, radius);
                     let angle = max_angle * w;
                     let rel = *v - center;
                     let (s, c) = angle.sin_cos();
@@ -419,7 +684,7 @@ pub fn deform_sculpt(
                 if d >= radius || adjacency[i].is_empty() {
                     continue;
                 }
-                let w = wendland_c2_falloff(d, radius);
+                let w = falloff.evaluate(d, radius);
                 let mut avg = Vec3::ZERO;
                 for &ni in &adjacency[i] {
                     avg = avg + orig[ni];
@@ -453,7 +718,7 @@ pub fn deform_sculpt(
             for v in &mut out.verts {
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = wendland_c2_falloff(d, radius);
+                    let w = falloff.evaluate(d, radius);
                     let angle = max_angle * w;
                     let rel = *v - center;
                     let (s, c) = angle.sin_cos();
@@ -499,7 +764,7 @@ pub fn deform_sculpt(
                 if d >= radius {
                     continue;
                 }
-                let w = wendland_c2_falloff(d, radius);
+                let w = falloff.evaluate(d, radius);
                 let mut avg = Vec3::ZERO;
                 for &ni in &adjacency[i] {
                     avg = avg + orig[ni];
@@ -516,7 +781,7 @@ pub fn deform_sculpt(
             for (i, v) in out.verts.iter().enumerate() {
                 let d = (*v - center).len();
                 if d < radius {
-                    sum_n = sum_n + normals[i] * wendland_c2_falloff(d, radius);
+                    sum_n = sum_n + normals[i] * falloff.evaluate(d, radius);
                 }
             }
             let plane_n = if sum_n.len_sq() > 1e-12 {
@@ -527,7 +792,7 @@ pub fn deform_sculpt(
             for v in &mut out.verts {
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = wendland_c2_falloff(d, radius);
+                    let w = falloff.evaluate(d, radius);
                     let cur_h = (*v - center).dot(plane_n);
                     let delta = strength - cur_h;
                     if delta > 0.0 {
@@ -552,7 +817,7 @@ pub fn deform_sculpt(
             for (i, v) in out.verts.iter().enumerate() {
                 let d = (*v - center).len();
                 if d < radius {
-                    sum_n = sum_n + normals[i] * wendland_c2_falloff(d, radius);
+                    sum_n = sum_n + normals[i] * falloff.evaluate(d, radius);
                 }
             }
             let axis = if sum_n.len_sq() > 1e-12 {
@@ -565,7 +830,7 @@ pub fn deform_sculpt(
             for v in &mut out.verts {
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = wendland_c2_falloff(d, radius);
+                    let w = falloff.evaluate(d, radius);
                     let rel = *v - center;
                     let a = angle * w;
                     let (s, c) = a.sin_cos();
@@ -581,7 +846,7 @@ pub fn deform_sculpt(
             for (i, v) in out.verts.iter_mut().enumerate() {
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = wendland_c2_falloff(d, radius);
+                    let w = falloff.evaluate(d, radius);
                     let tangential = stroke - normals[i] * stroke.dot(normals[i]);
                     *v = *v + tangential * (strength * w);
                 }
@@ -600,7 +865,7 @@ pub fn deform_sculpt(
                 if d >= radius {
                     continue;
                 }
-                let w = (wendland_c2_falloff(d, radius) * amount) as f32;
+                let w = (falloff.evaluate(d, radius) * amount) as f32;
                 if face.colors.len() != face.verts.len() {
                     face.colors = vec![[1.0, 1.0, 1.0, 0.0]; face.verts.len()];
                 }
@@ -672,7 +937,7 @@ pub fn deform_sculpt(
             for (i, v) in out.verts.iter_mut().enumerate() {
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = wendland_c2_falloff(d, radius);
+                    let w = falloff.evaluate(d, radius);
                     *v = *v + normals[i] * (strength * w * w);
                 }
             }
@@ -685,7 +950,7 @@ pub fn deform_sculpt(
             } else {
                 Vec3::X
             };
-            let avg_n = sculpt_avg_normal(&out.verts, &normals, center, radius);
+            let avg_n = sculpt_avg_normal(&out.verts, &normals, center, radius, falloff);
             let push_dir = avg_n.cross(stroke_dir);
             let push_dir = if push_dir.len_sq() > 1e-12 {
                 push_dir.normalized()
@@ -695,7 +960,7 @@ pub fn deform_sculpt(
             for v in &mut out.verts {
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = wendland_c2_falloff(d, radius);
+                    let w = falloff.evaluate(d, radius);
                     *v = *v + push_dir * (strength * w * w);
                 }
             }
@@ -716,7 +981,7 @@ pub fn deform_sculpt(
                 if d >= radius || adjacency[i].is_empty() {
                     continue;
                 }
-                let w = wendland_c2_falloff(d, radius);
+                let w = falloff.evaluate(d, radius);
                 let tangential = stroke - normals[i] * stroke.dot(normals[i]);
                 let tlen = tangential.len();
                 if tlen <= 1e-12 {
@@ -768,7 +1033,7 @@ pub fn deform_sculpt(
                 if d >= radius || adjacency[i].is_empty() {
                     continue;
                 }
-                let w = wendland_c2_falloff(d, radius);
+                let w = falloff.evaluate(d, radius);
                 let mut avg = Vec3::ZERO;
                 for &ni in &adjacency[i] {
                     avg = avg + orig[ni];
@@ -788,7 +1053,7 @@ pub fn deform_sculpt(
                 if d >= radius || adjacency[i].is_empty() {
                     continue;
                 }
-                let w = wendland_c2_falloff(d, radius);
+                let w = falloff.evaluate(d, radius);
                 let mut avg = Vec3::ZERO;
                 for &ni in &adjacency[i] {
                     avg = avg + orig[ni];
@@ -815,7 +1080,7 @@ pub fn deform_sculpt(
                 if d >= radius || adjacency[i].is_empty() {
                     continue;
                 }
-                let w = wendland_c2_falloff(d, radius);
+                let w = falloff.evaluate(d, radius);
                 let mut avg = Vec3::ZERO;
                 for &ni in &adjacency[i] {
                     avg = avg + orig[ni];
@@ -834,7 +1099,7 @@ pub fn deform_sculpt(
             let ray_dir = if dir.len_sq() > 1e-12 {
                 dir.normalized()
             } else {
-                sculpt_avg_normal(&out.verts, &normals, center, radius)
+                sculpt_avg_normal(&out.verts, &normals, center, radius, falloff)
             };
             let s = strength.clamp(0.0, 1.0);
             for v in &mut out.verts {
@@ -891,7 +1156,7 @@ pub fn deform_sculpt(
                 if d >= radius || face_neighbors[fi].is_empty() {
                     continue;
                 }
-                let w = wendland_c2_falloff(d, radius);
+                let w = falloff.evaluate(d, radius);
                 let avg: f64 = face_neighbors[fi]
                     .iter()
                     .map(|&g| face_alpha[g])
@@ -920,7 +1185,7 @@ pub fn deform_sculpt(
                 if d >= radius || adjacency[i].is_empty() {
                     continue;
                 }
-                let w = wendland_c2_falloff(d, radius);
+                let w = falloff.evaluate(d, radius);
                 let mut avg = Vec3::ZERO;
                 for &ni in &adjacency[i] {
                     avg = avg + orig[ni];
@@ -943,7 +1208,7 @@ pub fn deform_sculpt(
             for (i, v) in out.verts.iter_mut().enumerate() {
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = wendland_c2_falloff(d, radius);
+                    let w = falloff.evaluate(d, radius);
                     let tangential = stroke_dir - normals[i] * stroke_dir.dot(normals[i]);
                     *v = *v + tangential * (s * w);
                 }

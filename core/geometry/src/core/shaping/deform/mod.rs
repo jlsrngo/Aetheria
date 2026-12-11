@@ -7,7 +7,9 @@ use crate::mesh::PolyMesh;
 
 pub mod sculpt;
 
-pub use sculpt::{deform_sculpt, SculptMode};
+pub use sculpt::{
+    deform_sculpt, deform_sculpt_ex, deform_sculpt_stroke, SculptFalloff, SculptMode, SculptParams,
+};
 
 mod deformers;
 mod noise;

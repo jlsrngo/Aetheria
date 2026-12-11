@@ -272,3 +272,220 @@ fn remaining_brushes_change_geometry_as_documented() {
         "smooth mask spreads alpha: {nonzero_before} -> {nonzero_after}"
     );
 }
+
+#[test]
+fn sculpt_falloff_parameterization_changes_displacement() {
+    // Falloff oracle values at u=0.5.
+    assert!((SculptFalloff::Linear.evaluate(0.5, 1.0) - 0.5).abs() < 1e-12);
+    assert!((SculptFalloff::Quadratic.evaluate(0.5, 1.0) - 0.25).abs() < 1e-12);
+    assert!((SculptFalloff::Smoothstep.evaluate(0.5, 1.0) - 0.5).abs() < 1e-12);
+    assert!(
+        (SculptFalloff::WendlandC2.evaluate(0.5, 1.0) - 0.1875).abs() < 1e-12
+    );
+    assert!((SculptFalloff::Sphere.evaluate(0.5, 1.0) - 0.75f64.sqrt()).abs() < 1e-12);
+    assert!((SculptFalloff::Cosine.evaluate(0.5, 1.0) - 0.5).abs() < 1e-12);
+    assert_eq!(SculptFalloff::Constant.evaluate(2.0, 1.0), 1.0);
+
+    // Grab with Linear falloff moves a vertex at distance 0.5*radius by
+    // exactly strength * 0.5 along dir, vs Wendland's smaller amount.
+    let base = make_sphere(1.0, 24, 12, 1);
+    let center = Vec3::new(0.0, 1.0, 0.0);
+    let grab = |falloff: SculptFalloff| {
+        deform_sculpt_ex(
+            &base,
+            SculptMode::Grab,
+            center,
+            2.0,
+            1.0,
+            Vec3::Z,
+            0,
+            SculptParams {
+                falloff,
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap()
+    };
+    let lin = grab(SculptFalloff::Linear);
+    let wen = grab(SculptFalloff::WendlandC2);
+    // Total displacement is larger under Linear (stronger mid-radius).
+    let sum_lin: f64 = lin
+        .verts
+        .iter()
+        .zip(&base.verts)
+        .map(|(a, b)| (a.z - b.z).abs())
+        .sum();
+    let sum_wen: f64 = wen
+        .verts
+        .iter()
+        .zip(&base.verts)
+        .map(|(a, b)| (a.z - b.z).abs())
+        .sum();
+    assert!(
+        sum_lin > sum_wen * 1.2,
+        "linear falloff stronger mid-radius: {sum_lin} vs {sum_wen}"
+    );
+    // Default deform_sculpt equals explicit WendlandC2 ex.
+    let plain = deform_sculpt(&base, SculptMode::Grab, center, 2.0, 1.0, Vec3::Z, 0, 1).unwrap();
+    assert_eq!(plain.verts, wen.verts);
+}
+
+#[test]
+fn sculpt_mask_and_face_set_restrictions_scale_displacement() {
+    let base = make_sphere(1.0, 24, 12, 1);
+    let center = Vec3::new(0.0, 1.0, 0.0);
+    // Full mask everywhere -> no displacement at all.
+    let full_mask = vec![1.0f32; base.verts.len()];
+    let masked = deform_sculpt_ex(
+        &base,
+        SculptMode::Grab,
+        center,
+        2.0,
+        1.0,
+        Vec3::Z,
+        0,
+        SculptParams {
+            mask: Some(&full_mask),
+            ..Default::default()
+        },
+        1,
+    )
+    .unwrap();
+    assert!(!moved_any(&base, &masked), "fully masked sculpt must not move verts");
+    // Half mask -> half of the unmasked displacement at the source vertex.
+    let half_mask = vec![0.5f32; base.verts.len()];
+    let half = deform_sculpt_ex(
+        &base,
+        SculptMode::Grab,
+        center,
+        2.0,
+        1.0,
+        Vec3::Z,
+        0,
+        SculptParams {
+            mask: Some(&half_mask),
+            ..Default::default()
+        },
+        1,
+    )
+    .unwrap();
+    let free = deform_sculpt(&base, SculptMode::Grab, center, 2.0, 1.0, Vec3::Z, 0, 1).unwrap();
+    for i in 0..half.verts.len() {
+        let expect = base.verts[i] + (free.verts[i] - base.verts[i]) * 0.5;
+        assert!((half.verts[i] - expect).len() < 1e-12);
+    }
+    // Wrong-length mask is a CHECK error.
+    assert!(deform_sculpt_ex(
+        &base,
+        SculptMode::Grab,
+        center,
+        2.0,
+        1.0,
+        Vec3::Z,
+        0,
+        SculptParams {
+            mask: Some(&[0.0f32; 3]),
+            ..Default::default()
+        },
+        1
+    )
+    .is_err());
+    // Face-set restriction: seed far from the brush center component still
+    // allows the (single-component) sphere to move, but a seed on the opposite
+    // hemisphere of a two-component mesh leaves the brushed component still.
+    let mut two = base.clone();
+    let shifted = base.clone();
+    let mut shifted = shifted;
+    for v in &mut shifted.verts {
+        v.x += 10.0;
+    }
+    two.append_mesh(&shifted);
+    let restricted = deform_sculpt_ex(
+        &two,
+        SculptMode::Grab,
+        Vec3::new(10.0, 1.0, 0.0),
+        2.0,
+        1.0,
+        Vec3::Z,
+        0,
+        SculptParams {
+            restrict_seed: Some(Vec3::new(10.0, 1.0, 0.0)),
+            ..Default::default()
+        },
+        1,
+    )
+    .unwrap();
+    // First component (near origin) untouched; second component moved.
+    let n = base.verts.len();
+    assert_eq!(&restricted.verts[..n], &two.verts[..n]);
+    assert!(
+        restricted.verts[n..]
+            .iter()
+            .zip(&two.verts[n..])
+            .any(|(a, b)| (*a - *b).len() > 1e-6),
+        "seeded component must be sculpted"
+    );
+}
+
+#[test]
+fn sculpt_stroke_interpolates_dabs_along_path() {
+    let base = make_sphere(1.0, 24, 12, 1);
+    let path = [
+        Vec3::new(-1.0, 0.5, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(1.0, 0.5, 0.0),
+    ];
+    let stroked = deform_sculpt_stroke(
+        &base,
+        SculptMode::Grab,
+        &path,
+        0.8,
+        0.3,
+        Vec3::Z,
+        0,
+        SculptParams::default(),
+        1,
+    )
+    .unwrap();
+    assert!(moved_any(&base, &stroked));
+    // Vertices near both ends of the path moved (continuous stroke coverage).
+    let near = |target: Vec3| {
+        stroked
+            .verts
+            .iter()
+            .zip(&base.verts)
+            .filter(|(a, b)| (**b - target).len() < 0.45)
+            .any(|(a, b)| (*a - *b).len() > 1e-6)
+    };
+    assert!(near(path[0]), "stroke start coverage");
+    assert!(near(path[2]), "stroke end coverage");
+    assert!(near(path[1]), "stroke middle coverage");
+    // Single-point stroke equals the single-dab evaluation.
+    let single = deform_sculpt_stroke(
+        &base,
+        SculptMode::Grab,
+        &[path[1]],
+        0.8,
+        0.3,
+        Vec3::Z,
+        0,
+        SculptParams::default(),
+        1,
+    )
+    .unwrap();
+    let dab = deform_sculpt(&base, SculptMode::Grab, path[1], 0.8, 0.3, Vec3::Z, 0, 1).unwrap();
+    assert_eq!(single.verts, dab.verts);
+    assert!(deform_sculpt_stroke(
+        &base,
+        SculptMode::Grab,
+        &[],
+        0.8,
+        0.3,
+        Vec3::Z,
+        0,
+        SculptParams::default(),
+        1
+    )
+    .is_err());
+}
