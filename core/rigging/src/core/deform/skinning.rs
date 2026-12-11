@@ -134,6 +134,406 @@ pub fn compute_heat_auto_weights(
     raw
 }
 
+fn cotan_weight(a: Vec3, b: Vec3, c: Vec3) -> f64 {
+    // Blender `cotangent_tri_weight_v3`: cotangent of the angle at vertex a.
+    let ab = b - a;
+    let ac = c - a;
+    let cross_len = ab.cross(ac).length() as f64;
+    if cross_len > 1e-12 {
+        (ab.dot(ac) as f64) / cross_len
+    } else {
+        0.0
+    }
+}
+
+fn lu_factor(a: &mut [f64], n: usize, piv: &mut [usize]) -> Result<(), String> {
+    for i in 0..n {
+        piv[i] = i;
+    }
+    for col in 0..n {
+        let mut best_row = col;
+        let mut best_val = a[col * n + col].abs();
+        for r in (col + 1)..n {
+            let v = a[r * n + col].abs();
+            if v > best_val {
+                best_val = v;
+                best_row = r;
+            }
+        }
+        if best_val < 1e-14 {
+            return Err("[CHECK] bone heat: singular Laplacian system".into());
+        }
+        if best_row != col {
+            for j in 0..n {
+                a.swap(col * n + j, best_row * n + j);
+            }
+            piv.swap(col, best_row);
+        }
+        let diag = a[col * n + col];
+        for r in (col + 1)..n {
+            let f = a[r * n + col] / diag;
+            a[r * n + col] = f;
+            if f != 0.0 {
+                for j in (col + 1)..n {
+                    let v = a[col * n + j];
+                    a[r * n + j] -= f * v;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn lu_solve(lu: &[f64], n: usize, piv: &[usize], b: &[f64]) -> Vec<f64> {
+    let mut x = vec![0.0f64; n];
+    for i in 0..n {
+        x[i] = b[piv[i]];
+    }
+    for i in 0..n {
+        for j in 0..i {
+            x[i] -= lu[i * n + j] * x[j];
+        }
+    }
+    for i in (0..n).rev() {
+        for j in (i + 1)..n {
+            x[i] -= lu[i * n + j] * x[j];
+        }
+        x[i] /= lu[i * n + i];
+    }
+    x
+}
+
+/// Ray visibility from a vertex toward a target point (Blender
+/// `heat_ray_source_visible`): origin nudged along the segment, reach
+/// shortened by `2e-5` of the segment, triangles containing the vertex
+/// skipped. Returns false when any other triangle blocks the ray.
+fn segment_visible_from_vertex(
+    positions: &[Vec3],
+    tris: &[[usize; 3]],
+    vi: usize,
+    end: Vec3,
+) -> bool {
+    let p = positions[vi];
+    let seg = end - p;
+    let seg_len = seg.length();
+    if seg_len <= 1e-12 {
+        return true;
+    }
+    let dir = seg / seg_len;
+    let origin = p + dir * (seg_len * 1e-5);
+    let max_t = seg_len * (1.0 - 2e-5);
+    for t in tris {
+        if t.contains(&vi) {
+            continue;
+        }
+        if ray_triangle_hit(origin, dir, max_t, positions[t[0]], positions[t[1]], positions[t[2]]) {
+            return false;
+        }
+    }
+    true
+}
+
+fn ray_triangle_hit(origin: Vec3, dir: Vec3, max_t: f32, a: Vec3, b: Vec3, c: Vec3) -> bool {
+    // Möller–Trumbore, t in (0, max_t).
+    let e1 = b - a;
+    let e2 = c - a;
+    let h = dir.cross(e2);
+    let det = e1.dot(h);
+    if det.abs() < 1e-12 {
+        return false;
+    }
+    let inv_det = 1.0 / det;
+    let s = origin - a;
+    let u = s.dot(h) * inv_det;
+    if !(0.0..=1.0).contains(&u) {
+        return false;
+    }
+    let q = s.cross(e1);
+    let v = dir.dot(q) * inv_det;
+    if v < 0.0 || u + v > 1.0 {
+        return false;
+    }
+    let t = e2.dot(q) * inv_det;
+    t > 1e-9 && t < max_t
+}
+
+/// Baran & Popović (2007) bone-heat weights (kernel parity K-RIG10),
+/// following Blender `meshlaplacian.cc` at the pinned revision:
+/// mixed-Voronoi cotangent Laplacian (edge-count divided, row-scaled by
+/// inverse vertex area), diagonal `H` from nearest-bone distances with
+/// ray-visibility gating, per-bone systems `(diag(H) + L) w = H·p` solved
+/// by dense LU (one factorization, all bones), `heat_limit_weight`
+/// post-clamp, then top-4 normalization for this crate's `VertexWeights`.
+/// Meshes above 1500 vertices fall back to the distance/normal heuristic
+/// (`compute_heat_auto_weights`) — Blender's sparse solver handles large
+/// meshes, dense LU does not (documented substrate limit).
+pub fn compute_bone_heat_weights(
+    mesh: &PolyMesh,
+    skel: &RigSkeleton,
+    bone_names: &[String],
+) -> Result<Vec<VertexWeights>, String> {
+    if mesh.verts.is_empty() || bone_names.is_empty() {
+        return Err("[CHECK] bone heat: mesh or bone list is empty".into());
+    }
+    let bones: Vec<&crate::core::skeleton::RigBone> = bone_names
+        .iter()
+        .map(|id| {
+            skel.bones
+                .get(id)
+                .ok_or_else(|| format!("[CHECK] bone heat: missing bone '{id}'"))
+        })
+        .collect::<Result<_, _>>()?;
+    let sources: Vec<(Vec3, Vec3)> = bones
+        .iter()
+        .map(|b| (b.head, b.tail))
+        .collect();
+    let positions: Vec<Vec3> = mesh
+        .verts
+        .iter()
+        .map(|v| Vec3::new(v.x as f32, v.y as f32, v.z as f32))
+        .collect();
+    let n = positions.len();
+
+    // Triangulated corners.
+    let mut tris: Vec<[usize; 3]> = Vec::new();
+    for fi in 0..mesh.faces.len() {
+        for tri in mesh.triangulate_face_corners(fi) {
+            let f = &mesh.faces[fi].verts;
+            tris.push([f[tri[0]], f[tri[1]], f[tri[2]]]);
+        }
+    }
+
+    // Unit face normals summed per vertex (Blender heat_calc_vnormals).
+    let mut vnormals = vec![Vec3::ZERO; n];
+    for t in &tris {
+        let (a, b, c) = (positions[t[0]], positions[t[1]], positions[t[2]]);
+        let fnor = (b - a).cross(c - a).normalize_or_zero();
+        vnormals[t[0]] += fnor;
+        vnormals[t[1]] += fnor;
+        vnormals[t[2]] += fnor;
+    }
+    for vn in &mut vnormals {
+        *vn = vn.normalize_or_zero();
+    }
+
+    if n > 1500 {
+        // Documented fallback: distance/normal heuristic per vertex.
+        return Ok(positions
+            .iter()
+            .enumerate()
+            .map(|(vi, &p)| {
+                let scored = compute_heat_auto_weights(p, vnormals[vi], &sources, 1e-4, 0.0, 4);
+                let mut vw = VertexWeights {
+                    bones: [0; 4],
+                    weights: [0.0; 4],
+                };
+                for (slot, &(bi, w)) in scored.iter().enumerate().take(4) {
+                    vw.bones[slot] = bi;
+                    vw.weights[slot] = w;
+                }
+                vw
+            })
+            .collect());
+    }
+
+    let source_dist = |vi: usize, si: usize| -> f32 {
+        let p = positions[vi];
+        let (a, b) = sources[si];
+        let closest = {
+            let ab = b - a;
+            let len2 = ab.length_squared();
+            if len2 <= 1e-12 {
+                a
+            } else {
+                let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+                a + ab * t
+            }
+        };
+        let d = p - closest;
+        let dist = d.length();
+        let cosine = if dist > 1e-12 {
+            (d / dist).dot(vnormals[vi])
+        } else {
+            0.0
+        };
+        dist / (0.5 * (cosine + 1.001))
+    };
+    let source_visible = |vi: usize, si: usize| -> bool {
+        let p = positions[vi];
+        let (a, b) = sources[si];
+        let ab = b - a;
+        let len2 = ab.length_squared();
+        let end = if len2 <= 1e-12 {
+            a
+        } else {
+            let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+            a + ab * t
+        };
+        segment_visible_from_vertex(&positions, &tris, vi, end)
+    };
+
+    // Per-vertex H / p from nearest visible sources (heat_set_H).
+    let mut h_diag = vec![0.0f64; n];
+    let mut p_rhs = vec![0.0f64; n];
+    let mut closest_mask: Vec<BTreeMap<usize, bool>> = Vec::with_capacity(n);
+    for vi in 0..n {
+        let mut mindist = f32::MAX;
+        for si in 0..sources.len() {
+            mindist = mindist.min(source_dist(vi, si));
+        }
+        let mut closest = BTreeMap::new();
+        let mut numclosest = 0usize;
+        for si in 0..sources.len() {
+            let is_close = source_dist(vi, si) <= mindist * (1.0 + 1e-4)
+                && source_visible(vi, si);
+            closest.insert(si, is_close);
+            if is_close {
+                numclosest += 1;
+            }
+        }
+        if numclosest > 0 {
+            p_rhs[vi] = 1.0 / numclosest as f64;
+            let md = mindist.max(1e-4) as f64;
+            h_diag[vi] = numclosest as f64 / (md * md);
+        }
+        closest_mask.push(closest);
+    }
+
+    // Mixed Voronoi areas + inverse scaling (Meyer et al. via Blender).
+    let mut edge_count: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    for t in &tris {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            *edge_count.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+        }
+    }
+    let mut varea_sum = vec![0.0f64; n];
+    for t in &tris {
+        let (pa, pb, pc) = (positions[t[0]], positions[t[1]], positions[t[2]]);
+        let t1 = cotan_weight(pa, pb, pc);
+        let t2 = cotan_weight(pb, pc, pa);
+        let t3 = cotan_weight(pc, pa, pb);
+        let ang1 = (pb - pa).dot(pc - pa) < 0.0;
+        let ang2 = (pa - pb).dot(pc - pb) < 0.0;
+        let ang3 = (pa - pc).dot(pb - pc) < 0.0;
+        if ang1 || ang2 || ang3 {
+            let area = 0.5 * (pb - pa).cross(pc - pa).length() as f64;
+            if ang1 {
+                varea_sum[t[0]] += area;
+                varea_sum[t[1]] += area * 0.5;
+                varea_sum[t[2]] += area * 0.5;
+            } else if ang2 {
+                varea_sum[t[1]] += area;
+                varea_sum[t[0]] += area * 0.5;
+                varea_sum[t[2]] += area * 0.5;
+            } else {
+                varea_sum[t[2]] += area;
+                varea_sum[t[0]] += area * 0.5;
+                varea_sum[t[1]] += area * 0.5;
+            }
+        } else {
+            let l1 = (pb - pc).length() as f64;
+            let l2 = (pa - pc).length() as f64;
+            let l3 = (pa - pb).length() as f64;
+            let (w1, w2, w3) = (t1 * l1 * l1, t2 * l2 * l2, t3 * l3 * l3);
+            varea_sum[t[0]] += (w2 + w3) * 0.25;
+            varea_sum[t[1]] += (w1 + w3) * 0.25;
+            varea_sum[t[2]] += (w1 + w2) * 0.25;
+        }
+    }
+    let vinv: Vec<f64> = varea_sum
+        .iter()
+        .map(|&s| if s != 0.0 { 0.5 / s } else { 1.0 })
+        .collect();
+
+    // Assemble A = diag(H) + D * Lcotan.
+    let mut a_mat = vec![0.0f64; n * n];
+    for i in 0..n {
+        a_mat[i * n + i] += h_diag[i];
+    }
+    for t in &tris {
+        let (i1, i2, i3) = (t[0], t[1], t[2]);
+        let (pa, pb, pc) = (positions[i1], positions[i2], positions[i3]);
+        let ec = |x: usize, y: usize| -> f64 {
+            *edge_count.get(&(x.min(y), x.max(y))).unwrap_or(&1) as f64
+        };
+        let w1 = cotan_weight(pa, pb, pc) / ec(i2, i3);
+        let w2 = cotan_weight(pb, pc, pa) / ec(i3, i1);
+        let w3 = cotan_weight(pc, pa, pb) / ec(i1, i2);
+        a_mat[i1 * n + i1] += (w2 + w3) * vinv[i1];
+        a_mat[i2 * n + i2] += (w1 + w3) * vinv[i2];
+        a_mat[i3 * n + i3] += (w1 + w2) * vinv[i3];
+        a_mat[i1 * n + i2] += -w3 * vinv[i1];
+        a_mat[i2 * n + i1] += -w3 * vinv[i2];
+        a_mat[i2 * n + i3] += -w1 * vinv[i2];
+        a_mat[i3 * n + i2] += -w1 * vinv[i3];
+        a_mat[i3 * n + i1] += -w2 * vinv[i3];
+        a_mat[i1 * n + i3] += -w2 * vinv[i1];
+    }
+
+    let mut piv = vec![0usize; n];
+    lu_factor(&mut a_mat, n, &mut piv)?;
+
+    // Per-bone dense solutions → limited weights → top-4 normalized.
+    let mut dense: Vec<Vec<f32>> = vec![vec![0.0; sources.len()]; n];
+    for si in 0..sources.len() {
+        let mut rhs = vec![0.0f64; n];
+        for vi in 0..n {
+            if closest_mask[vi].get(&si).copied().unwrap_or(false) {
+                rhs[vi] = h_diag[vi] * p_rhs[vi];
+            }
+        }
+        let sol = lu_solve(&a_mat, n, &piv, &rhs);
+        for vi in 0..n {
+            let w = sol[vi] as f32;
+            dense[vi][si] = heat_limit_weight(w);
+        }
+    }
+    Ok(dense.iter().map(|f| factors_to_vertex_weights(f)).collect())
+}
+
+fn heat_limit_weight(weight: f32) -> f32 {
+    const LIMIT_END: f32 = 0.025;
+    const LIMIT_START: f32 = 0.05;
+    if weight < LIMIT_END {
+        0.0
+    } else if weight < LIMIT_START {
+        ((weight - LIMIT_END) / (LIMIT_START - LIMIT_END)) * LIMIT_START
+    } else {
+        weight
+    }
+}
+
+/// Binds a Forma mesh with Baran & Popović bone-heat weights
+/// (kernel parity K-RIG10; see [`compute_bone_heat_weights`]).
+pub fn bind_forma_mesh_bone_heat(
+    part_name: impl Into<String>,
+    mesh: &PolyMesh,
+    skel: &RigSkeleton,
+    allowed_bones: Option<&[String]>,
+) -> Result<SkinBinding, String> {
+    let bone_names: Vec<String> = match allowed_bones {
+        Some(list) if !list.is_empty() => {
+            for b in list {
+                if !skel.bones.contains_key(b) {
+                    return Err(format!("[CHECK] bind_bone_heat: allowed bone '{b}' not found"));
+                }
+            }
+            list.to_vec()
+        }
+        _ => skel.topo_order()?,
+    };
+    if bone_names.is_empty() {
+        return Err("[CHECK] bind_bone_heat: skeleton has no bones".into());
+    }
+    let vertex_weights = compute_bone_heat_weights(mesh, skel, &bone_names)?;
+    Ok(SkinBinding {
+        part_name: part_name.into(),
+        bone_names,
+        vertex_weights,
+    })
+}
+
 /// Rigidly binds every vertex of `mesh` with weight 1.0 to `bone_id` (ideal for props, wheels, doors, helmets).
 pub fn bind_forma_mesh_rigid(
     part_name: impl Into<String>,
@@ -1154,5 +1554,157 @@ mod tests {
         )
         .unwrap();
         assert!(out[0].is_finite(), "cor finite {:?}", out[0]);
+    }
+
+    fn grid_mesh(nx: usize, ny: usize, spacing: f64, z: f64) -> PolyMesh {
+        let mut m = PolyMesh::new();
+        for j in 0..ny {
+            for i in 0..nx {
+                m.add_vert(geometry::core::math::Vec3::new(
+                    i as f64 * spacing,
+                    j as f64 * spacing,
+                    z,
+                ));
+            }
+        }
+        for j in 0..ny - 1 {
+            for i in 0..nx - 1 {
+                let a = j * nx + i;
+                let (b, c, d) = (a + 1, a + nx + 1, a + nx);
+                m.faces.push(geometry::core::model::mesh::Face::new(
+                    [a, b, c, d].into_iter().collect::<Vec<usize>>(),
+                    0,
+                    1,
+                ));
+            }
+        }
+        m
+    }
+
+    fn weight_of(vw: &VertexWeights, bone_slot: usize) -> f32 {
+        let mut s = 0.0;
+        for k in 0..4 {
+            if vw.bones[k] == bone_slot {
+                s += vw.weights[k];
+            }
+        }
+        s
+    }
+
+    #[test]
+    fn bone_heat_transitions_between_bones() {
+        let mesh = grid_mesh(7, 3, 0.5, 0.0); // x in 0..3, y in 0..1
+        let mut skel = RigSkeleton::new();
+        skel.add_bone(RigBone::new("b0", None, Vec3::new(0.0, 0.5, 0.0), Vec3::new(1.0, 0.5, 0.0)))
+            .unwrap();
+        skel.add_bone(RigBone::new(
+            "b1",
+            Some("b0".into()),
+            Vec3::new(2.0, 0.5, 0.0),
+            Vec3::new(3.0, 0.5, 0.0),
+        ))
+        .unwrap();
+        let names = vec!["b0".to_string(), "b1".to_string()];
+        let binding = bind_forma_mesh_bone_heat("p", &mesh, &skel, Some(&names)).unwrap();
+        let at = |x: usize, y: usize| y * 7 + x;
+        // Left end dominated by b0, right end by b1, middle blends both.
+        assert!(weight_of(&binding.vertex_weights[at(0, 1)], 0) > 0.9);
+        assert!(weight_of(&binding.vertex_weights[at(6, 1)], 1) > 0.9);
+        let mid_w0 = weight_of(&binding.vertex_weights[at(3, 1)], 0);
+        let mid_w1 = weight_of(&binding.vertex_weights[at(3, 1)], 1);
+        assert!(mid_w0 > 0.2 && mid_w0 < 0.8, "mid b0 weight {mid_w0}");
+        assert!(mid_w1 > 0.2 && mid_w1 < 0.8, "mid b1 weight {mid_w1}");
+        // Monotone transition along the strip.
+        let mut prev = 2.0f32;
+        for x in 0..7 {
+            let w0 = weight_of(&binding.vertex_weights[at(x, 1)], 0);
+            assert!(w0 <= prev + 1e-4, "monotone at x={x}: {w0} > {prev}");
+            prev = w0;
+        }
+        // Validation.
+        assert!(compute_bone_heat_weights(&PolyMesh::new(), &skel, &names).is_err());
+        assert!(compute_bone_heat_weights(&mesh, &skel, &["nope".into()]).is_err());
+    }
+
+    #[test]
+    fn bone_heat_ray_visibility_blocks_occluded_bone() {
+        // Wall grid at z=0 plus a vertex above it; far bone below the wall
+        // is geometrically closer but occluded by the wall triangles.
+        let mut mesh = PolyMesh::new();
+        for y in [-2.0, 0.0, 2.0] {
+            for x in [-2.0, 0.0, 2.0] {
+                mesh.add_vert(geometry::core::math::Vec3::new(x, y, 0.0));
+            }
+        }
+        for j in 0..2 {
+            for i in 0..2 {
+                let a = j * 3 + i;
+                mesh.faces.push(geometry::core::model::mesh::Face::new(
+                    [a, a + 1, a + 4, a + 3].into_iter().collect::<Vec<usize>>(),
+                    0,
+                    1,
+                ));
+            }
+        }
+        let apex = mesh.add_vert(geometry::core::math::Vec3::new(0.0, 0.0, 0.5));
+        let boundary = [0usize, 1, 2, 5, 8, 7, 6, 3];
+        for w in boundary.windows(2) {
+            mesh.faces.push(geometry::core::model::mesh::Face::new(
+                [apex, w[0], w[1]].into_iter().collect::<Vec<usize>>(),
+                0,
+                1,
+            ));
+        }
+        let mut skel = RigSkeleton::new();
+        skel.add_bone(RigBone::new(
+            "far",
+            None,
+            Vec3::new(-1.0, 0.0, -1.0),
+            Vec3::new(1.0, 0.0, -1.0),
+        ))
+        .unwrap();
+        skel.add_bone(RigBone::new(
+            "near",
+            None,
+            Vec3::new(0.0, 0.0, 2.0),
+            Vec3::new(1.0, 0.0, 2.0),
+        ))
+        .unwrap();
+        let names = vec!["far".to_string(), "near".to_string()];
+        // Direct ray-visibility oracle: the wall blocks the apex's view of
+        // the far bone below it, but not of the near bone above, and the
+        // wall center sees the far bone below unoccluded.
+        let positions: Vec<Vec3> = mesh
+            .verts
+            .iter()
+            .map(|v| Vec3::new(v.x as f32, v.y as f32, v.z as f32))
+            .collect();
+        let mut tris: Vec<[usize; 3]> = Vec::new();
+        for fi in 0..mesh.faces.len() {
+            for tri in mesh.triangulate_face_corners(fi) {
+                let f = &mesh.faces[fi].verts;
+                tris.push([f[tri[0]], f[tri[1]], f[tri[2]]]);
+            }
+        }
+        assert!(
+            !segment_visible_from_vertex(&positions, &tris, apex, Vec3::new(0.0, 0.0, -1.0)),
+            "far bone below the wall must be occluded from the apex"
+        );
+        assert!(
+            segment_visible_from_vertex(&positions, &tris, apex, Vec3::new(0.0, 0.0, 2.0)),
+            "near bone above must be visible from the apex"
+        );
+        assert!(
+            segment_visible_from_vertex(&positions, &tris, 4, Vec3::new(0.0, 0.0, -1.0)),
+            "wall center sees the far bone below"
+        );
+        // Integration smoke: solver produces normalized weights everywhere.
+        let weights = compute_bone_heat_weights(&mesh, &skel, &names).unwrap();
+        for (vi, vw) in weights.iter().enumerate() {
+            let s: f32 = vw.weights.iter().sum();
+            assert!((s - 1.0).abs() < 1e-4, "vertex {vi} weights sum {s}");
+        }
+        // Wall center (vert 4 at (0,0,0)) is dominated by the far bone below.
+        assert!(weight_of(&weights[4], 0) > 0.5, "wall center far weight {}", weight_of(&weights[4], 0));
     }
 }

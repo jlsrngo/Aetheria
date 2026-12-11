@@ -17,7 +17,8 @@ K-RIG1–K-RIG24). Indeks semua domain: `LAPORAN-STATUS-PARITAS.md`.
 | K-RIG6 wiring iTaSC | `IkSolverKind {Fabrik, Itasc}` di `IkChain.solver` (serde default Fabrik) + dispatch `solve_ik_chain`; solver iTaSC skeleton-native baru (`solve/ik_itasc_skeleton.rs`): Jacobian twist 3-DOF/bone (sumbu frame parent), task posisi+orientasi berbobot diselesaikan WDLS via SVD filter `σ/(σ²+λ²)`, locks/stiffness/limit-weighting/IK-limits diaplikasikan per-step; wiring lang `solver=itasc` | `b6a79c9` |
 | K-RIG7 Spline IK | Varian `SplineIk` + solver di `constraints_stack.rs` mengikuti `armature_update.cc` pin: binding parameter per-bone (proporsional panjang vs even splits), mode Y FitCurve/Original/FitRadius (sphere-intersection untuk dua terakhir), rotasi shortest-arc berbobot influence×tail-blend, skala XZ None/Original/Inverse/Volumetric (bulge + soft min/max), radius kurva opsional; path sebagai polyline armature-space | `1e5e7b0` |
 | K-RIG8 snap/switch | Pole recovery geometris di bend plane saat ini (jarak = panjang tulang tengah, arah dari offset tekukan) pada `snap_ik_target_from_fk` + `snap_ik_setup_from_fk` (target+pole+stretch ratios); `snap_fk_to_ik` kini menyalin skala; `bake_visual_keying` (bake stack ter-evaluasi ke channel semua bone); ParentSwitch keep-transform: `compute_parent_switch` menangkap offset `blend⁻¹·bone_world` dan `apply_parent_switch` menerapkannya (no-pop saat capture, mengikuti target bergerak sesudahnya) + delegasi `RigSystem` | `a46ddaf` |
-| K-RIG9 deform mixer | Envelope weights persis pin (`bone_envelope_weight` falloff kuadratik + radius lerped head→tail, `compute_envelope_factors/weights`, `mix_envelope_weights` Replace/Multiply(per-bone `mult_vg_env`)/Fallback) + field `envelope_weight/mult_vg_env` di `RigBone`; DQS scale/shear-corrected (`evaluate_dqs_skinning_scaled`: rigid DQ polar + koreksi `(S−I)` blend di sekitar pivot berbobot — eksak untuk bone tunggal); LBS/CoR gvb kini meneruskan skala dari `skin_mat`; multi-modifier sequential stack `evaluate_deform_stack` (Lbs/Dqs/DqsScaled/Cor + mask/invert + influence, compounding antar-stage); bridge scene-core `DeformMode {Lbs,Dqs,DqsScaled,Cor}` + `build_skinned_mesh_data_with_poses_mode` | push ini |
+| K-RIG9 deform mixer | Envelope weights persis pin (`bone_envelope_weight` falloff kuadratik + radius lerped head→tail, `compute_envelope_factors/weights`, `mix_envelope_weights` Replace/Multiply(per-bone `mult_vg_env`)/Fallback) + field `envelope_weight/mult_vg_env` di `RigBone`; DQS scale/shear-corrected (`evaluate_dqs_skinning_scaled`: rigid DQ polar + koreksi `(S−I)` blend di sekitar pivot berbobot — eksak untuk bone tunggal); LBS/CoR gvb kini meneruskan skala dari `skin_mat`; multi-modifier sequential stack `evaluate_deform_stack` (Lbs/Dqs/DqsScaled/Cor + mask/invert + influence, compounding antar-stage); bridge scene-core `DeformMode {Lbs,Dqs,DqsScaled,Cor}` + `build_skinned_mesh_data_with_poses_mode` | `cdba0c0` |
+| K-RIG10 Bone Heat | `compute_bone_heat_weights` mengikuti `meshlaplacian.cc` pin: Laplacian cotangent (edge-count divided, mixed Voronoi area scaling per baris), `H`/`p` dari jarak tera-tenuasi normal + ray visibility BVH-brute-force (`segment_visible_from_vertex`, origin digeser 1e-5, jangkauan ×(1−2e-5)), sistem `(diag(H)+L)w=Hp` per bone via satu faktorisasi LU padat, `heat_limit_weight` (0.025/0.05) + top-4 normalize; fallback heuristik >1500 vert; `bind_forma_mesh_bone_heat` binding produksi | push ini |
 
 ## Keputusan pengerjaan (pemilik, 2026-12-11)
 
@@ -38,21 +39,20 @@ K-RIG1–K-RIG24). Indeks semua domain: `LAPORAN-STATUS-PARITAS.md`.
 Mengikuti tabel kernel di dokumen induk, terverifikasi satu per satu
 (K-RIG1, K-RIG2, K-RIG3, K-RIG4 sudah lengkap di atas):
 
-1. K-RIG10 Bone Heat penuh (Laplacian (L−H)w=Hp + BVH ray visibility).
-2. K-RIG11 BBW + Envelope Weighting.
-3. K-RIG12 secondary deformers/dynamic weight/mask modifiers.
-4. K-RIG13 weight paint brushes + selection masking + transfer weights.
-5. K-RIG14 twist bone extraction di `RigSystem`/Rig-Pipe.
-6. K-RIG15 shape keys penuh (relative chaining, vgroup mask, pin, folders, glTF targets).
-7. K-RIG16 driver system (Distance/RotDiff/Prop, combination shapes, RBF/PSD).
-8. K-RIG17 facial rig standar (ARKit 52 names lengkap + super_face).
-9. K-RIG18 Rigify 3-tier generator engine — *generator minimal* per keputusan pemilik.
-10. K-RIG19 katalog metarig/feature sets — *generator minimal* per keputusan pemilik.
-11. K-RIG20 bone widgets (WGT-*) + warna koleksi.
-12. K-RIG21 pose library & breakdown tools.
-13. K-RIG22 retargeting proporsi + foot-locking + motion paths.
-14. K-RIG23 interaksi pose viewport — UI hanya untuk viewport per keputusan pemilik (kernel picking/display math + permukaan viewport seperlunya).
-15. K-RIG24 GBNF `rig_studio` ekspansi + serialisasi glTF/VRM lengkap (targets).
+1. K-RIG11 BBW + Envelope Weighting.
+2. K-RIG12 secondary deformers/dynamic weight/mask modifiers.
+3. K-RIG13 weight paint brushes + selection masking + transfer weights.
+4. K-RIG14 twist bone extraction di `RigSystem`/Rig-Pipe.
+5. K-RIG15 shape keys penuh (relative chaining, vgroup mask, pin, folders, glTF targets).
+6. K-RIG16 driver system (Distance/RotDiff/Prop, combination shapes, RBF/PSD).
+7. K-RIG17 facial rig standar (ARKit 52 names lengkap + super_face).
+8. K-RIG18 Rigify 3-tier generator engine — *generator minimal* per keputusan pemilik.
+9. K-RIG19 katalog metarig/feature sets — *generator minimal* per keputusan pemilik.
+10. K-RIG20 bone widgets (WGT-*) + warna koleksi.
+11. K-RIG21 pose library & breakdown tools.
+12. K-RIG22 retargeting proporsi + foot-locking + motion paths.
+13. K-RIG23 interaksi pose viewport — UI hanya untuk viewport per keputusan pemilik (kernel picking/display math + permukaan viewport seperlunya).
+14. K-RIG24 GBNF `rig_studio` ekspansi + serialisasi glTF/VRM lengkap (targets).
 
 ## Deviasi yang disengaja & terdokumentasi di kode
 
@@ -67,6 +67,11 @@ koreksi skala terpisah (`scalemats`) dihilangkan karena skala berjalan lewat
 invers matriks pose penuh secara konsisten, dan integrasi ke skin deformer
 per-vertex (segment indexing di jalur LBS/DQS) adalah pekerjaan K-RIG9 —
 K-RIG2 menyediakan evaluator segmen + `deform_point_bbone`.
+K-RIG10: solver padat LU (batas 1500 vert lalu fallback heuristik jarak/
+normal yang sudah ada) menggantikan sparse Eigen Blender; visibilitas ray
+brute-force per-triangle (tanpa BVH — rigging tidak bergantung conditioning);
+sumber heat per-bone tunggal head→tail (segmentasi B-Bone multi-source
+Blender belum di-wire).
 K-RIG4: konversi space disederhanakan pada level channel pose Aetheria
 (World/Pose/LocalWithParent/Local/Custom sebagai matriks space sumber lalu
 konversi parent biasa — bukan evaluasi matriks penuh Blender per-space);
