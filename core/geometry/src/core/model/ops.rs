@@ -1177,10 +1177,14 @@ mod bmesh_ops_tests {
         assert_eq!(cleaned.verts.len(), base.verts.len());
         assert!(remove_doubles(&base, -1.0, 3).is_err());
 
-        // Laplacian smooth moves selected vert only.
-        let smoothed = smooth_laplacian_verts(&base, &[0], 1.0, 1, 3).unwrap();
-        assert!(smoothed.verts[0] != base.verts[0]);
-        assert_eq!(smoothed.verts[1], base.verts[1]);
+        // Laplacian smooth (Blender implicit cotangent system): with every
+        // vertex selected the mesh smooths; a lone selected vertex has no
+        // selected face and stays fixed (kernel parity K8).
+        let all_verts: Vec<usize> = (0..base.verts.len()).collect();
+        let smoothed = smooth_laplacian_verts(&base, &all_verts, 1.0, 1, 3).unwrap();
+        assert!(smoothed.verts.iter().zip(&base.verts).any(|(a, b)| a != b));
+        let single = smooth_laplacian_verts(&base, &[0], 1.0, 1, 3).unwrap();
+        assert_eq!(single.verts, base.verts);
 
         // Flip reverses top face winding; recalc runs clean.
         let flipped = flip_faces(&base, &FaceSelector::Top, 3).unwrap();
