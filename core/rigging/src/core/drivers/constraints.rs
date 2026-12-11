@@ -31,6 +31,18 @@ impl DriverChannel {
     }
 }
 
+/// IK solver backend selection for `IkChain` (kernel parity K-RIG6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IkSolverKind {
+    /// Legacy cone-limited FABRIK on the skeleton chain.
+    #[default]
+    Fabrik,
+    /// iTaSC-style weighted damped-least-squares twist solver
+    /// (`solve::ik_itasc_skeleton`) with position+orientation tasks.
+    Itasc,
+}
+
 /// Compositional constraints & drivers evaluated on any arbitrary `RigSkeleton`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum RigConstraint {
@@ -52,6 +64,9 @@ pub enum RigConstraint {
         /// 0 = keep the tip bone's original world orientation.
         #[serde(default = "default_one_f32_rig")]
         rot_weight: f32,
+        /// Solver backend (default Fabrik for old JSON compatibility).
+        #[serde(default)]
+        solver: IkSolverKind,
     },
     AimAt {
         name: String,
@@ -371,10 +386,11 @@ pub fn evaluate_rig_constraints(
             pole_angle_rad,
             use_tail,
             rot_weight,
+            solver,
             ..
         } = c
         {
-            solve_fabrik_on_skeleton(
+            solve_ik_chain(
                 skel,
                 tip_bone,
                 *chain_len,
@@ -385,6 +401,7 @@ pub fn evaluate_rig_constraints(
                     pole_angle_rad: *pole_angle_rad,
                     use_tail: *use_tail,
                     rot_weight: *rot_weight,
+                    solver: *solver,
                 },
             )?;
         }
@@ -592,6 +609,7 @@ pub(crate) struct IkChainParams {
     pub pole_angle_rad: f32,
     pub use_tail: bool,
     pub rot_weight: f32,
+    pub solver: IkSolverKind,
 }
 
 impl Default for IkChainParams {
@@ -600,6 +618,40 @@ impl Default for IkChainParams {
             pole_angle_rad: 0.0,
             use_tail: true,
             rot_weight: 1.0,
+            solver: IkSolverKind::Fabrik,
+        }
+    }
+}
+
+/// Dispatches an IK chain solve to the selected backend (kernel parity K-RIG6).
+pub(crate) fn solve_ik_chain(
+    skel: &mut RigSkeleton,
+    tip_bone: &str,
+    chain_len: usize,
+    target: Vec3,
+    pole: Option<Vec3>,
+    weight: f32,
+    params: &IkChainParams,
+) -> Result<(), String> {
+    match params.solver {
+        IkSolverKind::Fabrik => {
+            solve_fabrik_on_skeleton(skel, tip_bone, chain_len, target, pole, weight, params)
+        }
+        IkSolverKind::Itasc => {
+            let cfg = crate::solve::ItascSkeletonConfig {
+                rot_weight: params.rot_weight,
+                ..Default::default()
+            };
+            crate::solve::solve_itasc_on_skeleton(
+                skel,
+                tip_bone,
+                chain_len,
+                target,
+                params.use_tail,
+                weight,
+                &cfg,
+            )?;
+            Ok(())
         }
     }
 }
@@ -863,6 +915,7 @@ mod tests {
             pole_angle_rad,
             use_tail,
             rot_weight,
+            solver: IkSolverKind::Fabrik,
         }];
         evaluate_rig_constraints(skel, &BTreeMap::new(), &cons).unwrap();
     }

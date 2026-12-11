@@ -13,7 +13,7 @@
 //! then convert back to local channels through the parent pose — the same
 //! pattern the legacy ChildOf/CopyTransforms evaluators use.
 
-use super::constraints::{solve_fabrik_on_skeleton, DriverChannel, RigConstraint};
+use super::constraints::{DriverChannel, RigConstraint};
 use crate::core::graph::skeleton::{
     mat3_to_quat, vec_roll_to_mat3, BoneWorldPose, JointLimits, RigBone, RigSkeleton,
 };
@@ -1147,9 +1147,10 @@ fn evaluate_entry(
             pole_angle_rad,
             use_tail,
             rot_weight,
+            solver,
             ..
         } => {
-            solve_fabrik_on_skeleton(
+            crate::core::drivers::constraints::solve_ik_chain(
                 skel,
                 tip_bone,
                 *chain_len,
@@ -1160,6 +1161,7 @@ fn evaluate_entry(
                     pole_angle_rad: *pole_angle_rad,
                     use_tail: *use_tail,
                     rot_weight: *rot_weight,
+                    solver: *solver,
                 },
             )?;
         }

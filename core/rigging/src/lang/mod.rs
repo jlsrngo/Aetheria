@@ -437,6 +437,18 @@ fn execute_stmt(
                 .transpose()?
                 .map(|n| n != 0.0)
                 .unwrap_or(true);
+            let solver = match get_arg(args, 9, "solver") {
+                Some(v) => match v.as_opt_str()?.as_deref() {
+                    Some("itasc") => crate::core::drivers::constraints::IkSolverKind::Itasc,
+                    Some("fabrik") | None => {
+                        crate::core::drivers::constraints::IkSolverKind::Fabrik
+                    }
+                    Some(other) => {
+                        return Err(format!("ik: unknown solver '{other}' (fabrik|itasc)"))
+                    }
+                },
+                None => crate::core::drivers::constraints::IkSolverKind::Fabrik,
+            };
             rig.constraints.push(RigConstraint::IkChain {
                 name,
                 tip_bone,
@@ -447,6 +459,7 @@ fn execute_stmt(
                 pole_angle_rad,
                 use_tail,
                 rot_weight,
+                solver,
             });
         }
         "aim" => {

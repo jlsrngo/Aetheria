@@ -5,6 +5,7 @@ pub mod fabrik;
 pub mod fk;
 pub mod groom3d;
 pub mod ik_2bone;
+pub mod ik_itasc_skeleton;
 pub mod ik_sdls;
 pub mod whole_body_ik;
 pub mod xpbd;
@@ -27,6 +28,9 @@ pub use d2::{
 pub use fabrik::{solve_fabrik_chain, solve_fabrik_multi_branch, FabrikConfig, FabrikResult};
 pub use fk::{evaluate_fk_chain, ChainDof};
 pub use ik_2bone::{solve_two_bone_ik, TwoBoneResult};
+pub use ik_itasc_skeleton::{
+    solve_itasc_on_skeleton, ItascSkeletonConfig, ItascSkeletonResult,
+};
 pub use ik_sdls::{solve_sdls_ik, EffectorTarget, SdlsConfig, SdlsResult, SecondaryTask};
 pub use whole_body_ik::{
     look_at_effector, pin_effector_at_current, solve_whole_body_ik, ComTarget, WholeBodyResult,
