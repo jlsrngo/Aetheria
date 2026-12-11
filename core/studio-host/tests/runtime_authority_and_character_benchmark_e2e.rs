@@ -150,10 +150,22 @@ fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
             "retired legacy parametric generator asset must not return: {retired_asset}"
         );
     }
-    let bridge_src = std::fs::read_to_string(
-        core_dir.join("studio-host/src/studio/unified_scene_bridge.rs"),
-    )
-    .expect("read unified_scene_bridge.rs");
+    let read_module_dir = |rel: &str| -> String {
+        let dir = core_dir.join(rel);
+        let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+            .expect("read module dir")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x == "rs"))
+            .collect();
+        paths.sort();
+        let mut out = String::new();
+        for p in paths {
+            out.push_str(&std::fs::read_to_string(&p).expect("read module file"));
+            out.push('\n');
+        }
+        out
+    };
+    let bridge_src = read_module_dir("studio-host/src/studio/unified_scene_bridge");
     assert!(
         bridge_src.contains("use_demo_fixture")
             && bridge_src.contains("validate_and_order_ir")
@@ -161,16 +173,12 @@ fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
             && !bridge_src.contains("fn ray_triangle_intersect"),
         "unified_scene_bridge.rs must validate ConstructionIr, disallow silent canonical humanoid fallback, and delegate picking to render-cpu BVH4"
     );
-    let rig_tool_src =
-        std::fs::read_to_string(core_dir.join("llm-runtime/src/tool/rig_studio.rs"))
-            .expect("read rig_studio.rs");
+    let rig_tool_src = read_module_dir("llm-runtime/src/tool/rig_studio");
     assert!(
         rig_tool_src.contains("MISSING_CONSTRUCTION_IR") && rig_tool_src.contains("useDemoFixture"),
         "rig_studio.rs unified_character action must require ConstructionIr unless useDemoFixture is explicitly set"
     );
-    let unified_scene_src =
-        std::fs::read_to_string(core_dir.join("scene-core/src/unified_scene.rs"))
-            .expect("read unified_scene.rs");
+    let unified_scene_src = read_module_dir("scene-core/src/unified_scene");
     assert!(
         unified_scene_src.contains("demo_fixtures::build_canonical_humanoid_fixture"),
         "unified_scene.rs must isolate the 17-part humanoid fixture in demo_fixtures.rs"
