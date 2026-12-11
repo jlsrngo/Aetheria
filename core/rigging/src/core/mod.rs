@@ -15,7 +15,11 @@ pub mod graph;
 pub use anim::{addon, clip, cloth, d2, dsl, dsl_spec, gamedev};
 pub use deform::{gvb, skinning};
 pub use drivers::constraints;
-pub use graph::{bridge, colliders, math, mesh, rig, rig_scene, skeleton, tx};
+pub use graph::{bridge, colliders, math, mesh, rig, rig_scene, skeleton, tx, widgets};
+pub use widgets::{
+    assign_widget_shapes, collect_widget_meshes, generate_widget_mesh, widget_mesh_for_bone,
+    BoneWidgetKind,
+};
 
 pub use crate::bind::{SkinPoseConfig, SkinQualityReport};
 pub use addon::{

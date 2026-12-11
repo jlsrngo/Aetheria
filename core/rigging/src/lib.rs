@@ -38,5 +38,7 @@ pub use core::{
     DrvChannel, DualQuat, JointLimits, RbfCenter, RbfSystem, RigBone, RigConstraint,
     RigHygieneReport, RigSkeleton,
     RigSystem, RigifyOutput, RigifyWidgetSpec, SkinBinding, SkinCollapseReport, SkinPoseConfig,
-    SkinQualityReport, VertexWeights, WidgetKind, apply_ik_fk_switch, generate_rigify,
+    SkinQualityReport, VertexWeights, WidgetKind, apply_ik_fk_switch, assign_widget_shapes,
+    collect_widget_meshes, generate_rigify, generate_widget_mesh, widget_mesh_for_bone,
+    BoneWidgetKind,
 };

@@ -387,6 +387,12 @@ pub struct RigBone {
     /// Custom shape widget name (geometry kernel K-RIG20 builds these).
     #[serde(default)]
     pub custom_shape: Option<String>,
+    /// Per-axis widget scale in bone space (kernel parity K-RIG20).
+    #[serde(default = "default_one_vec3")]
+    pub widget_scale: Vec3,
+    /// Widget offset in bone space (kernel parity K-RIG20).
+    #[serde(default)]
+    pub widget_offset: Vec3,
     /// Bendy Bone settings; `None` or `segments <= 1` means a straight bone
     /// (kernel parity K-RIG2, see `super::bbone`).
     #[serde(default)]
@@ -461,6 +467,8 @@ impl RigBone {
             tail_radius: 0.0,
             envelope_dist: 0.0,
             custom_shape: None,
+            widget_scale: Vec3::ONE,
+            widget_offset: Vec3::ZERO,
             bbone: None,
             ik_stretch: 0.0,
             ik_stiffness: [1.0, 1.0, 1.0],
@@ -1183,6 +1191,8 @@ impl RigSkeleton {
             nb.ik_limit_max = b.ik_limit_max;
             nb.envelope_weight = b.envelope_weight;
             nb.mult_vg_env = b.mult_vg_env;
+            nb.widget_scale = b.widget_scale;
+            nb.widget_offset = b.widget_offset;
             nb.bone_color = b.bone_color;
             nb.ik_stretch = b.ik_stretch;
             nb.ik_stiffness = b.ik_stiffness;
@@ -1191,6 +1201,8 @@ impl RigSkeleton {
             nb.ik_limit_max = b.ik_limit_max;
             nb.envelope_weight = b.envelope_weight;
             nb.mult_vg_env = b.mult_vg_env;
+            nb.widget_scale = b.widget_scale;
+            nb.widget_offset = b.widget_offset;
             nb.draw_type = b.draw_type;
             nb.use_in_front = b.use_in_front;
             nb.head_radius = b.head_radius;
