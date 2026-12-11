@@ -37,5 +37,6 @@ pub use core::{
     DriverChannel, DriverCombination, DriverInstance, DriverSpace, DriverTarget, DriverVariable,
     DrvChannel, DualQuat, JointLimits, RbfCenter, RbfSystem, RigBone, RigConstraint,
     RigHygieneReport, RigSkeleton,
-    RigSystem, SkinBinding, SkinCollapseReport, SkinPoseConfig, SkinQualityReport, VertexWeights,
+    RigSystem, RigifyOutput, RigifyWidgetSpec, SkinBinding, SkinCollapseReport, SkinPoseConfig,
+    SkinQualityReport, VertexWeights, WidgetKind, apply_ik_fk_switch, generate_rigify,
 };

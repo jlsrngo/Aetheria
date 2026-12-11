@@ -9,6 +9,7 @@
 pub mod anim;
 pub mod deform;
 pub mod drivers;
+pub mod generate;
 pub mod graph;
 
 pub use anim::{addon, clip, cloth, d2, dsl, dsl_spec, gamedev};
@@ -37,6 +38,9 @@ pub use constraints::{evaluate_rig_constraints, DriverChannel, RigConstraint};
 pub use drivers::driver_system::{
     evaluate_driver_system, evaluate_rbf_system, pose_descriptor, DriverCombination,
     DriverInstance, DriverSpace, DriverTarget, DriverVariable, DrvChannel, RbfCenter, RbfSystem,
+};
+pub use generate::rigify::{
+    apply_ik_fk_switch, generate_rigify, RigifyOutput, RigifyWidgetSpec, WidgetKind,
 };
 pub use d2::{
     Aabb2, Clip2D, ClothGarment2D, ClothPin2D, ClothTrack2D, DeformMode2D, DrawOrderEvent2D,

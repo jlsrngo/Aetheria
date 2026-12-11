@@ -1189,6 +1189,7 @@ fn evaluate_entry(
             use_tail,
             rot_weight,
             solver,
+            target_bone,
             ..
         } => {
             crate::core::drivers::constraints::solve_ik_chain(
@@ -1203,6 +1204,7 @@ fn evaluate_entry(
                     use_tail: *use_tail,
                     rot_weight: *rot_weight,
                     solver: *solver,
+                    target_bone: target_bone.clone(),
                 },
             )?;
         }

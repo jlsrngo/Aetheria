@@ -460,6 +460,10 @@ fn execute_stmt(
                 use_tail,
                 rot_weight,
                 solver,
+                target_bone: get_arg(args, 10, "target_bone")
+                    .map(|v| v.as_opt_str())
+                    .transpose()?
+                    .flatten(),
             });
         }
         "aim" => {

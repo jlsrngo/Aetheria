@@ -67,6 +67,10 @@ pub enum RigConstraint {
         /// Solver backend (default Fabrik for old JSON compatibility).
         #[serde(default)]
         solver: IkSolverKind,
+        /// Dynamic target bone: when set, the effector target is this
+        /// bone's current world tail (overrides the static `target`).
+        #[serde(default)]
+        target_bone: Option<String>,
     },
     AimAt {
         name: String,
@@ -423,6 +427,7 @@ pub fn evaluate_rig_constraints(
             use_tail,
             rot_weight,
             solver,
+            target_bone,
             ..
         } = c
         {
@@ -438,6 +443,7 @@ pub fn evaluate_rig_constraints(
                     use_tail: *use_tail,
                     rot_weight: *rot_weight,
                     solver: *solver,
+                    target_bone: target_bone.clone(),
                 },
             )?;
         }
@@ -885,12 +891,13 @@ pub fn apply_parent_switch(
 
 /// Standard-IK parameters carried by `RigConstraint::IkChain`
 /// (kernel parity K-RIG5).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct IkChainParams {
     pub pole_angle_rad: f32,
     pub use_tail: bool,
     pub rot_weight: f32,
     pub solver: IkSolverKind,
+    pub target_bone: Option<String>,
 }
 
 impl Default for IkChainParams {
@@ -900,6 +907,7 @@ impl Default for IkChainParams {
             use_tail: true,
             rot_weight: 1.0,
             solver: IkSolverKind::Fabrik,
+            target_bone: None,
         }
     }
 }
@@ -919,6 +927,13 @@ pub(crate) fn solve_ik_chain(
             solve_fabrik_on_skeleton(skel, tip_bone, chain_len, target, pole, weight, params)
         }
         IkSolverKind::Itasc => {
+            let resolved = match &params.target_bone {
+                Some(tb) => {
+                    let poses = skel.evaluate_world_poses()?;
+                    poses.get(tb).map(|p| p.world_tail).unwrap_or(target)
+                }
+                None => target,
+            };
             let cfg = crate::solve::ItascSkeletonConfig {
                 rot_weight: params.rot_weight,
                 ..Default::default()
@@ -927,7 +942,7 @@ pub(crate) fn solve_ik_chain(
                 skel,
                 tip_bone,
                 chain_len,
-                target,
+                resolved,
                 params.use_tail,
                 weight,
                 &cfg,
@@ -981,7 +996,11 @@ pub(crate) fn solve_fabrik_on_skeleton(
     pts.push(poses[&chain[n - 1]].world_tail);
 
     let root = pts[0];
-    let eff_target = pts[end_idx].lerp(target, weight.clamp(0.0, 1.0));
+    let resolved_target = match &params.target_bone {
+        Some(tb) => poses.get(tb).map(|p| p.world_tail).unwrap_or(target),
+        None => target,
+    };
+    let eff_target = pts[end_idx].lerp(resolved_target, weight.clamp(0.0, 1.0));
 
     // Per-bone IK stretch: elongate segments toward an out-of-reach target.
     let mut stretch_factors = vec![1.0f32; n];
@@ -1197,6 +1216,7 @@ mod tests {
             use_tail,
             rot_weight,
             solver: IkSolverKind::Fabrik,
+            target_bone: None,
         }];
         evaluate_rig_constraints(skel, &BTreeMap::new(), &cons).unwrap();
     }
@@ -1365,6 +1385,7 @@ mod tests {
             use_tail: true,
             rot_weight: 1.0,
             solver: IkSolverKind::Fabrik,
+            target_bone: None,
         }];
         let snapped = snap_fk_to_ik(&mut skel, &cons).unwrap();
         assert!(!snapped.is_empty());
