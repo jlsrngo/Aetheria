@@ -1863,6 +1863,603 @@ pub fn bone_weight_mask(binding: &SkinBinding, bone_name: &str) -> Result<Vec<f3
         .collect())
 }
 
+/// Brush falloff by normalized stroke distance (kernel parity K-RIG13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WeightFalloff {
+    /// Spherical cap `sqrt(1-u²)`.
+    Sphere,
+    /// Linear `1-u`.
+    Linear,
+    /// Smoothstep of `1-u`.
+    Smooth,
+    /// Constant 1 inside the radius.
+    Constant,
+}
+
+impl WeightFalloff {
+    pub fn evaluate(self, u: f32) -> f32 {
+        let u = u.clamp(0.0, 1.0);
+        match self {
+            WeightFalloff::Sphere => (1.0 - u * u).max(0.0).sqrt(),
+            WeightFalloff::Linear => 1.0 - u,
+            WeightFalloff::Smooth => {
+                let t = 1.0 - u;
+                t * t * (3.0 - 2.0 * t)
+            }
+            WeightFalloff::Constant => 1.0,
+        }
+    }
+}
+
+/// Weight paint brush modes (Blender weight paint brushes subset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WeightBrushMode {
+    /// Mix toward the brush strength value.
+    Mix,
+    Add,
+    Subtract,
+    /// Blur toward the neighbor average of the target bone weight.
+    Blur,
+    /// Average with neighbors (same kernel as Blur in this substrate).
+    Average,
+    /// Smear: pull weights from the neighbor behind the stroke direction.
+    Smear,
+    /// Linear gradient across the stroke direction (strength = max value).
+    GradientLinear,
+}
+
+fn vertex_normals_of(mesh: &PolyMesh) -> Vec<Vec3> {
+    let mut normals = vec![Vec3::ZERO; mesh.verts.len()];
+    let pos: Vec<Vec3> = mesh
+        .verts
+        .iter()
+        .map(|v| Vec3::new(v.x as f32, v.y as f32, v.z as f32))
+        .collect();
+    for fi in 0..mesh.faces.len() {
+        for tri in mesh.triangulate_face_corners(fi) {
+            let f = &mesh.faces[fi].verts;
+            let (a, b, c) = (pos[f[tri[0]]], pos[f[tri[1]]], pos[f[tri[2]]]);
+            let n = (b - a).cross(c - a);
+            normals[f[tri[0]]] += n;
+            normals[f[tri[1]]] += n;
+            normals[f[tri[2]]] += n;
+        }
+    }
+    normals.iter().map(|n| n.normalize_or_zero()).collect()
+}
+
+fn mesh_adjacency(mesh: &PolyMesh) -> Vec<Vec<usize>> {
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); mesh.verts.len()];
+    for face in &mesh.faces {
+        let m = face.verts.len();
+        for i in 0..m {
+            let (a, b) = (face.verts[i], face.verts[(i + 1) % m]);
+            if a < adj.len() && b < adj.len() && a != b {
+                if !adj[a].contains(&b) {
+                    adj[a].push(b);
+                }
+                if !adj[b].contains(&a) {
+                    adj[b].push(a);
+                }
+            }
+        }
+    }
+    adj
+}
+
+fn dense_weights_of(vw: &VertexWeights, bone_slot: usize) -> f32 {
+    let mut s = 0.0f32;
+    for k in 0..4 {
+        if vw.bones[k] == bone_slot {
+            s += vw.weights[k];
+        }
+    }
+    s
+}
+
+fn set_dense_weight(vw: &mut VertexWeights, bone_slot: usize, value: f32, bone_count: usize) {
+    let mut dense = vec![0.0f32; bone_count];
+    for k in 0..4 {
+        if vw.weights[k] > 0.0 {
+            dense[vw.bones[k] as usize] += vw.weights[k];
+        }
+    }
+    dense[bone_slot] = value.clamp(0.0, 1.0);
+    *vw = factors_to_vertex_weights(&dense);
+}
+
+/// Applies a weight-paint brush stroke to `binding` (kernel parity K-RIG13).
+/// `stroke` is the brush path (polyline centers); distance is measured to
+/// the path. `view_dir` enables backface culling when `Some` (vertices
+/// whose normal points away from the viewer are skipped). `vertex_mask`
+/// restricts painting to selected vertices when `Some`.
+#[allow(clippy::too_many_arguments)]
+pub fn weight_paint_stroke(
+    binding: &mut SkinBinding,
+    mesh: &PolyMesh,
+    stroke: &[Vec3],
+    radius: f32,
+    falloff: WeightFalloff,
+    mode: WeightBrushMode,
+    bone_slot: usize,
+    strength: f32,
+    view_dir: Option<Vec3>,
+    vertex_mask: Option<&[bool]>,
+) -> Result<(), String> {
+    if stroke.is_empty() {
+        return Err("[CHECK] weight_paint_stroke: stroke path is empty".into());
+    }
+    if !(radius > 0.0) || !radius.is_finite() {
+        return Err(format!("[CHECK] weight_paint_stroke: radius must be > 0 (got {radius})"));
+    }
+    if bone_slot >= binding.bone_names.len() {
+        return Err("[CHECK] weight_paint_stroke: bone slot out of range".into());
+    }
+    if let Some(mask) = vertex_mask {
+        if mask.len() != mesh.verts.len() {
+            return Err("[CHECK] weight_paint_stroke: vertex mask length mismatch".into());
+        }
+    }
+    let normals = if view_dir.is_some() {
+        vertex_normals_of(mesh)
+    } else {
+        Vec::new()
+    };
+    let adjacency = if matches!(mode, WeightBrushMode::Blur | WeightBrushMode::Average | WeightBrushMode::Smear) {
+        mesh_adjacency(mesh)
+    } else {
+        Vec::new()
+    };
+    let stroke_dir = if stroke.len() >= 2 {
+        (stroke[stroke.len() - 1] - stroke[0]).normalize_or_zero()
+    } else {
+        Vec3::X
+    };
+    let origin = stroke[0];
+    let grad_axis = if stroke_dir.length_squared() > 1e-12 {
+        stroke_dir
+    } else {
+        Vec3::X
+    };
+    let bone_count = binding.bone_names.len();
+    let old_weights: Vec<f32> = binding
+        .vertex_weights
+        .iter()
+        .map(|vw| dense_weights_of(vw, bone_slot))
+        .collect();
+    for vi in 0..mesh.verts.len() {
+        if vertex_mask.is_some_and(|m| !m[vi]) {
+            continue;
+        }
+        if let Some(vd) = view_dir {
+            if normals[vi].dot(vd.normalize_or_zero()) < 0.0 {
+                continue;
+            }
+        }
+        let p = Vec3::new(
+            mesh.verts[vi].x as f32,
+            mesh.verts[vi].y as f32,
+            mesh.verts[vi].z as f32,
+        );
+        let dist = if stroke.len() == 1 {
+            (p - stroke[0]).length()
+        } else {
+            stroke
+                .windows(2)
+                .map(|w| point_segment_distance(p, w[0], w[1]))
+                .fold(f32::INFINITY, f32::min)
+        };
+        if dist >= radius {
+            continue;
+        }
+        let f = falloff.evaluate(dist / radius);
+        let cur = old_weights[vi];
+        let new_w = match mode {
+            WeightBrushMode::Mix => cur + (strength - cur) * f,
+            WeightBrushMode::Add => (cur + strength * f).clamp(0.0, 1.0),
+            WeightBrushMode::Subtract => (cur - strength * f).clamp(0.0, 1.0),
+            WeightBrushMode::Blur | WeightBrushMode::Average => {
+                let neigh = &adjacency[vi];
+                if neigh.is_empty() {
+                    cur
+                } else {
+                    let avg: f32 =
+                        neigh.iter().map(|&ni| old_weights[ni]).sum::<f32>() / neigh.len() as f32;
+                    cur + (avg - cur) * (f * strength.clamp(0.0, 1.0))
+                }
+            }
+            WeightBrushMode::Smear => {
+                let neigh = &adjacency[vi];
+                if neigh.is_empty() {
+                    cur
+                } else {
+                    let src_point = p - grad_axis * radius * 0.5;
+                    let best = neigh
+                        .iter()
+                        .min_by_key(|&&ni| {
+                            let q = Vec3::new(
+                                mesh.verts[ni].x as f32,
+                                mesh.verts[ni].y as f32,
+                                mesh.verts[ni].z as f32,
+                            );
+                            ((q - src_point).length_squared() * 1e6) as i64
+                        })
+                        .copied();
+                    match best {
+                        Some(ni) => cur + (old_weights[ni] - cur) * (f * strength.clamp(0.0, 1.0)),
+                        None => cur,
+                    }
+                }
+            }
+            WeightBrushMode::GradientLinear => {
+                let t = ((p - origin).dot(grad_axis) / radius).clamp(0.0, 1.0);
+                cur + (strength * t - cur) * f
+            }
+        };
+        set_dense_weight(&mut binding.vertex_weights[vi], bone_slot, new_w, bone_count);
+    }
+    Ok(())
+}
+
+/// Vertex selection mask from selected faces (verts touching any listed face).
+pub fn selection_mask_from_faces(mesh: &PolyMesh, face_ids: &[usize]) -> Vec<bool> {
+    let mut mask = vec![false; mesh.verts.len()];
+    for &fi in face_ids {
+        if let Some(face) = mesh.faces.get(fi) {
+            for &v in &face.verts {
+                if v < mask.len() {
+                    mask[v] = true;
+                }
+            }
+        }
+    }
+    mask
+}
+
+/// Renormalizes every vertex's weights to sum 1 (zero-sum falls back to
+/// slot 0 = 1.0, consistent with the other weight computations here).
+pub fn normalize_all_weights(binding: &mut SkinBinding) {
+    for vw in &mut binding.vertex_weights {
+        let sum: f32 = vw.weights.iter().sum();
+        if sum > 1e-9 {
+            for w in &mut vw.weights {
+                *w /= sum;
+            }
+        } else {
+            vw.bones = [0; 4];
+            vw.weights = [1.0, 0.0, 0.0, 0.0];
+        }
+    }
+}
+
+/// Removes weights below `threshold`, then renormalizes (hygiene Clean).
+pub fn clean_weights(binding: &mut SkinBinding, threshold: f32) {
+    for vw in &mut binding.vertex_weights {
+        for w in &mut vw.weights {
+            if *w < threshold {
+                *w = 0.0;
+            }
+        }
+    }
+    normalize_all_weights(binding);
+}
+
+/// Limits influences per vertex to the top `max_influences` (1..=4).
+pub fn limit_total_weights(binding: &mut SkinBinding, max_influences: usize) {
+    let keep = max_influences.clamp(1, 4);
+    let nb = binding.bone_names.len();
+    for vw in &mut binding.vertex_weights {
+        let mut dense = vec![0.0f32; nb];
+        for k in 0..4 {
+            if vw.weights[k] > 0.0 {
+                dense[vw.bones[k] as usize] += vw.weights[k];
+            }
+        }
+        let mut idx: Vec<usize> = (0..nb).filter(|&i| dense[i] > 0.0).collect();
+        idx.sort_by(|&a, &b| dense[b].total_cmp(&dense[a]));
+        idx.truncate(keep);
+        let sum: f32 = idx.iter().map(|&i| dense[i]).sum();
+        let mut out = VertexWeights {
+            bones: [0; 4],
+            weights: [0.0; 4],
+        };
+        if sum > 1e-9 {
+            for (slot, &bi) in idx.iter().enumerate() {
+                out.bones[slot] = bi;
+                out.weights[slot] = dense[bi] / sum;
+            }
+        } else {
+            out.weights[0] = 1.0;
+        }
+        *vw = out;
+    }
+}
+
+/// Quantizes weights to multiples of `1/steps`, then renormalizes.
+pub fn quantize_weights(binding: &mut SkinBinding, steps: u32) {
+    let steps = steps.max(1) as f32;
+    for vw in &mut binding.vertex_weights {
+        for w in &mut vw.weights {
+            *w = (*w * steps).round() / steps;
+        }
+    }
+    normalize_all_weights(binding);
+}
+
+/// Levels remap (Blender WeightVG Levels): input range `[min_in, max_in]`
+/// (gamma `mid` as exponent denominator) mapped into `[min_out, max_out]`,
+/// then renormalized.
+pub fn levels_weights(
+    binding: &mut SkinBinding,
+    min_in: f32,
+    max_in: f32,
+    gamma: f32,
+    min_out: f32,
+    max_out: f32,
+) {
+    let span = (max_in - min_in).max(1e-9);
+    let g = gamma.clamp(0.01, 10.0);
+    for vw in &mut binding.vertex_weights {
+        for w in &mut vw.weights {
+            let t = ((*w - min_in) / span).clamp(0.0, 1.0);
+            *w = min_out + (max_out - min_out) * t.powf(1.0 / g);
+        }
+    }
+    normalize_all_weights(binding);
+}
+
+/// Zeroes one bone's weights below `threshold` (prune), then renormalizes.
+pub fn prune_bone_weights(binding: &mut SkinBinding, bone_name: &str, threshold: f32) {
+    let Some(slot) = binding.bone_names.iter().position(|n| n == bone_name) else {
+        return;
+    };
+    for vw in &mut binding.vertex_weights {
+        for k in 0..4 {
+            if vw.bones[k] == slot && vw.weights[k] < threshold {
+                vw.weights[k] = 0.0;
+            }
+        }
+    }
+    normalize_all_weights(binding);
+}
+
+/// Computes X-mirror vertex pairs by nearest mirrored position
+/// (topology-independent mirror fallback used by `mirror_weights`).
+pub fn compute_mirror_pairs(mesh: &PolyMesh, axis: char, tolerance: f32) -> std::collections::BTreeMap<usize, usize> {
+    let axis = axis.to_ascii_lowercase();
+    let mirror = |p: Vec3| -> Vec3 {
+        match axis {
+            'x' => Vec3::new(-p.x, p.y, p.z),
+            'y' => Vec3::new(p.x, -p.y, p.z),
+            _ => Vec3::new(p.x, p.y, -p.z),
+        }
+    };
+    let positions: Vec<Vec3> = mesh
+        .verts
+        .iter()
+        .map(|v| Vec3::new(v.x as f32, v.y as f32, v.z as f32))
+        .collect();
+    let mut pairs = std::collections::BTreeMap::new();
+    for (i, &p) in positions.iter().enumerate() {
+        let target = mirror(p);
+        let mut best: Option<(usize, f32)> = None;
+        for (j, &q) in positions.iter().enumerate() {
+            let d = (q - target).length();
+            if best.is_none_or(|(_, bd)| d < bd) {
+                best = Some((j, d));
+            }
+        }
+        if let Some((j, d)) = best {
+            if d <= tolerance && j != i {
+                pairs.insert(i, j);
+            }
+        }
+    }
+    pairs
+}
+
+/// Mirror Weights: copies `src_bone` weights from each vertex to the
+/// mirrored vertex's `dst_bone` weight (pairs from
+/// [`compute_mirror_pairs`] or topology correspondence), then renormalizes.
+pub fn mirror_weights(
+    binding: &mut SkinBinding,
+    pairs: &std::collections::BTreeMap<usize, usize>,
+    src_bone: &str,
+    dst_bone: &str,
+) -> Result<(), String> {
+    let src_slot = binding
+        .bone_names
+        .iter()
+        .position(|n| n == src_bone)
+        .ok_or_else(|| format!("[CHECK] mirror_weights: bone '{src_bone}' not in binding"))?;
+    let dst_slot = binding
+        .bone_names
+        .iter()
+        .position(|n| n == dst_bone)
+        .ok_or_else(|| format!("[CHECK] mirror_weights: bone '{dst_bone}' not in binding"))?;
+    let nb = binding.bone_names.len();
+    let snapshot: Vec<f32> = binding
+        .vertex_weights
+        .iter()
+        .map(|vw| dense_weights_of(vw, src_slot))
+        .collect();
+    for (&src_vi, &dst_vi) in pairs {
+        if src_vi >= snapshot.len() || dst_vi >= binding.vertex_weights.len() {
+            continue;
+        }
+        let value = snapshot[src_vi];
+        set_dense_weight(&mut binding.vertex_weights[dst_vi], dst_slot, value, nb);
+    }
+    Ok(())
+}
+
+/// Weight transfer mode (Blender Transfer Weights subsets).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WeightTransferMode {
+    NearestVertex,
+    NearestFaceInterpolated,
+    Projected,
+    Topology,
+}
+
+/// Transfers skin weights from `src_binding` (on `src_mesh`) onto a new
+/// binding for `dst_mesh` over `dst_bone_names`, matching bones by name
+/// (kernel parity K-RIG13). `Projected` casts along ±vertex normal and
+/// falls back to nearest-face interpolation; `Topology` requires equal
+/// vertex counts (per-index copy).
+pub fn transfer_weights(
+    src_mesh: &PolyMesh,
+    src_binding: &SkinBinding,
+    dst_mesh: &PolyMesh,
+    dst_bone_names: &[String],
+    mode: WeightTransferMode,
+) -> Result<SkinBinding, String> {
+    if src_binding.vertex_weights.len() != src_mesh.verts.len() {
+        return Err("[CHECK] transfer_weights: source binding/mesh size mismatch".into());
+    }
+    if dst_bone_names.is_empty() {
+        return Err("[CHECK] transfer_weights: destination bone list is empty".into());
+    }
+    // Map dst bone name -> src bone slot (None = bone absent in source).
+    let src_slot_of: Vec<Option<usize>> = dst_bone_names
+        .iter()
+        .map(|name| src_binding.bone_names.iter().position(|n| n == name))
+        .collect();
+    let src_dense = |vi: usize| -> Vec<f32> {
+        src_slot_of
+            .iter()
+            .map(|slot| match slot {
+                Some(si) => dense_weights_of(&src_binding.vertex_weights[vi], *si),
+                None => 0.0,
+            })
+            .collect()
+    };
+    let src_pos: Vec<Vec3> = src_mesh
+        .verts
+        .iter()
+        .map(|v| Vec3::new(v.x as f32, v.y as f32, v.z as f32))
+        .collect();
+    let dst_pos: Vec<Vec3> = dst_mesh
+        .verts
+        .iter()
+        .map(|v| Vec3::new(v.x as f32, v.y as f32, v.z as f32))
+        .collect();
+    // Source triangles (corner-index triples).
+    let mut src_tris: Vec<[usize; 3]> = Vec::new();
+    for fi in 0..src_mesh.faces.len() {
+        for tri in src_mesh.triangulate_face_corners(fi) {
+            let f = &src_mesh.faces[fi].verts;
+            src_tris.push([f[tri[0]], f[tri[1]], f[tri[2]]]);
+        }
+    }
+    let dst_normals = vertex_normals_of(dst_mesh);
+
+    let mut dense_out: Vec<Vec<f32>> = Vec::with_capacity(dst_pos.len());
+    match mode {
+        WeightTransferMode::Topology => {
+            if src_pos.len() != dst_pos.len() {
+                return Err(format!(
+                    "[CHECK] transfer_weights: topology mode needs equal vertex counts ({} vs {})",
+                    src_pos.len(),
+                    dst_pos.len()
+                ));
+            }
+            for vi in 0..dst_pos.len() {
+                dense_out.push(src_dense(vi));
+            }
+        }
+        WeightTransferMode::NearestVertex => {
+            for &p in &dst_pos {
+                let mut best = (usize::MAX, f32::INFINITY);
+                for (si, &q) in src_pos.iter().enumerate() {
+                    let d = (p - q).length_squared();
+                    if d < best.1 {
+                        best = (si, d);
+                    }
+                }
+                dense_out.push(if best.0 == usize::MAX {
+                    src_dense(0)
+                } else {
+                    src_dense(best.0)
+                });
+            }
+        }
+        WeightTransferMode::NearestFaceInterpolated | WeightTransferMode::Projected => {
+            for (vi, &p) in dst_pos.iter().enumerate() {
+                let mut best: Option<(f32, [f32; 3], [usize; 3])> = None;
+                for tri in &src_tris {
+                    let (a, b, c) = (src_pos[tri[0]], src_pos[tri[1]], src_pos[tri[2]]);
+                    let (closest, bary) = closest_point_triangle(p, a, b, c);
+                    let d = (p - closest).length_squared();
+                    if best.is_none_or(|(bd, _, _)| d < bd) {
+                        best = Some((d, bary, *tri));
+                    }
+                }
+                let mut chosen = best;
+                if mode == WeightTransferMode::Projected {
+                    // Re-pick by ray hit along ±dst normal (nearest hit wins).
+                    let n = dst_normals[vi];
+                    if n.length_squared() > 1e-9 {
+                        let mut ray_best: Option<(f32, [f32; 3], [usize; 3])> = None;
+                        for tri in &src_tris {
+                            for sgn in [1.0f32, -1.0f32] {
+                                let dir = n * sgn;
+                                let (a, b, c) =
+                                    (src_pos[tri[0]], src_pos[tri[1]], src_pos[tri[2]]);
+                                // Ray-plane barycentric via closest-point trick:
+                                // project p onto the triangle along dir.
+                                let denom = dir.dot((b - a).cross(c - a));
+                                if denom.abs() < 1e-12 {
+                                    continue;
+                                }
+                                let t = (a - p).dot((b - a).cross(c - a)) / denom;
+                                if t < 0.0 {
+                                    continue;
+                                }
+                                let hit = p + dir * t;
+                                let (_, bary) = closest_point_triangle(hit, a, b, c);
+                                let rec = a * bary[0] + b * bary[1] + c * bary[2];
+                                if (hit - rec).length_squared() > 1e-6 {
+                                    continue;
+                                }
+                                if ray_best.is_none_or(|(bd, _, _)| t < bd) {
+                                    ray_best = Some((t, bary, *tri));
+                                }
+                            }
+                        }
+                        if ray_best.is_some() {
+                            chosen = ray_best;
+                        }
+                    }
+                }
+                match chosen {
+                    Some((_, bary, tri)) => {
+                        let mut dense = vec![0.0f32; dst_bone_names.len()];
+                        for k in 0..3 {
+                            let sd = src_dense(tri[k]);
+                            for (di, &slot) in src_slot_of.iter().enumerate() {
+                                if slot.is_some() {
+                                    dense[di] += sd[di] * bary[k];
+                                }
+                            }
+                        }
+                        dense_out.push(dense);
+                    }
+                    None => dense_out.push(vec![0.0; dst_bone_names.len()]),
+                }
+            }
+        }
+    }
+    Ok(SkinBinding {
+        part_name: src_binding.part_name.clone(),
+        bone_names: dst_bone_names.to_vec(),
+        vertex_weights: dense_out.iter().map(|f| factors_to_vertex_weights(f)).collect(),
+    })
+}
+
 /// Summary of the automatic post-bind skin quality evaluation & corrective smoothing pass.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2532,5 +3129,251 @@ mod tests {
         let mask = bone_weight_mask(&prox_binding, "b0").unwrap();
         assert!(mask[0] > 0.8 && mask[1] < 0.2, "mask {mask:?}");
         assert!(bone_weight_mask(&prox_binding, "nope").is_err());
+    }
+
+    fn tri_mesh(verts: &[(f64, f64, f64)], faces: &[[usize; 3]]) -> PolyMesh {
+        let mut m = mesh_with_verts(verts);
+        for f in faces {
+            m.faces.push(geometry::core::model::mesh::Face::new(
+                f.iter().copied().collect::<Vec<usize>>(),
+                0,
+                1,
+            ));
+        }
+        m
+    }
+
+    #[test]
+    fn weight_brush_modes_and_culling() {
+        let mesh = tri_mesh(
+            &[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0)],
+            &[[0, 1, 2]],
+        );
+        let mk_binding = |w0: f32, w1: f32| SkinBinding {
+            part_name: "p".into(),
+            bone_names: vec!["b0".into(), "b1".into()],
+            vertex_weights: vec![
+                VertexWeights { bones: [0, 1, 0, 0], weights: [w0, w1, 0.0, 0.0] },
+                VertexWeights { bones: [0, 1, 0, 0], weights: [w0, w1, 0.0, 0.0] },
+                VertexWeights { bones: [0, 1, 0, 0], weights: [w0, w1, 0.0, 0.0] },
+            ],
+        };
+        // Mix toward 0.8 at the stroke center: raw 0.8 renormalized with other slot.
+        let mut b = mk_binding(0.2, 0.8);
+        weight_paint_stroke(
+            &mut b,
+            &mesh,
+            &[Vec3::ZERO],
+            1.0,
+            WeightFalloff::Sphere,
+            WeightBrushMode::Mix,
+            0,
+            0.8,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!((weight_of(&b.vertex_weights[0], 0) - 0.5).abs() < 1e-5);
+        // Add half strength at center (falloff 1): raw 0.2+0.3=0.5 -> renorm (0.5,0.8)/1.3.
+        let mut b = mk_binding(0.2, 0.8);
+        weight_paint_stroke(
+            &mut b,
+            &mesh,
+            &[Vec3::ZERO],
+            1.0,
+            WeightFalloff::Sphere,
+            WeightBrushMode::Add,
+            0,
+            0.3,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!((weight_of(&b.vertex_weights[0], 0) - 0.5 / 1.3).abs() < 1e-5);
+        // Subtract to zero.
+        let mut b = mk_binding(0.2, 0.8);
+        weight_paint_stroke(
+            &mut b,
+            &mesh,
+            &[Vec3::ZERO],
+            1.0,
+            WeightFalloff::Sphere,
+            WeightBrushMode::Subtract,
+            0,
+            0.5,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(weight_of(&b.vertex_weights[0], 0), 0.0);
+        assert_eq!(weight_of(&b.vertex_weights[0], 1), 1.0);
+        // Backface culling: normal +Z, viewer direction -Z culls everything.
+        let mut b = mk_binding(0.2, 0.8);
+        weight_paint_stroke(
+            &mut b,
+            &mesh,
+            &[Vec3::ZERO],
+            1.0,
+            WeightFalloff::Sphere,
+            WeightBrushMode::Mix,
+            0,
+            0.8,
+            Some(Vec3::new(0.0, 0.0, -1.0)),
+            None,
+        )
+        .unwrap();
+        assert!((weight_of(&b.vertex_weights[0], 0) - 0.2).abs() < 1e-6, "culled must not change");
+        // Selection mask blocks painting.
+        let mut b = mk_binding(0.2, 0.8);
+        let mask = [false, true, true];
+        weight_paint_stroke(
+            &mut b,
+            &mesh,
+            &[Vec3::ZERO],
+            1.0,
+            WeightFalloff::Sphere,
+            WeightBrushMode::Mix,
+            0,
+            0.8,
+            None,
+            Some(&mask),
+        )
+        .unwrap();
+        assert!((weight_of(&b.vertex_weights[0], 0) - 0.2).abs() < 1e-6, "masked vert unchanged");
+        // Blur: vertex 0 (b0=0.9) has neighbors with b0=0 -> drops toward 0.
+        let mut b = SkinBinding {
+            part_name: "p".into(),
+            bone_names: vec!["b0".into(), "b1".into()],
+            vertex_weights: vec![
+                VertexWeights { bones: [0, 1, 0, 0], weights: [0.9, 0.1, 0.0, 0.0] },
+                VertexWeights { bones: [1, 0, 0, 0], weights: [1.0, 0.0, 0.0, 0.0] },
+                VertexWeights { bones: [1, 0, 0, 0], weights: [1.0, 0.0, 0.0, 0.0] },
+            ],
+        };
+        weight_paint_stroke(
+            &mut b,
+            &mesh,
+            &[Vec3::ZERO],
+            10.0,
+            WeightFalloff::Constant,
+            WeightBrushMode::Blur,
+            0,
+            1.0,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(weight_of(&b.vertex_weights[0], 0) < 0.1, "blurred down: {}", weight_of(&b.vertex_weights[0], 0));
+        // Validation.
+        assert!(weight_paint_stroke(
+            &mut b,
+            &mesh,
+            &[],
+            1.0,
+            WeightFalloff::Sphere,
+            WeightBrushMode::Mix,
+            0,
+            0.5,
+            None,
+            None,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn weight_hygiene_ops() {
+        let mut binding = SkinBinding {
+            part_name: "p".into(),
+            bone_names: vec!["b0".into(), "b1".into()],
+            vertex_weights: vec![
+                VertexWeights { bones: [0, 1, 0, 0], weights: [0.0, 0.0, 0.0, 0.0] },
+                VertexWeights { bones: [0, 1, 0, 0], weights: [0.8, 0.2, 0.0, 0.0] },
+                VertexWeights { bones: [0, 1, 0, 0], weights: [0.75, 0.25, 0.0, 0.0] },
+            ],
+        };
+        normalize_all_weights(&mut binding);
+        assert_eq!(binding.vertex_weights[0].weights[0], 1.0);
+        clean_weights(&mut binding, 0.3);
+        assert_eq!(weight_of(&binding.vertex_weights[1], 1), 0.0);
+        assert_eq!(weight_of(&binding.vertex_weights[1], 0), 1.0);
+        limit_total_weights(&mut binding, 1);
+        assert_eq!(binding.vertex_weights[2].weights.iter().filter(|&&w| w > 0.0).count(), 1);
+        quantize_weights(&mut binding, 2);
+        for vw in &binding.vertex_weights {
+            assert!(vw.weights.iter().all(|w| (*w * 2.0).fract().abs() < 1e-4));
+        }
+        levels_weights(&mut binding, 0.0, 1.0, 1.0, 0.0, 1.0);
+        prune_bone_weights(&mut binding, "b1", 0.99);
+        assert_eq!(weight_of(&binding.vertex_weights[2], 1), 0.0);
+    }
+
+    #[test]
+    fn mirror_weights_and_transfer() {
+        // Mirror pairs by nearest mirrored position.
+        let mesh = mesh_with_verts(&[(-1.0, 0.0, 0.0), (1.0, 0.0, 0.0)]);
+        let pairs = compute_mirror_pairs(&mesh, 'x', 0.1);
+        assert_eq!(pairs.get(&0), Some(&1));
+        assert_eq!(pairs.get(&1), Some(&0));
+        let mut binding = SkinBinding {
+            part_name: "p".into(),
+            bone_names: vec!["b0".into(), "b1".into()],
+            vertex_weights: vec![
+                VertexWeights { bones: [0, 1, 0, 0], weights: [0.7, 0.3, 0.0, 0.0] },
+                VertexWeights { bones: [0, 1, 0, 0], weights: [0.1, 0.9, 0.0, 0.0] },
+            ],
+        };
+        mirror_weights(&mut binding, &pairs, "b0", "b1").unwrap();
+        // Right vertex b1 weight becomes source b0 weight of left (0.7), renorm: 0.7/(0.7+0.1).
+        assert!((weight_of(&binding.vertex_weights[1], 1) - 0.875).abs() < 1e-5);
+
+        // Transfer NearestVertex.
+        let src = mesh_with_verts(&[(0.0, 0.0, 0.0), (2.0, 0.0, 0.0)]);
+        let src_binding = SkinBinding {
+            part_name: "s".into(),
+            bone_names: vec!["b0".into(), "b1".into()],
+            vertex_weights: vec![
+                VertexWeights { bones: [0, 1, 0, 0], weights: [1.0, 0.0, 0.0, 0.0] },
+                VertexWeights { bones: [1, 0, 0, 0], weights: [1.0, 0.0, 0.0, 0.0] },
+            ],
+        };
+        let dst = mesh_with_verts(&[(0.1, 0.0, 0.0), (1.9, 0.0, 0.0)]);
+        let names = vec!["b0".to_string(), "b1".to_string()];
+        let out = transfer_weights(&src, &src_binding, &dst, &names, WeightTransferMode::NearestVertex).unwrap();
+        assert_eq!(weight_of(&out.vertex_weights[0], 0), 1.0);
+        assert_eq!(weight_of(&out.vertex_weights[1], 1), 1.0);
+        // Topology with mismatched counts errors.
+        let dst3 = mesh_with_verts(&[(0.0, 0.0, 0.0)]);
+        assert!(transfer_weights(&src, &src_binding, &dst3, &names, WeightTransferMode::Topology).is_err());
+
+        // NearestFaceInterpolated: dst above triangle centroid-ish point.
+        let src_tri = tri_mesh(
+            &[(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (0.0, 2.0, 0.0)],
+            &[[0, 1, 2]],
+        );
+        let src_b = SkinBinding {
+            part_name: "s".into(),
+            bone_names: names.clone(),
+            vertex_weights: vec![
+                VertexWeights { bones: [0, 1, 0, 0], weights: [1.0, 0.0, 0.0, 0.0] },
+                VertexWeights { bones: [1, 0, 0, 0], weights: [1.0, 0.0, 0.0, 0.0] },
+                VertexWeights { bones: [0, 1, 0, 0], weights: [1.0, 0.0, 0.0, 0.0] },
+            ],
+        };
+        let dst_pt = mesh_with_verts(&[(0.5, 0.5, 1.0)]);
+        let out = transfer_weights(
+            &src_tri,
+            &src_b,
+            &dst_pt,
+            &names,
+            WeightTransferMode::NearestFaceInterpolated,
+        )
+        .unwrap();
+        // Barycentric at (0.5,0.5): (0.5, 0.25, 0.25) -> b0 = 0.75, b1 = 0.25.
+        assert!((weight_of(&out.vertex_weights[0], 0) - 0.75).abs() < 0.05, "b0 {}", weight_of(&out.vertex_weights[0], 0));
+        assert!((weight_of(&out.vertex_weights[0], 1) - 0.25).abs() < 0.05);
+        // Projected smoke: finite normalized output.
+        let out = transfer_weights(&src_tri, &src_b, &dst_pt, &names, WeightTransferMode::Projected).unwrap();
+        let s: f32 = out.vertex_weights[0].weights.iter().sum();
+        assert!((s - 1.0).abs() < 1e-4 && out.vertex_weights[0].weights.iter().all(|w| w.is_finite()));
     }
 }
