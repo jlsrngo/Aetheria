@@ -1,4 +1,16 @@
     use super::*;
+    use super::budget::resolve_agent_step_budget;
+    use super::compaction::maybe_compact_in_turn;
+    use super::no_tool_calls::{handle_no_tool_calls, is_premature_tool_announcement};
+    use super::prompt::resolve_session_system_prompt;
+    use super::state::{
+        CompactionPolicy, NoToolCallAction, TurnEndpoint, TurnTarget, TurnTxGuard,
+    };
+    use super::user_message::build_user_message_with_attachments;
+    use crate::paths::gen_id;
+    use crate::session::finish_reason::FinishReason;
+    use crate::session::usage::TurnUsageAccumulator;
+    use serde_json::json;
 
     #[test]
     fn recognizes_vision_and_text_only_models_accurately() {
