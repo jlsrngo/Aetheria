@@ -18,13 +18,373 @@ fn repo_root() -> PathBuf {
         .expect("repo root")
 }
 
-/// Strips `#[cfg(test)]` trailing test blocks from Rust source so production code is scanned strictly.
-fn strip_cfg_test_tail(src: &str) -> &str {
-    if let Some(idx) = src.find("#[cfg(test)]") {
-        &src[..idx]
-    } else {
-        src
+fn starts_with_at(bytes: &[u8], i: usize, pat: &[u8]) -> bool {
+    bytes.len() >= i + pat.len() && &bytes[i..i + pat.len()] == pat
+}
+
+fn skip_line_comment(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && bytes[i] != b'\n' {
+        i += 1;
     }
+    i
+}
+
+fn skip_block_comment(bytes: &[u8], mut i: usize) -> usize {
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        if starts_with_at(bytes, i, b"/*") {
+            depth += 1;
+            i += 2;
+        } else if starts_with_at(bytes, i, b"*/") {
+            depth -= 1;
+            i += 2;
+            if depth == 0 {
+                return i;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    i
+}
+
+fn skip_quoted_string(bytes: &[u8], mut i: usize) -> usize {
+    // bytes[i] == '"'
+    i += 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'"' => return i + 1,
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+/// If a raw string (`r"..."`, `r#"..."#`, `br#"..."#`, ...) starts at `i`, returns its `#` count.
+fn raw_string_hashes(bytes: &[u8], i: usize) -> Option<usize> {
+    let mut j = i;
+    if j < bytes.len() && bytes[j] == b'b' {
+        j += 1;
+    }
+    if j >= bytes.len() || bytes[j] != b'r' {
+        return None;
+    }
+    j += 1;
+    let mut k = 0;
+    while j < bytes.len() && bytes[j] == b'#' {
+        k += 1;
+        j += 1;
+    }
+    if j < bytes.len() && bytes[j] == b'"' {
+        Some(k)
+    } else {
+        None
+    }
+}
+
+fn skip_raw_string(bytes: &[u8], i: usize, hashes: usize) -> usize {
+    let mut j = i;
+    if bytes[j] == b'b' {
+        j += 1;
+    }
+    j += 1 + hashes + 1; // r + hashes + opening quote
+    while j < bytes.len() {
+        if bytes[j] == b'"'
+            && (0..hashes).all(|h| bytes.get(j + 1 + h) == Some(&b'#'))
+        {
+            return j + 1 + hashes;
+        }
+        j += 1;
+    }
+    j
+}
+
+/// If a char literal starts at `i` (vs a lifetime), returns the index just past it.
+fn char_literal_end(bytes: &[u8], i: usize) -> Option<usize> {
+    if bytes[i] != b'\'' || i + 1 >= bytes.len() {
+        return None;
+    }
+    if bytes[i + 1] == b'\\' {
+        let mut j = i + 2;
+        if j < bytes.len() && bytes[j] == b'u' {
+            // '\u{...}' escape form: scan to the closing quote.
+            while j < bytes.len() && bytes[j] != b'\'' {
+                j += 1;
+            }
+            return if j < bytes.len() { Some(j + 1) } else { None };
+        }
+        if j < bytes.len() && bytes.get(j + 1) == Some(&b'\'') {
+            return Some(j + 2);
+        }
+        return None;
+    }
+    if i + 2 < bytes.len() && bytes[i + 2] == b'\'' {
+        return Some(i + 3);
+    }
+    None
+}
+
+/// Skips one `#[...]` attribute starting at `i` (the `#`); returns index just past `]`.
+fn skip_attribute(bytes: &[u8], i: usize) -> usize {
+    let mut j = i + 2;
+    while j < bytes.len() {
+        if let Some(k) = raw_string_hashes(bytes, j) {
+            j = skip_raw_string(bytes, j, k);
+            continue;
+        }
+        match bytes[j] {
+            b'"' => j = skip_quoted_string(bytes, j),
+            b']' => return j + 1,
+            _ => j += 1,
+        }
+    }
+    j
+}
+
+/// Skips whitespace, comments, and further `#[...]` attributes starting at `i`.
+fn skip_trivia_and_attrs(bytes: &[u8], mut i: usize) -> usize {
+    loop {
+        while i < bytes.len() && (bytes[i] as char).is_whitespace() {
+            i += 1;
+        }
+        if starts_with_at(bytes, i, b"//") {
+            i = skip_line_comment(bytes, i);
+            continue;
+        }
+        if starts_with_at(bytes, i, b"/*") {
+            i = skip_block_comment(bytes, i);
+            continue;
+        }
+        if i < bytes.len() && bytes[i] == b'#' && bytes.get(i + 1) == Some(&b'[') {
+            i = skip_attribute(bytes, i);
+            continue;
+        }
+        break;
+    }
+    i
+}
+
+/// Returns the index just past the item starting at `start` (after `#[cfg(test)]`):
+/// either a `;`-terminated item or a brace-balanced block item (with optional trailing `;`).
+fn skip_item(bytes: &[u8], start: usize) -> usize {
+    let mut i = skip_trivia_and_attrs(bytes, start);
+    let mut depth = 0i32;
+    while i < bytes.len() {
+        if starts_with_at(bytes, i, b"//") {
+            i = skip_line_comment(bytes, i);
+            continue;
+        }
+        if starts_with_at(bytes, i, b"/*") {
+            i = skip_block_comment(bytes, i);
+            continue;
+        }
+        if let Some(k) = raw_string_hashes(bytes, i) {
+            i = skip_raw_string(bytes, i, k);
+            continue;
+        }
+        if bytes[i] == b'"' {
+            i = skip_quoted_string(bytes, i);
+            continue;
+        }
+        if let Some(end) = char_literal_end(bytes, i) {
+            i = end;
+            continue;
+        }
+        match bytes[i] {
+            b'{' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                if depth == 0 {
+                    return i;
+                }
+                depth -= 1;
+                i += 1;
+                if depth == 0 {
+                    let j = skip_trivia_and_attrs(bytes, i);
+                    if bytes.get(j) == Some(&b';') {
+                        return j + 1;
+                    }
+                    return i;
+                }
+            }
+            b';' if depth == 0 => return i + 1,
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+/// True when the `#[...]` attribute at `i` (already known to start there) is exactly `cfg(test)`
+/// (whitespace-insensitive). Returns the index just past the attribute either way via `attr_end`.
+fn is_cfg_test_attr(bytes: &[u8], i: usize, attr_end: usize) -> bool {
+    if attr_end > bytes.len() || attr_end < i + 3 {
+        return false;
+    }
+    let inner = &bytes[i + 2..attr_end - 1];
+    let normalized: Vec<u8> = inner
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    normalized == b"cfg(test)"
+}
+
+/// Masks every item gated by `#[cfg(test)]` (inline `mod {..}` blocks, external `mod ..;`
+/// declarations, `use`/fn items) with spaces, preserving newlines/offsets so production
+/// code before AND after test items remains scannable at the correct line numbers.
+fn mask_cfg_test_items(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut masked: Vec<u8> = bytes.to_vec();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if starts_with_at(bytes, i, b"//") {
+            i = skip_line_comment(bytes, i);
+            continue;
+        }
+        if starts_with_at(bytes, i, b"/*") {
+            i = skip_block_comment(bytes, i);
+            continue;
+        }
+        if let Some(k) = raw_string_hashes(bytes, i) {
+            i = skip_raw_string(bytes, i, k);
+            continue;
+        }
+        if bytes[i] == b'"' {
+            i = skip_quoted_string(bytes, i);
+            continue;
+        }
+        if let Some(end) = char_literal_end(bytes, i) {
+            i = end;
+            continue;
+        }
+        if bytes[i] == b'#' && bytes.get(i + 1) == Some(&b'[') {
+            let attr_end = skip_attribute(bytes, i);
+            if is_cfg_test_attr(bytes, i, attr_end) {
+                let end = skip_item(bytes, attr_end);
+                for slot in &mut masked[i..end] {
+                    if slot.is_ascii() && *slot != b'\n' {
+                        *slot = b' ';
+                    }
+                }
+                i = end;
+                continue;
+            }
+            i = attr_end;
+            continue;
+        }
+        i += 1;
+    }
+    String::from_utf8(masked)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+fn ident_at(bytes: &[u8], i: usize, word: &[u8]) -> bool {
+    starts_with_at(bytes, i, word)
+        && bytes
+            .get(i + word.len())
+            .is_none_or(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
+}
+
+/// Module names declared as external files (`mod NAME;`) under a `#[cfg(test)]` attribute
+/// (optionally with visibility, e.g. `#[cfg(test)] pub(crate) mod tests;`).
+fn cfg_test_module_decls(src: &str) -> Vec<String> {
+    let bytes = src.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if starts_with_at(bytes, i, b"//") {
+            i = skip_line_comment(bytes, i);
+            continue;
+        }
+        if starts_with_at(bytes, i, b"/*") {
+            i = skip_block_comment(bytes, i);
+            continue;
+        }
+        if let Some(k) = raw_string_hashes(bytes, i) {
+            i = skip_raw_string(bytes, i, k);
+            continue;
+        }
+        if bytes[i] == b'"' {
+            i = skip_quoted_string(bytes, i);
+            continue;
+        }
+        if let Some(end) = char_literal_end(bytes, i) {
+            i = end;
+            continue;
+        }
+        if bytes[i] == b'#' && bytes.get(i + 1) == Some(&b'[') {
+            let attr_end = skip_attribute(bytes, i);
+            if is_cfg_test_attr(bytes, i, attr_end) {
+                let mut j = skip_trivia_and_attrs(bytes, attr_end);
+                if ident_at(bytes, j, b"pub") {
+                    j += 3;
+                    j = skip_trivia_and_attrs(bytes, j);
+                    if bytes.get(j) == Some(&b'(') {
+                        let mut depth = 0i32;
+                        while j < bytes.len() {
+                            match bytes[j] {
+                                b'(' => depth += 1,
+                                b')' => {
+                                    depth -= 1;
+                                    j += 1;
+                                    if depth == 0 {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                _ => {}
+                            }
+                            j += 1;
+                        }
+                    }
+                    j = skip_trivia_and_attrs(bytes, j);
+                }
+                if ident_at(bytes, j, b"mod") {
+                    j += 3;
+                    j = skip_trivia_and_attrs(bytes, j);
+                    let name_start = j;
+                    while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_')
+                    {
+                        j += 1;
+                    }
+                    if j > name_start {
+                        let name =
+                            String::from_utf8_lossy(&bytes[name_start..j]).into_owned();
+                        let k = skip_trivia_and_attrs(bytes, j);
+                        if bytes.get(k) == Some(&b';') {
+                            out.push(name);
+                        }
+                    }
+                }
+            }
+            i = attr_end;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Resolves candidate file paths for `mod NAME;` declared in `declaring_file`
+/// (`mod.rs`/`lib.rs` declare in their own directory; other files in `<stem>/`).
+fn resolve_declared_module_file(declaring_file: &Path, name: &str) -> Vec<PathBuf> {
+    let dir = declaring_file.parent().unwrap_or_else(|| Path::new(""));
+    let stem = declaring_file
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    let base = if stem == "mod" || stem == "lib" {
+        dir.to_path_buf()
+    } else {
+        dir.join(stem)
+    };
+    vec![
+        base.join(format!("{name}.rs")),
+        base.join(name).join("mod.rs"),
+    ]
 }
 
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -41,7 +401,7 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// §0b-5 Mandatory Literal Guard: scans every `core/*/src/**/*.rs` (outside `#[cfg(test)]`)
+/// §0b-5 Mandatory Literal Guard: scans every `core/*/src/**/*.rs` production source (items gated by `#[cfg(test)]` and files declared test-only via a parent `#[cfg(test)] mod` are excluded)
 /// and asserts ZERO new hits beyond the frozen 5-hit baseline allowlist.
 #[test]
 fn anti_hardcode_literal_guard_enforces_frozen_5_hit_baseline() {
@@ -65,14 +425,34 @@ fn anti_hardcode_literal_guard_enforces_frozen_5_hit_baseline() {
     );
 
     let forbidden = ["storybook", "round_big", "flower", "satchel", "braid", "potion"];
+
+    // Files declared test-only by a parent's `#[cfg(test)] mod NAME;` are test sources,
+    // not production code, and must not be scanned for production literals.
+    let mut test_only_files: std::collections::HashSet<PathBuf> = Default::default();
+    for path in &rs_files {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        for name in cfg_test_module_decls(&raw) {
+            for candidate in resolve_declared_module_file(path, &name) {
+                if candidate.is_file() {
+                    test_only_files.insert(candidate);
+                }
+            }
+        }
+    }
+
     let mut hits_by_file: BTreeMap<String, usize> = BTreeMap::new();
     let mut details: Vec<String> = Vec::new();
 
     for path in rs_files {
+        if test_only_files.contains(&path) {
+            continue;
+        }
         let Ok(raw) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let prod = strip_cfg_test_tail(&raw);
+        let prod = mask_cfg_test_items(&raw);
         let rel = path
             .strip_prefix(&root)
             .unwrap_or(&path)
@@ -112,6 +492,75 @@ fn anti_hardcode_literal_guard_enforces_frozen_5_hit_baseline() {
     );
 }
 
+fn guard_token_hits(src: &str, token: &str) -> usize {
+    let masked = mask_cfg_test_items(src);
+    masked
+        .lines()
+        .filter(|line| line.to_ascii_lowercase().contains(token))
+        .count()
+}
+
+/// Scanner regression: forbidden literals in production code must still be detected.
+#[test]
+fn guard_scanner_detects_literal_in_production_code() {
+    let src = "pub fn storybook_helper() -> u32 { 1 }\n";
+    assert_eq!(guard_token_hits(src, "storybook"), 1);
+    let src = "pub const FLOWER_KIND: &str = \"flower\";\n";
+    assert_eq!(guard_token_hits(src, "flower"), 1);
+}
+
+/// Scanner regression: literals inside an inline `#[cfg(test)] mod` block are not production hits.
+#[test]
+fn guard_scanner_ignores_inline_cfg_test_block() {
+    let src = "pub fn ok() {}\n#[cfg(test)]\nmod tests { #[test] fn t() { let _ = \"storybook\"; } }\n";
+    assert_eq!(guard_token_hits(src, "storybook"), 0);
+}
+
+/// Scanner regression (previous tail-truncation bug): production code AFTER an inline
+/// `#[cfg(test)]` block must still be scanned.
+#[test]
+fn guard_scanner_still_scans_code_after_cfg_test_block() {
+    let src = "#[cfg(test)]\nmod tests { fn t() { let _ = \"flower\"; } }\npub fn production_storybook_fn() {}\n";
+    assert_eq!(guard_token_hits(src, "flower"), 0);
+    assert_eq!(guard_token_hits(src, "storybook"), 1);
+}
+
+/// Scanner regression: a `#[cfg(test)]` single item (use/fn) is masked, following items are not.
+#[test]
+fn guard_scanner_ignores_cfg_test_item_but_scans_following_item() {
+    let src = "#[cfg(test)]\nuse crate::foo::Bar as storybook_alias;\npub fn use_storybook() {}\n";
+    assert_eq!(guard_token_hits(src, "storybook"), 1);
+}
+
+/// Scanner regression: braces inside string literals inside a test block do not break masking,
+/// and a production string literal containing a forbidden token is still detected.
+#[test]
+fn guard_scanner_handles_braces_in_strings() {
+    let src = "pub const S: &str = \"storybook\";\n#[cfg(test)]\nmod t { pub const T: &str = \"} storybook {\"; }\npub fn after() {}\n";
+    assert_eq!(guard_token_hits(src, "storybook"), 1);
+}
+
+/// Scanner regression: parent `#[cfg(test)] mod NAME;` declarations mark external files test-only,
+/// while plain (non-cfg) declarations do not.
+#[test]
+fn guard_parent_cfg_test_decl_marks_external_file_test_only() {
+    let decl = "#[cfg(test)]\npub(crate) mod tests;\n";
+    assert_eq!(cfg_test_module_decls(decl), vec!["tests".to_string()]);
+    let plain = "pub mod tests;\n";
+    assert!(cfg_test_module_decls(plain).is_empty());
+    let inline = "#[cfg(test)]\nmod tests { fn t() {} }\n";
+    assert!(cfg_test_module_decls(inline).is_empty());
+
+    let declaring = Path::new("core/render-gpu/src/pipeline/gbuffer_pass/mod.rs");
+    let candidates = resolve_declared_module_file(declaring, "tests");
+    assert!(candidates.contains(&PathBuf::from(
+        "core/render-gpu/src/pipeline/gbuffer_pass/tests.rs"
+    )));
+
+    let declaring_file_style = Path::new("core/geometry/src/nodes/mod.rs");
+    let candidates = resolve_declared_module_file(declaring_file_style, "tests");
+    assert!(candidates.contains(&PathBuf::from("core/geometry/src/nodes/tests.rs")));
+}
 /// §0b-7 Explicit error on unknown style names (no silent fallback to chibi).
 #[test]
 fn unknown_style_names_return_explicit_check_error_with_valid_list() {
