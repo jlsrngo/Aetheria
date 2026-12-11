@@ -10,6 +10,14 @@
 
 use crate::core::math::Vec3;
 
+pub mod interpolate;
+
+pub use interpolate::{
+    compute_auto_flip, gp_ease, interpolate_sequence, interpolate_strokes_between_frames,
+    sample_stroke_padded, GpEaseDir, GpEaseKind, GpEasingParams, GpFlipMode,
+    GpInterpolateParams, GpStrokeData,
+};
+
 /// Total polyline length (open or closed per `cyclic`).
 pub fn stroke_length(points: &[Vec3], cyclic: bool) -> f64 {
     if points.len() < 2 {
@@ -85,6 +93,62 @@ pub fn simplify_stroke(points: &[Vec3], tolerance: f64) -> Vec<Vec3> {
         .filter(|(_, k)| **k)
         .map(|(p, _)| *p)
         .collect()
+}
+
+/// Simplify modifier modes (Blender `MOD_grease_pencil_simplify` at the pin):
+/// Fixed keeps every `2^step`-th point, Adaptive is Ramer–Douglas–Peucker,
+/// Sample resamples to a target spacing, Merge clusters interior points
+/// whose arc distance from the cluster start is within the merge distance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GpSimplifyMode {
+    Fixed(u32),
+    Adaptive(f64),
+    Sample(f64),
+    Merge(f64),
+}
+
+/// Applies one simplify mode to an open stroke (endpoints always preserved
+/// except in Sample mode, which preserves them by resampling).
+pub fn simplify_stroke_mode(points: &[Vec3], mode: GpSimplifyMode) -> Vec<Vec3> {
+    match mode {
+        GpSimplifyMode::Adaptive(tolerance) => simplify_stroke(points, tolerance),
+        GpSimplifyMode::Sample(spacing) => resample_stroke(points, spacing),
+        GpSimplifyMode::Fixed(step_exp) => {
+            if points.len() <= 2 {
+                return points.to_vec();
+            }
+            let step = 1usize << step_exp.min(20);
+            points
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| i % step == 0 || *i == points.len() - 1)
+                .map(|(_, p)| *p)
+                .collect()
+        }
+        GpSimplifyMode::Merge(distance) => {
+            if points.len() <= 2 || !(distance > 0.0) {
+                return points.to_vec();
+            }
+            // 1D arc-length clustering over interior points (Blender
+            // curves_merge_by_distance with interior-only selection):
+            // a cluster starts at its first kept point and spans at most
+            // `distance` of arc length.
+            let mut arc = vec![0.0f64; points.len()];
+            for i in 1..points.len() {
+                arc[i] = arc[i - 1] + (points[i] - points[i - 1]).len();
+            }
+            let mut out = vec![points[0], points[1]];
+            let mut cluster_start = arc[1];
+            for i in 2..points.len() - 1 {
+                if arc[i] - cluster_start > distance {
+                    out.push(points[i]);
+                    cluster_start = arc[i];
+                }
+            }
+            out.push(points[points.len() - 1]);
+            out
+        }
+    }
 }
 
 /// Chaikin corner-cutting smoothing; preserves endpoints (open strokes keep first/last).
@@ -310,5 +374,26 @@ mod tests {
         let cw_square = vec![v(0.0, 0.0), v(0.0, 1.0), v(1.0, 1.0), v(1.0, 0.0)];
         assert_eq!(triangulate_fill(&cw_square).len(), 2, "clockwise winding also fills");
         assert!(triangulate_fill(&[v(0.0, 0.0), v(1.0, 0.0)]).is_empty());
+    }
+
+    #[test]
+    fn simplify_modes_fixed_sample_merge() {
+        let line: Vec<Vec3> = (0..=8).map(|i| v(i as f64, 0.0)).collect();
+        // Fixed step 2^1 = 2: indices 0,2,4,6,8.
+        let fixed = simplify_stroke_mode(&line, GpSimplifyMode::Fixed(1));
+        assert_eq!(fixed, vec![v(0.0, 0.0), v(2.0, 0.0), v(4.0, 0.0), v(6.0, 0.0), v(8.0, 0.0)]);
+        // Fixed step 2^0 = 1 keeps everything.
+        assert_eq!(simplify_stroke_mode(&line, GpSimplifyMode::Fixed(0)).len(), 9);
+        // Sample spacing 2.5.
+        let sampled = simplify_stroke_mode(&line, GpSimplifyMode::Sample(2.5));
+        assert_eq!(sampled.len(), 5);
+        assert_eq!(sampled[1], v(2.5, 0.0));
+        // Merge: interior points within 0.15 arc of cluster start collapse.
+        let cluster = vec![v(0.0, 0.0), v(0.1, 0.0), v(0.2, 0.0), v(2.0, 0.0)];
+        let merged = simplify_stroke_mode(&cluster, GpSimplifyMode::Merge(0.15));
+        assert_eq!(merged, vec![v(0.0, 0.0), v(0.1, 0.0), v(2.0, 0.0)]);
+        // Adaptive delegates to RDP.
+        let bent = vec![v(0.0, 0.0), v(1.0, 0.05), v(2.0, 0.0)];
+        assert_eq!(simplify_stroke_mode(&bent, GpSimplifyMode::Adaptive(0.1)).len(), 2);
     }
 }
