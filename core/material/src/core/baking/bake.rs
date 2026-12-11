@@ -170,6 +170,37 @@ pub fn choose_bake_resolution(mesh: &PolyMesh, params: &BakeParams) -> u32 {
     pow2.clamp(params.min_res.max(16), params.max_res.clamp(64, 2048))
 }
 
+/// Validates that every per-vertex `VertexSurfaceSignals` attribute has exactly one value
+/// per mesh vertex. Attributes sampled by direct indexing during rasterization (`ao`,
+/// `axis_height`, `boundary_dist`, `curvature`, `edge_wear`) would otherwise panic
+/// mid-bake â€” inside the parallel Pass-2 thread scope â€” on incomplete input;
+/// `thickness`/`bent_normals` are read tolerantly via `.get()`, but a
+/// non-empty-but-truncated array is still a contract violation and is rejected here
+/// instead of silently degrading to defaults.
+fn validate_surface_signals(
+    signals: &VertexSurfaceSignals,
+    vert_count: usize,
+) -> Result<(), String> {
+    let per_vertex: [(&str, usize); 8] = [
+        ("ao", signals.ao.len()),
+        ("axis_height", signals.axis_height.len()),
+        ("boundary_dist", signals.boundary_dist.len()),
+        ("curvature", signals.curvature.len()),
+        ("edge_wear", signals.edge_wear.len()),
+        ("vertex_normals", signals.vertex_normals.len()),
+        ("bent_normals", signals.bent_normals.len()),
+        ("thickness", signals.thickness.len()),
+    ];
+    for (name, len) in per_vertex {
+        if len != vert_count {
+            return Err(format!(
+                "[CHECK] surface signals {name} vert count ({len}) != mesh.verts.len() ({vert_count})"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Bakes all channels (`albedo`, `normal`, `orm`, optional `emissive`) on `mesh` using its Forma UVs
 /// and `VertexSurfaceSignals`.
 pub fn bake_material(
@@ -179,14 +210,25 @@ pub fn bake_material(
     compiled: &CompiledGraph,
     params: &BakeParams,
 ) -> Result<BakedMaterialMaps, String> {
+    let n_threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8);
+    bake_material_with_threads(part_name, mesh, signals, compiled, params, n_threads)
+}
+
+/// [`bake_material`] with an explicit Pass-2 thread count (clamped to `1..=8`).
+/// Exists so tests can prove serial (`1`) and parallel (`8`) baking are byte-identical.
+fn bake_material_with_threads(
+    part_name: &str,
+    mesh: &PolyMesh,
+    signals: &VertexSurfaceSignals,
+    compiled: &CompiledGraph,
+    params: &BakeParams,
+    n_threads: usize,
+) -> Result<BakedMaterialMaps, String> {
     let corner_tangents = compute_mesh_tangents(part_name, mesh)?;
-    if signals.ao.len() != mesh.verts.len() {
-        return Err(format!(
-            "[CHECK] surface signals vert count ({}) != mesh.verts.len() ({})",
-            signals.ao.len(),
-            mesh.verts.len()
-        ));
-    }
+    validate_surface_signals(signals, mesh.verts.len())?;
 
     let res = choose_bake_resolution(mesh, params);
     let w = res as usize;
@@ -368,10 +410,7 @@ pub fn bake_material(
     // Pass 2: Parallel row-partitioned shader evaluation + optional 4-tap normal finite differences
     let tex_step_m = (1.0 / params.texels_per_meter.max(16.0)).clamp(1e-4, 0.01);
     let const_height = compiled.has_constant_height();
-    let n_threads = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .clamp(1, 8);
+    let n_threads = n_threads.clamp(1, 8);
     let rows_per_chunk = ((h + n_threads - 1) / n_threads).max(1);
     let chunk_px = rows_per_chunk * w;
     let chunk_rgba = chunk_px * 4;
@@ -402,11 +441,8 @@ pub fn bake_material(
 
         for (win_c, (alb_c, (nrm_c, (orm_c, (h_c, (ao_c, (op_c, em_c))))))) in win_chunks.zip(
             alb_chunks.zip(
-                nrm_chunks.zip(
-                    orm_chunks.zip(
-                        h_chunks.zip(ao_chunks.zip(op_chunks.zip(em_chunks))),
-                    ),
-                ),
+                nrm_chunks
+                    .zip(orm_chunks.zip(h_chunks.zip(ao_chunks.zip(op_chunks.zip(em_chunks))))),
             ),
         ) {
             let tri_setups_ref = &tri_setups;
@@ -449,8 +485,7 @@ pub fn bake_material(
                         ts.t[0][1] * cb0 + ts.t[1][1] * cb1 + ts.t[2][1] * cb2,
                         ts.t[0][2] * cb0 + ts.t[1][2] * cb1 + ts.t[2][2] * cb2,
                     ];
-                    let t_ortho =
-                        normalize_f3(sub_f3(t_raw, mul_f3(n_vec, dot_f3(n_vec, t_raw))));
+                    let t_ortho = normalize_f3(sub_f3(t_raw, mul_f3(n_vec, dot_f3(n_vec, t_raw))));
                     let b_vec = normalize_f3(mul_f3(cross_f3(n_vec, t_ortho), ts.handedness));
 
                     sample.position_obj = pos;
@@ -468,10 +503,9 @@ pub fn bake_material(
                     sample.curvature = signals.curvature[vi0] * cb0
                         + signals.curvature[vi1] * cb1
                         + signals.curvature[vi2] * cb2;
-                    sample.ao = (signals.ao[vi0] * cb0
-                        + signals.ao[vi1] * cb1
-                        + signals.ao[vi2] * cb2)
-                        .clamp(0.0, 1.0);
+                    sample.ao =
+                        (signals.ao[vi0] * cb0 + signals.ao[vi1] * cb1 + signals.ao[vi2] * cb2)
+                            .clamp(0.0, 1.0);
                     sample.edge_wear = (signals.edge_wear[vi0] * cb0
                         + signals.edge_wear[vi1] * cb1
                         + signals.edge_wear[vi2] * cb2)
@@ -647,4 +681,168 @@ pub fn bake_material(
         target_texels_per_meter: params.texels_per_meter,
         corner_tangents,
     })
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::MaterialGraph;
+    use geometry::core::mesh::{Face, PolyMesh};
+    use geometry::core::surface_signals::{compute_surface_signals, SurfaceSignalBudget};
+
+    fn test_quad() -> PolyMesh {
+        let mut quad = PolyMesh::new();
+        let v0 = quad.add_vert(Vec3::new(0.0, 1.0, 0.0));
+        let v1 = quad.add_vert(Vec3::new(1.0, 1.0, 0.0));
+        let v2 = quad.add_vert(Vec3::new(1.0, 0.0, 0.0));
+        let v3 = quad.add_vert(Vec3::new(0.0, 0.0, 0.0));
+        let mut f = Face::new([v3, v2, v1, v0], 1, 1);
+        f.uvs = vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+        quad.faces.push(f);
+        quad
+    }
+
+    fn test_compiled() -> CompiledGraph {
+        // Height-varying graph so the parallel 4-tap normal path is exercised too.
+        let graph_json = r#"{
+      "version": 1,
+      "params": {},
+      "nodes": {
+        "sx": { "op": "stretch", "axis": [0.0, 1.0, 0.0], "factor": 0.0 },
+        "sxz": { "op": "stretch", "coord": "sx", "axis": [0.0, 0.0, 1.0], "factor": 0.0 },
+        "w": { "op": "weave", "coord": "sxz", "freq_u": 4.0, "freq_v": 1.0, "ratio": 1.0, "depth": 1.0 },
+        "h_scaled": { "op": "mul", "a": "w", "b": 0.024 }
+      },
+      "outputs": {
+        "base_color": [0.7, 0.7, 0.7],
+        "roughness": 0.5,
+        "metallic": 0.0,
+        "height": "h_scaled",
+        "ao": 1.0
+      }
+    }"#;
+        let g: MaterialGraph = serde_json::from_str(graph_json).unwrap();
+        CompiledGraph::compile(&g, "bake_validation.quad").unwrap()
+    }
+
+    fn test_params() -> BakeParams {
+        BakeParams {
+            texels_per_meter: 512.0,
+            min_res: 128,
+            max_res: 128,
+            padding: 8,
+            normal_strength: 1.0,
+        }
+    }
+
+    fn full_signals(mesh: &PolyMesh) -> VertexSurfaceSignals {
+        compute_surface_signals(mesh, Vec3::Z, &SurfaceSignalBudget::default())
+    }
+
+    /// Regression: every per-vertex signal attribute must be length-validated up front.
+    /// Truncating any one of them must produce a clear error naming the attribute,
+    /// never a panic from index-based sampling during rasterization.
+    #[test]
+    fn bake_material_rejects_truncated_surface_signals() {
+        let quad = test_quad();
+        let compiled = test_compiled();
+        let params = test_params();
+        let vert_count = quad.verts.len();
+
+        let truncations: [(&str, fn(&mut VertexSurfaceSignals)); 8] = [
+            ("ao", |s| {
+                s.ao.pop();
+            }),
+            ("axis_height", |s| {
+                s.axis_height.pop();
+            }),
+            ("boundary_dist", |s| {
+                s.boundary_dist.pop();
+            }),
+            ("curvature", |s| {
+                s.curvature.pop();
+            }),
+            ("edge_wear", |s| {
+                s.edge_wear.pop();
+            }),
+            ("vertex_normals", |s| {
+                s.vertex_normals.pop();
+            }),
+            ("bent_normals", |s| {
+                s.bent_normals.pop();
+            }),
+            ("thickness", |s| {
+                s.thickness.pop();
+            }),
+        ];
+        for (name, truncate) in truncations {
+            let mut signals = full_signals(&quad);
+            truncate(&mut signals);
+            let err = bake_material("truncated", &quad, &signals, &compiled, &params)
+                .expect_err("truncated signals must be rejected before rasterization");
+            assert!(
+                err.contains("[CHECK]")
+                    && err.contains(name)
+                    && err.contains(&format!("({})", vert_count - 1)),
+                "{name}: error must name the attribute and the actual count, got: {err}"
+            );
+        }
+
+        // Over-long arrays are equally invalid (the contract is exact-length).
+        let mut signals = full_signals(&quad);
+        signals.curvature.push(0.0);
+        let err = bake_material("overlong", &quad, &signals, &compiled, &params)
+            .expect_err("over-long signals must be rejected");
+        assert!(err.contains("curvature"), "got: {err}");
+    }
+
+    /// Regression: parallel Pass-2 chunking must not change the baked result.
+    /// The same inputs baked with 1 thread (serial) and 8 threads (parallel)
+    /// must produce byte-identical maps.
+    #[test]
+    fn bake_material_serial_and_parallel_outputs_are_identical() {
+        let quad = test_quad();
+        let signals = full_signals(&quad);
+        let compiled = test_compiled();
+        let params = test_params();
+
+        let serial =
+            bake_material_with_threads("det", &quad, &signals, &compiled, &params, 1).unwrap();
+        let parallel =
+            bake_material_with_threads("det", &quad, &signals, &compiled, &params, 8).unwrap();
+
+        assert_eq!(serial.width, parallel.width);
+        assert_eq!(serial.height, parallel.height);
+        assert_eq!(
+            serial.albedo.pixels, parallel.albedo.pixels,
+            "albedo differs serial vs parallel"
+        );
+        assert_eq!(
+            serial.normal.pixels, parallel.normal.pixels,
+            "normal differs serial vs parallel"
+        );
+        assert_eq!(
+            serial.orm.pixels, parallel.orm.pixels,
+            "orm differs serial vs parallel"
+        );
+        assert_eq!(
+            serial.height_map.as_ref().map(|t| &t.pixels),
+            parallel.height_map.as_ref().map(|t| &t.pixels),
+            "height differs serial vs parallel"
+        );
+        assert_eq!(
+            serial.ao_map.as_ref().map(|t| &t.pixels),
+            parallel.ao_map.as_ref().map(|t| &t.pixels),
+            "ao differs serial vs parallel"
+        );
+        assert_eq!(
+            serial.opacity_map.as_ref().map(|t| &t.pixels),
+            parallel.opacity_map.as_ref().map(|t| &t.pixels),
+            "opacity differs serial vs parallel"
+        );
+        assert_eq!(
+            serial.emissive.as_ref().map(|t| &t.pixels),
+            parallel.emissive.as_ref().map(|t| &t.pixels),
+            "emissive differs serial vs parallel"
+        );
+    }
 }
