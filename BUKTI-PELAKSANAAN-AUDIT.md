@@ -166,3 +166,21 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   → **2 passed**, termasuk tes baru
   `test_bevel_pipe_default_profile_matches_kernel_default`
   (Pipe tanpa `profile` ≡ `profile=2.0` eksplisit, vertex-identik).
+
+---
+
+## UV-P0a — `uv_rip_island` kini mutatif (Addendum §2.2/§4-P0.1)
+
+- **Temuan addendum:** `uv_rip_island(&PolyMesh, faces)` hanya memvalidasi
+  dan menghitung boundary — tidak pernah memisahkan apa pun secara nyata.
+- **Perubahan (`core/geometry/src/core/surface/uv/edit.rs`):**
+  signatur baru `uv_rip_island(&mut PolyMesh, faces, delta: [f64; 2])`:
+  menghitung stitch-boundary seperti sebelumnya, lalu **meng-offset UV
+  corner face terpilih sebesar `delta`** (rip-and-move ala Blender;
+  di storage per-corner itulah keadaan "terpisah" terwujud fisik).
+  `delta = [0,0]` = hitung-saja; delta non-finite → `[CHECK]` error.
+- **Verifikasi:** `cargo test -p geometry --lib -- uv_rip_island kmot_mat5`
+  → **3 passed**, termasuk tes baru
+  `uv_rip_island_actually_tears_and_moves_selection` (strip dua quad satu
+  island → rip satu quad: island terpisah jadi dua, face lain utuh,
+  boundary = 2).

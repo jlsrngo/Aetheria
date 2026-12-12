@@ -176,11 +176,27 @@ pub fn uv_stitch_islands(mesh: &mut PolyMesh, island_a: &[usize], island_b: &[us
     Ok(stitched)
 }
 
-/// K-MAT5 Rip: in per-corner UV storage ripped islands are already split;
-/// this validates the island set and returns the boundary stitch count
-/// (corners that would separate on move). No UV values change.
-pub fn uv_rip_island(mesh: &PolyMesh, faces: &[usize]) -> Result<usize, String> {
+/// K-MAT5 Rip (Blender `UV_OT_rip`): **mutative** tear of the selected
+/// faces' UVs away from their neighbors by `delta_of_the_rip_move`.
+///
+/// In per-corner UV storage a torn island is physically separate once its
+/// corner UVs stop coinciding with the neighbor across the boundary edge,
+/// so rip = validate + translate the selected faces' corner UVs by
+/// `delta` (the torn piece starts moving with the rip grab, as in
+/// Blender). Edits the active-layer `Face::uvs` storage, like
+/// weld/stitch/align. Returns the boundary stitch count: corners on
+/// selected↔unselected edges count (×2 per edge), i.e. how many corner
+/// coincidences the rip separated (for `delta = 0` nothing moves but the
+/// count still reports what *would* separate when the piece is grabbed).
+pub fn uv_rip_island(
+    mesh: &mut PolyMesh,
+    faces: &[usize],
+    delta: [f64; 2],
+) -> Result<usize, String> {
     check_faces(mesh, faces)?;
+    if !delta.iter().all(|d| d.is_finite()) {
+        return Err(format!("[CHECK] uv_rip_island delta {delta:?} must be finite"));
+    }
     let set: BTreeSet<usize> = faces.iter().copied().collect();
     let ef = edge_faces_map(mesh);
     let mut boundary = 0usize;
@@ -192,6 +208,14 @@ pub fn uv_rip_island(mesh: &PolyMesh, faces: &[usize]) -> Result<usize, String> 
                 if nbrs.iter().any(|&nb| !set.contains(&nb)) {
                     boundary += 2;
                 }
+            }
+        }
+    }
+    if delta != [0.0, 0.0] {
+        for &fi in faces {
+            for uv in mesh.faces[fi].uvs.iter_mut() {
+                uv[0] = (uv[0] as f64 + delta[0]) as f32;
+                uv[1] = (uv[1] as f64 + delta[1]) as f32;
             }
         }
     }
@@ -1107,6 +1131,37 @@ mod tests {
     }
 
     #[test]
+    fn uv_rip_island_actually_tears_and_moves_selection() {
+        // Addendum UV P0: rip must be mutative. Two quads sharing an edge
+        // with continuous UVs form one island; ripping one quad by delta
+        // moves only its UVs and splits the island in two.
+        let mut mesh = PolyMesh::new();
+        for &(x, y) in &[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.0, 1.0), (1.0, 1.0), (2.0, 1.0)] {
+            mesh.add_vert(crate::core::math::Vec3::new(x, y, 0.0));
+        }
+        let mut f0 = crate::mesh::Face::new(smallvec::smallvec![0, 1, 4, 3], 1, 1);
+        f0.uvs = vec![[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]];
+        let mut f1 = crate::mesh::Face::new(smallvec::smallvec![1, 2, 5, 4], 1, 1);
+        f1.uvs = vec![[0.5, 0.0], [1.0, 0.0], [1.0, 1.0], [0.5, 1.0]];
+        mesh.faces.push(f0);
+        mesh.faces.push(f1);
+        assert_eq!(uv_islands(&mesh).len(), 1, "continuous strip starts as one island");
+        let other_before = mesh.faces[1].uvs.clone();
+        let boundary = uv_rip_island(&mut mesh, &[0], [0.25, 0.0]).unwrap();
+        assert_eq!(boundary, 2, "one shared edge = 2 stitch corners separated");
+        assert_eq!(mesh.faces[1].uvs, other_before, "unselected face UVs untouched");
+        assert!((mesh.faces[0].uvs[1][0] - 0.75).abs() < 1e-6, "ripped corner moved by delta: {:?}", mesh.faces[0].uvs);
+        assert_eq!(uv_islands(&mesh).len(), 2, "rip must actually separate the island");
+        // Zero delta still counts the boundary but moves nothing.
+        let before = mesh.faces[0].uvs.clone();
+        let counted = uv_rip_island(&mut mesh, &[0], [0.0, 0.0]).unwrap();
+        assert_eq!(counted, 2);
+        assert_eq!(mesh.faces[0].uvs, before);
+        // Non-finite delta is rejected.
+        assert!(uv_rip_island(&mut mesh, &[0], [f64::NAN, 0.0]).is_err());
+    }
+
+    #[test]
     fn kmot_mat5_edit_ops_roundtrip() {
         let mut mesh = test_box();
         let islands = uv_islands(&mesh);
@@ -1133,8 +1188,8 @@ mod tests {
         let first_u = mesh.faces[0].uvs[0][0];
         uv_align(&mut mesh, &[0], UvAlignMode::X, UvAlignPosition::Corner).unwrap();
         assert!(mesh.faces[0].uvs.iter().all(|uv| uv[0] == first_u));
-        // Rip boundary count > 0 for a partial selection.
-        let rip = uv_rip_island(&mesh, &[0]).unwrap();
+        // Rip boundary count > 0 for a partial selection (delta 0 = count only).
+        let rip = uv_rip_island(&mut mesh, &[0], [0.0, 0.0]).unwrap();
         assert!(rip >= 2, "single face rip boundary: {rip}");
         // Arrange keeps UVs finite.
         uv_arrange_islands(&mut mesh, 0.001).unwrap();
