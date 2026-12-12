@@ -57,6 +57,42 @@ pub struct UnifiedRenderVideoRequest {
     pub compositor: Option<scene_core::compositor::CompositorStack>,
     #[serde(default)]
     pub lipsync_rms_track: Option<Vec<(f32, f32)>>,
+    // K-REN23 production render controls.
+    /// Engine selector: `eevee_gpu` | `cycles_cpu` | `cycles_gpu` (pending K-REN2).
+    #[serde(default)]
+    pub engine: Option<String>,
+    pub denoise: Option<String>,
+    pub seed: Option<u32>,
+    pub adaptive_threshold: Option<f32>,
+    pub max_bounces: Option<u32>,
+    pub time_limit_s: Option<f32>,
+    pub border: Option<[f32; 4]>,
+    pub tonemap: Option<String>,
+    pub exposure_ev: Option<f32>,
+}
+
+/// Resolves the LLM `engine` selector to `(backend, path_traced)` (K-REN23).
+/// `cycles_gpu` fails loudly until the GPU wavefront backend lands (K-REN2)
+/// instead of silently falling back to a different engine.
+pub fn resolve_render_engine(
+    engine: Option<&str>,
+    backend: Option<&str>,
+    path_traced: bool,
+) -> Result<(Option<String>, bool), String> {
+    let Some(engine) = engine.map(str::trim).filter(|e| !e.is_empty()) else {
+        return Ok((backend.map(str::to_string), path_traced));
+    };
+    match engine.to_ascii_lowercase().as_str() {
+        "eevee_gpu" | "wgpu" | "aetheria_wgpu" => Ok((None, false)),
+        "cycles_cpu" | "cycles" | "jolteon" | "jolteon_cpu" => Ok((Some("jolteon".to_string()), true)),
+        "cycles_gpu" => Err(
+            "[CHECK] engine 'cycles_gpu' (GPU wavefront path tracing, K-REN2) is not available yet; use 'cycles_cpu' or 'eevee_gpu'"
+                .to_string(),
+        ),
+        other => Err(format!(
+            "[CHECK] unknown render engine '{other}' (use eevee_gpu|cycles_cpu|cycles_gpu)"
+        )),
+    }
 }
 
 /// Shared synchronous 3D -> FFmpeg MP4 video exporter for both HTTP `/api/studio/unified/render-video`
@@ -103,6 +139,8 @@ pub fn render_registered_scene_video_sync(
         });
     }
 
+    let (backend, path_traced) = resolve_render_engine(req.engine.as_deref(), req.backend.as_deref(), req.path_traced)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
     scene_core::scene_registry::render_registered_scene_video_on_disk(
         scene_core::scene_registry::RegisteredVideoExportParams {
             scene_id: req.scene_id,
@@ -111,9 +149,17 @@ pub fn render_registered_scene_video_sync(
             height: req.height,
             fps: req.fps,
             duration_s: req.duration_s,
-            backend: req.backend,
-            path_traced: req.path_traced,
+            backend,
+            path_traced,
             spp: req.spp,
+            denoise: req.denoise.clone(),
+            seed: req.seed,
+            adaptive_threshold: req.adaptive_threshold,
+            max_bounces: req.max_bounces,
+            time_limit_s: req.time_limit_s,
+            border: req.border,
+            tonemap: req.tonemap.clone(),
+            exposure_ev: req.exposure_ev,
             camera_orbit_deg: req.camera_orbit_deg,
             camera_end_orbit_deg: req.camera_end_orbit_deg,
             camera_pitch_deg: req.camera_pitch_deg,
@@ -158,6 +204,16 @@ pub fn render_video_tool_definition() -> Value {
                     "fps": { "type": "integer", "description": "Frames per second (default 30)." },
                     "duration": { "type": "number", "description": "Duration in seconds (defaults to scene motion duration)." },
                     "backend": { "type": "string", "description": "Render backend ('wgpu' or 'jolteon', default 'wgpu')." },
+                    "engine": { "type": "string", "enum": ["eevee_gpu", "cycles_cpu", "cycles_gpu"], "description": "Production engine selector (K-REN23): eevee_gpu = real-time wgpu, cycles_cpu = Jolteon path-traced (spp up to 8192), cycles_gpu = reserved (not yet available)." },
+                    "spp": { "type": "integer", "description": "Samples per pixel for the Cycles CPU backend (default 1, max 8192)." },
+                    "denoise": { "type": "string", "enum": ["off", "fast_3x3", "atrous_5x5", "oidn_quality"], "description": "Denoiser mode for Cycles CPU renders." },
+                    "seed": { "type": "integer", "description": "Sampling seed for deterministic Cycles renders." },
+                    "adaptive_threshold": { "type": "number", "description": "Adaptive sampling relative-error threshold (0 = off)." },
+                    "max_bounces": { "type": "integer", "description": "Maximum path bounces for Cycles renders." },
+                    "time_limit_s": { "type": "number", "description": "Wall-clock render time limit in seconds (0/omitted = none)." },
+                    "border": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4, "description": "Normalized render border [x0,y0,x1,y1] in 0..=1 (Cycles CPU)." },
+                    "tonemap": { "type": "string", "description": "View transform for Cycles CPU ('agx', 'agx_punchy', 'agx_high_contrast', 'pbr_neutral', 'aces_fitted', 'filmic', 'standard')." },
+                    "exposure_ev": { "type": "number", "description": "Exposure compensation in EV stops for Cycles CPU renders." },
                     "camera_orbit_deg": { "type": "number", "description": "Start camera orbit angle in degrees (default 25)." },
                     "camera_end_orbit_deg": { "type": "number", "description": "Optional end camera orbit angle in degrees for smooth camera pan." },
                     "audio_tracks": {
@@ -245,6 +301,31 @@ pub async fn execute_render_video_with_progress(
         .get("backend")
         .and_then(Value::as_str)
         .map(str::to_string);
+    let engine = arguments
+        .get("engine")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    if let Err(e) = resolve_render_engine(engine.as_deref(), backend.as_deref(), false) {
+        return json!({ "error": e });
+    }
+    let spp = arguments.get("spp").and_then(Value::as_u64).map(|v| v as u32);
+    let denoise = arguments.get("denoise").and_then(Value::as_str).map(str::to_string);
+    let seed = arguments.get("seed").and_then(Value::as_u64).map(|v| v as u32);
+    let adaptive_threshold = arguments.get("adaptive_threshold").or_else(|| arguments.get("adaptiveThreshold")).and_then(Value::as_f64).map(|v| v as f32);
+    let max_bounces = arguments.get("max_bounces").or_else(|| arguments.get("maxBounces")).and_then(Value::as_u64).map(|v| v as u32);
+    let time_limit_s = arguments.get("time_limit_s").or_else(|| arguments.get("timeLimitS")).and_then(Value::as_f64).map(|v| v as f32);
+    let exposure_ev = arguments.get("exposure_ev").or_else(|| arguments.get("exposureEv")).and_then(Value::as_f64).map(|v| v as f32);
+    let tonemap = arguments.get("tonemap").and_then(Value::as_str).map(str::to_string);
+    let border = match arguments.get("border") {
+        Some(v) => {
+            let arr: Option<Vec<f64>> = v.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect());
+            match arr {
+                Some(vals) if vals.len() == 4 => Some([vals[0] as f32, vals[1] as f32, vals[2] as f32, vals[3] as f32]),
+                _ => return json!({ "error": "[CHECK] 'border' must be an array of 4 numbers [x0,y0,x1,y1]" }),
+            }
+        }
+        None => None,
+    };
     let orbit_deg = arguments
         .get("camera_orbit_deg")
         .or_else(|| arguments.get("cameraOrbitDeg"))
@@ -311,7 +392,16 @@ pub async fn execute_render_video_with_progress(
         duration_s,
         backend,
         path_traced: false,
-        spp: None,
+        spp,
+        denoise,
+        seed,
+        adaptive_threshold,
+        max_bounces,
+        time_limit_s,
+        border,
+        tonemap,
+        exposure_ev,
+        engine,
         camera_orbit_deg: orbit_deg,
         camera_end_orbit_deg: end_orbit_deg,
         camera_pitch_deg: None,
@@ -367,8 +457,23 @@ pub async fn execute_render_video_with_progress(
 
 #[cfg(test)]
 mod tests {
+    use super::resolve_render_engine;
     use super::resolve_render_output_path;
     use std::path::Path;
+
+    #[test]
+    fn kmot_ren23_engine_resolution_and_gpu_rejection() {
+        // No engine selector: legacy backend/path_traced pass through.
+        assert_eq!(resolve_render_engine(None, Some("jolteon"), false).unwrap(), (Some("jolteon".to_string()), false));
+        assert_eq!(resolve_render_engine(None, None, true).unwrap(), (None, true));
+        // Named engines.
+        assert_eq!(resolve_render_engine(Some("eevee_gpu"), None, true).unwrap(), (None, false));
+        assert_eq!(resolve_render_engine(Some("cycles_cpu"), None, false).unwrap(), (Some("jolteon".to_string()), true));
+        // cycles_gpu is an explicit [CHECK], never a silent fallback.
+        let err = resolve_render_engine(Some("cycles_gpu"), None, false).unwrap_err();
+        assert!(err.contains("[CHECK]") && err.contains("cycles_gpu"), "{err}");
+        assert!(resolve_render_engine(Some("metropolis"), None, false).is_err());
+    }
 
     #[test]
     fn test_resolve_render_output_path_stays_in_active_workspace() {

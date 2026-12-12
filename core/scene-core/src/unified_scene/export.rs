@@ -141,7 +141,7 @@ impl UnifiedScene {
         clear_color: [f32; 4],
         light_dir: Vec3,
     ) -> Result<(EvaluatedSceneFrame, Vec<u8>, Option<String>), String> {
-        let (frame, mut rgba, summary) = self.render_frame_with_backend_raw(
+        self.render_frame_with_backend_ex(
             backend,
             renderer,
             width,
@@ -150,6 +150,34 @@ impl UnifiedScene {
             time_s,
             clear_color,
             light_dir,
+            &OfflineRenderOptions::default(),
+        )
+    }
+
+    /// K-REN23: backend render with explicit offline (JolteonCpu) options.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_frame_with_backend_ex(
+        &self,
+        backend: RenderBackend,
+        renderer: Option<&mut RigRenderer>,
+        width: u32,
+        height: u32,
+        camera: &Camera3D,
+        time_s: f32,
+        clear_color: [f32; 4],
+        light_dir: Vec3,
+        offline_options: &OfflineRenderOptions,
+    ) -> Result<(EvaluatedSceneFrame, Vec<u8>, Option<String>), String> {
+        let (frame, mut rgba, summary) = self.render_frame_with_backend_raw_ex(
+            backend,
+            renderer,
+            width,
+            height,
+            camera,
+            time_s,
+            clear_color,
+            light_dir,
+            offline_options,
         )?;
         if let Some(ref comp) = self.compositor {
             comp.apply_rgba8(width, height, &mut rgba)?;
@@ -169,6 +197,33 @@ impl UnifiedScene {
         time_s: f32,
         clear_color: [f32; 4],
         light_dir: Vec3,
+    ) -> Result<(EvaluatedSceneFrame, Vec<u8>, Option<String>), String> {
+        self.render_frame_with_backend_raw_ex(
+            backend,
+            renderer,
+            width,
+            height,
+            camera,
+            time_s,
+            clear_color,
+            light_dir,
+            &OfflineRenderOptions::default(),
+        )
+    }
+
+    /// K-REN23 raw variant with explicit offline options.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_frame_with_backend_raw_ex(
+        &self,
+        backend: RenderBackend,
+        renderer: Option<&mut RigRenderer>,
+        width: u32,
+        height: u32,
+        camera: &Camera3D,
+        time_s: f32,
+        clear_color: [f32; 4],
+        light_dir: Vec3,
+        offline_options: &OfflineRenderOptions,
     ) -> Result<(EvaluatedSceneFrame, Vec<u8>, Option<String>), String> {
         match backend {
             RenderBackend::AetheriaWgpu => {
@@ -210,7 +265,7 @@ impl UnifiedScene {
                 let transparent_bg = clear_color[3] < 0.5;
                 // K-REN1: forward the key light direction as a physical Sun and
                 // any camera DoF params evaluated into the frame (K-MOT10).
-                let mut offline_opts = OfflineRenderOptions::default();
+                let mut offline_opts = offline_options.clone();
                 let ld = light_dir.normalize_or_zero();
                 if ld.length_squared() > 1e-6 && ld.is_finite() {
                     // Y-up direction toward the light -> Jolteon Z-up (x, z, -y).
@@ -228,7 +283,8 @@ impl UnifiedScene {
                     .iter()
                     .find(|(k, _)| k.ends_with("/f_stop"))
                     .map(|(k, v)| (k.trim_end_matches("/f_stop").to_string(), *v));
-                if let Some((prefix, fstop)) = cam_fstop {
+                if offline_opts.dof.is_none() {
+                  if let Some((prefix, fstop)) = cam_fstop {
                     let focus = frame
                         .camera_params
                         .get(&format!("{prefix}/focus_distance"))
@@ -241,6 +297,7 @@ impl UnifiedScene {
                         aperture_rotation: 0.0,
                         aperture_ratio: 1.0,
                     });
+                  }
                 }
                 let out = render_parts_direct_offline_cpu_ex(
                     &direct_parts,

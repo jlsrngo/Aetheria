@@ -60,6 +60,18 @@ pub(crate) fn execute_unified_render_video_action(workspace_dir: &str, args: &Va
         lipsync_rms_track: args
             .get("lipsyncRmsTrack")
             .and_then(|v| serde_json::from_value(v.clone()).ok()),
+        engine: forma_str_arg(args, "engine").map(str::to_string),
+        denoise: forma_str_arg(args, "denoise").map(str::to_string),
+        seed: args.get("seed").and_then(Value::as_u64).map(|v| v as u32),
+        adaptive_threshold: args.get("adaptiveThreshold").and_then(Value::as_f64).map(|v| v as f32),
+        max_bounces: args.get("maxBounces").and_then(Value::as_u64).map(|v| v as u32),
+        time_limit_s: args.get("timeLimitS").and_then(Value::as_f64).map(|v| v as f32),
+        border: args.get("border").and_then(|v| {
+            let vals: Vec<f64> = v.as_array()?.iter().filter_map(Value::as_f64).collect();
+            (vals.len() == 4).then(|| [vals[0] as f32, vals[1] as f32, vals[2] as f32, vals[3] as f32])
+        }),
+        tonemap: forma_str_arg(args, "tonemap").map(str::to_string),
+        exposure_ev: args.get("exposureEv").and_then(Value::as_f64).map(|v| v as f32),
     };
 
     match crate::tool::render::render_registered_scene_video_sync(req) {

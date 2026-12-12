@@ -44,6 +44,8 @@ tetap 0 dependency domain) + bridge `core/scene-core/src/bridges/jolteon_bridge.
 
 | K-REN19 (GPU, sebagian) | Gaussian splats: `pipeline/gsplat.rs` (data 64B tervalidasi, WGSL billboard spherikal + falloff Gaussian), state di `GbufferPipeline` (pipeline+uniform+storage sets per-key), digambar di atas frame resolve NprV3 (alpha blend, urutan key); API `RigRenderer.upload_splats/remove_splats/splat_count`; terverifikasi render (splat merah mewarnai tengah frame; removal mengembalikan frame baseline persis). Belum: kurva rambut/pointcloud/volume raster native, ShaderToRGB graph GPU, rotasi/covariance anisotropik splat (data dibawa, evaluasi v1 spherikal), depth-test splat vs G-buffer | push ini |
 
+| K-REN23 (sebagian) | Kontrak render headless: selector `engine` (`eevee_gpu`/`cycles_cpu`/`cycles_gpu`→`[CHECK]` eksplisit sampai K-REN2) + field produksi (spp tak lagi di-clamp 32 di registry, denoise/seed/adaptive/max-bounces/time-limit/border/tonemap/exposure) mengalir tool LLM (`render_video` + `rig_studio.unified_render_video`) → `RegisteredVideoExportParams` → `OfflineRenderOptions` → cabang JolteonCpu (termasuk jalur sequenced via varian `_ex`, API lama dipertahankan); skema tool diperbarui + test resolusi engine | push ini |
+
 Verifikasi K-REN1: `cargo test -p scene-core --lib -- jolteon_bridge` → 2 passed
 (uncap 1280px, lobes mengubah render Path, border menghitamkan sudut di luar crop,
 guard `[CHECK]`); `cargo test -p render-cpu --lib` → 28 passed.

@@ -58,6 +58,9 @@ pub struct UnifiedVideoRenderRequest {
     pub lipsync_rms_track: Option<Vec<(f32, f32)>>,
     /// Absolute, workspace-isolated destination `.mp4` path.
     pub output_path: PathBuf,
+    /// K-REN23 production offline options for the JolteonCpu backend
+    /// (denoise/seed/adaptive/bounces/border/time-limit/tonemap).
+    pub offline_options: crate::bridges::jolteon_bridge::OfflineRenderOptions,
 }
 
 /// Summary metadata returned after native 3D MP4 encoding succeeds.
@@ -334,7 +337,7 @@ pub fn render_unified_scene_to_mp4(
         }
 
         let rgba = if let Some(ref seq) = active_seq {
-            match render_sequenced_frame_rgba(
+            match render_sequenced_frame_rgba_ex(
                 scene,
                 renderer.as_deref_mut(),
                 seq,
@@ -345,6 +348,7 @@ pub fn render_unified_scene_to_mp4(
                 t,
                 req.clear_color,
                 req.light_dir,
+                &req.offline_options,
             ) {
                 Ok(out) => out,
                 Err(e) => {
@@ -357,7 +361,7 @@ pub fn render_unified_scene_to_mp4(
                 Some(end_cam) => lerp_camera(&req.camera_start, end_cam, u),
                 None => req.camera_start.clone(),
             };
-            match scene.render_frame_with_backend_raw(
+            match scene.render_frame_with_backend_raw_ex(
                 req.backend,
                 renderer.as_deref_mut(),
                 width,
@@ -366,6 +370,7 @@ pub fn render_unified_scene_to_mp4(
                 t,
                 req.clear_color,
                 req.light_dir,
+                &req.offline_options,
             ) {
                 Ok((_frame, mut buf, _summary)) => {
                     if let Some(ref comp) = active_comp {
@@ -461,11 +466,41 @@ pub fn render_sequenced_frame_rgba(
     clear_color: [f32; 4],
     light_dir: Vec3,
 ) -> Result<Vec<u8>, String> {
+    render_sequenced_frame_rgba_ex(
+        scene,
+        renderer,
+        sequencer,
+        compositor,
+        width,
+        height,
+        backend,
+        t_s,
+        clear_color,
+        light_dir,
+        &crate::bridges::jolteon_bridge::OfflineRenderOptions::default(),
+    )
+}
+
+/// K-REN23: sequenced frame render with explicit offline options.
+#[allow(clippy::too_many_arguments)]
+pub fn render_sequenced_frame_rgba_ex(
+    scene: &mut UnifiedScene,
+    mut renderer: Option<&mut RigRenderer>,
+    sequencer: &crate::sequencer::ShotSequencer,
+    compositor: Option<&crate::compositor::CompositorStack>,
+    width: u32,
+    height: u32,
+    backend: RenderBackend,
+    t_s: f32,
+    clear_color: [f32; 4],
+    light_dir: Vec3,
+    offline_options: &crate::bridges::jolteon_bridge::OfflineRenderOptions,
+) -> Result<Vec<u8>, String> {
     let sample = sequencer
         .sample_at(t_s)
         .ok_or_else(|| "ShotSequencer contains no shots".to_string())?;
     let primary_scene_t = sample.primary_shot.scene_time_offset_s + sample.primary_local_t_s;
-    let (_f1, mut rgba, _s1) = scene.render_frame_with_backend_raw(
+    let (_f1, mut rgba, _s1) = scene.render_frame_with_backend_raw_ex(
         backend,
         renderer.as_deref_mut(),
         width,
@@ -474,9 +509,10 @@ pub fn render_sequenced_frame_rgba(
         primary_scene_t,
         clear_color,
         light_dir,
+        offline_options,
     )?;
     if let Some((_next_idx, next_shot, next_cam, alpha)) = sample.blend_to_next {
-        let (_f2, next_rgba, _s2) = scene.render_frame_with_backend_raw(
+        let (_f2, next_rgba, _s2) = scene.render_frame_with_backend_raw_ex(
             backend,
             renderer.as_deref_mut(),
             width,
@@ -485,6 +521,7 @@ pub fn render_sequenced_frame_rgba(
             next_shot.scene_time_offset_s,
             clear_color,
             light_dir,
+            offline_options,
         )?;
         let mut mixed = vec![0u8; rgba.len()];
         crate::sequencer::blend_rgba8_frames(&rgba, &next_rgba, alpha, &mut mixed)?;

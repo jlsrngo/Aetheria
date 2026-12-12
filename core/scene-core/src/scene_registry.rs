@@ -155,6 +155,27 @@ pub struct RegisteredVideoExportParams {
     pub sequencer: Option<crate::sequencer::ShotSequencer>,
     pub compositor: Option<crate::compositor::CompositorStack>,
     pub lipsync_rms_track: Option<Vec<(f32, f32)>>,
+    // K-REN23 production render controls (JolteonCpu backend).
+    pub denoise: Option<String>,
+    pub seed: Option<u32>,
+    pub adaptive_threshold: Option<f32>,
+    pub max_bounces: Option<u32>,
+    pub time_limit_s: Option<f32>,
+    pub border: Option<[f32; 4]>,
+    pub tonemap: Option<String>,
+    pub exposure_ev: Option<f32>,
+}
+
+/// Parses a denoise mode name for the offline backend (K-REN23).
+pub fn parse_denoise_mode(name: &str) -> Result<render_cpu::ir::DenoiseMode, String> {
+    use render_cpu::ir::DenoiseMode;
+    match name.trim().to_ascii_lowercase().as_str() {
+        "off" => Ok(DenoiseMode::Off),
+        "fast_3x3" | "fast" => Ok(DenoiseMode::Fast3x3),
+        "atrous_5x5" | "atrous" | "balanced" => Ok(DenoiseMode::Atrous5x5),
+        "oidn_quality" | "oidn" | "high" => Ok(DenoiseMode::OidnQuality),
+        other => Err(format!("[CHECK] unknown denoise mode '{other}' (use off|fast_3x3|atrous_5x5|oidn_quality)")),
+    }
 }
 
 /// Renders a registered [`UnifiedScene`] directly into an H.264/AAC MP4 file on disk.
@@ -169,11 +190,41 @@ pub fn render_registered_scene_video_on_disk(
     let backend = if use_jolteon {
         RenderBackend::JolteonCpu {
             path_traced: params.path_traced,
-            spp: params.spp.unwrap_or(1).clamp(1, 32),
+            // K-REN1/K-REN23: no silent clamp here — the bridge validates
+            // (1..=8192 spp) and errors [CHECK] beyond production limits.
+            spp: params.spp.unwrap_or(1),
         }
     } else {
         RenderBackend::AetheriaWgpu
     };
+
+    let mut offline_options = crate::bridges::jolteon_bridge::OfflineRenderOptions::default();
+    if let Some(d) = &params.denoise {
+        offline_options.denoise = Some(parse_denoise_mode(d).map_err(|e| (400, e))?);
+    }
+    if let Some(seed) = params.seed {
+        offline_options.seed = Some(seed);
+    }
+    if let Some(a) = params.adaptive_threshold {
+        offline_options.adaptive_threshold = Some(a);
+    }
+    if let Some(b) = params.max_bounces {
+        offline_options.max_bounces = Some(b);
+    }
+    if let Some(t) = params.time_limit_s {
+        offline_options.time_limit_s = t;
+    }
+    if let Some(border) = params.border {
+        offline_options.border = Some(border);
+    }
+    if let Some(ev) = params.exposure_ev {
+        offline_options.exposure_ev = Some(ev);
+    }
+    if let Some(tm) = &params.tonemap {
+        let parsed = render_cpu::ir::ToneMapper::from_str_opt(tm)
+            .ok_or_else(|| (400u16, format!("[CHECK] unknown tonemap '{tm}'")))?;
+        offline_options.tonemap = Some(parsed);
+    }
 
     let mut reg = scene_registry()
         .lock()
@@ -216,6 +267,7 @@ pub fn render_registered_scene_video_on_disk(
         compositor: params.compositor,
         lipsync_rms_track: params.lipsync_rms_track,
         output_path: params.output_path,
+        offline_options,
     };
 
     if use_jolteon {
