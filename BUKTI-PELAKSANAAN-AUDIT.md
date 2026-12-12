@@ -486,3 +486,19 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   spike tengah: finite, tinggi spike turun tapi terjaga, simetri x/y
   <1e-9, roughness turun, λ=0 identitas persis) dan 4 tes lama tetap
   hijau tanpa perubahan asersi. Tidak ada warning baru dari file ini.
+
+---
+
+## Fase 1 lanjutan — Asersi tes retopo Studio diperkuat (bukan HTTP 200 saja)
+
+- **Temuan audit (§6 Fase 1):** tes bridge Studio hanya mengasertakan
+  HTTP 200 untuk operasi `retopoLandmarks`.
+- **Perubahan (`core/studio-host/src/studio/unified_scene_bridge/tests.rs`):**
+  setelah respons 200, tes kini juga mengasertakan `success == true` dan
+  `meshRevision` entitas `cloak_fs0` naik **persis satu** dari nilai
+  sebelum panggilan (jalur `retopologize_entity_with_landmarks` →
+  `update_part_geometry` selalu menaikkan revisi tepat sekali, termasuk
+  saat `retopo=false`).
+- **Verifikasi:** `cargo test -p studio-host --lib
+  unified_studio_http_build_evaluate_render_export_and_isolation`
+  → **1 passed**.

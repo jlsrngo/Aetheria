@@ -579,6 +579,36 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         "retopoLandmarks failed: {}",
         String::from_utf8_lossy(&body_rt)
     );
+    // Audit Fase 1: HTTP 200 alone is not evidence the retopo ran. The
+    // edit must report success and bump cloak_fs0's meshRevision exactly
+    // once (retopologize_entity_with_landmarks -> update_part_geometry).
+    let rt_json: serde_json::Value = serde_json::from_slice(&body_rt).unwrap();
+    assert_eq!(
+        rt_json["success"], true,
+        "retopoLandmarks response must succeed: {}",
+        String::from_utf8_lossy(&body_rt)
+    );
+    let rev_before = bx_json["data"]["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == "cloak_fs0")
+        .expect("cloak_fs0 before retopo")["meshRevision"]
+        .as_u64()
+        .expect("meshRevision before retopo");
+    let rev_after = rt_json["data"]["entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == "cloak_fs0")
+        .expect("cloak_fs0 after retopo")["meshRevision"]
+        .as_u64()
+        .expect("meshRevision after retopo");
+    assert_eq!(
+        rev_after,
+        rev_before + 1,
+        "retopoLandmarks must bump meshRevision exactly once ({rev_before} -> {rev_after})"
+    );
 
     // 4. Export validated GLB bytes
     let export_payload = serde_json::json!({
