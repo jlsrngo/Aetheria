@@ -598,3 +598,61 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   → **3 passed**, termasuk asersi baru pada tes string/list yang sama
   (`split` → join dengan "-" menghasilkan "Hello-World"; skalar lolos
   utuh).
+
+---
+
+## Status kejujuran roadmap (update lanjutan sesi audit)
+
+- **Kesimpulan:** tiga dokumen audit (`BUKTI-PELAKSANAAN-AUDIT.md`,
+  `AUDIT-MENYELURUH-...md`, `ADDENDUM-AUDIT-GEOMETRY-UV-...md`) **belum
+  basi** — BUKTI adalah work log; sisa pekerjaan dicatat di sini sebagai
+  antrean, bukan diklaim selesai.
+- **Status:** Partially Complete
+- **Changed:** Batch per item selesai (masing-masing commit+push):
+  `9e329c7` (kedua dokumen audit), `b6043bb` (OpenVDB reader),
+  `f9db6d5` (K14 Newton), `a647fa7` (K8 PCG), `684d78c` (Fase 1
+  retopo assertion), `934dde1` (K11 Kelvinlet), `1b4c826` (SPZ SH
+  dequant), `d4f50a8` (GeoNode StringJoin), `101b69b` (B4 lookdev),
+  `262fc1c` (K11 Pose), `e3bc229` (status reports Physics Section 6
+  K-SIM1–K-SIM23), serta kernel K-SIM1–K-SIM23 (2143e78, a9bacae,
+  b3fabc6, a9acf49, 1883d26, 8aa0081, 9b7f44e, 41bdc1f, 4bd8f29,
+  6513463, faad1d5, 8291b2e, 81d175f).
+- **Verified:**
+  - `cargo test -p geometry --lib -- smooth_laplacian` → **5 passed**
+    (K8, cap 1500 dihapus, PCG sparse + jalur dense ≤1500 identik)
+  - `cargo test -p geometry --lib -- shrinkwrap newton_closest` → **6 passed**
+    (K14)
+  - `cargo test -p geometry --lib -- elastic` → **2 passed**
+    (K11 Kelvinlet, profil rasio analitik <1e-9)
+  - `cargo test -p geometry --lib -- spz` → **5 passed** (B2 SH
+    dequant)
+  - `cargo test -p geometry --lib -- kmot_sim19` → **3 passed**
+    (StringJoin)
+  - `cargo test -p geometry --lib` penuh → **335 passed, 0 failed**
+    (sebelum batch-batch terakhir; tiap batch baru diuji dengan filter
+    item masing-masing)
+  - `cargo test -p scene-core --lib` → **37 passed** (B4 lookdev)
+  - `cargo test -p studio-host --lib unified_studio_http_build...` →
+    **1 passed** (Fase 1 retopo assertion)
+- **E2E:** not applicable per batch (binary Blender headless belum
+  terpasang; skenario golden fixtures Fase 4 menunggu Blender).
+- **Not verified:** SPZ v4 (NGSP/Zstd) — kebutuhan keputusan dependensi
+  dekoder; `npm run test:fast` pada tree beku (sesi paralel aktif saat
+  sesi ini); differential oracle vs binary Blender (binary belum
+  terpasang).
+- **Out-of-scope findings:** `cargo check -p scene-core --tests`
+  gagal di target integrasi lama `tests/geometry_parity_e2e.rs`
+  (field `rest` hilang di `motion::HairStrand` — pre-existing, batch
+  tidak menyentuh file tes).
+- **Antrean berikutnya per fase:**
+  - Fase 1 sisa: SPZ v4 Zstd (keputusan dependensi decoder).
+  - Fase 2: ClothFold XPBD lokal, sub-mode Boundary (Expand/Twist/
+    Inflate/Grab/Smooth), varian Kelvinlet Bi/TriScale, solidify
+    non-manifold, boolean IMesh, bevel loop-slide/harden/CurveProfile/
+    weights/vmesh cubic, braid & deform-curves-on-surface.
+  - Fase 3: sisa GeoNodes (DualMesh, DeformCurvesOnSurface, dll.), katalog
+    compositor (6 dari ±87 node).
+  - Fase 4: pasang binary Blender headless → golden fixtures
+    differential per kernel (ini yang mengubah skor audit dari
+    inspeksi source menjadi eksekusi).
+
