@@ -48,4 +48,20 @@ impl RigRenderer {
             },
         );
     }
+
+    /// K-REN19: uploads (or replaces) a Gaussian splat set drawn over the
+    /// NprV3 resolved frame. Empty sets remove the key.
+    pub fn upload_splats(&mut self, key: u64, splats: &[crate::pipeline::gsplat::SplatData]) -> Result<(), String> {
+        self.gbuffer.upload_splats(&self.device, key, splats)
+    }
+
+    /// K-REN19: removes a splat set.
+    pub fn remove_splats(&mut self, key: u64) {
+        self.gbuffer.remove_splats(key);
+    }
+
+    /// K-REN19: splat count for `key` (0 when absent).
+    pub fn splat_count(&self, key: u64) -> u32 {
+        self.gbuffer.splat_count(key)
+    }
 }

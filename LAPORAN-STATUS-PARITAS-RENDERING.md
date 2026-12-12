@@ -42,6 +42,8 @@ tetap 0 dependency domain) + bridge `core/scene-core/src/bridges/jolteon_bridge.
 
 | K-REN14 (GPU, sebagian) | Multi sphere probes: `SphereProbeDesc` (maks 4, validasi) + `NprV3Settings.sphere_probes`; uniform `probe_vol_meta/probe_points/probe_coeffs` pada `GbFrameUniform`; shader memadukan SH9 antar-probe dengan falloff radius (fallback probe terdekat di luar semua radius) menggantikan probe tunggal bila terisi. Terverifikasi render: probe hangat/kekananan mewarnai sisi sphere secara berbeda. Belum: irradiance volume grid 3D/surfel baking multi-bounce, cubemap reflection probes, lookdev spheres di UI | push ini |
 
+| K-REN19 (GPU, sebagian) | Gaussian splats: `pipeline/gsplat.rs` (data 64B tervalidasi, WGSL billboard spherikal + falloff Gaussian), state di `GbufferPipeline` (pipeline+uniform+storage sets per-key), digambar di atas frame resolve NprV3 (alpha blend, urutan key); API `RigRenderer.upload_splats/remove_splats/splat_count`; terverifikasi render (splat merah mewarnai tengah frame; removal mengembalikan frame baseline persis). Belum: kurva rambut/pointcloud/volume raster native, ShaderToRGB graph GPU, rotasi/covariance anisotropik splat (data dibawa, evaluasi v1 spherikal), depth-test splat vs G-buffer | push ini |
+
 Verifikasi K-REN1: `cargo test -p scene-core --lib -- jolteon_bridge` → 2 passed
 (uncap 1280px, lobes mengubah render Path, border menghitamkan sudut di luar crop,
 guard `[CHECK]`); `cargo test -p render-cpu --lib` → 28 passed.

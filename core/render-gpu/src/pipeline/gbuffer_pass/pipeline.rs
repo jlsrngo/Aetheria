@@ -19,6 +19,11 @@ pub(crate) struct GbufferPipeline {
     pub(crate) shadow_array_layers: Vec<wgpu::TextureView>,
     pub(crate) max_tex_dim: u32,
     pub(crate) targets: Option<GbufferTargets>,
+    // K-REN19 Gaussian splat pass state.
+    pub(crate) splat_pipeline: wgpu::RenderPipeline,
+    pub(crate) splat_bgl: wgpu::BindGroupLayout,
+    pub(crate) splat_uniform_buf: wgpu::Buffer,
+    pub(crate) splat_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
 }
 
 impl GbufferPipeline {
@@ -562,6 +567,88 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             })
             .collect();
 
+        // K-REN19 Gaussian splat pipeline (instanced billboards over final).
+        let splat_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("nprv3-splat-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let splat_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("gsplat-shader"),
+            source: wgpu::ShaderSource::Wgsl(crate::pipeline::gsplat::GSPLAT_WGSL.into()),
+        });
+        let splat_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("nprv3-splat-layout"),
+            bind_group_layouts: &[&splat_bgl],
+            push_constant_ranges: &[],
+        });
+        let splat_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("nprv3-gsplat-pipeline"),
+            layout: Some(&splat_pl_layout),
+            vertex: wgpu::VertexState {
+                module: &splat_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &splat_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        let splat_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("nprv3-splat-uniform"),
+            size: std::mem::size_of::<crate::pipeline::gsplat::SplatUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         Self {
             gb_frame_bgl,
             gb_object_bgl,
@@ -580,6 +667,10 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             shadow_array_layers,
             max_tex_dim: device.limits().max_texture_dimension_2d,
             targets: None,
+            splat_pipeline,
+            splat_bgl,
+            splat_uniform_buf,
+            splat_sets: std::collections::HashMap::new(),
         }
     }
 }

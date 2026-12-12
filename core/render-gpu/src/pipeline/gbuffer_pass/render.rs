@@ -1040,6 +1040,19 @@ impl GbufferPipeline {
             rpass.draw(0..3, 0..1);
         }
 
+        // K-REN19: Gaussian splats composite over the resolved frame.
+        if !self.splat_sets.is_empty() {
+            self.draw_splats(
+                device,
+                &mut encoder,
+                queue,
+                t,
+                cur_vp,
+                glam::Vec3::new(inv_view_mat.x_axis.x, inv_view_mat.x_axis.y, inv_view_mat.x_axis.z),
+                glam::Vec3::new(inv_view_mat.y_axis.x, inv_view_mat.y_axis.y, inv_view_mat.y_axis.z),
+            );
+        }
+
         // K-REN17: snapshot this frame into the TAA history for the next frame.
         encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {

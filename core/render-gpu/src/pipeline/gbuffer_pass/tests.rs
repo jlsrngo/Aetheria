@@ -551,6 +551,53 @@
     }
 
     #[test]
+    fn kmot_ren19_gaussian_splat_overlay_paints_centre_and_removes_cleanly() {
+        use crate::pipeline::gsplat::SplatData;
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(94, &uv_sphere(0.5, 24, 32));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.1, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 94,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.45, 0.7, 1.0],
+            shadow_color: [0.15, 0.2, 0.35, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.08, 0.09, 0.12, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+        let base = renderer.render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()]).unwrap();
+
+        // One bright red splat centred on the sphere, sigma 12cm.
+        let splat = SplatData::new([0.0, 0.0, 0.55], [0.12, 0.12, 0.12], [1.0, 0.05, 0.05, 1.0]);
+        renderer.upload_splats(7, &[splat]).unwrap();
+        assert_eq!(renderer.splat_count(7), 1);
+        let with = renderer.render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()]).unwrap();
+        let centre = (64 * 128 + 64) * 4;
+        let (r0, b0) = (base[centre] as i32, base[centre + 2] as i32);
+        let (r1, b1) = (with[centre] as i32, with[centre + 2] as i32);
+        assert!(
+            r1 - b1 > r0 - b0 + 25,
+            "red splat must paint the centre red (before R-B={} after={})",
+            r0 - b0,
+            r1 - b1
+        );
+
+        // Removal restores the exact baseline frame (deterministic renderer).
+        renderer.remove_splats(7);
+        assert_eq!(renderer.splat_count(7), 0);
+        let restored = renderer.render_frame_rgba(128, 128, bg, sun, &cam, &[item]).unwrap();
+        assert_eq!(restored, base, "removing splats must restore the baseline frame");
+    }
+
+    #[test]
     fn kmot_ren14_sphere_probes_tint_sides_warm_and_cool() {
         use crate::schema::NprV3Settings;
         use crate::{IrradianceProbeSh, SphereProbeDesc};

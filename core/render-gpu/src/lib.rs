@@ -16,7 +16,8 @@ pub mod scene;
 
 pub use color::oklab;
 pub use pipeline::{
-    csm_shadows, gbuffer_pass, light_probes, render_settings, renderer, ssgi_ssr, volumetric,
+    csm_shadows, gbuffer_pass, gsplat, light_probes, render_settings, renderer, ssgi_ssr,
+    volumetric,
 };
 pub use scene::{camera, mesh};
 
