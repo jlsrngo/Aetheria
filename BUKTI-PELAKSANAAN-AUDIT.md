@@ -151,3 +151,18 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   `grid_advect_maccormack_moves_bump_and_retains_peak` (20 langkah
   setengah-voxel: peak berpindah tepat +10 voxel, retensi peak
   MacCormack > 1.15× SL Euler dan >0.55, tanpa maxima baru).
+
+---
+
+## B7 — Default bevel konsisten antarjalur (Pipe = kernel)
+
+- **Temuan:** Pipe memakai default `super_r = 0.5` hardcoded
+  (`pipe.rs` lama:248), sedangkan `BevelOptions::default()` memakai 2.0 —
+  bevel yang sama menghasilkan profil berbeda tergantung pintu masuk.
+- **Perubahan:** `core/geometry/src/lang/pipeline/pipe.rs` — default
+  diturunkan dari `BevelOptions::default().super_r` (satu sumber otoritatif).
+  Dialek non-Pipe (`eval.rs`) tidak punya default terpisah (terverifikasi grep).
+- **Verifikasi:** `cargo test -p geometry --lib -- bevel_pipe_default test_bevel_segs`
+  → **2 passed**, termasuk tes baru
+  `test_bevel_pipe_default_profile_matches_kernel_default`
+  (Pipe tanpa `profile` ≡ `profile=2.0` eksplisit, vertex-identik).

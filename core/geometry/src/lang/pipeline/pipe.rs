@@ -240,12 +240,14 @@ impl<'a> Parser<'a> {
                         .unwrap_or(1.0),
                     &ctx,
                 )?;
+                // Audit B7: single authoritative default — BevelOptions::default()
+                // (was a hardcoded 0.5 here vs 2.0 in the kernel options).
                 let super_r = kw
                     .get("profile")
                     .or_else(|| kw.get("super_r"))
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
-                    .unwrap_or(0.5);
+                    .unwrap_or(crate::core::ops::BevelOptions::default().super_r);
                 let vertex_only = kw
                     .get("vertex_only")
                     .map(|v| v.as_bool(&ctx))

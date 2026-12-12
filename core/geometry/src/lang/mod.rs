@@ -365,6 +365,29 @@ mod tests {
     }
 
     #[test]
+    fn test_bevel_pipe_default_profile_matches_kernel_default() {
+        // Audit B7: omitting `profile` in Pipe must equal the kernel's
+        // BevelOptions::default().super_r (2.0), not a hardcoded 0.5.
+        let mut s1 = Scene::new();
+        s1.strict_manifold = true;
+        eval_script(&mut s1, Dialect::Pipe, "a = box(2, 2, 2) | bevel(all, 0.3, segs=3)").unwrap();
+        let mut s2 = Scene::new();
+        s2.strict_manifold = true;
+        eval_script(
+            &mut s2,
+            Dialect::Pipe,
+            "a = box(2, 2, 2) | bevel(all, 0.3, segs=3, profile=2.0)",
+        )
+        .unwrap();
+        let (p1, p2) = (s1.get_part("a").unwrap(), s2.get_part("a").unwrap());
+        assert_eq!(p1.verts.len(), p2.verts.len());
+        assert_eq!(p1.faces.len(), p2.faces.len());
+        for (a, b) in p1.verts.iter().zip(&p2.verts) {
+            assert!((*a - *b).len() < 1e-12, "default-profile bevel must match explicit 2.0: {a:?} vs {b:?}");
+        }
+    }
+
+    #[test]
     fn test_deform_curve_positional_axis() {
         let mut s = Scene::new();
         s.strict_manifold = true;
