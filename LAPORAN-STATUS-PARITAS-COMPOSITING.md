@@ -31,6 +31,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP1.2b File Output | File baru `compositor/file_output.rs` + varian `DagNodeKind::FileOutput{slots, exr_path}`: slot PNG → satu berkas per slot (RGBA8 via crate `image` eksisting, dir induk dibuat otomatis); slot EXR → satu berkas OpenEXR multi-layer RGBA f32 (crate `exr` 1.74.3 baru di `scene-core`, layer = nama slot, `FAST_LOSSLESS`); validasi slot unik + `exr_path` wajib non-kosong bila ada slot EXR `[CHECK]`, dimensi antar-layer EXR harus sama. Deviasi: tulis langsung non-atomik (atomik milik render queue K-WF14) dan tanpa template path `{frame}` (menyusul K-CMP14/K-CMP18) | push ini |
 | K-CMP1.3 GPU compute | `core/render-gpu/src/pipeline/compositor_pass.rs`: evaluator compute `wgpu` headless (device per-panggilan, tanpa fallback CPU diam-diam — `[CHECK]` bila tak ada adapter) untuk 6 op gambar dengan semantik identik kernel CPU (blur jendela langsung setara separable CPU sampai urutan jumlah float; dilate/erode ping-pong per iterasi; sudut `pow(x,0)=1` diselaraskan). `scene-core`: `DagEvalBackend::{Cpu,Gpu}` + `evaluate_with_backend` (orkestrasi struktural tetap CPU; `evaluate()` = Cpu). Deviasi: presentasi viewport live 60 FPS mode `Disabled`/`Camera`/`Always` menyusul di wiring K-CMP1.4 | push ini |
 | K-CMP1.4 wiring Fase A (K-CMP1 selesai) | `UnifiedScene.compositor_dag` + `compositor_viewport_mode` (`ViewportCompositorMode::{Disabled,Camera,Always}`, default Disabled) di kedua konstruktor; helper `CompositorDag::apply_to_rgba8` (final = Viewer unik, backend eksplisit); jalur preview `render_frame_with_backend` menerapkan DAG setelah stack kecuali mode Disabled; `video_export` menyelesaikan DAG `req.or(scene)` lalu menerapkan di jalur sekuensial (via field scene) maupun single-shot (setelah stack; export final selalu compositing tanpa peduli mode viewport); request edit Studio meneruskan kedua field; registry video meneruskan field DAG. Deviasi: `Camera` ≡ `Always` sampai ada jalur preview non-kamera; backend DAG di jalur kabel = CPU (GPU dipilih eksplisit via `evaluate_with_backend`); node Composite khusus menyusul di K-CMP2 | push ini |
+| K-CMP2.1 konteks pass + input dasar | `DagEvalContext{frame, time_s, passes: BTreeMap<String, FloatImage>}` + `evaluate_ctx` (API AOV lama mendelegasikan; `AovImageInput` membaca nama pass kanonis); node `RenderLayers` (pass hilang dari konteks = `[CHECK]`), `BlankImage`, `SceneTime`, `Switch`, `SwitchView`, `DepthCombine` (blur opsional pada depth, pilihan per-pixel dekat), `RelativeToPixel`. Deviasi: ekstraksi 66 pass produksi dari renderer menyusul — peta nama adalah kontraknya, jalur kabel saat ini hanya memasok `Combined` | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -64,6 +65,10 @@ Verifikasi K-CMP1.4: `cargo test -p scene-core --lib compositor` → 21 passed
 literal downstream (llm-runtime, studio-host, Tauri) utuh. **K-CMP1
 dinyatakan selesai** setelah commit ini (1.1 + 1.2a + 1.2b + 1.3 + 1.4).
 
+Verifikasi K-CMP2.1: `cargo test -p scene-core --lib compositor` → 23 passed
+(2 oracle baru: passes bernama + blank/time/switch/view/relative analitis;
+depth combine per-pixel + pass hilang `[CHECK]`).
+
 Deviasi tercatat: evaluasi CPU menyalin `FloatImage` pada setiap edge
 (buffer berbagi ala Blender ditunda; lihat doc-comment di `dag.rs`);
 `nodes.rs` lama (6 fitur terakumulasi) tidak direfaktor dalam commit ini
@@ -76,7 +81,7 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP2–K-CMP20** — antrean Fase B/C/D sesuai tabel kernel di dokumen
+1. **K-CMP2 (sisa 2.2)** — Image/ImageInfo/ImageCoordinates/BokehImage/StringToImage/TimeCurve/StripInfo, lalu K-CMP3–K-CMP20 sesuai tabel kernel di dokumen
    spesifikasi (input nodes, 19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,

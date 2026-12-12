@@ -220,6 +220,39 @@ pub enum DagNodeKind {
         #[serde(default)]
         exr_path: Option<String>,
     },
+    /// Render Layers (K-CMP2.1): one named output socket per requested
+    /// pass (`passes`), resolved from the evaluation context pass map.
+    /// Missing passes are `[CHECK]` errors at evaluation time.
+    RenderLayers { passes: Vec<String> },
+    /// Constant-color image (`image` output); dimensions must be non-zero.
+    BlankImage {
+        width: u32,
+        height: u32,
+        color: [f32; 4],
+    },
+    /// Scene frame/time scalars (`frame` + `seconds` Float outputs).
+    SceneTime,
+    /// Selects `image_b` when the `switch` Float socket is non-zero
+    /// (or `switch_default` when unlinked), else `image_a`.
+    Switch {
+        #[serde(default)]
+        switch_default: bool,
+    },
+    /// Stereo view select (K-CMP2.1): `view` Float 0 picks `left`,
+    /// any non-zero picks `right`.
+    SwitchView,
+    /// Depth combine (K-CMP2.1): per-pixel nearer-depth selection between
+    /// `image_a`/`image_b` using the red channels of `depth_a`/`depth_b`
+    /// (optionally box-blurred by `blur_radius` first). No x/y alignment
+    /// shift in v1.
+    DepthCombine {
+        #[serde(default)]
+        blur_radius: u32,
+    },
+    /// Relative-to-pixel conversion (K-CMP2.1): scalar `vector` input
+    /// `(x, y, z)` in 0..=1 relative coords becomes
+    /// `(x * width, y * height, z)` against the declared reference size.
+    RelativeToPixel { width: u32, height: u32 },
 }
 
 fn decls_to_sockets(decls: &[DagSocketDecl]) -> Vec<(String, SocketType)> {
@@ -268,6 +301,24 @@ impl DagNodeKind {
                 .iter()
                 .map(|s| (s.name.clone(), SocketType::Image))
                 .collect(),
+            Self::RenderLayers { .. } | Self::BlankImage { .. } | Self::SceneTime => Vec::new(),
+            Self::Switch { .. } => vec![
+                ("image_a".to_string(), SocketType::Image),
+                ("image_b".to_string(), SocketType::Image),
+                ("switch".to_string(), SocketType::Float),
+            ],
+            Self::SwitchView => vec![
+                ("left".to_string(), SocketType::Image),
+                ("right".to_string(), SocketType::Image),
+                ("view".to_string(), SocketType::Float),
+            ],
+            Self::DepthCombine { .. } => vec![
+                ("image_a".to_string(), SocketType::Image),
+                ("depth_a".to_string(), SocketType::Image),
+                ("image_b".to_string(), SocketType::Image),
+                ("depth_b".to_string(), SocketType::Image),
+            ],
+            Self::RelativeToPixel { .. } => vec![("vector".to_string(), SocketType::Vector)],
         }
     }
 
@@ -282,6 +333,19 @@ impl DagNodeKind {
                 vec![("value".to_string(), *socket_type)]
             }
             Self::GroupOutput { .. } | Self::FileOutput { .. } => Vec::new(),
+            Self::RenderLayers { passes } => passes
+                .iter()
+                .map(|p| (p.clone(), SocketType::Image))
+                .collect(),
+            Self::BlankImage { .. }
+            | Self::Switch { .. }
+            | Self::SwitchView
+            | Self::DepthCombine { .. } => vec![("image".to_string(), SocketType::Image)],
+            Self::SceneTime => vec![
+                ("frame".to_string(), SocketType::Float),
+                ("seconds".to_string(), SocketType::Float),
+            ],
+            Self::RelativeToPixel { .. } => vec![("vector".to_string(), SocketType::Vector)],
             Self::GroupInstance { template } => decls_to_sockets(&template.outputs),
             Self::RepeatZone { body, .. } => decls_to_sockets(&body.outputs),
             Self::Blur { .. }
@@ -331,6 +395,48 @@ fn ensure_finite(node_id: &str, what: &str, values: &[f32]) -> Result<(), String
         ));
     }
     Ok(())
+}
+
+/// Named render-pass name for a legacy `AovChannel` (K-CMP2.1 plumbing:
+/// the context passes map is keyed by these names).
+fn aov_pass_name(channel: AovChannel) -> &'static str {
+    match channel {
+        AovChannel::Combined => "Combined",
+        AovChannel::Depth => "Depth",
+        AovChannel::Normal => "Normal",
+        AovChannel::ObjectMask => "ObjectMask",
+        AovChannel::Specular => "Specular",
+    }
+}
+
+/// Named evaluation context (K-CMP2.1): frame/time scalars for time
+/// nodes plus the named pass map consumed by `RenderLayers` and the
+/// legacy AOV inputs. Production pass extraction from renderer frames
+/// (66-pass Render Layers parity across renderers) is recorded as a
+/// deviation in the parity report; the map itself is the contract.
+#[derive(Debug, Clone, Default)]
+pub struct DagEvalContext {
+    /// Current frame number (Scene Time `frame` output).
+    pub frame: i64,
+    /// Current scene time in seconds (Scene Time `seconds` output).
+    pub time_s: f32,
+    /// Named passes keyed by pass name (`"Combined"`, `"Depth"`, ...).
+    pub passes: BTreeMap<String, FloatImage>,
+}
+
+impl DagEvalContext {
+    /// Wraps the legacy AOV input map as named passes (frame/time zero).
+    pub fn from_aov_inputs(inputs: &BTreeMap<AovChannel, FloatImage>) -> Self {
+        let passes = inputs
+            .iter()
+            .map(|(channel, img)| (aov_pass_name(*channel).to_string(), img.clone()))
+            .collect();
+        Self {
+            frame: 0,
+            time_s: 0.0,
+            passes,
+        }
+    }
 }
 
 /// Evaluation backend for image kernels (K-CMP1.3). Structural kinds
@@ -603,13 +709,24 @@ impl CompositorDag {
         inputs: &BTreeMap<AovChannel, FloatImage>,
         backend: DagEvalBackend,
     ) -> Result<BTreeMap<String, DagValue>, String> {
+        let ctx = DagEvalContext::from_aov_inputs(inputs);
+        self.evaluate_ctx(&ctx, backend)
+    }
+
+    /// Primary evaluation entry point (K-CMP2.1): named passes plus
+    /// frame/time scalars from `ctx`.
+    pub fn evaluate_ctx(
+        &self,
+        ctx: &DagEvalContext,
+        backend: DagEvalBackend,
+    ) -> Result<BTreeMap<String, DagValue>, String> {
         let mut group_outputs = BTreeMap::new();
-        self.eval_nodes(inputs, &BTreeMap::new(), 0, false, backend, &mut group_outputs)
+        self.eval_nodes(ctx, &BTreeMap::new(), 0, false, backend, &mut group_outputs)
     }
 
     fn eval_nodes(
         &self,
-        inputs: &BTreeMap<AovChannel, FloatImage>,
+        ctx: &DagEvalContext,
         overrides: &BTreeMap<String, DagValue>,
         depth: usize,
         in_template: bool,
@@ -679,7 +796,7 @@ impl CompositorDag {
             let node = self.node_by_id(id).expect("order comes from own nodes");
             let out: Vec<(String, DagValue)> = match &node.kind {
                 DagNodeKind::AovImageInput { channel } => {
-                    let img = inputs.get(channel).cloned().ok_or_else(|| {
+                    let img = ctx.passes.get(aov_pass_name(*channel)).cloned().ok_or_else(|| {
                         format!(
                             "[CHECK] Compositor DAG node '{}' missing AOV input {:?}",
                             node.id, channel
@@ -861,7 +978,7 @@ impl CompositorDag {
                     eval_template_instance(
                         &node.id,
                         template,
-                        inputs,
+                        ctx,
                         depth,
                         backend,
                         &values,
@@ -877,7 +994,7 @@ impl CompositorDag {
                     body,
                     *iterations,
                     carried,
-                    inputs,
+                    ctx,
                     depth,
                     backend,
                     &values,
@@ -962,6 +1079,172 @@ impl CompositorDag {
                         }),
                     )]
                 }
+                DagNodeKind::RenderLayers { passes } => {
+                    let mut outs: Vec<(String, DagValue)> =
+                        Vec::with_capacity(passes.len());
+                    for name in passes {
+                        let img = ctx.passes.get(name).cloned().ok_or_else(|| {
+                            format!(
+                                "[CHECK] Compositor DAG node '{}' Render Layers pass '{name}' not present in evaluation context",
+                                node.id
+                            )
+                        })?;
+                        outs.push((name.clone(), DagValue::Image(img)));
+                    }
+                    outs
+                }
+                DagNodeKind::BlankImage {
+                    width,
+                    height,
+                    color,
+                } => {
+                    ensure_finite(&node.id, "blank image color", color)?;
+                    if *width == 0 || *height == 0 {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' blank image dimensions must be non-zero ({}x{})",
+                            node.id, width, height
+                        ));
+                    }
+                    let count = (*width as usize)
+                        .checked_mul(*height as usize)
+                        .and_then(|n| n.checked_mul(4))
+                        .ok_or("[CHECK] Compositor DAG blank image dimensions overflow")?;
+                    let mut data = vec![0.0f32; count];
+                    for px in data.chunks_exact_mut(4) {
+                        px.copy_from_slice(color);
+                    }
+                    vec![(
+                        "image".to_string(),
+                        DagValue::Image(FloatImage::new(*width, *height, data)?),
+                    )]
+                }
+                DagNodeKind::SceneTime => {
+                    if !ctx.time_s.is_finite() {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' scene time is not finite",
+                            node.id
+                        ));
+                    }
+                    vec![
+                        ("frame".to_string(), DagValue::Float(ctx.frame as f32)),
+                        ("seconds".to_string(), DagValue::Float(ctx.time_s)),
+                    ]
+                }
+                DagNodeKind::Switch { switch_default } => {
+                    let a = resolve_image(&values, &node.id, "image_a")?;
+                    let b = resolve_image(&values, &node.id, "image_b")?;
+                    let pick_b = if incoming
+                        .contains_key(&(node.id.clone(), "switch".to_string()))
+                    {
+                        match resolve(&values, &node.id, "switch")? {
+                            DagValue::Float(v) => v != 0.0,
+                            other => {
+                                return Err(format!(
+                                    "[CHECK] Compositor DAG node '{}' input 'switch' expected float, got {}",
+                                    node.id,
+                                    other.socket_type().name()
+                                ))
+                            }
+                        }
+                    } else {
+                        *switch_default
+                    };
+                    vec![(
+                        "image".to_string(),
+                        DagValue::Image(if pick_b { b } else { a }),
+                    )]
+                }
+                DagNodeKind::SwitchView => {
+                    let left = resolve_image(&values, &node.id, "left")?;
+                    let right = resolve_image(&values, &node.id, "right")?;
+                    let pick_right = match resolve(&values, &node.id, "view")? {
+                        DagValue::Float(v) => v != 0.0,
+                        other => {
+                            return Err(format!(
+                                "[CHECK] Compositor DAG node '{}' input 'view' expected float, got {}",
+                                node.id,
+                                other.socket_type().name()
+                            ))
+                        }
+                    };
+                    vec![(
+                        "image".to_string(),
+                        DagValue::Image(if pick_right { right } else { left }),
+                    )]
+                }
+                DagNodeKind::DepthCombine { blur_radius } => {
+                    let a = resolve_image(&values, &node.id, "image_a")?;
+                    let b = resolve_image(&values, &node.id, "image_b")?;
+                    let mut da = resolve_image(&values, &node.id, "depth_a")?;
+                    let mut db = resolve_image(&values, &node.id, "depth_b")?;
+                    if b.width != a.width
+                        || b.height != a.height
+                        || da.width != a.width
+                        || da.height != a.height
+                        || db.width != a.width
+                        || db.height != a.height
+                    {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' depth combine input dimensions differ",
+                            node.id
+                        ));
+                    }
+                    if *blur_radius > 0 {
+                        let blur = |img: &FloatImage| -> Result<FloatImage, String> {
+                            match backend {
+                                DagEvalBackend::Cpu => {
+                                    let empty = BTreeMap::new();
+                                    apply_node(
+                                        img,
+                                        &CompNode::Blur {
+                                            radius: *blur_radius as usize,
+                                        },
+                                        &empty,
+                                    )
+                                }
+                                DagEvalBackend::Gpu => {
+                                    gpu_image(GpuImageOp::Blur { radius: *blur_radius }, img, None)
+                                }
+                            }
+                        };
+                        da = blur(&da)?;
+                        db = blur(&db)?;
+                    }
+                    let mut data = vec![0.0f32; a.data.len()];
+                    for i in (0..a.data.len()).step_by(4) {
+                        let src = if da.data[i] <= db.data[i] { &a } else { &b };
+                        data[i..i + 4].copy_from_slice(&src.data[i..i + 4]);
+                    }
+                    vec![(
+                        "image".to_string(),
+                        DagValue::Image(FloatImage {
+                            width: a.width,
+                            height: a.height,
+                            data,
+                        }),
+                    )]
+                }
+                DagNodeKind::RelativeToPixel { width, height } => {
+                    if *width == 0 || *height == 0 {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' relative-to-pixel reference dimensions must be non-zero ({}x{})",
+                            node.id, width, height
+                        ));
+                    }
+                    let v = match resolve(&values, &node.id, "vector")? {
+                        DagValue::Vector(v) => v,
+                        other => {
+                            return Err(format!(
+                                "[CHECK] Compositor DAG node '{}' input 'vector' expected vector, got {}",
+                                node.id,
+                                other.socket_type().name()
+                            ))
+                        }
+                    };
+                    let out = [v[0] * *width as f32, v[1] * *height as f32, v[2]];
+                    ensure_finite(&node.id, "relative-to-pixel result", &out)?;
+                    vec![("vector".to_string(), DagValue::Vector(out))]
+                }
                 DagNodeKind::FileOutput { slots, exr_path } => {
                     let mut resolved: BTreeMap<String, FloatImage> = BTreeMap::new();
                     for slot in slots {
@@ -1029,12 +1312,15 @@ impl CompositorDag {
                 viewers.len()
             ));
         }
-        let mut inputs = BTreeMap::new();
-        inputs.insert(
-            AovChannel::Combined,
-            FloatImage::from_rgba8(width, height, rgba)?,
-        );
-        let all = self.evaluate_with_backend(&inputs, backend)?;
+        let ctx = DagEvalContext {
+            frame: 0,
+            time_s: 0.0,
+            passes: BTreeMap::from([(
+                "Combined".to_string(),
+                FloatImage::from_rgba8(width, height, rgba)?,
+            )]),
+        };
+        let all = self.evaluate_ctx(&ctx, backend)?;
         let key = format!("{}.image", viewers[0]);
         let out = all
             .get(&key)
@@ -1124,7 +1410,7 @@ fn resolve_linked(
 fn eval_template_instance(
     node_id: &str,
     template: &DagTemplate,
-    inputs: &BTreeMap<AovChannel, FloatImage>,
+    ctx: &DagEvalContext,
     depth: usize,
     backend: DagEvalBackend,
     values: &BTreeMap<String, DagValue>,
@@ -1146,7 +1432,7 @@ fn eval_template_instance(
     let mut sub_outputs: BTreeMap<String, DagValue> = BTreeMap::new();
     template
         .dag
-        .eval_nodes(inputs, &overrides, depth + 1, true, backend, &mut sub_outputs)?;
+        .eval_nodes(ctx, &overrides, depth + 1, true, backend, &mut sub_outputs)?;
     let mut outs: Vec<(String, DagValue)> = Vec::with_capacity(template.outputs.len());
     for decl in &template.outputs {
         let v = sub_outputs.get(&decl.name).cloned().ok_or_else(|| {
@@ -1173,7 +1459,7 @@ fn eval_repeat_zone(
     body: &DagTemplate,
     iterations: usize,
     carried: &[String],
-    inputs: &BTreeMap<AovChannel, FloatImage>,
+    ctx: &DagEvalContext,
     depth: usize,
     backend: DagEvalBackend,
     values: &BTreeMap<String, DagValue>,
@@ -1214,7 +1500,7 @@ fn eval_repeat_zone(
         }
         let mut sub_outputs: BTreeMap<String, DagValue> = BTreeMap::new();
         body.dag
-            .eval_nodes(inputs, &overrides, depth + 1, true, backend, &mut sub_outputs)?;
+            .eval_nodes(ctx, &overrides, depth + 1, true, backend, &mut sub_outputs)?;
         for name in carried {
             let v = sub_outputs.get(name).cloned().ok_or_else(|| {
                 format!(
@@ -2248,5 +2534,156 @@ mod tests {
             .apply_to_rgba8(2, 1, &mut buf, DagEvalBackend::Cpu)
             .unwrap_err();
         assert!(err.contains("exactly one Viewer"), "viewer err: {err}");
+    }
+
+    /// K-CMP2.1: named context passes feed RenderLayers; BlankImage,
+    /// SceneTime, Switch, SwitchView and RelativeToPixel evaluate to
+    /// their analytic values through `evaluate_ctx`.
+    #[test]
+    fn dag_context_passes_blank_time_switch_and_relative() {
+        let mut passes = BTreeMap::new();
+        passes.insert("Depth".to_string(), gray(1, 1, &[0.25]));
+        passes.insert("Combined".to_string(), gray(1, 1, &[0.75]));
+        let ctx = DagEvalContext {
+            frame: 42,
+            time_s: 1.75,
+            passes,
+        };
+        let dag = CompositorDag {
+            nodes: vec![
+                DagNode {
+                    id: "rl".into(),
+                    kind: DagNodeKind::RenderLayers {
+                        passes: vec!["Depth".into(), "Combined".into()],
+                    },
+                },
+                DagNode {
+                    id: "blank".into(),
+                    kind: DagNodeKind::BlankImage {
+                        width: 2,
+                        height: 1,
+                        color: [0.1, 0.2, 0.3, 1.0],
+                    },
+                },
+                DagNode {
+                    id: "time".into(),
+                    kind: DagNodeKind::SceneTime,
+                },
+                DagNode {
+                    id: "one".into(),
+                    kind: DagNodeKind::ValueInput { value: 1.0 },
+                },
+                DagNode {
+                    id: "sw".into(),
+                    kind: DagNodeKind::Switch {
+                        switch_default: false,
+                    },
+                },
+                DagNode {
+                    id: "zero".into(),
+                    kind: DagNodeKind::ValueInput { value: 0.0 },
+                },
+                DagNode {
+                    id: "swv".into(),
+                    kind: DagNodeKind::SwitchView,
+                },
+                DagNode {
+                    id: "vec".into(),
+                    kind: DagNodeKind::VectorInput {
+                        vector: [0.5, 0.25, 7.0],
+                    },
+                },
+                DagNode {
+                    id: "rel".into(),
+                    kind: DagNodeKind::RelativeToPixel {
+                        width: 200,
+                        height: 100,
+                    },
+                },
+            ],
+            links: vec![
+                link("blank", "image", "sw", "image_a"),
+                link("rl", "Combined", "sw", "image_b"),
+                link("one", "value", "sw", "switch"),
+                link("blank", "image", "swv", "left"),
+                link("rl", "Depth", "swv", "right"),
+                link("zero", "value", "swv", "view"),
+                link("vec", "vector", "rel", "vector"),
+            ],
+        };
+        let all = dag.evaluate_ctx(&ctx, DagEvalBackend::Cpu).unwrap();
+        let get = |key: &str| all.get(key).cloned().expect(key);
+        // RenderLayers passes pass through unchanged.
+        assert_eq!(
+            get("rl.Depth").as_image().unwrap().data,
+            gray(1, 1, &[0.25]).data
+        );
+        // BlankImage constant fill.
+        let blank = get("blank.image").as_image().unwrap().clone();
+        assert_eq!(blank.width, 2);
+        assert_eq!(&blank.data[0..4], &[0.1, 0.2, 0.3, 1.0]);
+        assert_eq!(&blank.data[4..8], &[0.1, 0.2, 0.3, 1.0]);
+        // SceneTime scalars from context.
+        assert_eq!(get("time.frame"), DagValue::Float(42.0));
+        assert_eq!(get("time.seconds"), DagValue::Float(1.75));
+        // Switch picks b (1.0), SwitchView picks left (view 0.0).
+        assert_eq!(
+            get("sw.image").as_image().unwrap().data,
+            gray(1, 1, &[0.75]).data
+        );
+        assert_eq!(get("swv.image").as_image().unwrap().data, blank.data);
+        // RelativeToPixel: (0.5*200, 0.25*100, 7) = (100, 25, 7).
+        assert_eq!(get("rel.vector"), DagValue::Vector([100.0, 25.0, 7.0]));
+    }
+
+    /// DepthCombine picks the nearer image per pixel; a RenderLayers
+    /// pass absent from the context is a `[CHECK]` error.
+    #[test]
+    fn dag_depth_combine_and_missing_pass_error() {
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(2, 1, &[1.0, 1.0]));
+        inputs.insert(AovChannel::Specular, gray(2, 1, &[0.0, 0.0]));
+        inputs.insert(AovChannel::Depth, gray(2, 1, &[0.1, 0.9]));
+        inputs.insert(AovChannel::Normal, gray(2, 1, &[0.9, 0.1]));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("a", AovChannel::Combined),
+                aov_node("b", AovChannel::Specular),
+                aov_node("da", AovChannel::Depth),
+                aov_node("db", AovChannel::Normal),
+                DagNode {
+                    id: "dc".into(),
+                    kind: DagNodeKind::DepthCombine { blur_radius: 0 },
+                },
+            ],
+            links: vec![
+                link("a", "image", "dc", "image_a"),
+                link("da", "image", "dc", "depth_a"),
+                link("b", "image", "dc", "image_b"),
+                link("db", "image", "dc", "depth_b"),
+            ],
+        };
+        let out = dag
+            .evaluate_output("dc", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        // px0: da(0.1) nearer -&gt; A=1; px1: db(0.1) nearer -&gt; B=0.
+        assert_eq!(out.data[0], 1.0);
+        assert_eq!(out.data[4], 0.0);
+
+        let missing = CompositorDag {
+            nodes: vec![DagNode {
+                id: "rl".into(),
+                kind: DagNodeKind::RenderLayers {
+                    passes: vec!["Nope".into()],
+                },
+            }],
+            links: vec![],
+        };
+        let ctx = DagEvalContext::default();
+        let err = missing.evaluate_ctx(&ctx, DagEvalBackend::Cpu).unwrap_err();
+        assert!(err.contains("not present in evaluation context"), "missing err: {err}");
     }
 }
