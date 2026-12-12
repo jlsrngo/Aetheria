@@ -46,6 +46,8 @@ tetap 0 dependency domain) + bridge `core/scene-core/src/bridges/jolteon_bridge.
 
 | K-REN23 (sebagian) | Kontrak render headless: selector `engine` (`eevee_gpu`/`cycles_cpu`/`cycles_gpu`→`[CHECK]` eksplisit sampai K-REN2) + field produksi (spp tak lagi di-clamp 32 di registry, denoise/seed/adaptive/max-bounces/time-limit/border/tonemap/exposure) mengalir tool LLM (`render_video` + `rig_studio.unified_render_video`) → `RegisteredVideoExportParams` → `OfflineRenderOptions` → cabang JolteonCpu (termasuk jalur sequenced via varian `_ex`, API lama dipertahankan); skema tool diperbarui + test resolusi engine | push ini |
 
+| K-REN22 (sebagian) | Format output produksi di `encode.rs`: PNG 16-bit streaming (`StreamPngEncoder::new_16`/`write_row_16`, generalised bpp) + decoder PNG kini menerima RGBA16, `encode_png_rgba16`; writer TIFF baseline little-endian tak terkompresi (`encode_tiff_rgba` 8/16-bit, single strip, IFD terverifikasi di test). Terverifikasi roundtrip PNG16 bit-identik + layout TIFF. Belum: DPX/Cineon/WebP/AVIF, codec EXR (ZIP/PIZ/DWAA...), sistem Multi-ViewLayer | push ini |
+
 Verifikasi K-REN1: `cargo test -p scene-core --lib -- jolteon_bridge` → 2 passed
 (uncap 1280px, lobes mengubah render Path, border menghitamkan sudut di luar crop,
 guard `[CHECK]`); `cargo test -p render-cpu --lib` → 28 passed.

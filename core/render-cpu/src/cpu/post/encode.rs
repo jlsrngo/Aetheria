@@ -211,6 +211,7 @@ fn write_png_chunk_io<W: std::io::Write>(w: &mut W, tag: &[u8; 4], payload: &[u8
 pub struct StreamPngEncoder<W: std::io::Write> {
     writer: W,
     stride: usize,
+    bpp: usize,
     height: usize,
     rows_written: usize,
     prev_row: Vec<u8>,
@@ -223,12 +224,22 @@ pub struct StreamPngEncoder<W: std::io::Write> {
 impl<W: std::io::Write> StreamPngEncoder<W> {
     const IDAT_FLUSH_BYTES: usize = 65_536;
 
-    pub fn new(mut writer: W, width: u32, height: u32) -> std::io::Result<Self> {
+    pub fn new(writer: W, width: u32, height: u32) -> std::io::Result<Self> {
+        Self::new_with_bpc(writer, width, height, 1)
+    }
+
+    /// K-REN22: 16-bit-per-channel RGBA encoder (`bytes_per_channel = 2`).
+    pub fn new_16(writer: W, width: u32, height: u32) -> std::io::Result<Self> {
+        Self::new_with_bpc(writer, width, height, 2)
+    }
+
+    pub fn new_with_bpc(mut writer: W, width: u32, height: u32, bytes_per_channel: usize) -> std::io::Result<Self> {
+        assert!(bytes_per_channel == 1 || bytes_per_channel == 2, "PNG bytes-per-channel must be 1 or 2");
         writer.write_all(&[137, 80, 78, 71, 13, 10, 26, 10])?;
         let mut ihdr = [0u8; 13];
         ihdr[0..4].copy_from_slice(&width.to_be_bytes());
         ihdr[4..8].copy_from_slice(&height.to_be_bytes());
-        ihdr[8] = 8; // bit depth
+        ihdr[8] = (8 * bytes_per_channel) as u8; // bit depth
         ihdr[9] = 6; // RGBA
         write_png_chunk_io(&mut writer, b"IHDR", &ihdr)?;
 
@@ -239,10 +250,12 @@ impl<W: std::io::Write> StreamPngEncoder<W> {
         // Single final fixed-Huffman deflate block (BFINAL=1, BTYPE=01)
         bw.write_bits(0b011, 3);
 
-        let stride = width as usize * 4;
+        let bpp = 4 * bytes_per_channel;
+        let stride = width as usize * bpp;
         Ok(Self {
             writer,
             stride,
+            bpp,
             height: height as usize,
             rows_written: 0,
             prev_row: vec![0u8; stride],
@@ -256,11 +269,26 @@ impl<W: std::io::Write> StreamPngEncoder<W> {
     /// Encode a single RGBA8 scanline (`rgba_row.len() == width * 4`).
     pub fn write_row(&mut self, rgba_row: &[u8]) -> std::io::Result<()> {
         debug_assert_eq!(rgba_row.len(), self.stride);
+        self.write_row_bytes(rgba_row)
+    }
+
+    /// Encode a single RGBA16 scanline (big-endian u16 samples are produced
+    /// internally from native `u16` samples; row length = width * 4 samples).
+    pub fn write_row_16(&mut self, rgba16_row: &[u16]) -> std::io::Result<()> {
+        debug_assert_eq!(rgba16_row.len(), self.stride / 2);
+        let mut bytes = Vec::with_capacity(rgba16_row.len() * 2);
+        for s in rgba16_row {
+            bytes.extend_from_slice(&s.to_be_bytes());
+        }
+        self.write_row_bytes(&bytes)
+    }
+
+    fn write_row_bytes(&mut self, rgba_row: &[u8]) -> std::io::Result<()> {
         self.filtered_row[0] = 4; // Paeth filter
         for x in 0..self.stride {
-            let a = if x >= 4 { rgba_row[x - 4] } else { 0 };
+            let a = if x >= self.bpp { rgba_row[x - self.bpp] } else { 0 };
             let b = self.prev_row[x];
-            let c = if x >= 4 { self.prev_row[x - 4] } else { 0 };
+            let c = if x >= self.bpp { self.prev_row[x - self.bpp] } else { 0 };
             self.filtered_row[1 + x] = rgba_row[x].wrapping_sub(paeth(a, b, c));
         }
         self.prev_row.copy_from_slice(rgba_row);
@@ -346,6 +374,71 @@ pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
     write_png_chunk(&mut png, b"IDAT", &compressed);
     write_png_chunk(&mut png, b"IEND", &[]);
     png
+}
+
+/// K-REN22: encode RGBA16 (u16 samples) to PNG bytes via the streaming encoder.
+pub fn encode_png_rgba16(width: u32, height: u32, rgba16: &[u16]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut enc = StreamPngEncoder::new_16(&mut out, width, height).expect("png16 encoder");
+    let stride = width as usize * 4;
+    for y in 0..height as usize {
+        enc.write_row_16(&rgba16[y * stride..(y + 1) * stride])
+            .expect("png16 row");
+    }
+    enc.finish().expect("png16 finish");
+    out
+}
+
+/// K-REN22: baseline little-endian TIFF writer (uncompressed, single strip,
+/// RGBA8 or RGBA16). Layout: header, IFD, external BitsPerSample, pixel data.
+pub fn encode_tiff_rgba(width: u32, height: u32, rgba: &[u8], bits_per_sample: u16) -> Result<Vec<u8>, String> {
+    let bpc = (bits_per_sample / 8) as usize;
+    if bits_per_sample != 8 && bits_per_sample != 16 {
+        return Err(format!("[CHECK] TIFF bits_per_sample {bits_per_sample} unsupported (use 8 or 16)"));
+    }
+    let needed = width as usize * height as usize * 4 * bpc;
+    if rgba.len() < needed {
+        return Err(format!("[CHECK] TIFF pixel buffer {} bytes < required {}", rgba.len(), needed));
+    }
+    // Tags: 256, 257, 258, 259, 262, 273, 277, 278, 279, 284 (sorted ascending).
+    const N_TAGS: u16 = 10;
+    let header_len = 8usize;
+    let ifd_len = 2 + (N_TAGS as usize) * 12 + 4;
+    let bits_offset = header_len + ifd_len;
+    let strip_offset = bits_offset + 8; // 4 samples * u16 even at 8-bit (aligned)
+    let mut out = Vec::with_capacity(strip_offset + needed);
+    out.extend_from_slice(b"II");
+    out.extend_from_slice(&42u16.to_le_bytes());
+    out.extend_from_slice(&(header_len as u32).to_le_bytes());
+    out.extend_from_slice(&N_TAGS.to_le_bytes());
+    let mut tag = |out: &mut Vec<u8>, id: u16, ty: u16, count: u32, value: [u8; 4]| {
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&ty.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&value);
+    };
+    let short = |v: u16| -> [u8; 4] {
+        let mut b = [0u8; 4];
+        b[0..2].copy_from_slice(&v.to_le_bytes());
+        b
+    };
+    tag(&mut out, 256, 4, 1, width.to_le_bytes()); // ImageWidth LONG
+    tag(&mut out, 257, 4, 1, height.to_le_bytes()); // ImageLength
+    tag(&mut out, 258, 3, 4, (bits_offset as u32).to_le_bytes()); // BitsPerSample SHORT x4 (external)
+    tag(&mut out, 259, 3, 1, short(1)); // Compression = none
+    tag(&mut out, 262, 3, 1, short(2)); // Photometric = RGB
+    tag(&mut out, 273, 4, 1, (strip_offset as u32).to_le_bytes()); // StripOffsets
+    tag(&mut out, 277, 3, 1, short(4)); // SamplesPerPixel
+    tag(&mut out, 278, 4, 1, height.to_le_bytes()); // RowsPerStrip
+    tag(&mut out, 279, 4, 1, (needed as u32).to_le_bytes()); // StripByteCounts
+    tag(&mut out, 284, 3, 1, short(1)); // PlanarConfiguration = chunky
+    out.extend_from_slice(&0u32.to_le_bytes()); // next IFD = none
+    debug_assert_eq!(out.len(), bits_offset);
+    for _ in 0..4 {
+        out.extend_from_slice(&bits_per_sample.to_le_bytes());
+    }
+    out.extend_from_slice(&rgba[..needed]);
+    Ok(out)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -636,8 +729,11 @@ pub fn decode_png_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     }
 
     if width == 0 || height == 0 { return Err("png: missing IHDR".into()); }
-    if bit_depth != 8 { return Err(format!("png: unsupported bit depth {bit_depth}")); }
-    let bpp: usize = match color_type {
+    if bit_depth != 8 && !(bit_depth == 16 && color_type == 6) {
+        return Err(format!("png: unsupported bit depth {bit_depth}"));
+    }
+    let bytes_per_sample: usize = (bit_depth / 8) as usize;
+    let channels: usize = match color_type {
         0 => 1, // Grayscale
         2 => 3, // RGB
         3 => 1, // Indexed
@@ -645,6 +741,7 @@ pub fn decode_png_rgba(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
         6 => 4, // RGBA
         _ => return Err(format!("png: unsupported color type {color_type}")),
     };
+    let bpp: usize = channels * bytes_per_sample;
 
     let w = width as usize;
     let h = height as usize;
@@ -926,5 +1023,60 @@ mod tests {
         let (dw, dh, decoded) = decode_png_rgba(&out).expect("stream PNG must decode cleanly");
         assert_eq!((dw, dh), (w, h));
         assert_eq!(decoded, rgba, "StreamPngEncoder must roundtrip bit-identically");
+    }
+
+    #[test]
+    fn kmot_ren22_png16_roundtrip_and_tiff_layout() {
+        // PNG16: encode -> decode (decoder returns big-endian u16 sample bytes).
+        let (w, h) = (37u32, 23u32);
+        let mut rgba16 = vec![0u16; (w * h * 4) as usize];
+        for i in 0..rgba16.len() {
+            rgba16[i] = ((i * 4099) % 65536) as u16;
+        }
+        let png = encode_png_rgba16(w, h, &rgba16);
+        assert_eq!(png[24], 16, "IHDR bit depth must be 16");
+        let (dw, dh, decoded) = decode_png_rgba(&png).expect("PNG16 must decode");
+        assert_eq!((dw, dh), (w, h));
+        let mut expected = Vec::with_capacity(rgba16.len() * 2);
+        for s in &rgba16 {
+            expected.extend_from_slice(&s.to_be_bytes());
+        }
+        assert_eq!(decoded, expected, "PNG16 must roundtrip bit-identically");
+
+        // TIFF8: parse header + IFD back manually.
+        let (tw, th) = (5u32, 3u32);
+        let rgba8: Vec<u8> = (0..(tw * th * 4) as usize).map(|i| (i % 251) as u8).collect();
+        let tiff = encode_tiff_rgba(tw, th, &rgba8, 8).unwrap();
+        assert_eq!(&tiff[0..2], b"II");
+        assert_eq!(u16::from_le_bytes(tiff[2..4].try_into().unwrap()), 42);
+        let ifd_off = u32::from_le_bytes(tiff[4..8].try_into().unwrap()) as usize;
+        let n_tags = u16::from_le_bytes(tiff[ifd_off..ifd_off + 2].try_into().unwrap());
+        assert_eq!(n_tags, 10);
+        let tag_val = |id: u16| -> Option<u32> {
+            for i in 0..n_tags as usize {
+                let base = ifd_off + 2 + i * 12;
+                let tid = u16::from_le_bytes(tiff[base..base + 2].try_into().unwrap());
+                if tid == id {
+                    return Some(u32::from_le_bytes(tiff[base + 8..base + 12].try_into().unwrap()));
+                }
+            }
+            None
+        };
+        assert_eq!(tag_val(256), Some(tw));
+        assert_eq!(tag_val(257), Some(th));
+        let strip_off = tag_val(273).unwrap() as usize;
+        let strip_bytes = tag_val(279).unwrap() as usize;
+        assert_eq!(strip_bytes, rgba8.len());
+        assert_eq!(&tiff[strip_off..strip_off + strip_bytes], &rgba8[..], "TIFF strip must contain the pixels verbatim");
+        // BitsPerSample external array holds four SHORTs.
+        let bps_off = tag_val(258).unwrap() as usize;
+        for c in 0..4 {
+            assert_eq!(u16::from_le_bytes(tiff[bps_off + c * 2..bps_off + c * 2 + 2].try_into().unwrap()), 8);
+        }
+        // TIFF16 + guards.
+        let rgba16b: Vec<u8> = (0..(tw * th * 4 * 2) as usize).map(|i| (i % 251) as u8).collect();
+        assert!(encode_tiff_rgba(tw, th, &rgba16b, 16).is_ok());
+        assert!(encode_tiff_rgba(tw, th, &rgba8, 12).unwrap_err().contains("[CHECK]"));
+        assert!(encode_tiff_rgba(tw, th, &rgba8[..4], 8).is_err());
     }
 }
