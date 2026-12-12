@@ -34,14 +34,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use render_gpu::pipeline::compositor_pass::{evaluate_image_op_gpu, GpuImageOp};
 
 use super::algos::{
-    asc_cdl, bilateral_blur, blender_lift_gamma_gain, bokeh_blur, color_correction,
-    convolve_general, convolve_separable, defocus_blur, despeckle_median, dilate_erode_disc,
-    directional_blur, exposure_grade, feather_alpha, filter_image, gaussian_kernel_1d, glare,
-    hue_correct_image, hsv_adjust_image, inpaint_fill, kuwahara_anisotropic, kuwahara_classic,
-    levels_stats, normalize_image, pixelate, posterize, rgb_curves_image, smaa_edge_smooth,
-    tone_map_photoreceptor, tone_map_simple, vector_blur, whitepoint_balance, BlurType,
-    ColorBalanceMode, ColorCorrectionBand, DilateErodeMode, DirectionalMode, FilterKind,
-    GlareType, KuwaharaMode, LevelsChannel, ToneMapType,
+    alpha_convert_image, alpha_over_image, asc_cdl, bilateral_blur, blender_lift_gamma_gain,
+    bokeh_blur, color_correction, combine_color_value, convolve_general, convolve_separable,
+    defocus_blur, despeckle_median, dilate_erode_disc, directional_blur, exposure_grade,
+    feather_alpha, filter_image, gaussian_kernel_1d, glare, hue_correct_image, hsv_adjust_image,
+    inpaint_fill, invert_image, kuwahara_anisotropic, kuwahara_classic, levels_stats,
+    normalize_image, pixelate, posterize, rgb_curves_image, rgb_to_bw_image, separate_color_value,
+    set_alpha_image, smaa_edge_smooth, tone_map_photoreceptor, tone_map_simple, vector_blur,
+    whitepoint_balance, AlphaOverMode, BlurType, ColorBalanceMode, ColorCorrectionBand,
+    CombineMode, DilateErodeMode, DirectionalMode, FilterKind, GlareType, KuwaharaMode,
+    LevelsChannel, ToneMapType,
 };
 use super::file_output::{write_file_outputs, FileOutputFormat, FileSlot};
 use super::nodes::{apply_node, CompNode, FloatImage};
@@ -168,6 +170,26 @@ fn default_true_cc() -> bool {
 
 fn default_tone_key() -> f32 {
     0.18
+}
+
+fn default_combine_values() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
+}
+
+fn default_colorspace_linear() -> String {
+    "linear".to_string()
+}
+
+fn default_colorspace_srgb() -> String {
+    "srgb_texture".to_string()
+}
+
+fn default_display_srgb() -> String {
+    "sRGB".to_string()
+}
+
+fn default_view_standard() -> String {
+    "Standard".to_string()
 }
 
 fn default_glare_threshold() -> f32 {
@@ -605,6 +627,56 @@ pub enum DagNodeKind {
         #[serde(default = "default_one_f32")]
         white_level: f32,
     },
+    /// Alpha conversion (K-CMP4.3 CPU only): straight &lt;-&gt; premultiplied.
+    AlphaConvert {
+        #[serde(default)]
+        premultiply: bool,
+    },
+    /// Alpha-over compositing (K-CMP4.3 CPU only) with Blender modes.
+    AlphaOver {
+        #[serde(default)]
+        mode: AlphaOverMode,
+        #[serde(default = "default_one_f32")]
+        factor: f32,
+    },
+    /// Replace alpha from the linked `alpha` image red channel (K-CMP4.3 CPU).
+    SetAlpha,
+    /// Per-channel 1-x inversion including alpha (K-CMP4.3 CPU).
+    Invert,
+    /// Rec709 luminance grayscale (K-CMP4.3 CPU).
+    RgbToBw,
+    /// Combine four Float components into a Color (K-CMP4.3); linked
+    /// Float sockets named per mode override `values`.
+    CombineColor {
+        #[serde(default)]
+        mode: CombineMode,
+        #[serde(default = "default_combine_values")]
+        values: [f32; 4],
+    },
+    /// Separate a scalar Color into per-mode Float components (K-CMP4.3).
+    SeparateColor {
+        #[serde(default)]
+        mode: CombineMode,
+    },
+    /// OCIO colorspace conversion via the render-cpu config (K-CMP4.3
+    /// CPU only); empty `config_yaml` selects the built-in default config.
+    ConvertColorSpace {
+        #[serde(default = "default_colorspace_linear")]
+        from: String,
+        #[serde(default = "default_colorspace_srgb")]
+        to: String,
+        #[serde(default)]
+        config_yaml: String,
+    },
+    /// Display view transform via render-cpu OCIO settings (K-CMP4.3 CPU).
+    ConvertToDisplay {
+        #[serde(default = "default_view_standard")]
+        view: String,
+        #[serde(default = "default_display_srgb")]
+        display: String,
+    },
+    /// Normal vector to Color: (x, y, z) Floats -&gt; [x, y, z, 1] (K-CMP4.3).
+    Normal,
 }
 
 fn decls_to_sockets(decls: &[DagSocketDecl]) -> Vec<(String, SocketType)> {
@@ -728,6 +800,33 @@ impl DagNodeKind {
                 ("factor".to_string(), SocketType::Float),
             ],
             Self::RgbCurves { .. } => vec![("image".to_string(), SocketType::Image)],
+            Self::AlphaConvert { .. }
+            | Self::Invert
+            | Self::RgbToBw
+            | Self::ConvertColorSpace { .. }
+            | Self::ConvertToDisplay { .. } => {
+                vec![("image".to_string(), SocketType::Image)]
+            }
+            Self::SetAlpha => vec![
+                ("image".to_string(), SocketType::Image),
+                ("alpha".to_string(), SocketType::Image),
+            ],
+            Self::AlphaOver { .. } => vec![
+                ("background".to_string(), SocketType::Image),
+                ("foreground".to_string(), SocketType::Image),
+                ("factor".to_string(), SocketType::Float),
+            ],
+            Self::SeparateColor { .. } => vec![("color".to_string(), SocketType::Color)],
+            Self::CombineColor { mode, .. } => mode
+                .socket_names()
+                .iter()
+                .map(|n| (n.to_string(), SocketType::Float))
+                .collect(),
+            Self::Normal => vec![
+                ("x".to_string(), SocketType::Float),
+                ("y".to_string(), SocketType::Float),
+                ("z".to_string(), SocketType::Float),
+            ],
             Self::Filter { .. } => vec![
                 ("image".to_string(), SocketType::Image),
                 ("factor".to_string(), SocketType::Float),
@@ -794,7 +893,22 @@ impl DagNodeKind {
             | Self::ToneMap { .. }
             | Self::HueCorrect { .. }
             | Self::Hsv { .. }
-            | Self::RgbCurves { .. } => vec![("image".to_string(), SocketType::Image)],
+            | Self::RgbCurves { .. }
+            | Self::AlphaConvert { .. }
+            | Self::AlphaOver { .. }
+            | Self::SetAlpha
+            | Self::Invert
+            | Self::RgbToBw
+            | Self::ConvertColorSpace { .. }
+            | Self::ConvertToDisplay { .. } => vec![("image".to_string(), SocketType::Image)],
+            Self::CombineColor { .. } | Self::Normal => {
+                vec![("color".to_string(), SocketType::Color)]
+            }
+            Self::SeparateColor { mode } => mode
+                .socket_names()
+                .iter()
+                .map(|n| (n.to_string(), SocketType::Float))
+                .collect(),
             Self::Levels { .. } => vec![
                 ("mean".to_string(), SocketType::Float),
                 ("standard_deviation".to_string(), SocketType::Float),
@@ -2484,6 +2598,214 @@ impl CompositorDag {
                         *white_level,
                     )?;
                     vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::AlphaConvert { premultiply } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' alpha convert not implemented on GPU backend (K-CMP4 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = alpha_convert_image(&img, *premultiply);
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::AlphaOver { mode, factor } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' alpha over not implemented on GPU backend (K-CMP4 CPU)",
+                            node.id
+                        ));
+                    }
+                    let bg = resolve_image(&values, &node.id, "background")?;
+                    let fg = resolve_image(&values, &node.id, "foreground")?;
+                    let f = resolve_factor(&values, &node.id, *factor)?;
+                    let out = alpha_over_image(&bg, &fg, *mode, f)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::SetAlpha => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' set alpha not implemented on GPU backend (K-CMP4 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let alpha = resolve_image(&values, &node.id, "alpha")?;
+                    let out = set_alpha_image(&img, &alpha)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Invert => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' invert not implemented on GPU backend (K-CMP4 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = invert_image(&img);
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::RgbToBw => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' rgb-to-bw not implemented on GPU backend (K-CMP4 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = rgb_to_bw_image(&img);
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::CombineColor { mode, values: defaults } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' combine color not implemented on GPU backend (K-CMP4 CPU)",
+                            node.id
+                        ));
+                    }
+                    let mut vals = *defaults;
+                    for (i, name) in mode.socket_names().iter().enumerate() {
+                        if incoming.contains_key(&(node.id.clone(), (*name).to_string())) {
+                            match resolve(&values, &node.id, name)? {
+                                DagValue::Float(v) => vals[i] = v,
+                                other => {
+                                    return Err(format!(
+                                        "[CHECK] Compositor DAG node '{}' input '{name}' expected float, got {}",
+                                        node.id,
+                                        other.socket_type().name()
+                                    ))
+                                }
+                            }
+                        }
+                    }
+                    let color = combine_color_value(*mode, vals)?;
+                    vec![("color".to_string(), DagValue::Color(color))]
+                }
+                DagNodeKind::SeparateColor { mode } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' separate color not implemented on GPU backend (K-CMP4 CPU)",
+                            node.id
+                        ));
+                    }
+                    let color = match resolve(&values, &node.id, "color")? {
+                        DagValue::Color(c) => c,
+                        other => {
+                            return Err(format!(
+                                "[CHECK] Compositor DAG node '{}' input 'color' expected color, got {}",
+                                node.id,
+                                other.socket_type().name()
+                            ))
+                        }
+                    };
+                    let comps = separate_color_value(*mode, color)?;
+                    vec![
+                        ("r".to_string(), DagValue::Float(comps[0])),
+                        ("g".to_string(), DagValue::Float(comps[1])),
+                        ("b".to_string(), DagValue::Float(comps[2])),
+                        ("a".to_string(), DagValue::Float(comps[3])),
+                    ]
+                    .into_iter()
+                    .zip(mode.socket_names().iter())
+                    .map(|((_, v), name)| (name.to_string(), v))
+                    .collect()
+                }
+                DagNodeKind::ConvertColorSpace {
+                    from,
+                    to,
+                    config_yaml,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' convert color space not implemented on GPU backend (K-CMP4 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let config = if config_yaml.trim().is_empty() {
+                        render_cpu::cpu::post::ocio::OcioConfig::default_config()
+                    } else {
+                        render_cpu::cpu::post::ocio::parse_ocio_config(config_yaml)
+                            .map_err(|e| format!("[CHECK] Compositor DAG node '{}' OCIO config parse failed: {e}", node.id))?
+                    };
+                    let mut out = img.data.clone();
+                    for px in out.chunks_exact_mut(4) {
+                        let converted = config
+                            .convert([px[0] as f64, px[1] as f64, px[2] as f64], from, to)
+                            .map_err(|e| format!("[CHECK] Compositor DAG node '{}' OCIO convert failed: {e}", node.id))?;
+                        px[0] = converted[0] as f32;
+                        px[1] = converted[1] as f32;
+                        px[2] = converted[2] as f32;
+                    }
+                    vec![(
+                        "image".to_string(),
+                        DagValue::Image(FloatImage {
+                            width: img.width,
+                            height: img.height,
+                            data: out,
+                        }),
+                    )]
+                }
+                DagNodeKind::ConvertToDisplay { view, display } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' convert to display not implemented on GPU backend (K-CMP4 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let settings = render_cpu::cpu::post::ocio::OcioSettings {
+                        display: display.clone(),
+                        view: render_cpu::cpu::post::ocio::ViewTransform::from_name(view)
+                            .map_err(|e| format!("[CHECK] Compositor DAG node '{}' display view failed: {e}", node.id))?,
+                        ..Default::default()
+                    };
+                    let mut out = img.data.clone();
+                    for px in out.chunks_exact_mut(4) {
+                        let converted = render_cpu::cpu::post::ocio::apply_display_transform(
+                            [px[0] as f64, px[1] as f64, px[2] as f64],
+                            &settings,
+                        )
+                        .map_err(|e| format!("[CHECK] Compositor DAG node '{}' display transform failed: {e}", node.id))?;
+                        px[0] = converted[0] as f32;
+                        px[1] = converted[1] as f32;
+                        px[2] = converted[2] as f32;
+                    }
+                    vec![(
+                        "image".to_string(),
+                        DagValue::Image(FloatImage {
+                            width: img.width,
+                            height: img.height,
+                            data: out,
+                        }),
+                    )]
+                }
+                DagNodeKind::Normal => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' normal not implemented on GPU backend (K-CMP4 CPU)",
+                            node.id
+                        ));
+                    }
+                    let mut xyz = [0.0f32; 3];
+                    for (i, name) in ["x", "y", "z"].iter().enumerate() {
+                        match resolve(&values, &node.id, name)? {
+                            DagValue::Float(v) => xyz[i] = v,
+                            other => {
+                                return Err(format!(
+                                    "[CHECK] Compositor DAG node '{}' input '{name}' expected float, got {}",
+                                    node.id,
+                                    other.socket_type().name()
+                                ))
+                            }
+                        }
+                    }
+                    ensure_finite(&node.id, "normal", &xyz)?;
+                    vec![(
+                        "color".to_string(),
+                        DagValue::Color([xyz[0], xyz[1], xyz[2], 1.0]),
+                    )]
                 }
                 DagNodeKind::FileOutput { slots, exr_path } => {
                     let mut resolved: BTreeMap<String, FloatImage> = BTreeMap::new();
@@ -4984,5 +5306,213 @@ mod tests {
         );
         assert!((out.data[0] - 0.75).abs() < 1e-6, "rc r: {}", out.data[0]);
         assert!((out.data[1] - 0.5).abs() < 1e-6, "rc g identity: {}", out.data[1]);
+    }
+
+    /// K-CMP4.3 analytic oracles: premultiplied alpha-over, alpha
+    /// convert round-trip, set-alpha/invert/bw, combine/separate,
+    /// OCIO conversion via the render-cpu owner, display Raw identity,
+    /// and Normal packing.
+    #[test]
+    fn dag_alpha_convert_combine_ocio_analytic_4() {
+        let solid = |px: [f32; 4]| FloatImage {
+            width: 1,
+            height: 1,
+            data: px.to_vec(),
+        };
+        let run2 = |node: DagNode, bg: FloatImage, fg: FloatImage, fg_ch: AovChannel| -> FloatImage {
+            let mut inputs = BTreeMap::new();
+            inputs.insert(AovChannel::Combined, bg);
+            inputs.insert(fg_ch, fg);
+            let id = node.id.clone();
+            let src_id = if matches!(node.kind, DagNodeKind::AlphaOver { .. }) {
+                "bg"
+            } else {
+                "src"
+            };
+            let dag = CompositorDag {
+                nodes: vec![aov_node("src", AovChannel::Combined), aov_node("bg", AovChannel::Combined), aov_node("fg", fg_ch), node],
+                links: vec![
+                    link(src_id, "image", &id, "background"),
+                    link("fg", "image", &id, "foreground"),
+                ],
+            };
+            dag.evaluate_output(&id, "image", &inputs)
+                .unwrap()
+                .as_image()
+                .unwrap()
+                .clone()
+        };
+        // AlphaOver premultiplied: fg (0.5,0,0,0.5) over bg (0,0,1,1).
+        let out = run2(
+            DagNode {
+                id: "ao".into(),
+                kind: DagNodeKind::AlphaOver {
+                    mode: AlphaOverMode::Premultiplied,
+                    factor: 1.0,
+                },
+            },
+            solid([0.0, 0.0, 1.0, 1.0]),
+            solid([0.5, 0.0, 0.0, 0.5]),
+            AovChannel::Specular,
+        );
+        assert!((out.data[0] - 0.5).abs() < 1e-6, "ao r: {}", out.data[0]);
+        assert!((out.data[2] - 0.5).abs() < 1e-6, "ao b: {}", out.data[2]);
+        assert!((out.data[3] - 1.0).abs() < 1e-6, "ao a: {}", out.data[3]);
+
+        let run1 = |node: DagNode, img: FloatImage| -> FloatImage {
+            let mut inputs = BTreeMap::new();
+            inputs.insert(AovChannel::Combined, img);
+            let id = node.id.clone();
+            let dag = CompositorDag {
+                nodes: vec![aov_node("src", AovChannel::Combined), node],
+                links: vec![link("src", "image", &id, "image")],
+            };
+            dag.evaluate_output(&id, "image", &inputs)
+                .unwrap()
+                .as_image()
+                .unwrap()
+                .clone()
+        };
+        // AlphaConvert straight -> premul: (1,0,0,0.5) -> (0.5,0,0,0.5).
+        let out = run1(
+            DagNode {
+                id: "ac".into(),
+                kind: DagNodeKind::AlphaConvert { premultiply: true },
+            },
+            solid([1.0, 0.0, 0.0, 0.5]),
+        );
+        assert!((out.data[0] - 0.5).abs() < 1e-6 && out.data[3] == 0.5);
+        // Invert all channels.
+        let out = run1(
+            DagNode {
+                id: "inv".into(),
+                kind: DagNodeKind::Invert,
+            },
+            solid([0.25, 0.5, 0.75, 1.0]),
+        );
+        assert_eq!(out.data, vec![0.75, 0.5, 0.25, 0.0]);
+        // RgbToBw on pure red -> Rec709 luma on RGB.
+        let out = run1(
+            DagNode {
+                id: "bw".into(),
+                kind: DagNodeKind::RgbToBw,
+            },
+            solid([1.0, 0.0, 0.0, 1.0]),
+        );
+        assert!((out.data[0] - 0.2126).abs() < 1e-6, "bw: {}", out.data[0]);
+        assert_eq!(out.data[3], 1.0);
+
+        // SetAlpha from a Specular alpha image (R = 0.75).
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, solid([0.2, 0.2, 0.2, 1.0]));
+        inputs.insert(AovChannel::Specular, solid([0.75, 0.0, 0.0, 1.0]));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                aov_node("alpha", AovChannel::Specular),
+                DagNode {
+                    id: "sa".into(),
+                    kind: DagNodeKind::SetAlpha,
+                },
+            ],
+            links: vec![
+                link("src", "image", "sa", "image"),
+                link("alpha", "image", "sa", "alpha"),
+            ],
+        };
+        let out = dag
+            .evaluate_output("sa", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert!((out.data[3] - 0.75).abs() < 1e-6, "set alpha: {}", out.data[3]);
+
+        // CombineColor HSVA (0,1,1,1) -> red; SeparateColor splits it back.
+        let dag = CompositorDag {
+            nodes: vec![
+                DagNode {
+                    id: "comb".into(),
+                    kind: DagNodeKind::CombineColor {
+                        mode: CombineMode::Hsva,
+                        values: [0.0, 1.0, 1.0, 1.0],
+                    },
+                },
+                DagNode {
+                    id: "sep".into(),
+                    kind: DagNodeKind::SeparateColor {
+                        mode: CombineMode::Hsva,
+                    },
+                },
+            ],
+            links: vec![link("comb", "color", "sep", "color")],
+        };
+        let inputs = BTreeMap::new();
+        let all = dag.evaluate(&inputs).unwrap();
+        assert_eq!(all.get("comb.color").unwrap(), &DagValue::Color([1.0, 0.0, 0.0, 1.0]));
+        assert_eq!(all.get("sep.h").unwrap(), &DagValue::Float(0.0));
+        assert_eq!(all.get("sep.s").unwrap(), &DagValue::Float(1.0));
+        assert_eq!(all.get("sep.v").unwrap(), &DagValue::Float(1.0));
+
+        // ConvertColorSpace linear -> srgb_texture (gamma 2.2 inverse).
+        let out = run1(
+            DagNode {
+                id: "ccs".into(),
+                kind: DagNodeKind::ConvertColorSpace {
+                    from: "linear".to_string(),
+                    to: "srgb_texture".to_string(),
+                    config_yaml: String::new(),
+                },
+            },
+            solid([0.5, 0.5, 0.5, 1.0]),
+        );
+        let want = 0.5f64.powf(1.0 / 2.2) as f32;
+        assert!((out.data[0] - want).abs() < 1e-5, "ccs {} != {want}", out.data[0]);
+
+        // ConvertToDisplay Raw is the identity view.
+        let out = run1(
+            DagNode {
+                id: "ctd".into(),
+                kind: DagNodeKind::ConvertToDisplay {
+                    view: "Raw".to_string(),
+                    display: "sRGB".to_string(),
+                },
+            },
+            solid([0.25, 0.5, 0.75, 1.0]),
+        );
+        assert_eq!(out.data, vec![0.25, 0.5, 0.75, 1.0]);
+
+        // Normal packs scalar XYZ into a Color.
+        let dag = CompositorDag {
+            nodes: vec![
+                DagNode {
+                    id: "x".into(),
+                    kind: DagNodeKind::ValueInput { value: 0.1 },
+                },
+                DagNode {
+                    id: "y".into(),
+                    kind: DagNodeKind::ValueInput { value: 0.2 },
+                },
+                DagNode {
+                    id: "z".into(),
+                    kind: DagNodeKind::ValueInput { value: 0.3 },
+                },
+                DagNode {
+                    id: "nrm".into(),
+                    kind: DagNodeKind::Normal,
+                },
+            ],
+            links: vec![
+                link("x", "value", "nrm", "x"),
+                link("y", "value", "nrm", "y"),
+                link("z", "value", "nrm", "z"),
+            ],
+        };
+        let inputs = BTreeMap::new();
+        let all = dag.evaluate(&inputs).unwrap();
+        assert_eq!(
+            all.get("nrm.color").unwrap(),
+            &DagValue::Color([0.1, 0.2, 0.3, 1.0])
+        );
     }
 }

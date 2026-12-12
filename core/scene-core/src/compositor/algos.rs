@@ -2139,6 +2139,246 @@ pub(crate) fn rgb_curves_image(
     })
 }
 
+/// AlphaOver modes (K-CMP4.3; premultiplied arithmetic, see
+/// `alpha_over_image` docs for the disjoint/conjoint v1 semantics).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlphaOverMode {
+    #[default]
+    Premultiplied,
+    Disjoint,
+    Conjoint,
+}
+
+/// Combine/Separate color modes (K-CMP4.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CombineMode {
+    #[default]
+    Rgba,
+    Hsva,
+    Hsla,
+    Ycca,
+    Yuva,
+}
+
+impl CombineMode {
+    /// The four component socket names for this mode.
+    pub fn socket_names(&self) -> [&'static str; 4] {
+        match self {
+            Self::Rgba => ["r", "g", "b", "a"],
+            Self::Hsva => ["h", "s", "v", "a"],
+            Self::Hsla => ["h", "s", "l", "a"],
+            Self::Ycca => ["y", "cb", "cr", "a"],
+            Self::Yuva => ["y", "u", "v", "a"],
+        }
+    }
+}
+
+/// Alpha conversion (K-CMP4.3): `premultiply=true` converts straight
+/// to premultiplied (rgb *= a); false converts back (rgb /= a, with
+/// zero alpha mapping to black). Alpha channel is preserved.
+pub(crate) fn alpha_convert_image(img: &FloatImage, premultiply: bool) -> FloatImage {
+    let mut out = img.data.clone();
+    for px in out.chunks_exact_mut(4) {
+        if premultiply {
+            for ch in 0..3 {
+                px[ch] *= px[3];
+            }
+        } else {
+            for ch in 0..3 {
+                px[ch] = if px[3] > 0.0 { px[ch] / px[3] } else { 0.0 };
+            }
+        }
+    }
+    FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    }
+}
+
+/// Alpha-over compositing (K-CMP4.3). `factor` scales foreground
+/// coverage (premultiplied rgb and alpha alike). Premultiplied mode
+/// is the standard Porter-Duff over; Disjoint assumes non-overlapping
+/// coverage (rgb sums, alpha sums clamped); Conjoint assumes full
+/// overlap intent (rgb occludes like premultiplied, alpha = max).
+pub(crate) fn alpha_over_image(
+    bg: &FloatImage,
+    fg: &FloatImage,
+    mode: AlphaOverMode,
+    factor: f32,
+) -> Result<FloatImage, String> {
+    if bg.width != fg.width || bg.height != fg.height {
+        return Err(format!(
+            "[CHECK] alpha over dimensions differ ({}x{} vs {}x{})",
+            bg.width, bg.height, fg.width, fg.height
+        ));
+    }
+    if !factor.is_finite() {
+        return Err("[CHECK] alpha over factor must be finite".into());
+    }
+    let mut out = vec![0.0f32; bg.data.len()];
+    for i in (0..bg.data.len()).step_by(4) {
+        let fa = fg.data[i + 3] * factor;
+        match mode {
+            AlphaOverMode::Premultiplied | AlphaOverMode::Conjoint => {
+                for ch in 0..3 {
+                    out[i + ch] = fg.data[i + ch] * factor + bg.data[i + ch] * (1.0 - fa);
+                }
+                out[i + 3] = if mode == AlphaOverMode::Premultiplied {
+                    fa + bg.data[i + 3] * (1.0 - fa)
+                } else {
+                    fa.max(bg.data[i + 3])
+                };
+            }
+            AlphaOverMode::Disjoint => {
+                for ch in 0..3 {
+                    out[i + ch] = fg.data[i + ch] * factor + bg.data[i + ch];
+                }
+                out[i + 3] = (fa + bg.data[i + 3]).min(1.0);
+            }
+        }
+    }
+    Ok(FloatImage {
+        width: bg.width,
+        height: bg.height,
+        data: out,
+    })
+}
+
+/// Replaces the alpha channel with the alpha image's red channel.
+pub(crate) fn set_alpha_image(
+    img: &FloatImage,
+    alpha: &FloatImage,
+) -> Result<FloatImage, String> {
+    if alpha.width != img.width || alpha.height != img.height {
+        return Err(format!(
+            "[CHECK] set-alpha dimensions {}x{} differ from image {}x{}",
+            alpha.width, alpha.height, img.width, img.height
+        ));
+    }
+    let mut out = img.data.clone();
+    for i in (0..out.len()).step_by(4) {
+        out[i + 3] = alpha.data[i];
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// Per-channel inversion of all four channels (K-CMP4.3).
+pub(crate) fn invert_image(img: &FloatImage) -> FloatImage {
+    FloatImage {
+        width: img.width,
+        height: img.height,
+        data: img.data.iter().map(|v| 1.0 - v).collect(),
+    }
+}
+
+/// Luminance grayscale (Rec709 weights; alpha preserved).
+pub(crate) fn rgb_to_bw_image(img: &FloatImage) -> FloatImage {
+    let mut out = img.data.clone();
+    for px in out.chunks_exact_mut(4) {
+        let l = luma709(px[0], px[1], px[2]);
+        px[0] = l;
+        px[1] = l;
+        px[2] = l;
+    }
+    FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    }
+}
+
+fn rgb_to_hsl(r: f32, g: f32, b: f32) -> [f32; 3] {
+    let hsv = rgb_to_hsv(r, g, b);
+    let v = hsv[2];
+    let min = v * (1.0 - hsv[1]);
+    let l = (v + min) * 0.5;
+    let s = if v == min || v == 0.0 {
+        0.0
+    } else {
+        (v - min) / (1.0 - (2.0 * l - 1.0).abs())
+    };
+    [hsv[0], s, l]
+}
+
+fn hsl_to_rgb(hsl: [f32; 3]) -> [f32; 3] {
+    let (h, s, l) = (hsl[0].rem_euclid(1.0), hsl[1], hsl[2]);
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h * 6.0) % 2.0 - 1.0).abs());
+    let m = l - c * 0.5;
+    let (r, g, b) = match ((h * 6.0).floor() as i32).rem_euclid(6) {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    [r + m, g + m, b + m]
+}
+
+fn rgb_to_ycbcr(r: f32, g: f32, b: f32, kr: f32, kg: f32, kb: f32, offset: bool) -> [f32; 3] {
+    let y = kr * r + kg * g + kb * b;
+    let mut cb = (b - y) * 0.5 / (1.0 - kb);
+    let mut cr = (r - y) * 0.5 / (1.0 - kr);
+    if offset {
+        cb += 0.5;
+        cr += 0.5;
+    }
+    [y, cb, cr]
+}
+
+fn ycbcr_to_rgb(ycc: [f32; 3], kr: f32, kg: f32, kb: f32, offset: bool) -> [f32; 3] {
+    let (y, mut cb, mut cr) = (ycc[0], ycc[1], ycc[2]);
+    if offset {
+        cb -= 0.5;
+        cr -= 0.5;
+    }
+    let r = y + cr * 2.0 * (1.0 - kr);
+    let b = y + cb * 2.0 * (1.0 - kb);
+    let g = (y - kr * r - kb * b) / kg;
+    [r, g, b]
+}
+
+/// Combines four scalar components into an RGBA color per `mode`.
+/// YCCA uses BT709 full-range with 0.5-centered chroma; YUVA uses
+/// BT601 with centered (signed) chroma. Documented v1 ranges.
+pub(crate) fn combine_color_value(mode: CombineMode, v: [f32; 4]) -> Result<[f32; 4], String> {
+    if v.iter().any(|x| !x.is_finite()) {
+        return Err("[CHECK] combine color components must be finite".into());
+    }
+    let rgb = match mode {
+        CombineMode::Rgba => [v[0], v[1], v[2]],
+        CombineMode::Hsva => hsv_to_rgb([v[0], v[1], v[2]]),
+        CombineMode::Hsla => hsl_to_rgb([v[0], v[1], v[2]]),
+        CombineMode::Ycca => ycbcr_to_rgb(v[0..3].try_into().unwrap(), 0.2126, 0.7152, 0.0722, true),
+        CombineMode::Yuva => ycbcr_to_rgb(v[0..3].try_into().unwrap(), 0.299, 0.587, 0.114, false),
+    };
+    Ok([rgb[0], rgb[1], rgb[2], v[3]])
+}
+
+/// Separates an RGBA color into the four components of `mode`
+/// (inverse of `combine_color_value`).
+pub(crate) fn separate_color_value(mode: CombineMode, rgba: [f32; 4]) -> Result<[f32; 4], String> {
+    if rgba.iter().any(|x| !x.is_finite()) {
+        return Err("[CHECK] separate color input must be finite".into());
+    }
+    let comps = match mode {
+        CombineMode::Rgba => [rgba[0], rgba[1], rgba[2]],
+        CombineMode::Hsva => rgb_to_hsv(rgba[0], rgba[1], rgba[2]),
+        CombineMode::Hsla => rgb_to_hsl(rgba[0], rgba[1], rgba[2]),
+        CombineMode::Ycca => rgb_to_ycbcr(rgba[0], rgba[1], rgba[2], 0.2126, 0.7152, 0.0722, true),
+        CombineMode::Yuva => rgb_to_ycbcr(rgba[0], rgba[1], rgba[2], 0.299, 0.587, 0.114, false),
+    };
+    Ok([comps[0], comps[1], comps[2], rgba[3]])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

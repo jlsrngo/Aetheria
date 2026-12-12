@@ -39,6 +39,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP3.4 AA/denoise/inpaint/kuwahara | `AntiAliasing` (edge-aware smoothing SMAA stand-in tanpa tabel area — deviasi), `Denoise` (bilateral v1; OIDN asli ditunda — parsial), `Despeckle` (median 3x3), `Inpaint` (difusi BFS berlapis dari piksel dikenal), `Kuwahara` (Classic kuadran varians-terendah + Anisotropic sektor berputar-gradien disederhanakan), perluasan `DilateErode` mode `Distance` (disc) + `Feather` (signed-distance Jump Flooding, ramp alpha analitis). CPU saja. **K-CMP3 dinyatakan selesai** dengan deviasi GPU/algoritma ini | push ini |
 | K-CMP4.1 grade inti | Perluasan `ColorBalance` mode `LegacyLgg` (default, kompatibel) / `LiftGammaGain` / `AscCdl` / `Whitepoint` pin-exact Blender `065ab41f` (whitepoint: locus Planckian pendekatan Kim + adaptasi Bradford, identitas eksak saat in==out) dengan soket `factor`; node baru `ColorCorrection` (band berbobot level pin-exact incl. clamp gamut + fallback pow), `Exposure`, `Levels` (statistik Mean/Std/Min/Max — semantik node Blender sebenarnya), `Normalize`, `ToneMap` (RhSimple + Photoreceptor pin-exact). GPU hanya mode Legacy; sisanya CPU `[CHECK]` eksplisit | push ini |
 | K-CMP4.2 kurva warna | Node `HueCorrect` (kurva per-hue pin-exact: hue += eval−0.5, S/V ×eval×2, wrap+fract+clamp S; kurva kosong = identitas konstan 0.5), `Hsv` (shift/scale), `RgbCurves` (remap black/white → kurva kanal → master; evaluasi Catmull-Rom, deviasi dari handel Bezier Blender — knot tetap eksak). Helper bersama `rgb_to_hsv`/`hsv_to_rgb`/`eval_curve` di `algos.rs`. CPU saja | push ini |
+| K-CMP4.3 alpha/OCIO | Node `AlphaConvert` (straight↔premul), `AlphaOver` (Premultiplied eksak Porter-Duff; Disjoint/Conjoint semantik v1 terdokumentasi), `SetAlpha`, `Invert`, `RgbToBw`, `CombineColor`/`SeparateColor` (RGBA/HSVA/HSLA/YCCA BT709/YUVA BT601, soket skalar), `ConvertColorSpace` + `ConvertToDisplay` memakai ulang owner OCIO `render-cpu` (`OcioConfig::convert`/`apply_display_transform`, config YAML opsional), `Normal`. CPU saja. **K-CMP4 dinyatakan selesai** | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -111,6 +112,12 @@ Verifikasi K-CMP4.2: `cargo test -p scene-core --lib compositor` → 34 passed
 (oracle baru `dag_hue_hsv_curves_analytic_4`: HueCorrect merah→(0.75,1,0.5),
 HSV +1/3 turn→(0.5,1,0.5), RGB Curves knot 0.5→0.75 eksak).
 
+Verifikasi K-CMP4.3: `cargo test -p scene-core --lib compositor` → 35 passed
+(oracle baru `dag_alpha_convert_combine_ocio_analytic_4`: alpha-over premul
+(0.5,0,0.5,1), alpha-convert round-trip, invert/bw/set-alpha eksak,
+combine-separate HSVA identitas, OCIO linear→srgb_texture = 0.5^(1/2.2),
+display Raw identitas, Normal packing).
+
 Deviasi tercatat: evaluasi CPU menyalin `FloatImage` pada setiap edge
 (buffer berbagi ala Blender ditunda; lihat doc-comment di `dag.rs`);
 `nodes.rs` lama (6 fitur terakumulasi) tidak direfaktor dalam commit ini
@@ -123,7 +130,7 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP4 (sisa 4.3)** — alpha family + Combine/Separate + OCIO/display/Normal; lalu K-CMP5–K-CMP20 sesuai tabel kernel di dokumen
+1. **K-CMP5–K-CMP20** — antrean Fase B/C/D sesuai tabel kernel di dokumen
    spesifikasi (19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,
