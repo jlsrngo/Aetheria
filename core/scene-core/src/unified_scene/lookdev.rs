@@ -419,6 +419,7 @@ impl UnifiedScene {
             restrict_seed: None,
             cavity_automask: opts.cavity_automask,
             cavity_invert: opts.cavity_invert,
+            ..Default::default()
         };
         let sculpted = if let Some(max_edge_length) = opts.dyntopo_max_edge {
             self.sculpt_sessions.remove(entity_id);

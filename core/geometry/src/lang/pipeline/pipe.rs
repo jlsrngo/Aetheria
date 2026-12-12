@@ -71,6 +71,22 @@ fn parse_sculpt_mode(s: &str, ctx: &str) -> Result<crate::core::deform::SculptMo
     }
 }
 
+fn parse_boundary_deform(
+    s: &str,
+    ctx: &str,
+) -> Result<crate::core::deform::SculptBoundaryDeform, String> {
+    use crate::core::deform::SculptBoundaryDeform;
+    match s.to_ascii_lowercase().as_str() {
+        "bend" => Ok(SculptBoundaryDeform::Bend),
+        "expand" => Ok(SculptBoundaryDeform::Expand),
+        "twist" => Ok(SculptBoundaryDeform::Twist),
+        "inflate" => Ok(SculptBoundaryDeform::Inflate),
+        "grab" => Ok(SculptBoundaryDeform::Grab),
+        "smooth" => Ok(SculptBoundaryDeform::Smooth),
+        _ => Err(format!("{ctx}: unknown boundary_deform '{s}'")),
+    }
+}
+
 impl<'a> Parser<'a> {
     /// A mesh, or a list of meshes taken as their boolean union, so
     /// `[cyl(...) for i in range(n)] | flat()` and `add([a, b])` work.
@@ -1507,12 +1523,19 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(false);
+                let boundary_deform = kw
+                    .get("boundary_deform")
+                    .map(|v| v.as_str(&ctx).and_then(|s| parse_boundary_deform(s, &ctx)))
+                    .transpose()?
+                    .unwrap_or_default();
                 let params = crate::core::deform::SculptParams {
                     falloff,
                     mask: None,
                     restrict_seed: None,
                     cavity_automask,
                     cavity_invert,
+                    boundary_deform,
+                    ..Default::default()
                 };
                 crate::core::deform::deform_sculpt_ex(
                     &mesh, sm, center, radius, strength, dir, subdivs, params, op_id,

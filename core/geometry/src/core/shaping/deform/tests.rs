@@ -63,6 +63,130 @@ fn boundary_brush_bends_interior_around_fixed_ring() {
 }
 
 #[test]
+fn boundary_submodes_expand_inflate_grab_twist_smooth() {
+    // Kernel parity K11 (Blender `sculpt_boundary.cc`,
+    // `BRUSH_BOUNDARY_DEFORM_*`): on the open grid sheet the ring pivots
+    // stay fixed while interior verts follow the selected deform family.
+    let n = 7usize;
+    let mut mesh = PolyMesh::new();
+    for r in 0..n {
+        for c in 0..n {
+            mesh.add_vert(Vec3::new(
+                (c as f64 - 3.0) * 0.5,
+                (r as f64 - 3.0) * 0.5,
+                0.0,
+            ));
+        }
+    }
+    for r in 0..n - 1 {
+        for c in 0..n - 1 {
+            let a = r * n + c;
+            mesh.faces.push(crate::mesh::Face::new(
+                smallvec::smallvec![a, a + 1, a + n + 1, a + n],
+                1,
+                1,
+            ));
+        }
+    }
+    let center = Vec3::new(0.0, 0.0, 0.0);
+    let center_i = 3 * n + 3;
+    let run = |deform: SculptBoundaryDeform, strength: f64, dir: Vec3| {
+        deform_sculpt_ex(
+            &mesh,
+            SculptMode::Boundary,
+            center,
+            2.0,
+            strength,
+            dir,
+            0,
+            SculptParams {
+                boundary_deform: deform,
+                ..Default::default()
+            },
+            3,
+        )
+        .unwrap()
+    };
+    // Expand slides the center vert toward the boundary (in-plane).
+    let expanded = run(SculptBoundaryDeform::Expand, 0.2, Vec3::ZERO);
+    assert!(
+        expanded.verts[center_i].z.abs() < 1e-9,
+        "expand stays in plane: {:?}",
+        expanded.verts[center_i]
+    );
+    assert!(
+        (expanded.verts[center_i] - mesh.verts[center_i]).len() > 1e-3,
+        "expand moves center"
+    );
+    // Inflate pushes along the +Z vertex normals.
+    let inflated = run(SculptBoundaryDeform::Inflate, 0.2, Vec3::ZERO);
+    assert!(
+        inflated.verts[center_i].z > 1e-3,
+        "inflate moves center +Z: {:?}",
+        inflated.verts[center_i]
+    );
+    // Grab follows the stroke direction.
+    let grabbed = run(SculptBoundaryDeform::Grab, 0.2, Vec3::new(0.0, 0.0, 1.0));
+    assert!(
+        grabbed.verts[center_i].z > 1e-3,
+        "grab moves center along dir: {:?}",
+        grabbed.verts[center_i]
+    );
+    // Twist rotates around the boundary-centroid axis (Blender:
+    // axis = centroid - initial boundary vert). Brush near the corner
+    // so the propagated ring segment bends and the axis is well defined;
+    // rotation preserves the distance to that axis line (x = 1.5 here).
+    let twist_i = 5 * n + 4;
+    let twisted = deform_sculpt_ex(
+        &mesh,
+        SculptMode::Boundary,
+        Vec3::new(1.2, 1.2, 0.0),
+        1.6,
+        1.0,
+        Vec3::ZERO,
+        0,
+        SculptParams {
+            boundary_deform: SculptBoundaryDeform::Twist,
+            ..Default::default()
+        },
+        3,
+    )
+    .unwrap();
+    assert!(
+        (twisted.verts[twist_i] - mesh.verts[twist_i]).len() > 1e-3,
+        "twist moves off-center vert"
+    );
+    let axis_dist = |p: Vec3| ((p.x - 1.5) * (p.x - 1.5) + p.z * p.z).sqrt();
+    assert!(
+        (axis_dist(twisted.verts[twist_i]) - axis_dist(mesh.verts[twist_i])).abs() < 1e-9,
+        "twist preserves distance to the rotation axis"
+    );
+    // Smooth pulls a bumped center vert toward its neighbour average.
+    let mut bumped = mesh.clone();
+    bumped.verts[center_i].z = 0.5;
+    let smoothed = deform_sculpt_ex(
+        &bumped,
+        SculptMode::Boundary,
+        center,
+        2.0,
+        0.8,
+        Vec3::ZERO,
+        0,
+        SculptParams {
+            boundary_deform: SculptBoundaryDeform::Smooth,
+            ..Default::default()
+        },
+        3,
+    )
+    .unwrap();
+    assert!(
+        smoothed.verts[center_i].z < 0.45,
+        "smooth reduces the bump: {}",
+        smoothed.verts[center_i].z
+    );
+}
+
+#[test]
 fn snake_hook_thumb_pose_and_slide_relax_change_geometry() {
     let base = make_sphere(1.0, 24, 12, 1);
     let top = Vec3::new(0.0, 1.0, 0.0);

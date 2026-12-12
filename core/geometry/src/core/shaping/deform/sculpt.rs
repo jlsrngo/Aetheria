@@ -129,6 +129,28 @@ impl SculptFalloff {
 /// automask restrictions (mask layer, face-set restriction, and cavity
 /// automask), applied as a per-vertex displacement weight in `[0, 1]` after
 /// the brush displacement.
+/// Boundary-brush deformation family (kernel parity K11; Blender
+/// `BRUSH_BOUNDARY_DEFORM_*` in `sculpt_boundary.cc`): `Bend` (default),
+/// `Expand` (slide toward the boundary), `Twist`, `Inflate`, `Grab`, and
+/// `Smooth`. Selected via [`SculptParams::boundary_deform`]; the
+/// `Boundary` sculpt mode dispatches on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SculptBoundaryDeform {
+    /// Rotate assigned verts around their boundary pivot.
+    #[default]
+    Bend,
+    /// Slide assigned verts toward their boundary vertex.
+    Expand,
+    /// Rotate assigned verts around the boundary-centroid axis.
+    Twist,
+    /// Displace assigned verts along their vertex normals.
+    Inflate,
+    /// Displace assigned verts along the stroke direction.
+    Grab,
+    /// Pull assigned verts toward the average of their neighbours.
+    Smooth,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SculptParams<'a> {
     pub falloff: SculptFalloff,
@@ -145,6 +167,9 @@ pub struct SculptParams<'a> {
     /// Invert cavity automask so strokes target concave crevices instead of
     /// convex peaks/ridges.
     pub cavity_invert: bool,
+    /// Boundary-brush deformation family (`SculptMode::Boundary` only;
+    /// default `Bend`, Blender's default).
+    pub boundary_deform: SculptBoundaryDeform,
 }
 
 /// Vertex adjacency (neighbors via shared face edges, with duplicates) for sculpt modes.
@@ -379,6 +404,7 @@ pub fn deform_sculpt_ex(
         dir,
         0,
         params.falloff,
+        params.boundary_deform,
         op_id,
     )?;
     if params.mask.is_some() || params.restrict_seed.is_some() || params.cavity_automask > 0.0 {
@@ -541,6 +567,7 @@ fn deform_sculpt_inner(
     dir: Vec3,
     subdivs: usize,
     falloff: SculptFalloff,
+    boundary_deform: SculptBoundaryDeform,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
@@ -1168,6 +1195,7 @@ fn deform_sculpt_inner(
                         }
                     }
                     let angle_scale = std::f64::consts::PI * (strength / radius.max(1e-9));
+                    if boundary_deform == SculptBoundaryDeform::Bend {
                     for i in 0..nv {
                         let o = assigned[i];
                         if o == usize::MAX || o == i || !in_affected[i] {
@@ -1191,6 +1219,73 @@ fn deform_sculpt_inner(
                         let (s, c) = angle.sin_cos();
                         out.verts[i] = orig[o] + rel * c + axis.cross(rel) * s
                             + axis * (rel.dot(axis) * (1.0 - c));
+                    }
+                    } else {
+                        // Expand / Inflate / Grab / Twist / Smooth: Blender's
+                        // `calc_*_position` deformations (`sculpt_boundary.cc`)
+                        // applied to assigned non-ring affected verts with the
+                        // dab falloff as the per-vertex factor (ring pivots stay
+                        // fixed, as in the Bend path above).
+                        let mut twist_pivot = Vec3::ZERO;
+                        for &rv in &ring {
+                            twist_pivot = twist_pivot + orig[rv];
+                        }
+                        if !ring.is_empty() {
+                            twist_pivot = twist_pivot * (1.0 / ring.len() as f64);
+                        }
+                        let twist_axis_raw = twist_pivot - orig[bseed];
+                        let twist_ok = twist_axis_raw.len_sq() > 1e-24;
+                        let twist_axis = if twist_ok { twist_axis_raw.normalized() } else { Vec3::Z };
+                        let smooth_blend = strength.clamp(0.0, 1.0);
+                        for i in 0..nv {
+                            let o = assigned[i];
+                            if o == usize::MAX || o == i || !in_affected[i] {
+                                continue;
+                            }
+                            let d = (orig[i] - center).len();
+                            if d >= radius {
+                                continue;
+                            }
+                            let w = falloff.evaluate(d, radius);
+                            if boundary_deform == SculptBoundaryDeform::Twist {
+                                if !twist_ok {
+                                    continue;
+                                }
+                                let angle = std::f64::consts::PI * (strength / radius.max(1e-9)) * w;
+                                let rel = orig[i] - twist_pivot;
+                                let (s, c) = angle.sin_cos();
+                                out.verts[i] = twist_pivot + rel * c + twist_axis.cross(rel) * s
+                                    + twist_axis * (rel.dot(twist_axis) * (1.0 - c));
+                                continue;
+                            }
+                            let disp = match boundary_deform {
+                                SculptBoundaryDeform::Expand => {
+                                    let to_pivot = orig[o] - orig[i];
+                                    if to_pivot.len_sq() < 1e-24 {
+                                        Vec3::ZERO
+                                    } else {
+                                        to_pivot.normalized() * (strength * w)
+                                    }
+                                }
+                                SculptBoundaryDeform::Inflate => normals[i] * (strength * w),
+                                SculptBoundaryDeform::Grab => dir * (strength * w),
+                                SculptBoundaryDeform::Smooth => {
+                                    let mut avg = Vec3::ZERO;
+                                    let mut cnt = 0usize;
+                                    for &nb in &adjacency[i] {
+                                        avg = avg + orig[nb];
+                                        cnt += 1;
+                                    }
+                                    if cnt == 0 {
+                                        Vec3::ZERO
+                                    } else {
+                                        (avg * (1.0 / cnt as f64) - orig[i]) * (smooth_blend * w)
+                                    }
+                                }
+                                _ => Vec3::ZERO,
+                            };
+                            out.verts[i] = orig[i] + disp;
+                        }
                     }
                 }
             }
