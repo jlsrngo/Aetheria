@@ -4,6 +4,7 @@
 pub mod boids;
 pub mod force_fields;
 pub mod fracture;
+pub mod dynamicpaint;
 pub mod ocean;
 pub mod forma_bridge;
 pub mod jolt_physics;
