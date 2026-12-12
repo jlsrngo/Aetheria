@@ -6,6 +6,7 @@ pub mod force_fields;
 pub mod fracture;
 pub mod dynamicpaint;
 pub mod fluid_liquid;
+pub mod secondary_particles;
 pub mod ocean;
 pub mod forma_bridge;
 pub mod jolt_physics;
