@@ -82,6 +82,27 @@ fn kmot_scene_anim_data_drives_material_and_material_fcurve_cycles() {
     assert!((frame_cam.camera_params["camera:cam/fov"] - 40.0).abs() < 1e-4, "cam={:?}", frame_cam.camera_params);
     assert!((frame_cam.light_params["light:key/intensity"] - 2.0).abs() < 1e-9, "light={:?}", frame_cam.light_params);
 
+    // K-REN22 view layers: holdout excludes from evaluated parts.
+    let mut layer = scene_core::unified_scene::ViewLayerSpec::default();
+    layer.name = "char_only".into();
+    layer.holdout_entities = vec!["a".into()];
+    scene.set_view_layers(vec![layer]).unwrap();
+    scene.set_active_view_layer(Some("char_only")).unwrap();
+    let held = scene.evaluate_at(0.0).unwrap();
+    assert!(!held.parts.contains_key("a"), "holdout entity must not produce a part: {:?}", held.parts.keys().collect::<Vec<_>>());
+    assert!(scene.set_active_view_layer(Some("nope")).is_err());
+
+    // use_for_rendering=false empties the frame parts entirely.
+    let mut off_layer = scene_core::unified_scene::ViewLayerSpec::default();
+    off_layer.name = "off".into();
+    off_layer.use_for_rendering = false;
+    off_layer.samples_override = Some(64);
+    scene.set_view_layers(vec![off_layer]).unwrap();
+    scene.set_active_view_layer(Some("off")).unwrap();
+    assert_eq!(scene.active_view_layer_spec().unwrap().samples_override, Some(64));
+    let empty = scene.evaluate_at(0.0).unwrap();
+    assert!(empty.parts.is_empty(), "disabled layer must produce no parts");
+
     // Unknown entities / dangling actions are [CHECK] errors.
     assert!(scene.set_entity_anim_data("nope", motion::AnimData::default()).is_err());
     let mut dangling = motion::AnimData::default();

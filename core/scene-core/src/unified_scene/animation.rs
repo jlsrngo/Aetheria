@@ -423,6 +423,58 @@ impl UnifiedScene {
         self.datablocks.invalidate_frames();
     }
 
+    /// K-REN22: replaces view layers (validates names/duplicates/entity refs).
+    pub fn set_view_layers(&mut self, layers: Vec<ViewLayerSpec>) -> Result<(), String> {
+        let mut names = std::collections::HashSet::new();
+        for layer in &layers {
+            layer.validate()?;
+            if !names.insert(layer.name.clone()) {
+                return Err(format!("[CHECK] duplicate view layer name '{}'", layer.name));
+            }
+            for e in layer.holdout_entities.iter().chain(layer.indirect_only_entities.iter()) {
+                if !e.trim().is_empty() && !self.entities.is_empty() && !self.entities.contains_key(e) {
+                    return Err(format!(
+                        "[CHECK] view layer '{}' references unknown entity '{e}'",
+                        layer.name
+                    ));
+                }
+            }
+        }
+        self.view_layers = layers;
+        if let Some(active) = &self.active_view_layer {
+            if !self.view_layers.iter().any(|l| &l.name == active) {
+                self.active_view_layer = None;
+            }
+        }
+        self.depsgraph.mark_pose_dirty();
+        self.datablocks.invalidate_frames();
+        Ok(())
+    }
+
+    /// K-REN22: selects the active view layer (`None` clears to all entities).
+    pub fn set_active_view_layer(&mut self, name: Option<&str>) -> Result<(), String> {
+        match name {
+            None => {
+                self.active_view_layer = None;
+            }
+            Some(n) => {
+                if !self.view_layers.iter().any(|l| l.name == n) {
+                    return Err(format!("[CHECK] unknown view layer '{n}'"));
+                }
+                self.active_view_layer = Some(n.to_string());
+            }
+        }
+        self.depsgraph.mark_pose_dirty();
+        self.datablocks.invalidate_frames();
+        Ok(())
+    }
+
+    /// K-REN22: the active layer spec, if any.
+    pub fn active_view_layer_spec(&self) -> Option<&ViewLayerSpec> {
+        let name = self.active_view_layer.as_ref()?;
+        self.view_layers.iter().find(|l| &l.name == name)
+    }
+
     /// Active camera id at `time_s` from `CameraCut` markers (K-MOT10).
     pub fn active_camera_id_at(&self, time_s: f32, fallback: &str) -> String {
         motion::active_camera_at(&self.timeline_markers, time_s, fallback)

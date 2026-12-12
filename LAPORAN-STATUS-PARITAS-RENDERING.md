@@ -54,6 +54,8 @@ tetap 0 dependency domain) + bridge `core/scene-core/src/bridges/jolteon_bridge.
 
 | K-REN2 (GPU, v1) | GPU wavefront path tracer: compute shader per-pixel independent paths (Möller–Trumbore brute force atas triangle soup storage, NEE matahari + shadow rays, cosine diffuse bounces + Russian roulette, emissive, langit gradien), akumulasi SPP antar-dispatch dengan seed deterministik, convert pass Reinhard; API `RigRenderer::render_wavefront_rgba` + `WavefrontTriangle::from_positions`. Terverifikasi render: dinding emissive merah + bayangan kartu occluder di lantai + deterministik per-seed. v1 terbatas: difus saja (tanpa glossy/transmission/volume), brute force tanpa BVH, tonemap Reinhard (bukan AgX) | push ini |
 
+| K-REN22 (view layers, sebagian) | `ViewLayerSpec` (holdout/indirect-only/use-for-rendering/samples_override/material_override) + `UnifiedScene.view_layers/active_view_layer` dengan validasi `[CHECK]`; `evaluate_at` mengecualikan entitas holdout/indirect-only dari parts layer aktif (semantik v1: kontribusi indirect belum dibedakan di jalur GPU) dan layer non-render menghasilkan frame kosong; samples override menang atas backend spp di cabang JolteonCpu. Belum: override material/world per-layer yang diterapkan, koleksi holdout, format DPX/WebP/AVIF & codec EXR | push ini |
+
 Verifikasi K-REN1: `cargo test -p scene-core --lib -- jolteon_bridge` → 2 passed
 (uncap 1280px, lobes mengubah render Path, border menghitamkan sudut di luar crop,
 guard `[CHECK]`); `cargo test -p render-cpu --lib` → 28 passed.

@@ -299,6 +299,11 @@ impl UnifiedScene {
                     });
                   }
                 }
+                // K-REN22: active layer samples override wins over backend spp.
+                let spp = self
+                    .active_view_layer_spec()
+                    .and_then(|l| l.samples_override)
+                    .unwrap_or(spp);
                 let out = render_parts_direct_offline_cpu_ex(
                     &direct_parts,
                     width,

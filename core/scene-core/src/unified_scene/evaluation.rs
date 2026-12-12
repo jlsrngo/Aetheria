@@ -567,10 +567,26 @@ impl UnifiedScene {
         };
 
         let mut parts = BTreeMap::new();
+        // K-REN22: active view layer primary-visibility filtering (v1
+        // semantics: excluded entities produce no part this frame).
+        let active_layer = self.active_view_layer_spec().cloned();
+        if active_layer.as_ref().is_some_and(|l| !l.use_for_rendering) {
+            return Ok(EvaluatedSceneFrame {
+                time_s,
+                poses,
+                motion_applied_bones,
+                parts,
+                camera_params,
+                light_params,
+            });
+        }
         for id in &self.build_order {
             let Some(ent) = self.entities.get(id) else {
                 continue;
             };
+            if active_layer.as_ref().is_some_and(|l| l.excludes_entity(&ent.id)) {
+                continue;
+            }
             let poly = self.effective_poly_part(&ent.id)?;
             let active_bank = working_rig
                 .as_ref()

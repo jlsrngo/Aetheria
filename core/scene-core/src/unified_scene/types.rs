@@ -205,6 +205,9 @@ pub struct UnifiedScene {
     pub camera_fcurves: BTreeMap<String, (Vec<motion::ScalarKeyframe>, motion::FcurveSpec)>,
     /// K-MOT6/K-MOT10 timeline markers (word-sync, beats, camera cuts, pose tags).
     pub timeline_markers: Vec<motion::TimelineMarker>,
+    /// K-REN22 view layers + active layer name (`None` = all entities render).
+    pub view_layers: Vec<ViewLayerSpec>,
+    pub active_view_layer: Option<String>,
     /// Optional multi-shot camera & transition timeline (`scene_core::sequencer::ShotSequencer`).
     pub sequencer: Option<crate::sequencer::ShotSequencer>,
     /// Optional post-render lookdev pass chain (`scene_core::compositor::CompositorStack`).
@@ -212,4 +215,74 @@ pub struct UnifiedScene {
     /// Persistent spatial sculpt session cache per entity `(mesh_revision, SculptSession)`
     /// for amortized multi-dab viewport sculpting without whole-mesh re-indexing.
     pub sculpt_sessions: BTreeMap<String, (u64, geometry::core::deform::SculptSession)>,
+}
+
+/// One render view layer (Blender `ViewLayer` subset, K-REN22).
+/// Entities listed in `holdout_entities` or `indirect_only_entities` are
+/// excluded from the active layer's primary-visibility parts in
+/// `evaluate_at` (v1 semantics: indirect contributions are not yet
+/// differentiated in the GPU path — see `LAPORAN-STATUS-PARITAS-RENDERING.md`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ViewLayerSpec {
+    pub name: String,
+    #[serde(default)]
+    pub holdout_entities: Vec<String>,
+    #[serde(default)]
+    pub indirect_only_entities: Vec<String>,
+    #[serde(default = "default_true_vl")]
+    pub use_for_rendering: bool,
+    /// Per-layer sample-count override for the JolteonCpu backend.
+    #[serde(default)]
+    pub samples_override: Option<u32>,
+    /// Per-layer material override label (carried for lookdev consumers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_override: Option<String>,
+}
+
+fn default_true_vl() -> bool {
+    true
+}
+
+impl Default for ViewLayerSpec {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            holdout_entities: Vec::new(),
+            indirect_only_entities: Vec::new(),
+            use_for_rendering: true,
+            samples_override: None,
+            material_override: None,
+        }
+    }
+}
+
+impl ViewLayerSpec {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("[CHECK] ViewLayerSpec.name is required".into());
+        }
+        for (label, list) in [
+            ("holdoutEntities", &self.holdout_entities),
+            ("indirectOnlyEntities", &self.indirect_only_entities),
+        ] {
+            let mut seen = std::collections::HashSet::new();
+            for e in list {
+                if e.trim().is_empty() || !seen.insert(e.clone()) {
+                    return Err(format!("[CHECK] ViewLayer '{}' {label} contains empty/duplicate '{e}'", self.name));
+                }
+            }
+        }
+        if let Some(s) = self.samples_override {
+            if s == 0 || s > 8192 {
+                return Err(format!("[CHECK] ViewLayer '{}' samples_override {s} outside 1..=8192", self.name));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn excludes_entity(&self, entity_id: &str) -> bool {
+        self.holdout_entities.iter().any(|e| e == entity_id)
+            || self.indirect_only_entities.iter().any(|e| e == entity_id)
+    }
 }
