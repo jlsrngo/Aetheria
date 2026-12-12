@@ -35,8 +35,10 @@ use render_gpu::pipeline::compositor_pass::{evaluate_image_op_gpu, GpuImageOp};
 
 use super::algos::{
     bilateral_blur, bokeh_blur, convolve_general, convolve_separable, defocus_blur,
-    directional_blur, filter_image, gaussian_kernel_1d, glare, pixelate, posterize, vector_blur,
-    BlurType, DirectionalMode, FilterKind, GlareType,
+    despeckle_median, dilate_erode_disc, directional_blur, feather_alpha, filter_image,
+    gaussian_kernel_1d, glare, inpaint_fill, kuwahara_anisotropic, kuwahara_classic, pixelate,
+    posterize, smaa_edge_smooth, vector_blur, BlurType, DilateErodeMode, DirectionalMode,
+    FilterKind, GlareType, KuwaharaMode,
 };
 use super::file_output::{write_file_outputs, FileOutputFormat, FileSlot};
 use super::nodes::{apply_node, CompNode, FloatImage};
@@ -129,6 +131,14 @@ fn default_vector_samples() -> u32 {
     8
 }
 
+fn default_smaa_threshold() -> f32 {
+    0.1
+}
+
+fn default_kuwahara_radius() -> u32 {
+    2
+}
+
 fn default_glare_threshold() -> f32 {
     1.0
 }
@@ -197,8 +207,18 @@ pub enum DagNodeKind {
         #[serde(default = "default_blur_sigma")]
         sigma: f32,
     },
-    /// Max/min filter (`image` in/out), delegated to `CompNode::DilateErode`.
-    DilateErode { iterations: usize, erode: bool },
+    /// Dilate/erode (`image` in/out): `Step` delegates to the legacy
+    /// kernel `CompNode::DilateErode`; `Distance` gathers a disc of
+    /// radius `distance`; `Feather` softens the alpha edge over
+    /// `distance` px via jump-flood signed distance (K-CMP3.4).
+    DilateErode {
+        iterations: usize,
+        erode: bool,
+        #[serde(default)]
+        mode: DilateErodeMode,
+        #[serde(default)]
+        distance: f32,
+    },
     /// Lift/gamma/gain (`image` in/out), delegated to `CompNode::ColorBalance`.
     ColorBalance {
         lift: [f32; 3],
@@ -409,6 +429,33 @@ pub enum DagNodeKind {
         #[serde(default = "default_one_f32")]
         scale: f32,
     },
+    /// Edge-aware anti-aliasing smoothing (K-CMP3.4 CPU only; SMAA
+    /// stand-in without area tables, see `algos::smaa_edge_smooth`).
+    AntiAliasing {
+        #[serde(default = "default_smaa_threshold")]
+        threshold: f32,
+    },
+    /// Denoise (K-CMP3.4 CPU only): v1 bilateral approximation;
+    /// Blender's OIDN (albedo/normal-guided) is a documented deviation.
+    Denoise {
+        #[serde(default = "default_mix_factor")]
+        sigma_color: f32,
+        #[serde(default = "default_one_f32")]
+        sigma_space: f32,
+    },
+    /// Median despeckle (K-CMP3.4 CPU only; documented approximation).
+    Despeckle,
+    /// Hole filling from the linked `mask` (red > 0.5 = hole) by BFS
+    /// layer diffusion (K-CMP3.4 CPU only).
+    Inpaint,
+    /// Kuwahara painterly filter (K-CMP3.4 CPU only): classic quadrant
+    /// variance selection, or gradient-rotated sectors (anisotropic).
+    Kuwahara {
+        #[serde(default)]
+        mode: KuwaharaMode,
+        #[serde(default = "default_kuwahara_radius")]
+        radius: u32,
+    },
 }
 
 fn decls_to_sockets(decls: &[DagSocketDecl]) -> Vec<(String, SocketType)> {
@@ -508,6 +555,14 @@ impl DagNodeKind {
                 ("image".to_string(), SocketType::Image),
                 ("vector".to_string(), SocketType::Image),
             ],
+            Self::AntiAliasing { .. }
+            | Self::Denoise { .. }
+            | Self::Despeckle
+            | Self::Kuwahara { .. } => vec![("image".to_string(), SocketType::Image)],
+            Self::Inpaint => vec![
+                ("image".to_string(), SocketType::Image),
+                ("mask".to_string(), SocketType::Image),
+            ],
             Self::Filter { .. } => vec![
                 ("image".to_string(), SocketType::Image),
                 ("factor".to_string(), SocketType::Float),
@@ -562,7 +617,12 @@ impl DagNodeKind {
             | Self::Glare { .. }
             | Self::BokehBlur
             | Self::Defocus { .. }
-            | Self::VectorBlur { .. } => vec![("image".to_string(), SocketType::Image)],
+            | Self::VectorBlur { .. }
+            | Self::AntiAliasing { .. }
+            | Self::Denoise { .. }
+            | Self::Despeckle
+            | Self::Inpaint
+            | Self::Kuwahara { .. } => vec![("image".to_string(), SocketType::Image)],
             Self::GroupInstance { template } => decls_to_sockets(&template.outputs),
             Self::RepeatZone { body, .. } => decls_to_sockets(&body.outputs),
             Self::Blur { .. }
@@ -1186,10 +1246,15 @@ impl CompositorDag {
                     };
                     vec![("image".to_string(), DagValue::Image(out))]
                 }
-                DagNodeKind::DilateErode { iterations, erode } => {
+                DagNodeKind::DilateErode {
+                    iterations,
+                    erode,
+                    mode,
+                    distance,
+                } => {
                     let img = resolve_image(&values, &node.id, "image")?;
-                    let out = match backend {
-                        DagEvalBackend::Cpu => {
+                    let out = match (*mode, backend) {
+                        (DilateErodeMode::Step, DagEvalBackend::Cpu) => {
                             let empty = BTreeMap::new();
                             apply_node(
                                 &img,
@@ -1200,7 +1265,7 @@ impl CompositorDag {
                                 &empty,
                             )?
                         }
-                        DagEvalBackend::Gpu => gpu_image(
+                        (DilateErodeMode::Step, DagEvalBackend::Gpu) => gpu_image(
                             GpuImageOp::DilateErode {
                                 iterations: *iterations as u32,
                                 erode: *erode,
@@ -1208,6 +1273,18 @@ impl CompositorDag {
                             &img,
                             None,
                         )?,
+                        (DilateErodeMode::Distance, DagEvalBackend::Cpu) => {
+                            dilate_erode_disc(&img, *erode, *distance)?
+                        }
+                        (DilateErodeMode::Feather, DagEvalBackend::Cpu) => {
+                            feather_alpha(&img, *erode, *distance)?
+                        }
+                        (other, DagEvalBackend::Gpu) => {
+                            return Err(format!(
+                                "[CHECK] Compositor DAG node '{}' dilate/erode mode {other:?} not implemented on GPU backend",
+                                node.id
+                            ))
+                        }
                     };
                     vec![("image".to_string(), DagValue::Image(out))]
                 }
@@ -1924,6 +2001,74 @@ impl CompositorDag {
                     let img = resolve_image(&values, &node.id, "image")?;
                     let vector = resolve_image(&values, &node.id, "vector")?;
                     let out = vector_blur(&img, &vector, *samples, *scale)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::AntiAliasing { threshold } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' anti-aliasing not implemented on GPU backend (K-CMP3 CPU)",
+                            node.id
+                        ));
+                    }
+                    if !threshold.is_finite() || *threshold < 0.0 {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' anti-aliasing threshold must be finite and >= 0",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = smaa_edge_smooth(&img, *threshold);
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Denoise {
+                    sigma_color,
+                    sigma_space,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' denoise not implemented on GPU backend (K-CMP3 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = bilateral_blur(&img, *sigma_color, *sigma_space)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Despeckle => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' despeckle not implemented on GPU backend (K-CMP3 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = despeckle_median(&img);
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Inpaint => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' inpaint not implemented on GPU backend (K-CMP3 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let mask = resolve_image(&values, &node.id, "mask")?;
+                    let out = inpaint_fill(&img, &mask)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Kuwahara { mode, radius } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' kuwahara not implemented on GPU backend (K-CMP3 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = match mode {
+                        KuwaharaMode::Classic => kuwahara_classic(&img, *radius),
+                        KuwaharaMode::Anisotropic => kuwahara_anisotropic(&img, *radius),
+                    };
                     vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::FileOutput { slots, exr_path } => {
@@ -3899,5 +4044,173 @@ mod tests {
         for x in 0..5 {
             assert!((out.data[x * 4] - want[x]).abs() < 1e-5, "vector x={x}: {}", out.data[x * 4]);
         }
+    }
+
+    /// K-CMP3.4 analytic oracles: jump-flood feather ramp, BFS inpaint
+    /// midpoint, median despeckle impulse removal, SMAA edge
+    /// preservation, Kuwahara quadrant selection, bilateral denoise.
+    #[test]
+    fn dag_kuwahara_inpaint_despeckle_smaa_feather_analytic() {
+        // Feather dilate on alpha step [1,1,0,0,0], width 2:
+        // signed distances [+2,+1,-1,-2,-3] -> alpha x2=0.75, x3=0.5.
+        let mut step_data = Vec::new();
+        for a in [1.0f32, 1.0, 0.0, 0.0, 0.0] {
+            step_data.extend_from_slice(&[0.5, 0.5, 0.5, a]);
+        }
+        let mut inputs = BTreeMap::new();
+        inputs.insert(
+            AovChannel::Combined,
+            FloatImage {
+                width: 5,
+                height: 1,
+                data: step_data,
+            },
+        );
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "feather".into(),
+                    kind: DagNodeKind::DilateErode {
+                        iterations: 1,
+                        erode: false,
+                        mode: DilateErodeMode::Feather,
+                        distance: 2.0,
+                    },
+                },
+            ],
+            links: vec![link("src", "image", "feather", "image")],
+        };
+        let out = dag
+            .evaluate_output("feather", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert!((out.data[2 * 4 + 3] - 0.75).abs() < 1e-6, "feather x2 alpha: {}", out.data[2 * 4 + 3]);
+        assert!((out.data[3 * 4 + 3] - 0.5).abs() < 1e-6, "feather x3 alpha: {}", out.data[3 * 4 + 3]);
+
+        // Inpaint: [1, hole, 0] fills the hole with the neighbor mean 0.5.
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(3, 1, &[1.0, 5.0, 0.0]));
+        inputs.insert(AovChannel::Specular, gray(3, 1, &[0.0, 1.0, 0.0]));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                aov_node("mask", AovChannel::Specular),
+                DagNode {
+                    id: "inp".into(),
+                    kind: DagNodeKind::Inpaint,
+                },
+            ],
+            links: vec![
+                link("src", "image", "inp", "image"),
+                link("mask", "image", "inp", "mask"),
+            ],
+        };
+        let out = dag
+            .evaluate_output("inp", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert!((out.data[4] - 0.5).abs() < 1e-6, "inpaint center: {}", out.data[4]);
+
+        // Despeckle: 3x3 median removes the center impulse.
+        let mut inputs = BTreeMap::new();
+        inputs.insert(
+            AovChannel::Combined,
+            gray(3, 3, &[0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "des".into(),
+                    kind: DagNodeKind::Despeckle,
+                },
+            ],
+            links: vec![link("src", "image", "des", "image")],
+        };
+        let out = dag
+            .evaluate_output("des", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert_eq!(out.data[(1 * 3 + 1) * 4], 0.0, "despeckle removes impulse");
+
+        // SMAA stand-in preserves a hard step edge (no cross-edge bleed).
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(4, 1, &[0.0, 0.0, 1.0, 1.0]));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "aa".into(),
+                    kind: DagNodeKind::AntiAliasing { threshold: 0.1 },
+                },
+            ],
+            links: vec![link("src", "image", "aa", "image")],
+        };
+        let out = dag
+            .evaluate_output("aa", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert!(out.data[1 * 4] < 0.2, "smaa left of edge: {}", out.data[1 * 4]);
+        assert!(out.data[2 * 4] > 0.8, "smaa right of edge: {}", out.data[2 * 4]);
+
+        // Kuwahara classic picks the low-variance NW quadrant (mean 0.25).
+        let mut inputs = BTreeMap::new();
+        inputs.insert(
+            AovChannel::Combined,
+            gray(3, 3, &[0.0, 0.0, 9.0, 0.0, 1.0, 9.0, 9.0, 9.0, 9.0]),
+        );
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "kuw".into(),
+                    kind: DagNodeKind::Kuwahara {
+                        mode: KuwaharaMode::Classic,
+                        radius: 1,
+                    },
+                },
+            ],
+            links: vec![link("src", "image", "kuw", "image")],
+        };
+        let out = dag
+            .evaluate_output("kuw", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert!((out.data[(1 * 3 + 1) * 4] - 0.25).abs() < 1e-6, "kuwahara center: {}", out.data[(1 * 3 + 1) * 4]);
+
+        // Denoise (bilateral v1) preserves the ramp center above box blur.
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(3, 1, &[0.0, 0.5, 0.9]));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "den".into(),
+                    kind: DagNodeKind::Denoise {
+                        sigma_color: 0.1,
+                        sigma_space: 1.0,
+                    },
+                },
+            ],
+            links: vec![link("src", "image", "den", "image")],
+        };
+        let out = dag
+            .evaluate_output("den", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert!(out.data[4] > 0.49, "denoise center preserved: {}", out.data[4]);
     }
 }

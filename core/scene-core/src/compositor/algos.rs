@@ -917,6 +917,478 @@ pub(crate) fn vector_blur(
     })
 }
 
+/// Dilate/Erode modes (K-CMP3.4): `Step` is the legacy iterative 3x3
+/// kernel; `Distance` gathers a disc of radius `distance`; `Feather`
+/// softens the alpha edge over `distance` px via a jump-flood signed
+/// distance field.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DilateErodeMode {
+    #[default]
+    Step,
+    Distance,
+    Feather,
+}
+
+/// Kuwahara modes (K-CMP3.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KuwaharaMode {
+    #[default]
+    Classic,
+    Anisotropic,
+}
+
+fn dist2(a: (i32, i32), b: (i32, i32)) -> i64 {
+    let dx = a.0 as i64 - b.0 as i64;
+    let dy = a.1 as i64 - b.1 as i64;
+    dx * dx + dy * dy
+}
+
+/// Jump Flooding nearest-seed Voronoi diagram over a w*h grid
+/// (seeds outside the grid are ignored; pixels unreachable from any
+/// seed keep (-1, -1)).
+fn voronoi_nearest(w: usize, h: usize, seeds: &[(i32, i32)]) -> Vec<(i32, i32)> {
+    let mut grid = vec![(-1i32, -1i32); w * h];
+    for &(sx, sy) in seeds {
+        if sx >= 0 && sy >= 0 && (sx as usize) < w && (sy as usize) < h {
+            grid[(sy as usize) * w + sx as usize] = (sx, sy);
+        }
+    }
+    let max_dim = w.max(h).max(1);
+    let mut step = 1usize;
+    while step * 2 <= max_dim {
+        step *= 2;
+    }
+    loop {
+        let mut next = grid.clone();
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                let idx = (y as usize) * w + x as usize;
+                let mut best = grid[idx];
+                let mut best_d = if best.0 < 0 { i64::MAX } else { dist2(best, (x, y)) };
+                for dy in -1i32..=1 {
+                    for dx in -1i32..=1 {
+                        let (nx, ny) = (x + dx * step as i32, y + dy * step as i32);
+                        if nx < 0 || ny < 0 || nx as usize >= w || ny as usize >= h {
+                            continue;
+                        }
+                        let cand = grid[(ny as usize) * w + nx as usize];
+                        if cand.0 < 0 {
+                            continue;
+                        }
+                        let d = dist2(cand, (x, y));
+                        if d < best_d {
+                            best_d = d;
+                            best = cand;
+                        }
+                    }
+                }
+                next[idx] = best;
+            }
+        }
+        grid = next;
+        if step == 1 {
+            break;
+        }
+        step /= 2;
+    }
+    grid
+}
+
+/// Signed distance to the alpha=0.5 edge: positive inside foreground
+/// (distance to nearest background seed), negative outside (negative
+/// distance to nearest foreground seed). Missing class is capped at
+/// the image diagonal.
+fn signed_alpha_distance(img: &FloatImage) -> Vec<f32> {
+    let (w, h) = (img.width as usize, img.height as usize);
+    let mut fg: Vec<(i32, i32)> = Vec::new();
+    let mut bg: Vec<(i32, i32)> = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let a = img.data[(y * w + x) * 4 + 3];
+            if a > 0.5 {
+                fg.push((x as i32, y as i32));
+            } else {
+                bg.push((x as i32, y as i32));
+            }
+        }
+    }
+    let cap = (w + h) as f32;
+    let near_bg = voronoi_nearest(w, h, &bg);
+    let near_fg = voronoi_nearest(w, h, &fg);
+    let mut out = vec![0.0f32; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let idx = y * w + x;
+            let alpha = img.data[idx * 4 + 3];
+            out[idx] = if alpha > 0.5 {
+                let s = near_bg[idx];
+                if s.0 < 0 {
+                    cap
+                } else {
+                    (dist2(s, (x as i32, y as i32)) as f32).sqrt()
+                }
+            } else {
+                let s = near_fg[idx];
+                if s.0 < 0 {
+                    -cap
+                } else {
+                    -(dist2(s, (x as i32, y as i32)) as f32).sqrt()
+                }
+            };
+        }
+    }
+    out
+}
+
+/// Feathered alpha edge (K-CMP3.4): alpha becomes a smooth ramp of
+/// half-width `width_px` centered on the edge shifted outward
+/// (dilate) or inward (erode) by `width_px`. RGB preserved.
+pub(crate) fn feather_alpha(
+    img: &FloatImage,
+    erode: bool,
+    width_px: f32,
+) -> Result<FloatImage, String> {
+    if !width_px.is_finite() || width_px <= 0.0 {
+        return Err(format!(
+            "[CHECK] feather width must be finite and > 0 (got {width_px})"
+        ));
+    }
+    let signed = signed_alpha_distance(img);
+    let shift = if erode { -width_px } else { width_px };
+    let mut data = img.data.clone();
+    for (i, s) in signed.iter().enumerate() {
+        data[i * 4 + 3] = (0.5 + (s + shift) / (2.0 * width_px)).clamp(0.0, 1.0);
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data,
+    })
+}
+
+/// Disc-structuring-element dilate/erode (K-CMP3.4 Distance mode):
+/// max (dilate) or min (erode) over the disc of `distance` px radius.
+pub(crate) fn dilate_erode_disc(
+    img: &FloatImage,
+    erode: bool,
+    distance: f32,
+) -> Result<FloatImage, String> {
+    if !distance.is_finite() || distance < 0.0 {
+        return Err(format!(
+            "[CHECK] dilate/erode distance must be finite and >= 0 (got {distance})"
+        ));
+    }
+    let r = distance.round() as i32;
+    if r == 0 {
+        return Ok(img.clone());
+    }
+    let (w, h) = (img.width as i32, img.height as i32);
+    let mut out = vec![0.0f32; img.data.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let mut best = [f32::NEG_INFINITY; 4];
+            if erode {
+                best = [f32::INFINITY; 4];
+            }
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    if dx * dx + dy * dy > r * r {
+                        continue;
+                    }
+                    for ch in 0..4 {
+                        let v = px(img, x + dx, y + dy, ch);
+                        if erode {
+                            best[ch] = best[ch].min(v);
+                        } else {
+                            best[ch] = best[ch].max(v);
+                        }
+                    }
+                }
+            }
+            let i = ((y * w + x) * 4) as usize;
+            out[i..i + 4].copy_from_slice(&best);
+        }
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// Hole filling by BFS layer diffusion from known pixels (K-CMP3.4
+/// Inpaint): hole = mask red channel > 0.5; each layer averages the
+/// already-filled 4-neighbors. Whole-image holes are `[CHECK]` errors.
+pub(crate) fn inpaint_fill(img: &FloatImage, mask: &FloatImage) -> Result<FloatImage, String> {
+    if mask.width != img.width || mask.height != img.height {
+        return Err(format!(
+            "[CHECK] inpaint mask dimensions {}x{} differ from image {}x{}",
+            mask.width, mask.height, img.width, img.height
+        ));
+    }
+    let (w, h) = (img.width as usize, img.height as usize);
+    let mut filled: Vec<bool> = (0..w * h).map(|i| mask.data[i * 4] <= 0.5).collect();
+    if !filled.iter().any(|f| *f) {
+        return Err("[CHECK] inpaint mask covers the whole image (no known pixels)".into());
+    }
+    let mut out = img.data.clone();
+    loop {
+        let mut pending: Vec<(usize, [f32; 4])> = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x;
+                if filled[idx] {
+                    continue;
+                }
+                let mut acc = [0.0f32; 4];
+                let mut count = 0.0f32;
+                for (dx, dy) in [(1i32, 0i32), (-1, 0), (0, 1), (0, -1)] {
+                    let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                    if nx < 0 || ny < 0 || nx as usize >= w || ny as usize >= h {
+                        continue;
+                    }
+                    let ni = (ny as usize) * w + nx as usize;
+                    if filled[ni] {
+                        for ch in 0..4 {
+                            acc[ch] += out[ni * 4 + ch];
+                        }
+                        count += 1.0;
+                    }
+                }
+                if count > 0.0 {
+                    pending.push((idx, [acc[0] / count, acc[1] / count, acc[2] / count, acc[3] / count]));
+                }
+            }
+        }
+        if pending.is_empty() {
+            break;
+        }
+        for (idx, v) in pending {
+            out[idx * 4..idx * 4 + 4].copy_from_slice(&v);
+            filled[idx] = true;
+        }
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// 3x3 per-channel median despeckle (K-CMP3.4; alpha = center alpha).
+/// Documented approximation of Blender's selective despeckle blur.
+pub(crate) fn despeckle_median(img: &FloatImage) -> FloatImage {
+    let (w, h) = (img.width as i32, img.height as i32);
+    let mut out = vec![0.0f32; img.data.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            for ch in 0..3 {
+                let mut vals = [0.0f32; 9];
+                let mut n = 0;
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        vals[n] = px(img, x + dx, y + dy, ch);
+                        n += 1;
+                    }
+                }
+                vals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                out[i + ch] = vals[4];
+            }
+            out[i + 3] = px(img, x, y, 3);
+        }
+    }
+    FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    }
+}
+
+/// Edge-aware smoothing stand-in for SMAA (K-CMP3.4): pixels whose
+/// luma gradient exceeds `threshold` are averaged with their two
+/// neighbors along the edge tangent; flat pixels pass through.
+/// Documented deviation: no SMAA area lookup tables / subpixel search.
+pub(crate) fn smaa_edge_smooth(img: &FloatImage, threshold: f32) -> FloatImage {
+    let luma = |x: i32, y: i32| -> f32 {
+        0.2126 * px(img, x, y, 0) + 0.7152 * px(img, x, y, 1) + 0.0722 * px(img, x, y, 2)
+    };
+    let (w, h) = (img.width as i32, img.height as i32);
+    let mut out = img.data.clone();
+    for y in 0..h {
+        for x in 0..w {
+            let gx = (luma(x + 1, y) - luma(x - 1, y)).abs();
+            let gy = (luma(x, y + 1) - luma(x, y - 1)).abs();
+            if gx.max(gy) <= threshold {
+                continue;
+            }
+            let i = ((y * w + x) * 4) as usize;
+            // Tangent direction: perpendicular to the dominant gradient.
+            let (ax, ay) = if gx >= gy {
+                (x, y - 1)
+            } else {
+                (x - 1, y)
+            };
+            let (bx, by) = if gx >= gy { (x, y + 1) } else { (x + 1, y) };
+            for ch in 0..4 {
+                out[i + ch] = (px(img, ax, ay, ch) + px(img, bx, by, ch)) * 0.5;
+            }
+        }
+    }
+    FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    }
+}
+
+fn quadrant_stats(img: &FloatImage, center: (i32, i32), offsets: &[(i32, i32)]) -> ([f32; 3], f32) {
+    let mut mean = [0.0f32; 3];
+    let mut count = 0.0f32;
+    let mut vals: Vec<[f32; 3]> = Vec::with_capacity(offsets.len());
+    for &(dx, dy) in offsets {
+        let v = [
+            px(img, center.0 + dx, center.1 + dy, 0),
+            px(img, center.0 + dx, center.1 + dy, 1),
+            px(img, center.0 + dx, center.1 + dy, 2),
+        ];
+        for ch in 0..3 {
+            mean[ch] += v[ch];
+        }
+        vals.push(v);
+        count += 1.0;
+    }
+    for ch in 0..3 {
+        mean[ch] /= count;
+    }
+    let mut var = 0.0f32;
+    for v in &vals {
+        for ch in 0..3 {
+            var += (v[ch] - mean[ch]).powi(2);
+        }
+    }
+    (mean, var / count)
+}
+
+/// Classic Kuwahara filter (K-CMP3.4): per pixel, the mean of the
+/// lowest-variance quadrant (radius `radius`, quadrants include the
+/// center) replaces RGB; alpha = center alpha.
+pub(crate) fn kuwahara_classic(img: &FloatImage, radius: u32) -> FloatImage {
+    let r = radius as i32;
+    let mut nw: Vec<(i32, i32)> = Vec::new();
+    let mut ne: Vec<(i32, i32)> = Vec::new();
+    let mut sw: Vec<(i32, i32)> = Vec::new();
+    let mut se: Vec<(i32, i32)> = Vec::new();
+    for dy in -r..=0 {
+        for dx in -r..=0 {
+            nw.push((dx, dy));
+        }
+    }
+    for dy in -r..=0 {
+        for dx in 0..=r {
+            ne.push((dx, dy));
+        }
+    }
+    for dy in 0..=r {
+        for dx in -r..=0 {
+            sw.push((dx, dy));
+        }
+    }
+    for dy in 0..=r {
+        for dx in 0..=r {
+            se.push((dx, dy));
+        }
+    }
+    let quadrants = [nw, ne, sw, se];
+    let (w, h) = (img.width as i32, img.height as i32);
+    let mut out = vec![0.0f32; img.data.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let mut best_mean = [0.0f32; 3];
+            let mut best_var = f32::INFINITY;
+            for offsets in &quadrants {
+                let (mean, var) = quadrant_stats(img, (x, y), offsets);
+                if var < best_var {
+                    best_var = var;
+                    best_mean = mean;
+                }
+            }
+            let i = ((y * w + x) * 4) as usize;
+            out[i] = best_mean[0];
+            out[i + 1] = best_mean[1];
+            out[i + 2] = best_mean[2];
+            out[i + 3] = px(img, x, y, 3);
+        }
+    }
+    FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    }
+}
+
+/// Simplified anisotropic Kuwahara (K-CMP3.4): 8 disc sectors rotated
+/// by the local luma-gradient angle; lowest-variance sector mean wins.
+/// Deviation: Blender uses elliptic structuring tensors; sectors here
+/// are circular wedges rotated by the gradient direction.
+pub(crate) fn kuwahara_anisotropic(img: &FloatImage, radius: u32) -> FloatImage {
+    let r = radius as i32;
+    let luma = |x: i32, y: i32| -> f32 {
+        0.2126 * px(img, x, y, 0) + 0.7152 * px(img, x, y, 1) + 0.0722 * px(img, x, y, 2)
+    };
+    let (w, h) = (img.width as i32, img.height as i32);
+    let mut out = vec![0.0f32; img.data.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let gx = luma(x + 1, y) - luma(x - 1, y);
+            let gy = luma(x, y + 1) - luma(x, y - 1);
+            let base_angle = gy.atan2(gx);
+            let mut best_mean = [0.0f32; 3];
+            let mut best_var = f32::INFINITY;
+            for sector in 0..8 {
+                let center_angle = base_angle + (sector as f32) * std::f32::consts::FRAC_PI_4;
+                let mut offsets: Vec<(i32, i32)> = Vec::new();
+                for dy in -r..=r {
+                    for dx in -r..=r {
+                        if dx * dx + dy * dy > r * r {
+                            continue;
+                        }
+                        if dx == 0 && dy == 0 {
+                            offsets.push((dx, dy));
+                            continue;
+                        }
+                        let mut da = ((dy as f32).atan2(dx as f32) - center_angle)
+                            .rem_euclid(std::f32::consts::TAU);
+                        if da > std::f32::consts::PI {
+                            da -= std::f32::consts::TAU;
+                        }
+                        if da.abs() <= std::f32::consts::FRAC_PI_4 {
+                            offsets.push((dx, dy));
+                        }
+                    }
+                }
+                let (mean, var) = quadrant_stats(img, (x, y), &offsets);
+                if var < best_var {
+                    best_var = var;
+                    best_mean = mean;
+                }
+            }
+            let i = ((y * w + x) * 4) as usize;
+            out[i] = best_mean[0];
+            out[i + 1] = best_mean[1];
+            out[i + 2] = best_mean[2];
+            out[i + 3] = px(img, x, y, 3);
+        }
+    }
+    FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
