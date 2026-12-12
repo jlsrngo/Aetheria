@@ -55,6 +55,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP10.1 jenis/blend | `StripKind` diperluas ke 26 tipe Blender (legacy `Transition` dipertahankan) + field strip baru (color/alpha/text/font_size/camera_index/wipe/effect_radius, semua serde-default) + `StripBlend` 26 mode (5 lama pertama). Round-trip + validasi teruji | push ini |
 | K-CMP10.2 blend eval | `evaluate_frame` kini mengevaluasi seluruh 26 blend mode (premul eksak untuk AlphaOver/Cross/Add/Subtract/Multiply/Replace/AlphaUnder; GammaCross di ruang gamma; sisanya straight-space via `algos::blend_pixel` + LinearBurn/LinearLight/VividLight/PinLight/Exclusion inline, alpha source-over seragam terdokumentasi) | push ini |
 | K-CMP10.3 evaluasi per-kind + SRT | `evaluate_frame` kini menangani per-jenis: `Color`/`ColorMix` solid, `AdjustmentLayer` (modifier atas akumulasi), `GaussianBlur`/`Glow` atas tumpukan, `Mask` (pengali premultiplied), `Wipe` (masker sudut/blur per-piksel), `MultiCamSelector` (kunci sumber `"{id}#{n}"`), jenis transisi memaksa blend modenya, `Text` transparan (rendering ditunda — keputusan font) dan `StripStack::export_srt` (cue terurut, timestamp fps, fps tak-valid→24). **K-CMP10 dinyatakan selesai** dengan deviasi ini | push ini |
+| K-CMP11.1 modifier video | Tujuh varian modifier video baru (`BrightnessContrast`, `ColorBalance` LGG Blender, `Curves` per-kanal/master, `HueCorrect`, `Mask` datablock, `ToneMap`, `WhiteBalance` via gain OCIO render-cpu) diterapkan lewat helper tunggal `apply_strip_modifier` di jalur strip biasa maupun AdjustmentLayer; varian audio lolos-terus di jalur citra (DSP di 11.2) | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -204,6 +205,10 @@ gaussian-blur pusat 1/3, wipe tepi langkah, mask memotong kanan,
 multicam #1 putih, adjustment 0.75, SRT dua cue persis sama) dan
 `--lib compositor` → 51 passed.
 
+Verifikasi K-CMP11.1: `cargo test -p scene-core --lib sequencer` → 9 passed
+(oracle baru `video_strip_modifiers_evaluate`: BC 0.75, LGG 0.1, curves R
+0.75/G utuh, WB netral identitas, tonemap 0.15254, mask alpha 0.5).
+
 Deviasi tercatat: evaluasi CPU menyalin `FloatImage` pada setiap edge
 (buffer berbagi ala Blender ditunda; lihat doc-comment di `dag.rs`);
 `nodes.rs` lama (6 fitur terakumulasi) tidak direfaktor dalam commit ini
@@ -216,7 +221,7 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP11–K-CMP20** — antrean Fase B/C/D sesuai tabel kernel di dokumen
+1. **K-CMP11 (sisa 11.2)** — audio DSP (EQ/Compressor/Echo/Pitch); lalu K-CMP12–K-CMP20 sesuai tabel kernel di dokumen
    spesifikasi (19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,

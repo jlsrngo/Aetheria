@@ -101,14 +101,164 @@ pub enum StripBlend {
     Value,
 }
 
-/// Non-destructive strip modifier (K-CMP9: Compositor modifier only;
-/// the full 13-modifier stack is K-CMP11).
+/// Curves modifier channel selector (K-CMP11.1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CurveChannel {
+    #[default]
+    Master,
+    Red,
+    Green,
+    Blue,
+}
+
+/// One peaking-EQ band for `SoundEqualizer` (K-CMP11.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EqBand {
+    pub frequency_hz: f32,
+    pub gain_db: f32,
+    #[serde(default = "default_seq_one")]
+    pub q: f32,
+}
+
+fn default_seq_one() -> f32 {
+    1.0
+}
+
+fn default_seq_ones3() -> [f32; 3] {
+    [1.0, 1.0, 1.0]
+}
+
+fn default_seq_kelvin() -> f32 {
+    6500.0
+}
+
+fn default_comp_threshold() -> f32 {
+    -18.0
+}
+
+fn default_comp_ratio() -> f32 {
+    4.0
+}
+
+fn default_comp_attack() -> f32 {
+    10.0
+}
+
+fn default_comp_release() -> f32 {
+    100.0
+}
+
+/// Non-destructive strip modifier (K-CMP11: 8 video + 4 audio DSP).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StripModifier {
     /// Runs the embedded compositor DAG over the strip's image with
     /// the strip's `StripInfo` evaluation context.
     Compositor { dag: crate::compositor::CompositorDag },
+    /// Brightness/contrast (K-CMP11.1; legacy kernel formula).
+    BrightnessContrast {
+        #[serde(default)]
+        brightness: f32,
+        #[serde(default = "default_seq_one")]
+        contrast: f32,
+    },
+    /// Blender Lift/Gamma/Gain color balance (K-CMP11.1).
+    ColorBalance {
+        #[serde(default)]
+        lift: [f32; 3],
+        #[serde(default = "default_seq_ones3")]
+        gamma: [f32; 3],
+        #[serde(default = "default_seq_ones3")]
+        gain: [f32; 3],
+    },
+    /// Single-curve RGB curves on one channel or the master (K-CMP11.1).
+    Curves {
+        #[serde(default)]
+        points: Vec<[f32; 2]>,
+        #[serde(default)]
+        channel: CurveChannel,
+    },
+    /// HueCorrect curves (K-CMP11.1; empty curves = identity).
+    HueCorrect {
+        #[serde(default)]
+        hue_curve: Vec<[f32; 2]>,
+        #[serde(default)]
+        saturation_curve: Vec<[f32; 2]>,
+        #[serde(default)]
+        value_curve: Vec<[f32; 2]>,
+        #[serde(default = "default_seq_one")]
+        factor: f32,
+    },
+    /// Mask multiply from a roto datablock raster (K-CMP11.1).
+    Mask {
+        datablock: crate::compositor::MaskDatablock,
+        #[serde(default)]
+        invert: bool,
+    },
+    /// Tone mapping (K-CMP11.1; same types/defaults as the DAG node).
+    ToneMap {
+        #[serde(default)]
+        tone_type: crate::compositor::ToneMapType,
+        #[serde(default = "default_seq_tone_key")]
+        key: f32,
+        #[serde(default = "default_seq_one")]
+        balance: f32,
+        #[serde(default = "default_seq_one")]
+        gamma: f32,
+        #[serde(default)]
+        intensity: f32,
+        #[serde(default)]
+        contrast: f32,
+        #[serde(default)]
+        light_adaptation: f32,
+        #[serde(default)]
+        chromatic_adaptation: f32,
+    },
+    /// White-balance gains from kelvin/tint (K-CMP11.1; render-cpu OCIO).
+    WhiteBalance {
+        #[serde(default = "default_seq_kelvin")]
+        temperature: f32,
+        #[serde(default)]
+        tint: f32,
+    },
+    /// Multi-band peaking EQ on audio samples (K-CMP11.2, `sound.rs`).
+    SoundEqualizer { bands: Vec<EqBand> },
+    /// Dynamics compressor on audio samples (K-CMP11.2).
+    SoundCompressor {
+        #[serde(default = "default_comp_threshold")]
+        threshold_db: f32,
+        #[serde(default = "default_comp_ratio")]
+        ratio: f32,
+        #[serde(default = "default_comp_attack")]
+        attack_ms: f32,
+        #[serde(default = "default_comp_release")]
+        release_ms: f32,
+        #[serde(default)]
+        makeup_db: f32,
+    },
+    /// Feedback echo on audio samples (K-CMP11.2).
+    SoundEcho {
+        #[serde(default)]
+        delay_ms: f32,
+        #[serde(default)]
+        feedback: f32,
+        #[serde(default = "default_seq_one")]
+        mix: f32,
+    },
+    /// Playback-rate pitch shift on audio samples (K-CMP11.2;
+    /// resampling semantics, duration changes — documented).
+    SoundPitch {
+        #[serde(default)]
+        semitones: f32,
+        #[serde(default)]
+        cents: f32,
+    },
+}
+
+fn default_seq_tone_key() -> f32 {
+    0.18
 }
 
 /// One editorial strip. Meta strips nest children evaluated in meta-local time.
@@ -407,11 +557,8 @@ impl StripStack {
                     };
                     let mut cur = straight_from_premul(bg);
                     for modifier in &r.strip_modifiers {
-                        match modifier {
-                            StripModifier::Compositor { dag } => {
-                                cur = dag.evaluate_final_image(&dag_ctx(cur), backend)?;
-                            }
-                        }
+                        let ctx = dag_ctx(cur.clone());
+                        cur = apply_strip_modifier(cur, modifier, &ctx, backend)?;
                     }
                     acc = Some(to_premul(&cur, r.opacity));
                     continue;
@@ -525,11 +672,8 @@ impl StripStack {
                         Some(src) => {
                             let mut cur = src.clone();
                             for modifier in &r.strip_modifiers {
-                                match modifier {
-                                    StripModifier::Compositor { dag } => {
-                                        cur = dag.evaluate_final_image(&dag_ctx(cur), backend)?;
-                                    }
-                                }
+                                let ctx = dag_ctx(cur.clone());
+                                cur = apply_strip_modifier(cur, modifier, &ctx, backend)?;
                             }
                             cur
                         }
@@ -616,6 +760,131 @@ impl StripStack {
             ));
         }
         out
+    }
+}
+
+/// Applies one strip modifier to a straight-alpha strip image
+/// (K-CMP11.1). `ctx` must carry the strip image as its `Combined`
+/// pass (callers build it via their dag_ctx closure); audio DSP
+/// variants pass the image through unchanged (see `sound.rs`).
+fn apply_strip_modifier(
+    cur: crate::compositor::FloatImage,
+    modifier: &StripModifier,
+    ctx: &crate::compositor::DagEvalContext,
+    backend: crate::compositor::DagEvalBackend,
+) -> Result<crate::compositor::FloatImage, String> {
+    use crate::compositor::algos::{
+        blender_lift_gamma_gain, eval_curve, hue_correct_image, tone_map_photoreceptor,
+        tone_map_simple, ToneMapType,
+    };
+    match modifier {
+        StripModifier::Compositor { dag } => dag.evaluate_final_image(ctx, backend),
+        StripModifier::BrightnessContrast {
+            brightness,
+            contrast,
+        } => {
+            let empty = std::collections::BTreeMap::new();
+            crate::compositor::nodes::apply_node(
+                &cur,
+                &crate::compositor::nodes::CompNode::BrightContrast {
+                    brightness: *brightness,
+                    contrast: *contrast,
+                },
+                &empty,
+            )
+        }
+        StripModifier::ColorBalance { lift, gamma, gain } => {
+            Ok(blender_lift_gamma_gain(&cur, *lift, *gamma, *gain, 1.0))
+        }
+        StripModifier::Curves { points, channel } => {
+            let mut out = cur.data.clone();
+            if !points.is_empty() {
+                let channels: &[usize] = match channel {
+                    CurveChannel::Master => &[0, 1, 2],
+                    CurveChannel::Red => &[0],
+                    CurveChannel::Green => &[1],
+                    CurveChannel::Blue => &[2],
+                };
+                for px in out.chunks_exact_mut(4) {
+                    for &ch in channels {
+                        px[ch] = eval_curve(points, px[ch])?;
+                    }
+                }
+            }
+            Ok(crate::compositor::FloatImage {
+                width: cur.width,
+                height: cur.height,
+                data: out,
+            })
+        }
+        StripModifier::HueCorrect {
+            hue_curve,
+            saturation_curve,
+            value_curve,
+            factor,
+        } => hue_correct_image(&cur, hue_curve, saturation_curve, value_curve, *factor),
+        StripModifier::Mask { datablock, invert } => {
+            let mask = crate::compositor::mask::rasterize_mask(
+                datablock,
+                ctx.frame as f64,
+                cur.width,
+                cur.height,
+            )?;
+            let mut out = cur.data.clone();
+            for i in (0..out.len()).step_by(4) {
+                let m = mask.data[i];
+                let m = if *invert { 1.0 - m } else { m };
+                out[i + 3] *= m;
+            }
+            Ok(crate::compositor::FloatImage {
+                width: cur.width,
+                height: cur.height,
+                data: out,
+            })
+        }
+        StripModifier::ToneMap {
+            tone_type,
+            key,
+            balance,
+            gamma,
+            intensity,
+            contrast,
+            light_adaptation,
+            chromatic_adaptation,
+        } => match tone_type {
+            ToneMapType::RhSimple => tone_map_simple(&cur, *key, *balance, *gamma),
+            ToneMapType::Photoreceptor => tone_map_photoreceptor(
+                &cur,
+                *intensity,
+                *contrast,
+                *light_adaptation,
+                *chromatic_adaptation,
+            ),
+        },
+        StripModifier::WhiteBalance { temperature, tint } => {
+            if !temperature.is_finite() || !tint.is_finite() {
+                return Err("[CHECK] white balance temperature/tint must be finite".into());
+            }
+            let gains = render_cpu::cpu::post::ocio::white_balance_gains(
+                *temperature as f64,
+                *tint as f64,
+            );
+            let mut out = cur.data.clone();
+            for px in out.chunks_exact_mut(4) {
+                for ch in 0..3 {
+                    px[ch] = (px[ch] as f64 * gains[ch]) as f32;
+                }
+            }
+            Ok(crate::compositor::FloatImage {
+                width: cur.width,
+                height: cur.height,
+                data: out,
+            })
+        }
+        StripModifier::SoundEqualizer { .. }
+        | StripModifier::SoundCompressor { .. }
+        | StripModifier::SoundEcho { .. }
+        | StripModifier::SoundPitch { .. } => Ok(cur),
     }
 }
 
@@ -1326,5 +1595,111 @@ mod tests {
             srt,
             "1\n00:00:00,000 --> 00:00:02,000\nHello\n\n2\n00:00:02,000 --> 00:00:03,000\nWorld\nline2\n\n"
         );
+    }
+
+    /// K-CMP11.1: video strip modifiers apply through evaluate_frame.
+    #[test]
+    fn video_strip_modifiers_evaluate() {
+        use crate::compositor::{DagEvalBackend, FloatImage};
+        use std::collections::BTreeMap;
+        let solid = |px: [f32; 4]| FloatImage {
+            width: 1,
+            height: 1,
+            data: px.to_vec(),
+        };
+        let run = |modifier: StripModifier, src: [f32; 4]| -> [f32; 4] {
+            let mut stack = StripStack::new();
+            let mut strip = Strip::new("s", "S", StripKind::Image, 1, 0, 10);
+            strip.strip_modifiers = vec![modifier];
+            stack.add_strip(strip).unwrap();
+            let mut sources = BTreeMap::new();
+            sources.insert("s".to_string(), solid(src));
+            let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
+            [out.data[0], out.data[1], out.data[2], out.data[3]]
+        };
+        // BrightnessContrast legacy formula: (0.5-0.5)*1+0.5+0.25 = 0.75.
+        let out = run(
+            StripModifier::BrightnessContrast {
+                brightness: 0.25,
+                contrast: 1.0,
+            },
+            [0.5, 0.5, 0.5, 1.0],
+        );
+        assert!((out[0] - 0.75).abs() < 1e-6, "bc modifier: {out:?}");
+        // ColorBalance Blender LGG lift 0.2: 0.5 -> 0.1.
+        let out = run(
+            StripModifier::ColorBalance {
+                lift: [0.2; 3],
+                gamma: [1.0; 3],
+                gain: [1.0; 3],
+            },
+            [0.5, 0.5, 0.5, 1.0],
+        );
+        assert!((out[0] - 0.1).abs() < 1e-6, "cb modifier: {out:?}");
+        // Curves on Red only: 0.5 -> 0.75 (knot), G/B untouched.
+        let out = run(
+            StripModifier::Curves {
+                points: vec![[0.0, 0.0], [0.5, 0.75], [1.0, 1.0]],
+                channel: CurveChannel::Red,
+            },
+            [0.5, 0.5, 0.5, 1.0],
+        );
+        assert!((out[0] - 0.75).abs() < 1e-6 && (out[1] - 0.5).abs() < 1e-6, "curves: {out:?}");
+        // WhiteBalance at neutral 6500 K / tint 0 is identity.
+        let out = run(
+            StripModifier::WhiteBalance {
+                temperature: 6500.0,
+                tint: 0.0,
+            },
+            [0.25, 0.5, 0.75, 1.0],
+        );
+        assert!((out[0] - 0.25).abs() < 1e-5 && (out[2] - 0.75).abs() < 1e-5, "wb identity: {out:?}");
+        // ToneMap RhSimple modifier on 0.18 uniform.
+        let out = run(
+            StripModifier::ToneMap {
+                tone_type: crate::compositor::ToneMapType::RhSimple,
+                key: 0.18,
+                balance: 1.0,
+                gamma: 1.0,
+                intensity: 0.0,
+                contrast: 0.0,
+                light_adaptation: 0.0,
+                chromatic_adaptation: 0.0,
+            },
+            [0.18, 0.18, 0.18, 1.0],
+        );
+        assert!((out[0] - 0.18 / 1.18).abs() < 1e-5, "tonemap modifier: {out:?}");
+        // Mask modifier with alpha 0.5 layer halves the strip alpha.
+        use crate::compositor::mask::{MaskDatablock, MaskLayer, MaskPoint, MaskSpline};
+        let pt = |x: f32, y: f32| MaskPoint {
+            x,
+            y,
+            handle_left: [x, y],
+            handle_right: [x, y],
+            feather: 0.0,
+        };
+        let block = MaskDatablock {
+            layers: vec![MaskLayer {
+                name: "m".into(),
+                splines: vec![MaskSpline {
+                    points: vec![pt(0.0, 0.0), pt(1.0, 0.0), pt(1.0, 1.0), pt(0.0, 1.0)],
+                    cyclic: true,
+                    use_fill: true,
+                }],
+                blend: crate::compositor::mask::MaskBlendMode::Replace,
+                invert: false,
+                alpha: 0.5,
+                shape_keys: vec![],
+            }],
+        };
+        let out = run(
+            StripModifier::Mask {
+                datablock: block,
+                invert: false,
+            },
+            [0.8, 0.8, 0.8, 1.0],
+        );
+        // Straight-out alpha is the masked 0.5 (premul round-trip).
+        assert!((out[3] - 0.5).abs() < 1e-5, "mask modifier alpha: {out:?}");
     }
 }
