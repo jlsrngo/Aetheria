@@ -437,3 +437,28 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     (1 ignored = tes fixture asli di atas); tidak ada warning baru dari
     file batch ini. `npm run test:fast` tidak dijalankan (tree tidak
     beku: sesi paralel geometry/motion aktif selama sesi ini).
+
+---
+
+## B4-lanjutan — Wiring delta `lookdev.rs` terverifikasi & ter-commit
+
+- **Isi perubahan (dari sesi audit sebelumnya, ditemukan dirty di working
+  tree):** `UnifiedScene::apply_viewport_brush_ex` jalur non-dyntopo kini
+  memakai `SculptSession::apply_dab_delta`: dab lokal mengembalikan delta
+  `(index, posisi)` dan memperbarui store Forma di tempat via
+  `update_poly_verts` (tanpa clone PolyMesh penuh per dab), lalu
+  mereplikasi bookkeeping `update_part_geometry` persis (hash deterministik,
+  bbox, `mesh_revision`, depsgraph geometry/UV dirty, invalidasi material +
+  frame) dan menyinkronkan revisi cache sesi sculpt. Mode wholesale
+  (mask/dyntopo) tetap memakai clone + `update_part_geometry` lama.
+  Pemeriksaan sesi ini: setiap langkah jalur delta dicocokkan satu per satu
+  dengan `update_part_geometry` di HEAD — tidak ada langkah yang terlewat.
+- **Verifikasi (blokir lama sudah hilang — crate `motion` kompilasi lagi):**
+  `cargo check -p scene-core` → bersih (hanya warning lama);
+  `cargo test -p scene-core --lib` → **37 passed**.
+- **Di luar scope (pre-existing di HEAD, tidak diperbaiki di batch ini):**
+  `cargo check -p scene-core --tests` gagal di target integrasi lama
+  `tests/geometry_parity_e2e.rs` (`motion::HairStrand` kehilangan field
+  `rest` sejak commit K-SIM3 `a9acf49` sesi paralel; file tes itu tidak
+  tersentuh batch ini). `npm run test:fast` tetap belum dijalankan (tree
+  tidak beku karena sesi paralel aktif).

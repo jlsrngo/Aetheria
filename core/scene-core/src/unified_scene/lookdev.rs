@@ -450,12 +450,48 @@ impl UnifiedScene {
                 self.sculpt_sessions
                     .insert(entity_id.to_string(), (current_rev, session));
             }
-            let (_, session) = self
-                .sculpt_sessions
-                .get_mut(entity_id)
-                .ok_or_else(|| "[CHECK] missing sculpt session entry".to_string())?;
-            let _moved = session.apply_dab(sm, center_zup, rad, disp, dir_zup, params, op_id)?;
-            session.mesh().clone()
+            // Audit B4: localized dabs return a vertex delta and update the
+            // Forma store in place (no full PolyMesh clone per dab);
+            // wholesale modes keep the full-clone path below.
+            let mut wholesale: Option<geometry::core::PolyMesh> = None;
+            let mut delta: Option<Vec<(usize, geometry::core::math::Vec3)>> = None;
+            {
+                let (_, session) = self
+                    .sculpt_sessions
+                    .get_mut(entity_id)
+                    .ok_or_else(|| "[CHECK] missing sculpt session entry".to_string())?;
+                let (_moved, d) =
+                    session.apply_dab_delta(sm, center_zup, rad, disp, dir_zup, params, op_id)?;
+                match d {
+                    Some(deltas) => delta = Some(deltas),
+                    None => wholesale = Some(session.mesh().clone()),
+                }
+            }
+            if let Some(deltas) = delta {
+                self.session.update_poly_verts(&forma_part, &deltas)?;
+                let arc = self.session.get_poly_part(&forma_part)?;
+                let new_hash = mesh_deterministic_hash(&arc);
+                let new_bounds = poly_bbox(&arc);
+                let has_uvs = poly_has_uvs(&arc);
+                if let Some(ent) = self.entities.get_mut(entity_id) {
+                    ent.mesh_revision = ent.mesh_revision.saturating_add(1);
+                    ent.bounds = new_bounds;
+                }
+                let _changed = self.depsgraph.mark_part_geometry_dirty(entity_id, new_hash);
+                if has_uvs {
+                    self.depsgraph.mark_part_uv_clean(entity_id, new_hash, false);
+                }
+                self.datablocks.invalidate_entity_materials(entity_id);
+                self.datablocks.invalidate_frames();
+                if let (Some(new_rev), Some((cached_rev, _))) = (
+                    self.entities.get(entity_id).map(|e| e.mesh_revision),
+                    self.sculpt_sessions.get_mut(entity_id),
+                ) {
+                    *cached_rev = new_rev;
+                }
+                return Ok(());
+            }
+            wholesale.expect("delta-or-wholesale sculpt result")
         };
         let _ = self.update_part_geometry(entity_id, sculpted)?;
         if opts.dyntopo_max_edge.is_none() {
