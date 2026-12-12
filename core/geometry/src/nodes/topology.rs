@@ -220,6 +220,54 @@ impl MeshTopology {
         set.len() as i64
     }
 
+    /// Face group ids splitting faces at boundary edges (Blender
+    /// *Edges to Face Groups*): faces are unioned across every edge
+    /// whose boundary-field value is false; ids are reduced in order
+    /// of first occurrence. `boundary_field=None` means every edge is
+    /// a boundary (each face its own group).
+    pub(super) fn face_group_ids(
+        &self,
+        boundary_field: Option<&FieldExpr>,
+        parent: &FieldContext,
+    ) -> Vec<i64> {
+        fn find(parent: &mut [usize], mut x: usize) -> usize {
+            while parent[x] != x {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            x
+        }
+        let nf = self.face_corner_start.len().saturating_sub(1);
+        let mut uf_parent: Vec<usize> = (0..nf).collect();
+        for ei in 0..self.edges.len() {
+            let boundary = match boundary_field {
+                Some(f) => f.eval(&self.edge_context(ei, parent)) > 0.5,
+                None => true,
+            };
+            if boundary {
+                continue;
+            }
+            let faces: Vec<usize> = self.edge_corners[ei]
+                .iter()
+                .map(|&c| self.corner_face[c])
+                .collect();
+            for pair in faces.windows(2) {
+                let (ra, rb) = (find(&mut uf_parent, pair[0]), find(&mut uf_parent, pair[1]));
+                if ra != rb {
+                    uf_parent[rb] = ra;
+                }
+            }
+        }
+        let mut reduced: BTreeMap<usize, i64> = BTreeMap::new();
+        let mut out = vec![0i64; nf];
+        for fi in 0..nf {
+            let root = find(&mut uf_parent, fi);
+            let next_id = reduced.len() as i64;
+            out[fi] = *reduced.entry(root).or_insert(next_id);
+        }
+        out
+    }
+
     pub(super) fn corner_context(&self, corner: usize, parent: &FieldContext) -> FieldContext {
         let vi = self.corner_vertex[corner];
         let fi = self.corner_face[corner];

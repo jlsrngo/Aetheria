@@ -111,6 +111,16 @@ pub enum GeoNodeKind {
         #[serde(default)]
         taper_curve: Option<String>,
     },
+    /// Traces point-domain paths into curves (Blender Edge Paths to
+    /// Curves; multiple paths are a `List` of `Curve` values here, a
+    /// lone path stays a plain `Curve`).
+    EdgePathsToCurves {
+        mesh: String,
+        #[serde(default)]
+        start_field: Option<Box<FieldExpr>>,
+        #[serde(default)]
+        next_field: Option<Box<FieldExpr>>,
+    },
     Boolean {
         a: String,
         b: String,
@@ -2039,6 +2049,7 @@ impl GeometryNodeGraph {
             GeoNodeKind::UvUnwrap { .. } => eval_mesh::eval_uv_unwrap(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::UvPackIslands { .. } => eval_mesh::eval_uv_pack_islands(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::CurveToMesh { .. } => eval_mesh::eval_curve_to_mesh(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::EdgePathsToCurves { .. } => eval_mesh::eval_edge_paths_to_curves(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::Boolean { .. } => eval_mesh::eval_boolean(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::DistributePointsOnFaces { .. } => eval_points::eval_distribute_points_on_faces(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::InstanceOnPoints { .. } => eval_points::eval_instance_on_points(self, node_id, kind, external, visiting, cache),

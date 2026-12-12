@@ -275,6 +275,75 @@ pub(super) fn eval_uv_pack_islands(
     Ok(GeoValue::Mesh(mesh))
 }
 
+pub(super) fn eval_edge_paths_to_curves(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::EdgePathsToCurves { mesh: mesh_id, start_field, next_field } = kind else { unreachable!() };
+    let mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(mesh_id, external, visiting, cache)?)?;
+    let nv = mesh.verts.len();
+    let topo = std::sync::Arc::new(super::topology::MeshTopology::from_mesh(&mesh));
+    let normals = super::topology::vertex_normals(&mesh);
+    let ctx_of = |i: usize| FieldContext {
+        index: i,
+        count: nv,
+        pos: mesh.verts[i],
+        normal: normals.get(i).copied().unwrap_or(Vec3::Z),
+        topology: Some(topo.clone()),
+        scene_time_s: super::field::scene_time_scope(),
+        ..Default::default()
+    };
+    let is_start = |i: usize| match start_field {
+        Some(f) => f.eval(&ctx_of(i)) > 0.5,
+        None => true,
+    };
+    let next_of = |i: usize| -> i64 {
+        match next_field {
+            Some(f) => f.eval(&ctx_of(i)) as i64,
+            None => -1,
+        }
+    };
+    // Blender walk: from each start vertex follow next pointers,
+    // stopping at invalid/self-revisiting vertices; the visited set
+    // resets per curve so overlapping paths are allowed.
+    let mut curves: Vec<GeoValue> = Vec::new();
+    for start in 0..nv {
+        if !is_start(start) {
+            continue;
+        }
+        let second = next_of(start);
+        if second < 0 || second as usize >= nv || second as usize == start {
+            continue;
+        }
+        let mut pts: Vec<Vec3> = Vec::new();
+        let mut visited = BTreeSet::new();
+        let mut cur = start;
+        loop {
+            if !visited.insert(cur) {
+                break;
+            }
+            pts.push(mesh.verts[cur]);
+            let nxt = next_of(cur);
+            if nxt < 0 || nxt as usize >= nv {
+                break;
+            }
+            cur = nxt as usize;
+        }
+        if pts.len() >= 2 {
+            curves.push(GeoValue::Curve(pts));
+        }
+    }
+    let _ = node_id;
+    match curves.len() {
+        1 => Ok(curves.remove(0)),
+        _ => Ok(GeoValue::List(curves)),
+    }
+}
+
 pub(super) fn eval_curve_to_mesh(
     graph: &GeometryNodeGraph,
     node_id: &str,

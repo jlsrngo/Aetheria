@@ -333,6 +333,12 @@ pub enum FieldExpr {
         #[serde(default)]
         edge_index: Option<Box<FieldExpr>>,
     },
+    /// Blender *Edges to Face Groups* `Face Group ID` (face domain;
+    /// `boundary_edges` field per edge, default all-boundary).
+    FaceGroupId {
+        #[serde(default)]
+        boundary_edges: Option<Box<FieldExpr>>,
+    },
     /// Blender *Face of Corner*: face index of a corner (current corner by default).
     FaceOfCorner {
         #[serde(default)]
@@ -999,6 +1005,13 @@ impl FieldExpr {
                 } else {
                     topo.edges.get(edge as usize).map(|e| e.1 as f64).unwrap_or(0.0)
                 }
+            }
+            Self::FaceGroupId { boundary_edges } => {
+                let Some(topo) = &ctx.topology else {
+                    return 0.0;
+                };
+                let groups = topo.face_group_ids(boundary_edges.as_deref(), ctx);
+                groups.get(ctx.index).copied().map(|g| g as f64).unwrap_or(0.0)
             }
             Self::FaceOfCorner { corner_index } => {
                 let Some(topo) = &ctx.topology else {

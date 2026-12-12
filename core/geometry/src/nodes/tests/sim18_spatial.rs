@@ -447,6 +447,64 @@ fn kmot_sim18_input_mesh_topology_fields() {
 }
 
 #[test]
+fn kmot_sim18_face_groups_and_edge_paths() {
+    // Blender Edges to Face Groups (field) + Edge Paths to Curves:
+    // cube faces neighbor-group by boundary selection; next=index+1
+    // traces overlapping paths from every start vertex.
+    let store = |input: &str, name: &str, domain: &str, field: FieldExpr| GeoNodeKind::StoreNamedAttribute {
+        input: input.into(),
+        name: name.into(),
+        domain: domain.into(),
+        value_field: Box::new(field),
+    };
+    let g = graph(
+        vec![
+            ("box", cube_node()),
+            ("grp_all", store("box", "grp", "face", FieldExpr::FaceGroupId { boundary_edges: None })),
+            ("grp_one", store("box", "grp", "face", FieldExpr::FaceGroupId { boundary_edges: Some(Box::new(FieldExpr::Const { value: 0.0 })) })),
+            ("paths", GeoNodeKind::EdgePathsToCurves {
+                mesh: "box".into(),
+                start_field: Some(Box::new(FieldExpr::Const { value: 1.0 })),
+                next_field: Some(Box::new(FieldExpr::Add {
+                    a: Box::new(FieldExpr::Index),
+                    b: Box::new(FieldExpr::Const { value: 1.0 }),
+                })),
+            }),
+        ],
+        "grp_all",
+    );
+    let grp_floats = |id: &str| match eval(&g, id) {
+        GeoValue::Attributed { attributes, .. } => match &attributes.get("grp").unwrap().storage {
+            AttributeStorage::Float(v) => v.clone(),
+            other => panic!("grp storage {other:?}"),
+        },
+        other => panic!("expected Attributed {other:?}"),
+    };
+    // Default: every edge is a boundary -> each face its own group,
+    // reduced ids in first-occurrence order.
+    assert_eq!(grp_floats("grp_all"), vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+    // No boundaries: the closed cube is a single group.
+    assert_eq!(grp_floats("grp_one"), vec![0.0; 6]);
+    // Paths: starts 0..=6 walk index+1 to the last vertex; start 7 has
+    // an invalid next vertex and is skipped (Blender precheck).
+    let box_verts = mesh_of(eval(&g, "box")).verts.clone();
+    match eval(&g, "paths") {
+        GeoValue::List(items) => {
+            assert_eq!(items.len(), 7, "one path per valid start");
+            match &items[0] {
+                GeoValue::Curve(p) => assert_eq!(p, &box_verts, "first path visits every vertex in order"),
+                other => panic!("expected Curve {other:?}"),
+            }
+            match &items[6] {
+                GeoValue::Curve(p) => assert_eq!(p, &box_verts[6..], "last path is the final hop"),
+                other => panic!("expected Curve {other:?}"),
+            }
+        }
+        other => panic!("expected List {other:?}"),
+    }
+}
+
+#[test]
 fn kmot_sim18_mesh_wraps_bevel_dual_separate_edgesplit_uv() {
     // Fase 3A wraps: MeshBevel / DualMesh / SeparateComponents /
     // EdgeSplit / UvUnwrap / UvPackIslands over existing core ops.
