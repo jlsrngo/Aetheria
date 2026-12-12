@@ -6,6 +6,7 @@
 mod api;
 mod charts;
 mod cuts;
+pub mod edit;
 pub mod layers;
 mod lscm;
 mod minimize;
@@ -21,6 +22,13 @@ pub use cuts::{SplitOracleCandidate, SplitOracleGroup};
 pub use projections::{
     cube_project, cylinder_project, follow_active_quads, lightmap_pack, project_from_view,
     reset_uvs, smart_uv_project, sphere_project, FollowMode, ViewBasis,
+};
+pub use edit::{
+    checker_texture, copy_mirrored_uvs, copy_uvs_isomorphic, export_uv_layout_png,
+    export_uv_layout_svg, paste_uvs_isomorphic, select_by_winding, select_overlap,
+    select_shortest_path, select_similar_area, uv_align, uv_arrange_islands, uv_islands,
+    uv_rip_island, uv_sculpt_grab, uv_sculpt_pinch, uv_sculpt_relax, uv_stitch_islands,
+    uv_stretch_heatmap, uv_weld, UvAlignMode, UvAlignPosition, UvClipboard,
 };
 pub use layers::{udim_tile_of_uv, udim_tile_origin};
 pub use types::{UnwrapOptions, UvStats};
