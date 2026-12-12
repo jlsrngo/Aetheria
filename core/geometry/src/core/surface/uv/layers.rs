@@ -29,6 +29,27 @@ pub fn udim_tile_origin(tile: u32) -> (i32, i32) {
     (d.rem_euclid(10), d.div_euclid(10))
 }
 
+/// Outcome of a cross-topology UV transfer (audit UV-P0b): corners that
+/// could not be written are counted and located instead of silently
+/// becoming `[0, 0]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UvTransferReport {
+    /// Corners successfully transferred from the source surface.
+    pub written: usize,
+    /// Corners with no source point within `max_dist` (placeholder `[0,0]`).
+    pub failed: usize,
+    /// Total destination corners considered (`written + failed`).
+    pub total: usize,
+    /// First failed `(face_index, corner_index)` in destination order.
+    pub first_failure: Option<(usize, usize)>,
+}
+
+impl UvTransferReport {
+    pub fn is_complete(&self) -> bool {
+        self.failed == 0
+    }
+}
+
 impl PolyMesh {
     /// Names of all stored UV layers (sorted, `BTreeMap` order).
     pub fn uv_layer_names(&self) -> Vec<String> {
@@ -168,11 +189,16 @@ impl PolyMesh {
     /// - Identical topology: direct per-corner copy from the source layer
     ///   storage (any named layer allowed).
     /// - Different topology: nearest-surface barycentric transfer over a
-    ///   `MeshBvh` built from `src`'s active `Face::uvs` (`src_layer` must be
-    ///   the active layer or `None`); corners whose nearest point is beyond
-    ///   `max_dist` get `[0, 0]`.
+    ///   `MeshBvh` built from `src`; the source UVs come from `src_layer`
+    ///   (or the active `Face::uvs` when `None`) — a **non-active** named
+    ///   layer is honored explicitly without changing src's active state
+    ///   (audit UV-P0b; previously this required activating the layer).
+    ///   Corners whose nearest point is beyond `max_dist` cannot be
+    ///   written: they receive the `[0, 0]` placeholder **and are counted
+    ///   in the report** (see [`PolyMesh::transfer_uv_layout_report`]).
     ///
-    /// Returns the number of corners written.
+    /// Returns the number of corners written. Prefer the `_report`
+    /// variant when partial failure matters.
     pub fn transfer_uv_layout(
         &mut self,
         src: &PolyMesh,
@@ -180,6 +206,18 @@ impl PolyMesh {
         dst_name: &str,
         max_dist: f64,
     ) -> Result<usize, String> {
+        Ok(self.transfer_uv_layout_report(src, src_layer, dst_name, max_dist)?.written)
+    }
+
+    /// Full-report form of [`PolyMesh::transfer_uv_layout`]: same transfer,
+    /// but failures are inspectable instead of silently becoming `[0, 0]`.
+    pub fn transfer_uv_layout_report(
+        &mut self,
+        src: &PolyMesh,
+        src_layer: Option<&str>,
+        dst_name: &str,
+        max_dist: f64,
+    ) -> Result<UvTransferReport, String> {
         if dst_name.trim().is_empty() {
             return Err("[CHECK] transfer destination layer name is required".into());
         }
@@ -207,44 +245,81 @@ impl PolyMesh {
             self.uv_layers.insert(dst_name.to_string(), src_face_uvs.clone());
             self.load_layer_into_faces(&src_face_uvs);
             self.active_uv_layer = Some(dst_name.to_string());
-            return Ok(written);
+            return Ok(UvTransferReport {
+                written,
+                failed: 0,
+                total: written,
+                first_failure: None,
+            });
         }
-        // Different topology: requires src active UVs (BVH carries Face::uvs).
-        let src_is_active = src_layer.is_none() || src.active_uv_layer.as_deref() == src_layer;
-        if !src_is_active {
-            return Err(
-                "[CHECK] cross-topology transfer requires the source active uv layer; \
-                 call set_active_uv_layer first"
-                    .into(),
-            );
-        }
+        // Different topology: BVH carries src's *active* Face::uvs, so a
+        // non-active source layer is honored through an explicit override
+        // map keyed by (source face, corner position bits) — src's active
+        // state is never touched (audit UV-P0b).
         if src.faces.iter().any(|f| f.uvs.len() != f.verts.len()) {
             return Err("[CHECK] transfer: source mesh has incomplete UVs".into());
+        }
+        if src_layer.is_some()
+            && (src_face_uvs.len() != src.faces.len()
+                || src_face_uvs
+                    .iter()
+                    .zip(src.faces.iter())
+                    .any(|(su, sf)| su.len() != sf.verts.len()))
+        {
+            return Err("[CHECK] transfer: source layer corner counts diverge".into());
+        }
+        let pos_key = |p: crate::core::math::Vec3| -> (i64, i64, i64) {
+            (p.x.to_bits() as i64, p.y.to_bits() as i64, p.z.to_bits() as i64)
+        };
+        let mut layer_override: std::collections::HashMap<(usize, (i64, i64, i64)), [f32; 2]> =
+            std::collections::HashMap::new();
+        if src_layer.is_some() {
+            for (fi, sf) in src.faces.iter().enumerate() {
+                for (ci, &gv) in sf.verts.iter().enumerate() {
+                    // Degenerate same-position corners in one face share a
+                    // key; BVH skips such triangles, so last-wins is safe.
+                    layer_override.insert((fi, pos_key(src.verts[gv])), src_face_uvs[fi][ci]);
+                }
+            }
         }
         let bvh = MeshBvh::build(src);
         let mut data: Vec<Vec<[f32; 2]>> = Vec::with_capacity(self.faces.len());
         let mut written = 0usize;
-        for f in &self.faces {
+        let mut failed = 0usize;
+        let mut first_failure: Option<(usize, usize)> = None;
+        for (fi, f) in self.faces.iter().enumerate() {
             let mut face_uvs = Vec::with_capacity(f.verts.len());
-            for &gv in &f.verts {
+            for (ci, &gv) in f.verts.iter().enumerate() {
                 let p = self.verts[gv];
                 match bvh.nearest_point(p, max_dist * max_dist) {
                     Some(cp) => {
                         let tri = bvh
                             .tri_by_id(cp.tri)
                             .ok_or_else(|| "[CHECK] transfer: BVH tri lookup failed".to_string())?;
+                        let tuv: [[f32; 2]; 3] = std::array::from_fn(|k| {
+                            layer_override
+                                .get(&(tri.face, pos_key(tri.verts[k])))
+                                .copied()
+                                .unwrap_or(tri.uvs[k])
+                        });
                         let w0 = (1.0 - cp.bary[0] - cp.bary[1]).clamp(0.0, 1.0);
                         face_uvs.push([
-                            tri.uvs[0][0] * w0 as f32
-                                + tri.uvs[1][0] * cp.bary[0] as f32
-                                + tri.uvs[2][0] * cp.bary[1] as f32,
-                            tri.uvs[0][1] * w0 as f32
-                                + tri.uvs[1][1] * cp.bary[0] as f32
-                                + tri.uvs[2][1] * cp.bary[1] as f32,
+                            tuv[0][0] * w0 as f32 + tuv[1][0] * cp.bary[0] as f32
+                                + tuv[2][0] * cp.bary[1] as f32,
+                            tuv[0][1] * w0 as f32 + tuv[1][1] * cp.bary[0] as f32
+                                + tuv[2][1] * cp.bary[1] as f32,
                         ]);
                         written += 1;
                     }
-                    None => face_uvs.push([0.0, 0.0]),
+                    None => {
+                        // Placeholder keeps storage complete; the failure is
+                        // reported, never silent (audit UV-P0b).
+                        face_uvs.push([0.0, 0.0]);
+                        failed += 1;
+                        if first_failure.is_none() {
+                            first_failure = Some((fi, ci));
+                        }
+                    }
                 }
             }
             data.push(face_uvs);
@@ -252,7 +327,12 @@ impl PolyMesh {
         self.uv_layers.insert(dst_name.to_string(), data.clone());
         self.load_layer_into_faces(&data);
         self.active_uv_layer = Some(dst_name.to_string());
-        Ok(written)
+        Ok(UvTransferReport {
+            written,
+            failed,
+            total: written + failed,
+            first_failure,
+        })
     }
 }
 
@@ -317,5 +397,77 @@ mod tests {
         assert!(mesh.create_uv_layer("UV_Decal").unwrap_err().contains("[CHECK]"));
         assert!(mesh.set_active_uv_layer("nope").unwrap_err().contains("[CHECK]"));
         assert!(mesh.remove_uv_layer("nope").unwrap_err().contains("[CHECK]"));
+    }
+
+    fn plane_mesh(cols: usize) -> PolyMesh {
+        // cols x 1 quad strip on z=0, x in [0, 2], y in [0, 1] (same domain
+        // for every subdivision so cross-topology transfers stay in range).
+        let mut m = PolyMesh::new();
+        for i in 0..=cols {
+            m.add_vert(crate::core::math::Vec3::new(i as f64 * 2.0 / cols as f64, 0.0, 0.0));
+        }
+        for i in 0..=cols {
+            m.add_vert(crate::core::math::Vec3::new(i as f64 * 2.0 / cols as f64, 1.0, 0.0));
+        }
+        for c in 0..cols {
+            let a = c;
+            let b = c + 1;
+            let d = (cols + 1) + c;
+            let e = (cols + 1) + c + 1;
+            let mut f = crate::mesh::Face::new(smallvec::smallvec![a, b, e, d], 1, 1);
+            let u0 = c as f32 / cols as f32;
+            let u1 = (c + 1) as f32 / cols as f32;
+            f.uvs = vec![[u0, 0.0], [u1, 0.0], [u1, 1.0], [u0, 1.0]];
+            m.faces.push(f);
+        }
+        m
+    }
+
+    #[test]
+    fn uv_transfer_report_explicit_nonactive_layer_and_failures() {
+        // Audit UV-P0b: cross-topology transfer must honor an explicitly
+        // named NON-active source layer (without activating it), and
+        // out-of-range corners must be reported, not silently [0,0]-only.
+        let mut src = plane_mesh(2);
+        // Layer "B" = active UVs scaled x2 in u; then make "B" inactive by
+        // creating/activating another layer from the original UVs.
+        for f in src.faces.iter_mut() {
+            for uv in f.uvs.iter_mut() {
+                uv[0] *= 2.0;
+            }
+        }
+        src.create_uv_layer("B").unwrap();
+        for f in src.faces.iter_mut() {
+            for uv in f.uvs.iter_mut() {
+                uv[0] *= 0.5; // back to original layout in Face::uvs
+            }
+        }
+        src.create_uv_layer("A").unwrap();
+        src.set_active_uv_layer("A").unwrap();
+        assert_eq!(src.active_uv_layer_name(), Some("A"));
+
+        // Different topology (4-col strip on the same plane/rect domain).
+        let mut dst = plane_mesh(4);
+        let report = dst
+            .transfer_uv_layout_report(&src, Some("B"), "UVMap", 1.0)
+            .unwrap();
+        assert!(report.is_complete(), "report: {report:?}");
+        assert_eq!(report.total, 16);
+        assert_eq!(src.active_uv_layer_name(), Some("A"), "src active layer untouched");
+        // B-layer u ranges over [0, 2] across the strip: last corner u == 2.
+        let last_u = dst.faces[3].uvs[2][0];
+        assert!((last_u - 2.0).abs() < 1e-5, "non-active layer B must drive transfer, got u={last_u}");
+
+        // Failure accounting: a far-away destination vertex beyond max_dist.
+        let mut far = plane_mesh(1);
+        far.verts[0] = crate::core::math::Vec3::new(100.0, 0.0, 0.0);
+        let report = far
+            .transfer_uv_layout_report(&src, Some("B"), "UVMap", 0.25)
+            .unwrap();
+        assert!(!report.is_complete(), "report: {report:?}");
+        assert!(report.failed >= 1, "report: {report:?}");
+        assert_eq!(report.first_failure, Some((0, 0)), "report: {report:?}");
+        assert_eq!(report.written + report.failed, report.total);
+        assert_eq!(far.faces[0].uvs[0], [0.0, 0.0], "only the failed corner is the placeholder");
     }
 }

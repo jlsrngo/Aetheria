@@ -30,5 +30,5 @@ pub use edit::{
     uv_rip_island, uv_sculpt_grab, uv_sculpt_pinch, uv_sculpt_relax, uv_stitch_islands,
     uv_stretch_heatmap, uv_weld, UvAlignMode, UvAlignPosition, UvClipboard,
 };
-pub use layers::{udim_tile_of_uv, udim_tile_origin};
+pub use layers::{udim_tile_of_uv, udim_tile_origin, UvTransferReport};
 pub use types::{UnwrapOptions, UvStats};

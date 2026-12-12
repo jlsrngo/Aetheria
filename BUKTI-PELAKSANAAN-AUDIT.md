@@ -184,3 +184,28 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   `uv_rip_island_actually_tears_and_moves_selection` (strip dua quad satu
   island → rip satu quad: island terpisah jadi dua, face lain utuh,
   boundary = 2).
+
+---
+
+## UV-P0b — Transfer UV: laporan kegagalan eksplisit + layer sumber non-aktif (Addendum §2.1/§4-P0.3)
+
+- **Temuan addendum:** (1) corner gagal lintas-topologi diam-diam menjadi
+  `[0,0]`; (2) transfer lintas-topologi mewajibkan layer sumber menjadi
+  layer aktif terlebih dahulu.
+- **Perubahan (`core/geometry/src/core/surface/uv/layers.rs`):**
+  - `UvTransferReport { written, failed, total, first_failure }` +
+    `PolyMesh::transfer_uv_layout_report` (implementasi inti);
+    `transfer_uv_layout` lama menjadi wrapper yang mengembalikan
+    `written` (kompatibel pemanggil lama).
+  - Lintas topologi kini menghormati `src_layer` bernama **apa pun**:
+    UV layer sumber diterapkan lewat peta override
+    `(source face, posisi corner) → UV` di atas tri BVH, tanpa mengubah
+    state aktif mesh sumber. Gate "harus aktif dulu" dihapus.
+  - Corner di luar `max_dist` tetap placeholder `[0,0]` demi kelengkapan
+    storage, tetapi kini terhitung + terlocasi di laporan.
+  - `UvTransferReport` diekspor dari `uv/mod.rs`.
+- **Verifikasi:** `cargo test -p geometry --lib -- uv_transfer kmot_mat4`
+  → **3 passed**, termasuk tes baru
+  `uv_transfer_report_explicit_nonactive_layer_and_failures`
+  (layer "B" non-aktif menggerakkan transfer lintas-topologi dengan benar;
+  vertex jauh → `failed ≥ 1`, `first_failure == (0,0)`).
