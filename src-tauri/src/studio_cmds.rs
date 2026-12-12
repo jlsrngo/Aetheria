@@ -71,7 +71,7 @@ pub async fn render_nexus_video(
             .and_then(serde_json::Value::as_str)
             .map(str::to_string),
         path_traced: false,
-        spp: None,
+        spp: parsed_props.get("spp").and_then(serde_json::Value::as_u64).map(|v| v as u32),
         camera_orbit_deg: parsed_props
             .get("cameraOrbitDeg")
             .and_then(serde_json::Value::as_f64)
@@ -87,6 +87,18 @@ pub async fn render_nexus_video(
         sequencer: None,
         compositor: None,
         lipsync_rms_track: None,
+        engine: parsed_props.get("engine").and_then(serde_json::Value::as_str).map(str::to_string),
+        denoise: parsed_props.get("denoise").and_then(serde_json::Value::as_str).map(str::to_string),
+        seed: parsed_props.get("seed").and_then(serde_json::Value::as_u64).map(|v| v as u32),
+        adaptive_threshold: parsed_props.get("adaptiveThreshold").and_then(serde_json::Value::as_f64).map(|v| v as f32),
+        max_bounces: parsed_props.get("maxBounces").and_then(serde_json::Value::as_u64).map(|v| v as u32),
+        time_limit_s: parsed_props.get("timeLimitS").and_then(serde_json::Value::as_f64).map(|v| v as f32),
+        border: parsed_props.get("border").and_then(|v| {
+            let vals: Vec<f64> = v.as_array()?.iter().filter_map(serde_json::Value::as_f64).collect();
+            (vals.len() == 4).then(|| [vals[0] as f32, vals[1] as f32, vals[2] as f32, vals[3] as f32])
+        }),
+        tonemap: parsed_props.get("tonemap").and_then(serde_json::Value::as_str).map(str::to_string),
+        exposure_ev: parsed_props.get("exposureEv").and_then(serde_json::Value::as_f64).map(|v| v as f32),
     };
 
     let done = tokio::task::spawn_blocking(move || {

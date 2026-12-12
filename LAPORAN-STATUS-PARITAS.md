@@ -17,7 +17,7 @@ antrean lintas domain, dan aturan kerja global.
 | Animation (Section 4) | [`LAPORAN-STATUS-PARITAS-ANIMATION.md`](LAPORAN-STATUS-PARITAS-ANIMATION.md) | `DOKUMENTASI-ANIMATION-MOTION-SETARA-BLENDER.md` | II.3 — K-MOT1–K-MOT14 selesai (sisa kecil tercatat di laporan domain) |
 | Shading/UV (Section 5) | *(belum dibuat)* | `DOKUMENTASI-SHADING-TEXTURING-UV-SETARA-BLENDER.md` | II.4 |
 | Physics (Section 6) | *(belum dibuat)* | `DOKUMENTASI-PHYSICS-SIMULATION-GEONODES-SETARA-BLENDER.md` | II.5 |
-| Rendering (Section 7) | *(belum dibuat)* | `DOKUMENTASI-RENDERING-CYCLES-EEVEE-SETARA-BLENDER.md` | II.6 |
+| Rendering (Section 7) | [`LAPORAN-STATUS-PARITAS-RENDERING.md`](LAPORAN-STATUS-PARITAS-RENDERING.md) | `DOKUMENTASI-RENDERING-CYCLES-EEVEE-SETARA-BLENDER.md` | II.6 — K-REN1–9,12–21,23 sebagian besar selesai; sisa besar (wavefront BVH/glossy, VSM, reverse-Z/OIT, view-layer overrides penuh, UI slots/AOV) di laporan domain |
 | Compositing (Section 8) | *(belum dibuat)* | `DOKUMENTASI-COMPOSITING-VIDEO-EDITING-SETARA-BLENDER.md` | II.7 |
 | Workflow | *(belum dibuat)* | `DOKUMENTASI-WORKFLOW-SCENE-ASSEMBLY-PIPELINE-SETARA-BLENDER.md` | II.7 lanjutan |
 

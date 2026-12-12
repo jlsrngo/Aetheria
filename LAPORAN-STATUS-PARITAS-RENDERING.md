@@ -75,5 +75,10 @@ guard `[CHECK]`); `cargo test -p render-cpu --lib` → 28 passed.
    shutter, 66 passes + multi-layer EXR, view layers, OCIO GPU↔CPU parity.
 4. **Fase D (K-REN23–24):** kontrak LLM render headless penuh + Studio viewport
    shading switcher/slots/AOV viewer.
-5. **Gate akhir dokumen:** white-furnace/Cornell/MNEE + GPU-vs-CPU parity +
-   benchmark 60 FPS + validasi 66-pass EXR (butuh GPU nyata untuk sebagian).
+5. **Gate akhir dokumen (sebagian lulus):** `cargo check --workspace --tests` lulus;
+   `cargo test -p render-cpu` (38+14+7+2), `cargo test -p render-gpu --lib` (29),
+   `cargo test -p motion --lib` (69), `cargo test -p scene-core --lib` (35),
+   `motion_anim_parity` e2e, vitest timeline/viewport terpilih — semua hijau pada
+   commit-commit di atas. Belum: white-furnace/Cornell numerik GPU-vs-CPU <1%,
+   MNEE interior kaca, benchmark 60 FPS terukur, EXR 66-pass penuh, Playwright
+   Studio E2E (K-REN24) — butuh sesi verifikasi GPU khusus lanjutan.
