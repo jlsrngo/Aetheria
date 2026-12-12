@@ -23,6 +23,8 @@ tetap 0 dependency domain) + bridge `core/scene-core/src/bridges/jolteon_bridge.
 
 | K-REN9 (parsial) | Registry 61 `PassType` Blender (nama/kategori/komponen dari pin) + `PassSelection` (alpha-threshold, show-active-pixels, cryptomatte depth) di `cpu/post/passes.rs`; `RenderBuffers` + pass data `mist/position/uv/material_id` diisi loop Path dari `primary_info` diperluas (pos/uv/mat-idx), mist dari config range/falloff; writer EXR kini memuat channel `Mist/Position.XYZ/UV.UV` (urutan alfabetis spec) di samping RGBA/albedo/normal/Z/CryptoObject. Belum: Direct/Indirect/Color light-pass splits, motion-vector pass, custom AOV, lightgroup passes, codec EXR lain (tetap uncompressed), pixel filters | push ini |
 
+| K-REN7 (parsial) | Struktur visibilitas/linking: `ray_visibility` 6 flag + `SceneObject.ray_visibility/holdout/shadow_catcher_approximate/receiver_lights/blocker_lights` + predikat `ray_visible/accepts_light/blocks_light`; penegakan: holdout memotong alpha primer di trace, receiver linking mengecualikan lampu dari RIS NEE permukaan. Belum: penegakan ray-visibility per-tipe di integrator (butuh filter interseksi — BVH saat ini tanpa exclusion), shadow-linking di shadow rays (butuh threading konteks receiver), lightgroups, shadow-terminator offset, micro-displacement | push ini |
+
 Verifikasi K-REN1: `cargo test -p scene-core --lib -- jolteon_bridge` → 2 passed
 (uncap 1280px, lobes mengubah render Path, border menghitamkan sudut di luar crop,
 guard `[CHECK]`); `cargo test -p render-cpu --lib` → 28 passed.

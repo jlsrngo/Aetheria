@@ -538,6 +538,11 @@ pub(crate) fn trace_path_band(
                 tri.mat_idx,
             ));
 
+            // K-REN7 holdout: primary rays punch out (alpha 0, no shading).
+            if scene.objects[tri.obj_idx as usize].holdout {
+                return (Vec3::ZERO, 0.0, primary_info);
+            }
+
             // Cycles X Shadow Catcher ratio estimator on primary hit
             if tri.is_shadow_catcher(scene) {
                 let mut l_unocc = Vec3::ZERO;
@@ -640,6 +645,10 @@ pub(crate) fn trace_path_band(
 
             for _ in 0..m_cand {
                 let (li, l_prob) = light_sampler.pick(sampler.next_1d());
+                // K-REN7 receiver light linking: unlinked lights never enter RIS.
+                if !scene.objects[tri.obj_idx as usize].accepts_light(&scene.lights[li].name) {
+                    continue;
+                }
                 let u_l = sampler.next_2d();
                 if let Some(ls) =
                     sample_single_light(&scene.lights[li], &scene.textures, shadow_origin, u_l)

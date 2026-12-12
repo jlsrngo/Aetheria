@@ -101,6 +101,17 @@ impl Mesh {
     pub fn tri_count(&self) -> usize { self.indices.len() }
 }
 
+/// Ray-visibility bit flags (Blender object ray visibility, K-REN7).
+pub mod ray_visibility {
+    pub const CAMERA: u32 = 1 << 0;
+    pub const DIFFUSE: u32 = 1 << 1;
+    pub const GLOSSY: u32 = 1 << 2;
+    pub const TRANSMISSION: u32 = 1 << 3;
+    pub const VOLUME_SCATTER: u32 = 1 << 4;
+    pub const SHADOW: u32 = 1 << 5;
+    pub const ALL: u32 = CAMERA | DIFFUSE | GLOSSY | TRANSMISSION | VOLUME_SCATTER | SHADOW;
+}
+
 /// Scene object instance referencing a `Mesh`.
 #[derive(Clone, Debug)]
 pub struct SceneObject {
@@ -112,6 +123,19 @@ pub struct SceneObject {
     pub material_override: Option<u32>,
     pub is_hero: bool,
     pub is_shadow_catcher: bool,
+    /// Approximate shadow catcher (single-estimator ratio; K-REN7).
+    pub shadow_catcher_approximate: bool,
+    /// Holdout: primary rays punch alpha 0 here (K-REN7).
+    pub holdout: bool,
+    /// Ray visibility bitmask (`ray_visibility::*`); defaults to all rays.
+    pub ray_visibility: u32,
+    /// Light linking (receiver): light names this object receives direct
+    /// light from (`None` = all lights). Enforced at surface NEE (K-REN7).
+    pub receiver_lights: Option<Vec<String>>,
+    /// Shadow linking (blocker): light names whose shadows this object blocks.
+    /// Carried as data; shadow-ray enforcement threads through
+    /// `trace_shadow_transmittance` callers in a follow-up (see report).
+    pub blocker_lights: Option<Vec<String>>,
     pub visible: bool,
     pub casts_shadow: bool,
     /// Automatically flagged for `UCX_*` / `UBX_*` / `USP_*` collision hulls (e.g. from Hullyeah).
@@ -131,10 +155,36 @@ impl SceneObject {
             material_override: None,
             is_hero: true,
             is_shadow_catcher: false,
+            shadow_catcher_approximate: false,
+            holdout: false,
+            ray_visibility: ray_visibility::ALL,
+            receiver_lights: None,
+            blocker_lights: None,
             visible: true,
             casts_shadow: true,
             is_collision_hull: false,
             lod_level: 0,
+        }
+    }
+
+    /// Whether ray type `flag` (see `ray_visibility`) sees this object.
+    pub fn ray_visible(&self, flag: u32) -> bool {
+        self.visible && (self.ray_visibility & flag) != 0
+    }
+
+    /// Light-linking receiver test: `None` set accepts every light.
+    pub fn accepts_light(&self, light_name: &str) -> bool {
+        match &self.receiver_lights {
+            None => true,
+            Some(names) => names.iter().any(|n| n == light_name),
+        }
+    }
+
+    /// Shadow-linking blocker test: true when this object blocks `light_name`.
+    pub fn blocks_light(&self, light_name: &str) -> bool {
+        match &self.blocker_lights {
+            None => false,
+            Some(names) => names.iter().any(|n| n == light_name),
         }
     }
 
@@ -1400,6 +1450,38 @@ mod volume_tests {
             }
             assert!((sum - 1.0).abs() < 1e-3, "HG integral for g={g} was {sum}");
         }
+    }
+
+    #[test]
+    fn kmot_ren7_object_visibility_and_light_linking_predicates() {
+        let mut obj = SceneObject::new(7, "hero", 0);
+        // Defaults: visible to every ray type, accepts every light, blocks none.
+        for flag in [
+            ray_visibility::CAMERA,
+            ray_visibility::DIFFUSE,
+            ray_visibility::GLOSSY,
+            ray_visibility::TRANSMISSION,
+            ray_visibility::VOLUME_SCATTER,
+            ray_visibility::SHADOW,
+        ] {
+            assert!(obj.ray_visible(flag));
+        }
+        assert!(obj.accepts_light("anything"));
+        assert!(!obj.blocks_light("anything"));
+        assert!(!obj.holdout && !obj.shadow_catcher_approximate);
+
+        obj.ray_visibility = ray_visibility::DIFFUSE | ray_visibility::SHADOW;
+        assert!(!obj.ray_visible(ray_visibility::CAMERA));
+        assert!(obj.ray_visible(ray_visibility::DIFFUSE));
+        obj.visible = false;
+        assert!(!obj.ray_visible(ray_visibility::DIFFUSE), "visible=false overrides flags");
+
+        obj.receiver_lights = Some(vec!["key".to_string(), "rim".to_string()]);
+        assert!(obj.accepts_light("key"));
+        assert!(!obj.accepts_light("fill"));
+        obj.blocker_lights = Some(vec!["sun".to_string()]);
+        assert!(obj.blocks_light("sun"));
+        assert!(!obj.blocks_light("key"));
     }
 
     #[test]
