@@ -34,7 +34,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use render_gpu::pipeline::compositor_pass::{evaluate_image_op_gpu, GpuImageOp};
 
 use super::algos::{
-    alpha_convert_image, alpha_over_image, asc_cdl, bilateral_blur, blender_lift_gamma_gain,
+    alpha_convert_image, alpha_over_image, asc_cdl, bilateral_blur, blend_mix_image,
+    blender_lift_gamma_gain,
     bokeh_blur, channel_key_image, chroma_key_image, color_correction, color_key_image,
     color_spill_image, combine_color_value, convolve_general, convolve_separable, crop_image,
     cryptomatte_matte, cryptomatte_name_to_float, defocus_blur, despeckle_median,
@@ -46,9 +47,9 @@ use super::algos::{
     luminance_key_image, map_uv_image, normalize_image, pixelate, posterize, rgb_curves_image,
     rgb_to_bw_image, separate_color_value, set_alpha_image,
     smaa_edge_smooth, tone_map_photoreceptor, tone_map_simple, transform_image, vector_blur,
-    whitepoint_balance, AlphaOverMode, BlurType, ColorBalanceMode, ColorCorrectionBand,
-    CombineMode, DilateErodeMode, DirectionalMode, FilterKind, FlipAxis, GlareType, KeyChannel,
-    KuwaharaMode, LevelsChannel, ToneMapType,
+    whitepoint_balance, AlphaOverMode, BlendMode16, BlurType, ColorBalanceMode,
+    ColorCorrectionBand, CombineMode, DilateErodeMode, DirectionalMode, FilterKind, FlipAxis,
+    GlareType, KeyChannel, KuwaharaMode, LevelsChannel, ToneMapType,
 };
 use super::file_output::{write_file_outputs, FileOutputFormat, FileSlot};
 use super::nodes::{apply_node, CompNode, FloatImage};
@@ -911,6 +912,14 @@ pub enum DagNodeKind {
     /// UV remap (K-CMP6.2 CPU only): samples `image` at the linked
     /// `uv` image coordinates (R,G in 0..=1 spans the source).
     MapUv,
+    /// Blender 16-mode blend mix (K-CMP7.1 CPU only): per-channel blend
+    /// of `image_b` over `image_a`, mixed by `factor`.
+    BlendMix {
+        #[serde(default)]
+        mode: BlendMode16,
+        #[serde(default = "default_one_f32")]
+        factor: f32,
+    },
     /// Movie-clip distortion (K-CMP6.3 CPU only): radial polynomial
     /// approximation of the clip distortion model (single-k v1).
     MovieDistortion {
@@ -1145,6 +1154,11 @@ impl DagNodeKind {
             | Self::PlaneTrackDeform { .. }
             | Self::Stabilize2D { .. } => vec![("image".to_string(), SocketType::Image)],
             Self::TrackPosition { .. } => Vec::new(),
+            Self::BlendMix { .. } => vec![
+                ("image_a".to_string(), SocketType::Image),
+                ("image_b".to_string(), SocketType::Image),
+                ("factor".to_string(), SocketType::Float),
+            ],
             Self::Filter { .. } => vec![
                 ("image".to_string(), SocketType::Image),
                 ("factor".to_string(), SocketType::Float),
@@ -1258,6 +1272,7 @@ impl DagNodeKind {
             | Self::Displace { .. }
             | Self::LensDistortion { .. }
             | Self::MapUv
+            | Self::BlendMix { .. }
             | Self::MovieDistortion { .. }
             | Self::PlaneTrackDeform { .. }
             | Self::Stabilize2D { .. } => vec![("image".to_string(), SocketType::Image)],
@@ -3764,6 +3779,19 @@ impl CompositorDag {
                         p
                     };
                     vec![("position".to_string(), DagValue::Vector(pos))]
+                }
+                DagNodeKind::BlendMix { mode, factor } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' blend mix not implemented on GPU backend (K-CMP7 CPU)",
+                            node.id
+                        ));
+                    }
+                    let a = resolve_image(&values, &node.id, "image_a")?;
+                    let b = resolve_image(&values, &node.id, "image_b")?;
+                    let f = resolve_factor(&values, &node.id, *factor)?;
+                    let out = blend_mix_image(&a, &b, *mode, f)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::FileOutput { slots, exr_path } => {
                     let mut resolved: BTreeMap<String, FloatImage> = BTreeMap::new();
@@ -7185,5 +7213,59 @@ mod tests {
         };
         let all = dag.evaluate_ctx(&ctx, DagEvalBackend::Cpu).unwrap();
         assert_eq!(all.get("trk.position").unwrap(), &DagValue::Vector([50.0, 10.0, 0.0]));
+    }
+
+    /// K-CMP7.1 analytic oracles for the 16-mode blend mix.
+    #[test]
+    fn dag_blendmix_analytic_7() {
+        let solid = |px: [f32; 4]| FloatImage {
+            width: 1,
+            height: 1,
+            data: px.to_vec(),
+        };
+        let run = |mode: BlendMode16, a: [f32; 4], b: [f32; 4]| -> [f32; 4] {
+            let mut inputs = BTreeMap::new();
+            inputs.insert(AovChannel::Combined, solid(a));
+            inputs.insert(AovChannel::Specular, solid(b));
+            let dag = CompositorDag {
+                nodes: vec![
+                    aov_node("base", AovChannel::Combined),
+                    aov_node("blend", AovChannel::Specular),
+                    DagNode {
+                        id: "bm".into(),
+                        kind: DagNodeKind::BlendMix {
+                            mode,
+                            factor: 1.0,
+                        },
+                    },
+                ],
+                links: vec![
+                    link("base", "image", "bm", "image_a"),
+                    link("blend", "image", "bm", "image_b"),
+                ],
+            };
+            let out = dag
+                .evaluate_output("bm", "image", &inputs)
+                .unwrap()
+                .as_image()
+                .unwrap()
+                .clone();
+            [out.data[0], out.data[1], out.data[2], out.data[3]]
+        };
+        let g = |v: f32| [v, v, v, 1.0];
+        assert!((run(BlendMode16::Multiply, g(0.5), g(0.5))[0] - 0.25).abs() < 1e-6);
+        assert!((run(BlendMode16::Screen, g(0.5), g(0.5))[0] - 0.75).abs() < 1e-6);
+        assert!((run(BlendMode16::Overlay, g(0.25), g(0.75))[0] - 0.375).abs() < 1e-6);
+        assert!((run(BlendMode16::HardLight, g(0.25), g(0.75))[0] - 0.8125).abs() < 1e-6);
+        assert!((run(BlendMode16::Difference, g(0.75), g(0.25))[0] - 0.5).abs() < 1e-6);
+        assert!((run(BlendMode16::ColorDodge, g(0.5), g(0.5))[0] - 1.0).abs() < 1e-6);
+        assert!((run(BlendMode16::ColorBurn, g(0.5), g(0.5))[0]).abs() < 1e-6);
+        assert!((run(BlendMode16::SoftLight, g(0.5), g(0.5))[0] - 0.5).abs() < 1e-6);
+        // Hue mode: gray base keeps saturation 0 -> stays gray.
+        let out = run(BlendMode16::Hue, g(0.5), [1.0, 0.0, 0.0, 1.0]);
+        assert!((out[0] - 0.5).abs() < 1e-6 && (out[1] - 0.5).abs() < 1e-6, "hue gray: {out:?}");
+        // Luminosity mode takes the blend's HSV value (red v=1 -> white).
+        let out = run(BlendMode16::Luminosity, g(0.5), [1.0, 0.0, 0.0, 1.0]);
+        assert!((out[0] - 1.0).abs() < 1e-6, "luminosity takes blend value: {out:?}");
     }
 }

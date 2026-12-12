@@ -3221,6 +3221,141 @@ pub(crate) fn map_uv_image(img: &FloatImage, uv: &FloatImage) -> FloatImage {
     }
 }
 
+/// Blender Mix blend modes (K-CMP7.1; 16 blend operations + plain Mix).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlendMode16 {
+    #[default]
+    Mix,
+    Multiply,
+    Add,
+    Subtract,
+    Screen,
+    Overlay,
+    SoftLight,
+    HardLight,
+    Difference,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    Hue,
+    Saturation,
+    Color,
+    Luminosity,
+}
+
+fn blend_channel(mode: BlendMode16, a: f32, b: f32) -> f32 {
+    match mode {
+        BlendMode16::Mix => b,
+        BlendMode16::Multiply => a * b,
+        BlendMode16::Add => a + b,
+        BlendMode16::Subtract => a - b,
+        BlendMode16::Screen => 1.0 - (1.0 - a) * (1.0 - b),
+        BlendMode16::Overlay => {
+            if a < 0.5 {
+                2.0 * a * b
+            } else {
+                1.0 - 2.0 * (1.0 - a) * (1.0 - b)
+            }
+        }
+        BlendMode16::SoftLight => (1.0 - 2.0 * b) * a * a + 2.0 * b * a,
+        BlendMode16::HardLight => {
+            if b < 0.5 {
+                2.0 * a * b
+            } else {
+                // Plain screen (not the overlay-shaped branch).
+                1.0 - (1.0 - a) * (1.0 - b)
+            }
+        }
+        BlendMode16::Difference => (a - b).abs(),
+        BlendMode16::Darken => a.min(b),
+        BlendMode16::Lighten => a.max(b),
+        BlendMode16::ColorDodge => {
+            if b >= 1.0 {
+                1.0
+            } else if b <= 0.0 {
+                a
+            } else {
+                (a / (1.0 - b)).min(1.0)
+            }
+        }
+        BlendMode16::ColorBurn => {
+            if b <= 0.0 {
+                0.0
+            } else {
+                (1.0 - (1.0 - a) / b).max(0.0)
+            }
+        }
+        BlendMode16::Hue | BlendMode16::Saturation | BlendMode16::Color | BlendMode16::Luminosity => {
+            // Handled at pixel level in blend_pixel; unreachable here.
+            b
+        }
+    }
+}
+
+/// One-pixel 16-mode blend (`base` under `blend`), all channels.
+pub(crate) fn blend_pixel(mode: BlendMode16, base: [f32; 4], blend: [f32; 4]) -> [f32; 4] {
+    match mode {
+        BlendMode16::Hue | BlendMode16::Saturation | BlendMode16::Color | BlendMode16::Luminosity => {
+            let hb = rgb_to_hsv(blend[0], blend[1], blend[2]);
+            let mut ha = rgb_to_hsv(base[0], base[1], base[2]);
+            match mode {
+                BlendMode16::Hue => ha[0] = hb[0],
+                BlendMode16::Saturation => ha[1] = hb[1],
+                BlendMode16::Color => {
+                    ha[0] = hb[0];
+                    ha[1] = hb[1];
+                }
+                BlendMode16::Luminosity => ha[2] = hb[2],
+                _ => unreachable!(),
+            }
+            let rgb = hsv_to_rgb(ha);
+            [rgb[0], rgb[1], rgb[2], blend_channel(BlendMode16::Mix, base[3], blend[3])]
+        }
+        _ => [
+            blend_channel(mode, base[0], blend[0]),
+            blend_channel(mode, base[1], blend[1]),
+            blend_channel(mode, base[2], blend[2]),
+            blend_channel(mode, base[3], blend[3]),
+        ],
+    }
+}
+
+/// Whole-image blend mix (K-CMP7.1): per-pixel blend then factor mix
+/// with the base (factor clamped 0..=1).
+pub(crate) fn blend_mix_image(
+    base: &FloatImage,
+    blend: &FloatImage,
+    mode: BlendMode16,
+    factor: f32,
+) -> Result<FloatImage, String> {
+    if !factor.is_finite() {
+        return Err("[CHECK] blend mix factor must be finite".into());
+    }
+    if base.width != blend.width || base.height != blend.height {
+        return Err(format!(
+            "[CHECK] blend mix dimensions differ ({}x{} vs {}x{})",
+            base.width, base.height, blend.width, blend.height
+        ));
+    }
+    let f = factor.clamp(0.0, 1.0);
+    let mut out = vec![0.0f32; base.data.len()];
+    for i in (0..base.data.len()).step_by(4) {
+        let a = [base.data[i], base.data[i + 1], base.data[i + 2], base.data[i + 3]];
+        let b = [blend.data[i], blend.data[i + 1], blend.data[i + 2], blend.data[i + 3]];
+        let blended = blend_pixel(mode, a, b);
+        for ch in 0..4 {
+            out[i + ch] = a[ch] * (1.0 - f) + blended[ch] * f;
+        }
+    }
+    Ok(FloatImage {
+        width: base.width,
+        height: base.height,
+        data: out,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
