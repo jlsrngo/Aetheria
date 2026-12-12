@@ -841,6 +841,90 @@ fn elastic_deform_bi_triscale_scale_twist_match_kelvinlet_formulas() {
 }
 
 #[test]
+fn cloth_fold_xpbd_preserves_edges_and_matches_session() {
+    // Audit K11-ClothFold (Blender `sculpt_cloth.cc`): local XPBD solve
+    // with deformation anchors (sinusoidal pleats) + structural
+    // distance constraints; verts outside the brush stay pinned.
+    let n = 15usize;
+    let mut mesh = PolyMesh::new();
+    for r in 0..n {
+        for c in 0..n {
+            mesh.add_vert(Vec3::new(
+                (c as f64 - 7.0) * 0.5,
+                (r as f64 - 7.0) * 0.5,
+                0.0,
+            ));
+        }
+    }
+    for r in 0..n - 1 {
+        for c in 0..n - 1 {
+            let a = r * n + c;
+            mesh.faces.push(crate::mesh::Face::new(
+                smallvec::smallvec![a, a + 1, a + n + 1, a + n],
+                1,
+                1,
+            ));
+        }
+    }
+    let center = Vec3::ZERO;
+    let radius = 2.0;
+    let strength = 0.35;
+    let dir = Vec3::X;
+    let out = deform_sculpt(&mesh, SculptMode::ClothFold, center, radius, strength, dir, 0, 1).unwrap();
+    // Fold still forms out of plane inside the brush.
+    let max_z = out.verts.iter().map(|v| v.z.abs()).fold(0.0f64, f64::max);
+    assert!(max_z > 0.02, "cloth fold must displace out of plane: {max_z}");
+    // Verts well outside the brush are pinned exactly.
+    for (o, m) in out.verts.iter().zip(mesh.verts.iter()) {
+        if (*m - center).len() > radius + 0.5 {
+            assert_eq!(o, m, "outside verts must stay pinned");
+        }
+    }
+    // Edge preservation: solver stretch vs the raw sinusoidal anchors.
+    let tangent = Vec3::new(0.0, -1.0, 0.0);
+    let freq = std::f64::consts::TAU * 2.5 / radius;
+    let anchor = |p: Vec3| -> Vec3 {
+        let d = (p - center).len();
+        if d >= radius {
+            return p;
+        }
+        let w = SculptFalloff::WendlandC2.evaluate(d, radius);
+        p + Vec3::Z * (((p - center).dot(tangent) * freq).sin() * strength * w)
+    };
+    let mut edges = std::collections::BTreeSet::new();
+    for f in &mesh.faces {
+        for k in 0..f.verts.len() {
+            let (a, b) = (f.verts[k], f.verts[(k + 1) % f.verts.len()]);
+            edges.insert((a.min(b), a.max(b)));
+        }
+    }
+    let max_stretch = |pos: &[Vec3]| -> f64 {
+        edges
+            .iter()
+            .map(|&(a, b)| {
+                let l0 = (mesh.verts[a] - mesh.verts[b]).len();
+                ((pos[a] - pos[b]).len() / l0 - 1.0).abs()
+            })
+            .fold(0.0f64, f64::max)
+    };
+    let anchors: Vec<Vec3> = mesh.verts.iter().map(|&p| anchor(p)).collect();
+    let solver_stretch = max_stretch(&out.verts);
+    let anchor_stretch = max_stretch(&anchors);
+    assert!(
+        solver_stretch < anchor_stretch * 0.5,
+        "XPBD projection must cut edge stretch: solver {solver_stretch} vs anchors {anchor_stretch}"
+    );
+    // Session path shares the same solver: fresh-session parity.
+    let mut sess = SculptSession::new(mesh.clone(), radius);
+    sess.apply_dab(SculptMode::ClothFold, center, radius, strength, dir, SculptParams::default(), 1)
+        .unwrap();
+    let sess_out = sess.into_mesh();
+    for (i, (a, b)) in sess_out.verts.iter().zip(out.verts.iter()).enumerate() {
+        assert!((*a - *b).len() < 1e-7, "session parity vert {i}: {a:?} vs {b:?}");
+    }
+}
+
+#[test]
 fn pose_bends_around_limb_perpendicular_axis() {
     let base = flat_strip();
     let out = deform_sculpt(

@@ -582,6 +582,105 @@ pub fn deform_sculpt_stroke(
     Ok(cur)
 }
 
+/// Local XPBD cloth-fold solve shared by the stateless brush and
+/// [`super::sculpt_session::SculptSession`] (kernel parity K11; Blender
+/// `sculpt_cloth.cc` simulation: deformation anchors + structural
+/// length constraints solved iteratively). The directional sinusoidal
+/// pleat field becomes the deformation-anchor target; structural XPBD
+/// distance constraints (rest lengths from the input mesh, inverse
+/// masses from the brush falloff, verts outside the brush pinned) are
+/// then projected Gauss-Seidel style so folds form without stretching
+/// edges. Gravity and collision objects from Blender's stroke
+/// simulation are not available in the dab API and are not simulated.
+pub(super) fn cloth_fold_solve(
+    mesh: &PolyMesh,
+    normals: &[Vec3],
+    in_affected: &[bool],
+    center: Vec3,
+    radius: f64,
+    strength: f64,
+    dir: Vec3,
+    falloff: SculptFalloff,
+) -> Vec<Vec3> {
+    let verts = &mesh.verts;
+    let nv = verts.len();
+    let n_dir = if dir.len_sq() > 1e-12 {
+        dir.normalized()
+    } else {
+        Vec3::Z
+    };
+    let tangent = if n_dir.z.abs() < 0.9 {
+        n_dir.cross(Vec3::Z).normalized()
+    } else {
+        n_dir.cross(Vec3::X).normalized()
+    };
+    let freq = std::f64::consts::TAU * 2.5 / radius;
+    let mut weights = vec![0.0f64; nv];
+    let mut anchors = verts.clone();
+    for i in 0..nv {
+        if !in_affected[i] {
+            continue;
+        }
+        let d = (verts[i] - center).len();
+        if d < radius {
+            let w = falloff.evaluate(d, radius);
+            weights[i] = w;
+            let phase = (verts[i] - center).dot(tangent) * freq;
+            anchors[i] = verts[i] + normals[i] * (phase.sin() * strength * w);
+        }
+    }
+    let mut edge_set = std::collections::BTreeSet::new();
+    for face in &mesh.faces {
+        let m = face.verts.len();
+        for k in 0..m {
+            let a = face.verts[k];
+            let b = face.verts[(k + 1) % m];
+            if a != b && a < nv && b < nv {
+                edge_set.insert(if a < b { (a, b) } else { (b, a) });
+            }
+        }
+    }
+    let edges: Vec<(usize, usize, f64)> = edge_set
+        .into_iter()
+        .map(|(a, b)| (a, b, (verts[a] - verts[b]).len()))
+        .collect();
+    let mut pos = verts.clone();
+    // Gauss-Seidel XPBD-style projection: deformation anchors pull
+    // with a per-iteration gain (Blender's deformation-constraint
+    // strengths are 0.01..0.35 per solve), structural distance
+    // constraints project edge lengths back toward rest with falloff
+    // inverse masses.
+    for _ in 0..16 {
+        for i in 0..nv {
+            let w = weights[i];
+            if w > 0.0 {
+                pos[i] = pos[i] + (anchors[i] - pos[i]) * (0.25 * w);
+            }
+        }
+        for &(a, b, rest) in &edges {
+            let wa = weights[a];
+            let wb = weights[b];
+            let wsum = wa + wb;
+            if wsum <= 1e-12 || rest <= 1e-12 {
+                continue;
+            }
+            let delta = pos[b] - pos[a];
+            let dist = delta.len();
+            if dist <= 1e-12 {
+                continue;
+            }
+            let diff = (dist - rest) / dist;
+            if wa > 0.0 {
+                pos[a] = pos[a] + delta * (diff * (wa / wsum));
+            }
+            if wb > 0.0 {
+                pos[b] = pos[b] - delta * (diff * (wb / wsum));
+            }
+        }
+    }
+    pos
+}
+
 fn deform_sculpt_inner(
     mesh: &PolyMesh,
     mode: SculptMode,
@@ -777,30 +876,13 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::ClothFold => {
-            // Directional sinusoidal cloth pleats across tangent perpendicular to stroke direction
-            let n_dir = if dir.len_sq() > 1e-12 {
-                dir.normalized()
-            } else {
-                Vec3::Z
-            };
-            let tangent = if n_dir.z.abs() < 0.9 {
-                n_dir.cross(Vec3::Z).normalized()
-            } else {
-                n_dir.cross(Vec3::X).normalized()
-            };
-            let freq = std::f64::consts::TAU * 2.5 / radius;
-            for (i, v) in out.verts.iter_mut().enumerate() {
-                if !in_affected[i] {
-                    continue;
-                }
-                let d = (*v - center).len();
-                if d < radius {
-                    let w = falloff.evaluate(d, radius);
-                    let phase = (*v - center).dot(tangent) * freq;
-                    let fold = phase.sin() * strength * w;
-                    *v = *v + normals[i] * fold;
-                }
-            }
+            // Local XPBD cloth fold: sinusoidal pleat anchors +
+            // structural distance-constraint projection (shared with
+            // the sculpt session; see `cloth_fold_solve`).
+            let solved = cloth_fold_solve(
+                &out, &normals, &in_affected, center, radius, strength, dir, falloff,
+            );
+            out.verts = solved;
         }
         SculptMode::MultiplaneScrape => {
             // Dual-plane bevel/scrape around a ridge angle around stroke direction

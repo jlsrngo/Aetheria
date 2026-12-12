@@ -9,7 +9,8 @@
 //! signed-volume scan on every dab.
 
 use super::sculpt::{
-    compute_cavity_weight, deform_sculpt_ex, sculpt_adjacency, SculptMode, SculptParams,
+    cloth_fold_solve, compute_cavity_weight, deform_sculpt_ex, sculpt_adjacency, SculptMode,
+    SculptParams,
 };
 #[cfg(test)]
 use super::sculpt::compute_area_weighted_vertex_normals;
@@ -523,21 +524,18 @@ impl SculptSession {
                 }
             }
             SculptMode::ClothFold => {
-                let n_dir = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::Z };
-                let tangent = if n_dir.z.abs() < 0.9 {
-                    n_dir.cross(Vec3::Z).normalized()
-                } else {
-                    n_dir.cross(Vec3::X).normalized()
-                };
-                let freq = std::f64::consts::TAU * 2.5 / radius;
+                // Shared local XPBD solve with the stateless brush
+                // (`cloth_fold_solve`): pleat anchors + structural
+                // distance projection, verts outside the brush pinned.
+                let mut in_aff = vec![false; self.mesh.verts.len()];
                 for &i in &affected {
-                    let v = self.mesh.verts[i];
-                    let d = (v - center).len();
-                    if d < radius {
-                        let w = falloff.evaluate(d, radius);
-                        let fold = ((v - center).dot(tangent) * freq).sin() * strength * w;
-                        updates.push((i, self.normals[i] * fold));
-                    }
+                    in_aff[i] = true;
+                }
+                let solved = cloth_fold_solve(
+                    &self.mesh, &self.normals, &in_aff, center, radius, strength, dir, falloff,
+                );
+                for &i in &affected {
+                    updates.push((i, solved[i] - self.mesh.verts[i]));
                 }
             }
             SculptMode::MultiplaneScrape => {
