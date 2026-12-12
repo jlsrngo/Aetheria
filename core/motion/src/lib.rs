@@ -114,6 +114,13 @@ pub use core::sim::pointcache::{
     frame_from_cloth, frame_from_named_series, frame_from_particles, series_from_rigid_transforms,
     CacheExtrapolation, PointCache, PointCacheFrame, PointCacheSet,
 };
+pub use core::sim::force_fields::{
+    eval_force_field, eval_force_fields, falloff_func, EffectedPoint, FieldFalloff, FieldShape,
+    ForceFieldKind, ForceFieldSpec, TextureMode, ZDir,
+};
+pub use core::sim::boids::{
+    BoidAgent, BoidMode, BoidRule, BoidSettings, BoidSystem, RulesetType,
+};
 pub use core::registry::{
     ChannelDomainMeta, ChannelEvaluatorFn, ChannelMeta, ChannelRegistry, ChannelValueType,
     CustomBoneBinding,
