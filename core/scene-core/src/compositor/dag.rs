@@ -40,7 +40,7 @@ use super::algos::{
     cryptomatte_matte, cryptomatte_name_to_float, defocus_blur, despeckle_median,
     difference_key_image, dilate_erode_disc, directional_blur, displace_image, distance_key_image,
     exposure_grade, feather_alpha, filter_image, flip_image, gaussian_kernel_1d, glare,
-    homography_warp, hue_correct_image,
+    homography_warp, homography_warp_to, hue_correct_image,
     hsv_adjust_image, id_mask_image, inpaint_fill, invert_image, keying_image, keying_screen_image,
     kuwahara_anisotropic, kuwahara_classic, lens_distortion_image, levels_stats,
     luminance_key_image, map_uv_image, normalize_image, pixelate, posterize, rgb_curves_image,
@@ -911,6 +911,44 @@ pub enum DagNodeKind {
     /// UV remap (K-CMP6.2 CPU only): samples `image` at the linked
     /// `uv` image coordinates (R,G in 0..=1 spans the source).
     MapUv,
+    /// Movie-clip distortion (K-CMP6.3 CPU only): radial polynomial
+    /// approximation of the clip distortion model (single-k v1).
+    MovieDistortion {
+        #[serde(default)]
+        distortion: f32,
+        #[serde(default)]
+        dispersion: f32,
+        #[serde(default)]
+        fit: bool,
+    },
+    /// Plane-track deform (K-CMP6.3 CPU only): rectifies the quad
+    /// spanned by `track_corners` (footage pixels TL/TR/BR/BL) into a
+    /// width x height output via homography.
+    PlaneTrackDeform {
+        track_corners: [[f32; 2]; 4],
+        width: u32,
+        height: u32,
+    },
+    /// Manual stabilization (K-CMP6.3 CPU only): inverse similarity
+    /// compensation (translation/rotation/scale) applied to the frame;
+    /// per-frame auto-tracking from clip tracks is deferred
+    /// (TrackPosition supplies the measured positions).
+    Stabilize2D {
+        #[serde(default)]
+        translation_x: f32,
+        #[serde(default)]
+        translation_y: f32,
+        #[serde(default)]
+        rotation_deg: f32,
+        #[serde(default = "default_one_f32")]
+        scale: f32,
+    },
+    /// Tracked point position (K-CMP6.3): `position` Vector output
+    /// interpolated linearly through (frame, x, y) keyframes at the
+    /// context frame (ends clamped).
+    TrackPosition {
+        points: Vec<[f32; 3]>,
+    },
 }
 
 fn decls_to_sockets(decls: &[DagSocketDecl]) -> Vec<(String, SocketType)> {
@@ -1103,6 +1141,10 @@ impl DagNodeKind {
                 ("image".to_string(), SocketType::Image),
                 ("uv".to_string(), SocketType::Image),
             ],
+            Self::MovieDistortion { .. }
+            | Self::PlaneTrackDeform { .. }
+            | Self::Stabilize2D { .. } => vec![("image".to_string(), SocketType::Image)],
+            Self::TrackPosition { .. } => Vec::new(),
             Self::Filter { .. } => vec![
                 ("image".to_string(), SocketType::Image),
                 ("factor".to_string(), SocketType::Float),
@@ -1215,7 +1257,11 @@ impl DagNodeKind {
             | Self::CornerPin { .. }
             | Self::Displace { .. }
             | Self::LensDistortion { .. }
-            | Self::MapUv => vec![("image".to_string(), SocketType::Image)],
+            | Self::MapUv
+            | Self::MovieDistortion { .. }
+            | Self::PlaneTrackDeform { .. }
+            | Self::Stabilize2D { .. } => vec![("image".to_string(), SocketType::Image)],
+            Self::TrackPosition { .. } => vec![("position".to_string(), SocketType::Vector)],
             Self::GroupInstance { template } => decls_to_sockets(&template.outputs),
             Self::RepeatZone { body, .. } => decls_to_sockets(&body.outputs),
             Self::Blur { .. }
@@ -3617,6 +3663,107 @@ impl CompositorDag {
                     let uv = resolve_image(&values, &node.id, "uv")?;
                     let out = map_uv_image(&img, &uv);
                     vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::MovieDistortion {
+                    distortion,
+                    dispersion,
+                    fit,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' movie distortion not implemented on GPU backend (K-CMP6 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = lens_distortion_image(&img, *distortion, *dispersion, *fit, [0.0, 0.0])?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::PlaneTrackDeform {
+                    track_corners,
+                    width,
+                    height,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' plane track deform not implemented on GPU backend (K-CMP6 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let dst = [
+                        [0.0, 0.0],
+                        [*width as f32 - 1.0, 0.0],
+                        [*width as f32 - 1.0, *height as f32 - 1.0],
+                        [0.0, *height as f32 - 1.0],
+                    ];
+                    let out = homography_warp_to(&img, *track_corners, dst, *width, *height)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Stabilize2D {
+                    translation_x,
+                    translation_y,
+                    rotation_deg,
+                    scale,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' stabilize 2d not implemented on GPU backend (K-CMP6 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = transform_image(
+                        &img,
+                        *translation_x,
+                        *translation_y,
+                        *rotation_deg,
+                        *scale,
+                        *scale,
+                    )?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::TrackPosition { points } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' track position not implemented on GPU backend (K-CMP6 CPU)",
+                            node.id
+                        ));
+                    }
+                    if points.is_empty() {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' track position needs at least one keyframe",
+                            node.id
+                        ));
+                    }
+                    for p in points {
+                        ensure_finite(&node.id, "track point", p)?;
+                    }
+                    let mut sorted: Vec<[f32; 3]> = points.clone();
+                    sorted.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap_or(std::cmp::Ordering::Equal));
+                    let frame = ctx.frame as f32;
+                    let pos = if frame <= sorted[0][0] {
+                        [sorted[0][1], sorted[0][2], 0.0]
+                    } else if frame >= sorted.last().unwrap()[0] {
+                        let last = sorted.last().unwrap();
+                        [last[1], last[2], 0.0]
+                    } else {
+                        let mut p = [0.0f32; 3];
+                        for w in sorted.windows(2) {
+                            if frame >= w[0][0] && frame <= w[1][0] {
+                                let span = w[1][0] - w[0][0];
+                                let f = if span > 0.0 { (frame - w[0][0]) / span } else { 0.0 };
+                                p = [
+                                    w[0][1] + (w[1][1] - w[0][1]) * f,
+                                    w[0][2] + (w[1][2] - w[0][2]) * f,
+                                    0.0,
+                                ];
+                                break;
+                            }
+                        }
+                        p
+                    };
+                    vec![("position".to_string(), DagValue::Vector(pos))]
                 }
                 DagNodeKind::FileOutput { slots, exr_path } => {
                     let mut resolved: BTreeMap<String, FloatImage> = BTreeMap::new();
@@ -6954,5 +7101,89 @@ mod tests {
             .clone();
         assert_eq!(out.data[0], 1.0);
         assert_eq!(out.data[4], 0.0);
+    }
+
+    /// K-CMP6.3 analytic oracles for the tracking-integration nodes.
+    #[test]
+    fn dag_tracking_family_analytic_6() {
+        let run1 = |node: DagNode, img: FloatImage| -> FloatImage {
+            let mut inputs = BTreeMap::new();
+            inputs.insert(AovChannel::Combined, img);
+            let id = node.id.clone();
+            let dag = CompositorDag {
+                nodes: vec![aov_node("src", AovChannel::Combined), node],
+                links: vec![link("src", "image", &id, "image")],
+            };
+            dag.evaluate_output(&id, "image", &inputs)
+                .unwrap()
+                .as_image()
+                .unwrap()
+                .clone()
+        };
+        // MovieDistortion with zero distortion is the identity.
+        let img = gray(3, 1, &[0.2, 0.5, 0.9]);
+        let out = run1(
+            DagNode {
+                id: "md".into(),
+                kind: DagNodeKind::MovieDistortion {
+                    distortion: 0.0,
+                    dispersion: 0.0,
+                    fit: false,
+                },
+            },
+            img.clone(),
+        );
+        assert_eq!(out.data, img.data);
+
+        // PlaneTrackDeform: track quad shifted +1x rectifies the center
+        // impulse to the output's left-center pixel.
+        let mut impulse = vec![0.0f32; 9];
+        impulse[4] = 1.0;
+        let out = run1(
+            DagNode {
+                id: "ptd".into(),
+                kind: DagNodeKind::PlaneTrackDeform {
+                    track_corners: [[1.0, 0.0], [3.0, 0.0], [3.0, 2.0], [1.0, 2.0]],
+                    width: 3,
+                    height: 3,
+                },
+            },
+            gray(3, 3, &impulse),
+        );
+        assert!((out.data[(1 * 3 + 0) * 4] - 1.0).abs() < 1e-5, "plane impulse: {}", out.data[(1 * 3) * 4]);
+
+        // Stabilize2D translation compensates like Translate.
+        let out = run1(
+            DagNode {
+                id: "stab".into(),
+                kind: DagNodeKind::Stabilize2D {
+                    translation_x: 1.0,
+                    translation_y: 0.0,
+                    rotation_deg: 0.0,
+                    scale: 1.0,
+                },
+            },
+            gray(3, 1, &[1.0, 0.0, 0.0]),
+        );
+        assert_eq!(out.data[4], 1.0, "stabilized impulse moved right");
+
+        // TrackPosition interpolates between keyframes at ctx frame.
+        let dag = CompositorDag {
+            nodes: vec![DagNode {
+                id: "trk".into(),
+                kind: DagNodeKind::TrackPosition {
+                    points: vec![[0.0, 0.0, 10.0], [10.0, 100.0, 10.0]],
+                },
+            }],
+            links: vec![],
+        };
+        let ctx = DagEvalContext {
+            frame: 5,
+            time_s: 0.0,
+            passes: BTreeMap::new(),
+            strip: None,
+        };
+        let all = dag.evaluate_ctx(&ctx, DagEvalBackend::Cpu).unwrap();
+        assert_eq!(all.get("trk.position").unwrap(), &DagValue::Vector([50.0, 10.0, 0.0]));
     }
 }

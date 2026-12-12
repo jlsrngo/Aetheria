@@ -3035,6 +3035,21 @@ pub(crate) fn homography_warp(
     src_corners: [[f32; 2]; 4],
     dst_corners: [[f32; 2]; 4],
 ) -> Result<FloatImage, String> {
+    homography_warp_to(img, src_corners, dst_corners, img.width, img.height)
+}
+
+/// Homography warp with explicit output dimensions (K-CMP6.3 plane
+/// tracks rectify into a differently-sized canvas).
+pub(crate) fn homography_warp_to(
+    img: &FloatImage,
+    src_corners: [[f32; 2]; 4],
+    dst_corners: [[f32; 2]; 4],
+    out_width: u32,
+    out_height: u32,
+) -> Result<FloatImage, String> {
+    if out_width == 0 || out_height == 0 {
+        return Err("[CHECK] homography output dimensions must be non-zero".into());
+    }
     // Solve dst -> src homography (h33 = 1) from 4 correspondences.
     let mut a: Vec<Vec<f64>> = Vec::with_capacity(8);
     let mut b: Vec<f64> = Vec::with_capacity(8);
@@ -3047,8 +3062,8 @@ pub(crate) fn homography_warp(
         b.push(v);
     }
     let h = solve_square(a, b).ok_or("[CHECK] corner pin corners are degenerate (singular homography)")?;
-    let (iw, ih) = (img.width as i32, img.height as i32);
-    let mut out = vec![0.0f32; img.data.len()];
+    let (iw, ih) = (out_width as i32, out_height as i32);
+    let mut out = vec![0.0f32; (out_width as usize) * (out_height as usize) * 4];
     for y in 0..ih {
         for x in 0..iw {
             let (fx, fy) = (x as f64, y as f64);
@@ -3064,8 +3079,8 @@ pub(crate) fn homography_warp(
         }
     }
     Ok(FloatImage {
-        width: img.width,
-        height: img.height,
+        width: out_width,
+        height: out_height,
         data: out,
     })
 }
