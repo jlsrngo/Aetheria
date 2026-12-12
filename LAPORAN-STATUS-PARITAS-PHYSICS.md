@@ -49,6 +49,10 @@ idiomatis di Rust pada crate pemiliknya (fix-at-the-owner). Deviasi dicatat eksp
 
 | K-SIM21 | **Sim rendering GPU/CPU (parsial terjadwal)**: CPU sudah lengkap sebelumnya (VolumeGridBox raymarch Beer-Lambert + HG + blackbody + shadow transmittance, VDB read/write) — ditambahkan: field **RGB color per-voxel** di `VolumeGridBox` (+ trilinear color, dipakai scatter di raymarch; literal lama diperbarui); GPU `pipeline/sim_render.rs` (baru): `SimVolumeGrid` + `march_sim_volume` (referensi murni formula-sama dgn CPU: blackbody identik agar GPU==CPU by construction, HG via `eval_hg_phase` existing), `hair_ribbon_segment` (camera-facing), `particle_motion_center` (shutter tengah utk motion blur), `billboard_corners`; konversi `UnifiedScene::volume_grid_boxes()` (motion grids → render-cpu boxes, warna RGB K-SIM7 utuh) + test raymarch/shadow scene. Deviasi: upload Texture3D wgpu nyata, GPU curve instancing, indirect particle draws & TLAS refit inkremental ditunda (kernel diverifikasi headless; layout grid = export_voxel_data) | push ini |
 
+## Status akhir dokumen
+
+Seluruh kernel K-SIM1–K-SIM23 telah diimplementasikan (beberapa sebagai parsial terjadwal yang deviasinya tercatat eksplisit pada baris kernelnya: K-SIM5 meshing surface-nets, K-SIM7 dissolve/wavelet aproksimasi, K-SIM15 konteks kamera/viewport tertunda, K-SIM16 Cosserat penuh & physics bundles tertunda, K-SIM17 named grids tertunda, K-SIM18 sebagian node mesh lanjutan tertunda, K-SIM19 sound/gizmo tertunda, K-SIM21 upload Texture3D wgpu tertunda, K-SIM22 wiring IR per-op tertunda, K-SIM23 dispatch endpoint Rust per-aksi tertunda). Gate produksi §2–§8 (skala render penuh, e.g. 25rb helai @60fps GPU, scrub pixel-identik) adalah pekerjaan verifikasi lanjutan di atas kernel-kernel ini, bukan bagian dari kampanye kernel per-kernel.
+
 ## Antrean berikutnya (urutan dokumen §1–§8)
 
 1. K-SIM12: 13 Force Fields (`core/motion`) + wiring ke cloth/particles.

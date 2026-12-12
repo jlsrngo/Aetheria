@@ -16,7 +16,7 @@ antrean lintas domain, dan aturan kerja global.
 | Rigging (Section 3) | [`LAPORAN-STATUS-PARITAS-RIGGING.md`](LAPORAN-STATUS-PARITAS-RIGGING.md) | `DOKUMENTASI-RIGGING-SKINNING-SETARA-BLENDER.md` | **SELESAI** — K-RIG1–K-RIG24 tuntas, gate akhir dokumen lulus |
 | Animation (Section 4) | [`LAPORAN-STATUS-PARITAS-ANIMATION.md`](LAPORAN-STATUS-PARITAS-ANIMATION.md) | `DOKUMENTASI-ANIMATION-MOTION-SETARA-BLENDER.md` | II.3 — K-MOT1–K-MOT14 selesai (sisa kecil tercatat di laporan domain) |
 | Shading/UV (Section 5) | [`LAPORAN-STATUS-PARITAS-SHADING.md`](LAPORAN-STATUS-PARITAS-SHADING.md) | `DOKUMENTASI-SHADING-TEXTURING-UV-SETARA-BLENDER.md` | II.4 — K-MAT1–K-MAT20 dikerjakan per kernel (mayoritas kernel mesin selesai; sisa runtime/UI terdokumentasi di laporan domain) |
-| Physics (Section 6) | *(belum dibuat)* | `DOKUMENTASI-PHYSICS-SIMULATION-GEONODES-SETARA-BLENDER.md` | II.5 |
+| Physics (Section 6) | [`LAPORAN-STATUS-PARITAS-PHYSICS.md`](LAPORAN-STATUS-PARITAS-PHYSICS.md) — K-SIM1–K-SIM23 selesai (parsial terjadwal terdokumentasi per kernel) | `DOKUMENTASI-PHYSICS-SIMULATION-GEONODES-SETARA-BLENDER.md` | II.5 |
 | Rendering (Section 7) | [`LAPORAN-STATUS-PARITAS-RENDERING.md`](LAPORAN-STATUS-PARITAS-RENDERING.md) | `DOKUMENTASI-RENDERING-CYCLES-EEVEE-SETARA-BLENDER.md` | II.6 — K-REN1–9,12–21,23 sebagian besar selesai; sisa besar (wavefront BVH/glossy, VSM, reverse-Z/OIT, view-layer overrides penuh, UI slots/AOV) di laporan domain |
 | Compositing (Section 8) | *(belum dibuat)* | `DOKUMENTASI-COMPOSITING-VIDEO-EDITING-SETARA-BLENDER.md` | II.7 |
 | Workflow | *(belum dibuat)* | `DOKUMENTASI-WORKFLOW-SCENE-ASSEMBLY-PIPELINE-SETARA-BLENDER.md` | II.7 lanjutan |
