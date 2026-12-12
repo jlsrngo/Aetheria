@@ -993,6 +993,45 @@ pub struct CyclesSampling {
     pub max_bounces: u32,
     pub direct_clamp: f32,
     pub indirect_clamp: f32,
+    // K-REN4 per-ray-type bounce limits (0 = unlimited for that type).
+    pub diffuse_bounces: u32,
+    pub glossy_bounces: u32,
+    pub transmission_bounces: u32,
+    pub volume_bounces: u32,
+    pub transparent_max_bounces: u32,
+    pub transparent_min_bounces: u32,
+    /// Filter Glossy roughness clamp floor (0 = legacy auto behaviour).
+    pub filter_glossy_threshold: f32,
+    /// Light sampling threshold: lights weaker than this (relative) are culled
+    /// by the light sampler when > 0 (stored for sampler configuration).
+    pub light_sampling_threshold: f32,
+    // Fast GI ambient-occlusion approximation controls (K-REN4).
+    pub ao_bounces: u32,
+    pub ao_factor: f32,
+    pub ao_distance: f32,
+    pub ao_additive: bool,
+}
+
+/// Ray-type classification for per-type bounce limits (K-REN4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BounceClass {
+    Diffuse,
+    Glossy,
+    Transmission,
+    Volume,
+    Transparent,
+}
+
+impl BounceClass {
+    pub fn index(self) -> usize {
+        match self {
+            BounceClass::Diffuse => 0,
+            BounceClass::Glossy => 1,
+            BounceClass::Transmission => 2,
+            BounceClass::Volume => 3,
+            BounceClass::Transparent => 4,
+        }
+    }
 }
 
 impl CyclesSampling {
@@ -1000,6 +1039,27 @@ impl CyclesSampling {
         let limit = if bounce == 0 { self.direct_clamp } else { self.indirect_clamp };
         let mean = (c.x.abs() + c.y.abs() + c.z.abs()) / 3.0;
         if limit > 0.0 && mean > limit { c * (limit / mean) } else { c }
+    }
+
+    pub fn limit_for(&self, class: BounceClass) -> u32 {
+        match class {
+            BounceClass::Diffuse => self.diffuse_bounces,
+            BounceClass::Glossy => self.glossy_bounces,
+            BounceClass::Transmission => self.transmission_bounces,
+            BounceClass::Volume => self.volume_bounces,
+            BounceClass::Transparent => self.transparent_max_bounces,
+        }
+    }
+
+    /// Whether the `count`-th bounce of `class` (1-based) is allowed.
+    /// Transparent bounces additionally respect `transparent_min_bounces`:
+    /// at least that many transparent bounces are always permitted.
+    pub fn allows(&self, class: BounceClass, count: u32) -> bool {
+        if class == BounceClass::Transparent && count <= self.transparent_min_bounces {
+            return true;
+        }
+        let limit = self.limit_for(class);
+        limit == 0 || count <= limit
     }
 }
 
@@ -1172,6 +1232,42 @@ mod volume_tests {
             }
             assert!((sum - 1.0).abs() < 1e-3, "HG integral for g={g} was {sum}");
         }
+    }
+
+    #[test]
+    fn kmot_ren4_per_type_bounce_limits_and_transparent_minimum() {
+        let s = CyclesSampling {
+            max_bounces: 12,
+            direct_clamp: 0.0,
+            indirect_clamp: 0.0,
+            diffuse_bounces: 4,
+            glossy_bounces: 2,
+            transmission_bounces: 0,
+            volume_bounces: 1,
+            transparent_max_bounces: 3,
+            transparent_min_bounces: 2,
+            filter_glossy_threshold: 0.0,
+            light_sampling_threshold: 0.0,
+            ao_bounces: 0,
+            ao_factor: 0.0,
+            ao_distance: 0.0,
+            ao_additive: false,
+        };
+        assert!(s.allows(BounceClass::Diffuse, 4));
+        assert!(!s.allows(BounceClass::Diffuse, 5));
+        assert!(s.allows(BounceClass::Glossy, 2));
+        assert!(!s.allows(BounceClass::Glossy, 3));
+        // 0 = unlimited.
+        assert!(s.allows(BounceClass::Transmission, 10_000));
+        assert!(s.allows(BounceClass::Volume, 1));
+        assert!(!s.allows(BounceClass::Volume, 2));
+        // Transparent minimum overrides the maximum for the first bounces.
+        assert!(s.allows(BounceClass::Transparent, 2));
+        assert!(s.allows(BounceClass::Transparent, 3));
+        assert!(!s.allows(BounceClass::Transparent, 4));
+        let s2 = CyclesSampling { transparent_min_bounces: 5, ..s };
+        assert!(s2.allows(BounceClass::Transparent, 5));
+        assert!(!s2.allows(BounceClass::Transparent, 6));
     }
 
     #[test]

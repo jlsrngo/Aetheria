@@ -835,6 +835,18 @@ pub(crate) fn load_gltf_core<'a>(
                         .get("indirect_clamp")
                         .and_then(JVal::as_f32)
                         .unwrap_or(0.0),
+                    diffuse_bounces: cycles.get("diffuse_bounces").and_then(JVal::as_usize).unwrap_or(0) as u32,
+                    glossy_bounces: cycles.get("glossy_bounces").and_then(JVal::as_usize).unwrap_or(0) as u32,
+                    transmission_bounces: cycles.get("transmission_bounces").and_then(JVal::as_usize).unwrap_or(0) as u32,
+                    volume_bounces: cycles.get("volume_bounces").and_then(JVal::as_usize).unwrap_or(0) as u32,
+                    transparent_max_bounces: cycles.get("transparent_max_bounces").and_then(JVal::as_usize).unwrap_or(0) as u32,
+                    transparent_min_bounces: cycles.get("transparent_min_bounces").and_then(JVal::as_usize).unwrap_or(0) as u32,
+                    filter_glossy_threshold: cycles.get("filter_glossy_threshold").and_then(JVal::as_f32).unwrap_or(0.0),
+                    light_sampling_threshold: cycles.get("light_sampling_threshold").and_then(JVal::as_f32).unwrap_or(0.0),
+                    ao_bounces: cycles.get("ao_bounces").and_then(JVal::as_usize).unwrap_or(0) as u32,
+                    ao_factor: cycles.get("ao_factor").and_then(JVal::as_f32).unwrap_or(0.0),
+                    ao_distance: cycles.get("ao_distance").and_then(JVal::as_f32).unwrap_or(0.0),
+                    ao_additive: cycles.get("ao_additive").and_then(JVal::as_bool).unwrap_or(false),
                 });
             }
         }

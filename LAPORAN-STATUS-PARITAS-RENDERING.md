@@ -17,6 +17,8 @@ tetap 0 dependency domain) + bridge `core/scene-core/src/bridges/jolteon_bridge.
 
 | K-REN21 (CPU, sebagian) | `OcioSettings` + `ViewTransform` (AgX/Filmic/FilmicLog/KhronosPbrNeutral/Standard/FalseColor/Raw) + `apply_display_transform` (exposure → white-balance Kelvin/tint via `kelvin_to_rgb` → use-curves → view → gamma) di `ocio.rs`; `RenderConfig` membawa kelvin/tint/gamma/false-color (Copy-safe) dan resolve CPU memakai jalur OCIO hanya bila non-netral (default identik legacy); GPU LUT parity menyusul (rumus CPU = otoritas) | push ini |
 
+| K-REN4 (parsial) | `CyclesSampling` diperluas: batas bounce per-tipe (Diffuse/Glossy/Transmission/Volume/Transparent max+min, 0=unlimited) + `filter_glossy_threshold` + threshold sampling lampu + bidang Fast-GI AO; trace menghitung bounce per kelas (klasifikasi dari `SurfacePoint`/opacity material + event volume) dan menghentikan path saat limit terlampaui; filter-glossy memakai floor eksplisit; loader glTF membaca field baru dari extras `jolteon_cycles`. Belum: MNEE manifold caustics (tetap photon-map `CausticMap`), evaluasi Fast-GI AO di integrator | push ini |
+
 Verifikasi K-REN1: `cargo test -p scene-core --lib -- jolteon_bridge` → 2 passed
 (uncap 1280px, lobes mengubah render Path, border menghitamkan sudut di luar crop,
 guard `[CHECK]`); `cargo test -p render-cpu --lib` → 28 passed.

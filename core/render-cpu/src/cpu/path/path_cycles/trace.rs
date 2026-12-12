@@ -173,6 +173,9 @@ pub(crate) fn trace_path_band(
     let max_bounces = scene
         .cycles_sampling
         .map_or(cfg.max_bounces, |s| s.max_bounces);
+    // K-REN4 per-ray-type bounce counters (only consulted when a
+    // CyclesSampling spec is present; otherwise behaviour is unchanged).
+    let mut bounce_counts = [0u32; 5];
     let vol_active = scene.volume.is_active();
     let vol_max_d = scene.volume.effective_max_distance();
     let vol_g = scene.volume.clamped_anisotropy();
@@ -389,6 +392,15 @@ pub(crate) fn trace_path_band(
                 if bounce == max_bounces {
                     break;
                 }
+                if let Some(settings) = scene.cycles_sampling {
+                    bounce_counts[crate::ir::BounceClass::Volume.index()] += 1;
+                    if !settings.allows(
+                        crate::ir::BounceClass::Volume,
+                        bounce_counts[crate::ir::BounceClass::Volume.index()],
+                    ) {
+                        break;
+                    }
+                }
                 let old_d = ray.dir;
                 let wi_v = crate::ir::WorldVolume::sample_hg(old_d, vol_g, sampler.next_2d());
                 last_bsdf_pdf = crate::ir::WorldVolume::eval_hg(old_d.dot(wi_v), vol_g).max(1e-5);
@@ -493,9 +505,15 @@ pub(crate) fn trace_path_band(
                 .max(1.0);
         }
 
-        // Optional Filter Glossy on secondary bounces
-        if cfg.filter_glossy && bounce > 0 && min_rough_clamp > sp.roughness {
-            sp.roughness = min_rough_clamp;
+        // Optional Filter Glossy on secondary bounces (K-REN4: an explicit
+        // CyclesSampling threshold raises the clamp floor).
+        let glossy_floor = min_rough_clamp.max(
+            scene
+                .cycles_sampling
+                .map_or(0.0, |s| s.filter_glossy_threshold),
+        );
+        if cfg.filter_glossy && bounce > 0 && glossy_floor > sp.roughness {
+            sp.roughness = glossy_floor;
             let a = sp.roughness * sp.roughness;
             sp.alpha_x = sp.alpha_x.max(a);
             sp.alpha_y = sp.alpha_y.max(a);
@@ -588,6 +606,23 @@ pub(crate) fn trace_path_band(
 
         if bounce == max_bounces && scene.cycles_sampling.is_none() {
             break;
+        }
+
+        // K-REN4: per-ray-type bounce limits from the surface just shaded.
+        if let Some(settings) = scene.cycles_sampling {
+            let class = if sp.transmission_weight > 0.5 {
+                crate::ir::BounceClass::Transmission
+            } else if mat.pbr.opacity < 0.999 {
+                crate::ir::BounceClass::Transparent
+            } else if sp.metalness > 0.8 || sp.roughness < 0.15 {
+                crate::ir::BounceClass::Glossy
+            } else {
+                crate::ir::BounceClass::Diffuse
+            };
+            bounce_counts[class.index()] += 1;
+            if !settings.allows(class, bounce_counts[class.index()]) {
+                break;
+            }
         }
 
         let shadow_origin = pos + sp.geom_n * 2e-4;
