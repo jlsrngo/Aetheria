@@ -186,13 +186,11 @@ fn fractal_rand01(seed: u64, a: usize, b: usize, level: usize) -> f64 {
     (z >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// Seeded fractal subdivision (Blender `use_fractal` subdivision placement,
-/// kernel parity K17): each iteration splits selected faces through edge
-/// midpoints displaced along the incident face normal by
-/// `(rand*2-1) * noise * edge_len * 0.5^level` (deterministic per seed), with
-/// an undisplaced face centroid fan. Output faces are triangles. Midpoints on
-/// shared edges are shared by adjacent selected faces; cracks against
-/// unselected neighbors are documented (Blender rebuilds those edges too).
+/// Topology-preserving seeded fractal subdivision (`use_fractal`,
+/// kernel parity K17): quads split into 4 quads around the face center,
+/// triangles split into 4 triangles through edge midpoints, and unselected
+/// neighbor faces sharing a split edge receive the new midpoint so partial
+/// face selections never introduce cracks or T-junctions.
 pub fn subdivide_fractal(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -243,31 +241,68 @@ pub fn subdivide_fractal(
             midpoint.insert(key, idx);
             idx
         };
+        let mut face_mids: Vec<Option<(Vec<usize>, Option<usize>)>> = vec![None; cur.faces.len()];
         for (fi, face) in cur.faces.iter().enumerate() {
-            if !sel_set.contains(&fi) {
-                out.faces.push(face.clone());
+            if !sel_set.contains(&fi) || face.verts.len() < 3 {
                 continue;
             }
             let m = face.verts.len();
-            if m < 3 {
-                out.faces.push(face.clone());
-                continue;
-            }
-            let uv_map = op_uv_map(face);
             let nrm = cur.face_normal(fi);
-            let centroid_pos = face
-                .verts
-                .iter()
-                .map(|&v| cur.verts[v])
-                .fold(Vec3::ZERO, |acc, p| acc + p)
-                * (1.0 / m as f64);
-            let center = out.add_vert(centroid_pos);
-            let mut mids: Vec<usize> = Vec::with_capacity(m);
+            let mut mids = Vec::with_capacity(m);
             for i in 0..m {
                 let a = face.verts[i];
                 let b = face.verts[(i + 1) % m];
                 mids.push(get_mid(&mut out, a, b, nrm, level, decay, &mut midpoint));
             }
+            let center = if m == 3 {
+                None
+            } else {
+                let centroid_pos = face
+                    .verts
+                    .iter()
+                    .map(|&v| cur.verts[v])
+                    .fold(Vec3::ZERO, |acc, p| acc + p)
+                    * (1.0 / m as f64);
+                Some(out.add_vert(centroid_pos))
+            };
+            face_mids[fi] = Some((mids, center));
+        }
+        for (fi, face) in cur.faces.iter().enumerate() {
+            let m = face.verts.len();
+            let Some((mids, center_opt)) = &face_mids[fi] else {
+                if m < 3 || midpoint.is_empty() {
+                    out.faces.push(face.clone());
+                    continue;
+                }
+                let has_uv = face.uvs.len() == m;
+                let mut new_verts: SmallVec<[usize; 4]> = SmallVec::with_capacity(m);
+                let mut new_uvs: Vec<[f32; 2]> = if has_uv { Vec::with_capacity(m) } else { Vec::new() };
+                for i in 0..m {
+                    let a = face.verts[i];
+                    let b = face.verts[(i + 1) % m];
+                    new_verts.push(a);
+                    if has_uv {
+                        new_uvs.push(face.uvs[i]);
+                    }
+                    let key = if a < b { (a, b) } else { (b, a) };
+                    if let Some(&mid) = midpoint.get(&key) {
+                        new_verts.push(mid);
+                        if has_uv {
+                            let j = (i + 1) % m;
+                            new_uvs.push([
+                                (face.uvs[i][0] + face.uvs[j][0]) * 0.5,
+                                (face.uvs[i][1] + face.uvs[j][1]) * 0.5,
+                            ]);
+                        }
+                    }
+                }
+                let mut nf = face.clone();
+                nf.verts = new_verts;
+                nf.uvs = new_uvs;
+                out.faces.push(nf);
+                continue;
+            };
+            let uv_map = op_uv_map(face);
             let mut uv_full = uv_map.clone();
             for i in 0..m {
                 let a = face.verts[i];
@@ -279,19 +314,31 @@ pub fn subdivide_fractal(
                     );
                 }
             }
-            if !face.uvs.is_empty() && face.uvs.len() == m {
-                let cu = face.uvs.iter().fold([0.0f32; 2], |acc, uv| [acc[0] + uv[0], acc[1] + uv[1]]);
-                uv_full.insert(center, [cu[0] / m as f32, cu[1] / m as f32]);
-            }
-            for i in 0..m {
-                let j = (i + 1) % m;
-                let (vi, vj, mid) = (face.verts[i], face.verts[j], mids[i]);
-                let t1 = op_make_face(face, smallvec![vi, mid, center], op_id, &uv_full);
-                next_selected.push(out.faces.len());
-                out.faces.push(t1);
-                let t2 = op_make_face(face, smallvec![mid, vj, center], op_id, &uv_full);
-                next_selected.push(out.faces.len());
-                out.faces.push(t2);
+            if let Some(center) = *center_opt {
+                if !face.uvs.is_empty() && face.uvs.len() == m {
+                    let cu = face.uvs.iter().fold([0.0f32; 2], |acc, uv| [acc[0] + uv[0], acc[1] + uv[1]]);
+                    uv_full.insert(center, [cu[0] / m as f32, cu[1] / m as f32]);
+                }
+                for i in 0..m {
+                    let prev = (i + m - 1) % m;
+                    let quad = smallvec![face.verts[i], mids[i], center, mids[prev]];
+                    let qf = op_make_face(face, quad, op_id, &uv_full);
+                    next_selected.push(out.faces.len());
+                    out.faces.push(qf);
+                }
+            } else {
+                let (v0, v1, v2) = (face.verts[0], face.verts[1], face.verts[2]);
+                let (m0, m1, m2) = (mids[0], mids[1], mids[2]);
+                for tri in [
+                    smallvec![v0, m0, m2],
+                    smallvec![m0, v1, m1],
+                    smallvec![m2, m1, v2],
+                    smallvec![m0, m1, m2],
+                ] {
+                    let tf = op_make_face(face, tri, op_id, &uv_full);
+                    next_selected.push(out.faces.len());
+                    out.faces.push(tf);
+                }
             }
         }
         cur = out;
@@ -385,7 +432,12 @@ mod tests {
         let b = subdivide_fractal(&mesh, &FaceSelector::All, 1, 0.2, 42, 1).unwrap();
         assert_eq!(a.verts, b.verts, "same seed must be deterministic");
         assert_eq!(a.verts.len(), 9, "4 corners + 4 midpoints + centroid");
-        assert_eq!(a.faces.len(), 8);
+        assert_eq!(a.faces.len(), 4, "quad-preserving fractal split produces 4 quads");
+        assert!(a.faces.iter().all(|f| f.verts.len() == 4));
+        let cube = crate::core::primitives::make_box(1.0, 1.0, 1.0, 1);
+        let top_fractal = subdivide_fractal(&cube, &FaceSelector::Top, 1, 0.05, 11, 2).unwrap();
+        let inv = crate::core::invariants::MeshInvariants::compute(&top_fractal);
+        assert!(inv.watertight && inv.boundary_edges == 0, "partial fractal split must stay watertight: {inv:?}");
         // noise=0: bottom-edge midpoint lies exactly on the edge.
         let flat = subdivide_fractal(&mesh, &FaceSelector::All, 1, 0.0, 42, 1).unwrap();
         assert!(

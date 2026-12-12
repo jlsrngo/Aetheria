@@ -20,15 +20,26 @@ use std::cmp::Ordering;
 const FILTER_REL_BOUND: f64 = 1.0 / 1_099_511_627_776.0; // 2^-40
 
 /// Exact sign of det(b-a, c-a) for 2D points `(x, y)`.
+#[inline]
 pub(crate) fn orient2d_sign(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> i32 {
-    if ![a.0, a.1, b.0, b.1, c.0, c.1].iter().all(|x| x.is_finite()) {
+    if !(a.0.is_finite() && a.1.is_finite() && b.0.is_finite() && b.1.is_finite() && c.0.is_finite() && c.1.is_finite()) {
         let det = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
         return sign_of(det);
     }
-    let d1 = (b.0 - a.0, b.1 - a.1);
-    let d2 = (c.0 - a.0, c.1 - a.1);
-    let p1 = d1.0 * d2.1;
-    let p2 = d1.1 * d2.0;
+    let d1x = b.0 - a.0;
+    let d1y = b.1 - a.1;
+    let d2x = c.0 - a.0;
+    let d2y = c.1 - a.1;
+    if (d1x == 0.0 && d2x == 0.0)
+        || (d1y == 0.0 && d2y == 0.0)
+        || (d1x == 0.0 && d1y == 0.0)
+        || (d2x == 0.0 && d2y == 0.0)
+        || (d1x == d2x && d1y == d2y)
+    {
+        return 0;
+    }
+    let p1 = d1x * d2y;
+    let p2 = d1y * d2x;
     let det = p1 - p2;
     let sum_abs = p1.abs() + p2.abs();
     if det.is_finite()
@@ -42,9 +53,9 @@ pub(crate) fn orient2d_sign(a: (f64, f64), b: (f64, f64), c: (f64, f64)) -> i32 
 
 /// Exact sign of det(b-a, c-a, d-a) (positive iff `d` lies to the positive
 /// side of the oriented plane through `a`, `b`, `c`).
+#[inline]
 pub(crate) fn orient3d_sign(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> i32 {
-    let coords = [a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, d.x, d.y, d.z];
-    if !coords.iter().all(|x| x.is_finite()) {
+    if !(a.is_finite() && b.is_finite() && c.is_finite() && d.is_finite()) {
         let d1 = b - a;
         let d2 = c - a;
         let d3 = d - a;
@@ -53,6 +64,15 @@ pub(crate) fn orient3d_sign(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> i32 {
     let d1 = b - a;
     let d2 = c - a;
     let d3 = d - a;
+    if (d1.x == 0.0 && d2.x == 0.0 && d3.x == 0.0)
+        || (d1.y == 0.0 && d2.y == 0.0 && d3.y == 0.0)
+        || (d1.z == 0.0 && d2.z == 0.0 && d3.z == 0.0)
+        || (d1.x == 0.0 && d1.y == 0.0 && d1.z == 0.0)
+        || (d2.x == 0.0 && d2.y == 0.0 && d2.z == 0.0)
+        || (d3.x == 0.0 && d3.y == 0.0 && d3.z == 0.0)
+    {
+        return 0;
+    }
     let t1 = d1.x * d2.y * d3.z;
     let t2 = d1.x * d2.z * d3.y;
     let t3 = d1.y * d2.z * d3.x;
@@ -328,6 +348,149 @@ fn sub_mag(a: &[u32], b: &[u32]) -> Vec<u32> {
     out
 }
 
+/// Exact arbitrary-precision signed rational `num / den` (`den > 0`, §2 Fase D).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BigRat {
+    num: BigInt,
+    den: BigInt,
+}
+
+impl BigRat {
+    pub fn from_f64(x: f64) -> Self {
+        let (m, e) = decompose(x);
+        if m == 0 {
+            return Self {
+                num: BigInt::zero(),
+                den: BigInt::from_i64(1),
+            };
+        }
+        if e >= 0 {
+            Self {
+                num: BigInt::from_i64(m).shl_bits(e as usize),
+                den: BigInt::from_i64(1),
+            }
+        } else {
+            Self {
+                num: BigInt::from_i64(m),
+                den: BigInt::from_i64(1).shl_bits((-e) as usize),
+            }
+        }
+    }
+
+    pub fn add(&self, other: &Self) -> Self {
+        if self.den == other.den {
+            Self {
+                num: self.num.add(&other.num),
+                den: self.den.clone(),
+            }
+        } else {
+            Self {
+                num: self.num.mul(&other.den).add(&other.num.mul(&self.den)),
+                den: self.den.mul(&other.den),
+            }
+        }
+    }
+
+    pub fn sub(&self, other: &Self) -> Self {
+        self.add(&Self {
+            num: other.num.negated(),
+            den: other.den.clone(),
+        })
+    }
+
+    pub fn mul(&self, other: &Self) -> Self {
+        Self {
+            num: self.num.mul(&other.num),
+            den: self.den.mul(&other.den),
+        }
+    }
+
+    pub fn div(&self, other: &Self) -> Self {
+        let os = other.num.sign();
+        assert_ne!(os, 0, "BigRat division by zero");
+        let num = self.num.mul(&other.den);
+        let num = if os < 0 { num.negated() } else { num };
+        Self {
+            num,
+            den: BigInt {
+                neg: false,
+                mag: self.den.mul(&other.num).mag,
+            },
+        }
+    }
+
+    pub fn sign(&self) -> i32 {
+        self.num.sign()
+    }
+}
+
+/// Exact SoS sign of `(v - u) x ((p + (eps, eps^2)) - u)` in the YZ plane:
+/// symbolically shifts `p` by `(eps, eps^2)` with `0 < eps^2 << eps << 1` so
+/// shared edges/vertices never fail to decide cleanly.
+#[inline]
+fn sos_orient2d_yz(u: (f64, f64), v: (f64, f64), p: (f64, f64)) -> i32 {
+    let s = orient2d_sign(u, v, p);
+    if s != 0 {
+        return s;
+    }
+    if v.1 != u.1 {
+        return if v.1 > u.1 { -1 } else { 1 };
+    }
+    if v.0 != u.0 {
+        return if v.0 > u.0 { 1 } else { -1 };
+    }
+    0
+}
+
+/// Exact rational `+X` ray-triangle intersection (§2 Fase D) using SoS edge
+/// ties in YZ and exact `orient3d_sign` for half-space depth `t > 0`.
+pub(crate) fn exact_ray_hits_tri_pos_x(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> bool {
+    let a2 = (a.y, a.z);
+    let b2 = (b.y, b.z);
+    let c2 = (c.y, c.z);
+    let p2 = (p.y, p.z);
+    let tri_sign = orient2d_sign(a2, b2, c2);
+    if tri_sign == 0 {
+        return false;
+    }
+    if sos_orient2d_yz(a2, b2, p2) != tri_sign
+        || sos_orient2d_yz(b2, c2, p2) != tri_sign
+        || sos_orient2d_yz(c2, a2, p2) != tri_sign
+    {
+        return false;
+    }
+    // Plane equation dot(N, p + t*X - a) = det3 + t * N.x = 0 where N.x == 2 * tri_area_yz.
+    // N = (b - a) x (c - a) has N.x = (b.y - a.y)*(c.z - a.z) - (b.z - a.z)*(c.y - a.y)
+    // and det3 = orient3d_sign(a, b, c, p). Strictly t > 0 iff det3 and N.x have opposite signs.
+    let det3_sign = orient3d_sign(a, b, c, p);
+    det3_sign * tri_sign < 0
+}
+
+/// Exact rational point-in-solid classification over raw triangle slices via
+/// exact SoS parity counting along `+X` (§2 Fase D oracle/fallback).
+pub fn exact_point_in_solid_parity(p: Vec3, tris: &[(Vec3, Vec3, Vec3)]) -> bool {
+    if !p.is_finite() || tris.is_empty() {
+        return false;
+    }
+    let mut hits = 0u32;
+    for &(a, b, c) in tris {
+        if a.x.max(b.x).max(c.x) < p.x {
+            continue;
+        }
+        let min_y = a.y.min(b.y).min(c.y);
+        let max_y = a.y.max(b.y).max(c.y);
+        let min_z = a.z.min(b.z).min(c.z);
+        let max_z = a.z.max(b.z).max(c.z);
+        if p.y < min_y || p.y > max_y || p.z < min_z || p.z > max_z {
+            continue;
+        }
+        if exact_ray_hits_tri_pos_x(p, a, b, c) {
+            hits += 1;
+        }
+    }
+    (hits & 1) == 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,5 +596,36 @@ mod tests {
         assert_eq!(orient3d_sign(a, b, c, d), 1);
         let dneg = v(1.0, 1.0, -f64::powi(2.0, -60));
         assert_eq!(orient3d_sign(a, b, c, dneg), -1);
+    }
+
+    #[test]
+    fn exact_rational_phase_d_classifies_near_boundary_and_grazing_edges() {
+        let r1 = BigRat::from_f64(0.25);
+        let r2 = BigRat::from_f64(0.5);
+        assert_eq!(r2.sub(&r1).div(&r2).sign(), 1);
+        assert_eq!(r1.mul(&BigRat::from_f64(2.0)).sub(&r2).sign(), 0);
+
+        // Unit box [0, 1]^3 triangulated cleanly (12 outward tris).
+        let c = [
+            v(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(1.0, 1.0, 0.0), v(0.0, 1.0, 0.0),
+            v(0.0, 0.0, 1.0), v(1.0, 0.0, 1.0), v(1.0, 1.0, 1.0), v(0.0, 1.0, 1.0),
+        ];
+        let quads = [
+            [0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4],
+            [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7],
+        ];
+        let mut tris = Vec::new();
+        for [i0, i1, i2, i3] in quads {
+            tris.push((c[i0], c[i1], c[i2]));
+            tris.push((c[i0], c[i2], c[i3]));
+        }
+        // Grazing along internal diagonal (y == z == 0.5) 1e-14 inside vs 1e-14 outside x=0 face:
+        let inside_tiny = v(1.0e-14, 0.5, 0.5);
+        let outside_tiny = v(-1.0e-14, 0.5, 0.5);
+        assert!(exact_point_in_solid_parity(inside_tiny, &tris));
+        assert!(!exact_point_in_solid_parity(outside_tiny, &tris));
+        // Point aligned with triangle shared vertex (0.5, 1.0, 1.0? no, internal vertex hit (0.2, 0.0, 0.0) inside vs outside):
+        assert!(exact_point_in_solid_parity(v(0.5, 0.5, 0.5), &tris));
+        assert!(!exact_point_in_solid_parity(v(1.0 + 1e-14, 0.5, 0.5), &tris));
     }
 }

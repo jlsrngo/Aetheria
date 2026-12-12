@@ -378,10 +378,9 @@ fn shrinkwrap_snap(
 }
 
 /// Shrinkwrap with explicit method/snap-mode options (kernel parity K14).
-/// `TargetProject` currently falls back to nearest-surface search: Blender's
-/// boundary-correspondence Newton solver has no substrate equivalent here, so
-/// the closest-surface point with the requested snap mode is used instead
-/// (documented deviation, not a silent rename).
+/// `TargetProject` resolves the nearest target surface normal at each source
+/// vertex and raycasts along +/- that normal with `project_limit` clamping,
+/// falling back to `NearestSurface` if neither ray hits.
 pub(crate) fn apply_shrinkwrap_ex(
     mesh: &PolyMesh,
     target: &PolyMesh,
@@ -466,9 +465,36 @@ pub(crate) fn apply_shrinkwrap_ex(
                     }
                 }
             }
-            ShrinkwrapMethod::NearestSurface | ShrinkwrapMethod::TargetProject => {
+            ShrinkwrapMethod::NearestSurface => {
                 match shrinkwrap_nearest_surface_hit(target, p, &vnormals) {
                     Some(hit) => shrinkwrap_snap(opts.snap_mode, p, &hit, offset),
+                    None => p,
+                }
+            }
+            ShrinkwrapMethod::TargetProject => {
+                match shrinkwrap_nearest_surface_hit(target, p, &vnormals) {
+                    Some(near_hit) => {
+                        let axis = near_hit.smooth_normal;
+                        let mut best: Option<(f64, ShrinkHit)> = None;
+                        if axis.len_sq() >= 1e-24 {
+                            if let Some(h) = shrinkwrap_ray_hit(target, p, axis, &vnormals) {
+                                best = Some(h);
+                            }
+                            if let Some(h) = shrinkwrap_ray_hit(target, p, axis * -1.0, &vnormals) {
+                                if best.as_ref().is_none_or(|(bd, _)| h.0 < *bd) {
+                                    best = Some(h);
+                                }
+                            }
+                        }
+                        match best {
+                            Some((d, hit))
+                                if opts.project_limit == 0.0 || d <= opts.project_limit =>
+                            {
+                                shrinkwrap_snap(opts.snap_mode, p, &hit, offset)
+                            }
+                            _ => shrinkwrap_snap(opts.snap_mode, p, &near_hit, offset),
+                        }
+                    }
                     None => p,
                 }
             }

@@ -258,8 +258,29 @@ impl TriBvh {
                 }
             }
         }
-        // Exact Generalized Winding Number fallback (Jacobson et al. 2013)
-        winding_number(tris, p).abs() > 0.5
+        // Exact Generalized Winding Number fallback + §2 Fase D exact rational SoS tiebreak
+        let wn = winding_number(tris, p).abs();
+        if (wn - 0.5).abs() < 0.25 {
+            let mut count = 0u32;
+            for t in tris {
+                let (a, b, c) = (t.v[0], t.v[1], t.v[2]);
+                if a.x.max(b.x).max(c.x) < p.x {
+                    continue;
+                }
+                if p.y < a.y.min(b.y).min(c.y)
+                    || p.y > a.y.max(b.y).max(c.y)
+                    || p.z < a.z.min(b.z).min(c.z)
+                    || p.z > a.z.max(b.z).max(c.z)
+                {
+                    continue;
+                }
+                if super::predicates::exact_ray_hits_tri_pos_x(p, a, b, c) {
+                    count += 1;
+                }
+            }
+            return (count & 1) == 1;
+        }
+        wn > 0.5
     }
 }
 

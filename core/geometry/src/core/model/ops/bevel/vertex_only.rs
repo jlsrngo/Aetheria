@@ -55,8 +55,12 @@ fn vertex_bevel_fullness(segments: usize, super_r: f64) -> f64 {
 enum VertexPatch {
     /// `M_POLY`: flat polygon over the boundary loop (patch order).
     Poly(Vec<usize>),
-    /// `M_ADJ`: fan from the fullness center over the profiled boundary loop.
-    Fan { center: usize, loop_pts: Vec<usize> },
+    /// `M_ADJ`: concentric multi-ring quad grid closing into the fullness center.
+    Grid {
+        center: usize,
+        loop_pts: Vec<usize>,
+        rings: usize,
+    },
 }
 
 /// Bevel selected vertices only (Blender affect-type "Vertices", kernel K16).
@@ -352,7 +356,12 @@ fn bevel_vertices_unchecked(
             let fullness = vertex_bevel_fullness(segments, super_r);
             let center_pos = bound_center + (p - bound_center) * fullness;
             let center = out.add_vert(center_pos);
-            patches.push(VertexPatch::Fan { center, loop_pts });
+            let rings = (segments / 2).max(1);
+            patches.push(VertexPatch::Grid {
+                center,
+                loop_pts,
+                rings,
+            });
         }
     }
 
@@ -403,11 +412,39 @@ fn bevel_vertices_unchecked(
                     out.add_face(poly, op_id, Some("bevel_vertex"));
                 }
             }
-            VertexPatch::Fan { center, loop_pts } => {
-                for i in 0..loop_pts.len() {
-                    let (a, b) = (loop_pts[i], loop_pts[(i + 1) % loop_pts.len()]);
-                    if a != *center && b != *center && a != b {
-                        out.add_face(smallvec![*center, a, b], op_id, Some("bevel_vertex"));
+            VertexPatch::Grid {
+                center,
+                loop_pts,
+                rings,
+            } => {
+                let l = loop_pts.len();
+                if l >= 3 {
+                    let cpos = out.verts[*center];
+                    let mut prev_ring = loop_pts.clone();
+                    for r in 1..=*rings {
+                        // Cubic ease-in-out blend along radial direction (smooth tangent at cap).
+                        let u = r as f64 / (*rings as f64 + 1.0);
+                        let t = 3.0 * u * u - 2.0 * u * u * u;
+                        let mut next_ring = Vec::with_capacity(l);
+                        for &outer_vi in loop_pts {
+                            let op = out.verts[outer_vi];
+                            let rp = op + (cpos - op) * t;
+                            next_ring.push(out.add_vert(rp));
+                        }
+                        for i in 0..l {
+                            let j = (i + 1) % l;
+                            let q = [prev_ring[i], prev_ring[j], next_ring[j], next_ring[i]];
+                            if q[0] != q[1] && q[1] != q[2] && q[2] != q[3] && q[3] != q[0] {
+                                out.add_face(smallvec![q[0], q[1], q[2], q[3]], op_id, Some("bevel_vertex"));
+                            }
+                        }
+                        prev_ring = next_ring;
+                    }
+                    for i in 0..l {
+                        let (a, b) = (prev_ring[i], prev_ring[(i + 1) % l]);
+                        if a != *center && b != *center && a != b {
+                            out.add_face(smallvec![*center, a, b], op_id, Some("bevel_vertex"));
+                        }
                     }
                 }
             }
@@ -587,6 +624,13 @@ mod tests {
             seg1.signed_volume()
         );
         assert!(has_vert_near(&line4, centroid, 1e-9), "line center = centroid");
+        // Verify M_ADJ concentric quad rings exist on seg=4 patch.
+        let patch_quads = seg4
+            .faces
+            .iter()
+            .filter(|f| f.has_tag("bevel_vertex") && f.verts.len() == 4)
+            .count();
+        assert!(patch_quads >= 12, "seg=4 vertex bevel must emit M_ADJ quad rings, got {patch_quads}");
     }
 
     #[test]

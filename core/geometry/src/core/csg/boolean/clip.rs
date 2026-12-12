@@ -550,22 +550,20 @@ pub(crate) fn tris_overlap_3d(a: &Tri, b: &Tri, scale: f64) -> bool {
         return area > area_eps;
     }
     // Non-parallel planes: a triangle strictly on one side of the other's plane cannot intersect it.
-    // Exact signs (kernel K7): sign of `da[i]` is orient3d(b, a.v[i]) since
-    // `b.normal` is a positive-scaled cross product of b's edges.
-    let sa = [
-        orient3d_sign(b.v[0], b.v[1], b.v[2], a.v[0]),
-        orient3d_sign(b.v[0], b.v[1], b.v[2], a.v[1]),
-        orient3d_sign(b.v[0], b.v[1], b.v[2], a.v[2]),
-    ];
-    let sb = [
-        orient3d_sign(a.v[0], a.v[1], a.v[2], b.v[0]),
-        orient3d_sign(a.v[0], a.v[1], a.v[2], b.v[1]),
-        orient3d_sign(a.v[0], a.v[1], a.v[2], b.v[2]),
-    ];
-    if (sa.iter().all(|&s| s > 0) || sa.iter().all(|&s| s < 0))
-        || (sb.iter().all(|&s| s > 0) || sb.iter().all(|&s| s < 0))
-    {
-        return false;
+    // Exact signs (kernel K7) evaluated incrementally to short-circuit as soon as a side separates.
+    let sa0 = orient3d_sign(b.v[0], b.v[1], b.v[2], a.v[0]);
+    if sa0 != 0 {
+        let sa1 = orient3d_sign(b.v[0], b.v[1], b.v[2], a.v[1]);
+        if sa1 == sa0 && orient3d_sign(b.v[0], b.v[1], b.v[2], a.v[2]) == sa0 {
+            return false;
+        }
+    }
+    let sb0 = orient3d_sign(a.v[0], a.v[1], a.v[2], b.v[0]);
+    if sb0 != 0 {
+        let sb1 = orient3d_sign(a.v[0], a.v[1], a.v[2], b.v[1]);
+        if sb1 == sb0 && orient3d_sign(a.v[0], a.v[1], a.v[2], b.v[2]) == sb0 {
+            return false;
+        }
     }
     let d = line_dir.normalized();
     let exact_eps = 1e-12 * s;

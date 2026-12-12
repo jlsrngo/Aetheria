@@ -49,5 +49,6 @@ pub(crate) use clip::*;
 pub(crate) use diagnostics::surface_sample_decisive;
 pub(crate) use overlap::connected_face_groups;
 pub(crate) use predicates::{orient2d_sign, orient3d_sign};
+pub use predicates::{exact_point_in_solid_parity, BigRat};
 pub(crate) use repair::*;
 pub(crate) use types::{OutTri, PolyVerts, Tri, PLANE_EPS};

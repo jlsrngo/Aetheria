@@ -855,12 +855,12 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Pose => {
-            // Pose bend (kernel parity K11, FK-lite): rotate around the bend
-            // axis perpendicular to the limb direction (`dir`) through the
-            // joint (`center`), with the rotation angle tapered by the brush
-            // falloff — the single-joint reduction of Blender's pose FK when
-            // no bone chain is supplied.
+            // Multi-segment geodesic pose chain (up to 3 IK/FK segments along
+            // surface topology): find nearest root vertex to `center`, compute
+            // BFS geodesic distance inside the brush region, and apply progressive
+            // cumulative rotations around `bend_axis` across geodesic tiers.
             let mut sum_n = Vec3::ZERO;
+            let mut root_vi: Option<(usize, f64)> = None;
             for (i, v) in out.verts.iter().enumerate() {
                 if !in_affected[i] {
                     continue;
@@ -868,6 +868,9 @@ fn deform_sculpt_inner(
                 let d = (*v - center).len();
                 if d < radius {
                     sum_n = sum_n + normals[i] * falloff.evaluate(d, radius);
+                    if root_vi.is_none_or(|(_, bd)| d < bd) {
+                        root_vi = Some((i, d));
+                    }
                 }
             }
             let avg_axis = if sum_n.len_sq() > 1e-12 {
@@ -887,6 +890,66 @@ fn deform_sculpt_inner(
                 avg_axis
             };
             let max_angle = strength.clamp(-1.5, 1.5);
+            let nv = out.verts.len();
+            let mut geo_dist = vec![f64::INFINITY; nv];
+            if let Some((start_vi, _)) = root_vi {
+                let adj = sculpt_adjacency(&out);
+                let mut q = std::collections::VecDeque::new();
+                geo_dist[start_vi] = 0.0;
+                q.push_back(start_vi);
+                while let Some(u) = q.pop_front() {
+                    let du = geo_dist[u];
+                    for &w in &adj[u] {
+                        if !in_affected[w] {
+                            continue;
+                        }
+                        let nd = du + (out.verts[w] - out.verts[u]).len();
+                        if nd <= radius * 1.5 && nd < geo_dist[w] {
+                            geo_dist[w] = nd;
+                            q.push_back(w);
+                        }
+                    }
+                }
+            }
+            let seg_bounds = [radius * 0.33, radius * 0.66];
+            let mut pivots = [center; 3];
+            let mut counts = [0usize; 3];
+            let mut sums = [Vec3::ZERO; 3];
+            for (i, v) in out.verts.iter().enumerate() {
+                if !in_affected[i] || (*v - center).len() >= radius {
+                    continue;
+                }
+                let limb_proj = (out.verts[i] - center).dot(limb);
+                let g = if limb_proj <= radius * 0.05 {
+                    0.0
+                } else if geo_dist[i].is_finite() {
+                    geo_dist[i].min(limb_proj.max(0.0))
+                } else {
+                    (*v - center).len()
+                };
+                let tier = if g < seg_bounds[0] {
+                    0
+                } else if g < seg_bounds[1] {
+                    1
+                } else {
+                    2
+                };
+                sums[tier] = sums[tier] + *v;
+                counts[tier] += 1;
+            }
+            for k in 0..3 {
+                if counts[k] > 0 {
+                    pivots[k] = sums[k] * (1.0 / counts[k] as f64);
+                } else if k > 0 {
+                    pivots[k] = pivots[k - 1] + limb * (radius * 0.33);
+                }
+            }
+            pivots[0] = center;
+            let rotate_about = |p: Vec3, piv: Vec3, ax: Vec3, ang: f64| -> Vec3 {
+                let rel = p - piv;
+                let (s, c) = ang.sin_cos();
+                piv + rel * c + ax.cross(rel) * s + ax * (rel.dot(ax) * (1.0 - c))
+            };
             for (i, v) in out.verts.iter_mut().enumerate() {
                 if !in_affected[i] {
                     continue;
@@ -894,11 +957,23 @@ fn deform_sculpt_inner(
                 let d = (*v - center).len();
                 if d < radius {
                     let w = falloff.evaluate(d, radius);
-                    let angle = max_angle * w;
-                    let rel = *v - center;
-                    let (s, c) = angle.sin_cos();
-                    *v =
-                        center + rel * c + axis.cross(rel) * s + axis * (rel.dot(axis) * (1.0 - c));
+                    let ang = max_angle * w;
+                    let limb_proj = (*v - center).dot(limb);
+                    let g = if limb_proj <= radius * 0.05 {
+                        0.0
+                    } else if geo_dist[i].is_finite() {
+                        geo_dist[i].min(limb_proj.max(0.0))
+                    } else {
+                        d
+                    };
+                    let mut pos = rotate_about(*v, pivots[0], axis, ang * 0.5);
+                    if g >= seg_bounds[0] {
+                        pos = rotate_about(pos, pivots[1], axis, ang * 0.3);
+                    }
+                    if g >= seg_bounds[1] {
+                        pos = rotate_about(pos, pivots[2], axis, ang * 0.2);
+                    }
+                    *v = pos;
                 }
             }
         }

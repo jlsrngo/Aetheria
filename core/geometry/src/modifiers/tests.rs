@@ -1454,3 +1454,27 @@ fn corrective_smooth_rest_mismatch_and_nonfinite_are_check_errors() {
         Err(e) => assert!(e.contains("finite"), "unexpected error: {e}"),
     }
 }
+
+#[test]
+fn shrinkwrap_target_project_casts_along_target_normal() {
+    let target = crate::core::primitives::make_box(4.0, 4.0, 0.4, 1);
+    let mut source = crate::core::primitives::make_box(0.5, 0.5, 0.5, 2);
+    source.translate(Vec3::new(0.0, 0.0, 1.5));
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "sw_tp",
+        ModifierKind::Shrinkwrap {
+            target: Box::new(target),
+            method: ShrinkwrapMethod::TargetProject,
+            offset: 0.05,
+            snap_mode: ShrinkwrapSnapMode::OutsideSurface,
+            project_axis: None,
+            project_limit: 5.0,
+            allow_positive_direction: true,
+            allow_negative_direction: true,
+        },
+    );
+    let projected = stack.evaluate(&source, 11).unwrap();
+    let min_z = projected.verts.iter().map(|v| v.z).fold(f64::INFINITY, f64::min);
+    assert!((min_z - 0.25).abs() < 0.01, "expected min_z near 0.25, got {min_z}");
+}
