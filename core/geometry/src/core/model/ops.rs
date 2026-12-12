@@ -30,7 +30,7 @@ pub use bevel::{
     bevel_vertices_with_warning,
 };
 pub use decimate::decimate_mesh;
-pub use extrude::{extrude_edges, extrude_faces, extrude_verts};
+pub use extrude::{extrude_edges, extrude_faces, extrude_faces_individual, extrude_verts};
 pub use inset::{inset_faces, inset_faces_with_options, InsetOptions};
 pub use mirror_array::{
     array_fit_curve, array_fit_length, array_linear, array_linear_bounded, array_radial,

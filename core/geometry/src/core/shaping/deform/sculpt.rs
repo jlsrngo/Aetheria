@@ -126,8 +126,9 @@ impl SculptFalloff {
 }
 
 /// Extra sculpt evaluation parameters (kernel parity K5): falloff family plus
-/// automask restrictions (mask layer and face-set restriction), applied as a
-/// per-vertex displacement weight in `[0, 1]` after the brush displacement.
+/// automask restrictions (mask layer, face-set restriction, and cavity
+/// automask), applied as a per-vertex displacement weight in `[0, 1]` after
+/// the brush displacement.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SculptParams<'a> {
     pub falloff: SculptFalloff,
@@ -138,10 +139,16 @@ pub struct SculptParams<'a> {
     /// containing the face nearest this seed point (Aetheria FaceSets mode
     /// semantics); vertices outside the component get weight 0.
     pub restrict_seed: Option<Vec3>,
+    /// Cavity automask factor in `[0, 1]`: when `> 0`, suppresses sculpting in
+    /// concave crevices (or suppresses ridges when `cavity_invert` is true).
+    pub cavity_automask: f64,
+    /// Invert cavity automask so strokes target concave crevices instead of
+    /// convex peaks/ridges.
+    pub cavity_invert: bool,
 }
 
 /// Vertex adjacency (neighbors via shared face edges, with duplicates) for sculpt modes.
-fn sculpt_adjacency(mesh: &PolyMesh) -> Vec<Vec<usize>> {
+pub(super) fn sculpt_adjacency(mesh: &PolyMesh) -> Vec<Vec<usize>> {
     let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); mesh.verts.len()];
     for face in &mesh.faces {
         let m = face.verts.len();
@@ -157,6 +164,38 @@ fn sculpt_adjacency(mesh: &PolyMesh) -> Vec<Vec<usize>> {
     adjacency
 }
 
+/// Per-vertex cavity automask weight in `[0, 1]` (Blender `automasking_cavity`):
+/// measures signed normal projection of the neighbor-average Laplacian (`> 0` in
+/// concave valleys, `< 0` on convex ridges), protecting crevices by default or
+/// targeting them when `invert` is true.
+pub(super) fn compute_cavity_weight(
+    verts: &[Vec3],
+    normals: &[Vec3],
+    adjacency: &[Vec<usize>],
+    i: usize,
+    cavity_automask: f64,
+    invert: bool,
+) -> f64 {
+    let strength = cavity_automask.clamp(0.0, 1.0);
+    if strength <= 0.0 || adjacency[i].is_empty() {
+        return 1.0;
+    }
+    let mut lap = Vec3::ZERO;
+    let mut edge_sum = 0.0;
+    let n = adjacency[i].len() as f64;
+    for &nb in &adjacency[i] {
+        let d = verts[nb] - verts[i];
+        lap += d;
+        edge_sum += d.len();
+    }
+    lap = lap * (1.0 / n);
+    let avg_elen = (edge_sum / n).max(1e-9);
+    let concavity = (lap.dot(normals[i]) / avg_elen).clamp(-1.0, 1.0);
+    let f_raw = 0.5 - 0.5 * (concavity * 2.0).clamp(-1.0, 1.0);
+    let f = if invert { 1.0 - f_raw } else { f_raw };
+    1.0 - strength * (1.0 - f)
+}
+
 /// Uniform-grid lookup of vertices affected by a sculpt brush (kernel parity
 /// §9): indices of all vertices with `(v - center).len() < radius` — the exact
 /// predicate the brush loops use — found via a dense counting-sort cell grid
@@ -164,7 +203,7 @@ fn sculpt_adjacency(mesh: &PolyMesh) -> Vec<Vec<usize>> {
 /// superset filter (one-cell margin) followed by the exact predicate, so the
 /// result set is identical to brute force; for small meshes or non-finite
 /// inputs it falls back to that brute-force filter directly.
-fn sculpt_affected_indices(verts: &[Vec3], center: Vec3, radius: f64) -> Vec<usize> {
+pub(super) fn sculpt_affected_indices(verts: &[Vec3], center: Vec3, radius: f64) -> Vec<usize> {
     let brute_force = |verts: &[Vec3]| -> Vec<usize> {
         (0..verts.len())
             .filter(|&i| (verts[i] - center).len() < radius)
@@ -250,7 +289,7 @@ fn sculpt_affected_indices(verts: &[Vec3], center: Vec3, radius: f64) -> Vec<usi
 /// Weighted average brush normal (falloff-weighted sum of vertex normals in radius).
 /// `indices` are the affected-set from [`sculpt_affected_indices`] for the same
 /// center/radius (kernel parity §9); the exact distance predicate is retained.
-fn sculpt_avg_normal(
+pub(super) fn sculpt_avg_normal(
     verts: &[Vec3],
     normals: &[Vec3],
     indices: &[usize],
@@ -316,6 +355,9 @@ pub fn deform_sculpt_ex(
     } else {
         mesh.clone()
     };
+    if !params.cavity_automask.is_finite() {
+        return Err("[CHECK] sculpt cavity_automask must be finite".into());
+    }
     if let Some(mask) = params.mask {
         if mask.len() != base.verts.len() {
             return Err(format!(
@@ -339,11 +381,27 @@ pub fn deform_sculpt_ex(
         params.falloff,
         op_id,
     )?;
-    if params.mask.is_some() || params.restrict_seed.is_some() {
+    if params.mask.is_some() || params.restrict_seed.is_some() || params.cavity_automask > 0.0 {
         let mut weights = vec![1.0f64; base.verts.len()];
         if let Some(mask) = params.mask {
             for (i, &m) in mask.iter().enumerate() {
                 weights[i] *= 1.0 - (m as f64).clamp(0.0, 1.0);
+            }
+        }
+        if params.cavity_automask > 0.0 {
+            let normals = compute_area_weighted_vertex_normals(&base);
+            let adjacency = sculpt_adjacency(&base);
+            for (i, w) in weights.iter_mut().enumerate() {
+                if (result.verts[i] - base.verts[i]).len_sq() > 0.0 {
+                    *w *= compute_cavity_weight(
+                        &base.verts,
+                        &normals,
+                        &adjacency,
+                        i,
+                        params.cavity_automask,
+                        params.cavity_invert,
+                    );
+                }
             }
         }
         if let Some(seed) = params.restrict_seed {
@@ -1587,5 +1645,94 @@ mod tests {
             );
         }
         assert!(in_extended_only > 0, "extended-radius band must be exercised");
+    }
+
+    #[test]
+    fn cavity_automask_protects_valleys_and_invert_targets_them() {
+        // Build a corrugated V-fold grid along X (valley at x=2 z=-1, ridges at x=0/4 z=+1).
+        let mut mesh = PolyMesh::new();
+        let xs = [0.0, 1.0, 2.0, 3.0, 4.0];
+        let zs = [1.0, 0.0, -1.0, 0.0, 1.0];
+        let ys = [-1.0, 0.0, 1.0, 2.0];
+        for &y in &ys {
+            for (&x, &z) in xs.iter().zip(&zs) {
+                mesh.add_vert(Vec3::new(x, y, z));
+            }
+        }
+        for r in 0..ys.len() - 1 {
+            for c in 0..xs.len() - 1 {
+                let a = r * xs.len() + c;
+                mesh.add_face(smallvec::smallvec![a, a + 1, a + xs.len() + 1, a + xs.len()], 1, None);
+            }
+        }
+        let ridge_vi = 1 * xs.len() + 0; // (x=0, y=0, z=+1) -> wait interior vertex better: use 3-row ridge-valley-ridge
+        let _ = ridge_vi;
+        // Let's test interior ridge (c=2, z=+1) vs interior valley (c=4, z=-1) in a 7-column W-fold so both have full neighbor rings.
+        let mut wmesh = PolyMesh::new();
+        let wxs = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0];
+        let wzs = [-1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 1.0];
+        for &y in &ys {
+            for (&x, &z) in wxs.iter().zip(&wzs) {
+                wmesh.add_vert(Vec3::new(x, y, z));
+            }
+        }
+        for r in 0..ys.len() - 1 {
+            for c in 0..wxs.len() - 1 {
+                let a = r * wxs.len() + c;
+                wmesh.add_face(smallvec::smallvec![a, a + 1, a + wxs.len() + 1, a + wxs.len()], 1, None);
+            }
+        }
+        let ridge = 1 * wxs.len() + 2; // x=2, y=0, z=+1
+        let valley = 1 * wxs.len() + 4; // x=4, y=0, z=-1
+        let center = Vec3::new(3.0, 0.5, 0.0);
+        let radius = 6.0;
+
+        let out_protect = deform_sculpt_ex(
+            &wmesh,
+            SculptMode::Grab,
+            center,
+            radius,
+            1.0,
+            Vec3::Z,
+            0,
+            SculptParams {
+                falloff: SculptFalloff::Constant,
+                cavity_automask: 1.0,
+                cavity_invert: false,
+                ..Default::default()
+            },
+            2,
+        )
+        .unwrap();
+        let ridge_disp = (out_protect.verts[ridge] - wmesh.verts[ridge]).z;
+        let valley_disp = (out_protect.verts[valley] - wmesh.verts[valley]).z;
+        assert!(
+            ridge_disp > valley_disp + 0.5,
+            "cavity_automask must protect valley: ridge={ridge_disp}, valley={valley_disp}"
+        );
+
+        let out_invert = deform_sculpt_ex(
+            &wmesh,
+            SculptMode::Grab,
+            center,
+            radius,
+            1.0,
+            Vec3::Z,
+            0,
+            SculptParams {
+                falloff: SculptFalloff::Constant,
+                cavity_automask: 1.0,
+                cavity_invert: true,
+                ..Default::default()
+            },
+            3,
+        )
+        .unwrap();
+        let inv_ridge = (out_invert.verts[ridge] - wmesh.verts[ridge]).z;
+        let inv_valley = (out_invert.verts[valley] - wmesh.verts[valley]).z;
+        assert!(
+            inv_valley > inv_ridge + 0.5,
+            "inverted cavity_automask must target valley: ridge={inv_ridge}, valley={inv_valley}"
+        );
     }
 }

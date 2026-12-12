@@ -107,6 +107,74 @@ pub fn extrude_faces(
     Ok(out)
 }
 
+/// Extrudes each selected face individually along its own normal (Blender BMesh
+/// `extrude_face_region` individual mode, §3): unlike [`extrude_faces`],
+/// adjacent selected faces are NOT merged into a shared cap — each face gets
+/// its own duplicated cap vertices and complete ring of side walls.
+pub fn extrude_faces_individual(
+    mesh: &PolyMesh,
+    sel: &FaceSelector,
+    dist: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !dist.is_finite() {
+        return Err(format!(
+            "[CHECK] extrude_faces_individual: distance must be finite (got {dist})"
+        ));
+    }
+    let mut sorted_selected: Vec<usize> = sel.select(mesh);
+    sorted_selected.sort_unstable();
+    sorted_selected.dedup();
+    if sorted_selected.is_empty() {
+        return Err("[CHECK] extrude_faces_individual: face selector matched 0 faces".into());
+    }
+    if dist.abs() <= 1e-12 {
+        return Ok(mesh.clone());
+    }
+
+    let mut out = mesh.clone();
+    for &fi in &sorted_selected {
+        let n = mesh.face_normal(fi).normalized();
+        if n.len_sq() < 1e-12 {
+            return Err(format!(
+                "[CHECK] extrude_faces_individual: selected face {fi} has zero normal"
+            ));
+        }
+        let offset = n * dist;
+        let orig_verts: Vec<usize> = out.faces[fi].verts.iter().copied().collect();
+        let m = orig_verts.len();
+        if m < 3 {
+            continue;
+        }
+        let mut new_verts: SmallVec<[usize; 4]> = SmallVec::with_capacity(m);
+        for &vi in &orig_verts {
+            new_verts.push(out.add_vert(mesh.verts[vi] + offset));
+        }
+        for i in 0..m {
+            let u = orig_verts[i];
+            let v = orig_verts[(i + 1) % m];
+            let nu = new_verts[i];
+            let nv = new_verts[(i + 1) % m];
+            out.add_face(smallvec![u, v, nv, nu], op_id, Some("wall"));
+        }
+        out.faces[fi].verts = new_verts;
+        if let Some(sr) = out.faces[fi].surface {
+            if let Some(base) = out.surfaces.get(sr.id as usize).copied() {
+                let new_id = out.add_surface(base.translated(offset));
+                out.faces[fi].surface = Some(SurfaceRef::new(new_id, sr.same_sense));
+            } else {
+                out.faces[fi].surface = None;
+            }
+        }
+        out.faces[fi].add_tag("cap");
+        out.faces[fi].op_id = op_id;
+    }
+
+    out.compact_unused_verts();
+    out.ensure_outward_winding();
+    Ok(out)
+}
+
 /// Extrudes selected vertices (Blender BMesh `extrude_vert_indiv`, kernel parity K3):
 /// each selected vertex is duplicated at `+offset`, and every face incident to
 /// it is remapped onto the duplicate (the Blender duplicate-and-move outcome —
@@ -338,6 +406,59 @@ mod tests {
             5
         )
         .is_err());
+    }
+
+    #[test]
+    fn extrude_faces_individual_separates_adjacent_faces() {
+        // Build a 2x1 subdivided box manually: verts at x in {-2, 0, 2}, y in {-1, 1}, z in {-1, 1}.
+        let top_sel = FaceSelector::Top;
+        let mut m = PolyMesh::new();
+        let coords = [
+            (-2.0, -1.0, -1.0), // 0
+            (0.0, -1.0, -1.0),  // 1
+            (2.0, -1.0, -1.0),  // 2
+            (2.0, 1.0, -1.0),   // 3
+            (0.0, 1.0, -1.0),   // 4
+            (-2.0, 1.0, -1.0),  // 5
+            (-2.0, -1.0, 1.0),  // 6
+            (0.0, -1.0, 1.0),   // 7
+            (2.0, -1.0, 1.0),   // 8
+            (2.0, 1.0, 1.0),    // 9
+            (0.0, 1.0, 1.0),    // 10
+            (-2.0, 1.0, 1.0),   // 11
+        ];
+        for &(x, y, z) in &coords {
+            m.add_vert(Vec3::new(x, y, z));
+        }
+        // Bottom (CCW looking from outside -Z)
+        m.add_face(smallvec![0, 5, 4, 1], 1, None);
+        m.add_face(smallvec![1, 4, 3, 2], 1, None);
+        // Top (+Z)
+        m.add_face(smallvec![6, 7, 10, 11], 1, None);
+        m.add_face(smallvec![7, 8, 9, 10], 1, None);
+        // Sides
+        m.add_face(smallvec![0, 1, 7, 6], 1, None);
+        m.add_face(smallvec![1, 2, 8, 7], 1, None);
+        m.add_face(smallvec![2, 3, 9, 8], 1, None);
+        m.add_face(smallvec![3, 4, 10, 9], 1, None);
+        m.add_face(smallvec![4, 5, 11, 10], 1, None);
+        m.add_face(smallvec![5, 0, 6, 11], 1, None);
+        let two_quad_box = m;
+
+        let region = extrude_faces(&two_quad_box, &top_sel, 1.0, None, 3).unwrap();
+        let indiv = extrude_faces_individual(&two_quad_box, &top_sel, 1.0, 3).unwrap();
+        let reg_walls = region.faces.iter().filter(|f| f.has_tag("wall")).count();
+        let ind_walls = indiv.faces.iter().filter(|f| f.has_tag("wall")).count();
+        assert_eq!(reg_walls, 6, "region extrude merges shared edge (6 outer walls)");
+        assert_eq!(ind_walls, 8, "individual extrude emits 4 walls per face (8 total)");
+        // Both extruded caps are independent (no shared verts between the 2 caps in `indiv`)
+        let caps: Vec<&Face> = indiv.faces.iter().filter(|f| f.has_tag("cap")).collect();
+        assert_eq!(caps.len(), 2);
+        assert!(caps[0].verts.iter().all(|v| !caps[1].verts.contains(v)));
+        let inv = crate::invariants::MeshInvariants::compute(&indiv);
+        assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
+        // Analytical volume: original 4*2*2=16 + two 2*2*1=8 => 24.
+        assert!((indiv.signed_volume() - 24.0).abs() < 1e-6);
     }
 }
 

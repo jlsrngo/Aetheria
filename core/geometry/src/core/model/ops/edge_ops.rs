@@ -42,6 +42,50 @@ pub fn subdivide_edgering(
     for face in &mesh.faces {
         let uv_map = op_uv_map(face);
         let m = face.verts.len();
+        if m == 4 {
+            // Check opposite pairs: edges (0, 2) or (1, 3) split while the other pair is untouched.
+            let ekeys: Vec<(usize, usize)> = (0..4)
+                .map(|i| edge_key(face.verts[i], face.verts[(i + 1) % 4]))
+                .collect();
+            let has: Vec<Option<&Vec<usize>>> = ekeys.iter().map(|k| chain.get(k)).collect();
+            let oriented_chain = |i: usize| -> Vec<usize> {
+                let a = face.verts[i];
+                let b = face.verts[(i + 1) % 4];
+                let key = ekeys[i];
+                let mut pts = Vec::with_capacity(cuts + 1);
+                pts.push(a);
+                if let Some(mids) = chain.get(&key) {
+                    if a == key.0 {
+                        pts.extend(mids.iter().copied());
+                    } else {
+                        pts.extend(mids.iter().rev().copied());
+                    }
+                }
+                pts.push(b);
+                pts
+            };
+            let pair_opt = if has[0].is_some() && has[2].is_some() && has[1].is_none() && has[3].is_none() {
+                Some((0usize, 2usize))
+            } else if has[1].is_some() && has[3].is_some() && has[0].is_none() && has[2].is_none() {
+                Some((1usize, 3usize))
+            } else {
+                None
+            };
+            if let Some((e_a, e_b)) = pair_opt {
+                let a_pts = oriented_chain(e_a);
+                let mut b_pts = oriented_chain(e_b);
+                b_pts.reverse();
+                if a_pts.len() == cuts + 1 && b_pts.len() == cuts + 1 {
+                    for j in 0..cuts {
+                        let quad = vec![a_pts[j], a_pts[j + 1], b_pts[j + 1], b_pts[j]];
+                        if let Some(clean) = op_clean_loop(quad) {
+                            new_faces.push(op_make_face(face, clean, op_id, &uv_map));
+                        }
+                    }
+                    continue;
+                }
+            }
+        }
         let mut loop_verts: Vec<usize> = Vec::new();
         let mut changed = false;
         for i in 0..m {
@@ -421,5 +465,20 @@ mod tests {
         let out = beautify_faces(&mesh, &FaceSelector::All, 1).unwrap();
         assert!(has_diagonal(&out, 0, 2), "expected A-C diagonal retained");
         assert!(!has_diagonal(&out, 1, 3));
+    }
+
+    #[test]
+    fn subdivide_edgering_splits_quad_ring_into_quad_strips() {
+        let box_mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let vertical_sel = EdgeSelector::Vertical;
+        let out = subdivide_edgering(&box_mesh, &vertical_sel, 3, 7).unwrap();
+        // 4 side quads * 3 cuts + 2 caps = 14 faces, all strictly 4-sided quads (0 n-gons).
+        assert_eq!(out.faces.len(), 14);
+        assert!(out.faces.iter().all(|f| f.verts.len() == 4));
+        let inv = crate::invariants::MeshInvariants::compute(&out);
+        assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
+        // Verify intermediate Z rings exist at -1/3 and +1/3.
+        assert!(out.verts.iter().any(|v| (v.z - (-1.0 / 3.0)).abs() < 1e-9));
+        assert!(out.verts.iter().any(|v| (v.z - (1.0 / 3.0)).abs() < 1e-9));
     }
 }

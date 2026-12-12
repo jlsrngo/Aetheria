@@ -10,7 +10,7 @@
 )]
 
 use geometry::core::math::Vec3;
-use geometry::core::shaping::deform::{deform_sculpt, SculptMode};
+use geometry::core::shaping::deform::{deform_sculpt, SculptMode, SculptParams, SculptSession};
 use geometry::core::PolyMesh;
 
 /// Lat-long sphere with exact segment counts (make_sphere clamps its
@@ -104,5 +104,45 @@ fn main() {
     });
     println!(
         "grab r={large_radius}: {large_ms:.1} ms/dab, {large_displaced} verts displaced"
+    );
+
+    let mut session = SculptSession::new(mesh.clone(), small_radius);
+    let sess_small_ms = bench_ms(10, || {
+        black_box(
+            session
+                .apply_dab(
+                    SculptMode::Grab,
+                    center,
+                    small_radius,
+                    0.3,
+                    dir,
+                    SculptParams::default(),
+                    2,
+                )
+                .unwrap(),
+        );
+    });
+    println!(
+        "session grab r={small_radius}: {sess_small_ms:.3} ms/dab ({small_displaced} verts displaced)"
+    );
+
+    let mut large_session = SculptSession::new(mesh, small_radius);
+    let sess_large_ms = bench_ms(1, || {
+        black_box(
+            large_session
+                .apply_dab(
+                    SculptMode::Grab,
+                    center,
+                    large_radius,
+                    0.3,
+                    dir,
+                    SculptParams::default(),
+                    3,
+                )
+                .unwrap(),
+        );
+    });
+    println!(
+        "session grab r={large_radius}: {sess_large_ms:.3} ms/dab ({large_displaced} verts displaced)"
     );
 }

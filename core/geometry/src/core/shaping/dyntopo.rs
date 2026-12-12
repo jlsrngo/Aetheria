@@ -81,10 +81,9 @@ fn segment_center_distance(p: Vec3, q: Vec3, center: Vec3) -> f64 {
 }
 
 /// Splits every edge longer than `max_edge_length` whose segment intersects the
-/// brush sphere (`center`, `radius`) by inserting its midpoint into adjacent face
-/// loops. Local retessellation that preserves the sculpted surface exactly along
-/// split edges; pre-existing vertices keep their positions (new points lie on
-/// edges, including edges crossing the region boundary).
+/// brush sphere (`center`, `radius`) by inserting its midpoint and triangulating
+/// every modified face into true triangles (no collinear n-gons; untouched
+/// faces outside the brush region keep their exact original loop).
 pub fn split_long_edges(
     mesh: &PolyMesh,
     center: Vec3,
@@ -103,25 +102,132 @@ pub fn split_long_edges(
             verts.push((va + vb) * 0.5);
         }
     }
+    if midpoints.is_empty() {
+        return mesh.clone();
+    }
     let mut out = mesh.clone();
     out.verts = verts;
     out.faces.clear();
+
+    let push_tri = |out: &mut PolyMesh, template: &crate::core::mesh::Face, a: usize, b: usize, c: usize| {
+        if a == b || b == c || a == c {
+            return;
+        }
+        let mut nf = template.clone();
+        nf.verts = smallvec::smallvec![a, b, c];
+        nf.uvs.clear();
+        nf.colors.clear();
+        nf.op_id = op_id;
+        out.faces.push(nf);
+    };
+
     for face in &mesh.faces {
         let m = face.verts.len();
-        let mut new_verts = Vec::with_capacity(m);
+        if m < 3 {
+            out.faces.push(face.clone());
+            continue;
+        }
+        let mut edge_mids: Vec<Option<usize>> = Vec::with_capacity(m);
+        let mut split_count = 0usize;
         for i in 0..m {
             let a = face.verts[i];
             let b = face.verts[(i + 1) % m];
-            new_verts.push(a);
             let key = if a < b { (a, b) } else { (b, a) };
-            if let Some(&mid) = midpoints.get(&key) {
-                new_verts.push(mid);
+            let mid = midpoints.get(&key).copied();
+            if mid.is_some() {
+                split_count += 1;
+            }
+            edge_mids.push(mid);
+        }
+        if split_count == 0 {
+            out.faces.push(face.clone());
+            continue;
+        }
+        if m == 3 {
+            let (v0, v1, v2) = (face.verts[0], face.verts[1], face.verts[2]);
+            match (edge_mids[0], edge_mids[1], edge_mids[2]) {
+                (Some(m0), Some(m1), Some(m2)) => {
+                    // 3 split edges -> 4 Loop sub-triangles
+                    push_tri(&mut out, face, v0, m0, m2);
+                    push_tri(&mut out, face, m0, v1, m1);
+                    push_tri(&mut out, face, m2, m1, v2);
+                    push_tri(&mut out, face, m0, m1, m2);
+                }
+                (Some(m0), None, None) => {
+                    push_tri(&mut out, face, v0, m0, v2);
+                    push_tri(&mut out, face, m0, v1, v2);
+                }
+                (None, Some(m1), None) => {
+                    push_tri(&mut out, face, v1, m1, v0);
+                    push_tri(&mut out, face, m1, v2, v0);
+                }
+                (None, None, Some(m2)) => {
+                    push_tri(&mut out, face, v2, m2, v1);
+                    push_tri(&mut out, face, m2, v0, v1);
+                }
+                (Some(m0), Some(m1), None) => {
+                    // Shared corner is v1; remaining quad is (m0, m1, v2, v0)
+                    push_tri(&mut out, face, m0, v1, m1);
+                    let d_m0_v2 = (out.verts[m0] - out.verts[v2]).len_sq();
+                    let d_m1_v0 = (out.verts[m1] - out.verts[v0]).len_sq();
+                    if d_m0_v2 <= d_m1_v0 {
+                        push_tri(&mut out, face, v0, m0, v2);
+                        push_tri(&mut out, face, m0, m1, v2);
+                    } else {
+                        push_tri(&mut out, face, v0, m0, m1);
+                        push_tri(&mut out, face, v0, m1, v2);
+                    }
+                }
+                (None, Some(m1), Some(m2)) => {
+                    // Shared corner is v2; remaining quad is (v0, v1, m1, m2)
+                    push_tri(&mut out, face, m1, v2, m2);
+                    let d_m1_v0 = (out.verts[m1] - out.verts[v0]).len_sq();
+                    let d_m2_v1 = (out.verts[m2] - out.verts[v1]).len_sq();
+                    if d_m1_v0 <= d_m2_v1 {
+                        push_tri(&mut out, face, v0, v1, m1);
+                        push_tri(&mut out, face, v0, m1, m2);
+                    } else {
+                        push_tri(&mut out, face, v1, m1, m2);
+                        push_tri(&mut out, face, v0, v1, m2);
+                    }
+                }
+                (Some(m0), None, Some(m2)) => {
+                    // Shared corner is v0; remaining quad is (m0, v1, v2, m2)
+                    push_tri(&mut out, face, m2, v0, m0);
+                    let d_m0_v2 = (out.verts[m0] - out.verts[v2]).len_sq();
+                    let d_m2_v1 = (out.verts[m2] - out.verts[v1]).len_sq();
+                    if d_m0_v2 <= d_m2_v1 {
+                        push_tri(&mut out, face, m0, v1, v2);
+                        push_tri(&mut out, face, m0, v2, m2);
+                    } else {
+                        push_tri(&mut out, face, m0, v1, m2);
+                        push_tri(&mut out, face, m2, v1, v2);
+                    }
+                }
+                (None, None, None) => unreachable!(),
+            }
+        } else {
+            // Quad / n-gon: insert face centroid and emit watertight triangle fan
+            let mut centroid = Vec3::ZERO;
+            for &vi in &face.verts {
+                centroid += out.verts[vi];
+            }
+            centroid = centroid * (1.0 / m as f64);
+            let fc = out.verts.len();
+            out.verts.push(centroid);
+
+            let mut loop_verts = Vec::with_capacity(m + split_count);
+            for i in 0..m {
+                loop_verts.push(face.verts[i]);
+                if let Some(mid) = edge_mids[i] {
+                    loop_verts.push(mid);
+                }
+            }
+            let l = loop_verts.len();
+            for i in 0..l {
+                push_tri(&mut out, face, fc, loop_verts[i], loop_verts[(i + 1) % l]);
             }
         }
-        let mut nf = face.clone();
-        nf.verts = new_verts.into_iter().collect::<smallvec::SmallVec<[usize; 4]>>();
-        nf.op_id = op_id;
-        out.faces.push(nf);
     }
     out
 }
@@ -654,5 +760,45 @@ mod tests {
         // Validation errors carry [CHECK].
         let err = dyntopo_retessellate_local(&mesh, center, 0.0, &settings, 1).unwrap_err();
         assert!(err.contains("[CHECK]"), "{err}");
+    }
+
+    #[test]
+    fn dyntopo_split_produces_triangles_not_ngons() {
+        // 1) Box mesh (quads) retessellated locally: every newly split face is strictly a triangle.
+        let box_mesh = make_box(4.0, 4.0, 4.0, 1);
+        let center = Vec3::new(2.0, 2.0, 0.0);
+        let settings = DyntopoSettings { max_edge_length: 0.5, voxel_size: 0.35 };
+        let (out_box, changed) = dyntopo_retessellate_local(&box_mesh, center, 1.5, &settings, 5).unwrap();
+        assert!(changed);
+        for f in &out_box.faces {
+            if f.op_id == 5 {
+                assert_eq!(f.verts.len(), 3, "split quad must produce triangles, got {}-gon", f.verts.len());
+            }
+        }
+        let inv_box = crate::invariants::MeshInvariants::compute(&out_box);
+        assert!(inv_box.watertight && inv_box.non_manifold_edges == 0, "{inv_box:?}");
+
+        // 2) Triangulated plane (mixed 1, 2, 3 split edges across boundary): zero n-gons produced.
+        let mut verts = Vec::new();
+        for y in 0..4 {
+            for x in 0..4 {
+                verts.push((x as f64 * 2.0, y as f64 * 2.0, 0.0));
+            }
+        }
+        let mut faces = Vec::new();
+        for y in 0..3 {
+            for x in 0..3 {
+                let a = y * 4 + x;
+                let (b, c, d) = (a + 1, a + 5, a + 4);
+                faces.push([a, b, c]);
+                faces.push([a, c, d]);
+            }
+        }
+        let tri = tri_mesh(&verts, &faces);
+        let (out_tri, changed_tri) =
+            dyntopo_retessellate_local(&tri, Vec3::new(3.0, 3.0, 0.0), 2.5, &DyntopoSettings { max_edge_length: 0.75, voxel_size: 0.5 }, 9).unwrap();
+        assert!(changed_tri);
+        assert!(out_tri.faces.len() > tri.faces.len());
+        assert!(out_tri.faces.iter().all(|f| f.verts.len() == 3), "every triangle split must remain strictly triangular");
     }
 }
