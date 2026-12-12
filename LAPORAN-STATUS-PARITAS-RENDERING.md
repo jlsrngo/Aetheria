@@ -15,6 +15,8 @@ tetap 0 dependency domain) + bridge `core/scene-core/src/bridges/jolteon_bridge.
 
 | K-REN8 (CPU, sebagian) | `CameraProjection::Panoramic` 7 mode (Equirectangular, Fisheye Equidistant/Equisolid/Polynomial, Mirrorball, CentralCylindrical, EquiangularCubemapFace) di `render-cpu` IR + `panorama_direction`/`project_point` invers (equirect+equidistant eksak), `StereoMode` (OffAxis/Parallel/ToeIn/Spherical→ToeIn) via `Camera::stereo_pair`; raygen Path + preview/realtime memakai panoramik; preview world→screen tetap aproksimasi perspektif (terdokumentasi di kode). GPU `Camera3D` panoramik menyusul di K-REN10 | push ini |
 
+| K-REN21 (CPU, sebagian) | `OcioSettings` + `ViewTransform` (AgX/Filmic/FilmicLog/KhronosPbrNeutral/Standard/FalseColor/Raw) + `apply_display_transform` (exposure → white-balance Kelvin/tint via `kelvin_to_rgb` → use-curves → view → gamma) di `ocio.rs`; `RenderConfig` membawa kelvin/tint/gamma/false-color (Copy-safe) dan resolve CPU memakai jalur OCIO hanya bila non-netral (default identik legacy); GPU LUT parity menyusul (rumus CPU = otoritas) | push ini |
+
 Verifikasi K-REN1: `cargo test -p scene-core --lib -- jolteon_bridge` → 2 passed
 (uncap 1280px, lobes mengubah render Path, border menghitamkan sudut di luar crop,
 guard `[CHECK]`); `cargo test -p render-cpu --lib` → 28 passed.

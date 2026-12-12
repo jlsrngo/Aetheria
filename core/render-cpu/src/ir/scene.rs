@@ -922,6 +922,14 @@ pub struct RenderConfig {
     pub border: Option<[f32; 4]>,
     /// Wall-clock time limit in seconds for tile/band scheduling (`0` = none).
     pub time_limit_s: f32,
+    /// K-REN21 OCIO white balance temperature in Kelvin (6500 = neutral).
+    pub white_balance_kelvin: f32,
+    /// K-REN21 OCIO green–magenta tint `[-1, 1]` (0 = neutral).
+    pub tint: f32,
+    /// K-REN21 view gamma exponent (`1.0` = neutral).
+    pub view_gamma: f32,
+    /// K-REN21 False Color exposure view instead of the configured tonemapper.
+    pub false_color: bool,
 }
 
 impl RenderConfig {
@@ -971,6 +979,10 @@ impl Default for RenderConfig {
             caustics_enabled: true,
             border: None,
             time_limit_s: 0.0,
+            white_balance_kelvin: 6500.0,
+            tint: 0.0,
+            view_gamma: 1.0,
+            false_color: false,
         }
     }
 }

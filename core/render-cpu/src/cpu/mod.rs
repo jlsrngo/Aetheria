@@ -50,6 +50,64 @@ pub fn render_scene_with_history(
     render_scene_with_cache(scene, &bvh, &baked_env, cfg, history)
 }
 
+/// K-REN21: resolves through the unified OCIO settings when any display
+/// setting is non-neutral; otherwise the legacy tonemap path (identical).
+fn resolve_frame_rgba(buffers: &postfx::RenderBuffers, cfg: &RenderConfig) -> Vec<u8> {
+    use crate::cpu::post::ocio::{OcioSettings, ViewTransform};
+    use crate::ir::ToneMapper;
+    let ocio_active = cfg.white_balance_kelvin != 6500.0
+        || cfg.tint != 0.0
+        || cfg.view_gamma != 1.0
+        || cfg.false_color;
+    if !ocio_active {
+        return postfx::resolve_to_rgba8(
+            buffers,
+            cfg.tonemap,
+            cfg.exposure_ev,
+            cfg.auto_exposure,
+            cfg.transparent_bg,
+        );
+    }
+    let (view, look) = if cfg.false_color {
+        (ViewTransform::FalseColor, None)
+    } else {
+        match cfg.tonemap {
+            ToneMapper::Agx => (ViewTransform::Agx, None),
+            ToneMapper::AgxPunchy => (ViewTransform::Agx, Some("Punchy".to_string())),
+            ToneMapper::AgxHighContrast => (ViewTransform::Agx, Some("HighContrast".to_string())),
+            ToneMapper::PbrNeutral => (ViewTransform::KhronosPbrNeutral, None),
+            ToneMapper::Filmic => (ViewTransform::Filmic, None),
+            ToneMapper::Standard => (ViewTransform::Standard, None),
+            // No ViewTransform equivalent: keep the legacy ACES resolve.
+            ToneMapper::AcesFitted => {
+                return postfx::resolve_to_rgba8(
+                    buffers,
+                    cfg.tonemap,
+                    cfg.exposure_ev,
+                    cfg.auto_exposure,
+                    cfg.transparent_bg,
+                )
+            }
+        }
+    };
+    let settings = OcioSettings {
+        view,
+        look,
+        gamma: cfg.view_gamma as f64,
+        white_balance_kelvin: cfg.white_balance_kelvin as f64,
+        tint: cfg.tint as f64,
+        ..Default::default()
+    };
+    postfx::resolve_to_rgba8_with_ocio(
+        buffers,
+        &settings,
+        cfg.tonemap,
+        cfg.exposure_ev,
+        cfg.auto_exposure,
+        cfg.transparent_bg,
+    )
+}
+
 /// Render entry point reusing a pre-built `SceneBvh` and `BakedEnv` (0 ms BVH/IBL rebuild across iterative turns).
 pub fn render_scene_with_cache(
     scene: &Scene,
@@ -114,13 +172,7 @@ pub fn render_scene_with_cache(
         }
     }
 
-    let mut rgba8 = postfx::resolve_to_rgba8(
-        &buffers,
-        cfg.tonemap,
-        cfg.exposure_ev,
-        cfg.auto_exposure,
-        cfg.transparent_bg,
-    );
+    let mut rgba8 = resolve_frame_rgba(&buffers, cfg);
 
     if cfg.engine == RenderEngineKind::Realtime {
         if cfg.fxaa_enabled && cfg.taa_frames <= 1 {
@@ -144,7 +196,7 @@ pub fn render_scene_with_cache(
     let audit = if buffers.width != cfg.width || buffers.height != cfg.height {
         audit_cfg.width = buffers.width;
         audit_cfg.height = buffers.height;
-        let scaled_rgba = postfx::resolve_to_rgba8(&buffers, cfg.tonemap, cfg.exposure_ev, cfg.auto_exposure, cfg.transparent_bg);
+        let scaled_rgba = resolve_frame_rgba(&buffers, &audit_cfg);
         oracle::audit_render(scene, bvh, &buffers, &scaled_rgba, &audit_cfg, elapsed_ms)
     } else {
         oracle::audit_render(scene, bvh, &buffers, &rgba8, &audit_cfg, elapsed_ms)

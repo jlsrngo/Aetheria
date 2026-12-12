@@ -5,6 +5,7 @@
 //! - Exact LUT-free EaryChow Blender AgX (+ Punchy / High Contrast), Khronos PBR Neutral, ACESFitted
 //! - 256-bin log2 Auto-Exposure + 1-LSB triangular blue-noise dithering
 
+use crate::cpu::post::ocio::{apply_display_transform, OcioSettings};
 use crate::cpu::sampler::{interleaved_gradient_noise, parallel_for_chunks};
 use crate::ir::{linear_to_srgb, DenoiseMode, ToneMapper, Vec3};
 use std::sync::OnceLock;
@@ -597,6 +598,64 @@ pub fn resolve_to_rgba8(
             let raw = beauty[idx];
             let lin = if raw.is_finite() { raw * exp_scale } else { Vec3::ZERO };
             let mapped = apply_tonemap(lin, tm);
+            let d1 = interleaved_gradient_noise(x as u32, y as u32);
+            let d2 = interleaved_gradient_noise(x as u32 + 17, y as u32 + 31);
+            let dither = (d1 - d2) * (0.5 / 255.0);
+            let r = (fast_linear_to_srgb(mapped.x) + dither).clamp(0.0, 1.0);
+            let g = (fast_linear_to_srgb(mapped.y) + dither).clamp(0.0, 1.0);
+            let b = (fast_linear_to_srgb(mapped.z) + dither).clamp(0.0, 1.0);
+            let a = if transparent_bg && obj_id[idx] == 0 {
+                0.0
+            } else {
+                alpha[idx].clamp(0.0, 1.0)
+            };
+            let o = x * 4;
+            row[o] = (r * 255.0 + 0.5) as u8;
+            row[o + 1] = (g * 255.0 + 0.5) as u8;
+            row[o + 2] = (b * 255.0 + 0.5) as u8;
+            row[o + 3] = (a * 255.0 + 0.5) as u8;
+        }
+    });
+    out
+}
+
+/// K-REN21 resolve through the unified OCIO settings pipeline. Identical
+/// exposure/dither/alpha handling to [`resolve_to_rgba8`]; only the view
+/// transform stage differs (white balance, false colour, curves, gamma).
+/// Invalid settings yield the neutral tonemap result rather than failing the
+/// frame (validation already happened at config time in the caller).
+pub fn resolve_to_rgba8_with_ocio(
+    buf: &RenderBuffers,
+    settings: &OcioSettings,
+    tm_fallback: ToneMapper,
+    exposure_ev: f32,
+    auto_exposure: bool,
+    transparent_bg: bool,
+) -> Vec<u8> {
+    let w = buf.width as usize;
+    let h = buf.height as usize;
+    let exp_scale = if auto_exposure {
+        compute_auto_exposure_scale(&buf.beauty) * 2.0f32.powf(exposure_ev)
+    } else {
+        2.0f32.powf(exposure_ev)
+    };
+    // Exposure is applied here (once), so the settings pipeline runs at EV 0.
+    let mut settings = settings.clone();
+    settings.exposure_ev = 0.0;
+    let mut out = vec![0u8; w * h * 4];
+    let out_ptr = out.as_mut_ptr() as usize;
+    let beauty = &buf.beauty;
+    let alpha = &buf.alpha;
+    let obj_id = &buf.obj_id;
+    parallel_for_chunks(h, |y| {
+        let row = unsafe { std::slice::from_raw_parts_mut((out_ptr as *mut u8).add(y * w * 4), w * 4) };
+        for x in 0..w {
+            let idx = y * w + x;
+            let raw = beauty[idx];
+            let lin = if raw.is_finite() { raw * exp_scale } else { Vec3::ZERO };
+            let mapped = apply_display_transform([lin.x as f64, lin.y as f64, lin.z as f64], &settings)
+                .map(|m| Vec3::new(m[0] as f32, m[1] as f32, m[2] as f32))
+                .unwrap_or_else(|_| apply_tonemap(lin, tm_fallback));
             let d1 = interleaved_gradient_noise(x as u32, y as u32);
             let d2 = interleaved_gradient_noise(x as u32 + 17, y as u32 + 31);
             let dither = (d1 - d2) * (0.5 / 255.0);
