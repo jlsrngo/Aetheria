@@ -38,6 +38,26 @@ Verifikasi K-MAT1: `cargo test -p geometry --lib` → 290 passed (termasuk oracl
 `cargo test -p geometry --test uv_parity_tests` → 3 passed (seam membelah chart
 sphere, aspect 2:1 menekan u_max ≤ 0.5, minimize+pin tanpa flip/NaN).
 
+## Gate akhir dokumen (§11)
+
+- `cargo check --workspace --tests` → exit 0.
+- Suite per crate hijau satuan: geometry lib 295, material lib 22 + `ir_and_presets_tests` 8,
+  conditioning lib 44, scene-core lib 37 + `motion_anim_parity` 3 + `uv_parity_tests` 3,
+  studio-host lib 19; `tsc --noEmit` exit 0; vitest `shaderEditorMath`+`uvEditorMath` hijau.
+- Belum lulus/terverifikasi: Playwright Studio E2E §11 (panel mount ada, endpoint
+  apply-graph/paint-stroke/UV-action belum diwire), white-furnace GPU-vs-CPU <1%,
+  benchmark 60 FPS night scene, oracle ABF++/SLIM-library numerik (minimize-stretch
+  Blender klasik yang diimplementasikan), exact NFP vektor (raster 256² dipakai).
+
+## Sisa terjadwal (bukan kernel baru)
+
+1. ABF++ angle solve + SLIM library upstream; fill_holes/use_subsurf_data di unwrap; konsolidasi unwrapper conditioning↔geometry (Phase A).
+2. Exact packer: rotasi multi-sudut + NFP vektor; UDIM pack target di dalam pack_charts.
+3. Paint: endpoint HTTP paint_stroke_3d + GPU incremental upload; brush shelf/palette/stroke modes; cavity/texture/face masks.
+4. Bake Combined/Diffuse/Glossy/pass-filter via SVM render-cpu; Active Camera view bake; multires displacement.
+5. Runtime WGSL: shading closure penuh (tetap di pipeline render-gpu), Nishita multi-scatter, LightEvaluation iteration, Bevel/VectorTransform runtime.
+6. Studio: endpoint apply graph JSON + UV actions; kanvas Texture Paint 3D interaktif; Playwright gate §11.
+
 ## Antrean berikutnya (urutan fase §9 dokumen)
 
 1. K-MAT2: 7 proyeksi (Smart/Cube/Cylinder/Sphere/FollowActiveQuads/ProjectFromView/LightmapPack/Reset).
