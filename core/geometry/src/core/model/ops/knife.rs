@@ -363,14 +363,33 @@ pub fn knife_cut(
             .flat_map(|list| list.iter().map(|&(_, idx)| idx))
             .chain(interior_inserts.values().copied())
             .collect();
-        let Some(li) = loops.iter().position(|(_, ring)| {
+        // Prefer the chain's own face loop; an interior-ending chain has a
+        // single ring point, so accept in_ring>=1 there (audit B5), while
+        // the generic fallback still requires >=2 ring points.
+        let loop_ok = |src: usize, ring: &[usize], min_in_ring: usize| -> bool {
             let in_ring = chain.pts.iter().filter(|pt| ring.contains(pt)).count();
-            in_ring >= 2
+            in_ring >= min_in_ring
                 && chain
                     .pts
                     .iter()
                     .all(|pt| ring.contains(pt) || insert_set.contains(pt))
-        }) else {
+                && (src == chain.face || min_in_ring >= 2)
+        };
+        let Some(li) = loops
+            .iter()
+            .position(|(src, ring)| loop_ok(*src, ring, 2))
+            .or_else(|| loops.iter().position(|(src, ring)| loop_ok(*src, ring, 1)))
+            .or_else(|| {
+                loops.iter().position(|(_, ring)| {
+                    let in_ring = chain.pts.iter().filter(|pt| ring.contains(pt)).count();
+                    in_ring >= 2
+                        && chain
+                            .pts
+                            .iter()
+                            .all(|pt| ring.contains(pt) || insert_set.contains(pt))
+                })
+            })
+        else {
             continue;
         };
         let (src_face, ring) = loops[li].clone();
@@ -382,10 +401,46 @@ pub fn knife_cut(
                 boundary.push((pos, pt));
             }
         }
-        if boundary.len() < 2 {
-            continue;
-        }
         let mut seq: Vec<usize> = chain.pts.clone();
+        if boundary.len() < 2 {
+            // Audit B5: the cut ends inside this face. Connect each
+            // interior end to the nearest ring vertex (Blender knife
+            // behavior for a cut terminating in a face), turning the
+            // chain into a splittable boundary-to-boundary path. The
+            // distinctness check below rejects degenerate extensions.
+            let nearest_ring_vertex = |pt: usize, seq: &[usize]| -> Option<usize> {
+                let p = out_verts[pt];
+                ring.iter()
+                    .copied()
+                    .filter(|v| !seq.contains(v))
+                    .min_by(|&a, &b| {
+                        (out_verts[a] - p)
+                            .len_sq()
+                            .total_cmp(&(out_verts[b] - p).len_sq())
+                    })
+            };
+            if !ring.contains(&seq[0]) {
+                match nearest_ring_vertex(seq[0], &seq) {
+                    Some(v) => seq.insert(0, v),
+                    None => continue,
+                }
+            }
+            if !seq.last().map(|v| ring.contains(v)).unwrap_or(false) {
+                match nearest_ring_vertex(*seq.last().unwrap(), &seq) {
+                    Some(v) => seq.push(v),
+                    None => continue,
+                }
+            }
+            boundary.clear();
+            for &pt in &seq {
+                if let Some(pos) = ring.iter().position(|&x| x == pt) {
+                    boundary.push((pos, pt));
+                }
+            }
+            if boundary.len() < 2 {
+                continue;
+            }
+        }
         // Orient the chain so its boundary points ascend in ring position.
         let ascending = boundary.windows(2).all(|w| w[0].0 < w[1].0);
         let descending = boundary.windows(2).all(|w| w[0].0 > w[1].0);
@@ -496,5 +551,26 @@ mod tests {
             7
         )
         .is_err());
+    }
+
+    #[test]
+    fn knife_cut_ending_in_face_interior_splits_face() {
+        // Audit B5: segment enters the top face through its -X edge and
+        // terminates in the face interior. The cut must connect to the
+        // nearest ring vertex and split the top face (before+1 faces),
+        // staying watertight — previously the face was left unsplit.
+        let base = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let before = base.faces.len();
+        let out = knife_cut(
+            &base,
+            &[Vec3::new(-3.0, 0.0, 1.0), Vec3::new(0.0, 0.0, 1.0)],
+            7,
+        )
+        .unwrap();
+        assert_eq!(out.faces.len(), before + 1, "top face split by interior-ending cut");
+        let inv = crate::invariants::MeshInvariants::compute(&out);
+        assert!(inv.watertight && inv.consistent_winding, "manifold preserved: {inv:?}");
+        // The interior endpoint vertex exists on the top plane.
+        assert!(out.verts.iter().any(|v| (*v - Vec3::new(0.0, 0.0, 1.0)).len() < 1e-9));
     }
 }

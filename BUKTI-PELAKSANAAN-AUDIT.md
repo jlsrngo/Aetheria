@@ -111,3 +111,21 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   → **4 passed**, termasuk tes baru
   `sculpt_session_apply_dab_delta_matches_mesh_change` (delta me-replay
   mesh sesi persis; mode Mask wholesale → `None`).
+
+---
+
+## B5 — Knife cut berakhir di interior face kini memotong face
+
+- **Temuan:** chain dengan <2 titik boundary di-skip diam-diam
+  (`knife.rs` lama: `boundary.len() < 2 → continue`); potongan yang
+  berhenti di tengah face tidak menghasilkan split apa pun.
+- **Perubahan (`core/geometry/src/core/model/ops/knife.rs`):**
+  - Pencocokan loop diprioritaskan ke face asal chain (`chain.face`);
+    chain interior-end (1 titik ring) diterima pada face-nya sendiri,
+    fallback generik ≥2 tetap dipertahankan.
+  - Ujung interior chain dihubungkan ke vertex ring terdekat (jarak
+    posisi), mengubahnya menjadi jalur boundary-to-boundary yang bisa
+    di-split; pemeriksaan distinct lama menolak hasil degeneratif.
+- **Verifikasi:** `cargo test -p geometry --lib -- knife` → **4 passed**,
+  termasuk tes baru `knife_cut_ending_in_face_interior_splits_face`
+  (face ter-split before+1, watertight) dan 3 tes lama tetap hijau.
