@@ -4,6 +4,7 @@
 pub mod bsdf;
 pub mod caustics;
 pub mod env;
+pub mod guiding;
 pub mod light_tree;
 pub mod oracle;
 pub mod path_cycles;

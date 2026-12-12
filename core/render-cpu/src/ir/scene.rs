@@ -1144,6 +1144,10 @@ pub struct RenderConfig {
     pub mist_depth: f32,
     /// K-REN9 Mist falloff exponent (1 = linear).
     pub mist_falloff: f32,
+    /// K-REN3 path guiding master toggle (field in `cpu::path::guiding`).
+    pub guiding_enabled: bool,
+    /// K-REN3 BSDF/guiding mixture weight for indirect bounces (`0..=1`).
+    pub guiding_weight: f32,
 }
 
 impl RenderConfig {
@@ -1200,6 +1204,8 @@ impl Default for RenderConfig {
             mist_start: 0.0,
             mist_depth: 10.0,
             mist_falloff: 1.0,
+            guiding_enabled: false,
+            guiding_weight: 0.96,
         }
     }
 }
