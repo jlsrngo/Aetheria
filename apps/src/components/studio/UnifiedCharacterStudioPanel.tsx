@@ -46,6 +46,10 @@ import {
   type UnifiedExportResponse,
   type UnifiedRenderBackend,
 } from "../../lib/unifiedSceneClient";
+import { PhysicsPanel, type PhysicsAction } from "./panels/PhysicsPanel";
+import { HairSculptPanel, type HairBrushAction } from "./panels/HairSculptPanel";
+import { GeoNodesPanel, type GeoNodeAction } from "./panels/GeoNodesPanel";
+import { spreadsheetRows } from "./panels/geoNodesPanelMath";
 import { ShaderEditorPanel } from "./panels/ShaderEditorPanel";
 import { UvEditorPanel, type UvAction } from "./panels/UvEditorPanel";
 import { TexturePaintPanel, type PaintToolRequest } from "./panels/TexturePaintPanel";
@@ -198,6 +202,36 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
           ? `UV Sculpt ${action.brush} r=${action.radius.toFixed(2)} s=${action.strength.toFixed(2)}`
           : action.type;
     setAuthoringStatus(`UV action queued: ${label} (Rust endpoint menyusul di sesi wiring berikutnya)`);
+  };
+
+  // K-SIM23 physics/hair/geonodes panels: actions queue to Rust
+  // UnifiedScene endpoints (handlers mirror the K-MAT19 pattern).
+  const handlePhysicsAction = (action: PhysicsAction) => {
+    const label =
+      action.type === "bake"
+        ? `Bake ${action.mode} (${action.frames} frames)`
+        : action.type === "force_field"
+          ? `ForceField ${action.kind} x${action.strength}`
+          : action.type === "toggle_collision"
+            ? `Collision ${action.enabled ? "on" : "off"}`
+            : `Configure ${action.tab}${action.presetId ? ` preset=${action.presetId}` : ""}`;
+    setAuthoringStatus(`Physics action queued: ${label} (Rust UnifiedScene endpoint menyusul di sesi wiring berikutnya)`);
+  };
+
+  const handleHairBrush = (action: HairBrushAction) => {
+    setAuthoringStatus(
+      `Hair brush queued: ${action.brushId} r=${action.radius.toFixed(2)} s=${action.strength.toFixed(2)} symX=${action.symmetryX} collide=${action.collideWithMesh} (geometry brushes K-SIM3 siap di Rust)`,
+    );
+  };
+
+  const handleGeoNodeAction = (action: GeoNodeAction) => {
+    const label =
+      action.type === "add_modifier"
+        ? `Add node ${action.kind}`
+        : action.type === "toggle_viewer"
+          ? `Viewer ${action.nodeId || "(none)"} ${action.enabled ? "on" : "off"}`
+          : `Bake GeoNodes (${action.frames} frames)`;
+    setAuthoringStatus(`GeoNodes action queued: ${label} (GeometryNodeGraph K-SIM15 siap di Rust)`);
   };
 
   const handlePaintTool = (req: PaintToolRequest) => {
@@ -1287,6 +1321,15 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
             />
             <UvEditorPanel tris={uvTris} onAction={handleUvAction} />
             <TexturePaintPanel onToolRequest={handlePaintTool} />
+            {/* K-SIM23 Physics / Hair Sculpt / Geometry Nodes */}
+            <PhysicsPanel onAction={handlePhysicsAction} />
+            <HairSculptPanel onBrush={handleHairBrush} />
+            <GeoNodesPanel
+              onAction={handleGeoNodeAction}
+              spreadsheet={spreadsheetRows(
+                uvTris.length > 0 ? [{ name: "uv", domain: "corner" }] : [],
+              )}
+            />
             {authoringStatus && (
               <div data-testid="authoring-status" className="text-[10px] text-[var(--text-muted)]">
                 {authoringStatus}
