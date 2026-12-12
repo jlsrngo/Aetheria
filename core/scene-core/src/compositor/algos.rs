@@ -3680,6 +3680,175 @@ pub(crate) fn eval_vector_math(
     }
 }
 
+/// Map Range interpolation (K-CMP7.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MapRangeInterp {
+    #[default]
+    Linear,
+    Stepped,
+    Smoothstep,
+}
+
+/// Map Range evaluation (K-CMP7.3): normalize by the from-range,
+/// optionally clamp, interpolate the normalized parameter, then
+/// scale into the to-range. `stepped_step` is the step size for
+/// Stepped interpolation (Blender default 0.25).
+pub(crate) fn map_range(
+    value: f32,
+    from_min: f32,
+    from_max: f32,
+    to_min: f32,
+    to_max: f32,
+    interpolation: MapRangeInterp,
+    clamp: bool,
+    stepped_step: f32,
+) -> Result<f32, String> {
+    for v in [value, from_min, from_max, to_min, to_max, stepped_step] {
+        if !v.is_finite() {
+            return Err("[CHECK] map range parameters must be finite".into());
+        }
+    }
+    if from_max == from_min {
+        return Err("[CHECK] map range from_max must differ from from_min".into());
+    }
+    if interpolation == MapRangeInterp::Stepped && stepped_step <= 0.0 {
+        return Err("[CHECK] map range stepped step must be > 0".into());
+    }
+    let mut t = (value - from_min) / (from_max - from_min);
+    if clamp {
+        t = t.clamp(0.0, 1.0);
+    }
+    let t = match interpolation {
+        MapRangeInterp::Linear => t,
+        MapRangeInterp::Stepped => {
+            if t >= 1.0 {
+                1.0
+            } else if t <= 0.0 {
+                0.0
+            } else {
+                (t / stepped_step).floor() * stepped_step
+            }
+        }
+        MapRangeInterp::Smoothstep => {
+            let c = t.clamp(0.0, 1.0);
+            c * c * (3.0 - 2.0 * c)
+        }
+    };
+    Ok(to_min + t * (to_max - to_min))
+}
+
+/// Clamp node types (K-CMP7.3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClampType {
+    #[default]
+    MinMax,
+    Range,
+}
+
+/// Clamp evaluation (K-CMP7.3): MinMax clamps into [min, max];
+/// Range wraps into [min, max) modulo the span.
+pub(crate) fn clamp_value(
+    value: f32,
+    min: f32,
+    max: f32,
+    kind: ClampType,
+) -> Result<f32, String> {
+    if ![value, min, max].iter().all(|v| v.is_finite()) {
+        return Err("[CHECK] clamp parameters must be finite".into());
+    }
+    if max <= min {
+        return Err("[CHECK] clamp max must exceed min".into());
+    }
+    Ok(match kind {
+        ClampType::MinMax => value.clamp(min, max),
+        ClampType::Range => min + (value - min).rem_euclid(max - min),
+    })
+}
+
+/// Color ramp stop (K-CMP7.3).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorStop {
+    pub position: f32,
+    pub color: [f32; 4],
+}
+
+/// Color ramp interpolation (K-CMP7.3). `BSpline` shares the Cardinal
+/// Catmull-Rom evaluation in v1 (documented).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorRampInterp {
+    #[default]
+    Ease,
+    Cardinal,
+    Linear,
+    BSpline,
+    Constant,
+}
+
+/// Color ramp evaluation (K-CMP7.3): stops sorted by position,
+/// ends clamped; Cardinal/BSpline use Catmull-Rom per channel
+/// through the stop colors.
+pub(crate) fn eval_color_ramp(
+    stops: &[ColorStop],
+    interpolation: ColorRampInterp,
+    x: f32,
+) -> Result<[f32; 4], String> {
+    if stops.is_empty() {
+        return Err("[CHECK] color ramp needs at least one stop".into());
+    }
+    if !x.is_finite() {
+        return Err("[CHECK] color ramp factor must be finite".into());
+    }
+    for s in stops {
+        if !s.position.is_finite() || s.color.iter().any(|v| !v.is_finite()) {
+            return Err("[CHECK] color ramp stops must be finite".into());
+        }
+    }
+    let mut sorted: Vec<ColorStop> = stops.to_vec();
+    sorted.sort_by(|a, b| a.position.partial_cmp(&b.position).unwrap_or(std::cmp::Ordering::Equal));
+    if x <= sorted[0].position {
+        return Ok(sorted[0].color);
+    }
+    if x >= sorted.last().unwrap().position {
+        return Ok(sorted.last().unwrap().color);
+    }
+    let seg = sorted.windows(2).position(|w| x >= w[0].position && x <= w[1].position).unwrap();
+    let (p1, p2) = (sorted[seg], sorted[seg + 1]);
+    let span = p2.position - p1.position;
+    let t = if span > 0.0 { (x - p1.position) / span } else { 0.0 };
+    let mut out = [0.0f32; 4];
+    match interpolation {
+        ColorRampInterp::Constant => return Ok(p1.color),
+        ColorRampInterp::Linear => {
+            for ch in 0..4 {
+                out[ch] = p1.color[ch] + (p2.color[ch] - p1.color[ch]) * t;
+            }
+        }
+        ColorRampInterp::Ease => {
+            let s = t * t * (3.0 - 2.0 * t);
+            for ch in 0..4 {
+                out[ch] = p1.color[ch] + (p2.color[ch] - p1.color[ch]) * s;
+            }
+        }
+        ColorRampInterp::Cardinal | ColorRampInterp::BSpline => {
+            let p0 = if seg > 0 { sorted[seg - 1] } else { p1 };
+            let p3 = if seg + 2 < sorted.len() { sorted[seg + 2] } else { p2 };
+            let (t2, t3) = (t * t, t * t * t);
+            for ch in 0..4 {
+                out[ch] = 0.5
+                    * ((2.0 * p1.color[ch])
+                        + (-p0.color[ch] + p2.color[ch]) * t
+                        + (2.0 * p0.color[ch] - 5.0 * p1.color[ch] + 4.0 * p2.color[ch] - p3.color[ch]) * t2
+                        + (-p0.color[ch] + 3.0 * p1.color[ch] - 3.0 * p2.color[ch] + p3.color[ch]) * t3);
+            }
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

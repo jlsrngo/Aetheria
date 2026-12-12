@@ -40,18 +40,20 @@ use super::algos::{
     color_spill_image, combine_color_value, convolve_general, convolve_separable, crop_image,
     cryptomatte_matte, cryptomatte_name_to_float, defocus_blur, despeckle_median,
     difference_key_image, dilate_erode_disc, directional_blur, displace_image, distance_key_image,
-    eval_math, eval_vector_math, exposure_grade, feather_alpha, filter_image, flip_image,
+    eval_color_ramp, eval_math, eval_vector_math, exposure_grade, feather_alpha, filter_image,
+    flip_image,
     gaussian_kernel_1d, glare,
     homography_warp, homography_warp_to, hue_correct_image,
     hsv_adjust_image, id_mask_image, inpaint_fill, invert_image, keying_image, keying_screen_image,
-    kuwahara_anisotropic, kuwahara_classic, lens_distortion_image, levels_stats,
-    luminance_key_image, map_uv_image, normalize_image, pixelate, posterize, rgb_curves_image,
+    kuwahara_anisotropic, kuwahara_classic, lens_distortion_image, levels_stats, clamp_value,
+    luminance_key_image, map_range, map_uv_image, normalize_image, pixelate, posterize,
+    rgb_curves_image,
     rgb_to_bw_image, separate_color_value, set_alpha_image,
     smaa_edge_smooth, tone_map_photoreceptor, tone_map_simple, transform_image, vector_blur,
-    whitepoint_balance, AlphaOverMode, BlendMode16, BlurType, ColorBalanceMode,
-    ColorCorrectionBand, CombineMode, DilateErodeMode, DirectionalMode, FilterKind, FlipAxis,
-    GlareType, KeyChannel, KuwaharaMode, LevelsChannel, MathOp, ToneMapType, VectorMathOp,
-    VectorMathResult,
+    whitepoint_balance, AlphaOverMode, BlendMode16, BlurType, ClampType, ColorBalanceMode,
+    ColorCorrectionBand, ColorRampInterp, ColorStop, CombineMode, DilateErodeMode,
+    DirectionalMode, FilterKind, FlipAxis, GlareType, KeyChannel, KuwaharaMode, LevelsChannel,
+    MapRangeInterp, MathOp, ToneMapType, VectorMathOp, VectorMathResult,
 };
 use super::file_output::{write_file_outputs, FileOutputFormat, FileSlot};
 use super::nodes::{apply_node, CompNode, FloatImage};
@@ -178,6 +180,10 @@ fn default_true_cc() -> bool {
 
 fn default_tone_key() -> f32 {
     0.18
+}
+
+fn default_stepped_step() -> f32 {
+    0.25
 }
 
 fn default_combine_values() -> [f32; 4] {
@@ -948,6 +954,55 @@ pub enum DagNodeKind {
         #[serde(default = "default_one_f32")]
         scale: f32,
     },
+    /// Map Range (K-CMP7.3 CPU only): remap `value` between ranges
+    /// with Linear/Stepped/Smoothstep interpolation and optional clamp.
+    MapRange {
+        #[serde(default)]
+        value: f32,
+        #[serde(default)]
+        from_min: f32,
+        #[serde(default = "default_one_f32")]
+        from_max: f32,
+        #[serde(default)]
+        to_min: f32,
+        #[serde(default = "default_one_f32")]
+        to_max: f32,
+        #[serde(default)]
+        interpolation: MapRangeInterp,
+        #[serde(default = "default_true_cc")]
+        clamp: bool,
+        #[serde(default = "default_stepped_step")]
+        stepped_step: f32,
+    },
+    /// Clamp (K-CMP7.3 CPU only): MinMax clamp or Range wrap.
+    Clamp {
+        #[serde(default)]
+        clamp_type: ClampType,
+        #[serde(default)]
+        value: f32,
+        #[serde(default)]
+        min: f32,
+        #[serde(default = "default_one_f32")]
+        max: f32,
+    },
+    /// Color ramp (K-CMP7.3 CPU only): `factor` evaluated through the
+    /// stop ramp (Ease/Linear/Constant/Cardinal interpolation).
+    ColorRamp {
+        #[serde(default)]
+        stops: Vec<ColorStop>,
+        #[serde(default)]
+        interpolation: ColorRampInterp,
+        #[serde(default)]
+        factor: f32,
+    },
+    /// Float curve (K-CMP7.3 CPU only): `value` through the point
+    /// curve (Catmull-Rom, ends clamped) to `result`.
+    FloatCurve {
+        #[serde(default)]
+        points: Vec<[f32; 2]>,
+        #[serde(default)]
+        value: f32,
+    },
     /// Movie-clip distortion (K-CMP6.3 CPU only): radial polynomial
     /// approximation of the clip distortion model (single-k v1).
     MovieDistortion {
@@ -1197,6 +1252,14 @@ impl DagNodeKind {
                 ("vector_b".to_string(), SocketType::Vector),
                 ("scale".to_string(), SocketType::Float),
             ],
+            Self::MapRange { .. } => vec![("value".to_string(), SocketType::Float)],
+            Self::Clamp { .. } => vec![
+                ("value".to_string(), SocketType::Float),
+                ("min".to_string(), SocketType::Float),
+                ("max".to_string(), SocketType::Float),
+            ],
+            Self::ColorRamp { .. } => vec![("factor".to_string(), SocketType::Float)],
+            Self::FloatCurve { .. } => vec![("value".to_string(), SocketType::Float)],
             Self::Filter { .. } => vec![
                 ("image".to_string(), SocketType::Image),
                 ("factor".to_string(), SocketType::Float),
@@ -1315,6 +1378,10 @@ impl DagNodeKind {
             | Self::PlaneTrackDeform { .. }
             | Self::Stabilize2D { .. } => vec![("image".to_string(), SocketType::Image)],
             Self::TrackPosition { .. } => vec![("position".to_string(), SocketType::Vector)],
+            Self::MapRange { .. } | Self::Clamp { .. } | Self::FloatCurve { .. } => {
+                vec![("result".to_string(), SocketType::Float)]
+            }
+            Self::ColorRamp { .. } => vec![("color".to_string(), SocketType::Color)],
             Self::Math { .. } => vec![("value".to_string(), SocketType::Float)],
             Self::VectorMath { op, .. } => {
                 if op.is_float_output() {
@@ -3923,6 +3990,119 @@ impl CompositorDag {
                             vec![("value".to_string(), DagValue::Float(v))]
                         }
                     }
+                }
+                DagNodeKind::MapRange {
+                    value,
+                    from_min,
+                    from_max,
+                    to_min,
+                    to_max,
+                    interpolation,
+                    clamp,
+                    stepped_step,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' map range not implemented on GPU backend (K-CMP7 CPU)",
+                            node.id
+                        ));
+                    }
+                    let v = if incoming.contains_key(&(node.id.clone(), "value".to_string())) {
+                        match resolve(&values, &node.id, "value")? {
+                            DagValue::Float(v) => v,
+                            other => {
+                                return Err(format!(
+                                    "[CHECK] Compositor DAG node '{}' input 'value' expected float, got {}",
+                                    node.id,
+                                    other.socket_type().name()
+                                ))
+                            }
+                        }
+                    } else {
+                        *value
+                    };
+                    let result = map_range(
+                        v,
+                        *from_min,
+                        *from_max,
+                        *to_min,
+                        *to_max,
+                        *interpolation,
+                        *clamp,
+                        *stepped_step,
+                    )?;
+                    vec![("result".to_string(), DagValue::Float(result))]
+                }
+                DagNodeKind::Clamp {
+                    clamp_type,
+                    value,
+                    min,
+                    max,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' clamp not implemented on GPU backend (K-CMP7 CPU)",
+                            node.id
+                        ));
+                    }
+                    let resolve_f = |socket: &str, default: f32| -> Result<f32, String> {
+                        if incoming.contains_key(&(node.id.clone(), socket.to_string())) {
+                            match resolve(&values, &node.id, socket)? {
+                                DagValue::Float(v) => Ok(v),
+                                other => Err(format!(
+                                    "[CHECK] Compositor DAG node '{}' input '{socket}' expected float, got {}",
+                                    node.id,
+                                    other.socket_type().name()
+                                )),
+                            }
+                        } else {
+                            Ok(default)
+                        }
+                    };
+                    let v = resolve_f("value", *value)?;
+                    let lo = resolve_f("min", *min)?;
+                    let hi = resolve_f("max", *max)?;
+                    let result = clamp_value(v, lo, hi, *clamp_type)?;
+                    vec![("result".to_string(), DagValue::Float(result))]
+                }
+                DagNodeKind::ColorRamp {
+                    stops,
+                    interpolation,
+                    factor,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' color ramp not implemented on GPU backend (K-CMP7 CPU)",
+                            node.id
+                        ));
+                    }
+                    let f = resolve_factor(&values, &node.id, *factor)?;
+                    let color = eval_color_ramp(stops, *interpolation, f)?;
+                    vec![("color".to_string(), DagValue::Color(color))]
+                }
+                DagNodeKind::FloatCurve { points, value } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' float curve not implemented on GPU backend (K-CMP7 CPU)",
+                            node.id
+                        ));
+                    }
+                    let v = if incoming.contains_key(&(node.id.clone(), "value".to_string())) {
+                        match resolve(&values, &node.id, "value")? {
+                            DagValue::Float(v) => v,
+                            other => {
+                                return Err(format!(
+                                    "[CHECK] Compositor DAG node '{}' input 'value' expected float, got {}",
+                                    node.id,
+                                    other.socket_type().name()
+                                ))
+                            }
+                        }
+                    } else {
+                        *value
+                    };
+                    let result = super::algos::eval_curve(points, v)?;
+                    vec![("result".to_string(), DagValue::Float(result))]
                 }
                 DagNodeKind::FileOutput { slots, exr_path } => {
                     let mut resolved: BTreeMap<String, FloatImage> = BTreeMap::new();
@@ -7476,5 +7656,145 @@ mod tests {
             vmath(VectorMathOp::Length, [3.0, 4.0, 0.0], [0.0; 3]),
             DagValue::Float(5.0)
         );
+    }
+
+    /// K-CMP7.3 analytic oracles for MapRange/Clamp/ColorRamp/FloatCurve.
+    #[test]
+    fn dag_maprange_clamp_ramp_curve_analytic_7() {
+        let run = |node: DagNode| -> DagValue {
+            let id = node.id.clone();
+            let dag = CompositorDag {
+                nodes: vec![node],
+                links: vec![],
+            };
+            dag.evaluate_ctx(&DagEvalContext::default(), DagEvalBackend::Cpu)
+                .unwrap()
+                .get(&id)
+                .cloned()
+                .unwrap_or_else(|| {
+                    dag.evaluate_ctx(&DagEvalContext::default(), DagEvalBackend::Cpu)
+                        .unwrap()
+                        .values()
+                        .next()
+                        .unwrap()
+                        .clone()
+                })
+        };
+        let f = |node: DagNode| -> f32 {
+            match run(node) {
+                DagValue::Float(v) => v,
+                other => panic!("expected float, got {other:?}"),
+            }
+        };
+        // MapRange linear 0.5 in [0,1] -> [10,20] = 15.
+        assert_eq!(
+            f(DagNode {
+                id: "mr".into(),
+                kind: DagNodeKind::MapRange {
+                    value: 0.5,
+                    from_min: 0.0,
+                    from_max: 1.0,
+                    to_min: 10.0,
+                    to_max: 20.0,
+                    interpolation: MapRangeInterp::Linear,
+                    clamp: true,
+                    stepped_step: 0.25,
+                },
+            }),
+            15.0
+        );
+        // Stepped at 0.3 with step 0.25 -> t=0.25 -> 25 in [0,100].
+        assert_eq!(
+            f(DagNode {
+                id: "mr".into(),
+                kind: DagNodeKind::MapRange {
+                    value: 0.3,
+                    from_min: 0.0,
+                    from_max: 1.0,
+                    to_min: 0.0,
+                    to_max: 100.0,
+                    interpolation: MapRangeInterp::Stepped,
+                    clamp: true,
+                    stepped_step: 0.25,
+                },
+            }),
+            25.0
+        );
+        // Smoothstep midpoint is 0.5 -> 15.
+        assert_eq!(
+            f(DagNode {
+                id: "mr".into(),
+                kind: DagNodeKind::MapRange {
+                    value: 0.5,
+                    from_min: 0.0,
+                    from_max: 1.0,
+                    to_min: 10.0,
+                    to_max: 20.0,
+                    interpolation: MapRangeInterp::Smoothstep,
+                    clamp: true,
+                    stepped_step: 0.25,
+                },
+            }),
+            15.0
+        );
+        // Clamp MinMax and Range wrap.
+        assert_eq!(
+            f(DagNode {
+                id: "cl".into(),
+                kind: DagNodeKind::Clamp {
+                    clamp_type: ClampType::MinMax,
+                    value: 2.0,
+                    min: 0.0,
+                    max: 1.0,
+                },
+            }),
+            1.0
+        );
+        assert!((f(DagNode {
+            id: "cl".into(),
+            kind: DagNodeKind::Clamp {
+                clamp_type: ClampType::Range,
+                value: 1.25,
+                min: 0.0,
+                max: 1.0,
+            },
+        }) - 0.25)
+            .abs()
+            < 1e-6);
+        // ColorRamp Linear midpoint and Constant hold.
+        let ramp = |interp: ColorRampInterp, factor: f32| -> [f32; 4] {
+            match run(DagNode {
+                id: "cr".into(),
+                kind: DagNodeKind::ColorRamp {
+                    stops: vec![
+                        ColorStop {
+                            position: 0.0,
+                            color: [1.0, 0.0, 0.0, 1.0],
+                        },
+                        ColorStop {
+                            position: 1.0,
+                            color: [0.0, 0.0, 1.0, 1.0],
+                        },
+                    ],
+                    interpolation: interp,
+                    factor,
+                },
+            }) {
+                DagValue::Color(c) => c,
+                other => panic!("expected color, got {other:?}"),
+            }
+        };
+        assert_eq!(ramp(ColorRampInterp::Linear, 0.5), [0.5, 0.0, 0.5, 1.0]);
+        assert_eq!(ramp(ColorRampInterp::Constant, 0.25), [1.0, 0.0, 0.0, 1.0]);
+        // FloatCurve two-point midpoint = 5.
+        assert!((f(DagNode {
+            id: "fc".into(),
+            kind: DagNodeKind::FloatCurve {
+                points: vec![[0.0, 0.0], [1.0, 10.0]],
+                value: 0.5,
+            },
+        }) - 5.0)
+            .abs()
+            < 1e-6);
     }
 }
