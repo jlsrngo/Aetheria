@@ -680,6 +680,160 @@ fn clip_and_cap_wall_z(
     Some((out, out_normals))
 }
 
+/// Non-manifold-aware Solidify entry (kernel parity K6; Blender
+/// `MOD_solidify_nonmanifold.cc` subset): meshes whose only defect is
+/// T-junctions (a vertex lying on another face's edge without being
+/// referenced by that face) are first split at those vertices so every
+/// face loop references them, then delegated to [`solidify_mesh_ex`].
+/// Boundary edges (open shells) are supported by the delegate. Edges
+/// still shared by more than two faces after the split (true
+/// non-manifold edges needing Blender's edge-group shell splitting)
+/// are rejected with an explicit error instead of silently producing
+/// a broken solid.
+pub fn solidify_mesh_nonmanifold(
+    mesh: &PolyMesh,
+    thickness: f64,
+    offset: f64,
+    even_thickness: bool,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if mesh.faces.is_empty() || mesh.verts.is_empty() {
+        return Err("solidify: empty mesh".into());
+    }
+    let nv = mesh.verts.len();
+    let mut edge_faces: std::collections::BTreeMap<(usize, usize), usize> =
+        std::collections::BTreeMap::new();
+    for face in &mesh.faces {
+        let m = face.verts.len();
+        for k in 0..m {
+            let a = face.verts[k];
+            let b = face.verts[(k + 1) % m];
+            if a == b || a >= nv || b >= nv {
+                continue;
+            }
+            let key = if a < b { (a, b) } else { (b, a) };
+            *edge_faces.entry(key).or_insert(0) += 1;
+        }
+    }
+    // T-junction insertions per undirected edge: (t along a->b, vert),
+    // collinear and strictly between the endpoints (relative tolerance).
+    let mut splits: std::collections::BTreeMap<(usize, usize), Vec<(f64, usize)>> =
+        std::collections::BTreeMap::new();
+    for &(a, b) in edge_faces.keys() {
+        let pa = mesh.verts[a];
+        let ab = mesh.verts[b] - pa;
+        let len = ab.len();
+        if len <= 1e-12 {
+            continue;
+        }
+        for v in 0..nv {
+            if v == a || v == b {
+                continue;
+            }
+            let av = mesh.verts[v] - pa;
+            let t = av.dot(ab) / (len * len);
+            if !(t > 1e-9 && t < 1.0 - 1e-9) {
+                continue;
+            }
+            if (av - ab * t).len() < 1e-7 * len {
+                splits.entry((a, b)).or_default().push((t, v));
+            }
+        }
+    }
+    let work = if splits.is_empty() {
+        mesh.clone()
+    } else {
+        for vlist in splits.values_mut() {
+            vlist.sort_by(|x, y| x.0.total_cmp(&y.0));
+        }
+        let mut out = mesh.clone();
+        for face in &mut out.faces {
+            let m = face.verts.len();
+            if m < 3 {
+                continue;
+            }
+            let has_uvs = face.uvs.len() == m;
+            let has_colors = face.colors.len() == m;
+            let mut new_verts: Vec<usize> = Vec::with_capacity(m + 4);
+            let mut new_uvs: Vec<[f32; 2]> = Vec::new();
+            let mut new_colors: Vec<[f32; 4]> = Vec::new();
+            for k in 0..m {
+                let a = face.verts[k];
+                let b = face.verts[(k + 1) % m];
+                new_verts.push(a);
+                if has_uvs {
+                    new_uvs.push(face.uvs[k]);
+                }
+                if has_colors {
+                    new_colors.push(face.colors[k]);
+                }
+                let key = if a < b { (a, b) } else { (b, a) };
+                if let Some(vlist) = splits.get(&key) {
+                    // Insert in face direction a->b: ascending t when a
+                    // is the low endpoint, descending otherwise. Corner
+                    // data interpolates at the matching edge parameter.
+                    let ordered: Vec<(f64, usize)> = if a == key.0 {
+                        vlist.clone()
+                    } else {
+                        vlist.iter().rev().map(|&(t, v)| (1.0 - t, v)).collect()
+                    };
+                    for (tab, v) in ordered {
+                        new_verts.push(v);
+                        if has_uvs {
+                            let (ua, ub) = (face.uvs[k], face.uvs[(k + 1) % m]);
+                            new_uvs.push([
+                                (ua[0] as f64 + (ub[0] as f64 - ua[0] as f64) * tab) as f32,
+                                (ua[1] as f64 + (ub[1] as f64 - ua[1] as f64) * tab) as f32,
+                            ]);
+                        }
+                        if has_colors {
+                            let (ca, cb) = (face.colors[k], face.colors[(k + 1) % m]);
+                            new_colors.push([
+                                (ca[0] as f64 + (cb[0] as f64 - ca[0] as f64) * tab) as f32,
+                                (ca[1] as f64 + (cb[1] as f64 - ca[1] as f64) * tab) as f32,
+                                (ca[2] as f64 + (cb[2] as f64 - ca[2] as f64) * tab) as f32,
+                                (ca[3] as f64 + (cb[3] as f64 - ca[3] as f64) * tab) as f32,
+                            ]);
+                        }
+                    }
+                }
+            }
+            face.verts = new_verts.into_iter().collect();
+            if has_uvs {
+                face.uvs = new_uvs;
+            }
+            if has_colors {
+                face.colors = new_colors;
+            }
+        }
+        out
+    };
+    // Any edge still shared by >2 faces is a true non-manifold edge:
+    // Blender splits shells per edge group there; we reject explicitly.
+    let mut recount: std::collections::BTreeMap<(usize, usize), usize> =
+        std::collections::BTreeMap::new();
+    for face in &work.faces {
+        let m = face.verts.len();
+        for k in 0..m {
+            let a = face.verts[k];
+            let b = face.verts[(k + 1) % m];
+            if a == b {
+                continue;
+            }
+            let key = if a < b { (a, b) } else { (b, a) };
+            *recount.entry(key).or_insert(0) += 1;
+        }
+    }
+    for (&(a, b), &count) in &recount {
+        if count > 2 {
+            return Err(format!(
+                "[CHECK] solidify non-manifold: edge ({a}, {b}) shared by {count} faces after T-junction split; full edge-group shell splitting is not supported"
+            ));
+        }
+    }
+    solidify_mesh_ex(&work, thickness, offset, false, even_thickness, false, op_id)
+}
+
 /// Planar-trimmed cavity fallback for `solidify_mesh` on solids with flat Z bottom/top caps
 /// meeting densely spaced side rings (where 1-to-1 vertex-miter offset folds the cap rim past
 /// the adjacent side ring). Offsets side faces along side-only pseudonormals and trims/caps the
@@ -1051,6 +1205,58 @@ mod tests {
         let dr = ((p - ridge0).dot(nr)).abs();
         assert!((dl - t).abs() < 1e-9, "left distance {dl}");
         assert!((dr - t).abs() < 1e-9, "right distance {dr}");
+    }
+
+    #[test]
+    fn solidify_nonmanifold_splits_t_junctions_and_rejects_true_nonmanifold_edges() {
+        // Audit K6 (Blender `MOD_solidify_nonmanifold.cc` subset): a sheet
+        // whose left quad spans the T-junction vertex on its right edge.
+        // Verts: 0:(0,0) 1:(2,0) 2:(2,2) 3:(0,2) 4:(2,1) 5:(3,0) 6:(3,1) 7:(3,2)
+        let mut mesh = PolyMesh::new();
+        for &(x, y) in &[
+            (0.0, 0.0),
+            (2.0, 0.0),
+            (2.0, 2.0),
+            (0.0, 2.0),
+            (2.0, 1.0),
+            (3.0, 0.0),
+            (3.0, 1.0),
+            (3.0, 2.0),
+        ] {
+            mesh.add_vert(Vec3::new(x, y, 0.0));
+        }
+        mesh.faces.push(Face::new(smallvec![0, 1, 2, 3], 1, 1));
+        mesh.faces.push(Face::new(smallvec![1, 5, 6, 4], 1, 1));
+        mesh.faces.push(Face::new(smallvec![4, 6, 7, 2], 1, 1));
+        let out = solidify_mesh_nonmanifold(&mesh, 0.2, 0.0, false, 1).unwrap();
+        let inv = crate::invariants::MeshInvariants::compute(&out);
+        assert!(inv.watertight && inv.non_manifold_edges == 0, "T-split solid must be watertight: {inv:?}");
+        assert!((inv.volume.abs() - 1.2).abs() < 1e-6, "volume = area 6 * thickness 0.2: {}", inv.volume);
+        // The direct 1-1 path cannot represent the T-junction: its
+        // self-intersection guard rejects the fixture outright, which is
+        // exactly the gap the non-manifold entry closes.
+        let direct_err = solidify_mesh_ex(&mesh, 0.2, 0.0, false, false, false, 1).unwrap_err();
+        assert!(direct_err.contains("self-intersecting"), "direct path guard: {direct_err}");
+        // True non-manifold edge (three sheets on one edge) is rejected
+        // explicitly instead of silently producing garbage.
+        let mut bad = PolyMesh::new();
+        for &(x, y, z) in &[
+            (0.0, 0.0, 0.0),
+            (1.0, 0.0, 0.0),
+            (1.0, 1.0, 0.0),
+            (0.0, 1.0, 0.0),
+            (1.0, -1.0, 0.0),
+            (0.0, -1.0, 0.0),
+            (1.0, 0.0, 1.0),
+            (0.0, 0.0, 1.0),
+        ] {
+            bad.add_vert(Vec3::new(x, y, z));
+        }
+        bad.faces.push(Face::new(smallvec![0, 1, 2, 3], 1, 1));
+        bad.faces.push(Face::new(smallvec![0, 1, 4, 5], 1, 1));
+        bad.faces.push(Face::new(smallvec![0, 1, 6, 7], 1, 1));
+        let err = solidify_mesh_nonmanifold(&bad, 0.2, 0.0, false, 1).unwrap_err();
+        assert!(err.contains("non-manifold"), "expected explicit rejection: {err}");
     }
 
     #[test]
