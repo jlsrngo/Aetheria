@@ -97,7 +97,7 @@ pub(crate) fn trace_path(
     e_energy: &mut f64,
     sh_hits: &mut u64,
     sh_tests: &mut u64,
-) -> (Vec3, f32, Option<(Vec3, Vec3, f32, u32, f32, bool)>) {
+) -> (Vec3, f32, Option<(Vec3, Vec3, f32, u32, f32, bool, Vec3, Vec2, u32)>) {
     let start = *sampler;
     let mut dispersive_hit = false;
     let mut trace_band = |band, sampler: &mut ZSobolSampler, hit: &mut bool| {
@@ -152,7 +152,7 @@ pub(crate) fn trace_path_band(
     sh_tests: &mut u64,
     band: usize,
     dispersive_hit: &mut bool,
-) -> (Vec3, f32, Option<(Vec3, Vec3, f32, u32, f32, bool)>) {
+) -> (Vec3, f32, Option<(Vec3, Vec3, f32, u32, f32, bool, Vec3, Vec2, u32)>) {
     let mut radiance = Vec3::ZERO;
     let mut throughput = Vec3::ONE;
     let mut primary_info = None;
@@ -533,6 +533,9 @@ pub(crate) fn trace_path_band(
                 oid,
                 sp.roughness,
                 bypass,
+                pos,
+                uv,
+                tri.mat_idx,
             ));
 
             // Cycles X Shadow Catcher ratio estimator on primary hit

@@ -21,6 +21,8 @@ tetap 0 dependency domain) + bridge `core/scene-core/src/bridges/jolteon_bridge.
 
 | K-REN6 (parsial) | 4 phase functions volume: HG (lama) + Rayleigh + Draine + Fournier-Forand (formula `volume_util.h` pin, sampling Draine/FF via inversi CDF numerik 256-bin — distribusi sama dengan solver Blender) terpasang di `WorldVolume.eval_phase/sample_phase` dan dipakai trace (NEE + scatter) & realtime; kontrol langkah grid `step_rate/max_steps` di `VolumeGridBox.march_steps` dipakai raymarcher. Belum: VolumeStack bertingkat (grid tetap daftar datar), SSS Random-Walk Skin & Principled Hair Huang (tetap di `bsdf.rs` lama), null-scattering/equiangular MIS khusus VDB | push ini |
 
+| K-REN9 (parsial) | Registry 61 `PassType` Blender (nama/kategori/komponen dari pin) + `PassSelection` (alpha-threshold, show-active-pixels, cryptomatte depth) di `cpu/post/passes.rs`; `RenderBuffers` + pass data `mist/position/uv/material_id` diisi loop Path dari `primary_info` diperluas (pos/uv/mat-idx), mist dari config range/falloff; writer EXR kini memuat channel `Mist/Position.XYZ/UV.UV` (urutan alfabetis spec) di samping RGBA/albedo/normal/Z/CryptoObject. Belum: Direct/Indirect/Color light-pass splits, motion-vector pass, custom AOV, lightgroup passes, codec EXR lain (tetap uncompressed), pixel filters | push ini |
+
 Verifikasi K-REN1: `cargo test -p scene-core --lib -- jolteon_bridge` → 2 passed
 (uncap 1280px, lobes mengubah render Path, border menghitamkan sudut di luar crop,
 guard `[CHECK]`); `cargo test -p render-cpu --lib` → 28 passed.

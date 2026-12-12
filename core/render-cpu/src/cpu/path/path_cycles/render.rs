@@ -78,6 +78,10 @@ pub fn render_path_cycles_with_mode(
     let obj_id_plane = PixelPlane::new(&mut buf.obj_id);
     let roughness_plane = PixelPlane::new(&mut buf.roughness);
     let variance_plane = PixelPlane::new(&mut buf.variance);
+    let mist_plane = PixelPlane::new(&mut buf.mist);
+    let position_plane = PixelPlane::new(&mut buf.position);
+    let uv_plane = PixelPlane::new(&mut buf.uv);
+    let material_id_plane = PixelPlane::new(&mut buf.material_id);
     let caustic_ref = caustic_map.as_ref();
     let tile_stats = Mutex::new(Vec::<(Vec<f64>, f64, u64, u64, Vec<f32>, u64)>::new());
 
@@ -121,6 +125,10 @@ pub fn render_path_cycles_with_mode(
             let obj_id = unsafe { obj_id_plane.span(start, len) };
             let roughness = unsafe { roughness_plane.span(start, len) };
             let variance = unsafe { variance_plane.span(start, len) };
+            let mist = unsafe { mist_plane.span(start, len) };
+            let position = unsafe { position_plane.span(start, len) };
+            let uv_buf = unsafe { uv_plane.span(start, len) };
+            let material_id = unsafe { material_id_plane.span(start, len) };
             for px in x0..x1 {
                 if !cfg.in_border(px, py) {
                     continue;
@@ -172,13 +180,22 @@ pub fn render_path_cycles_with_mode(
                     );
 
                     if s == 0 {
-                        if let Some((alb, nrm, dep, oid, rgh, bypass)) = primary_info {
+                        if let Some((alb, nrm, dep, oid, rgh, bypass, ppos, puv, mid)) = primary_info {
                             albedo[column] = alb;
                             normal[column] = nrm;
                             depth[column] = dep;
                             obj_id[column] = oid;
                             roughness[column] = rgh;
                             bypass_denoise[column] = bypass;
+                            position[column] = ppos;
+                            uv_buf[column] = puv;
+                            material_id[column] = mid;
+                            mist[column] = crate::cpu::post::passes::mist_factor(
+                                dep,
+                                cfg.mist_start,
+                                cfg.mist_depth,
+                                cfg.mist_falloff,
+                            );
                         }
                     }
 
@@ -358,7 +375,7 @@ pub(crate) fn render_path_cycles_band(
                     &mut sh_t,
                 );
                 if s == 0 {
-                    if let Some((_, _, _, id, _, _)) = primary_info {
+                    if let Some((_, _, _, id, _, _, _, _, _)) = primary_info {
                         oid = id;
                     }
                 }

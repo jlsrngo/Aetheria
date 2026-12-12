@@ -713,7 +713,7 @@ pub fn encode_openexr(buf: &RenderBuffers, scene: &Scene) -> Vec<u8> {
 
     // Channels MUST be sorted alphabetically by name per OpenEXR 2.0 spec!
     // type: 1 = HALF (f16), 2 = FLOAT (f32)
-    let channels: [(&str, u32); 13] = [
+    let channels: [(&str, u32); 19] = [
         ("A", 1),
         ("B", 1),
         ("CryptoObject00.A", 2),
@@ -721,7 +721,13 @@ pub fn encode_openexr(buf: &RenderBuffers, scene: &Scene) -> Vec<u8> {
         ("CryptoObject00.G", 2),
         ("CryptoObject00.R", 2),
         ("G", 1),
+        ("Mist", 2),
+        ("Position.X", 1),
+        ("Position.Y", 1),
+        ("Position.Z", 1),
         ("R", 1),
+        ("UV.U", 1),
+        ("UV.V", 1),
         ("Z", 2),
         ("albedo.B", 1),
         ("albedo.G", 1),
@@ -826,8 +832,17 @@ pub fn encode_openexr(buf: &RenderBuffers, scene: &Scene) -> Vec<u8> {
         } // R
         // 7. G (f16)
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.beauty[row + x].y).to_le_bytes()); }
-        // 8. R (f16)
+        // 8. Mist (f32, K-REN9)
+        for x in 0..w { out.extend_from_slice(&buf.mist[row + x].to_le_bytes()); }
+        // 9..11. Position.X/Y/Z (f16, K-REN9)
+        for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.position[row + x].x).to_le_bytes()); }
+        for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.position[row + x].y).to_le_bytes()); }
+        for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.position[row + x].z).to_le_bytes()); }
+        // 12. R (f16)
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.beauty[row + x].x).to_le_bytes()); }
+        // 13..14. UV.U/V (f16, K-REN9)
+        for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.uv[row + x].x).to_le_bytes()); }
+        for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.uv[row + x].y).to_le_bytes()); }
         // 9. Z (f32)
         for x in 0..w {
             let z = if buf.depth[row + x].is_finite() { buf.depth[row + x] } else { 0.0 };

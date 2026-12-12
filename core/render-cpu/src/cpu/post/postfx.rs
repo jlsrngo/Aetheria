@@ -48,6 +48,12 @@ pub struct RenderBuffers {
     pub roughness: Vec<f32>,
     /// Delta-bounce bypass mask (`true` = pure mirror/glass/emissive).
     pub bypass_denoise: Vec<bool>,
+    /// K-REN9 data passes (filled by the Path engine; zero in preview engines):
+    /// mist factor from depth, first-hit world position, first-hit UV, material index.
+    pub mist: Vec<f32>,
+    pub position: Vec<Vec3>,
+    pub uv: Vec<crate::ir::Vec2>,
+    pub material_id: Vec<u32>,
     /// Adaptive sampling convergence stats.
     pub noise_p95: f32,
     pub converged_pct: f32,
@@ -73,6 +79,10 @@ impl RenderBuffers {
             obj_id: vec![0; n],
             roughness: vec![1.0; n],
             bypass_denoise: vec![false; n],
+            mist: vec![0.0; n],
+            position: vec![Vec3::ZERO; n],
+            uv: vec![crate::ir::Vec2::ZERO; n],
+            material_id: vec![0; n],
             noise_p95: 0.0,
             converged_pct: 100.0,
             light_energy: vec![0.0; num_lights],
@@ -97,6 +107,10 @@ impl RenderBuffers {
             obj_id: vec![0; n],
             roughness: vec![1.0; n],
             bypass_denoise: Vec::new(),
+            mist: vec![0.0; n],
+            position: vec![Vec3::ZERO; n],
+            uv: vec![crate::ir::Vec2::ZERO; n],
+            material_id: vec![0; n],
             noise_p95: 0.0,
             converged_pct: 100.0,
             light_energy: vec![0.0; num_lights],

@@ -1089,6 +1089,11 @@ pub struct RenderConfig {
     pub view_gamma: f32,
     /// K-REN21 False Color exposure view instead of the configured tonemapper.
     pub false_color: bool,
+    /// K-REN9 Mist pass range: factor ramps `mist_start .. mist_start+mist_depth`.
+    pub mist_start: f32,
+    pub mist_depth: f32,
+    /// K-REN9 Mist falloff exponent (1 = linear).
+    pub mist_falloff: f32,
 }
 
 impl RenderConfig {
@@ -1142,6 +1147,9 @@ impl Default for RenderConfig {
             tint: 0.0,
             view_gamma: 1.0,
             false_color: false,
+            mist_start: 0.0,
+            mist_depth: 10.0,
+            mist_falloff: 1.0,
         }
     }
 }
