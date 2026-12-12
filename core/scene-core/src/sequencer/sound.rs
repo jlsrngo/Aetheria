@@ -1,0 +1,355 @@
+//! Sound strip DSP modifiers (`scene_core::sequencer::sound`, K-CMP11.2).
+//!
+//! Pure-Rust f32 sample processing for the four audio strip modifiers:
+//! RBJ peaking-EQ bands, an envelope-follower dynamics compressor,
+//! a feedback echo, and playback-rate pitch resampling (linear
+//! interpolation; duration changes with pitch — pitch-corrected
+//! retiming is K-CMP13 territory). Video modifiers pass through
+//! unchanged here (mirroring how audio modifiers pass through the
+//! image path in `strips::apply_strip_modifier`).
+
+use super::strips::{EqBand, StripModifier};
+
+struct Biquad {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    x1: f32,
+    x2: f32,
+    y1: f32,
+    y2: f32,
+}
+
+impl Biquad {
+    fn peaking(frequency_hz: f32, gain_db: f32, q: f32, sample_rate: u32) -> Result<Self, String> {
+        if sample_rate == 0 {
+            return Err("[CHECK] EQ sample rate must be > 0".into());
+        }
+        let fs = sample_rate as f32;
+        if !frequency_hz.is_finite() || frequency_hz <= 0.0 || frequency_hz >= fs * 0.5 {
+            return Err(format!(
+                "[CHECK] EQ frequency {frequency_hz} outside (0, {})",
+                fs * 0.5
+            ));
+        }
+        if !gain_db.is_finite() || !q.is_finite() || q <= 0.0 {
+            return Err("[CHECK] EQ gain/q must be finite with q > 0".into());
+        }
+        let a = 10f32.powf(gain_db / 40.0);
+        let w0 = 2.0 * std::f32::consts::PI * frequency_hz / fs;
+        let alpha = w0.sin() / (2.0 * q);
+        let cos_w0 = w0.cos();
+        let a0 = 1.0 + alpha / a;
+        Ok(Self {
+            b0: (1.0 + alpha * a) / a0,
+            b1: (-2.0 * cos_w0) / a0,
+            b2: (1.0 - alpha * a) / a0,
+            a1: (-2.0 * cos_w0) / a0,
+            a2: (1.0 - alpha / a) / a0,
+            x1: 0.0,
+            x2: 0.0,
+            y1: 0.0,
+            y2: 0.0,
+        })
+    }
+
+    fn process(&mut self, x: f32) -> f32 {
+        let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2 - self.a1 * self.y1
+            - self.a2 * self.y2;
+        self.x2 = self.x1;
+        self.x1 = x;
+        self.y2 = self.y1;
+        self.y1 = y;
+        y
+    }
+}
+
+/// Applies peaking-EQ bands in order (K-CMP11.2 SoundEqualizer).
+pub fn apply_eq(
+    samples: &[f32],
+    sample_rate: u32,
+    bands: &[EqBand],
+) -> Result<Vec<f32>, String> {
+    let mut filters = Vec::with_capacity(bands.len());
+    for band in bands {
+        filters.push(Biquad::peaking(band.frequency_hz, band.gain_db, band.q, sample_rate)?);
+    }
+    let mut out = samples.to_vec();
+    for f in &mut filters {
+        for s in &mut out {
+            *s = f.process(*s);
+        }
+    }
+    Ok(out)
+}
+
+/// Dynamics compressor (K-CMP11.2 SoundCompressor): one-pole envelope
+/// follower with attack/release coefficients from milliseconds,
+/// static threshold/ratio curve plus makeup gain.
+pub fn apply_compressor(
+    samples: &[f32],
+    sample_rate: u32,
+    threshold_db: f32,
+    ratio: f32,
+    attack_ms: f32,
+    release_ms: f32,
+    makeup_db: f32,
+) -> Result<Vec<f32>, String> {
+    if sample_rate == 0 {
+        return Err("[CHECK] compressor sample rate must be > 0".into());
+    }
+    for v in [threshold_db, ratio, attack_ms, release_ms, makeup_db] {
+        if !v.is_finite() {
+            return Err("[CHECK] compressor parameters must be finite".into());
+        }
+    }
+    if ratio < 1.0 {
+        return Err("[CHECK] compressor ratio must be >= 1".into());
+    }
+    if attack_ms < 0.0 || release_ms < 0.0 {
+        return Err("[CHECK] compressor attack/release must be >= 0".into());
+    }
+    let fs = sample_rate as f32;
+    let attack_coeff = (-1.0 / (attack_ms.max(0.01) * 0.001 * fs)).exp();
+    let release_coeff = (-1.0 / (release_ms.max(0.01) * 0.001 * fs)).exp();
+    let makeup = 10f32.powf(makeup_db / 20.0);
+    let mut envelope = 0.0f32;
+    let mut out = Vec::with_capacity(samples.len());
+    for &x in samples {
+        let input = x.abs();
+        let coeff = if input > envelope {
+            attack_coeff
+        } else {
+            release_coeff
+        };
+        envelope = coeff * envelope + (1.0 - coeff) * input;
+        let level_db = 20.0 * envelope.max(1e-9).log10();
+        let gain_db = if level_db > threshold_db {
+            (threshold_db + (level_db - threshold_db) / ratio) - level_db
+        } else {
+            0.0
+        };
+        out.push(x * 10f32.powf(gain_db / 20.0) * makeup);
+    }
+    Ok(out)
+}
+
+/// Feedback echo (K-CMP11.2 SoundEcho): wet signal
+/// `wet[i] = in[i] + feedback * wet[i - delay]`, output mixes dry/wet
+/// by `mix` (0 = dry passthrough, 1 = full wet+dry echoes).
+pub fn apply_echo(
+    samples: &[f32],
+    sample_rate: u32,
+    delay_ms: f32,
+    feedback: f32,
+    mix: f32,
+) -> Result<Vec<f32>, String> {
+    if sample_rate == 0 {
+        return Err("[CHECK] echo sample rate must be > 0".into());
+    }
+    if !delay_ms.is_finite() || delay_ms < 0.0 {
+        return Err("[CHECK] echo delay must be finite and >= 0".into());
+    }
+    if !feedback.is_finite() || feedback.abs() >= 1.0 {
+        return Err("[CHECK] echo feedback must be finite with |feedback| < 1".into());
+    }
+    if !mix.is_finite() || !(0.0..=1.0).contains(&mix) {
+        return Err("[CHECK] echo mix must be within 0..=1".into());
+    }
+    let delay = ((delay_ms * 0.001) * sample_rate as f32).round() as usize;
+    let mut wet = vec![0.0f32; samples.len()];
+    let mut out = vec![0.0f32; samples.len()];
+    for i in 0..samples.len() {
+        let delayed = if delay > 0 && i >= delay {
+            wet[i - delay]
+        } else {
+            0.0
+        };
+        wet[i] = samples[i] + feedback * delayed;
+        out[i] = samples[i] * (1.0 - mix) + wet[i] * mix;
+    }
+    Ok(out)
+}
+
+/// Playback-rate pitch shift (K-CMP11.2 SoundPitch): linear-interp
+/// resampling by `2^((semitones + cents/100)/12)`; output duration
+/// scales inversely (documented v1 semantics).
+pub fn apply_pitch(
+    samples: &[f32],
+    semitones: f32,
+    cents: f32,
+) -> Result<Vec<f32>, String> {
+    if !semitones.is_finite() || !cents.is_finite() {
+        return Err("[CHECK] pitch semitones/cents must be finite".into());
+    }
+    let factor = 2f32.powf((semitones + cents / 100.0) / 12.0);
+    if !(factor > 0.0) || !factor.is_finite() {
+        return Err("[CHECK] pitch factor must be positive".into());
+    }
+    if samples.is_empty() {
+        return Ok(Vec::new());
+    }
+    let out_len = ((samples.len() as f32) / factor).round().max(1.0) as usize;
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let pos = i as f32 * factor;
+        let x0 = pos.floor() as usize;
+        let frac = pos - x0 as f32;
+        let a = samples[x0.min(samples.len() - 1)];
+        let b = samples[(x0 + 1).min(samples.len() - 1)];
+        out.push(a * (1.0 - frac) + b * frac);
+    }
+    Ok(out)
+}
+
+/// Applies the audio DSP modifiers of a strip in order; video
+/// modifiers pass through unchanged (documented symmetric rule with
+/// the image path in `strips::apply_strip_modifier`).
+pub fn apply_sound_modifiers(
+    samples: &[f32],
+    sample_rate: u32,
+    modifiers: &[StripModifier],
+) -> Result<Vec<f32>, String> {
+    if sample_rate == 0 {
+        return Err("[CHECK] sound modifiers sample rate must be > 0".into());
+    }
+    let mut cur = samples.to_vec();
+    for modifier in modifiers {
+        cur = match modifier {
+            StripModifier::SoundEqualizer { bands } => apply_eq(&cur, sample_rate, bands)?,
+            StripModifier::SoundCompressor {
+                threshold_db,
+                ratio,
+                attack_ms,
+                release_ms,
+                makeup_db,
+            } => apply_compressor(
+                &cur,
+                sample_rate,
+                *threshold_db,
+                *ratio,
+                *attack_ms,
+                *release_ms,
+                *makeup_db,
+            )?,
+            StripModifier::SoundEcho {
+                delay_ms,
+                feedback,
+                mix,
+            } => apply_echo(&cur, sample_rate, *delay_ms, *feedback, *mix)?,
+            StripModifier::SoundPitch { semitones, cents } => {
+                apply_pitch(&cur, *semitones, *cents)?
+            }
+            _ => cur,
+        };
+    }
+    Ok(cur)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sequencer::strips::EqBand;
+
+    fn sine(freq: f32, sr: u32, n: usize, amp: f32) -> Vec<f32> {
+        (0..n)
+            .map(|i| amp * (2.0 * std::f32::consts::PI * freq * i as f32 / sr as f32).sin())
+            .collect()
+    }
+
+    fn rms(samples: &[f32]) -> f32 {
+        (samples.iter().map(|v| v * v).sum::<f32>() / samples.len().max(1) as f32).sqrt()
+    }
+
+    #[test]
+    fn eq_unity_is_identity_and_boost_raises_band() {
+        let input = sine(100.0, 8000, 800, 0.5);
+        let unity = apply_eq(
+            &input,
+            8000,
+            &[EqBand {
+                frequency_hz: 100.0,
+                gain_db: 0.0,
+                q: 1.0,
+            }],
+        )
+        .unwrap();
+        let max_diff = input
+            .iter()
+            .zip(unity.iter())
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(max_diff < 1e-5, "unity EQ identity diff {max_diff}");
+        let boosted = apply_eq(
+            &input,
+            8000,
+            &[EqBand {
+                frequency_hz: 100.0,
+                gain_db: 12.0,
+                q: 1.0,
+            }],
+        )
+        .unwrap();
+        assert!(
+            rms(&boosted) > rms(&input) * 1.8,
+            "boost rms {} vs {}",
+            rms(&boosted),
+            rms(&input)
+        );
+        assert!(apply_eq(
+            &input,
+            8000,
+            &[EqBand {
+                frequency_hz: 9000.0,
+                gain_db: 6.0,
+                q: 1.0,
+            }]
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn compressor_reduces_loud_constant_toward_threshold() {
+        let input = vec![0.5f32; 8000];
+        let out = apply_compressor(&input, 8000, -20.0, 4.0, 1.0, 100.0, 0.0).unwrap();
+        let tail_mean = out[out.len() - 100..].iter().sum::<f32>() / 100.0;
+        // -6 dB in, threshold -20, ratio 4 -> out ~ -16.5 dB ~ 0.1495.
+        assert!((tail_mean - 0.1495).abs() < 0.02, "compressed tail {tail_mean}");
+    }
+
+    #[test]
+    fn echo_impulse_repeats_with_feedback_decay() {
+        let mut input = vec![0.0f32; 2000];
+        input[0] = 1.0;
+        let out = apply_echo(&input, 1000, 100.0, 0.5, 1.0).unwrap();
+        assert!((out[0] - 1.0).abs() < 1e-6);
+        assert!((out[100] - 0.5).abs() < 1e-6, "first echo: {}", out[100]);
+        assert!((out[200] - 0.25).abs() < 1e-6, "second echo: {}", out[200]);
+        assert!(apply_echo(&input, 1000, 100.0, 1.0, 1.0).is_err(), "unstable feedback rejected");
+    }
+
+    #[test]
+    fn pitch_octave_halves_length_and_chain_ignores_video() {
+        let input = sine(100.0, 8000, 1000, 0.5);
+        let out = apply_pitch(&input, 12.0, 0.0).unwrap();
+        assert_eq!(out.len(), 500);
+        let chained = apply_sound_modifiers(
+            &input,
+            8000,
+            &[
+                StripModifier::BrightnessContrast {
+                    brightness: 0.5,
+                    contrast: 1.0,
+                },
+                StripModifier::SoundPitch {
+                    semitones: 12.0,
+                    cents: 0.0,
+                },
+            ],
+        )
+        .unwrap();
+        assert_eq!(chained.len(), 500, "video modifier passes through audio path");
+    }
+}
