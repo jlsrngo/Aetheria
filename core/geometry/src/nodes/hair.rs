@@ -35,12 +35,16 @@ pub struct HairStrand {
     pub root_face: Option<usize>,
     /// Index of the guide strand this strand was interpolated from.
     pub parent_guide: Option<usize>,
+    /// Per-point selection weights (0..1), aligned with `points`
+    /// (Selection Paint brush writes these; shorter vecs read as 0).
+    pub selection: Vec<f64>,
 }
 
 impl HairStrand {
     pub fn new(points: Vec<Vec3>, radii: Vec<f64>) -> Self {
         let handles_left = points.clone();
         let handles_right = points.clone();
+        let selection = vec![0.0; points.len()];
         Self {
             points,
             radii,
@@ -48,6 +52,7 @@ impl HairStrand {
             handles_right,
             root_face: None,
             parent_guide: None,
+            selection,
         }
     }
 
@@ -462,6 +467,853 @@ pub fn hair_strands_to_tube_mesh(
     Ok(merged)
 }
 
+// ============================================================================
+// K-SIM3: grooming brushes (16-tool family) + procedural modifier stack (21)
+// ============================================================================
+
+fn dot3(a: Vec3, b: Vec3) -> f64 {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+fn check_radius(name: &str, value: f64) -> Result<f64, String> {
+    check_factor(name, value)?;
+    if value <= 0.0 {
+        return Err(format!("[CHECK] {name} must be > 0 (got {value})"));
+    }
+    Ok(value)
+}
+
+/// Linear brush falloff: 1 at center → 0 at `radius`.
+pub fn brush_falloff(p: Vec3, center: Vec3, radius: f64) -> f64 {
+    (1.0 - (p - center).len() / radius).clamp(0.0, 1.0)
+}
+
+fn rot_axis(v: Vec3, axis: Vec3, angle: f64) -> Vec3 {
+    // Rodrigues rotation (axis assumed unit).
+    let c = angle.cos();
+    let s = angle.sin();
+    v * c + axis.cross(v) * s + axis * (dot3(axis, v) * (1.0 - c))
+}
+
+fn closest_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+    // Ericson closest-point-on-triangle (per-region test is replaced by
+    // clamp of barycentric-style projection onto the triangle plane
+    // followed by edge clamping — exact for our test-scale geometries).
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = dot3(ab, ap);
+    let d2 = dot3(ac, ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = p - b;
+    let d3 = dot3(ab, bp);
+    let d4 = dot3(ac, bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3).max(1e-30);
+        return a + ab * v;
+    }
+    let cp = p - c;
+    let d5 = dot3(ab, cp);
+    let d6 = dot3(ac, cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6).max(1e-30);
+        return a + ac * w;
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6)).max(1e-30);
+        return b + (c - b) * w;
+    }
+    let denom = 1.0 / (va + vb + vc).max(1e-30);
+    a + ab * (vb * denom) + ac * (vc * denom)
+}
+
+/// Closest point on any triangle of `mesh` (and its face index).
+pub fn closest_point_on_mesh(mesh: &PolyMesh, p: Vec3) -> Result<(Vec3, usize), String> {
+    let mut best: Option<(f64, Vec3, usize)> = None;
+    for fi in 0..mesh.faces.len() {
+        for tri in mesh.triangulate_face(fi) {
+            let (a, b, c) = (
+                mesh.verts[tri[0] as usize],
+                mesh.verts[tri[1] as usize],
+                mesh.verts[tri[2] as usize],
+            );
+            let q = closest_on_triangle(p, a, b, c);
+            let d = (p - q).len_sq();
+            if best.is_none() || d < best.unwrap().0 {
+                best = Some((d, q, fi));
+            }
+        }
+    }
+    best.map(|(_, q, fi)| (q, fi))
+        .ok_or_else(|| "[CHECK] closest_point_on_mesh: empty mesh".to_string())
+}
+
+fn resample_equal(points: &[Vec3], count: usize) -> Vec<Vec3> {
+    let n = count.max(2);
+    if points.len() < 2 {
+        return points.to_vec();
+    }
+    let total: f64 = points.windows(2).map(|w| (w[1] - w[0]).len()).sum();
+    if total <= 1e-30 {
+        return vec![points[0]; n];
+    }
+    let mut out = Vec::with_capacity(n);
+    let mut seg = 0usize;
+    let mut acc = 0.0f64;
+    for i in 0..n {
+        let target = total * i as f64 / (n - 1) as f64;
+        while seg + 1 < points.len() {
+            let seglen = (points[seg + 1] - points[seg]).len();
+            if acc + seglen >= target || seg + 2 >= points.len() {
+                break;
+            }
+            acc += seglen;
+            seg += 1;
+        }
+        let seglen = (points[seg + 1] - points[seg]).len().max(1e-30);
+        let t = ((target - acc) / seglen).clamp(0.0, 1.0);
+        out.push(points[seg] + (points[seg + 1] - points[seg]) * t);
+    }
+    out
+}
+
+fn arc_positions(points: &[Vec3]) -> Vec<f64> {
+    let mut arc = vec![0.0f64; points.len()];
+    for i in 1..points.len() {
+        arc[i] = arc[i - 1] + (points[i] - points[i - 1]).len();
+    }
+    arc
+}
+
+/// Brush **Add**: appends `count` straight strands around `center`
+/// (disc offsets in the plane ⊥ `normal`), deterministic per seed.
+pub fn brush_add(
+    set: &mut HairCurveSet,
+    center: Vec3,
+    normal: Vec3,
+    count: usize,
+    length: f64,
+    disc_radius: f64,
+    segments: usize,
+    seed: u64,
+) -> Result<(), String> {
+    check_factor("add length", length)?;
+    check_factor("add disc radius", disc_radius)?;
+    if !normal.is_finite() || normal.len_sq() <= 1e-24 {
+        return Err("[CHECK] brush_add: normal must be finite and nonzero".into());
+    }
+    let n = normal.normalized();
+    let (u, v) = orthonormal_frame(n);
+    let segs = segments.clamp(2, 32);
+    let mut state = seed ^ (set.strands.len() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    for _ in 0..count {
+        let ang = rand01(&mut state) * std::f64::consts::TAU;
+        let rad = disc_radius * rand01(&mut state).sqrt();
+        let root = center + (u * ang.cos() + v * ang.sin()) * rad;
+        let points: Vec<Vec3> = (0..segs)
+            .map(|i| root + n * (length * i as f64 / (segs - 1) as f64))
+            .collect();
+        let radii = vec![0.01; segs];
+        set.strands.push(HairStrand::new(points, radii));
+    }
+    Ok(())
+}
+
+/// Brush **Comb** (local): drags in-radius points along `dir`,
+/// weight = falloff × root→tip fraction; roots pinned.
+pub fn brush_comb(set: &mut HairCurveSet, center: Vec3, radius: f64, dir: Vec3, strength: f64) -> Result<(), String> {
+    check_radius("comb radius", radius)?;
+    check_factor("comb strength", strength)?;
+    if !dir.is_finite() || dir.len_sq() <= 1e-24 {
+        return Err("[CHECK] brush_comb: dir must be finite and nonzero".into());
+    }
+    for strand in &mut set.strands {
+        let n = strand.points.len();
+        if n < 2 {
+            continue;
+        }
+        for i in 1..n {
+            let f = brush_falloff(strand.points[i], center, radius);
+            if f <= 0.0 {
+                continue;
+            }
+            let t = i as f64 / (n - 1) as f64;
+            let off = dir * (strength * f * t);
+            strand.points[i] += off;
+            if i < strand.handles_left.len() { strand.handles_left[i] += off; }
+            if i < strand.handles_right.len() { strand.handles_right[i] += off; }
+        }
+    }
+    Ok(())
+}
+
+/// Brush **Cut**: truncates strands at the brush sphere boundary
+/// (points outside `radius` from center are removed; strands reduced
+/// below 2 points are deleted).
+pub fn brush_cut(set: &mut HairCurveSet, center: Vec3, radius: f64) -> Result<(), String> {
+    check_radius("cut radius", radius)?;
+    set.strands.retain_mut(|strand| {
+        let mut keep = 0usize;
+        for (i, p) in strand.points.iter().enumerate() {
+            if (*p - center).len() <= radius {
+                keep = i + 1;
+            }
+        }
+        if keep < 2 {
+            return false;
+        }
+        strand.points.truncate(keep);
+        strand.handles_left.truncate(keep.min(strand.handles_left.len()));
+        strand.handles_right.truncate(keep.min(strand.handles_right.len()));
+        strand.selection.truncate(keep.min(strand.selection.len()));
+        strand.radii.truncate(keep);
+        true
+    });
+    Ok(())
+}
+
+/// Brush **Delete**: removes strands with any point inside the brush.
+pub fn brush_delete(set: &mut HairCurveSet, center: Vec3, radius: f64) -> Result<(), String> {
+    check_radius("delete radius", radius)?;
+    set.strands.retain(|s| s.points.iter().all(|p| (*p - center).len() > radius));
+    Ok(())
+}
+
+/// Brush **Density**: adjusts strand count with roots inside `radius`
+/// toward `target` (adds along `normal`, removes farthest-first).
+pub fn brush_density(
+    set: &mut HairCurveSet,
+    center: Vec3,
+    normal: Vec3,
+    radius: f64,
+    target: usize,
+    length: f64,
+    seed: u64,
+) -> Result<(), String> {
+    check_radius("density radius", radius)?;
+    check_factor("density length", length)?;
+    let inside: Vec<usize> = set
+        .strands
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.root().is_some_and(|r| (r - center).len() <= radius))
+        .map(|(i, _)| i)
+        .collect();
+    if inside.len() < target {
+        let add = target - inside.len();
+        brush_add(set, center, normal, add, length, radius * 0.8, 6, seed)?;
+    } else if inside.len() > target {
+        let mut sorted = inside.clone();
+        sorted.sort_by(|&a, &b| {
+            let da = (set.strands[a].root().unwrap() - center).len();
+            let db = (set.strands[b].root().unwrap() - center).len();
+            db.total_cmp(&da)
+        });
+        let mut remove: std::collections::HashSet<usize> =
+            sorted.iter().take(inside.len() - target).copied().collect();
+        let mut idx = 0usize;
+        set.strands.retain(|_| {
+            let hit = remove.remove(&idx);
+            idx += 1;
+            !hit
+        });
+    }
+    Ok(())
+}
+
+/// Brush **Grow/Shrink**: scales in-radius strands about their roots.
+pub fn brush_grow_shrink(set: &mut HairCurveSet, center: Vec3, radius: f64, factor: f64) -> Result<(), String> {
+    check_radius("grow radius", radius)?;
+    check_factor("grow factor", factor)?;
+    if factor <= 0.0 {
+        return Err(format!("[CHECK] brush_grow_shrink: factor must be > 0 (got {factor})"));
+    }
+    for strand in &mut set.strands {
+        let Some(root) = strand.root() else { continue };
+        if (root - center).len() > radius {
+            continue;
+        }
+        transform_strand(strand, &|p: Vec3, _i: usize| root + (p - root) * factor);
+    }
+    Ok(())
+}
+
+/// Brush **Pinch**: pulls in-radius points toward the brush center.
+pub fn brush_pinch(set: &mut HairCurveSet, center: Vec3, radius: f64, strength: f64) -> Result<(), String> {
+    check_radius("pinch radius", radius)?;
+    check_factor("pinch strength", strength)?;
+    for strand in &mut set.strands {
+        for i in 0..strand.points.len() {
+            let f = brush_falloff(strand.points[i], center, radius);
+            if f <= 0.0 {
+                continue;
+            }
+            let off = (center - strand.points[i]) * (strength.clamp(0.0, 1.0) * f);
+            strand.points[i] += off;
+            if i < strand.handles_left.len() { strand.handles_left[i] += off; }
+            if i < strand.handles_right.len() { strand.handles_right[i] += off; }
+        }
+    }
+    Ok(())
+}
+
+/// Brush **Puff**: pushes points away from their strand axis and
+/// thickens radii, weighted by falloff.
+pub fn brush_puff(set: &mut HairCurveSet, center: Vec3, radius: f64, strength: f64) -> Result<(), String> {
+    check_radius("puff radius", radius)?;
+    check_factor("puff strength", strength)?;
+    for strand in &mut set.strands {
+        let n = strand.points.len();
+        if n < 2 {
+            continue;
+        }
+        let (root, tip) = (strand.points[0], strand.points[n - 1]);
+        let axis = tip - root;
+        let alen2 = axis.len_sq().max(1e-30);
+        for i in 0..n {
+            let f = brush_falloff(strand.points[i], center, radius);
+            if f <= 0.0 {
+                continue;
+            }
+            let t = (dot3(strand.points[i] - root, axis) / alen2).clamp(0.0, 1.0);
+            let on_axis = root + axis * t;
+            let off = (strand.points[i] - on_axis) * (strength * f)
+                + (strand.points[i] - root).normalized() * (0.02 * strength * f * t);
+            strand.points[i] += off;
+            if i < strand.handles_left.len() { strand.handles_left[i] += off; }
+            if i < strand.handles_right.len() { strand.handles_right[i] += off; }
+            if i < strand.radii.len() {
+                strand.radii[i] *= 1.0 + strength * f * 0.5;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Brush **Slide**: translates whole strands (roots slide along the
+/// surface toward the brush) by `dir * falloff(root) * strength`.
+pub fn brush_slide(set: &mut HairCurveSet, center: Vec3, radius: f64, dir: Vec3, strength: f64) -> Result<(), String> {
+    check_radius("slide radius", radius)?;
+    check_factor("slide strength", strength)?;
+    if !dir.is_finite() || dir.len_sq() <= 1e-24 {
+        return Err("[CHECK] brush_slide: dir must be finite and nonzero".into());
+    }
+    for strand in &mut set.strands {
+        let Some(root) = strand.root() else { continue };
+        let f = brush_falloff(root, center, radius);
+        if f <= 0.0 {
+            continue;
+        }
+        let off = dir * (strength * f);
+        transform_strand(strand, &|p: Vec3, _i: usize| p + off);
+    }
+    Ok(())
+}
+
+/// Brush **Smooth** (local): Laplacian relaxation restricted to the brush.
+pub fn brush_smooth(set: &mut HairCurveSet, center: Vec3, radius: f64, iterations: usize, strength: f64) -> Result<(), String> {
+    check_radius("smooth radius", radius)?;
+    check_factor("smooth strength", strength)?;
+    let s = strength.clamp(0.0, 1.0);
+    for _ in 0..iterations.max(1) {
+        for strand in &mut set.strands {
+            let prev = strand.points.clone();
+            if prev.len() < 3 {
+                continue;
+            }
+            for i in 1..prev.len() - 1 {
+                let f = brush_falloff(prev[i], center, radius);
+                if f <= 0.0 {
+                    continue;
+                }
+                let off = ((prev[i - 1] + prev[i + 1]) * 0.5 - prev[i]) * s * f;
+                strand.points[i] += off;
+                if i < strand.handles_left.len() { strand.handles_left[i] += off; }
+                if i < strand.handles_right.len() { strand.handles_right[i] += off; }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Brush **Snake Hook**: grabs the strand point nearest `center` and
+/// pulls its tail (points from the grab index on) along `dir`;
+/// other in-radius strands get a half-strength pull.
+pub fn brush_snake_hook(set: &mut HairCurveSet, center: Vec3, radius: f64, dir: Vec3, strength: f64) -> Result<(), String> {
+    check_radius("snake radius", radius)?;
+    check_factor("snake strength", strength)?;
+    if !dir.is_finite() || dir.len_sq() <= 1e-24 {
+        return Err("[CHECK] brush_snake_hook: dir must be finite and nonzero".into());
+    }
+    let mut best: Option<(f64, usize, usize)> = None;
+    for (si, strand) in set.strands.iter().enumerate() {
+        for (pi, p) in strand.points.iter().enumerate() {
+            let d = (*p - center).len();
+            if d <= radius && best.is_none_or(|(bd, _, _)| d < bd) {
+                best = Some((d, si, pi));
+            }
+        }
+    }
+    let Some((_, grab_si, grab_pi)) = best else { return Ok(()) };
+    for (si, strand) in set.strands.iter_mut().enumerate() {
+        for i in 0..strand.points.len() {
+            let f = brush_falloff(strand.points[i], center, radius);
+            // Grabbed-strand tail moves even outside the falloff radius
+            // (weight floor 0.4); other strands stay falloff-limited.
+            let pull = if si == grab_si {
+                if i >= grab_pi { dir * (strength * (0.4 + 0.6 * f)) } else { Vec3::ZERO }
+            } else {
+                dir * (strength * f * 0.5)
+            };
+            if pull.len_sq() <= 1e-30 {
+                continue;
+            }
+            strand.points[i] += pull;
+            if i < strand.handles_left.len() { strand.handles_left[i] += pull; }
+            if i < strand.handles_right.len() { strand.handles_right[i] += pull; }
+        }
+    }
+    Ok(())
+}
+
+/// Brush **Selection Paint**: writes per-point selection weights
+/// (`selection = value * falloff`).
+pub fn brush_selection_paint(set: &mut HairCurveSet, center: Vec3, radius: f64, value: f64) -> Result<(), String> {
+    check_radius("selection radius", radius)?;
+    check_factor("selection value", value)?;
+    for strand in &mut set.strands {
+        if strand.selection.len() != strand.points.len() {
+            strand.selection.resize(strand.points.len(), 0.0);
+        }
+        for i in 0..strand.points.len() {
+            strand.selection[i] = value.clamp(0.0, 1.0) * brush_falloff(strand.points[i], center, radius);
+        }
+    }
+    Ok(())
+}
+
+/// **Symmetry X**: appends mirrored copies of every strand across x=0.
+pub fn mirror_hair_x(set: &mut HairCurveSet) -> Result<(), String> {
+    let copies: Vec<HairStrand> = set
+        .strands
+        .iter()
+        .map(|s| {
+            let m = |v: Vec3| Vec3::new(-v.x, v.y, v.z);
+            HairStrand {
+                points: s.points.iter().map(|&p| m(p)).collect(),
+                radii: s.radii.clone(),
+                handles_left: s.handles_left.iter().map(|&p| m(p)).collect(),
+                handles_right: s.handles_right.iter().map(|&p| m(p)).collect(),
+                root_face: s.root_face,
+                parent_guide: s.parent_guide,
+                selection: s.selection.clone(),
+            }
+        })
+        .collect();
+    set.strands.extend(copies);
+    Ok(())
+}
+
+/// Root-direction helper shared by several procedural ops.
+fn strand_frame_at(strand: &HairStrand, i: usize) -> (Vec3, Vec3, Vec3) {
+    let n = strand.points.len();
+    let prev = strand.points[i.saturating_sub(1)];
+    let next = strand.points[(i + 1).min(n - 1)];
+    let tangent = next - prev;
+    let tangent = if tangent.len_sq() > 1e-24 { tangent.normalized() } else { Vec3::Z };
+    let (n1, n2) = orthonormal_frame(tangent);
+    (tangent, n1, n2)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HairProfileKind {
+    /// Flat-ish strands: radii taper hard toward the tip.
+    Ribbon,
+    /// Round strands: gentle taper.
+    Cylinder,
+}
+
+/// The 21 procedural hair modifier ops (Blender Curves hair asset stack).
+#[derive(Debug, Clone)]
+pub enum HairModifierOp {
+    Generate { count: usize, length: f64, seed: u64 },
+    AttachToSurface,
+    DeformOnSurface { displacement: Vec3 },
+    Interpolate { params: HairInterpolateParams },
+    Duplicate { offset: Vec3, copies: usize },
+    Clump { strength: f64, radius: f64 },
+    Curl { turns_per_unit: f64, helix_radius: f64 },
+    Braid { turns_per_unit: f64 },
+    Frizz { amount: f64, seed: u64 },
+    Noise { amount: f64, scale: f64, seed: u64 },
+    Roll { angle_deg: f64 },
+    Rotate { angle_deg: f64 },
+    Shrinkwrap,
+    Smooth { iterations: usize, strength: f64 },
+    Straighten { strength: f64 },
+    Trim { max_length: f64 },
+    Blend { other: HairCurveSet, factor: f64 },
+    Displace { direction: Vec3, amount: f64 },
+    Redistribute { points_per_strand: usize },
+    RestoreSegmentLength,
+    SetProfile { profile: HairProfileKind },
+}
+
+/// Names of the 21 procedural ops, in spec order.
+pub fn hair_modifier_op_names() -> [&'static str; 21] {
+    [
+        "Generate", "AttachToSurface", "DeformOnSurface", "Interpolate", "Duplicate",
+        "Clump", "Curl", "Braid", "Frizz", "Noise", "Roll", "Rotate", "Shrinkwrap",
+        "Smooth", "Straighten", "Trim", "Blend", "Displace", "Redistribute",
+        "RestoreSegmentLength", "SetProfile",
+    ]
+}
+
+fn require_surface<'a>(surface: Option<&'a PolyMesh>, op: &str) -> Result<&'a PolyMesh, String> {
+    surface.ok_or_else(|| format!("[CHECK] hair modifier {op} requires a surface mesh"))
+}
+
+/// Applies one procedural hair modifier op. `surface` is required for
+/// Generate/AttachToSurface/Shrinkwrap.
+pub fn apply_hair_modifier(
+    set: &mut HairCurveSet,
+    op: &HairModifierOp,
+    surface: Option<&PolyMesh>,
+) -> Result<(), String> {
+    match op {
+        HairModifierOp::Generate { count, length, seed } => {
+            let mesh = require_surface(surface, "Generate")?;
+            check_factor("generate length", *length)?;
+            if *length <= 0.0 {
+                return Err("[CHECK] hair Generate: length must be > 0".into());
+            }
+            let samples = distribute_hair_roots(mesh, *count, *seed);
+            set.strands.clear();
+            for s in samples {
+                let segs = 6usize;
+                let points: Vec<Vec3> = (0..segs)
+                    .map(|i| s.pos + s.normal * (*length * i as f64 / (segs - 1) as f64))
+                    .collect();
+                set.strands.push(HairStrand::new(points, vec![0.01; segs]));
+            }
+            Ok(())
+        }
+        HairModifierOp::AttachToSurface => {
+            let mesh = require_surface(surface, "AttachToSurface")?;
+            for strand in &mut set.strands {
+                let Some(root) = strand.root() else { continue };
+                let (q, fi) = closest_point_on_mesh(mesh, root)?;
+                let off = q - root;
+                transform_strand(strand, &|p: Vec3, _i: usize| p + off);
+                strand.root_face = Some(fi);
+            }
+            Ok(())
+        }
+        HairModifierOp::DeformOnSurface { displacement } => {
+            check_factor("deform displacement", displacement.x)?;
+            // Root-weighted deformation: roots follow fully, tips lag (facial deform semantics:
+            // the surface under the root moves the whole strand; free tips keep inertia).
+            for strand in &mut set.strands {
+                let n = strand.points.len();
+                if n == 0 {
+                    continue;
+                }
+                for i in 0..n {
+                    let w = 1.0 - 0.6 * (i as f64 / (n - 1).max(1) as f64);
+                    let off = *displacement * w;
+                    strand.points[i] += off;
+                    if i < strand.handles_left.len() { strand.handles_left[i] += off; }
+                    if i < strand.handles_right.len() { strand.handles_right[i] += off; }
+                }
+            }
+            Ok(())
+        }
+        HairModifierOp::Interpolate { params } => {
+            let children = interpolate_hair_curves(set, params)?;
+            set.strands.extend(children.strands);
+            Ok(())
+        }
+        HairModifierOp::Duplicate { offset, copies } => {
+            if !offset.is_finite() {
+                return Err("[CHECK] hair Duplicate: offset must be finite".into());
+            }
+            let n_copies = (*copies).max(1).min(8);
+            let mut add = Vec::new();
+            for _ in 0..n_copies {
+                for s in &set.strands {
+                    let mut c = s.clone();
+                    transform_strand(&mut c, &|p: Vec3, _i: usize| p + *offset);
+                    add.push(c);
+                }
+            }
+            set.strands.extend(add);
+            Ok(())
+        }
+        HairModifierOp::Clump { strength, radius } => {
+            check_factor("clump strength", *strength)?;
+            check_radius("clump radius", *radius)?;
+            let s = strength.clamp(0.0, 1.0);
+            let roots: Vec<Vec3> = set.strands.iter().map(|x| x.root().unwrap_or(Vec3::ZERO)).collect();
+            for (si, strand) in set.strands.iter_mut().enumerate() {
+                // Clump target: nearest other root within radius (pairwise).
+                let mut best: Option<(f64, Vec3)> = None;
+                for (oi, r) in roots.iter().enumerate() {
+                    if oi == si {
+                        continue;
+                    }
+                    let d = (*r - roots[si]).len();
+                    if d <= *radius && best.is_none_or(|(bd, _)| d < bd) {
+                        best = Some((d, *r));
+                    }
+                }
+                let Some((_, target_root)) = best else { continue };
+                // Pair clump center: midpoint of the two roots (both strands
+                // converge there instead of swapping positions).
+                let clump_root = (roots[si] + target_root) * 0.5;
+                let n = strand.points.len();
+                for i in 1..n {
+                    let t = i as f64 / (n - 1).max(1) as f64;
+                    let target = strand.points[i] + (clump_root - roots[si]) * t;
+                    let off = (target - strand.points[i]) * s;
+                    strand.points[i] += off;
+                    if i < strand.handles_left.len() { strand.handles_left[i] += off; }
+                    if i < strand.handles_right.len() { strand.handles_right[i] += off; }
+                }
+            }
+            Ok(())
+        }
+        HairModifierOp::Curl { turns_per_unit, helix_radius } => {
+            check_factor("curl turns", *turns_per_unit)?;
+            check_factor("curl helix radius", *helix_radius)?;
+            for strand in &mut set.strands {
+                let arc = arc_positions(&strand.points);
+                let snapshot = strand.points.clone();
+                for i in 1..snapshot.len() {
+                    let (_t, n1, n2) = strand_frame_at(strand, i);
+                    let phase = std::f64::consts::TAU * turns_per_unit * arc[i];
+                    let frac = arc[i] / arc[arc.len() - 1].max(1e-30);
+                    let off = (n1 * phase.cos() + n2 * phase.sin()) * (*helix_radius * frac);
+                    strand.points[i] = snapshot[i] + off;
+                }
+            }
+            Ok(())
+        }
+        HairModifierOp::Braid { turns_per_unit } => {
+            check_factor("braid turns", *turns_per_unit)?;
+            // Rotate consecutive strand *pairs* around their shared axis midline.
+            let mut si = 0usize;
+            while si + 1 < set.strands.len() {
+                let (a_pts, b_pts) = {
+                    let a = set.strands[si].points.clone();
+                    let b = set.strands[si + 1].points.clone();
+                    (a, b)
+                };
+                let n = a_pts.len().min(b_pts.len());
+                if n >= 2 {
+                    let arc = arc_positions(&a_pts[..n]);
+                    for i in 1..n {
+                        let mid = (a_pts[i] + b_pts[i]) * 0.5;
+                        let axis = (a_pts[i] - a_pts[i - 1]).normalized();
+                        if axis.len_sq() < 1e-24 {
+                            continue;
+                        }
+                        let ang = std::f64::consts::TAU * turns_per_unit * arc[i];
+                        let ra = rot_axis(a_pts[i] - mid, axis, ang);
+                        let rb = rot_axis(b_pts[i] - mid, axis, ang);
+                        set.strands[si].points[i] = mid + ra;
+                        set.strands[si + 1].points[i] = mid + rb;
+                    }
+                }
+                si += 2;
+            }
+            Ok(())
+        }
+        HairModifierOp::Frizz { amount, seed } => {
+            check_factor("frizz amount", *amount)?;
+            let mut state = *seed;
+            for strand in &mut set.strands {
+                for i in 1..strand.points.len() {
+                    let off = Vec3::new(
+                        rand01(&mut state) * 2.0 - 1.0,
+                        rand01(&mut state) * 2.0 - 1.0,
+                        rand01(&mut state) * 2.0 - 1.0,
+                    ) * (*amount / strand.points.len().max(1) as f64);
+                    strand.points[i] += off;
+                    if i < strand.handles_left.len() { strand.handles_left[i] += off; }
+                    if i < strand.handles_right.len() { strand.handles_right[i] += off; }
+                }
+            }
+            Ok(())
+        }
+        HairModifierOp::Noise { amount, scale, seed } => {
+            check_factor("noise amount", *amount)?;
+            check_factor("noise scale", *scale)?;
+            // Smooth deterministic field: sin products seeded by strand/arc position.
+            for (si, strand) in set.strands.iter_mut().enumerate() {
+                let arc = arc_positions(&strand.points);
+                for i in 1..strand.points.len() {
+                    let x = arc[i] * scale * std::f64::consts::TAU + (si as f64) * 1.7 + *seed as f64;
+                    let off = Vec3::new(x.sin(), (x * 1.31).sin(), (x * 0.77).cos()) * *amount;
+                    strand.points[i] += off;
+                    if i < strand.handles_left.len() { strand.handles_left[i] += off; }
+                    if i < strand.handles_right.len() { strand.handles_right[i] += off; }
+                }
+            }
+            Ok(())
+        }
+        HairModifierOp::Roll { angle_deg } => {
+            check_factor("roll angle", *angle_deg)?;
+            for strand in &mut set.strands {
+                let n = strand.points.len();
+                if n < 2 {
+                    continue;
+                }
+                let axis = (strand.points[1] - strand.points[0]).normalized();
+                if axis.len_sq() < 1e-24 {
+                    continue;
+                }
+                let root = strand.points[0];
+                let snapshot = strand.points.clone();
+                for i in 1..n {
+                    let t = i as f64 / (n - 1) as f64;
+                    let ang = angle_deg.to_radians() * t;
+                    strand.points[i] = root + rot_axis(snapshot[i] - root, axis, ang);
+                }
+            }
+            Ok(())
+        }
+        HairModifierOp::Rotate { angle_deg } => {
+            check_factor("rotate angle", *angle_deg)?;
+            for strand in &mut set.strands {
+                let n = strand.points.len();
+                if n < 2 {
+                    continue;
+                }
+                let root = strand.points[0];
+                let axis = (strand.points[n - 1] - root).normalized();
+                if axis.len_sq() < 1e-24 {
+                    continue;
+                }
+                let snapshot = strand.points.clone();
+                for i in 1..n {
+                    let t = i as f64 / (n - 1) as f64;
+                    let ang = angle_deg.to_radians() * t;
+                    strand.points[i] = root + rot_axis(snapshot[i] - root, axis, ang);
+                }
+            }
+            Ok(())
+        }
+        HairModifierOp::Shrinkwrap => {
+            let mesh = require_surface(surface, "Shrinkwrap")?;
+            for strand in &mut set.strands {
+                for i in 0..strand.points.len() {
+                    let (q, _) = closest_point_on_mesh(mesh, strand.points[i])?;
+                    strand.points[i] = q;
+                }
+            }
+            Ok(())
+        }
+        HairModifierOp::Smooth { iterations, strength } => smooth_hair(set, *iterations, *strength),
+        HairModifierOp::Straighten { strength } => straighten_hair(set, *strength),
+        HairModifierOp::Trim { max_length } => clamp_hair_length(set, *max_length),
+        HairModifierOp::Blend { other, factor } => {
+            check_factor("blend factor", *factor)?;
+            let f = factor.clamp(0.0, 1.0);
+            let m = set.strands.len().min(other.strands.len());
+            for i in 0..m {
+                let a = &mut set.strands[i];
+                let b = &other.strands[i];
+                let n = a.points.len().min(b.points.len());
+                for j in 0..n {
+                    a.points[j] = a.points[j].lerp(b.points[j], f);
+                    if j < a.handles_left.len() && j < b.handles_left.len() {
+                        a.handles_left[j] = a.handles_left[j].lerp(b.handles_left[j], f);
+                    }
+                    if j < a.handles_right.len() && j < b.handles_right.len() {
+                        a.handles_right[j] = a.handles_right[j].lerp(b.handles_right[j], f);
+                    }
+                }
+            }
+            Ok(())
+        }
+        HairModifierOp::Displace { direction, amount } => {
+            check_factor("displace amount", *amount)?;
+            if !direction.is_finite() || direction.len_sq() <= 1e-24 {
+                return Err("[CHECK] hair Displace: direction must be finite and nonzero".into());
+            }
+            for strand in &mut set.strands {
+                for i in 1..strand.points.len() {
+                    let p = strand.points[i];
+                    let w = (3.0 * p.x + 2.0 * p.y + p.z).sin() * *amount;
+                    let off = *direction * w;
+                    strand.points[i] += off;
+                    if i < strand.handles_left.len() { strand.handles_left[i] += off; }
+                    if i < strand.handles_right.len() { strand.handles_right[i] += off; }
+                }
+            }
+            Ok(())
+        }
+        HairModifierOp::Redistribute { points_per_strand } => {
+            let count = (*points_per_strand).clamp(2, 64);
+            for strand in &mut set.strands {
+                if strand.points.len() < 2 {
+                    continue;
+                }
+                let pts = resample_equal(&strand.points, count);
+                strand.points = pts;
+                strand.handles_left = strand.points.clone();
+                strand.handles_right = strand.points.clone();
+                strand.selection.resize(strand.points.len(), 0.0);
+                strand.radii.resize(strand.points.len(), *strand.radii.last().unwrap_or(&0.01));
+            }
+            Ok(())
+        }
+        HairModifierOp::RestoreSegmentLength => {
+            // Equalize segment lengths along the existing polyline (endpoints fixed):
+            // resampling at equal arc with the same point count restores uniform segments.
+            for strand in &mut set.strands {
+                if strand.points.len() < 2 {
+                    continue;
+                }
+                let count = strand.points.len();
+                let pts = resample_equal(&strand.points, count);
+                strand.points = pts;
+                strand.handles_left = strand.points.clone();
+                strand.handles_right = strand.points.clone();
+            }
+            Ok(())
+        }
+        HairModifierOp::SetProfile { profile } => {
+            for strand in &mut set.strands {
+                let n = strand.points.len();
+                if n == 0 || strand.radii.is_empty() {
+                    continue;
+                }
+                for i in 0..strand.radii.len() {
+                    let t = if n > 1 { i as f64 / (n - 1) as f64 } else { 0.0 };
+                    let f = match profile {
+                        HairProfileKind::Ribbon => 1.0 - 0.75 * t,
+                        HairProfileKind::Cylinder => 1.0 - 0.3 * t,
+                    };
+                    strand.radii[i] *= f;
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -635,5 +1487,172 @@ mod tests {
         }
         let again = distribute_hair_roots(&scalp, 16, 7);
         assert_eq!(roots, again);
+    }
+
+    #[test]
+    fn kmot_sim3_brush_ops() {
+        // Add strands in a disc.
+        let mut set = HairCurveSet::default();
+        brush_add(&mut set, Vec3::ZERO, Vec3::Z, 5, 2.0, 0.1, 4, 7).unwrap();
+        assert_eq!(set.strand_count(), 5);
+        for s in &set.strands {
+            assert_eq!(s.points.len(), 4);
+            let r = s.points[0];
+            assert!((r.x * r.x + r.y * r.y).sqrt() <= 0.1 + 1e-12);
+            assert!((s.arc_length() - 2.0).abs() < 1e-12);
+        }
+        // Selection paint at the strand midpoint.
+        let mut set = HairCurveSet::new(vec![straight_strand()]);
+        brush_selection_paint(&mut set, Vec3::new(0.0, 0.0, 1.0), 1.5, 1.0).unwrap();
+        assert!(set.strands[0].selection[1] > 0.5, "midpoint selected: {:?}", set.strands[0].selection);
+        assert_eq!(set.strands[0].selection[3], 0.0);
+        // Pinch pulls the tip toward the center.
+        let tip_before = set.strands[0].points[3];
+        brush_pinch(&mut set, Vec3::ZERO, 10.0, 0.5).unwrap();
+        assert!(set.strands[0].points[3].len() < tip_before.len());
+        // Cut keeps only the in-radius prefix.
+        let mut set = HairCurveSet::new(vec![straight_strand()]);
+        brush_cut(&mut set, Vec3::ZERO, 1.5).unwrap();
+        assert_eq!(set.strands[0].points.len(), 2, "cut keeps z=0,1 prefix: {:?}", set.strands[0].points);
+        // Delete removes strands touching the brush.
+        let mut set = HairCurveSet::new(vec![straight_strand(), {
+            let mut s = straight_strand();
+            transform_strand(&mut s, &|p: Vec3, _i: usize| p + Vec3::new(10.0, 0.0, 0.0));
+            s
+        }]);
+        brush_delete(&mut set, Vec3::ZERO, 0.5).unwrap();
+        assert_eq!(set.strand_count(), 1);
+        assert!(set.strands[0].points[0].x > 5.0);
+        // Density grows toward target inside the brush.
+        let mut set = HairCurveSet::new(vec![straight_strand()]);
+        brush_density(&mut set, Vec3::ZERO, Vec3::Z, 1.0, 4, 1.0, 3).unwrap();
+        assert_eq!(set.strand_count(), 4);
+        // Grow about roots inside the brush.
+        let mut set = HairCurveSet::new(vec![straight_strand()]);
+        brush_grow_shrink(&mut set, Vec3::ZERO, 1.0, 2.0).unwrap();
+        assert!((set.strands[0].arc_length() - 6.0).abs() < 1e-12);
+        // Mirror X duplicates with negated x.
+        let mut set = HairCurveSet::new(vec![{
+            let mut s = straight_strand();
+            transform_strand(&mut s, &|p: Vec3, _i: usize| p + Vec3::new(0.7, 0.0, 0.0));
+            s
+        }]);
+        mirror_hair_x(&mut set).unwrap();
+        assert_eq!(set.strand_count(), 2);
+        assert_eq!(set.strands[1].points[0].x, -0.7);
+        // Snake hook pulls the grabbed strand tail along dir.
+        let mut set = HairCurveSet::new(vec![straight_strand()]);
+        brush_snake_hook(&mut set, Vec3::new(0.0, 0.0, 1.0), 1.2, Vec3::X, 0.6).unwrap();
+        assert!(set.strands[0].points[3].x > 0.2, "tail pulled: {:?}", set.strands[0].points[3]);
+        assert_eq!(set.strands[0].points[0], Vec3::ZERO, "root before grab index unmoved");
+        // Validation errors carry [CHECK].
+        assert!(brush_comb(&mut set, Vec3::ZERO, 0.0, Vec3::X, 1.0).unwrap_err().contains("[CHECK]"));
+        assert!(brush_pinch(&mut set, Vec3::ZERO, -1.0, 0.5).unwrap_err().contains("[CHECK]"));
+    }
+
+    #[test]
+    fn kmot_sim3_procedural_ops() {
+        assert_eq!(hair_modifier_op_names().len(), 21);
+        // Generate on a box scalp.
+        let scalp = make_box(4.0, 4.0, 4.0, 1);
+        let mut set = HairCurveSet::default();
+        apply_hair_modifier(&mut set, &HairModifierOp::Generate { count: 8, length: 0.5, seed: 5 }, Some(&scalp)).unwrap();
+        assert_eq!(set.strand_count(), 8);
+        for s in &set.strands {
+            assert!((s.arc_length() - 0.5).abs() < 1e-9, "generated length {}", s.arc_length());
+        }
+        // Generate without surface is a [CHECK] error.
+        assert!(apply_hair_modifier(&mut set, &HairModifierOp::Generate { count: 1, length: 1.0, seed: 1 }, None)
+            .unwrap_err()
+            .contains("[CHECK]"));
+        // AttachToSurface snaps roots onto the box.
+        let mut set = HairCurveSet::new(vec![HairStrand::new(
+            vec![Vec3::new(2.3, 0.0, 0.0), Vec3::new(2.3, 0.0, 1.0)],
+            vec![0.01; 2],
+        )]);
+        apply_hair_modifier(&mut set, &HairModifierOp::AttachToSurface, Some(&scalp)).unwrap();
+        assert!((set.strands[0].points[0].x - 2.0).abs() < 1e-9, "root attached: {:?}", set.strands[0].points[0]);
+        // Clump pulls parallel strands together.
+        let mk = |xoff: f64| {
+            let mut s = straight_strand();
+            transform_strand(&mut s, &|p: Vec3, _i: usize| p + Vec3::new(xoff, 0.0, 0.0));
+            s
+        };
+        let mut set = HairCurveSet::new(vec![mk(0.0), mk(0.2)]);
+        let before = (set.strands[0].points[3] - set.strands[1].points[3]).len();
+        apply_hair_modifier(&mut set, &HairModifierOp::Clump { strength: 1.0, radius: 1.0 }, None).unwrap();
+        let after = (set.strands[0].points[3] - set.strands[1].points[3]).len();
+        assert!(after < before * 0.4, "clump must converge tips: {before} -> {after}");
+        // Curl deviates a straight strand off-axis.
+        let mut set = HairCurveSet::new(vec![straight_strand()]);
+        apply_hair_modifier(&mut set, &HairModifierOp::Curl { turns_per_unit: 1.0, helix_radius: 0.2 }, None).unwrap();
+        let dev = set.strands[0].points.iter().map(|p| (p.x * p.x + p.y * p.y).sqrt()).fold(0.0f64, f64::max);
+        assert!(dev > 0.05, "curl deviation {dev}");
+        // Braid swaps pair offsets after a half turn.
+        let mut set = HairCurveSet::new(vec![mk(-0.1), mk(0.1)]);
+        apply_hair_modifier(&mut set, &HairModifierOp::Braid { turns_per_unit: 1.0 / 6.0 }, None).unwrap();
+        // Half-turn braid: the pair swaps sides (a: -0.1 -> +0.1, b: +0.1 -> -0.1).
+        assert!(set.strands[0].points[3].x > 0.05, "braid a tip crossed: {:?}", set.strands[0].points[3]);
+        assert!(set.strands[1].points[3].x < -0.05, "braid b tip crossed: {:?}", set.strands[1].points[3]);
+        // Blend midpoint exactness.
+        let mut set = HairCurveSet::new(vec![straight_strand()]);
+        let mut other_s = straight_strand();
+        transform_strand(&mut other_s, &|p: Vec3, _i: usize| p + Vec3::new(2.0, 0.0, 0.0));
+        let other = HairCurveSet::new(vec![other_s]);
+        apply_hair_modifier(&mut set, &HairModifierOp::Blend { other, factor: 0.5 }, None).unwrap();
+        assert_eq!(set.strands[0].points[0].x, 1.0);
+        // Redistribute equalizes segment lengths.
+        let mut set = HairCurveSet::new(vec![HairStrand::new(
+            vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 0.1),
+                Vec3::new(0.0, 0.0, 0.2),
+                Vec3::new(0.0, 0.0, 2.0),
+            ],
+            vec![0.01; 4],
+        )]);
+        apply_hair_modifier(&mut set, &HairModifierOp::Redistribute { points_per_strand: 5 }, None).unwrap();
+        let lens: Vec<f64> = set.strands[0].points.windows(2).map(|w| (w[1] - w[0]).len()).collect();
+        assert_eq!(lens.len(), 4);
+        assert!(lens.iter().all(|l| (*l - 0.5).abs() < 1e-9), "equal segments {lens:?}");
+        // Trim + profile.
+        let mut set = HairCurveSet::new(vec![straight_strand()]);
+        apply_hair_modifier(&mut set, &HairModifierOp::Trim { max_length: 1.5 }, None).unwrap();
+        assert!((set.strands[0].arc_length() - 1.5).abs() < 1e-12);
+        let mut ribbon = HairCurveSet::new(vec![straight_strand()]);
+        apply_hair_modifier(&mut ribbon, &HairModifierOp::SetProfile { profile: HairProfileKind::Ribbon }, None).unwrap();
+        let mut cyl = HairCurveSet::new(vec![straight_strand()]);
+        apply_hair_modifier(&mut cyl, &HairModifierOp::SetProfile { profile: HairProfileKind::Cylinder }, None).unwrap();
+        assert!(ribbon.strands[0].radii[3] < cyl.strands[0].radii[3], "ribbon tip thinner");
+        // Frizz determinism.
+        let run_frizz = |seed: u64| {
+            let mut s = HairCurveSet::new(vec![straight_strand()]);
+            apply_hair_modifier(&mut s, &HairModifierOp::Frizz { amount: 0.3, seed }, None).unwrap();
+            s
+        };
+        assert_eq!(run_frizz(9), run_frizz(9));
+        assert_ne!(run_frizz(9), run_frizz(10));
+        // Shrinkwrap onto the scalp box.
+        let mut set = HairCurveSet::new(vec![HairStrand::new(
+            vec![Vec3::new(3.0, 0.0, 0.0), Vec3::new(3.0, 0.0, 1.0)],
+            vec![0.01; 2],
+        )]);
+        apply_hair_modifier(&mut set, &HairModifierOp::Shrinkwrap, Some(&scalp)).unwrap();
+        assert!((set.strands[0].points[0].x - 2.0).abs() < 1e-9);
+        // Restore segment length on uneven strand keeps endpoints.
+        let mut set = HairCurveSet::new(vec![HairStrand::new(
+            vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 0.1),
+                Vec3::new(0.0, 0.0, 2.0),
+            ],
+            vec![0.01; 3],
+        )]);
+        apply_hair_modifier(&mut set, &HairModifierOp::RestoreSegmentLength, None).unwrap();
+        let l0 = (set.strands[0].points[1] - set.strands[0].points[0]).len();
+        let l1 = (set.strands[0].points[2] - set.strands[0].points[1]).len();
+        assert!((l0 - l1).abs() < 1e-9 && (l0 - 1.0).abs() < 1e-9, "restored segs {l0} {l1}");
+        assert_eq!(set.strands[0].points[0], Vec3::ZERO);
+        assert_eq!(set.strands[0].points[2], Vec3::new(0.0, 0.0, 2.0));
     }
 }

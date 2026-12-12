@@ -44,9 +44,12 @@ pub use geometry_set_ops::{
 };
 pub use graph::{GeoNodeKind, GeometryNodeGraph};
 pub use hair::{
-    clamp_hair_length, comb_hair_direction, distribute_hair_roots, hair_strands_to_tube_mesh,
-    interpolate_hair_curves, scale_hair_length, smooth_hair, straighten_hair, HairCurveSet,
-    HairInterpolateParams, HairStrand,
+    apply_hair_modifier, brush_add, brush_comb, brush_cut, brush_delete, brush_density,
+    brush_falloff, brush_grow_shrink, brush_pinch, brush_puff, brush_selection_paint, brush_slide, brush_smooth,
+    brush_snake_hook, clamp_hair_length, closest_point_on_mesh, comb_hair_direction,
+    distribute_hair_roots, hair_modifier_op_names, hair_strands_to_tube_mesh, interpolate_hair_curves,
+    mirror_hair_x, scale_hair_length, smooth_hair, straighten_hair, HairCurveSet, HairInterpolateParams,
+    HairModifierOp, HairProfileKind, HairStrand,
 };
 pub use rotation_field::RotationFieldExpr;
 pub use topology::MeshTopology;
