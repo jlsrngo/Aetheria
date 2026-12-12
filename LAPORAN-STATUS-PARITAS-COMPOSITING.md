@@ -49,6 +49,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP7.1 BlendMix | Node `BlendMix` 16 mode blend Blender (Mix..Luminosity; mode HSL lewat HSV; semua kanal) + pencampuran faktor terclamp. CPU saja. Catatan owner: matematika shader material adalah domain graf shader 3D, bukan evaluator citra — node bersama Compositor tetap di `scene-core` | push ini |
 | K-CMP7.2 Math/VectorMath | Node `Math` 40 op (aritmetika/trig/hiperbolik/perbandingan/smooth-min-max/pingpong/wrap/snap/konversi; clamp opsional; hasil non-finite disanitasi 0 terdokumentasi) + `VectorMath` 15 op (output dinamis Vector/Float per op). CPU saja | push ini |
 | K-CMP7.3 range/ramp | Node `MapRange` (Linear/Stepped/Smoothstep + clamp), `Clamp` (MinMax/Range wrap), `ColorRamp` (Ease/Linear/Constant/Cardinal; BSpline dipetakan ke Cardinal terdokumentasi), `FloatCurve` (Catmull-Rom). CPU saja | push ini |
+| K-CMP7.4 tekstur prosedural | Sembilan generator `NoiseTexture` (fBm nilai), `VoronoiTexture` (F1/SmoothF1/DistanceToEdge jittered-grid), `WaveTexture` (bands/rings × sine/sawtooth/triangle), `GaborTexture` (stand-in sinusoid berfase-noise — deviasi), `BrickTexture` (running bond + mortar + bias), `CheckerTexture`, `GradientTexture` (6 tipe), `MagicTexture`, `WhiteNoise` (hash splitmix deterministik). CPU saja. **K-CMP7 dinyatakan selesai** dengan deviasi ini | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -172,6 +173,11 @@ Verifikasi K-CMP7.3: `cargo test -p scene-core --lib compositor` → 44 passed
 linear/stepped/smoothstep analitis, clamp minmax+wrap, ramp linear
 midpoint + constant hold, float curve midpoint 5).
 
+Verifikasi K-CMP7.4: `cargo test -p scene-core --lib compositor` → 45 passed
+(oracle baru `dag_procedural_textures_analytic_7`: checker paritas eksak,
+gradient ujung eksak, wave fase 0/¼, brick pusat campuran + mortar eksak,
+white-noise/fBm deterministik + rentang, voronoi/gabor/magic dalam rentang).
+
 Deviasi tercatat: evaluasi CPU menyalin `FloatImage` pada setiap edge
 (buffer berbagi ala Blender ditunda; lihat doc-comment di `dag.rs`);
 `nodes.rs` lama (6 fitur terakumulasi) tidak direfaktor dalam commit ini
@@ -184,7 +190,7 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP7 (sisa 7.4)** — tekstur prosedural; lalu K-CMP8–K-CMP20 sesuai tabel kernel di dokumen
+1. **K-CMP8–K-CMP20** — antrean Fase B/C/D sesuai tabel kernel di dokumen
    spesifikasi (19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,

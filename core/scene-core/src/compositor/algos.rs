@@ -3849,6 +3849,399 @@ pub(crate) fn eval_color_ramp(
     Ok(out)
 }
 
+/// Deterministic integer lattice hash -> [0, 1) (splitmix64 style).
+fn hash2f(x: i32, y: i32, seed: u32) -> f32 {
+    let mut h = (seed as u64)
+        ^ (x as i64 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (y as i64 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    h ^= h >> 30;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^= h >> 27;
+    h = h.wrapping_mul(0x94D0_49BB_1331_11EB);
+    h ^= h >> 31;
+    ((h >> 40) as f32) / 16777216.0
+}
+
+fn value_noise_2d(x: f32, y: f32, seed: u32) -> f32 {
+    let (x0, y0) = (x.floor() as i32, y.floor() as i32);
+    let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+    let sx = fx * fx * (3.0 - 2.0 * fx);
+    let sy = fy * fy * (3.0 - 2.0 * fy);
+    let v00 = hash2f(x0, y0, seed);
+    let v10 = hash2f(x0 + 1, y0, seed);
+    let v01 = hash2f(x0, y0 + 1, seed);
+    let v11 = hash2f(x0 + 1, y0 + 1, seed);
+    (v00 * (1.0 - sx) + v10 * sx) * (1.0 - sy) + (v01 * (1.0 - sx) + v11 * sx) * sy
+}
+
+fn fbm_2d(x: f32, y: f32, octaves: u32, roughness: f32, seed: u32) -> f32 {
+    let mut sum = 0.0f32;
+    let mut amp = 1.0f32;
+    let mut norm = 0.0f32;
+    let mut fx = x;
+    let mut fy = y;
+    for i in 0..octaves.max(1) {
+        sum += amp * value_noise_2d(fx, fy, seed.wrapping_add(i * 101));
+        norm += amp;
+        amp *= roughness;
+        fx *= 2.0;
+        fy *= 2.0;
+    }
+    if norm > 0.0 {
+        sum / norm
+    } else {
+        0.0
+    }
+}
+
+fn gray_image(w: u32, h: u32, f: &dyn Fn(u32, u32) -> f32) -> FloatImage {
+    let mut data = vec![0.0f32; (w as usize) * (h as usize) * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let v = f(x, y);
+            let i = ((y * w + x) * 4) as usize;
+            data[i] = v;
+            data[i + 1] = v;
+            data[i + 2] = v;
+            data[i + 3] = 1.0;
+        }
+    }
+    FloatImage {
+        width: w,
+        height: h,
+        data,
+    }
+}
+
+/// Value-noise fBm texture (K-CMP7.4): `scale` features across the
+/// image width; octaves/roughness per Blender Noise Texture; optional
+/// domain distortion by a second noise field.
+pub(crate) fn noise_texture_image(
+    w: u32,
+    h: u32,
+    scale: f32,
+    octaves: u32,
+    roughness: f32,
+    distortion: f32,
+    seed: u32,
+) -> FloatImage {
+    let oct = octaves.clamp(1, 16);
+    gray_image(w, h, &|x, y| {
+        let (u, v) = (x as f32 / w.max(1) as f32 * scale, y as f32 / h.max(1) as f32 * scale);
+        if distortion != 0.0 {
+            let dx = (value_noise_2d(u * 0.5, v * 0.5, seed ^ 0x51ab) - 0.5) * 2.0 * distortion;
+            let dy = (value_noise_2d(u * 0.5, v * 0.5, seed ^ 0x9e37) - 0.5) * 2.0 * distortion;
+            fbm_2d(u + dx, v + dy, oct, roughness, seed)
+        } else {
+            fbm_2d(u, v, oct, roughness, seed)
+        }
+    })
+}
+
+/// Voronoi feature selector (K-CMP7.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoronoiFeature {
+    #[default]
+    F1,
+    SmoothF1,
+    DistanceToEdge,
+}
+
+/// Jittered-grid Voronoi texture (K-CMP7.4): F1 / smooth-F1 /
+/// distance-to-edge fields, normalized by scale (documented v1:
+/// smooth F1 uses polynomial smooth-min mixing of the two nearest).
+pub(crate) fn voronoi_texture_image(
+    w: u32,
+    h: u32,
+    scale: f32,
+    feature: VoronoiFeature,
+    smoothness: f32,
+    randomness: f32,
+    seed: u32,
+) -> FloatImage {
+    let jitter = randomness.clamp(0.0, 1.0);
+    gray_image(w, h, &|x, y| {
+        let (fx, fy) = (x as f32 / w.max(1) as f32 * scale, y as f32 / h.max(1) as f32 * scale);
+        let (cx, cy) = (fx.floor() as i32, fy.floor() as i32);
+        let mut f1 = f32::INFINITY;
+        let mut f2 = f32::INFINITY;
+        for cell_y in cy - 1..=cy + 1 {
+            for cell_x in cx - 1..=cx + 1 {
+                let px_ = cell_x as f32 + hash2f(cell_x, cell_y, seed) * jitter;
+                let py_ = cell_y as f32 + hash2f(cell_x, cell_y, seed ^ 0x85eb) * jitter;
+                let d = ((fx - px_).powi(2) + (fy - py_).powi(2)).sqrt();
+                if d < f1 {
+                    f2 = f1;
+                    f1 = d;
+                } else if d < f2 {
+                    f2 = d;
+                }
+            }
+        }
+        let v = match feature {
+            VoronoiFeature::F1 => f1,
+            VoronoiFeature::DistanceToEdge => (f2 - f1).max(0.0),
+            VoronoiFeature::SmoothF1 => {
+                let k = smoothness.max(0.001);
+                let h = ((f2 - f1) / k).clamp(0.0, 1.0);
+                let mixed = f1 * (1.0 - h) + f2 * h;
+                mixed - k * h * (1.0 - h)
+            }
+        };
+        (v / scale.max(1e-6)).clamp(0.0, 1.0)
+    })
+}
+
+/// Wave kind (K-CMP7.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaveType {
+    #[default]
+    Bands,
+    Rings,
+}
+
+/// Wave band direction (K-CMP7.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BandsDirection {
+    #[default]
+    X,
+    Y,
+    Diagonal,
+}
+
+/// Wave profile (K-CMP7.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaveProfile {
+    #[default]
+    Sine,
+    Sawtooth,
+    Triangle,
+}
+
+/// Wave texture (K-CMP7.4 documented simplification): band/ring phase
+/// with optional fBm turbulence from `detail` octaves scaled by
+/// `detail_scale` (Blender's distortion/detail model approximated).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn wave_texture_image(
+    w: u32,
+    h: u32,
+    wave_type: WaveType,
+    direction: BandsDirection,
+    profile: WaveProfile,
+    scale: f32,
+    distortion: f32,
+    detail: u32,
+    detail_scale: f32,
+    phase_offset: f32,
+    seed: u32,
+) -> FloatImage {
+    gray_image(w, h, &|x, y| {
+        let (u, v) = (x as f32 / w.max(1) as f32, y as f32 / h.max(1) as f32);
+        let mut coord = match wave_type {
+            WaveType::Bands => match direction {
+                BandsDirection::X => u,
+                BandsDirection::Y => v,
+                BandsDirection::Diagonal => (u + v) * 0.5,
+            },
+            WaveType::Rings => {
+                let (dx, dy) = (u - 0.5, v - 0.5);
+                (dx * dx + dy * dy).sqrt() * 2.0
+            }
+        };
+        if distortion != 0.0 {
+            coord += (fbm_2d(u * 3.0, v * 3.0, detail.max(1), detail_scale.clamp(0.0, 1.0), seed)
+                - 0.5)
+                * distortion;
+        }
+        let phase = coord * scale + phase_offset;
+        let frac = phase.rem_euclid(1.0);
+        match profile {
+            WaveProfile::Sine => 0.5 + 0.5 * (phase * std::f32::consts::TAU).sin(),
+            WaveProfile::Sawtooth => frac,
+            WaveProfile::Triangle => {
+                if frac < 0.5 {
+                    frac * 2.0
+                } else {
+                    2.0 - frac * 2.0
+                }
+            }
+        }
+    })
+}
+
+/// Gabor stand-in texture (K-CMP7.4 documented approximation): a
+/// single oriented sinusoid with noise phase instead of stochastic
+/// Gabor kernel summation.
+pub(crate) fn gabor_texture_image(
+    w: u32,
+    h: u32,
+    scale: f32,
+    angle_deg: f32,
+    seed: u32,
+) -> FloatImage {
+    let a = angle_deg.to_radians();
+    gray_image(w, h, &|x, y| {
+        let (u, v) = (x as f32 / w.max(1) as f32, y as f32 / h.max(1) as f32);
+        let turb = (value_noise_2d(u * 4.0, v * 4.0, seed) - 0.5) * 2.0;
+        let phase = (u * a.cos() + v * a.sin()) * scale + turb;
+        0.5 + 0.5 * (phase * std::f32::consts::TAU).sin()
+    })
+}
+
+/// Brick texture (K-CMP7.4 documented subset): running-bond bricks
+/// with per-brick color bias, mortar lines, offset/squash patterns.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn brick_texture_image(
+    w: u32,
+    h: u32,
+    color1: [f32; 3],
+    color2: [f32; 3],
+    mortar: [f32; 3],
+    offset: f32,
+    offset_frequency: u32,
+    squash: f32,
+    squash_frequency: u32,
+    brick_width: u32,
+    row_height: u32,
+    mortar_size: u32,
+    bias: f32,
+    seed: u32,
+) -> FloatImage {
+    let mut data = vec![0.0f32; (w as usize) * (h as usize) * 4];
+    let bw = brick_width.max(1) as i32;
+    let rh = row_height.max(1) as i32;
+    for y in 0..h as i32 {
+        for x in 0..w as i32 {
+            let row = y.div_euclid(rh);
+            let row_in = y.rem_euclid(rh);
+            let mut row_len = bw as f32;
+            if squash_frequency > 0 && row.rem_euclid(squash_frequency as i32 * 2) >= squash_frequency as i32 {
+                row_len *= squash.clamp(0.05, 20.0);
+            }
+            let mut shift = 0.0f32;
+            if offset_frequency > 0 && row.rem_euclid(offset_frequency as i32 * 2) >= offset_frequency as i32 {
+                shift = offset * row_len;
+            }
+            let lx = (x as f32 + shift).rem_euclid(row_len.max(1.0));
+            let mortar_px = mortar_size as f32;
+            let in_mortar_x = lx < mortar_px || lx > row_len - mortar_px;
+            let in_mortar_y = (row_in as f32) < mortar_px;
+            let col = (((x as f32 + shift) / row_len.max(1.0)).floor() as i64).rem_euclid(2) == 0;
+            let hashv = hash2f((x as f32 / row_len.max(1.0)).floor() as i32, row, seed);
+            let t = ((hashv - 0.5) * bias).clamp(-0.5, 0.5) + if col { 0.5 } else { 0.0 };
+            let t = t.clamp(0.0, 1.0);
+            let base = [
+                color1[0] * (1.0 - t) + color2[0] * t,
+                color1[1] * (1.0 - t) + color2[1] * t,
+                color1[2] * (1.0 - t) + color2[2] * t,
+            ];
+            let rgb = if in_mortar_x || in_mortar_y { mortar } else { base };
+            let i = ((y * w as i32 + x) * 4) as usize;
+            data[i] = rgb[0];
+            data[i + 1] = rgb[1];
+            data[i + 2] = rgb[2];
+            data[i + 3] = 1.0;
+        }
+    }
+    FloatImage {
+        width: w,
+        height: h,
+        data,
+    }
+}
+
+/// Two-color checkerboard (K-CMP7.4).
+pub(crate) fn checker_texture_image(
+    w: u32,
+    h: u32,
+    color1: [f32; 3],
+    color2: [f32; 3],
+    cell_size: u32,
+) -> FloatImage {
+    let cell = cell_size.max(1);
+    let mut data = vec![0.0f32; (w as usize) * (h as usize) * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let c = ((x / cell + y / cell) % 2 == 0).then_some(color1).unwrap_or(color2);
+            let i = ((y * w + x) * 4) as usize;
+            data[i] = c[0];
+            data[i + 1] = c[1];
+            data[i + 2] = c[2];
+            data[i + 3] = 1.0;
+        }
+    }
+    FloatImage {
+        width: w,
+        height: h,
+        data,
+    }
+}
+
+/// Gradient kinds (K-CMP7.4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GradientType {
+    #[default]
+    Linear,
+    Quadratic,
+    Radial,
+    QuadraticSphere,
+    Diagonal,
+    Spherical,
+}
+
+/// Gradient texture (K-CMP7.4): normalized coordinate fields.
+pub(crate) fn gradient_texture_image(w: u32, h: u32, kind: GradientType) -> FloatImage {
+    gray_image(w, h, &|x, y| {
+        let (u, v) = (x as f32 / (w.max(1) - 1).max(1) as f32, y as f32 / (h.max(1) - 1).max(1) as f32);
+        match kind {
+            GradientType::Linear => u,
+            GradientType::Quadratic => u * u,
+            GradientType::Diagonal => (u + v) * 0.5,
+            GradientType::Radial => {
+                let d = ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt();
+                (d * 2.0).clamp(0.0, 1.0)
+            }
+            GradientType::QuadraticSphere => {
+                let d = ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt() * 2.0;
+                (d * d).clamp(0.0, 1.0)
+            }
+            GradientType::Spherical => {
+                let d = ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt() * 2.0;
+                (1.0 - d).clamp(0.0, 1.0)
+            }
+        }
+    })
+}
+
+/// Magic turbulence texture (K-CMP7.4 documented sin-turbulence
+/// approximation of Blender's magic texture).
+pub(crate) fn magic_texture_image(
+    w: u32,
+    h: u32,
+    scale: f32,
+    distortion: f32,
+    seed: u32,
+) -> FloatImage {
+    gray_image(w, h, &|x, y| {
+        let (u, v) = (x as f32 / w.max(1) as f32 * scale, y as f32 / h.max(1) as f32 * scale);
+        let turb = distortion
+            * (value_noise_2d(u * 0.5 + seed as f32 * 0.01, v * 0.5, seed) - 0.5)
+            * 10.0;
+        let s = (u + v + turb).sin() + (u - v + turb * 0.5).sin();
+        (0.5 + 0.25 * s).clamp(0.0, 1.0)
+    })
+}
+
+/// Per-pixel white noise (K-CMP7.4): deterministic hash per pixel.
+pub(crate) fn white_noise_image(w: u32, h: u32, seed: u32) -> FloatImage {
+    gray_image(w, h, &|x, y| hash2f(x as i32, y as i32, seed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

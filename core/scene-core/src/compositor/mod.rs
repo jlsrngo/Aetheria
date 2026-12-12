@@ -13,10 +13,11 @@ pub mod file_output;
 pub mod nodes;
 
 pub use algos::{
-    AlphaOverMode, BlendMode16, BlurType, ClampType, ColorBalanceMode, ColorCorrectionBand,
-    ColorRampInterp, ColorStop, CombineMode, DilateErodeMode, DirectionalMode, FilterKind,
-    FlipAxis, GlareType, KeyChannel, KuwaharaMode, LevelsChannel, MapRangeInterp, MathOp,
-    ToneMapType, VectorMathOp,
+    AlphaOverMode, BandsDirection, BlendMode16, BlurType, ClampType, ColorBalanceMode,
+    ColorCorrectionBand, ColorRampInterp, ColorStop, CombineMode, DilateErodeMode,
+    DirectionalMode, FilterKind, FlipAxis, GlareType, GradientType, KeyChannel, KuwaharaMode,
+    LevelsChannel, MapRangeInterp, MathOp, ToneMapType, VectorMathOp, VoronoiFeature, WaveProfile,
+    WaveType,
 };
 pub use dag::{
     CompositorDag, DagEvalBackend, DagEvalContext, DagLink, DagNode, DagNodeKind, DagSocketDecl,

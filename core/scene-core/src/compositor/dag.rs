@@ -39,21 +39,23 @@ use super::algos::{
     bokeh_blur, channel_key_image, chroma_key_image, color_correction, color_key_image,
     color_spill_image, combine_color_value, convolve_general, convolve_separable, crop_image,
     cryptomatte_matte, cryptomatte_name_to_float, defocus_blur, despeckle_median,
-    difference_key_image, dilate_erode_disc, directional_blur, displace_image, distance_key_image,
-    eval_color_ramp, eval_math, eval_vector_math, exposure_grade, feather_alpha, filter_image,
-    flip_image,
+    brick_texture_image, checker_texture_image, difference_key_image, dilate_erode_disc,
+    directional_blur, displace_image, distance_key_image, eval_color_ramp, eval_math,
+    eval_vector_math, exposure_grade, feather_alpha, filter_image, flip_image,
     gaussian_kernel_1d, glare,
     homography_warp, homography_warp_to, hue_correct_image,
-    hsv_adjust_image, id_mask_image, inpaint_fill, invert_image, keying_image, keying_screen_image,
-    kuwahara_anisotropic, kuwahara_classic, lens_distortion_image, levels_stats, clamp_value,
-    luminance_key_image, map_range, map_uv_image, normalize_image, pixelate, posterize,
-    rgb_curves_image,
+    hsv_adjust_image, id_mask_image,     gabor_texture_image, gradient_texture_image, inpaint_fill, invert_image, keying_image,
+    keying_screen_image, kuwahara_anisotropic, kuwahara_classic, lens_distortion_image,
+    levels_stats, clamp_value, luminance_key_image, magic_texture_image, map_range, map_uv_image,
+    noise_texture_image, normalize_image, pixelate, posterize, rgb_curves_image,
     rgb_to_bw_image, separate_color_value, set_alpha_image,
     smaa_edge_smooth, tone_map_photoreceptor, tone_map_simple, transform_image, vector_blur,
-    whitepoint_balance, AlphaOverMode, BlendMode16, BlurType, ClampType, ColorBalanceMode,
+    voronoi_texture_image, wave_texture_image, white_noise_image, whitepoint_balance,
+    AlphaOverMode, BandsDirection, BlendMode16, BlurType, ClampType, ColorBalanceMode,
     ColorCorrectionBand, ColorRampInterp, ColorStop, CombineMode, DilateErodeMode,
-    DirectionalMode, FilterKind, FlipAxis, GlareType, KeyChannel, KuwaharaMode, LevelsChannel,
-    MapRangeInterp, MathOp, ToneMapType, VectorMathOp, VectorMathResult,
+    DirectionalMode, FilterKind, FlipAxis, GlareType, GradientType, KeyChannel, KuwaharaMode,
+    LevelsChannel, MapRangeInterp, MathOp, ToneMapType, VectorMathOp, VectorMathResult,
+    VoronoiFeature, WaveProfile, WaveType,
 };
 use super::file_output::{write_file_outputs, FileOutputFormat, FileSlot};
 use super::nodes::{apply_node, CompNode, FloatImage};
@@ -184,6 +186,50 @@ fn default_tone_key() -> f32 {
 
 fn default_stepped_step() -> f32 {
     0.25
+}
+
+fn default_noise_scale() -> f32 {
+    5.0
+}
+
+fn default_octaves_u32() -> u32 {
+    2
+}
+
+fn default_brick_c1() -> [f32; 3] {
+    [0.8, 0.2, 0.1]
+}
+
+fn default_brick_c2() -> [f32; 3] {
+    [0.1, 0.2, 0.8]
+}
+
+fn default_mortar_c() -> [f32; 3] {
+    [0.5, 0.5, 0.5]
+}
+
+fn default_brick_width() -> u32 {
+    32
+}
+
+fn default_row_height() -> u32 {
+    16
+}
+
+fn default_mortar_size() -> u32 {
+    2
+}
+
+fn default_offset_freq() -> u32 {
+    2
+}
+
+fn default_cell_size() -> u32 {
+    16
+}
+
+fn default_checker_white() -> [f32; 3] {
+    [1.0, 1.0, 1.0]
 }
 
 fn default_combine_values() -> [f32; 4] {
@@ -1041,6 +1087,137 @@ pub enum DagNodeKind {
     TrackPosition {
         points: Vec<[f32; 3]>,
     },
+    /// Value-noise fBm texture (K-CMP7.4 CPU only).
+    NoiseTexture {
+        width: u32,
+        height: u32,
+        #[serde(default = "default_noise_scale")]
+        scale: f32,
+        #[serde(default = "default_octaves_u32")]
+        detail: u32,
+        #[serde(default = "default_mix_factor")]
+        roughness: f32,
+        #[serde(default)]
+        distortion: f32,
+        #[serde(default)]
+        seed: u32,
+    },
+    /// Jittered-grid Voronoi texture (K-CMP7.4 CPU only).
+    VoronoiTexture {
+        width: u32,
+        height: u32,
+        #[serde(default = "default_noise_scale")]
+        scale: f32,
+        #[serde(default)]
+        feature: VoronoiFeature,
+        #[serde(default = "default_one_f32")]
+        smoothness: f32,
+        #[serde(default = "default_one_f32")]
+        randomness: f32,
+        #[serde(default)]
+        seed: u32,
+    },
+    /// Wave texture (K-CMP7.4 CPU only, documented simplification).
+    WaveTexture {
+        width: u32,
+        height: u32,
+        #[serde(default)]
+        wave_type: WaveType,
+        #[serde(default)]
+        bands_direction: BandsDirection,
+        #[serde(default)]
+        profile: WaveProfile,
+        #[serde(default = "default_noise_scale")]
+        scale: f32,
+        #[serde(default)]
+        distortion: f32,
+        #[serde(default = "default_octaves_u32")]
+        detail: u32,
+        #[serde(default = "default_mix_factor")]
+        detail_scale: f32,
+        #[serde(default)]
+        phase_offset: f32,
+        #[serde(default)]
+        seed: u32,
+    },
+    /// Gabor stand-in texture (K-CMP7.4 CPU only, documented
+    /// approximation: oriented sinusoid with noise phase).
+    GaborTexture {
+        width: u32,
+        height: u32,
+        #[serde(default = "default_noise_scale")]
+        scale: f32,
+        #[serde(default)]
+        angle_deg: f32,
+        #[serde(default)]
+        seed: u32,
+    },
+    /// Brick pattern texture (K-CMP7.4 CPU only, documented subset).
+    BrickTexture {
+        width: u32,
+        height: u32,
+        #[serde(default = "default_brick_c1")]
+        color1: [f32; 3],
+        #[serde(default = "default_brick_c2")]
+        color2: [f32; 3],
+        #[serde(default = "default_mortar_c")]
+        mortar_color: [f32; 3],
+        #[serde(default = "default_mix_factor")]
+        offset: f32,
+        #[serde(default = "default_offset_freq")]
+        offset_frequency: u32,
+        #[serde(default = "default_one_f32")]
+        squash: f32,
+        #[serde(default = "default_offset_freq")]
+        squash_frequency: u32,
+        #[serde(default = "default_brick_width")]
+        brick_width: u32,
+        #[serde(default = "default_row_height")]
+        row_height: u32,
+        #[serde(default = "default_mortar_size")]
+        mortar_size: u32,
+        #[serde(default)]
+        bias: f32,
+        #[serde(default)]
+        seed: u32,
+    },
+    /// Two-color checkerboard (K-CMP7.4 CPU only).
+    CheckerTexture {
+        width: u32,
+        height: u32,
+        #[serde(default = "default_checker_white")]
+        color1: [f32; 3],
+        #[serde(default)]
+        color2: [f32; 3],
+        #[serde(default = "default_cell_size")]
+        cell_size: u32,
+    },
+    /// Coordinate gradient (K-CMP7.4 CPU only).
+    GradientTexture {
+        #[serde(default)]
+        gradient_type: GradientType,
+        width: u32,
+        height: u32,
+    },
+    /// Magic turbulence texture (K-CMP7.4 CPU only, documented
+    /// sin-turbulence approximation).
+    MagicTexture {
+        width: u32,
+        height: u32,
+        #[serde(default = "default_noise_scale")]
+        scale: f32,
+        #[serde(default)]
+        distortion: f32,
+        #[serde(default)]
+        seed: u32,
+    },
+    /// Per-pixel hash white noise (K-CMP7.4 CPU only).
+    WhiteNoise {
+        width: u32,
+        height: u32,
+        #[serde(default)]
+        seed: u32,
+    },
 }
 
 fn decls_to_sockets(decls: &[DagSocketDecl]) -> Vec<(String, SocketType)> {
@@ -1058,7 +1235,16 @@ impl DagNodeKind {
             | Self::ValueInput { .. }
             | Self::ColorInput { .. }
             | Self::VectorInput { .. }
-            | Self::GroupInput { .. } => Vec::new(),
+            | Self::GroupInput { .. }
+            | Self::NoiseTexture { .. }
+            | Self::VoronoiTexture { .. }
+            | Self::WaveTexture { .. }
+            | Self::GaborTexture { .. }
+            | Self::BrickTexture { .. }
+            | Self::CheckerTexture { .. }
+            | Self::GradientTexture { .. }
+            | Self::MagicTexture { .. }
+            | Self::WhiteNoise { .. } => Vec::new(),
             Self::Blur { blur_type, .. } => match blur_type {
                 BlurType::Box | BlurType::FastGaussian | BlurType::Gaussian => {
                     vec![("image".to_string(), SocketType::Image)]
@@ -1377,6 +1563,15 @@ impl DagNodeKind {
             | Self::MovieDistortion { .. }
             | Self::PlaneTrackDeform { .. }
             | Self::Stabilize2D { .. } => vec![("image".to_string(), SocketType::Image)],
+            Self::NoiseTexture { .. }
+            | Self::VoronoiTexture { .. }
+            | Self::WaveTexture { .. }
+            | Self::GaborTexture { .. }
+            | Self::BrickTexture { .. }
+            | Self::CheckerTexture { .. }
+            | Self::GradientTexture { .. }
+            | Self::MagicTexture { .. }
+            | Self::WhiteNoise { .. } => vec![("image".to_string(), SocketType::Image)],
             Self::TrackPosition { .. } => vec![("position".to_string(), SocketType::Vector)],
             Self::MapRange { .. } | Self::Clamp { .. } | Self::FloatCurve { .. } => {
                 vec![("result".to_string(), SocketType::Float)]
@@ -4103,6 +4298,246 @@ impl CompositorDag {
                     };
                     let result = super::algos::eval_curve(points, v)?;
                     vec![("result".to_string(), DagValue::Float(result))]
+                }
+                DagNodeKind::NoiseTexture {
+                    width,
+                    height,
+                    scale,
+                    detail,
+                    roughness,
+                    distortion,
+                    seed,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' noise texture not implemented on GPU backend (K-CMP7 CPU)",
+                            node.id
+                        ));
+                    }
+                    if *width == 0 || *height == 0 {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' texture dimensions must be non-zero",
+                            node.id
+                        ));
+                    }
+                    let out = noise_texture_image(
+                        *width, *height, *scale, *detail, *roughness, *distortion, *seed,
+                    );
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::VoronoiTexture {
+                    width,
+                    height,
+                    scale,
+                    feature,
+                    smoothness,
+                    randomness,
+                    seed,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' voronoi texture not implemented on GPU backend (K-CMP7 CPU)",
+                            node.id
+                        ));
+                    }
+                    if *width == 0 || *height == 0 {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' texture dimensions must be non-zero",
+                            node.id
+                        ));
+                    }
+                    let out = voronoi_texture_image(
+                        *width, *height, *scale, *feature, *smoothness, *randomness, *seed,
+                    );
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::WaveTexture {
+                    width,
+                    height,
+                    wave_type,
+                    bands_direction,
+                    profile,
+                    scale,
+                    distortion,
+                    detail,
+                    detail_scale,
+                    phase_offset,
+                    seed,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' wave texture not implemented on GPU backend (K-CMP7 CPU)",
+                            node.id
+                        ));
+                    }
+                    if *width == 0 || *height == 0 {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' texture dimensions must be non-zero",
+                            node.id
+                        ));
+                    }
+                    let out = wave_texture_image(
+                        *width,
+                        *height,
+                        *wave_type,
+                        *bands_direction,
+                        *profile,
+                        *scale,
+                        *distortion,
+                        *detail,
+                        *detail_scale,
+                        *phase_offset,
+                        *seed,
+                    );
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::GaborTexture {
+                    width,
+                    height,
+                    scale,
+                    angle_deg,
+                    seed,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' gabor texture not implemented on GPU backend (K-CMP7 CPU)",
+                            node.id
+                        ));
+                    }
+                    if *width == 0 || *height == 0 {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' texture dimensions must be non-zero",
+                            node.id
+                        ));
+                    }
+                    let out = gabor_texture_image(*width, *height, *scale, *angle_deg, *seed);
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::BrickTexture {
+                    width,
+                    height,
+                    color1,
+                    color2,
+                    mortar_color,
+                    offset,
+                    offset_frequency,
+                    squash,
+                    squash_frequency,
+                    brick_width,
+                    row_height,
+                    mortar_size,
+                    bias,
+                    seed,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' brick texture not implemented on GPU backend (K-CMP7 CPU)",
+                            node.id
+                        ));
+                    }
+                    if *width == 0 || *height == 0 {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' texture dimensions must be non-zero",
+                            node.id
+                        ));
+                    }
+                    let out = brick_texture_image(
+                        *width,
+                        *height,
+                        *color1,
+                        *color2,
+                        *mortar_color,
+                        *offset,
+                        *offset_frequency,
+                        *squash,
+                        *squash_frequency,
+                        *brick_width,
+                        *row_height,
+                        *mortar_size,
+                        *bias,
+                        *seed,
+                    );
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::CheckerTexture {
+                    width,
+                    height,
+                    color1,
+                    color2,
+                    cell_size,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' checker texture not implemented on GPU backend (K-CMP7 CPU)",
+                            node.id
+                        ));
+                    }
+                    if *width == 0 || *height == 0 {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' texture dimensions must be non-zero",
+                            node.id
+                        ));
+                    }
+                    let out = checker_texture_image(*width, *height, *color1, *color2, *cell_size);
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::GradientTexture {
+                    gradient_type,
+                    width,
+                    height,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' gradient texture not implemented on GPU backend (K-CMP7 CPU)",
+                            node.id
+                        ));
+                    }
+                    if *width == 0 || *height == 0 {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' texture dimensions must be non-zero",
+                            node.id
+                        ));
+                    }
+                    let out = gradient_texture_image(*width, *height, *gradient_type);
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::MagicTexture {
+                    width,
+                    height,
+                    scale,
+                    distortion,
+                    seed,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' magic texture not implemented on GPU backend (K-CMP7 CPU)",
+                            node.id
+                        ));
+                    }
+                    if *width == 0 || *height == 0 {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' texture dimensions must be non-zero",
+                            node.id
+                        ));
+                    }
+                    let out = magic_texture_image(*width, *height, *scale, *distortion, *seed);
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::WhiteNoise { width, height, seed } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' white noise not implemented on GPU backend (K-CMP7 CPU)",
+                            node.id
+                        ));
+                    }
+                    if *width == 0 || *height == 0 {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' texture dimensions must be non-zero",
+                            node.id
+                        ));
+                    }
+                    let out = white_noise_image(*width, *height, *seed);
+                    vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::FileOutput { slots, exr_path } => {
                     let mut resolved: BTreeMap<String, FloatImage> = BTreeMap::new();
@@ -7796,5 +8231,166 @@ mod tests {
         }) - 5.0)
             .abs()
             < 1e-6);
+    }
+
+    /// K-CMP7.4 analytic oracles for procedural textures: exact
+    /// checker/gradient/wave values, brick center, hash determinism.
+    #[test]
+    fn dag_procedural_textures_analytic_7() {
+        let run = |node: DagNode| -> FloatImage {
+            let id = node.id.clone();
+            let dag = CompositorDag {
+                nodes: vec![node],
+                links: vec![],
+            };
+            dag.evaluate_ctx(&DagEvalContext::default(), DagEvalBackend::Cpu)
+                .unwrap()
+                .get(&format!("{id}.image"))
+                .unwrap()
+                .as_image()
+                .unwrap()
+                .clone()
+        };
+        // Checker cell 2 on 4x4: parity flips every 2px.
+        let out = run(DagNode {
+            id: "chk".into(),
+            kind: DagNodeKind::CheckerTexture {
+                width: 4,
+                height: 4,
+                color1: [1.0, 0.0, 0.0],
+                color2: [0.0, 0.0, 1.0],
+                cell_size: 2,
+            },
+        });
+        assert_eq!(&out.data[0..3], &[1.0, 0.0, 0.0], "checker origin color1");
+        assert_eq!(&out.data[8..11], &[0.0, 0.0, 1.0], "checker x=2 color2");
+        assert_eq!(&out.data[((2 * 4 + 2) * 4)..((2 * 4 + 2) * 4 + 3)], &[1.0, 0.0, 0.0], "checker diag color1");
+
+        // Gradient Linear endpoints exact.
+        let out = run(DagNode {
+            id: "grd".into(),
+            kind: DagNodeKind::GradientTexture {
+                gradient_type: GradientType::Linear,
+                width: 3,
+                height: 1,
+            },
+        });
+        assert_eq!(out.data[0], 0.0);
+        assert!((out.data[4] - 0.5).abs() < 1e-6);
+        assert!((out.data[8] - 1.0).abs() < 1e-6);
+
+        // Wave Bands sine: phase 0 -> 0.5, quarter period -> 1.0.
+        let out = run(DagNode {
+            id: "wav".into(),
+            kind: DagNodeKind::WaveTexture {
+                width: 4,
+                height: 1,
+                wave_type: WaveType::Bands,
+                bands_direction: BandsDirection::X,
+                profile: WaveProfile::Sine,
+                scale: 1.0,
+                distortion: 0.0,
+                detail: 2,
+                detail_scale: 0.5,
+                phase_offset: 0.0,
+                seed: 0,
+            },
+        });
+        assert!((out.data[0] - 0.5).abs() < 1e-6, "wave phase0: {}", out.data[0]);
+        assert!((out.data[4] - 1.0).abs() < 1e-6, "wave quarter: {}", out.data[4]);
+
+        // Brick: brick center blends color1/color2 50/50 at bias 0;
+        // mortar column is the mortar color.
+        let out = run(DagNode {
+            id: "brk".into(),
+            kind: DagNodeKind::BrickTexture {
+                width: 16,
+                height: 16,
+                color1: [0.8, 0.2, 0.1],
+                color2: [0.1, 0.2, 0.8],
+                mortar_color: [0.5, 0.5, 0.5],
+                offset: 0.5,
+                offset_frequency: 2,
+                squash: 1.0,
+                squash_frequency: 2,
+                brick_width: 8,
+                row_height: 8,
+                mortar_size: 1,
+                bias: 0.0,
+                seed: 0,
+            },
+        });
+        let center = (4 * 16 + 4) * 4;
+        assert!((out.data[center] - 0.45).abs() < 1e-6, "brick center blend r: {}", out.data[center]);
+        assert_eq!(&out.data[(4 * 16) * 4..(4 * 16) * 4 + 3], &[0.5, 0.5, 0.5], "mortar column");
+
+        // WhiteNoise + Noise determinism and range.
+        let wn = |seed: u32| {
+            run(DagNode {
+                id: "wn".into(),
+                kind: DagNodeKind::WhiteNoise {
+                    width: 4,
+                    height: 4,
+                    seed,
+                },
+            })
+        };
+        let a = wn(7);
+        let b = wn(7);
+        assert_eq!(a.data, b.data, "white noise deterministic");
+        assert!(a.data.iter().all(|v| (0.0..=1.0).contains(v)));
+        let nz = |seed: u32| {
+            run(DagNode {
+                id: "nz".into(),
+                kind: DagNodeKind::NoiseTexture {
+                    width: 4,
+                    height: 4,
+                    scale: 5.0,
+                    detail: 2,
+                    roughness: 0.5,
+                    distortion: 0.0,
+                    seed,
+                },
+            })
+        };
+        assert_eq!(nz(3).data, nz(3).data, "fbm deterministic");
+        assert!(nz(3).data.iter().all(|v| (0.0..=1.0).contains(v)));
+
+        // Range smoke for the remaining generators.
+        let vor = run(DagNode {
+            id: "vor".into(),
+            kind: DagNodeKind::VoronoiTexture {
+                width: 8,
+                height: 8,
+                scale: 5.0,
+                feature: VoronoiFeature::F1,
+                smoothness: 1.0,
+                randomness: 1.0,
+                seed: 0,
+            },
+        });
+        assert!(vor.data.iter().all(|v| (0.0..=1.0).contains(v)));
+        let gab = run(DagNode {
+            id: "gab".into(),
+            kind: DagNodeKind::GaborTexture {
+                width: 8,
+                height: 8,
+                scale: 5.0,
+                angle_deg: 0.0,
+                seed: 0,
+            },
+        });
+        assert!(gab.data.iter().all(|v| (0.0..=1.0).contains(v)));
+        let mag = run(DagNode {
+            id: "mag".into(),
+            kind: DagNodeKind::MagicTexture {
+                width: 8,
+                height: 8,
+                scale: 5.0,
+                distortion: 0.0,
+                seed: 0,
+            },
+        });
+        assert!(mag.data.iter().all(|v| (0.0..=1.0).contains(v)));
     }
 }
