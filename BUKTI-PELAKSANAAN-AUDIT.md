@@ -237,3 +237,25 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   mengirim posisi klik) — gap desain yang harus diputuskan di sesi wiring.
 - **Verifikasi:** `npx tsc --noEmit` di `apps/` → bersih (exit 0);
   grep `abf` tersisa hanya komentar audit.
+
+---
+
+## K3 — `inset_edges` diimplementasikan (sebelumnya tidak ada)
+
+- **Temuan:** grep `inset_edge` di `core/geometry/src` = 0; hanya
+  `inset_faces` (individual/region) yang ada.
+- **Perubahan (`core/geometry/src/core/model/ops/inset.rs`, ekspor di `ops.rs`):**
+  - `inset_edges(mesh, sel, amount, depth, op_id)` baru. Validasi eksplisit:
+    amount > 0, edge terpilih harus interior manifold (tepat 2 incident
+    faces) — boundary/non-manifold → error jelas.
+  - Konstruksi: jembatan 1-segmen ala bevel melalui kernel `bevel_edges_ex`
+    yang sudah teruji (offset segment di kedua face + bridge quad +
+    corner patches dari vertex-split bevel). Upaya konstruksi strip
+    in-face + corner fan sendiri terbukti menyisakan lubang sudut
+    (12 boundary edges pada box uji) dan dibuang demi konstruksi yang
+    watertight teruji.
+  - `depth != 0` ditolak eksplisit (bevel tidak punya offset normal),
+    bukan diam-diam diabaikan.
+- **Verifikasi:** `cargo test -p geometry --lib -- inset_edges inset_individual inset_region`
+  → **4 passed** (rim loop box: watertight, face bertambah, inner top face
+  pada offset 0.25; boundary/amount buruk ditolak).

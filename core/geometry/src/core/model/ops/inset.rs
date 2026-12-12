@@ -377,6 +377,77 @@ fn inset_region(
     Ok(out)
 }
 
+/// Inset selected edges (kernel parity K3, Blender `bmo_inset` edge mode).
+///
+/// Construction: the selected manifold interior edges are bridged exactly
+/// like a 1-segment bevel — an offset segment is created inside each
+/// incident face at distance `amount` (even offset), the two offset
+/// segments are bridged by a quad over the original edge, and corner
+/// patches close the ends (all inherited from the tested bevel kernel's
+/// vertex-split + corner bridging). Boundary or non-manifold selected
+/// edges are explicit errors. `depth` (normal offset of the inset loop,
+/// as in face inset) is not supported for edge inset and is rejected
+/// when non-zero instead of being silently ignored.
+pub fn inset_edges(
+    mesh: &PolyMesh,
+    sel: &EdgeSelector,
+    amount: f64,
+    depth: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !amount.is_finite() || amount <= 0.0 {
+        return Err(format!(
+            "inset_edges: amount must be a finite distance > 0 (got {amount})"
+        ));
+    }
+    if !depth.is_finite() || depth != 0.0 {
+        return Err(format!(
+            "inset_edges: depth {depth} is not supported for edge inset (only face inset offsets along the normal)"
+        ));
+    }
+    let selected_edges = sel.select(mesh);
+    if selected_edges.is_empty() {
+        return Err("inset_edges: edge selector matched 0 edges".into());
+    }
+    let sel_set: HashSet<(usize, usize)> = selected_edges
+        .iter()
+        .map(|&(a, b)| if a < b { (a, b) } else { (b, a) })
+        .collect();
+    let mut edge_faces: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        let m = f.verts.len();
+        for i in 0..m {
+            let (a, b) = (f.verts[i], f.verts[(i + 1) % m]);
+            let key = if a < b { (a, b) } else { (b, a) };
+            if sel_set.contains(&key) {
+                edge_faces.entry(key).or_default().push(fi);
+            }
+        }
+    }
+    for (&e, fs) in &edge_faces {
+        if fs.len() != 2 {
+            return Err(format!(
+                "inset_edges: edge {e:?} has {} incident faces (only manifold interior edges with exactly 2 faces can be inset)",
+                fs.len()
+            ));
+        }
+    }
+    let (out, _warn) = crate::core::ops::bevel_edges_ex(
+        mesh,
+        sel,
+        crate::core::ops::BevelOptions {
+            width: amount,
+            segments: 1,
+            super_r: 1.0,
+            miter_outer: crate::core::ops::BevelMiter::Sharp,
+            miter_inner: crate::core::ops::BevelMiter::Sharp,
+            clamp_overlap: true,
+        },
+        op_id,
+    )?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -521,5 +592,43 @@ mod tests {
             1,
         )
         .is_err());
+    }
+
+    #[test]
+    fn inset_edges_rim_loop_and_single_chains() {
+        // Kernel K3 edge mode: rim edges of the box top face. The top face
+        // insets as a full loop (4 rim quads + inner face); each side face
+        // splits along its single selected top edge (strip + main).
+        let mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let sel = EdgeSelector::Between(
+            FaceSelector::Top,
+            FaceSelector::Not(Box::new(FaceSelector::Top)),
+        );
+        let out = inset_edges(&mesh, &sel, 0.25, 0.0, 1).unwrap();
+        let inv = crate::invariants::MeshInvariants::compute(&out);
+        assert!(inv.watertight && inv.non_manifold_edges == 0, "inset_edges stays manifold: {inv:?}");
+        // Bridge construction adds faces beyond the original 6 (bridges +
+        // corner patches + shrunken top), and the solid stays closed.
+        assert!(out.faces.len() > mesh.faces.len(), "faces: {}", out.faces.len());
+        // (Bridge faces carry bevel's own tags, not inset's "rim".)
+        // Inner top face sits 0.25 inside the top rim on every side.
+        let inner = out
+            .faces
+            .iter()
+            .find(|f| f.verts.iter().all(|&v| (out.verts[v].z - 1.0).abs() < 1e-12) && f.verts.len() == 4 && f.verts.iter().all(|&v| out.verts[v].x.abs() < 0.76 && out.verts[v].y.abs() < 0.76))
+            .expect("inset inner top face");
+        assert_eq!(inner.verts.len(), 4);
+    }
+
+    #[test]
+    fn inset_edges_rejects_boundary_and_bad_inputs() {
+        // Single open quad: every edge is boundary (1 incident face).
+        let mesh = quad_mesh(2.0, 1.0);
+        let err = inset_edges(&mesh, &EdgeSelector::All, 0.25, 0.0, 1).unwrap_err();
+        assert!(err.contains("incident faces"), "boundary edge rejection: {err}");
+        // Non-positive amount rejected before selection work.
+        let solid = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        assert!(inset_edges(&solid, &EdgeSelector::All, 0.0, 0.0, 1).is_err());
+        assert!(inset_edges(&solid, &EdgeSelector::All, -1.0, 0.0, 1).is_err());
     }
 }
