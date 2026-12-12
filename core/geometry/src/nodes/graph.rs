@@ -887,7 +887,7 @@ pub enum GeoNodeKind {
     ImportVdb {
         path: String,
     },
-    /// Reads a Niantic `.spz` Gaussian splat cloud (gzip or raw `NGSP` v2/v3 -> `GeoValue::Points`).
+    /// Reads a Niantic `.spz` Gaussian splat cloud (gzip or raw `NGSP` v2/v3/v4 -> `GeoValue::Points`).
     ImportSpz {
         path: String,
     },

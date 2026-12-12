@@ -1,5 +1,6 @@
 //! Pure-Rust decoders & encoders for binary `.vdb` (sparse voxel bricks)
-//! and `.spz` (Gaussian splat cloud with RFC 1952 gzip + RFC 1951 DEFLATE decompression).
+//! and `.spz` (Gaussian splat cloud with RFC 1952 gzip + RFC 1951 DEFLATE,
+//! and NGSP v4 Zstd TOC streams via the `zstd` crate).
 
 use super::value::PointSample;
 use crate::core::math::Vec3;
@@ -321,10 +322,11 @@ pub struct SpzGaussians {
     pub antialiased: bool,
 }
 
-/// Decodes a Niantic `.spz` Gaussian splat stream (raw or gzipped `NGSP` v2/v3).
+/// Decodes a Niantic `.spz` Gaussian splat stream (raw or gzipped `NGSP` v2/v3,
+/// or an NGSP v4 file with Zstd TOC streams, `spz_read_ngsp.cc`).
 /// Header validation mirrors Blender's `spz_header.cc` (`fractional_bits < 24`,
-/// `sh_degree ≤ 4`); v1 (half-float positions) and v4 (Zstd TOC streams,
-/// `spz_read_ngsp.cc`) are rejected with explicit errors (audit B2).
+/// `sh_degree ≤ 4`); v1 (half-float positions) is rejected with an explicit
+/// error (audit B2).
 pub fn parse_spz_gaussians(bytes: &[u8]) -> Result<SpzGaussians, String> {
     let raw = decode_gzip_if_needed(bytes)?;
     if raw.len() < 16 {
@@ -339,10 +341,24 @@ pub fn parse_spz_gaussians(bytes: &[u8]) -> Result<SpzGaussians, String> {
         return Err("[CHECK] unsupported .spz version 1 (half-float positions are not supported; expected NGSP v2/v3)".into());
     }
     if version == 4 {
-        return Err("[CHECK] unsupported .spz version 4 (NGSP Zstd-compressed streams are not supported; expected legacy v2/v3)".into());
+        // NGSP v4: parse the v4 file (32-byte header + TOC + zstd streams),
+        // rebuild the v2/v3-shaped payload (16-byte header + attribute
+        // sections), and decode through the v2/v3 path.
+        let raw = parse_spz_ngsp_v4_payload(&raw)?;
+        return decode_spz_v23_sections(&raw, 4);
     }
     if version < 2 || version > 3 {
         return Err(format!("[CHECK] unsupported .spz version {version} (expected 2..=3)"));
+    }
+    decode_spz_v23_sections(&raw, version)
+}
+
+/// Validates the NGSP v2/v3 header fields and decodes the attribute sections
+/// (positions, alphas, colors, scales, rotations, SH) from a payload that
+/// starts with the 16-byte header.
+fn decode_spz_v23_sections(raw: &[u8], version: u32) -> Result<SpzGaussians, String> {
+    if raw.len() < 16 {
+        return Err("[CHECK] .spz payload shorter than 16-byte header".into());
     }
     let num_points = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]) as usize;
     let sh_degree = raw[12];
@@ -474,6 +490,103 @@ pub fn parse_spz_gaussians(bytes: &[u8]) -> Result<SpzGaussians, String> {
         sh_degree,
         antialiased: flags & 0x01 != 0,
     })
+}
+
+/// Decompresses a single Zstd frame (RFC 8878) from a byte slice.
+fn zstd_decompress_frame(data: &[u8]) -> Result<Vec<u8>, String> {
+    zstd::decode_all(data)
+        .map_err(|e| format!("[CHECK] zstd decompress failed: {e}"))
+}
+
+/// Parses an NGSP v4 file (32-byte header + TOC + zstd-compressed streams,
+/// `spz_read_ngsp.cc`) and rebuilds the v2/v3-shaped payload (16-byte
+/// header + concatenated attribute sections: positions, alphas, colors,
+/// scales, rotations, SH).
+fn parse_spz_ngsp_v4_payload(raw: &[u8]) -> Result<Vec<u8>, String> {
+    if raw.len() < 32 {
+        return Err("[CHECK] truncated .spz NGSP header (need 32 bytes)".into());
+    }
+    let magic = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+    if magic != 0x5053_474E {
+        return Err(format!("[CHECK] invalid .spz magic 0x{magic:08x} (expected NGSP)"));
+    }
+    let version = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
+    if version != 4 {
+        return Err(format!("[CHECK] unsupported .spz version {version} (expected NGSP v4)"));
+    }
+    let num_points = u32::from_le_bytes([raw[8], raw[9], raw[10], raw[11]]) as usize;
+    let sh_degree = raw[12];
+    if sh_degree > 4 {
+        return Err(format!("[CHECK] unsupported .spz SH degree {sh_degree} (max 4, Blender spz_header.cc)"));
+    }
+    let fractional_bits = raw[13];
+    if fractional_bits >= 24 {
+        return Err(format!("[CHECK] unsupported .spz fractional_bits {fractional_bits} (must be < 24, Blender spz_header.cc)"));
+    }
+    let num_streams = raw[15];
+    if num_streams < 6 {
+        return Err("[CHECK] Unexpected number of Zstd streams".into());
+    }
+    let toc_byte_offset = u32::from_le_bytes([raw[16], raw[17], raw[18], raw[19]]) as usize;
+    if toc_byte_offset < 32 {
+        return Err("[CHECK] TOC byte offset is less than the size of the header".into());
+    }
+    let toc_len = num_streams as usize * 16;
+    if raw.len() < toc_byte_offset + toc_len {
+        return Err("[CHECK] truncated .spz NGSP TOC".into());
+    }
+    // SH section excludes the DC term (carried by the colors section):
+    // ((deg+1)^2 - 1) coefficients x 3 channels.
+    let sh_dim: usize = ((sh_degree as usize) + 1).pow(2) - 1;
+    // Expected decompressed sizes for the 6 attribute streams
+    // (positions, alphas, colors, scales, rotations, SH).
+    let expected: [usize; 6] = [
+        num_points.saturating_mul(9),
+        num_points,
+        num_points.saturating_mul(3),
+        num_points.saturating_mul(3),
+        num_points.saturating_mul(4),
+        num_points.saturating_mul(sh_dim).saturating_mul(3),
+    ];
+    let mut sections: Vec<u8> = Vec::new();
+    let mut offset = toc_byte_offset + toc_len;
+    for i in 0..6usize {
+        let base = toc_byte_offset + i * 16;
+        let comp_size = u64::from_le_bytes([
+            raw[base], raw[base + 1], raw[base + 2], raw[base + 3], raw[base + 4], raw[base + 5],
+            raw[base + 6], raw[base + 7],
+        ]) as usize;
+        let unc_size = u64::from_le_bytes([
+            raw[base + 8], raw[base + 9], raw[base + 10], raw[base + 11], raw[base + 12],
+            raw[base + 13], raw[base + 14], raw[base + 15],
+        ]) as usize;
+        if unc_size != expected[i] {
+            return Err(format!(
+                "[CHECK] .spz NGSP stream {i} TOC uncompressed size {unc_size} != expected {}",
+                expected[i]
+            ));
+        }
+        if offset.checked_add(comp_size).map_or(true, |end| end > raw.len()) {
+            return Err(format!("[CHECK] .spz NGSP stream {i} extends past end of file"));
+        }
+        let data = &raw[offset..offset + comp_size];
+        let out = zstd_decompress_frame(data)?;
+        if out.len() != expected[i] {
+            return Err(format!(
+                "[CHECK] .spz NGSP stream {i} decompressed to {} bytes, expected {}",
+                out.len(),
+                expected[i]
+            ));
+        }
+        sections.extend_from_slice(&out);
+        offset += comp_size;
+    }
+    // Rebuild the v2/v3-shaped payload: 16-byte header (first 16 bytes of
+    // the NGSP header) + concatenated attribute sections.
+    let mut payload = Vec::with_capacity(16 + sections.len());
+    payload.extend_from_slice(&raw[0..16]);
+    payload.extend_from_slice(&sections);
+    Ok(payload)
 }
 
 /// Position-only view kept for existing callers (`GeoValue::Points`).
@@ -661,6 +774,29 @@ mod tests {
         b
     }
 
+    /// Builds a synthetic NGSP v4 file (32-byte header + TOC + zstd streams).
+    fn build_spz_v4(sections: &[&[u8]], num_points: u32, sh_degree: u8, fractional_bits: u8) -> Vec<u8> {
+        let mut streams = Vec::new();
+        for s in sections {
+            streams.push(zstd::encode_all(*s, 3).unwrap());
+        }
+        let mut b = Vec::new();
+        b.extend_from_slice(&0x5053_474Eu32.to_le_bytes());
+        b.extend_from_slice(&4u32.to_le_bytes());
+        b.extend_from_slice(&num_points.to_le_bytes());
+        b.extend_from_slice(&[sh_degree, fractional_bits, 0, 6]); // num_streams = 6
+        b.extend_from_slice(&32u32.to_le_bytes());
+        b.extend_from_slice(&[0u8; 12]); // reserved
+        for (i, s) in sections.iter().enumerate() {
+            b.extend_from_slice(&(streams[i].len() as u64).to_le_bytes());
+            b.extend_from_slice(&(s.len() as u64).to_le_bytes());
+        }
+        for s in streams {
+            b.extend_from_slice(&s);
+        }
+        b
+    }
+
     #[test]
     fn spz_v3_smallest_three_and_full_sections() {
         // v3: quaternion (0,0,0,1) -> largest=w (idx 3), kept xyz = 0.
@@ -717,7 +853,7 @@ mod tests {
     }
 
     #[test]
-    fn spz_rejects_truncated_v4_and_bad_header_fields() {
+    fn spz_rejects_bad_v4_headers_and_bad_v2_fields() {
         // Positions-only payload (the old test fixture shape) is now truncated.
         let mut raw = spz_header(2, 1, 0, 12);
         raw.extend_from_slice(&enc_i24(0));
@@ -725,15 +861,61 @@ mod tests {
         raw.extend_from_slice(&enc_i24(0));
         let err = parse_spz_gaussians(&raw).unwrap_err();
         assert!(err.contains("truncated"), "positions-only must be truncated: {err}");
-        // v4 NGSP/Zstd: explicit rejection, not a silent stride misread.
+        // v4 NGSP/Zstd: a 16-byte v4 header is truncated (NGSP v4 needs 32).
         let err = parse_spz_gaussians(&spz_header(4, 0, 0, 12)).unwrap_err();
-        assert!(err.contains("version 4") && err.contains("Zstd"), "v4 error: {err}");
+        assert!(err.contains("truncated"), "v4 truncated header error: {err}");
         // Blender header validation: fractional_bits >= 24.
         let err = parse_spz_gaussians(&spz_header(2, 0, 0, 24)).unwrap_err();
         assert!(err.contains("fractional_bits"), "frac bits error: {err}");
         // sh_degree > 4.
         let err = parse_spz_gaussians(&spz_header(2, 0, 5, 12)).unwrap_err();
         assert!(err.contains("SH degree"), "sh degree error: {err}");
+    }
+
+    #[test]
+    fn spz_v4_ngsp_zstd_streams_parse() {
+        // 1 point, degree 0, fractional_bits 12 (same payload as the v3 fixture).
+        let mut pos: Vec<u8> = Vec::new();
+        pos.extend_from_slice(&enc_i24(4096));
+        pos.extend_from_slice(&enc_i24(0));
+        pos.extend_from_slice(&enc_i24(0));
+        let alpha: [u8; 1] = [128];
+        let colors: [u8; 3] = [0, 128, 255];
+        let scales: [u8; 3] = [160, 176, 144];
+        let rot: [u8; 4] = (3u32 << 30).to_le_bytes();
+        let sh: [u8; 0] = [];
+        let sections: [&[u8]; 6] = [&pos[..], &alpha[..], &colors[..], &scales[..], &rot[..], &sh[..]];
+        let file = build_spz_v4(&sections, 1, 0, 12);
+        let g = parse_spz_gaussians(&file).unwrap();
+        assert_eq!(g.points.len(), 1);
+        assert!((g.points[0].pos.x - 1.0).abs() < 1e-9);
+        assert!((g.opacity[0] - 128.0 / 255.0).abs() < 1e-6);
+        assert_eq!(g.sh_degree, 0);
+        assert!(g.sh_raw.is_empty() && g.sh.is_empty());
+    }
+
+    #[test]
+    fn spz_v4_rejects_bad_toc_and_truncated_stream() {
+        // num_streams < 6 -> explicit error.
+        let mut pos: Vec<u8> = Vec::new();
+        pos.extend_from_slice(&enc_i24(4096));
+        pos.extend_from_slice(&enc_i24(0));
+        pos.extend_from_slice(&enc_i24(0));
+        let alpha: [u8; 1] = [128];
+        let colors: [u8; 3] = [0, 128, 255];
+        let scales: [u8; 3] = [160, 176, 144];
+        let rot: [u8; 4] = (3u32 << 30).to_le_bytes();
+        let sh: [u8; 0] = [];
+        let sections: [&[u8]; 6] = [&pos[..], &alpha[..], &colors[..], &scales[..], &rot[..], &sh[..]];
+        let mut file = build_spz_v4(&sections, 1, 0, 12);
+        file[15] = 5; // num_streams = 5
+        let err = parse_spz_gaussians(&file).unwrap_err();
+        assert!(err.contains("Unexpected number of Zstd streams"), "num_streams error: {err}");
+        // Truncated stream region -> explicit error.
+        let file = build_spz_v4(&sections, 1, 0, 12);
+        let truncated = &file[..file.len() - 5];
+        let err = parse_spz_gaussians(truncated).unwrap_err();
+        assert!(err.contains("extends past end of file") || err.contains("truncated"), "trunc err: {err}");
     }
 
     #[test]
