@@ -32,6 +32,12 @@ pub struct SurfaceSample {
     pub bent_normal: [f32; 3],
     pub mat_id: u32,
     pub tags: BTreeSet<String>,
+    /// K-MAT12 view direction from the surface point toward the camera.
+    pub incoming: [f32; 3],
+    /// K-MAT12 camera world position (for Camera Data ray length/depth).
+    pub camera_pos: [f32; 3],
+    /// K-MAT12 front/back facing flag (Geometry Backfacing, Fresnel eta sign).
+    pub backfacing: bool,
 }
 
 impl Default for SurfaceSample {
@@ -52,6 +58,9 @@ impl Default for SurfaceSample {
             bent_normal: [0.0, 0.0, 1.0],
             mat_id: 0,
             tags: BTreeSet::new(),
+            incoming: [0.0, 0.0, 1.0],
+            camera_pos: [0.0, 0.0, 5.0],
+            backfacing: false,
         }
     }
 }
@@ -140,6 +149,7 @@ enum CompiledOp {
         jitter: f32,
         seed: u32,
         mode: CellMode,
+        smoothness: f32,
         space: CoordSpace,
     },
     Sdf {
@@ -328,6 +338,111 @@ enum CompiledOp {
         b: CompiledInput,
         t: CompiledInput,
     },
+    // K-MAT12/13/14 remainder.
+    Fresnel {
+        normal: Option<CompiledInput>,
+        ior: CompiledInput,
+    },
+    LayerWeight {
+        blend: CompiledInput,
+        normal: Option<CompiledInput>,
+        output: crate::core::graph::ir::LayerWeightOutput,
+    },
+    GeometryInfo {
+        output: crate::core::graph::ir::GeometryOutput,
+    },
+    LightPathInfo {
+        output: crate::core::graph::ir::LightPathOutput,
+    },
+    ObjectInfo {
+        output: crate::core::graph::ir::ObjectInfoOutput,
+    },
+    CameraData {
+        output: crate::core::graph::ir::CameraOutput,
+    },
+    TextureCoordinate {
+        output: crate::core::graph::ir::TexCoordOutput,
+    },
+    TangentRadial {
+        axis: crate::core::graph::ir::TangentAxis,
+        uv_map_tangent: bool,
+    },
+    Attribute {
+        attr: AttrKind,
+    },
+    AmbientOcclusion,
+    Wireframe {
+        size_in_pixels: f32,
+    },
+    HairInfo {
+        output: crate::core::graph::ir::HairInfoOutput,
+    },
+    GradientTexture {
+        coord: Option<CompiledInput>,
+        kind: crate::core::graph::ir::GradientTextureKind,
+        space: CoordSpace,
+    },
+    WhiteNoise {
+        coord: Option<CompiledInput>,
+        seed: u32,
+        space: CoordSpace,
+    },
+    MagicTexture {
+        coord: Option<CompiledInput>,
+        scale: f32,
+        distortion: f32,
+        depth: u32,
+        space: CoordSpace,
+    },
+    Noise4d {
+        perlin: bool,
+        scale: f32,
+        octaves: u32,
+        seed: u32,
+        w: CompiledInput,
+        coord: Option<CompiledInput>,
+        space: CoordSpace,
+    },
+    ImageTexture {
+        image: crate::core::graph::ir::ImageTextureData,
+        coord: Option<CompiledInput>,
+        space: CoordSpace,
+    },
+    FloatCurve {
+        input: CompiledInput,
+        points: Vec<[f32; 2]>,
+    },
+    RgbCurves {
+        input: CompiledInput,
+        curves: [Vec<[f32; 2]>; 3],
+    },
+    VectorCurves {
+        input: CompiledInput,
+        curves: [Vec<[f32; 2]>; 3],
+    },
+    Bump {
+        height: CompiledInput,
+        strength: CompiledInput,
+        distance: CompiledInput,
+        normal: Option<CompiledInput>,
+    },
+    NormalMap {
+        color: CompiledInput,
+        strength: CompiledInput,
+        normal: Option<CompiledInput>,
+        space: crate::core::graph::ir::NormalMapSpace,
+    },
+    Displacement {
+        height: CompiledInput,
+        mid_level: CompiledInput,
+        scale: CompiledInput,
+    },
+    VectorDisplacement {
+        height: CompiledInput,
+        dir: Option<CompiledInput>,
+        mid_level: CompiledInput,
+        scale: CompiledInput,
+    },
 }
 
 /// Flattened, validated, cycle-free graph ready for fast repeated texel evaluation.
@@ -484,7 +599,12 @@ fn eval_sdf_distance(shape: &SdfShape, x: f32, y: f32) -> f32 {
     }
 }
 
-fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> ParamValue {
+fn eval_op(
+    op: &CompiledOp,
+    sample: &SurfaceSample,
+    regs: &[ParamValue],
+    tap: Option<&dyn Fn(usize, &SurfaceSample) -> f32>,
+) -> ParamValue {
     match op {
         CompiledOp::Const(v) => *v,
         CompiledOp::Attr { attr, tag } => match attr {
@@ -689,15 +809,36 @@ fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> Para
             jitter,
             seed,
             mode,
+            smoothness,
             space,
         } => {
             let c = resolve_coord(coord, *space, sample, regs);
-            let (f1, f2_f1, cid) =
-                worley_3d(c[0] * *scale, c[1] * *scale, c[2] * *scale, *jitter, *seed);
+            let (x, y, z) = (c[0] * *scale, c[1] * *scale, c[2] * *scale);
+            // Legacy modes keep their preset-tuned inverted semantics;
+            // K-MAT13 modes return raw Blender distances/radii.
             let v = match mode {
-                CellMode::F1 => (1.0 - f1).clamp(0.0, 1.0),
-                CellMode::F2MinusF1 => 1.0 - (f2_f1 * 4.0).clamp(0.0, 1.0),
-                CellMode::CellId => cid,
+                CellMode::F1 | CellMode::F2MinusF1 | CellMode::CellId => {
+                    let (f1, f2_f1, cid) = worley_3d(x, y, z, *jitter, *seed);
+                    match mode {
+                        CellMode::F1 => (1.0 - f1).clamp(0.0, 1.0),
+                        CellMode::F2MinusF1 => 1.0 - (f2_f1 * 4.0).clamp(0.0, 1.0),
+                        _ => cid,
+                    }
+                }
+                CellMode::SmoothF1 => crate::core::synthesis::noise3d::voronoi_smooth_f1_3d(
+                    x,
+                    y,
+                    z,
+                    *jitter,
+                    (*smoothness * 0.5).clamp(0.0, 0.5),
+                    *seed,
+                ),
+                CellMode::DistanceToEdge => crate::core::synthesis::noise3d::voronoi_distance_to_edge_3d(
+                    x, y, z, *jitter, *seed,
+                ),
+                CellMode::NSphereRadius => crate::core::synthesis::noise3d::voronoi_n_sphere_radius_3d(
+                    x, y, z, *jitter, *seed,
+                ),
             };
             ParamValue::Scalar(v)
         }
@@ -1105,6 +1246,303 @@ fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> Para
             b.eval(regs).as_vec3(),
             t.eval(regs).as_scalar(),
         )),
+        // K-MAT12 runtime inputs.
+        CompiledOp::Fresnel { normal, ior } => {
+            let n = normal.as_ref().map(|i| i.eval(regs).as_vec3()).unwrap_or(sample.normal);
+            let cosi = dot3(normalize3(sample.incoming), normalize3(n));
+            ParamValue::Scalar(crate::core::graph::shader_math::eval_fresnel_node(
+                cosi,
+                ior.eval(regs).as_scalar(),
+                sample.backfacing,
+            ))
+        }
+        CompiledOp::LayerWeight { blend, normal, output } => {
+            let n = normal.as_ref().map(|i| i.eval(regs).as_vec3()).unwrap_or(sample.normal);
+            let cosi = dot3(normalize3(sample.incoming), normalize3(n));
+            let b = blend.eval(regs).as_scalar();
+            ParamValue::Scalar(match output {
+                crate::core::graph::ir::LayerWeightOutput::Facing => {
+                    crate::core::graph::shader_math::eval_layer_weight_facing(cosi, b)
+                }
+                crate::core::graph::ir::LayerWeightOutput::Fresnel => {
+                    crate::core::graph::shader_math::eval_layer_weight_fresnel(cosi, b, sample.backfacing)
+                }
+            })
+        }
+        CompiledOp::GeometryInfo { output } => {
+            use crate::core::graph::ir::GeometryOutput as G;
+            match output {
+                G::Position => ParamValue::Vec3(sample.position_world),
+                G::Normal | G::TrueNormal => ParamValue::Vec3(sample.normal),
+                G::Incoming => ParamValue::Vec3(sample.incoming),
+                G::Parametric => ParamValue::Vec3([sample.uv[0], sample.uv[1], 0.0]),
+                G::Backfacing => ParamValue::Scalar(if sample.backfacing { 1.0 } else { 0.0 }),
+                G::Pointiness => ParamValue::Scalar((sample.curvature * 0.5 + 0.5).clamp(0.0, 1.0)),
+            }
+        }
+        CompiledOp::LightPathInfo { output } => {
+            use crate::core::graph::ir::LightPathOutput as L;
+            // Bake context evaluates a single camera ray (documented).
+            ParamValue::Scalar(match output {
+                L::IsCameraRay => 1.0,
+                L::RayLength | L::RayDepth => 0.0,
+                _ => 0.0,
+            })
+        }
+        CompiledOp::ObjectInfo { output } => {
+            use crate::core::graph::ir::ObjectInfoOutput as O;
+            match output {
+                O::Location => ParamValue::Vec3(sample.position_world),
+                O::Color => ParamValue::Vec3([1.0, 1.0, 1.0]),
+                O::Alpha => ParamValue::Scalar(1.0),
+                O::Index => ParamValue::Scalar(sample.mat_id as f32),
+                O::Random => ParamValue::Scalar(crate::core::synthesis::noise3d::hash3_f32(
+                    sample.mat_id as i32,
+                    0,
+                    0,
+                    101,
+                )),
+            }
+        }
+        CompiledOp::CameraData { output } => {
+            use crate::core::graph::ir::CameraOutput as C;
+            match output {
+                C::ViewVector => ParamValue::Vec3(normalize3(sample.incoming)),
+                C::ViewZDepth => ParamValue::Scalar(dot3(
+                    [
+                        sample.camera_pos[0] - sample.position_world[0],
+                        sample.camera_pos[1] - sample.position_world[1],
+                        sample.camera_pos[2] - sample.position_world[2],
+                    ],
+                    normalize3(sample.incoming),
+                )),
+                C::ViewDistance => ParamValue::Scalar(
+                    ((sample.camera_pos[0] - sample.position_world[0]).powi(2)
+                        + (sample.camera_pos[1] - sample.position_world[1]).powi(2)
+                        + (sample.camera_pos[2] - sample.position_world[2]).powi(2))
+                    .sqrt(),
+                ),
+            }
+        }
+        CompiledOp::TextureCoordinate { output } => {
+            use crate::core::graph::ir::TexCoordOutput as T;
+            match output {
+                // Generated lacks the object bbox in bake samples: raw
+                // object position (documented; normalize with MapRange).
+                T::Generated | T::Object => ParamValue::Vec3(sample.position_obj),
+                T::Normal => ParamValue::Vec3(sample.normal),
+                T::Uv | T::Window => ParamValue::Vec3([sample.uv[0], sample.uv[1], 0.0]),
+                T::Camera => ParamValue::Vec3(sample.position_world),
+                T::Reflection => {
+                    let v = normalize3(sample.incoming);
+                    let n = normalize3(sample.normal);
+                    let d = dot3(n, v);
+                    ParamValue::Vec3([
+                        v[0] - 2.0 * d * n[0],
+                        v[1] - 2.0 * d * n[1],
+                        v[2] - 2.0 * d * n[2],
+                    ])
+                }
+            }
+        }
+        CompiledOp::TangentRadial { axis, uv_map_tangent } => {
+            if *uv_map_tangent {
+                ParamValue::Vec3(normalize3(sample.tangent))
+            } else {
+                ParamValue::Vec3(crate::core::graph::shader_math::eval_radial_tangent(
+                    *axis,
+                    sample.position_obj,
+                    sample.tangent,
+                ))
+            }
+        }
+        CompiledOp::Attribute { attr } => {
+            // Delegates to the Attr evaluation by constructing a temp op is
+            // overkill; replicate the scalar/vec3 mapping used by AttrKind.
+            match attr {
+                AttrKind::Position => ParamValue::Vec3(sample.position_obj),
+                AttrKind::Normal => ParamValue::Vec3(sample.normal),
+                AttrKind::Uv => ParamValue::Vec3([sample.uv[0], sample.uv[1], 0.0]),
+                AttrKind::AxisHeight => ParamValue::Scalar(sample.axis_height),
+                AttrKind::BoundaryDist => ParamValue::Scalar(sample.boundary_dist),
+                AttrKind::Curvature => ParamValue::Scalar(sample.curvature),
+                AttrKind::Ao => ParamValue::Scalar(sample.ao),
+                AttrKind::EdgeWear => ParamValue::Scalar(sample.edge_wear),
+                AttrKind::TagMask => ParamValue::Scalar(0.0),
+                AttrKind::BentNormal => ParamValue::Vec3(sample.bent_normal),
+                AttrKind::Thickness => ParamValue::Scalar(sample.thickness),
+                AttrKind::WorldNormal => ParamValue::Vec3(sample.normal),
+                AttrKind::MatId => ParamValue::Scalar(sample.mat_id as f32),
+            }
+        }
+        CompiledOp::AmbientOcclusion => ParamValue::Scalar(sample.ao.clamp(0.0, 1.0)),
+        CompiledOp::Wireframe { size_in_pixels } => {
+            let _ = size_in_pixels;
+            ParamValue::Scalar(0.0)
+        }
+        CompiledOp::HairInfo { output } => {
+            use crate::core::graph::ir::HairInfoOutput as H;
+            match output {
+                H::IsStrand | H::Intercept | H::Length | H::Thickness => ParamValue::Scalar(0.0),
+                H::TangentNormal => ParamValue::Vec3(sample.normal),
+                H::Random => ParamValue::Scalar(crate::core::synthesis::noise3d::hash3_f32(
+                    sample.position_obj[0].floor() as i32,
+                    sample.position_obj[1].floor() as i32,
+                    sample.position_obj[2].floor() as i32,
+                    77,
+                )),
+            }
+        }
+        // K-MAT13 textures.
+        CompiledOp::GradientTexture { coord, kind, space } => {
+            let c = resolve_coord(coord, *space, sample, regs);
+            ParamValue::Scalar(crate::core::graph::shader_math::eval_gradient_texture(*kind, c))
+        }
+        CompiledOp::WhiteNoise { coord, seed, space } => {
+            let c = resolve_coord(coord, *space, sample, regs);
+            ParamValue::Scalar(crate::core::graph::shader_math::eval_white_noise(c, *seed))
+        }
+        CompiledOp::MagicTexture { coord, scale, distortion, depth, space } => {
+            let c = resolve_coord(coord, *space, sample, regs);
+            ParamValue::Vec3(crate::core::graph::shader_math::eval_magic_texture(c, *scale, *distortion, *depth))
+        }
+        CompiledOp::Noise4d { perlin, scale, octaves, seed, w, coord, space } => {
+            let c = resolve_coord(coord, *space, sample, regs);
+            let wv = w.eval(regs).as_scalar();
+            let oct = (*octaves).clamp(1, 8);
+            let (mut amp, mut freq, mut sum, mut norm) = (0.5f32, *scale, 0.0f32, 0.0f32);
+            for _ in 0..oct {
+                let v = if *perlin {
+                    crate::core::synthesis::noise3d::perlin_noise_4d(
+                        c[0] * freq, c[1] * freq, c[2] * freq, wv * freq, *seed,
+                    )
+                } else {
+                    crate::core::synthesis::noise3d::value_noise_4d(
+                        c[0] * freq, c[1] * freq, c[2] * freq, wv * freq, *seed,
+                    )
+                };
+                sum += (v - 0.5) * 2.0 * amp;
+                norm += amp;
+                amp *= 0.5;
+                freq *= 2.0;
+            }
+            ParamValue::Scalar((0.5 + 0.5 * (sum / norm.max(1e-6))).clamp(0.0, 1.0))
+        }
+        CompiledOp::ImageTexture { image, coord, space } => {
+            use crate::core::graph::ir::ImageProjection as P;
+            let c = resolve_coord(coord, *space, sample, regs);
+            let mut uv = match image.projection {
+                P::Flat => [c[0], c[1]],
+                P::Box => {
+                    // Triplanar: pick dominant-normal plane (blend>0 ignored
+                    // in the bake evaluator v1 — documented simplification).
+                    let n = sample.normal.map(|v| v.abs());
+                    if n[0] >= n[1] && n[0] >= n[2] {
+                        [c[1], c[2]]
+                    } else if n[1] >= n[2] {
+                        [c[0], c[2]]
+                    } else {
+                        [c[0], c[1]]
+                    }
+                }
+                P::Sphere | P::Tube => crate::core::graph::shader_math::image_projection_uv(image.projection, c),
+            };
+            if image.projection == P::Flat && *space == CoordSpace::Object3d {
+                // Object-space flat projection uses XY of the resolved coord.
+                uv = [c[0], c[1]];
+            }
+            match crate::core::graph::shader_math::sample_image_texture(image, uv) {
+                Some(col) => ParamValue::Vec3(col),
+                None => ParamValue::Vec3([0.0; 3]),
+            }
+        }
+        // K-MAT14 curves + perturbation.
+        CompiledOp::FloatCurve { input, points } => ParamValue::Scalar(
+            crate::core::graph::shader_math::eval_curve_1d(points, input.eval(regs).as_scalar()),
+        ),
+        CompiledOp::RgbCurves { input, curves } => {
+            let c = input.eval(regs).as_vec3();
+            ParamValue::Vec3([
+                crate::core::graph::shader_math::eval_curve_1d(&curves[0], c[0]),
+                crate::core::graph::shader_math::eval_curve_1d(&curves[1], c[1]),
+                crate::core::graph::shader_math::eval_curve_1d(&curves[2], c[2]),
+            ])
+        }
+        CompiledOp::VectorCurves { input, curves } => {
+            let c = input.eval(regs).as_vec3();
+            ParamValue::Vec3([
+                crate::core::graph::shader_math::eval_curve_1d(&curves[0], c[0]),
+                crate::core::graph::shader_math::eval_curve_1d(&curves[1], c[1]),
+                crate::core::graph::shader_math::eval_curve_1d(&curves[2], c[2]),
+            ])
+        }
+        CompiledOp::Bump { height, strength, distance, normal } => {
+            let n_in = normalize3(
+                normal.as_ref().map(|i| i.eval(regs).as_vec3()).unwrap_or(sample.normal),
+            );
+            let strength_v = strength.eval(regs).as_scalar();
+            let distance_v = distance.eval(regs).as_scalar();
+            let slot = match height {
+                CompiledInput::Slot(i) => Some(*i),
+                _ => None,
+            };
+            let (gt, gb) = match (tap, slot) {
+                (Some(tap_fn), Some(idx)) => {
+                    let eps = (distance_v.abs() * 0.01).max(1e-4);
+                    let shifted = |dt: [f32; 3], duv: [f32; 2]| {
+                        let mut s2 = sample.clone();
+                        s2.position_obj = [
+                            s2.position_obj[0] + dt[0] * eps,
+                            s2.position_obj[1] + dt[1] * eps,
+                            s2.position_obj[2] + dt[2] * eps,
+                        ];
+                        s2.position_world = [
+                            s2.position_world[0] + dt[0] * eps,
+                            s2.position_world[1] + dt[1] * eps,
+                            s2.position_world[2] + dt[2] * eps,
+                        ];
+                        s2.uv = [s2.uv[0] + duv[0] * eps, s2.uv[1] + duv[1] * eps];
+                        s2
+                    };
+                    let h0 = tap_fn(idx, sample);
+                    let ht = tap_fn(idx, &shifted(sample.tangent, [1.0, 0.0]));
+                    let hb = tap_fn(idx, &shifted(sample.bitangent, [0.0, 1.0]));
+                    ((ht - h0) / eps, (hb - h0) / eps)
+                }
+                _ => (height.eval(regs).as_scalar() * 0.0, 0.0),
+            };
+            ParamValue::Vec3(crate::core::graph::shader_math::bump_perturb(
+                n_in,
+                normalize3(sample.tangent),
+                normalize3(sample.bitangent),
+                gt,
+                gb,
+                strength_v,
+                distance_v,
+            ))
+        }
+        CompiledOp::NormalMap { color, strength, normal, space } => {
+            let n_in = normal.as_ref().map(|i| i.eval(regs).as_vec3()).unwrap_or(sample.normal);
+            ParamValue::Vec3(crate::core::graph::shader_math::normal_map_transform(
+                color.eval(regs).as_vec3(),
+                strength.eval(regs).as_scalar(),
+                normalize3(sample.tangent),
+                normalize3(sample.bitangent),
+                normalize3(n_in),
+                *space,
+            ))
+        }
+        CompiledOp::Displacement { height, mid_level, scale } => ParamValue::Scalar(
+            (height.eval(regs).as_scalar() - mid_level.eval(regs).as_scalar())
+                * scale.eval(regs).as_scalar(),
+        ),
+        CompiledOp::VectorDisplacement { height, dir, mid_level, scale } => {
+            let d = dir.as_ref().map(|i| i.eval(regs).as_vec3()).unwrap_or(sample.normal);
+            let dn = normalize3(d);
+            let amt = (height.eval(regs).as_scalar() - mid_level.eval(regs).as_scalar())
+                * scale.eval(regs).as_scalar();
+            ParamValue::Vec3([dn[0] * amt, dn[1] * amt, dn[2] * amt])
+        }
     }
 }
 
@@ -1220,6 +1658,7 @@ impl CompiledGraph {
                     jitter,
                     seed,
                     mode,
+                    smoothness,
                     space,
                 } => CompiledOp::Cells {
                     coord: coord.as_ref().map(lower_in),
@@ -1227,6 +1666,7 @@ impl CompiledGraph {
                     jitter: *jitter,
                     seed: *seed,
                     mode: *mode,
+                    smoothness: *smoothness,
                     space: *space,
                 },
                 NodeOp::Sdf {
@@ -1513,6 +1953,98 @@ impl CompiledGraph {
                     b: lower_in(b),
                     t: lower_in(t),
                 },
+                NodeOp::Fresnel { normal, ior } => CompiledOp::Fresnel {
+                    normal: normal.as_ref().map(lower_in),
+                    ior: lower_in(ior),
+                },
+                NodeOp::LayerWeight { blend, normal, output } => CompiledOp::LayerWeight {
+                    blend: lower_in(blend),
+                    normal: normal.as_ref().map(lower_in),
+                    output: *output,
+                },
+                NodeOp::GeometryInfo { output } => CompiledOp::GeometryInfo { output: *output },
+                NodeOp::LightPathInfo { output } => CompiledOp::LightPathInfo { output: *output },
+                NodeOp::ObjectInfo { output } => CompiledOp::ObjectInfo { output: *output },
+                NodeOp::CameraData { output } => CompiledOp::CameraData { output: *output },
+                NodeOp::TextureCoordinate { output } => CompiledOp::TextureCoordinate { output: *output },
+                NodeOp::TangentRadial { axis, uv_map_tangent } => CompiledOp::TangentRadial {
+                    axis: *axis,
+                    uv_map_tangent: *uv_map_tangent,
+                },
+                NodeOp::Attribute { name } => CompiledOp::Attribute {
+                    attr: crate::core::graph::ir::attr_kind_from_name(name).expect("validated attribute"),
+                },
+                NodeOp::AmbientOcclusion => CompiledOp::AmbientOcclusion,
+                NodeOp::Wireframe { size_in_pixels } => CompiledOp::Wireframe {
+                    size_in_pixels: *size_in_pixels,
+                },
+                NodeOp::HairInfo { output } => CompiledOp::HairInfo { output: *output },
+                NodeOp::GradientTexture { coord, kind, space } => CompiledOp::GradientTexture {
+                    coord: coord.as_ref().map(lower_in),
+                    kind: *kind,
+                    space: *space,
+                },
+                NodeOp::WhiteNoise { coord, seed, space } => CompiledOp::WhiteNoise {
+                    coord: coord.as_ref().map(lower_in),
+                    seed: *seed,
+                    space: *space,
+                },
+                NodeOp::MagicTexture { coord, scale, distortion, depth, space } => CompiledOp::MagicTexture {
+                    coord: coord.as_ref().map(lower_in),
+                    scale: *scale,
+                    distortion: *distortion,
+                    depth: *depth,
+                    space: *space,
+                },
+                NodeOp::Noise4d { perlin, scale, octaves, seed, w, coord, space } => CompiledOp::Noise4d {
+                    perlin: *perlin,
+                    scale: *scale,
+                    octaves: *octaves,
+                    seed: *seed,
+                    w: lower_in(w),
+                    coord: coord.as_ref().map(lower_in),
+                    space: *space,
+                },
+                NodeOp::ImageTexture { image, coord, space } => CompiledOp::ImageTexture {
+                    image: image.clone(),
+                    coord: coord.as_ref().map(lower_in),
+                    space: *space,
+                },
+                NodeOp::FloatCurve { input, points } => CompiledOp::FloatCurve {
+                    input: lower_in(input),
+                    points: points.clone(),
+                },
+                NodeOp::RgbCurves { input, curves } => CompiledOp::RgbCurves {
+                    input: lower_in(input),
+                    curves: curves.clone(),
+                },
+                NodeOp::VectorCurves { input, curves } => CompiledOp::VectorCurves {
+                    input: lower_in(input),
+                    curves: curves.clone(),
+                },
+                NodeOp::Bump { height, strength, distance, normal } => CompiledOp::Bump {
+                    height: lower_in(height),
+                    strength: lower_in(strength),
+                    distance: lower_in(distance),
+                    normal: normal.as_ref().map(lower_in),
+                },
+                NodeOp::NormalMap { color, strength, normal, space } => CompiledOp::NormalMap {
+                    color: lower_in(color),
+                    strength: lower_in(strength),
+                    normal: normal.as_ref().map(lower_in),
+                    space: *space,
+                },
+                NodeOp::Displacement { height, mid_level, scale } => CompiledOp::Displacement {
+                    height: lower_in(height),
+                    mid_level: lower_in(mid_level),
+                    scale: lower_in(scale),
+                },
+                NodeOp::VectorDisplacement { height, dir, mid_level, scale } => CompiledOp::VectorDisplacement {
+                    height: lower_in(height),
+                    dir: dir.as_ref().map(lower_in),
+                    mid_level: lower_in(mid_level),
+                    scale: lower_in(scale),
+                },
             };
             ops.push(cop);
         }
@@ -1567,8 +2099,18 @@ impl CompiledGraph {
 
     pub fn evaluate_into(&self, sample: &SurfaceSample, regs: &mut Vec<ParamValue>) -> EvalResult {
         regs.clear();
+        // K-MAT14 Bump taps: re-evaluate the op prefix at offset samples.
+        // Taps run with tap=None internally (no recursive bump), and
+        // `evaluate_height_into` passes no tap at all (documented).
+        let tap = |slot: usize, s: &SurfaceSample| -> f32 {
+            let mut scratch: Vec<ParamValue> = Vec::with_capacity(slot + 1);
+            for op in &self.ops[..=(slot.min(self.ops.len().saturating_sub(1)))] {
+                scratch.push(eval_op(op, s, &scratch, None));
+            }
+            scratch.get(slot).map(|v| v.as_scalar()).unwrap_or(0.0)
+        };
         for op in &self.ops {
-            regs.push(eval_op(op, sample, regs));
+            regs.push(eval_op(op, sample, regs, Some(&tap)));
         }
         let mut base = self.out_base_color.eval(regs).as_vec3();
         let ao = self.out_ao.eval(regs).as_scalar().clamp(0.0, 1.0);
@@ -1616,7 +2158,7 @@ impl CompiledGraph {
     pub fn evaluate_height_into(&self, sample: &SurfaceSample, regs: &mut Vec<ParamValue>) -> f32 {
         regs.resize(self.ops.len(), ParamValue::Scalar(0.0));
         for &idx in &self.height_op_indices {
-            regs[idx] = eval_op(&self.ops[idx], sample, regs);
+            regs[idx] = eval_op(&self.ops[idx], sample, regs, None);
         }
         self.out_height.eval(regs).as_scalar()
     }

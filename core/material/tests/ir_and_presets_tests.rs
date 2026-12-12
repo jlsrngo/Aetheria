@@ -263,3 +263,81 @@ fn kmot_mat14_graph_math_and_color_nodes_evaluate() {
     .expect("parse");
     assert!(validate_graph(&bad2, "bad").unwrap_err().contains("[CHECK]"));
 }
+
+#[test]
+fn kmot_mat12plus_graph_inputs_voronoi_bump_and_curves() {
+    // Geometry/Fresnel inputs, GradientTexture, Voronoi distance-to-edge,
+    // FloatCurve, and Bump (flat height keeps normal; ramp tilts it).
+    let json = r#"{
+      "version": 1,
+      "params": {},
+      "nodes": {
+        "fr": { "op": "fresnel", "ior": 1.5 },
+        "gt": { "op": "gradient_texture", "kind": "linear", "space": "uv", "coord": [0.4, 0.0, 0.0] },
+        "ve": { "op": "cells", "scale": 3.0, "mode": "distance_to_edge", "space": "uv" },
+        "fc": { "op": "float_curve", "input": "fr", "points": [[0.0, 0.0], [1.0, 1.0]] },
+        "hflat": { "op": "const", "value": 0.5 },
+        "bump_flat": { "op": "bump", "height": "hflat", "strength": 1.0, "distance": 1.0 },
+        "ao": { "op": "const", "value": 1.0 },
+        "zero": { "op": "const", "value": 0.0 }
+      },
+      "outputs": {
+        "base_color": "bump_flat",
+        "roughness": "fc",
+        "metallic": "gt",
+        "height": "ve",
+        "ao": "ao"
+      }
+    }"#;
+    let graph: MaterialGraph = serde_json::from_str(json).expect("parse");
+    let compiled = CompiledGraph::compile(&graph, "kmat12").expect("compile");
+    let mut sample = SurfaceSample::default();
+    sample.normal = [0.0, 0.0, 1.0];
+    sample.tangent = [1.0, 0.0, 0.0];
+    sample.bitangent = [0.0, 1.0, 0.0];
+    sample.incoming = [0.0, 0.0, 1.0];
+    sample.uv = [0.5, 0.5];
+    let out = compiled.evaluate(&sample);
+    // Fresnel at normal incidence = 0.04, identity curve passes it through;
+    // roughness clamps to min 0.04.
+    assert!((out.roughness - 0.04).abs() < 1e-6, "fresnel->curve roughness: {}", out.roughness);
+    // GradientTexture linear at [0.4,0,0] = 0.4 (metallic passthrough).
+    assert!((out.metallic - 0.4).abs() < 1e-6, "gradient metallic: {}", out.metallic);
+    // Bump with flat height must keep the base normal (0,0,1) encoded color.
+    assert!(
+        (out.base_color[2] - 1.0).abs() < 1e-4 && out.base_color[0].abs() < 1e-4,
+        "flat bump must not tilt: {:?}",
+        out.base_color
+    );
+    // Distance-to-edge is a raw Blender distance in [0, ~0.5] at this scale.
+    assert!(out.height >= 0.0 && out.height < 1.0, "voronoi edge height: {}", out.height);
+
+    // Ramp height (gradient texture as height) must tilt the bump normal in -T.
+    let json2 = r#"{
+      "version": 1,
+      "params": {},
+      "nodes": {
+        "h": { "op": "gradient_texture", "kind": "linear", "space": "uv" },
+        "bump": { "op": "bump", "height": "h", "strength": 1.0, "distance": 1.0 },
+        "c": { "op": "const", "value": 0.5 }
+      },
+      "outputs": { "base_color": "bump", "roughness": "c", "metallic": "c", "height": "h", "ao": "c" }
+    }"#;
+    let graph2: MaterialGraph = serde_json::from_str(json2).expect("parse2");
+    let compiled2 = CompiledGraph::compile(&graph2, "kmat12b").expect("compile2");
+    let out2 = compiled2.evaluate(&sample);
+    // EvalResult clamps color channels to [0,1], so the -T tilt shows as a
+    // dropped Z (flat bump kept Z=1 above; ramped height tilts to ~0.707).
+    assert!(
+        out2.base_color[2] < 0.9 && out2.base_color[2] > 0.5,
+        "ramp bump must tilt the normal (Z drops): {:?}",
+        out2.base_color
+    );
+
+    // Attribute unknown name + bad curve points are [CHECK] errors.
+    let bad: MaterialGraph = serde_json::from_str(
+        r#"{"version":1,"params":{},"nodes":{"s":{"op":"attribute","name":"no_such_attr"},"c":{"op":"const","value":0.0}},"outputs":{"base_color":"c","roughness":"c","metallic":"c","height":"s","ao":"c"}}"#,
+    )
+    .expect("parse bad");
+    assert!(validate_graph(&bad, "bad").unwrap_err().contains("[CHECK]"));
+}

@@ -38,10 +38,13 @@ pub use core::image_buf::{
 };
 pub use core::invariants::{evaluate_material_invariants, MaterialQualityReport};
 pub use core::ir::{
-    validate_graph, AttrKind, CellMode, ColorMode, CoordSpace, GradientStop, MapRangeInterp,
-    MaterialGraph, MaterialRef, MathOp, NodeInput, NodeOp, NoiseKind, OutputSlots, ParamValue,
-    RampInterp, RepeatMode, SdfFrame, SdfShape, SurfaceShaderMode, ToonOverride,
-    VectorMathOp, VectorRotateMode, MATERIAL_IR_VERSION,
+    attr_kind_from_name, validate_graph, AttrKind, CameraOutput, CellMode, ColorMode, CoordSpace,
+    GeometryOutput, GradientStop, GradientTextureKind, HairInfoOutput, ImageExtension,
+    ImageInterp, ImageProjection, ImageTextureData, LayerWeightOutput, LightPathOutput,
+    MapRangeInterp, MaterialGraph, MaterialRef, MathOp, NodeInput, NodeOp, NoiseKind,
+    NormalMapSpace, ObjectInfoOutput, OutputSlots, ParamValue, RampInterp, RepeatMode, SdfFrame,
+    SdfShape, SurfaceShaderMode, TangentAxis, TexCoordOutput, ToonOverride, VectorMathOp,
+    VectorRotateMode, MATERIAL_IR_VERSION,
 };
 pub use core::shader_math::{
     eval_blackbody, eval_bright_contrast, eval_gamma, eval_hsv_adjust, eval_map_range, eval_math,

@@ -580,6 +580,375 @@ pub fn eval_wavelength(lambda_nm: f32) -> [f32; 3] {
     ]
 }
 
+// --- K-MAT12 runtime inputs (Fresnel / Layer Weight / curves / textures) ---
+
+/// Blender `fresnel_dielectric_cos(cosi, eta)` (Cycles/GPU share this).
+pub fn fresnel_dielectric(cosi: f32, eta: f32) -> f32 {
+    let c = cosi.abs();
+    let g = eta * eta - 1.0 + c * c;
+    if g > 0.0 {
+        let sqrt_g = g.sqrt();
+        let a = (sqrt_g - c) / (sqrt_g + c);
+        let b = (c * (sqrt_g + c) - 1.0) / (c * (sqrt_g - c) + 1.0);
+        0.5 * a * a * (1.0 + b * b)
+    } else {
+        1.0
+    }
+}
+
+/// Blender Fresnel node: `eta = max(ior, 1e-5)`, flipped on backfaces.
+pub fn eval_fresnel_node(cosi: f32, ior: f32, backfacing: bool) -> f32 {
+    let mut eta = ior.max(1e-5);
+    if backfacing {
+        eta = 1.0 / eta;
+    }
+    fresnel_dielectric(cosi, eta)
+}
+
+/// Blender Layer Weight `Facing` output (Cycles `svm_node_layer_weight`).
+pub fn eval_layer_weight_facing(cosi: f32, blend: f32) -> f32 {
+    let mut f = cosi.abs();
+    if blend != 0.5 {
+        let b = blend.clamp(0.0, 1.0 - 1e-5);
+        let b = if b < 0.5 { 2.0 * b } else { 0.5 / (1.0 - b) };
+        f = f.powf(b);
+    }
+    1.0 - f
+}
+
+/// Blender Layer Weight `Fresnel` output: eta = max(1-blend, 1e-5),
+/// front-facing uses 1/eta.
+pub fn eval_layer_weight_fresnel(cosi: f32, blend: f32, backfacing: bool) -> f32 {
+    let eta0 = (1.0 - blend).max(1e-5);
+    let eta = if backfacing { eta0 } else { 1.0 / eta0 };
+    fresnel_dielectric(cosi, eta)
+}
+
+/// Blender Gradient Texture Fac (`SHD_BLEND_*` CPU multi-function formulas).
+pub fn eval_gradient_texture(kind: crate::core::graph::ir::GradientTextureKind, v: [f32; 3]) -> f32 {
+    use crate::core::graph::ir::GradientTextureKind as K;
+    match kind {
+        K::Linear => v[0].clamp(0.0, 1.0),
+        K::Quadratic => {
+            let r = v[0].max(0.0);
+            (r * r).clamp(0.0, 1.0)
+        }
+        K::Easing => {
+            let r = v[0].clamp(0.0, 1.0);
+            let t = r * r;
+            3.0 * t - 2.0 * t * r
+        }
+        K::Diagonal => ((v[0] + v[1]) * 0.5).clamp(0.0, 1.0),
+        K::Radial => v[1].atan2(v[0]) / (2.0 * std::f32::consts::PI) + 0.5,
+        K::QuadraticSphere => {
+            let r = (0.999999f32 - len3(v)).max(0.0);
+            r * r
+        }
+        K::Spherical => (0.999999f32 - len3(v)).max(0.0),
+    }
+}
+
+/// Blender Magic Texture (`node_shader_tex_magic.cc` turbulence nest).
+pub fn eval_magic_texture(coord: [f32; 3], scale: f32, distortion: f32, depth: u32) -> [f32; 3] {
+    let co = [coord[0] * scale, coord[1] * scale, coord[2] * scale];
+    let mut x = ((co[0] + co[1] + co[2]) * 5.0).sin();
+    let mut y = ((-co[0] + co[1] - co[2]) * 5.0).cos();
+    let mut z = -((-co[0] - co[1] + co[2]) * 5.0).cos();
+    if depth > 0 {
+        x *= distortion;
+        y *= distortion;
+        z *= distortion;
+        y = -(x - y + z).cos();
+        y *= distortion;
+        if depth > 1 {
+            x = (x - y - z).cos();
+            x *= distortion;
+            if depth > 2 {
+                z = (-x - y - z).sin();
+                z *= distortion;
+                if depth > 3 {
+                    x = -(-x + y - z).cos();
+                    x *= distortion;
+                    if depth > 4 {
+                        y = (-x + y + z).sin();
+                        y *= distortion;
+                        if depth > 5 {
+                            y = -(-x + y + z).cos();
+                            y *= distortion;
+                            if depth > 6 {
+                                y = (-x - y + z).cos();
+                                y *= distortion;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Blender outputs Color = (x, y, z) remapped through abs; Fac is the
+    // average. Our scalar-channel node returns the Fac average.
+    let _ = (x, y, z);
+    let f = ((x.abs() + y.abs() + z.abs()) / 3.0).clamp(0.0, 1.0);
+    [f, f, f]
+}
+
+/// Blender White Noise: deterministic hash of the integer cell + seed.
+pub fn eval_white_noise(coord: [f32; 3], seed: u32) -> f32 {
+    crate::core::synthesis::noise3d::hash3_f32(
+        coord[0].floor() as i32,
+        coord[1].floor() as i32,
+        coord[2].floor() as i32,
+        seed,
+    )
+}
+
+/// Catmull-Rom 1D curve evaluation through `[x, y]` control points
+/// (Blender Float/RGB/Vector Curves node interpolation, endpoint-clamped).
+pub fn eval_curve_1d(points: &[[f32; 2]], x: f32) -> f32 {
+    if points.is_empty() {
+        return x;
+    }
+    if points.len() == 1 {
+        return points[0][1];
+    }
+    if x <= points[0][0] {
+        return points[0][1];
+    }
+    let last = points[points.len() - 1];
+    if x >= last[0] {
+        return last[1];
+    }
+    let mut i = 0usize;
+    while i + 1 < points.len() && x > points[i + 1][0] {
+        i += 1;
+    }
+    let p0 = points[i.saturating_sub(1)];
+    let p1 = points[i];
+    let p2 = points[i + 1];
+    let p3 = points[(i + 2).min(points.len() - 1)];
+    // Non-uniform Catmull-Rom via per-segment t hermite with finite-difference tangents.
+    let t = ((x - p1[0]) / (p2[0] - p1[0]).max(1e-12)).clamp(0.0, 1.0);
+    let m1 = (p2[1] - p0[1]) / (p2[0] - p0[0]).max(1e-12);
+    let m2 = (p3[1] - p1[1]) / (p3[0] - p1[0]).max(1e-12);
+    let dx = p2[0] - p1[0];
+    let (t2, t3) = (t * t, t * t * t);
+    (2.0 * t3 - 3.0 * t2 + 1.0) * p1[1]
+        + (t3 - 2.0 * t2 + t) * dx * m1
+        + (-2.0 * t3 + 3.0 * t2) * p2[1]
+        + (t3 - t2) * dx * m2
+}
+
+/// Radial tangent (Blender Tangent node, Radial X/Y/Z): azimuthal direction
+/// `normalize(cross(axis, position))`, falling back to `fallback` when the
+/// position lies on the axis.
+pub fn eval_radial_tangent(axis: crate::core::graph::ir::TangentAxis, position: [f32; 3], fallback: [f32; 3]) -> [f32; 3] {
+    use crate::core::graph::ir::TangentAxis as A;
+    let axis_v = match axis {
+        A::X => [1.0, 0.0, 0.0],
+        A::Y => [0.0, 1.0, 0.0],
+        A::Z => [0.0, 0.0, 1.0],
+    };
+    let t = cross3(axis_v, position);
+    let l = len3(t);
+    if l <= 1e-9 {
+        fallback
+    } else {
+        t.map(|v| v / l)
+    }
+}
+
+fn srgb_decode(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Local copies of Blender `map_to_tube`/`map_to_sphere` (`math_geom.cc`)
+/// for Image Texture Tube/Sphere projections.
+fn map_to_tube_uv(x: f32, y: f32, z: f32) -> [f32; 2] {
+    let u = if x * x + y * y < 1e-12 {
+        0.5
+    } else {
+        let a = x.atan2(-y) / (2.0 * std::f32::consts::PI);
+        a - a.floor()
+    };
+    [u, (z + 1.0) * 0.5]
+}
+
+fn map_to_sphere_uv(x: f32, y: f32, z: f32) -> [f32; 2] {
+    let len_xy = (x * x + y * y).sqrt();
+    let epsilon = 0.25 / 65536.0;
+    let u = if len_xy <= z.abs() * epsilon {
+        0.5
+    } else {
+        let a = x.atan2(-y) / (2.0 * std::f32::consts::PI);
+        a - a.floor()
+    };
+    [u, len_xy.atan2(-z) / std::f32::consts::PI]
+}
+
+/// Samples an embedded Image Texture at UV coordinate (K-MAT13).
+/// Interpolation: Closest/Linear/Cubic (Catmull-Rom); Smart falls back to
+/// Linear (documented: no mipmap pyramid in the bake evaluator).
+pub fn sample_image_texture(
+    data: &crate::core::graph::ir::ImageTextureData,
+    uv: [f32; 2],
+) -> Option<[f32; 3]> {
+    use crate::core::graph::ir::{ImageInterp, ImageProjection};
+    let w = data.width as i64;
+    let h = data.height as i64;
+    if w <= 0 || h <= 0 || data.pixels.len() < (w * h) as usize {
+        return None;
+    }
+    // Extension modes map texel indices (Repeat wraps, Extend/Clip clamp,
+    // Mirror reflects); Clip also rejects out-of-range base coordinates.
+    use crate::core::graph::ir::ImageExtension as E;
+    if data.extension == E::Clip
+        && (!(0.0..=1.0).contains(&uv[0]) || !(0.0..=1.0).contains(&uv[1]))
+    {
+        return Some([0.0, 0.0, 0.0]);
+    }
+    let map_idx = |i: i64, n: i64| -> usize {
+        match data.extension {
+            E::Repeat => i.rem_euclid(n) as usize,
+            E::Extend | E::Clip => i.clamp(0, n - 1) as usize,
+            E::Mirror => {
+                let p = i.rem_euclid(2 * n);
+                (if p < n { p } else { 2 * n - 1 - p }) as usize
+            }
+        }
+    };
+    let texel = |x: i64, y: i64| -> [f32; 3] {
+        let xx = map_idx(x, w);
+        let yy = map_idx(y, h);
+        let c = data.pixels[yy * data.width as usize + xx];
+        if data.srgb {
+            c.map(srgb_decode)
+        } else {
+            c
+        }
+    };
+    let _ = ImageProjection::Flat;
+    let fx = uv[0] * w as f32 - 0.5;
+    let fy = uv[1] * h as f32 - 0.5;
+    let sample_at = |ix: i64, iy: i64| texel(ix, iy);
+    match data.interpolation {
+        ImageInterp::Closest => {
+            let ix = fx.round() as i64;
+            let iy = fy.round() as i64;
+            Some(sample_at(ix, iy))
+        }
+        ImageInterp::Cubic | ImageInterp::Linear | ImageInterp::Smart => {
+            let x0 = fx.floor() as i64;
+            let y0 = fy.floor() as i64;
+            let tx = fx - x0 as f32;
+            let ty = fy - y0 as f32;
+            if data.interpolation == ImageInterp::Cubic {
+                let catmull = |a: f32, b: f32, c: f32, d: f32, t: f32| -> f32 {
+                    0.5 * ((2.0 * b) + (-a + c) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t
+                        + (-a + 3.0 * b - 3.0 * c + d) * t * t * t)
+                };
+                let mut out = [0.0f32; 3];
+                for ch in 0..3 {
+                    let row = |yy: i64| {
+                        let s0 = sample_at(x0 - 1, yy)[ch];
+                        let s1 = sample_at(x0, yy)[ch];
+                        let s2 = sample_at(x0 + 1, yy)[ch];
+                        let s3 = sample_at(x0 + 2, yy)[ch];
+                        catmull(s0, s1, s2, s3, tx)
+                    };
+                    out[ch] = catmull(row(y0 - 1), row(y0), row(y0 + 1), row(y0 + 2), ty);
+                }
+                Some(out.map(|v| v.clamp(0.0, 1.0)))
+            } else {
+                let a = sample_at(x0, y0);
+                let b = sample_at(x0 + 1, y0);
+                let c = sample_at(x0, y0 + 1);
+                let d = sample_at(x0 + 1, y0 + 1);
+                Some([
+                    (a[0] * (1.0 - tx) + b[0] * tx) * (1.0 - ty) + (c[0] * (1.0 - tx) + d[0] * tx) * ty,
+                    (a[1] * (1.0 - tx) + b[1] * tx) * (1.0 - ty) + (c[1] * (1.0 - tx) + d[1] * tx) * ty,
+                    (a[2] * (1.0 - tx) + b[2] * tx) * (1.0 - ty) + (c[2] * (1.0 - tx) + d[2] * tx) * ty,
+                ])
+            }
+        }
+    }
+}
+
+/// Maps a 3D coordinate to image UV for Sphere/Tube projections
+/// (Blender `map_to_sphere` / `map_to_tube` formulas on the raw coordinate).
+pub fn image_projection_uv(
+    proj: crate::core::graph::ir::ImageProjection,
+    coord: [f32; 3],
+) -> [f32; 2] {
+    use crate::core::graph::ir::ImageProjection as P;
+    match proj {
+        P::Flat | P::Box => [coord[0], coord[1]],
+        P::Tube => map_to_tube_uv(coord[0], coord[1], coord[2]),
+        P::Sphere => map_to_sphere_uv(coord[0], coord[1], coord[2]),
+    }
+}
+
+/// Blender Bump node normal perturbation in the bake evaluator:
+/// `N' = normalize(N - (T*gx + B*gy) * strength * distance)` where gx/gy are
+/// finite-difference height gradients per world unit along T/B (taps offset
+/// position AND uv — documented bake-context approximation).
+pub fn bump_perturb(
+    normal: [f32; 3],
+    tangent: [f32; 3],
+    bitangent: [f32; 3],
+    grad_t: f32,
+    grad_b: f32,
+    strength: f32,
+    distance: f32,
+) -> [f32; 3] {
+    let f = strength * distance;
+    let mut n = [
+        normal[0] - (tangent[0] * grad_t + bitangent[0] * grad_b) * f,
+        normal[1] - (tangent[1] * grad_t + bitangent[1] * grad_b) * f,
+        normal[2] - (tangent[2] * grad_t + bitangent[2] * grad_b) * f,
+    ];
+    let l = len3(n);
+    if l > 1e-12 {
+        n = n.map(|v| v / l);
+    }
+    n
+}
+
+/// Blender Normal Map node decode + transform (strength scales XY).
+pub fn normal_map_transform(
+    encoded: [f32; 3],
+    strength: f32,
+    tangent: [f32; 3],
+    bitangent: [f32; 3],
+    normal: [f32; 3],
+    space: crate::core::graph::ir::NormalMapSpace,
+) -> [f32; 3] {
+    use crate::core::graph::ir::NormalMapSpace as S;
+    let t = [
+        (2.0 * encoded[0] - 1.0) * strength,
+        (2.0 * encoded[1] - 1.0) * strength,
+        2.0 * encoded[2] - 1.0,
+    ];
+    let out = match space {
+        S::Tangent => [
+            tangent[0] * t[0] + bitangent[0] * t[1] + normal[0] * t[2],
+            tangent[1] * t[0] + bitangent[1] * t[1] + normal[1] * t[2],
+            tangent[2] * t[0] + bitangent[2] * t[1] + normal[2] * t[2],
+        ],
+        S::Object | S::World => t,
+    };
+    let l = len3(out);
+    if l > 1e-12 {
+        out.map(|v| v / l)
+    } else {
+        normal
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -666,5 +1035,76 @@ mod tests {
         // Mix rotation 0 -> 90deg about Z at t=0.5 bisects.
         let mid = eval_mix_rotation([0.0, 0.0, 0.0], [0.0, 0.0, std::f32::consts::FRAC_PI_2], 0.5);
         assert!((mid[2] - std::f32::consts::FRAC_PI_4).abs() < 1e-4, "slerp midpoint: {mid:?}");
+    }
+
+    #[test]
+    fn kmot_mat12plus_fresnel_layerweight_gradient_curve_oracles() {
+        use crate::core::graph::ir::{GradientTextureKind as GK, ImageExtension, ImageInterp, ImageTextureData};
+        // Fresnel dielectric: normal incidence n=1.5 -> ((1.5-1)/(1.5+1))^2 = 0.04.
+        let f0 = eval_fresnel_node(1.0, 1.5, false);
+        assert!((f0 - 0.04).abs() < 1e-6, "F0 at normal incidence must be 0.04, got {f0}");
+        // Grazing -> tends to 1.
+        let grazing = eval_fresnel_node(0.0, 1.5, false);
+        assert!(grazing > 0.99, "grazing fresnel must approach 1, got {grazing}");
+        // LayerWeight facing: blend 0.5 is linear 1-|cos|.
+        assert_eq!(eval_layer_weight_facing(0.25, 0.5), 0.75);
+        assert_eq!(eval_layer_weight_facing(1.0, 0.5), 0.0);
+        // LayerWeight fresnel at blend 0.5: eta_max(1-0.5)=0.5 -> front 1/0.5=2.
+        let lwf = eval_layer_weight_fresnel(1.0, 0.5, false);
+        let expect: f32 = ((2.0f32 - 1.0) / (2.0 + 1.0)).powi(2);
+        assert!((lwf - expect).abs() < 1e-6, "layerweight fresnel eta=2 F0={expect}, got {lwf}");
+
+        // Gradient texture kinds (Blender CPU multi-function formulas).
+        assert_eq!(eval_gradient_texture(GK::Linear, [0.25, 9.0, 0.0]), 0.25);
+        assert_eq!(eval_gradient_texture(GK::Quadratic, [0.5, 0.0, 0.0]), 0.25);
+        let ease = eval_gradient_texture(GK::Easing, [0.5, 0.0, 0.0]);
+        assert_eq!(ease, 0.5, "easing at 0.5 must be 0.5 (smoothstep midpoint)");
+        assert_eq!(eval_gradient_texture(GK::Diagonal, [0.2, 0.4, 0.0]), 0.3);
+        let radial = eval_gradient_texture(GK::Radial, [1.0, 0.0, 0.0]);
+        assert_eq!(radial, 0.5);
+        let spherical = eval_gradient_texture(GK::Spherical, [0.0, 0.0, 0.0]);
+        assert!((spherical - 0.999999).abs() < 1e-6, "spherical at origin: {spherical}");
+
+        // Curve: identity line stays identity; endpoints clamp.
+        let line = [[0.0, 0.0], [0.5, 0.5], [1.0, 1.0]];
+        assert!((eval_curve_1d(&line, 0.25) - 0.25).abs() < 1e-6);
+        assert_eq!(eval_curve_1d(&line, -1.0), 0.0);
+        assert_eq!(eval_curve_1d(&line, 2.0), 1.0);
+        // S-curve points: midpoint stays 0.5 for symmetric control points.
+        let s = [[0.0, 0.0], [0.25, 0.1], [0.75, 0.9], [1.0, 1.0]];
+        assert!((eval_curve_1d(&s, 0.5) - 0.5).abs() < 1e-6, "symmetric curve midpoint");
+
+        // Image texture: bilinear center of a 2x2 checker (linear, no sRGB).
+        let img = ImageTextureData {
+            width: 2,
+            height: 2,
+            pixels: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            projection: Default::default(),
+            extension: ImageExtension::Repeat,
+            interpolation: ImageInterp::Linear,
+            srgb: false,
+            blend: 0.0,
+        };
+        let center = sample_image_texture(&img, [0.5, 0.5]).unwrap();
+        assert!(center.iter().all(|c| (*c - 0.25).abs() < 1e-6), "bilinear center must average all texels: {center:?}");
+        let corner = sample_image_texture(&img, [0.25, 0.25]).unwrap();
+        assert_eq!(corner, [0.0, 0.0, 0.0]);
+        // Repeat wraps.
+        let wrapped = sample_image_texture(&img, [1.25, 0.25]).unwrap();
+        assert_eq!(wrapped, corner);
+        // Closest picks nearest texel.
+        let mut img2 = img.clone();
+        img2.interpolation = ImageInterp::Closest;
+        assert_eq!(sample_image_texture(&img2, [0.9, 0.1]).unwrap(), [1.0, 0.0, 0.0]);
+        // Clip returns black outside.
+        let mut img3 = img.clone();
+        img3.extension = ImageExtension::Clip;
+        assert_eq!(sample_image_texture(&img3, [1.5, 0.5]).unwrap(), [0.0, 0.0, 0.0]);
+        // sRGB decode: 0.5 sRGB -> ~0.2140 linear.
+        let mut img4 = img.clone();
+        img4.srgb = true;
+        img4.pixels = vec![[0.5; 3]; 4];
+        let dec = sample_image_texture(&img4, [0.5, 0.5]).unwrap();
+        assert!((dec[0] - 0.21404114).abs() < 1e-5, "sRGB 0.5 decode: {dec:?}");
     }
 }

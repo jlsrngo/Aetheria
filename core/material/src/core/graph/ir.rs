@@ -116,6 +116,192 @@ pub enum CellMode {
     F1,
     F2MinusF1,
     CellId,
+    /// K-MAT13 Blender Voronoi Smooth F1 (polynomial smooth-min, Cycles formula).
+    SmoothF1,
+    /// K-MAT13 Blender Voronoi Distance to Edge (exact Cycles algorithm).
+    DistanceToEdge,
+    /// K-MAT13 Blender Voronoi N-Sphere Radius.
+    NSphereRadius,
+}
+
+/// Blender Gradient Texture types (`SHD_BLEND_*`, K-MAT13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GradientTextureKind {
+    #[default]
+    Linear,
+    Quadratic,
+    Easing,
+    Diagonal,
+    Radial,
+    QuadraticSphere,
+    Spherical,
+}
+
+/// Layer Weight output selector (K-MAT12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerWeightOutput {
+    #[default]
+    Facing,
+    Fresnel,
+}
+
+/// Geometry node output selector (K-MAT12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GeometryOutput {
+    Position,
+    #[default]
+    Normal,
+    TrueNormal,
+    Incoming,
+    Parametric,
+    Backfacing,
+    Pointiness,
+}
+
+/// Light Path node output selector (K-MAT12; bake context = camera ray).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LightPathOutput {
+    #[default]
+    IsCameraRay,
+    IsShadowRay,
+    IsDiffuseRay,
+    IsGlossyRay,
+    IsSingularRay,
+    IsReflectionRay,
+    IsTransmissionRay,
+    RayLength,
+    RayDepth,
+}
+
+/// Object Info node output selector (K-MAT12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObjectInfoOutput {
+    #[default]
+    Location,
+    Color,
+    Alpha,
+    Index,
+    Random,
+}
+
+/// Camera Data node output selector (K-MAT12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CameraOutput {
+    #[default]
+    ViewVector,
+    ViewZDepth,
+    ViewDistance,
+}
+
+/// Texture Coordinate node output selector (K-MAT12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TexCoordOutput {
+    #[default]
+    Generated,
+    Normal,
+    Uv,
+    Object,
+    Camera,
+    Window,
+    Reflection,
+}
+
+/// Tangent node axis (K-MAT12 radial modes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TangentAxis {
+    X,
+    Y,
+    #[default]
+    Z,
+}
+
+/// Normal Map node space (K-MAT14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NormalMapSpace {
+    #[default]
+    Tangent,
+    Object,
+    World,
+}
+
+/// Hair Info node output selector (K-MAT12; bake context = no strands).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HairInfoOutput {
+    #[default]
+    IsStrand,
+    Intercept,
+    Length,
+    Thickness,
+    TangentNormal,
+    Random,
+}
+
+/// Image Texture projection modes (K-MAT13; Blender `image_projection`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageProjection {
+    #[default]
+    Flat,
+    Box,
+    Sphere,
+    Tube,
+}
+
+/// Image Texture extension modes (K-MAT13; Blender `image_extension`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageExtension {
+    #[default]
+    Repeat,
+    Extend,
+    Clip,
+    Mirror,
+}
+
+/// Image Texture interpolation modes (K-MAT13; Smart falls back to Linear
+/// without a mipmap pyramid — documented deviation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageInterp {
+    #[default]
+    Linear,
+    Closest,
+    Cubic,
+    Smart,
+}
+
+/// Embedded raster for the Image Texture node (linear RGB texels).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ImageTextureData {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<[f32; 3]>,
+    #[serde(default)]
+    pub projection: ImageProjection,
+    #[serde(default)]
+    pub extension: ImageExtension,
+    #[serde(default)]
+    pub interpolation: ImageInterp,
+    /// Decode texels from sRGB (Blender default color space for color maps).
+    #[serde(default = "default_true_img")]
+    pub srgb: bool,
+    /// Box projection blend factor (0 = hard triplanar seams).
+    #[serde(default)]
+    pub blend: f32,
+}
+
+fn default_true_img() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -200,6 +386,10 @@ fn default_anchor_up() -> [f32; 3] {
 
 fn default_anchored_scale() -> [f32; 2] {
     [0.18, 0.18]
+}
+
+fn default_noise4_perlin() -> bool {
+    true
 }
 
 fn default_true_map_range() -> bool {
@@ -488,6 +678,10 @@ pub enum NodeOp {
         seed: u32,
         #[serde(default)]
         mode: CellMode,
+        /// K-MAT13 Smooth F1 smoothness (Blender default 1.0; kernel uses
+        /// `clamp(smoothness/2, 0, 0.5)` exactly as upstream CPU path).
+        #[serde(default = "default_out_max")]
+        smoothness: f32,
         #[serde(default)]
         space: CoordSpace,
     },
@@ -725,6 +919,162 @@ pub enum NodeOp {
         b: NodeInput,
         t: NodeInput,
     },
+
+    // --- K-MAT12 runtime input/context nodes ---
+    Fresnel {
+        #[serde(default)]
+        normal: Option<NodeInput>,
+        ior: NodeInput,
+    },
+    LayerWeight {
+        blend: NodeInput,
+        #[serde(default)]
+        normal: Option<NodeInput>,
+        #[serde(default)]
+        output: LayerWeightOutput,
+    },
+    GeometryInfo {
+        #[serde(default)]
+        output: GeometryOutput,
+    },
+    LightPathInfo {
+        #[serde(default)]
+        output: LightPathOutput,
+    },
+    ObjectInfo {
+        #[serde(default)]
+        output: ObjectInfoOutput,
+    },
+    CameraData {
+        #[serde(default)]
+        output: CameraOutput,
+    },
+    TextureCoordinate {
+        #[serde(default)]
+        output: TexCoordOutput,
+    },
+    TangentRadial {
+        #[serde(default)]
+        axis: TangentAxis,
+        #[serde(default)]
+        uv_map_tangent: bool,
+    },
+    /// Blender Attribute node by name (mapped onto the closed AttrKind set;
+    /// unknown names are [CHECK] errors at validation).
+    Attribute {
+        name: String,
+    },
+    /// Blender Ambient Occlusion node (bake-time: surface AO attribute).
+    AmbientOcclusion,
+    /// Blender Wireframe node (bake-time approximation: 0 without
+    /// barycentric coordinates in the sample — documented deviation).
+    Wireframe {
+        #[serde(default = "default_out_max")]
+        size_in_pixels: f32,
+    },
+    HairInfo {
+        #[serde(default)]
+        output: HairInfoOutput,
+    },
+
+    // --- K-MAT13 texture nodes ---
+    GradientTexture {
+        #[serde(default)]
+        coord: Option<NodeInput>,
+        #[serde(default)]
+        kind: GradientTextureKind,
+        #[serde(default)]
+        space: CoordSpace,
+    },
+    WhiteNoise {
+        #[serde(default)]
+        coord: Option<NodeInput>,
+        #[serde(default = "default_seed")]
+        seed: u32,
+        #[serde(default)]
+        space: CoordSpace,
+    },
+    /// Blender Magic texture (sin/cos turbulence nest, depth 0..7).
+    MagicTexture {
+        #[serde(default)]
+        coord: Option<NodeInput>,
+        #[serde(default = "default_out_max")]
+        scale: f32,
+        #[serde(default = "default_out_max")]
+        distortion: f32,
+        #[serde(default)]
+        depth: u32,
+        #[serde(default)]
+        space: CoordSpace,
+    },
+    /// 4D noise (Blender Noise node with W). Kinds: Value / Perlin.
+    Noise4d {
+        #[serde(default = "default_noise4_perlin")]
+        perlin: bool,
+        scale: f32,
+        #[serde(default = "default_octaves")]
+        octaves: u32,
+        #[serde(default = "default_seed")]
+        seed: u32,
+        w: NodeInput,
+        #[serde(default)]
+        coord: Option<NodeInput>,
+        #[serde(default)]
+        space: CoordSpace,
+    },
+    ImageTexture {
+        image: ImageTextureData,
+        #[serde(default)]
+        coord: Option<NodeInput>,
+        #[serde(default)]
+        space: CoordSpace,
+    },
+
+    // --- K-MAT14 curves + perturbation ---
+    FloatCurve {
+        input: NodeInput,
+        points: Vec<[f32; 2]>,
+    },
+    RgbCurves {
+        input: NodeInput,
+        /// Per-channel `[x, y]` control points (R, G, B).
+        curves: [Vec<[f32; 2]>; 3],
+    },
+    VectorCurves {
+        input: NodeInput,
+        curves: [Vec<[f32; 2]>; 3],
+    },
+    /// Blender Bump node (finite-difference height taps in the bake
+    /// evaluator; see `evaluator.rs` tap closure documentation).
+    Bump {
+        height: NodeInput,
+        strength: NodeInput,
+        distance: NodeInput,
+        #[serde(default)]
+        normal: Option<NodeInput>,
+    },
+    NormalMap {
+        color: NodeInput,
+        strength: NodeInput,
+        #[serde(default)]
+        normal: Option<NodeInput>,
+        #[serde(default)]
+        space: NormalMapSpace,
+    },
+    /// Scalar displacement amount `(height - mid_level) * scale`.
+    Displacement {
+        height: NodeInput,
+        mid_level: NodeInput,
+        scale: NodeInput,
+    },
+    /// Vector displacement offset `dir * (height - mid_level) * scale`.
+    VectorDisplacement {
+        height: NodeInput,
+        #[serde(default)]
+        dir: Option<NodeInput>,
+        mid_level: NodeInput,
+        scale: NodeInput,
+    },
     WearMask {
         kind: crate::generators::GeneratorKind,
         #[serde(default = "default_half")]
@@ -867,6 +1217,77 @@ impl NodeOp {
                 out.push(b);
                 out.push(t);
             }
+            NodeOp::Fresnel { normal, ior } => {
+                out.push(ior);
+                if let Some(n) = normal {
+                    out.push(n);
+                }
+            }
+            NodeOp::LayerWeight { blend, normal, .. } => {
+                out.push(blend);
+                if let Some(n) = normal {
+                    out.push(n);
+                }
+            }
+            NodeOp::GeometryInfo { .. }
+            | NodeOp::LightPathInfo { .. }
+            | NodeOp::ObjectInfo { .. }
+            | NodeOp::CameraData { .. }
+            | NodeOp::TextureCoordinate { .. }
+            | NodeOp::TangentRadial { .. }
+            | NodeOp::Attribute { .. }
+            | NodeOp::AmbientOcclusion
+            | NodeOp::Wireframe { .. }
+            | NodeOp::HairInfo { .. } => {}
+            NodeOp::GradientTexture { coord, .. }
+            | NodeOp::WhiteNoise { coord, .. }
+            | NodeOp::MagicTexture { coord, .. } => {
+                if let Some(c) = coord {
+                    out.push(c);
+                }
+            }
+            NodeOp::Noise4d { w, coord, .. } => {
+                out.push(w);
+                if let Some(c) = coord {
+                    out.push(c);
+                }
+            }
+            NodeOp::ImageTexture { coord, .. } => {
+                if let Some(c) = coord {
+                    out.push(c);
+                }
+            }
+            NodeOp::FloatCurve { input, .. }
+            | NodeOp::RgbCurves { input, .. }
+            | NodeOp::VectorCurves { input, .. } => out.push(input),
+            NodeOp::Bump { height, strength, distance, normal } => {
+                out.push(height);
+                out.push(strength);
+                out.push(distance);
+                if let Some(n) = normal {
+                    out.push(n);
+                }
+            }
+            NodeOp::NormalMap { color, strength, normal, .. } => {
+                out.push(color);
+                out.push(strength);
+                if let Some(n) = normal {
+                    out.push(n);
+                }
+            }
+            NodeOp::Displacement { height, mid_level, scale } => {
+                out.push(height);
+                out.push(mid_level);
+                out.push(scale);
+            }
+            NodeOp::VectorDisplacement { height, dir, mid_level, scale } => {
+                out.push(height);
+                if let Some(d) = dir {
+                    out.push(d);
+                }
+                out.push(mid_level);
+                out.push(scale);
+            }
         }
     }
 }
@@ -945,6 +1366,25 @@ pub enum MaterialRef {
         params: BTreeMap<String, ParamValue>,
     },
     Inline(MaterialGraph),
+}
+
+/// Maps a Blender Attribute node name onto the closed bake-time AttrKind set.
+pub fn attr_kind_from_name(name: &str) -> Option<AttrKind> {
+    Some(match name {
+        "position" => AttrKind::Position,
+        "normal" => AttrKind::Normal,
+        "uv" => AttrKind::Uv,
+        "axis_height" => AttrKind::AxisHeight,
+        "boundary_dist" => AttrKind::BoundaryDist,
+        "curvature" => AttrKind::Curvature,
+        "ao" => AttrKind::Ao,
+        "edge_wear" => AttrKind::EdgeWear,
+        "bent_normal" => AttrKind::BentNormal,
+        "thickness" => AttrKind::Thickness,
+        "world_normal" => AttrKind::WorldNormal,
+        "mat_id" => AttrKind::MatId,
+        _ => return None,
+    })
 }
 
 /// Validates schema version, parameter finiteness, references, and acyclicity,
@@ -1200,6 +1640,59 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
                 if !scale.is_finite() {
                     return Err(format!(
                         "[CHECK] {path}.nodes.{nid}: non-finite vector_math scale"
+                    ));
+                }
+            }
+            NodeOp::Attribute { name } => {
+                if attr_kind_from_name(name).is_none() {
+                    return Err(format!(
+                        "[CHECK] {path}.nodes.{nid}: unknown attribute name '{name}'"
+                    ));
+                }
+            }
+            NodeOp::ImageTexture { image, .. } => {
+                let expect = (image.width as usize)
+                    .checked_mul(image.height as usize)
+                    .unwrap_or(usize::MAX);
+                if image.width == 0
+                    || image.height == 0
+                    || image.pixels.len() != expect
+                    || image.pixels.iter().any(|p| p.iter().any(|c| !c.is_finite()))
+                {
+                    return Err(format!(
+                        "[CHECK] {path}.nodes.{nid}: image_texture pixels {} != {}x{}",
+                        image.pixels.len(),
+                        image.width,
+                        image.height
+                    ));
+                }
+            }
+            NodeOp::FloatCurve { points, .. } => {
+                if points.len() < 2
+                    || points.iter().any(|p| !p.iter().all(|c| c.is_finite()))
+                    || points.windows(2).any(|w| w[1][0] <= w[0][0])
+                {
+                    return Err(format!(
+                        "[CHECK] {path}.nodes.{nid}: float_curve needs >=2 finite increasing points"
+                    ));
+                }
+            }
+            NodeOp::RgbCurves { curves, .. } | NodeOp::VectorCurves { curves, .. } => {
+                for ch in curves.iter() {
+                    if ch.len() < 2
+                        || ch.iter().any(|p| !p.iter().all(|c| c.is_finite()))
+                        || ch.windows(2).any(|w| w[1][0] <= w[0][0])
+                    {
+                        return Err(format!(
+                            "[CHECK] {path}.nodes.{nid}: curves need >=2 finite increasing points per channel"
+                        ));
+                    }
+                }
+            }
+            NodeOp::MagicTexture { depth, .. } => {
+                if *depth > 7 {
+                    return Err(format!(
+                        "[CHECK] {path}.nodes.{nid}: magic texture depth {depth} outside 0..=7"
                     ));
                 }
             }

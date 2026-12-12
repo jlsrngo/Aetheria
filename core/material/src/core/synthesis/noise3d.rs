@@ -15,7 +15,7 @@ pub fn hash3_u32(x: i32, y: i32, z: i32, seed: u32) -> u32 {
 }
 
 #[inline]
-fn hash3_f32(x: i32, y: i32, z: i32, seed: u32) -> f32 {
+pub fn hash3_f32(x: i32, y: i32, z: i32, seed: u32) -> f32 {
     (hash3_u32(x, y, z, seed) & 0xFFFF) as f32 / 65535.0
 }
 
@@ -211,6 +211,211 @@ pub fn worley_3d(x: f32, y: f32, z: f32, jitter: f32, seed: u32) -> (f32, f32, f
     let d1 = f1.sqrt();
     let d2 = f2.sqrt();
     (d1, (d2 - d1).max(0.0), best_id)
+}
+
+/// Voronoi feature point for a cell, identical distribution to `worley_3d`.
+fn voronoi_point(cx: i32, cy: i32, cz: i32, jitter: f32, seed: u32) -> [f32; 3] {
+    let jit = jitter.clamp(0.0, 1.0);
+    [
+        cx as f32 + 0.5 + (hash3_f32(cx, cy, cz, seed) - 0.5) * jit,
+        cy as f32 + 0.5 + (hash3_f32(cx, cy, cz, seed.wrapping_add(3571)) - 0.5) * jit,
+        cz as f32 + 0.5 + (hash3_f32(cx, cy, cz, seed.wrapping_add(7919)) - 0.5) * jit,
+    ]
+}
+
+fn smoothstep01(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// K-MAT13 Blender Voronoi Smooth F1 (Cycles `voronoi_smooth_f1` polynomial
+/// smooth-min iteration over the -2..2 neighborhood; `smoothness` is the
+/// already-scaled kernel parameter `clamp(user/2, 0, 0.5)`).
+pub fn voronoi_smooth_f1_3d(x: f32, y: f32, z: f32, jitter: f32, smoothness: f32, seed: u32) -> f32 {
+    let k = smoothness.clamp(0.0, 0.5);
+    let (ix, iy, iz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
+    if k <= 1e-6 {
+        return worley_3d(x, y, z, jitter, seed).0;
+    }
+    let mut smooth_distance = 0.0f32;
+    let mut first = true;
+    for dz in -2..=2 {
+        for dy in -2..=2 {
+            for dx in -2..=2 {
+                let p = voronoi_point(ix + dx, iy + dy, iz + dz, jitter, seed);
+                let d = ((p[0] - x).powi(2) + (p[1] - y).powi(2) + (p[2] - z).powi(2)).sqrt();
+                let h = if first {
+                    first = false;
+                    1.0
+                } else {
+                    smoothstep01(0.5 + 0.5 * (smooth_distance - d) / k)
+                };
+                let correction = k * h * (1.0 - h);
+                smooth_distance = smooth_distance + (d - smooth_distance) * h - correction;
+            }
+        }
+    }
+    smooth_distance.max(0.0)
+}
+
+/// K-MAT13 Blender Voronoi Distance to Edge (exact Cycles algorithm:
+/// closest point, then min over neighbors of the edge-bisector distance).
+pub fn voronoi_distance_to_edge_3d(x: f32, y: f32, z: f32, jitter: f32, seed: u32) -> f32 {
+    let (ix, iy, iz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
+    let mut closest: Option<[f32; 3]> = None;
+    let mut min_sq = f32::INFINITY;
+    for dz in -1..=1 {
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let p = voronoi_point(ix + dx, iy + dy, iz + dz, jitter, seed);
+                let d2 = (p[0] - x).powi(2) + (p[1] - y).powi(2) + (p[2] - z).powi(2);
+                if d2 < min_sq {
+                    min_sq = d2;
+                    closest = Some(p);
+                }
+            }
+        }
+    }
+    let Some(cp) = closest else { return 0.0 };
+    let mut min_edge = f32::INFINITY;
+    for dz in -1..=1 {
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let p = voronoi_point(ix + dx, iy + dy, iz + dz, jitter, seed);
+                let perp = [p[0] - cp[0], p[1] - cp[1], p[2] - cp[2]];
+                let plen2 = perp[0] * perp[0] + perp[1] * perp[1] + perp[2] * perp[2];
+                if plen2 <= 0.0001 {
+                    continue;
+                }
+                let plen = plen2.sqrt();
+                let mid = [
+                    (cp[0] + p[0]) * 0.5 - x,
+                    (cp[1] + p[1]) * 0.5 - y,
+                    (cp[2] + p[2]) * 0.5 - z,
+                ];
+                let d_edge = (mid[0] * perp[0] + mid[1] * perp[1] + mid[2] * perp[2]) / plen;
+                min_edge = min_edge.min(d_edge);
+            }
+        }
+    }
+    if min_edge.is_finite() { min_edge.max(0.0) } else { 0.0 }
+}
+
+/// K-MAT13 Blender Voronoi N-Sphere Radius (half distance from the closest
+/// feature point to its nearest neighbor feature point, Cycles formula).
+pub fn voronoi_n_sphere_radius_3d(x: f32, y: f32, z: f32, jitter: f32, seed: u32) -> f32 {
+    let (ix, iy, iz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
+    let mut closest: Option<([f32; 3], [i32; 3])> = None;
+    let mut min_sq = f32::INFINITY;
+    for dz in -1..=1 {
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let p = voronoi_point(ix + dx, iy + dy, iz + dz, jitter, seed);
+                let d2 = (p[0] - x).powi(2) + (p[1] - y).powi(2) + (p[2] - z).powi(2);
+                if d2 < min_sq {
+                    min_sq = d2;
+                    closest = Some((p, [dx, dy, dz]));
+                }
+            }
+        }
+    }
+    let Some((cp, coff)) = closest else { return 0.0 };
+    let mut best = f32::INFINITY;
+    for dz in -1..=1 {
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                if dx == 0 && dy == 0 && dz == 0 {
+                    continue;
+                }
+                let cell = [ix + coff[0] + dx, iy + coff[1] + dy, iz + coff[2] + dz];
+                let p = voronoi_point(cell[0], cell[1], cell[2], jitter, seed);
+                let d = ((p[0] - cp[0]).powi(2) + (p[1] - cp[1]).powi(2) + (p[2] - cp[2]).powi(2)).sqrt();
+                best = best.min(d);
+            }
+        }
+    }
+    if best.is_finite() { best * 0.5 } else { 0.0 }
+}
+
+#[inline]
+fn hash4_f32(x: i32, y: i32, z: i32, w: i32, seed: u32) -> f32 {
+    let (a, b) = (hash3_u32(x, y, z, seed), hash3_u32(w, x ^ y, z, seed.wrapping_add(2654435761)));
+    ((a ^ b) & 0xFFFF) as f32 / 65535.0
+}
+
+/// K-MAT13 4D value noise in `[0,1]` (quintic fade, 16 corners).
+pub fn value_noise_4d(x: f32, y: f32, z: f32, w: f32, seed: u32) -> f32 {
+    let (ix, iy, iz, iw) = (x.floor() as i32, y.floor() as i32, z.floor() as i32, w.floor() as i32);
+    let (ux, uy, uz, uw) = (fade(x - ix as f32), fade(y - iy as f32), fade(z - iz as f32), fade(w - iw as f32));
+    let corner = |dx: i32, dy: i32, dz: i32, dw: i32| hash4_f32(ix + dx, iy + dy, iz + dz, iw + dw, seed);
+    let mut acc = 0.0f32;
+    for dw in 0..=1 {
+        let wz = if dw == 0 { 1.0 - uw } else { uw };
+        for dz in 0..=1 {
+            let wy = if dz == 0 { 1.0 - uz } else { uz };
+            for dy in 0..=1 {
+                let wx = if dy == 0 { 1.0 - uy } else { uy };
+                for dx in 0..=1 {
+                    let ww = if dx == 0 { 1.0 - ux } else { ux };
+                    acc += corner(dx, dy, dz, dw) * ww * wx * wy * wz;
+                }
+            }
+        }
+    }
+    acc
+}
+
+#[inline]
+fn grad4(hash: u32, dx: f32, dy: f32, dz: f32, dw: f32) -> f32 {
+    // Ken Perlin's 4D gradient set (16 gradients).
+    match hash & 15 {
+        0 => dx + dy + dz + dw,
+        1 => dy - dx + dz + dw,
+        2 => dy + dx - dz + dw,
+        3 => dy - dx - dz + dw,
+        4 => dz + dx + dy - dw,
+        5 => dz - dx + dy - dw,
+        6 => dz + dx - dy - dw,
+        7 => dz - dx - dy - dw,
+        8 => dx + dy - dz - dw,
+        9 => dy - dx - dz - dw,
+        10 => dy + dx + dz - dw,
+        11 => dy - dx + dz - dw,
+        12 => dz + dx - dy + dw,
+        13 => dz - dx - dy + dw,
+        14 => dz + dx + dy + dw,
+        _ => dz - dx + dy + dw,
+    }
+}
+
+/// K-MAT13 4D Perlin gradient noise normalized to `[0,1]`.
+pub fn perlin_noise_4d(x: f32, y: f32, z: f32, w: f32, seed: u32) -> f32 {
+    let (ix, iy, iz, iw) = (x.floor() as i32, y.floor() as i32, z.floor() as i32, w.floor() as i32);
+    let (fx, fy, fz, fw) = (x - ix as f32, y - iy as f32, z - iz as f32, w - iw as f32);
+    let (ux, uy, uz, uw) = (fade(fx), fade(fy), fade(fz), fade(fw));
+    let mut acc = 0.0f32;
+    for dw in 0..=1 {
+        for dz in 0..=1 {
+            for dy in 0..=1 {
+                for dx in 0..=1 {
+                    let g = grad4(
+                        hash3_u32(ix + dx, iy + dy, iz + dz, seed.wrapping_add((iw + dw) as u32)),
+                        fx - dx as f32,
+                        fy - dy as f32,
+                        fz - dz as f32,
+                        fw - dw as f32,
+                    );
+                    let weight = (if dx == 0 { 1.0 - ux } else { ux })
+                        * (if dy == 0 { 1.0 - uy } else { uy })
+                        * (if dz == 0 { 1.0 - uz } else { uz })
+                        * (if dw == 0 { 1.0 - uw } else { uw });
+                    acc += g * weight;
+                }
+            }
+        }
+    }
+    // 4D gradient magnitude peaks near sqrt(4)*... normalize to [0,1].
+    (0.5 + acc * 0.5).clamp(0.0, 1.0)
 }
 
 /// 3D distorted sine wave / marble band pattern in `[0, 1]`.
