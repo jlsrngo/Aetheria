@@ -29,6 +29,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use super::file_output::{write_file_outputs, FileOutputFormat, FileSlot};
 use super::nodes::{apply_node, CompNode, FloatImage};
 use super::AovChannel;
 
@@ -206,6 +207,15 @@ pub enum DagNodeKind {
         #[serde(default = "default_mix_factor")]
         factor: f32,
     },
+    /// File Output sink (K-CMP1.2b, see `super::file_output`): PNG slots
+    /// write one file each at `FileSlot::path`; EXR slots combine into one
+    /// multi-layer file at `exr_path` (layer name = slot name, RGBA f32).
+    /// No output sockets; evaluation performs the writes.
+    FileOutput {
+        slots: Vec<FileSlot>,
+        #[serde(default)]
+        exr_path: Option<String>,
+    },
 }
 
 fn decls_to_sockets(decls: &[DagSocketDecl]) -> Vec<(String, SocketType)> {
@@ -250,6 +260,10 @@ impl DagNodeKind {
                 ("image_b".to_string(), SocketType::Image),
                 ("factor".to_string(), SocketType::Float),
             ],
+            Self::FileOutput { slots, .. } => slots
+                .iter()
+                .map(|s| (s.name.clone(), SocketType::Image))
+                .collect(),
         }
     }
 
@@ -263,7 +277,7 @@ impl DagNodeKind {
             Self::GroupInput { socket_type, .. } => {
                 vec![("value".to_string(), *socket_type)]
             }
-            Self::GroupOutput { .. } => Vec::new(),
+            Self::GroupOutput { .. } | Self::FileOutput { .. } => Vec::new(),
             Self::GroupInstance { template } => decls_to_sockets(&template.outputs),
             Self::RepeatZone { body, .. } => decls_to_sockets(&body.outputs),
             Self::Blur { .. }
@@ -386,6 +400,25 @@ impl CompositorDag {
                                 node.id, field.name
                             ));
                         }
+                    }
+                }
+                DagNodeKind::FileOutput { slots, exr_path } => {
+                    let mut seen: HashSet<&str> = HashSet::new();
+                    for slot in slots {
+                        if !seen.insert(slot.name.as_str()) {
+                            return Err(format!(
+                                "[CHECK] Compositor DAG node '{}' duplicate File Output slot '{}'",
+                                node.id, slot.name
+                            ));
+                        }
+                    }
+                    if slots.iter().any(|s| s.format == FileOutputFormat::Exr)
+                        && exr_path.as_deref().map_or(true, |p| p.is_empty())
+                    {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' File Output EXR slots require a non-empty exr_path",
+                            node.id
+                        ));
                     }
                 }
                 _ => {}
@@ -810,6 +843,17 @@ impl CompositorDag {
                             data,
                         }),
                     )]
+                }
+                DagNodeKind::FileOutput { slots, exr_path } => {
+                    let mut resolved: BTreeMap<String, FloatImage> = BTreeMap::new();
+                    for slot in slots {
+                        resolved.insert(
+                            slot.name.clone(),
+                            resolve_image(&values, &node.id, &slot.name)?,
+                        );
+                    }
+                    write_file_outputs(&node.id, slots, exr_path.as_deref(), &resolved)?;
+                    Vec::new()
                 }
             };
             for (socket, value) in out {

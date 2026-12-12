@@ -18,7 +18,7 @@ antrean lintas domain, dan aturan kerja global.
 | Shading/UV (Section 5) | [`LAPORAN-STATUS-PARITAS-SHADING.md`](LAPORAN-STATUS-PARITAS-SHADING.md) | `DOKUMENTASI-SHADING-TEXTURING-UV-SETARA-BLENDER.md` | II.4 — K-MAT1–K-MAT20 dikerjakan per kernel (mayoritas kernel mesin selesai; sisa runtime/UI terdokumentasi di laporan domain) |
 | Physics (Section 6) | [`LAPORAN-STATUS-PARITAS-PHYSICS.md`](LAPORAN-STATUS-PARITAS-PHYSICS.md) — K-SIM1–K-SIM23 selesai (parsial terjadwal terdokumentasi per kernel) | `DOKUMENTASI-PHYSICS-SIMULATION-GEONODES-SETARA-BLENDER.md` | II.5 |
 | Rendering (Section 7) | [`LAPORAN-STATUS-PARITAS-RENDERING.md`](LAPORAN-STATUS-PARITAS-RENDERING.md) | `DOKUMENTASI-RENDERING-CYCLES-EEVEE-SETARA-BLENDER.md` | II.6 — K-REN1–9,12–21,23 sebagian besar selesai; sisa besar (wavefront BVH/glossy, VSM, reverse-Z/OIT, view-layer overrides penuh, UI slots/AOV) di laporan domain |
-| Compositing (Section 8) | [`LAPORAN-STATUS-PARITAS-COMPOSITING.md`](LAPORAN-STATUS-PARITAS-COMPOSITING.md) — K-CMP1.1+1.2a selesai (CPU DAG + groups/repeat/bundle/split), K-CMP1.2b–1.4 + K-CMP2–K-CMP20 antre | `DOKUMENTASI-COMPOSITING-VIDEO-EDITING-SETARA-BLENDER.md` | II.7 |
+| Compositing (Section 8) | [`LAPORAN-STATUS-PARITAS-COMPOSITING.md`](LAPORAN-STATUS-PARITAS-COMPOSITING.md) — K-CMP1.1+1.2a+1.2b selesai (CPU DAG + groups/repeat/bundle/split + File Output PNG/EXR), K-CMP1.3–1.4 + K-CMP2–K-CMP20 antre | `DOKUMENTASI-COMPOSITING-VIDEO-EDITING-SETARA-BLENDER.md` | II.7 |
 | Workflow | *(belum dibuat)* | `DOKUMENTASI-WORKFLOW-SCENE-ASSEMBLY-PIPELINE-SETARA-BLENDER.md` | II.7 lanjutan |
 
 Konvensi penamaan laporan domain: `LAPORAN-STATUS-PARITAS-<DOMAIN>.md`
