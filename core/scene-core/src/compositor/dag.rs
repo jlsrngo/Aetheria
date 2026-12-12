@@ -34,11 +34,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use render_gpu::pipeline::compositor_pass::{evaluate_image_op_gpu, GpuImageOp};
 
 use super::algos::{
-    bilateral_blur, bokeh_blur, convolve_general, convolve_separable, defocus_blur,
-    despeckle_median, dilate_erode_disc, directional_blur, feather_alpha, filter_image,
-    gaussian_kernel_1d, glare, inpaint_fill, kuwahara_anisotropic, kuwahara_classic, pixelate,
-    posterize, smaa_edge_smooth, vector_blur, BlurType, DilateErodeMode, DirectionalMode,
-    FilterKind, GlareType, KuwaharaMode,
+    asc_cdl, bilateral_blur, blender_lift_gamma_gain, bokeh_blur, color_correction,
+    convolve_general, convolve_separable, defocus_blur, despeckle_median, dilate_erode_disc,
+    directional_blur, exposure_grade, feather_alpha, filter_image, gaussian_kernel_1d, glare,
+    inpaint_fill, kuwahara_anisotropic, kuwahara_classic, levels_stats, normalize_image, pixelate,
+    posterize, smaa_edge_smooth, tone_map_photoreceptor, tone_map_simple, vector_blur,
+    whitepoint_balance, BlurType, ColorBalanceMode, ColorCorrectionBand, DilateErodeMode,
+    DirectionalMode, FilterKind, GlareType, KuwaharaMode, LevelsChannel, ToneMapType,
 };
 use super::file_output::{write_file_outputs, FileOutputFormat, FileSlot};
 use super::nodes::{apply_node, CompNode, FloatImage};
@@ -139,6 +141,34 @@ fn default_kuwahara_radius() -> u32 {
     2
 }
 
+fn default_cdl_one3() -> [f32; 3] {
+    [1.0, 1.0, 1.0]
+}
+
+fn default_temp_6500() -> f32 {
+    6500.0
+}
+
+fn default_tint_10() -> f32 {
+    10.0
+}
+
+fn default_start_midtones() -> f32 {
+    0.2
+}
+
+fn default_end_midtones() -> f32 {
+    0.7
+}
+
+fn default_true_cc() -> bool {
+    true
+}
+
+fn default_tone_key() -> f32 {
+    0.18
+}
+
 fn default_glare_threshold() -> f32 {
     1.0
 }
@@ -219,11 +249,32 @@ pub enum DagNodeKind {
         #[serde(default)]
         distance: f32,
     },
-    /// Lift/gamma/gain (`image` in/out), delegated to `CompNode::ColorBalance`.
+    /// Color Balance (`image` in/out, `factor` Float socket, K-CMP4.1):
+    /// `LegacyLgg` (default) delegates to `CompNode::ColorBalance`;
+    /// `LiftGammaGain`/`AscCdl`/`Whitepoint` are Blender pin-exact
+    /// formulas in `algos` (CPU only; GPU supports Legacy only).
     ColorBalance {
         lift: [f32; 3],
         gamma: [f32; 3],
         gain: [f32; 3],
+        #[serde(default)]
+        mode: ColorBalanceMode,
+        #[serde(default)]
+        offset: [f32; 3],
+        #[serde(default = "default_cdl_one3")]
+        power: [f32; 3],
+        #[serde(default = "default_cdl_one3")]
+        slope: [f32; 3],
+        #[serde(default = "default_filter_factor")]
+        factor: f32,
+        #[serde(default = "default_temp_6500")]
+        input_temperature: f32,
+        #[serde(default = "default_tint_10")]
+        input_tint: f32,
+        #[serde(default = "default_temp_6500")]
+        output_temperature: f32,
+        #[serde(default = "default_tint_10")]
+        output_tint: f32,
     },
     /// Brightness/contrast (`image` in/out), delegated to `CompNode::BrightContrast`.
     BrightContrast { brightness: f32, contrast: f32 },
@@ -456,6 +507,62 @@ pub enum DagNodeKind {
         #[serde(default = "default_kuwahara_radius")]
         radius: u32,
     },
+    /// Blender Color Correction (K-CMP4.1 CPU only): per-band
+    /// saturation/contrast/gamma/gain/offset weighted by mean level,
+    /// master scaling, per-pixel `mask` (linked image R or scalar).
+    ColorCorrection {
+        #[serde(default)]
+        master: ColorCorrectionBand,
+        #[serde(default)]
+        highlights: ColorCorrectionBand,
+        #[serde(default)]
+        midtones: ColorCorrectionBand,
+        #[serde(default)]
+        shadows: ColorCorrectionBand,
+        #[serde(default = "default_start_midtones")]
+        start_midtones: f32,
+        #[serde(default = "default_end_midtones")]
+        end_midtones: f32,
+        #[serde(default = "default_true_cc")]
+        apply_red: bool,
+        #[serde(default = "default_true_cc")]
+        apply_green: bool,
+        #[serde(default = "default_true_cc")]
+        apply_blue: bool,
+        #[serde(default = "default_one_f32")]
+        mask: f32,
+    },
+    /// Exposure in stops (K-CMP4.1 CPU only): RGB *= 2^exposure.
+    Exposure { exposure: f32 },
+    /// Levels statistics (K-CMP4.1 CPU only, Blender semantics):
+    /// Float outputs mean/standard_deviation/minimum/maximum of the
+    /// selected channel scalar.
+    Levels {
+        #[serde(default)]
+        channel: LevelsChannel,
+    },
+    /// Global RGB min/max stretch to 0..=1 (K-CMP4.1 CPU only).
+    Normalize,
+    /// Tone mapping (K-CMP4.1 CPU only): RhSimple (key/balance/gamma)
+    /// or R/D Photoreceptor (intensity/contrast/adaptations), pin-exact.
+    ToneMap {
+        #[serde(default)]
+        tone_type: ToneMapType,
+        #[serde(default = "default_tone_key")]
+        key: f32,
+        #[serde(default = "default_one_f32")]
+        balance: f32,
+        #[serde(default = "default_one_f32")]
+        gamma: f32,
+        #[serde(default)]
+        intensity: f32,
+        #[serde(default)]
+        contrast: f32,
+        #[serde(default)]
+        light_adaptation: f32,
+        #[serde(default)]
+        chromatic_adaptation: f32,
+    },
 }
 
 fn decls_to_sockets(decls: &[DagSocketDecl]) -> Vec<(String, SocketType)> {
@@ -487,8 +594,11 @@ impl DagNodeKind {
                     ("size".to_string(), SocketType::Image),
                 ],
             },
+            Self::ColorBalance { .. } => vec![
+                ("image".to_string(), SocketType::Image),
+                ("factor".to_string(), SocketType::Float),
+            ],
             Self::DilateErode { .. }
-            | Self::ColorBalance { .. }
             | Self::BrightContrast { .. }
             | Self::Viewer => vec![("image".to_string(), SocketType::Image)],
             Self::Mix { .. } => vec![
@@ -563,6 +673,14 @@ impl DagNodeKind {
                 ("image".to_string(), SocketType::Image),
                 ("mask".to_string(), SocketType::Image),
             ],
+            Self::ColorCorrection { .. } => vec![
+                ("image".to_string(), SocketType::Image),
+                ("mask".to_string(), SocketType::Image),
+            ],
+            Self::Exposure { .. }
+            | Self::Levels { .. }
+            | Self::Normalize
+            | Self::ToneMap { .. } => vec![("image".to_string(), SocketType::Image)],
             Self::Filter { .. } => vec![
                 ("image".to_string(), SocketType::Image),
                 ("factor".to_string(), SocketType::Float),
@@ -622,7 +740,17 @@ impl DagNodeKind {
             | Self::Denoise { .. }
             | Self::Despeckle
             | Self::Inpaint
-            | Self::Kuwahara { .. } => vec![("image".to_string(), SocketType::Image)],
+            | Self::Kuwahara { .. }
+            | Self::ColorCorrection { .. }
+            | Self::Exposure { .. }
+            | Self::Normalize
+            | Self::ToneMap { .. } => vec![("image".to_string(), SocketType::Image)],
+            Self::Levels { .. } => vec![
+                ("mean".to_string(), SocketType::Float),
+                ("standard_deviation".to_string(), SocketType::Float),
+                ("minimum".to_string(), SocketType::Float),
+                ("maximum".to_string(), SocketType::Float),
+            ],
             Self::GroupInstance { template } => decls_to_sockets(&template.outputs),
             Self::RepeatZone { body, .. } => decls_to_sockets(&body.outputs),
             Self::Blur { .. }
@@ -828,6 +956,21 @@ fn gpu_image(
         other.map(|o| o.data.as_slice()),
     )?;
     FloatImage::new(img.width, img.height, out)
+}
+
+/// Blends RGB of `base` toward `core` by `f` (alpha from `base`).
+fn blend_rgb(base: &FloatImage, core: &FloatImage, f: f32) -> FloatImage {
+    let mut data = base.data.clone();
+    for (i, px) in data.chunks_exact_mut(4).enumerate() {
+        for ch in 0..3 {
+            px[ch] = base.data[i * 4 + ch] * (1.0 - f) + core.data[i * 4 + ch] * f;
+        }
+    }
+    FloatImage {
+        width: base.width,
+        height: base.height,
+        data,
+    }
 }
 
 /// Maximum group/repeat nesting depth accepted by the evaluator.
@@ -1288,12 +1431,26 @@ impl CompositorDag {
                     };
                     vec![("image".to_string(), DagValue::Image(out))]
                 }
-                DagNodeKind::ColorBalance { lift, gamma, gain } => {
+                DagNodeKind::ColorBalance {
+                    lift,
+                    gamma,
+                    gain,
+                    mode,
+                    offset,
+                    power,
+                    slope,
+                    factor,
+                    input_temperature,
+                    input_tint,
+                    output_temperature,
+                    output_tint,
+                } => {
                     let img = resolve_image(&values, &node.id, "image")?;
-                    let out = match backend {
-                        DagEvalBackend::Cpu => {
+                    let f = resolve_factor(&values, &node.id, *factor)?;
+                    let out = match (*mode, backend) {
+                        (ColorBalanceMode::LegacyLgg, DagEvalBackend::Cpu) => {
                             let empty = BTreeMap::new();
-                            apply_node(
+                            let core = apply_node(
                                 &img,
                                 &CompNode::ColorBalance {
                                     lift: *lift,
@@ -1301,17 +1458,43 @@ impl CompositorDag {
                                     gain: *gain,
                                 },
                                 &empty,
+                            )?;
+                            blend_rgb(&img, &core, f.min(1.0))
+                        }
+                        (ColorBalanceMode::LegacyLgg, DagEvalBackend::Gpu) => {
+                            let core = gpu_image(
+                                GpuImageOp::ColorBalance {
+                                    lift: *lift,
+                                    gamma: *gamma,
+                                    gain: *gain,
+                                },
+                                &img,
+                                None,
+                            )?;
+                            blend_rgb(&img, &core, f.min(1.0))
+                        }
+                        (ColorBalanceMode::LiftGammaGain, DagEvalBackend::Cpu) => {
+                            blender_lift_gamma_gain(&img, *lift, *gamma, *gain, f)
+                        }
+                        (ColorBalanceMode::AscCdl, DagEvalBackend::Cpu) => {
+                            asc_cdl(&img, *offset, *power, *slope, f)
+                        }
+                        (ColorBalanceMode::Whitepoint, DagEvalBackend::Cpu) => {
+                            whitepoint_balance(
+                                &img,
+                                *input_temperature,
+                                *input_tint,
+                                *output_temperature,
+                                *output_tint,
+                                f,
                             )?
                         }
-                        DagEvalBackend::Gpu => gpu_image(
-                            GpuImageOp::ColorBalance {
-                                lift: *lift,
-                                gamma: *gamma,
-                                gain: *gain,
-                            },
-                            &img,
-                            None,
-                        )?,
+                        (other, DagEvalBackend::Gpu) => {
+                            return Err(format!(
+                                "[CHECK] Compositor DAG node '{}' color balance mode {other:?} not implemented on GPU backend",
+                                node.id
+                            ))
+                        }
                     };
                     vec![("image".to_string(), DagValue::Image(out))]
                 }
@@ -2068,6 +2251,121 @@ impl CompositorDag {
                     let out = match mode {
                         KuwaharaMode::Classic => kuwahara_classic(&img, *radius),
                         KuwaharaMode::Anisotropic => kuwahara_anisotropic(&img, *radius),
+                    };
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::ColorCorrection {
+                    master,
+                    highlights,
+                    midtones,
+                    shadows,
+                    start_midtones,
+                    end_midtones,
+                    apply_red,
+                    apply_green,
+                    apply_blue,
+                    mask,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' color correction not implemented on GPU backend (K-CMP4 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let mask_values: Vec<f32> =
+                        if incoming.contains_key(&(node.id.clone(), "mask".to_string())) {
+                            let mask_img = resolve_image(&values, &node.id, "mask")?;
+                            if mask_img.width != img.width || mask_img.height != img.height {
+                                return Err(format!(
+                                    "[CHECK] Compositor DAG node '{}' color correction mask dimensions differ",
+                                    node.id
+                                ));
+                            }
+                            mask_img.data.chunks_exact(4).map(|px| px[0]).collect()
+                        } else {
+                            vec![*mask; (img.width as usize) * (img.height as usize)]
+                        };
+                    let out = color_correction(
+                        &img,
+                        master,
+                        highlights,
+                        midtones,
+                        shadows,
+                        *start_midtones,
+                        *end_midtones,
+                        [*apply_red, *apply_green, *apply_blue],
+                        &mask_values,
+                    );
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Exposure { exposure } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' exposure not implemented on GPU backend (K-CMP4 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = exposure_grade(&img, *exposure)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Levels { channel } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' levels not implemented on GPU backend (K-CMP4 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let (mean, std_dev, min, max) = levels_stats(&img, *channel);
+                    vec![
+                        ("mean".to_string(), DagValue::Float(mean)),
+                        (
+                            "standard_deviation".to_string(),
+                            DagValue::Float(std_dev),
+                        ),
+                        ("minimum".to_string(), DagValue::Float(min)),
+                        ("maximum".to_string(), DagValue::Float(max)),
+                    ]
+                }
+                DagNodeKind::Normalize => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' normalize not implemented on GPU backend (K-CMP4 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = normalize_image(&img);
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::ToneMap {
+                    tone_type,
+                    key,
+                    balance,
+                    gamma,
+                    intensity,
+                    contrast,
+                    light_adaptation,
+                    chromatic_adaptation,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' tone map not implemented on GPU backend (K-CMP4 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = match tone_type {
+                        ToneMapType::RhSimple => tone_map_simple(&img, *key, *balance, *gamma)?,
+                        ToneMapType::Photoreceptor => tone_map_photoreceptor(
+                            &img,
+                            *intensity,
+                            *contrast,
+                            *light_adaptation,
+                            *chromatic_adaptation,
+                        )?,
                     };
                     vec![("image".to_string(), DagValue::Image(out))]
                 }
@@ -3312,6 +3610,15 @@ mod tests {
                         lift: [0.05, 0.0, -0.02],
                         gamma: [1.1, 1.0, 0.9],
                         gain: [1.05, 1.0, 0.95],
+                        mode: ColorBalanceMode::LegacyLgg,
+                        offset: [0.0; 3],
+                        power: [1.0; 3],
+                        slope: [1.0; 3],
+                        factor: 1.0,
+                        input_temperature: 6500.0,
+                        input_tint: 10.0,
+                        output_temperature: 6500.0,
+                        output_tint: 10.0,
                     },
                 },
                 DagNode {
@@ -3368,6 +3675,15 @@ mod tests {
                         lift: [0.0; 3],
                         gamma: [1.0; 3],
                         gain: [2.0, 1.0, 1.0],
+                        mode: ColorBalanceMode::LegacyLgg,
+                        offset: [0.0; 3],
+                        power: [1.0; 3],
+                        slope: [1.0; 3],
+                        factor: 1.0,
+                        input_temperature: 6500.0,
+                        input_tint: 10.0,
+                        output_temperature: 6500.0,
+                        output_tint: 10.0,
                     },
                 },
                 DagNode {
@@ -4212,5 +4528,269 @@ mod tests {
             .unwrap()
             .clone();
         assert!(out.data[4] > 0.49, "denoise center preserved: {}", out.data[4]);
+    }
+
+    /// K-CMP4.1 pin-exact oracles: Blender LGG (0.1, legacy would give
+    /// 0.7), ASC-CDL (1.1), whitepoint identity, color correction
+    /// shadow offset, exposure, levels stats, normalize, both tonemaps.
+    #[test]
+    fn dag_grade_family_analytic_4() {
+        let cb_node = |id: &str,
+                       mode: ColorBalanceMode,
+                       lift: [f32; 3],
+                       gamma: [f32; 3],
+                       gain: [f32; 3],
+                       offset: [f32; 3],
+                       power: [f32; 3],
+                       slope: [f32; 3]|
+         -> DagNode {
+            DagNode {
+                id: id.to_string(),
+                kind: DagNodeKind::ColorBalance {
+                    lift,
+                    gamma,
+                    gain,
+                    mode,
+                    offset,
+                    power,
+                    slope,
+                    factor: 1.0,
+                    input_temperature: 6500.0,
+                    input_tint: 10.0,
+                    output_temperature: 6500.0,
+                    output_tint: 10.0,
+                },
+            }
+        };
+        let run1 = |node: DagNode, img: FloatImage| -> FloatImage {
+            let mut inputs = BTreeMap::new();
+            inputs.insert(AovChannel::Combined, img);
+            let id = node.id.clone();
+            let dag = CompositorDag {
+                nodes: vec![aov_node("src", AovChannel::Combined), node],
+                links: vec![link("src", "image", &id, "image")],
+            };
+            dag.evaluate_output(&id, "image", &inputs)
+                .unwrap()
+                .as_image()
+                .unwrap()
+                .clone()
+        };
+        // Blender LGG: lift_balanced = (0.5-1)*(2-0.2)+1 = 0.1; gain 1; pow 1.
+        let out = run1(
+            cb_node(
+                "cb",
+                ColorBalanceMode::LiftGammaGain,
+                [0.2; 3],
+                [1.0; 3],
+                [1.0; 3],
+                [0.0; 3],
+                [1.0; 3],
+                [1.0; 3],
+            ),
+            gray(1, 1, &[0.5]),
+        );
+        assert!((out.data[0] - 0.1).abs() < 1e-6, "blender lgg: {}", out.data[0]);
+        // ASC-CDL: (0.5*2 + 0.1)^1 = 1.1.
+        let out = run1(
+            cb_node(
+                "cb",
+                ColorBalanceMode::AscCdl,
+                [0.0; 3],
+                [1.0; 3],
+                [1.0; 3],
+                [0.1; 3],
+                [1.0; 3],
+                [2.0; 3],
+            ),
+            gray(1, 1, &[0.5]),
+        );
+        assert!((out.data[0] - 1.1).abs() < 1e-6, "asc cdl: {}", out.data[0]);
+        // Whitepoint identity (in == out) leaves pixels unchanged.
+        let img = FloatImage {
+            width: 1,
+            height: 1,
+            data: vec![0.2, 0.4, 0.6, 1.0],
+        };
+        let out = run1(
+            cb_node(
+                "cb",
+                ColorBalanceMode::Whitepoint,
+                [0.0; 3],
+                [1.0; 3],
+                [1.0; 3],
+                [0.0; 3],
+                [1.0; 3],
+                [1.0; 3],
+            ),
+            img.clone(),
+        );
+        for ch in 0..3 {
+            assert!((out.data[ch] - img.data[ch]).abs() < 1e-4, "whitepoint identity ch{ch}");
+        }
+
+        // ColorCorrection: mean level 0.1 lands fully in shadows at the
+        // 0.2 start (margin edge); shadows offset +0.2 -> 0.3.
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(1, 1, &[0.1]));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "cc".into(),
+                    kind: DagNodeKind::ColorCorrection {
+                        master: ColorCorrectionBand::default(),
+                        highlights: ColorCorrectionBand::default(),
+                        midtones: ColorCorrectionBand::default(),
+                        shadows: ColorCorrectionBand {
+                            offset: 0.2,
+                            ..ColorCorrectionBand::default()
+                        },
+                        start_midtones: 0.2,
+                        end_midtones: 0.7,
+                        apply_red: true,
+                        apply_green: true,
+                        apply_blue: true,
+                        mask: 1.0,
+                    },
+                },
+            ],
+            links: vec![link("src", "image", "cc", "image")],
+        };
+        let out = dag
+            .evaluate_output("cc", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert!((out.data[0] - 0.3).abs() < 1e-6, "cc shadows offset: {}", out.data[0]);
+
+        // Exposure +1 stop doubles RGB.
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(1, 1, &[0.25]));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "exp".into(),
+                    kind: DagNodeKind::Exposure { exposure: 1.0 },
+                },
+            ],
+            links: vec![link("src", "image", "exp", "image")],
+        };
+        let out = dag
+            .evaluate_output("exp", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert!((out.data[0] - 0.5).abs() < 1e-6, "exposure: {}", out.data[0]);
+
+        // Levels stats on Red for [0, 0.5, 1]: mean .5 std sqrt(1/6).
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(3, 1, &[0.0, 0.5, 1.0]));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "lev".into(),
+                    kind: DagNodeKind::Levels {
+                        channel: LevelsChannel::Red,
+                    },
+                },
+            ],
+            links: vec![link("src", "image", "lev", "image")],
+        };
+        let all = dag.evaluate(&inputs).unwrap();
+        let getf = |k: &str| match all.get(k).unwrap() {
+            DagValue::Float(v) => *v,
+            other => panic!("{k} not float: {other:?}"),
+        };
+        assert!((getf("lev.mean") - 0.5).abs() < 1e-6);
+        assert!((getf("lev.standard_deviation") - (1.0f32 / 6.0).sqrt()).abs() < 1e-6);
+        assert_eq!(getf("lev.minimum"), 0.0);
+        assert_eq!(getf("lev.maximum"), 1.0);
+
+        // Normalize stretches [0.25, 0.75] to [0, 1].
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(2, 1, &[0.25, 0.75]));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "nrm".into(),
+                    kind: DagNodeKind::Normalize,
+                },
+            ],
+            links: vec![link("src", "image", "nrm", "image")],
+        };
+        let out = dag
+            .evaluate_output("nrm", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert_eq!(out.data[0], 0.0);
+        assert!((out.data[4] - 1.0).abs() < 1e-6);
+
+        // ToneMap RhSimple on uniform 0.18 (key 0.18): 0.18/1.18.
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(1, 1, &[0.18]));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "tm".into(),
+                    kind: DagNodeKind::ToneMap {
+                        tone_type: ToneMapType::RhSimple,
+                        key: 0.18,
+                        balance: 1.0,
+                        gamma: 1.0,
+                        intensity: 0.0,
+                        contrast: 0.0,
+                        light_adaptation: 0.0,
+                        chromatic_adaptation: 0.0,
+                    },
+                },
+            ],
+            links: vec![link("src", "image", "tm", "image")],
+        };
+        let out = dag
+            .evaluate_output("tm", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert!((out.data[0] - 0.18 / 1.18).abs() < 1e-5, "rh simple: {}", out.data[0]);
+
+        // Photoreceptor defaults on uniform 0.5: 0.5/(0.5+0.5) = 0.5.
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(1, 1, &[0.5]));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "tm".into(),
+                    kind: DagNodeKind::ToneMap {
+                        tone_type: ToneMapType::Photoreceptor,
+                        key: 0.18,
+                        balance: 1.0,
+                        gamma: 1.0,
+                        intensity: 0.0,
+                        contrast: 0.0,
+                        light_adaptation: 0.0,
+                        chromatic_adaptation: 0.0,
+                    },
+                },
+            ],
+            links: vec![link("src", "image", "tm", "image")],
+        };
+        let out = dag
+            .evaluate_output("tm", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert!((out.data[0] - 0.5).abs() < 1e-6, "photoreceptor: {}", out.data[0]);
     }
 }

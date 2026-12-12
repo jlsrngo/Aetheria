@@ -1389,6 +1389,537 @@ pub(crate) fn kuwahara_anisotropic(img: &FloatImage, radius: u32) -> FloatImage 
     }
 }
 
+/// Color Balance modes (K-CMP4.1). `LegacyLgg` preserves the historic
+/// linear-kernel formula (`gain * pow(max(c+lift,0), gamma)`) for
+/// backward compatibility; the Blender modes are formula-exact from
+/// `node_composite_color_balance.cc` at the parity pin.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorBalanceMode {
+    #[default]
+    LegacyLgg,
+    LiftGammaGain,
+    AscCdl,
+    Whitepoint,
+}
+
+/// One ColorCorrection tonal band (K-CMP4.1); defaults are identity.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorCorrectionBand {
+    #[serde(default = "default_cc_one")]
+    pub saturation: f32,
+    #[serde(default = "default_cc_one")]
+    pub contrast: f32,
+    #[serde(default = "default_cc_one")]
+    pub gamma: f32,
+    #[serde(default = "default_cc_one")]
+    pub gain: f32,
+    #[serde(default)]
+    pub offset: f32,
+}
+
+fn default_cc_one() -> f32 {
+    1.0
+}
+
+impl Default for ColorCorrectionBand {
+    fn default() -> Self {
+        Self {
+            saturation: 1.0,
+            contrast: 1.0,
+            gamma: 1.0,
+            gain: 1.0,
+            offset: 0.0,
+        }
+    }
+}
+
+/// ToneMap types (K-CMP4.1, Blender pin defaults to Photoreceptor).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToneMapType {
+    RhSimple,
+    #[default]
+    Photoreceptor,
+}
+
+/// Levels statistics channel (K-CMP4.1; Blender Levels node semantics).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LevelsChannel {
+    #[default]
+    Combined,
+    Red,
+    Green,
+    Blue,
+    LuminanceBt709,
+}
+
+fn luma709(r: f32, g: f32, b: f32) -> f32 {
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+fn mix_factor(f: f32) -> f32 {
+    // Blender interpolates with min(factor, 1) (no lower clamp).
+    f.min(1.0)
+}
+
+/// Blender Lift/Gamma/Gain (pin-exact formula; lift/gamma/gain are the
+/// already-combined base+color per-channel values).
+pub(crate) fn blender_lift_gamma_gain(
+    img: &FloatImage,
+    lift: [f32; 3],
+    gamma: [f32; 3],
+    gain: [f32; 3],
+    factor: f32,
+) -> FloatImage {
+    let f = mix_factor(factor);
+    let mut out = img.data.clone();
+    for px in out.chunks_exact_mut(4) {
+        for ch in 0..3 {
+            let lift_balanced = (px[ch] - 1.0) * (2.0 - lift[ch]) + 1.0;
+            let gain_balanced = (lift_balanced * gain[ch]).max(0.0);
+            let g = gamma[ch].max(1e-6);
+            let corrected = gain_balanced.powf(1.0 / g);
+            px[ch] = px[ch] * (1.0 - f) + corrected * f;
+        }
+    }
+    FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    }
+}
+
+/// Blender ASC-CDL Offset/Power/Slope (pin-exact): `pow(max(c*slope +
+/// offset, 0), power)` per channel, mixed by `factor`.
+pub(crate) fn asc_cdl(
+    img: &FloatImage,
+    offset: [f32; 3],
+    power: [f32; 3],
+    slope: [f32; 3],
+    factor: f32,
+) -> FloatImage {
+    let f = mix_factor(factor);
+    let mut out = img.data.clone();
+    for px in out.chunks_exact_mut(4) {
+        for ch in 0..3 {
+            let balanced = (px[ch] * slope[ch] + offset[ch]).max(0.0);
+            let corrected = balanced.powf(power[ch]);
+            px[ch] = px[ch] * (1.0 - f) + corrected * f;
+        }
+    }
+    FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    }
+}
+
+fn mat3_mul(a: [[f32; 3]; 3], b: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    let mut out = [[0.0f32; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            out[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+        }
+    }
+    out
+}
+
+fn mat3_inv(m: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    let inv_det = 1.0 / det;
+    [
+        [
+            (m[1][1] * m[2][2] - m[1][2] * m[2][1]) * inv_det,
+            (m[0][2] * m[2][1] - m[0][1] * m[2][2]) * inv_det,
+            (m[0][1] * m[1][2] - m[0][2] * m[1][1]) * inv_det,
+        ],
+        [
+            (m[1][2] * m[2][0] - m[1][0] * m[2][2]) * inv_det,
+            (m[0][0] * m[2][2] - m[0][2] * m[2][0]) * inv_det,
+            (m[0][2] * m[1][0] - m[0][0] * m[1][2]) * inv_det,
+        ],
+        [
+            (m[1][0] * m[2][1] - m[1][1] * m[2][0]) * inv_det,
+            (m[0][1] * m[2][0] - m[0][0] * m[2][1]) * inv_det,
+            (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * inv_det,
+        ],
+    ]
+}
+
+fn mat3_vec(m: [[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    [
+        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+    ]
+}
+
+/// Planckian locus xy from color temperature (Kim et al. approximation,
+/// documented deviation from Blender's table) with a small tint shift
+/// on y. Identity adaptation (in == out) is exact regardless.
+fn whitepoint_xy(temp_k: f32, tint: f32) -> [f32; 3] {
+    let temp = temp_k.clamp(1667.0, 25000.0);
+    let inv = 1000.0 / temp;
+    let x = if temp <= 4000.0 {
+        -0.2661239 * inv.powi(3) - 0.2343589 * inv.powi(2) + 0.8776956 * inv + 0.179910
+    } else {
+        -3.0258469 * inv.powi(3) + 2.1070379 * inv.powi(2) + 0.2226347 * inv + 0.240390
+    };
+    let y = -0.9549476 * x.powi(3) - 1.3748300 * x.powi(2) + 2.0911430 * x - 0.1674888;
+    // Tint shifts green/magenta: documented small linear y offset
+    // (Blender's exact tint curve is approximated; identity case exact).
+    let y = (y - tint * 0.0001).max(0.01);
+    [x / y, 1.0, (1.0 - x - y) / y]
+}
+
+const SCENE_TO_XYZ: [[f32; 3]; 3] = [
+    [0.41239079926595934, 0.357584339383878, 0.1804807884018343],
+    [0.21263900587151027, 0.715168678767756, 0.07219231536073371],
+    [0.01933081871559182, 0.11919477979462598, 0.9505321522496607],
+];
+
+const BRADFORD: [[f32; 3]; 3] = [
+    [0.8951, 0.2664, -0.1614],
+    [-0.7502, 1.7135, 0.0367],
+    [0.0389, -0.0685, 1.0296],
+];
+
+/// White-point chromatic adaptation (K-CMP4.1): Bradford adaptation in
+/// XYZ between the input and output white points, mixed by `factor`
+/// (Blender `min(factor, 1)` semantics). Identical in/out points are
+/// the exact identity.
+pub(crate) fn whitepoint_balance(
+    img: &FloatImage,
+    input_temp: f32,
+    input_tint: f32,
+    output_temp: f32,
+    output_tint: f32,
+    factor: f32,
+) -> Result<FloatImage, String> {
+    for (name, v) in [
+        ("input temperature", input_temp),
+        ("input tint", input_tint),
+        ("output temperature", output_temp),
+        ("output tint", output_tint),
+        ("factor", factor),
+    ] {
+        if !v.is_finite() {
+            return Err(format!("[CHECK] whitepoint {name} must be finite"));
+        }
+    }
+    let src = whitepoint_xy(input_temp, input_tint);
+    let dst = whitepoint_xy(output_temp, output_tint);
+    let cone_src = mat3_vec(BRADFORD, src);
+    let cone_dst = mat3_vec(BRADFORD, dst);
+    let mut adapt = [[0.0f32; 3]; 3];
+    for i in 0..3 {
+        adapt[i][i] = cone_dst[i] / cone_src[i];
+    }
+    let matrix = mat3_mul(
+        mat3_inv(SCENE_TO_XYZ),
+        mat3_mul(
+            mat3_inv(BRADFORD),
+            mat3_mul(adapt, mat3_mul(BRADFORD, SCENE_TO_XYZ)),
+        ),
+    );
+    let f = mix_factor(factor);
+    let mut out = img.data.clone();
+    for px in out.chunks_exact_mut(4) {
+        let balanced = mat3_vec(matrix, [px[0], px[1], px[2]]);
+        for ch in 0..3 {
+            px[ch] = px[ch] * (1.0 - f) + balanced[ch] * f;
+        }
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// Blender ColorCorrection (pin-exact structure): tonal band weights
+/// by mean level with 0.1 margins, master scaling, gamut clamp via
+/// `max(min(orig, 0), corrected)`, fallback pow, per-pixel `mask`
+/// (0..=1 already resolved by the caller), channel enables.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn color_correction(
+    img: &FloatImage,
+    master: &ColorCorrectionBand,
+    highlights: &ColorCorrectionBand,
+    midtones: &ColorCorrectionBand,
+    shadows: &ColorCorrectionBand,
+    start_midtones: f32,
+    end_midtones: f32,
+    apply: [bool; 3],
+    mask: &[f32],
+) -> FloatImage {
+    let margin = 0.10f32;
+    let margin_divider = 0.5 / margin;
+    let mut out = img.data.clone();
+    for (i, px) in out.chunks_exact_mut(4).enumerate() {
+        let level = (px[0] + px[1] + px[2]) / 3.0;
+        let (mut ls, mut lm, mut lh) = (0.0f32, 0.0f32, 0.0f32);
+        if level < start_midtones - margin {
+            ls = 1.0;
+        } else if level < start_midtones + margin {
+            lm = (level - start_midtones) * margin_divider + 0.5;
+            ls = 1.0 - lm;
+        } else if level < end_midtones - margin {
+            lm = 1.0;
+        } else if level < end_midtones + margin {
+            lh = (level - end_midtones) * margin_divider + 0.5;
+            lm = 1.0 - lh;
+        } else {
+            lh = 1.0;
+        }
+        let contrast = (ls * shadows.contrast + lm * midtones.contrast + lh * highlights.contrast)
+            * master.contrast;
+        let saturation =
+            (ls * shadows.saturation + lm * midtones.saturation + lh * highlights.saturation)
+                * master.saturation;
+        let gamma = (ls * shadows.gamma + lm * midtones.gamma + lh * highlights.gamma)
+            * master.gamma;
+        let gain = (ls * shadows.gain + lm * midtones.gain + lh * highlights.gain) * master.gain;
+        let offset = ls * shadows.offset
+            + lm * midtones.offset
+            + lh * highlights.offset
+            + master.offset;
+        let luma = luma709(px[0], px[1], px[2]);
+        let m = mask.get(i).copied().unwrap_or(1.0).min(1.0);
+        for ch in 0..3 {
+            if !apply[ch] {
+                continue;
+            }
+            let mut corrected = luma + saturation * (px[ch] - luma);
+            corrected = 0.5 + (corrected - 0.5) * contrast;
+            corrected = corrected * gain + offset;
+            corrected = corrected.max(px[ch].min(0.0));
+            corrected = if corrected >= 0.0 && gamma > 0.0 {
+                corrected.powf(1.0 / gamma)
+            } else {
+                corrected
+            };
+            px[ch] = px[ch] * (1.0 - m) + corrected * m;
+        }
+    }
+    FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    }
+}
+
+/// Exposure in stops: RGB multiplied by `2^stops` (alpha preserved).
+pub(crate) fn exposure_grade(img: &FloatImage, stops: f32) -> Result<FloatImage, String> {
+    if !stops.is_finite() {
+        return Err("[CHECK] exposure stops must be finite".into());
+    }
+    let gain = stops.exp2();
+    let mut out = img.data.clone();
+    for px in out.chunks_exact_mut(4) {
+        for ch in 0..3 {
+            px[ch] *= gain;
+        }
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// Global RGB min/max stretch to 0..=1 (alpha preserved; flat images
+/// pass through unchanged).
+pub(crate) fn normalize_image(img: &FloatImage) -> FloatImage {
+    let mut lo = f32::INFINITY;
+    let mut hi = f32::NEG_INFINITY;
+    for px in img.data.chunks_exact(4) {
+        for ch in 0..3 {
+            lo = lo.min(px[ch]);
+            hi = hi.max(px[ch]);
+        }
+    }
+    if !(hi > lo) {
+        return img.clone();
+    }
+    let span = hi - lo;
+    let mut out = img.data.clone();
+    for px in out.chunks_exact_mut(4) {
+        for ch in 0..3 {
+            px[ch] = (px[ch] - lo) / span;
+        }
+    }
+    FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    }
+}
+
+fn safe_divide(a: f32, b: f32) -> f32 {
+    if b != 0.0 {
+        a / b
+    } else {
+        0.0
+    }
+}
+
+fn log_luminance_stats(img: &FloatImage) -> (f32, f32, f32) {
+    // (avg log luma, log max, log min) with Blender's 1e-5 floors.
+    let mut sum_log = 0.0f64;
+    let mut max_l = 0.0f32;
+    let mut min_l = f32::INFINITY;
+    for px in img.data.chunks_exact(4) {
+        let l = luma709(px[0], px[1], px[2]);
+        sum_log += (l.max(1e-5)).ln() as f64;
+        max_l = max_l.max(l);
+        min_l = min_l.min(l);
+    }
+    let n = (img.width as usize * img.height as usize).max(1) as f64;
+    (
+        (sum_log / n) as f32,
+        max_l.max(1e-5).ln(),
+        min_l.max(1e-5).ln(),
+    )
+}
+
+/// Reinhard RhSimple tone mapping (K-CMP4.1, pin-exact CPU path):
+/// geometric-mean key scaling, balance denominator, optional gamma.
+pub(crate) fn tone_map_simple(
+    img: &FloatImage,
+    key: f32,
+    balance: f32,
+    gamma: f32,
+) -> Result<FloatImage, String> {
+    if !key.is_finite() || !balance.is_finite() || !gamma.is_finite() {
+        return Err("[CHECK] tone map key/balance/gamma must be finite".into());
+    }
+    let (avg_log, _, _) = log_luminance_stats(img);
+    let geometric_mean = avg_log.exp();
+    let scale = if geometric_mean != 0.0 {
+        key.max(0.0) / geometric_mean
+    } else {
+        0.0
+    };
+    let blend = balance.max(0.0);
+    let inv_gamma = if gamma.max(0.0) != 0.0 {
+        1.0 / gamma.max(0.0)
+    } else {
+        0.0
+    };
+    let mut out = img.data.clone();
+    for px in out.chunks_exact_mut(4) {
+        for ch in 0..3 {
+            let scaled = px[ch] * scale;
+            let mut mapped = safe_divide(scaled, blend + scaled);
+            if inv_gamma != 0.0 {
+                mapped = mapped.max(0.0).powf(inv_gamma);
+            }
+            px[ch] = mapped;
+        }
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// R/D Photoreceptor tone mapping (K-CMP4.1, pin-exact CPU path):
+/// global adaptation from the mean color, local/global trilinear
+/// blend, auto contrast from the log-luminance range when unset.
+pub(crate) fn tone_map_photoreceptor(
+    img: &FloatImage,
+    intensity: f32,
+    contrast_in: f32,
+    light_adaptation: f32,
+    chromatic_adaptation: f32,
+) -> Result<FloatImage, String> {
+    for (name, v) in [
+        ("intensity", intensity),
+        ("contrast", contrast_in),
+        ("light adaptation", light_adaptation),
+        ("chromatic adaptation", chromatic_adaptation),
+    ] {
+        if !v.is_finite() {
+            return Err(format!("[CHECK] tone map {name} must be finite"));
+        }
+    }
+    let n = (img.width as usize * img.height as usize).max(1) as f32;
+    let mut mean = [0.0f32; 3];
+    for px in img.data.chunks_exact(4) {
+        for ch in 0..3 {
+            mean[ch] += px[ch];
+        }
+    }
+    for ch in 0..3 {
+        mean[ch] /= n;
+    }
+    let mean_luma = luma709(mean[0], mean[1], mean[2]);
+    let chroma = chromatic_adaptation.clamp(0.0, 1.0);
+    let global = [
+        mean_luma * (1.0 - chroma) + mean[0] * chroma,
+        mean_luma * (1.0 - chroma) + mean[1] * chroma,
+        mean_luma * (1.0 - chroma) + mean[2] * chroma,
+    ];
+    let contrast = if contrast_in.max(0.0) != 0.0 {
+        contrast_in.max(0.0)
+    } else {
+        let (avg_log, log_max, log_min) = log_luminance_stats(img);
+        if log_max == log_min {
+            1.0
+        } else {
+            let key = (log_max - avg_log) / (log_max - log_min);
+            0.3 + 0.7 * key.powf(1.4)
+        }
+    };
+    let intensity_factor = (-intensity).exp();
+    let light = light_adaptation.clamp(0.0, 1.0);
+    let mut out = img.data.clone();
+    for px in out.chunks_exact_mut(4) {
+        let luma = luma709(px[0], px[1], px[2]);
+        for ch in 0..3 {
+            let local = luma * (1.0 - chroma) + px[ch] * chroma;
+            let adaptation = global[ch] * (1.0 - light) + local * light;
+            let semi = (intensity_factor * adaptation).max(0.0).powf(contrast);
+            px[ch] = safe_divide(px[ch], px[ch] + semi);
+        }
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// Levels statistics (K-CMP4.1): (mean, std dev, min, max) of the
+/// selected scalar channel over all pixels (Blender Levels node).
+pub(crate) fn levels_stats(img: &FloatImage, channel: LevelsChannel) -> (f32, f32, f32, f32) {
+    let mut values: Vec<f32> = Vec::with_capacity(img.width as usize * img.height as usize);
+    for px in img.data.chunks_exact(4) {
+        let v = match channel {
+            LevelsChannel::Combined | LevelsChannel::LuminanceBt709 => luma709(px[0], px[1], px[2]),
+            LevelsChannel::Red => px[0],
+            LevelsChannel::Green => px[1],
+            LevelsChannel::Blue => px[2],
+        };
+        values.push(v);
+    }
+    if values.is_empty() {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    let mean = values.iter().sum::<f32>() / values.len() as f32;
+    let var = values.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / values.len() as f32;
+    let min = values.iter().copied().fold(f32::INFINITY, f32::min);
+    let max = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    (mean, var.sqrt(), min, max)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
