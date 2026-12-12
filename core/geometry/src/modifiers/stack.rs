@@ -134,6 +134,7 @@ impl ModifierStack {
                                 miter_outer: *miter_outer,
                                 miter_inner: *miter_inner,
                                 clamp_overlap: *clamp_overlap,
+                                amount_type: Default::default(),
                             },
                             op_id,
                         )?

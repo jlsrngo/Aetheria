@@ -883,6 +883,7 @@ mod tests {
                     miter_outer: m,
                     miter_inner: m,
                     clamp_overlap: true,
+                    amount_type: Default::default(),
                 },
                 7,
             )

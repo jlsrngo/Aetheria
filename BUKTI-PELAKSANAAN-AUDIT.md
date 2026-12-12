@@ -280,3 +280,32 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   termasuk oracle numerik independen
   (`-0.14719302904170029` untuk kite cembung, dihitung dari rumus Blender
   di luar Rust) dan flip integrasi metode Area.
+
+---
+
+## K2 — Bevel amount Percent/Absolute (sebelumnya tidak ada)
+
+- **Temuan:** hanya mode Offset (width tegak lurus); `BEVEL_AMT_PERCENT` /
+  `BEVEL_AMT_ABSOLUTE` Blender tidak ada (grep = 0). Keduanya adalah mode
+  *leg-slide* Blender (jarak diukur sepanjang edge tetangga), yang pada
+  kernel uniform-width hanya eksak di jalur prism (sudut 90°).
+- **Perubahan:**
+  - `BevelAmountType::{Offset, Percent, Absolute}` (`bevel/entry.rs`,
+    serde-default Offset agar JSON lama tetap terbaca) + field
+    `amount_type` di `BevelOptions`; ekspor via `bevel/mod.rs` & `ops.rs`.
+  - Resolusi di `bevel_edges_unchecked_opts`: Percent = % x panjang
+    edge terpilih (harus seragam, selain itu error eksplisit
+    "differing widths"); Absolute = amount itu sendiri. Keduanya hanya
+    dijalankan pada jalur prism-exact (vertical/rim); jalur umum
+    menolak eksplisit ("only supported on prism-exact selections").
+  - Pipe: kwarg `amount_type="percent"|"absolute"|"offset"`.
+  - Situs konstruksi literal `BevelOptions` diselaraskan
+    (general.rs test, inset_edges, modifiers stack, pipe).
+- **Batas jujur:** Percent campuran panjang-edge dan mode leg-slide di
+  jalur umum belum didukung (kernel uniform-width) — ditolak eksplisit,
+  bukan diam-diam diaproksimasi. Loop-slide, harden-normals, custom
+  CurveProfile, dan bevel weights tetap terbuka (dicatat di Sisa).
+- **Verifikasi:** `cargo test -p geometry --lib -- bevel` → **14 passed**,
+  termasuk tes baru `bevel_percent_and_absolute_resolve_on_prism`
+  (Percent(25) pada edge len-2 identik Offset(0.5)) dan
+  `bevel_percent_mixed_lengths_and_general_path_rejected`.

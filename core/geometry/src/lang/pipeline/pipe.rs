@@ -306,6 +306,22 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(true);
+                // Kernel parity K2 amount modes: amount_type="percent"|"absolute"|"offset".
+                let amount_type = match kw
+                    .get("amount_type")
+                    .or_else(|| kw.get("amt_type"))
+                    .map(|v| v.as_str(&ctx))
+                    .transpose()?
+                {
+                    Some("percent") => crate::core::ops::BevelAmountType::Percent,
+                    Some("absolute") => crate::core::ops::BevelAmountType::Absolute,
+                    Some("offset") | None => crate::core::ops::BevelAmountType::Offset,
+                    Some(other) => {
+                        return Err(format!(
+                            "{ctx}: unknown bevel amount_type {other:?} (expected offset|percent|absolute)"
+                        ))
+                    }
+                };
                 let opts = crate::core::ops::BevelOptions {
                     width: w,
                     segments: segs,
@@ -313,6 +329,7 @@ impl<'a> Parser<'a> {
                     miter_outer,
                     miter_inner,
                     clamp_overlap,
+                    amount_type,
                 };
                 let (out, warn) = crate::core::ops::bevel_edges_ex(&mesh, &sel, opts, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?;

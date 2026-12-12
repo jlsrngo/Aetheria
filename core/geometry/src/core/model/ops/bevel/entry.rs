@@ -14,6 +14,20 @@ pub enum BevelMiter {
     Average,
 }
 
+/// Bevel amount interpretation (Blender `BEVEL_AMT_*`, kernel parity K2).
+/// `Offset` is the perpendicular profile width. `Percent`/`Absolute` are
+/// Blender's leg-slide modes (distance measured *along* adjacent edges:
+/// percent of edge length, or absolute distance) — exact in this kernel
+/// only on the prism-exact paths (90° corners, where leg length equals
+/// profile width); the general path rejects them explicitly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum BevelAmountType {
+    #[default]
+    Offset,
+    Percent,
+    Absolute,
+}
+
 /// Full bevel parameter set for [`bevel_edges_ex`] (kernel parity K2).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BevelOptions {
@@ -23,6 +37,8 @@ pub struct BevelOptions {
     pub miter_outer: BevelMiter,
     pub miter_inner: BevelMiter,
     pub clamp_overlap: bool,
+    #[serde(default)]
+    pub amount_type: BevelAmountType,
 }
 
 impl Default for BevelOptions {
@@ -34,6 +50,7 @@ impl Default for BevelOptions {
             miter_outer: BevelMiter::Sharp,
             miter_inner: BevelMiter::Sharp,
             clamp_overlap: true,
+            amount_type: BevelAmountType::Offset,
         }
     }
 }
@@ -204,6 +221,39 @@ pub(crate) fn bevel_edges_unchecked_opts(
     if edges.is_empty() {
         return Err("bevel: edge selector matched 0 edges".into());
     }
+    // Kernel parity K2 amount resolution (audit): Percent resolves per
+    // selected edge (len * pct/100, Blender `BEVEL_AMT_PERCENT`); the
+    // uniform-width constructions support it only when every selected
+    // edge resolves to the same width (prism/box selections do).
+    // Absolute resolves to the amount itself. Both are leg-slide modes in
+    // Blender — exact here only on the prism paths (90° corners); the
+    // general path below rejects them explicitly.
+    let width = match opts.amount_type {
+        BevelAmountType::Offset | BevelAmountType::Absolute => width,
+        BevelAmountType::Percent => {
+            let mut resolved: Option<f64> = None;
+            for &(a, b) in &edges {
+                let w = (mesh.verts[a] - mesh.verts[b]).len() * width / 100.0;
+                match resolved {
+                    None => resolved = Some(w),
+                    Some(first) => {
+                        if (w - first).abs() > 1e-9 * (1.0 + first.abs()) {
+                            return Err(format!(
+                                "[CHECK] bevel Percent amount {width}% resolves to differing widths \
+                                 ({first:.6} vs {w:.6}) across selected edges; the uniform-width \
+                                 kernel supports Percent only for uniform-length selections \
+                                 (use per-edge Offset bevels for mixed lengths)"
+                            ));
+                        }
+                    }
+                }
+            }
+            resolved.unwrap_or(width)
+        }
+    };
+    if width <= 1e-7 {
+        return Ok((mesh.clone(), None));
+    }
 
     let join_warnings = |ws: Vec<String>| -> Option<String> {
         if ws.is_empty() {
@@ -255,6 +305,18 @@ pub(crate) fn bevel_edges_unchecked_opts(
         }
     }
 
+    // Leg-slide amount modes are exact only on the prism paths taken above
+    // (90° corners); the general perpendicular-width construction would
+    // misrepresent them, so reject explicitly instead of approximating.
+    if opts.amount_type != BevelAmountType::Offset {
+        return Err(format!(
+            "[CHECK] bevel {:?} amount is only supported on prism-exact selections \
+             (vertical/rim on box/prism/cylinder) in this kernel; the general path \
+             requires Offset amount",
+            opts.amount_type
+        ));
+    }
+
     // General path: multi-segment superellipse-profile bevel of arbitrary
     // selected edges via vertex-split & corner bridging (kernel parity K2).
     let (out, clamped_w) = bevel_general_polyhedron(
@@ -272,4 +334,54 @@ pub(crate) fn bevel_edges_unchecked_opts(
         ));
     }
     Ok((out, join_warnings(warnings)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::primitives::make_box;
+    use crate::selector::EdgeSelector;
+
+    fn opts(width: f64, amount_type: BevelAmountType) -> BevelOptions {
+        BevelOptions {
+            width,
+            amount_type,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn bevel_percent_and_absolute_resolve_on_prism() {
+        // Kernel parity K2: box vertical edges all length 2, so
+        // Percent(25) must equal Offset(0.5) on the prism-exact path.
+        let mesh = make_box(2.0, 2.0, 2.0, 1);
+        let (pct, _) = bevel_edges_ex(&mesh, &EdgeSelector::Vertical, opts(25.0, BevelAmountType::Percent), 1).unwrap();
+        let (off, _) = bevel_edges_ex(&mesh, &EdgeSelector::Vertical, opts(0.5, BevelAmountType::Offset), 1).unwrap();
+        assert_eq!(pct.verts.len(), off.verts.len());
+        for (a, b) in pct.verts.iter().zip(&off.verts) {
+            assert!((*a - *b).len() < 1e-12, "Percent(25) on len-2 edges must equal Offset(0.5)");
+        }
+        // Absolute on the same prism selection resolves to the amount itself.
+        let (abs, _) = bevel_edges_ex(&mesh, &EdgeSelector::Vertical, opts(0.5, BevelAmountType::Absolute), 1).unwrap();
+        assert_eq!(abs.verts.len(), off.verts.len());
+        for (a, b) in abs.verts.iter().zip(&off.verts) {
+            assert!((*a - *b).len() < 1e-12, "Absolute(0.5) on prism must equal Offset(0.5)");
+        }
+    }
+
+    #[test]
+    fn bevel_percent_mixed_lengths_and_general_path_rejected() {
+        // Box 2x3x4: TopRim edges have lengths 2 and 3 -> Percent resolves
+        // to differing widths -> explicit error (uniform-width kernel).
+        let mesh = make_box(2.0, 3.0, 4.0, 1);
+        let err = bevel_edges_ex(&mesh, &EdgeSelector::TopRim, opts(10.0, BevelAmountType::Percent), 1).unwrap_err();
+        assert!(err.contains("differing widths"), "mixed Percent must be rejected: {err}");
+        // Uniform Percent on the general path (All selector): leg-slide is
+        // prism-exact only, so the general path rejects explicitly.
+        let cube = make_box(2.0, 2.0, 2.0, 1);
+        let err = bevel_edges_ex(&cube, &EdgeSelector::All, opts(10.0, BevelAmountType::Percent), 1).unwrap_err();
+        assert!(err.contains("prism-exact"), "general Percent must be rejected: {err}");
+        let err = bevel_edges_ex(&cube, &EdgeSelector::All, opts(0.2, BevelAmountType::Absolute), 1).unwrap_err();
+        assert!(err.contains("prism-exact"), "general Absolute must be rejected: {err}");
+    }
 }
