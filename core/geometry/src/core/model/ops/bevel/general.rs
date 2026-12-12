@@ -116,11 +116,19 @@ pub(crate) fn bevel_general_polyhedron(
     selected_edges: &[(usize, usize)],
     opts: BevelOptions,
     profile_curve: Option<&[[f64; 2]]>,
+    edge_weights: Option<&HashMap<(usize, usize), f64>>,
     op_id: u32,
 ) -> Result<(PolyMesh, Option<f64>), String> {
     let width = opts.width;
     let segments = opts.segments;
     let super_r = opts.super_r;
+    // Per-edge width multiplier lookup (missing edges default to 1.0).
+    let w_of = |a: usize, b: usize| -> f64 {
+        edge_weights
+            .and_then(|m| m.get(&edge_key(a, b)))
+            .copied()
+            .unwrap_or(1.0)
+    };
     let sel_set: HashSet<(usize, usize)> = selected_edges.iter().copied().collect();
     let mut out = PolyMesh::new();
     out.materials = mesh.materials.clone();
@@ -295,13 +303,14 @@ pub(crate) fn bevel_general_polyhedron(
             } else {
                 0.85
             };
-            let t_left = (width / sin_left.max(0.35)).min(frac_left * l_left);
-            let t_right = (width / sin_right.max(0.35)).min(frac_right * l_right);
-            if t_left * sin_left < width - 1e-9 {
+            let ew = if edge_weights.is_some() { w_of(vi, w_sel) } else { 1.0 };
+            let t_left = (width * ew / sin_left.max(0.35)).min(frac_left * l_left);
+            let t_right = (width * ew / sin_right.max(0.35)).min(frac_right * l_right);
+            if t_left * sin_left < width * ew - 1e-9 {
                 let eff = t_left * sin_left;
                 min_clamped_w = Some(min_clamped_w.map_or(eff, |cur| cur.min(eff)));
             }
-            if t_right * sin_right < width - 1e-9 {
+            if t_right * sin_right < width * ew - 1e-9 {
                 let eff = t_right * sin_right;
                 min_clamped_w = Some(min_clamped_w.map_or(eff, |cur| cur.min(eff)));
             }
@@ -508,7 +517,12 @@ pub(crate) fn bevel_general_polyhedron(
                     let sin2 = u_mid.cross(u_out).len();
                     let frac = if affected_verts.contains(&w_mid) { 0.45 } else { 0.85 };
                     if sin1 > 1e-3 && sin2 > 1e-3 && turn1 * turn2 > 0.0 {
-                        let t_meet = 0.5 * width * (1.0 / sin1 + 1.0 / sin2);
+                        let (wi, wo) = if edge_weights.is_some() {
+                            (width * w_of(vi, w_in), width * w_of(vi, w_out))
+                        } else {
+                            (width, width)
+                        };
+                        let t_meet = 0.5 * (wi / sin1 + wo / sin2);
                         if t_meet <= frac * l_mid {
                             Some(u_mid * t_meet)
                         } else {
@@ -523,7 +537,90 @@ pub(crate) fn bevel_general_polyhedron(
             } else {
                 None
             };
-            let nvi = add_out_vert(p, slide_disp.unwrap_or(dir_scale * max_w));
+            let mut disp = slide_disp.unwrap_or(dir_scale * max_w);
+            if edge_weights.is_some() && slide_disp.is_none() {
+                // Per-edge weights (Blender bevel weights): coplanar
+                // sectors solve the exact offset-line meeting point
+                // (`offset_meet` with unequal offsets); other sectors
+                // scale by the mean bounding-edge weight. The result
+                // is clamped against the sector spokes like `max_w`.
+                let ew_in = w_of(vi, w_in);
+                let ew_out = w_of(vi, w_out);
+                let meet = if all_coplanar {
+                    let mut n_avg = Vec3::ZERO;
+                    for &idx in &sec_indices {
+                        n_avg += face_normals[fan[idx].0];
+                    }
+                    let n_s = if n_avg.len_sq() > 1e-12 { n_avg.normalized() } else { n_first };
+                    let mut mid = u_in + u_out;
+                    for &idx in &sec_indices[..sec_indices.len().saturating_sub(1)] {
+                        let vk = mesh.verts[fan[idx].2] - p;
+                        if vk.len_sq() > 1e-12 {
+                            mid += vk.normalized();
+                        }
+                    }
+                    let perp = |u: Vec3| -> Option<Vec3> {
+                        let r = n_s.cross(u);
+                        if r.len_sq() <= 1e-12 {
+                            return None;
+                        }
+                        let r = r.normalized();
+                        Some(if r.dot(mid) >= 0.0 { r } else { -r })
+                    };
+                    match (perp(u_in), perp(u_out)) {
+                        (Some(perp_in), Some(perp_out)) => {
+                            let q1 = p + perp_in * (width * ew_in);
+                            let q2 = p + perp_out * (width * ew_out);
+                            let denom = u_in.cross(u_out).dot(n_s);
+                            if denom.abs() > 1e-9 {
+                                let a = (q2 - q1).cross(u_out).dot(n_s) / denom;
+                                let meet_pt = q1 + u_in * a;
+                                let disp = meet_pt - p;
+                                // Valid only inside the sector wedge: both
+                                // turns (in->disp, disp->out) must agree in
+                                // sign with the wedge turn (this rejects
+                                // reflex sectors, which keep the fallback).
+                                let sign = denom.signum();
+                                let in_wedge = disp.len_sq() > 1e-18
+                                    && u_in.cross(disp).dot(n_s) * sign >= -1e-9
+                                    && disp.cross(u_out).dot(n_s) * sign >= -1e-9
+                                    && disp.dot(mid) > 0.0;
+                                if in_wedge { Some(disp) } else { None }
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                disp = meet.unwrap_or(dir_scale * max_w * 0.5 * (ew_in + ew_out));
+                let mut scale = 1.0f64;
+                let mut clamp_to = |u: Vec3, l: f64, frac: f64, scale: &mut f64| {
+                    let pk = disp.dot(u);
+                    if pk > 1e-6 {
+                        *scale = scale.min(frac * l / pk);
+                    }
+                };
+                clamp_to(u_in, l_in, 0.45, &mut scale);
+                clamp_to(u_out, l_out, 0.45, &mut scale);
+                for &idx in &sec_indices[..sec_indices.len().saturating_sub(1)] {
+                    let wk = fan[idx].2;
+                    let vk = mesh.verts[wk] - p;
+                    let lk = vk.len();
+                    if lk > 1e-12 {
+                        let frac = if affected_verts.contains(&wk) { 0.45 } else { 0.85 };
+                        clamp_to(vk / lk, lk, frac, &mut scale);
+                    }
+                }
+                if scale < 1.0 {
+                    let eff = disp.len() * scale;
+                    min_clamped_w = Some(min_clamped_w.map_or(eff, |cur| cur.min(eff)));
+                    disp = disp * scale;
+                }
+            }
+            let nvi = add_out_vert(p, disp);
             sector_verts.push(nvi);
             for &idx in &sec_indices {
                 face_corner_map.insert((fan[idx].0, vi), smallvec![nvi]);
@@ -1121,6 +1218,7 @@ mod tests {
                 &[(4, 8), (6, 8)],
                 BevelOptions { width, segments: 1, loop_slide: slide, ..Default::default() },
                 None,
+                None,
                 1,
             )
             .unwrap()
@@ -1152,6 +1250,57 @@ mod tests {
         assert!(on_spoke_at(&slid, c7, t7), "slide point on spoke 8-7 at {t7}");
         assert!(on_spoke_at(&slid, c5, t5), "slide point on spoke 8-5 at {t5}");
         assert!(!on_spoke_at(&plain, c7, t7), "bisector point must not sit on spoke 8-7");
+    }
+
+    #[test]
+    fn bevel_weighted_coplanar_meet_uses_offset_line_intersection() {
+        // Blender bevel weights on a coplanar sector: the meeting point
+        // is the intersection of the two offset lines (width*weight per
+        // bounding edge), not the miter bisector. Fixture: loop-slide fan.
+        let mut mesh = PolyMesh::new();
+        for &(x, y, z) in &[
+            (0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (2.0, 2.0, 0.0), (0.0, 2.0, 0.0),
+            (0.0, 0.0, 2.0), (2.0, 0.0, 2.0), (2.0, 2.0, 2.0), (0.0, 2.0, 2.0), (0.5, 1.0, 2.0),
+        ] {
+            mesh.add_vert(Vec3::new(x, y, z));
+        }
+        mesh.add_face(smallvec![0, 3, 2, 1], 1, None);
+        mesh.add_face(smallvec![0, 1, 5, 4], 1, None);
+        mesh.add_face(smallvec![1, 2, 6, 5], 1, None);
+        mesh.add_face(smallvec![2, 3, 7, 6], 1, None);
+        mesh.add_face(smallvec![3, 0, 4, 7], 1, None);
+        mesh.add_face(smallvec![8, 4, 5], 1, None);
+        mesh.add_face(smallvec![8, 5, 6], 1, None);
+        mesh.add_face(smallvec![8, 6, 7], 1, None);
+        mesh.add_face(smallvec![8, 7, 4], 1, None);
+        let center = Vec3::new(0.5, 1.0, 2.0);
+        let width = 0.25;
+        let weights: HashMap<(usize, usize), f64> = HashMap::from([((4, 8), 1.0), ((6, 8), 0.25)]);
+        let opts = BevelOptions { width, segments: 1, ..Default::default() };
+        let (weighted, _) = bevel_general_polyhedron(&mesh, &[(4, 8), (6, 8)], opts, None, Some(&weights), 1).unwrap();
+        let (plain, _) = bevel_general_polyhedron(&mesh, &[(4, 8), (6, 8)], opts, None, None, 1).unwrap();
+        for m in [&weighted, &plain] {
+            let inv = crate::invariants::MeshInvariants::compute(m);
+            assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
+        }
+        // Independent offset-line intersection for the convex spoke-5
+        // sector (in-edge 6-8 weight 0.25, out-edge 4-8 weight 1.0).
+        let (c4, c5, c6) = (Vec3::new(0.0, 0.0, 2.0), Vec3::new(2.0, 0.0, 2.0), Vec3::new(2.0, 2.0, 2.0));
+        let (u_in, u_out, u_mid) = ((c6 - center).normalized(), (c4 - center).normalized(), (c5 - center).normalized());
+        let n = Vec3::Z;
+        let mid = u_in + u_out + u_mid;
+        let perp = |u: Vec3| {
+            let r = n.cross(u).normalized();
+            if r.dot(mid) >= 0.0 { r } else { -r }
+        };
+        let q1 = center + perp(u_in) * (width * 0.25);
+        let q2 = center + perp(u_out) * (width * 1.0);
+        let denom = u_in.cross(u_out).dot(n);
+        let a = (q2 - q1).cross(u_out).dot(n) / denom;
+        let expected = q1 + u_in * a;
+        let closest = weighted.verts.iter().map(|&v| (v - expected).len()).fold(f64::INFINITY, f64::min);
+        assert!(closest < 1e-9, "weighted meet at {expected:?}; closest vert dist {closest}");
+        assert!(!plain.verts.iter().any(|&v| (v - expected).len() < 1e-9), "unweighted bisector must differ");
     }
 
     #[test]

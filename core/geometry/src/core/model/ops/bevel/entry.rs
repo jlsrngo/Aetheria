@@ -78,7 +78,7 @@ pub fn bevel_edges_ex(
     opts: BevelOptions,
     op_id: u32,
 ) -> Result<(PolyMesh, Option<String>), String> {
-    bevel_edges_guarded(mesh, sel, opts, None, op_id)
+    bevel_edges_guarded(mesh, sel, opts, None, None, op_id)
 }
 
 /// Bevel with a custom profile curve (kernel parity K2; Blender
@@ -95,7 +95,33 @@ pub fn bevel_edges_with_curve_profile(
     op_id: u32,
 ) -> Result<(PolyMesh, Option<String>), String> {
     bevel_profile_samples_curve(curve, 1)?; // validation: >= 2 finite points
-    bevel_edges_guarded(mesh, sel, opts, Some(curve), op_id)
+    bevel_edges_guarded(mesh, sel, opts, Some(curve), None, op_id)
+}
+
+/// Bevel with per-edge width weights (kernel parity K2; Blender bevel
+/// weights): `weights` maps undirected edges to multipliers of
+/// `opts.width` (missing edges default to 1.0, negatives clamp to 0).
+/// Coplanar sectors solve the exact offset-line meeting point;
+/// non-coplanar sectors scale by the mean bounding-edge weight.
+/// Prism-exact paths ignore weights with a warning.
+pub fn bevel_edges_weighted(
+    mesh: &PolyMesh,
+    sel: &EdgeSelector,
+    opts: BevelOptions,
+    weights: &[(usize, usize, f64)],
+    op_id: u32,
+) -> Result<(PolyMesh, Option<String>), String> {
+    let mut map: std::collections::HashMap<(usize, usize), f64> = std::collections::HashMap::new();
+    for &(a, b, w) in weights {
+        if a == b {
+            return Err(format!("[CHECK] bevel weight edge ({a}, {b}) is degenerate"));
+        }
+        if !w.is_finite() {
+            return Err(format!("[CHECK] bevel weight for edge ({a}, {b}) must be finite (got {w})"));
+        }
+        map.insert(edge_key(a, b), w.max(0.0));
+    }
+    bevel_edges_guarded(mesh, sel, opts, None, Some(&map), op_id)
 }
 
 fn bevel_edges_guarded(
@@ -103,6 +129,7 @@ fn bevel_edges_guarded(
     sel: &EdgeSelector,
     opts: BevelOptions,
     profile_curve: Option<&[[f64; 2]]>,
+    edge_weights: Option<&std::collections::HashMap<(usize, usize), f64>>,
     op_id: u32,
 ) -> Result<(PolyMesh, Option<String>), String> {
     if !opts.width.is_finite() || opts.width < 0.0 {
@@ -117,7 +144,7 @@ fn bevel_edges_guarded(
             opts.super_r
         ));
     }
-    let (out, warning) = bevel_edges_unchecked_opts(mesh, sel, opts, profile_curve, op_id)?;
+    let (out, warning) = bevel_edges_unchecked_opts(mesh, sel, opts, profile_curve, edge_weights, op_id)?;
     let width = opts.width;
     // Never trade a closed solid for an open or non-manifold one. When the edges leave
     // almost no room (the width collapses to ~0), the chamfer can tear the surface instead.
@@ -237,6 +264,7 @@ pub(crate) fn bevel_edges_unchecked(
             ..Default::default()
         },
         None,
+        None,
         op_id,
     )
 }
@@ -266,6 +294,7 @@ pub(crate) fn bevel_edges_unchecked_opts(
     sel: &EdgeSelector,
     opts: BevelOptions,
     profile_curve: Option<&[[f64; 2]]>,
+    edge_weights: Option<&std::collections::HashMap<(usize, usize), f64>>,
     op_id: u32,
 ) -> Result<(PolyMesh, Option<String>), String> {
     let width = opts.width;
@@ -342,6 +371,9 @@ pub(crate) fn bevel_edges_unchecked_opts(
             if profile_curve.is_some() {
                 warnings.push("bevel: custom profile curve ignored on prism-exact path (vertical selector keeps circular profile)".into());
             }
+            if edge_weights.is_some() {
+                warnings.push("bevel: per-edge weights ignored on prism-exact path (vertical selector)".into());
+            }
             return Ok((filleted, join_warnings(warnings)));
         }
     }
@@ -381,6 +413,9 @@ pub(crate) fn bevel_edges_unchecked_opts(
             if profile_curve.is_some() {
                 warnings.push("bevel: custom profile curve ignored on prism-exact path (rim selector keeps circular profile)".into());
             }
+            if edge_weights.is_some() {
+                warnings.push("bevel: per-edge weights ignored on prism-exact path (rim selector)".into());
+            }
             return Ok((beveled, join_warnings(warnings)));
         }
     }
@@ -407,6 +442,7 @@ pub(crate) fn bevel_edges_unchecked_opts(
             ..opts
         },
         profile_curve,
+        edge_weights,
         op_id,
     )?;
     if let Some(w_used) = clamped_w {
@@ -463,6 +499,24 @@ mod tests {
         // Rim path: bevel-tagged strip faces get hardened.
         let (rim_out, _) = bevel_edges_ex(&mesh, &EdgeSelector::TopRim, harden_opts, 1).unwrap();
         assert!(rim_out.faces.iter().any(|f| f.has_tag("bevel") && f.has_tag("flat_shaded")), "rim strips hardened");
+    }
+
+    #[test]
+    fn bevel_weighted_uniform_half_matches_half_width() {
+        // Blender bevel weights: uniform 0.5 at width 0.1 == width 0.05.
+        let mesh = make_box(2.0, 2.0, 2.0, 1);
+        let edges = crate::core::attributes::mesh_edge_list(&mesh);
+        let weights: Vec<(usize, usize, f64)> = edges.iter().map(|&(a, b)| (a, b, 0.5)).collect();
+        let opts = BevelOptions { width: 0.1, segments: 2, ..Default::default() };
+        let (weighted, _) = bevel_edges_weighted(&mesh, &EdgeSelector::All, opts, &weights, 1).unwrap();
+        let (plain, _) = bevel_edges_ex(&mesh, &EdgeSelector::All, BevelOptions { width: 0.05, segments: 2, ..Default::default() }, 1).unwrap();
+        assert_eq!(weighted.verts.len(), plain.verts.len());
+        for (a, b) in weighted.verts.iter().zip(&plain.verts) {
+            assert!((*a - *b).len() < 1e-12, "uniform-half weighted must equal half-width: {a:?} vs {b:?}");
+        }
+        // Validation: degenerate edge and non-finite weight rejected.
+        assert!(bevel_edges_weighted(&mesh, &EdgeSelector::All, BevelOptions::default(), &[(0, 0, 1.0)], 1).is_err());
+        assert!(bevel_edges_weighted(&mesh, &EdgeSelector::All, BevelOptions::default(), &[(0, 1, f64::NAN)], 1).is_err());
     }
 
     #[test]
