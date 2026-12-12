@@ -278,6 +278,19 @@ pub struct ResolvedStrip {
     pub compositor_dag: Option<crate::compositor::CompositorDag>,
     /// Strip modifiers carried from the leaf strip (K-CMP9).
     pub strip_modifiers: Vec<StripModifier>,
+    /// Per-kind parameters carried from the leaf strip (K-CMP10.3).
+    #[serde(default)]
+    pub color: [f32; 3],
+    #[serde(default)]
+    pub alpha: f32,
+    #[serde(default)]
+    pub camera_index: u32,
+    #[serde(default)]
+    pub wipe_angle_deg: f32,
+    #[serde(default)]
+    pub wipe_blur: f32,
+    #[serde(default)]
+    pub effect_radius: u32,
 }
 
 /// Ordered strip stack (the editorial timeline document).
@@ -369,6 +382,100 @@ impl StripStack {
                     strip: Some(strip_ctx.clone()),
                 }
             };
+            // K-CMP10.3: transition-kind strips force their blend mode.
+            let eff_blend = match r.kind {
+                StripKind::Cross => StripBlend::Cross,
+                StripKind::GammaCross => StripBlend::GammaCross,
+                StripKind::AlphaOver => StripBlend::AlphaOver,
+                StripKind::AlphaUnder => StripBlend::AlphaUnder,
+                StripKind::Add => StripBlend::Add,
+                StripKind::Subtract => StripBlend::Subtract,
+                StripKind::Multiply => StripBlend::Multiply,
+                _ => r.blend,
+            };
+            // Accumulator-transforming kinds act directly on the stack below.
+            match r.kind {
+                StripKind::AdjustmentLayer => {
+                    if r.strip_modifiers.is_empty() {
+                        continue;
+                    }
+                    let Some(bg) = &acc else {
+                        return Err(format!(
+                            "[CHECK] Adjustment layer '{}' has no image below it",
+                            r.id
+                        ));
+                    };
+                    let mut cur = straight_from_premul(bg);
+                    for modifier in &r.strip_modifiers {
+                        match modifier {
+                            StripModifier::Compositor { dag } => {
+                                cur = dag.evaluate_final_image(&dag_ctx(cur), backend)?;
+                            }
+                        }
+                    }
+                    acc = Some(to_premul(&cur, r.opacity));
+                    continue;
+                }
+                StripKind::GaussianBlur => {
+                    let Some(bg) = &acc else {
+                        return Err(format!(
+                            "[CHECK] Gaussian blur strip '{}' has no image below it",
+                            r.id
+                        ));
+                    };
+                    let blurred = crate::compositor::algos::box_blur_sat(
+                        &straight_from_premul(bg),
+                        r.effect_radius,
+                    );
+                    acc = Some(to_premul(&blurred, r.opacity));
+                    continue;
+                }
+                StripKind::Glow => {
+                    let Some(bg) = &acc else {
+                        return Err(format!(
+                            "[CHECK] Glow strip '{}' has no image below it",
+                            r.id
+                        ));
+                    };
+                    let glowed = crate::compositor::algos::glare(
+                        &straight_from_premul(bg),
+                        crate::compositor::algos::GlareType::FogGlow,
+                        0.5,
+                        0.0,
+                        r.effect_radius.max(1),
+                        1,
+                        0.0,
+                        2,
+                        0.5,
+                        0.5,
+                    )?;
+                    acc = Some(to_premul(&glowed, r.opacity));
+                    continue;
+                }
+                StripKind::Mask => {
+                    let Some(mask) = sources.get(&r.id) else {
+                        continue;
+                    };
+                    let Some(bg) = &mut acc else {
+                        continue;
+                    };
+                    if mask.width != bg.width || mask.height != bg.height {
+                        return Err(format!(
+                            "[CHECK] Mask strip '{}' dimensions {}x{} differ from stack {}x{}",
+                            r.id, mask.width, mask.height, bg.width, bg.height
+                        ));
+                    }
+                    for i in (0..bg.data.len()).step_by(4) {
+                        let m = mask.data[i];
+                        for ch in 0..4 {
+                            bg.data[i + ch] *= m;
+                        }
+                    }
+                    continue;
+                }
+                StripKind::Text => continue,
+                _ => {}
+            }
             let strip_img: crate::compositor::FloatImage =
                 if r.kind == StripKind::Compositor {
                     let dag = r.compositor_dag.as_ref().ok_or_else(|| {
@@ -385,8 +492,36 @@ impl StripStack {
                         }
                     };
                     dag.evaluate_final_image(&dag_ctx(input), backend)?
+                } else if r.kind == StripKind::Color || r.kind == StripKind::ColorMix {
+                    let (w, h) = match (&acc, sources.get(&r.id)) {
+                        (Some(a), _) => (a.width, a.height),
+                        (None, Some(s)) => (s.width, s.height),
+                        (None, None) => {
+                            return Err(format!(
+                                "[CHECK] Color strip '{}' needs a stack size below it or a source",
+                                r.id
+                            ))
+                        }
+                    };
+                    let mut data = vec![0.0f32; (w as usize) * (h as usize) * 4];
+                    for px in data.chunks_exact_mut(4) {
+                        px[0] = r.color[0];
+                        px[1] = r.color[1];
+                        px[2] = r.color[2];
+                        px[3] = r.alpha;
+                    }
+                    crate::compositor::FloatImage {
+                        width: w,
+                        height: h,
+                        data,
+                    }
                 } else {
-                    match sources.get(&r.id) {
+                    let key = if r.kind == StripKind::MultiCamSelector {
+                        format!("{}#{}", r.id, r.camera_index)
+                    } else {
+                        r.id.clone()
+                    };
+                    match sources.get(&key).or_else(|| sources.get(&r.id)) {
                         Some(src) => {
                             let mut cur = src.clone();
                             for modifier in &r.strip_modifiers {
@@ -401,15 +536,86 @@ impl StripStack {
                         None => continue,
                     }
                 };
-            let fg = to_premul(&strip_img, r.opacity);
+            let mut fg = to_premul(&strip_img, r.opacity);
+            if r.kind == StripKind::Wipe {
+                let ang = r.wipe_angle_deg.to_radians();
+                let (cos_a, sin_a) = (ang.cos(), ang.sin());
+                let denom = (cos_a.abs() + sin_a.abs()).max(1e-6);
+                let blur = r.wipe_blur.clamp(0.0, 1.0);
+                for y in 0..fg.height {
+                    for x in 0..fg.width {
+                        let u = x as f32 / ((fg.width - 1).max(1)) as f32;
+                        let v = y as f32 / ((fg.height - 1).max(1)) as f32;
+                        let proj = ((u - 0.5) * cos_a + (v - 0.5) * sin_a) / denom + 0.5;
+                        let factor = if blur <= 0.0 {
+                            if proj >= 0.5 {
+                                1.0
+                            } else {
+                                0.0
+                            }
+                        } else {
+                            let t = ((proj - (0.5 - blur * 0.5)) / blur).clamp(0.0, 1.0);
+                            t * t * (3.0 - 2.0 * t)
+                        };
+                        let i = ((y * fg.width + x) * 4) as usize;
+                        for ch in 0..4 {
+                            fg.data[i + ch] *= factor;
+                        }
+                    }
+                }
+            }
             acc = Some(match acc {
                 None => fg,
-                Some(bg) => blend_over_premul(&bg, &fg, r.blend, &r.id)?,
+                Some(bg) => blend_over_premul(&bg, &fg, eff_blend, &r.id)?,
             });
         }
         acc.map(|prem| straight_from_premul(&prem)).ok_or_else(|| {
             "[CHECK] VSE evaluate_frame: no strip images available (sources missing)".to_string()
         })
+    }
+
+    /// Exports Text strips as an SRT subtitle string (K-CMP10.3):
+    /// cues sorted by (start_frame, id) with timestamps at `fps`
+    /// (non-positive/non-finite fps falls back to 24). Cue end is the
+    /// strip's inclusive end frame mapped through fps (documented v1).
+    /// Muted text strips are skipped.
+    pub fn export_srt(&self, fps: f32) -> String {
+        let fps = if fps.is_finite() && fps > 0.0 { fps } else { 24.0 };
+        fn collect<'a>(strip: &'a Strip, out: &mut Vec<&'a Strip>) {
+            if strip.kind == StripKind::Text && !strip.mute {
+                out.push(strip);
+            }
+            for child in &strip.children {
+                collect(child, out);
+            }
+        }
+        let mut texts: Vec<&Strip> = Vec::new();
+        for s in &self.strips {
+            collect(s, &mut texts);
+        }
+        texts.sort_by(|a, b| {
+            a.start_frame
+                .cmp(&b.start_frame)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let ts = |frame: i32| -> String {
+            let total_ms = ((frame as f32 / fps) * 1000.0).round().max(0.0) as i64;
+            let (h, rem) = (total_ms / 3_600_000, total_ms % 3_600_000);
+            let (m, rem) = (rem / 60_000, rem % 60_000);
+            let (s, ms) = (rem / 1000, rem % 1000);
+            format!("{h:02}:{m:02}:{s:02},{ms:03}")
+        };
+        let mut out = String::new();
+        for (i, t) in texts.iter().enumerate() {
+            out.push_str(&format!(
+                "{}\n{} --> {}\n{}\n\n",
+                i + 1,
+                ts(t.start_frame),
+                ts(t.end_frame),
+                t.text.replace('\r', "")
+            ));
+        }
+        out
     }
 }
 
@@ -631,6 +837,12 @@ fn collect_active(strip: &Strip, axis_frame: f32, opacity_product: f32, out: &mu
         end_frame: strip.end_frame,
         compositor_dag: strip.compositor_dag.clone(),
         strip_modifiers: strip.strip_modifiers.clone(),
+        color: strip.color,
+        alpha: strip.alpha,
+        camera_index: strip.camera_index,
+        wipe_angle_deg: strip.wipe_angle_deg,
+        wipe_blur: strip.wipe_blur,
+        effect_radius: strip.effect_radius,
     });
 }
 
@@ -967,5 +1179,152 @@ mod tests {
             let out = run(mode, g(0.4), g(0.6));
             assert!(out.iter().all(|v| v.is_finite()), "mode {mode:?} finite: {out:?}");
         }
+    }
+
+    /// K-CMP10.3: per-kind evaluation paths + SRT export.
+    #[test]
+    fn per_kind_evaluation_and_srt_export() {
+        use crate::compositor::dag::{CompositorDag, DagNode, DagNodeKind};
+        use crate::compositor::{AovChannel, DagEvalBackend, FloatImage};
+        use std::collections::BTreeMap;
+        let solid = |w: u32, h: u32, px: [f32; 4]| FloatImage {
+            width: w,
+            height: h,
+            data: px.repeat((w * h) as usize),
+        };
+        let gray = |w: u32, vals: &[f32]| -> FloatImage {
+            let mut data = Vec::new();
+            for &v in vals {
+                data.extend_from_slice(&[v, v, v, 1.0]);
+            }
+            FloatImage {
+                width: w,
+                height: 1,
+                data,
+            }
+        };
+        // Color strip fills with its solid color over the base.
+        let mut stack = StripStack::new();
+        stack.add_strip(Strip::new("base", "Base", StripKind::Image, 1, 0, 10)).unwrap();
+        let mut color = Strip::new("col", "Color", StripKind::Color, 2, 0, 10);
+        color.color = [1.0, 0.0, 0.0];
+        stack.add_strip(color).unwrap();
+        let mut sources = BTreeMap::new();
+        sources.insert("base".to_string(), solid(2, 1, [0.2, 0.2, 0.2, 1.0]));
+        let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
+        assert_eq!(&out.data[0..3], &[1.0, 0.0, 0.0], "color strip red");
+
+        // GaussianBlur strip blurs the accumulated impulse (center 1/3).
+        let mut stack = StripStack::new();
+        stack.add_strip(Strip::new("base", "Base", StripKind::Image, 1, 0, 10)).unwrap();
+        let mut blur = Strip::new("blur", "Blur", StripKind::GaussianBlur, 2, 0, 10);
+        blur.effect_radius = 1;
+        stack.add_strip(blur).unwrap();
+        let mut sources = BTreeMap::new();
+        sources.insert("base".to_string(), gray(3, &[0.0, 1.0, 0.0]));
+        let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
+        assert!((out.data[4] - 1.0 / 3.0).abs() < 1e-6, "blurred center: {}", out.data[4]);
+
+        // Wipe strip: source appears only right of the wipe edge.
+        let mut stack = StripStack::new();
+        stack.add_strip(Strip::new("base", "Base", StripKind::Image, 1, 0, 10)).unwrap();
+        let mut wipe = Strip::new("wipe", "Wipe", StripKind::Wipe, 2, 0, 10);
+        wipe.wipe_angle_deg = 0.0;
+        wipe.wipe_blur = 0.0;
+        stack.add_strip(wipe).unwrap();
+        let mut sources = BTreeMap::new();
+        sources.insert("base".to_string(), solid(4, 1, [0.0, 0.0, 0.0, 1.0]));
+        sources.insert("wipe".to_string(), solid(4, 1, [1.0, 1.0, 1.0, 1.0]));
+        let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
+        assert_eq!(out.data[0], 0.0, "wipe left keeps base");
+        assert_eq!(out.data[3 * 4], 1.0, "wipe right shows source");
+
+        // Mask strip multiplies the stack below by its R channel.
+        let mut stack = StripStack::new();
+        stack.add_strip(Strip::new("base", "Base", StripKind::Image, 1, 0, 10)).unwrap();
+        stack.add_strip(Strip::new("mask", "Mask", StripKind::Mask, 2, 0, 10)).unwrap();
+        let mut sources = BTreeMap::new();
+        sources.insert("base".to_string(), gray(2, &[0.5, 0.5]));
+        sources.insert(
+            "mask".to_string(),
+            FloatImage {
+                width: 2,
+                height: 1,
+                data: vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            },
+        );
+        let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
+        assert_eq!(out.data[0], 0.5, "mask keeps left");
+        assert_eq!(out.data[4], 0.0, "mask cuts right");
+
+        // MultiCamSelector picks the indexed source.
+        let mut stack = StripStack::new();
+        let mut cam = Strip::new("cam", "Cam", StripKind::MultiCamSelector, 1, 0, 10);
+        cam.camera_index = 1;
+        stack.add_strip(cam).unwrap();
+        let mut sources = BTreeMap::new();
+        sources.insert("cam#1".to_string(), solid(1, 1, [1.0, 1.0, 1.0, 1.0]));
+        let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
+        assert_eq!(out.data[0], 1.0, "multicam index 1 white");
+
+        // Adjustment layer with a brightening Compositor modifier.
+        let bright = CompositorDag {
+            nodes: vec![
+                DagNode {
+                    id: "src".into(),
+                    kind: DagNodeKind::AovImageInput {
+                        channel: AovChannel::Combined,
+                    },
+                },
+                DagNode {
+                    id: "grade".into(),
+                    kind: DagNodeKind::BrightContrast {
+                        brightness: 0.25,
+                        contrast: 1.0,
+                    },
+                },
+                DagNode {
+                    id: "view".into(),
+                    kind: DagNodeKind::Viewer,
+                },
+            ],
+            links: vec![
+                crate::compositor::DagLink {
+                    from_node: "src".into(),
+                    from_socket: "image".into(),
+                    to_node: "grade".into(),
+                    to_socket: "image".into(),
+                },
+                crate::compositor::DagLink {
+                    from_node: "grade".into(),
+                    from_socket: "image".into(),
+                    to_node: "view".into(),
+                    to_socket: "image".into(),
+                },
+            ],
+        };
+        let mut stack = StripStack::new();
+        stack.add_strip(Strip::new("base", "Base", StripKind::Image, 1, 0, 10)).unwrap();
+        let mut adj = Strip::new("adj", "Adjust", StripKind::AdjustmentLayer, 2, 0, 10);
+        adj.strip_modifiers = vec![StripModifier::Compositor { dag: bright }];
+        stack.add_strip(adj).unwrap();
+        let mut sources = BTreeMap::new();
+        sources.insert("base".to_string(), solid(2, 1, [0.5, 0.5, 0.5, 1.0]));
+        let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
+        assert!((out.data[0] - 0.75).abs() < 1e-6, "adjustment grade: {}", out.data[0]);
+
+        // SRT export: exact cue formatting at 24 fps.
+        let mut stack = StripStack::new();
+        let mut t1 = Strip::new("t1", "Hello", StripKind::Text, 1, 0, 48);
+        t1.text = "Hello".to_string();
+        let mut t2 = Strip::new("t2", "World", StripKind::Text, 1, 48, 72);
+        t2.text = "World\nline2".to_string();
+        stack.add_strip(t1).unwrap();
+        stack.add_strip(t2).unwrap();
+        let srt = stack.export_srt(24.0);
+        assert_eq!(
+            srt,
+            "1\n00:00:00,000 --> 00:00:02,000\nHello\n\n2\n00:00:02,000 --> 00:00:03,000\nWorld\nline2\n\n"
+        );
     }
 }
