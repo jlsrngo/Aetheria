@@ -24,6 +24,9 @@ pub enum PackRule {
     Blsf,
     /// Contact Point / Bottom-Left Fit (hugs existing chart borders).
     ContactBl,
+    /// K-MAT3 Exact concave shape packing (rasterized island masks,
+    /// Blender `uv_pack.cc` shape-packing equivalent; 0/90 rotation only).
+    ExactShape,
 }
 
 #[derive(Debug, Clone, Copy)]

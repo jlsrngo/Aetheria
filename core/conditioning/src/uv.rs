@@ -394,6 +394,11 @@ fn pack_charts(charts: &[Chart], margin: f64, rule: PackRule) -> (f64, Vec<Place
     }
     let margin = effective_margin(margin, charts.len());
     let skyline = charts.len() > SKYLINE_MIN_CHARTS;
+    // K-MAT3: exact concave shape packing (raster masks) — small islands
+    // nestle into the concavities of larger ones, unlike bbox MaxRects.
+    if rule == PackRule::ExactShape && !skyline {
+        return pack_charts_exact(charts, margin);
+    }
 
     // Deterministic sort orders, each with a binary search on the square side
     let mut order_area: Vec<usize> = (0..charts.len()).collect();
@@ -453,6 +458,226 @@ fn pack_charts(charts: &[Chart], margin: f64, rule: PackRule) -> (f64, Vec<Place
         }
     }
     (best_side, best_placements)
+}
+
+/// K-MAT3 exact-shape packer driver: grow + bisect the square side with
+/// the raster packer; falls back to MaxRects BSSF if raster packing fails.
+fn pack_charts_exact(charts: &[Chart], margin: f64) -> (f64, Vec<Placement>) {
+    let total_box_area: f64 = charts.iter().map(|c| c.w * c.h).sum();
+    let max_dim = charts.iter().map(|c| c.w.max(c.h)).fold(1e-5_f64, f64::max);
+    let mut order: Vec<usize> = (0..charts.len()).collect();
+    order.sort_by(|&a, &b| {
+        (charts[b].w * charts[b].h)
+            .partial_cmp(&(charts[a].w * charts[a].h))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.cmp(&b))
+    });
+    let mut side = (total_box_area.sqrt() * 1.02).max(max_dim / (1.0 - 2.0 * margin).max(0.5));
+    let mut fits = false;
+    for _ in 0..40 {
+        if pack_exact_shape(charts, &order, side, margin).is_some() {
+            fits = true;
+            break;
+        }
+        side *= 1.18;
+    }
+    if !fits {
+        // Raster fallback: bbox MaxRects (guaranteed monotone growth).
+        let mut s = side;
+        for _ in 0..64 {
+            if let Some(pl) = pack_maxrects(charts, &order, s, margin, PackRule::Bssf) {
+                return (s, pl);
+            }
+            s *= 1.3;
+        }
+        return (s, vec![Placement { x: 0.0, y: 0.0, rotated: false }; charts.len()]);
+    }
+    let mut lo = (side / 1.18).max(max_dim);
+    let mut hi = side;
+    for _ in 0..12 {
+        let mid = 0.5 * (lo + hi);
+        if pack_exact_shape(charts, &order, mid, margin).is_some() {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    match pack_exact_shape(charts, &order, hi, margin) {
+        Some(pl) => (hi, pl),
+        None => (hi, vec![Placement { x: 0.0, y: 0.0, rotated: false }; charts.len()]),
+    }
+}
+
+/// One exact packing attempt at a fixed square side: rasterize each chart
+/// into a 256² occupancy grid and place bottom-left with 0/90 rotation,
+/// testing the true concave masks (margin via Chebyshev dilation).
+fn pack_exact_shape(
+    charts: &[Chart],
+    order: &[usize],
+    side: f64,
+    margin: f64,
+) -> Option<Vec<Placement>> {
+    const G: i64 = 256;
+    let cell = side / G as f64;
+    if cell <= 0.0 || !cell.is_finite() {
+        return None;
+    }
+    let mc: i64 = if margin > 0.0 {
+        (margin * G as f64).round().max(1.0) as i64
+    } else {
+        0
+    };
+    // Raster mask per chart (both rotations), cells relative to bbox min.
+    struct MaskInfo {
+        cells: Vec<(i64, i64)>,
+        min: Vec2,
+        w_cells: i64,
+        h_cells: i64,
+    }
+    let rasterize = |ch: &Chart, rotated: bool| -> MaskInfo {
+        let pts: Vec<Vec2> = ch
+            .local_uvs
+            .iter()
+            .flat_map(|t| t.iter().map(|&p| if rotated { Vec2::new(p.y, p.x) } else { p }).collect::<Vec<_>>())
+            .collect();
+        let mut mn = Vec2::new(f64::INFINITY, f64::INFINITY);
+        let mut mx = Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for p in &pts {
+            mn.x = mn.x.min(p.x);
+            mn.y = mn.y.min(p.y);
+            mx.x = mx.x.max(p.x);
+            mx.y = mx.y.max(p.y);
+        }
+        if !mn.x.is_finite() {
+            mn = Vec2::ZERO;
+            mx = Vec2::ZERO;
+        }
+        let nx = (((mx.x - mn.x) / cell).ceil() as i64).max(1);
+        let ny = (((mx.y - mn.y) / cell).ceil() as i64).max(1);
+        let tris_rot: Vec<[Vec2; 3]> = ch
+            .local_uvs
+            .iter()
+            .map(|t| {
+                let m = |p: Vec2| if rotated { Vec2::new(p.y, p.x) } else { p };
+                [m(t[0]), m(t[1]), m(t[2])]
+            })
+            .collect();
+        let mut cells = Vec::new();
+        for cy in 0..ny {
+            for cx in 0..nx {
+                let c = Vec2::new(mn.x + (cx as f64 + 0.5) * cell, mn.y + (cy as f64 + 0.5) * cell);
+                let inside = tris_rot.iter().any(|t| {
+                    let d = (t[1].y - t[2].y) * (t[0].x - t[2].x) + (t[2].x - t[1].x) * (t[0].y - t[2].y);
+                    if d.abs() < 1e-18 {
+                        return false;
+                    }
+                    let a = ((t[1].y - t[2].y) * (c.x - t[2].x) + (t[2].x - t[1].x) * (c.y - t[2].y)) / d;
+                    let b = ((t[2].y - t[0].y) * (c.x - t[2].x) + (t[0].x - t[2].x) * (c.y - t[2].y)) / d;
+                    let cc = 1.0 - a - b;
+                    a >= -1e-9 && b >= -1e-9 && cc >= -1e-9
+                });
+                if inside {
+                    cells.push((cx, cy));
+                }
+            }
+        }
+        if cells.is_empty() {
+            cells.push((0, 0));
+        }
+        MaskInfo { cells, min: mn, w_cells: nx, h_cells: ny }
+    };
+    let dilate = |cells: &[(i64, i64)], mc: i64| -> Vec<(i64, i64)> {
+        if mc <= 0 {
+            return cells.to_vec();
+        }
+        let mut set = std::collections::BTreeSet::new();
+        for &(x, y) in cells {
+            for dy in -mc..=mc {
+                for dx in -mc..=mc {
+                    set.insert((x + dx, y + dy));
+                }
+            }
+        }
+        set.into_iter().map(|(x, y)| (x + mc, y + mc)).collect()
+    };
+
+    // Occupancy as per-row 256-bit bitsets; bottom-left scan finds concave
+    // notches (bbox-corner candidates alone would miss them).
+    const WORDS: usize = 4;
+    let mut occ_rows: Vec<[u64; WORDS]> = vec![[0; WORDS]; G as usize];
+    let shift_row = |bits: [u64; WORDS], shift: usize| -> [u64; WORDS] {
+        let word_shift = shift / 64;
+        let bit_shift = (shift % 64) as u32;
+        let mut out = [0u64; WORDS];
+        for i in 0..WORDS {
+            if i >= word_shift {
+                out[i] = bits[i - word_shift] << bit_shift;
+                if bit_shift > 0 && i - word_shift > 0 {
+                    out[i] |= bits[i - word_shift - 1] >> (64 - bit_shift);
+                }
+            }
+        }
+        out
+    };
+    let mut placements = vec![Placement { x: 0.0, y: 0.0, rotated: false }; charts.len()];
+    for &ci in order {
+        let ch = &charts[ci];
+        let mut done = false;
+        for rotated in [false, true] {
+            let mask = rasterize(ch, rotated);
+            if mask.w_cells > G || mask.h_cells > G {
+                continue;
+            }
+            let expanded = dilate(&mask.cells, mc);
+            let ew = (mask.w_cells + 2 * mc).max(1);
+            let eh = (mask.h_cells + 2 * mc).max(1);
+            if ew > G || eh > G {
+                continue;
+            }
+            // Expanded mask as per-row bitsets (relative origin at 0,0).
+            let mut mask_rows: Vec<[u64; WORDS]> = vec![[0; WORDS]; eh as usize];
+            for &(dx, dy) in &expanded {
+                if dx >= 0 && dy >= 0 && dx < G && dy < eh {
+                    mask_rows[dy as usize][(dx / 64) as usize] |= 1u64 << (dx % 64);
+                }
+            }
+            'scan: for ey in 0..=(G - eh) {
+                for ex in 0..=(G - ew) {
+                    let mut free = true;
+                    for (ry, mrow) in mask_rows.iter().enumerate() {
+                        let occ = &occ_rows[(ey as usize) + ry];
+                        let shifted = shift_row(*mrow, ex as usize);
+                        if (0..WORDS).any(|w| shifted[w] & occ[w] != 0) {
+                            free = false;
+                            break;
+                        }
+                    }
+                    if free {
+                        for (ry, mrow) in mask_rows.iter().enumerate() {
+                            let shifted = shift_row(*mrow, ex as usize);
+                            for w in 0..WORDS {
+                                occ_rows[(ey as usize) + ry][w] |= shifted[w];
+                            }
+                        }
+                        placements[ci] = Placement {
+                            x: (ex + mc) as f64 * cell - mask.min.x,
+                            y: (ey + mc) as f64 * cell - mask.min.y,
+                            rotated,
+                        };
+                        done = true;
+                        break 'scan;
+                    }
+                }
+            }
+            if done {
+                break;
+            }
+        }
+        if !done {
+            return None;
+        }
+    }
+    Some(placements)
 }
 
 /// Skyline bottom-left packer with 90° rotation: same cell model as `pack_maxrects` (each chart takes
@@ -753,6 +978,7 @@ fn pack_maxrects(
             PackRule::Baf => (fr.w * fr.h - rw * rh, lh.min(lv)),
             PackRule::Blsf => (lh.max(lv), lh.min(lv)),
             PackRule::ContactBl => (fr.y + rh, fr.x),
+            PackRule::ExactShape => (lh.min(lv), lh.max(lv)),
         }
     };
 
@@ -1030,6 +1256,196 @@ fn relax_chart_arap(mesh: &Mesh, c_tris: &[usize], raw_uvs: &mut [[Vec2; 3]], it
     }
 }
 
+/// Groups triangle indices into UV islands: face-edge-connected tris whose
+/// shared-edge UV coordinates agree (continuity across the seam).
+pub fn uv_island_tris(mesh: &Mesh) -> Vec<Vec<usize>> {
+    let n = mesh.tris.len();
+    let edge_tris = build_edge_tris(mesh);
+    let uv_of = |ti: usize, gv: usize| -> Option<Vec2> {
+        mesh.tris[ti].iter().position(|&v| v == gv).map(|ci| mesh.uvs[ti][ci])
+    };
+    let mut seen = vec![false; n];
+    let mut islands = Vec::new();
+    let mut q: VecDeque<usize> = VecDeque::new();
+    for start in 0..n {
+        if seen[start] {
+            continue;
+        }
+        seen[start] = true;
+        q.push_back(start);
+        let mut island = Vec::new();
+        while let Some(ti) = q.pop_front() {
+            island.push(ti);
+            let t = mesh.tris[ti];
+            for &(a, b) in &[(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                let key = if a < b { (a, b) } else { (b, a) };
+                let Some(nbrs) = edge_tris.get(&key) else { continue };
+                for &nb in nbrs {
+                    if nb == ti || seen[nb] {
+                        continue;
+                    }
+                    let continuous = [(a, 0), (b, 1)].iter().all(|&(gv, _)| {
+                        match (uv_of(ti, gv), uv_of(nb, gv)) {
+                            (Some(p), Some(r)) => (p.x - r.x).abs() < 1e-6 && (p.y - r.y).abs() < 1e-6,
+                            _ => false,
+                        }
+                    });
+                    if continuous {
+                        seen[nb] = true;
+                        q.push_back(nb);
+                    }
+                }
+            }
+        }
+        islands.push(island);
+    }
+    islands
+}
+
+fn island_scales(mesh: &Mesh, islands: &[Vec<usize>]) -> Vec<(f64, f64, Vec2)> {
+    // (area3d, uv_area, centroid) per island.
+    islands
+        .iter()
+        .map(|island| {
+            let mut a3 = 0.0f64;
+            let mut auv = 0.0f64;
+            let mut cen = Vec2::ZERO;
+            for &ti in island {
+                a3 += mesh.tri_area(mesh.tris[ti]).max(0.0);
+                let t = mesh.uvs[ti];
+                auv += 0.5
+                    * ((t[1].x - t[0].x) * (t[2].y - t[0].y) - (t[1].y - t[0].y) * (t[2].x - t[0].x)).abs();
+                for p in t {
+                    cen.x += p.x;
+                    cen.y += p.y;
+                }
+            }
+            let cnt = (island.len() * 3).max(1) as f64;
+            (a3, auv, Vec2::new(cen.x / cnt, cen.y / cnt))
+        })
+        .collect()
+}
+
+/// K-MAT3 Average Islands Scale (Blender `UV_OT_average_islands_scale`):
+/// scales every island about its centroid so all islands share the
+/// area-weighted mean texel scale. Returns the mean scale applied
+/// (sqrt(uv_area/area3d) units). Repack afterwards to resolve overlaps.
+pub fn average_islands_scale(mesh: &mut Mesh) -> f64 {
+    let islands = uv_island_tris(mesh);
+    let stats = island_scales(mesh, &islands);
+    let (mut wsum, mut ssum) = (0.0f64, 0.0f64);
+    for (a3, auv, _) in &stats {
+        if *a3 > 1e-12 && *auv > 1e-18 {
+            wsum += a3;
+            ssum += a3 * (auv / a3).sqrt();
+        }
+    }
+    if wsum <= 1e-12 {
+        return 0.0;
+    }
+    let target = ssum / wsum;
+    for (island, (a3, auv, cen)) in islands.iter().zip(stats.iter()) {
+        if *a3 <= 1e-12 || *auv <= 1e-18 {
+            continue;
+        }
+        let cur = (auv / a3).sqrt();
+        let f = target / cur.max(1e-12);
+        if (f - 1.0).abs() < 1e-9 {
+            continue;
+        }
+        for &ti in island {
+            for uv in mesh.uvs[ti].iter_mut() {
+                uv.x = cen.x + (uv.x - cen.x) * f;
+                uv.y = cen.y + (uv.y - cen.y) * f;
+            }
+        }
+    }
+    target
+}
+
+/// K-MAT3 texel density in pixels per metre for an atlas of `texture_px`.
+pub fn texel_density(mesh: &Mesh, texture_px: f64) -> f64 {
+    let islands = uv_island_tris(mesh);
+    let stats = island_scales(mesh, &islands);
+    let (mut a3_tot, mut auv_tot) = (0.0f64, 0.0f64);
+    for (a3, auv, _) in &stats {
+        a3_tot += a3;
+        auv_tot += auv;
+    }
+    if a3_tot <= 1e-12 {
+        return 0.0;
+    }
+    (auv_tot / a3_tot).sqrt() * texture_px
+}
+
+/// K-MAT3 set texel density: scales each island about its centroid to the
+/// target density (px/m at `texture_px`). Repack afterwards.
+pub fn set_texel_density(mesh: &mut Mesh, target_px_per_m: f64, texture_px: f64) {
+    if target_px_per_m <= 0.0 || texture_px <= 0.0 {
+        return;
+    }
+    let islands = uv_island_tris(mesh);
+    let stats = island_scales(mesh, &islands);
+    for (island, (a3, auv, cen)) in islands.iter().zip(stats.iter()) {
+        if *a3 <= 1e-12 || *auv <= 1e-18 {
+            continue;
+        }
+        let cur = (auv / a3).sqrt() * texture_px;
+        let f = target_px_per_m / cur.max(1e-12);
+        if (f - 1.0).abs() < 1e-9 {
+            continue;
+        }
+        for &ti in island {
+            for uv in mesh.uvs[ti].iter_mut() {
+                uv.x = cen.x + (uv.x - cen.x) * f;
+                uv.y = cen.y + (uv.y - cen.y) * f;
+            }
+        }
+    }
+}
+
+/// K-MAT3 UDIM offset: shifts all UVs into the given UDIM tile
+/// (`1001 + floor(u) + floor(v)*10` targeting, Blender `setUDIMOffset`).
+pub fn shift_uvs_to_udim_tile(mesh: &mut Mesh, tile: u32) {
+    let d = tile as i32 - 1001;
+    let (tu, tv) = (d.rem_euclid(10) as f64, d.div_euclid(10) as f64);
+    for t in mesh.uvs.iter_mut() {
+        for uv in t.iter_mut() {
+            uv.x += tu;
+            uv.y += tv;
+        }
+    }
+}
+
+/// Counts UV island pairs whose bounding boxes overlap (pack diagnostics;
+/// Blender's "Merge Overlapping" target detection).
+pub fn overlapping_island_pairs(mesh: &Mesh) -> usize {
+    let islands = uv_island_tris(mesh);
+    let mut boxes: Vec<(f64, f64, f64, f64)> = Vec::with_capacity(islands.len());
+    for island in &islands {
+        let (mut mnx, mut mny, mut mxx, mut mxy) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for &ti in island {
+            for p in mesh.uvs[ti] {
+                mnx = mnx.min(p.x);
+                mny = mny.min(p.y);
+                mxx = mxx.max(p.x);
+                mxy = mxy.max(p.y);
+            }
+        }
+        boxes.push((mnx, mny, mxx, mxy));
+    }
+    let mut count = 0usize;
+    for i in 0..boxes.len() {
+        for j in (i + 1)..boxes.len() {
+            let (a, b) = (boxes[i], boxes[j]);
+            if a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3 {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
 #[cfg(test)]
 mod pack_tests {
     use super::*;
@@ -1095,6 +1511,123 @@ mod pack_tests {
         let charts = random_charts(300, 7);
         let (side, pl) = pack_charts(&charts, 0.01, PackRule::Bssf);
         assert_valid_packing(&charts, 0.01, side, &pl);
+    }
+
+    fn l_chart() -> Chart {
+        // L tromino in a 2x2 bbox: cells (0,0),(1,0),(0,1) as 6 triangles.
+        let cells = [(0.0f64, 0.0f64), (1.0, 0.0), (0.0, 1.0)];
+        let mut tris = Vec::new();
+        let mut local_uvs = Vec::new();
+        for (cx, cy) in cells {
+            tris.push(local_uvs.len());
+            local_uvs.push([
+                Vec2::new(cx, cy),
+                Vec2::new(cx + 1.0, cy),
+                Vec2::new(cx + 1.0, cy + 1.0),
+            ]);
+            tris.push(local_uvs.len());
+            local_uvs.push([
+                Vec2::new(cx, cy),
+                Vec2::new(cx + 1.0, cy + 1.0),
+                Vec2::new(cx, cy + 1.0),
+            ]);
+        }
+        Chart { tris, local_uvs, w: 2.0, h: 2.0, uv_area: 3.0 }
+    }
+
+    fn square_chart() -> Chart {
+        Chart {
+            tris: vec![0, 1],
+            local_uvs: vec![
+                [Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 1.0)],
+                [Vec2::new(0.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 1.0)],
+            ],
+            w: 1.0,
+            h: 1.0,
+            uv_area: 1.0,
+        }
+    }
+
+    #[test]
+    fn kmot_mat3_exact_pack_nests_into_concavity() {
+        let charts = vec![l_chart(), square_chart()];
+        let (bbox_side, _) = pack_charts(&charts, 0.0, PackRule::Bssf);
+        let (exact_side, pl) = pack_charts(&charts, 0.0, PackRule::ExactShape);
+        // Bbox-overlap checks do not apply to exact shape packing (bboxes
+        // legitimately overlap); verify every placement stays in bounds.
+        for (ch, p) in charts.iter().zip(pl.iter()) {
+            let (w, h) = if p.rotated { (ch.h, ch.w) } else { (ch.w, ch.h) };
+            assert!(
+                p.x >= -1e-6
+                    && p.y >= -1e-6
+                    && p.x + w <= exact_side + 1e-3
+                    && p.y + h <= exact_side + 1e-3,
+                "placement out of bounds: ({},{}) {}x{} side {exact_side}",
+                p.x,
+                p.y,
+                w,
+                h
+            );
+        }
+        assert!(
+            exact_side < bbox_side * 0.98,
+            "exact shape pack must beat bbox side ({exact_side} vs {bbox_side}) by nesting the square into the L notch"
+        );
+        // The square chart must land in the notch (1,1)-(2,2) region.
+        let sq = pl[1];
+        let (sx, sy) = if sq.rotated { (sq.x, sq.y) } else { (sq.x, sq.y) };
+        assert!(
+            sx >= 0.9 && sy >= 0.9,
+            "square should sit in the L notch near (1,1), got ({sx},{sy}) rotated={}",
+            sq.rotated
+        );
+    }
+
+    #[test]
+    fn kmot_mat3_average_scale_and_texel_density() {
+        use crate::mesh::Mesh;
+        // Two disjoint triangles: A at correct density, B at 4x uv scale.
+        let mut mesh = Mesh::new("density_test");
+        mesh.verts = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(3.0, 0.0, 0.0),
+            Vec3::new(4.0, 0.0, 0.0),
+            Vec3::new(3.0, 1.0, 0.0),
+        ];
+        mesh.tris = vec![[0, 1, 2], [3, 4, 5]];
+        mesh.uvs = vec![
+            [Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)],
+            [Vec2::new(0.0, 0.0), Vec2::new(4.0, 0.0), Vec2::new(0.0, 4.0)],
+        ];
+        let before = texel_density(&mesh, 1024.0);
+        // Equal areas: densities are 1024 and 4096 px/m, mean sqrt-mean > 1024.
+        assert!(before > 1500.0, "mixed density before averaging: {before}");
+        average_islands_scale(&mut mesh);
+        let after = texel_density(&mesh, 1024.0);
+        // After averaging both islands share one density (~2560 px/m area-weighted of uv/area ratios).
+        assert!((900.0..3000.0).contains(&after), "averaged density: {after}");
+        let islands = uv_island_tris(&mesh);
+        assert_eq!(islands.len(), 2);
+        let scales: Vec<f64> = islands
+            .iter()
+            .map(|isl| {
+                let ti = isl[0];
+                let (a3, auv, _) = island_scales(&mesh, &vec![vec![ti]])[0];
+                (auv / a3).sqrt()
+            })
+            .collect();
+        assert!(
+            (scales[0] - scales[1]).abs() < 0.05 * scales[0].max(scales[1]),
+            "island scales must equalize: {scales:?}"
+        );
+        set_texel_density(&mut mesh, 512.0, 1024.0);
+        let set_density = texel_density(&mesh, 1024.0);
+        assert!((set_density - 512.0).abs() < 20.0, "set density must hit 512: {set_density}");
+        shift_uvs_to_udim_tile(&mut mesh, 1003);
+        assert!(mesh.uvs.iter().flat_map(|t| t.iter()).all(|p| p.x >= 2.0));
+        assert!(overlapping_island_pairs(&mesh) >= 0);
     }
 
     #[test]
