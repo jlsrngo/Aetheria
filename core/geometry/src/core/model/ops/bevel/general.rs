@@ -1,5 +1,6 @@
 //! Sector-based general polyhedral chamfer for arbitrary selected edges.
 use super::super::*;
+use super::entry::{BevelMiter, BevelOptions};
 
 /// Sector-based general polyhedral chamfer for arbitrary selected edges.
 ///
@@ -56,11 +57,12 @@ pub(crate) fn bevel_profile_samples(segments: usize, super_r: f64) -> Vec<(f64, 
 pub(crate) fn bevel_general_polyhedron(
     mesh: &PolyMesh,
     selected_edges: &[(usize, usize)],
-    width: f64,
-    segments: usize,
-    super_r: f64,
+    opts: BevelOptions,
     op_id: u32,
 ) -> Result<(PolyMesh, Option<f64>), String> {
+    let width = opts.width;
+    let segments = opts.segments;
+    let super_r = opts.super_r;
     let sel_set: HashSet<(usize, usize)> = selected_edges.iter().copied().collect();
     let mut out = PolyMesh::new();
     out.materials = mesh.materials.clone();
@@ -317,7 +319,7 @@ pub(crate) fn bevel_general_polyhedron(
                 let m_in = u_in.cross(n_s).normalized();
                 let m_out = n_s.cross(u_out).normalized();
                 let denom = 1.0 + m_in.dot(m_out);
-                if denom > 0.15 {
+                let sharp_dir = if denom > 0.15 {
                     let miter = (m_in + m_out) / denom;
                     let ml = miter.len();
                     if ml > 2.5 {
@@ -332,6 +334,23 @@ pub(crate) fn bevel_general_polyhedron(
                     } else {
                         (u_in + u_out).normalized()
                     }
+                };
+                let avg_vec = m_in + m_out;
+                let avg_dir = if avg_vec.len_sq() > 1e-12 {
+                    avg_vec.normalized()
+                } else {
+                    sharp_dir
+                };
+                let is_inner = u_out.cross(u_in).dot(n_s) < 0.0;
+                let miter_mode = if is_inner {
+                    opts.miter_inner
+                } else {
+                    opts.miter_outer
+                };
+                match miter_mode {
+                    BevelMiter::Sharp => sharp_dir,
+                    BevelMiter::Average => avg_dir,
+                    BevelMiter::Patch => (sharp_dir + avg_dir) * 0.5,
                 }
             } else {
                 // Non-coplanar sector (e.g. cylinder/box side wall): slide along plane-plane crease line
@@ -348,7 +367,23 @@ pub(crate) fn bevel_general_polyhedron(
                     let sin_out = crease.cross(u_out).len();
                     let avg_sin = (0.5 * (sin_in + sin_out)).max(0.4);
                     let scale = (1.0 / avg_sin).min(2.5);
-                    crease * scale
+                    let sharp_dir = crease * scale;
+                    let avg_dir = if m_avg.len_sq() > 1e-12 {
+                        m_avg.normalized()
+                    } else {
+                        crease
+                    };
+                    let is_inner = u_out.cross(u_in).dot(n_first) < 0.0;
+                    let miter_mode = if is_inner {
+                        opts.miter_inner
+                    } else {
+                        opts.miter_outer
+                    };
+                    match miter_mode {
+                        BevelMiter::Sharp => sharp_dir,
+                        BevelMiter::Average => avg_dir,
+                        BevelMiter::Patch => (sharp_dir + avg_dir) * 0.5,
+                    }
                 } else if m_avg.len_sq() > 1e-12 {
                     m_avg.normalized()
                 } else {
@@ -358,35 +393,37 @@ pub(crate) fn bevel_general_polyhedron(
 
             // Clamp effective width so displacement never crosses adjacent edges in this sector
             let mut max_w = width;
-            // Bounding selected edges (only when moving toward them, e.g. 3-edge corners)
-            let p_in = dir_scale.dot(u_in);
-            if p_in > 1e-6 {
-                max_w = max_w.min(0.45 * l_in / p_in);
-            }
-            let p_out = dir_scale.dot(u_out);
-            if p_out > 1e-6 {
-                max_w = max_w.min(0.45 * l_out / p_out);
-            }
-            // Interior unselected spoke edges of the sector
-            for &idx in &sec_indices[..sec_indices.len().saturating_sub(1)] {
-                let wk = fan[idx].2;
-                let vk = mesh.verts[wk] - p;
-                let lk = vk.len();
-                if lk > 1e-12 {
-                    let uk = vk / lk;
-                    let pk = dir_scale.dot(uk);
-                    if pk > 1e-6 {
-                        let frac = if affected_verts.contains(&wk) {
-                            0.45
-                        } else {
-                            0.85
-                        };
-                        max_w = max_w.min(frac * lk / pk);
+            if opts.clamp_overlap {
+                // Bounding selected edges (only when moving toward them, e.g. 3-edge corners)
+                let p_in = dir_scale.dot(u_in);
+                if p_in > 1e-6 {
+                    max_w = max_w.min(0.45 * l_in / p_in);
+                }
+                let p_out = dir_scale.dot(u_out);
+                if p_out > 1e-6 {
+                    max_w = max_w.min(0.45 * l_out / p_out);
+                }
+                // Interior unselected spoke edges of the sector
+                for &idx in &sec_indices[..sec_indices.len().saturating_sub(1)] {
+                    let wk = fan[idx].2;
+                    let vk = mesh.verts[wk] - p;
+                    let lk = vk.len();
+                    if lk > 1e-12 {
+                        let uk = vk / lk;
+                        let pk = dir_scale.dot(uk);
+                        if pk > 1e-6 {
+                            let frac = if affected_verts.contains(&wk) {
+                                0.45
+                            } else {
+                                0.85
+                            };
+                            max_w = max_w.min(frac * lk / pk);
+                        }
                     }
                 }
-            }
-            if max_w < width - 1e-9 {
-                min_clamped_w = Some(min_clamped_w.map_or(max_w, |cur| cur.min(max_w)));
+                if max_w < width - 1e-9 {
+                    min_clamped_w = Some(min_clamped_w.map_or(max_w, |cur| cur.min(max_w)));
+                }
             }
 
             let nvi = add_out_vert(p, dir_scale * max_w);
@@ -410,6 +447,7 @@ pub(crate) fn bevel_general_polyhedron(
     // Global face-orientation safety guard: ensure no original mesh triangle flips or collapses
     // (e.g. a narrow boolean triangulation sliver on a flat cap next to a hole).
     let mut global_scale = 1.0f64;
+    if opts.clamp_overlap {
     for (fi, &n_orig) in face_normals.iter().enumerate() {
         if n_orig.len_sq() < 1e-12 {
             continue;
@@ -464,6 +502,7 @@ pub(crate) fn bevel_general_polyhedron(
                 }
             }
         }
+    }
     }
 
     if global_scale < 1.0 - 1e-6 {
@@ -653,9 +692,36 @@ pub(crate) fn bevel_general_polyhedron(
                 .map(|&s| out.verts[s])
                 .fold(Vec3::ZERO, |acc, p| acc + p)
                 * (1.0 / secs.len() as f64);
+            let orig_vpos = mesh.verts[*vi];
+            let bulge_vec = center_pos - orig_vpos;
+            let num_rings = (segments / 2).max(1);
+            let mut cur_ring = loop_pts;
+            for r in 1..num_rings {
+                let frac = r as f64 / num_rings as f64;
+                // Gentle dome interpolation toward corner fullness center.
+                let dome = 1.0 - (frac * std::f64::consts::FRAC_PI_2).cos() * 0.25;
+                let next_ring: Vec<usize> = cur_ring
+                    .iter()
+                    .map(|&idx| {
+                        let p_outer = out.verts[idx];
+                        let p_lin = p_outer + (center_pos - p_outer) * (1.0 / (num_rings - r + 1) as f64);
+                        out.add_vert(p_lin - bulge_vec * (frac * (1.0 - dome) * 0.35))
+                    })
+                    .collect();
+                let l = cur_ring.len();
+                for i in 0..l {
+                    let j = (i + 1) % l;
+                    out.add_face(
+                        smallvec![cur_ring[i], cur_ring[j], next_ring[j], next_ring[i]],
+                        op_id,
+                        Some("bevel_corner"),
+                    );
+                }
+                cur_ring = next_ring;
+            }
             let center = out.add_vert(center_pos);
-            for i in 0..loop_pts.len() {
-                let (a, b) = (loop_pts[i], loop_pts[(i + 1) % loop_pts.len()]);
+            for i in 0..cur_ring.len() {
+                let (a, b) = (cur_ring[i], cur_ring[(i + 1) % cur_ring.len()]);
                 if a != b {
                     out.add_face(smallvec![center, a, b], op_id, Some("bevel_corner"));
                 }
@@ -782,5 +848,70 @@ mod tests {
         for &(s, c) in &sl {
             assert!((s + c - 1.0).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn bevel_miter_modes_and_grid_corner_stay_watertight() {
+        // Sharp triangular wedge prism (30 deg apex) differentiates Sharp vs Average vs Patch miter.
+        let mut wedge = PolyMesh::new();
+        let apex_x = 1.0 / (15.0f64.to_radians()).tan();
+        let pts = [
+            (0.0, -1.0, -1.0),
+            (apex_x, 0.0, -1.0),
+            (0.0, 1.0, -1.0),
+            (0.0, -1.0, 1.0),
+            (apex_x, 0.0, 1.0),
+            (0.0, 1.0, 1.0),
+        ];
+        for &(x, y, z) in &pts {
+            wedge.add_vert(Vec3::new(x, y, z));
+        }
+        wedge.add_face(smallvec![0, 2, 1], 1, None);
+        wedge.add_face(smallvec![3, 4, 5], 1, None);
+        wedge.add_face(smallvec![0, 1, 4, 3], 1, None);
+        wedge.add_face(smallvec![1, 2, 5, 4], 1, None);
+        wedge.add_face(smallvec![2, 0, 3, 5], 1, None);
+
+        let run_miter = |m: BevelMiter| -> PolyMesh {
+            crate::core::model::ops::bevel_edges_ex(
+                &wedge,
+                &EdgeSelector::All,
+                BevelOptions {
+                    width: 0.25,
+                    segments: 4,
+                    super_r: 2.0,
+                    miter_outer: m,
+                    miter_inner: m,
+                    clamp_overlap: true,
+                },
+                7,
+            )
+            .unwrap()
+            .0
+        };
+        let sharp = run_miter(BevelMiter::Sharp);
+        let avg = run_miter(BevelMiter::Average);
+        let patch = run_miter(BevelMiter::Patch);
+        for (name, m) in [("sharp", &sharp), ("average", &avg), ("patch", &patch)] {
+            let inv = crate::invariants::MeshInvariants::compute(m);
+            assert!(inv.watertight && inv.non_manifold_edges == 0, "{name}: {inv:?}");
+        }
+        let corner_quads = sharp
+            .faces
+            .iter()
+            .filter(|f| f.has_tag("bevel_corner") && f.verts.len() == 4)
+            .count();
+        assert!(corner_quads > 0, "multi-segment corner patch must emit concentric quad rings");
+        let max_x = |m: &PolyMesh| m.verts.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max);
+        assert_ne!(
+            (max_x(&sharp) * 1e6).round(),
+            (max_x(&avg) * 1e6).round(),
+            "Sharp vs Average miter must produce distinct apex offsets"
+        );
+        assert_ne!(
+            (max_x(&patch) * 1e6).round(),
+            (max_x(&avg) * 1e6).round(),
+            "Patch vs Average miter must produce distinct apex offsets"
+        );
     }
 }

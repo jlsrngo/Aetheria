@@ -67,6 +67,10 @@ pub enum GeoNodeKind {
         tip_scale: f64,
         #[serde(default = "default_radial_segs")]
         radial_segs: usize,
+        #[serde(default)]
+        profile_curve: Option<String>,
+        #[serde(default)]
+        taper_curve: Option<String>,
     },
     Boolean {
         a: String,
@@ -552,6 +556,19 @@ pub enum GeoNodeKind {
         #[serde(default = "default_sdf_padding")]
         padding: f64,
     },
+    /// Selects start/end control points of a curve as bool attribute `"endpoint_selection"`
+    /// (Blender Endpoint Selection node, §7 curve editing).
+    EndpointSelection {
+        curve: String,
+        #[serde(default = "default_one_usize")]
+        start_size: usize,
+        #[serde(default = "default_one_usize")]
+        end_size: usize,
+    },
+}
+
+fn default_one_usize() -> usize {
+    1
 }
 
 fn default_grid_thick() -> f64 {
@@ -1158,6 +1175,7 @@ impl GeometryNodeGraph {
             GeoNodeKind::SdfBoxVolume { .. } => eval_volume::eval_sdf_box_volume(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SeparateScale { .. } => eval_mesh::eval_separate_scale(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::CombineScale { .. } => eval_mesh::eval_combine_scale(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::EndpointSelection { .. } => eval_curve::eval_endpoint_selection(self, node_id, kind, external, visiting, cache),
         };
         let result = result?;
 

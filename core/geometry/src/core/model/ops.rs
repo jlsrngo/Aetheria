@@ -26,8 +26,8 @@ pub mod smooth_repair;
 pub mod subsurf;
 pub mod vcolor;
 pub use bevel::{
-    bevel_edges, bevel_edges_with_profile, bevel_edges_with_warning, bevel_vertices,
-    bevel_vertices_with_warning,
+    bevel_edges, bevel_edges_ex, bevel_edges_with_profile, bevel_edges_with_warning,
+    bevel_vertices, bevel_vertices_with_warning, BevelMiter, BevelOptions,
 };
 pub use decimate::decimate_mesh;
 pub use extrude::{extrude_edges, extrude_faces, extrude_faces_individual, extrude_verts};
@@ -37,7 +37,10 @@ pub use mirror_array::{
     array_radial_ex, array_radial_ex_bounded, array_radial_with_radius, curve_path_length,
     mirror_mesh,
 };
-pub use smooth_repair::{bridge_face_loops, repair_mesh, taubin_smooth_in_place};
+pub use smooth_repair::{
+    bridge_edge_loops, bridge_face_loops, bridge_face_loops_ex, repair_mesh,
+    taubin_smooth_in_place, BridgeOptions,
+};
 pub use subsurf::{shell_solid, subsurf_catmull_clark, subsurf_catmull_clark_creased};
 pub use vcolor::{op_vcolor, VColorParams};
 pub mod cleanup;
@@ -987,6 +990,17 @@ pub fn dissolve_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result
     Ok(out)
 }
 
+/// Delimiters controlling which shared triangle edges may be merged by
+/// [`join_triangles_delimited`] (Blender `bmo_join_triangles.cc` `DelimitData`,
+/// §1A sub-kernel).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct JoinDelimit {
+    pub material: bool,
+    pub uv: bool,
+    pub sharp: bool,
+    pub seam: bool,
+}
+
 /// Joins triangle pairs sharing selected edges into quads (Blender BMesh `join_triangles`).
 pub fn join_triangles(mesh: &PolyMesh, sel: &EdgeSelector, op_id: u32) -> Result<PolyMesh, String> {
     let targets = sel.select(mesh);
@@ -1014,6 +1028,149 @@ pub fn join_triangles(mesh: &PolyMesh, sel: &EdgeSelector, op_id: u32) -> Result
         let (hi, lo) = if f1 > f2 { (f1, f2) } else { (f2, f1) };
         out.faces.remove(hi);
         out.faces[lo] = merged_face;
+    }
+    Ok(out)
+}
+
+/// Error-prioritized, delimiter-aware `join_triangles` (Blender `bmo_join_triangles.cc`):
+/// filters candidate triangle pairs by `delimit` (`material`, `uv`, `sharp`, `seam`),
+/// `max_face_angle_rad` (dihedral angle limit), and `max_shape_angle_rad` (quad corner
+/// deviation from 90 deg), then greedily merges lowest-error pairs first.
+pub fn join_triangles_delimited(
+    mesh: &PolyMesh,
+    sel: &EdgeSelector,
+    max_face_angle_rad: f64,
+    max_shape_angle_rad: f64,
+    delimit: JoinDelimit,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !max_face_angle_rad.is_finite() || max_face_angle_rad < 0.0 {
+        return Err(format!(
+            "[CHECK] join_triangles: max_face_angle_rad must be finite and >= 0 (got {max_face_angle_rad})"
+        ));
+    }
+    if !max_shape_angle_rad.is_finite() || max_shape_angle_rad < 0.0 {
+        return Err(format!(
+            "[CHECK] join_triangles: max_shape_angle_rad must be finite and >= 0 (got {max_shape_angle_rad})"
+        ));
+    }
+
+    let map = edge_face_map(mesh);
+    let targets = sel.select(mesh);
+    let mut candidates: Vec<(f64, usize, usize, (usize, usize), Vec<usize>)> = Vec::new();
+
+    for edge in targets {
+        let Some(faces) = map.get(&edge) else { continue };
+        if faces.len() != 2 {
+            continue;
+        }
+        let (f1, f2) = (faces[0], faces[1]);
+        let face1 = &mesh.faces[f1];
+        let face2 = &mesh.faces[f2];
+        if face1.verts.len() != 3 || face2.verts.len() != 3 {
+            continue;
+        }
+        if delimit.material && face1.mat_id != face2.mat_id {
+            continue;
+        }
+        if (delimit.uv || delimit.seam)
+            && face1.uvs.len() == face1.verts.len()
+            && face2.uvs.len() == face2.verts.len()
+        {
+            let uv_of = |f: &Face, vi: usize| -> Option<[f32; 2]> {
+                f.verts.iter().position(|&x| x == vi).map(|idx| f.uvs[idx])
+            };
+            let uv_mismatch = [edge.0, edge.1].iter().any(|&v| {
+                match (uv_of(face1, v), uv_of(face2, v)) {
+                    (Some(a), Some(b)) => ((a[0] - b[0]).abs() + (a[1] - b[1]).abs()) > 1e-4,
+                    _ => false,
+                }
+            });
+            if uv_mismatch {
+                continue;
+            }
+        }
+        let n1 = mesh.face_normal(f1).normalized();
+        let n2 = mesh.face_normal(f2).normalized();
+        let dihedral = if n1.len_sq() > 1e-12 && n2.len_sq() > 1e-12 {
+            n1.dot(n2).clamp(-1.0, 1.0).acos()
+        } else {
+            PI
+        };
+        if dihedral > max_face_angle_rad || (delimit.sharp && dihedral > max_face_angle_rad) {
+            continue;
+        }
+        let Some(merged) = merge_face_pair(&face1.verts, &face2.verts, edge) else {
+            continue;
+        };
+        if merged.len() != 4 {
+            continue;
+        }
+        // Check quad convexity & shape deviation from 90 deg at every corner.
+        let quad_n = {
+            let mut sum = n1 + n2;
+            if sum.len_sq() > 1e-12 {
+                sum = sum.normalized();
+            }
+            sum
+        };
+        let mut max_dev = 0.0f64;
+        let mut concave = false;
+        for i in 0..4 {
+            let p_prev = mesh.verts[merged[(i + 3) % 4]];
+            let p_curr = mesh.verts[merged[i]];
+            let p_next = mesh.verts[merged[(i + 1) % 4]];
+            let e_prev = p_prev - p_curr;
+            let e_next = p_next - p_curr;
+            let lp = e_prev.len();
+            let ln = e_next.len();
+            if lp <= 1e-12 || ln <= 1e-12 {
+                concave = true;
+                break;
+            }
+            // Cross of outgoing->incoming around CCW quad should align with quad_n.
+            if (e_next / ln).cross(e_prev / lp).dot(quad_n) <= 1e-6 {
+                concave = true;
+                break;
+            }
+            let ang = (e_prev / lp).dot(e_next / ln).clamp(-1.0, 1.0).acos();
+            max_dev = max_dev.max((ang - std::f64::consts::FRAC_PI_2).abs());
+        }
+        if concave || max_dev > max_shape_angle_rad {
+            continue;
+        }
+        let error = dihedral + 0.5 * max_dev;
+        candidates.push((error, f1, f2, edge, merged));
+    }
+
+    candidates.sort_by(|a, b| {
+        a.0.total_cmp(&b.0)
+            .then_with(|| a.3.cmp(&b.3))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+
+    let mut used = vec![false; mesh.faces.len()];
+    let mut out = mesh.clone();
+    let mut to_remove: Vec<usize> = Vec::new();
+    for (_err, f1, f2, _edge, merged) in candidates {
+        if used[f1] || used[f2] {
+            continue;
+        }
+        used[f1] = true;
+        used[f2] = true;
+        let mut uv_map = op_uv_map(&mesh.faces[f2]);
+        for (k, v) in op_uv_map(&mesh.faces[f1]) {
+            uv_map.insert(k, v);
+        }
+        let merged_sv: SmallVec<[usize; 4]> = merged.into_iter().collect();
+        let merged_face = op_make_face(&mesh.faces[f1], merged_sv, op_id, &uv_map);
+        let (lo, hi) = if f1 < f2 { (f1, f2) } else { (f2, f1) };
+        out.faces[lo] = merged_face;
+        to_remove.push(hi);
+    }
+    to_remove.sort_unstable();
+    for fi in to_remove.into_iter().rev() {
+        out.faces.remove(fi);
     }
     Ok(out)
 }
@@ -1814,5 +1971,72 @@ mod bmesh_ops_tests {
         let first_edge = crate::core::attributes::mesh_edge_list(&base)[0];
         let walked = edge_loop_from_edge(&base, first_edge);
         assert!(walked.len() >= 3, "edge loop walk: {walked:?}");
+    }
+
+    #[test]
+    fn join_triangles_delimited_respects_material_uv_and_priority() {
+        // 1) Coplanar triangulated strip with mat_id 0 (faces 0,1) vs mat_id 1 (face 2)
+        // and UV seam across edge (1,4). Selecting all edges with delimiters enabled
+        // must only join the two mat_id=0 triangles cleanly while keeping UV corners.
+        let mut m = PolyMesh::new();
+        for &(x, y) in &[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.0, 1.0), (1.0, 1.0), (2.0, 1.0)] {
+            m.add_vert(Vec3::new(x, y, 0.0));
+        }
+        let mut f0 = Face::new(smallvec![0, 1, 4], 1, 0);
+        f0.uvs = vec![[0.0, 0.0], [0.5, 0.0], [0.5, 1.0]];
+        let mut f1 = Face::new(smallvec![0, 4, 3], 1, 0);
+        f1.uvs = vec![[0.0, 0.0], [0.5, 1.0], [0.0, 1.0]];
+        // Adjacent pair across edge (1,4) with different material AND different UV on shared vertex 1
+        let mut f2 = Face::new(smallvec![1, 2, 4], 1, 1);
+        f2.mat_id = 1;
+        f2.uvs = vec![[0.8, 0.0], [1.0, 0.0], [0.8, 1.0]];
+        let mut f3 = Face::new(smallvec![2, 5, 4], 1, 1);
+        f3.mat_id = 1;
+        f3.uvs = vec![[1.0, 0.0], [1.0, 1.0], [0.8, 1.0]];
+        m.faces.extend([f0, f1, f2, f3]);
+
+        let joined = join_triangles_delimited(
+            &m,
+            &EdgeSelector::All,
+            0.7,
+            0.7,
+            JoinDelimit {
+                material: true,
+                uv: true,
+                sharp: true,
+                seam: true,
+            },
+            9,
+        )
+        .unwrap();
+        // Should merge (f0+f1) -> quad 0 and (f2+f3) -> quad 1, never crossing material/UV boundary (f0+f2).
+        assert_eq!(joined.faces.len(), 2);
+        assert!(joined.faces.iter().all(|f| f.verts.len() == 4));
+        assert_eq!(joined.faces[0].mat_id, 0);
+        assert_eq!(joined.faces[1].mat_id, 1);
+        assert_eq!(joined.faces[0].uvs.len(), 4);
+
+        // 2) Priority check: a strip of 3 triangles sharing edges (1,4) and (1,3):
+        // flat pair (0,1,3)+(1,2,3) wins priority over angled wing (1,2,4).
+        let mut p = PolyMesh::new();
+        p.add_vert(Vec3::new(0.0, 0.0, 0.0)); // 0
+        p.add_vert(Vec3::new(1.0, 0.0, 0.0)); // 1
+        p.add_vert(Vec3::new(1.0, 1.0, 0.0)); // 2
+        p.add_vert(Vec3::new(0.0, 1.0, 0.0)); // 3
+        p.add_vert(Vec3::new(2.0, 0.5, 0.8)); // 4 bent upward
+        p.faces.push(Face::new(smallvec![0, 1, 3], 1, 0));
+        p.faces.push(Face::new(smallvec![1, 2, 3], 1, 0)); // coplanar quad with above
+        p.faces.push(Face::new(smallvec![1, 4, 2], 1, 0)); // angled neighbor sharing (1,2)
+        let prioritized = join_triangles_delimited(
+            &p,
+            &EdgeSelector::All,
+            1.2,
+            1.2,
+            JoinDelimit::default(),
+            10,
+        )
+        .unwrap();
+        assert_eq!(prioritized.faces.len(), 2);
+        assert!(prioritized.faces.iter().any(|f| f.verts.len() == 4 && !f.verts.contains(&4)));
     }
 }

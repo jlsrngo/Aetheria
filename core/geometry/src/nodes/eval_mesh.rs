@@ -109,23 +109,81 @@ pub(super) fn eval_curve_to_mesh(
     let GeoNodeKind::CurveToMesh { curve,
                 radius,
                 tip_scale,
-                radial_segs, } = kind else { unreachable!() };
+                radial_segs,
+                profile_curve,
+                taper_curve, } = kind else { unreachable!() };
     Ok(    {
-                let pts = GeometryNodeGraph::curve_points_of(graph.eval_node(curve, external, visiting, cache)?)
+                let curve_val = graph.eval_node(curve, external, visiting, cache)?;
+                let cyclic = match &curve_val {
+                    GeoValue::AttributedCurve { attributes, .. } => {
+                        super::curve::curve_is_cyclic(attributes)
+                    }
+                    _ => false,
+                };
+                let pts = GeometryNodeGraph::curve_points_of(curve_val)
                     .map_err(|_| format!("[CHECK] CurveToMesh '{node_id}' expected Curve input"))?;
                 if pts.len() < 2 {
                     return Err("[CHECK] CurveToMesh requires >= 2 control points".into());
                 }
-                let segs = (*radial_segs).clamp(4, 32);
-                let r = radius.max(1e-4);
-                let profile: Vec<(f64, f64)> = (0..segs)
-                    .map(|i| {
-                        let a = std::f64::consts::TAU * (i as f64) / (segs as f64);
-                        (r * a.cos(), r * a.sin())
-                    })
-                    .collect();
-                let scales = [(0.0, 1.0), (1.0, tip_scale.max(0.01))];
-                GeoValue::Mesh(make_tapered_curve_sweep(&profile, &pts, &scales, 0.0, false, 1)?)
+                let profile: Vec<(f64, f64)> = if let Some(prof_id) = profile_curve {
+                    let mut ppts = GeometryNodeGraph::curve_points_of(
+                        graph.eval_node(prof_id, external, visiting, cache)?,
+                    )
+                    .map_err(|_| {
+                        format!("[CHECK] CurveToMesh '{node_id}' expected Curve profile_curve")
+                    })?;
+                    if ppts.len() >= 2 && (ppts[0] - ppts[ppts.len() - 1]).len() < 1e-6 {
+                        ppts.pop();
+                    }
+                    if ppts.len() < 3 {
+                        return Err(
+                            "[CHECK] CurveToMesh profile_curve requires >= 3 distinct points".into(),
+                        );
+                    }
+                    let y_span = ppts.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max)
+                        - ppts.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+                    if y_span > 1e-6 {
+                        ppts.iter().map(|p| (p.x, p.y)).collect()
+                    } else {
+                        ppts.iter().map(|p| (p.x, p.z)).collect()
+                    }
+                } else {
+                    let segs = (*radial_segs).clamp(4, 32);
+                    let r = radius.max(1e-4);
+                    (0..segs)
+                        .map(|i| {
+                            let a = std::f64::consts::TAU * (i as f64) / (segs as f64);
+                            (r * a.cos(), r * a.sin())
+                        })
+                        .collect()
+                };
+                let scales: Vec<(f64, f64)> = if let Some(tap_id) = taper_curve {
+                    let tpts = GeometryNodeGraph::curve_points_of(
+                        graph.eval_node(tap_id, external, visiting, cache)?,
+                    )
+                    .map_err(|_| {
+                        format!("[CHECK] CurveToMesh '{node_id}' expected Curve taper_curve")
+                    })?;
+                    if tpts.len() < 2 {
+                        return Err("[CHECK] CurveToMesh taper_curve requires >= 2 points".into());
+                    }
+                    let y_span = tpts.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max)
+                        - tpts.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+                    let last = (tpts.len() - 1) as f64;
+                    tpts.iter()
+                        .enumerate()
+                        .map(|(i, p)| {
+                            let u = i as f64 / last;
+                            let s = if y_span > 1e-6 { p.y } else { p.z };
+                            (u, s.clamp(0.02, 20.0))
+                        })
+                        .collect()
+                } else {
+                    vec![(0.0, 1.0), (1.0, tip_scale.max(0.01))]
+                };
+                GeoValue::Mesh(make_tapered_curve_sweep(
+                    &profile, &pts, &scales, 0.0, cyclic, 1,
+                )?)
             })
 }
 

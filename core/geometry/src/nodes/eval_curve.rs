@@ -484,3 +484,43 @@ pub(super) fn eval_set_curve_spline_type(
                 }
             })
 }
+
+pub(super) fn eval_endpoint_selection(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::EndpointSelection {
+        curve,
+        start_size,
+        end_size,
+    } = kind
+    else {
+        unreachable!()
+    };
+    let (points, handles_left, handles_right, spline_type, mut attributes) = graph
+        .eval_curve_attributed(curve, external, visiting, cache)
+        .map_err(|e| format!("[CHECK] EndpointSelection '{node_id}': {e}"))?;
+    let n = points.len();
+    let sel: Vec<bool> = (0..n)
+        .map(|i| i < *start_size || i >= n.saturating_sub(*end_size))
+        .collect();
+    attributes.attributes.insert(
+        "endpoint_selection".to_string(),
+        NamedAttribute::new(
+            "endpoint_selection",
+            AttributeDomain::Point,
+            AttributeStorage::Bool(sel),
+        ),
+    );
+    Ok(GeoValue::AttributedCurve {
+        points,
+        handles_left,
+        handles_right,
+        spline_type,
+        attributes,
+    })
+}

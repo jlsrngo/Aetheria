@@ -37,6 +37,8 @@
                 radius: 0.04,
                 tip_scale: 0.5,
                 radial_segs: 6,
+                profile_curve: None,
+                taper_curve: None,
             },
         );
         nodes.insert(

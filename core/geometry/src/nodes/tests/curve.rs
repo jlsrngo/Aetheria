@@ -226,6 +226,8 @@
                 radius: 0.1,
                 tip_scale: 1.0,
                 radial_segs: 6,
+                profile_curve: None,
+                taper_curve: None,
             },
         );
         let graph = GeometryNodeGraph {
@@ -352,5 +354,153 @@
             mesh.verts[6]
         );
         assert!(mesh.verts[6].y < -0.05, "handled midpoint must bulge off the polyline");
+    }
+
+    #[test]
+    fn nurbs_spline_evaluates_smooth_bspline_not_raw_polyline() {
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert(
+            "line".into(),
+            GeoNodeKind::LineCurve {
+                points: vec![
+                    [0.0, 0.0, 0.0],
+                    [1.0, 2.0, 0.0],
+                    [2.0, 2.0, 0.0],
+                    [3.0, 0.0, 0.0],
+                ],
+            },
+        );
+        nodes.insert(
+            "nurbs".into(),
+            GeoNodeKind::SetCurveSplineType {
+                curve: "line".into(),
+                spline_type: "nurbs".into(),
+                selection_field: None,
+            },
+        );
+        nodes.insert("pts".into(), GeoNodeKind::CurveToPoints { curve: "nurbs".into() });
+        nodes.insert("verts".into(), GeoNodeKind::PointsToVertices { points: "pts".into() });
+        let mesh = GeometryNodeGraph {
+            nodes,
+            output_node: "verts".into(),
+        }
+        .evaluate_mesh(&BTreeMap::new())
+        .unwrap();
+        // Degree 3 on 4 control points has 1 clamped span * 12 + 1 = 13 samples, smooth cubic arc.
+        assert_eq!(mesh.verts.len(), 13);
+        assert!((mesh.verts[0] - Vec3::ZERO).len() < 1e-9);
+        assert!((*mesh.verts.last().unwrap() - Vec3::new(3.0, 0.0, 0.0)).len() < 1e-9);
+        // At t=0.5 (mid index 6), cubic Bernstein gives (1.5, 1.5, 0.0), smoothly inside control hull (< 2.0).
+        assert!((mesh.verts[6].x - 1.5).abs() < 1e-6);
+        assert!((mesh.verts[6].y - 1.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cyclic_bezier_closes_last_to_first_span() {
+        use crate::core::attributes::{AttributeDomain, AttributeStorage, GeometryAttributes, NamedAttribute};
+        let pts = vec![
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+        ];
+        let mut attrs = GeometryAttributes::new();
+        attrs.attributes.insert(
+            "cyclic".to_string(),
+            NamedAttribute::new("cyclic", AttributeDomain::Curve, AttributeStorage::Bool(vec![true])),
+        );
+        attrs.attributes.insert(
+            "handle_type_left".to_string(),
+            NamedAttribute::new("handle_type_left", AttributeDomain::Point, AttributeStorage::Int(vec![1; 4])),
+        );
+        attrs.attributes.insert(
+            "handle_type_right".to_string(),
+            NamedAttribute::new("handle_type_right", AttributeDomain::Point, AttributeStorage::Int(vec![1; 4])),
+        );
+        let sampled = super::super::curve::sample_attributed_curve(
+            &pts,
+            &pts,
+            &pts,
+            CurveSplineType::Bezier,
+            &attrs,
+        );
+        // 4 spans * 12 + 1 = 49 samples, and last point wraps exactly to pts[0].
+        assert_eq!(sampled.len(), 49);
+        assert!((*sampled.last().unwrap() - pts[0]).len() < 1e-12);
+    }
+
+    #[test]
+    fn endpoint_selection_and_taper_profile_curve_to_mesh() {
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert(
+            "backbone".into(),
+            GeoNodeKind::LineCurve {
+                points: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 2.0], [0.0, 0.0, 4.0]],
+            },
+        );
+        nodes.insert(
+            "ep".into(),
+            GeoNodeKind::EndpointSelection {
+                curve: "backbone".into(),
+                start_size: 1,
+                end_size: 1,
+            },
+        );
+        nodes.insert(
+            "profile".into(),
+            GeoNodeKind::CurvePrimitiveCircle {
+                radius: 0.5,
+                resolution: 6,
+            },
+        );
+        nodes.insert(
+            "taper".into(),
+            GeoNodeKind::LineCurve {
+                points: vec![[0.0, 2.0, 0.0], [1.0, 0.2, 0.0]],
+            },
+        );
+        nodes.insert(
+            "swept".into(),
+            GeoNodeKind::CurveToMesh {
+                curve: "backbone".into(),
+                radius: 0.1,
+                tip_scale: 1.0,
+                radial_segs: 6,
+                profile_curve: Some("profile".into()),
+                taper_curve: Some("taper".into()),
+            },
+        );
+        let graph = GeometryNodeGraph {
+            nodes,
+            output_node: "swept".into(),
+        };
+        let ep_val = graph
+            .eval_node("ep", &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+            .unwrap();
+        match ep_val {
+            GeoValue::AttributedCurve { attributes, .. } => {
+                match &attributes.get("endpoint_selection").unwrap().storage {
+                    AttributeStorage::Bool(v) => assert_eq!(v, &vec![true, false, true]),
+                    other => panic!("expected Bool endpoint_selection, got {other:?}"),
+                }
+            }
+            _ => panic!("expected AttributedCurve"),
+        }
+        let mesh = graph.evaluate_mesh(&BTreeMap::new()).unwrap();
+        assert!(!mesh.faces.is_empty());
+        // Base ring (z ~ 0) scaled by 2.0 * 0.5 = ~1.0 radius; tip ring (z ~ 4) scaled by 0.2 * 0.5 = ~0.1.
+        let r_base = mesh
+            .verts
+            .iter()
+            .filter(|v| v.z < 0.2)
+            .map(|v| (v.x * v.x + v.y * v.y).sqrt())
+            .fold(0.0f64, f64::max);
+        let r_tip = mesh
+            .verts
+            .iter()
+            .filter(|v| v.z > 3.8)
+            .map(|v| (v.x * v.x + v.y * v.y).sqrt())
+            .fold(0.0f64, f64::max);
+        assert!(r_base > 0.8 && r_tip < 0.25, "taper radii: base={r_base} tip={r_tip}");
     }
 

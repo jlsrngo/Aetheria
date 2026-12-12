@@ -78,6 +78,18 @@ pub fn resolve_curve_handles(
     left_codes: &[i64],
     right_codes: &[i64],
 ) -> (Vec<Vec3>, Vec<Vec3>) {
+    resolve_curve_handles_cyclic(points, handles_left, handles_right, left_codes, right_codes, false)
+}
+
+/// Resolves Bezier handle positions with optional cyclic endpoint wrapping (`cyclic`).
+pub fn resolve_curve_handles_cyclic(
+    points: &[Vec3],
+    handles_left: &[Vec3],
+    handles_right: &[Vec3],
+    left_codes: &[i64],
+    right_codes: &[i64],
+    cyclic: bool,
+) -> (Vec<Vec3>, Vec<Vec3>) {
     let n = points.len();
     let stored = |handles: &[Vec3], i: usize| handles.get(i).copied().unwrap_or(points[i]);
     let code = |codes: &[i64], i: usize| codes.get(i).copied().unwrap_or(0);
@@ -92,11 +104,15 @@ pub fn resolve_curve_handles(
         let p2 = points[i];
         let p1 = if i > 0 {
             points[i - 1]
+        } else if cyclic && n >= 3 {
+            points[n - 1]
         } else {
             p2 * 2.0 - points[i + 1]
         };
         let p3 = if i + 1 < n {
             points[i + 1]
+        } else if cyclic && n >= 3 {
+            points[0]
         } else {
             p2 * 2.0 - points[i - 1]
         };
@@ -159,10 +175,121 @@ pub fn resolve_curve_handles(
     (left, right)
 }
 
-/// Samples an attributed curve to a polyline, respecting spline type and
-/// handle types (kernel parity §7): Bezier spans are sampled with resolved
-/// handles at [`CURVE_BEZIER_RESOLUTION`] segments per span; Poly/Nurbs and
-/// degenerate inputs return the control points unchanged.
+/// Evaluates a uniform NURBS/B-spline (clamped open, or periodic when `cyclic`)
+/// via Cox-de Boor basis functions (Blender `BKE_nurb_makeCurve` uniform NURBS).
+pub fn evaluate_nurbs_bspline(points: &[Vec3], cyclic: bool, samples_per_span: usize) -> Vec<Vec3> {
+    let n = points.len();
+    if n < 2 {
+        return points.to_vec();
+    }
+    let degree = (n - 1).min(3);
+    let steps_per = samples_per_span.clamp(2, 64);
+
+    if cyclic && n >= 3 {
+        let ctrl: Vec<Vec3> = (0..n + degree).map(|i| points[i % n]).collect();
+        let m = ctrl.len();
+        let knot_len = m + degree + 1;
+        let knots: Vec<f64> = (0..knot_len).map(|k| k as f64).collect();
+        let t_min = degree as f64;
+        let t_max = (degree + n) as f64;
+        let total = n * steps_per;
+        let mut out = Vec::with_capacity(total + 1);
+        for s in 0..=total {
+            let t = if s == total {
+                t_max - 1e-12
+            } else {
+                t_min + (t_max - t_min) * (s as f64 / total as f64)
+            };
+            let mut sum = Vec3::ZERO;
+            let mut wsum = 0.0f64;
+            for i in 0..m {
+                let w = cox_de_boor(i, degree, t, &knots);
+                sum += ctrl[i] * w;
+                wsum += w;
+            }
+            out.push(if wsum > 1e-12 { sum * (1.0 / wsum) } else { ctrl[0] });
+        }
+        if let Some(&first) = out.first() {
+            if let Some(last) = out.last_mut() {
+                *last = first;
+            }
+        }
+        return out;
+    }
+
+    // Open clamped uniform B-spline: p+1 zeros, internal 1..(n-p), p+1 (n-p)s
+    let spans = n - degree;
+    let mut knots = Vec::with_capacity(n + degree + 1);
+    for _ in 0..=degree {
+        knots.push(0.0);
+    }
+    for k in 1..spans {
+        knots.push(k as f64);
+    }
+    for _ in 0..=degree {
+        knots.push(spans as f64);
+    }
+    let total = spans * steps_per;
+    let t_max = spans as f64;
+    let mut out = Vec::with_capacity(total + 1);
+    for s in 0..=total {
+        if s == total {
+            out.push(points[n - 1]);
+            continue;
+        }
+        let t = (t_max * (s as f64 / total as f64)).clamp(0.0, t_max - 1e-12);
+        let mut sum = Vec3::ZERO;
+        let mut wsum = 0.0f64;
+        for i in 0..n {
+            let w = cox_de_boor(i, degree, t, &knots);
+            sum += points[i] * w;
+            wsum += w;
+        }
+        out.push(if wsum > 1e-12 { sum * (1.0 / wsum) } else { points[0] });
+    }
+    out
+}
+
+fn cox_de_boor(i: usize, p: usize, t: f64, knots: &[f64]) -> f64 {
+    if p == 0 {
+        return if t >= knots[i] && t < knots[i + 1] {
+            1.0
+        } else {
+            0.0
+        };
+    }
+    let d1 = knots[i + p] - knots[i];
+    let d2 = knots[i + p + 1] - knots[i + 1];
+    let left = if d1.abs() > 1e-12 {
+        ((t - knots[i]) / d1) * cox_de_boor(i, p - 1, t, knots)
+    } else {
+        0.0
+    };
+    let right = if d2.abs() > 1e-12 {
+        ((knots[i + p + 1] - t) / d2) * cox_de_boor(i + 1, p - 1, t, knots)
+    } else {
+        0.0
+    };
+    left + right
+}
+
+pub(crate) fn curve_is_cyclic(attributes: &GeometryAttributes) -> bool {
+    match attributes.attributes.get("cyclic") {
+        Some(attr) => match &attr.storage {
+            AttributeStorage::Bool(v) => v.first().copied().unwrap_or(false),
+            AttributeStorage::Int(v) => v.first().copied().unwrap_or(0) != 0,
+            _ => false,
+        },
+        None => false,
+    }
+}
+
+/// Samples an attributed curve to a polyline, respecting spline type,
+/// cyclic flag, and Bezier handle types (kernel parity §7):
+/// - `Bezier`: resolves handles (`resolve_curve_handles_cyclic`) and samples
+///   `CURVE_BEZIER_RESOLUTION` segments per span (plus closing span if cyclic).
+/// - `Nurbs`: evaluates uniform B-spline (`evaluate_nurbs_bspline`).
+/// - `Poly`: returns control points (closing loop if cyclic).
 pub fn sample_attributed_curve(
     points: &[Vec3],
     handles_left: &[Vec3],
@@ -170,33 +297,59 @@ pub fn sample_attributed_curve(
     spline_type: CurveSplineType,
     attributes: &GeometryAttributes,
 ) -> Vec<Vec3> {
-    if spline_type != CurveSplineType::Bezier || points.len() < 2 {
+    if points.len() < 2 {
         return points.to_vec();
     }
-    let left_codes = curve_int_attribute(attributes, "handle_type_left", points.len(), 0);
-    let right_codes = curve_int_attribute(attributes, "handle_type_right", points.len(), 0);
-    let (eff_left, eff_right) =
-        resolve_curve_handles(points, handles_left, handles_right, &left_codes, &right_codes);
-    let mut out: Vec<Vec3> = Vec::with_capacity(1 + (points.len() - 1) * CURVE_BEZIER_RESOLUTION);
-    for i in 0..points.len() - 1 {
-        let ctrl = [points[i], eff_right[i], eff_left[i + 1], points[i + 1]];
-        match crate::core::curves::eval_bezier_3d(&ctrl, CURVE_BEZIER_RESOLUTION) {
-            Ok(sampled) => {
-                if i == 0 {
-                    out.extend_from_slice(&sampled);
-                } else {
-                    out.extend_from_slice(&sampled[1..]);
+    let cyclic = curve_is_cyclic(attributes);
+    match spline_type {
+        CurveSplineType::Poly => {
+            let mut out = points.to_vec();
+            if cyclic && points.len() >= 3 {
+                out.push(points[0]);
+            }
+            out
+        }
+        CurveSplineType::Nurbs => evaluate_nurbs_bspline(points, cyclic, CURVE_BEZIER_RESOLUTION),
+        CurveSplineType::Bezier => {
+            let left_codes = curve_int_attribute(attributes, "handle_type_left", points.len(), 0);
+            let right_codes = curve_int_attribute(attributes, "handle_type_right", points.len(), 0);
+            let (eff_left, eff_right) = resolve_curve_handles_cyclic(
+                points,
+                handles_left,
+                handles_right,
+                &left_codes,
+                &right_codes,
+                cyclic,
+            );
+            let span_count = if cyclic && points.len() >= 3 {
+                points.len()
+            } else {
+                points.len() - 1
+            };
+            let mut out: Vec<Vec3> =
+                Vec::with_capacity(1 + span_count * CURVE_BEZIER_RESOLUTION);
+            for i in 0..span_count {
+                let next = (i + 1) % points.len();
+                let ctrl = [points[i], eff_right[i], eff_left[next], points[next]];
+                match crate::core::curves::eval_bezier_3d(&ctrl, CURVE_BEZIER_RESOLUTION) {
+                    Ok(sampled) => {
+                        if i == 0 {
+                            out.extend_from_slice(&sampled);
+                        } else {
+                            out.extend_from_slice(&sampled[1..]);
+                        }
+                    }
+                    Err(_) => {
+                        if out.last() != Some(&points[i]) {
+                            out.push(points[i]);
+                        }
+                        out.push(points[next]);
+                    }
                 }
             }
-            Err(_) => {
-                if out.last() != Some(&points[i]) {
-                    out.push(points[i]);
-                }
-                out.push(points[i + 1]);
-            }
+            out
         }
     }
-    out
 }
 
 /// Curve topology maps backing the Blender curve-topology field nodes

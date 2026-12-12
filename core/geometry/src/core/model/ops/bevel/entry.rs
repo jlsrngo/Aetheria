@@ -4,6 +4,63 @@ use super::super::*;
 use super::general::bevel_general_polyhedron;
 use super::prism::{try_bevel_vertical_prism, try_bevel_z_rims};
 
+/// Corner miter style for bevel junctions (Blender `bmesh_bevel.cc` miter modes,
+/// kernel parity K2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum BevelMiter {
+    #[default]
+    Sharp,
+    Patch,
+    Average,
+}
+
+/// Full bevel parameter set for [`bevel_edges_ex`] (kernel parity K2).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BevelOptions {
+    pub width: f64,
+    pub segments: usize,
+    pub super_r: f64,
+    pub miter_outer: BevelMiter,
+    pub miter_inner: BevelMiter,
+    pub clamp_overlap: bool,
+}
+
+impl Default for BevelOptions {
+    fn default() -> Self {
+        Self {
+            width: 0.1,
+            segments: 1,
+            super_r: 2.0,
+            miter_outer: BevelMiter::Sharp,
+            miter_inner: BevelMiter::Sharp,
+            clamp_overlap: true,
+        }
+    }
+}
+
+/// Bevels selected edges using explicit [`BevelOptions`] (superellipse
+/// profile exponent, outer/inner miter modes, and overlap clamping).
+pub fn bevel_edges_ex(
+    mesh: &PolyMesh,
+    sel: &EdgeSelector,
+    opts: BevelOptions,
+    op_id: u32,
+) -> Result<(PolyMesh, Option<String>), String> {
+    if !opts.width.is_finite() || opts.width < 0.0 {
+        return Err(format!(
+            "[CHECK] bevel width must be finite and >= 0 (got {})",
+            opts.width
+        ));
+    }
+    if !opts.super_r.is_finite() || opts.super_r <= 0.0 {
+        return Err(format!(
+            "[CHECK] bevel super_r must be finite and > 0 (got {})",
+            opts.super_r
+        ));
+    }
+    bevel_edges_unchecked_opts(mesh, sel, opts, op_id)
+}
+
 /// Exact polyhedral edge bevel supporting:
 /// - Vertical edges on box/prismatic solids (exact circular corner fillet with `segments`)
 /// - Top / bottom / outer rim edges on boxes, prisms, and cylinders (exact chamfer/fillet profile)
@@ -101,6 +158,27 @@ pub(crate) fn bevel_edges_unchecked(
     super_r: f64,
     op_id: u32,
 ) -> Result<(PolyMesh, Option<String>), String> {
+    bevel_edges_unchecked_opts(
+        mesh,
+        sel,
+        BevelOptions {
+            width,
+            segments,
+            super_r,
+            ..Default::default()
+        },
+        op_id,
+    )
+}
+
+pub(crate) fn bevel_edges_unchecked_opts(
+    mesh: &PolyMesh,
+    sel: &EdgeSelector,
+    opts: BevelOptions,
+    op_id: u32,
+) -> Result<(PolyMesh, Option<String>), String> {
+    let width = opts.width;
+    let segments = opts.segments;
     if width <= 1e-7 {
         return Ok((mesh.clone(), None));
     }
@@ -169,7 +247,15 @@ pub(crate) fn bevel_edges_unchecked(
 
     // General path: multi-segment superellipse-profile bevel of arbitrary
     // selected edges via vertex-split & corner bridging (kernel parity K2).
-    let (out, clamped_w) = bevel_general_polyhedron(mesh, &edges, width, segments, super_r, op_id)?;
+    let (out, clamped_w) = bevel_general_polyhedron(
+        mesh,
+        &edges,
+        BevelOptions {
+            segments,
+            ..opts
+        },
+        op_id,
+    )?;
     if let Some(w_used) = clamped_w {
         warnings.push(format!(
             "bevel: width={width} clamped to {w_used:.4} to fit edge geometry"

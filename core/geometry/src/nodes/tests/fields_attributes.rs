@@ -139,6 +139,8 @@
                 radius: 0.1,
                 tip_scale: 1.0,
                 radial_segs: 6,
+                profile_curve: None,
+                taper_curve: None,
             },
         );
         let cgraph2 = GeometryNodeGraph {
