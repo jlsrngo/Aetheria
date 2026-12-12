@@ -46,6 +46,10 @@ import {
   type UnifiedExportResponse,
   type UnifiedRenderBackend,
 } from "../../lib/unifiedSceneClient";
+import { ShaderEditorPanel } from "./panels/ShaderEditorPanel";
+import { UvEditorPanel, type UvAction } from "./panels/UvEditorPanel";
+import { TexturePaintPanel, type PaintToolRequest } from "./panels/TexturePaintPanel";
+import type { UvTriangle } from "./panels/uvEditorMath";
 import {
   buildViewProjMatrix,
   computeAxisDragDelta,
@@ -55,6 +59,22 @@ import {
   type GizmoAxis,
   type Vec3Tuple,
 } from "../../lib/studio/unifiedWebglViewport";
+
+const DEFAULT_SHADER_GRAPH = JSON.stringify(
+  {
+    version: 1,
+    params: { tint: [0.8, 0.2, 0.1] },
+    nodes: {
+      p_tint: { op: "param", name: "tint" },
+      pr: { op: "principled", base_color: "p_tint", roughness: 0.4 },
+      s2r: { op: "shader_to_rgb", input: "pr" },
+      c: { op: "const", value: 0.5 },
+    },
+    outputs: { base_color: "s2r", roughness: "c", metallic: "c", height: "c", ao: "c" },
+  },
+  null,
+  2,
+);
 
 const ACTION_VERBS: CharacterActionKind[] = [
   "idle",
@@ -131,6 +151,60 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
   const [renderMeta, setRenderMeta] = useState<string | null>(null);
   const [exportResult, setExportResult] = useState<UnifiedExportResponse | null>(null);
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
+  // K-MAT19 authoring panels (Shader Editor / UV Editor / Texture Paint).
+  const [showAuthoring, setShowAuthoring] = useState(false);
+  const [shaderGraphJson, setShaderGraphJson] = useState(DEFAULT_SHADER_GRAPH);
+  const [uvTris, setUvTris] = useState<UvTriangle[]>([]);
+  const [authoringStatus, setAuthoringStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!showAuthoring || !scene) return;
+    let cancelled = false;
+    fetchUnifiedSceneMesh({ sceneId: scene.sceneId, timeS: timeSec })
+      .then((res) => {
+        if (cancelled) return;
+        const part = res.parts.find((p) => p.id === selectedEntityId) ?? res.parts[0];
+        if (!part?.uvs) {
+          setUvTris([]);
+          return;
+        }
+        const uvs = part.uvs;
+        const tris: UvTriangle[] = [];
+        for (let i = 0; i + 2 < part.indices.length; i += 3) {
+          tris.push({
+            uv: [0, 1, 2].map((k) => {
+              const vi = part.indices[i + k];
+              return [uvs[vi * 2] ?? 0, uvs[vi * 2 + 1] ?? 0] as [number, number];
+            }),
+          });
+        }
+        setUvTris(tris);
+      })
+      .catch(() => {
+        if (!cancelled) setUvTris([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // timeSec intentionally read at open time only (avoid fetch thrash).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showAuthoring, scene?.sceneId, selectedEntityId]);
+
+  const handleUvAction = (action: UvAction) => {
+    const label =
+      action.type === "unwrap"
+        ? `Unwrap (${action.method})`
+        : action.type === "sculpt"
+          ? `UV Sculpt ${action.brush} r=${action.radius.toFixed(2)} s=${action.strength.toFixed(2)}`
+          : action.type;
+    setAuthoringStatus(`UV action queued: ${label} (Rust endpoint menyusul di sesi wiring berikutnya)`);
+  };
+
+  const handlePaintTool = (req: PaintToolRequest) => {
+    setAuthoringStatus(
+      `Paint ${req.tool} r=${req.radius.toFixed(2)} layers=${req.layers.length} tiles=${req.udimTiles.join(",")} (Rust paint_stroke_3d siap di UnifiedScene)`,
+    );
+  };
   const [gizmoMode, setGizmoMode] = useState<GizmoMode>("translate");
   const [toolMode, setToolMode] = useState<ViewportToolMode>("gizmo");
   // K-REN24 viewport shading mode -> Rust render profile (bridge parse_render_profile).
@@ -1192,6 +1266,34 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
             </>
           )}
         </div>
+      </div>
+
+      {/* K-MAT19 Authoring: Shader Editor / UV Editor / Texture Paint */}
+      <div className="flex flex-col gap-1.5 px-3 py-2 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)]">
+        <button
+          type="button"
+          aria-pressed={showAuthoring}
+          onClick={() => setShowAuthoring((v) => !v)}
+          className={`h-6 px-2 rounded text-[10px] font-medium cursor-pointer self-start ${showAuthoring ? "bg-[#cf6613] text-white" : "bg-[var(--bg-card)] text-[var(--text-muted)]"}`}
+        >
+          Authoring (Shader / UV / Paint)
+        </button>
+        {showAuthoring && (
+          <>
+            <ShaderEditorPanel
+              graphJson={shaderGraphJson}
+              onChange={setShaderGraphJson}
+              onApply={() => setAuthoringStatus("Shader graph JSON siap — kirim via Material-Pipe (eval_material_doc) di sesi wiring berikutnya")}
+            />
+            <UvEditorPanel tris={uvTris} onAction={handleUvAction} />
+            <TexturePaintPanel onToolRequest={handlePaintTool} />
+            {authoringStatus && (
+              <div data-testid="authoring-status" className="text-[10px] text-[var(--text-muted)]">
+                {authoringStatus}
+              </div>
+            )}
+          </>
+        )}
       </div>
 
       {/* Play / Pause / Scrub Timeline + Editable Action Tracks */}

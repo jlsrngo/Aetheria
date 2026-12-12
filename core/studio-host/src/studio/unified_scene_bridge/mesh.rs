@@ -36,10 +36,12 @@ pub async fn handle_unified_mesh(Json(req): Json<UnifiedMeshRequest>) -> impl In
             let nv = part.mesh_data.vertices.len();
             let mut positions = Vec::with_capacity(nv * 3);
             let mut normals = Vec::with_capacity(nv * 3);
+            let mut uvs = Vec::with_capacity(nv * 2);
             let mut sum = [0.0f32; 3];
             for v in &part.mesh_data.vertices {
                 positions.extend_from_slice(&v.pos);
                 normals.extend_from_slice(&v.normal);
+                uvs.extend_from_slice(&v.uv);
                 sum[0] += v.pos[0];
                 sum[1] += v.pos[1];
                 sum[2] += v.pos[2];
@@ -50,6 +52,7 @@ pub async fn handle_unified_mesh(Json(req): Json<UnifiedMeshRequest>) -> impl In
                 id: id.clone(),
                 positions,
                 normals,
+                uvs,
                 indices: part.mesh_data.indices.clone(),
                 base_color: part.base_color,
                 metallic: part.metallic,

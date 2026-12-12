@@ -316,6 +316,8 @@ pub struct UnifiedMeshPartSnapshot {
     pub id: String,
     pub positions: Vec<f32>,
     pub normals: Vec<f32>,
+    /// K-MAT19 per-vertex UVs (x,y interleaved) for the UV Editor panel.
+    pub uvs: Vec<f32>,
     pub indices: Vec<u32>,
     pub base_color: [f32; 4],
     pub metallic: f32,

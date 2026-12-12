@@ -15,10 +15,16 @@ preset-ref      ::= "{" ws "\"preset\"" ws ":" ws string ("," ws "\"params\"" ws
 
 inline-graph    ::= "{" ws "\"version\"" ws ":" ws "1"
                     ("," ws "\"params\"" ws ":" ws param-map)?
+                    ("," ws "\"context\"" ws ":" ws ("\"object\"" | "\"world\"" | "\"light\""))?
                     "," ws "\"nodes\"" ws ":" ws node-map
                     "," ws "\"outputs\"" ws ":" ws outputs-obj
                     ("," ws "\"toon\"" ws ":" ws toon-obj)?
+                    ("," ws "\"groups\"" ws ":" ws group-map)?
                     ("," ws "\"bake_lighting_into_albedo\"" ws ":" ws bool)? ws "}"
+
+group-map       ::= "{" ws (group-entry ("," ws group-entry)*)? ws "}"
+group-entry     ::= string ws ":" ws "{" ws "\"inputs\"" ws ":" ws string-array "," ws "\"graph\"" ws ":" ws inline-graph "," ws "\"output\"" ws ":" ws string ws "}"
+string-array    ::= "[" ws (string ("," ws string)*)? ws "]"
 
 param-map       ::= "{" ws (param-entry ("," ws param-entry)*)? ws "}"
 param-entry     ::= string ws ":" ws param-val
@@ -34,9 +40,29 @@ op-name         ::= "\"" (
                       | "add" | "mul" | "mix" | "remap" | "clamp" | "smoothstep"
                       | "pow" | "invert" | "threshold" | "levels"
                       | "over" | "multiply" | "screen" | "overlay" | "height_blend" | "blend"
+                      | "math" | "vector_math" | "vector_rotate"
+                      | "separate_xyz" | "combine_xyz" | "separate_color" | "combine_color"
+                      | "hsv_adjust" | "bright_contrast" | "gamma" | "rgb_to_bw" | "map_range"
+                      | "blackbody" | "wavelength" | "mix_rotation" | "group"
+                      | "fresnel" | "layer_weight" | "geometry_info" | "light_path_info"
+                      | "object_info" | "camera_data" | "texture_coordinate" | "tangent_radial"
+                      | "attribute" | "ambient_occlusion" | "wireframe" | "hair_info"
+                      | "gradient_texture" | "white_noise" | "magic_texture" | "noise4d"
+                      | "image_texture"
+                      | "float_curve" | "rgb_curves" | "vector_curves"
+                      | "bump" | "normal_map" | "displacement" | "vector_displacement"
+                      | "principled" | "open_pbr" | "diffuse" | "glossy" | "glass"
+                      | "refraction" | "toon" | "translucent" | "transparent" | "sheen"
+                      | "emission" | "holdout" | "specular" | "hair" | "principled_hair"
+                      | "ray_portal" | "mix_shader" | "add_shader"
+                      | "volume_principled" | "volume_absorption" | "volume_scatter"
+                      | "volume_coefficients" | "volume_info"
+                      | "shader_to_rgb" | "raycast" | "light_info" | "normal_dot"
+                      | "sky_texture" | "light_falloff" | "ies_light" | "background"
+                      | "output_aov"
                     ) "\""
 
-outputs-obj     ::= "{" ws output-entry ("," ws output-entry)* ws "}"
+outputs-obj     ::= "{" ws output-entry ("," ws output-entry)* ("," ws "\"aovs\"" ws ":" ws param-map)? ws "}"
 output-entry    ::= "\"" ("base_color" | "roughness" | "metallic" | "height" | "ao" | "emissive" | "opacity") "\"" ws ":" ws node-input
 
 toon-obj        ::= "{" ws (toon-entry ("," ws toon-entry)*)? ws "}"

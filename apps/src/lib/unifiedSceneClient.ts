@@ -176,6 +176,8 @@ export interface UnifiedMeshPartSnapshot {
   id: string;
   positions: number[];
   normals: number[];
+  /** K-MAT19 per-vertex UVs (x,y interleaved); absent on older backends. */
+  uvs?: number[];
   indices: number[];
   baseColor: [number, number, number, number];
   metallic: number;
