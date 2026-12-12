@@ -17,6 +17,6 @@ pub use sim::{
     forma_bridge, jolt_physics, particles, physics, secondary_physics, volume_sim, xpbd_softbody,
 };
 pub use timeline::{
-    character_actions, coordinator, curve_ops, interaction, interpolation, kernel, overlay,
-    runtime, world,
+    action, character_actions, coordinator, curve_ops, interaction, interpolation, kernel,
+    overlay, runtime, world,
 };

@@ -109,7 +109,8 @@ pub enum KeyframeType {
     Generated,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ScalarKeyframe {
     pub t: f32,
     pub value: f32,

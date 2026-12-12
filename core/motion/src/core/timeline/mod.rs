@@ -1,6 +1,7 @@
 //! Motion Timeline — deterministic time sampling, interpolation, blending, coordination,
 //! overlay/NLA evaluation, semantic interaction, and world-level evaluation.
 
+pub mod action;
 pub mod character_actions;
 pub mod camera_solve;
 pub mod curve_ops;

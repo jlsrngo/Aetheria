@@ -12,6 +12,9 @@ pub use core::{
     secondary_physics, visual_effects, volume_sim, world, xpbd_softbody,
 };
 
+pub use core::timeline::action::{
+    ActionChannelBag, ActionClip, ActionGroup, ActionMarker, ActionMarkerKind,
+};
 pub use core::character_actions::{
     compile_character_action_sequence, parse_action_sequence_from_prompt, CharacterActionKind,
     CharacterActionSequence, CharacterActionStep, CompiledActionTimeline,
