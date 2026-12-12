@@ -128,6 +128,9 @@ pub use core::sim::particle_sim::{
 };
 pub use core::sim::softbody::{BodySpring, SoftBody, SoftBodyConfig, SpringKind};
 pub use core::sim::fracture::{glue_fragments, voronoi_fracture, FractureResult};
+pub use core::sim::fluid_liquid::{
+    FlowSource, GuideVolume, LiquidConfig, LiquidParticle, LiquidSim, LiquidTransferMode, SolidShape,
+};
 pub use core::sim::dynamicpaint::{
     dp_blend_colors, dp_mix_colors, dp_value_dissolve, BrushConfig, BrushSourceKind, CanvasSlotConfig,
     CanvasSurfaceKind, DynamicPaintCanvas, WaveBrushMode,
