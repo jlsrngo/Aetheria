@@ -601,6 +601,45 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
 
 ---
 
+## Fase 1 lanjutan — SPZ v4 (NGSP Zstd) reader
+
+- **Temuan (sisa B2):** parser `.spz` menolak v4 (NGSP Zstd TOC streams)
+  secara eksplisit; B2-lanjutan mencatat butuh keputusan dependensi
+  dekoder Zstd. Sesi ini user memutuskan "lakukan yang terbaik untuk
+  jangka panjang" → crate `zstd` (dependensi baru di
+  `core/geometry/Cargo.toml`), berbeda dari keputusan OpenVDB
+  (reader sendiri) karena Zstd adalah format terstandar dengan
+  implementasi referensi yang mapan.
+- **Perubahan:**
+  - `core/geometry/Cargo.toml` — `zstd = "0.14"` (Cargo.lock
+    ter-update; churn re-resolution menyertakan paket di luar zstd,
+    termasuk `exr` milik sesi paralel K-CMP1.2b yang terkunci
+    bersamaan).
+  - `core/geometry/src/nodes/io_formats.rs` —
+    `parse_spz_ngsp_v4_payload`: header NGSP 32-byte (magic,
+    version==4, num_streams>=6, toc_byte_offset>=32 — mirror
+    `check_header_for_errors` Blender), TOC 16-byte/entry
+    (compressed/uncompressed), 6 stream zstd
+    (positions/alphas/colors/scales/rotations/SH) didekompresi via
+    `zstd::decode_all`, ukuran hasil divalidasi terhadap TOC &
+    ekspektasi per-header. Hasil digabung jadi payload v2/v3
+    (16-byte header + section berurutan) lalu didekode lewat
+    `decode_spz_v23_sections` (ekstrak dari `parse_spz_gaussians`,
+    dipakai bersama v2/v3 dengan rot_bytes=4 untuk v4).
+  - `core/geometry/src/nodes/graph.rs` — doc `ImportSpz` diperbarui
+    (`v2/v3/v4`).
+- **Batas jujur:** konversi frame RUB→XYZ tidak diterapkan (konsisten
+  dengan parser v2/v3); SH diasumsikan layout sama dengan v2/v3
+  (((deg+1)²−1) koefisien, DC via colors) — terverifikasi hanya lewat
+  fixture sintetis roundtrip (zstd encode → parse), belum terhadap
+  file `.spz` v4 asli Blender (binary/fixture belum tersedia).
+- **Verifikasi:** `cargo check -p geometry --tests` → Finished (hanya
+  warning lama); `cargo test -p geometry --lib -- spz` → **7 passed**,
+  termasuk tes baru `spz_v4_ngsp_zstd_streams_parse` dan
+  `spz_v4_rejects_bad_toc_and_truncated_stream`.
+
+---
+
 ## Status kejujuran roadmap (update lanjutan sesi audit)
 
 - **Kesimpulan:** tiga dokumen audit (`BUKTI-PELAKSANAAN-AUDIT.md`,
@@ -614,7 +653,8 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   retopo assertion), `934dde1` (K11 Kelvinlet), `1b4c826` (SPZ SH
   dequant), `d4f50a8` (GeoNode StringJoin), `101b69b` (B4 lookdev),
   `262fc1c` (K11 Pose), `e3bc229` (status reports Physics Section 6
-  K-SIM1–K-SIM23), serta kernel K-SIM1–K-SIM23 (2143e78, a9bacae,
+  K-SIM1–K-SIM23), `e258948b` (SPZ v4 NGSP Zstd reader), serta kernel
+  K-SIM1–K-SIM23 (2143e78, a9bacae,
   b3fabc6, a9acf49, 1883d26, 8aa0081, 9b7f44e, 41bdc1f, 4bd8f29,
   6513463, faad1d5, 8291b2e, 81d175f).
 - **Verified:**
@@ -624,8 +664,8 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     (K14)
   - `cargo test -p geometry --lib -- elastic` → **2 passed**
     (K11 Kelvinlet, profil rasio analitik <1e-9)
-  - `cargo test -p geometry --lib -- spz` → **5 passed** (B2 SH
-    dequant)
+  - `cargo test -p geometry --lib -- spz` → **7 passed** (B2 SH
+    dequant + SPZ v4 NGSP Zstd)
   - `cargo test -p geometry --lib -- kmot_sim19` → **3 passed**
     (StringJoin)
   - `cargo test -p geometry --lib` penuh → **335 passed, 0 failed**
@@ -636,16 +676,14 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     **1 passed** (Fase 1 retopo assertion)
 - **E2E:** not applicable per batch (binary Blender headless belum
   terpasang; skenario golden fixtures Fase 4 menunggu Blender).
-- **Not verified:** SPZ v4 (NGSP/Zstd) — kebutuhan keputusan dependensi
-  dekoder; `npm run test:fast` pada tree beku (sesi paralel aktif saat
-  sesi ini); differential oracle vs binary Blender (binary belum
-  terpasang).
+- **Not verified:** `npm run test:fast` pada tree beku (sesi paralel
+  aktif saat sesi ini); differential oracle vs binary Blender (binary
+  belum terpasang); file `.spz` v4 asli Blender (belum ada fixture).
 - **Out-of-scope findings:** `cargo check -p scene-core --tests`
   gagal di target integrasi lama `tests/geometry_parity_e2e.rs`
   (field `rest` hilang di `motion::HairStrand` — pre-existing, batch
   tidak menyentuh file tes).
 - **Antrean berikutnya per fase:**
-  - Fase 1 sisa: SPZ v4 Zstd (keputusan dependensi decoder).
   - Fase 2: ClothFold XPBD lokal, sub-mode Boundary (Expand/Twist/
     Inflate/Grab/Smooth), varian Kelvinlet Bi/TriScale, solidify
     non-manifold, boolean IMesh, bevel loop-slide/harden/CurveProfile/
