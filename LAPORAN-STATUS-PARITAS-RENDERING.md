@@ -34,6 +34,10 @@ tetap 0 dependency domain) + bridge `core/scene-core/src/bridges/jolteon_bridge.
 
 | K-REN15 (GPU, sebagian) | Froxel-style frustum march: `GpuVolumeSettings.steps/exponential_steps/start_distance` (validasi 1..=64) + uniform `froxel_extra`; shader §3b kini march dengan distribusi eksponensial opsional (langkah rapat dekat kamera, `march_offset` CPU mirror teruji) dan range start kustom, tetap dengan shadow-map god-ray sampling per langkah. Belum: grid froxel 3D persisten dengan injeksi cahaya 3D & VDB heterogen di GPU (march tetap per-pixel dari kamera) | push ini |
 
+| K-REN17 (GPU, sebagian) | TAA: Halton(2,3) jitter proyeksi per-frame (`halton_jitter` teruji) + tekstur history (copy-back tiap frame) + blend display-referred dengan clamp tetangga lunak di resolve; settings `taa_enabled/taa_blend`. Belum: velocity buffer per-objek/deformasi (motion blur tetap kamera-only) | `1b0abac` |
+| K-REN16 (GPU, sebagian) | Separable screen-space SSS di resolve (blur edge-stopping depth+normal, radius ∝ kedalaman), settings `sss_strength/sss_radius`; terverifikasi bleed terminator pada sphere. Belum: profil Christensen-Burley transmission terpisah, separate-albedo penuh | `ee25414` |
+| K-REN12 (GPU, sebagian) | Area lights GPU: kind Rect/Disk pada `GpuExtraLight` (+size/up/temperature Kelvin dengan `kelvin_gains` relatif 6500 K), evaluasi solid-angle difus (rect via Van Oosterom 2-triangle, disk via proyeksi) di toon shader, `direct_light_clamp` per-lampu; shadow VP area memakai jalur spot. Belum: LTC specular terfit, clustered culling, IES GPU, light-linking GPU | push ini |
+
 Verifikasi K-REN1: `cargo test -p scene-core --lib -- jolteon_bridge` → 2 passed
 (uncap 1280px, lobes mengubah render Path, border menghitamkan sudut di luar crop,
 guard `[CHECK]`); `cargo test -p render-cpu --lib` → 28 passed.

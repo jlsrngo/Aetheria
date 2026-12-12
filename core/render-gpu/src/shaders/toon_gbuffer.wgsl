@@ -14,6 +14,10 @@ struct GbLightUniform {
     color_intensity: vec4<f32>,
     // x = spot_inner_cos, y = spot_outer_cos, z,w = unused
     spot_params: vec4<f32>,
+    // K-REN12: x = size_x (rect width / disk radius), y = size_y, z,w = unused
+    area_params: vec4<f32>,
+    // K-REN12 area-light up vector (xyz), w = unused
+    area_up: vec4<f32>,
 };
 
 struct GbFrameUniform {
@@ -313,6 +317,14 @@ fn eval_sh9_irradiance(n: vec3<f32>) -> vec3<f32> {
     return max(acc, vec3<f32>(0.0)) * max(frame.probe_meta.y, 0.0);
 }
 
+/// Solid angle (sr) of triangle (a,b,c) seen from the origin (Van Oosterom).
+fn solid_angle_tri(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> f32 {
+    let num = abs(dot(a, cross(b, c)));
+    let den = length(a) * length(b) * length(c)
+        + dot(a, b) * length(c) + dot(b, c) * length(a) + dot(c, a) * length(b);
+    return 2.0 * atan2(num, den);
+}
+
 fn eval_extra_lights_and_ibl(
     world_pos: vec3<f32>,
     n: vec3<f32>,
@@ -338,18 +350,58 @@ fn eval_extra_lights_and_ibl(
         let ratio = clamp(dist / range, 0.0, 1.0);
         let win = pow(max(1.0 - ratio * ratio, 0.0), 2.0);
         var att = (win / (1.0 + dist * dist * 0.25)) * lgt.color_intensity.w;
-        if (lgt.pos_kind.w > 1.5) {
+        if (lgt.pos_kind.w > 1.5 && lgt.pos_kind.w < 2.5) {
             let sdir = normalize(lgt.dir_range.xyz);
             let cos_theta = dot(-ldir, sdir);
             att = att * smoothstep(lgt.spot_params.y, max(lgt.spot_params.x, lgt.spot_params.y + 1e-3), cos_theta);
+        }
+        // K-REN12 area lights (kind 3 = rect, 4 = disk): diffuse solid-angle
+        // irradiance (LTC specular deferred; documented approximation).
+        if (lgt.pos_kind.w > 2.5) {
+            let emit_dir = normalize(lgt.dir_range.xyz + vec3<f32>(1e-6));
+            let facing = clamp(dot(emit_dir, -ldir), 0.0, 1.0);
+            var omega = 0.0;
+            if (facing > 0.0) {
+                if (lgt.pos_kind.w > 3.5) {
+                    let rr = max(lgt.area_params.x, 0.01) / max(dist, 1e-3);
+                    omega = 3.14159265 * rr * rr * facing / (1.0 + rr * rr);
+                } else {
+                    var up_hint = lgt.area_up.xyz;
+                    if (length(up_hint) < 1e-4) { up_hint = vec3<f32>(0.0, 1.0, 0.0); }
+                    var right = cross(emit_dir, up_hint);
+                    if (length(right) < 1e-4) { right = cross(emit_dir, vec3<f32>(0.0, 0.0, 1.0)); }
+                    right = normalize(right);
+                    let upv = normalize(cross(right, emit_dir));
+                    let hw = max(lgt.area_params.x, 0.01) * 0.5;
+                    let hh = max(lgt.area_params.y, 0.01) * 0.5;
+                    let ctr = lgt.pos_kind.xyz - world_pos;
+                    let v0 = ctr - right * hw - upv * hh;
+                    let v1 = ctr + right * hw - upv * hh;
+                    let v2 = ctr + right * hw + upv * hh;
+                    let v3 = ctr - right * hw + upv * hh;
+                    omega = solid_angle_tri(v0, v1, v2) + solid_angle_tri(v0, v2, v3);
+                }
+            }
+            att = att * (omega / 3.14159265) * 2.0;
         }
         let ndotl_l = dot(n, ldir);
         let diff = select(smoothstep(0.02, 0.28, ndotl_l), 1.0, is_flat_band);
         let h_l = normalize(ldir + v);
         let spec_pow = mix(6.0, 48.0, 1.0 - clamp(eff_rough, 0.04, 1.0));
-        let spec = select(pow(max(dot(n, h_l), 0.0), spec_pow) * 0.25 * (1.0 - eff_rough), 0.0, is_flat_band);
+        var spec = select(pow(max(dot(n, h_l), 0.0), spec_pow) * 0.25 * (1.0 - eff_rough), 0.0, is_flat_band);
+        if (lgt.pos_kind.w > 2.5) {
+            spec = 0.0;
+        }
         let s_vis = sample_extra_light_shadow(world_pos, n, lgt.spot_params.z);
-        accum = accum + (albedo_lin * diff + vec3<f32>(spec)) * lgt.color_intensity.rgb * att * s_vis;
+        var contrib = (albedo_lin * diff + vec3<f32>(spec)) * lgt.color_intensity.rgb * att * s_vis;
+        let clamp_lim = frame.light_meta.z;
+        if (clamp_lim > 0.0) {
+            let mean = (abs(contrib.x) + abs(contrib.y) + abs(contrib.z)) / 3.0;
+            if (mean > clamp_lim) {
+                contrib = contrib * (clamp_lim / mean);
+            }
+        }
+        accum = accum + contrib;
     }
     if (frame.ibl_params.w > 0.001) {
         let hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);

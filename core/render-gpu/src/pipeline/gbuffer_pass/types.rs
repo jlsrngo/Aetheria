@@ -12,6 +12,10 @@ pub(crate) struct GbLightUniform {
     pub(crate) dir_range: [f32; 4],
     pub(crate) color_intensity: [f32; 4],
     pub(crate) spot_params: [f32; 4],
+    /// K-REN12: x = size_x (rect width / disk radius), y = size_y, z,w unused.
+    pub(crate) area_params: [f32; 4],
+    /// K-REN12 area up vector (xyz), w unused.
+    pub(crate) area_up: [f32; 4],
 }
 
 #[repr(C)]

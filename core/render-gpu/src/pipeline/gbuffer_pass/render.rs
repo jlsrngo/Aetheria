@@ -232,6 +232,8 @@ impl GbufferPipeline {
             dir_range: [0.0, -1.0, 0.0, 1.0],
             color_intensity: [0.0; 4],
             spot_params: [0.92, 0.78, -1.0, 0.0],
+            area_params: [1.0, 1.0, 0.0, 0.0],
+            area_up: [0.0, 1.0, 0.0, 0.0],
         }; 8];
         let mut extra_shadow_vps_mat =
             [Mat4::IDENTITY; crate::csm_shadows::MAX_EXTRA_SHADOW_LIGHTS];
@@ -244,6 +246,8 @@ impl GbufferPipeline {
             let kind_f = match src.kind {
                 crate::schema::GpuLightKind::Point => 1.0,
                 crate::schema::GpuLightKind::Spot => 2.0,
+                crate::schema::GpuLightKind::AreaRect => 3.0,
+                crate::schema::GpuLightKind::AreaDisk => 4.0,
             };
             dst.pos_kind = [src.position[0], src.position[1], src.position[2], kind_f];
             dst.dir_range = [
@@ -252,12 +256,15 @@ impl GbufferPipeline {
                 src.direction[2],
                 src.range.max(0.05),
             ];
+            let kelvin = crate::pipeline::render_settings::kelvin_gains(src.temperature_kelvin);
             dst.color_intensity = [
-                src.color[0].max(0.0),
-                src.color[1].max(0.0),
-                src.color[2].max(0.0),
+                src.color[0].max(0.0) * kelvin[0],
+                src.color[1].max(0.0) * kelvin[1],
+                src.color[2].max(0.0) * kelvin[2],
                 src.intensity.max(0.0),
             ];
+            dst.area_params = [src.size[0].max(0.01), src.size[1].max(0.01), 0.0, 0.0];
+            dst.area_up = [src.up[0], src.up[1], src.up[2], 0.0];
             let shadow_slot = if src.cast_shadow
                 && active_extra_shadows < crate::csm_shadows::MAX_EXTRA_SHADOW_LIGHTS
             {
@@ -299,7 +306,7 @@ impl GbufferPipeline {
             light_meta: [
                 light_count as f32,
                 settings.pcss_softness.clamp(0.0, 4.0),
-                0.0,
+                settings.direct_light_clamp.max(0.0),
                 0.0,
             ],
             ibl_params: [

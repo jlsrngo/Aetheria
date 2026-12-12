@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 pub enum GpuLightKind {
     Point,
     Spot,
+    /// Rectangular area light (`size` = [width, height] meters; K-REN12).
+    AreaRect,
+    /// Circular area light (`size[0]` = radius meters; K-REN12).
+    AreaDisk,
 }
 
 /// Dynamic Point or Spot light evaluated in the GPU multi-light cel/MToon pass (`NprV3`).
@@ -27,6 +31,60 @@ pub struct GpuExtraLight {
     pub spot_outer_cos: f32,
     #[serde(default)]
     pub cast_shadow: bool,
+    /// K-REN12 area-light size: `[width, height]` for rect, `[radius, _]` for disk (meters).
+    #[serde(default = "default_light_size")]
+    pub size: [f32; 2],
+    /// K-REN12 area-light up vector (rect orientation hint; default +Y).
+    #[serde(default = "default_light_up")]
+    pub up: [f32; 3],
+    /// K-REN12 correlated colour temperature in Kelvin (`0` = off; gains are
+    /// relative to 6500 K so untinted colours are unchanged at neutral).
+    #[serde(default)]
+    pub temperature_kelvin: f32,
+}
+
+fn default_light_size() -> [f32; 2] {
+    [1.0, 1.0]
+}
+fn default_light_up() -> [f32; 3] {
+    [0.0, 1.0, 0.0]
+}
+
+/// Tanner Helland correlated-colour-temperature → linear RGB (0..1 scaled).
+pub fn kelvin_to_rgb(temp_k: f32) -> [f32; 3] {
+    let t = (temp_k.max(1000.0) / 100.0).max(1.0);
+    let r = if t <= 66.0 {
+        1.0
+    } else {
+        (1.2929 * (t - 60.0).powf(-0.1332)).clamp(0.0, 1.0)
+    };
+    let g = if t <= 66.0 {
+        (0.3901 * (t.ln() - 0.6317)).clamp(0.0, 1.0)
+    } else {
+        (1.1299 * (t - 60.0).powf(-0.0755)).clamp(0.0, 1.0)
+    };
+    let b = if t >= 66.0 {
+        1.0
+    } else if t <= 19.0 {
+        0.0
+    } else {
+        (0.5432 * (t - 10.0).ln() - 1.0816).clamp(0.0, 1.0)
+    };
+    [r, g, b]
+}
+
+/// White-balance gains of `kelvin` relative to 6500 K (identity at 6500 K).
+pub fn kelvin_gains(kelvin: f32) -> [f32; 3] {
+    if kelvin <= 0.0 {
+        return [1.0, 1.0, 1.0];
+    }
+    let c = kelvin_to_rgb(kelvin);
+    let w = kelvin_to_rgb(6500.0);
+    [
+        if w[0] > 1e-6 { c[0] / w[0] } else { 1.0 },
+        if w[1] > 1e-6 { c[1] / w[1] } else { 1.0 },
+        if w[2] > 1e-6 { c[2] / w[2] } else { 1.0 },
+    ]
 }
 
 impl Default for GpuExtraLight {
@@ -41,6 +99,9 @@ impl Default for GpuExtraLight {
             spot_inner_cos: default_spot_inner_cos(),
             spot_outer_cos: default_spot_outer_cos(),
             cast_shadow: false,
+            size: default_light_size(),
+            up: default_light_up(),
+            temperature_kelvin: 0.0,
         }
     }
 }
@@ -126,6 +187,9 @@ pub struct NprV3Settings {
     pub ssr_strength: f32,
     #[serde(alias = "motionBlurStrength", default)]
     pub motion_blur_strength: f32,
+    /// K-REN12 per-light direct contribution luminance clamp (`0` = off).
+    #[serde(alias = "directLightClamp", default)]
+    pub direct_light_clamp: f32,
     /// K-REN16 separable screen-space SSS strength (`0` = off).
     #[serde(alias = "sssStrength", default)]
     pub sss_strength: f32,
@@ -201,6 +265,7 @@ impl Default for NprV3Settings {
             ssgi_strength: 0.0,
             ssr_strength: 0.0,
             motion_blur_strength: 0.0,
+            direct_light_clamp: 0.0,
             sss_strength: 0.0,
             sss_radius: default_sss_radius(),
             taa_enabled: false,
@@ -299,6 +364,8 @@ impl NprV3Settings {
             || !(0.0..=1.0).contains(&self.taa_blend)
             || !self.sss_strength.is_finite()
             || self.sss_strength < 0.0
+            || !self.direct_light_clamp.is_finite()
+            || self.direct_light_clamp < 0.0
             || !self.sss_radius.is_finite()
             || self.sss_radius < 0.0
             || (self.dof_blades > 0 && self.dof_blades < 3)

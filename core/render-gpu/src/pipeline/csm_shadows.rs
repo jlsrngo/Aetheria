@@ -107,7 +107,7 @@ pub fn compute_extra_light_shadow_vp(light: &GpuExtraLight, fallback_target: Vec
     let pos = Vec3::from_array(light.position);
     let far = light.range.max(0.5);
     match light.kind {
-        GpuLightKind::Spot => {
+        GpuLightKind::Spot | GpuLightKind::AreaRect | GpuLightKind::AreaDisk => {
             let dir = Vec3::from_array(light.direction).normalize_or_zero();
             let dir = if dir.length_squared() > 1e-6 {
                 dir

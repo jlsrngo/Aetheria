@@ -551,6 +551,94 @@
     }
 
     #[test]
+    fn kmot_ren12_kelvin_gains_and_area_light_rendering() {
+        use crate::schema::{kelvin_gains, GpuExtraLight, GpuLightKind, NprV3Settings};
+        // 6500 K is neutral; 3200 K is warm (R gain > B gain).
+        let neutral = kelvin_gains(6500.0);
+        assert!(neutral.iter().all(|&v| (v - 1.0).abs() < 1e-5), "neutral={neutral:?}");
+        let warm = kelvin_gains(3200.0);
+        assert!(warm[0] > warm[2], "warm gains={warm:?}");
+        assert_eq!(kelvin_gains(0.0), [1.0, 1.0, 1.0]);
+
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(89, &uv_sphere(0.72, 32, 48));
+        renderer.upload_mesh(90, &ground_quad(4.0, 4.0));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 1.4, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 40.0,
+            ..Default::default()
+        };
+        let items = [
+            DrawItem {
+                mesh_key: 89,
+                model: Mat4::IDENTITY,
+                base_color: [0.5, 0.5, 0.55, 1.0],
+                shadow_color: [0.2, 0.2, 0.22, 1.0],
+                kind: DrawKind::Toon,
+                ..Default::default()
+            },
+            DrawItem {
+                mesh_key: 90,
+                model: Mat4::from_translation(Vec3::new(0.0, -0.75, 0.0)),
+                base_color: [0.55, 0.55, 0.58, 1.0],
+                shadow_color: [0.22, 0.22, 0.24, 1.0],
+                kind: DrawKind::Toon,
+                ..Default::default()
+            },
+        ];
+        let render_with = |renderer: &mut RigRenderer, light: GpuExtraLight| -> Vec<u8> {
+            let mut s = NprV3Settings::default();
+            s.outline_ink_hex = Some("#2b1910".to_string());
+            s.extra_lights = vec![light];
+            renderer.set_npr_v3_settings(Some(s));
+            renderer
+                .render_frame_rgba(128, 128, [0.10, 0.12, 0.16, 1.0], Vec3::new(0.0, 1.0, 0.2), &cam, &items)
+                .expect("area light render")
+        };
+        let point = GpuExtraLight {
+            kind: GpuLightKind::Point,
+            position: [0.0, 2.2, 0.6],
+            color: [1.0, 0.95, 0.9],
+            intensity: 2.5,
+            range: 12.0,
+            ..Default::default()
+        };
+        let rect = GpuExtraLight {
+            kind: GpuLightKind::AreaRect,
+            position: [0.0, 2.2, 0.6],
+            direction: [0.0, -1.0, -0.25],
+            color: [1.0, 0.95, 0.9],
+            intensity: 2.5,
+            range: 12.0,
+            size: [1.6, 1.6],
+            ..Default::default()
+        };
+        let disk = GpuExtraLight {
+            kind: GpuLightKind::AreaDisk,
+            position: [0.0, 2.2, 0.6],
+            direction: [0.0, -1.0, -0.25],
+            color: [1.0, 0.95, 0.9],
+            intensity: 2.5,
+            range: 12.0,
+            size: [0.9, 0.0],
+            temperature_kelvin: 3200.0,
+            ..Default::default()
+        };
+        let r_point = render_with(&mut renderer, point.clone());
+        let r_rect = render_with(&mut renderer, rect);
+        let r_disk = render_with(&mut renderer, disk);
+        let mean_diff = |a: &[u8], b: &[u8]| -> f64 {
+            a.iter().zip(b.iter()).map(|(&x, &y)| (x as i32 - y as i32).abs() as f64).sum::<f64>() / a.len() as f64
+        };
+        assert!(mean_diff(&r_point, &r_rect) > 0.8, "rect area must differ from point");
+        assert!(mean_diff(&r_point, &r_disk) > 0.8, "warm disk area must differ from point");
+        assert!(mean_diff(&r_rect, &r_disk) > 0.3, "rect vs warm disk must differ");
+    }
+
+    #[test]
     fn kmot_ren16_sss_softens_terminator_dark_side() {
         use crate::schema::NprV3Settings;
         let mut renderer = RigRenderer::new().expect("wgpu renderer");
@@ -870,6 +958,9 @@
             spot_inner_cos: 0.92,
             spot_outer_cos: 0.72,
             cast_shadow: true,
+            size: [1.0, 1.0],
+            up: [0.0, 1.0, 0.0],
+            temperature_kelvin: 0.0,
         }];
         renderer.set_npr_v3_settings(Some(cfg));
 
