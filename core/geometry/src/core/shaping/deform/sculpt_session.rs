@@ -48,6 +48,51 @@ pub struct SculptSession {
     vert_cell: Vec<(i32, i32, i32)>,
 }
 
+/// Localized-path predicate shared by `apply_dab`/`apply_dab_delta` (audit B4):
+/// modes whose effect stays inside the brush query sphere.
+fn dab_is_localized(mode: SculptMode, params: &SculptParams<'_>) -> bool {
+    params.restrict_seed.is_none()
+        && matches!(
+            mode,
+            SculptMode::Inflate
+                | SculptMode::Grab
+                | SculptMode::Pinch
+                | SculptMode::Flatten
+                | SculptMode::Crease
+                | SculptMode::ClayStrips
+                | SculptMode::Layer
+                | SculptMode::ClothFold
+                | SculptMode::MultiplaneScrape
+                | SculptMode::SnakeHook
+                | SculptMode::Thumb
+                | SculptMode::Pose
+                | SculptMode::SlideRelax
+                | SculptMode::DrawSharp
+                | SculptMode::Rotate
+                | SculptMode::Fill
+                | SculptMode::Draw
+                | SculptMode::Nudge
+                | SculptMode::Clay
+                | SculptMode::ClayThumb
+                | SculptMode::TopologyRake
+                | SculptMode::DrawVectorDisplacement
+                | SculptMode::EnhanceDetails
+                | SculptMode::MultiresDisplacementEraser
+                | SculptMode::MultiresDisplacementSmear
+                | SculptMode::SceneProject
+                | SculptMode::SurfaceSmooth
+                | SculptMode::TopologySlide
+        )
+}
+
+fn dab_query_radius(mode: SculptMode, radius: f64) -> f64 {
+    if mode == SculptMode::SnakeHook {
+        radius * 1.5
+    } else {
+        radius
+    }
+}
+
 impl SculptSession {
     /// Creates a new persistent sculpt session for `mesh` with spatial grid
     /// cell size `cell_size` (auto-derived from bounds when non-positive/non-finite).
@@ -265,6 +310,45 @@ impl SculptSession {
         }
     }
 
+    /// Audit B4: like [`SculptSession::apply_dab`], but for localized modes
+    /// also returns the exact vertex-position delta `(index, new_pos)` so
+    /// callers holding a second copy of the mesh can update it in place
+    /// instead of cloning the whole `PolyMesh` per dab. Returns `None`
+    /// for wholesale (non-localized) modes, where topology/colors may
+    /// change and the caller must take the full mesh.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_dab_delta(
+        &mut self,
+        mode: SculptMode,
+        center: Vec3,
+        radius: f64,
+        strength: f64,
+        dir: Vec3,
+        params: SculptParams<'_>,
+        op_id: u32,
+    ) -> Result<(usize, Option<Vec<(usize, Vec3)>>), String> {
+        if !dab_is_localized(mode, &params) {
+            let moved = self.apply_dab(mode, center, radius, strength, dir, params, op_id)?;
+            return Ok((moved, None));
+        }
+        let affected = self.query_sphere(center, dab_query_radius(mode, radius));
+        let before: Vec<Vec3> = affected.iter().map(|&i| self.mesh.verts[i]).collect();
+        let moved = self.apply_dab(mode, center, radius, strength, dir, params, op_id)?;
+        let delta: Vec<(usize, Vec3)> = affected
+            .iter()
+            .zip(&before)
+            .filter_map(|(&i, old)| {
+                let new = self.mesh.verts[i];
+                if new != *old {
+                    Some((i, new))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        Ok((moved, Some(delta)))
+    }
+
     /// Applies one sculpt dab in-place. Returns the number of displaced vertices.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_dab(
@@ -307,38 +391,7 @@ impl SculptSession {
         }
 
         // Delegate non-localized / topological / face-set restricted modes cleanly.
-        let use_localized = params.restrict_seed.is_none()
-            && matches!(
-                mode,
-                SculptMode::Inflate
-                    | SculptMode::Grab
-                    | SculptMode::Pinch
-                    | SculptMode::Flatten
-                    | SculptMode::Crease
-                    | SculptMode::ClayStrips
-                    | SculptMode::Layer
-                    | SculptMode::ClothFold
-                    | SculptMode::MultiplaneScrape
-                    | SculptMode::SnakeHook
-                    | SculptMode::Thumb
-                    | SculptMode::Pose
-                    | SculptMode::SlideRelax
-                    | SculptMode::DrawSharp
-                    | SculptMode::Rotate
-                    | SculptMode::Fill
-                    | SculptMode::Draw
-                    | SculptMode::Nudge
-                    | SculptMode::Clay
-                    | SculptMode::ClayThumb
-                    | SculptMode::TopologyRake
-                    | SculptMode::DrawVectorDisplacement
-                    | SculptMode::EnhanceDetails
-                    | SculptMode::MultiresDisplacementEraser
-                    | SculptMode::MultiresDisplacementSmear
-                    | SculptMode::SceneProject
-                    | SculptMode::SurfaceSmooth
-                    | SculptMode::TopologySlide
-            );
+        let use_localized = dab_is_localized(mode, &params);
         if !use_localized {
             let next = deform_sculpt_ex(
                 &self.mesh,
@@ -362,11 +415,7 @@ impl SculptSession {
             return Ok(moved_count);
         }
 
-        let query_radius = if mode == SculptMode::SnakeHook {
-            radius * 1.5
-        } else {
-            radius
-        };
+        let query_radius = dab_query_radius(mode, radius);
         let affected = self.query_sphere(center, query_radius);
         if affected.is_empty() {
             return Ok(0);
@@ -883,6 +932,51 @@ mod tests {
         for (i, (inc, full)) in sess.normals().iter().zip(&recomputed).enumerate() {
             assert!((*inc - *full).len() < 1e-11, "normal {i} mismatch: {inc:?} vs {full:?}");
         }
+    }
+
+    #[test]
+    fn sculpt_session_apply_dab_delta_matches_mesh_change() {
+        // Audit B4: localized dab delta must reproduce the session mesh
+        // exactly when applied to the pre-dab positions; wholesale modes
+        // (Mask) must return None so callers take the full-mesh path.
+        let base = make_sphere(1.0, 32, 16, 1);
+        let mut sess = SculptSession::new(base.clone(), 0.2);
+        let before = base.verts.clone();
+        let (moved, delta) = sess
+            .apply_dab_delta(
+                SculptMode::Inflate,
+                Vec3::new(0.0, 1.0, 0.0),
+                0.35,
+                0.2,
+                Vec3::Y,
+                SculptParams::default(),
+                5,
+            )
+            .unwrap();
+        assert!(moved > 0);
+        let delta = delta.expect("localized Inflate must return a delta");
+        assert!(!delta.is_empty());
+        let mut replayed = before.clone();
+        for (idx, pos) in &delta {
+            assert!((*pos - before[*idx]).len_sq() > 0.0, "delta entries must actually move");
+            replayed[*idx] = *pos;
+        }
+        for (i, (a, b)) in replayed.iter().zip(sess.mesh().verts.iter()).enumerate() {
+            assert!((*a - *b).len() < 1e-12, "vert {i}: delta replay {a:?} vs mesh {b:?}");
+        }
+        // Wholesale mode: no delta (caller clones the full mesh).
+        let (_m, wholesale) = sess
+            .apply_dab_delta(
+                SculptMode::Mask,
+                Vec3::new(0.0, 1.0, 0.0),
+                0.3,
+                0.5,
+                Vec3::Y,
+                SculptParams::default(),
+                6,
+            )
+            .unwrap();
+        assert!(wholesale.is_none(), "Mask is wholesale and must not return a vertex delta");
     }
 
     #[test]

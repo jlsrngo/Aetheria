@@ -83,3 +83,31 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   termasuk tes baru `laplacian_deform_over_1200_verts_uses_pcg_path`
   (grid 40×40 = 1600 vertex: identitas <1e-6 + bend terpropagasi) dan
   tes lama `laplacian_deform_identity_rigid_and_harmonic_bend` tetap hijau.
+
+---
+
+## B4 — Clone PolyMesh penuh per-dab dihilangkan (sculpt session delta)
+
+- **Temuan:** `UnifiedScene::apply_viewport_brush_ex` menyalin
+  `session.mesh().clone()` setiap dab, meniadakan manfaat SculptSession lokal.
+- **Perubahan (geometry):**
+  - `SculptSession::apply_dab_delta` (`sculpt_session.rs`) — mode lokal
+    mengembalikan delta `(index, posisi)` eksak; mode wholesale `None`.
+    Predikat lokal & radius query diekstrak jadi helper bersama
+    (`dab_is_localized`, `dab_query_radius`) agar satu sumber kebenaran.
+  - `Scene::update_part_verts` (`scene/parts.rs`) — update posisi vertex
+    in-place pada part tersimpan (detach entry → `Arc::try_unwrap` →
+    `Arc::make_mut`; fallback clone hanya bila ada pemilik lain),
+    invariants dihitung ulang, semua cache turunan (BVH/signals/overlap)
+    direset.
+  - `FormaSession::update_poly_verts` (`lang/session.rs`) — wrapper.
+  - `lookdev.rs` (scene-core) — jalur delta + bookkeeping cermin
+    `update_part_geometry`, wholesale tetap clone. **Status: perubahan ada
+    di working tree, belum terverifikasi compile** karena crate `motion`
+    (dependensi scene-core) sedang tidak kompilasi akibat WIP sesi lain di
+    `xpbd_softbody.rs` (error `for &vi in &t`, bukan file sesi ini).
+    Akan diverifikasi pada batch scene-core berikutnya.
+- **Verifikasi (geometry):** `cargo test -p geometry --lib -- sculpt_session`
+  → **4 passed**, termasuk tes baru
+  `sculpt_session_apply_dab_delta_matches_mesh_change` (delta me-replay
+  mesh sesi persis; mode Mask wholesale → `None`).

@@ -175,6 +175,19 @@ impl FormaSession {
             .map_err(|e| format!("[CHECK] {e}"))
     }
 
+    /// Audit B4: in-place vertex-position update of a stored part
+    /// (sculpt-dab fast path; no full-mesh clone). See
+    /// `Scene::update_part_verts`.
+    pub fn update_poly_verts(
+        &mut self,
+        name: &str,
+        deltas: &[(usize, crate::core::math::Vec3)],
+    ) -> Result<MeshInvariants, String> {
+        self.scene
+            .update_part_verts(name, deltas)
+            .map_err(|e| format!("[CHECK] {e}"))
+    }
+
     pub fn get_poly_part(&self, name: &str) -> Result<std::sync::Arc<PolyMesh>, String> {
         self.scene
             .get_part(name)
