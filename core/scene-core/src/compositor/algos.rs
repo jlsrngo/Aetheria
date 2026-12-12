@@ -2405,6 +2405,336 @@ pub(crate) fn mask_to_sdf_image(img: &FloatImage) -> FloatImage {
     }
 }
 
+/// Channel selector for `ChannelKey` (K-CMP5.2).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyChannel {
+    #[default]
+    Red,
+    Green,
+    Blue,
+    Alpha,
+}
+
+fn smoothstep01(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn rgb_dist(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)) / 3.0).sqrt()
+}
+
+fn check_key_params(name: &str, vals: &[f32]) -> Result<(), String> {
+    if vals.iter().any(|v| !v.is_finite()) {
+        return Err(format!("[CHECK] {name} parameters must be finite"));
+    }
+    Ok(())
+}
+
+fn check_lo_hi(name: &str, lo: f32, hi: f32) -> Result<(), String> {
+    check_key_params(name, &[lo, hi])?;
+    if hi <= lo {
+        return Err(format!("[CHECK] {name} high must exceed low ({lo}..={hi})"));
+    }
+    Ok(())
+}
+
+/// Suppresses spill of the key's dominant channel: the dominant
+/// channel is pulled down toward the max of the other two by
+/// `strength` of the excess above `balance`.
+fn despill_pixel(rgb: [f32; 3], key: [f32; 3], balance: f32, strength: f32) -> [f32; 3] {
+    let dom = if key[1] >= key[0] && key[1] >= key[2] {
+        1
+    } else if key[2] >= key[0] {
+        2
+    } else {
+        0
+    };
+    let others = [0, 1, 2].iter().copied().filter(|c| *c != dom).collect::<Vec<_>>();
+    let limit = rgb[others[0]].max(rgb[others[1]]) + balance;
+    let excess = (rgb[dom] - limit).max(0.0);
+    let mut out = rgb;
+    out[dom] -= excess * strength;
+    out
+}
+
+/// Advanced keying (K-CMP5.2 documented subset of Blender's Keying
+/// node): RMS color distance to the key color drives the matte via
+/// clip black/white smoothstep; optional pre-blur of the sampled
+/// color, despill, alpha dilate/erode + feather (box), garbage/core
+/// matte combination. Output is premultiplied foreground + matte alpha.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn keying_image(
+    img: &FloatImage,
+    key_color: [f32; 3],
+    clip_black: f32,
+    clip_white: f32,
+    despill_strength: f32,
+    dilate: i32,
+    feather_radius: u32,
+    preblur_radius: u32,
+    garbage: Option<&FloatImage>,
+    core: Option<&FloatImage>,
+) -> Result<FloatImage, String> {
+    check_key_params("keying", &[clip_black, clip_white, despill_strength])?;
+    check_key_params("keying key color", &key_color)?;
+    if clip_white <= clip_black {
+        return Err("[CHECK] keying clip_white must exceed clip_black".into());
+    }
+    for (name, m) in [("garbage", garbage), ("core matte", core)] {
+        if let Some(m) = m {
+            if m.width != img.width || m.height != img.height {
+                return Err(format!(
+                    "[CHECK] keying {name} dimensions {}x{} differ from image {}x{}",
+                    m.width, m.height, img.width, img.height
+                ));
+            }
+        }
+    }
+    let sampled = if preblur_radius > 0 {
+        let len = (2 * preblur_radius + 1) as usize;
+        let kernel = vec![1.0 / len as f32; len];
+        convolve_separable(img, &kernel, &kernel)?
+    } else {
+        img.clone()
+    };
+    let strength = despill_strength.clamp(0.0, 1.0);
+    let mut alphas: Vec<f32> = Vec::with_capacity((img.width as usize) * (img.height as usize));
+    for px in sampled.data.chunks_exact(4) {
+        let d = rgb_dist([px[0], px[1], px[2]], key_color);
+        let mut a = smoothstep01(clip_black, clip_white, d);
+        alphas.push(a);
+        let _ = &mut a;
+    }
+    // Alpha-space dilate/erode + feather through the disc/box helpers.
+    let alpha_image = |alphas: &[f32]| -> FloatImage {
+        let mut data = vec![0.0f32; alphas.len() * 4];
+        for (i, a) in alphas.iter().enumerate() {
+            data[i * 4] = *a;
+            data[i * 4 + 1] = *a;
+            data[i * 4 + 2] = *a;
+            data[i * 4 + 3] = 1.0;
+        }
+        FloatImage {
+            width: img.width,
+            height: img.height,
+            data,
+        }
+    };
+    if dilate != 0 {
+        let tmp = alpha_image(&alphas);
+        let adjusted = dilate_erode_disc(&tmp, dilate < 0, dilate.unsigned_abs() as f32)?;
+        alphas = adjusted.data.chunks_exact(4).map(|px| px[0]).collect();
+    }
+    if feather_radius > 0 {
+        let len = (2 * feather_radius + 1) as usize;
+        let kernel = vec![1.0 / len as f32; len];
+        let tmp = alpha_image(&alphas);
+        let blurred = convolve_separable(&tmp, &kernel, &kernel)?;
+        alphas = blurred.data.chunks_exact(4).map(|px| px[0]).collect();
+    }
+    let mut out = vec![0.0f32; img.data.len()];
+    for (i, px) in img.data.chunks_exact(4).enumerate() {
+        let mut a = alphas[i];
+        if let Some(g) = garbage {
+            a *= 1.0 - g.data[i * 4];
+        }
+        if let Some(c) = core {
+            a = a.max(c.data[i * 4]);
+        }
+        let despilled = despill_pixel([px[0], px[1], px[2]], key_color, 0.0, strength);
+        out[i * 4] = despilled[0] * a;
+        out[i * 4 + 1] = despilled[1] * a;
+        out[i * 4 + 2] = despilled[2] * a;
+        out[i * 4 + 3] = a;
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// Keying Screen matte (K-CMP5.2): grayscale gradient by color
+/// distance to the sampled key color (0 at key, 1 far), alpha 1.
+pub(crate) fn keying_screen_image(
+    img: &FloatImage,
+    key_color: [f32; 3],
+) -> Result<FloatImage, String> {
+    check_key_params("keying screen key color", &key_color)?;
+    let mut out = vec![0.0f32; img.data.len()];
+    for (i, px) in img.data.chunks_exact(4).enumerate() {
+        let d = rgb_dist([px[0], px[1], px[2]], key_color);
+        let v = smoothstep01(0.0, 0.5, d);
+        out[i * 4] = v;
+        out[i * 4 + 1] = v;
+        out[i * 4 + 2] = v;
+        out[i * 4 + 3] = 1.0;
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+fn keyed_image(
+    img: &FloatImage,
+    alpha_of: &dyn Fn([f32; 4]) -> f32,
+) -> FloatImage {
+    let mut out = vec![0.0f32; img.data.len()];
+    for (i, px) in img.data.chunks_exact(4).enumerate() {
+        let a = alpha_of([px[0], px[1], px[2], px[3]]);
+        out[i * 4] = px[0] * a;
+        out[i * 4 + 1] = px[1] * a;
+        out[i * 4 + 2] = px[2] * a;
+        out[i * 4 + 3] = a;
+    }
+    FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    }
+}
+
+/// Legacy chroma key (K-CMP5.2): alpha from distance to the key color
+/// around `threshold` with `smoothness` softness; premultiplied out.
+pub(crate) fn chroma_key_image(
+    img: &FloatImage,
+    key_color: [f32; 3],
+    threshold: f32,
+    smoothness: f32,
+) -> Result<FloatImage, String> {
+    check_key_params("chroma key", &[threshold, smoothness])?;
+    check_key_params("chroma key color", &key_color)?;
+    if smoothness < 0.0 {
+        return Err("[CHECK] chroma key smoothness must be >= 0".into());
+    }
+    Ok(keyed_image(img, &|px| {
+        let d = rgb_dist([px[0], px[1], px[2]], key_color);
+        smoothstep01(threshold - smoothness, threshold + smoothness, d)
+    }))
+}
+
+/// Exact-color key (K-CMP5.2): matching pixels become transparent.
+pub(crate) fn color_key_image(
+    img: &FloatImage,
+    key_color: [f32; 3],
+    threshold: f32,
+) -> Result<FloatImage, String> {
+    check_key_params("color key", &[threshold])?;
+    check_key_params("color key color", &key_color)?;
+    if threshold <= 0.0 {
+        return Err("[CHECK] color key threshold must be > 0".into());
+    }
+    Ok(keyed_image(img, &|px| {
+        let d = rgb_dist([px[0], px[1], px[2]], key_color);
+        1.0 - smoothstep01(0.0, threshold, d)
+    }))
+}
+
+/// Distance key (K-CMP5.2): alpha by RMS distance range smoothstep.
+pub(crate) fn distance_key_image(
+    img: &FloatImage,
+    key_color: [f32; 3],
+    low: f32,
+    high: f32,
+) -> Result<FloatImage, String> {
+    check_lo_hi("distance key", low, high)?;
+    check_key_params("distance key color", &key_color)?;
+    Ok(keyed_image(img, &|px| {
+        smoothstep01(low, high, rgb_dist([px[0], px[1], px[2]], key_color))
+    }))
+}
+
+/// Channel key (K-CMP5.2): alpha from one channel's smoothstep range.
+pub(crate) fn channel_key_image(
+    img: &FloatImage,
+    channel: KeyChannel,
+    low: f32,
+    high: f32,
+) -> Result<FloatImage, String> {
+    check_lo_hi("channel key", low, high)?;
+    let idx = match channel {
+        KeyChannel::Red => 0,
+        KeyChannel::Green => 1,
+        KeyChannel::Blue => 2,
+        KeyChannel::Alpha => 3,
+    };
+    Ok(keyed_image(img, &|px| smoothstep01(low, high, px[idx])))
+}
+
+/// Difference key (K-CMP5.2): alpha from mean absolute channel
+/// difference between two images.
+pub(crate) fn difference_key_image(
+    a: &FloatImage,
+    b: &FloatImage,
+    low: f32,
+    high: f32,
+) -> Result<FloatImage, String> {
+    check_lo_hi("difference key", low, high)?;
+    if a.width != b.width || a.height != b.height {
+        return Err(format!(
+            "[CHECK] difference key dimensions differ ({}x{} vs {}x{})",
+            a.width, a.height, b.width, b.height
+        ));
+    }
+    let mut out = vec![0.0f32; a.data.len()];
+    for i in (0..a.data.len()).step_by(4) {
+        let diff = ((a.data[i] - b.data[i]).abs()
+            + (a.data[i + 1] - b.data[i + 1]).abs()
+            + (a.data[i + 2] - b.data[i + 2]).abs())
+            / 3.0;
+        let alpha = smoothstep01(low, high, diff);
+        for ch in 0..3 {
+            out[i + ch] = a.data[i + ch] * alpha;
+        }
+        out[i + 3] = alpha;
+    }
+    Ok(FloatImage {
+        width: a.width,
+        height: a.height,
+        data: out,
+    })
+}
+
+/// Luminance key (K-CMP5.2): alpha from Rec709 luma range smoothstep.
+pub(crate) fn luminance_key_image(
+    img: &FloatImage,
+    low: f32,
+    high: f32,
+) -> Result<FloatImage, String> {
+    check_lo_hi("luminance key", low, high)?;
+    Ok(keyed_image(img, &|px| {
+        smoothstep01(low, high, luma709(px[0], px[1], px[2]))
+    }))
+}
+
+/// Spill suppression (K-CMP5.2): dominant key channel excess over the
+/// other channels (plus `balance`) is reduced by `strength`.
+pub(crate) fn color_spill_image(
+    img: &FloatImage,
+    key_color: [f32; 3],
+    balance: f32,
+    strength: f32,
+) -> Result<FloatImage, String> {
+    check_key_params("color spill", &[balance, strength])?;
+    check_key_params("color spill key color", &key_color)?;
+    let mut out = img.data.clone();
+    for px in out.chunks_exact_mut(4) {
+        let corrected = despill_pixel([px[0], px[1], px[2]], key_color, balance, strength);
+        px[0] = corrected[0];
+        px[1] = corrected[1];
+        px[2] = corrected[2];
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

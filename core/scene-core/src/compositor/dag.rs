@@ -35,15 +35,16 @@ use render_gpu::pipeline::compositor_pass::{evaluate_image_op_gpu, GpuImageOp};
 
 use super::algos::{
     alpha_convert_image, alpha_over_image, asc_cdl, bilateral_blur, blender_lift_gamma_gain,
-    bokeh_blur, color_correction, combine_color_value, convolve_general, convolve_separable,
-    defocus_blur, despeckle_median, dilate_erode_disc, directional_blur, exposure_grade,
-    feather_alpha, filter_image, gaussian_kernel_1d, glare, hue_correct_image, hsv_adjust_image,
-    inpaint_fill, invert_image, kuwahara_anisotropic, kuwahara_classic, levels_stats,
-    normalize_image, pixelate, posterize, rgb_curves_image, rgb_to_bw_image, separate_color_value,
-    set_alpha_image, smaa_edge_smooth, tone_map_photoreceptor, tone_map_simple, vector_blur,
-    whitepoint_balance, AlphaOverMode, BlurType, ColorBalanceMode, ColorCorrectionBand,
-    CombineMode, DilateErodeMode, DirectionalMode, FilterKind, GlareType, KuwaharaMode,
-    LevelsChannel, ToneMapType,
+    bokeh_blur, channel_key_image, chroma_key_image, color_correction, color_key_image,
+    color_spill_image, combine_color_value, convolve_general, convolve_separable, defocus_blur,
+    despeckle_median, difference_key_image, dilate_erode_disc, directional_blur, distance_key_image,
+    exposure_grade, feather_alpha, filter_image, gaussian_kernel_1d, glare, hue_correct_image,
+    hsv_adjust_image, inpaint_fill, invert_image, keying_image, keying_screen_image,
+    kuwahara_anisotropic, kuwahara_classic, levels_stats, luminance_key_image, normalize_image,
+    pixelate, posterize, rgb_curves_image, rgb_to_bw_image, separate_color_value, set_alpha_image,
+    smaa_edge_smooth, tone_map_photoreceptor, tone_map_simple, vector_blur, whitepoint_balance,
+    AlphaOverMode, BlurType, ColorBalanceMode, ColorCorrectionBand, CombineMode, DilateErodeMode,
+    DirectionalMode, FilterKind, GlareType, KeyChannel, KuwaharaMode, LevelsChannel, ToneMapType,
 };
 use super::file_output::{write_file_outputs, FileOutputFormat, FileSlot};
 use super::nodes::{apply_node, CompNode, FloatImage};
@@ -190,6 +191,30 @@ fn default_display_srgb() -> String {
 
 fn default_view_standard() -> String {
     "Standard".to_string()
+}
+
+fn default_key_color() -> [f32; 3] {
+    [0.0, 1.0, 0.0]
+}
+
+fn default_clip_black() -> f32 {
+    0.05
+}
+
+fn default_clip_white() -> f32 {
+    0.5
+}
+
+fn default_key_low() -> f32 {
+    0.1
+}
+
+fn default_key_high() -> f32 {
+    0.9
+}
+
+fn default_chroma_threshold() -> f32 {
+    0.4
 }
 
 fn default_glare_threshold() -> f32 {
@@ -706,6 +731,87 @@ pub enum DagNodeKind {
     /// Mask signed-distance field image (K-CMP5.1 CPU only):
     /// R = signed distance of the `mask` R>0.5 edge in pixels.
     MaskToSdf,
+    /// Advanced keying (K-CMP5.2 CPU only, documented subset):
+    /// RMS distance matte + despill + optional garbage/core mattes.
+    Keying {
+        #[serde(default = "default_key_color")]
+        key_color: [f32; 3],
+        #[serde(default = "default_clip_black")]
+        clip_black: f32,
+        #[serde(default = "default_clip_white")]
+        clip_white: f32,
+        #[serde(default = "default_one_f32")]
+        despill_strength: f32,
+        #[serde(default)]
+        dilate: i32,
+        #[serde(default)]
+        feather_radius: u32,
+        #[serde(default)]
+        preblur_radius: u32,
+    },
+    /// Keying screen matte gradient (K-CMP5.2 CPU only).
+    KeyingScreen {
+        #[serde(default = "default_key_color")]
+        key_color: [f32; 3],
+    },
+    /// Legacy chroma key by color distance (K-CMP5.2 CPU only).
+    ChromaKey {
+        #[serde(default = "default_key_color")]
+        key_color: [f32; 3],
+        #[serde(default = "default_chroma_threshold")]
+        threshold: f32,
+        #[serde(default = "default_key_low")]
+        smoothness: f32,
+    },
+    /// Exact-color transparent key (K-CMP5.2 CPU only).
+    ColorKey {
+        #[serde(default = "default_key_color")]
+        key_color: [f32; 3],
+        #[serde(default = "default_key_low")]
+        threshold: f32,
+    },
+    /// Single-channel range key (K-CMP5.2 CPU only).
+    ChannelKey {
+        #[serde(default)]
+        channel: KeyChannel,
+        #[serde(default = "default_key_low")]
+        low: f32,
+        #[serde(default = "default_key_high")]
+        high: f32,
+    },
+    /// Difference-of-images key (K-CMP5.2 CPU only).
+    DifferenceKey {
+        #[serde(default = "default_key_low")]
+        low: f32,
+        #[serde(default = "default_clip_white")]
+        high: f32,
+    },
+    /// Color-distance range key (K-CMP5.2 CPU only).
+    DistanceKey {
+        #[serde(default = "default_key_color")]
+        key_color: [f32; 3],
+        #[serde(default)]
+        low: f32,
+        #[serde(default = "default_one_f32")]
+        high: f32,
+    },
+    /// Luminance range key (K-CMP5.2 CPU only).
+    LuminanceKey {
+        #[serde(default = "default_key_low")]
+        low: f32,
+        #[serde(default = "default_key_high")]
+        high: f32,
+    },
+    /// Spill suppression toward the key's non-dominant channels
+    /// (K-CMP5.2 CPU only).
+    ColorSpill {
+        #[serde(default = "default_key_color")]
+        key_color: [f32; 3],
+        #[serde(default)]
+        balance: f32,
+        #[serde(default = "default_one_f32")]
+        strength: f32,
+    },
 }
 
 fn decls_to_sockets(decls: &[DagSocketDecl]) -> Vec<(String, SocketType)> {
@@ -862,6 +968,22 @@ impl DagNodeKind {
                 ("outer_mask".to_string(), SocketType::Image),
             ],
             Self::MaskToSdf => vec![("mask".to_string(), SocketType::Image)],
+            Self::Keying { .. } => vec![
+                ("image".to_string(), SocketType::Image),
+                ("garbage".to_string(), SocketType::Image),
+                ("core".to_string(), SocketType::Image),
+            ],
+            Self::KeyingScreen { .. }
+            | Self::ChromaKey { .. }
+            | Self::ColorKey { .. }
+            | Self::ChannelKey { .. }
+            | Self::DistanceKey { .. }
+            | Self::LuminanceKey { .. }
+            | Self::ColorSpill { .. } => vec![("image".to_string(), SocketType::Image)],
+            Self::DifferenceKey { .. } => vec![
+                ("image_a".to_string(), SocketType::Image),
+                ("image_b".to_string(), SocketType::Image),
+            ],
             Self::Filter { .. } => vec![
                 ("image".to_string(), SocketType::Image),
                 ("factor".to_string(), SocketType::Float),
@@ -953,7 +1075,16 @@ impl DagNodeKind {
             Self::BoxMask { .. }
             | Self::EllipseMask { .. }
             | Self::DoubleEdgeMask
-            | Self::MaskToSdf => vec![("image".to_string(), SocketType::Image)],
+            | Self::MaskToSdf
+            | Self::Keying { .. }
+            | Self::KeyingScreen { .. }
+            | Self::ChromaKey { .. }
+            | Self::ColorKey { .. }
+            | Self::ChannelKey { .. }
+            | Self::DifferenceKey { .. }
+            | Self::DistanceKey { .. }
+            | Self::LuminanceKey { .. }
+            | Self::ColorSpill { .. } => vec![("image".to_string(), SocketType::Image)],
             Self::GroupInstance { template } => decls_to_sockets(&template.outputs),
             Self::RepeatZone { body, .. } => decls_to_sockets(&body.outputs),
             Self::Blur { .. }
@@ -3008,6 +3139,154 @@ impl CompositorDag {
                     }
                     let mask = resolve_image(&values, &node.id, "mask")?;
                     let out = super::algos::mask_to_sdf_image(&mask);
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Keying {
+                    key_color,
+                    clip_black,
+                    clip_white,
+                    despill_strength,
+                    dilate,
+                    feather_radius,
+                    preblur_radius,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' keying not implemented on GPU backend (K-CMP5 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let garbage = if incoming.contains_key(&(node.id.clone(), "garbage".to_string())) {
+                        Some(resolve_image(&values, &node.id, "garbage")?)
+                    } else {
+                        None
+                    };
+                    let core = if incoming.contains_key(&(node.id.clone(), "core".to_string())) {
+                        Some(resolve_image(&values, &node.id, "core")?)
+                    } else {
+                        None
+                    };
+                    let out = keying_image(
+                        &img,
+                        *key_color,
+                        *clip_black,
+                        *clip_white,
+                        *despill_strength,
+                        *dilate,
+                        *feather_radius,
+                        *preblur_radius,
+                        garbage.as_ref(),
+                        core.as_ref(),
+                    )?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::KeyingScreen { key_color } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' keying screen not implemented on GPU backend (K-CMP5 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = keying_screen_image(&img, *key_color)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::ChromaKey {
+                    key_color,
+                    threshold,
+                    smoothness,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' chroma key not implemented on GPU backend (K-CMP5 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = chroma_key_image(&img, *key_color, *threshold, *smoothness)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::ColorKey {
+                    key_color,
+                    threshold,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' color key not implemented on GPU backend (K-CMP5 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = color_key_image(&img, *key_color, *threshold)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::ChannelKey {
+                    channel,
+                    low,
+                    high,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' channel key not implemented on GPU backend (K-CMP5 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = channel_key_image(&img, *channel, *low, *high)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::DifferenceKey { low, high } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' difference key not implemented on GPU backend (K-CMP5 CPU)",
+                            node.id
+                        ));
+                    }
+                    let a = resolve_image(&values, &node.id, "image_a")?;
+                    let b = resolve_image(&values, &node.id, "image_b")?;
+                    let out = difference_key_image(&a, &b, *low, *high)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::DistanceKey {
+                    key_color,
+                    low,
+                    high,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' distance key not implemented on GPU backend (K-CMP5 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = distance_key_image(&img, *key_color, *low, *high)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::LuminanceKey { low, high } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' luminance key not implemented on GPU backend (K-CMP5 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = luminance_key_image(&img, *low, *high)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::ColorSpill {
+                    key_color,
+                    balance,
+                    strength,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' color spill not implemented on GPU backend (K-CMP5 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = color_spill_image(&img, *key_color, *balance, *strength)?;
                     vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::FileOutput { slots, exr_path } => {
@@ -5843,5 +6122,174 @@ mod tests {
             .clone();
         assert!((out.data[1 * 4] - 1.0).abs() < 1e-6, "sdf fg +1: {}", out.data[1 * 4]);
         assert!((out.data[2 * 4] + 1.0).abs() < 1e-6, "sdf bg -1: {}", out.data[2 * 4]);
+    }
+
+    /// K-CMP5.2 analytic oracles for the keying suite (documented v1
+    /// semantics; advanced Keying despill is checked directionally).
+    #[test]
+    fn dag_keying_suite_analytic_5() {
+        let run1 = |node: DagNode, img: FloatImage| -> FloatImage {
+            let mut inputs = BTreeMap::new();
+            inputs.insert(AovChannel::Combined, img);
+            let id = node.id.clone();
+            let dag = CompositorDag {
+                nodes: vec![aov_node("src", AovChannel::Combined), node],
+                links: vec![link("src", "image", &id, "image")],
+            };
+            dag.evaluate_output(&id, "image", &inputs)
+                .unwrap()
+                .as_image()
+                .unwrap()
+                .clone()
+        };
+        let px2 = |r: f32, g: f32, b: f32, r2: f32, g2: f32, b2: f32| -> FloatImage {
+            FloatImage {
+                width: 2,
+                height: 1,
+                data: vec![r, g, b, 1.0, r2, g2, b2, 1.0],
+            }
+        };
+        // ChromaKey: key-green pixel transparent, red pixel opaque.
+        let out = run1(
+            DagNode {
+                id: "ck".into(),
+                kind: DagNodeKind::ChromaKey {
+                    key_color: [0.0, 1.0, 0.0],
+                    threshold: 0.4,
+                    smoothness: 0.1,
+                },
+            },
+            px2(0.0, 1.0, 0.0, 1.0, 0.0, 0.0),
+        );
+        assert_eq!(out.data[3], 0.0, "chroma key pixel transparent");
+        assert_eq!(out.data[7], 1.0, "chroma red opaque");
+        assert_eq!(out.data[4], 1.0, "chroma red premul preserved");
+
+        // Keying: near-key green is mostly removed; far red kept.
+        let out = run1(
+            DagNode {
+                id: "key".into(),
+                kind: DagNodeKind::Keying {
+                    key_color: [0.0, 1.0, 0.0],
+                    clip_black: 0.05,
+                    clip_white: 0.5,
+                    despill_strength: 1.0,
+                    dilate: 0,
+                    feather_radius: 0,
+                    preblur_radius: 0,
+                },
+            },
+            px2(0.1, 0.9, 0.1, 1.0, 0.0, 0.0),
+        );
+        assert!(out.data[3] < 0.1, "keying near-key alpha: {}", out.data[3]);
+        assert_eq!(out.data[7], 1.0, "keying far alpha");
+
+        // ChannelKey on Red with low/high 0.25/0.75 over [0, 0.5, 1].
+        let out = run1(
+            DagNode {
+                id: "chk".into(),
+                kind: DagNodeKind::ChannelKey {
+                    channel: KeyChannel::Red,
+                    low: 0.25,
+                    high: 0.75,
+                },
+            },
+            gray(3, 1, &[0.0, 0.5, 1.0]),
+        );
+        assert_eq!(out.data[3], 0.0);
+        assert!((out.data[7] - 0.5).abs() < 1e-6, "channel mid alpha: {}", out.data[7]);
+        assert_eq!(out.data[11], 1.0);
+
+        // LuminanceKey same range on gray ramp.
+        let out = run1(
+            DagNode {
+                id: "lk".into(),
+                kind: DagNodeKind::LuminanceKey {
+                    low: 0.25,
+                    high: 0.75,
+                },
+            },
+            gray(3, 1, &[0.0, 0.5, 1.0]),
+        );
+        assert!((out.data[7] - 0.5).abs() < 1e-6, "luma mid alpha: {}", out.data[7]);
+
+        // DifferenceKey: identical -> 0 alpha; opposite -> 1 alpha.
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(2, 1, &[0.25, 0.75]));
+        inputs.insert(AovChannel::Specular, gray(2, 1, &[0.25, 0.0]));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("a", AovChannel::Combined),
+                aov_node("b", AovChannel::Specular),
+                DagNode {
+                    id: "dk".into(),
+                    kind: DagNodeKind::DifferenceKey {
+                        low: 0.05,
+                        high: 0.5,
+                    },
+                },
+            ],
+            links: vec![
+                link("a", "image", "dk", "image_a"),
+                link("b", "image", "dk", "image_b"),
+            ],
+        };
+        let out = dag
+            .evaluate_output("dk", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert_eq!(out.data[3], 0.0, "identical pixels keyed out");
+        assert_eq!(out.data[7], 1.0, "different pixels keyed in");
+
+        // ColorSpill pulls green down to the other channels' max.
+        let out = run1(
+            DagNode {
+                id: "sp".into(),
+                kind: DagNodeKind::ColorSpill {
+                    key_color: [0.0, 1.0, 0.0],
+                    balance: 0.0,
+                    strength: 1.0,
+                },
+            },
+            FloatImage {
+                width: 1,
+                height: 1,
+                data: vec![0.2, 0.9, 0.2, 1.0],
+            },
+        );
+        assert!((out.data[1] - 0.2).abs() < 1e-6, "despilled g: {}", out.data[1]);
+
+        // DistanceKey: red key, red pixel alpha 0, blue pixel alpha 1.
+        let out = run1(
+            DagNode {
+                id: "dist".into(),
+                kind: DagNodeKind::DistanceKey {
+                    key_color: [1.0, 0.0, 0.0],
+                    low: 0.0,
+                    high: 1.0,
+                },
+            },
+            px2(1.0, 0.0, 0.0, 0.0, 0.0, 1.0),
+        );
+        assert_eq!(out.data[3], 0.0);
+        // RMS distance red->blue = sqrt(2/3) ~ 0.816; smoothstep(0,1,that).
+        let t = (2.0f32 / 3.0).sqrt();
+        let want_a = t * t * (3.0 - 2.0 * t);
+        assert!((out.data[7] - want_a).abs() < 1e-6, "distance alpha: {}", out.data[7]);
+
+        // KeyingScreen: key color maps to 0, far color to 1 (gray matte).
+        let out = run1(
+            DagNode {
+                id: "ks".into(),
+                kind: DagNodeKind::KeyingScreen {
+                    key_color: [0.0, 1.0, 0.0],
+                },
+            },
+            px2(0.0, 1.0, 0.0, 1.0, 0.0, 0.0),
+        );
+        assert_eq!(out.data[0], 0.0);
+        assert_eq!(out.data[4], 1.0);
     }
 }
