@@ -444,6 +444,7 @@ pub fn inset_edges(
             clamp_overlap: true,
             amount_type: crate::core::ops::BevelAmountType::Offset,
             harden_normals: false,
+            loop_slide: false,
         },
         op_id,
     )?;

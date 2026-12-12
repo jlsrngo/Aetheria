@@ -136,6 +136,7 @@ impl ModifierStack {
                                 clamp_overlap: *clamp_overlap,
                                 amount_type: Default::default(),
                                 harden_normals: false,
+                                loop_slide: false,
                             },
                             op_id,
                         )?

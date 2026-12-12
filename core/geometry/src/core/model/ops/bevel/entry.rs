@@ -45,6 +45,13 @@ pub struct BevelOptions {
     /// bevels take the harden flag on `bevel_vertices_with_warning`.
     #[serde(default)]
     pub harden_normals: bool,
+    /// Loop slide (Blender `loop_slide`): when exactly one coplanar
+    /// intermediate edge lies between two bevel edges at a vertex,
+    /// place the sector meeting point on that edge (mean of the two
+    /// offset-meet distances along it) instead of the miter bisector.
+    /// General path only.
+    #[serde(default)]
+    pub loop_slide: bool,
 }
 
 impl Default for BevelOptions {
@@ -58,6 +65,7 @@ impl Default for BevelOptions {
             clamp_overlap: true,
             amount_type: BevelAmountType::Offset,
             harden_normals: false,
+            loop_slide: false,
         }
     }
 }

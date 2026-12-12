@@ -484,7 +484,46 @@ pub(crate) fn bevel_general_polyhedron(
                 }
             }
 
-            let nvi = add_out_vert(p, dir_scale * max_w);
+            // Blender `offset_on_edge_between` (loop slide): with exactly
+            // one intermediate spoke in a coplanar sector, the meeting
+            // point slides onto that spoke at the mean of the two
+            // offset-meet distances (width / sin of each sub-angle)
+            // instead of the miter bisector. Sign consistency of the
+            // two turns replaces Blender's CCW reflex test (our fan
+            // traversal may run CW where Blender assumes CCW).
+            let slide_disp: Option<Vec3> = if opts.loop_slide && all_coplanar && sec_indices.len() == 2 {
+                let w_mid = fan[start_k].2;
+                let v_mid = mesh.verts[w_mid] - p;
+                let l_mid = v_mid.len();
+                if l_mid > 1e-12 {
+                    let u_mid = v_mid / l_mid;
+                    let mut n_avg = Vec3::ZERO;
+                    for &idx in &sec_indices {
+                        n_avg += face_normals[fan[idx].0];
+                    }
+                    let n_s = if n_avg.len_sq() > 1e-12 { n_avg.normalized() } else { n_first };
+                    let turn1 = u_in.cross(u_mid).dot(n_s);
+                    let turn2 = u_mid.cross(u_out).dot(n_s);
+                    let sin1 = u_in.cross(u_mid).len();
+                    let sin2 = u_mid.cross(u_out).len();
+                    let frac = if affected_verts.contains(&w_mid) { 0.45 } else { 0.85 };
+                    if sin1 > 1e-3 && sin2 > 1e-3 && turn1 * turn2 > 0.0 {
+                        let t_meet = 0.5 * width * (1.0 / sin1 + 1.0 / sin2);
+                        if t_meet <= frac * l_mid {
+                            Some(u_mid * t_meet)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let nvi = add_out_vert(p, slide_disp.unwrap_or(dir_scale * max_w));
             sector_verts.push(nvi);
             for &idx in &sec_indices {
                 face_corner_map.insert((fan[idx].0, vi), smallvec![nvi]);
@@ -1045,6 +1084,77 @@ mod tests {
     }
 
     #[test]
+    fn bevel_loop_slide_places_meeting_point_on_intermediate_edge() {
+        // Blender `loop_slide` (`offset_on_edge_between`): top fan center
+        // vert 8 at (0.5, 1, 2); selected spokes 8-4 and 8-6 leave exactly
+        // one coplanar intermediate spoke (8-7 / 8-5) per sector. With
+        // loop slide the sector meeting point lies ON that spoke at the
+        // mean offset-meet distance; without it, on the miter bisector.
+        let mut mesh = PolyMesh::new();
+        for &(x, y, z) in &[
+            (0.0, 0.0, 0.0),
+            (2.0, 0.0, 0.0),
+            (2.0, 2.0, 0.0),
+            (0.0, 2.0, 0.0),
+            (0.0, 0.0, 2.0),
+            (2.0, 0.0, 2.0),
+            (2.0, 2.0, 2.0),
+            (0.0, 2.0, 2.0),
+            (0.5, 1.0, 2.0),
+        ] {
+            mesh.add_vert(Vec3::new(x, y, z));
+        }
+        mesh.add_face(smallvec![0, 3, 2, 1], 1, None);
+        mesh.add_face(smallvec![0, 1, 5, 4], 1, None);
+        mesh.add_face(smallvec![1, 2, 6, 5], 1, None);
+        mesh.add_face(smallvec![2, 3, 7, 6], 1, None);
+        mesh.add_face(smallvec![3, 0, 4, 7], 1, None);
+        mesh.add_face(smallvec![8, 4, 5], 1, None);
+        mesh.add_face(smallvec![8, 5, 6], 1, None);
+        mesh.add_face(smallvec![8, 6, 7], 1, None);
+        mesh.add_face(smallvec![8, 7, 4], 1, None);
+        let center = Vec3::new(0.5, 1.0, 2.0);
+        let width = 0.25;
+        let run = |slide: bool| {
+            bevel_general_polyhedron(
+                &mesh,
+                &[(4, 8), (6, 8)],
+                BevelOptions { width, segments: 1, loop_slide: slide, ..Default::default() },
+                None,
+                1,
+            )
+            .unwrap()
+            .0
+        };
+        let slid = run(true);
+        let plain = run(false);
+        for m in [&slid, &plain] {
+            let inv = crate::invariants::MeshInvariants::compute(m);
+            assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
+        }
+        let on_spoke_at = |m: &PolyMesh, corner: Vec3, dist: f64| -> bool {
+            let dirv = (corner - center).normalized();
+            m.verts.iter().any(|&v| {
+                let rel = v - center;
+                rel.cross(dirv).len() < 1e-9 && (rel.len() - dist).abs() < 1e-9
+            })
+        };
+        // Independent oracle: mean of width/sin(sub-angles) along spoke 8-7.
+        let u = |c: Vec3| (c - center).normalized();
+        let (c4, c5, c6, c7) = (
+            Vec3::new(0.0, 0.0, 2.0),
+            Vec3::new(2.0, 0.0, 2.0),
+            Vec3::new(2.0, 2.0, 2.0),
+            Vec3::new(0.0, 2.0, 2.0),
+        );
+        let t7 = 0.5 * width * (1.0 / u(c4).cross(u(c7)).len() + 1.0 / u(c7).cross(u(c6)).len());
+        let t5 = 0.5 * width * (1.0 / u(c6).cross(u(c5)).len() + 1.0 / u(c5).cross(u(c4)).len());
+        assert!(on_spoke_at(&slid, c7, t7), "slide point on spoke 8-7 at {t7}");
+        assert!(on_spoke_at(&slid, c5, t5), "slide point on spoke 8-5 at {t5}");
+        assert!(!on_spoke_at(&plain, c7, t7), "bisector point must not sit on spoke 8-7");
+    }
+
+    #[test]
     fn bevel_miter_modes_and_grid_corner_stay_watertight() {
         // Sharp triangular wedge prism (30 deg apex) differentiates Sharp vs Average vs Patch miter.
         let mut wedge = PolyMesh::new();
@@ -1079,6 +1189,7 @@ mod tests {
                     clamp_overlap: true,
                     amount_type: Default::default(),
                     harden_normals: false,
+                    loop_slide: false,
                 },
                 7,
             )

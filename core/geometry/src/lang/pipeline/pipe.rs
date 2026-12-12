@@ -349,6 +349,11 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(false);
+                let loop_slide = kw
+                    .get("loop_slide")
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
                 // Kernel parity K2 amount modes: amount_type="percent"|"absolute"|"offset".
                 let amount_type = match kw
                     .get("amount_type")
@@ -374,6 +379,7 @@ impl<'a> Parser<'a> {
                     clamp_overlap,
                     amount_type,
                     harden_normals,
+                    loop_slide,
                 };
                 let (out, warn) = crate::core::ops::bevel_edges_ex(&mesh, &sel, opts, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?;
