@@ -636,7 +636,7 @@ pub enum GeoNodeKind {
         closure: String,
         input: String,
     },
-    /// Semi-Lagrangian grid advection by constant velocity * dt (§1C).
+    /// MacCormack semi-Lagrangian grid advection by constant velocity * dt (§1C, audit B6).
     GridAdvect {
         volume: String,
         velocity: [f64; 3],

@@ -129,3 +129,25 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
 - **Verifikasi:** `cargo test -p geometry --lib -- knife` → **4 passed**,
   termasuk tes baru `knife_cut_ending_in_face_interior_splits_face`
   (face ter-split before+1, watertight) dan 3 tes lama tetap hijau.
+
+---
+
+## B6 — GridAdvect: skema MacCormack menggantikan backtrace Euler
+
+- **Temuan:** `eval_grid_advect` memakai satu backtrace semi-Lagrangian
+  Euler (difusi numerik berat); Blender `node_geo_grid_advect` memakai
+  keluarga BFECC/MacCormack. Operator `Grid*` juga masih memaksa
+  `to_dense()` untuk input sparse (sisa terbuka, dicatat di bawah).
+- **Perubahan (`core/geometry/src/nodes/eval_volume.rs`):**
+  - Helper murni baru `advect_maccormack`: advect maju → advect balik →
+    koreksi `fwd + 0.5·(f − back)`, di-clamp ke min/max sel donor maju
+    (`donor_range`) agar tidak overshoot. `eval_grid_advect` memakai helper ini.
+  - Doc varian `GridAdvect` di `graph.rs` diperbarui.
+- **Batas jujur:** kecepatan masih konstan per node (signatur node lama
+  dipertahankan demi kompatibilitas graf); jalur sparse-native tanpa
+  `to_dense()` untuk keluarga `Grid*` belum dikerjakan.
+- **Verifikasi:** `cargo test -p geometry --lib -- grid_advect volume_grid_17`
+  → **2 passed**, termasuk tes baru
+  `grid_advect_maccormack_moves_bump_and_retains_peak` (20 langkah
+  setengah-voxel: peak berpindah tepat +10 voxel, retensi peak
+  MacCormack > 1.15× SL Euler dan >0.55, tanpa maxima baru).

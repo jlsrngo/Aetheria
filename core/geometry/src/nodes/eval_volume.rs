@@ -207,6 +207,35 @@ fn voxel_pos(g: &VolumeGrid, x: usize, y: usize, z: usize) -> Vec3 {
     )
 }
 
+/// Min/max over the 8 donor voxels of the trilinear cell containing world
+/// position `p` (MacCormack overshoot limiter, audit B6). Voxel centers sit
+/// at `(i + 0.5) * voxel_size`, matching `voxel_pos`.
+fn donor_range(g: &VolumeGrid, p: Vec3) -> (f32, f32) {
+    let to_grid = |w: f64, origin: f64| (w - origin) / g.voxel_size - 0.5;
+    let base = |w: f64, origin: f64, dim: usize| -> isize {
+        if dim == 0 {
+            0
+        } else {
+            to_grid(w, origin).floor().clamp(0.0, (dim.saturating_sub(2)) as f64) as isize
+        }
+    };
+    let x0 = base(p.x, g.origin.x, g.dims[0]);
+    let y0 = base(p.y, g.origin.y, g.dims[1]);
+    let z0 = base(p.z, g.origin.z, g.dims[2]);
+    let mut lo = f32::INFINITY;
+    let mut hi = f32::NEG_INFINITY;
+    for dz in 0..=1isize {
+        for dy in 0..=1isize {
+            for dx in 0..=1isize {
+                let v = at_clamped(g, x0 + dx, y0 + dy, z0 + dz);
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+        }
+    }
+    (lo, hi)
+}
+
 fn convolve_3x3x3(g: &VolumeGrid, median: bool) -> Result<VolumeGrid, String> {
     let [nx, ny, nz] = g.dims;
     let mut out = vec![0.0f32; g.density.len()];
@@ -293,22 +322,46 @@ pub(super) fn eval_grid_advect(
     }
     let g = require_volume(graph, volume, node_id, "GridAdvect", external, visiting, cache)?;
     let vel = Vec3::new(velocity[0], velocity[1], velocity[2]);
+    Ok(GeoValue::Volume(advect_maccormack(&g, vel, *dt)?))
+}
+
+/// MacCormack (predictor-corrector) semi-Lagrangian advection by constant
+/// velocity (audit B6): forward advect, advect back, add half the
+/// round-trip error back. Corrected values are clamped to the forward
+/// donor-cell min/max to prevent overshoot. Blender's
+/// `node_geo_grid_advect` uses this BFECC/MacCormack family (instead of
+/// the single Euler backtrace used here previously).
+fn advect_maccormack(g: &VolumeGrid, vel: Vec3, dt: f64) -> Result<VolumeGrid, String> {
+    let shift = vel * dt;
     let [nx, ny, nz] = g.dims;
+    let mut fwd = vec![0.0f32; g.density.len()];
+    let mut lo = vec![0.0f32; g.density.len()];
+    let mut hi = vec![0.0f32; g.density.len()];
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                let p = voxel_pos(g, x, y, z) - shift;
+                let idx = grid_idx(g.dims, x, y, z);
+                fwd[idx] = g.sample(p);
+                let (l, h) = donor_range(g, p);
+                lo[idx] = l;
+                hi[idx] = h;
+            }
+        }
+    }
+    let g_fwd = VolumeGrid::new(g.origin, g.voxel_size, g.dims, fwd.clone())?;
     let mut out = vec![0.0f32; g.density.len()];
     for z in 0..nz {
         for y in 0..ny {
             for x in 0..nx {
-                let p = voxel_pos(&g, x, y, z) - vel * *dt;
-                out[grid_idx(g.dims, x, y, z)] = g.sample(p);
+                let idx = grid_idx(g.dims, x, y, z);
+                let back = g_fwd.sample(voxel_pos(g, x, y, z) + shift);
+                let corrected = fwd[idx] + 0.5 * (g.density[idx] - back);
+                out[idx] = corrected.clamp(lo[idx], hi[idx]);
             }
         }
     }
-    Ok(GeoValue::Volume(VolumeGrid::new(
-        g.origin,
-        g.voxel_size,
-        g.dims,
-        out,
-    )?))
+    VolumeGrid::new(g.origin, g.voxel_size, g.dims, out)
 }
 
 pub(super) fn eval_grid_clip(
@@ -900,4 +953,85 @@ pub(super) fn eval_sdf_box_volume(
                     crate::core::model::geometry_set::VolumeGrid::new(origin, voxel, dims, density)?,
                 )
             })
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bump_grid() -> VolumeGrid {
+        // 24^3 grid, voxel 0.5 (domain 12^3), Gaussian bump sigma=1 at center.
+        let dims = [24usize, 24, 24];
+        let mut density = vec![0.0f32; dims[0] * dims[1] * dims[2]];
+        for z in 0..dims[2] {
+            for y in 0..dims[1] {
+                for x in 0..dims[0] {
+                    let p = Vec3::new(
+                        (x as f64 + 0.5) * 0.5 - 6.0,
+                        (y as f64 + 0.5) * 0.5 - 6.0,
+                        (z as f64 + 0.5) * 0.5 - 6.0,
+                    );
+                    density[grid_idx(dims, x, y, z)] =
+                        (-p.len_sq() / 2.0).exp() as f32;
+                }
+            }
+        }
+        VolumeGrid::new(Vec3::new(-6.0, -6.0, -6.0), 0.5, dims, density).unwrap()
+    }
+
+    fn peak_and_argmax(g: &VolumeGrid) -> (f32, [usize; 3]) {
+        let mut best = f32::NEG_INFINITY;
+        let mut at = [0usize; 3];
+        for z in 0..g.dims[2] {
+            for y in 0..g.dims[1] {
+                for x in 0..g.dims[0] {
+                    let v = g.density[grid_idx(g.dims, x, y, z)];
+                    if v > best {
+                        best = v;
+                        at = [x, y, z];
+                    }
+                }
+            }
+        }
+        (best, at)
+    }
+
+    #[test]
+    fn grid_advect_maccormack_moves_bump_and_retains_peak() {
+        // Audit B6: 20 half-voxel steps (+X) = 10 voxels of travel.
+        // MacCormack must move the peak by ~+10 x-voxels while retaining
+        // far more amplitude than single-backtrace semi-Lagrangian.
+        let mut g = bump_grid();
+        let (peak0, at0) = peak_and_argmax(&g);
+        assert!(peak0 > 0.9, "initial bump peak {peak0}");
+        // Plain SL baseline for comparison (one Euler backtrace per step).
+        let mut sl = g.clone();
+        for _ in 0..20 {
+            let mut next = vec![0.0f32; sl.density.len()];
+            for z in 0..sl.dims[2] {
+                for y in 0..sl.dims[1] {
+                    for x in 0..sl.dims[0] {
+                        next[grid_idx(sl.dims, x, y, z)] =
+                            sl.sample(voxel_pos(&sl, x, y, z) - Vec3::new(0.25, 0.0, 0.0));
+                    }
+                }
+            }
+            sl = VolumeGrid::new(sl.origin, sl.voxel_size, sl.dims, next).unwrap();
+        }
+        for _ in 0..20 {
+            g = advect_maccormack(&g, Vec3::new(0.5, 0.0, 0.0), 0.5).unwrap();
+        }
+        let (peak_mc, at_mc) = peak_and_argmax(&g);
+        let (peak_sl, at_sl) = peak_and_argmax(&sl);
+        assert_eq!(at_mc[0], at0[0] + 10, "MacCormack peak should move +10 voxels: {at0:?} -> {at_mc:?}");
+        assert_eq!(at_sl[0], at0[0] + 10, "SL peak should also move +10: {at_sl:?}");
+        assert!(
+            peak_mc > peak_sl * 1.15,
+            "MacCormack must retain peak better than Euler SL: mc={peak_mc} sl={peak_sl}"
+        );
+        assert!(peak_mc > 0.55, "MacCormack peak retention: {peak_mc}");
+        // No overshoot beyond the original maximum (limiter contract).
+        assert!(g.density.iter().all(|v| *v <= peak0 + 1e-6), "no new maxima");
+    }
 }
