@@ -8,11 +8,43 @@ motion-expr ::= entity-ref (ws "|" ws motion-op)*
 entity-ref  ::= ident
 
 motion-op   ::= op-name "(" ws arg-list? ws ")"
+              | physics-op "(" ws sim-arg-list? ws ")"
 op-name     ::= "move" | "rotate" | "scale" | "follow_path" | "look_at" | "align"
               | "orbit" | "bounce" | "spring" | "oscillate" | "deform" | "attach"
               | "detach" | "blend" | "retime" | "constrain"
               | "action" | "nla_strip" | "nla_transition" | "fcurve" | "fmod"
               | "stagger" | "marker" | "driver" | "retime_range" | "simplify" | "camera_cut"
+
+# K-SIM22 physics & simulation ops (additive; arg values may use the
+# typed vocabularies below: force-kind / rigid-kind / rigid-shape /
+# constraint-kind / fluid-kind).
+physics-op  ::= "cloth_sim" | "softbody_sim" | "hair_sim" | "hair_groom"
+              | "fluid_domain" | "fluid_flow" | "fluid_effector"
+              | "rigid_body" | "rigid_constraint" | "cell_fracture"
+              | "particle_emitter" | "boids_rules" | "force_field"
+              | "dynamic_paint" | "ocean_sim" | "bake_cache"
+              | "simulation_zone" | "repeat_zone" | "foreach_element"
+              | "bake_geometry" | "xpbd_solver" | "raycast" | "proximity"
+              | "matrix_ops" | "rotation_ops" | "string_ops" | "int_bit_math"
+              | "vdb_grid" | "wave_modifier"
+
+sim-arg-list ::= sim-arg (ws "," ws sim-arg)*
+sim-arg      ::= (ident ws "=" ws)? (value | force-kind | rigid-kind | rigid-shape | constraint-kind | fluid-kind)
+
+# 13 force-field kinds (K-SIM12)
+force-kind   ::= "force" | "wind" | "vortex" | "magnetic" | "harmonic"
+               | "charge" | "lennard_jones" | "texture" | "curve_guide"
+               | "boid" | "turbulence" | "drag" | "fluid_flow"
+# Rigid body kinds / shapes (K-SIM8)
+rigid-kind   ::= "active" | "passive" | "kinematic"
+rigid-shape  ::= "box" | "sphere" | "capsule" | "cylinder" | "cone"
+               | "convex_hull" | "compound" | "vhacd"
+# 12 constraint kinds (K-SIM9)
+constraint-kind ::= "fixed" | "point" | "hinge" | "swing_twist"
+               | "slider" | "piston" | "motor" | "universal"
+               | "generic_6dof" | "generic_6dof_spring" | "spring" | "character"
+# Fluid domain kinds (K-SIM5/K-SIM7)
+fluid-kind   ::= "liquid" | "gas" | "flip" | "apic" | "smoke" | "fire"
 
 arg-list    ::= arg (ws "," ws arg)*
 arg         ::= (ident ws "=" ws)? value

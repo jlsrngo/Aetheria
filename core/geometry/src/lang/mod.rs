@@ -10,6 +10,10 @@ pub mod pipeline;
 pub mod session;
 pub mod workflow;
 
+/// K-SIM22: declarative GeoNodes graphs are constructible from
+/// `lang` (LLM/Forma-Lang authoring surface) — re-exported graph types.
+pub use crate::nodes::{FieldExpr, GeoNodeKind, GeometryNodeGraph};
+
 use crate::core::{Observation, Scene, SceneError};
 use std::fmt;
 #[cfg(not(target_arch = "wasm32"))]

@@ -19,6 +19,38 @@ pub use crate::core::world::{SimulationWorld, WorldSnapshot};
 /// mirroring `forma_lang::SPEC_PIPE_GBNF`.
 pub const SPEC_MOTION_GBNF: &str = include_str!("../../../../grammar/aetheria_motion.gbnf");
 
+/// K-SIM22 physics/simulation op names admitted by the GBNF `physics-op`
+/// production (cloth/softbody/hair/fluid/rigid/particles/force fields/
+/// dynamic paint/ocean/bake plus GeoNodes zone & spatial ops). Mirrors
+/// `grammar/aetheria_motion.gbnf`; keep the two in sync (tested below).
+pub const PHYSICS_OP_NAMES: &[&str] = &[
+    "cloth_sim", "softbody_sim", "hair_sim", "hair_groom",
+    "fluid_domain", "fluid_flow", "fluid_effector",
+    "rigid_body", "rigid_constraint", "cell_fracture",
+    "particle_emitter", "boids_rules", "force_field",
+    "dynamic_paint", "ocean_sim", "bake_cache",
+    "simulation_zone", "repeat_zone", "foreach_element",
+    "bake_geometry", "xpbd_solver", "raycast", "proximity",
+    "matrix_ops", "rotation_ops", "string_ops", "int_bit_math",
+    "vdb_grid", "wave_modifier",
+];
+
+/// K-SIM22 typed vocabularies referenced by GBNF sim-arg values.
+pub const FORCE_FIELD_KINDS: &[&str] = &[
+    "force", "wind", "vortex", "magnetic", "harmonic", "charge",
+    "lennard_jones", "texture", "curve_guide", "boid", "turbulence",
+    "drag", "fluid_flow",
+];
+pub const RIGID_BODY_KINDS: &[&str] = &["active", "passive", "kinematic"];
+pub const RIGID_SHAPES: &[&str] = &[
+    "box", "sphere", "capsule", "cylinder", "cone", "convex_hull", "compound", "vhacd",
+];
+pub const CONSTRAINT_KINDS: &[&str] = &[
+    "fixed", "point", "hinge", "swing_twist", "slider", "piston", "motor",
+    "universal", "generic_6dof", "generic_6dof_spring", "spring", "character",
+];
+pub const FLUID_KINDS: &[&str] = &["liquid", "gas", "flip", "apic", "smoke", "fire"];
+
 /// Evaluates a `UniversalMotionDoc` JSON document through the full Grammar -> Parser -> Motion IR
 /// -> Semantic DAG Validation -> `SimulationWorld` pipeline.
 pub fn eval_universal_motion_doc(doc: &UniversalMotionDoc) -> Result<SimulationWorld, String> {
@@ -82,6 +114,30 @@ mod tests {
                 SPEC_MOTION_GBNF.contains(op),
                 "grammar/aetheria_motion.gbnf missing canonical op {op}"
             );
+        }
+    }
+
+    #[test]
+    fn grammar_gbnf_contains_k_sim22_physics_ops() {
+        for op in PHYSICS_OP_NAMES {
+            let quoted = format!("\"{op}\"");
+            assert!(
+                SPEC_MOTION_GBNF.contains(&quoted),
+                "grammar/aetheria_motion.gbnf missing physics op {quoted}"
+            );
+        }
+        for vocab in [FORCE_FIELD_KINDS, RIGID_BODY_KINDS, RIGID_SHAPES, CONSTRAINT_KINDS, FLUID_KINDS] {
+            for term in vocab {
+                let quoted = format!("\"{term}\"");
+                assert!(
+                    SPEC_MOTION_GBNF.contains(&quoted),
+                    "grammar/aetheria_motion.gbnf missing sim vocabulary {quoted}"
+                );
+            }
+        }
+        // Typed productions are referenced by sim-arg (grammar stays connected).
+        for rule in ["physics-op", "sim-arg-list", "force-kind", "rigid-kind", "rigid-shape", "constraint-kind", "fluid-kind"] {
+            assert!(SPEC_MOTION_GBNF.contains(rule), "grammar missing rule {rule}");
         }
     }
 
