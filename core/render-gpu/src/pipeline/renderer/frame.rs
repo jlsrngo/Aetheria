@@ -3,6 +3,13 @@ use super::prelude::*;
 use super::*;
 
 impl RigRenderer {
+    /// K-REN20: reads back the most recent NprV3 frame's G-buffer passes
+    /// (normal, albedo, object-id, normalized depth) at output resolution.
+    /// Call after `render_frame_rgba` with `RenderProfile::NprV3`.
+    pub fn readback_gbuffer_passes(&mut self) -> Result<crate::gbuffer_pass::GpuPassBuffers, String> {
+        self.gbuffer.readback_passes(&self.device, &self.queue)
+    }
+
     /// Renders `items` into a tightly packed `width * height * 4` RGBA8 byte vector.
     pub fn render_frame_rgba(
         &mut self,

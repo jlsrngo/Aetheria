@@ -108,4 +108,27 @@ pub(crate) struct GbufferTargets {
     pub(crate) readback_buf: wgpu::Buffer,
     pub(crate) padded_bytes_per_row: u32,
     pub(crate) prev_view_proj: Option<Mat4>,
+    // K-REN20 pass readback handles (textures kept for COPY_SRC readback).
+    pub(crate) normal_tex: wgpu::Texture,
+    pub(crate) albedo_tex: wgpu::Texture,
+    pub(crate) object_id_tex: wgpu::Texture,
+    pub(crate) last_scene_rad: f32,
+}
+
+/// CPU-side EEVEE render passes read back after a frame (K-REN20), at output
+/// resolution (SSAA buffers downsampled 2×2). `normalized_z` is view-space
+/// depth normalized by `scene_rad` (multiply for forward depth in meters).
+#[derive(Debug, Clone)]
+pub struct GpuPassBuffers {
+    pub width: u32,
+    pub height: u32,
+    /// View-space shading normals (from the normal-Z target xyz).
+    pub normal: Vec<[f32; 3]>,
+    /// Surface albedo RGBA8 (from the albedo G-buffer target).
+    pub albedo: Vec<[u8; 4]>,
+    /// Object/material instance id per pixel (0 = background).
+    pub object_id: Vec<u32>,
+    /// Normalized view depth (`normal.w`), in `[0, 1]`.
+    pub normalized_z: Vec<f32>,
+    pub scene_rad: f32,
 }

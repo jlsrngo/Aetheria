@@ -30,6 +30,8 @@ tetap 0 dependency domain) + bridge `core/scene-core/src/bridges/jolteon_bridge.
 
 | K-REN18 (GPU, sebagian) | Physical bokeh DoF di `render-gpu`: settings `dof_fstop/focal_mm/focus_distance_m/blades/rotation/ratio` (serde-default, validasi), uniform `dof_extra` baru, CoC fisik thin-lens `aperture_r·|1/focus−1/dist|·focal_px` dari jarak-dunia hasil rekonstruksi, gather 2-ring dengan shaping poligon blade + rasio anamorfik; jalur legacy normalized-Z dipertahankan saat f-stop=0. Terverifikasi render: f/1.4 lebih blur dari f/16 (gradien tepi). Belum: overscan, jittered-DoF temporal, HQ slight-focus scatter terpisah | push ini |
 
+| K-REN20 (GPU, sebagian) | Readback pass EEVEE: `RigRenderer::readback_gbuffer_passes` → `GpuPassBuffers` (normal view-space, albedo, object-id, normalized-Z + `scene_rad`) dari tekstur G-buffer SSAA (downsample 2×2, decode f16 sendiri, staging buffer per tekstur); tekstur normal/albedo/object-id kini `COPY_SRC`. Terverifikasi render sphere: pid/k normal/albedo/Z valid di tengah, background 0 di sudut. Belum: mist terhitung di GPU (turunan CPU dari Z tersedia), pass Direct/Indirect split & Cryptomatte multi-rank dari EEVEE, custom AOV | push ini |
+
 Verifikasi K-REN1: `cargo test -p scene-core --lib -- jolteon_bridge` → 2 passed
 (uncap 1280px, lobes mengubah render Path, border menghitamkan sudut di luar crop,
 guard `[CHECK]`); `cargo test -p render-cpu --lib` → 28 passed.

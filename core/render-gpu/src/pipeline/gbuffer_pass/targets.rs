@@ -65,17 +65,17 @@ impl GbufferPipeline {
         let normal_tex = mk_ssaa(
             "nprv3-normal-z",
             wgpu::TextureFormat::Rgba16Float,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
         );
         let albedo_tex = mk_ssaa(
             "nprv3-albedo",
             wgpu::TextureFormat::Rgba8Unorm,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
         );
         let object_id_tex = mk_ssaa(
             "nprv3-object-id",
             wgpu::TextureFormat::R32Uint,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
         );
         let depth_tex = mk_ssaa(
             "nprv3-depth",
@@ -219,6 +219,10 @@ impl GbufferPipeline {
             readback_buf,
             padded_bytes_per_row,
             prev_view_proj: None,
+            normal_tex,
+            albedo_tex,
+            object_id_tex,
+            last_scene_rad: 16.0,
         });
     }
 }

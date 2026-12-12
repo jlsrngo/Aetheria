@@ -551,6 +551,56 @@
     }
 
     #[test]
+    fn kmot_ren20_gbuffer_pass_readback_returns_normal_albedo_object_and_depth() {
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(86, &uv_sphere(0.72, 32, 48));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.15, 2.4),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 36.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 86,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.65, 0.85, 1.0],
+            shadow_color: [0.16, 0.25, 0.42, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let _ = renderer
+            .render_frame_rgba(128, 128, [0.10, 0.12, 0.16, 1.0], Vec3::new(0.3, 0.8, 0.4), &cam, &[item])
+            .expect("frame renders before pass readback");
+        let passes = renderer.readback_gbuffer_passes().expect("gbuffer passes read back");
+        assert_eq!((passes.width, passes.height), (128, 128));
+        assert_eq!(passes.normal.len(), 128 * 128);
+        assert_eq!(passes.albedo.len(), 128 * 128);
+        assert_eq!(passes.object_id.len(), 128 * 128);
+        assert_eq!(passes.normalized_z.len(), 128 * 128);
+        assert!(passes.scene_rad >= 16.0);
+
+        let centre = 64 * 128 + 64;
+        assert_ne!(passes.object_id[centre], 0, "centre pixel belongs to the sphere");
+        let n = passes.normal[centre];
+        let nlen = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        assert!(nlen > 0.5, "centre normal must be a real direction, len={nlen} n={n:?}");
+        assert!(
+            (0.0..1.0).contains(&passes.normalized_z[centre]),
+            "centre normalized_z={}",
+            passes.normalized_z[centre]
+        );
+        assert!(
+            passes.albedo[centre].iter().any(|&c| c > 0),
+            "centre albedo must be populated: {:?}",
+            passes.albedo[centre]
+        );
+        // Corner pixel is background.
+        assert_eq!(passes.object_id[0], 0);
+    }
+
+    #[test]
     fn kmot_ren18_physical_dof_fstop_controls_blur_strength() {
         use crate::schema::NprV3Settings;
         let mut renderer = RigRenderer::new().expect("wgpu renderer");

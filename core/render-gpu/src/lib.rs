@@ -28,6 +28,7 @@ pub use render_settings::{
     NprV3Settings,
 };
 pub use render_settings as schema;
+pub use gbuffer_pass::GpuPassBuffers;
 pub use renderer::{DrawItem, DrawKind, RenderProfile, RigRenderer, TextureColorSpace};
 pub use ssgi_ssr::SsgiSsrSettings;
 pub use volumetric::GpuVolumeSettings;

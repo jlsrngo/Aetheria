@@ -31,6 +31,9 @@ impl GbufferPipeline {
         let default_settings = crate::schema::NprV3Settings::default();
         let settings = settings_opt.unwrap_or(&default_settings);
         self.ensure_targets(device, queue, width, height, settings, camera);
+        if let Some(t) = self.targets.as_mut() {
+            t.last_scene_rad = camera.eye.distance(camera.target).max(16.0);
+        }
         let t = self.targets.as_ref().ok_or("NprV3 targets missing")?;
         let outline_u = Self::build_outline_uniform(
             t.out_w * t.ssaa_scale,
@@ -1020,4 +1023,175 @@ impl GbufferPipeline {
         }
         Ok(rgba)
     }
+
+    /// K-REN20: reads back the last frame's G-buffer passes (normal-Z, albedo,
+    /// object-id) at output resolution (2×2 SSAA downsample).
+    pub(crate) fn readback_passes(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<GpuPassBuffers, String> {
+        let (normal_tex, albedo_tex, object_id_tex, out_w, out_h, ssaa, scene_rad) = {
+            let t = self.targets.as_ref().ok_or("[CHECK] no G-buffer targets; render a frame first")?;
+            (
+                t.normal_tex.clone(),
+                t.albedo_tex.clone(),
+                t.object_id_tex.clone(),
+                t.out_w,
+                t.out_h,
+                t.ssaa_scale.max(1),
+                t.last_scene_rad,
+            )
+        };
+        let (sw, sh) = (out_w * ssaa, out_h * ssaa);
+        let normal_bytes = readback_texture(device, queue, &normal_tex, sw, sh, 8);
+        let albedo_bytes = readback_texture(device, queue, &albedo_tex, sw, sh, 4);
+        let oid_bytes = readback_texture(device, queue, &object_id_tex, sw, sh, 4);
+
+        let n_out = (out_w * out_h) as usize;
+        let mut normal = vec![[0.0f32; 3]; n_out];
+        let mut normalized_z = vec![0.0f32; n_out];
+        let mut albedo = vec![[0u8; 4]; n_out];
+        let mut object_id = vec![0u32; n_out];
+        let s = ssaa as usize;
+        fn decode_px<'a>(bytes: &'a [u8], sw: usize, x: usize, y: usize, bpp: usize) -> &'a [u8] {
+            let i = (y * sw + x) * bpp;
+            &bytes[i..i + bpp]
+        }
+        for y in 0..out_h as usize {
+            for x in 0..out_w as usize {
+                let di = y * out_w as usize + x;
+                // Normal + normalized-Z: average the SSAA block (f16 decode).
+                let (mut nx, mut ny, mut nz, mut zw) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+                let mut alb = [0u32; 4];
+                let mut cnt = 0.0f64;
+                for oy in 0..s {
+                    for ox in 0..s {
+                        let sx = x * s + ox;
+                        let sy = y * s + oy;
+                        let nb = decode_px(&normal_bytes, sw as usize, sx, sy, 8);
+                        nx += f16_to_f32_bits(u16::from_le_bytes(nb[0..2].try_into().unwrap())) as f64;
+                        ny += f16_to_f32_bits(u16::from_le_bytes(nb[2..4].try_into().unwrap())) as f64;
+                        nz += f16_to_f32_bits(u16::from_le_bytes(nb[4..6].try_into().unwrap())) as f64;
+                        zw += f16_to_f32_bits(u16::from_le_bytes(nb[6..8].try_into().unwrap())) as f64;
+                        let ab = decode_px(&albedo_bytes, sw as usize, sx, sy, 4);
+                        for c in 0..4 {
+                            alb[c] += ab[c] as u32;
+                        }
+                        cnt += 1.0;
+                    }
+                }
+                let inv = 1.0 / cnt.max(1.0);
+                normal[di] = [(nx * inv) as f32, (ny * inv) as f32, (nz * inv) as f32];
+                normalized_z[di] = (zw * inv) as f32;
+                albedo[di] = [
+                    (alb[0] as f64 * inv).round() as u8,
+                    (alb[1] as f64 * inv).round() as u8,
+                    (alb[2] as f64 * inv).round() as u8,
+                    (alb[3] as f64 * inv).round() as u8,
+                ];
+                // Object id: centre sample of the SSAA block.
+                let cb = decode_px(&oid_bytes, sw as usize, x * s + s / 2, y * s + s / 2, 4);
+                object_id[di] = u32::from_le_bytes(cb.try_into().unwrap());
+            }
+        }
+        Ok(GpuPassBuffers {
+            width: out_w,
+            height: out_h,
+            normal,
+            albedo,
+            object_id,
+            normalized_z,
+            scene_rad,
+        })
+    }
+}
+
+/// Copies a whole texture into a freshly allocated staging buffer and returns
+/// tightly-packed rows. `bytes_per_texel` is the texel size (4 or 8 here).
+fn readback_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+    width: u32,
+    height: u32,
+    bytes_per_texel: usize,
+) -> Vec<u8> {
+    let unpadded = width as usize * bytes_per_texel;
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
+    let padded = ((unpadded + align - 1) / align) * align;
+    let staging = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("nprv3-pass-readback"),
+        size: (padded * height as usize) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("nprv3-pass-readback-enc"),
+    });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &staging,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded as u32),
+                rows_per_image: Some(height),
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit(std::iter::once(encoder.finish()));
+    let slice = staging.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |res| {
+        let _ = tx.send(res);
+    });
+    device.poll(wgpu::Maintain::Wait);
+    let _ = rx.recv();
+    let mapped = slice.get_mapped_range();
+    let mut out = vec![0u8; unpadded * height as usize];
+    for y in 0..height as usize {
+        out[y * unpadded..(y + 1) * unpadded]
+            .copy_from_slice(&mapped[y * padded..y * padded + unpadded]);
+    }
+    drop(mapped);
+    staging.unmap();
+    out
+}
+
+/// IEEE-754 half-precision bits → f32 (for Rgba16Float G-buffer readback).
+fn f16_to_f32_bits(h: u16) -> f32 {
+    let sign = ((h >> 15) & 0x1) as u32;
+    let exp = ((h >> 10) & 0x1f) as i32;
+    let frac = (h & 0x3ff) as u32;
+    let bits: u32 = if exp == 0 {
+        if frac == 0 {
+            sign << 31
+        } else {
+            // Subnormal half → normalize into f32.
+            let mut e = -14i32;
+            let mut f = frac;
+            while f & 0x400 == 0 {
+                f <<= 1;
+                e -= 1;
+            }
+            f &= 0x3ff;
+            (sign << 31) | (((e + 127) as u32) << 23) | (f << 13)
+        }
+    } else if exp == 31 {
+        (sign << 31) | (0xff << 23) | (frac << 13)
+    } else {
+        (sign << 31) | (((exp - 15 + 127) as u32) << 23) | (frac << 13)
+    };
+    f32::from_bits(bits)
 }
