@@ -93,6 +93,27 @@ pub fn render_scene_with_cache(
         postfx::apply_dual_kawase_bloom(&mut buffers.beauty, cfg.width as usize, cfg.height as usize, cfg.bloom_strength);
     }
 
+    // K-REN1 render border: zero everything outside the crop for every engine
+    // (Path already skips those pixels during tracing; Fast/Realtime are
+    // cropped here so denoise/bloom cannot bleed light across the border).
+    if cfg.border.is_some() {
+        let bw = buffers.width as usize;
+        let bh = buffers.height as usize;
+        for py in 0..bh {
+            for px in 0..bw {
+                if !cfg.in_border(px, py) {
+                    let i = py * bw + px;
+                    if i < buffers.beauty.len() {
+                        buffers.beauty[i] = crate::ir::Vec3::ZERO;
+                    }
+                    if i < buffers.alpha.len() {
+                        buffers.alpha[i] = 0.0;
+                    }
+                }
+            }
+        }
+    }
+
     let mut rgba8 = postfx::resolve_to_rgba8(
         &buffers,
         cfg.tonemap,

@@ -203,11 +203,46 @@ impl UnifiedScene {
                             roughness: part.roughness,
                             emissive: part.emissive,
                             baked_maps,
+                            lobes: None,
                         })
                     })
                     .collect();
                 let transparent_bg = clear_color[3] < 0.5;
-                let out = render_parts_direct_offline_cpu(
+                // K-REN1: forward the key light direction as a physical Sun and
+                // any camera DoF params evaluated into the frame (K-MOT10).
+                let mut offline_opts = OfflineRenderOptions::default();
+                let ld = light_dir.normalize_or_zero();
+                if ld.length_squared() > 1e-6 && ld.is_finite() {
+                    // Y-up direction toward the light -> Jolteon Z-up (x, z, -y).
+                    let to_sun = render_cpu::ir::Vec3::new(ld.x, ld.z, -ld.y).normalize();
+                    offline_opts.lights.push(render_cpu::ir::Light::sun(
+                        "key_sun",
+                        to_sun,
+                        render_cpu::ir::Vec3::new(1.0, 1.0, 1.0),
+                        2.5,
+                        0.5,
+                    ));
+                }
+                let cam_fstop = frame
+                    .camera_params
+                    .iter()
+                    .find(|(k, _)| k.ends_with("/f_stop"))
+                    .map(|(k, v)| (k.trim_end_matches("/f_stop").to_string(), *v));
+                if let Some((prefix, fstop)) = cam_fstop {
+                    let focus = frame
+                        .camera_params
+                        .get(&format!("{prefix}/focus_distance"))
+                        .copied()
+                        .unwrap_or(5.0);
+                    offline_opts.dof = Some(OfflineDof {
+                        f_stop: fstop as f32,
+                        focus_distance: focus as f32,
+                        aperture_blades: 0,
+                        aperture_rotation: 0.0,
+                        aperture_ratio: 1.0,
+                    });
+                }
+                let out = render_parts_direct_offline_cpu_ex(
                     &direct_parts,
                     width,
                     height,
@@ -215,6 +250,7 @@ impl UnifiedScene {
                     spp,
                     Some(camera),
                     transparent_bg,
+                    &offline_opts,
                 )?;
                 if out.audit.nan_count > 0 {
                     return Err(format!(

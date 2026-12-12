@@ -1,0 +1,36 @@
+# Laporan Status Paritas Blender — Rendering (Section 7)
+
+Tanggal mulai: 2026-12-12 · Pin Blender: `065ab41fcccc5451775000235a745af0d48f4cb2`
+Dokumen spesifikasi: `DOKUMENTASI-RENDERING-CYCLES-EEVEE-SETARA-BLENDER.md` (Bagian II.6,
+kernel K-REN1–K-REN24). Indeks domain: `LAPORAN-STATUS-PARITAS.md`.
+
+Owner: `core/render-cpu` (Jolteon CPU oracle) + `core/render-gpu` (wgpu, pure leaf —
+tetap 0 dependency domain) + bridge `core/scene-core/src/bridges/jolteon_bridge.rs`.
+
+## Sudah selesai (per kernel — satu commit terverifikasi per area)
+
+| Kernel | Isi | Commit |
+|---|---|---|
+| K-REN1 (Fase A, sebagian) | Borgol bridge dilepas: resolusi/SPP kini divalidasi `[CHECK]` (maks 16384px/256MP/8192 SPP, bukan clamp diam 1024/64); `DirectJolteonPart.lobes` meneruskan OpenPBR penuh (coat/transmission/SSS/fuzz/anisotropy/thin-film); `OfflineRenderOptions` + `render_parts_direct_offline_cpu_ex` meneruskan lights fisik, DoF kamera, denoise/seed/adaptive/bounces/tonemap/exposure, border & time-limit; `RenderConfig.border/time_limit_s` dihormati loop Path (tile+band) dan di-crop pasca-buffer untuk semua engine; cabang JolteonCpu di export meneruskan Sun dari `light_dir` + DoF dari `frame.camera_params` (K-MOT10) | push ini |
+
+Verifikasi K-REN1: `cargo test -p scene-core --lib -- jolteon_bridge` → 2 passed
+(uncap 1280px, lobes mengubah render Path, border menghitamkan sudut di luar crop,
+guard `[CHECK]`); `cargo test -p render-cpu --lib` → 28 passed.
+
+## Belum dikerjakan (antrean sesuai §9 dokumen)
+
+1. **Fase A sisa:** kabelkan modul terputus `render-gpu` (`SsgiSsrSettings`,
+   `GpuVolumeSettings`, `IrradianceProbeSh`, `PlanarReflectionDesc`) ke
+   `UnifiedScene`/studio-host/UI (K-REN10 sebagian).
+2. **Fase B (K-REN10–K-REN20):** Reverse-Z, Occupancy OIT, VSM, Clustered LTC,
+   Hi-Z raytrace + denoiser + Fast GI, Surfel/Sphere probes, Froxel, SS-SSS,
+   TAA + velocity motion blur, bokeh DoF + overscan, multi-geometry GPU,
+   EEVEE passes/Cryptomatte.
+3. **Fase C (K-REN2–K-REN9, K-REN21–22):** GPU wavefront path tracer, OpenPGL
+   path guiding, MNEE, neural OIDN hooks, VolumeStack + 4 phase functions,
+   ray visibility/linking/lightgroups, kamera panoramik 7 + stereo + rolling
+   shutter, 66 passes + multi-layer EXR, view layers, OCIO GPU↔CPU parity.
+4. **Fase D (K-REN23–24):** kontrak LLM render headless penuh + Studio viewport
+   shading switcher/slots/AOV viewer.
+5. **Gate akhir dokumen:** white-furnace/Cornell/MNEE + GPU-vs-CPU parity +
+   benchmark 60 FPS + validasi 66-pass EXR (butuh GPU nyata untuk sebagian).

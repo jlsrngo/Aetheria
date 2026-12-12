@@ -760,6 +760,25 @@ pub struct RenderConfig {
     pub filter_glossy: bool,
     /// Trace refractive/reflective caustic photon map in Path mode when glass/mirror casters exist.
     pub caustics_enabled: bool,
+    /// Render Border/Crop (K-REN1): normalized `[x0, y0, x1, y1]` in `0..=1`;
+    /// pixels outside stay at buffer defaults (black/transparent). `None` = full frame.
+    pub border: Option<[f32; 4]>,
+    /// Wall-clock time limit in seconds for tile/band scheduling (`0` = none).
+    pub time_limit_s: f32,
+}
+
+impl RenderConfig {
+    /// Whether pixel `(px, py)` lies inside the render border (normalized coords).
+    pub fn in_border(&self, px: usize, py: usize) -> bool {
+        let Some([x0, y0, x1, y1]) = self.border else {
+            return true;
+        };
+        let w = self.width.max(1) as f32;
+        let h = self.height.max(1) as f32;
+        let fx = (px as f32 + 0.5) / w;
+        let fy = (py as f32 + 0.5) / h;
+        fx >= x0 && fx <= x1 && fy >= y0 && fy <= y1
+    }
 }
 
 impl Default for RenderConfig {
@@ -793,6 +812,8 @@ impl Default for RenderConfig {
             indirect_clamp: 10.0,
             filter_glossy: true,
             caustics_enabled: true,
+            border: None,
+            time_limit_s: 0.0,
         }
     }
 }

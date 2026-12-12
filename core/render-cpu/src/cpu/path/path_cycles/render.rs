@@ -81,7 +81,20 @@ pub fn render_path_cycles_with_mode(
     let caustic_ref = caustic_map.as_ref();
     let tile_stats = Mutex::new(Vec::<(Vec<f64>, f64, u64, u64, Vec<f32>, u64)>::new());
 
+    #[cfg(not(target_arch = "wasm32"))]
+    let deadline = if cfg.time_limit_s > 0.0 {
+        Some(std::time::Instant::now() + std::time::Duration::from_secs_f32(cfg.time_limit_s))
+    } else {
+        None
+    };
+    #[cfg(target_arch = "wasm32")]
+    let deadline: Option<()> = None;
+
     parallel_for_chunks(tile_coords.len(), |ti| {
+        #[cfg(not(target_arch = "wasm32"))]
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            return;
+        }
         let (tx, ty) = tile_coords[ti];
         let x0 = tx * PT_TILE;
         let y0 = ty * PT_TILE;
@@ -109,6 +122,9 @@ pub fn render_path_cycles_with_mode(
             let roughness = unsafe { roughness_plane.span(start, len) };
             let variance = unsafe { variance_plane.span(start, len) };
             for px in x0..x1 {
+                if !cfg.in_border(px, py) {
+                    continue;
+                }
                 let column = px - x0;
                 let mut samples = PixelSamples::default();
                 let mut alpha_acc = 0.0f32;
@@ -271,7 +287,18 @@ pub(crate) fn render_path_cycles_band(
     let o_ptr = band_obj_id.as_mut_ptr() as usize;
     let stats = Mutex::new(Vec::<(Vec<f64>, f64, u64, u64, u64)>::new());
 
+    #[cfg(not(target_arch = "wasm32"))]
+    let band_deadline = if cfg.time_limit_s > 0.0 {
+        Some(std::time::Instant::now() + std::time::Duration::from_secs_f32(cfg.time_limit_s))
+    } else {
+        None
+    };
+
     parallel_for_chunks(band_h, |dy| {
+        #[cfg(not(target_arch = "wasm32"))]
+        if band_deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            return;
+        }
         let py = y0 + dy;
         let row_off = dy * w;
         let b_row = unsafe { std::slice::from_raw_parts_mut((b_ptr as *mut Vec3).add(row_off), w) };
@@ -284,6 +311,9 @@ pub(crate) fn render_path_cycles_band(
         let mut row_conv = 0u64;
 
         for px in 0..w {
+            if !cfg.in_border(px, py) {
+                continue;
+            }
             let mut samples = PixelSamples::default();
             let mut alpha_acc = 0.0f32;
             let mut oid = 0u32;

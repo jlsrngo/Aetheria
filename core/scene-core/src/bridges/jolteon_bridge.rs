@@ -10,9 +10,10 @@ use render_gpu::mesh::MeshData;
 use render_cpu::bvh::SceneBvh;
 use render_cpu::cpu::{render_scene, RenderOutput};
 use render_cpu::ir::{
-    CameraProjection, Mat4 as JMat4, Material as JMaterial, MaterialTextures as JMaterialTextures,
-    Mesh as JMesh, OpenPbrParams, Ray as JRay, RenderConfig, RenderEngineKind, Scene, SceneObject,
-    Texture2D as JTexture2D, ToneMapper, Vec2 as JVec2, Vec3 as JVec3,
+    CameraProjection, DenoiseMode, Light as JLight, Mat4 as JMat4, Material as JMaterial,
+    MaterialTextures as JMaterialTextures, Mesh as JMesh, OpenPbrParams, Ray as JRay,
+    RenderConfig, RenderEngineKind, Scene, SceneObject, Texture2D as JTexture2D, ToneMapper,
+    Vec2 as JVec2, Vec3 as JVec3,
 };
 
 /// One evaluated 3D part + optional Material Core baked PBR maps fed directly into `jolteon-ir::Scene`
@@ -26,6 +27,69 @@ pub struct DirectJolteonPart<'a> {
     pub roughness: f32,
     pub emissive: [f32; 3],
     pub baked_maps: Option<&'a material::BakedMaterialMaps>,
+    /// Full OpenPBR lobes (coat/transmission/SSS/fuzz/anisotropy/thin-film...).
+    /// When set, these replace the scalar metallic/roughness/emissive fields
+    /// above (base color/opacity still come from the scalar fields + maps).
+    pub lobes: Option<OpenPbrParams>,
+}
+
+/// Thin-lens DoF forwarded to the Jolteon camera (K-REN1).
+#[derive(Debug, Clone, Copy)]
+pub struct OfflineDof {
+    pub f_stop: f32,
+    pub focus_distance: f32,
+    pub aperture_blades: u32,
+    pub aperture_rotation: f32,
+    pub aperture_ratio: f32,
+}
+
+/// Production offline-render options forwarded into `RenderConfig` (K-REN1).
+/// All `None`/zero fields keep the `RenderConfig` defaults.
+#[derive(Debug, Clone, Default)]
+pub struct OfflineRenderOptions {
+    /// Physical lights in Jolteon Z-up scene coordinates.
+    pub lights: Vec<JLight>,
+    pub dof: Option<OfflineDof>,
+    pub denoise: Option<DenoiseMode>,
+    pub seed: Option<u32>,
+    pub adaptive_threshold: Option<f32>,
+    pub max_bounces: Option<u32>,
+    pub tonemap: Option<ToneMapper>,
+    pub exposure_ev: Option<f32>,
+    /// Normalized `[x0, y0, x1, y1]` render border (0..=1).
+    pub border: Option<[f32; 4]>,
+    /// Wall-clock seconds budget for tile scheduling (0 = none).
+    pub time_limit_s: f32,
+}
+
+/// Hard safety ceiling replacing the old silent 1024px/64spp clamp (K-REN1):
+/// production sizes (4K/8K, thousands of SPP) are accepted; absurd requests
+/// fail loudly with `[CHECK]` instead of being silently downscaled.
+pub const MAX_OFFLINE_DIMENSION: u32 = 16384;
+pub const MAX_OFFLINE_PIXELS: u64 = 256_000_000;
+pub const MAX_OFFLINE_SPP: u32 = 8192;
+
+fn validate_offline_size(width: u32, height: u32, spp: u32) -> Result<(u32, u32, u32), String> {
+    if width == 0 || height == 0 {
+        return Err("[CHECK] Jolteon bridge: width/height must be > 0".into());
+    }
+    if width > MAX_OFFLINE_DIMENSION || height > MAX_OFFLINE_DIMENSION {
+        return Err(format!(
+            "[CHECK] Jolteon bridge: dimension {}x{} exceeds max {}",
+            width, height, MAX_OFFLINE_DIMENSION
+        ));
+    }
+    let pixels = width as u64 * height as u64;
+    if pixels > MAX_OFFLINE_PIXELS {
+        return Err(format!(
+            "[CHECK] Jolteon bridge: {} pixels exceeds max {}",
+            pixels, MAX_OFFLINE_PIXELS
+        ));
+    }
+    if spp == 0 || spp > MAX_OFFLINE_SPP {
+        return Err(format!("[CHECK] Jolteon bridge: spp {} outside 1..={}", spp, MAX_OFFLINE_SPP));
+    }
+    Ok((width, height, spp))
 }
 
 #[inline]
@@ -38,7 +102,13 @@ fn srgb_to_linear_f32(c: f32) -> f32 {
     }
 }
 
-fn apply_camera_to_jolteon_scene(scene: &mut Scene, width: u32, height: u32, camera: Option<&Camera3D>) {
+fn apply_camera_to_jolteon_scene(
+    scene: &mut Scene,
+    width: u32,
+    height: u32,
+    camera: Option<&Camera3D>,
+    dof: Option<OfflineDof>,
+) {
     let aspect = (width.max(32) as f32) / (height.max(32) as f32);
     if let Some(cam) = camera {
         let dir_len = (cam.target - cam.eye).length();
@@ -63,6 +133,13 @@ fn apply_camera_to_jolteon_scene(scene: &mut Scene, width: u32, height: u32, cam
             } else {
                 CameraProjection::Perspective
             };
+            if let Some(d) = dof {
+                scene.camera.f_stop = d.f_stop.max(0.0);
+                scene.camera.focus_distance = d.focus_distance.max(0.05);
+                scene.camera.aperture_blades = d.aperture_blades;
+                scene.camera.aperture_rotation = d.aperture_rotation;
+                scene.camera.aperture_ratio = if d.aperture_ratio > 0.0 { d.aperture_ratio } else { 1.0 };
+            }
             return;
         }
     }
@@ -70,8 +147,7 @@ fn apply_camera_to_jolteon_scene(scene: &mut Scene, width: u32, height: u32, cam
     scene.camera.frame_aabb(bounds, 0.72, 32.0, 22.0, aspect);
 }
 
-/// Renders evaluated Y-up [`MeshData`] parts + Material Core [`material::BakedMaterialMaps`]
-/// directly via `jolteon-ir::Scene` + `jolteon-cpu` (zero GLB serialize/parse round-trip!).
+/// Legacy entry point (default options); see [`render_parts_direct_offline_cpu_ex`].
 pub fn render_parts_direct_offline_cpu(
     parts: &[DirectJolteonPart<'_>],
     width: u32,
@@ -81,6 +157,33 @@ pub fn render_parts_direct_offline_cpu(
     camera: Option<&Camera3D>,
     transparent_bg: bool,
 ) -> Result<RenderOutput, String> {
+    render_parts_direct_offline_cpu_ex(
+        parts,
+        width,
+        height,
+        path_traced,
+        spp,
+        camera,
+        transparent_bg,
+        &OfflineRenderOptions::default(),
+    )
+}
+
+/// Renders evaluated Y-up [`MeshData`] parts + Material Core [`material::BakedMaterialMaps`]
+/// directly via `jolteon-ir::Scene` + `jolteon-cpu` (zero GLB serialize/parse round-trip!).
+/// Production sizes are uncapped (K-REN1; see [`validate_offline_size`]) and
+/// `opts` forwards lights, DoF, denoise/seed/bounces and the render border.
+pub fn render_parts_direct_offline_cpu_ex(
+    parts: &[DirectJolteonPart<'_>],
+    width: u32,
+    height: u32,
+    path_traced: bool,
+    spp: u32,
+    camera: Option<&Camera3D>,
+    transparent_bg: bool,
+    opts: &OfflineRenderOptions,
+) -> Result<RenderOutput, String> {
+    let (width, height, spp) = validate_offline_size(width, height, spp)?;
     let mut scene = Scene::default();
     let y2z = JMat4::yup_to_zup();
     let mut added_any = false;
@@ -142,6 +245,23 @@ pub fn render_parts_direct_offline_cpu(
         if em_max > 1e-4 {
             pbr.emission_color = part.emissive;
             pbr.emission_luminance = 1.0;
+        }
+        // K-REN1: explicit OpenPBR lobes override the scalar fields, keeping
+        // the texture-driven base color / opacity / scalar emission computed above.
+        if let Some(lobes) = &part.lobes {
+            let (bc, op, emc, eml) = (pbr.base_color, pbr.opacity, pbr.emission_color, pbr.emission_luminance);
+            let lobe_emission = lobes.emission_luminance;
+            pbr = *lobes;
+            pbr.base_color = bc;
+            pbr.opacity = op;
+            if lobe_emission <= 0.0 {
+                pbr.emission_color = emc;
+                pbr.emission_luminance = eml;
+            }
+            if part.baked_maps.is_some() {
+                pbr.base_metalness = part.metallic.clamp(0.0, 1.0);
+                pbr.specular_roughness = part.roughness.clamp(0.04, 1.0);
+            }
         }
 
         let mut textures = JMaterialTextures::new();
@@ -219,21 +339,41 @@ pub fn render_parts_direct_offline_cpu(
         return Err("[CHECK] Jolteon bridge: scene contained no renderable meshes".into());
     }
 
-    apply_camera_to_jolteon_scene(&mut scene, width, height, camera);
+    scene.lights.extend(opts.lights.iter().cloned());
+    apply_camera_to_jolteon_scene(&mut scene, width, height, camera, opts.dof);
 
-    let cfg = RenderConfig {
-        width: width.clamp(32, 1024),
-        height: height.clamp(32, 1024),
+    let mut cfg = RenderConfig {
+        width,
+        height,
         engine: if path_traced {
             RenderEngineKind::Path
         } else {
             RenderEngineKind::Fast
         },
-        spp: spp.clamp(1, 64),
-        tonemap: ToneMapper::Agx,
+        spp,
+        tonemap: opts.tonemap.unwrap_or(ToneMapper::Agx),
         transparent_bg,
+        border: opts.border,
+        time_limit_s: opts.time_limit_s.max(0.0),
         ..RenderConfig::default()
     };
+    if let Some(d) = opts.denoise {
+        cfg.denoise = d;
+    }
+    if let Some(s) = opts.seed {
+        cfg.seed = s;
+    }
+    if let Some(a) = opts.adaptive_threshold {
+        cfg.adaptive_threshold = a.max(0.0);
+    }
+    if let Some(b) = opts.max_bounces {
+        cfg.max_bounces = b;
+    }
+    if let Some(ev) = opts.exposure_ev {
+        if ev.is_finite() {
+            cfg.exposure_ev = ev;
+        }
+    }
 
     Ok(render_scene(&scene, &cfg))
 }
@@ -335,6 +475,7 @@ mod tests {
                 roughness: 0.7,
                 emissive: [0.0; 3],
                 baked_maps: None,
+                lobes: None,
             },
             DirectJolteonPart {
                 name: "orb",
@@ -344,6 +485,7 @@ mod tests {
                 roughness: 0.25,
                 emissive: [0.0; 3],
                 baked_maps: None,
+                lobes: None,
             },
         ];
 
@@ -378,5 +520,92 @@ mod tests {
             r_front.rgba8, r_side.rgba8,
             "Jolteon must honor caller Camera3D rather than overriding with fixed frame_aabb"
         );
+    }
+
+    #[test]
+    fn kmot_ren1_bridge_uncapped_size_lobes_border_and_guards() {
+        use render_gpu::mesh::Vertex;
+        let verts = vec![
+            Vertex { pos: [-0.5, -0.5, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0] },
+            Vertex { pos: [0.5, -0.5, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [1.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0] },
+            Vertex { pos: [0.5, 0.5, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [1.0, 1.0], tangent: [1.0, 0.0, 0.0, 1.0] },
+            Vertex { pos: [-0.5, 0.5, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [0.0, 1.0], tangent: [1.0, 0.0, 0.0, 1.0] },
+        ];
+        let mesh = MeshData { vertices: verts, indices: vec![0, 1, 2, 0, 2, 3] };
+        let cam = Camera3D {
+            eye: glam::Vec3::new(0.0, 0.0, 3.0),
+            target: glam::Vec3::ZERO,
+            up: glam::Vec3::Y,
+            fov_deg: 40.0,
+            near: 0.05,
+            far: 50.0,
+            roll_deg: 0.0,
+            ortho_height: None,
+        };
+        let base_part = |lobes: Option<OpenPbrParams>| DirectJolteonPart {
+            name: "quad",
+            mesh: &mesh,
+            base_color: [0.8, 0.2, 0.2, 1.0],
+            metallic: 0.0,
+            roughness: 0.4,
+            emissive: [0.0; 3],
+            baked_maps: None,
+            lobes,
+        };
+
+        // Uncap: 1280px wide (> old 1024 clamp) renders at full size.
+        let out = render_parts_direct_offline_cpu(
+            &[base_part(None)],
+            1280,
+            32,
+            false,
+            1,
+            Some(&cam),
+            false,
+        )
+        .expect("1280 wide must be accepted");
+        assert_eq!(out.rgba8.len(), 1280 * 32 * 4);
+
+        // Guards: absurd sizes/spp are [CHECK] errors, not silent clamps.
+        assert!(render_parts_direct_offline_cpu(&[base_part(None)], 20000, 32, false, 1, Some(&cam), false)
+            .unwrap_err()
+            .contains("[CHECK]"));
+        assert!(render_parts_direct_offline_cpu(&[base_part(None)], 64, 64, false, 0, Some(&cam), false)
+            .unwrap_err()
+            .contains("[CHECK]"));
+
+        // Lobes forwarding changes the Path render (transmission lobe).
+        let glass = OpenPbrParams {
+            transmission_weight: 1.0,
+            transmission_color: [0.9, 0.95, 1.0],
+            flags: render_cpu::ir::LOBE_TRANSMISSION,
+            ..OpenPbrParams::default()
+        };
+        let plain = render_parts_direct_offline_cpu(&[base_part(None)], 48, 48, true, 4, Some(&cam), false).unwrap();
+        let glass_out = render_parts_direct_offline_cpu(&[base_part(Some(glass))], 48, 48, true, 4, Some(&cam), false).unwrap();
+        assert_ne!(plain.rgba8, glass_out.rgba8, "OpenPBR lobes must reach the integrator");
+
+        // Border crop: corners stay black, centre renders.
+        let opts = OfflineRenderOptions {
+            border: Some([0.25, 0.25, 0.75, 0.75]),
+            ..Default::default()
+        };
+        let bordered = render_parts_direct_offline_cpu_ex(
+            &[base_part(None)],
+            48,
+            48,
+            false,
+            1,
+            Some(&cam),
+            false,
+            &opts,
+        )
+        .unwrap();
+        let px = |x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 48 + x) * 4;
+            bordered.rgba8[i..i + 4].try_into().unwrap()
+        };
+        assert_eq!(px(0, 0), [0, 0, 0, 0], "corner outside border must be untouched");
+        assert!(px(24, 24)[0] > 0 || px(24, 24)[1] > 0 || px(24, 24)[2] > 0, "centre must render");
     }
 }
