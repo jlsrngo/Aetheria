@@ -76,7 +76,7 @@ pub fn bevel_vertices(
     super_r: f64,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    bevel_vertices_with_warning(mesh, verts, width, segments, super_r, op_id).map(|(m, _)| m)
+    bevel_vertices_with_warning(mesh, verts, width, segments, super_r, false, op_id).map(|(m, _)| m)
 }
 
 /// [`bevel_vertices`] with a non-fatal warning (e.g. width clamped to fit).
@@ -86,6 +86,7 @@ pub fn bevel_vertices_with_warning(
     width: f64,
     segments: usize,
     super_r: f64,
+    harden_normals: bool,
     op_id: u32,
 ) -> Result<(PolyMesh, Option<String>), String> {
     if !super_r.is_finite() || super_r <= 0.0 {
@@ -118,7 +119,14 @@ pub fn bevel_vertices_with_warning(
             "bevel_vertices: segs={segments} clamped to {clamped_segs} (supported range 1..=8)"
         ));
     }
-    let (out, inner) = bevel_vertices_unchecked(mesh, &sel, width, clamped_segs, super_r, op_id)?;
+    let (mut out, inner) = bevel_vertices_unchecked(mesh, &sel, width, clamped_segs, super_r, op_id)?;
+    if harden_normals {
+        for face in &mut out.faces {
+            if face.has_tag("bevel_vertex") {
+                face.add_tag("flat_shaded");
+            }
+        }
+    }
     if let Some(w) = inner {
         warnings.push(w);
     }
@@ -552,11 +560,28 @@ mod tests {
     }
 
     #[test]
+    fn bevel_vertices_harden_normals_tags_patch_flat() {
+        let mut mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        mesh.smooth_angle_deg = Some(180.0);
+        let v = corner_index(&mesh, 1.0, 1.0, 1.0);
+        let (out, _) = bevel_vertices_with_warning(&mesh, &[v], 0.5, 4, 2.0, true, 1).unwrap();
+        assert_watertight(&out);
+        assert!(out.faces.iter().any(|f| f.has_tag("bevel_vertex") && f.has_tag("flat_shaded")), "vertex patch hardened");
+        let cn = out.compute_corner_normals();
+        for (fi, f) in out.faces.iter().enumerate() {
+            if f.has_tag("flat_shaded") {
+                let fn0 = out.face_normal(fi);
+                assert!(cn[fi].iter().all(|c| (*c - fn0).len() < 1e-12), "hardened patch face {fi} flat");
+            }
+        }
+    }
+
+    #[test]
     fn bevel_vertices_adjacent_corners_clamp_and_meet() {
         let mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
         let a = corner_index(&mesh, 1.0, 1.0, 1.0);
         let b = corner_index(&mesh, 1.0, 1.0, -1.0);
-        let (out, warn) = bevel_vertices_with_warning(&mesh, &[a, b], 1.5, 1, 2.0, 1).unwrap();
+        let (out, warn) = bevel_vertices_with_warning(&mesh, &[a, b], 1.5, 1, 2.0, false, 1).unwrap();
         let warn = warn.expect("width must be clamped (edge length 2, both ends selected)");
         assert!(warn.contains("width=1.5 clamped to 1.0000"), "warn={warn}");
         assert_watertight(&out);

@@ -41,7 +41,8 @@ pub struct BevelOptions {
     pub amount_type: BevelAmountType,
     /// Harden bevel-face normals (Blender `harden_normals`): bevel strip
     /// and corner faces are tagged `flat_shaded` so corner normals stay
-    /// at the exact face normal. General path only (prism paths unchanged).
+    /// at the exact face normal. General and prism paths; vertex-only
+    /// bevels take the harden flag on `bevel_vertices_with_warning`.
     #[serde(default)]
     pub harden_normals: bool,
 }
@@ -232,6 +233,26 @@ pub(crate) fn bevel_edges_unchecked(
     )
 }
 
+/// Tags rebuilt-prism fillet faces `flat_shaded` for `harden_normals`
+/// on the vertical-prism path (whose output rebuilds the whole prism):
+/// a face is a fillet face when its normal matches no original face
+/// normal (flat walls/caps keep original normals).
+fn harden_prism_fillet_faces(src: &PolyMesh, dst: &mut PolyMesh) {
+    let src_normals: Vec<Vec3> = (0..src.faces.len())
+        .map(|fi| src.face_normal(fi))
+        .filter(|n| n.len_sq() > 1e-18)
+        .collect();
+    for fi in 0..dst.faces.len() {
+        let n = dst.face_normal(fi);
+        if n.len_sq() <= 1e-18 {
+            continue;
+        }
+        if src_normals.iter().all(|&sn| n.dot(sn) < 0.999) {
+            dst.faces[fi].add_tag("flat_shaded");
+        }
+    }
+}
+
 pub(crate) fn bevel_edges_unchecked_opts(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
@@ -300,12 +321,15 @@ pub(crate) fn bevel_edges_unchecked_opts(
 
     // Specialized exact path 1: Vertical edges of a Z-prism/box (with or without holes)
     if matches!(sel, EdgeSelector::Vertical) {
-        if let Some((filleted, clamped_w)) = try_bevel_vertical_prism(mesh, width, segments, op_id)
+        if let Some((mut filleted, clamped_w)) = try_bevel_vertical_prism(mesh, width, segments, op_id)
         {
             if let Some(w_used) = clamped_w {
                 warnings.push(format!(
                     "bevel: width={width} clamped to {w_used:.4} to fit edge geometry"
                 ));
+            }
+            if opts.harden_normals {
+                harden_prism_fillet_faces(mesh, &mut filleted);
             }
             if profile_curve.is_some() {
                 warnings.push("bevel: custom profile curve ignored on prism-exact path (vertical selector keeps circular profile)".into());
@@ -337,6 +361,13 @@ pub(crate) fn bevel_edges_unchecked_opts(
             } else if base_material != 0 {
                 for face in &mut beveled.faces {
                     face.mat_id = base_material;
+                }
+            }
+            if opts.harden_normals {
+                for face in &mut beveled.faces {
+                    if face.has_tag("bevel") {
+                        face.add_tag("flat_shaded");
+                    }
                 }
             }
             if profile_curve.is_some() {
@@ -390,6 +421,40 @@ mod tests {
             amount_type,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn bevel_harden_normals_vertical_and_rim_prism() {
+        // Blender `harden_normals` on prism-exact paths: fillet faces
+        // shade flat; caps/walls (original normals) stay smooth.
+        let mut mesh = make_box(2.0, 2.0, 2.0, 1);
+        mesh.smooth_angle_deg = Some(180.0);
+        let harden_opts = BevelOptions {
+            width: 0.25,
+            segments: 4,
+            harden_normals: true,
+            ..Default::default()
+        };
+        let (vert_out, _) = bevel_edges_ex(&mesh, &EdgeSelector::Vertical, harden_opts, 1).unwrap();
+        let (vert_plain, _) = bevel_edges_ex(&mesh, &EdgeSelector::Vertical, opts(0.25, BevelAmountType::Offset), 1).unwrap();
+        assert!(vert_out.faces.iter().any(|f| f.has_tag("flat_shaded")), "vertical fillets hardened by geometric detection");
+        assert!(!vert_plain.faces.iter().any(|f| f.has_tag("flat_shaded")), "unhardened vertical bevel has no flat faces");
+        // Caps (normal +/-Z) keep original normals: never flat_shaded.
+        for (fi, f) in vert_out.faces.iter().enumerate() {
+            if vert_out.face_normal(fi).z.abs() > 0.99 {
+                assert!(!f.has_tag("flat_shaded"), "cap face {fi} must stay smooth");
+            }
+        }
+        let cn = vert_out.compute_corner_normals();
+        for (fi, f) in vert_out.faces.iter().enumerate() {
+            if f.has_tag("flat_shaded") {
+                let fn0 = vert_out.face_normal(fi);
+                assert!(cn[fi].iter().all(|c| (*c - fn0).len() < 1e-12), "hardened face {fi} corners flat");
+            }
+        }
+        // Rim path: bevel-tagged strip faces get hardened.
+        let (rim_out, _) = bevel_edges_ex(&mesh, &EdgeSelector::TopRim, harden_opts, 1).unwrap();
+        assert!(rim_out.faces.iter().any(|f| f.has_tag("bevel") && f.has_tag("flat_shaded")), "rim strips hardened");
     }
 
     #[test]

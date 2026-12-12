@@ -307,8 +307,14 @@ impl<'a> Parser<'a> {
                     } else {
                         (0..mesh.verts.len()).collect()
                     };
+                    let harden_normals = kw
+                        .get("harden_normals")
+                        .or_else(|| kw.get("harden"))
+                        .map(|v| v.as_bool(&ctx))
+                        .transpose()?
+                        .unwrap_or(false);
                     let (out, warn) = crate::core::ops::bevel_vertices_with_warning(
-                        &mesh, &verts, w, segs, super_r, op_id,
+                        &mesh, &verts, w, segs, super_r, harden_normals, op_id,
                     )
                     .map_err(|e| format!("{ctx}: {e}"))?;
                     if let Some(msg) = warn {
