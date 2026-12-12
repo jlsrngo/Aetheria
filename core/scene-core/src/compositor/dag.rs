@@ -1,5 +1,5 @@
 //! True branching compositor DAG (`scene_core::compositor::dag`,
-//! kernels K-CMP1.1 + K-CMP1.2a).
+//! kernels K-CMP1.1 + K-CMP1.2a + K-CMP1.3).
 //!
 //! Evolves the linear `super::nodes::CompositorGraph` chain into a free-form
 //! DAG with typed sockets (`Float`/`Color`/`Vector`/`Image`/`Bundle`,
@@ -18,9 +18,11 @@
 //! template registry (Blender group-datablock semantics) can replace the
 //! embedding additively later without changing evaluation.
 //!
-//! This is the CPU Float32 evaluator; the GPU Viewport Compositor backend
-//! lands in K-CMP1.3 (`core/render-gpu`), `File Output` in K-CMP1.2b
-//! (`super::file_output`), and pipeline wiring in K-CMP1.4.
+//! Evaluation runs on the CPU Float32 evaluator by default, or on the
+//! GPU compute backend (`DagEvalBackend::Gpu`, K-CMP1.3) routing the six
+//! image ops through `core/render-gpu`'s `compositor_pass`; structural
+//! kinds always run on the CPU orchestrator. `File Output` lives in
+//! K-CMP1.2b (`super::file_output`); pipeline/viewport wiring is K-CMP1.4.
 //!
 //! Image kernels delegate to `super::nodes::apply_node` so the numeric
 //! definitions stay single-sourced in `nodes.rs`; the legacy linear
@@ -28,6 +30,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use render_gpu::pipeline::compositor_pass::{evaluate_image_op_gpu, GpuImageOp};
 
 use super::file_output::{write_file_outputs, FileOutputFormat, FileSlot};
 use super::nodes::{apply_node, CompNode, FloatImage};
@@ -329,6 +333,33 @@ fn ensure_finite(node_id: &str, what: &str, values: &[f32]) -> Result<(), String
     Ok(())
 }
 
+/// Evaluation backend for image kernels (K-CMP1.3). Structural kinds
+/// (sources, groups, repeat, bundles, split, file output) always run on
+/// the CPU orchestrator; `Gpu` routes only the six image ops through
+/// `render-gpu`'s compute evaluator and errors (no silent fallback)
+/// when no adapter is available.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DagEvalBackend {
+    #[default]
+    Cpu,
+    Gpu,
+}
+
+fn gpu_image(
+    op: GpuImageOp,
+    img: &FloatImage,
+    other: Option<&FloatImage>,
+) -> Result<FloatImage, String> {
+    let out = evaluate_image_op_gpu(
+        op,
+        img.width,
+        img.height,
+        &img.data,
+        other.map(|o| o.data.as_slice()),
+    )?;
+    FloatImage::new(img.width, img.height, out)
+}
+
 /// Maximum group/repeat nesting depth accepted by the evaluator.
 const MAX_NESTING_DEPTH: usize = 32;
 
@@ -547,8 +578,18 @@ impl CompositorDag {
         &self,
         inputs: &BTreeMap<AovChannel, FloatImage>,
     ) -> Result<BTreeMap<String, DagValue>, String> {
+        self.evaluate_with_backend(inputs, DagEvalBackend::Cpu)
+    }
+
+    /// Evaluates with an explicit image-kernel backend (K-CMP1.3).
+    /// `Gpu` errors with `[CHECK]` when no adapter is available.
+    pub fn evaluate_with_backend(
+        &self,
+        inputs: &BTreeMap<AovChannel, FloatImage>,
+        backend: DagEvalBackend,
+    ) -> Result<BTreeMap<String, DagValue>, String> {
         let mut group_outputs = BTreeMap::new();
-        self.eval_nodes(inputs, &BTreeMap::new(), 0, false, &mut group_outputs)
+        self.eval_nodes(inputs, &BTreeMap::new(), 0, false, backend, &mut group_outputs)
     }
 
     fn eval_nodes(
@@ -557,6 +598,7 @@ impl CompositorDag {
         overrides: &BTreeMap<String, DagValue>,
         depth: usize,
         in_template: bool,
+        backend: DagEvalBackend,
         group_outputs: &mut BTreeMap<String, DagValue>,
     ) -> Result<BTreeMap<String, DagValue>, String> {
         if depth > MAX_NESTING_DEPTH {
@@ -644,35 +686,67 @@ impl CompositorDag {
                 }
                 DagNodeKind::Blur { radius } => {
                     let img = resolve_image(&values, &node.id, "image")?;
-                    let empty = BTreeMap::new();
-                    let out = apply_node(&img, &CompNode::Blur { radius: *radius }, &empty)?;
+                    let out = match backend {
+                        DagEvalBackend::Cpu => {
+                            let empty = BTreeMap::new();
+                            apply_node(&img, &CompNode::Blur { radius: *radius }, &empty)?
+                        }
+                        DagEvalBackend::Gpu => {
+                            gpu_image(GpuImageOp::Blur { radius: *radius as u32 }, &img, None)?
+                        }
+                    };
                     vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::DilateErode { iterations, erode } => {
                     let img = resolve_image(&values, &node.id, "image")?;
-                    let empty = BTreeMap::new();
-                    let out = apply_node(
-                        &img,
-                        &CompNode::DilateErode {
-                            iterations: *iterations,
-                            erode: *erode,
-                        },
-                        &empty,
-                    )?;
+                    let out = match backend {
+                        DagEvalBackend::Cpu => {
+                            let empty = BTreeMap::new();
+                            apply_node(
+                                &img,
+                                &CompNode::DilateErode {
+                                    iterations: *iterations,
+                                    erode: *erode,
+                                },
+                                &empty,
+                            )?
+                        }
+                        DagEvalBackend::Gpu => gpu_image(
+                            GpuImageOp::DilateErode {
+                                iterations: *iterations as u32,
+                                erode: *erode,
+                            },
+                            &img,
+                            None,
+                        )?,
+                    };
                     vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::ColorBalance { lift, gamma, gain } => {
                     let img = resolve_image(&values, &node.id, "image")?;
-                    let empty = BTreeMap::new();
-                    let out = apply_node(
-                        &img,
-                        &CompNode::ColorBalance {
-                            lift: *lift,
-                            gamma: *gamma,
-                            gain: *gain,
-                        },
-                        &empty,
-                    )?;
+                    let out = match backend {
+                        DagEvalBackend::Cpu => {
+                            let empty = BTreeMap::new();
+                            apply_node(
+                                &img,
+                                &CompNode::ColorBalance {
+                                    lift: *lift,
+                                    gamma: *gamma,
+                                    gain: *gain,
+                                },
+                                &empty,
+                            )?
+                        }
+                        DagEvalBackend::Gpu => gpu_image(
+                            GpuImageOp::ColorBalance {
+                                lift: *lift,
+                                gamma: *gamma,
+                                gain: *gain,
+                            },
+                            &img,
+                            None,
+                        )?,
+                    };
                     vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::BrightContrast {
@@ -680,47 +754,74 @@ impl CompositorDag {
                     contrast,
                 } => {
                     let img = resolve_image(&values, &node.id, "image")?;
-                    let empty = BTreeMap::new();
-                    let out = apply_node(
-                        &img,
-                        &CompNode::BrightContrast {
-                            brightness: *brightness,
-                            contrast: *contrast,
-                        },
-                        &empty,
-                    )?;
+                    let out = match backend {
+                        DagEvalBackend::Cpu => {
+                            let empty = BTreeMap::new();
+                            apply_node(
+                                &img,
+                                &CompNode::BrightContrast {
+                                    brightness: *brightness,
+                                    contrast: *contrast,
+                                },
+                                &empty,
+                            )?
+                        }
+                        DagEvalBackend::Gpu => gpu_image(
+                            GpuImageOp::BrightContrast {
+                                brightness: *brightness,
+                                contrast: *contrast,
+                            },
+                            &img,
+                            None,
+                        )?,
+                    };
                     vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::Mix { factor } => {
                     let a = resolve_image(&values, &node.id, "image_a")?;
                     let b = resolve_image(&values, &node.id, "image_b")?;
                     let f = resolve_factor(&values, &node.id, *factor)?;
-                    // Single numeric source: reuse the linear mix kernel with
-                    // the second input staged under a scratch AOV key.
-                    let mut staged = BTreeMap::new();
-                    staged.insert(AovChannel::Specular, b);
-                    let out = apply_node(
-                        &a,
-                        &CompNode::MixWith {
-                            secondary: AovChannel::Specular,
-                            factor: f,
-                        },
-                        &staged,
-                    )?;
+                    let out = match backend {
+                        DagEvalBackend::Cpu => {
+                            // Single numeric source: reuse the linear mix
+                            // kernel with the second input staged under a
+                            // scratch AOV key.
+                            let mut staged = BTreeMap::new();
+                            staged.insert(AovChannel::Specular, b.clone());
+                            apply_node(
+                                &a,
+                                &CompNode::MixWith {
+                                    secondary: AovChannel::Specular,
+                                    factor: f,
+                                },
+                                &staged,
+                            )?
+                        }
+                        DagEvalBackend::Gpu => {
+                            gpu_image(GpuImageOp::Mix { factor: f }, &a, Some(&b))?
+                        }
+                    };
                     vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::MaskMultiply => {
                     let img = resolve_image(&values, &node.id, "image")?;
                     let mask = resolve_image(&values, &node.id, "mask")?;
-                    let mut staged = BTreeMap::new();
-                    staged.insert(AovChannel::Depth, mask);
-                    let out = apply_node(
-                        &img,
-                        &CompNode::MaskMultiply {
-                            mask: AovChannel::Depth,
-                        },
-                        &staged,
-                    )?;
+                    let out = match backend {
+                        DagEvalBackend::Cpu => {
+                            let mut staged = BTreeMap::new();
+                            staged.insert(AovChannel::Depth, mask.clone());
+                            apply_node(
+                                &img,
+                                &CompNode::MaskMultiply {
+                                    mask: AovChannel::Depth,
+                                },
+                                &staged,
+                            )?
+                        }
+                        DagEvalBackend::Gpu => {
+                            gpu_image(GpuImageOp::MaskMultiply, &img, Some(&mask))?
+                        }
+                    };
                     vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::Viewer => {
@@ -747,6 +848,7 @@ impl CompositorDag {
                         template,
                         inputs,
                         depth,
+                        backend,
                         &values,
                         &incoming,
                     )?
@@ -762,6 +864,7 @@ impl CompositorDag {
                     carried,
                     inputs,
                     depth,
+                    backend,
                     &values,
                     &incoming,
                 )?,
@@ -953,6 +1056,7 @@ fn eval_template_instance(
     template: &DagTemplate,
     inputs: &BTreeMap<AovChannel, FloatImage>,
     depth: usize,
+    backend: DagEvalBackend,
     values: &BTreeMap<String, DagValue>,
     incoming: &HashMap<(String, String), &DagLink>,
 ) -> Result<Vec<(String, DagValue)>, String> {
@@ -972,7 +1076,7 @@ fn eval_template_instance(
     let mut sub_outputs: BTreeMap<String, DagValue> = BTreeMap::new();
     template
         .dag
-        .eval_nodes(inputs, &overrides, depth + 1, true, &mut sub_outputs)?;
+        .eval_nodes(inputs, &overrides, depth + 1, true, backend, &mut sub_outputs)?;
     let mut outs: Vec<(String, DagValue)> = Vec::with_capacity(template.outputs.len());
     for decl in &template.outputs {
         let v = sub_outputs.get(&decl.name).cloned().ok_or_else(|| {
@@ -1001,6 +1105,7 @@ fn eval_repeat_zone(
     carried: &[String],
     inputs: &BTreeMap<AovChannel, FloatImage>,
     depth: usize,
+    backend: DagEvalBackend,
     values: &BTreeMap<String, DagValue>,
     incoming: &HashMap<(String, String), &DagLink>,
 ) -> Result<Vec<(String, DagValue)>, String> {
@@ -1039,7 +1144,7 @@ fn eval_repeat_zone(
         }
         let mut sub_outputs: BTreeMap<String, DagValue> = BTreeMap::new();
         body.dag
-            .eval_nodes(inputs, &overrides, depth + 1, true, &mut sub_outputs)?;
+            .eval_nodes(inputs, &overrides, depth + 1, true, backend, &mut sub_outputs)?;
         for name in carried {
             let v = sub_outputs.get(name).cloned().ok_or_else(|| {
                 format!(
@@ -1954,5 +2059,75 @@ mod tests {
         inputs.insert(AovChannel::Combined, gray(1, 1, &[0.5]));
         let err = dag.evaluate(&inputs).unwrap_err();
         assert!(err.contains("nesting exceeds depth limit"), "depth err: {err}");
+    }
+
+    /// GPU backend must match the CPU evaluator within the <0.5% gate
+    /// tolerance on a graph exercising blur + color balance (pow path) +
+    /// mix. Skips (documented) when no adapter exists on this machine.
+    #[test]
+    fn dag_gpu_backend_matches_cpu_within_half_percent() {
+        let mut inputs = BTreeMap::new();
+        inputs.insert(
+            AovChannel::Combined,
+            gray(4, 2, &[0.0, 0.25, 0.5, 1.0, 0.75, 0.5, 0.25, 0.0]),
+        );
+        inputs.insert(
+            AovChannel::Specular,
+            gray(4, 2, &[1.0, 0.0, 0.5, 0.25, 0.0, 1.0, 0.75, 0.5]),
+        );
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("combined", AovChannel::Combined),
+                aov_node("specular", AovChannel::Specular),
+                DagNode {
+                    id: "blur".into(),
+                    kind: DagNodeKind::Blur { radius: 1 },
+                },
+                DagNode {
+                    id: "grade".into(),
+                    kind: DagNodeKind::ColorBalance {
+                        lift: [0.05, 0.0, -0.02],
+                        gamma: [1.1, 1.0, 0.9],
+                        gain: [1.05, 1.0, 0.95],
+                    },
+                },
+                DagNode {
+                    id: "mix".into(),
+                    kind: DagNodeKind::Mix { factor: 0.4 },
+                },
+            ],
+            links: vec![
+                link("combined", "image", "blur", "image"),
+                link("specular", "image", "grade", "image"),
+                link("blur", "image", "mix", "image_a"),
+                link("grade", "image", "mix", "image_b"),
+            ],
+        };
+        let cpu = dag
+            .evaluate_output("mix", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        let gpu = match dag.evaluate_with_backend(&inputs, DagEvalBackend::Gpu) {
+            Ok(all) => all
+                .get("mix.image")
+                .and_then(|v| v.as_image())
+                .expect("gpu mix output")
+                .clone(),
+            Err(e) if e.contains("no compatible wgpu adapter") => {
+                eprintln!("SKIP GPU-vs-CPU oracle: {e}");
+                return;
+            }
+            Err(e) => panic!("GPU DAG evaluation failed: {e}"),
+        };
+        assert_eq!((gpu.width, gpu.height), (cpu.width, cpu.height));
+        for (i, (g, c)) in gpu.data.iter().zip(cpu.data.iter()).enumerate() {
+            let tol = 0.005 * c.abs().max(1.0);
+            assert!(
+                (g - c).abs() <= tol,
+                "idx {i}: gpu {g} vs cpu {c} (tol {tol})"
+            );
+        }
     }
 }

@@ -1,6 +1,7 @@
 //! GPU Pipeline — forward/G-buffer renderers, cascade shadow maps, light probes,
 //! screen-space GI/SSR, volumetrics, and NPR render settings.
 
+pub mod compositor_pass;
 pub mod csm_shadows;
 pub mod curves;
 pub mod gbuffer_pass;
