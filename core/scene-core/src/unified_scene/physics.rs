@@ -448,6 +448,51 @@ impl UnifiedScene {
         Ok((end_frame - start_frame + 1).max(0) as usize)
     }
 
+    // --- K-SIM2 soft bodies ---
+
+    /// Attaches a goal-spring soft-body solver to an entity mesh.
+    /// `goal_weights` empty = all zero (free body).
+    pub fn attach_softbody_entity(
+        &mut self,
+        entity_id: &str,
+        config: motion::SoftBodyConfig,
+        goal_weights: Vec<f32>,
+    ) -> Result<(), String> {
+        let forma_part = self
+            .entities
+            .get(entity_id)
+            .ok_or_else(|| format!("[CHECK] attach_softbody_entity: unknown entity '{entity_id}'"))?
+            .forma_part
+            .clone();
+        let poly = self.session.get_poly_part(&forma_part)?;
+        let sb = motion::SoftBody::from_mesh(&poly, config, goal_weights, Vec::new(), Vec::new());
+        self.soft_bodies.insert(entity_id.to_string(), sb);
+        self.datablocks.invalidate_frames();
+        Ok(())
+    }
+
+    /// Steps an attached soft body. `goal_positions` (optional, Y-up glam
+    /// converted from Forma Z-up space by the caller via evaluated verts)
+    /// drive goal springs; colliders are spheres in sim space.
+    pub fn step_softbody_entity(
+        &mut self,
+        entity_id: &str,
+        dt: f32,
+        goal_positions: Option<&[Vec3]>,
+        fields: &[motion::ForceFieldSpec],
+        colliders: &[(Vec3, f32)],
+        ground_y: Option<f32>,
+    ) -> Result<usize, String> {
+        let sb = self
+            .soft_bodies
+            .get_mut(entity_id)
+            .ok_or_else(|| format!("[CHECK] step_softbody_entity: no soft body for '{entity_id}'"))?;
+        sb.step(dt, goal_positions, fields, colliders, ground_y);
+        let alive = sb.positions.len();
+        self.datablocks.invalidate_frames();
+        Ok(alive)
+    }
+
     // --- K-SIM10 particle systems ---
 
     /// Attaches a stepped Newtonian particle system to an entity (spawned

@@ -168,6 +168,8 @@ pub struct UnifiedScene {
     pub point_caches: motion::PointCacheSet,
     /// K-SIM10 stepped particle systems by entity id.
     pub particle_sims: BTreeMap<String, motion::ParticleSim>,
+    /// K-SIM2 soft-body solvers by entity id.
+    pub soft_bodies: BTreeMap<String, motion::SoftBody>,
     /// Last evaluated timestamp for deterministic cloth scrub resets.
     pub last_cloth_time_s: f32,
     /// Editable per-bone keyframe tracks layered on top of `SimulationWorld` (`MVC §2.7`).

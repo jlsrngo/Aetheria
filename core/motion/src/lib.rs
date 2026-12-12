@@ -125,6 +125,7 @@ pub use core::sim::particle_sim::{
     morph_keyed_samples, CollisionMode, ParticleSim, ParticleSimConfig, ParticleState,
     RotationMode, SphFluid,
 };
+pub use core::sim::softbody::{BodySpring, SoftBody, SoftBodyConfig, SpringKind};
 pub use core::registry::{
     ChannelDomainMeta, ChannelEvaluatorFn, ChannelMeta, ChannelRegistry, ChannelValueType,
     CustomBoneBinding,
