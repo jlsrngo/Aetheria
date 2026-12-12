@@ -52,6 +52,8 @@ tetap 0 dependency domain) + bridge `core/scene-core/src/bridges/jolteon_bridge.
 
 | K-REN24 (sebagian) | Viewport Shading switcher di Studio: kontrol Solid/Preview/Rendered di panel karakter terhubung ke `render_profile` pada build + frame render bridge (`parse_render_profile` dengan alias solid/preview/rendered, diterapkan ke `UnifiedScene.render_profile`); spp preview tak lagi di-clamp 32. Belum: mode Wireframe/Workbench (pipeline polygon-line), Material Preview lookdev spheres, Render Slots A/B + pass/AOV viewer, tile HUD | push ini |
 
+| K-REN2 (GPU, v1) | GPU wavefront path tracer: compute shader per-pixel independent paths (Möller–Trumbore brute force atas triangle soup storage, NEE matahari + shadow rays, cosine diffuse bounces + Russian roulette, emissive, langit gradien), akumulasi SPP antar-dispatch dengan seed deterministik, convert pass Reinhard; API `RigRenderer::render_wavefront_rgba` + `WavefrontTriangle::from_positions`. Terverifikasi render: dinding emissive merah + bayangan kartu occluder di lantai + deterministik per-seed. v1 terbatas: difus saja (tanpa glossy/transmission/volume), brute force tanpa BVH, tonemap Reinhard (bukan AgX) | push ini |
+
 Verifikasi K-REN1: `cargo test -p scene-core --lib -- jolteon_bridge` → 2 passed
 (uncap 1280px, lobes mengubah render Path, border menghitamkan sudut di luar crop,
 guard `[CHECK]`); `cargo test -p render-cpu --lib` → 28 passed.

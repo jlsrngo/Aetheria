@@ -10,6 +10,25 @@ impl RigRenderer {
         self.gbuffer.readback_passes(&self.device, &self.queue)
     }
 
+    /// K-REN2: renders a triangle soup with the GPU wavefront path tracer.
+    /// Triangles are in renderer world space (Y-up, camera `Camera3D`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_wavefront_rgba(
+        &mut self,
+        tris: &[crate::pipeline::wavefront::WavefrontTriangle],
+        camera: &Camera3D,
+        width: u32,
+        height: u32,
+        spp: u32,
+        seed: u32,
+        params: &crate::pipeline::wavefront::WavefrontRenderParams,
+    ) -> Result<Vec<u8>, String> {
+        if width == 0 || height == 0 || width > 8192 || height > 8192 {
+            return Err(format!("[CHECK] wavefront size {width}x{height} outside 1..=8192"));
+        }
+        self.gbuffer.render_wavefront(&self.device, &self.queue, tris, camera, width, height, spp, seed, params)
+    }
+
     /// Renders `items` into a tightly packed `width * height * 4` RGBA8 byte vector.
     pub fn render_frame_rgba(
         &mut self,

@@ -10,3 +10,4 @@ pub mod render_settings;
 pub mod renderer;
 pub mod ssgi_ssr;
 pub mod volumetric;
+pub mod wavefront;

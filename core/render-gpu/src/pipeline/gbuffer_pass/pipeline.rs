@@ -29,6 +29,11 @@ pub(crate) struct GbufferPipeline {
     pub(crate) curve_bgl: wgpu::BindGroupLayout,
     pub(crate) curve_uniform_buf: wgpu::Buffer,
     pub(crate) curve_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
+    // K-REN2 GPU wavefront compute pipelines.
+    pub(crate) wavefront_pipeline: wgpu::ComputePipeline,
+    pub(crate) wavefront_bgl: wgpu::BindGroupLayout,
+    pub(crate) wavefront_convert_pipeline: wgpu::ComputePipeline,
+    pub(crate) wavefront_convert_bgl: wgpu::BindGroupLayout,
 }
 
 impl GbufferPipeline {
@@ -736,6 +741,106 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             mapped_at_creation: false,
         });
 
+        // K-REN2 GPU wavefront compute pipelines (trace + convert).
+        let wavefront_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("wavefront-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let wavefront_convert_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("wavefront-convert-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let wavefront_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("wavefront-shader"),
+            source: wgpu::ShaderSource::Wgsl(crate::pipeline::wavefront::WAVEFRONT_WGSL.into()),
+        });
+        let wavefront_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("wavefront-trace"),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("wavefront-layout"),
+                bind_group_layouts: &[&wavefront_bgl],
+                push_constant_ranges: &[],
+            })),
+            module: &wavefront_shader,
+            entry_point: Some("trace_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+        let wavefront_convert_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("wavefront-convert"),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("wavefront-convert-layout"),
+                bind_group_layouts: &[&wavefront_convert_bgl],
+                push_constant_ranges: &[],
+            })),
+            module: &wavefront_shader,
+            entry_point: Some("convert_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+
         Self {
             gb_frame_bgl,
             gb_object_bgl,
@@ -762,6 +867,10 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             curve_bgl,
             curve_uniform_buf,
             curve_sets: std::collections::HashMap::new(),
+            wavefront_pipeline,
+            wavefront_bgl,
+            wavefront_convert_pipeline,
+            wavefront_convert_bgl,
         }
     }
 }

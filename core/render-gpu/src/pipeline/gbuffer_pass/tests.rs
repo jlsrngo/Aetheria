@@ -854,6 +854,89 @@
     }
 
     #[test]
+    fn kmot_ren2_wavefront_shadow_and_emissive_pixels() {
+        use crate::pipeline::wavefront::{WavefrontRenderParams, WavefrontTriangle};
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 1.2, 3.0),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 45.0,
+            ..Default::default()
+        };
+        // Floor quad with +Y normal (winding chosen accordingly).
+        let floor = WavefrontTriangle::from_positions(
+            &[[-2.0, -0.5, -2.0], [2.0, -0.5, -2.0], [2.0, -0.5, 2.0], [-2.0, -0.5, 2.0]],
+            &[0, 2, 1, 0, 3, 2],
+            [0.7, 0.7, 0.7],
+            0.0,
+        );
+        // Back wall facing camera (+Z normal), emissive red.
+        let wall = WavefrontTriangle::from_positions(
+            &[[-2.0, -0.5, -2.0], [2.0, -0.5, -2.0], [2.0, 2.0, -2.0], [-2.0, 2.0, -2.0]],
+            &[0, 1, 2, 0, 2, 3],
+            [1.0, 0.15, 0.1],
+            3.0,
+        );
+        // Horizontal occluder card above the left floor.
+        let card = WavefrontTriangle::from_positions(
+            &[[-1.3, 1.1, -0.8], [-0.1, 1.1, -0.8], [-0.1, 1.1, 0.8], [-1.3, 1.1, 0.8]],
+            &[0, 2, 1, 0, 3, 2],
+            [0.4, 0.4, 0.4],
+            0.0,
+        );
+        let mut tris = floor;
+        tris.extend(wall);
+        tris.extend(card);
+        let params = WavefrontRenderParams {
+            sun_dir: [0.35, 0.85, 0.3],
+            sun_color: [1.2, 1.15, 1.05],
+            sky_color: [0.10, 0.12, 0.18],
+            max_bounces: 3,
+        };
+        let rgba = renderer
+            .render_wavefront_rgba(&tris, &cam, 128, 128, 16, 42, &params)
+            .expect("wavefront render");
+        assert_eq!(rgba.len(), 128 * 128 * 4);
+        let px = |x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 128 + x) * 4;
+            rgba[i..i + 4].try_into().unwrap()
+        };
+        // Emissive wall: top-centre pixels are red-dominant and bright.
+        let wall_px = px(64, 18);
+        assert!(
+            wall_px[0] > wall_px[2] + 30 && wall_px[0] > 80,
+            "emissive wall pixel must be bright red: {wall_px:?}"
+        );
+        // Floor right (lit) brighter than floor left under the occluder card.
+        let mean_luma = |x0: usize, x1: usize, y0: usize, y1: usize| -> f64 {
+            let mut sum = 0.0f64;
+            let mut cnt = 0u64;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let p = px(x, y);
+                    sum += p[0] as f64 + p[1] as f64 + p[2] as f64;
+                    cnt += 1;
+                }
+            }
+            sum / cnt as f64
+        };
+        // Mid-floor rows: the card's sun shadow lands centre-left here
+        // (sun slant shifts it right/down from the card footprint).
+        let lit = mean_luma(88, 112, 72, 92);
+        let shadowed = mean_luma(24, 44, 72, 92);
+        assert!(
+            lit > shadowed + 8.0,
+            "sun shadow from occluder card must darken left floor (lit={lit:.1} shadowed={shadowed:.1})"
+        );
+        // Determinism: same seed -> identical frame.
+        let again = renderer
+            .render_wavefront_rgba(&tris, &cam, 128, 128, 16, 42, &params)
+            .expect("wavefront rerender");
+        assert_eq!(again, rgba, "wavefront must be seed-deterministic");
+    }
+
+    #[test]
     fn kmot_ren16_sss_softens_terminator_dark_side() {
         use crate::schema::NprV3Settings;
         let mut renderer = RigRenderer::new().expect("wgpu renderer");
