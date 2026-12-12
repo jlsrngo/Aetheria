@@ -1150,6 +1150,13 @@ pub enum GeoNodeKind {
         #[serde(default)]
         delimiter: String,
     },
+    /// Joins a list of strings (or a scalar string) with `delimiter`
+    /// (Blender `StringJoin`; inverse of `StringSplit`).
+    StringJoin {
+        input: String,
+        #[serde(default)]
+        delimiter: String,
+    },
     StringToValue {
         input: String,
     },
@@ -2105,6 +2112,7 @@ impl GeometryNodeGraph {
             | GeoNodeKind::StringSetCase { .. }
             | GeoNodeKind::StringSlice { .. }
             | GeoNodeKind::StringSplit { .. }
+            | GeoNodeKind::StringJoin { .. }
             | GeoNodeKind::StringToValue { .. }
             | GeoNodeKind::ValueToString { .. }
             | GeoNodeKind::SpecialCharacters { .. }

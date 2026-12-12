@@ -188,6 +188,8 @@ fn kmot_sim19_string_list_bundle_nodes() {
             ("lower", GeoNodeKind::StringSetCase { input: "s".into(), mode: "lower".into() }),
             ("slice", GeoNodeKind::StringSlice { input: "s".into(), start: 0, end: 5 }),
             ("split", GeoNodeKind::StringSplit { input: "s".into(), delimiter: ", ".into() }),
+            ("joined", GeoNodeKind::StringJoin { input: "split".into(), delimiter: "-".into() }),
+            ("joined_scalar", GeoNodeKind::StringJoin { input: "s".into(), delimiter: "-".into() }),
             ("match", GeoNodeKind::StringMatch { input: "s".into(), pattern: "Hello*".into() }),
             ("repl", GeoNodeKind::StringReplace { input: "s".into(), from: "World".into(), to: "GeoNodes".into() }),
             ("fmt", GeoNodeKind::StringFormat { template: "len={}".into(), value_input: "len".into() }),
@@ -216,6 +218,9 @@ fn kmot_sim19_string_list_bundle_nodes() {
         }
         other => panic!("expected List {:?}", std::mem::discriminant(&other)),
     }
+    // StringJoin: inverse of StringSplit over the list; scalar passes through.
+    assert_eq!(str_of(eval(&g, "joined")), "Hello-World");
+    assert_eq!(str_of(eval(&g, "joined_scalar")), "Hello, World");
     match eval(&g, "curves") {
         GeoValue::Curve(p) => {
             assert_eq!(p.len(), 5);

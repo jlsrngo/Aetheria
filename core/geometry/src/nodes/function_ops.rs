@@ -350,6 +350,14 @@ pub(super) fn eval_function_op(
                 s.split(delim).map(|p| GeoValue::Str(p.to_string())).collect(),
             ))
         }
+        GeoNodeKind::StringJoin { input, delimiter } => {
+            let v = ev(input, visiting, cache)?;
+            let parts: Vec<String> = match &v {
+                GeoValue::List(items) => items.iter().map(stringify).collect(),
+                other => vec![stringify(other)],
+            };
+            Ok(GeoValue::Str(parts.join(delimiter.as_str())))
+        }
         GeoNodeKind::StringToValue { input } => {
             let s = as_string(&ev(input, visiting, cache)?, node_id, "StringToValue")?;
             Ok(GeoValue::Float(s.trim().parse::<f64>().unwrap_or(0.0)))

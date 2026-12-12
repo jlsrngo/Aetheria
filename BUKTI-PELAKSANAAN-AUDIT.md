@@ -580,3 +580,21 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   termasuk tes baru `spz_sh_dequantized_matches_niantic_unquantize`
   (degree 1: nilai tepian −1.0/0.0/0.9921875, tengah −0.5/0.5, presisi
   <1e-9; degree 0: section kosong) dan tes paritas B1/B2 lama tetap hijau.
+
+---
+
+## Fase 3 (parsial) — GeoNode `StringJoin`
+
+- **Temuan audit (§3.2):** `StringJoin` termasuk nama node sampel yang
+  grep = 0 di `core/geometry/src/nodes/` pada baseline audit.
+- **Perubahan:** varian `GeoNodeKind::StringJoin { input, delimiter }`
+  (`graph.rs`, dispatch ke `function_ops`), evaluasi di
+  `function_ops.rs`: list input digabung dengan delimiter (invers
+  `StringSplit` yang sudah ada), skalar diteruskan apa adanya.
+  Di arsitektur kita operasi string bekerja pada nilai utuh, jadi join
+  dilakukan atas `GeoValue::List` — padanan terdekat dari join atas
+  string-field per elemen di Blender.
+- **Verifikasi:** `cargo test -p geometry --lib -- kmot_sim19`
+  → **3 passed**, termasuk asersi baru pada tes string/list yang sama
+  (`split` → join dengan "-" menghasilkan "Hello-World"; skalar lolos
+  utuh).
