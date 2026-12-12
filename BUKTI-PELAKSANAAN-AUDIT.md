@@ -761,6 +761,101 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
 
 ---
 
+## Fase 2 lanjutan — harden prism/vertex-only, loop-slide, bevel weights
+
+- **Harden di jalur prism & vertex-only** (`a9155e1d`): jalur rim
+  men-tag face `bevel` sebagai `flat_shaded` sesudah intersect;
+  jalur prism vertikal (rebuild total) menandai face fillet secara
+  geometris (normal tidak cocok dengan normal face asli mana pun);
+  `bevel_vertices_with_warning` mendapat flag `harden_normals` yang
+  men-tag patch `bevel_vertex`. Wire Pipe `harden_normals=` di kedua
+  cabang bevel.
+- **Loop slide** (`8b3636e3`): opsi `loop_slide` + kwarg Pipe; pada
+  sektor kop-lanar dengan tepat satu spoke tengah, meeting point
+  diletakkan PADA spoke itu (rata-rata jarak offset-meet
+  `width/sin` per sub-sudut, ala `offset_on_edge_between` Blender;
+  uji refleks memakai konsistensi tanda belokan karena traversal fan
+  kernel bisa CW). Temuan sampingan tercatat: bevel multi-segmen
+  dengan endpoint terisolasi pada fan kop-lanar tertentu tidak
+  konsisten winding (keterbatasan lama, bukan regresi loop-slide).
+- **Per-edge bevel weights** (`980a94a3`): API baru
+  `bevel_edges_weighted(mesh, sel, opts, &[(a,b,w)])` — validasi
+  finite/non-degenerate, negatif di-clamp 0. Sektor kop-lanar
+  menyelesaikan titik temu offset-line eksak (dengan uji
+  keanggotaan wedge untuk sektor refleks memakai fallback), sektor
+  non-kop-lanar diskalakan rata-rata bobot edge pembatas, endpoint
+  terisolasi diskalakan bobot edge-nya; jalur prism mengabaikan
+  dengan warning. Verifikasi: `-- bevel` → **23 passed** termasuk
+  uniform-half == half-width dan meet koplanar analitik.
+
+---
+
+## Fase 2/3 — GeoNode DeformCurvesOnSurface + wrap Fase 3A + atribut spline
+
+- **DeformCurvesOnSurface** (`66dca7a1`): proyeksi closest-point per
+  titik/handle ke mesh surface (padanan terdokumentasi dari
+  transfer UV-attachment Blender; model nilai graph tidak membawa
+  attachment).
+- **Fase 3A wraps** (`ab114602`): kernel baru `dual_mesh` di
+  `core/model/ops/dual_mesh.rs` (closed-manifold saja, error
+  eksplisit selain itu) + GeoNode `MeshBevel`, `EdgeSplit` (via
+  ModifierStack), `DualMesh`, `SeparateComponents` (loose-parts
+  flood-fill menjadi instances), `UvUnwrap` (LSCM), `UvPackIslands`
+  (lightmap unwrap+pack sebagai padanan terdokumentasi).
+- **Atribut spline kurva** (`07a94917`): `SetNurbsOrder`,
+  `SetNurbsWeight`, `SetSplineCyclic`, `SetSplineResolution`,
+  `SetPointRadius` (alias eval Set Curve Radius), field
+  `NurbsOrder`/`NurbsWeight` (konteks diisi dari atribut tersimpan
+  oleh node Set*), dan node `InputSceneTime` (scope scene-time
+  graph). Penyimpanan di atribut kurva; konsumsi oleh evaluasi
+  kurva penuh belum (dicatat per node).
+- **Field topologi mesh** (`372008c0`): `FaceNeighborCount`,
+  `EdgeNeighborFaceCount`, `EdgeVertexIndex1/2` (field skalar) dan
+  `EdgeVertexPosition1/2` (field vektor) — padanan field dari node
+  Blender Input Mesh Face/Edge Neighbors + Edge Vertices
+  (endpoint terurut = indeks lebih kecil dulu di kernel ini).
+- **FaceGroupId + EdgePathsToCurves** (`2449af87`): field union-find
+  pemisah grup face di boundary edges (default semua-boundary), dan
+  node penelusur path point-domain mengikuti next-pointer Blender
+  (multi-path sebagai `List` of `Curve`, path tunggal tetap `Curve`).
+- **Braid:** diverifikasi ulang — tidak ada node braid di pin
+  Blender `065ab41f` (API contents kosong untuk braid/twist);
+  kemampuan braid sudah ada sebagai `HairModifierOp::Braid` teruji
+  di kernel hair pasca-audit. Item Fase 2 braid dengan demikian
+  selesai di level kernel; wrapper GeoNode generik adalah pekerjaan
+  katalog Fase 3.
+- **Verifikasi:** `cargo test -p geometry --lib -- kmot_sim18` →
+  **9 passed** (termasuk tes baru deform/wraps/spline/topologi/
+  face-groups+paths).
+
+---
+
+## Fase 4 (parsial) — harness diferensial vs binary Blender
+
+- **Perubahan:** binary Blender 5.1.0 (build 2026-03-17, terdekat
+  dengan pin yang tersedia sebagai release) diunduh ke temp mesin
+  sesi ini; skrip python headless menghasilkan golden JSON
+  (bevel semua-edge, bevel vertikal, solidify) dan tes integrasi
+  ignored `core/geometry/tests/blender_golden.rs` membandingkannya
+  (env `AETHERIA_BLENDER_GOLDEN_JSON`, pola sama dengan fixture
+  OpenVDB).
+- **Hasil diferensial jujur:** solidify cocok EKSAK (posisi vertex
+  <1e-6, count identik); bevel jalur-general cocok count (24) +
+  watertight tetapi posisi vertex berbeda (deviasi maks 1.9) — gap
+  penempatan sektor-miter kernel vs titik slide edge bmesh Blender
+  yang kini terukur, bukan lagi inspeksi source; bevel vertikal
+  cocok bbox eksak, volume beda 0.48% (7.96 kernel prism penuh vs
+  7.9987 potongan lokal-sudut bmesh — diverifikasi langsung via
+  `bmesh.calc_volume()`). Representasi face (ngon merge Blender vs
+  quad/tri eksplisit kernel) dilaporkan, tidak disamakan.
+- **Verifikasi:** `cargo test -p geometry --test blender_golden
+  -- --ignored` (dengan golden) → **3 passed**.
+- **Batas jujur:** versi binary adalah rilis 5.1.0, bukan build
+  commit `065ab41f` persis; cakupan golden baru 2 kernel (bevel,
+  solidify) — ekspansi per kernel adalah antrean Fase 4 berikutnya.
+
+---
+
 ## Status kejujuran roadmap (update lanjutan sesi audit)
 
 - **Kesimpulan:** tiga dokumen audit (`BUKTI-PELAKSANAAN-AUDIT.md`,
@@ -780,7 +875,12 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   6513463, faad1d5, 8291b2e, 81d175f), `b61b0112` (Boundary
   sub-modes), `d61a317f` (Kelvinlet variants), `a48e022a` (ClothFold
   XPBD), `230b1350` (solidify non-manifold subset), `dbc08fab`
-  (bevel CurveProfile), `653e13ff` (bevel harden_normals).
+  (bevel CurveProfile), `653e13ff` (bevel harden_normals), `a9155e1d` (harden
+  prism/vertex), `8b3636e3` (loop-slide), `66dca7a1`
+  (DeformCurvesOnSurface), `ab114602` (Fase 3A wraps + dual_mesh),
+  `07a94917` (spline attrs + scene time), `372008c0` (topology
+  fields), `2449af87` (FaceGroupId + EdgePaths), `980a94a3` (bevel
+  weights), `80d6aea6` (Fase 4 golden harness).
 - **Verified:**
   - `cargo test -p geometry --lib -- smooth_laplacian` → **5 passed**
     (K8, cap 1500 dihapus, PCG sparse + jalur dense ≤1500 identik)
@@ -806,26 +906,43 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     `-- bevel` → **17 passed**
   - `cargo check -p scene-core` → Finished (wiring lookdev sesi ini
     terverifikasi compile; hanya warning lama)
+  - `cargo test -p geometry --lib` penuh (lanjutan sesi ini) →
+    **369 passed, 0 failed, 1 ignored**
+  - `cargo test -p geometry --lib -- bevel` → **23 passed**
+    (loop-slide + weights + harden prism/vertex)
+  - `cargo test -p geometry --lib -- kmot_sim18` → **9 passed**
+    (deform curves, wraps 3A, spline attrs, topology fields,
+    face groups + edge paths)
+  - `cargo test -p geometry --test blender_golden -- --ignored`
+    (dengan `AETHERIA_BLENDER_GOLDEN_JSON` dari Blender 5.1.0
+    headless) → **3 passed**
 - **E2E:** not applicable per batch (binary Blender headless belum
   terpasang; skenario golden fixtures Fase 4 menunggu Blender).
 - **Not verified:** `npm run test:fast` pada tree beku (sesi paralel
-  aktif saat sesi ini); differential oracle vs binary Blender (binary
-  belum terpasang); file `.spz` v4 asli Blender (belum ada fixture).
+  aktif); file `.spz` v4 asli Blender (belum ada fixture — golden
+  Fase 4 dari binary rilis 5.1.0, bukan commit `065ab41f` persis).
 - **Out-of-scope findings:** `cargo check -p scene-core --tests`
   gagal di target integrasi lama `tests/geometry_parity_e2e.rs`
   (field `rest` hilang di `motion::HairStrand` — pre-existing, batch
   tidak menyentuh file tes).
 - **Antrean berikutnya per fase:**
-  - Fase 2: SEBAGIAN selesai sesi ini — Boundary sub-modes,
-    Kelvinlet Bi/TriScale+Scale/Twist, ClothFold XPBD lokal,
-    solidify non-manifold (subset T-junction), bevel CurveProfile +
-    harden_normals (general path) sudah ter-commit+push. Sisa
-    Fase 2: boolean IMesh (arrangement penuh), bevel loop-slide/
-    weights/vmesh cubic sejati + harden di jalur prism/vertex-only,
-    braid & deform-curves-on-surface.
+  - Fase 2: SEBAGIAN selesai — Boundary sub-modes, Kelvinlet
+    varian lengkap, ClothFold XPBD lokal, solidify non-manifold
+    (subset T-junction), bevel CurveProfile + harden (semua jalur) +
+    loop-slide + weights, deform-curves-on-surface, braid (kernel
+    hair, terverifikasi tidak ada node-nya di pin). Sisa Fase 2:
+    boolean IMesh arrangement penuh (port multi-ribu baris di atas
+    predikat eksak yang sudah ada — belum dikerjakan, bukan diklaim),
+    bevel vmesh cubic sejati (fan kernel vs `cubic_subdiv` Blender).
+  - Fase 3 sisa: ImageInfo (butuh substrat nilai Image di graph —
+    belum ada), sisa katalog GeoNodes di luar batch sesi ini (perlu
+    sensus ulang dari baseline audit; katalog compositor DAG sudah
+    maju besar oleh sesi paralel K-CMP1/K-CMP2, di luar batch ini).
   - Fase 3: sisa GeoNodes (DualMesh, DeformCurvesOnSurface, dll.), katalog
     compositor (6 dari ±87 node).
-  - Fase 4: pasang binary Blender headless → golden fixtures
-    differential per kernel (ini yang mengubah skor audit dari
-    inspeksi source menjadi eksekusi).
+  - Fase 4: harness diferensial sudah hidup (binary Blender 5.1.0
+    headless + tes `blender_golden`, 2 kernel ter-cover: solidify
+    eksak, bevel dengan gap terukur). Sisa: perluas golden per
+    kernel (K1–K18, brush, node) dan idealnya build Blender pada
+    commit `065ab41f` persis (saat ini rilis 5.1.0 terdekat).
 
