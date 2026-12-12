@@ -208,6 +208,13 @@ pub struct PolyMesh {
     pub pivot: Option<Pivot>,
     #[serde(default)]
     pub surfaces: Vec<AnalyticSurface>,
+    /// K-MAT4 named multi-UV layers: layer name -> per-face per-corner UVs.
+    /// `Face::uvs` remains the active-layer alias for backward compatibility.
+    #[serde(default)]
+    pub uv_layers: std::collections::BTreeMap<String, Vec<Vec<[f32; 2]>>>,
+    /// K-MAT4 active UV layer name (`None` = legacy unnamed active `Face::uvs`).
+    #[serde(default)]
+    pub active_uv_layer: Option<String>,
     next_lineage: LineageId,
 }
 
@@ -231,6 +238,8 @@ impl PolyMesh {
             weighted_normals: true,
             pivot: None,
             surfaces: Vec::new(),
+            uv_layers: std::collections::BTreeMap::new(),
+            active_uv_layer: None,
             next_lineage: 1,
         }
     }

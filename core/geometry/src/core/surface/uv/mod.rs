@@ -6,6 +6,7 @@
 mod api;
 mod charts;
 mod cuts;
+pub mod layers;
 mod lscm;
 mod minimize;
 mod pack;
@@ -21,4 +22,5 @@ pub use projections::{
     cube_project, cylinder_project, follow_active_quads, lightmap_pack, project_from_view,
     reset_uvs, smart_uv_project, sphere_project, FollowMode, ViewBasis,
 };
+pub use layers::{udim_tile_of_uv, udim_tile_origin};
 pub use types::{UnwrapOptions, UvStats};
