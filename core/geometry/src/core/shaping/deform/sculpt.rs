@@ -855,10 +855,10 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Pose => {
-            // Multi-segment geodesic pose chain (up to 3 IK/FK segments along
-            // surface topology): find nearest root vertex to `center`, compute
-            // BFS geodesic distance inside the brush region, and apply progressive
-            // cumulative rotations around `bend_axis` across geodesic tiers.
+            // Dynamic geodesic pose chain (audit K11-Pose): BFS geodesic
+            // distance from the root, segment count follows the region's
+            // geodesic extent (Blender grows IKChain segments by flood
+            // fill), cumulative FK rotations about `bend_axis` per segment.
             let mut sum_n = Vec3::ZERO;
             let mut root_vi: Option<(usize, f64)> = None;
             for (i, v) in out.verts.iter().enumerate() {
@@ -911,37 +911,45 @@ fn deform_sculpt_inner(
                     }
                 }
             }
-            let seg_bounds = [radius * 0.33, radius * 0.66];
-            let mut pivots = [center; 3];
-            let mut counts = [0usize; 3];
-            let mut sums = [Vec3::ZERO; 3];
-            for (i, v) in out.verts.iter().enumerate() {
-                if !in_affected[i] || (*v - center).len() >= radius {
-                    continue;
-                }
-                let limb_proj = (out.verts[i] - center).dot(limb);
-                let g = if limb_proj <= radius * 0.05 {
+            // Dynamic IKChain-style segments (audit K11-Pose): segment count
+            // follows the geodesic extent of the brush region (Blender grows
+            // its chain by flood fill), instead of a fixed 3 tiers. Each
+            // segment rotates by an equal share (1/nseg) of the total angle —
+            // the FK analogue of Blender's per-segment rotation distribution
+            // (its IK solve is target-driven; this dab API carries an angle,
+            // so the chain is posed forward from the root).
+            let seg_len = radius * 0.33;
+            let g_of = |i: usize, p: Vec3| -> f64 {
+                let limb_proj = (p - center).dot(limb);
+                if limb_proj <= radius * 0.05 {
                     0.0
                 } else if geo_dist[i].is_finite() {
                     geo_dist[i].min(limb_proj.max(0.0))
                 } else {
-                    (*v - center).len()
-                };
-                let tier = if g < seg_bounds[0] {
-                    0
-                } else if g < seg_bounds[1] {
-                    1
-                } else {
-                    2
-                };
+                    (p - center).len()
+                }
+            };
+            let max_g = (0..nv)
+                .filter(|&i| in_affected[i])
+                .map(|i| g_of(i, out.verts[i]))
+                .fold(0.0f64, f64::max);
+            let nseg = ((max_g / seg_len).floor() as usize + 1).clamp(1, 16);
+            let mut pivots = vec![center; nseg];
+            let mut counts = vec![0usize; nseg];
+            let mut sums = vec![Vec3::ZERO; nseg];
+            for (i, v) in out.verts.iter().enumerate() {
+                if !in_affected[i] || (*v - center).len() >= radius {
+                    continue;
+                }
+                let tier = ((g_of(i, *v) / seg_len) as usize).min(nseg - 1);
                 sums[tier] = sums[tier] + *v;
                 counts[tier] += 1;
             }
-            for k in 0..3 {
+            for k in 0..nseg {
                 if counts[k] > 0 {
                     pivots[k] = sums[k] * (1.0 / counts[k] as f64);
                 } else if k > 0 {
-                    pivots[k] = pivots[k - 1] + limb * (radius * 0.33);
+                    pivots[k] = pivots[k - 1] + limb * seg_len;
                 }
             }
             pivots[0] = center;
@@ -950,6 +958,7 @@ fn deform_sculpt_inner(
                 let (s, c) = ang.sin_cos();
                 piv + rel * c + ax.cross(rel) * s + ax * (rel.dot(ax) * (1.0 - c))
             };
+            let seg_share = 1.0 / nseg as f64;
             for (i, v) in out.verts.iter_mut().enumerate() {
                 if !in_affected[i] {
                     continue;
@@ -958,20 +967,11 @@ fn deform_sculpt_inner(
                 if d < radius {
                     let w = falloff.evaluate(d, radius);
                     let ang = max_angle * w;
-                    let limb_proj = (*v - center).dot(limb);
-                    let g = if limb_proj <= radius * 0.05 {
-                        0.0
-                    } else if geo_dist[i].is_finite() {
-                        geo_dist[i].min(limb_proj.max(0.0))
-                    } else {
-                        d
-                    };
-                    let mut pos = rotate_about(*v, pivots[0], axis, ang * 0.5);
-                    if g >= seg_bounds[0] {
-                        pos = rotate_about(pos, pivots[1], axis, ang * 0.3);
-                    }
-                    if g >= seg_bounds[1] {
-                        pos = rotate_about(pos, pivots[2], axis, ang * 0.2);
+                    let g = g_of(i, *v);
+                    let tier = ((g / seg_len) as usize).min(nseg - 1);
+                    let mut pos = *v;
+                    for k in 0..=tier {
+                        pos = rotate_about(pos, pivots[k], axis, ang * seg_share);
                     }
                     *v = pos;
                 }

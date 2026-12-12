@@ -592,11 +592,69 @@ fn pose_bends_around_limb_perpendicular_axis() {
         1,
     )
     .unwrap();
-    // Limb along +X bends upward (+Z) at the tip (old axis was the normal,
-    // which would twist in-plane instead); the joint column stays flat.
-    assert!(out.verts[2].z > 0.05, "tip z={}", out.verts[2].z);
-    assert!(out.verts[5].z > 0.05, "tip z={}", out.verts[5].z);
+    // Limb along +X bends around axis limb x normal = -Y (old axis was the
+    // normal, which would twist in-plane instead); the joint column stays
+    // flat. Analytic oracle (audit K11-Pose, dynamic segments): the three
+    // geodesic tiers are the strip columns, pivots at the column centroids
+    // (0,0.5)/(1,0.5)/(2,0.5), and the tip vertex accumulates an equal
+    // 1/3 share of its falloff angle about each pivot, in order.
+    let rot = |p: Vec3, piv: Vec3, ang: f64| -> Vec3 {
+        let rel = p - piv;
+        let ax = Vec3::new(0.0, -1.0, 0.0);
+        piv + rel * ang.cos() + ax.cross(rel) * ang.sin() + ax * (rel.dot(ax) * (1.0 - ang.cos()))
+    };
+    let w_tip =
+        SculptFalloff::WendlandC2.evaluate((Vec3::new(2.0, 0.0, 0.0) - Vec3::new(0.0, 0.5, 0.0)).len(), 3.0);
+    let ang = 1.2 * w_tip;
+    let mut tip = Vec3::new(2.0, 0.0, 0.0);
+    for piv in [Vec3::new(0.0, 0.5, 0.0), Vec3::new(1.0, 0.5, 0.0), Vec3::new(2.0, 0.5, 0.0)] {
+        tip = rot(tip, piv, ang / 3.0);
+    }
+    assert!(
+        (out.verts[2] - tip).len() < 1e-9,
+        "tip {:?} != analytic {tip:?}",
+        out.verts[2]
+    );
+    assert!(out.verts[2].z > 0.04, "tip bends upward: z={}", out.verts[2].z);
+    assert!((out.verts[5].z - tip.z).abs() < 1e-9, "tip row1 z={}", out.verts[5].z);
     assert!(out.verts[0].z.abs() < 1e-9 && out.verts[3].z.abs() < 1e-9);
+}
+
+#[test]
+fn pose_single_segment_region_rotates_full_angle_about_center() {
+    // Audit K11-Pose distinguishing case: brush center at the strip end,
+    // limb dir pointing away from the mesh, so every affected vertex has
+    // geodesic coordinate g = 0 and the dynamic chain has ONE segment.
+    // The old fixed-tier code rotated tier-0 verts by only 0.5*ang about
+    // the first pivot; a single-segment chain must apply the full falloff
+    // angle about the center pivot (Blender IKChain with one segment).
+    let base = flat_strip();
+    let center = Vec3::new(2.0, 0.5, 0.0);
+    let out = deform_sculpt(&base, SculptMode::Pose, center, 3.0, 1.2, Vec3::X, 0, 1).unwrap();
+    let w_tip = SculptFalloff::WendlandC2.evaluate((Vec3::new(0.0, 0.0, 0.0) - center).len(), 3.0);
+    let theta = 1.2 * w_tip;
+    // Rodrigues about axis (0,-1,0) at pivot=center for tip vertex (0,0,0):
+    // rel = (-2,-0.5,0), axis.rel = 0.5, axis x rel = (0,0,-2).
+    let rel = Vec3::new(-2.0, -0.5, 0.0);
+    let ax = Vec3::new(0.0, -1.0, 0.0);
+    let expected = center
+        + rel * theta.cos()
+        + ax.cross(rel) * theta.sin()
+        + ax * (rel.dot(ax) * (1.0 - theta.cos()));
+    assert!(
+        (out.verts[0] - expected).len() < 1e-9,
+        "far tip {:?} != analytic {expected:?}",
+        out.verts[0]
+    );
+    // Distinguishes from the fixed-tier model (0.5*theta about center):
+    // the single segment bends strictly further.
+    assert!(
+        out.verts[0].z < -2.0 * (theta / 2.0).sin(),
+        "tip z={} must exceed fixed-tier 0.5-weight prediction",
+        out.verts[0].z
+    );
+    // Root vertex on the pivot axis line through center stays put.
+    assert!(out.verts[2].z.abs() < 1e-9 && out.verts[5].z.abs() < 1e-9);
 }
 
 #[test]

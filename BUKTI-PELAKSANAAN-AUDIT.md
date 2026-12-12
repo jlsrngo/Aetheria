@@ -335,3 +335,44 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   `boundary_brush_bends_interior_around_fixed_ring` (grid terbuka: pivot
   ring tetap, interior center bend keluar bidang) dan tes sphere tertutup
   lama tetap hijau (no boundary → unchanged).
+
+---
+
+## K11-Pose — Pose brush: segmen dinamis geodesik menggantikan tier tetap 0.5/0.3/0.2
+
+- **Temuan audit (§3.1):** `SculptMode::Pose` memakai 3 tier tetap
+  (`seg_bounds = [0.33R, 0.66R]`, bobot rotasi `0.5 / 0.3 / 0.2`) di
+  `sculpt.rs`; Blender `sculpt_pose.cc` menumbuhkan rantai segmen
+  IKChain via flood-fill topologis dan menyelesaikan IK yang digerakkan
+  target.
+- **Perubahan (`core/geometry/src/core/shaping/deform/sculpt.rs`):**
+  jumlah segmen kini dinamis — `nseg` mengikuti ekstensi geodesik region
+  brush (`max_g / (0.33·radius)`, clamp 1–16) — dan rotasi didistribusikan
+  equal-share (`1/nseg` dari total angle per vertex), sehingga kurvatur
+  uniform dan total angle vertex ujung tetap `ang·falloff` seperti skema
+  lama. WIP yang ditemukan di working tree pada sesi ini dilanjutkan,
+  bukan ditulis ulang.
+- **Batas jujur:** ini tetap FK angle-dab (API dab membawa angle, bukan
+  target posisi seperti IKChain Blender); segmen pivot tetap centroid
+  tier geodesik. Solver IK target-driven belum ada — dicatat terbuka.
+- **Catatan tes:** asersi lama `pose_bends_around_limb_perpendicular_axis`
+  memakai ambang ajaib `z > 0.05` yang lolos tipis pada skema lama
+  (tip z ≈ 0.056) dan gagal pada equal-share (tip z = 0.043, diverifikasi
+  gagal sebelum perbaikan tes). Asersi diganti orakel analitik Rodrigues
+  eksplisit per-pivot (pivot = centroid kolom strip, rotasi `ang/3`
+  berurutan) dengan toleransi 1e-9 — bukan sekadar menurunkan ambang.
+- **Verifikasi:** `cargo test -p geometry --lib -- pose_bends pose_single snake_hook_thumb`
+  → **3 passed**, termasuk tes pembeda baru
+  `pose_single_segment_region_rotates_full_angle_about_center`
+  (region satu-segmen: rotasi angle penuh soal center pivot; terhadap
+  model tier-tetap lama (0.5·ang) nilai ini berbeda tegas — z analitik
+  orde −2·sin(ang) vs −2·sin(ang/2)); suite `sculpt` penuh → **13 passed**.
+- **B4 lookdev (scene-core) BELUM terverifikasi — diperbarui:** wiring
+  delta di `lookdev.rs` kini ada di working tree, tetapi
+  `cargo check -p scene-core --tests` terblokir crate `motion` yang
+  sedang dikerjakan sesi paralel (13× E0502 borrow di file baru
+  `core/motion/src/core/sim/fluid_liquid.rs`, sesi K-SIM mereka; HEAD
+  bergerak `4bffcb3 → 9b139a1` selama sesi ini). Perubahan `lookdev.rs`
+  **tidak** ikut ter-commit di batch ini; verifikasi compile scene-core
+  menyusul pada batch berikutnya saat motion kompilasi. `npm run
+  test:fast` juga tidak dijalankan (tree tidak beku karena sesi paralel).
