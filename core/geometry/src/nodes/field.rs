@@ -57,6 +57,11 @@ pub struct FieldContext {
     /// Scene time in seconds for `FieldExpr::SceneTime` (K-SIM15);
     /// 0 falls back to the thread-local scope set by graph evaluation.
     pub scene_time_s: f64,
+    /// NURBS order of the current spline (curve domains; 0 = unset,
+    /// `FieldExpr::NurbsOrder` falls back to the Blender default 4).
+    pub nurbs_order: f64,
+    /// NURBS weight of the current point (curve point domain).
+    pub nurbs_weight: f64,
 }
 
 thread_local! {
@@ -102,6 +107,8 @@ impl Default for FieldContext {
             spline_point_count: 0,
             spline_type_code: 0,
             scene_time_s: 0.0,
+            nurbs_order: 0.0,
+            nurbs_weight: 1.0,
         }
     }
 }
@@ -142,6 +149,10 @@ pub enum FieldExpr {
     DistanceFromOrigin,
     /// Scene time in seconds (Blender Scene Time node, K-SIM15).
     SceneTime,
+    /// NURBS order of the current spline (Blender NURBS Order field).
+    NurbsOrder,
+    /// Weight of the current control point (Blender NURBS Weight field).
+    NurbsWeight,
     HashNoise {
         #[serde(default = "default_one_f64")]
         scale: f64,
@@ -619,6 +630,14 @@ impl FieldExpr {
                     scene_time_scope()
                 }
             }
+            Self::NurbsOrder => {
+                if ctx.spline_type_code == 2 {
+                    if ctx.nurbs_order > 0.0 { ctx.nurbs_order } else { 4.0 }
+                } else {
+                    0.0
+                }
+            }
+            Self::NurbsWeight => ctx.nurbs_weight,
             Self::BooleanMath { a, b, operation } => {
                 let av = a.eval(ctx) > 0.5;
                 let bv = b.as_ref().map(|x| x.eval(ctx) > 0.5).unwrap_or(false);

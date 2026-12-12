@@ -1133,6 +1133,62 @@ pub(super) fn eval_curve_length(
     Ok(GeoValue::Float(pts.windows(2).map(|w| (w[1] - w[0]).len()).sum()))
 }
 
+/// Reads a numeric curve attribute at index `i` (Single/first broadcast),
+/// for populating NURBS field contexts from stored attributes.
+fn curve_attr_f64(attrs: &GeometryAttributes, name: &str, i: usize) -> Option<f64> {
+    let a = attrs.get(name)?;
+    let pick = |v: &[f64]| v.get(i).copied().or_else(|| v.first().copied());
+    let pick_i = |v: &[i64]| {
+        v.get(i)
+            .copied()
+            .or_else(|| v.first().copied())
+            .map(|x| x as f64)
+    };
+    match &a.storage {
+        AttributeStorage::Float(v) => pick(v),
+        AttributeStorage::Int(v) => pick_i(v),
+        AttributeStorage::Single(inner) => match &**inner {
+            AttributeStorage::Float(v) => v.first().copied(),
+            AttributeStorage::Int(v) => v.first().map(|&x| x as f64),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Shared curve-input extraction for the Set* curve attribute nodes.
+fn curve_parts(
+    graph: &GeometryNodeGraph,
+    curve_id: &str,
+    node_id: &str,
+    name: &str,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<(Vec<Vec3>, Vec<Vec3>, Vec<Vec3>, CurveSplineType, GeometryAttributes), String> {
+    match graph.eval_node(curve_id, external, visiting, cache)? {
+        GeoValue::Curve(pts) => {
+            let h = pts.clone();
+            Ok((pts, h.clone(), h, CurveSplineType::default(), GeometryAttributes::new()))
+        }
+        GeoValue::AttributedCurve { points, handles_left, handles_right, spline_type, attributes } => {
+            Ok((points, handles_left, handles_right, spline_type, attributes))
+        }
+        _ => Err(format!("[CHECK] {name} '{node_id}' expected Curve input")),
+    }
+}
+
+/// Populates the NURBS context fields from stored curve attributes.
+fn nurbs_ctx(ctx: &mut FieldContext, attributes: &GeometryAttributes, i: usize, spline_type: CurveSplineType) {
+    ctx.spline_type_code = spline_type.code() as i64;
+    if let Some(w) = curve_attr_f64(attributes, "nurbs_weight", i) {
+        ctx.nurbs_weight = w;
+    }
+    if let Some(o) = curve_attr_f64(attributes, "nurbs_order", 0) {
+        ctx.nurbs_order = o;
+    }
+}
+
 pub(super) fn eval_set_curve_radius(
     graph: &GeometryNodeGraph,
     node_id: &str,
@@ -1141,7 +1197,11 @@ pub(super) fn eval_set_curve_radius(
     visiting: &mut BTreeSet<String>,
     cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
-    let GeoNodeKind::SetCurveRadius { curve, field } = kind else { unreachable!() };
+    let (curve, field): (&String, &FieldExpr) = match kind {
+        GeoNodeKind::SetCurveRadius { curve, field } => (curve, field),
+        GeoNodeKind::SetPointRadius { curve, radius_field } => (curve, radius_field),
+        _ => unreachable!(),
+    };
     let (points, handles_left, handles_right, spline_type, mut attributes) =
         match graph.eval_node(curve, external, visiting, cache)? {
             GeoValue::Curve(pts) => {
@@ -1156,13 +1216,122 @@ pub(super) fn eval_set_curve_radius(
     let radii: Vec<f64> = points
         .iter()
         .enumerate()
-        .map(|(i, p)| field.eval(&field_ctx(i, points.len(), *p, Vec3::Z)))
+        .map(|(i, p)| {
+            let mut ctx = field_ctx(i, points.len(), *p, Vec3::Z);
+            nurbs_ctx(&mut ctx, &attributes, i, spline_type);
+            field.eval(&ctx)
+        })
         .collect();
     attributes.attributes.insert(
         "radius".into(),
         NamedAttribute::new("radius", AttributeDomain::Point, AttributeStorage::Float(radii)),
     );
     Ok(GeoValue::AttributedCurve { points, handles_left, handles_right, spline_type, attributes })
+}
+
+pub(super) fn eval_set_nurbs_order(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SetNurbsOrder { curve, order_field } = kind else { unreachable!() };
+    let (points, handles_left, handles_right, spline_type, mut attributes) =
+        curve_parts(graph, curve, node_id, "SetNurbsOrder", external, visiting, cache)?;
+    if points.is_empty() {
+        return Err(format!("[CHECK] SetNurbsOrder '{node_id}': curve has no points"));
+    }
+    let mut ctx = field_ctx(0, points.len(), points[0], Vec3::Z);
+    nurbs_ctx(&mut ctx, &attributes, 0, spline_type);
+    let v = order_field.eval(&ctx);
+    if !v.is_finite() {
+        return Err(format!("[CHECK] SetNurbsOrder '{node_id}': order must be finite (got {v})"));
+    }
+    let order = (v.round() as i64).clamp(1, points.len().max(1) as i64);
+    attributes.attributes.insert(
+        "nurbs_order".into(),
+        NamedAttribute::new("nurbs_order", AttributeDomain::Curve, AttributeStorage::Int(vec![order])),
+    );
+    Ok(GeoValue::AttributedCurve { points, handles_left, handles_right, spline_type, attributes })
+}
+
+pub(super) fn eval_set_nurbs_weight(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SetNurbsWeight { curve, weight_field } = kind else { unreachable!() };
+    let (points, handles_left, handles_right, spline_type, mut attributes) =
+        curve_parts(graph, curve, node_id, "SetNurbsWeight", external, visiting, cache)?;
+    let mut weights: Vec<f64> = Vec::with_capacity(points.len());
+    for (i, p) in points.iter().enumerate() {
+        let mut ctx = field_ctx(i, points.len(), *p, Vec3::Z);
+        nurbs_ctx(&mut ctx, &attributes, i, spline_type);
+        let v = weight_field.eval(&ctx);
+        if !v.is_finite() {
+            return Err(format!("[CHECK] SetNurbsWeight '{node_id}': weight at point {i} must be finite (got {v})"));
+        }
+        weights.push(v.max(0.0));
+    }
+    attributes.attributes.insert(
+        "nurbs_weight".into(),
+        NamedAttribute::new("nurbs_weight", AttributeDomain::Point, AttributeStorage::Float(weights)),
+    );
+    Ok(GeoValue::AttributedCurve { points, handles_left, handles_right, spline_type, attributes })
+}
+
+pub(super) fn eval_set_spline_cyclic(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SetSplineCyclic { curve, cyclic } = kind else { unreachable!() };
+    let (points, handles_left, handles_right, spline_type, mut attributes) =
+        curve_parts(graph, curve, node_id, "SetSplineCyclic", external, visiting, cache)?;
+    attributes.attributes.insert(
+        "cyclic".into(),
+        NamedAttribute::new("cyclic", AttributeDomain::Curve, AttributeStorage::Bool(vec![*cyclic])),
+    );
+    Ok(GeoValue::AttributedCurve { points, handles_left, handles_right, spline_type, attributes })
+}
+
+pub(super) fn eval_set_spline_resolution(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SetSplineResolution { curve, resolution } = kind else { unreachable!() };
+    let (points, handles_left, handles_right, spline_type, mut attributes) =
+        curve_parts(graph, curve, node_id, "SetSplineResolution", external, visiting, cache)?;
+    let res = (*resolution).clamp(0, 1_000_000);
+    attributes.attributes.insert(
+        "resolution".into(),
+        NamedAttribute::new("resolution", AttributeDomain::Curve, AttributeStorage::Int(vec![res])),
+    );
+    Ok(GeoValue::AttributedCurve { points, handles_left, handles_right, spline_type, attributes })
+}
+
+pub(super) fn eval_input_scene_time(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let _ = (graph, node_id, kind, external, visiting, cache);
+    Ok(GeoValue::Float(super::field::scene_time_scope()))
 }
 
 pub(super) fn eval_offset_point_in_curve(

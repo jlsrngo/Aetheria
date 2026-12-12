@@ -1115,6 +1115,41 @@ pub enum GeoNodeKind {
         curve: String,
         field: Box<FieldExpr>,
     },
+    /// Sets the point-domain `radius` attribute (Blender Set Point Radius;
+    /// same storage/eval as Set Curve Radius in this graph model).
+    SetPointRadius {
+        curve: String,
+        radius_field: Box<FieldExpr>,
+    },
+    /// Sets the spline NURBS order attribute `nurbs_order` from a field
+    /// (Blender Set NURBS Order; spline-domain field, evaluated once).
+    SetNurbsOrder {
+        curve: String,
+        order_field: Box<FieldExpr>,
+    },
+    /// Sets per-point NURBS weights attribute `nurbs_weight` from a field
+    /// (Blender Set NURBS Weight).
+    SetNurbsWeight {
+        curve: String,
+        weight_field: Box<FieldExpr>,
+    },
+    /// Sets the spline cyclic flag attribute `cyclic` (Blender Set Spline
+    /// Cyclic; stored, not yet consumed by curve evaluation).
+    SetSplineCyclic {
+        curve: String,
+        #[serde(default)]
+        cyclic: bool,
+    },
+    /// Sets the spline resolution attribute `resolution` (Blender Set
+    /// Spline Resolution; stored, evaluation uses its own resolution).
+    SetSplineResolution {
+        curve: String,
+        #[serde(default = "default_spline_resolution")]
+        resolution: i64,
+    },
+    /// Scene time in seconds (Blender Scene Time node; reads the graph
+    /// evaluation scene-time scope, default 0 outside a timed scope).
+    InputSceneTime {},
     OffsetPointInCurve {
         curve: String,
         #[serde(default)]
@@ -1354,6 +1389,10 @@ fn default_uv_unwrap_angle() -> f64 {
 
 fn default_uv_margin() -> f32 {
     0.001
+}
+
+fn default_spline_resolution() -> i64 {
+    12
 }
 
 fn default_grid_thick() -> f64 {
@@ -2165,6 +2204,12 @@ impl GeometryNodeGraph {
             GeoNodeKind::SampleCurve { .. } => spatial::eval_sample_curve(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::CurveLength { .. } => spatial::eval_curve_length(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SetCurveRadius { .. } => spatial::eval_set_curve_radius(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SetPointRadius { .. } => spatial::eval_set_curve_radius(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SetNurbsOrder { .. } => spatial::eval_set_nurbs_order(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SetNurbsWeight { .. } => spatial::eval_set_nurbs_weight(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SetSplineCyclic { .. } => spatial::eval_set_spline_cyclic(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SetSplineResolution { .. } => spatial::eval_set_spline_resolution(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::InputSceneTime { .. } => spatial::eval_input_scene_time(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::OffsetPointInCurve { .. } => spatial::eval_offset_point_in_curve(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::MaterialReplace { .. } => spatial::eval_material_replace(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::CombineMatrix { .. }

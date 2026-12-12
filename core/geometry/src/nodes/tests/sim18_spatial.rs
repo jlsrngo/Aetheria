@@ -346,6 +346,63 @@ fn kmot_sim18_deform_curves_on_surface_projects_to_cube() {
 }
 
 #[test]
+fn kmot_sim18_curve_spline_attrs_and_scene_time() {
+    // Set NURBS Order/Weight, Set Spline Cyclic/Resolution, Set Point
+    // Radius alias, NURBS field round-trips, Input Scene Time.
+    let g = graph(
+        vec![
+            ("line", GeoNodeKind::LineCurve { points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 1.0, 0.0]] }),
+            ("nurbs", GeoNodeKind::SetCurveSplineType { curve: "line".into(), spline_type: "nurbs".into(), selection_field: None }),
+            ("ord", GeoNodeKind::SetNurbsOrder { curve: "nurbs".into(), order_field: Box::new(FieldExpr::Const { value: 3.0 }) }),
+            ("wgt", GeoNodeKind::SetNurbsWeight { curve: "ord".into(), weight_field: Box::new(FieldExpr::Const { value: 2.5 }) }),
+            ("cyc", GeoNodeKind::SetSplineCyclic { curve: "wgt".into(), cyclic: true }),
+            ("res", GeoNodeKind::SetSplineResolution { curve: "cyc".into(), resolution: 24 }),
+            ("rad", GeoNodeKind::SetCurveRadius { curve: "res".into(), field: Box::new(FieldExpr::NurbsWeight) }),
+            ("ordrad", GeoNodeKind::SetPointRadius { curve: "ord".into(), radius_field: Box::new(FieldExpr::NurbsOrder) }),
+            ("time", GeoNodeKind::InputSceneTime {}),
+        ],
+        "res",
+    );
+    let attrs_of = |id: &str| match eval(&g, id) {
+        GeoValue::AttributedCurve { attributes, .. } => attributes,
+        other => panic!("expected AttributedCurve {other:?}"),
+    };
+    match &attrs_of("wgt").get("nurbs_weight").unwrap().storage {
+        AttributeStorage::Float(v) => assert_eq!(v, &vec![2.5, 2.5, 2.5]),
+        other => panic!("nurbs_weight storage {other:?}"),
+    }
+    match &attrs_of("ord").get("nurbs_order").unwrap().storage {
+        AttributeStorage::Int(v) => assert_eq!(v, &vec![3]),
+        other => panic!("nurbs_order storage {other:?}"),
+    }
+    match &attrs_of("cyc").get("cyclic").unwrap().storage {
+        AttributeStorage::Bool(v) => assert_eq!(v, &vec![true]),
+        other => panic!("cyclic storage {other:?}"),
+    }
+    match &attrs_of("res").get("resolution").unwrap().storage {
+        AttributeStorage::Int(v) => assert_eq!(v, &vec![24]),
+        other => panic!("resolution storage {other:?}"),
+    }
+    // NurbsWeight field reads the stored weights through the radius ctx.
+    match &attrs_of("rad").get("radius").unwrap().storage {
+        AttributeStorage::Float(v) => assert!(v.iter().all(|x| (*x - 2.5).abs() < 1e-12)),
+        other => panic!("radius storage {other:?}"),
+    }
+    // NurbsOrder field (nurbs spline + stored order 3) via the alias node.
+    match &attrs_of("ordrad").get("radius").unwrap().storage {
+        AttributeStorage::Float(v) => assert!(v.iter().all(|x| (*x - 3.0).abs() < 1e-12)),
+        other => panic!("radius storage {other:?}"),
+    }
+    // Scene-time scope feeds InputSceneTime (restored afterwards).
+    let prev = crate::nodes::field::set_scene_time_scope(1.25);
+    match eval(&g, "time") {
+        GeoValue::Float(t) => assert!((t - 1.25).abs() < 1e-12),
+        other => panic!("expected Float {other:?}"),
+    }
+    crate::nodes::field::set_scene_time_scope(prev);
+}
+
+#[test]
 fn kmot_sim18_mesh_wraps_bevel_dual_separate_edgesplit_uv() {
     // Fase 3A wraps: MeshBevel / DualMesh / SeparateComponents /
     // EdgeSplit / UvUnwrap / UvPackIslands over existing core ops.
