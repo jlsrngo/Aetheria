@@ -913,6 +913,13 @@ pub enum NodeOp {
     Wavelength {
         wavelength: NodeInput,
     },
+    /// K-MAT15 Node Group instance: feeds `inputs` into the named group
+    /// definition's interface params; value = group output node.
+    Group {
+        name: String,
+        #[serde(default)]
+        inputs: BTreeMap<String, NodeInput>,
+    },
     /// Blender Mix node in Rotation mode: quaternion slerp of Euler XYZ.
     MixRotation {
         a: NodeInput,
@@ -1217,6 +1224,11 @@ impl NodeOp {
                 out.push(b);
                 out.push(t);
             }
+            NodeOp::Group { inputs, .. } => {
+                for inp in inputs.values() {
+                    out.push(inp);
+                }
+            }
             NodeOp::Fresnel { normal, ior } => {
                 out.push(ior);
                 if let Some(n) = normal {
@@ -1349,10 +1361,356 @@ pub struct MaterialGraph {
     pub toon: Option<ToonOverride>,
     #[serde(default)]
     pub bake_lighting_into_albedo: bool,
+    /// K-MAT15 reusable node-group definitions by name (expanded at compile).
+    #[serde(default)]
+    pub groups: BTreeMap<String, NodeGroupDef>,
+}
+
+/// K-MAT15 reusable node group: a named subgraph with interface inputs
+/// (referenced by `Param` nodes inside) and one designated output node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NodeGroupDef {
+    /// Interface input names (matched by `Param` nodes inside the group).
+    pub inputs: Vec<String>,
+    pub graph: Box<MaterialGraph>,
+    /// Node id inside `graph` whose value is the group output.
+    pub output: String,
 }
 
 fn default_version() -> u32 {
     MATERIAL_IR_VERSION
+}
+
+impl MaterialGraph {
+    /// K-MAT15: expands all `NodeOp::Group` instances into flat nodes
+    /// (subgraph inlining with prefixed ids; interface `Param` nodes are
+    /// substituted by the caller's inputs). Returns a group-free graph.
+    pub fn expand_groups(&self) -> Result<MaterialGraph, String> {
+        let mut registry: BTreeMap<String, NodeGroupDef> = self.groups.clone();
+        self.expand_with_registry(&registry, &mut Vec::new())
+            .map(|(g, _)| g)
+            .map(|mut g| {
+                g.groups.clear();
+                g
+            })
+            .inspect_err(|_| {
+                let _ = &mut registry;
+            })
+    }
+
+    fn expand_with_registry(
+        &self,
+        registry: &BTreeMap<String, NodeGroupDef>,
+        stack: &mut Vec<String>,
+    ) -> Result<(MaterialGraph, BTreeMap<String, NodeInput>), String> {
+        if stack.len() > 16 {
+            return Err("[CHECK] expand_groups: nesting deeper than 16".into());
+        }
+        let mut out = self.clone();
+        out.groups.clear();
+        out.nodes.clear();
+        // alias: node id (in the ORIGINAL outer namespace or prefixed def
+        // namespace) -> replacement input.
+        let mut alias: BTreeMap<String, NodeInput> = BTreeMap::new();
+        for (nid, op) in &self.nodes {
+            match op {
+                NodeOp::Group { name, inputs } => {
+                    if stack.contains(name) {
+                        return Err(format!("[CHECK] expand_groups: cyclic group '{name}'"));
+                    }
+                    let def = registry
+                        .get(name)
+                        .ok_or_else(|| format!("[CHECK] expand_groups: unknown group '{name}'"))?;
+                    for key in inputs.keys() {
+                        if !def.inputs.iter().any(|i| i == key) {
+                            return Err(format!(
+                                "[CHECK] expand_groups: group '{name}' has no input '{key}'"
+                            ));
+                        }
+                    }
+                    if !def.graph.nodes.contains_key(&def.output) {
+                        return Err(format!(
+                            "[CHECK] expand_groups: group '{name}' output node '{}' missing",
+                            def.output
+                        ));
+                    }
+                    // Merge registries: def's own groups shadow outer ones.
+                    let mut merged = registry.clone();
+                    for (k2, v2) in &def.graph.groups {
+                        merged.insert(k2.clone(), v2.clone());
+                    }
+                    stack.push(name.clone());
+                    let (expanded_def, def_alias) = def
+                        .graph
+                        .expand_with_registry(&merged, stack)
+                        .map_err(|e| format!("[CHECK] expand_groups group '{name}': {e}"))?;
+                    stack.pop();
+                    let prefix = format!("{nid}__");
+                    // Interface params: alias Param nodes to caller inputs
+                    // (or to a Const node holding the def-graph default).
+                    let mut local_alias: BTreeMap<String, NodeInput> = BTreeMap::new();
+                    for (dnid, dop) in &expanded_def.nodes {
+                        let new_id = format!("{prefix}{dnid}");
+                        match dop {
+                            NodeOp::Param { name: pname } if def.inputs.iter().any(|i| i == pname) => {
+                                if let Some(inp) = inputs.get(pname) {
+                                    local_alias.insert(new_id.clone(), inp.clone());
+                                } else if let Some(deflt) = expanded_def.params.get(pname) {
+                                    out.nodes.insert(new_id.clone(), NodeOp::Const { value: *deflt });
+                                    local_alias.insert(new_id.clone(), NodeInput::Node(new_id.clone()));
+                                } else {
+                                    return Err(format!(
+                                        "[CHECK] expand_groups: group '{name}' input '{pname}' not bound and has no default"
+                                    ));
+                                }
+                            }
+                            NodeOp::Param { name: pname } => {
+                                let val = expanded_def.params.get(pname).ok_or_else(|| {
+                                    format!("[CHECK] expand_groups: group '{name}' param '{pname}' undefined")
+                                })?;
+                                out.params.insert(format!("{prefix}{pname}"), *val);
+                                out.nodes.insert(
+                                    new_id,
+                                    NodeOp::Param { name: format!("{prefix}{pname}") },
+                                );
+                            }
+                            other => {
+                                // Rewrite def-internal refs: nested-expansion
+                                // aliases key on def-local ids; remaining
+                                // def-local refs get the group prefix.
+                                let mut rewritten = other.clone();
+                                map_inputs_mut(&mut rewritten, &mut |inp| {
+                                    if let NodeInput::Node(id) = inp.clone() {
+                                        if let Some(rep) = def_alias.get(&id) {
+                                            *inp = match rep {
+                                                NodeInput::Node(rid) if expanded_def.nodes.contains_key(rid) => {
+                                                    NodeInput::Node(format!("{prefix}{rid}"))
+                                                }
+                                                other => other.clone(),
+                                            };
+                                        } else if expanded_def.nodes.contains_key(&id) {
+                                            *inp = NodeInput::Node(format!("{prefix}{id}"));
+                                        }
+                                    }
+                                });
+                                out.nodes.insert(new_id, rewritten);
+                            }
+                        }
+                    }
+                    for (k, v) in local_alias {
+                        alias.insert(k, v);
+                    }
+                    // Group output may itself be a nested Group node: resolve
+                    // through the def's alias map before prefixing.
+                    let out_inp = match def_alias.get(&def.output) {
+                        Some(NodeInput::Node(inner_id)) => {
+                            NodeInput::Node(format!("{prefix}{inner_id}"))
+                        }
+                        Some(other) => other.clone(),
+                        None => NodeInput::Node(format!("{prefix}{}", def.output)),
+                    };
+                    alias.insert(nid.clone(), out_inp);
+                }
+                other => {
+                    out.nodes.insert(nid.clone(), other.clone());
+                }
+            }
+        }
+        // Final rewrite pass over all nodes + outputs through the alias map
+        // (group outputs and interface substitutions chain to outer inputs).
+        let rewritten_nodes: BTreeMap<String, NodeOp> = out
+            .nodes
+            .iter()
+            .map(|(nid, op)| (nid.clone(), rewrite_op_inputs(op, &alias)))
+            .collect();
+        out.nodes = rewritten_nodes;
+        out.outputs = OutputSlots {
+            base_color: rewrite_input(&out.outputs.base_color, &alias),
+            roughness: rewrite_input(&out.outputs.roughness, &alias),
+            metallic: rewrite_input(&out.outputs.metallic, &alias),
+            height: rewrite_input(&out.outputs.height, &alias),
+            ao: rewrite_input(&out.outputs.ao, &alias),
+            emissive: out.outputs.emissive.as_ref().map(|i| rewrite_input(i, &alias)),
+            opacity: out.outputs.opacity.as_ref().map(|i| rewrite_input(i, &alias)),
+        };
+        Ok((out, alias))
+    }
+}
+
+/// Rewrites `Node(id)` inputs through an alias map (one step; callers chain
+/// by re-applying on the rewritten graph where needed — the expansion pass
+/// applies aliasing at every nesting level, so one step per level suffices).
+fn rewrite_input(inp: &NodeInput, alias: &BTreeMap<String, NodeInput>) -> NodeInput {
+    match inp {
+        NodeInput::Node(id) => alias.get(id).cloned().unwrap_or_else(|| inp.clone()),
+        other => other.clone(),
+    }
+}
+
+fn rewrite_op_inputs(op: &NodeOp, alias: &BTreeMap<String, NodeInput>) -> NodeOp {
+    let mut op = op.clone();
+    map_inputs_mut(&mut op, &mut |inp| *inp = rewrite_input(inp, alias));
+    op
+}
+
+/// Applies `f` to every `NodeInput` slot of an op (mirror of `collect_inputs`).
+fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
+    fn opt(slot: &mut Option<NodeInput>, f: &mut dyn FnMut(&mut NodeInput)) {
+        if let Some(i) = slot {
+            f(i);
+        }
+    }
+    match op {
+        NodeOp::Const { .. } | NodeOp::Param { .. } | NodeOp::Attr { .. } => {}
+        NodeOp::Noise { coord, .. }
+        | NodeOp::Stretch { coord, .. }
+        | NodeOp::Stripes { coord, .. }
+        | NodeOp::Weave { coord, .. }
+        | NodeOp::Cells { coord, .. }
+        | NodeOp::Repeat { coord, .. } => opt(coord, f),
+        NodeOp::Warp { coord, offset, .. } => {
+            opt(coord, f);
+            f(offset);
+        }
+        NodeOp::Gradient { input, .. }
+        | NodeOp::Remap { input, .. }
+        | NodeOp::Clamp { input, .. }
+        | NodeOp::Smoothstep { input, .. }
+        | NodeOp::Pow { input, .. }
+        | NodeOp::Invert { input }
+        | NodeOp::Threshold { input, .. }
+        | NodeOp::Levels { input, .. }
+        | NodeOp::FloatCurve { input, .. }
+        | NodeOp::RgbCurves { input, .. }
+        | NodeOp::VectorCurves { input, .. }
+        | NodeOp::SeparateXyz { input, .. }
+        | NodeOp::SeparateColor { input, .. }
+        | NodeOp::RgbToBw { input }
+        | NodeOp::MapRange { input, .. }
+        | NodeOp::Gamma { input, .. } => f(input),
+        NodeOp::Blackbody { temperature } => f(temperature),
+        NodeOp::Wavelength { wavelength } => f(wavelength),
+        NodeOp::WearMask { .. } => {}
+        NodeOp::Sdf { fill, background, .. } => {
+            f(fill);
+            opt(background, f);
+        }
+        NodeOp::Add { a, b }
+        | NodeOp::Mul { a, b }
+        | NodeOp::Multiply { a, b, .. }
+        | NodeOp::Screen { a, b, .. }
+        | NodeOp::Overlay { a, b, .. }
+        | NodeOp::Blend { a, b, .. } => {
+            f(a);
+            f(b);
+        }
+        NodeOp::Mix { a, b, t } => {
+            f(a);
+            f(b);
+            f(t);
+        }
+        NodeOp::Over { bottom, top, alpha } => {
+            f(bottom);
+            f(top);
+            f(alpha);
+        }
+        NodeOp::HeightBlend { a, b, height_a, height_b, .. } => {
+            f(a);
+            f(b);
+            f(height_a);
+            f(height_b);
+        }
+        NodeOp::Math { a, b, c, .. } | NodeOp::VectorMath { a, b, c, .. } => {
+            f(a);
+            opt(b, f);
+            opt(c, f);
+        }
+        NodeOp::VectorRotate { vector, rotation, angle, .. } => {
+            f(vector);
+            opt(rotation, f);
+            opt(angle, f);
+        }
+        NodeOp::CombineXyz { x, y, z } => {
+            f(x);
+            f(y);
+            f(z);
+        }
+        NodeOp::CombineColor { a, b, c, .. } => {
+            f(a);
+            f(b);
+            f(c);
+        }
+        NodeOp::HsvAdjust { input, hue, saturation, value, fac } => {
+            f(input);
+            f(hue);
+            f(saturation);
+            f(value);
+            opt(fac, f);
+        }
+        NodeOp::BrightContrast { input, bright, contrast } => {
+            f(input);
+            f(bright);
+            f(contrast);
+        }
+        NodeOp::MixRotation { a, b, t } => {
+            f(a);
+            f(b);
+            f(t);
+        }
+        NodeOp::Group { inputs, .. } => {
+            for v in inputs.values_mut() {
+                f(v);
+            }
+        }
+        NodeOp::Fresnel { normal, ior } => {
+            f(ior);
+            opt(normal, f);
+        }
+        NodeOp::LayerWeight { blend, normal, .. } => {
+            f(blend);
+            opt(normal, f);
+        }
+        NodeOp::GeometryInfo { .. }
+        | NodeOp::LightPathInfo { .. }
+        | NodeOp::ObjectInfo { .. }
+        | NodeOp::CameraData { .. }
+        | NodeOp::TextureCoordinate { .. }
+        | NodeOp::TangentRadial { .. }
+        | NodeOp::Attribute { .. }
+        | NodeOp::AmbientOcclusion
+        | NodeOp::Wireframe { .. }
+        | NodeOp::HairInfo { .. } => {}
+        NodeOp::GradientTexture { coord, .. }
+        | NodeOp::WhiteNoise { coord, .. }
+        | NodeOp::MagicTexture { coord, .. }
+        | NodeOp::ImageTexture { coord, .. } => opt(coord, f),
+        NodeOp::Noise4d { w, coord, .. } => {
+            f(w);
+            opt(coord, f);
+        }
+        NodeOp::Bump { height, strength, distance, normal } => {
+            f(height);
+            f(strength);
+            f(distance);
+            opt(normal, f);
+        }
+        NodeOp::NormalMap { color, strength, normal, .. } => {
+            f(color);
+            f(strength);
+            opt(normal, f);
+        }
+        NodeOp::Displacement { height, mid_level, scale } => {
+            f(height);
+            f(mid_level);
+            f(scale);
+        }
+        NodeOp::VectorDisplacement { height, dir, mid_level, scale } => {
+            f(height);
+            opt(dir, f);
+            f(mid_level);
+            f(scale);
+        }
+    }
 }
 
 /// Material reference in a document or preset composition.
@@ -1641,6 +1999,20 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
                     return Err(format!(
                         "[CHECK] {path}.nodes.{nid}: non-finite vector_math scale"
                     ));
+                }
+            }
+            NodeOp::Group { name, inputs } => {
+                let Some(def) = graph.groups.get(name) else {
+                    return Err(format!(
+                        "[CHECK] {path}.nodes.{nid}: unknown node group '{name}'"
+                    ));
+                };
+                for key in inputs.keys() {
+                    if !def.inputs.iter().any(|i| i == key) {
+                        return Err(format!(
+                            "[CHECK] {path}.nodes.{nid}: group '{name}' has no input '{key}'"
+                        ));
+                    }
                 }
             }
             NodeOp::Attribute { name } => {

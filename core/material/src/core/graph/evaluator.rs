@@ -1548,6 +1548,9 @@ fn eval_op(
 
 impl CompiledGraph {
     pub fn compile(graph: &MaterialGraph, path: &str) -> Result<Self, String> {
+        // K-MAT15: inline node groups before validation/compilation.
+        let expanded = graph.expand_groups()?;
+        let graph = &expanded;
         let order = validate_graph(graph, path)?;
         let mut slot_map: BTreeMap<String, usize> = BTreeMap::new();
         for (idx, nid) in order.iter().enumerate() {
@@ -1948,6 +1951,10 @@ impl CompiledGraph {
                 NodeOp::Wavelength { wavelength } => CompiledOp::Wavelength {
                     wavelength: lower_in(wavelength),
                 },
+                NodeOp::Group { .. } => {
+                    // expand_groups runs before compilation; unreachable in practice.
+                    CompiledOp::Const(ParamValue::Scalar(0.0))
+                }
                 NodeOp::MixRotation { a, b, t } => CompiledOp::MixRotation {
                     a: lower_in(a),
                     b: lower_in(b),

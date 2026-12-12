@@ -39,7 +39,7 @@ pub use core::image_buf::{
 pub use core::invariants::{evaluate_material_invariants, MaterialQualityReport};
 pub use core::ir::{
     attr_kind_from_name, validate_graph, AttrKind, CameraOutput, CellMode, ColorMode, CoordSpace,
-    GeometryOutput, GradientStop, GradientTextureKind, HairInfoOutput, ImageExtension,
+    GeometryOutput, GradientStop, GradientTextureKind, ImageExtension,
     ImageInterp, ImageProjection, ImageTextureData, LayerWeightOutput, LightPathOutput,
     MapRangeInterp, MaterialGraph, MaterialRef, MathOp, NodeInput, NodeOp, NoiseKind,
     NormalMapSpace, ObjectInfoOutput, OutputSlots, ParamValue, RampInterp, RepeatMode, SdfFrame,

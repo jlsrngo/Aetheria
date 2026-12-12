@@ -27,6 +27,8 @@ idiomatis di Rust pada crate pemiliknya. Deviasi dicatat eksplisit per kernel.
 
 | K-MAT8 (sebagian) | Perluasan baker `maps.rs`: kind baru **Displacement + VectorDisplacement** (transfer signed-height/offset dari high/cage, encoding 0.5=nol), **Custom Cage** (`bake_mesh_maps_with_cage`, transfer menarget cage), **Normal Space** Tangent/Object/World/Camera (+ basis kamera) dengan **flip X/Y/Z**, **Supersampling OSA** (bake res×2/×4 lalu box-downsample semua map), **UDIM batch** (`bake_mesh_maps_udim` shift per-tile), target **Vertex Colors** (`vertex_colors_from_maps` + `write_vertex_colors`), **MarginMode Extend** (pull-push paksa). Belum: bake Combined/Diffuse/Glossy/Transmission/SSS/Emit/Shadow/Environment + pass filter Direct/Indirect/Color (butuh evaluasi SVM shader di render-cpu — sisa terdokumentasi), view-mode Active Camera, multires displacement | push ini |
 
+| K-MAT15 | **Node Groups**: `NodeGroupDef` (inputs antarmuka + graph + node output) di `MaterialGraph.groups`, `NodeOp::Group` instance; `expand_groups()` meng-inline subgraph dengan prefix id, substitusi Param antarmuka ke input pemanggil (default dari params def), param internal diprefix, output grup (termasuk yang berupa Group bersarang) diresolusi via alias; deteksi siklus grup + kedalaman maks 16; validasi `[CHECK]` nama grup/input tak dikenal; ekspansi otomatis di `CompiledGraph::compile`. Nishita/dll preset groups tetap lewat `MaterialRef::Preset` | push ini |
+
 Verifikasi K-MAT1: `cargo test -p geometry --lib` → 290 passed (termasuk oracle
 `p_face_stretch`: identitas = 1, skala 2× = 2, flipped > 1e8);
 `cargo test -p geometry --test uv_parity_tests` → 3 passed (seam membelah chart

@@ -341,3 +341,111 @@ fn kmot_mat12plus_graph_inputs_voronoi_bump_and_curves() {
     .expect("parse bad");
     assert!(validate_graph(&bad, "bad").unwrap_err().contains("[CHECK]"));
 }
+
+#[test]
+fn kmot_mat15_node_groups_expand_and_evaluate() {
+    // Group "lerp2": mix(base, amount, 0.5) with interface inputs base/amount
+    // and an internal param `bias` defaulting to 0.1 (added to amount).
+    let json = r#"{
+      "version": 1,
+      "params": {},
+      "nodes": {
+        "g": { "op": "group", "name": "lerp2", "inputs": { "base": 0.0, "amount": 1.0 } },
+        "c": { "op": "const", "value": 0.5 },
+        "col": { "op": "const", "value": [0.1, 0.2, 0.3] }
+      },
+      "groups": {
+        "lerp2": {
+          "inputs": ["base", "amount"],
+          "output": "res",
+          "graph": {
+            "version": 1,
+            "params": { "bias": 0.1 },
+            "nodes": {
+              "p_base": { "op": "param", "name": "base" },
+              "p_amount": { "op": "param", "name": "amount" },
+              "p_bias": { "op": "param", "name": "bias" },
+              "amt": { "op": "add", "a": "p_amount", "b": "p_bias" },
+              "res": { "op": "mix", "a": "p_base", "b": "amt", "t": 0.5 }
+            },
+            "outputs": { "base_color": "res", "roughness": "res", "metallic": "res", "height": "res", "ao": "res" }
+          }
+        }
+      },
+      "outputs": { "base_color": "col", "roughness": "g", "metallic": "c", "height": "g", "ao": "c" }
+    }"#;
+    let graph: MaterialGraph = serde_json::from_str(json).expect("parse grouped graph");
+    let expanded = graph.expand_groups().expect("expand");
+    assert!(expanded.groups.is_empty(), "expanded graph has no groups left");
+    assert!(expanded.nodes.keys().any(|k| k.starts_with("g__")), "nodes prefixed: {:?}", expanded.nodes.keys().collect::<Vec<_>>());
+    let compiled = CompiledGraph::compile(&graph, "kmat15").expect("compile grouped");
+    let out = compiled.evaluate(&SurfaceSample::default());
+    // mix(0, 1.0+0.1, 0.5) = 0.55 -> roughness (clamped view of same value).
+    assert!((out.roughness - 0.55).abs() < 1e-6, "group result: {}", out.roughness);
+    assert!((out.height - 0.55).abs() < 1e-6);
+
+    // Nested groups: outer group wraps inner group.
+    let nested = r#"{
+      "version": 1,
+      "params": {},
+      "nodes": {
+        "g": { "op": "group", "name": "outer", "inputs": { "x": 2.0 } },
+        "c": { "op": "const", "value": 0.5 }
+      },
+      "groups": {
+        "inner": {
+          "inputs": ["x"], "output": "res",
+          "graph": {
+            "version": 1, "params": {},
+            "nodes": {
+              "p": { "op": "param", "name": "x" },
+              "res": { "op": "double", "a": "p" }
+            },
+            "outputs": { "base_color": "res", "roughness": "res", "metallic": "res", "height": "res", "ao": "res" }
+          }
+        },
+        "outer": {
+          "inputs": ["x"], "output": "res",
+          "graph": {
+            "version": 1, "params": {},
+            "nodes": {
+              "p": { "op": "param", "name": "x" },
+              "inner_g": { "op": "group", "name": "inner", "inputs": { "x": "p" } },
+              "res": { "op": "group", "name": "inner", "inputs": { "x": "inner_g" } }
+            },
+            "outputs": { "base_color": "res", "roughness": "res", "metallic": "res", "height": "res", "ao": "res" }
+          }
+        }
+      },
+      "outputs": { "base_color": "g", "roughness": "c", "metallic": "c", "height": "g", "ao": "c" }
+    }"#;
+    // Note: "double" is not an op; use math multiply instead in a fixed variant below.
+    let nested_fixed = nested.replace(
+        r#""res": { "op": "double", "a": "p" }"#,
+        r#""res": { "op": "math", "operation": "multiply", "a": "p", "b": 2.0 }"#,
+    );
+    let graph2: MaterialGraph = serde_json::from_str(&nested_fixed).expect("parse nested");
+    let compiled2 = CompiledGraph::compile(&graph2, "kmat15n").expect("compile nested");
+    let out2 = compiled2.evaluate(&SurfaceSample::default());
+    // inner(2)=4, outer applies inner again -> 8, height clamps to 1 in EvalResult.
+    assert!((out2.height - 1.0).abs() < 1e-6, "nested group height (clamped): {}", out2.height);
+
+    // Cyclic group definitions are [CHECK] errors.
+    let cyclic = r#"{
+      "version": 1, "params": {},
+      "nodes": { "g": { "op": "group", "name": "selfish", "inputs": {} }, "c": { "op": "const", "value": 0.5 } },
+      "groups": {
+        "selfish": {
+          "inputs": [], "output": "res",
+          "graph": {
+            "version": 1, "params": {},
+            "nodes": { "res": { "op": "group", "name": "selfish", "inputs": {} } },
+            "outputs": { "base_color": "res", "roughness": "res", "metallic": "res", "height": "res", "ao": "res" }
+          }
+        }
+      },
+      "outputs": { "base_color": "c", "roughness": "c", "metallic": "c", "height": "g", "ao": "c" }
+    }"#;
+    let g3: MaterialGraph = serde_json::from_str(cyclic).expect("parse cyclic");
+    assert!(g3.expand_groups().unwrap_err().contains("[CHECK]"), "cyclic group must error");
+}
