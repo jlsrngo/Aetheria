@@ -765,7 +765,10 @@ pub enum GeoNodeKind {
     ImportPly {
         path: String,
     },
-    /// Reads a sparse OpenVDB-compatible `.vdb` volume stream (`GeoValue::SparseVolume`).
+    /// Reads an Aetheria-custom sparse-volume container (`GeoValue::SparseVolume`).
+    /// NOTE (audit B1): this is **not** the OpenVDB file format — real `.vdb`
+    /// files written by OpenVDB/Blender are rejected with an explicit error.
+    /// The variant name is kept for serialized-graph compatibility.
     ImportVdb {
         path: String,
     },

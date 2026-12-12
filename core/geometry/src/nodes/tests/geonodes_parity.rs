@@ -432,6 +432,14 @@ fn geonode_sparse_volume_vdb_spz_and_xpbd_parity() {
     assert_eq!(parsed_vdb.brick_count(), 2);
     assert!((parsed_vdb.get_voxel(12, 12, 12) - 0.75).abs() < 1e-6);
 
+    // Audit B1: a real OpenVDB file (starts with the u32 format version, no
+    // custom magic) must be rejected with an explicit "not supported" error,
+    // never silently misparsed as the Aetheria custom container.
+    let mut fake_openvdb = 224u32.to_le_bytes().to_vec(); // real .vdb header version
+    fake_openvdb.extend_from_slice(&[0u8; 64]);
+    let err = parse_vdb_bytes(&fake_openvdb).unwrap_err();
+    assert!(err.contains("OpenVDB") && err.contains("not supported"), "B1 honest error: {err}");
+
     // 2. SPZ NGSP v2 wrapped in RFC 1952 gzip + stored DEFLATE block
     let mut spz_raw = Vec::new();
     spz_raw.extend_from_slice(&0x5053_474Eu32.to_le_bytes()); // NGSP

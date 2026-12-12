@@ -338,7 +338,10 @@ pub fn parse_spz_bytes(bytes: &[u8]) -> Result<Vec<PointSample>, String> {
     Ok(out)
 }
 
-/// Encodes a [`SparseVolumeGrid`] in compact binary OpenVDB-compatible container format (`" VDB\0\0\0\0"`).
+/// Encodes a [`SparseVolumeGrid`] in Aetheria's **custom** sparse-volume
+/// container (`" VDB\0\0\0\0"`). This is NOT the OpenVDB file format despite
+/// the magic resemblance: no OpenVDB header/tree/compression layout is used,
+/// and files written by OpenVDB/Blender cannot be read back (audit B1).
 pub fn encode_vdb_sparse(grid: &SparseVolumeGrid) -> Vec<u8> {
     let mut out = Vec::with_capacity(64 + grid.bricks.len() * (12 + SparseVolumeGrid::BRICK_CELLS * 4));
     out.extend_from_slice(b" VDB\0\0\0\0");
@@ -360,10 +363,18 @@ pub fn encode_vdb_sparse(grid: &SparseVolumeGrid) -> Vec<u8> {
     out
 }
 
-/// Decodes a binary `.vdb` sparse volume stream (`" VDB\0\0\0\0"`).
+/// Decodes an Aetheria-custom sparse volume stream (`" VDB\0\0\0\0"`).
+/// Real OpenVDB `.vdb` files (header version + GridDescriptor + tree nodes +
+/// Blosc/Zlib payloads) are **not** supported and are rejected here (audit B1):
+/// a genuine OpenVDB reader is a separate, large work item.
 pub fn parse_vdb_bytes(bytes: &[u8]) -> Result<SparseVolumeGrid, String> {
     if bytes.len() < 48 || &bytes[0..8] != b" VDB\0\0\0\0" {
-        return Err("[CHECK] invalid .vdb magic header (expected ' VDB\\0\\0\\0\\0')".into());
+        return Err(
+            "[CHECK] invalid sparse-volume magic: expected the Aetheria custom \
+             container (' VDB\\0\\0\\0\\0'); real OpenVDB .vdb files are not supported \
+             by this parser (see audit B1)"
+                .into(),
+        );
     }
     let read_f64 = |off: usize| -> f64 {
         f64::from_le_bytes(bytes[off..off + 8].try_into().unwrap())
