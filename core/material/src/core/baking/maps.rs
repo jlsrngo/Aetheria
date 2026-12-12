@@ -33,6 +33,33 @@ pub enum MeshMapKind {
     Opacity,
     SdfShadow,
     MatCap,
+    /// K-MAT8 signed displacement along the low shading normal (normalized
+    /// by max |height| over the bake, 0.5 = zero) — requires a high/cage mesh.
+    Displacement,
+    /// K-MAT8 vector displacement offsets (hit - low), encoded per component.
+    VectorDisplacement,
+}
+
+/// K-MAT8 bake normal space (Blender `BakeType` Normal Space).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NormalSpace {
+    #[default]
+    Tangent,
+    Object,
+    World,
+    /// Camera/view space via `MeshMapSettings::camera_basis` (right, up,
+    /// backward rows); falls back to World when no basis is supplied.
+    Camera,
+}
+
+/// K-MAT8 bake margin mode (Blender Margin type).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MarginMode {
+    /// Dilate by `padding` texels only (legacy behavior).
+    #[default]
+    AdjacentFaces,
+    /// Extend: pull-push diffusion fills the whole atlas from covered texels.
+    Extend,
 }
 
 impl MeshMapKind {
@@ -64,6 +91,16 @@ pub struct MeshMapSettings {
     pub max_frontal: f64,
     pub max_rear: f64,
     pub enabled: Vec<MeshMapKind>,
+    /// K-MAT8 normal space for the Normal map.
+    pub normal_space: NormalSpace,
+    /// K-MAT8 per-axis normal sign flips (Blender Flip X/Y/Z toggles).
+    pub normal_flip: [bool; 3],
+    /// K-MAT8 camera basis rows (right, up, backward) for Camera-space normals.
+    pub camera_basis: Option<[[f32; 3]; 3]>,
+    /// K-MAT8 supersampling factor (1, 2 or 4): bake at res*factor, box-downsample.
+    pub samples: u32,
+    /// K-MAT8 margin mode.
+    pub margin_mode: MarginMode,
 }
 
 impl Default for MeshMapSettings {
@@ -80,6 +117,11 @@ impl Default for MeshMapSettings {
             max_frontal: 0.0,
             max_rear: 0.0,
             enabled: MeshMapKind::ALL.to_vec(),
+            normal_space: NormalSpace::Tangent,
+            normal_flip: [false; 3],
+            camera_basis: None,
+            samples: 1,
+            margin_mode: MarginMode::AdjacentFaces,
         }
     }
 }
@@ -109,6 +151,10 @@ pub struct BakedMeshMaps {
     pub opacity: Option<TextureGray>,
     pub sdf_shadow: Option<TextureGray>,
     pub matcap: Option<TextureRgba>,
+    /// K-MAT8 displacement map (signed height normalized, 0.5 = zero).
+    pub displacement: Option<TextureGray>,
+    /// K-MAT8 vector displacement map (offsets encoded 0.5 = zero).
+    pub vector_displacement: Option<TextureRgba>,
 }
 
 impl BakedMeshMaps {
@@ -127,6 +173,8 @@ impl BakedMeshMaps {
             MeshMapKind::Opacity => self.opacity.as_ref().map(TextureGray::to_rgba),
             MeshMapKind::SdfShadow => self.sdf_shadow.as_ref().map(TextureGray::to_rgba),
             MeshMapKind::MatCap => self.matcap.clone(),
+            MeshMapKind::Displacement => self.displacement.as_ref().map(TextureGray::to_rgba),
+            MeshMapKind::VectorDisplacement => self.vector_displacement.clone(),
         }
     }
 }
@@ -435,6 +483,118 @@ pub fn bake_mesh_maps(
     high: Option<&PolyMesh>,
     settings: &MeshMapSettings,
 ) -> Result<BakedMeshMaps, String> {
+    bake_mesh_maps_supersampled(low, high, None, settings)
+}
+
+/// K-MAT8 bake with an explicit custom cage mesh: transfer rays target the
+/// cage (Blender Custom Cage), falling back to `high` when no cage is given.
+pub fn bake_mesh_maps_with_cage(
+    low: &PolyMesh,
+    high: Option<&PolyMesh>,
+    cage: Option<&PolyMesh>,
+    settings: &MeshMapSettings,
+) -> Result<BakedMeshMaps, String> {
+    bake_mesh_maps_supersampled(low, high, cage, settings)
+}
+
+fn bake_mesh_maps_supersampled(
+    low: &PolyMesh,
+    high: Option<&PolyMesh>,
+    cage: Option<&PolyMesh>,
+    settings: &MeshMapSettings,
+) -> Result<BakedMeshMaps, String> {
+    let factor = settings.samples.clamp(1, 4);
+    if factor <= 1 {
+        return bake_mesh_maps_inner(low, high, cage, settings);
+    }
+    let mut hi_settings = settings.clone();
+    hi_settings.resolution = settings.resolution.saturating_mul(factor).min(4096);
+    hi_settings.samples = 1;
+    let maps = bake_mesh_maps_inner(low, high, cage, &hi_settings)?;
+    Ok(downsample_maps(maps, factor))
+}
+
+/// Box-downsamples every map in a supersampled bake by `factor`.
+fn downsample_maps(maps: BakedMeshMaps, factor: u32) -> BakedMeshMaps {
+    let f = factor.max(1) as usize;
+    if f == 1 {
+        return maps;
+    }
+    let (ow, oh) = (maps.width as usize / f, maps.height as usize / f);
+    let (iw, ih) = (maps.width as usize, maps.height as usize);
+    let ds_rgba = |t: &TextureRgba| -> TextureRgba {
+        let mut px = vec![0u8; ow * oh * 4];
+        for y in 0..oh {
+            for x in 0..ow {
+                let mut acc = [0u32; 4];
+                for dy in 0..f {
+                    for dx in 0..f {
+                        let i = ((y * f + dy) * iw + (x * f + dx)) * 4;
+                        for c in 0..4 {
+                            acc[c] += t.pixels[i + c] as u32;
+                        }
+                    }
+                }
+                let o = (y * ow + x) * 4;
+                for c in 0..4 {
+                    px[o + c] = (acc[c] / (f * f) as u32) as u8;
+                }
+            }
+        }
+        TextureRgba { width: ow as u32, height: oh as u32, pixels: px }
+    };
+    let ds_gray = |t: &TextureGray| -> TextureGray {
+        let mut px = vec![0u8; ow * oh];
+        for y in 0..oh {
+            for x in 0..ow {
+                let mut acc = 0u32;
+                for dy in 0..f {
+                    for dx in 0..f {
+                        acc += t.pixels[(y * f + dy) * iw + (x * f + dx)] as u32;
+                    }
+                }
+                px[y * ow + x] = (acc / (f * f) as u32) as u8;
+            }
+        }
+        TextureGray { width: ow as u32, height: oh as u32, pixels: px }
+    };
+    let _ = ih;
+    let mut covered = vec![false; ow * oh];
+    for y in 0..oh {
+        for x in 0..ow {
+            covered[y * ow + x] = (0..f)
+                .any(|dy| (0..f).any(|dx| maps.covered[(y * f + dy) * iw + x * f + dx]));
+        }
+    }
+    BakedMeshMaps {
+        width: ow as u32,
+        height: oh as u32,
+        covered,
+        normal: maps.normal.as_ref().map(ds_rgba),
+        world_normal: maps.world_normal.as_ref().map(ds_rgba),
+        id: maps.id.as_ref().map(ds_rgba),
+        ao: maps.ao.as_ref().map(ds_gray),
+        curvature: maps.curvature.as_ref().map(ds_gray),
+        position: maps.position.as_ref().map(ds_rgba),
+        thickness: maps.thickness.as_ref().map(ds_gray),
+        height_map: maps.height_map.as_ref().map(ds_gray),
+        bent_normal: maps.bent_normal.as_ref().map(ds_rgba),
+        opacity: maps.opacity.as_ref().map(ds_gray),
+        sdf_shadow: maps.sdf_shadow.as_ref().map(ds_gray),
+        matcap: maps.matcap.as_ref().map(ds_rgba),
+        displacement: maps.displacement.as_ref().map(ds_gray),
+        vector_displacement: maps.vector_displacement.as_ref().map(ds_rgba),
+    }
+}
+
+fn bake_mesh_maps_inner(
+    low: &PolyMesh,
+    high: Option<&PolyMesh>,
+    cage: Option<&PolyMesh>,
+    settings: &MeshMapSettings,
+) -> Result<BakedMeshMaps, String> {
+    // K-MAT8: transfer source is the custom cage when given, else high mesh.
+    let transfer_src = cage.or(high);
     if low.verts.is_empty() || low.faces.is_empty() {
         return Err("[CHECK] bake_mesh_maps: low-poly mesh is empty".into());
     }
@@ -454,7 +614,7 @@ pub fn bake_mesh_maps(
     let ray_dist = diag * (settings.ray_distance_scale.max(0.05) as f64);
 
     let low_bvh = MeshBvh::build(low);
-    let high_bvh_storage = high.map(MeshBvh::build);
+    let high_bvh_storage = transfer_src.map(MeshBvh::build);
     let active_bvh = high_bvh_storage.as_ref().unwrap_or(&low_bvh);
     let tracer = CpuBakeTracer::new(active_bvh);
 
@@ -471,8 +631,10 @@ pub fn bake_mesh_maps(
     let need_id = settings.is_enabled(MeshMapKind::Id);
     let need_height = settings.is_enabled(MeshMapKind::Height);
     let need_opacity = settings.is_enabled(MeshMapKind::Opacity);
+    let need_disp = settings.is_enabled(MeshMapKind::Displacement);
+    let need_vdisp = settings.is_enabled(MeshMapKind::VectorDisplacement);
 
-    let vertex_reach = if let Some(hp) = high {
+    let vertex_reach = if let Some(hp) = transfer_src {
         cage_reach(low, hp, active_bvh)
     } else {
         Vec::new()
@@ -490,6 +652,8 @@ pub fn bake_mesh_maps(
     let mut height_f32 = vec![0.5f32; total];
     let mut max_abs_h = 1e-5f64;
     let mut raw_signed_h = vec![0.0f64; total];
+    let mut disp_vec_f32 = vec![0.0f32; total * 3];
+    let mut max_abs_disp = 1e-5f64;
 
     for i in 0..total {
         if !gbuf.covered[i] {
@@ -501,7 +665,7 @@ pub fn bake_mesh_maps(
 
         let mut trace_pt = low_pt;
         let mut transferred_from_high = false;
-        if let Some(hp) = high {
+        if let Some(hp) = transfer_src {
             let interp_reach = gbuf
                 .texel_corners_and_bary(low, i)
                 .map(|([v0, v1, v2], [b0, b1, b2])| {
@@ -524,9 +688,19 @@ pub fn bake_mesh_maps(
             if let Some(hit) = tracer.transfer(hp, &low_pt, f_reach, r_reach) {
                 trace_pt = hit.surface;
                 transferred_from_high = true;
-                if need_height {
+                if need_height || need_disp {
                     raw_signed_h[i] = hit.signed_height;
                     max_abs_h = max_abs_h.max(hit.signed_height.abs());
+                }
+                if need_vdisp {
+                    let off = hit.surface.pos - low_pt.pos;
+                    disp_vec_f32[i * 3] = off.x as f32;
+                    disp_vec_f32[i * 3 + 1] = off.y as f32;
+                    disp_vec_f32[i * 3 + 2] = off.z as f32;
+                    max_abs_disp = max_abs_disp
+                        .max(off.x.abs())
+                        .max(off.y.abs())
+                        .max(off.z.abs());
                 }
             }
         }
@@ -538,14 +712,37 @@ pub fn bake_mesh_maps(
             wn_f32[i * 3 + 2] = wn.z as f32 * 0.5 + 0.5;
         }
         if need_norm {
-            let ts = world_to_tangent_opengl(
-                trace_pt.shading_normal,
-                low_pt.tangent,
-                low_pt.shading_normal,
-            );
-            ts_f32[i * 3] = ts[0] * 0.5 + 0.5;
-            ts_f32[i * 3 + 1] = ts[1] * 0.5 + 0.5;
-            ts_f32[i * 3 + 2] = ts[2] * 0.5 + 0.5;
+            // K-MAT8 normal space + per-axis flip toggles (encoded space).
+            let raw_n: [f32; 3] = match settings.normal_space {
+                NormalSpace::Tangent => world_to_tangent_opengl(
+                    trace_pt.shading_normal,
+                    low_pt.tangent,
+                    low_pt.shading_normal,
+                ),
+                NormalSpace::Object => {
+                    let n = low_pt.shading_normal.normalized();
+                    [n.x as f32, n.y as f32, n.z as f32]
+                }
+                NormalSpace::World => {
+                    let n = trace_pt.shading_normal.normalized();
+                    [n.x as f32, n.y as f32, n.z as f32]
+                }
+                NormalSpace::Camera => {
+                    let n = trace_pt.shading_normal.normalized();
+                    match settings.camera_basis {
+                        Some(b) => [
+                            (n.x * b[0][0] as f64 + n.y * b[0][1] as f64 + n.z * b[0][2] as f64) as f32,
+                            (n.x * b[1][0] as f64 + n.y * b[1][1] as f64 + n.z * b[1][2] as f64) as f32,
+                            (n.x * b[2][0] as f64 + n.y * b[2][1] as f64 + n.z * b[2][2] as f64) as f32,
+                        ],
+                        None => [n.x as f32, n.y as f32, n.z as f32],
+                    }
+                }
+            };
+            for c in 0..3 {
+                let enc = raw_n[c] * 0.5 + 0.5;
+                ts_f32[i * 3 + c] = if settings.normal_flip[c] { 1.0 - enc } else { enc };
+            }
         }
         if need_pos {
             let p = trace_pt.pos;
@@ -594,10 +791,29 @@ pub fn bake_mesh_maps(
         }
     }
 
-    if need_height && high.is_some() {
+    if (need_height || need_disp) && transfer_src.is_some() {
         for i in 0..total {
             if gbuf.covered[i] {
                 height_f32[i] = ((raw_signed_h[i] / max_abs_h) * 0.5 + 0.5).clamp(0.0, 1.0) as f32;
+            }
+        }
+    }
+    let mut disp_f32 = vec![0.5f32; total];
+    if need_disp && transfer_src.is_some() {
+        for i in 0..total {
+            if gbuf.covered[i] {
+                disp_f32[i] = ((raw_signed_h[i] / max_abs_h) * 0.5 + 0.5).clamp(0.0, 1.0) as f32;
+            }
+        }
+    }
+    let mut vdisp_f32 = vec![0.5f32; total * 3];
+    if need_vdisp {
+        for i in 0..total {
+            if gbuf.covered[i] {
+                for c in 0..3 {
+                    vdisp_f32[i * 3 + c] =
+                        ((disp_vec_f32[i * 3 + c] as f64 / max_abs_disp) * 0.5 + 0.5).clamp(0.0, 1.0) as f32;
+                }
             }
         }
     }
@@ -639,9 +855,11 @@ pub fn bake_mesh_maps(
     );
     let dilated_covered: Vec<bool> = (0..total).map(|i| dmap.is_filled(i)).collect();
 
+    // K-MAT8: Extend margin forces pull-push fill regardless of the legacy toggle.
+    let use_pull_push = settings.pull_push_diffusion || settings.margin_mode == MarginMode::Extend;
     let finish_rgb = |mut buf: Vec<f32>, normalize_vec: bool| -> TextureRgba {
         dmap.apply(&mut buf, 3);
-        if settings.pull_push_diffusion {
+        if use_pull_push {
             diffuse_f32_pull_push(&mut buf, 3, w, h, &dilated_covered);
         }
         let mut pixels = vec![0u8; total * 4];
@@ -676,7 +894,7 @@ pub fn bake_mesh_maps(
 
     let finish_gray = |mut buf: Vec<f32>| -> TextureGray {
         dmap.apply(&mut buf, 1);
-        if settings.pull_push_diffusion {
+        if use_pull_push {
             diffuse_f32_pull_push(&mut buf, 1, w, h, &dilated_covered);
         }
         TextureGray {
@@ -717,6 +935,9 @@ pub fn bake_mesh_maps(
         bake_anime_matcap_sphere(res, [0.4, 0.7, 0.55], [0.95, 0.90, 0.88], [0.72, 0.62, 0.68], [1.0, 0.96, 0.90], 24.0)
     });
 
+    let displacement = need_disp.then(|| finish_gray(disp_f32));
+    let vector_displacement = need_vdisp.then(|| finish_rgb(vdisp_f32, false));
+
     Ok(BakedMeshMaps {
         width: res,
         height: res,
@@ -733,7 +954,83 @@ pub fn bake_mesh_maps(
         opacity,
         sdf_shadow,
         matcap,
+        displacement,
+        vector_displacement,
     })
+}
+
+/// K-MAT8 UDIM batch bake: bakes one tile-local map set per requested UDIM
+/// tile by shifting the low mesh UVs into that tile's local [0,1] square.
+pub fn bake_mesh_maps_udim(
+    low: &PolyMesh,
+    high: Option<&PolyMesh>,
+    settings: &MeshMapSettings,
+    tiles: &[u32],
+) -> Result<std::collections::BTreeMap<u32, BakedMeshMaps>, String> {
+    let mut out = std::collections::BTreeMap::new();
+    for &tile in tiles {
+        let d = tile as i32 - 1001;
+        let (tu, tv) = (d.rem_euclid(10) as f64, d.div_euclid(10) as f64);
+        let mut shifted = low.clone();
+        for f in shifted.faces.iter_mut() {
+            for uv in f.uvs.iter_mut() {
+                uv[0] = (uv[0] as f64 - tu) as f32;
+                uv[1] = (uv[1] as f64 - tv) as f32;
+            }
+        }
+        let maps = bake_mesh_maps(&shifted, high, settings)?;
+        out.insert(tile, maps);
+    }
+    Ok(out)
+}
+
+/// K-MAT8 bake target = vertex colors: samples baked albedo at each
+/// vertex's corner UVs and averages per vertex (sRGB 0..1 RGBA).
+pub fn vertex_colors_from_maps(
+    mesh: &PolyMesh,
+    maps: &crate::bake::BakedMaterialMaps,
+) -> Vec<[f32; 4]> {
+    let mut sums = vec![[0.0f32; 4]; mesh.verts.len()];
+    let mut counts = vec![0u32; mesh.verts.len()];
+    for f in &mesh.faces {
+        if f.uvs.len() != f.verts.len() {
+            continue;
+        }
+        for (ci, &gv) in f.verts.iter().enumerate() {
+            if gv >= mesh.verts.len() {
+                continue;
+            }
+            let uv = f.uvs[ci];
+            let x = ((uv[0].clamp(0.0, 0.999_999)) * maps.width as f32) as u32;
+            let y = ((uv[1].clamp(0.0, 0.999_999)) * maps.height as f32) as u32;
+            let c = maps.albedo.get(x.min(maps.width.saturating_sub(1)), y.min(maps.height.saturating_sub(1)));
+            for ch in 0..4 {
+                sums[gv][ch] += c[ch];
+            }
+            counts[gv] += 1;
+        }
+    }
+    sums.iter()
+        .zip(counts.iter())
+        .map(|(s, &n)| {
+            if n == 0 {
+                [1.0, 1.0, 1.0, 1.0]
+            } else {
+                s.map(|v| v / n as f32)
+            }
+        })
+        .collect()
+}
+
+/// K-MAT8 writes per-vertex colors into per-corner `Face::colors`.
+pub fn write_vertex_colors(mesh: &mut PolyMesh, colors: &[[f32; 4]]) {
+    for f in mesh.faces.iter_mut() {
+        f.colors = f
+            .verts
+            .iter()
+            .map(|&gv| colors.get(gv).copied().unwrap_or([1.0, 1.0, 1.0, 1.0]))
+            .collect();
+    }
 }
 
 /// Computes standard Mari/Blender UDIM tile ID (`1001 + tile_u + tile_v * 10`) for UV coordinate `(u, v)`.
@@ -872,5 +1169,77 @@ mod batch2_material_tests {
             20.0,
         );
         assert_eq!(mc.pixels.len(), 64 * 64 * 4);
+    }
+
+    #[test]
+    fn kmot_mat8_bake_expansions() {
+        use geometry::core::primitives::{make_box, make_sphere};
+        use geometry::core::uv::unwrap_lscm;
+        let mut low = make_sphere(0.5, 16, 12, 1);
+        unwrap_lscm(&mut low, 66.0, 0.001).unwrap();
+        let mut high = make_sphere(0.56, 20, 14, 1);
+        unwrap_lscm(&mut high, 66.0, 0.001).unwrap();
+
+        // Displacement kinds with high->low transfer.
+        let mut settings = MeshMapSettings {
+            resolution: 64,
+            enabled: vec![MeshMapKind::Displacement, MeshMapKind::VectorDisplacement, MeshMapKind::Normal],
+            ..Default::default()
+        };
+        let maps = bake_mesh_maps(&low, Some(&high), &settings).unwrap();
+        let disp = maps.displacement.clone().expect("displacement baked");
+        assert_eq!(disp.pixels.len(), 64 * 64);
+        // Concentric spheres: signed height ~ +0.06 everywhere -> encoded > 0.5 for most covered texels.
+        let covered_vals: Vec<u8> = maps
+            .covered
+            .iter()
+            .zip(disp.pixels.iter())
+            .filter(|(&c, _)| c)
+            .map(|(_, &p)| p)
+            .collect();
+        assert!(!covered_vals.is_empty());
+        let mean: f64 = covered_vals.iter().map(|&p| p as f64).sum::<f64>() / covered_vals.len() as f64;
+        assert!(mean > 140.0, "concentric offset displacement must encode positive, mean byte {mean}");
+        let vd = maps.vector_displacement.clone().expect("vector displacement baked");
+        assert_eq!(vd.pixels.len(), 64 * 64 * 4);
+
+        // Normal spaces differ: Object vs Tangent encodings must not be identical.
+        settings.enabled = vec![MeshMapKind::Normal];
+        settings.normal_space = NormalSpace::Tangent;
+        let tangent_maps = bake_mesh_maps(&low, None, &settings).unwrap();
+        settings.normal_space = NormalSpace::World;
+        let world_maps = bake_mesh_maps(&low, None, &settings).unwrap();
+        let t_norm = tangent_maps.normal.unwrap();
+        let w_norm = world_maps.normal.unwrap();
+        assert_ne!(t_norm.pixels, w_norm.pixels, "world vs tangent normal spaces must differ");
+
+        // Supersampling: samples=2 output resolution returns to requested size.
+        settings.samples = 2;
+        settings.resolution = 32;
+        let ss = bake_mesh_maps(&low, None, &settings).unwrap();
+        assert_eq!(ss.width, 32);
+        assert_eq!(ss.normal.unwrap().pixels.len(), 32 * 32 * 4);
+        settings.samples = 1;
+        settings.resolution = 64;
+
+        // Custom cage = high sphere as cage only.
+        let caged = bake_mesh_maps_with_cage(&low, None, Some(&high), &settings).unwrap();
+        assert!(caged.normal.is_some());
+
+        // UDIM batch: two tiles present with distinct covered sets.
+        let mut udim_low = make_box(2.0, 2.0, 2.0, 1);
+        unwrap_lscm(&mut udim_low, 66.0, 0.001).unwrap();
+        // Shift half the faces' UVs into tile 1002 space for a two-tile bake.
+        let half = udim_low.faces.len() / 2;
+        for f in udim_low.faces.iter_mut().take(half) {
+            for uv in f.uvs.iter_mut() {
+                uv[0] += 1.0;
+            }
+        }
+        let batch = bake_mesh_maps_udim(&udim_low, None, &settings, &[1001, 1002]).unwrap();
+        assert_eq!(batch.len(), 2);
+        let c1 = batch[&1001].covered.iter().filter(|&&c| c).count();
+        let c2 = batch[&1002].covered.iter().filter(|&&c| c).count();
+        assert!(c1 > 0 && c2 > 0, "both UDIM tiles must bake covered texels ({c1},{c2})");
     }
 }

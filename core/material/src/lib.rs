@@ -56,9 +56,10 @@ pub use core::layers::{
     MaskStepDef, SmartMaskDef, SmartMaterialDef, SmartMaterialLayer,
 };
 pub use core::maps::{
-    bake_anime_matcap_sphere, bake_anime_sdf_shadow_map, bake_mesh_maps, curvature_from_normal,
-    fix_uv_seams_f32, udim_local_uv, udim_tile_for_uv, BakeTracer, BakedMeshMaps, CpuBakeTracer,
-    MeshMapKind, MeshMapSettings,
+    bake_anime_matcap_sphere, bake_anime_sdf_shadow_map, bake_mesh_maps, bake_mesh_maps_udim,
+    bake_mesh_maps_with_cage, curvature_from_normal, fix_uv_seams_f32, udim_local_uv,
+    udim_tile_for_uv, vertex_colors_from_maps, write_vertex_colors, BakeTracer, BakedMeshMaps,
+    CpuBakeTracer, MarginMode, MeshMapKind, MeshMapSettings, NormalSpace,
 };
 pub use core::noise3d::{
     brick_2d, fbm_3d, gabor_2d, perlin_noise_3d, triplanar_sample_scalar, triplanar_weights,
