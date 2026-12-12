@@ -2,6 +2,75 @@
 use super::prelude::*;
 use super::*;
 
+fn parse_bevel_miter(s: &str, ctx: &str) -> Result<crate::core::ops::BevelMiter, String> {
+    match s.to_lowercase().as_str() {
+        "sharp" => Ok(crate::core::ops::BevelMiter::Sharp),
+        "patch" => Ok(crate::core::ops::BevelMiter::Patch),
+        "average" | "arc" => Ok(crate::core::ops::BevelMiter::Average),
+        _ => Err(format!(
+            "{ctx}: unknown miter mode '{s}' (use sharp, patch, average, arc)"
+        )),
+    }
+}
+
+fn parse_sculpt_falloff(s: &str, ctx: &str) -> Result<crate::core::deform::SculptFalloff, String> {
+    match s.to_lowercase().as_str() {
+        "wendland" | "wendland_c2" | "wendlandc2" => {
+            Ok(crate::core::deform::SculptFalloff::WendlandC2)
+        }
+        "smoothstep" | "smooth" => Ok(crate::core::deform::SculptFalloff::Smoothstep),
+        "quadratic" | "sharp" => Ok(crate::core::deform::SculptFalloff::Quadratic),
+        "linear" => Ok(crate::core::deform::SculptFalloff::Linear),
+        "sphere" => Ok(crate::core::deform::SculptFalloff::Sphere),
+        "cosine" => Ok(crate::core::deform::SculptFalloff::Cosine),
+        "constant" => Ok(crate::core::deform::SculptFalloff::Constant),
+        _ => Err(format!(
+            "{ctx}: unknown sculpt falloff '{s}' (use wendland_c2, smoothstep, quadratic, linear, sphere, cosine, constant)"
+        )),
+    }
+}
+
+fn parse_sculpt_mode(s: &str, ctx: &str) -> Result<crate::core::deform::SculptMode, String> {
+    use crate::core::deform::SculptMode;
+    match s.to_lowercase().as_str() {
+        "inflate" => Ok(SculptMode::Inflate),
+        "grab" => Ok(SculptMode::Grab),
+        "pinch" => Ok(SculptMode::Pinch),
+        "flatten" => Ok(SculptMode::Flatten),
+        "crease" => Ok(SculptMode::Crease),
+        "smooth" => Ok(SculptMode::Smooth),
+        "clay_strips" | "claystrips" => Ok(SculptMode::ClayStrips),
+        "layer" => Ok(SculptMode::Layer),
+        "cloth_fold" | "clothfold" => Ok(SculptMode::ClothFold),
+        "multiplane_scrape" | "multiplanescrape" | "scrape" => Ok(SculptMode::MultiplaneScrape),
+        "snake_hook" | "snakehook" => Ok(SculptMode::SnakeHook),
+        "thumb" => Ok(SculptMode::Thumb),
+        "pose" => Ok(SculptMode::Pose),
+        "slide_relax" | "sliderelax" => Ok(SculptMode::SlideRelax),
+        "draw_sharp" | "drawsharp" => Ok(SculptMode::DrawSharp),
+        "rotate" => Ok(SculptMode::Rotate),
+        "boundary" => Ok(SculptMode::Boundary),
+        "fill" => Ok(SculptMode::Fill),
+        "draw" => Ok(SculptMode::Draw),
+        "elastic_deform" | "elasticdeform" => Ok(SculptMode::ElasticDeform),
+        "nudge" => Ok(SculptMode::Nudge),
+        "mask" => Ok(SculptMode::Mask),
+        "face_sets" | "facesets" => Ok(SculptMode::FaceSets),
+        "clay" => Ok(SculptMode::Clay),
+        "clay_thumb" | "claythumb" => Ok(SculptMode::ClayThumb),
+        "topology_rake" | "topologyrake" => Ok(SculptMode::TopologyRake),
+        "draw_vector_displacement" | "vector_displacement" => Ok(SculptMode::DrawVectorDisplacement),
+        "enhance_details" | "enhancedetails" => Ok(SculptMode::EnhanceDetails),
+        "multires_displacement_eraser" => Ok(SculptMode::MultiresDisplacementEraser),
+        "multires_displacement_smear" => Ok(SculptMode::MultiresDisplacementSmear),
+        "scene_project" | "sceneproject" => Ok(SculptMode::SceneProject),
+        "smooth_mask" | "smoothmask" => Ok(SculptMode::SmoothMask),
+        "surface_smooth" | "surfacesmooth" => Ok(SculptMode::SurfaceSmooth),
+        "topology_slide" | "topologyslide" => Ok(SculptMode::TopologySlide),
+        _ => Err(format!("{ctx}: unknown sculpt mode '{s}'")),
+    }
+}
+
 impl<'a> Parser<'a> {
     /// A mesh, or a list of meshes taken as their boolean union, so
     /// `[cyl(...) for i in range(n)] | flat()` and `add([a, b])` work.
@@ -154,12 +223,6 @@ impl<'a> Parser<'a> {
                 Ok(mesh)
             }
             "bevel" => {
-                let sel_s = kw
-                    .get("edges")
-                    .or_else(|| pos.first())
-                    .ok_or(format!("{ctx}: missing edges selector"))?
-                    .as_str(&ctx)?;
-                let sel = EdgeSelector::parse_simple(sel_s).map_err(|e| format!("{ctx}: {e}"))?;
                 let w = kw
                     .get("w")
                     .or_else(|| kw.get("width"))
@@ -177,9 +240,80 @@ impl<'a> Parser<'a> {
                         .unwrap_or(1.0),
                     &ctx,
                 )?;
-                let (out, warn) =
-                    crate::core::ops::bevel_edges_with_warning(&mesh, &sel, w, segs, op_id)
-                        .map_err(|e| format!("{ctx}: {e}"))?;
+                let super_r = kw
+                    .get("profile")
+                    .or_else(|| kw.get("super_r"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.5);
+                let vertex_only = kw
+                    .get("vertex_only")
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false)
+                    || kw.contains_key("verts");
+                if vertex_only {
+                    let verts = if let Some(vv) = kw.get("verts") {
+                        vv.as_usize_list(&ctx)?
+                    } else if let Some(sel_v) = kw.get("edges").or_else(|| pos.first()) {
+                        if matches!(sel_v, Val::Str(_)) {
+                            let s = sel_v.as_str(&ctx)?;
+                            let esel = EdgeSelector::parse_simple(s)
+                                .map_err(|e| format!("{ctx}: {e}"))?;
+                            let mut vs: Vec<usize> = esel
+                                .select(&mesh)
+                                .into_iter()
+                                .flat_map(|(a, b)| [a, b])
+                                .collect();
+                            vs.sort_unstable();
+                            vs.dedup();
+                            vs
+                        } else {
+                            sel_v.as_usize_list(&ctx)?
+                        }
+                    } else {
+                        (0..mesh.verts.len()).collect()
+                    };
+                    let (out, warn) = crate::core::ops::bevel_vertices_with_warning(
+                        &mesh, &verts, w, segs, super_r, op_id,
+                    )
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                    if let Some(msg) = warn {
+                        self.scene.push_warning(msg);
+                    }
+                    return Ok(out);
+                }
+                let sel_s = kw
+                    .get("edges")
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing edges selector"))?
+                    .as_str(&ctx)?;
+                let sel = EdgeSelector::parse_simple(sel_s).map_err(|e| format!("{ctx}: {e}"))?;
+                let miter_outer = kw
+                    .get("miter_outer")
+                    .map(|v| v.as_str(&ctx).and_then(|s| parse_bevel_miter(s, &ctx)))
+                    .transpose()?
+                    .unwrap_or_default();
+                let miter_inner = kw
+                    .get("miter_inner")
+                    .map(|v| v.as_str(&ctx).and_then(|s| parse_bevel_miter(s, &ctx)))
+                    .transpose()?
+                    .unwrap_or_default();
+                let clamp_overlap = kw
+                    .get("clamp_overlap")
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(true);
+                let opts = crate::core::ops::BevelOptions {
+                    width: w,
+                    segments: segs,
+                    super_r,
+                    miter_outer,
+                    miter_inner,
+                    clamp_overlap,
+                };
+                let (out, warn) = crate::core::ops::bevel_edges_ex(&mesh, &sel, opts, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?;
                 if let Some(msg) = warn {
                     self.scene.push_warning(msg);
                 }
@@ -215,8 +349,17 @@ impl<'a> Parser<'a> {
                     .or_else(|| pos.get(1))
                     .ok_or(format!("{ctx}: missing dist"))?
                     .as_num(&ctx)?;
-                crate::core::ops::extrude_faces(&mesh, &sel, dist, None, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))
+                let individual = kw
+                    .get("individual")
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
+                if individual {
+                    crate::core::ops::extrude_faces_individual(&mesh, &sel, dist, op_id)
+                } else {
+                    crate::core::ops::extrude_faces(&mesh, &sel, dist, None, op_id)
+                }
+                .map_err(|e| format!("{ctx}: {e}"))
             }
             "inset" => {
                 let sel_s = kw
@@ -237,8 +380,36 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.0);
-                crate::core::ops::inset_faces(&mesh, &sel, amt, depth, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))
+                let individual = kw
+                    .get("individual")
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
+                let even_offset = kw
+                    .get("even")
+                    .or_else(|| kw.get("even_offset"))
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
+                let relative_offset = kw
+                    .get("relative")
+                    .or_else(|| kw.get("relative_offset"))
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
+                if individual || even_offset || relative_offset {
+                    let opts = crate::core::ops::InsetOptions {
+                        amount: amt,
+                        depth,
+                        individual,
+                        even_offset,
+                        relative_offset,
+                    };
+                    crate::core::ops::inset_faces_with_options(&mesh, &sel, opts, op_id)
+                } else {
+                    crate::core::ops::inset_faces(&mesh, &sel, amt, depth, op_id)
+                }
+                .map_err(|e| format!("{ctx}: {e}"))
             }
             "subsurf" | "subdiv" => {
                 let lv = kw
@@ -716,8 +887,28 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(false);
-                crate::core::deform::solidify_mesh(&mesh, t, offset, open_top, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))
+                let even_thickness = kw
+                    .get("even")
+                    .or_else(|| kw.get("even_thickness"))
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
+                let rim_crease = kw
+                    .get("rim_crease")
+                    .or_else(|| kw.get("crease"))
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
+                crate::core::deform::solidify_mesh_ex(
+                    &mesh,
+                    t,
+                    offset,
+                    open_top,
+                    even_thickness,
+                    rim_crease,
+                    op_id,
+                )
+                .map_err(|e| format!("{ctx}: {e}"))
             }
             "deform" => {
                 let mode = kw
@@ -767,14 +958,7 @@ impl<'a> Parser<'a> {
                             .map_err(|e| format!("{ctx}: {e}"))
                     }
                     "inflate" | "grab" | "pinch" | "flatten" | "crease" | "smooth" => {
-                        let sm = match mode.to_lowercase().as_str() {
-                            "inflate" => crate::core::deform::SculptMode::Inflate,
-                            "grab" => crate::core::deform::SculptMode::Grab,
-                            "pinch" => crate::core::deform::SculptMode::Pinch,
-                            "flatten" => crate::core::deform::SculptMode::Flatten,
-                            "crease" => crate::core::deform::SculptMode::Crease,
-                            _ => crate::core::deform::SculptMode::Smooth,
-                        };
+                        let sm = parse_sculpt_mode(mode, &ctx)?;
                         let center = kw
                             .get("at")
                             .or_else(|| kw.get("center"))
@@ -1056,8 +1240,294 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.0);
-                crate::core::ops::bridge_face_loops(&mesh, &sel_a, &sel_b, segs, profile, op_id)
+                let use_merge = kw
+                    .get("use_merge")
+                    .or_else(|| kw.get("merge"))
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
+                let merge_factor = kw
+                    .get("merge_factor")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.5);
+                let twist_offset = kw
+                    .get("twist")
+                    .or_else(|| kw.get("twist_offset"))
+                    .map(|v| v.as_num(&ctx).and_then(|n| whole_int(n, &ctx)))
+                    .transpose()?
+                    .unwrap_or(0) as isize;
+                let opts = crate::core::ops::BridgeOptions {
+                    segs,
+                    profile,
+                    use_merge,
+                    merge_factor,
+                    twist_offset,
+                };
+                crate::core::ops::bridge_face_loops_ex(&mesh, &sel_a, &sel_b, opts, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))
+            }
+            "knife" => {
+                let pts = kw
+                    .get("points")
+                    .or_else(|| kw.get("pts"))
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing points=[(x,y,z),...]"))?
+                    .as_vec3_list(&ctx)?;
+                crate::core::ops::knife_cut(&mesh, &pts, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))
+            }
+            "join_triangles" => {
+                let sel_s = kw
+                    .get("edges")
+                    .or_else(|| kw.get("faces"))
+                    .or_else(|| pos.first())
+                    .map(|v| v.as_str(&ctx))
+                    .transpose()?
+                    .unwrap_or("all");
+                let sel = EdgeSelector::parse_simple(sel_s).map_err(|e| format!("{ctx}: {e}"))?;
+                let face_deg = kw
+                    .get("max_face_angle")
+                    .or_else(|| pos.get(1))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(40.0);
+                let shape_deg = kw
+                    .get("max_shape_angle")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(40.0);
+                let delimit = crate::core::ops::JoinDelimit {
+                    material: kw.get("material").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false),
+                    uv: kw.get("uv").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false),
+                    sharp: kw.get("sharp").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false),
+                    seam: kw.get("seam").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false),
+                };
+                crate::core::ops::join_triangles_delimited(
+                    &mesh,
+                    &sel,
+                    face_deg.to_radians(),
+                    shape_deg.to_radians(),
+                    delimit,
+                    op_id,
+                )
+                .map_err(|e| format!("{ctx}: {e}"))
+            }
+            "dissolve_limited" => {
+                let sel_s = kw
+                    .get("edges")
+                    .or_else(|| kw.get("faces"))
+                    .or_else(|| pos.first())
+                    .map(|v| v.as_str(&ctx))
+                    .transpose()?
+                    .unwrap_or("all");
+                let sel = EdgeSelector::parse_simple(sel_s).map_err(|e| format!("{ctx}: {e}"))?;
+                let angle_limit_deg = kw
+                    .get("angle")
+                    .or_else(|| kw.get("angle_limit_deg"))
+                    .or_else(|| pos.get(1))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(5.0);
+                let opts = crate::core::ops::DissolveLimitedOptions {
+                    angle_limit_deg,
+                    delimit_material: kw.get("material").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false),
+                    delimit_uv: kw.get("uv").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false),
+                };
+                crate::core::ops::dissolve_limited(&mesh, &sel, opts, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))
+            }
+            "subdivide_edgering" => {
+                let sel_s = kw
+                    .get("edges")
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing edges selector"))?
+                    .as_str(&ctx)?;
+                let sel = EdgeSelector::parse_simple(sel_s).map_err(|e| format!("{ctx}: {e}"))?;
+                let cuts = whole_count(
+                    kw.get("cuts")
+                        .or_else(|| pos.get(1))
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()?
+                        .unwrap_or(1.0),
+                    &ctx,
+                )?;
+                crate::core::ops::subdivide_edgering(&mesh, &sel, cuts, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))
+            }
+            "subdivide_fractal" => {
+                let sel_s = kw
+                    .get("faces")
+                    .or_else(|| pos.first())
+                    .map(|v| v.as_str(&ctx))
+                    .transpose()?
+                    .unwrap_or("all");
+                let sel = FaceSelector::parse_simple(sel_s).map_err(|e| format!("{ctx}: {e}"))?;
+                let iterations = whole_count(
+                    kw.get("iterations")
+                        .or_else(|| kw.get("iters"))
+                        .or_else(|| pos.get(1))
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()?
+                        .unwrap_or(1.0),
+                    &ctx,
+                )?;
+                let noise = kw
+                    .get("noise")
+                    .or_else(|| pos.get(2))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.1);
+                let seed = kw
+                    .get("seed")
+                    .or_else(|| pos.get(3))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(42.0)
+                    .max(0.0) as u64;
+                crate::core::ops::subdivide_fractal(&mesh, &sel, iterations, noise, seed, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))
+            }
+            "sculpt" => {
+                let mode_s = kw
+                    .get("mode")
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing sculpt mode"))?
+                    .as_str(&ctx)?;
+                let sm = parse_sculpt_mode(mode_s, &ctx)?;
+                let center = kw
+                    .get("at")
+                    .or_else(|| kw.get("center"))
+                    .or_else(|| pos.get(1))
+                    .map(|v| v.as_vec3(&ctx))
+                    .transpose()?
+                    .unwrap_or_else(|| mesh.aabb().center());
+                let radius = kw
+                    .get("radius")
+                    .or_else(|| kw.get("r"))
+                    .or_else(|| pos.get(2))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or_else(|| mesh.aabb().size().len() * 0.25);
+                let strength = kw
+                    .get("strength")
+                    .or_else(|| kw.get("factor"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.05);
+                let dir = kw
+                    .get("dir")
+                    .map(|v| v.as_vec3(&ctx))
+                    .transpose()?
+                    .unwrap_or(Vec3::ZERO);
+                let subdivs = whole_count(
+                    kw.get("subdivs")
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()?
+                        .unwrap_or(0.0),
+                    &ctx,
+                )?;
+                let falloff = kw
+                    .get("falloff")
+                    .map(|v| v.as_str(&ctx).and_then(|s| parse_sculpt_falloff(s, &ctx)))
+                    .transpose()?
+                    .unwrap_or_default();
+                let cavity_automask = kw
+                    .get("cavity")
+                    .or_else(|| kw.get("cavity_automask"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let cavity_invert = kw
+                    .get("cavity_invert")
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
+                let params = crate::core::deform::SculptParams {
+                    falloff,
+                    mask: None,
+                    restrict_seed: None,
+                    cavity_automask,
+                    cavity_invert,
+                };
+                crate::core::deform::deform_sculpt_ex(
+                    &mesh, sm, center, radius, strength, dir, subdivs, params, op_id,
+                )
+                .map_err(|e| format!("{ctx}: {e}"))
+            }
+            "extract_face_set" => {
+                let ids = kw
+                    .get("ids")
+                    .or_else(|| kw.get("id"))
+                    .or_else(|| kw.get("set_id"))
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing face set id(s)"))?
+                    .as_u32_list(&ctx)?;
+                crate::core::deform::extract_face_sets(&mesh, &ids)
+                    .map_err(|e| format!("{ctx}: {e}"))
+            }
+            "laplacian_deform" => {
+                let anchors = kw
+                    .get("anchors")
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: missing anchors=[i,...]"))?
+                    .as_usize_list(&ctx)?;
+                let offsets = kw.get("offsets").map(|v| v.as_vec3_list(&ctx)).transpose()?;
+                let targets = kw
+                    .get("targets")
+                    .or_else(|| if offsets.is_none() { pos.get(1) } else { None })
+                    .map(|v| v.as_vec3_list(&ctx))
+                    .transpose()?;
+                let iterations = whole_count(
+                    kw.get("iterations")
+                        .or_else(|| kw.get("repeat"))
+                        .or_else(|| pos.get(2))
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()?
+                        .unwrap_or(1.0),
+                    &ctx,
+                )?;
+                let mut deformed = mesh.clone();
+                if let Some(offs) = offsets {
+                    if offs.len() != anchors.len() {
+                        return Err(format!(
+                            "{ctx}: offsets count ({}) must match anchors ({})",
+                            offs.len(),
+                            anchors.len()
+                        ));
+                    }
+                    for (&a, off) in anchors.iter().zip(offs.iter()) {
+                        if a >= deformed.verts.len() {
+                            return Err(format!("{ctx}: anchor index {a} out of range"));
+                        }
+                        deformed.verts[a] = deformed.verts[a] + *off;
+                    }
+                } else if let Some(targs) = targets {
+                    if targs.len() != anchors.len() {
+                        return Err(format!(
+                            "{ctx}: targets count ({}) must match anchors ({})",
+                            targs.len(),
+                            anchors.len()
+                        ));
+                    }
+                    for (&a, targ) in anchors.iter().zip(targs.iter()) {
+                        if a >= deformed.verts.len() {
+                            return Err(format!("{ctx}: anchor index {a} out of range"));
+                        }
+                        deformed.verts[a] = *targ;
+                    }
+                } else {
+                    return Err(format!(
+                        "{ctx}: missing offsets=[(dx,dy,dz),...] or targets=[(x,y,z),...]"
+                    ));
+                }
+                crate::modifiers::apply_laplacian_deform(
+                    &deformed,
+                    &mesh.verts,
+                    &anchors,
+                    iterations,
+                )
+                .map_err(|e| format!("{ctx}: {e}"))
             }
             "bisect" => {
                 let n = kw

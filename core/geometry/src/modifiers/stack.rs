@@ -5,8 +5,8 @@ use crate::core::deform::{
 };
 use crate::core::math::Vec3;
 use crate::core::ops::{
-    array_fit_curve, array_fit_length, array_linear, bevel_edges, mirror_mesh,
-    subsurf_catmull_clark_creased,
+    array_fit_curve, array_fit_length, array_linear, bevel_edges_ex, bevel_vertices, mirror_mesh,
+    subsurf_catmull_clark_creased, BevelOptions,
 };
 use crate::core::repair::repair_topology;
 use crate::core::selector::EdgeSelector;
@@ -105,16 +105,40 @@ impl ModifierStack {
                     width,
                     segments,
                     selector,
+                    super_r,
+                    miter_outer,
+                    miter_inner,
+                    clamp_overlap,
+                    vertex_only,
                 } => {
-                    let sel = match selector.trim().to_ascii_lowercase().as_str() {
-                        "top_rim" => EdgeSelector::TopRim,
-                        "bottom_rim" => EdgeSelector::BottomRim,
-                        "outer_rim" => EdgeSelector::OuterRim,
-                        "vertical" => EdgeSelector::Vertical,
-                        "sharp" => EdgeSelector::Sharp { min_deg: 35.0 },
-                        _ => EdgeSelector::All,
-                    };
-                    bevel_edges(&cur, &sel, *width, (*segments).clamp(1, 8), op_id)?
+                    let segs = (*segments).clamp(1, 8);
+                    if *vertex_only {
+                        let all_verts: Vec<usize> = (0..cur.verts.len()).collect();
+                        bevel_vertices(&cur, &all_verts, *width, segs, *super_r, op_id)?
+                    } else {
+                        let sel = match selector.trim().to_ascii_lowercase().as_str() {
+                            "top_rim" => EdgeSelector::TopRim,
+                            "bottom_rim" => EdgeSelector::BottomRim,
+                            "outer_rim" => EdgeSelector::OuterRim,
+                            "vertical" => EdgeSelector::Vertical,
+                            "sharp" => EdgeSelector::Sharp { min_deg: 35.0 },
+                            _ => EdgeSelector::All,
+                        };
+                        bevel_edges_ex(
+                            &cur,
+                            &sel,
+                            BevelOptions {
+                                width: *width,
+                                segments: segs,
+                                super_r: *super_r,
+                                miter_outer: *miter_outer,
+                                miter_inner: *miter_inner,
+                                clamp_overlap: *clamp_overlap,
+                            },
+                            op_id,
+                        )?
+                        .0
+                    }
                 }
                 ModifierKind::Solidify {
                     thickness,

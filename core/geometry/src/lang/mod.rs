@@ -178,7 +178,15 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
         "solidify" => Some("solidify(t, offset=-1.0, open_top=false)"),
         "deform" => Some("deform(\"bend\"|\"twist\"|\"taper\"|\"curve\"|\"lattice\"|\"inflate\"|\"grab\"|\"pinch\"|\"flatten\"|\"crease\"|\"smooth\"|\"noise\", ...)"),
         "repair" => Some("repair(weld=0.0, smooth=0)"),
-        "bridge" => Some("bridge(a, b, segs=4, profile=0.0)"),
+        "bridge" => Some("bridge(a, b, segs=4, profile=0.0, use_merge=false, twist=0)"),
+        "knife" => Some("knife(points=[(x,y,z),...])"),
+        "join_triangles" => Some("join_triangles(edges=\"all\", max_face_angle=40, material=false, uv=false)"),
+        "dissolve_limited" => Some("dissolve_limited(edges=\"all\", angle=5, material=false, uv=false)"),
+        "subdivide_edgering" => Some("subdivide_edgering(edges=\"vertical\", cuts=2)"),
+        "subdivide_fractal" => Some("subdivide_fractal(faces=\"all\", iterations=1, noise=0.1, seed=42)"),
+        "sculpt" => Some("sculpt(mode=\"clay_strips\", at=, radius=, strength=0.05, falloff=\"wendland_c2\", cavity=0.0)"),
+        "extract_face_set" => Some("extract_face_set(id=0)"),
+        "laplacian_deform" => Some("laplacian_deform(anchors=[0,...], offsets=[(dx,dy,dz),...], iterations=1)"),
         "bezier" => Some("bezier([(x,y,z),...], segs=24)"),
         "nurbs" | "bspline" => Some("nurbs([(x,y,z),...], degree=3, segs=32, weights=)"),
         "sweep" => Some("sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)"),
@@ -403,5 +411,28 @@ mod tests {
 
         let e_load = eval_script(&mut s, Dialect::Pipe, "a = load()").unwrap_err();
         assert!(e_load.contains("(usage: load(\"path.glb|obj|stl\", yup=))"), "{e_load}");
+    }
+
+    #[test]
+    fn test_upgraded_and_new_pipe_ops_roundtrip() {
+        let script = r#"
+a = box(1, 1, 1) | bevel(vertical, 0.1, segs=2, profile=0.5, miter_outer="patch")
+b = box(1, 1, 1) | bevel(verts=[0, 1], w=0.1, segs=1, vertex_only=true)
+c = box(1, 1, 1) | extrude("top", 0.2, individual=true)
+d = box(1, 1, 1) | inset("top", 0.1, depth=0.02, individual=true, even=true)
+e = box(1, 1, 0.5) | solidify(0.05, open_top=true, even=true, rim_crease=true)
+f = sphere(0.5, 12, rings=8) | sculpt("clay_strips", at=(0.5, 0, 0), radius=0.3, strength=0.05, falloff="smoothstep", cavity=0.25)
+g = box(1, 1, 1) | subsurf(1) | subdivide_fractal("top", 1, 0.05, 7) | join_triangles("all", max_face_angle=45, uv=false)
+h = box(1, 1, 1) | subdivide_edgering("vertical", 2) | dissolve_limited("all", angle=10)
+i = box(1, 1, 1) | knife(points=[(-0.5, 0, 0.5), (0.5, 0, 0.5)])
+j = box(1, 1, 1) | add(box(0.4, 0.4, 0.4, at=(3, 0, 0))) | extract_face_set(id=0)
+k = box(1, 1, 1) | laplacian_deform(anchors=[0, 1, 2, 3], offsets=[(0,0,0), (0,0,0), (0,0,0), (0,0,0.1)], iterations=1)
+"#;
+        let mut s = Scene::new();
+        eval_script(&mut s, Dialect::Pipe, script).expect("upgraded/new pipe ops eval");
+        for name in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k"] {
+            let m = s.get_part(name).unwrap_or_else(|e| panic!("part {name}: {e}"));
+            assert!(!m.faces.is_empty(), "{name} has faces");
+        }
     }
 }

@@ -84,6 +84,16 @@ pub enum ModifierKind {
         segments: usize,
         #[serde(default = "default_bevel_selector")]
         selector: String,
+        #[serde(default = "default_bevel_super_r")]
+        super_r: f64,
+        #[serde(default)]
+        miter_outer: crate::core::ops::BevelMiter,
+        #[serde(default)]
+        miter_inner: crate::core::ops::BevelMiter,
+        #[serde(default = "default_enabled")]
+        clamp_overlap: bool,
+        #[serde(default)]
+        vertex_only: bool,
     },
     Solidify {
         thickness: f64,
@@ -395,6 +405,9 @@ fn default_z_axis() -> [f64; 3] {
 fn default_bevel_segs() -> usize {
     1
 }
+fn default_bevel_super_r() -> f64 {
+    2.0
+}
 fn default_bevel_selector() -> String {
     "all".to_string()
 }
@@ -461,11 +474,13 @@ impl PartialEq for ModifierKind {
                     width: a,
                     segments: b,
                     selector: c,
+                    ..
                 },
                 Bevel {
                     width: d,
                     segments: e,
                     selector: f,
+                    ..
                 },
             ) => a == d && b == e && c == f,
             (

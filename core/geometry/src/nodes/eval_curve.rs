@@ -524,3 +524,101 @@ pub(super) fn eval_endpoint_selection(
         attributes,
     })
 }
+
+pub(super) fn eval_hair_groom_curves(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::HairGroomCurves {
+        scalp,
+        guide_count,
+        points_per_strand,
+        length,
+        root_radius,
+        tip_radius,
+        children_per_guide,
+        curl_radius,
+        curl_turns_per_unit,
+        comb_dir,
+        comb_strength,
+        smooth_iterations,
+        smooth_strength,
+        straighten_strength,
+        length_scale,
+        radial_segments,
+        seed,
+    } = kind
+    else {
+        unreachable!()
+    };
+    let scalp_mesh =
+        GeometryNodeGraph::coerce_to_mesh(graph.eval_node(scalp, external, visiting, cache)?)?;
+    if !length.is_finite() || *length <= 0.0 {
+        return Err(format!(
+            "[CHECK] HairGroomCurves '{node_id}': length must be positive and finite"
+        ));
+    }
+    let pts_per_strand = (*points_per_strand).clamp(2, 64);
+    let guide_n = (*guide_count).clamp(1, 2048);
+    let roots = super::hair::distribute_hair_roots(&scalp_mesh, guide_n, *seed);
+    if roots.is_empty() {
+        return Err(format!(
+            "[CHECK] HairGroomCurves '{node_id}': scalp mesh produced 0 roots"
+        ));
+    }
+    let mut guides = Vec::with_capacity(roots.len());
+    for root in &roots {
+        let dir = if root.normal.len_sq() > 1e-12 {
+            root.normal.normalized()
+        } else {
+            Vec3::Z
+        };
+        let mut pts = Vec::with_capacity(pts_per_strand);
+        let mut radii = Vec::with_capacity(pts_per_strand);
+        for i in 0..pts_per_strand {
+            let t = i as f64 / (pts_per_strand - 1) as f64;
+            pts.push(root.pos + dir * (*length * t));
+            radii.push((*root_radius + (*tip_radius - *root_radius) * t).max(1e-6));
+        }
+        guides.push(super::hair::HairStrand::new(pts, radii));
+    }
+    let guide_set = super::hair::HairCurveSet::new(guides);
+    let mut active_set = if *children_per_guide > 0 {
+        super::hair::interpolate_hair_curves(
+            &guide_set,
+            &super::hair::HairInterpolateParams {
+                children_per_guide: *children_per_guide,
+                curl_radius: *curl_radius,
+                curl_turns_per_unit: *curl_turns_per_unit,
+                seed: *seed ^ 0xA5A5_5A5A_u64,
+                ..Default::default()
+            },
+        )?
+    } else {
+        guide_set
+    };
+    if let Some(d) = comb_dir {
+        if *comb_strength != 0.0 {
+            super::hair::comb_hair_direction(
+                &mut active_set,
+                Vec3::new(d[0], d[1], d[2]),
+                *comb_strength,
+            )?;
+        }
+    }
+    if *smooth_iterations > 0 && *smooth_strength > 0.0 {
+        super::hair::smooth_hair(&mut active_set, *smooth_iterations, *smooth_strength)?;
+    }
+    if *straighten_strength > 0.0 {
+        super::hair::straighten_hair(&mut active_set, *straighten_strength)?;
+    }
+    if (*length_scale - 1.0).abs() > 1e-12 {
+        super::hair::scale_hair_length(&mut active_set, *length_scale)?;
+    }
+    let mesh = super::hair::hair_strands_to_tube_mesh(&active_set, *radial_segments, 1)?;
+    Ok(GeoValue::Mesh(mesh))
+}

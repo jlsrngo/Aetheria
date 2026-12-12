@@ -14,6 +14,11 @@ fn modifier_stack_evaluates_non_destructively_and_preserves_base_mesh() {
             width: 0.02,
             segments: 1,
             selector: "all".into(),
+            super_r: 2.0,
+            miter_outer: crate::core::ops::BevelMiter::Sharp,
+            miter_inner: crate::core::ops::BevelMiter::Sharp,
+            clamp_overlap: true,
+            vertex_only: false,
         },
     );
     stack.push(

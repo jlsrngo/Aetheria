@@ -91,6 +91,26 @@ impl Val {
             _ => Err(format!("{ctx}: expected list of (a, b) pairs")),
         }
     }
+    pub(crate) fn as_usize_list(&self, ctx: &str) -> Result<Vec<usize>, String> {
+        let parse_one = |v: &Val| -> Result<usize, String> {
+            let n = v.as_num(ctx)?;
+            if !n.is_finite() || n < 0.0 || n.fract().abs() > 1e-9 {
+                return Err(format!("{ctx}: indices must be non-negative whole numbers"));
+            }
+            Ok(n.round() as usize)
+        };
+        match self {
+            Val::Num(_) => Ok(vec![parse_one(self)?]),
+            Val::List(items) => items.iter().map(parse_one).collect(),
+            _ => Err(format!("{ctx}: expected index or list of indices")),
+        }
+    }
+    pub(crate) fn as_u32_list(&self, ctx: &str) -> Result<Vec<u32>, String> {
+        self.as_usize_list(ctx)?
+            .into_iter()
+            .map(|i| u32::try_from(i).map_err(|_| format!("{ctx}: index {i} exceeds u32")))
+            .collect()
+    }
     pub(crate) fn as_mesh(&self, ctx: &str) -> Result<PolyMesh, String> {
         match self {
             Val::Mesh(m) => Ok(m.clone()),

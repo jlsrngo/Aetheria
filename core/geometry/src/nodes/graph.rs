@@ -565,10 +565,66 @@ pub enum GeoNodeKind {
         #[serde(default = "default_one_usize")]
         end_size: usize,
     },
+    /// Declarative procedural hair grooming on a scalp mesh (§5 hair parity):
+    /// distributes guide roots, interpolates child curls, applies optional
+    /// comb/smooth/straighten/length grooming, and emits tapered tube meshes.
+    HairGroomCurves {
+        scalp: String,
+        #[serde(default = "default_hair_guides")]
+        guide_count: usize,
+        #[serde(default = "default_hair_points")]
+        points_per_strand: usize,
+        #[serde(default = "default_hair_len")]
+        length: f64,
+        #[serde(default = "default_hair_root_r")]
+        root_radius: f64,
+        #[serde(default = "default_hair_tip_r")]
+        tip_radius: f64,
+        #[serde(default)]
+        children_per_guide: usize,
+        #[serde(default)]
+        curl_radius: f64,
+        #[serde(default)]
+        curl_turns_per_unit: f64,
+        #[serde(default)]
+        comb_dir: Option<[f64; 3]>,
+        #[serde(default)]
+        comb_strength: f64,
+        #[serde(default)]
+        smooth_iterations: usize,
+        #[serde(default)]
+        smooth_strength: f64,
+        #[serde(default)]
+        straighten_strength: f64,
+        #[serde(default = "default_one_f64")]
+        length_scale: f64,
+        #[serde(default = "default_hair_radial")]
+        radial_segments: usize,
+        #[serde(default)]
+        seed: u64,
+    },
 }
 
 fn default_one_usize() -> usize {
     1
+}
+fn default_hair_guides() -> usize {
+    16
+}
+fn default_hair_points() -> usize {
+    5
+}
+fn default_hair_len() -> f64 {
+    0.25
+}
+fn default_hair_root_r() -> f64 {
+    0.006
+}
+fn default_hair_tip_r() -> f64 {
+    0.001
+}
+fn default_hair_radial() -> usize {
+    6
 }
 
 fn default_grid_thick() -> f64 {
@@ -1176,6 +1232,7 @@ impl GeometryNodeGraph {
             GeoNodeKind::SeparateScale { .. } => eval_mesh::eval_separate_scale(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::CombineScale { .. } => eval_mesh::eval_combine_scale(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::EndpointSelection { .. } => eval_curve::eval_endpoint_selection(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::HairGroomCurves { .. } => eval_curve::eval_hair_groom_curves(self, node_id, kind, external, visiting, cache),
         };
         let result = result?;
 

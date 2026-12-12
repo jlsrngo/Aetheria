@@ -504,3 +504,58 @@
         assert!(r_base > 0.8 && r_tip < 0.25, "taper radii: base={r_base} tip={r_tip}");
     }
 
+    #[test]
+    fn hair_groom_curves_node_generates_and_styles_hair_mesh() {
+        let build = |comb_dir: Option<[f64; 3]>, curl_radius: f64| {
+            let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+            nodes.insert(
+                "scalp".into(),
+                GeoNodeKind::UvSphere {
+                    radius: 0.12,
+                    u_segs: 10,
+                    v_segs: 6,
+                },
+            );
+            nodes.insert(
+                "hair".into(),
+                GeoNodeKind::HairGroomCurves {
+                    scalp: "scalp".into(),
+                    guide_count: 6,
+                    points_per_strand: 5,
+                    length: 0.2,
+                    root_radius: 0.005,
+                    tip_radius: 0.001,
+                    children_per_guide: 2,
+                    curl_radius,
+                    curl_turns_per_unit: 2.0,
+                    comb_dir,
+                    comb_strength: 0.12,
+                    smooth_iterations: 1,
+                    smooth_strength: 0.25,
+                    straighten_strength: 0.0,
+                    length_scale: 1.0,
+                    radial_segments: 4,
+                    seed: 7,
+                },
+            );
+            GeometryNodeGraph {
+                nodes,
+                output_node: "hair".into(),
+            }
+            .evaluate_mesh(&BTreeMap::new())
+            .unwrap()
+        };
+        let styled_combed = build(Some([1.0, 0.0, -0.3]), 0.0);
+        let styled_curly = build(None, 0.03);
+        assert!(!styled_combed.faces.is_empty() && !styled_curly.faces.is_empty());
+        assert_eq!(styled_combed.verts.len(), styled_curly.verts.len());
+        let com_x_combed: f64 =
+            styled_combed.verts.iter().map(|v| v.x).sum::<f64>() / styled_combed.verts.len() as f64;
+        let com_x_curly: f64 =
+            styled_curly.verts.iter().map(|v| v.x).sum::<f64>() / styled_curly.verts.len() as f64;
+        assert!(
+            com_x_combed > com_x_curly + 0.02,
+            "comb_dir +X should shift hair centroid: combed={com_x_combed} curly={com_x_curly}"
+        );
+    }
+

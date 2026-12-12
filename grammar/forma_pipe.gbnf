@@ -37,6 +37,8 @@ pipe-op    ::= "add" | "union" | "cut" | "sub" | "diff" | "intersect"
              | "mat" | "material" | "color"
              | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
              | "unwrap" | "uv" | "vcolor" | "bake_color" | "remesh" | "bisect" | "pivot" | "group"
+             | "repair" | "bridge" | "knife" | "join_triangles" | "dissolve_limited"
+             | "subdivide_edgering" | "subdivide_fractal" | "sculpt" | "extract_face_set" | "laplacian_deform"
 
 ident      ::= [a-zA-Z_] [a-zA-Z0-9_]*
 number     ::= ([0-9]+ ("." [0-9]*)? | "." [0-9]+) ([eE] [+-]? [0-9]+)?
