@@ -1,0 +1,634 @@
+//! Compositor filter algorithms (`scene_core::compositor::algos`,
+//! kernel K-CMP3.1 foundation).
+//!
+//! Numeric helpers shared by the K-CMP3 filter nodes: truncated-kernel
+//! Gaussian (Blender's recursive Deriche/Van Vliet IIR filters are
+//! approximated by a normalized kernel truncated at 3 sigma — equal up
+//! to truncation error, documented deviation), separable/general
+//! convolution with edge clamp, summed-area-table box blur, bilinear
+//! sampling, bilateral blur, directional blur, pixelate, posterize,
+//! and the Blender-pin Filter kernels (`node_composite_filter.cc` at
+//! `065ab41f`, including edge-magnitude mode and Factor mixing).
+
+use serde::{Deserialize, Serialize};
+
+use super::nodes::FloatImage;
+
+/// Blur family selector (K-CMP3.1). `Box` preserves the legacy linear
+/// kernel semantics; `FastGaussian`/`Gaussian` both evaluate the same
+/// truncated Gaussian kernel in v1 (Blender's Deriche/Van Vliet
+/// distinction is an IIR implementation detail, see module docs).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlurType {
+    #[default]
+    Box,
+    FastGaussian,
+    Gaussian,
+    Bokeh,
+    VariableSize,
+}
+
+/// Directional blur modes (K-CMP3.1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DirectionalMode {
+    #[default]
+    Linear,
+    Zoom,
+    Spin,
+}
+
+/// Blender Filter node kernel types (pin `065ab41f`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FilterKind {
+    #[default]
+    Soften,
+    SharpenBox,
+    SharpenDiamond,
+    Laplace,
+    Sobel,
+    Prewitt,
+    Kirsch,
+    Shadow,
+}
+
+impl FilterKind {
+    /// Row-major 3x3 kernel, top row first (edge kernels are X-direction;
+    /// Y is the transpose, per Blender source).
+    pub fn kernel(&self) -> [f32; 9] {
+        match self {
+            Self::Soften => [
+                1.0 / 16.0, 2.0 / 16.0, 1.0 / 16.0,
+                2.0 / 16.0, 4.0 / 16.0, 2.0 / 16.0,
+                1.0 / 16.0, 2.0 / 16.0, 1.0 / 16.0,
+            ],
+            Self::SharpenBox => [
+                -1.0, -1.0, -1.0,
+                -1.0, 9.0, -1.0,
+                -1.0, -1.0, -1.0,
+            ],
+            Self::SharpenDiamond => [
+                0.0, -1.0, 0.0,
+                -1.0, 5.0, -1.0,
+                0.0, -1.0, 0.0,
+            ],
+            Self::Laplace => [
+                -1.0 / 8.0, -1.0 / 8.0, -1.0 / 8.0,
+                -1.0 / 8.0, 1.0, -1.0 / 8.0,
+                -1.0 / 8.0, -1.0 / 8.0, -1.0 / 8.0,
+            ],
+            Self::Sobel => [
+                1.0, 0.0, -1.0,
+                2.0, 0.0, -2.0,
+                1.0, 0.0, -1.0,
+            ],
+            Self::Prewitt => [
+                1.0, 0.0, -1.0,
+                1.0, 0.0, -1.0,
+                1.0, 0.0, -1.0,
+            ],
+            Self::Kirsch => [
+                5.0, -3.0, -2.0,
+                5.0, -3.0, -2.0,
+                5.0, -3.0, -2.0,
+            ],
+            Self::Shadow => [
+                1.0, 2.0, 1.0,
+                0.0, 1.0, 0.0,
+                -1.0, -2.0, -1.0,
+            ],
+        }
+    }
+
+    /// Edge-magnitude filters (Laplace/Sobel/Prewitt/Kirsch in Blender).
+    pub fn is_edge(&self) -> bool {
+        matches!(
+            self,
+            Self::Laplace | Self::Sobel | Self::Prewitt | Self::Kirsch
+        )
+    }
+}
+
+fn px(img: &FloatImage, x: i32, y: i32, ch: usize) -> f32 {
+    let cx = x.clamp(0, img.width as i32 - 1) as usize;
+    let cy = y.clamp(0, img.height as i32 - 1) as usize;
+    img.data[(cy * img.width as usize + cx) * 4 + ch]
+}
+
+/// Bilinear sample with edge clamp (all four channels).
+pub(crate) fn bilinear_sample(img: &FloatImage, x: f32, y: f32) -> [f32; 4] {
+    let x = x.clamp(0.0, (img.width - 1) as f32);
+    let y = y.clamp(0.0, (img.height - 1) as f32);
+    let x0 = x.floor() as i32;
+    let y0 = y.floor() as i32;
+    let fx = x - x0 as f32;
+    let fy = y - y0 as f32;
+    let mut out = [0.0f32; 4];
+    for ch in 0..4 {
+        let v00 = px(img, x0, y0, ch);
+        let v10 = px(img, x0 + 1, y0, ch);
+        let v01 = px(img, x0, y0 + 1, ch);
+        let v11 = px(img, x0 + 1, y0 + 1, ch);
+        out[ch] = v00 * (1.0 - fx) * (1.0 - fy)
+            + v10 * fx * (1.0 - fy)
+            + v01 * (1.0 - fx) * fy
+            + v11 * fx * fy;
+    }
+    out
+}
+
+/// Normalized 1D Gaussian kernel truncated at 3 sigma (odd length).
+pub(crate) fn gaussian_kernel_1d(sigma: f32) -> Result<Vec<f32>, String> {
+    if !sigma.is_finite() || sigma <= 0.0 {
+        return Err(format!(
+            "[CHECK] gaussian sigma must be finite and > 0 (got {sigma})"
+        ));
+    }
+    let radius = (3.0 * sigma).ceil() as i32;
+    let mut kernel = Vec::with_capacity((2 * radius + 1) as usize);
+    let mut sum = 0.0f32;
+    for d in -radius..=radius {
+        let v = (-(d as f32).powi(2) / (2.0 * sigma * sigma)).exp();
+        kernel.push(v);
+        sum += v;
+    }
+    for v in &mut kernel {
+        *v /= sum;
+    }
+    Ok(kernel)
+}
+
+fn check_odd_kernel(len: usize, what: &str) -> Result<i32, String> {
+    if len == 0 || len % 2 == 0 {
+        return Err(format!(
+            "[CHECK] {what} kernel length must be odd and non-empty (got {len})"
+        ));
+    }
+    Ok((len as i32) / 2)
+}
+
+/// Separable convolution (X then Y), edge-clamped, all channels.
+pub(crate) fn convolve_separable(
+    img: &FloatImage,
+    kx: &[f32],
+    ky: &[f32],
+) -> Result<FloatImage, String> {
+    let rx = check_odd_kernel(kx.len(), "convolve X")?;
+    let ry = check_odd_kernel(ky.len(), "convolve Y")?;
+    let (w, h) = (img.width as i32, img.height as i32);
+    let mut tmp = vec![0.0f32; img.data.len()];
+    let mut out = vec![0.0f32; img.data.len()];
+    for y in 0..h {
+        for x in 0..w {
+            for ch in 0..4 {
+                let mut acc = 0.0f32;
+                for (i, k) in kx.iter().enumerate() {
+                    acc += k * px(img, x + i as i32 - rx, y, ch);
+                }
+                tmp[((y * w + x) * 4) as usize + ch] = acc;
+            }
+        }
+    }
+    let tmp_img = FloatImage {
+        width: img.width,
+        height: img.height,
+        data: tmp,
+    };
+    for y in 0..h {
+        for x in 0..w {
+            for ch in 0..4 {
+                let mut acc = 0.0f32;
+                for (j, k) in ky.iter().enumerate() {
+                    acc += k * px(&tmp_img, x, y + j as i32 - ry, ch);
+                }
+                out[((y * w + x) * 4) as usize + ch] = acc;
+            }
+        }
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// General 2D convolution, center-anchored, edge-clamped, all channels.
+pub(crate) fn convolve_general(
+    img: &FloatImage,
+    kernel: &[f32],
+    kw: u32,
+    kh: u32,
+) -> Result<FloatImage, String> {
+    if kw == 0 || kh == 0 || kw % 2 == 0 || kh % 2 == 0 {
+        return Err(format!(
+            "[CHECK] convolve kernel dimensions must be odd and non-zero ({}x{})",
+            kw, kh
+        ));
+    }
+    if kernel.len() != (kw as usize) * (kh as usize) {
+        return Err(format!(
+            "[CHECK] convolve kernel length {} != {}x{}",
+            kernel.len(),
+            kw,
+            kh
+        ));
+    }
+    let (rw, rh) = ((kw as i32) / 2, (kh as i32) / 2);
+    let (w, h) = (img.width as i32, img.height as i32);
+    let mut out = vec![0.0f32; img.data.len()];
+    for y in 0..h {
+        for x in 0..w {
+            for ch in 0..4 {
+                let mut acc = 0.0f32;
+                for j in 0..kh as i32 {
+                    for i in 0..kw as i32 {
+                        acc += kernel[(j * kw as i32 + i) as usize]
+                            * px(img, x + i - rw, y + j - rh, ch);
+                    }
+                }
+                out[((y * w + x) * 4) as usize + ch] = acc;
+            }
+        }
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// Box blur via summed-area table over an edge-replicated pad
+/// (mathematically the separable box kernel; foundation for Glare
+/// downsampling in K-CMP3.2). `radius == 0` is the identity.
+pub(crate) fn box_blur_sat(img: &FloatImage, radius: u32) -> FloatImage {
+    if radius == 0 {
+        return img.clone();
+    }
+    let r = radius as i32;
+    let (w, h) = (img.width as i32, img.height as i32);
+    let pw = w + 2 * r;
+    let ph = h + 2 * r;
+    // Summed-area table (pw+1) x (ph+1), per channel in one plane stride 4.
+    let sw = (pw + 1) as usize;
+    let mut sat = vec![0.0f32; sw * (ph as usize + 1) * 4];
+    for y in 0..ph {
+        let sy = (y - r).clamp(0, h - 1);
+        let mut row_acc = [0.0f32; 4];
+        for x in 0..pw {
+            let sx = (x - r).clamp(0, w - 1);
+            for ch in 0..4 {
+                row_acc[ch] += px(img, sx, sy, ch);
+            }
+            let dst = (((y + 1) as usize) * sw + (x as usize + 1)) * 4;
+            let up = ((y as usize) * sw + (x as usize + 1)) * 4;
+            for ch in 0..4 {
+                sat[dst + ch] = sat[up + ch] + row_acc[ch];
+            }
+        }
+    }
+    let win = (2 * r + 1) as f32;
+    let denom = win * win;
+    let mut out = vec![0.0f32; img.data.len()];
+    let sat_at = |x: i32, y: i32, ch: usize| -> f32 {
+        sat[((y as usize) * sw + x as usize) * 4 + ch]
+    };
+    for y in 0..h {
+        for x in 0..w {
+            // Window in padded coords: [x, x+2r] x [y, y+2r] inclusive.
+            let (x1, y1, x2, y2) = ((x) as usize, (y) as usize, (x + 2 * r) as usize, (y + 2 * r) as usize);
+            for ch in 0..4 {
+                let sum = sat_at((x2 + 1) as i32, (y2 + 1) as i32, ch)
+                    - sat_at(x1 as i32, (y2 + 1) as i32, ch)
+                    - sat_at((x2 + 1) as i32, y1 as i32, ch)
+                    + sat_at(x1 as i32, y1 as i32, ch);
+                out[((y * w + x) * 4) as usize + ch] = sum / denom;
+            }
+        }
+    }
+    FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    }
+}
+
+/// Self-guided bilateral blur (color weights from center difference,
+/// spatial weights from the Gaussian kernel; alpha = center alpha).
+pub(crate) fn bilateral_blur(
+    img: &FloatImage,
+    sigma_color: f32,
+    sigma_space: f32,
+) -> Result<FloatImage, String> {
+    if !sigma_color.is_finite() || sigma_color <= 0.0 {
+        return Err(format!(
+            "[CHECK] bilateral sigma_color must be finite and > 0 (got {sigma_color})"
+        ));
+    }
+    if !sigma_space.is_finite() || sigma_space <= 0.0 {
+        return Err(format!(
+            "[CHECK] bilateral sigma_space must be finite and > 0 (got {sigma_space})"
+        ));
+    }
+    let radius = ((3.0 * sigma_space).ceil() as i32).clamp(1, 32);
+    let (w, h) = (img.width as i32, img.height as i32);
+    let mut out = vec![0.0f32; img.data.len()];
+    let denom_c = 2.0 * sigma_color * sigma_color;
+    let denom_s = 2.0 * sigma_space * sigma_space;
+    for y in 0..h {
+        for x in 0..w {
+            let center = [px(img, x, y, 0), px(img, x, y, 1), px(img, x, y, 2)];
+            let mut acc = [0.0f32; 3];
+            let mut wsum = 0.0f32;
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    let dr = px(img, x + dx, y + dy, 0) - center[0];
+                    let dg = px(img, x + dx, y + dy, 1) - center[1];
+                    let db = px(img, x + dx, y + dy, 2) - center[2];
+                    let dist2 = (dx * dx + dy * dy) as f32;
+                    let weight = (-dist2 / denom_s).exp()
+                        * (-(dr * dr + dg * dg + db * db) / denom_c).exp();
+                    acc[0] += weight * px(img, x + dx, y + dy, 0);
+                    acc[1] += weight * px(img, x + dx, y + dy, 1);
+                    acc[2] += weight * px(img, x + dx, y + dy, 2);
+                    wsum += weight;
+                }
+            }
+            let i = ((y * w + x) * 4) as usize;
+            out[i] = acc[0] / wsum;
+            out[i + 1] = acc[1] / wsum;
+            out[i + 2] = acc[2] / wsum;
+            out[i + 3] = px(img, x, y, 3);
+        }
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// Directional blur (K-CMP3.1): `Linear` averages `iterations` bilinear
+/// taps along `angle_deg` spanning `distance` px; `Zoom` averages taps
+/// scaled about the image center (distance = percent spread, clamped
+/// to 95%); `Spin` averages taps rotated about the center (distance =
+/// total degrees).
+pub(crate) fn directional_blur(
+    img: &FloatImage,
+    mode: DirectionalMode,
+    iterations: u32,
+    angle_deg: f32,
+    distance: f32,
+) -> Result<FloatImage, String> {
+    if iterations == 0 {
+        return Err("[CHECK] directional blur iterations must be >= 1".into());
+    }
+    if !angle_deg.is_finite() || !distance.is_finite() {
+        return Err("[CHECK] directional blur angle/distance must be finite".into());
+    }
+    let (w, h) = (img.width as i32, img.height as i32);
+    let (cx, cy) = ((w - 1) as f32 * 0.5, (h - 1) as f32 * 0.5);
+    let n = iterations as i32;
+    let angle = angle_deg.to_radians();
+    let mut out = vec![0.0f32; img.data.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = [0.0f32; 4];
+            for k in 0..n {
+                let t = if n > 1 {
+                    k as f32 / (n - 1) as f32 - 0.5
+                } else {
+                    0.0
+                };
+                let (sx, sy) = match mode {
+                    DirectionalMode::Linear => (
+                        x as f32 + t * distance * angle.cos(),
+                        y as f32 + t * distance * angle.sin(),
+                    ),
+                    DirectionalMode::Zoom => {
+                        let amt = (distance * 0.01).clamp(0.0, 0.95);
+                        let s = 1.0 + t * 2.0 * amt;
+                        (cx + (x as f32 - cx) * s, cy + (y as f32 - cy) * s)
+                    }
+                    DirectionalMode::Spin => {
+                        let a = t * distance.to_radians();
+                        let (dx, dy) = (x as f32 - cx, y as f32 - cy);
+                        (
+                            cx + dx * a.cos() - dy * a.sin(),
+                            cy + dx * a.sin() + dy * a.cos(),
+                        )
+                    }
+                };
+                let v = bilinear_sample(img, sx, sy);
+                for ch in 0..4 {
+                    acc[ch] += v[ch];
+                }
+            }
+            let i = ((y * w + x) * 4) as usize;
+            for ch in 0..4 {
+                out[i + ch] = acc[ch] / n as f32;
+            }
+        }
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// Block-average pixelate (`pixel_size == 1` is the identity).
+pub(crate) fn pixelate(img: &FloatImage, pixel_size: u32) -> Result<FloatImage, String> {
+    if pixel_size == 0 {
+        return Err("[CHECK] pixelate pixel_size must be >= 1".into());
+    }
+    let (w, h, s) = (img.width as usize, img.height as usize, pixel_size as usize);
+    let mut out = vec![0.0f32; img.data.len()];
+    for by in (0..h).step_by(s) {
+        for bx in (0..w).step_by(s) {
+            let x1 = (bx + s).min(w);
+            let y1 = (by + s).min(h);
+            let count = ((x1 - bx) * (y1 - by)) as f32;
+            let mut acc = [0.0f32; 4];
+            for y in by..y1 {
+                for x in bx..x1 {
+                    for ch in 0..4 {
+                        acc[ch] += px(img, x as i32, y as i32, ch);
+                    }
+                }
+            }
+            for y in by..y1 {
+                for x in bx..x1 {
+                    let i = (y * w + x) * 4;
+                    for ch in 0..4 {
+                        out[i + ch] = acc[ch] / count;
+                    }
+                }
+            }
+        }
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// Hard posterize quantization on RGB (alpha preserved); `steps >= 2`.
+pub(crate) fn posterize(img: &FloatImage, steps: u32) -> Result<FloatImage, String> {
+    if steps < 2 {
+        return Err(format!(
+            "[CHECK] posterize steps must be >= 2 (got {steps})"
+        ));
+    }
+    let levels = (steps - 1) as f32;
+    let mut out = img.data.clone();
+    for px4 in out.chunks_exact_mut(4) {
+        for ch in 0..3 {
+            px4[ch] = (px4[ch] * levels + 0.5).floor() / levels;
+        }
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// Blender-pin Filter node evaluation: edge kinds produce the
+/// channel-wise gradient magnitude, other kinds the plain convolution;
+/// both mix with the original by `factor` (clamped 0..=1). Non-edge
+/// results clamp to >= 0 (all channels, as Blender); edge results keep
+/// the original alpha.
+pub(crate) fn filter_image(img: &FloatImage, kind: FilterKind, factor: f32) -> FloatImage {
+    let kernel = kind.kernel();
+    let f = factor.clamp(0.0, 1.0);
+    let (w, h) = (img.width as i32, img.height as i32);
+    let mut out = vec![0.0f32; img.data.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            if kind.is_edge() {
+                let mut gx = [0.0f32; 3];
+                let mut gy = [0.0f32; 3];
+                for j in 0..3i32 {
+                    for ii in 0..3i32 {
+                        let kx = kernel[(j * 3 + ii) as usize];
+                        let ky = kernel[(ii * 3 + j) as usize];
+                        for ch in 0..3 {
+                            let v = px(img, x + ii - 1, y + j - 1, ch);
+                            gx[ch] += v * kx;
+                            gy[ch] += v * ky;
+                        }
+                    }
+                }
+                for ch in 0..3 {
+                    let magnitude = (gx[ch] * gx[ch] + gy[ch] * gy[ch]).sqrt();
+                    out[i + ch] = img.data[i + ch] * (1.0 - f) + magnitude * f;
+                }
+                out[i + 3] = px(img, x, y, 3);
+            } else {
+                for ch in 0..4 {
+                    let mut acc = 0.0f32;
+                    for j in 0..3i32 {
+                        for ii in 0..3i32 {
+                            acc += kernel[(j * 3 + ii) as usize]
+                                * px(img, x + ii - 1, y + j - 1, ch);
+                        }
+                    }
+                    let mixed = img.data[i + ch] * (1.0 - f) + acc * f;
+                    out[i + ch] = mixed.max(0.0);
+                }
+            }
+        }
+    }
+    FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gray(w: u32, h: u32, values: &[f32]) -> FloatImage {
+        let mut data = Vec::with_capacity((w * h * 4) as usize);
+        for &v in values {
+            data.extend_from_slice(&[v, v, v, 1.0]);
+        }
+        FloatImage {
+            width: w,
+            height: h,
+            data,
+        }
+    }
+
+    #[test]
+    fn gaussian_kernel_is_normalized_symmetric_with_analytic_ratio() {
+        let k = gaussian_kernel_1d(1.0).unwrap();
+        assert_eq!(k.len(), 7, "3 sigma at sigma=1 -> radius 3");
+        let sum: f32 = k.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-6, "normalized: {sum}");
+        for i in 0..3 {
+            assert!((k[i] - k[6 - i]).abs() < 1e-7, "symmetric at {i}");
+        }
+        // Gaussian ratio k(1)/k(0) = exp(-1/(2 sigma^2)) = exp(-0.5).
+        let ratio = k[4] / k[3];
+        assert!((ratio - (-0.5f32).exp()).abs() < 1e-6, "ratio {ratio}");
+        assert!(gaussian_kernel_1d(0.0).is_err());
+        assert!(gaussian_kernel_1d(-1.0).is_err());
+        assert!(gaussian_kernel_1d(f32::NAN).is_err());
+    }
+
+    #[test]
+    fn sat_box_matches_naive_impulse_spread() {
+        // 5x1 impulse, radius 1 -> [0, 1/3, 1/3, 1/3, 0] (same oracle as
+        // the separable CPU blur kernel).
+        let img = gray(5, 1, &[0.0, 0.0, 1.0, 0.0, 0.0]);
+        let out = box_blur_sat(&img, 1);
+        let want = [0.0f32, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0, 0.0];
+        for x in 0..5 {
+            assert!(
+                (out.data[x * 4] - want[x]).abs() < 1e-6,
+                "sat x={x} {} != {}",
+                out.data[x * 4],
+                want[x]
+            );
+        }
+        // Radius 0 is identity.
+        assert_eq!(box_blur_sat(&img, 0).data, img.data);
+    }
+
+    #[test]
+    fn separable_identity_kernel_and_sobel_magnitude() {
+        let img = gray(2, 2, &[0.25, 0.5, 0.75, 1.0]);
+        let ident = convolve_separable(&img, &[0.0, 1.0, 0.0], &[0.0, 1.0, 0.0]).unwrap();
+        assert_eq!(ident.data, img.data);
+
+        // Vertical step edge, Sobel magnitude at center = 4 (gx=-4, gy=0).
+        let mut step = Vec::new();
+        for row in 0..3 {
+            for col in 0..3 {
+                let v = if col == 2 { 1.0 } else { 0.0 };
+                step.push(v);
+                let _ = row;
+            }
+        }
+        let img = gray(3, 3, &step);
+        let out = filter_image(&img, FilterKind::Sobel, 1.0);
+        let center = (1 * 3 + 1) * 4;
+        assert!((out.data[center] - 4.0).abs() < 1e-6, "sobel center: {}", out.data[center]);
+        assert!((out.data[center + 3] - 1.0).abs() < 1e-6, "alpha preserved");
+
+        // Soften preserves a flat field; Sharpen amplifies an impulse.
+        let flat = gray(3, 3, &[0.4; 9]);
+        let soft = filter_image(&flat, FilterKind::Soften, 1.0);
+        assert!((soft.data[center] - 0.4).abs() < 1e-6);
+        let imp = gray(3, 3, &[0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+        let sharp = filter_image(&imp, FilterKind::SharpenBox, 1.0);
+        assert!((sharp.data[center] - 9.0).abs() < 1e-6, "sharpen center: {}", sharp.data[center]);
+    }
+}

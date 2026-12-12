@@ -33,6 +33,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP1.4 wiring Fase A (K-CMP1 selesai) | `UnifiedScene.compositor_dag` + `compositor_viewport_mode` (`ViewportCompositorMode::{Disabled,Camera,Always}`, default Disabled) di kedua konstruktor; helper `CompositorDag::apply_to_rgba8` (final = Viewer unik, backend eksplisit); jalur preview `render_frame_with_backend` menerapkan DAG setelah stack kecuali mode Disabled; `video_export` menyelesaikan DAG `req.or(scene)` lalu menerapkan di jalur sekuensial (via field scene) maupun single-shot (setelah stack; export final selalu compositing tanpa peduli mode viewport); request edit Studio meneruskan kedua field; registry video meneruskan field DAG. Deviasi: `Camera` ≡ `Always` sampai ada jalur preview non-kamera; backend DAG di jalur kabel = CPU (GPU dipilih eksplisit via `evaluate_with_backend`); node Composite khusus menyusul di K-CMP2 | push ini |
 | K-CMP2.1 konteks pass + input dasar | `DagEvalContext{frame, time_s, passes: BTreeMap<String, FloatImage>}` + `evaluate_ctx` (API AOV lama mendelegasikan; `AovImageInput` membaca nama pass kanonis); node `RenderLayers` (pass hilang dari konteks = `[CHECK]`), `BlankImage`, `SceneTime`, `Switch`, `SwitchView`, `DepthCombine` (blur opsional pada depth, pilihan per-pixel dekat), `RelativeToPixel`. Deviasi: ekstraksi 66 pass produksi dari renderer menyusul — peta nama adalah kontraknya, jalur kabel saat ini hanya memasok `Combined` | push ini |
 | K-CMP2.2 node berkas/info | `Image` (berkas PNG/JPEG via `image`, EXR layer pertama RGBA via `exr`; isolasi path urusan pemanggil), `ImageInfo` (width/height; aspect ditunda), `ImageCoordinates` (field Image-typed R=x,G=y — deviasi tipe Vector), `BokehImage` (apertur poligon prosedural), `TimeCurve` (interpolasi linear terurut, ujung clamp), `StripInfo` (skalar konteks strip, `[CHECK]` tanpa konteks). Deviasi tertunda terdokumentasi: `StringToImage` (keputusan dependensi font), `MovieClip` (integrasi tracking K-CMP6), `Mask` (datablock mask K-CMP8), ekstraksi 66 pass produksi dari renderer — K-CMP2 dinyatakan selesai dengan deviasi ini | push ini |
+| K-CMP3.1 fondasi filter | File baru `compositor/algos.rs` (kernel Gaussian terpotong 3σ ternormalisasi, konvolusi separable/umum edge-clamp, SAT box blur, bilinear, bilateral, directional linear/zoom/spin, pixelate average, posterize, kernel Filter pin persis Blender `065ab41f` `node_composite_filter.cc` incl. mode edge-magnitude + Factor) + node DAG: perluasan `Blur` (Box legacy/FastGaussian/Gaussian/Bokeh/VariableSize), `BilateralBlur`, `DirectionalBlur`, `Filter`, `Convolve`, `Pixelate`, `Posterize` (CPU; backend GPU menolak eksplisit `[CHECK]` untuk op baru). Deviasi: Gaussian kernel-terpotong menggantikan IIR rekursif Deriche/Van Vliet Blender (setara sampai galat truncasi) | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -75,6 +76,11 @@ Verifikasi K-CMP2.2: `cargo test -p scene-core --lib compositor` → 25 passed
 curve/strip analitis; berkas hilang path-named + strip tanpa konteks =
 `[CHECK]`). **K-CMP2 dinyatakan selesai** dengan deviasi tertunda di atas.
 
+Verifikasi K-CMP3.1: `cargo test -p scene-core --lib compositor` → 29 passed
+(4 oracle baru: kernel Gaussian ternormalisasi/simetris/rasio analitis,
+SAT == impuls box, Sobel magnitude=4 pusat + soften/sharpen pin,
+DAG blur-family/bilateral/directional/filter/convolve/pixelate/posterize analitis).
+
 Deviasi tercatat: evaluasi CPU menyalin `FloatImage` pada setiap edge
 (buffer berbagi ala Blender ditunda; lihat doc-comment di `dag.rs`);
 `nodes.rs` lama (6 fitur terakumulasi) tidak direfaktor dalam commit ini
@@ -87,7 +93,7 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP3–K-CMP20** — antrean Fase B/C/D sesuai tabel kernel di dokumen
+1. **K-CMP3 (sisa 3.2–3.4)** — Glare, BokehBlur/Defocus/VectorBlur, SMAA/Denoise/Despeckle/DilateErode-distance/Inpaint/Kuwahara; lalu K-CMP4–K-CMP20 sesuai tabel kernel di dokumen
    spesifikasi (19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,

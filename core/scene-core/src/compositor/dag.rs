@@ -33,6 +33,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use render_gpu::pipeline::compositor_pass::{evaluate_image_op_gpu, GpuImageOp};
 
+use super::algos::{
+    bilateral_blur, convolve_general, convolve_separable, directional_blur, filter_image,
+    gaussian_kernel_1d, pixelate, posterize, BlurType, DirectionalMode, FilterKind,
+};
 use super::file_output::{write_file_outputs, FileOutputFormat, FileSlot};
 use super::nodes::{apply_node, CompNode, FloatImage};
 use super::AovChannel;
@@ -104,6 +108,14 @@ fn default_mix_factor() -> f32 {
     0.5
 }
 
+fn default_blur_sigma() -> f32 {
+    1.0
+}
+
+fn default_filter_factor() -> f32 {
+    1.0
+}
+
 /// Named typed socket declaration (template interface entries, bundle fields).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -148,8 +160,18 @@ pub enum DagNodeKind {
     ColorInput { color: [f32; 4] },
     /// Constant XYZ vector source (`vector` output socket).
     VectorInput { vector: [f32; 3] },
-    /// Separable box blur (`image` in/out), delegated to `CompNode::Blur`.
-    Blur { radius: usize },
+    /// Blur (`image` in/out, K-CMP3.1): `Box` delegates to the legacy
+    /// separable kernel `CompNode::Blur`; `FastGaussian`/`Gaussian` use
+    /// the truncated Gaussian kernel (`sigma`); `Bokeh` convolves with
+    /// the linked `bokeh` image luminance; `VariableSize` gathers a
+    /// per-pixel box radius `round(size.r * sigma)`.
+    Blur {
+        radius: usize,
+        #[serde(default)]
+        blur_type: BlurType,
+        #[serde(default = "default_blur_sigma")]
+        sigma: f32,
+    },
     /// Max/min filter (`image` in/out), delegated to `CompNode::DilateErode`.
     DilateErode { iterations: usize, erode: bool },
     /// Lift/gamma/gain (`image` in/out), delegated to `CompNode::ColorBalance`.
@@ -281,6 +303,42 @@ pub enum DagNodeKind {
     /// (`start_frame`/`end_frame`/`duration`/`channel` Float outputs);
     /// errors `[CHECK]` without strip context.
     StripInfo,
+    /// Self-guided bilateral blur (K-CMP3.1; CPU backend only).
+    BilateralBlur {
+        sigma_color: f32,
+        sigma_space: f32,
+    },
+    /// Directional blur (K-CMP3.1; CPU backend only): `Linear` along
+    /// `angle_deg` spanning `distance` px, `Zoom` radial scaling about
+    /// the center (distance = percent), `Spin` rotation about the center
+    /// (distance = total degrees); `iterations` taps.
+    DirectionalBlur {
+        iterations: u32,
+        angle_deg: f32,
+        distance: f32,
+        #[serde(default)]
+        mode: DirectionalMode,
+    },
+    /// Blender-pin Filter kernels (K-CMP3.1; CPU backend only): edge
+    /// kinds produce gradient magnitude, others plain convolution, both
+    /// mixed with the original by `factor` (linked socket overrides).
+    Filter {
+        #[serde(default)]
+        kind: FilterKind,
+        #[serde(default = "default_filter_factor")]
+        factor: f32,
+    },
+    /// General convolution with a row-major `kernel` (odd dimensions,
+    /// center-anchored; K-CMP3.1 CPU backend only).
+    Convolve {
+        kernel: Vec<f32>,
+        kernel_width: u32,
+        kernel_height: u32,
+    },
+    /// Block-average pixelate (K-CMP3.1; CPU backend only).
+    Pixelate { pixel_size: u32 },
+    /// Hard quantization to `steps` levels on RGB (K-CMP3.1 CPU only).
+    Posterize { steps: u32 },
 }
 
 fn decls_to_sockets(decls: &[DagSocketDecl]) -> Vec<(String, SocketType)> {
@@ -299,8 +357,20 @@ impl DagNodeKind {
             | Self::ColorInput { .. }
             | Self::VectorInput { .. }
             | Self::GroupInput { .. } => Vec::new(),
-            Self::Blur { .. }
-            | Self::DilateErode { .. }
+            Self::Blur { blur_type, .. } => match blur_type {
+                BlurType::Box | BlurType::FastGaussian | BlurType::Gaussian => {
+                    vec![("image".to_string(), SocketType::Image)]
+                }
+                BlurType::Bokeh => vec![
+                    ("image".to_string(), SocketType::Image),
+                    ("bokeh".to_string(), SocketType::Image),
+                ],
+                BlurType::VariableSize => vec![
+                    ("image".to_string(), SocketType::Image),
+                    ("size".to_string(), SocketType::Image),
+                ],
+            },
+            Self::DilateErode { .. }
             | Self::ColorBalance { .. }
             | Self::BrightContrast { .. }
             | Self::Viewer => vec![("image".to_string(), SocketType::Image)],
@@ -350,6 +420,15 @@ impl DagNodeKind {
             Self::Image { .. } | Self::ImageCoordinates { .. } | Self::BokehImage { .. } | Self::StripInfo => Vec::new(),
             Self::ImageInfo => vec![("image".to_string(), SocketType::Image)],
             Self::TimeCurve { .. } => vec![("time".to_string(), SocketType::Float)],
+            Self::BilateralBlur { .. }
+            | Self::DirectionalBlur { .. }
+            | Self::Convolve { .. }
+            | Self::Pixelate { .. }
+            | Self::Posterize { .. } => vec![("image".to_string(), SocketType::Image)],
+            Self::Filter { .. } => vec![
+                ("image".to_string(), SocketType::Image),
+                ("factor".to_string(), SocketType::Float),
+            ],
         }
     }
 
@@ -391,6 +470,12 @@ impl DagNodeKind {
                 ("duration".to_string(), SocketType::Float),
                 ("channel".to_string(), SocketType::Float),
             ],
+            Self::BilateralBlur { .. }
+            | Self::DirectionalBlur { .. }
+            | Self::Filter { .. }
+            | Self::Convolve { .. }
+            | Self::Pixelate { .. }
+            | Self::Posterize { .. } => vec![("image".to_string(), SocketType::Image)],
             Self::GroupInstance { template } => decls_to_sockets(&template.outputs),
             Self::RepeatZone { body, .. } => decls_to_sockets(&body.outputs),
             Self::Blur { .. }
@@ -933,15 +1018,111 @@ impl CompositorDag {
                     ensure_finite(&node.id, "vector", vector)?;
                     vec![("vector".to_string(), DagValue::Vector(*vector))]
                 }
-                DagNodeKind::Blur { radius } => {
+                DagNodeKind::Blur {
+                    radius,
+                    blur_type,
+                    sigma,
+                } => {
                     let img = resolve_image(&values, &node.id, "image")?;
-                    let out = match backend {
-                        DagEvalBackend::Cpu => {
+                    let out = match (backend, *blur_type) {
+                        (DagEvalBackend::Gpu, BlurType::Box) => {
+                            gpu_image(GpuImageOp::Blur { radius: *radius as u32 }, &img, None)?
+                        }
+                        (DagEvalBackend::Gpu, other) => {
+                            return Err(format!(
+                                "[CHECK] Compositor DAG node '{}' blur type {other:?} not implemented on GPU backend",
+                                node.id
+                            ))
+                        }
+                        (DagEvalBackend::Cpu, BlurType::Box) => {
                             let empty = BTreeMap::new();
                             apply_node(&img, &CompNode::Blur { radius: *radius }, &empty)?
                         }
-                        DagEvalBackend::Gpu => {
-                            gpu_image(GpuImageOp::Blur { radius: *radius as u32 }, &img, None)?
+                        (DagEvalBackend::Cpu, BlurType::FastGaussian | BlurType::Gaussian) => {
+                            let kernel = gaussian_kernel_1d(*sigma)?;
+                            convolve_separable(&img, &kernel, &kernel)?
+                        }
+                        (DagEvalBackend::Cpu, BlurType::Bokeh) => {
+                            let bokeh = resolve_image(&values, &node.id, "bokeh")?;
+                            if bokeh.width == 0
+                                || bokeh.height == 0
+                                || bokeh.width % 2 == 0
+                                || bokeh.height % 2 == 0
+                            {
+                                return Err(format!(
+                                    "[CHECK] Compositor DAG node '{}' bokeh kernel dimensions must be odd and non-zero ({}x{})",
+                                    node.id, bokeh.width, bokeh.height
+                                ));
+                            }
+                            let mut kernel: Vec<f32> = Vec::with_capacity(
+                                (bokeh.width as usize) * (bokeh.height as usize),
+                            );
+                            let mut sum = 0.0f32;
+                            for px in bokeh.data.chunks_exact(4) {
+                                let luma = (px[0] + px[1] + px[2]) / 3.0;
+                                kernel.push(luma);
+                                sum += luma;
+                            }
+                            if !sum.is_finite() || sum <= 0.0 {
+                                return Err(format!(
+                                    "[CHECK] Compositor DAG node '{}' bokeh kernel sum must be positive (got {sum})",
+                                    node.id
+                                ));
+                            }
+                            for k in &mut kernel {
+                                *k /= sum;
+                            }
+                            convolve_general(&img, &kernel, bokeh.width, bokeh.height)?
+                        }
+                        (DagEvalBackend::Cpu, BlurType::VariableSize) => {
+                            let size_img = resolve_image(&values, &node.id, "size")?;
+                            if size_img.width != img.width || size_img.height != img.height {
+                                return Err(format!(
+                                    "[CHECK] Compositor DAG node '{}' variable-size blur size image dimensions differ ({}x{} vs {}x{})",
+                                    node.id, size_img.width, size_img.height, img.width, img.height
+                                ));
+                            }
+                            if !sigma.is_finite() {
+                                return Err(format!(
+                                    "[CHECK] Compositor DAG node '{}' variable-size sigma must be finite",
+                                    node.id
+                                ));
+                            }
+                            let (w, h) = (img.width as i32, img.height as i32);
+                            let mut data = vec![0.0f32; img.data.len()];
+                            for y in 0..h {
+                                for x in 0..w {
+                                    let i = ((y * w + x) * 4) as usize;
+                                    let r = (size_img.data[i] * *sigma)
+                                        .round()
+                                        .clamp(0.0, 256.0) as i32;
+                                    if r == 0 {
+                                        data[i..i + 4].copy_from_slice(&img.data[i..i + 4]);
+                                        continue;
+                                    }
+                                    let mut acc = [0.0f32; 4];
+                                    let mut count = 0.0f32;
+                                    for dy in -r..=r {
+                                        for dx in -r..=r {
+                                            let cx = (x + dx).clamp(0, w - 1) as usize;
+                                            let cy = (y + dy).clamp(0, h - 1) as usize;
+                                            let si = (cy * img.width as usize + cx) * 4;
+                                            for ch in 0..4 {
+                                                acc[ch] += img.data[si + ch];
+                                            }
+                                            count += 1.0;
+                                        }
+                                    }
+                                    for ch in 0..4 {
+                                        data[i + ch] = acc[ch] / count;
+                                    }
+                                }
+                            }
+                            FloatImage {
+                                width: img.width,
+                                height: img.height,
+                                data,
+                            }
                         }
                     };
                     vec![("image".to_string(), DagValue::Image(out))]
@@ -1534,6 +1715,86 @@ impl CompositorDag {
                         ),
                     ]
                 }
+                DagNodeKind::BilateralBlur {
+                    sigma_color,
+                    sigma_space,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' bilateral blur not implemented on GPU backend (K-CMP3 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = bilateral_blur(&img, *sigma_color, *sigma_space)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::DirectionalBlur {
+                    iterations,
+                    angle_deg,
+                    distance,
+                    mode,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' directional blur not implemented on GPU backend (K-CMP3 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out =
+                        directional_blur(&img, *mode, *iterations, *angle_deg, *distance)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Filter { kind, factor } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' filter not implemented on GPU backend (K-CMP3 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let f = resolve_factor(&values, &node.id, *factor)?;
+                    let out = filter_image(&img, *kind, f);
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Convolve {
+                    kernel,
+                    kernel_width,
+                    kernel_height,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' convolve not implemented on GPU backend (K-CMP3 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = convolve_general(&img, kernel, *kernel_width, *kernel_height)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Pixelate { pixel_size } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' pixelate not implemented on GPU backend (K-CMP3 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = pixelate(&img, *pixel_size)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Posterize { steps } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' posterize not implemented on GPU backend (K-CMP3 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = posterize(&img, *steps)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
                 DagNodeKind::FileOutput { slots, exr_path } => {
                     let mut resolved: BTreeMap<String, FloatImage> = BTreeMap::new();
                     for slot in slots {
@@ -1882,7 +2143,11 @@ mod tests {
             },
             DagNode {
                 id: "blur".into(),
-                kind: DagNodeKind::Blur { radius: 1 },
+                kind: DagNodeKind::Blur {
+                            radius: 1,
+                            blur_type: BlurType::Box,
+                            sigma: 1.0,
+                        },
             },
             DagNode {
                 id: "bright".into(),
@@ -1956,7 +2221,11 @@ mod tests {
                 },
                 DagNode {
                     id: "blur".into(),
-                    kind: DagNodeKind::Blur { radius: 1 },
+                    kind: DagNodeKind::Blur {
+                            radius: 1,
+                            blur_type: BlurType::Box,
+                            sigma: 1.0,
+                        },
                 },
                 DagNode {
                     id: "bright".into(),
@@ -2024,7 +2293,11 @@ mod tests {
                 },
                 DagNode {
                     id: "blur".into(),
-                    kind: DagNodeKind::Blur { radius: 1 },
+                    kind: DagNodeKind::Blur {
+                            radius: 1,
+                            blur_type: BlurType::Box,
+                            sigma: 1.0,
+                        },
                 },
             ],
             links: vec![link("factor", "value", "blur", "image")],
@@ -2036,7 +2309,11 @@ mod tests {
         let unknown_node = CompositorDag {
             nodes: vec![DagNode {
                 id: "blur".into(),
-                kind: DagNodeKind::Blur { radius: 1 },
+                kind: DagNodeKind::Blur {
+                            radius: 1,
+                            blur_type: BlurType::Box,
+                            sigma: 1.0,
+                        },
             }],
             links: vec![link("ghost", "image", "blur", "image")],
         };
@@ -2052,7 +2329,11 @@ mod tests {
                 },
                 DagNode {
                     id: "blur".into(),
-                    kind: DagNodeKind::Blur { radius: 1 },
+                    kind: DagNodeKind::Blur {
+                            radius: 1,
+                            blur_type: BlurType::Box,
+                            sigma: 1.0,
+                        },
                 },
             ],
             links: vec![link("src", "nope", "blur", "image")],
@@ -2078,7 +2359,11 @@ mod tests {
                 },
                 DagNode {
                     id: "blur".into(),
-                    kind: DagNodeKind::Blur { radius: 1 },
+                    kind: DagNodeKind::Blur {
+                            radius: 1,
+                            blur_type: BlurType::Box,
+                            sigma: 1.0,
+                        },
                 },
             ],
             links: vec![
@@ -2190,7 +2475,11 @@ mod tests {
                     },
                     DagNode {
                         id: "blur".into(),
-                        kind: DagNodeKind::Blur { radius: 1 },
+                        kind: DagNodeKind::Blur {
+                            radius: 1,
+                            blur_type: BlurType::Box,
+                            sigma: 1.0,
+                        },
                     },
                     DagNode {
                         id: "bright".into(),
@@ -2243,7 +2532,11 @@ mod tests {
                 aov_node("src", AovChannel::Combined),
                 DagNode {
                     id: "blur".into(),
-                    kind: DagNodeKind::Blur { radius: 1 },
+                    kind: DagNodeKind::Blur {
+                            radius: 1,
+                            blur_type: BlurType::Box,
+                            sigma: 1.0,
+                        },
                 },
                 DagNode {
                     id: "bright".into(),
@@ -2351,7 +2644,11 @@ mod tests {
                 aov_node("specular", AovChannel::Specular),
                 DagNode {
                     id: "blur".into(),
-                    kind: DagNodeKind::Blur { radius: 1 },
+                    kind: DagNodeKind::Blur {
+                            radius: 1,
+                            blur_type: BlurType::Box,
+                            sigma: 1.0,
+                        },
                 },
                 DagNode {
                     id: "bright".into(),
@@ -2727,7 +3024,11 @@ mod tests {
                 aov_node("specular", AovChannel::Specular),
                 DagNode {
                     id: "blur".into(),
-                    kind: DagNodeKind::Blur { radius: 1 },
+                    kind: DagNodeKind::Blur {
+                            radius: 1,
+                            blur_type: BlurType::Box,
+                            sigma: 1.0,
+                        },
                 },
                 DagNode {
                     id: "grade".into(),
@@ -3121,5 +3422,161 @@ mod tests {
             .evaluate_ctx(&DagEvalContext::default(), DagEvalBackend::Cpu)
             .unwrap_err();
         assert!(err.contains("strip context"), "strip err: {err}");
+    }
+
+    /// K-CMP3.1 analytic oracles for the blur family and pointwise
+    /// filters, each discriminative against the legacy box/other paths.
+    #[test]
+    fn dag_blur_family_and_filter_nodes_analytic() {
+        // FastGaussian sigma=1 on a 5x1 impulse: separable kernel applied
+        // twice (H then V; on a single row the V pass is the identity
+        // because clamped neighbors equal the row itself) -> center = 1/S
+        // where S = sum(exp(-d^2/2)), d=-3..=3.
+        let s: f32 = (-3..=3).map(|d| (-(d as f32).powi(2) / 2.0).exp()).sum();
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(5, 1, &[0.0, 0.0, 1.0, 0.0, 0.0]));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "blur".into(),
+                    kind: DagNodeKind::Blur {
+                        radius: 1,
+                        blur_type: BlurType::FastGaussian,
+                        sigma: 1.0,
+                    },
+                },
+            ],
+            links: vec![link("src", "image", "blur", "image")],
+        };
+        let out = dag
+            .evaluate_output("blur", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        let center = 1.0 / s;
+        assert!(
+            (out.data[8] - center).abs() < 1e-4,
+            "gaussian center {} != {center}",
+            out.data[8]
+        );
+
+        // Bilateral preserves the center value on an asymmetric ramp
+        // where box blur would pull it to 0.4667.
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(3, 1, &[0.0, 0.5, 0.9]));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "bil".into(),
+                    kind: DagNodeKind::BilateralBlur {
+                        sigma_color: 0.1,
+                        sigma_space: 1.0,
+                    },
+                },
+            ],
+            links: vec![link("src", "image", "bil", "image")],
+        };
+        let out = dag
+            .evaluate_output("bil", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert!(out.data[4] > 0.49, "bilateral center preserved: {}", out.data[4]);
+
+        // Directional linear along +x, distance 2, 3 taps == box row.
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(5, 1, &[0.0, 0.0, 1.0, 0.0, 0.0]));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "dir".into(),
+                    kind: DagNodeKind::DirectionalBlur {
+                        iterations: 3,
+                        angle_deg: 0.0,
+                        distance: 2.0,
+                        mode: DirectionalMode::Linear,
+                    },
+                },
+            ],
+            links: vec![link("src", "image", "dir", "image")],
+        };
+        let out = dag
+            .evaluate_output("dir", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        let want = [0.0f32, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0, 0.0];
+        for x in 0..5 {
+            assert!((out.data[x * 4] - want[x]).abs() < 1e-5, "dir x={x}");
+        }
+
+        // Sobel magnitude at a vertical step center = 4 (Blender pin).
+        let mut step: Vec<f32> = Vec::new();
+        for _row in 0..3 {
+            step.extend_from_slice(&[0.0, 0.0, 1.0]);
+        }
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(3, 3, &step));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "flt".into(),
+                    kind: DagNodeKind::Filter {
+                        kind: FilterKind::Sobel,
+                        factor: 1.0,
+                    },
+                },
+            ],
+            links: vec![link("src", "image", "flt", "image")],
+        };
+        let out = dag
+            .evaluate_output("flt", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert!((out.data[(1 * 3 + 1) * 4] - 4.0).abs() < 1e-6, "sobel center");
+
+        // Convolve identity kernel == input.
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(2, 1, &[0.25, 0.75]));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "conv".into(),
+                    kind: DagNodeKind::Convolve {
+                        kernel: vec![0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+                        kernel_width: 3,
+                        kernel_height: 3,
+                    },
+                },
+                DagNode {
+                    id: "pix".into(),
+                    kind: DagNodeKind::Pixelate { pixel_size: 2 },
+                },
+                DagNode {
+                    id: "post".into(),
+                    kind: DagNodeKind::Posterize { steps: 2 },
+                },
+            ],
+            links: vec![
+                link("src", "image", "conv", "image"),
+                link("src", "image", "pix", "image"),
+                link("src", "image", "post", "image"),
+            ],
+        };
+        let all = dag.evaluate(&inputs).unwrap();
+        let get = |k: &str| all.get(k).unwrap().as_image().unwrap().data.clone();
+        assert_eq!(get("conv.image"), inputs[&AovChannel::Combined].data);
+        assert_eq!(get("pix.image"), vec![0.5, 0.5, 0.5, 1.0, 0.5, 0.5, 0.5, 1.0]);
+        assert_eq!(get("post.image"), vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
     }
 }
