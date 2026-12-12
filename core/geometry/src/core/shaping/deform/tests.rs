@@ -579,6 +579,55 @@ fn elastic_grab_propagates_beyond_brush_radius() {
 }
 
 #[test]
+fn elastic_deform_kelvinlet_decay_profile() {
+    // Audit K11-Kelvinlet: displacement follows the regularized Kelvinlet
+    // profile K(r)/K(0) (Blender BKE_kelvinlet_grab formula 6, nu=0.4,
+    // rs = brush radius), not mesh Jacobi diffusion.
+    let n_dim = 21usize;
+    let mut mesh = PolyMesh::new();
+    for row in 0..n_dim {
+        for col in 0..n_dim {
+            mesh.add_vert(Vec3::new(col as f64 - 10.0, row as f64 - 10.0, 0.0));
+        }
+    }
+    for row in 0..n_dim - 1 {
+        for col in 0..n_dim - 1 {
+            let a = row * n_dim + col;
+            mesh.faces.push(crate::core::Face::new(
+                smallvec::smallvec![a, a + 1, a + 1 + n_dim, a + n_dim],
+                1,
+                1,
+            ));
+        }
+    }
+    let center = Vec3::ZERO;
+    let ci = 10 * n_dim + 10;
+    let out = deform_sculpt(&mesh, SculptMode::ElasticDeform, center, 2.0, 1.0, Vec3::Z, 0, 1).unwrap();
+    // Center: full strength by normalization.
+    assert!((out.verts[ci].z - 1.0).abs() < 1e-12, "center z={}", out.verts[ci].z);
+    // Analytic Kelvinlet ratio at r = rs = 2 (a=1, b=1/(4(1-0.4))):
+    // K(2)/K(0) with re=sqrt(8), K(0) at re=2.
+    let b = 1.0f64 / (4.0 * 0.6);
+    let k_of = |r: f64| -> f64 {
+        let re = (r * r + 4.0).sqrt();
+        (1.0 - b) / re + (b * r * r) / re.powi(3) + 4.0 / (2.0 * re.powi(3))
+    };
+    let expected_r2 = k_of(2.0) / k_of(0.0);
+    let at_r2 = out.verts[ci + 2].z;
+    assert!((at_r2 - expected_r2).abs() < 1e-9, "r=2 z={at_r2} expected {expected_r2}");
+    // Monotone decay with a long 1/r tail beyond the brush radius.
+    let at_r4 = out.verts[ci + 4].z;
+    let at_r8 = out.verts[ci + 8].z;
+    assert!(at_r2 > at_r4 && at_r4 > at_r8 && at_r8 > 0.0, "decay {at_r2} {at_r4} {at_r8}");
+    assert!((at_r8 - k_of(8.0) / k_of(0.0)).abs() < 1e-9, "r=8 z={at_r8}");
+    // Displacement is purely along +Z (dir): x/y untouched everywhere.
+    for (o, m) in out.verts.iter().zip(mesh.verts.iter()) {
+        assert_eq!(o.x, m.x);
+        assert_eq!(o.y, m.y);
+    }
+}
+
+#[test]
 fn pose_bends_around_limb_perpendicular_axis() {
     let base = flat_strip();
     let out = deform_sculpt(

@@ -1241,44 +1241,35 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::ElasticDeform => {
-            // Elastic grab (Blender grab.cc elastic deform, kernel parity K11):
-            // the grabbed core (inner half-radius) is pinned to the full
-            // falloff displacement; the displacement field then relaxes over
-            // the mesh by Jacobi Laplacian averaging, propagating deformation
-            // elastically beyond the brush radius while preserving detail.
+            // Kelvinlet elastic grab (Blender `BKE_kelvinlet_grab`,
+            // Pixar Tech Memo #17-03 formula 6; kernel parity K11):
+            // displacement follows the regularized Kelvinlet profile
+            //   K(r) = (a-b)/re + b r^2/re^3 + a rs^2/(2 re^3),
+            //   re = sqrt(r^2 + rs^2),  rs = brush radius,
+            //   a = 1/(4*pi*mu), b = a/(4*(1-nu)), nu = 0.4
+            // (Blender's default volume preservation). The profile is
+            // normalized by K(0) so the dab center displaces by exactly
+            // `strength` along `dir` (mu and the `c` factor cancel under
+            // this normalization; Blender instead scales its stroke delta
+            // by bstrength*20). The Kelvinlet profile replaces the curve
+            // falloff for this mode, as in Blender, and its 1/r tail
+            // propagates deformation beyond the brush radius over the
+            // whole mesh (no PBVH node culling in this kernel).
             let delta = if dir.len_sq() > 1e-12 { dir } else { Vec3::Z };
+            let nu = 0.4f64;
+            let ka = 1.0f64;
+            let kb = ka / (4.0 * (1.0 - nu));
+            let rs = radius.max(1e-12);
+            let kelvin = |r: f64| -> f64 {
+                let re = (r * r + rs * rs).sqrt();
+                (ka - kb) / re + (kb * r * r) / re.powi(3) + (ka * rs * rs) / (2.0 * re.powi(3))
+            };
+            let k0 = kelvin(0.0);
             let orig = out.verts.clone();
-            let adjacency = sculpt_adjacency(&out);
-            let mut disp: Vec<Vec3> = vec![Vec3::ZERO; orig.len()];
-            let mut pinned = vec![false; orig.len()];
-            for i in 0..orig.len() {
-                if !in_affected[i] {
-                    continue;
-                }
-                let d = (orig[i] - center).len();
-                if d < radius {
-                    let w = falloff.evaluate(d, radius);
-                    disp[i] = delta * (strength * w);
-                    if d < radius * 0.5 {
-                        pinned[i] = true;
-                    }
-                }
-            }
-            for _ in 0..16 {
-                let prev = disp.clone();
-                for i in 0..orig.len() {
-                    if pinned[i] || adjacency[i].is_empty() {
-                        continue;
-                    }
-                    let mut avg = Vec3::ZERO;
-                    for &ni in &adjacency[i] {
-                        avg += prev[ni];
-                    }
-                    disp[i] = avg * (1.0 / adjacency[i].len() as f64);
-                }
-            }
             for i in 0..out.verts.len() {
-                out.verts[i] = orig[i] + disp[i];
+                let r = (orig[i] - center).len();
+                let fade = if k0 > 0.0 { kelvin(r) / k0 } else { 0.0 };
+                out.verts[i] = orig[i] + delta * (strength * fade);
             }
         }
         SculptMode::Nudge => {

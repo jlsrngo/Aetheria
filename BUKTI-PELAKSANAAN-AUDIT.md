@@ -531,3 +531,31 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   → **6 passed**, termasuk tes unit baru (proyeksi interior eksak,
   clamp ke hipotenusa [titik tengah], clamp ke vertex, clamp ke edge a–c)
   dan tes stack `TargetProject` lama tetap hijau.
+
+---
+
+## K11-Kelvinlet — ElasticDeform diganti medan Kelvinlet sejati
+
+- **Temuan audit (§3.1):** brush ElasticDeform memakai difusi Jacobi
+  16 iterasi atas pinggiran mesh; Blender memakai medan Kelvinlet
+  fundamental-solution elasticity (`BKE_kelvinlet_grab`, Pixar TM #17-03).
+- **Perubahan (`core/geometry/src/core/shaping/deform/sculpt.rs`):**
+  branch ElasticDeform kini menghitung profil Kelvinlet regularisasi
+  Formula 6 persis seperti `BKE_kelvinlet_grab` di pin Blender yang sama
+  (`re = sqrt(r² + rs²)` dengan `rs` = radius brush; `a = 1/(4πμ)`,
+  `b = a/(4(1−ν))`, ν=0.4 default volume-preservation Blender). Profil
+  dinormalisasi oleh `K(0)` sehingga pusat dab bergerak tepat sebesar
+  `strength` (μ dan faktor `c` saling meniadakan; Blender diskalakan
+  `bstrength*20` pada stroke delta di kameranya sendiri). Ekor 1/r
+  mempropagasikan deformasi melewati radius brush ke seluruh mesh
+  (kernel ini tidak punya PBVH node culling; perilaku global yang sama
+  dengan implementasi Jacobi sebelumnya). Kurva falloff tidak dipakai
+  mode ini, seperti di Blender.
+- **Batas jujur:** hanya varian Grab single-scale; varian Blender
+  GrabBiScale/GrabTriScale/Scale/Twist belum dipetakan ke API dab
+  (tidak ada parameter sub-mode di `SculptParams`) — tercatat terbuka.
+- **Verifikasi:** `cargo test -p geometry --lib -- elastic` → **2 passed**,
+  termasuk tes baru `elastic_deform_kelvinlet_decay_profile`
+  (grid 21×21: pusat = strength persis, rasio analitik K(2)/K(0) dan
+  K(8)/K(0) cocok <1e-9, decay monoton berekor panjang, x/y tak berubah)
+  dan tes propagasi lama tetap hijau.
