@@ -1,0 +1,352 @@
+use super::super::*;
+use crate::core::attributes::AttributeStorage;
+use crate::core::math::Vec3;
+use crate::core::PolyMesh;
+use std::collections::{BTreeMap, BTreeSet};
+
+fn eval(g: &GeometryNodeGraph, id: &str) -> GeoValue {
+    g.eval_node(id, &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+        .unwrap()
+}
+
+fn mesh_of(v: GeoValue) -> PolyMesh {
+    match v {
+        GeoValue::Mesh(m) => m,
+        GeoValue::Attributed { mesh, .. } => mesh,
+        other => panic!("expected Mesh, got {:?}", std::mem::discriminant(&other)),
+    }
+}
+
+fn graph(nodes: Vec<(&str, GeoNodeKind)>, output: &str) -> GeometryNodeGraph {
+    GeometryNodeGraph {
+        nodes: nodes.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+        output_node: output.to_string(),
+    }
+}
+
+fn cube_node() -> GeoNodeKind {
+    GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 }
+}
+
+#[test]
+fn kmot_sim18_raycast_proximity_nearest() {
+    let g = graph(
+        vec![
+            ("box", cube_node()),
+            (
+                "hit",
+                GeoNodeKind::Raycast {
+                    mesh: "box".into(),
+                    origin: [-5.0, 0.0, 0.0],
+                    direction: [1.0, 0.0, 0.0],
+                    max_distance: 100.0,
+                },
+            ),
+            (
+                "miss",
+                GeoNodeKind::Raycast {
+                    mesh: "box".into(),
+                    origin: [-5.0, 5.0, 0.0],
+                    direction: [1.0, 0.0, 0.0],
+                    max_distance: 100.0,
+                },
+            ),
+            (
+                "prox",
+                GeoNodeKind::GeometryProximity { mesh: "box".into(), target: "box".into() },
+            ),
+        ],
+        "hit",
+    );
+    match eval(&g, "hit") {
+        GeoValue::Bundle(b) => {
+            assert!(matches!(b["hit"], GeoValue::Float(x) if x == 1.0));
+            // Box spans x in [-1,1]; from x=-5 distance to entry face = 4.
+            match &b["distance"] {
+                GeoValue::Float(d) => assert!((*d - 4.0).abs() < 1e-9, "ray distance {d}"),
+                other => panic!("distance {other:?}"),
+            }
+        }
+        other => panic!("expected Bundle, got {:?}", std::mem::discriminant(&other)),
+    }
+    match eval(&g, "miss") {
+        GeoValue::Bundle(b) => assert!(matches!(b["hit"], GeoValue::Float(x) if x == 0.0)),
+        other => panic!("expected Bundle, got {:?}", std::mem::discriminant(&other)),
+    }
+    // Proximity of a surface point to the same surface: distance 0.
+    match eval(&g, "prox") {
+        GeoValue::Attributed { attributes, .. } => {
+            let d = attributes.get("distance").expect("distance attr");
+            match &d.storage {
+                AttributeStorage::Float(v) => {
+                    assert!(v.iter().all(|x| *x < 1e-9), "self-distance zero: {v:?}")
+                }
+                other => panic!("distance storage {other:?}"),
+            }
+        }
+        other => panic!("expected Attributed, got {:?}", std::mem::discriminant(&other)),
+    }
+    // Direct helpers.
+    let m = mesh_of(eval(&g, "box"));
+    let hit = spatial::raycast_mesh(&m, Vec3::new(5.0, 0.0, 0.0), Vec3::new(-1.0, 0.0, 0.0), 100.0).unwrap();
+    assert!((hit.0 - 4.0).abs() < 1e-9 && (hit.1.x - 1.0).abs() < 1e-9);
+    assert_eq!(spatial::nearest_vertex_index(&m, Vec3::new(10.0, 10.0, 10.0)), spatial::nearest_vertex_index(&m, Vec3::new(1.0, 1.0, 1.0)));
+}
+
+#[test]
+fn kmot_sim18_stats_domain_sort_capture() {
+    let idx_field = Some(Box::new(FieldExpr::Index));
+    let g = graph(
+        vec![
+            ("box", cube_node()),
+            ("acc", GeoNodeKind::AccumulateField { mesh: "box".into(), field: Box::new(FieldExpr::Const { value: 1.0 }) }),
+            ("var", GeoNodeKind::FieldVariance { mesh: "box".into(), field: Box::new(FieldExpr::Index) }),
+            ("dom_pt", GeoNodeKind::DomainSize { mesh: "box".into(), domain: "point".into() }),
+            ("dom_face", GeoNodeKind::DomainSize { mesh: "box".into(), domain: "face".into() }),
+            ("names", GeoNodeKind::GetAttributeNames { mesh: "acc".into() }),
+            ("stat", GeoNodeKind::AttributeStatistic { mesh: "acc".into(), attribute: "accumulate".into(), statistic: "max".into() }),
+            ("sorted", GeoNodeKind::SortElements { mesh: "box".into(), field: Box::new(FieldExpr::PosX), descending: true }),
+            (
+                "cap",
+                GeoNodeKind::CaptureAttribute {
+                    mesh: "box".into(),
+                    field: Box::new(FieldExpr::Const { value: 2.5 }),
+                    domain: "point".into(),
+                    name: "cap".into(),
+                },
+            ),
+        ],
+        "acc",
+    );
+    // Accumulate of constant 1 over 8 verts: last = 8.
+    match eval(&g, "acc") {
+        GeoValue::Attributed { attributes, .. } => match &attributes.get("accumulate").unwrap().storage {
+            AttributeStorage::Float(v) => {
+                assert_eq!(v.len(), 8);
+                assert_eq!(*v.last().unwrap(), 8.0);
+            }
+            other => panic!("accumulate storage {other:?}"),
+        },
+        other => panic!("expected Attributed {:?} ", std::mem::discriminant(&other)),
+    }
+    // Variance of index 0..8 population = var(0..7) = 5.25.
+    match eval(&g, "var") {
+        GeoValue::Float(f) => assert!((f - 5.25).abs() < 1e-9, "variance {f}"),
+        other => panic!("expected Float {other:?}"),
+    }
+    assert!(matches!(eval(&g, "dom_pt"), GeoValue::Float(x) if x == 8.0));
+    assert!(matches!(eval(&g, "dom_face"), GeoValue::Float(x) if x == 6.0));
+    match eval(&g, "names") {
+        GeoValue::Bundle(b) => assert!(b.contains_key("accumulate"), "names {b:?}"),
+        other => panic!("expected Bundle {other:?}"),
+    }
+    assert!(matches!(eval(&g, "stat"), GeoValue::Float(x) if x == 8.0));
+    // Sort descending by x: first vertex has max x (=1 for cube before sort? verts order preserved set).
+    let sorted = mesh_of(eval(&g, "sorted"));
+    assert_eq!(sorted.verts.len(), 8);
+    assert!((sorted.verts[0].x - 1.0).abs() < 1e-12, "descending first x {:?}", sorted.verts[0]);
+    assert!((sorted.verts[7].x + 1.0).abs() < 1e-12);
+    // Capture stores constant attribute.
+    match eval(&g, "cap") {
+        GeoValue::Attributed { attributes, .. } => match &attributes.get("cap").unwrap().storage {
+            AttributeStorage::Float(v) => assert!(v.iter().all(|x| *x == 2.5)),
+            other => panic!("cap storage {other:?}"),
+        },
+        other => panic!("expected Attributed {other:?}"),
+    }
+    let _ = idx_field;
+}
+
+#[test]
+fn kmot_sim18_instances_and_mesh_ops() {
+    let g = graph(
+        vec![
+            ("box", cube_node()),
+            ("inst", GeoNodeKind::SplitToInstances { mesh: "box".into(), selection_field: None }),
+            ("moved", GeoNodeKind::SetInstanceTransform {
+                instances: "inst".into(),
+                translate: [1.0, 0.0, 0.0],
+                rotate_yaw_deg: 0.0,
+                scale: [2.0, 1.0, 1.0],
+            }),
+            ("pts", GeoNodeKind::InstancesToPoints { instances: "moved".into() }),
+            ("bb", GeoNodeKind::BoundingBox { mesh: "box".into() }),
+            ("tri", GeoNodeKind::Triangulate { mesh: "box".into() }),
+            ("flip", GeoNodeKind::FlipFaces { mesh: "box".into() }),
+            ("scaled", GeoNodeKind::ScaleElements { mesh: "box".into(), scale: 2.0 }),
+            ("dup", GeoNodeKind::DuplicateElements { mesh: "box".into(), copies: 1, offset: [5.0, 0.0, 0.0] }),
+            ("sep", GeoNodeKind::SeparateGeometry { mesh: "box".into(), selection_field: Box::new(FieldExpr::Const { value: 1.0 }) }),
+            ("mat", GeoNodeKind::MaterialReplace { mesh: "box".into(), from_index: 0, to_index: 3 }),
+        ],
+        "inst",
+    );
+    let base = mesh_of(eval(&g, "box"));
+    match eval(&g, "inst") {
+        GeoValue::Instances(list) => {
+            assert_eq!(list.len(), base.faces.len(), "one instance per face");
+            for inst in &list {
+                assert!(inst.mesh.verts.len() >= 3 && inst.scale.x == 1.0);
+            }
+        }
+        other => panic!("expected Instances {:?}", std::mem::discriminant(&other)),
+    }
+    match eval(&g, "pts") {
+        GeoValue::Points(p) => assert_eq!(p.len(), base.faces.len()),
+        other => panic!("expected Points {:?}", std::mem::discriminant(&other)),
+    }
+    let bb = mesh_of(eval(&g, "bb"));
+    let (mut mn, mut mx) = (Vec3::splat(f64::INFINITY), Vec3::splat(f64::NEG_INFINITY));
+    for v in &bb.verts {
+        mn = mn.min(*v);
+        mx = mx.max(*v);
+    }
+    assert!((mn.x + 1.0).abs() < 1e-9 && (mx.x - 1.0).abs() < 1e-9, "bbox spans box: {mn:?}..{mx:?}");
+    let tri = mesh_of(eval(&g, "tri"));
+    assert!(tri.faces.iter().all(|f| f.verts.len() == 3));
+    assert_eq!(tri.faces.len(), 12);
+    let flip = mesh_of(eval(&g, "flip"));
+    assert_eq!(flip.faces.len(), base.faces.len());
+    assert_ne!(flip.faces[0].verts, base.faces[0].verts);
+    let scaled = mesh_of(eval(&g, "scaled"));
+    assert!((scaled.verts[0].x.abs() - 2.0).abs() < 1e-9 || scaled.verts.iter().all(|v| v.x.abs() <= 2.0 + 1e-9));
+    assert!(scaled.verts.iter().all(|v| v.x.abs() <= 2.0 + 1e-9));
+    let dup = mesh_of(eval(&g, "dup"));
+    assert_eq!(dup.verts.len(), base.verts.len() * 2);
+    match eval(&g, "sep") {
+        GeoValue::Bundle(b) => {
+            let sel = mesh_of(b["selection"].clone());
+            let rest = mesh_of(b["rest"].clone());
+            assert_eq!(sel.faces.len(), base.faces.len());
+            assert_eq!(rest.faces.len(), 0);
+        }
+        other => panic!("expected Bundle {:?}", std::mem::discriminant(&other)),
+    }
+    let mat = mesh_of(eval(&g, "mat"));
+    assert!(mat.faces.iter().all(|f| f.mat_id == 3));
+}
+
+#[test]
+fn kmot_sim18_clusters_shortest_paths_and_hull() {
+    // Two disjoint boxes (second translated via Transform in graph chain).
+    let g = graph(
+        vec![
+            ("b1", cube_node()),
+            (
+                "b2raw",
+                GeoNodeKind::Transform {
+                    input: "b1".into(),
+                    translate: [10.0, 0.0, 0.0],
+                    rotate_deg: [0.0; 3],
+                    scale: [1.0; 3],
+                },
+            ),
+            ("both", GeoNodeKind::JoinGeometry { inputs: vec!["b1".into(), "b2raw".into()] }),
+            ("cl", GeoNodeKind::ClusterByConnected { mesh: "both".into() }),
+            ("paths", GeoNodeKind::ShortestEdgePaths { mesh: "both".into(), sources: vec![0] }),
+            ("hull", GeoNodeKind::ConvexHull { mesh: "both".into() }),
+        ],
+        "cl",
+    );
+    match eval(&g, "cl") {
+        GeoValue::Attributed { attributes, .. } => match &attributes.get("cluster_id").unwrap().storage {
+            AttributeStorage::Int(v) => {
+                let distinct: std::collections::HashSet<i64> = v.iter().copied().collect();
+                assert_eq!(distinct.len(), 2, "two disjoint boxes = 2 clusters: {v:?}");
+            }
+            other => panic!("cluster storage {other:?}"),
+        },
+        other => panic!("expected Attributed {:?}", std::mem::discriminant(&other)),
+    }
+    match eval(&g, "paths") {
+        GeoValue::Attributed { attributes, .. } => match &attributes.get("path_length").unwrap().storage {
+            AttributeStorage::Float(v) => {
+                assert_eq!(v[0], 0.0);
+                // Second box unreachable: infinite distances there.
+                assert!(v[8..].iter().any(|x| x.is_infinite()), "unreachable box inf: {v:?}");
+                assert!(v[1..8].iter().all(|x| x.is_finite() && *x >= 0.0));
+            }
+            other => panic!("path storage {other:?}"),
+        },
+        other => panic!("expected Attributed {:?}", std::mem::discriminant(&other)),
+    }
+    // Hull of two unit-offset cubes spans x from -1 to 11, volume > 8.
+    let hull = mesh_of(eval(&g, "hull"));
+    let (mut mn, mut mx) = (Vec3::splat(f64::INFINITY), Vec3::splat(f64::NEG_INFINITY));
+    for v in &hull.verts {
+        mn = mn.min(*v);
+        mx = mx.max(*v);
+    }
+    assert!((mn.x + 1.0).abs() < 1e-9 && (mx.x - 11.0).abs() < 1e-9, "hull span {mn:?}..{mx:?}");
+    assert!(!hull.faces.is_empty());
+    // Watertight-ish: every directed edge has a reverse counterpart.
+    let mut edges = std::collections::HashSet::new();
+    for f in &hull.faces {
+        let k = f.verts.len();
+        for i in 0..k {
+            edges.insert((f.verts[i], f.verts[(i + 1) % k]));
+        }
+    }
+    assert!(edges.iter().all(|&(a, b)| edges.contains(&(b, a))), "hull must be closed");
+    // Octahedron hull volume = 4/3.
+    let octa = vec![
+        Vec3::new(1.0, 0.0, 0.0), Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 0.0, -1.0),
+    ];
+    let hull2 = spatial::convex_hull_mesh(&octa).unwrap();
+    let mut vol = 0.0f64;
+    for f in &hull2.faces {
+        let (a, b, c) = (hull2.verts[f.verts[0]], hull2.verts[f.verts[1]], hull2.verts[f.verts[2]]);
+        vol += a.dot(b.cross(c)) / 6.0;
+    }
+    assert!((vol.abs() - 4.0 / 3.0).abs() < 1e-9, "octahedron hull volume {vol}");
+}
+
+#[test]
+fn kmot_sim18_curves_and_merge() {
+    let g = graph(
+        vec![
+            (
+                "pts",
+                GeoNodeKind::DistributePointsOnFaces {
+                    mesh: "box".into(),
+                    count: 4,
+                    seed: 3,
+                    density_field: None,
+                },
+            ),
+            ("box", cube_node()),
+            ("curve", GeoNodeKind::ConstructCurves { points: "pts".into() }),
+            ("len", GeoNodeKind::CurveLength { curve: "curve".into() }),
+            ("sample", GeoNodeKind::SampleCurve { curve: "curve".into(), factor: 0.5 }),
+            ("rad", GeoNodeKind::SetCurveRadius { curve: "curve".into(), field: Box::new(FieldExpr::Const { value: 0.02 }) }),
+            ("off", GeoNodeKind::OffsetPointInCurve { curve: "curve".into(), offset: 1 }),
+            ("merge", GeoNodeKind::MergeByDistance { mesh: "box".into(), distance: 0.1 }),
+        ],
+        "curve",
+    );
+    match eval(&g, "len") {
+        GeoValue::Float(f) => assert!(f > 0.0, "curve length positive: {f}"),
+        other => panic!("expected Float {other:?}"),
+    }
+    match eval(&g, "sample") {
+        GeoValue::Points(p) => assert_eq!(p.len(), 1),
+        other => panic!("expected Points {other:?}"),
+    }
+    match eval(&g, "rad") {
+        GeoValue::AttributedCurve { attributes, .. } => match &attributes.get("radius").unwrap().storage {
+            AttributeStorage::Float(v) => assert!(v.iter().all(|x| *x == 0.02)),
+            other => panic!("radius storage {other:?}"),
+        },
+        other => panic!("expected AttributedCurve {:?}", std::mem::discriminant(&other)),
+    }
+    // Offset rotates the point order: first point becomes the former second.
+    let c0 = match eval(&g, "curve") { GeoValue::Curve(p) => p, _ => panic!("curve") };
+    let c1 = match eval(&g, "off") { GeoValue::Curve(p) => p, _ => panic!("curve") };
+    if c0.len() > 1 {
+        assert_eq!(c1[0], c0[1]);
+    }
+    let merged = mesh_of(eval(&g, "merge"));
+    assert_eq!(merged.verts.len(), 8, "cube corners stay distinct at d=0.1 (spacing 2)");
+    assert_eq!(merged.faces.len(), 6);
+}

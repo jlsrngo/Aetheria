@@ -9,5 +9,6 @@ mod set_primitives;
 mod sim15_context;
 mod sim16_zones;
 mod sim17_grids;
+mod sim18_spatial;
 mod topology_sample;
 mod vector_graph;

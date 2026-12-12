@@ -937,6 +937,149 @@ pub enum GeoNodeKind {
         #[serde(default)]
         constraint_coloring: bool,
     },
+    // --- K-SIM18 spatial / stats / instances / mesh / curves ---
+    GeometryProximity {
+        mesh: String,
+        target: String,
+    },
+    Raycast {
+        mesh: String,
+        origin: [f64; 3],
+        direction: [f64; 3],
+        #[serde(default = "default_raycast_max")]
+        max_distance: f64,
+    },
+    IndexOfNearest {
+        mesh: String,
+        points: String,
+    },
+    SampleNearestSurface {
+        mesh: String,
+        position: [f64; 3],
+    },
+    SampleUvSurface {
+        mesh: String,
+        uv: [f64; 2],
+    },
+    AccumulateField {
+        mesh: String,
+        field: Box<FieldExpr>,
+    },
+    AttributeStatistic {
+        mesh: String,
+        attribute: String,
+        statistic: String,
+    },
+    FieldVariance {
+        mesh: String,
+        field: Box<FieldExpr>,
+    },
+    CaptureAttribute {
+        mesh: String,
+        field: Box<FieldExpr>,
+        #[serde(default = "default_point_domain")]
+        domain: String,
+        name: String,
+    },
+    DomainSize {
+        mesh: String,
+        domain: String,
+    },
+    GetAttributeNames {
+        mesh: String,
+    },
+    SortElements {
+        mesh: String,
+        field: Box<FieldExpr>,
+        #[serde(default)]
+        descending: bool,
+    },
+    SplitToInstances {
+        mesh: String,
+        #[serde(default)]
+        selection_field: Option<Box<FieldExpr>>,
+    },
+    InstancesToPoints {
+        instances: String,
+    },
+    SetInstanceTransform {
+        instances: String,
+        #[serde(default)]
+        translate: [f64; 3],
+        #[serde(default)]
+        rotate_yaw_deg: f64,
+        #[serde(default = "default_unit_scale")]
+        scale: [f64; 3],
+    },
+    BoundingBox {
+        mesh: String,
+    },
+    ConvexHull {
+        mesh: String,
+    },
+    Triangulate {
+        mesh: String,
+    },
+    MergeByDistance {
+        mesh: String,
+        #[serde(default)]
+        distance: f64,
+    },
+    ScaleElements {
+        mesh: String,
+        #[serde(default = "default_one_f64")]
+        scale: f64,
+    },
+    FlipFaces {
+        mesh: String,
+    },
+    SeparateGeometry {
+        mesh: String,
+        selection_field: Box<FieldExpr>,
+    },
+    DuplicateElements {
+        mesh: String,
+        #[serde(default = "default_one_usize")]
+        copies: usize,
+        #[serde(default)]
+        offset: [f64; 3],
+    },
+    ClusterByConnected {
+        mesh: String,
+    },
+    ClusterByDistance {
+        mesh: String,
+        distance: f64,
+    },
+    ShortestEdgePaths {
+        mesh: String,
+        sources: Vec<usize>,
+    },
+    ConstructCurves {
+        points: String,
+    },
+    SampleCurve {
+        curve: String,
+        #[serde(default)]
+        factor: f64,
+    },
+    CurveLength {
+        curve: String,
+    },
+    SetCurveRadius {
+        curve: String,
+        field: Box<FieldExpr>,
+    },
+    OffsetPointInCurve {
+        curve: String,
+        #[serde(default)]
+        offset: i64,
+    },
+    MaterialReplace {
+        mesh: String,
+        from_index: i64,
+        to_index: i64,
+    },
     // --- K-SIM15 control flow / context / nested groups ---
     /// Blender Menu Switch: selects `inputs[menu_index]`.
     MenuSwitch {
@@ -981,6 +1124,9 @@ fn default_self_object_input() -> String {
 
 fn default_sparse_tol() -> f32 {
     1e-6
+}
+fn default_raycast_max() -> f64 {
+    1e9
 }
 fn default_xpbd_steps() -> usize {
     12
@@ -1799,6 +1945,38 @@ impl GeometryNodeGraph {
             GeoNodeKind::ToSparseVolume { .. } => eval_volume::eval_to_sparse_volume(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::ToDenseVolume { .. } => eval_volume::eval_to_dense_volume(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::XpbdSolver { .. } => eval_sim::eval_xpbd_solver(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GeometryProximity { .. } => spatial::eval_geometry_proximity(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::Raycast { .. } => spatial::eval_raycast(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::IndexOfNearest { .. } => spatial::eval_index_of_nearest(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SampleNearestSurface { .. } => spatial::eval_sample_nearest_surface(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SampleUvSurface { .. } => spatial::eval_sample_uv_surface(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::AccumulateField { .. } => spatial::eval_accumulate_field(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::AttributeStatistic { .. } => spatial::eval_attribute_statistic(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::FieldVariance { .. } => spatial::eval_field_variance(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::CaptureAttribute { .. } => spatial::eval_capture_attribute(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::DomainSize { .. } => spatial::eval_domain_size(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GetAttributeNames { .. } => spatial::eval_get_attribute_names(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SortElements { .. } => spatial::eval_sort_elements(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SplitToInstances { .. } => spatial::eval_split_to_instances(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::InstancesToPoints { .. } => spatial::eval_instances_to_points(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SetInstanceTransform { .. } => spatial::eval_set_instance_transform(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::BoundingBox { .. } => spatial::eval_bounding_box(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::ConvexHull { .. } => spatial::eval_convex_hull(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::Triangulate { .. } => spatial::eval_triangulate(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::MergeByDistance { .. } => spatial::eval_merge_by_distance(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::ScaleElements { .. } => spatial::eval_scale_elements(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::FlipFaces { .. } => spatial::eval_flip_faces(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SeparateGeometry { .. } => spatial::eval_separate_geometry(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::DuplicateElements { .. } => spatial::eval_duplicate_elements(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::ClusterByConnected { .. } => spatial::eval_cluster_by_connected(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::ClusterByDistance { .. } => spatial::eval_cluster_by_distance(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::ShortestEdgePaths { .. } => spatial::eval_shortest_edge_paths(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::ConstructCurves { .. } => spatial::eval_construct_curves(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SampleCurve { .. } => spatial::eval_sample_curve(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::CurveLength { .. } => spatial::eval_curve_length(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SetCurveRadius { .. } => spatial::eval_set_curve_radius(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::OffsetPointInCurve { .. } => spatial::eval_offset_point_in_curve(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::MaterialReplace { .. } => spatial::eval_material_replace(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::MenuSwitch { inputs, menu_index } => {
                 let sel = inputs.get(*menu_index).ok_or_else(|| {
                     format!("[CHECK] MenuSwitch index {menu_index} out of range ({} inputs)", inputs.len())

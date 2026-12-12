@@ -31,6 +31,7 @@ pub mod hair;
 pub mod io_formats;
 pub mod openvdb;
 pub mod rotation_field;
+pub mod spatial;
 pub mod topology;
 pub mod value;
 pub mod vector_field;
