@@ -12,6 +12,76 @@ pub fn collide_shapes(
     pb: Vec3,
     rb: Quat,
 ) -> Option<(Vec3, Vec3, f32)> {
+    // K-SIM8 compound decomposition: deepest child contact wins.
+    if let JoltShape::Compound { children } = sa {
+        let mut best: Option<(Vec3, Vec3, f32)> = None;
+        for ch in children {
+            let cpos = pa + ra * ch.position;
+            let crot = (ra * ch.rotation).normalize();
+            if let Some((pt, n, pen)) = collide_shapes(&ch.shape, cpos, crot, sb, pb, rb) {
+                if best.as_ref().map(|(_, _, bp)| pen > *bp).unwrap_or(true) {
+                    best = Some((pt, n, pen));
+                }
+            }
+        }
+        return best;
+    }
+    if let JoltShape::Compound { children } = sb {
+        // Recurse with swapped roles then flip the normal.
+        let mut best: Option<(Vec3, Vec3, f32)> = None;
+        for ch in children {
+            let cpos = pb + rb * ch.position;
+            let crot = (rb * ch.rotation).normalize();
+            if let Some((pt, n, pen)) = collide_shapes(sa, pa, ra, &ch.shape, cpos, crot) {
+                if best.as_ref().map(|(_, _, bp)| pen > *bp).unwrap_or(true) {
+                    best = Some((pt, n, pen));
+                }
+            }
+        }
+        return best;
+    }
+    // K-SIM8 cylinder/cone vs sphere (axis-segment with radius profile).
+    match (sa, sb) {
+        (
+            JoltShape::Cylinder { half_height, radius } | JoltShape::Cone { half_height, radius },
+            JoltShape::Sphere { radius: sr },
+        ) => {
+            let (hh, rad, cone) = (*half_height, *radius, matches!(sa, JoltShape::Cone { .. }));
+            let axis = (ra * Vec3::Y) * hh;
+            let closest = closest_point_on_segment(pb, pa - axis, pa + axis);
+            let axial_t = if hh > 1e-9 {
+                ((closest - pa).dot(ra * Vec3::Y) / hh).clamp(-1.0, 1.0)
+            } else {
+                0.0
+            };
+            let r_at = if cone { rad * (0.5 - 0.5 * axial_t) } else { rad };
+            let d = pb - closest;
+            let dist = d.length();
+            let sum_r = r_at + *sr;
+            if dist < sum_r {
+                let n = if dist > 1e-6 { d / dist } else { Vec3::Y };
+                let pen = sum_r - dist;
+                return Some((closest + n * (r_at - pen * 0.5), n, pen));
+            }
+            return None;
+        }
+        (JoltShape::Sphere { .. }, JoltShape::Cylinder { .. } | JoltShape::Cone { .. }) => {
+            return collide_shapes(sb, pb, rb, sa, pa, ra).map(|(pt, n, pen)| (pt, -n, pen));
+        }
+        (
+            JoltShape::ConvexHull { points, faces, .. },
+            JoltShape::Sphere { radius: sr },
+        ) => {
+            return collide_hull_sphere(points, faces, pa, ra, pb, *sr);
+        }
+        (
+            JoltShape::Sphere { radius: sr },
+            JoltShape::ConvexHull { points, faces, .. },
+        ) => {
+            return collide_hull_sphere(points, faces, pb, rb, pa, *sr).map(|(pt, n, pen)| (pt, -n, pen));
+        }
+        _ => {}
+    }
     match (sa, sb) {
         (JoltShape::Plane { normal, offset }, other) => {
             let n = normal.normalize_or_zero();
@@ -293,6 +363,82 @@ pub fn collide_shapes(
                 rb,
             )
         }
+        // K-SIM8: remaining new-shape pairs (cylinder/cone/hull vs box/
+        // capsule/mesh, hull vs hull) are not yet narrowphased — None.
+        _ => None,
+    }
+}
+
+/// Sphere vs convex hull. Returns `(contact, normal_hull_to_sphere, pen)`.
+/// Assumes CCW outward-wound hull faces for the inside test.
+fn collide_hull_sphere(
+    points: &[Vec3],
+    faces: &[[u32; 3]],
+    hull_pos: Vec3,
+    hull_rot: Quat,
+    sphere_center: Vec3,
+    sphere_r: f32,
+) -> Option<(Vec3, Vec3, f32)> {
+    if points.is_empty() {
+        return None;
+    }
+    let inv_rot = hull_rot.inverse();
+    let local_c = inv_rot * (sphere_center - hull_pos);
+    // Outside: closest point over faces (or points fallback).
+    let mut best: Option<(f32, Vec3)> = None; // (dist_sq, closest_local)
+    let mut max_signed = f32::NEG_INFINITY;
+    let mut deepest_face: Option<(Vec3, Vec3, f32)> = None; // (normal, point_on_face, signed)
+    for f in faces {
+        let (a, b, c) = (
+            points[f[0] as usize],
+            points[f[1] as usize],
+            points[f[2] as usize],
+        );
+        let cp = closest_point_on_triangle(local_c, a, b, c);
+        let d2 = (local_c - cp).length_squared();
+        if best.as_ref().map(|(bd, _)| d2 < *bd).unwrap_or(true) {
+            best = Some((d2, cp));
+        }
+        let n = (b - a).cross(c - a).normalize_or_zero();
+        if n.length_squared() > 0.5 {
+            let signed = (local_c - a).dot(n);
+            if signed > max_signed {
+                max_signed = signed;
+                deepest_face = Some((n, a, signed));
+            }
+        }
+    }
+    if faces.is_empty() {
+        for &p in points {
+            let d2 = (local_c - p).length_squared();
+            if best.as_ref().map(|(bd, _)| d2 < *bd).unwrap_or(true) {
+                best = Some((d2, p));
+            }
+        }
+    }
+    let (dist_sq, closest_local) = best?;
+    let inside = !faces.is_empty() && max_signed < 0.0;
+    if inside {
+        let (n_local, a_local, signed) = deepest_face?;
+        let pen = sphere_r - signed;
+        let contact_local = local_c - n_local * signed;
+        let n_world = (hull_rot * n_local).normalize_or_zero();
+        let pt = hull_pos + hull_rot * contact_local;
+        return Some((pt, n_world, pen));
+    }
+    let dist = dist_sq.sqrt();
+    if dist < sphere_r {
+        let n_local = if dist > 1e-9 {
+            (local_c - closest_local) / dist
+        } else {
+            Vec3::Y
+        };
+        let pen = sphere_r - dist;
+        let n_world = (hull_rot * n_local).normalize_or_zero();
+        let pt = hull_pos + hull_rot * closest_local;
+        Some((pt, n_world, pen))
+    } else {
+        None
     }
 }
 
@@ -361,6 +507,71 @@ fn collide_plane_with_shape(
                 pos + rot * center,
                 rot,
             )
+        }
+        JoltShape::Cylinder { half_height, radius } => {
+            // Flat-cap support via endpoints (capsule-like, documented).
+            let radius = *radius;
+            let axis = (rot * Vec3::Y) * *half_height;
+            let a = pos + axis;
+            let b = pos - axis;
+            let da = a.dot(plane_n) - offset;
+            let db = b.dot(plane_n) - offset;
+            let (deepest, d_min) = if da <= db { (a, da) } else { (b, db) };
+            let pen = radius - d_min;
+            if pen > 0.0 {
+                Some((deepest - plane_n * (radius - pen * 0.5), plane_n, pen))
+            } else {
+                None
+            }
+        }
+        JoltShape::Cone { half_height, radius } => {
+            let radius = *radius;
+            let axis = (rot * Vec3::Y) * *half_height;
+            let apex = pos + axis;
+            let base_c = pos - axis;
+            let da = apex.dot(plane_n) - offset;
+            let db = base_c.dot(plane_n) - offset;
+            // Apex radius 0, base radius `radius` (support approximation).
+            let (deepest, pen) = if -da >= radius - db {
+                (apex, -da)
+            } else {
+                (base_c, radius - db)
+            };
+            if pen > 0.0 {
+                Some((deepest - plane_n * pen * 0.5, plane_n, pen))
+            } else {
+                None
+            }
+        }
+        JoltShape::ConvexHull { points, .. } => {
+            let mut min_signed = f32::INFINITY;
+            let mut deepest = pos;
+            for &p in points {
+                let wp = pos + rot * p;
+                let s = wp.dot(plane_n) - offset;
+                if s < min_signed {
+                    min_signed = s;
+                    deepest = wp;
+                }
+            }
+            if min_signed < 0.0 {
+                Some((deepest - plane_n * min_signed * 0.5, plane_n, -min_signed))
+            } else {
+                None
+            }
+        }
+        JoltShape::Compound { children } => {
+            let mut best: Option<(Vec3, Vec3, f32)> = None;
+            for ch in children {
+                let cpos = pos + rot * ch.position;
+                let crot = (rot * ch.rotation).normalize();
+                if let Some((pt, n, pen)) = collide_plane_with_shape(plane_n, offset, &ch.shape, cpos, crot) {
+                    if best.as_ref().map(|(_, _, bp)| pen > *bp).unwrap_or(true) {
+                        best = Some((pt, n, pen));
+                    }
+                }
+            }
+            best
         }
         JoltShape::Plane { .. } => None,
     }

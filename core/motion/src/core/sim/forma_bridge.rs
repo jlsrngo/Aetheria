@@ -159,6 +159,10 @@ pub fn rigid_body_from_forma_mesh(
         angular_damping: 0.03,
         gravity_factor: if is_static { 0.0 } else { 1.0 },
         local_inv_inertia_override: inv_inertia,
+        start_deactivated: false,
+        collision_collections: 0,
+        sleep_linear_threshold: 0.05,
+        sleep_angular_threshold: 0.05,
     })
 }
 

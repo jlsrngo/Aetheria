@@ -24,6 +24,7 @@ impl JoltPhysicsSystem {
                     rest_length,
                     stiffness,
                     damping,
+                    ..
                 } => {
                     let ba = self.bodies.get(&body_a)?;
                     let bb = self.bodies.get(&body_b)?;
@@ -51,9 +52,9 @@ impl JoltPhysicsSystem {
             }
         }
 
-        // 1. Integrate forces & damping on dynamic bodies
+        // 1. Integrate forces & damping on dynamic bodies (K-SIM8: sleeping skipped)
         for body in self.bodies.values_mut() {
-            if body.motion_type == MotionType::Dynamic && body.inv_mass > 0.0 {
+            if body.motion_type == MotionType::Dynamic && body.inv_mass > 0.0 && !body.sleeping {
                 let acc = self.gravity * body.gravity_factor + body.force * body.inv_mass;
                 body.linear_velocity += acc * dt;
                 body.linear_velocity *= (1.0 - body.linear_damping * dt).clamp(0.0, 1.0);
@@ -76,20 +77,59 @@ impl JoltPhysicsSystem {
             })
             .collect();
 
+        // K-SIM9 breakable check (impulse proxy) before solving.
+        {
+            let mut broken_idx: Vec<usize> = Vec::new();
+            let mut events: Vec<super::system::BrokenConstraintEvent> = Vec::new();
+            for (ci, jc) in self.constraints.iter().enumerate() {
+                let (threshold, _, _) = super::joint::constraint_meta(jc);
+                if threshold <= 0.0 {
+                    continue;
+                }
+                let (a, b) = super::joint::constraint_bodies(jc);
+                let (Some(ba), Some(bb)) = (self.bodies.get(&a), self.bodies.get(&b)) else {
+                    continue;
+                };
+                let rel = (bb.linear_velocity + bb.angular_velocity.cross(bb.position - ba.position))
+                    - ba.linear_velocity;
+                let proxy = rel.length() * (ba.inv_mass + bb.inv_mass).max(0.0);
+                if proxy > threshold {
+                    broken_idx.push(ci);
+                    events.push(super::system::BrokenConstraintEvent {
+                        body_a: a,
+                        body_b: b,
+                        impulse: proxy,
+                    });
+                }
+            }
+            if !broken_idx.is_empty() {
+                let broken_set: std::collections::BTreeSet<usize> = broken_idx.iter().copied().collect();
+                self.constraints = self
+                    .constraints
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !broken_set.contains(i))
+                    .map(|(_, c)| c.clone())
+                    .collect();
+                self.broken_constraints.extend(events);
+            }
+        }
+
         // Build constraint-connected & shared-parent pair exclusion set (mirrors JPH::GroupFilterTable)
         // so articulated ragdoll/chain capsules never explode from internal joint overlap.
+        // K-SIM9: exclusion only when the constraint disables linked collisions.
         let mut excluded_pairs: std::collections::BTreeSet<(JoltBodyId, JoltBodyId)> =
             std::collections::BTreeSet::new();
         let mut children_by_parent: BTreeMap<JoltBodyId, Vec<JoltBodyId>> = BTreeMap::new();
         for jc in &self.constraints {
-            let (a, b) = match *jc {
-                JoltConstraint::Fixed { body_a, body_b, .. }
-                | JoltConstraint::Point { body_a, body_b, .. }
-                | JoltConstraint::Distance { body_a, body_b, .. }
-                | JoltConstraint::Hinge { body_a, body_b, .. }
-                | JoltConstraint::SwingTwist { body_a, body_b, .. } => (body_a, body_b),
-                JoltConstraint::Spring { .. } => continue,
-            };
+            let (_, disable_linked, _) = super::joint::constraint_meta(jc);
+            if matches!(jc, JoltConstraint::Spring { .. }) {
+                continue;
+            }
+            let (a, b) = super::joint::constraint_bodies(jc);
+            if !disable_linked {
+                continue;
+            }
             let pair = if a < b { (a, b) } else { (b, a) };
             excluded_pairs.insert(pair);
             children_by_parent.entry(a).or_default().push(b);
@@ -121,6 +161,13 @@ impl JoltPhysicsSystem {
                     continue;
                 }
                 if ba.inv_mass == 0.0 && bb.inv_mass == 0.0 {
+                    continue;
+                }
+                // K-SIM8 collision collections: both masks nonzero must intersect.
+                if ba.collision_collections != 0
+                    && bb.collision_collections != 0
+                    && (ba.collision_collections & bb.collision_collections) == 0
+                {
                     continue;
                 }
                 if !aabb_overlaps(aabbs[i], aabbs[j]) {
@@ -168,7 +215,34 @@ impl JoltPhysicsSystem {
                 }
             })
             .collect();
-        for _ in 0..self.velocity_steps.max(1) {
+        // K-SIM8: moving bodies wake sleeping contact partners.
+        let wake_ids: Vec<JoltBodyId> = contacts
+            .iter()
+            .filter_map(|c| {
+                let ba = &self.bodies[&c.body_a];
+                let bb = &self.bodies[&c.body_b];
+                if ba.sleeping && !bb.sleeping && bb.linear_velocity.length() > bb.sleep_linear_threshold.max(0.05) {
+                    Some(c.body_a)
+                } else if bb.sleeping && !ba.sleeping && ba.linear_velocity.length() > ba.sleep_linear_threshold.max(0.05) {
+                    Some(c.body_b)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        for id in wake_ids {
+            self.wake_body(id);
+        }
+
+        // K-SIM9 override iterations: per-constraint iteration budget.
+        let max_override = self
+            .constraints
+            .iter()
+            .map(|jc| super::joint::constraint_meta(jc).2 as usize)
+            .max()
+            .unwrap_or(0);
+        let total_iters = self.velocity_steps.max(1).max(max_override);
+        for iter in 0..total_iters {
             for (ci, c) in contacts.iter_mut().enumerate() {
                 solve_contact_velocity(
                     &mut self.bodies,
@@ -180,12 +254,20 @@ impl JoltPhysicsSystem {
                 );
             }
             for jc in &self.constraints {
+                let (_, _, ov) = super::joint::constraint_meta(jc);
+                if ov > 0 && iter >= ov as usize {
+                    continue;
+                }
                 solve_joint_velocity(&mut self.bodies, jc, dt, self.baumgarte);
             }
         }
 
         // 4. Integrate positions & orientations (with conservative speed caps for stiff chains)
         for body in self.bodies.values_mut() {
+            if body.sleeping {
+                // K-SIM8 sleeping: frozen until woken by impulse/contact.
+                continue;
+            }
             if body.motion_type != MotionType::Static {
                 let v_len = body.linear_velocity.length();
                 if !v_len.is_finite() {
@@ -219,6 +301,27 @@ impl JoltPhysicsSystem {
             }
             for jc in &self.constraints {
                 solve_joint_position(&mut self.bodies, jc);
+            }
+        }
+
+        // K-SIM8 sleep accumulation: slow dynamic bodies sleep after 0.5s.
+        if self.allow_sleeping {
+            for body in self.bodies.values_mut() {
+                if body.motion_type != MotionType::Dynamic || body.inv_mass <= 0.0 || body.sleeping {
+                    continue;
+                }
+                let slow = body.linear_velocity.length() < body.sleep_linear_threshold.max(1e-6)
+                    && body.angular_velocity.length() < body.sleep_angular_threshold.max(1e-6);
+                if slow {
+                    body.sleep_time += dt;
+                    if body.sleep_time > 0.5 {
+                        body.sleeping = true;
+                        body.linear_velocity = Vec3::ZERO;
+                        body.angular_velocity = Vec3::ZERO;
+                    }
+                } else {
+                    body.sleep_time = 0.0;
+                }
             }
         }
 

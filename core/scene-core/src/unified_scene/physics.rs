@@ -448,6 +448,340 @@ impl UnifiedScene {
         Ok((end_frame - start_frame + 1).max(0) as usize)
     }
 
+    // --- K-SIM8/K-SIM9 rigid bodies & constraints ---
+
+    fn ensure_jolt_world(&mut self) {
+        if self.jolt_world.is_none() {
+            let gy = self.jolt_ground_y.unwrap_or(0.0);
+            self.enable_jolt_ground_physics(gy);
+        }
+    }
+
+    /// Attaches a Jolt rigid body to an entity. Shape sized from the
+    /// entity's Forma bounds (Y-up converted); ConvexHull/Compound use the
+    /// evaluated Forma mesh triangles.
+    pub fn attach_rigid_body_entity(
+        &mut self,
+        entity_id: &str,
+        kind: super::types::RigidBodyKind,
+        shape_kind: super::types::RigidShapeKind,
+        mass: f32,
+        friction: f32,
+        restitution: f32,
+    ) -> Result<motion::JoltBodyId, String> {
+        use super::types::{RigidBodyKind, RigidShapeKind};
+        let ent = self
+            .entities
+            .get(entity_id)
+            .ok_or_else(|| format!("[CHECK] attach_rigid_body_entity: unknown entity '{entity_id}'"))?
+            .clone();
+        self.ensure_jolt_world();
+        let poly = self.session.get_poly_part(&ent.forma_part)?;
+        let (bmin, bmax) = (ent.bounds.0, ent.bounds.1);
+        let center_zup = Vec3::new(
+            ((bmin[0] + bmax[0]) * 0.5) as f32,
+            ((bmin[1] + bmax[1]) * 0.5) as f32,
+            ((bmin[2] + bmax[2]) * 0.5) as f32,
+        );
+        let extents = Vec3::new(
+            (bmax[0] - bmin[0]).abs() as f32,
+            (bmax[2] - bmin[2]).abs() as f32,
+            (bmax[1] - bmin[1]).abs() as f32,
+        )
+        .max(Vec3::splat(0.01));
+        let center = Vec3::from_array(z_up_to_y_up(geometry::core::math::Vec3::new(
+            center_zup.x as f64,
+            center_zup.y as f64,
+            center_zup.z as f64,
+        )));
+        let to_yup_pt = |v: geometry::core::math::Vec3| -> Vec3 {
+            let a = z_up_to_y_up(v);
+            Vec3::new(a[0], a[1], a[2])
+        };
+        let shape: motion::JoltShape = match shape_kind {
+            RigidShapeKind::Box => motion::JoltShape::Box { half_extents: extents * 0.5 },
+            RigidShapeKind::Sphere => motion::JoltShape::Sphere { radius: extents.length() * 0.5 },
+            RigidShapeKind::Capsule => motion::JoltShape::Capsule {
+                half_height: (extents.y * 0.5).max(0.01),
+                radius: extents.x.max(extents.z) * 0.5,
+            },
+            RigidShapeKind::Cylinder => motion::JoltShape::Cylinder {
+                half_height: extents.y * 0.5,
+                radius: extents.x.max(extents.z) * 0.5,
+            },
+            RigidShapeKind::Cone => motion::JoltShape::Cone {
+                half_height: extents.y * 0.5,
+                radius: extents.x.max(extents.z) * 0.5,
+            },
+            RigidShapeKind::ConvexHull => {
+                let points: Vec<Vec3> = poly.verts.iter().map(|&v| to_yup_pt(v) - center).collect();
+                let mut faces = Vec::new();
+                for fi in 0..poly.faces.len() {
+                    for tri in poly.triangulate_face(fi) {
+                        faces.push([tri[0] as u32, tri[1] as u32, tri[2] as u32]);
+                    }
+                }
+                motion::JoltShape::convex_hull_from_points(points, faces)
+            }
+            RigidShapeKind::Compound => {
+                let hulls = motion::JoltShape::convex_decompose(&poly, 8);
+                let children = hulls
+                    .into_iter()
+                    .map(|h| {
+                        let (mn, mx) = h.world_aabb(Vec3::ZERO, glam::Quat::IDENTITY);
+                        let c = (mn + mx) * 0.5;
+                        // Recenter hull points on the child center.
+                        let recentered = match &h {
+                            motion::JoltShape::ConvexHull { points, faces, .. } => {
+                                let pts: Vec<Vec3> =
+                                    points.iter().map(|p| to_yup_pt(geometry::core::math::Vec3::new(p.x as f64, p.y as f64, p.z as f64)) - c).collect();
+                                motion::JoltShape::convex_hull_from_points(pts, faces.clone())
+                            }
+                            other => other.clone(),
+                        };
+                        motion::CompoundChild {
+                            position: c,
+                            rotation: glam::Quat::IDENTITY,
+                            shape: Box::new(recentered),
+                        }
+                    })
+                    .collect();
+                motion::JoltShape::Compound { children }
+            }
+        };
+        let motion_type = match kind {
+            RigidBodyKind::Active => motion::MotionType::Dynamic,
+            RigidBodyKind::Passive => motion::MotionType::Static,
+            RigidBodyKind::Kinematic => motion::MotionType::Kinematic,
+        };
+        let mut settings = motion::BodyCreationSettings::dynamic_shape(entity_id, shape, center, mass.max(1e-3));
+        settings.motion_type = motion_type;
+        settings.layer = if motion_type == motion::MotionType::Static {
+            motion::BroadPhaseLayer::NonMoving
+        } else {
+            motion::BroadPhaseLayer::Moving
+        };
+        if motion_type != motion::MotionType::Dynamic {
+            settings.mass = 0.0;
+        }
+        settings.friction = friction;
+        settings.restitution = restitution;
+        let body_id = self
+            .jolt_world
+            .as_mut()
+            .expect("world ensured")
+            .add_body(settings);
+        self.rigid_bodies.insert(
+            entity_id.to_string(),
+            super::types::RigidBodyComponent {
+                entity_id: entity_id.to_string(),
+                body_id,
+                kind,
+                init_position: center,
+                init_rotation: glam::Quat::IDENTITY,
+            },
+        );
+        self.datablocks.invalidate_frames();
+        Ok(body_id)
+    }
+
+    /// Adds a Jolt constraint to the scene world (K-SIM9 wiring).
+    pub fn add_rigid_constraint(&mut self, c: motion::JoltConstraint) -> Result<(), String> {
+        self.ensure_jolt_world();
+        self.jolt_world.as_mut().expect("world").add_constraint(c);
+        Ok(())
+    }
+
+    /// K-SIM9 Connect: chains the given entities' rigid bodies with Point constraints.
+    pub fn connect_rigid_chain(&mut self, entity_ids: &[&str]) -> Result<usize, String> {
+        self.ensure_jolt_world();
+        let mut ids = Vec::with_capacity(entity_ids.len());
+        for &eid in entity_ids {
+            let comp = self
+                .rigid_bodies
+                .get(eid)
+                .ok_or_else(|| format!("[CHECK] connect_rigid_chain: '{eid}' has no rigid body"))?;
+            ids.push(comp.body_id);
+        }
+        let n = self
+            .jolt_world
+            .as_mut()
+            .expect("world")
+            .connect_chain(&ids)?;
+        self.datablocks.invalidate_frames();
+        Ok(n)
+    }
+
+    /// Steps the Jolt world (rigid bodies + ragdoll/character if enabled
+    /// separately via `step_jolt_physics`).
+    pub fn step_rigid_bodies(&mut self, dt: f32) -> Result<usize, String> {
+        self.ensure_jolt_world();
+        let world = self.jolt_world.as_mut().expect("world");
+        let _ = world.update(dt);
+        let contacts = world.last_contacts.len();
+        self.depsgraph.mark_pose_dirty();
+        self.datablocks.invalidate_frames();
+        Ok(contacts)
+    }
+
+    /// K-SIM8 kinematic drive: sets a Kinematic body's transform directly.
+    pub fn set_rigid_kinematic_transform(
+        &mut self,
+        entity_id: &str,
+        position: Vec3,
+        rotation: glam::Quat,
+    ) -> Result<(), String> {
+        let comp = self
+            .rigid_bodies
+            .get(entity_id)
+            .ok_or_else(|| format!("[CHECK] set_rigid_kinematic_transform: '{entity_id}' has no rigid body"))?
+            .clone();
+        if comp.kind != super::types::RigidBodyKind::Kinematic {
+            return Err(format!("[CHECK] set_rigid_kinematic_transform: '{entity_id}' is not Kinematic"));
+        }
+        let world = self.jolt_world.as_mut().ok_or("[CHECK] no jolt world")?;
+        if let Some(b) = world.bodies.get_mut(&comp.body_id) {
+            b.position = position;
+            b.rotation = rotation.normalize();
+            b.sleeping = false;
+        }
+        Ok(())
+    }
+
+    /// K-SIM8 Bake to Keyframes: steps the world recording this entity's
+    /// body transform per frame into a registered ActionClip.
+    pub fn bake_rigid_body_to_keyframes(
+        &mut self,
+        entity_id: &str,
+        frames: u32,
+        fps: f32,
+    ) -> Result<String, String> {
+        use std::collections::BTreeMap as Map;
+        if !fps.is_finite() || fps <= 0.0 {
+            return Err(format!("[CHECK] bake_rigid_body_to_keyframes fps {fps} invalid"));
+        }
+        let comp = self
+            .rigid_bodies
+            .get(entity_id)
+            .ok_or_else(|| format!("[CHECK] bake_rigid_body_to_keyframes: '{entity_id}' has no rigid body"))?
+            .clone();
+        self.ensure_jolt_world();
+        let dt = 1.0 / fps;
+        let mut rot_series: Map<String, Vec<(f32, glam::Quat)>> = Map::new();
+        let mut channels: Map<String, Vec<(f32, f32)>> = Map::new();
+        let mut rots = Vec::new();
+        let mut px = Vec::new();
+        let mut py = Vec::new();
+        let mut pz = Vec::new();
+        for f in 0..frames.max(2) {
+            if f > 0 {
+                self.jolt_world.as_mut().expect("world").update(dt);
+            }
+            let t = f as f32 * dt;
+            let (pos, rot) = {
+                let b = self
+                    .jolt_world
+                    .as_ref()
+                    .expect("world")
+                    .bodies
+                    .get(&comp.body_id)
+                    .ok_or("[CHECK] rigid body vanished during bake")?;
+                (b.position, b.rotation)
+            };
+            rots.push((t, rot));
+            px.push((t, pos.x));
+            py.push((t, pos.y));
+            pz.push((t, pos.z));
+        }
+        rot_series.insert(entity_id.to_string(), rots);
+        channels.insert(format!("{entity_id}/pos.x"), px);
+        channels.insert(format!("{entity_id}/pos.y"), py);
+        channels.insert(format!("{entity_id}/pos.z"), pz);
+        let clip_id = format!("rigid_bake_{entity_id}");
+        let clip = motion::bake_physics_to_action(clip_id.clone(), format!("Rigid bake {entity_id}"), fps, &rot_series, &channels, 0.01, 0.001)?;
+        self.register_action(clip)?;
+        Ok(clip_id)
+    }
+
+    /// K-SIM9: fractures an entity into Voronoi rigid fragments glued by
+    /// breakable Fixed constraints. `sites` are in Forma mesh space.
+    /// Returns fragment body ids (also registered under `{entity}#frag{i}`).
+    pub fn fracture_entity_rigid(
+        &mut self,
+        entity_id: &str,
+        sites: &[[f32; 3]],
+        inner_mat_id: Option<u16>,
+        glue_break_threshold: f32,
+        mass: f32,
+    ) -> Result<Vec<motion::JoltBodyId>, String> {
+        let ent = self
+            .entities
+            .get(entity_id)
+            .ok_or_else(|| format!("[CHECK] fracture_entity_rigid: unknown entity '{entity_id}'"))?
+            .clone();
+        self.ensure_jolt_world();
+        let poly = self.session.get_poly_part(&ent.forma_part)?;
+        let result = motion::voronoi_fracture(&poly, sites, inner_mat_id)?;
+        // Remove the entity's own rigid body if present (replaced by fragments).
+        if let Some(comp) = self.rigid_bodies.remove(entity_id) {
+            if let Some(world) = &mut self.jolt_world {
+                world.bodies.remove(&comp.body_id);
+            }
+        }
+        let to_yup = |v: geometry::core::math::Vec3| -> Vec3 {
+            let a = z_up_to_y_up(v);
+            Vec3::new(a[0], a[1], a[2])
+        };
+        let mut ids = Vec::new();
+        for (fi, frag) in result.fragments.iter().enumerate() {
+            if frag.verts.is_empty() {
+                continue;
+            }
+            let centroid_zup = frag.verts.iter().fold(geometry::core::math::Vec3::ZERO, |acc, v| acc + *v)
+                / frag.verts.len() as f64;
+            let center = to_yup(centroid_zup);
+            let points: Vec<Vec3> = frag.verts.iter().map(|&v| to_yup(v) - center).collect();
+            let faces: Vec<[u32; 3]> = frag
+                .faces
+                .iter()
+                .map(|f| {
+                    let mut idx: Vec<u32> = f.verts.iter().map(|&i| i as u32).collect();
+                    idx.resize(3, idx[0]);
+                    [idx[0], idx[1], idx[2]]
+                })
+                .collect();
+            let shape = motion::JoltShape::convex_hull_from_points(points, faces);
+            let mut settings = motion::BodyCreationSettings::dynamic_shape(
+                format!("{entity_id}#frag{fi}"),
+                shape,
+                center,
+                mass.max(1e-3),
+            );
+            settings.motion_type = motion::MotionType::Dynamic;
+            let body_id = self.jolt_world.as_mut().expect("world").add_body(settings);
+            self.rigid_bodies.insert(
+                format!("{entity_id}#frag{fi}"),
+                super::types::RigidBodyComponent {
+                    entity_id: format!("{entity_id}#frag{fi}"),
+                    body_id,
+                    kind: super::types::RigidBodyKind::Active,
+                    init_position: center,
+                    init_rotation: glam::Quat::IDENTITY,
+                },
+            );
+            ids.push(body_id);
+        }
+        let glued = motion::glue_fragments(
+            self.jolt_world.as_mut().expect("world"),
+            &ids,
+            &result.adjacency,
+            glue_break_threshold,
+        );
+        let _ = glued;
+        self.datablocks.invalidate_frames();
+        Ok(ids)
+    }
+
     // --- K-SIM2 soft bodies ---
 
     /// Attaches a goal-spring soft-body solver to an entity mesh.

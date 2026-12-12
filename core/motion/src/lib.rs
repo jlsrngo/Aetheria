@@ -82,7 +82,8 @@ pub use core::timeline::tracking_solve::{
     TrackPoint, TrackingConfig,
 };
 pub use core::jolt_physics::{
-    BodyCreationSettings, BroadPhaseLayer, GroundState, JoltBody, JoltBodyId,
+    constraint_bodies, constraint_meta, mass_from_mesh, BodyCreationSettings, BroadPhaseLayer,
+    BrokenConstraintEvent, CompoundChild, GroundState, JoltBody, JoltBodyId,
     JoltCharacterVirtual, JoltConstraint, JoltContactManifold, JoltPhysicsSystem, JoltRagdoll,
     JoltShape, MotionType, PhysicsAdapter,
 };
@@ -126,6 +127,7 @@ pub use core::sim::particle_sim::{
     RotationMode, SphFluid,
 };
 pub use core::sim::softbody::{BodySpring, SoftBody, SoftBodyConfig, SpringKind};
+pub use core::sim::fracture::{glue_fragments, voronoi_fracture, FractureResult};
 pub use core::registry::{
     ChannelDomainMeta, ChannelEvaluatorFn, ChannelMeta, ChannelRegistry, ChannelValueType,
     CustomBoneBinding,

@@ -221,6 +221,73 @@ fn kmot_mat17_shader_param_animation_any_socket() {
 }
 
 #[test]
+fn kmot_sim8_rigid_body_attach_step_and_bake() {
+    let mut scene = UnifiedScene::from_forma_script("rigid_test", Some("a = box(1, 1, 1)"))
+        .expect("scene from forma script");
+    let body_id = scene
+        .attach_rigid_body_entity(
+            "a",
+            scene_core::unified_scene::RigidBodyKind::Active,
+            scene_core::unified_scene::RigidShapeKind::Box,
+            2.0,
+            0.5,
+            0.1,
+        )
+        .expect("attach rigid body");
+    assert!(scene.jolt_world.is_some());
+    assert!(scene.jolt_world.as_ref().unwrap().body(body_id).is_some());
+    // Step a few frames: body falls under gravity from its attach height.
+    let start_y = scene.jolt_world.as_ref().unwrap().body(body_id).unwrap().position.y;
+    for _ in 0..30 {
+        scene.step_rigid_bodies(1.0 / 60.0).unwrap();
+    }
+    let end_y = scene.jolt_world.as_ref().unwrap().body(body_id).unwrap().position.y;
+    assert!(end_y < start_y, "active rigid body must fall ({start_y} -> {end_y})");
+    // Bake to keyframes registers an action clip.
+    let clip_id = scene.bake_rigid_body_to_keyframes("a", 30, 30.0).expect("bake rigid");
+    assert!(scene.action_registry.contains_key(&clip_id), "baked clip registered");
+    // Evaluated part follows the rigid delta without NaNs.
+    let frame = scene.evaluate_at(0.5).unwrap();
+    let part = &frame.parts["a"];
+    assert!(part.mesh_data.vertices.iter().all(|v| v.pos.iter().all(|c| c.is_finite())));
+    // Unknown entity is a [CHECK] error.
+    assert!(scene
+        .attach_rigid_body_entity(
+            "nope",
+            scene_core::unified_scene::RigidBodyKind::Active,
+            scene_core::unified_scene::RigidShapeKind::Box,
+            1.0,
+            0.5,
+            0.0,
+        )
+        .unwrap_err()
+        .contains("[CHECK]"));
+}
+
+#[test]
+fn kmot_sim9_scene_fracture_glue_holds_together() {
+    let mut scene = UnifiedScene::from_forma_script("fracture_test", Some("a = box(2, 2, 2)"))
+        .expect("scene from forma script");
+    // Two sites along Forma X: box splits into left/right halves.
+    let ids = scene
+        .fracture_entity_rigid("a", &[[-0.5, 0.0, 0.0], [0.5, 0.0, 0.0]], Some(3), 1e6, 1.0)
+        .expect("fracture entity");
+    assert_eq!(ids.len(), 2, "two fragments expected");
+    assert!(scene.jolt_world.as_ref().unwrap().constraints.len() >= 1, "glue constraint created");
+    let world = scene.jolt_world.as_ref().unwrap();
+    let d0 = world.body(ids[0]).unwrap().position.distance(world.body(ids[1]).unwrap().position);
+    for _ in 0..60 {
+        scene.step_rigid_bodies(1.0 / 60.0).unwrap();
+    }
+    let world = scene.jolt_world.as_ref().unwrap();
+    let d1 = world.body(ids[0]).unwrap().position.distance(world.body(ids[1]).unwrap().position);
+    assert!(
+        (d1 - d0).abs() < 0.35,
+        "glued fragments must stay together under gravity ({d0} -> {d1})"
+    );
+}
+
+#[test]
 fn kmot_sim20_cloth_point_cache_scrub_is_deterministic() {
     let mut scene = UnifiedScene::from_forma_script("cache_test", Some("a = box(2, 2, 2)"))
         .expect("scene from forma script");

@@ -727,6 +727,34 @@ impl UnifiedScene {
                 }
             }
 
+            // K-SIM8: rigid-body delta transform (Active/Kinematic comps).
+            if let Some(comp) = self.rigid_bodies.get(&ent.id).cloned() {
+                if matches!(
+                    comp.kind,
+                    crate::unified_scene::types::RigidBodyKind::Active
+                        | crate::unified_scene::types::RigidBodyKind::Kinematic
+                ) {
+                    if let Some(world) = &self.jolt_world {
+                        if let Some(body) = world.bodies.get(&comp.body_id) {
+                            let drot = (body.rotation * comp.init_rotation.inverse()).normalize();
+                            let dpos = body.position - comp.init_position;
+                            if dpos.length_squared() > 1e-12 || drot.angle_between(glam::Quat::IDENTITY) > 1e-9 {
+                                for v in mesh_data.vertices.iter_mut() {
+                                    let rel = glam::Vec3::from_array(v.pos) - comp.init_position;
+                                    let np = comp.init_position + drot * rel + dpos;
+                                    v.pos = np.to_array();
+                                    v.normal = (drot * glam::Vec3::from_array(v.normal).normalize_or_zero()).to_array();
+                                    v.smooth_normal = (drot * glam::Vec3::from_array(v.smooth_normal).normalize_or_zero()).to_array();
+                                    let t = glam::Vec3::from_array([v.tangent[0], v.tangent[1], v.tangent[2]]);
+                                    let nt = drot * t;
+                                    v.tangent = [nt.x, nt.y, nt.z, v.tangent[3]];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             parts.insert(
                 ent.id.clone(),
                 EvaluatedPartGeometry {

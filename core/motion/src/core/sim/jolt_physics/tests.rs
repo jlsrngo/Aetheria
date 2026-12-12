@@ -129,3 +129,136 @@ fn jolt_ragdoll_falls_and_preserves_joint_attachments() {
         (p_chest - p_pelvis).length()
     );
 }
+
+#[test]
+fn kmot_sim9_slider_piston_motor_and_breakable() {
+    // Slider: box constrained to slide along X, off-axis drift removed.
+    let mut sys = JoltPhysicsSystem::new();
+    sys.gravity = Vec3::ZERO;
+    let anchor = sys.add_body(BodyCreationSettings::static_box(
+        "anchor",
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::splat(0.1),
+    ));
+    let slider_body = sys.add_body(BodyCreationSettings::dynamic_box(
+        "slider",
+        Vec3::new(0.5, 1.0, 0.0),
+        Vec3::splat(0.1),
+        1.0,
+    ));
+    sys.add_constraint(JoltConstraint::Slider {
+        body_a: anchor,
+        body_b: slider_body,
+        anchor_a: Vec3::ZERO,
+        anchor_b: Vec3::ZERO,
+        axis_a: Vec3::X,
+        axis_b: Vec3::X,
+        limit_min: 0.0,
+        limit_max: 1.0,
+        break_threshold: 0.0,
+        disable_linked_collisions: false,
+        override_iterations: 0,
+    });
+    sys.set_linear_velocity(slider_body, Vec3::new(0.0, 0.0, 1.0));
+    for _ in 0..60 {
+        sys.update(1.0 / 60.0);
+    }
+    let pos = sys.body(slider_body).unwrap().position;
+    assert!(pos.z.abs() < 0.05, "slider must kill perpendicular drift: {pos:?}");
+    assert!(pos.x >= 0.5, "slider axial position retained: {pos:?}");
+
+    // Breakable Point constraint: fast separation breaks it.
+    let mut sys2 = JoltPhysicsSystem::new();
+    sys2.gravity = Vec3::ZERO;
+    let a = sys2.add_body(BodyCreationSettings::dynamic_sphere("a", Vec3::ZERO, 0.1, 1.0));
+    let b = sys2.add_body(BodyCreationSettings::dynamic_sphere("b", Vec3::new(0.2, 0.0, 0.0), 0.1, 1.0));
+    sys2.add_constraint(JoltConstraint::Point {
+        body_a: a,
+        body_b: b,
+        anchor_a: Vec3::ZERO,
+        anchor_b: Vec3::ZERO,
+        break_threshold: 0.5,
+        disable_linked_collisions: false,
+        override_iterations: 0,
+    });
+    sys2.set_linear_velocity(b, Vec3::new(50.0, 0.0, 0.0));
+    sys2.update(1.0 / 60.0);
+    assert!(!sys2.broken_constraints.is_empty(), "breakable constraint must break under impulse");
+    assert!(sys2.constraints.is_empty(), "broken constraint removed");
+
+    // Sleeping: slow body falls asleep; impulse wakes it.
+    let mut sys3 = JoltPhysicsSystem::new();
+    let _floor = sys3.add_body(BodyCreationSettings::static_plane("floor", Vec3::Y, 0.0));
+    let ball = sys3.add_body(BodyCreationSettings::dynamic_sphere("ball", Vec3::new(0.0, 0.26, 0.0), 0.25, 1.0));
+    for _ in 0..240 {
+        sys3.update(1.0 / 60.0);
+    }
+    assert!(sys3.body(ball).unwrap().sleeping, "resting ball must sleep");
+    sys3.add_impulse(ball, Vec3::new(0.0, 2.0, 0.0));
+    assert!(!sys3.body(ball).unwrap().sleeping, "impulse must wake sleeping body");
+}
+
+#[test]
+fn kmot_sim9_motor_and_generic6dof_drive() {
+    // Motor: hinge motor spins body B about Y toward target speed.
+    let mut sys = JoltPhysicsSystem::new();
+    sys.gravity = Vec3::ZERO;
+    let a = sys.add_body(BodyCreationSettings::static_box("hub", Vec3::ZERO, Vec3::splat(0.05)));
+    let b = sys.add_body(BodyCreationSettings::dynamic_box(
+        "arm",
+        Vec3::new(0.3, 0.0, 0.0),
+        Vec3::splat(0.05),
+        1.0,
+    ));
+    sys.add_constraint(JoltConstraint::Motor {
+        body_a: a,
+        body_b: b,
+        anchor_a: Vec3::ZERO,
+        anchor_b: Vec3::ZERO,
+        axis_a: Vec3::Y,
+        axis_b: Vec3::Y,
+        target_speed: 3.0,
+        max_impulse: 0.0,
+        break_threshold: 0.0,
+        disable_linked_collisions: false,
+        override_iterations: 0,
+    });
+    for _ in 0..120 {
+        sys.update(1.0 / 60.0);
+    }
+    let w = sys.body(b).unwrap().angular_velocity.y;
+    assert!(w > 1.0, "motor must spin arm toward target speed, w={w}");
+
+    // Generic6Dof spring: body pulled back toward anchor coincidence.
+    let mut sys2 = JoltPhysicsSystem::new();
+    sys2.gravity = Vec3::ZERO;
+    let a2 = sys2.add_body(BodyCreationSettings::static_box("anchor2", Vec3::ZERO, Vec3::splat(0.05)));
+    let b2 = sys2.add_body(BodyCreationSettings::dynamic_sphere("bob", Vec3::new(1.0, 0.0, 0.0), 0.1, 1.0));
+    sys2.add_constraint(JoltConstraint::Generic6DofSpring {
+        body_a: a2,
+        body_b: b2,
+        anchor_a: Vec3::ZERO,
+        anchor_b: Vec3::ZERO,
+        linear_stiffness: Vec3::splat(50.0),
+        linear_damping: Vec3::splat(2.0),
+        angular_stiffness: Vec3::splat(10.0),
+        angular_damping: Vec3::splat(1.0),
+        break_threshold: 0.0,
+        disable_linked_collisions: false,
+        override_iterations: 0,
+    });
+    for _ in 0..120 {
+        sys2.update(1.0 / 60.0);
+    }
+    let d = sys2.body(b2).unwrap().position.length();
+    assert!(d < 0.5, "6dof spring must pull bob toward anchor, dist={d}");
+
+    // Connect chain creates Point constraints between consecutive bodies.
+    let mut sys3 = JoltPhysicsSystem::new();
+    let ids: Vec<_> = (0..3)
+        .map(|i| sys3.add_body(BodyCreationSettings::dynamic_sphere(format!("c{i}"), Vec3::new(i as f32 * 0.3, 0.0, 0.0), 0.1, 1.0)))
+        .collect();
+    let n = sys3.connect_chain(&ids).unwrap();
+    assert_eq!(n, 2);
+    assert_eq!(sys3.constraints.len(), 2);
+}

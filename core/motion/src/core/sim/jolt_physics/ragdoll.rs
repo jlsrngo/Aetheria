@@ -52,6 +52,10 @@ impl JoltRagdoll {
                         anchor_b: b_rot.inverse() * (*head - b_center),
                         max_swing_rad: 55.0f32.to_radians(),
                         max_twist_rad: 35.0f32.to_radians(),
+                        break_threshold: 0.0,
+                        // Preserve legacy ragdoll internal-pair exclusion.
+                        disable_linked_collisions: true,
+                        override_iterations: 0,
                     });
                 }
             }

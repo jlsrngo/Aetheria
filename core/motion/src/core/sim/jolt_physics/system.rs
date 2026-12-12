@@ -7,6 +7,14 @@ use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// K-SIM9 record of a breakable constraint that exceeded its threshold.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BrokenConstraintEvent {
+    pub body_a: JoltBodyId,
+    pub body_b: JoltBodyId,
+    pub impulse: f32,
+}
+
 /// Complete deterministic pure-Rust `JoltPhysicsSystem`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JoltPhysicsSystem {
@@ -18,7 +26,17 @@ pub struct JoltPhysicsSystem {
     pub bodies: BTreeMap<JoltBodyId, JoltBody>,
     pub constraints: Vec<JoltConstraint>,
     pub last_contacts: Vec<JoltContactManifold>,
+    /// K-SIM8 allow sleeping (deactivation) globally.
+    #[serde(default = "default_true_sleep")]
+    pub allow_sleeping: bool,
+    /// K-SIM9 breakable-constraint break events accumulated this session.
+    #[serde(default)]
+    pub broken_constraints: Vec<BrokenConstraintEvent>,
     next_id: u32,
+}
+
+fn default_true_sleep() -> bool {
+    true
 }
 
 impl Default for JoltPhysicsSystem {
@@ -32,6 +50,8 @@ impl Default for JoltPhysicsSystem {
             bodies: BTreeMap::new(),
             constraints: Vec::new(),
             last_contacts: Vec::new(),
+            allow_sleeping: true,
+            broken_constraints: Vec::new(),
             next_id: 1,
         }
     }
@@ -74,6 +94,11 @@ impl JoltPhysicsSystem {
             linear_damping: settings.linear_damping.clamp(0.0, 1.0),
             angular_damping: settings.angular_damping.clamp(0.0, 1.0),
             gravity_factor: settings.gravity_factor,
+            sleeping: settings.start_deactivated,
+            sleep_time: 0.0,
+            collision_collections: settings.collision_collections,
+            sleep_linear_threshold: settings.sleep_linear_threshold,
+            sleep_angular_threshold: settings.sleep_angular_threshold,
         };
         self.bodies.insert(id, body);
         id
@@ -81,6 +106,37 @@ impl JoltPhysicsSystem {
 
     pub fn add_constraint(&mut self, c: JoltConstraint) {
         self.constraints.push(c);
+    }
+
+    /// K-SIM9 Connect: chains consecutive bodies with Point constraints
+    /// (anchors at the midpoint between current centers, in local space).
+    /// Returns the number of constraints created.
+    pub fn connect_chain(&mut self, ids: &[JoltBodyId]) -> Result<usize, String> {
+        if ids.len() < 2 {
+            return Err("[CHECK] connect_chain needs at least 2 bodies".into());
+        }
+        let mut created = 0usize;
+        for pair in ids.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let (pa, ra, pb, rb) = match (self.bodies.get(&a), self.bodies.get(&b)) {
+                (Some(x), Some(y)) => (x.position, x.rotation, y.position, y.rotation),
+                _ => return Err(format!("[CHECK] connect_chain: unknown body {a:?} or {b:?}")),
+            };
+            let mid = (pa + pb) * 0.5;
+            let anchor_a = ra.inverse() * (mid - pa);
+            let anchor_b = rb.inverse() * (mid - pb);
+            self.constraints.push(JoltConstraint::Point {
+                body_a: a,
+                body_b: b,
+                anchor_a,
+                anchor_b,
+                break_threshold: 0.0,
+                disable_linked_collisions: false,
+                override_iterations: 0,
+            });
+            created += 1;
+        }
+        Ok(created)
     }
 
     pub fn body(&self, id: JoltBodyId) -> Option<&JoltBody> {
@@ -106,6 +162,8 @@ impl JoltPhysicsSystem {
     pub fn set_linear_velocity(&mut self, id: JoltBodyId, vel: Vec3) {
         if let Some(b) = self.bodies.get_mut(&id) {
             b.linear_velocity = vel;
+            b.sleeping = false;
+            b.sleep_time = 0.0;
         }
     }
 
@@ -113,7 +171,17 @@ impl JoltPhysicsSystem {
         if let Some(b) = self.bodies.get_mut(&id) {
             if b.inv_mass > 0.0 {
                 b.linear_velocity += impulse * b.inv_mass;
+                b.sleeping = false;
+                b.sleep_time = 0.0;
             }
+        }
+    }
+
+    /// K-SIM8 wake helper (also used internally by contact wakes).
+    pub fn wake_body(&mut self, id: JoltBodyId) {
+        if let Some(b) = self.bodies.get_mut(&id) {
+            b.sleeping = false;
+            b.sleep_time = 0.0;
         }
     }
 }

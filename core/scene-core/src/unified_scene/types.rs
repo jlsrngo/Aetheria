@@ -170,6 +170,8 @@ pub struct UnifiedScene {
     pub particle_sims: BTreeMap<String, motion::ParticleSim>,
     /// K-SIM2 soft-body solvers by entity id.
     pub soft_bodies: BTreeMap<String, motion::SoftBody>,
+    /// K-SIM8 rigid-body components by entity id.
+    pub rigid_bodies: BTreeMap<String, RigidBodyComponent>,
     /// Last evaluated timestamp for deterministic cloth scrub resets.
     pub last_cloth_time_s: f32,
     /// Editable per-bone keyframe tracks layered on top of `SimulationWorld` (`MVC §2.7`).
@@ -227,6 +229,38 @@ pub struct UnifiedScene {
     /// K-MAT6 per-entity texture-paint sessions (canvas + mesh revision +
     /// dirty flag for incremental GPU texture upload).
     pub paint_sessions: BTreeMap<String, PaintSession>,
+}
+
+/// K-SIM8 rigid-body component kind (Blender Active/Passive/Animated).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RigidBodyKind {
+    Active,
+    Passive,
+    Kinematic,
+}
+
+/// K-SIM8 collision shape selector for `attach_rigid_body_entity`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RigidShapeKind {
+    Box,
+    Sphere,
+    Capsule,
+    Cylinder,
+    Cone,
+    ConvexHull,
+    Compound,
+}
+
+/// K-SIM8 rigid-body component bound to a scene entity.
+#[derive(Debug, Clone)]
+pub struct RigidBodyComponent {
+    pub entity_id: String,
+    pub body_id: motion::JoltBodyId,
+    pub kind: RigidBodyKind,
+    pub init_position: glam::Vec3,
+    pub init_rotation: glam::Quat,
 }
 
 /// K-MAT6 live texture-paint session for one entity.

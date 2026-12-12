@@ -22,14 +22,14 @@ mod step;
 mod system;
 mod types;
 
-pub use body::{BodyCreationSettings, JoltBody};
+pub use body::{mass_from_mesh, BodyCreationSettings, JoltBody};
 pub use character::{GroundState, JoltCharacterVirtual};
 pub use collision::collide_shapes;
 pub use contact::JoltContactManifold;
-pub use joint::JoltConstraint;
+pub use joint::{constraint_bodies, constraint_meta, JoltConstraint};
 pub use ragdoll::JoltRagdoll;
-pub use shape::JoltShape;
-pub use system::{JoltPhysicsSystem, PhysicsAdapter};
+pub use shape::{CompoundChild, JoltShape};
+pub use system::{BrokenConstraintEvent, JoltPhysicsSystem, PhysicsAdapter};
 pub use types::{BroadPhaseLayer, JoltBodyId, MotionType};
 
 #[cfg(test)]

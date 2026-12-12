@@ -22,6 +22,21 @@ pub struct BodyCreationSettings {
     /// Optional exact polyhedral inverse inertia diagonal (e.g. Blow & Binstock from Forma mesh).
     #[serde(default)]
     pub local_inv_inertia_override: Option<Vec3>,
+    /// K-SIM8 Start Deactivated (sleeping at spawn).
+    #[serde(default)]
+    pub start_deactivated: bool,
+    /// K-SIM8 collision collections bitmask (0 = collide with all; 20 bits used).
+    #[serde(default)]
+    pub collision_collections: u32,
+    /// K-SIM8 sleeping velocity thresholds.
+    #[serde(default = "default_sleep_threshold")]
+    pub sleep_linear_threshold: f32,
+    #[serde(default = "default_sleep_threshold")]
+    pub sleep_angular_threshold: f32,
+}
+
+fn default_sleep_threshold() -> f32 {
+    0.05
 }
 
 impl BodyCreationSettings {
@@ -43,6 +58,10 @@ impl BodyCreationSettings {
             angular_damping: 0.0,
             gravity_factor: 0.0,
             local_inv_inertia_override: None,
+            start_deactivated: false,
+            collision_collections: 0,
+            sleep_linear_threshold: default_sleep_threshold(),
+            sleep_angular_threshold: default_sleep_threshold(),
         }
     }
 
@@ -61,6 +80,10 @@ impl BodyCreationSettings {
             angular_damping: 0.0,
             gravity_factor: 0.0,
             local_inv_inertia_override: None,
+            start_deactivated: false,
+            collision_collections: 0,
+            sleep_linear_threshold: default_sleep_threshold(),
+            sleep_angular_threshold: default_sleep_threshold(),
         }
     }
 
@@ -84,6 +107,10 @@ impl BodyCreationSettings {
             angular_damping: 0.08,
             gravity_factor: 1.0,
             local_inv_inertia_override: None,
+            start_deactivated: false,
+            collision_collections: 0,
+            sleep_linear_threshold: default_sleep_threshold(),
+            sleep_angular_threshold: default_sleep_threshold(),
         }
     }
 
@@ -107,6 +134,10 @@ impl BodyCreationSettings {
             angular_damping: 0.08,
             gravity_factor: 1.0,
             local_inv_inertia_override: None,
+            start_deactivated: false,
+            collision_collections: 0,
+            sleep_linear_threshold: default_sleep_threshold(),
+            sleep_angular_threshold: default_sleep_threshold(),
         }
     }
 
@@ -134,7 +165,47 @@ impl BodyCreationSettings {
             angular_damping: 0.12,
             gravity_factor: 1.0,
             local_inv_inertia_override: None,
+            start_deactivated: false,
+            collision_collections: 0,
+            sleep_linear_threshold: default_sleep_threshold(),
+            sleep_angular_threshold: default_sleep_threshold(),
         }
+    }
+
+    /// K-SIM8 generic dynamic body from any shape (cylinder/cone/hull/compound).
+    pub fn dynamic_shape(
+        label: impl Into<String>,
+        shape: JoltShape,
+        position: Vec3,
+        mass: f32,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            shape,
+            position,
+            rotation: Quat::IDENTITY,
+            motion_type: MotionType::Dynamic,
+            layer: BroadPhaseLayer::Moving,
+            mass: mass.max(1e-3),
+            friction: 0.55,
+            restitution: 0.1,
+            linear_damping: 0.05,
+            angular_damping: 0.08,
+            gravity_factor: 1.0,
+            local_inv_inertia_override: None,
+            start_deactivated: false,
+            collision_collections: 0,
+            sleep_linear_threshold: default_sleep_threshold(),
+            sleep_angular_threshold: default_sleep_threshold(),
+        }
+    }
+
+    pub fn dynamic_cylinder(label: impl Into<String>, position: Vec3, half_height: f32, radius: f32, mass: f32) -> Self {
+        Self::dynamic_shape(label, JoltShape::Cylinder { half_height, radius }, position, mass)
+    }
+
+    pub fn dynamic_cone(label: impl Into<String>, position: Vec3, half_height: f32, radius: f32, mass: f32) -> Self {
+        Self::dynamic_shape(label, JoltShape::Cone { half_height, radius }, position, mass)
     }
 }
 
@@ -159,6 +230,32 @@ pub struct JoltBody {
     pub linear_damping: f32,
     pub angular_damping: f32,
     pub gravity_factor: f32,
+    /// K-SIM8 sleeping state (skipped by integration while true).
+    #[serde(default)]
+    pub sleeping: bool,
+    #[serde(default)]
+    pub sleep_time: f32,
+    /// K-SIM8 collision collections bitmask (0 = collide with all).
+    #[serde(default)]
+    pub collision_collections: u32,
+    #[serde(default = "default_sleep_threshold")]
+    pub sleep_linear_threshold: f32,
+    #[serde(default = "default_sleep_threshold")]
+    pub sleep_angular_threshold: f32,
+}
+
+/// K-SIM8 Calculate Mass: mesh signed volume × material density preset.
+pub fn mass_from_mesh(mesh: &geometry::core::PolyMesh, density_kg_m3: f32) -> f32 {
+    let mut vol = 0.0f64;
+    for fi in 0..mesh.faces.len() {
+        for [a, b, c] in mesh.triangulate_face(fi) {
+            let pa = mesh.verts[a];
+            let pb = mesh.verts[b];
+            let pc = mesh.verts[c];
+            vol += pa.dot(pb.cross(pc)) / 6.0;
+        }
+    }
+    ((vol.abs() as f32) * density_kg_m3.max(0.0)).max(1e-4)
 }
 
 impl JoltBody {
