@@ -58,6 +58,7 @@ use super::algos::{
     VoronoiFeature, WaveProfile, WaveType,
 };
 use super::file_output::{write_file_outputs, FileOutputFormat, FileSlot};
+use super::mask::{rasterize_mask, MaskDatablock};
 use super::nodes::{apply_node, CompNode, FloatImage};
 use super::AovChannel;
 
@@ -1218,6 +1219,14 @@ pub enum DagNodeKind {
         #[serde(default)]
         seed: u32,
     },
+    /// 2D Roto Mask datablock raster (K-CMP8 CPU only): evaluates the
+    /// embedded datablock at the context frame into a grayscale image
+    /// of the declared size.
+    Mask {
+        datablock: MaskDatablock,
+        width: u32,
+        height: u32,
+    },
 }
 
 fn decls_to_sockets(decls: &[DagSocketDecl]) -> Vec<(String, SocketType)> {
@@ -1244,7 +1253,8 @@ impl DagNodeKind {
             | Self::CheckerTexture { .. }
             | Self::GradientTexture { .. }
             | Self::MagicTexture { .. }
-            | Self::WhiteNoise { .. } => Vec::new(),
+            | Self::WhiteNoise { .. }
+            | Self::Mask { .. } => Vec::new(),
             Self::Blur { blur_type, .. } => match blur_type {
                 BlurType::Box | BlurType::FastGaussian | BlurType::Gaussian => {
                     vec![("image".to_string(), SocketType::Image)]
@@ -1571,7 +1581,8 @@ impl DagNodeKind {
             | Self::CheckerTexture { .. }
             | Self::GradientTexture { .. }
             | Self::MagicTexture { .. }
-            | Self::WhiteNoise { .. } => vec![("image".to_string(), SocketType::Image)],
+            | Self::WhiteNoise { .. }
+            | Self::Mask { .. } => vec![("image".to_string(), SocketType::Image)],
             Self::TrackPosition { .. } => vec![("position".to_string(), SocketType::Vector)],
             Self::MapRange { .. } | Self::Clamp { .. } | Self::FloatCurve { .. } => {
                 vec![("result".to_string(), SocketType::Float)]
@@ -4537,6 +4548,20 @@ impl CompositorDag {
                         ));
                     }
                     let out = white_noise_image(*width, *height, *seed);
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Mask {
+                    datablock,
+                    width,
+                    height,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' mask not implemented on GPU backend (K-CMP8 CPU)",
+                            node.id
+                        ));
+                    }
+                    let out = rasterize_mask(datablock, ctx.frame as f64, *width, *height)?;
                     vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::FileOutput { slots, exr_path } => {
@@ -8392,5 +8417,60 @@ mod tests {
             },
         });
         assert!(mag.data.iter().all(|v| (0.0..=1.0).contains(v)));
+    }
+
+    /// K-CMP8: the Mask node rasterizes its datablock at the context frame.
+    #[test]
+    fn dag_mask_node_rasterizes_analytic_8() {
+        use crate::compositor::mask::{
+            MaskBlendMode, MaskDatablock, MaskLayer, MaskPoint, MaskSpline,
+        };
+        let pt = |x: f32, y: f32| MaskPoint {
+            x,
+            y,
+            handle_left: [x, y],
+            handle_right: [x, y],
+            feather: 0.0,
+        };
+        let block = MaskDatablock {
+            layers: vec![MaskLayer {
+                name: "subject".into(),
+                splines: vec![MaskSpline {
+                    points: vec![
+                        pt(0.25, 0.25),
+                        pt(0.75, 0.25),
+                        pt(0.75, 0.75),
+                        pt(0.25, 0.75),
+                    ],
+                    cyclic: true,
+                    use_fill: true,
+                }],
+                blend: MaskBlendMode::Replace,
+                invert: false,
+                alpha: 1.0,
+                shape_keys: vec![],
+            }],
+        };
+        let dag = CompositorDag {
+            nodes: vec![DagNode {
+                id: "mask".into(),
+                kind: DagNodeKind::Mask {
+                    datablock: block,
+                    width: 5,
+                    height: 5,
+                },
+            }],
+            links: vec![],
+        };
+        let out = dag
+            .evaluate_ctx(&DagEvalContext::default(), DagEvalBackend::Cpu)
+            .unwrap()
+            .get("mask.image")
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert_eq!(out.data[(2 * 5 + 2) * 4], 1.0, "mask center filled");
+        assert_eq!(out.data[0], 0.0, "mask corner empty");
     }
 }

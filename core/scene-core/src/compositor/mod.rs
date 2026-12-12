@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 pub mod algos;
 pub mod dag;
 pub mod file_output;
+pub mod mask;
 pub mod nodes;
 
 pub use algos::{
@@ -24,6 +25,7 @@ pub use dag::{
     DagTemplate,     DagValue, SocketType, SplitAxis, StripInfoData, ViewportCompositorMode,
 };
 pub use file_output::{FileOutputFormat, FileSlot};
+pub use mask::{MaskBlendMode, MaskDatablock, MaskLayer, MaskPoint, MaskShapeKey, MaskSpline};
 pub use nodes::{CompNode, CompositorGraph, FloatImage};
 
 /// Auxiliary AOV channel identifier for selective compositor passes.
