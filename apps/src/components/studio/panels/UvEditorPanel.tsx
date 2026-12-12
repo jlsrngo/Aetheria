@@ -5,7 +5,10 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { uvBounds, uvIslands, type UvTriangle } from "./uvEditorMath";
 
 export type UvAction =
-  | { type: "unwrap"; method: "lscm" | "abf" | "smart" }
+  // Audit UV-P0c: "abf" removed — no ABF solver exists in the Rust backend
+  // (only LSCM `unwrap_lscm` and Smart UV `smart_uv_project`); offering it
+  // in the UI implied a capability that was never implemented.
+  | { type: "unwrap"; method: "lscm" | "smart" }
   | { type: "pack_exact" }
   | { type: "arrange" }
   | { type: "align"; mode: "auto" | "x" | "y" }
@@ -23,7 +26,7 @@ const ISLAND_COLORS = ["#cf6613", "#3fae5a", "#8a5fd6", "#e6c419", "#4da3d8", "#
 export function UvEditorPanel({ tris, onAction }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [selectedIsland, setSelectedIsland] = useState<number | null>(null);
-  const [method, setMethod] = useState<"lscm" | "abf" | "smart">("lscm");
+  const [method, setMethod] = useState<"lscm" | "smart">("lscm");
   const [sculptBrush, setSculptBrush] = useState<"grab" | "pinch" | "relax">("grab");
   const [radius, setRadius] = useState(0.15);
   const [strength, setStrength] = useState(0.5);
@@ -131,7 +134,6 @@ export function UvEditorPanel({ tris, onAction }: Props) {
       <div className="flex items-center gap-1 flex-wrap">
         <select aria-label="Unwrap method" className="h-6 bg-[var(--bg-panel)] border border-[var(--border-color)] rounded" value={method} onChange={(e) => setMethod(e.target.value as typeof method)}>
           <option value="lscm">Unwrap (LSCM)</option>
-          <option value="abf">Unwrap (ABF)</option>
           <option value="smart">Smart UV Project</option>
         </select>
         <button type="button" className="h-6 px-2 rounded bg-[#cf6613] text-white cursor-pointer" onClick={() => onAction({ type: "unwrap", method })}>
@@ -145,6 +147,17 @@ export function UvEditorPanel({ tris, onAction }: Props) {
         </button>
         <button type="button" className="h-6 px-2 rounded bg-[var(--bg-panel)] cursor-pointer" onClick={() => onAction({ type: "mark_seam" })}>
           Mark Seam
+        </button>
+        {/* Audit UV-P0c: Align action existed in the type but had no control. */}
+        <span className="text-[var(--text-muted)]">Align:</span>
+        <button type="button" className="h-6 px-2 rounded bg-[var(--bg-panel)] cursor-pointer" onClick={() => onAction({ type: "align", mode: "auto" })}>
+          Auto
+        </button>
+        <button type="button" className="h-6 px-2 rounded bg-[var(--bg-panel)] cursor-pointer" onClick={() => onAction({ type: "align", mode: "x" })}>
+          X
+        </button>
+        <button type="button" className="h-6 px-2 rounded bg-[var(--bg-panel)] cursor-pointer" onClick={() => onAction({ type: "align", mode: "y" })}>
+          Y
         </button>
       </div>
       <div className="flex items-center gap-1 flex-wrap">

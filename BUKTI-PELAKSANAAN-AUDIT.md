@@ -209,3 +209,31 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   `uv_transfer_report_explicit_nonactive_layer_and_failures`
   (layer "B" non-aktif menggerakkan transfer lintas-topologi dengan benar;
   vertex jauh → `failed ≥ 1`, `first_failure == (0,0)`).
+
+---
+
+## UV-P0c — Panel UV Studio: hapus ABF palsu, tambah Align (Addendum §2.5/§4-P0.2)
+
+- **Temuan addendum + verifikasi sesi ini:** (1) pilihan UI "ABF" tidak
+  punya solver backend apa pun (grep `abf` di seluruh Rust = 0 hasil);
+  (2) action `align` terdeklarasi di tipe `UvAction` tetapi tidak punya
+  kontrol; (3) `handleUvAction` di `UnifiedCharacterStudioPanel.tsx:193`
+  adalah stub yang hanya menulis teks status — **tidak ada endpoint Rust
+  untuk UV action sama sekali** di bridge studio-host (grep = 0).
+  Jalur tampil data sebaliknya nyata: `fetchUnifiedSceneMesh` mengisi
+  `uvTris` dari snapshot `uvs` per part.
+- **Perubahan (`apps/src/components/studio/panels/UvEditorPanel.tsx`):**
+  - `"abf"` dihapus dari tipe `UvAction`, state method, dan `<option>`;
+    tinggal `lscm` | `smart` yang backend-nya memang ada
+    (`unwrap_lscm`, `smart_uv_project`).
+  - Kontrol Align (Auto/X/Y) ditambahkan, memancarkan action `align`
+    yang sudah terdeklarasi.
+- **Batas jujur:** wiring E2E penuh (TS → endpoint bridge baru → metode
+  UnifiedScene → refresh snapshot) **belum dikerjakan** — butuh command
+  bridge baru di studio-host + metode scene-core, dan crate `motion`
+  (dependensi scene-core) sedang tidak kompilasi di HEAD akibat commit
+  sesi lain (`62d4b56`). Status handler tetap jujur menyatakan endpoint
+  menyusul. Action sculpt juga belum punya titik pusat (panel tidak
+  mengirim posisi klik) — gap desain yang harus diputuskan di sesi wiring.
+- **Verifikasi:** `npx tsc --noEmit` di `apps/` → bersih (exit 0);
+  grep `abf` tersisa hanya komentar audit.
