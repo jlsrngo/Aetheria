@@ -170,7 +170,7 @@ add(b,at=) cut(b,at=) intersect(b) mirror(x|y|z) array(n,step) radial(n,r=,axis=
 bevel(edges,w,segs=1) [vertical|top_rim|bottom_rim|outer_rim|sharp|all] extrude(faces,d) inset(faces,amt,depth=0) [top|bottom|sides|all]
 move(x,y,z) rot(rx,ry,rz) scale(sx,sy,sz) align(x|y|z,min|center|max,val) on(base) align_z0(z)
 mat(name,color=(r,g,b[,a]),metallic=0,roughness=0.5,alpha=1,emissive=(r,g,b),transmission=0,double_sided=false) color(r,g,b[,a]) smooth(angle=35) flat() group(path) inst(p,at=,rot=,group=) units("mm") [m|cm|mm|um|in|ft] clearance(a,b) section(part,z) features(part)
-Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,decimate,vcolor) remesh(remesh,bisect,load) scene(group,inst)"#;
+Topics (inspect): modeling(bridge,knife,sculpt,join_triangles,dissolve_limited,subdivide_edgering,subdivide_fractal,extract_face_set,laplacian_deform) deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,decimate,vcolor) remesh(remesh,bisect,repair,load) scene(group,inst)"#;
 
 /// Compact 1-line usage signature for progressive-topic ops, attached inline on errors to save an `inspect(topic=...)` turn.
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
@@ -207,10 +207,21 @@ pub fn op_usage_hint(name: &str) -> Option<&'static str> {
 /// Progressive on-demand domain specs (loaded only when requested).
 pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
     match topic.trim().to_lowercase().as_str() {
+        "modeling" => Ok(
+            "Sculta-Pipe // Modeling, Topology & Sculpting:\n\
+             - `bridge(a, b, segs=4, profile=0.0, use_merge=false, twist=0)` or `bridge(edges_a=, edges_b=)` / `bridge(verts_a=, verts_b=)` — bridge face loops or edge loops\n\
+             - `knife(points=[(x,y,z),...])` — split intersected faces along 3D polyline\n\
+             - `join_triangles(edges=\"all\", max_face_angle=40, material=false, uv=false)` — merge coplanar triangle pairs into quads\n\
+             - `dissolve_limited(edges=\"all\", angle=5, material=false, uv=false)` — remove flat interior edges by dihedral limit\n\
+             - `subdivide_edgering(edges=\"vertical\", cuts=2)` / `subdivide_fractal(faces=\"all\", iterations=1, noise=0.1, seed=42)` — quad-preserving edge-ring & displaced subdivision\n\
+             - `sculpt(mode=\"clay_strips\"|\"draw\"|\"grab\"|\"inflate\"|\"pinch\"|\"flatten\"|\"crease\"|\"smooth\"|\"pose\"|\"scrape\"|\"snake_hook\"|\"fill\"|\"layer\"|\"multiplane_scrape\"|\"paint\", at=, radius=, strength=0.05, falloff=\"wendland_c2\", cavity=0.0, cavity_invert=false)` — BVH/PBVH brush dab\n\
+             - `extract_face_set(id=0)` / `laplacian_deform(anchors=[...], offsets=[...], iterations=1)` — face-set extraction & ARAP/cotangent handle deformation"
+        ),
         "deform" => Ok(
             "Sculta-Pipe // Deform & Solidify:\n\
-             - `solidify(t, offset=-1.0, open_top=false)` — true vertex-normal offset shell (safe on concave/curved shapes)\n\
+             - `solidify(t, offset=-1.0, open_top=false, even=false, rim_crease=false)` — true vertex-normal offset shell (safe on concave/curved shapes)\n\
              - `deform(\"bend\"|\"twist\"|\"taper\", axis=x|y|z, angle=45, factor=0.5, subdivs=0)` — auto-subdivides & deforms\n\
+             - `deform(\"inflate\"|\"grab\"|\"pinch\"|\"flatten\"|\"crease\"|\"smooth\"|\"noise\", at=(x,y,z), radius=0.3, strength=0.1)` — localized surface sculpt deform\n\
              - `deform(\"curve\", path=[(x,y,z),...], axis=x|y|z)` — parallel-transport curve warp (accepts `bezier()`/`nurbs()`)\n\
              - `deform(\"lattice\", corners=[8 Vec3 points in (x,y,z) bit order: 000,100,010,110,001,101,011,111])` — trilinear 3D FFD cage"
         ),
@@ -230,10 +241,11 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - `decimate(ratio=0.5, faces=)` — Link-Condition QEM LOD reduction keeping WT=ok NM=0"
         ),
         "remesh" => Ok(
-            "Sculta-Pipe // Remesh, Bisect & Import:\n\
+            "Sculta-Pipe // Remesh, Bisect, Repair & Import:\n\
              - `remesh(voxel_size=0.0)` — Surface Nets voxel remesh (0 = auto diag/28; heals dirty/multi-shell meshes to watertight)\n\
              - `bisect(normal=(0,0,1), offset=0.0, clear_inner=false)` — exact watertight half-space plane cut + planar cap\n\
-             - `load(\"path.glb|obj|stl\")` — import external 3D asset (or uploaded key in sculta-server)\n\
+             - `repair(weld=0.0, smooth=0)` — weld duplicate vertices & smooth\n\
+             - `load(\"path.glb|obj|stl\", yup=)` / `load_scene(...)` / `load_solid(...)` — import external 3D asset (or uploaded key in sculta-server)\n\
              - `features(part)` — compile & cache compact CAD facts (planes, bores/bosses, symmetry, wall thickness)"
         ),
         "scene" => Ok(
@@ -245,7 +257,7 @@ pub fn spec_topic(topic: &str) -> Result<&'static str, String> {
              - Pass `scene: true` to MCP `export` (or `--scene` in `sculta eval` / `sculta render` / `sculta draw`) to export ALL named parts & instances together (`.glb`/`.blend` hierarchy, `.obj` `o <name>` groups, multi-`<object>` `.3mf`, multi-solid `.step`, combined `.stl`, and full-scene `.png`/`.svg` previews). Without `--scene`, only the last-modified part exports.\n\
              - Prefix temporary/helper meshes with `_` (e.g. `_bar = ...`) so they stay local and do not appear in `scene.parts` or `scene: true` exports; remove an existing named part or instance set with `del(\"name\")`."
         ),
-        other => Err(format!("unknown spec topic '{other}' (valid: deform, curves, uv, remesh, scene)")),
+        other => Err(format!("unknown spec topic '{other}' (valid: modeling, deform, curves, uv, remesh, scene)")),
     }
 }
 
@@ -434,5 +446,27 @@ k = box(1, 1, 1) | laplacian_deform(anchors=[0, 1, 2, 3], offsets=[(0,0,0), (0,0
             let m = s.get_part(name).unwrap_or_else(|e| panic!("part {name}: {e}"));
             assert!(!m.faces.is_empty(), "{name} has faces");
         }
+    }
+
+    #[test]
+    fn test_modeling_topic_and_bridge_edgeloop_pipe() {
+        let doc = spec_topic("modeling").expect("modeling spec topic");
+        assert!(doc.contains("bridge(edges_a=, edges_b=)"), "{doc}");
+        assert!(doc.contains("laplacian_deform"), "{doc}");
+        assert!(SPEC_PIPE.contains("modeling("), "{SPEC_PIPE}");
+
+        // Open sheet gap bridged via ordered vertex loops `verts_a` / `verts_b`
+        let script = r#"
+s1 = box(1, 1, 0.2, at=(0, 0, 0))
+s2 = box(1, 1, 0.2, at=(2, 0, 0))
+combined = s1 | add(s2) | bridge(verts_a=[0, 1, 2, 3], verts_b=[8, 9, 10, 11], segs=2)
+b_edge = s1 | add(s2) | bridge(edges_a="top", edges_b="bottom", segs=2)
+"#;
+        let mut s = Scene::new();
+        eval_script(&mut s, Dialect::Pipe, script).expect("bridge edge/vert loops");
+        let combined = s.get_part("combined").expect("combined");
+        let b_edge = s.get_part("b_edge").expect("b_edge");
+        assert!(combined.faces.len() > 12, "bridged mesh must add connecting quads");
+        assert!(b_edge.faces.len() > 12, "edge selector bridge must add quads");
     }
 }

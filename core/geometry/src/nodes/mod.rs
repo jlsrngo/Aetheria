@@ -27,6 +27,7 @@ pub mod field;
 pub mod geometry_set_ops;
 pub mod graph;
 pub mod hair;
+pub mod io_formats;
 pub mod rotation_field;
 pub mod topology;
 pub mod value;

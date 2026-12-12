@@ -56,26 +56,26 @@ pub(super) fn eval_volume_to_mesh(
     cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::VolumeToMesh { volume, threshold } = kind else { unreachable!() };
-    Ok(    {
-                let GeoValue::Volume(grid) = graph.eval_node(volume, external, visiting, cache)? else {
-                    return Err(format!("[CHECK] VolumeToMesh '{node_id}' expected Volume input"));
-                };
-                let max_corner = Vec3::new(
-                    grid.origin.x + grid.dims[0] as f64 * grid.voxel_size,
-                    grid.origin.y + grid.dims[1] as f64 * grid.voxel_size,
-                    grid.origin.z + grid.dims[2] as f64 * grid.voxel_size,
-                );
-                let sample_grid = grid.clone();
-                let thr = *threshold;
-                GeoValue::Mesh(crate::core::sdf::extract_sdf_field(
-                    grid.origin,
-                    max_corner,
-                    grid.voxel_size,
-                    move |p| thr - sample_grid.sample(p) as f64,
-                    1,
-                    1,
-                )?)
-            })
+    let grid = match graph.eval_node(volume, external, visiting, cache)? {
+        GeoValue::Volume(grid) => grid,
+        GeoValue::SparseVolume(sg) => sg.to_dense()?,
+        _ => return Err(format!("[CHECK] VolumeToMesh '{node_id}' expected Volume input")),
+    };
+    let max_corner = Vec3::new(
+        grid.origin.x + grid.dims[0] as f64 * grid.voxel_size,
+        grid.origin.y + grid.dims[1] as f64 * grid.voxel_size,
+        grid.origin.z + grid.dims[2] as f64 * grid.voxel_size,
+    );
+    let sample_grid = grid.clone();
+    let thr = *threshold;
+    Ok(GeoValue::Mesh(crate::core::sdf::extract_sdf_field(
+        grid.origin,
+        max_corner,
+        grid.voxel_size,
+        move |p| thr - sample_grid.sample(p) as f64,
+        1,
+        1,
+    )?))
 }
 
 pub(super) fn eval_sdf_sphere_volume(
@@ -122,7 +122,7 @@ pub(super) fn eval_sdf_sphere_volume(
             })
 }
 
-use crate::core::model::geometry_set::VolumeGrid;
+use crate::core::model::geometry_set::{SparseVolumeGrid, VolumeGrid};
 
 fn require_volume(
     graph: &GeometryNodeGraph,
@@ -135,7 +135,50 @@ fn require_volume(
 ) -> Result<VolumeGrid, String> {
     match graph.eval_node(input, external, visiting, cache)? {
         GeoValue::Volume(grid) => Ok(grid),
+        GeoValue::SparseVolume(sg) => sg.to_dense(),
         _ => Err(format!("[CHECK] {op_name} '{node_id}' expected Volume input")),
+    }
+}
+
+pub(super) fn eval_to_sparse_volume(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::ToSparseVolume { volume, tolerance } = kind else { unreachable!() };
+    match graph.eval_node(volume, external, visiting, cache)? {
+        GeoValue::SparseVolume(mut sg) => {
+            sg.prune((*tolerance).abs());
+            Ok(GeoValue::SparseVolume(sg))
+        }
+        GeoValue::Volume(grid) => Ok(GeoValue::SparseVolume(SparseVolumeGrid::from_dense(
+            &grid,
+            *tolerance,
+        )?)),
+        _ => Err(format!(
+            "[CHECK] ToSparseVolume '{node_id}' expected Volume or SparseVolume input"
+        )),
+    }
+}
+
+pub(super) fn eval_to_dense_volume(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::ToDenseVolume { volume } = kind else { unreachable!() };
+    match graph.eval_node(volume, external, visiting, cache)? {
+        GeoValue::Volume(grid) => Ok(GeoValue::Volume(grid)),
+        GeoValue::SparseVolume(sg) => Ok(GeoValue::Volume(sg.to_dense()?)),
+        _ => Err(format!(
+            "[CHECK] ToDenseVolume '{node_id}' expected Volume or SparseVolume input"
+        )),
     }
 }
 

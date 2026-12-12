@@ -4,6 +4,8 @@
 //! attribute storage. Grease Pencil components live in `scene-core` datablocks (M14) and
 //! are intentionally not duplicated here (geometry must not depend on scene-core).
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::core::math::Vec3;
@@ -124,6 +126,174 @@ impl VolumeGrid {
     }
 }
 
+/// Sparse OpenVDB-style bricked voxel grid (`8×8×8` leaf bricks over a
+/// `BTreeMap<(i32, i32, i32), Vec<f32>>`, §1C sparse volume substrate).
+/// Allocates memory strictly per active brick (`O(active bricks)`), supports
+/// arbitrary unbounded voxel coordinates, trilinear sampling, background
+/// pruning, and bidirectional conversion with dense [`VolumeGrid`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SparseVolumeGrid {
+    pub origin: Vec3,
+    pub voxel_size: f64,
+    pub background: f32,
+    /// Map from brick index `(bx, by, bz)` (voxel `ix.div_euclid(8)`) to 512-cell brick.
+    pub bricks: BTreeMap<(i32, i32, i32), Vec<f32>>,
+}
+
+impl SparseVolumeGrid {
+    pub const BRICK_DIM: i32 = 8;
+    pub const BRICK_CELLS: usize = 512;
+
+    pub fn new(origin: Vec3, voxel_size: f64, background: f32) -> Result<Self, String> {
+        if !(voxel_size > 0.0 && voxel_size.is_finite()) || !background.is_finite() {
+            return Err("[CHECK] SparseVolumeGrid requires positive finite voxel_size and finite background".into());
+        }
+        Ok(Self {
+            origin,
+            voxel_size,
+            background,
+            bricks: BTreeMap::new(),
+        })
+    }
+
+    #[inline]
+    fn split_coord(ix: i32, iy: i32, iz: i32) -> ((i32, i32, i32), usize) {
+        let bx = ix.div_euclid(Self::BRICK_DIM);
+        let by = iy.div_euclid(Self::BRICK_DIM);
+        let bz = iz.div_euclid(Self::BRICK_DIM);
+        let lx = ix.rem_euclid(Self::BRICK_DIM) as usize;
+        let ly = iy.rem_euclid(Self::BRICK_DIM) as usize;
+        let lz = iz.rem_euclid(Self::BRICK_DIM) as usize;
+        ((bx, by, bz), lx + 8 * (ly + 8 * lz))
+    }
+
+    pub fn get_voxel(&self, ix: i32, iy: i32, iz: i32) -> f32 {
+        let (brick_key, local) = Self::split_coord(ix, iy, iz);
+        self.bricks
+            .get(&brick_key)
+            .and_then(|b| b.get(local).copied())
+            .unwrap_or(self.background)
+    }
+
+    pub fn set_voxel(&mut self, ix: i32, iy: i32, iz: i32, value: f32) -> Result<(), String> {
+        if !value.is_finite() {
+            return Err("[CHECK] SparseVolumeGrid voxel value must be finite".into());
+        }
+        let (brick_key, local) = Self::split_coord(ix, iy, iz);
+        if (value - self.background).abs() <= 1e-12 && !self.bricks.contains_key(&brick_key) {
+            return Ok(());
+        }
+        let bg = self.background;
+        let brick = self
+            .bricks
+            .entry(brick_key)
+            .or_insert_with(|| vec![bg; Self::BRICK_CELLS]);
+        brick[local] = value;
+        Ok(())
+    }
+
+    pub fn brick_count(&self) -> usize {
+        self.bricks.len()
+    }
+
+    pub fn active_voxel_count(&self) -> usize {
+        let bg = self.background;
+        self.bricks
+            .values()
+            .flat_map(|b| b.iter())
+            .filter(|&&v| (v - bg).abs() > 1e-6)
+            .count()
+    }
+
+    /// Drops inactive bricks whose cells stay within `tolerance` of `background`.
+    pub fn prune(&mut self, tolerance: f32) {
+        let tol = tolerance.abs().max(1e-12);
+        let bg = self.background;
+        self.bricks
+            .retain(|_, b| b.iter().any(|&v| (v - bg).abs() > tol));
+    }
+
+    /// Trilinearly interpolates at world point `p` in sparse voxel space.
+    pub fn sample(&self, p: Vec3) -> f32 {
+        let gx = (p.x - self.origin.x) / self.voxel_size - 0.5;
+        let gy = (p.y - self.origin.y) / self.voxel_size - 0.5;
+        let gz = (p.z - self.origin.z) / self.voxel_size - 0.5;
+        if !(gx.is_finite() && gy.is_finite() && gz.is_finite()) {
+            return self.background;
+        }
+        let x0 = gx.floor() as i32;
+        let y0 = gy.floor() as i32;
+        let z0 = gz.floor() as i32;
+        let fx = (gx - x0 as f64) as f32;
+        let fy = (gy - y0 as f64) as f32;
+        let fz = (gz - z0 as f64) as f32;
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let c00 = lerp(self.get_voxel(x0, y0, z0), self.get_voxel(x0 + 1, y0, z0), fx);
+        let c10 = lerp(self.get_voxel(x0, y0 + 1, z0), self.get_voxel(x0 + 1, y0 + 1, z0), fx);
+        let c01 = lerp(self.get_voxel(x0, y0, z0 + 1), self.get_voxel(x0 + 1, y0, z0 + 1), fx);
+        let c11 = lerp(
+            self.get_voxel(x0, y0 + 1, z0 + 1),
+            self.get_voxel(x0 + 1, y0 + 1, z0 + 1),
+            fx,
+        );
+        lerp(lerp(c00, c10, fy), lerp(c01, c11, fy), fz)
+    }
+
+    pub fn from_dense(grid: &VolumeGrid, tolerance: f32) -> Result<Self, String> {
+        let mut sparse = Self::new(grid.origin, grid.voxel_size, 0.0)?;
+        let [nx, ny, nz] = grid.dims;
+        let tol = tolerance.abs().max(1e-6);
+        for iz in 0..nz {
+            for iy in 0..ny {
+                for ix in 0..nx {
+                    let v = grid.density[ix + nx * (iy + ny * iz)];
+                    if v.abs() > tol {
+                        sparse.set_voxel(ix as i32, iy as i32, iz as i32, v)?;
+                    }
+                }
+            }
+        }
+        Ok(sparse)
+    }
+
+    pub fn to_dense(&self) -> Result<VolumeGrid, String> {
+        if self.bricks.is_empty() {
+            return VolumeGrid::new(self.origin, self.voxel_size, [1, 1, 1], vec![self.background]);
+        }
+        let mut min_b = (i32::MAX, i32::MAX, i32::MAX);
+        let mut max_b = (i32::MIN, i32::MIN, i32::MIN);
+        for &(bx, by, bz) in self.bricks.keys() {
+            min_b.0 = min_b.0.min(bx);
+            min_b.1 = min_b.1.min(by);
+            min_b.2 = min_b.2.min(bz);
+            max_b.0 = max_b.0.max(bx);
+            max_b.1 = max_b.1.max(by);
+            max_b.2 = max_b.2.max(bz);
+        }
+        let min_vx = min_b.0 * Self::BRICK_DIM;
+        let min_vy = min_b.1 * Self::BRICK_DIM;
+        let min_vz = min_b.2 * Self::BRICK_DIM;
+        let nx = (((max_b.0 - min_b.0 + 1) * Self::BRICK_DIM) as usize).clamp(1, 128);
+        let ny = (((max_b.1 - min_b.1 + 1) * Self::BRICK_DIM) as usize).clamp(1, 128);
+        let nz = (((max_b.2 - min_b.2 + 1) * Self::BRICK_DIM) as usize).clamp(1, 128);
+        let origin = Vec3::new(
+            self.origin.x + min_vx as f64 * self.voxel_size,
+            self.origin.y + min_vy as f64 * self.voxel_size,
+            self.origin.z + min_vz as f64 * self.voxel_size,
+        );
+        let mut density = Vec::with_capacity(nx * ny * nz);
+        for iz in 0..nz {
+            for iy in 0..ny {
+                for ix in 0..nx {
+                    density.push(self.get_voxel(min_vx + ix as i32, min_vy + iy as i32, min_vz + iz as i32));
+                }
+            }
+        }
+        VolumeGrid::new(origin, self.voxel_size, [nx, ny, nz], density)
+    }
+}
+
 /// Multi-component geometry bundle (Blender `GeometrySet` equivalent).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -137,6 +307,8 @@ pub struct GeometrySet {
     pub pointcloud: Option<PointCloud>,
     pub pointcloud_attributes: GeometryAttributes,
     pub volume: Option<VolumeGrid>,
+    #[serde(default)]
+    pub sparse_volume: Option<SparseVolumeGrid>,
     pub instances: Vec<GeometryInstance>,
     pub instance_attributes: GeometryAttributes,
 }

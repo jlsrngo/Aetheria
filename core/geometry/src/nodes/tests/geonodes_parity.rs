@@ -414,3 +414,135 @@ fn simulation_zone_bake_and_import_nodes_work() {
     let _ = std::fs::remove_dir_all(&tmp);
     let _ = PolyMesh::new();
 }
+
+#[test]
+fn geonode_sparse_volume_vdb_spz_and_xpbd_parity() {
+    use crate::core::math::Vec3;
+    use crate::core::model::geometry_set::SparseVolumeGrid;
+    use crate::nodes::io_formats::{encode_vdb_sparse, parse_spz_bytes, parse_vdb_bytes};
+
+    // 1. SparseVolumeGrid brick allocation + trilinear sample + roundtrip
+    let mut sparse = SparseVolumeGrid::new(Vec3::ZERO, 0.25, 0.0).unwrap();
+    sparse.set_voxel(1, 2, 1, 1.0).unwrap();
+    sparse.set_voxel(12, 12, 12, 0.75).unwrap();
+    assert_eq!(sparse.brick_count(), 2);
+    assert_eq!(sparse.active_voxel_count(), 2);
+    let vdb_bytes = encode_vdb_sparse(&sparse);
+    let parsed_vdb = parse_vdb_bytes(&vdb_bytes).unwrap();
+    assert_eq!(parsed_vdb.brick_count(), 2);
+    assert!((parsed_vdb.get_voxel(12, 12, 12) - 0.75).abs() < 1e-6);
+
+    // 2. SPZ NGSP v2 wrapped in RFC 1952 gzip + stored DEFLATE block
+    let mut spz_raw = Vec::new();
+    spz_raw.extend_from_slice(&0x5053_474Eu32.to_le_bytes()); // NGSP
+    spz_raw.extend_from_slice(&2u32.to_le_bytes()); // v2
+    spz_raw.extend_from_slice(&1u32.to_le_bytes()); // 1 point
+    spz_raw.extend_from_slice(&[0, 12, 0, 0]); // sh_degree=0, fractional_bits=12 (scale=1/4096)
+    let enc_i24 = |v: i32| -> [u8; 3] {
+        [(v & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, ((v >> 16) & 0xFF) as u8]
+    };
+    spz_raw.extend_from_slice(&enc_i24(4096)); // x = 1.0
+    spz_raw.extend_from_slice(&enc_i24(-2048)); // y = -0.5
+    spz_raw.extend_from_slice(&enc_i24(8192)); // z = 2.0
+
+    let mut gzip_spz = vec![0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 3];
+    // Stored DEFLATE block: BFINAL=1, BTYPE=00 => 0x01, LEN, NLEN
+    let len = spz_raw.len() as u16;
+    gzip_spz.push(0x01);
+    gzip_spz.extend_from_slice(&len.to_le_bytes());
+    gzip_spz.extend_from_slice(&(!len).to_le_bytes());
+    gzip_spz.extend_from_slice(&spz_raw);
+    gzip_spz.extend_from_slice(&[0u8; 8]); // trailer (CRC32 + ISIZE)
+    let pts = parse_spz_bytes(&gzip_spz).unwrap();
+    assert_eq!(pts.len(), 1);
+    assert!((pts[0].pos - Vec3::new(1.0, -0.5, 2.0)).len() < 1e-6);
+
+    // 3. Graph evaluation: ImportVdb -> VolumeToMesh, ToSparseVolume -> ToDenseVolume, ImportSpz, XpbdSolver
+    let tmp = std::env::temp_dir().join(format!("aetheria_vdb_spz_{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let vdb_path = tmp.join("smoke.vdb");
+    let spz_path = tmp.join("cloud.spz");
+    std::fs::write(&vdb_path, &vdb_bytes).unwrap();
+    std::fs::write(&spz_path, &gzip_spz).unwrap();
+
+    let mut nodes = BTreeMap::new();
+    nodes.insert(
+        "sph".into(),
+        GeoNodeKind::SdfSphereVolume {
+            center: [0.0, 0.0, 0.0],
+            radius: 0.4,
+            voxel_size: 0.1,
+            padding: 0.2,
+        },
+    );
+    nodes.insert(
+        "to_sparse".into(),
+        GeoNodeKind::ToSparseVolume {
+            volume: "sph".into(),
+            tolerance: 1e-4,
+        },
+    );
+    nodes.insert(
+        "to_dense".into(),
+        GeoNodeKind::ToDenseVolume {
+            volume: "to_sparse".into(),
+        },
+    );
+    nodes.insert(
+        "vdb".into(),
+        GeoNodeKind::ImportVdb {
+            path: vdb_path.to_string_lossy().into(),
+        },
+    );
+    nodes.insert(
+        "spz".into(),
+        GeoNodeKind::ImportSpz {
+            path: spz_path.to_string_lossy().into(),
+        },
+    );
+    nodes.insert(
+        "sheet".into(),
+        GeoNodeKind::Grid {
+            size_x: 1.0,
+            size_y: 1.0,
+            verts_x: 5,
+            verts_y: 5,
+            thickness: 0.04,
+        },
+    );
+    nodes.insert(
+        "xpbd".into(),
+        GeoNodeKind::XpbdSolver {
+            mesh: "sheet".into(),
+            steps: 10,
+            dt: 1.0 / 60.0,
+            gravity: [0.0, 0.0, -9.81],
+            stiffness: 0.9,
+            damping: 0.02,
+            pin_top: false,
+            floor_z: Some(-0.2),
+        },
+    );
+    let g = GeometryNodeGraph {
+        nodes,
+        output_node: "xpbd".into(),
+    };
+    let eval = |id: &str| {
+        g.eval_node(id, &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+            .unwrap()
+    };
+    assert!(matches!(eval("to_sparse"), GeoValue::SparseVolume(ref sg) if sg.active_voxel_count() > 0));
+    assert!(matches!(eval("to_dense"), GeoValue::Volume(ref vg) if !vg.density.is_empty()));
+    assert!(matches!(eval("vdb"), GeoValue::SparseVolume(ref sg) if sg.brick_count() == 2));
+    assert!(matches!(eval("spz"), GeoValue::Points(ref p) if p.len() == 1));
+    match eval("xpbd") {
+        GeoValue::Mesh(m) => {
+            let min_z = m.verts.iter().map(|v| v.z).fold(f64::INFINITY, f64::min);
+            let max_z = m.verts.iter().map(|v| v.z).fold(f64::NEG_INFINITY, f64::max);
+            assert!(max_z < -1e-4, "gravity should move free cloth vertices down, max_z={max_z}");
+            assert!(min_z >= -0.2 - 1e-9, "floor_z clamp must hold, min_z={min_z}");
+        }
+        _ => panic!("expected Mesh from XpbdSolver"),
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}

@@ -102,6 +102,8 @@ pub enum GeoValue {
     /// keyframed datablock, graph GP values are unkeyframed stroke sets).
     GreasePencil(GeoGreasePencil),
     Volume(crate::core::model::geometry_set::VolumeGrid),
+    /// OpenVDB-style 8x8x8 sparse brick volume grid (§1C).
+    SparseVolume(crate::core::model::geometry_set::SparseVolumeGrid),
     /// Scalar field reduction result (Field Average/Min/Max nodes).
     Float(f64),
     /// Heterogeneous key-value geometry bundle (Blender Bundle / Bundle Ops, §1C).

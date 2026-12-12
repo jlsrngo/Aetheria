@@ -1213,18 +1213,6 @@ impl<'a> Parser<'a> {
                     .map_err(|e| format!("{ctx}: {e}"))
             }
             "bridge" => {
-                let a_s = kw
-                    .get("a")
-                    .or_else(|| pos.first())
-                    .ok_or(format!("{ctx}: missing face selector 'a'"))?
-                    .as_str(&ctx)?;
-                let b_s = kw
-                    .get("b")
-                    .or_else(|| pos.get(1))
-                    .ok_or(format!("{ctx}: missing face selector 'b'"))?
-                    .as_str(&ctx)?;
-                let sel_a = FaceSelector::parse_simple(a_s).map_err(|e| format!("{ctx}: {e}"))?;
-                let sel_b = FaceSelector::parse_simple(b_s).map_err(|e| format!("{ctx}: {e}"))?;
                 let segs = whole_count(
                     kw.get("segs")
                         .or_else(|| kw.get("segments"))
@@ -1264,8 +1252,64 @@ impl<'a> Parser<'a> {
                     merge_factor,
                     twist_offset,
                 };
-                crate::core::ops::bridge_face_loops_ex(&mesh, &sel_a, &sel_b, opts, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))
+                if kw.contains_key("verts_a") || kw.contains_key("edges_a") {
+                    let resolve_loop = |v_key: &str, e_key: &str| -> Result<Vec<usize>, String> {
+                        if let Some(v) = kw.get(v_key) {
+                            return v.as_usize_list(&ctx);
+                        }
+                        let es = kw
+                            .get(e_key)
+                            .ok_or_else(|| format!("{ctx}: missing '{e_key}' (or '{v_key}')"))?
+                            .as_str(&ctx)?;
+                        let esel = EdgeSelector::parse_simple(es).map_err(|e| format!("{ctx}: {e}"))?;
+                        let edges = esel.select(&mesh);
+                        if edges.is_empty() {
+                            return Err(format!("{ctx}: selector '{e_key}={es}' matched no edges"));
+                        }
+                        let mut adj: std::collections::BTreeMap<usize, Vec<usize>> =
+                            std::collections::BTreeMap::new();
+                        for (u, v) in edges {
+                            adj.entry(u).or_default().push(v);
+                            adj.entry(v).or_default().push(u);
+                        }
+                        let start = adj
+                            .iter()
+                            .find(|(_, nbrs)| nbrs.len() == 1)
+                            .map(|(&k, _)| k)
+                            .unwrap_or_else(|| *adj.keys().next().unwrap());
+                        let mut ordered = vec![start];
+                        let mut visited = std::collections::BTreeSet::from([start]);
+                        let mut curr = start;
+                        while let Some(&next) = adj
+                            .get(&curr)
+                            .and_then(|ns| ns.iter().find(|n| !visited.contains(n)))
+                        {
+                            visited.insert(next);
+                            ordered.push(next);
+                            curr = next;
+                        }
+                        Ok(ordered)
+                    };
+                    let loop_a = resolve_loop("verts_a", "edges_a")?;
+                    let loop_b = resolve_loop("verts_b", "edges_b")?;
+                    crate::core::ops::bridge_edge_loops(&mesh, &loop_a, &loop_b, opts, op_id)
+                        .map_err(|e| format!("{ctx}: {e}"))
+                } else {
+                    let a_s = kw
+                        .get("a")
+                        .or_else(|| pos.first())
+                        .ok_or(format!("{ctx}: missing face selector 'a'"))?
+                        .as_str(&ctx)?;
+                    let b_s = kw
+                        .get("b")
+                        .or_else(|| pos.get(1))
+                        .ok_or(format!("{ctx}: missing face selector 'b'"))?
+                        .as_str(&ctx)?;
+                    let sel_a = FaceSelector::parse_simple(a_s).map_err(|e| format!("{ctx}: {e}"))?;
+                    let sel_b = FaceSelector::parse_simple(b_s).map_err(|e| format!("{ctx}: {e}"))?;
+                    crate::core::ops::bridge_face_loops_ex(&mesh, &sel_a, &sel_b, opts, op_id)
+                        .map_err(|e| format!("{ctx}: {e}"))
+                }
             }
             "knife" => {
                 let pts = kw

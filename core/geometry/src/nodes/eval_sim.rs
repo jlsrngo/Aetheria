@@ -360,3 +360,146 @@ pub(super) fn eval_import_ply(
     }
     Ok(GeoValue::Mesh(mesh))
 }
+
+pub(super) fn eval_import_vdb(
+    _graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    _external: &BTreeMap<String, PolyMesh>,
+    _visiting: &mut BTreeSet<String>,
+    _cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::ImportVdb { path } = kind else { unreachable!() };
+    let bytes = std::fs::read(Path::new(path))
+        .map_err(|e| format!("[CHECK] ImportVdb '{node_id}': cannot read '{path}': {e}"))?;
+    Ok(GeoValue::SparseVolume(super::io_formats::parse_vdb_bytes(&bytes)?))
+}
+
+pub(super) fn eval_import_spz(
+    _graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    _external: &BTreeMap<String, PolyMesh>,
+    _visiting: &mut BTreeSet<String>,
+    _cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::ImportSpz { path } = kind else { unreachable!() };
+    let bytes = std::fs::read(Path::new(path))
+        .map_err(|e| format!("[CHECK] ImportSpz '{node_id}': cannot read '{path}': {e}"))?;
+    Ok(GeoValue::Points(super::io_formats::parse_spz_bytes(&bytes)?))
+}
+
+/// Pure-geometry XPBD distance-constraint cloth/softbody solver node (§1C/G40).
+pub(super) fn eval_xpbd_solver(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::XpbdSolver {
+        mesh,
+        steps,
+        dt,
+        gravity,
+        stiffness,
+        damping,
+        pin_top,
+        floor_z,
+    } = kind
+    else {
+        unreachable!()
+    };
+    if !dt.is_finite() || *dt <= 0.0 {
+        return Err(format!("[CHECK] XpbdSolver '{node_id}': dt must be finite and > 0"));
+    }
+    let mut out = GeometryNodeGraph::coerce_to_mesh(
+        graph.eval_node(mesh, external, visiting, cache)?,
+    )?;
+    if out.verts.is_empty() || *steps == 0 {
+        return Ok(GeoValue::Mesh(out));
+    }
+    let g = Vec3::new(gravity[0], gravity[1], gravity[2]);
+    let mut edge_set = BTreeSet::new();
+    for f in &out.faces {
+        let k = f.verts.len();
+        for i in 0..k {
+            let a = f.verts[i];
+            let b = f.verts[(i + 1) % k];
+            if a != b {
+                edge_set.insert((a.min(b), a.max(b)));
+            }
+        }
+    }
+    let constraints: Vec<(usize, usize, f64)> = edge_set
+        .into_iter()
+        .map(|(a, b)| (a, b, (out.verts[b] - out.verts[a]).len()))
+        .collect();
+    let max_z = out
+        .verts
+        .iter()
+        .map(|v| v.z)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let mut inv_mass = vec![1.0f64; out.verts.len()];
+    if *pin_top {
+        for (i, v) in out.verts.iter().enumerate() {
+            if (v.z - max_z).abs() < 1e-5 {
+                inv_mass[i] = 0.0;
+            }
+        }
+    }
+    let mut vel = vec![Vec3::ZERO; out.verts.len()];
+    let damp = (1.0 - *damping).clamp(0.0, 1.0);
+    let compliance = ((1.0 - stiffness.clamp(0.0, 1.0)) * 0.01) / (*dt * *dt);
+    let total_steps = (*steps).min(512);
+    for _ in 0..total_steps {
+        let prev = out.verts.clone();
+        for i in 0..out.verts.len() {
+            if inv_mass[i] == 0.0 {
+                continue;
+            }
+            vel[i] = (vel[i] + g * *dt) * damp;
+            out.verts[i] += vel[i] * *dt;
+        }
+        // Gauss-Seidel XPBD distance projection passes
+        for _ in 0..4 {
+            for &(a, b, rest) in &constraints {
+                let wa = inv_mass[a];
+                let wb = inv_mass[b];
+                let wsum = wa + wb + compliance;
+                if wsum <= 1e-12 {
+                    continue;
+                }
+                let diff = out.verts[b] - out.verts[a];
+                let len = diff.len();
+                if len <= 1e-12 {
+                    continue;
+                }
+                let err = len - rest;
+                let corr = diff * (err / (len * wsum));
+                if wa > 0.0 {
+                    out.verts[a] = out.verts[a] + corr * wa;
+                }
+                if wb > 0.0 {
+                    out.verts[b] = out.verts[b] - corr * wb;
+                }
+            }
+            if let Some(fz) = floor_z {
+                for (i, p) in out.verts.iter_mut().enumerate() {
+                    if inv_mass[i] > 0.0 && p.z < *fz {
+                        p.z = *fz;
+                    }
+                }
+            }
+        }
+        for i in 0..out.verts.len() {
+            if inv_mass[i] > 0.0 {
+                vel[i] = (out.verts[i] - prev[i]) / *dt;
+            } else {
+                vel[i] = Vec3::ZERO;
+            }
+        }
+    }
+    Ok(GeoValue::Mesh(out))
+}

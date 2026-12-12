@@ -546,7 +546,10 @@ pub(crate) fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static st
         "bisect" => &["normal", "offset", "clear_inner"],
         "group" => &["path", "name"],
         "repair" => &["weld", "tol", "smooth"],
-        "bridge" => &["a", "b", "segs", "segments", "profile", "use_merge", "merge", "merge_factor", "twist", "twist_offset"],
+        "bridge" => &[
+            "a", "b", "edges_a", "edges_b", "verts_a", "verts_b",
+            "segs", "segments", "profile", "use_merge", "merge", "merge_factor", "twist", "twist_offset",
+        ],
         "knife" => &["points", "pts"],
         "join_triangles" => &["edges", "faces", "max_face_angle", "max_shape_angle", "material", "uv", "sharp", "seam"],
         "dissolve_limited" => &["edges", "faces", "angle", "angle_limit_deg", "material", "uv"],

@@ -765,6 +765,58 @@ pub enum GeoNodeKind {
     ImportPly {
         path: String,
     },
+    /// Reads a sparse OpenVDB-compatible `.vdb` volume stream (`GeoValue::SparseVolume`).
+    ImportVdb {
+        path: String,
+    },
+    /// Reads a Niantic `.spz` Gaussian splat cloud (gzip or raw `NGSP` v2/v3 -> `GeoValue::Points`).
+    ImportSpz {
+        path: String,
+    },
+    /// Converts a dense `VolumeGrid` into an `8x8x8`-bricked `SparseVolumeGrid`.
+    ToSparseVolume {
+        volume: String,
+        #[serde(default = "default_sparse_tol")]
+        tolerance: f32,
+    },
+    /// Materializes a `SparseVolumeGrid` into a dense `VolumeGrid`.
+    ToDenseVolume {
+        volume: String,
+    },
+    /// Iterative XPBD distance-constraint solver for cloth/softbody meshes.
+    XpbdSolver {
+        mesh: String,
+        #[serde(default = "default_xpbd_steps")]
+        steps: usize,
+        #[serde(default = "default_xpbd_dt")]
+        dt: f64,
+        #[serde(default = "default_gravity_z")]
+        gravity: [f64; 3],
+        #[serde(default = "default_one_f64")]
+        stiffness: f64,
+        #[serde(default = "default_damping")]
+        damping: f64,
+        #[serde(default)]
+        pin_top: bool,
+        #[serde(default)]
+        floor_z: Option<f64>,
+    },
+}
+
+fn default_sparse_tol() -> f32 {
+    1e-6
+}
+fn default_xpbd_steps() -> usize {
+    12
+}
+fn default_xpbd_dt() -> f64 {
+    1.0 / 60.0
+}
+fn default_gravity_z() -> [f64; 3] {
+    [0.0, 0.0, -9.81]
+}
+fn default_damping() -> f64 {
+    0.02
 }
 
 fn default_poisson_iters() -> usize {
@@ -1430,6 +1482,11 @@ impl GeometryNodeGraph {
             GeoNodeKind::ImportCsv { .. } => eval_sim::eval_import_csv(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::ImportText { .. } => eval_sim::eval_import_text(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::ImportPly { .. } => eval_sim::eval_import_ply(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::ImportVdb { .. } => eval_sim::eval_import_vdb(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::ImportSpz { .. } => eval_sim::eval_import_spz(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::ToSparseVolume { .. } => eval_volume::eval_to_sparse_volume(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::ToDenseVolume { .. } => eval_volume::eval_to_dense_volume(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::XpbdSolver { .. } => eval_sim::eval_xpbd_solver(self, node_id, kind, external, visiting, cache),
         };
         let result = result?;
 
