@@ -128,6 +128,10 @@ pub use core::sim::particle_sim::{
 };
 pub use core::sim::softbody::{BodySpring, SoftBody, SoftBodyConfig, SpringKind};
 pub use core::sim::fracture::{glue_fragments, voronoi_fracture, FractureResult};
+pub use core::sim::ocean::{
+    displace_mesh_by_ocean_frame, ocean_spectrum, wave_modifier_amplitude, OceanConfig, OceanFrame,
+    OceanSim, OceanSpectrumKind, WaveModifierConfig,
+};
 pub use core::registry::{
     ChannelDomainMeta, ChannelEvaluatorFn, ChannelMeta, ChannelRegistry, ChannelValueType,
     CustomBoneBinding,
