@@ -174,6 +174,10 @@ pub struct UnifiedScene {
     pub rigid_bodies: BTreeMap<String, RigidBodyComponent>,
     /// K-SIM7 Mantaflow gas volume grids by name.
     pub volume_sims: BTreeMap<String, motion::VolumeGrid3D>,
+    /// K-SIM4 hair systems by entity id (emitted from the entity surface).
+    pub hair_systems: BTreeMap<String, motion::HairSystem>,
+    /// K-SIM4 hair dynamics params by entity id.
+    pub hair_params: BTreeMap<String, motion::HairSimParams>,
     /// Last evaluated timestamp for deterministic cloth scrub resets.
     pub last_cloth_time_s: f32,
     /// Editable per-bone keyframe tracks layered on top of `SimulationWorld` (`MVC §2.7`).

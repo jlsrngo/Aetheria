@@ -326,6 +326,50 @@ fn kmot_sim7_scene_volume_attach_step_adapt() {
 }
 
 #[test]
+fn kmot_sim4_scene_hair_attach_step_collide() {
+    let mut scene = UnifiedScene::from_forma_script("hair_test", Some("a = box(2, 2, 2)"))
+        .expect("scene from forma script");
+    let spec = motion::HairEmitterSpec {
+        root_count: 32,
+        segments: 6,
+        length_min: 0.35,
+        length_max: 0.35,
+        ..Default::default()
+    };
+    let params = motion::HairSimParams {
+        wind: glam::Vec3::new(6.0, 0.0, 0.0),
+        ..Default::default()
+    };
+    let count = scene.attach_hair_system("a", spec, params).expect("attach hair");
+    assert!(count >= 32, "hair strands emitted: {count}");
+    assert!(scene
+        .attach_hair_system("a", motion::HairEmitterSpec::default(), motion::HairSimParams::default())
+        .unwrap_err()
+        .contains("[CHECK]"));
+    let before = scene.hair_strand_points("a").unwrap();
+    assert!(before.iter().all(|s| s.len() == 6));
+    // Head collider sphere at the box center region (Y-up coords): box
+    // center maps near origin; use a big sphere to force push-out.
+    let collider = motion::SpringBoneCollider { head: glam::Vec3::ZERO, tail: None, radius: 0.8 };
+    for step in 0..12 {
+        scene
+            .step_hair_entity("a", 1.0 / 60.0, step as f32 / 60.0, &[], &[collider])
+            .unwrap();
+    }
+    let after = scene.hair_strand_points("a").unwrap();
+    assert!(after.iter().all(|s| s.iter().all(|p| p.iter().all(|c| c.is_finite()))));
+    // Non-root points pushed outside the collider sphere.
+    for strand in &after {
+        for p in &strand[1..] {
+            let d = glam::Vec3::from_array(*p).distance(collider.head);
+            assert!(d >= 0.79, "hair point inside body collider: d={d} p={p:?}");
+        }
+    }
+    assert_ne!(before, after, "hair must move under dynamics");
+    assert!(scene.step_hair_entity("nope", 0.01, 0.0, &[], &[]).unwrap_err().contains("[CHECK]"));
+}
+
+#[test]
 fn kmot_sim20_cloth_point_cache_scrub_is_deterministic() {
     let mut scene = UnifiedScene::from_forma_script("cache_test", Some("a = box(2, 2, 2)"))
         .expect("scene from forma script");

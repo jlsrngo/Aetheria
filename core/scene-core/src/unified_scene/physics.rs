@@ -782,6 +782,93 @@ impl UnifiedScene {
         Ok(ids)
     }
 
+    // --- K-SIM4 hair dynamics wiring ---
+
+    /// Emits a hair system from an entity's evaluated Forma surface
+    /// (Y-up converted) and registers its dynamics params.
+    pub fn attach_hair_system(
+        &mut self,
+        entity_id: &str,
+        spec: motion::HairEmitterSpec,
+        params: motion::HairSimParams,
+    ) -> Result<usize, String> {
+        if self.hair_systems.contains_key(entity_id) {
+            return Err(format!("[CHECK] attach_hair_system: '{entity_id}' already has hair"));
+        }
+        let ent = self
+            .entities
+            .get(entity_id)
+            .ok_or_else(|| format!("[CHECK] attach_hair_system: unknown entity '{entity_id}'"))?
+            .clone();
+        let poly = self.session.get_poly_part(&ent.forma_part)?;
+        let to_yup = |v: geometry::core::math::Vec3| -> Vec3 {
+            let a = z_up_to_y_up(v);
+            Vec3::new(a[0], a[1], a[2])
+        };
+        let mut tris = Vec::new();
+        for fi in 0..poly.faces.len() {
+            for tri in poly.triangulate_face(fi) {
+                tris.push((
+                    to_yup(poly.verts[tri[0] as usize]),
+                    to_yup(poly.verts[tri[1] as usize]),
+                    to_yup(poly.verts[tri[2] as usize]),
+                ));
+            }
+        }
+        let system = motion::generate_hair_system(&tris, &spec)?;
+        let count = system.strands.len();
+        self.hair_systems.insert(entity_id.to_string(), system);
+        self.hair_params.insert(entity_id.to_string(), params);
+        self.datablocks.invalidate_frames();
+        Ok(count)
+    }
+
+    /// Steps an entity's hair with XPBD strand dynamics (+ force fields
+    /// and body colliders supplied by the caller).
+    pub fn step_hair_entity(
+        &mut self,
+        entity_id: &str,
+        dt: f32,
+        time_s: f32,
+        fields: &[motion::ForceFieldSpec],
+        colliders: &[motion::SpringBoneCollider],
+    ) -> Result<(), String> {
+        let params = self
+            .hair_params
+            .get(entity_id)
+            .cloned()
+            .ok_or_else(|| format!("[CHECK] step_hair_entity: '{entity_id}' has no hair params"))?;
+        let system = self
+            .hair_systems
+            .get_mut(entity_id)
+            .ok_or_else(|| format!("[CHECK] step_hair_entity: '{entity_id}' has no hair system"))?;
+        motion::step_hair_system_xpbd(system, &params, fields, colliders, dt, time_s, 3);
+        self.datablocks.invalidate_frames();
+        Ok(())
+    }
+
+    /// Current strand points (Y-up) for rendering/inspection.
+    pub fn hair_strand_points(&self, entity_id: &str) -> Result<Vec<Vec<[f32; 3]>>, String> {
+        let system = self
+            .hair_systems
+            .get(entity_id)
+            .ok_or_else(|| format!("[CHECK] hair_strand_points: '{entity_id}' has no hair"))?;
+        Ok(system
+            .strands
+            .iter()
+            .map(|s| s.points.iter().map(|p| p.to_array()).collect())
+            .collect())
+    }
+
+    /// Replaces an entity's hair dynamics params.
+    pub fn set_hair_params(&mut self, entity_id: &str, params: motion::HairSimParams) -> Result<(), String> {
+        if !self.hair_systems.contains_key(entity_id) {
+            return Err(format!("[CHECK] set_hair_params: '{entity_id}' has no hair"));
+        }
+        self.hair_params.insert(entity_id.to_string(), params);
+        Ok(())
+    }
+
     // --- K-SIM7 gas volume (Mantaflow) wiring ---
 
     /// Attaches a gas volume grid under `name` (duplicate is a [CHECK] error).

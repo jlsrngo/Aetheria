@@ -108,8 +108,9 @@ pub use core::particles::{
 };
 pub use core::physics::{ClothSim, ContactEvent};
 pub use core::sim::particle_hair::{
-    build_hair_children, emit_hair_roots, generate_hair_system, step_hair_system, HairDistribution,
-    HairEmitterSpec, HairStrand, HairSystem,
+    build_hair_children, emit_hair_roots, generate_hair_system, hair_params_from_spring_bone,
+    push_point_out_of_colliders, step_hair_system, step_hair_system_xpbd, HairDistribution,
+    HairEmitterSpec, HairSimParams, HairStrand, HairSystem, HairVolumeGrid,
 };
 pub use core::sim::pointcache::{
     frame_from_cloth, frame_from_named_series, frame_from_particles, series_from_rigid_transforms,
