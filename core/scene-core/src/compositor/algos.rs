@@ -550,6 +550,228 @@ pub(crate) fn filter_image(img: &FloatImage, kind: FilterKind, factor: f32) -> F
     }
 }
 
+/// Glare modes (K-CMP3.2, Blender Glare node types).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GlareType {
+    #[default]
+    FogGlow,
+    Bloom,
+    Streaks,
+    Ghosts,
+    SimpleStar,
+    SunBeams,
+}
+
+fn bright_pass(img: &FloatImage, threshold: f32) -> FloatImage {
+    let mut out = vec![0.0f32; img.data.len()];
+    for (i, px) in img.data.chunks_exact(4).enumerate() {
+        let luma = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
+        if luma > threshold {
+            out[i * 4] = px[0];
+            out[i * 4 + 1] = px[1];
+            out[i * 4 + 2] = px[2];
+            out[i * 4 + 3] = px[3];
+        }
+    }
+    FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    }
+}
+
+/// Blender Glare evaluation (K-CMP3.2): bright-pass highlights are
+/// spread per `kind`, then mixed with the original by `mix`
+/// (-1 = glare only, 0 = half/half, 1 = image only, Blender semantics);
+/// output alpha is always the original alpha. Parameter mapping is
+/// documented per mode in the parity report (Blender's internal
+/// downsampling pyramids differ; result parity is the target).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn glare(
+    img: &FloatImage,
+    kind: GlareType,
+    threshold: f32,
+    mix: f32,
+    size: u32,
+    streaks: u32,
+    angle_deg: f32,
+    iterations: u32,
+    sun_x: f32,
+    sun_y: f32,
+) -> Result<FloatImage, String> {
+    if !threshold.is_finite() || !mix.is_finite() || !angle_deg.is_finite() {
+        return Err("[CHECK] glare threshold/mix/angle must be finite".into());
+    }
+    if !sun_x.is_finite() || !sun_y.is_finite() {
+        return Err("[CHECK] glare sun position must be finite".into());
+    }
+    if size == 0 {
+        return Err("[CHECK] glare size must be >= 1".into());
+    }
+    if iterations == 0 {
+        return Err("[CHECK] glare iterations must be >= 1".into());
+    }
+    let thr = threshold.clamp(0.0, 1.0);
+    let highways = bright_pass(img, thr);
+    let octaves = iterations.min(8);
+    let glow: FloatImage = match kind {
+        GlareType::FogGlow | GlareType::Bloom => {
+            let base = if kind == GlareType::FogGlow {
+                size.saturating_mul(4).max(1)
+            } else {
+                size.max(1)
+            };
+            let mut acc = vec![0.0f32; highways.data.len()];
+            for i in 0..octaves {
+                let radius = (base.saturating_mul(1u32 << i.min(10))).min(256);
+                let blurred = box_blur_sat(&highways, radius);
+                for (a, v) in acc.iter_mut().zip(blurred.data.iter()) {
+                    *a += *v;
+                }
+            }
+            let inv = 1.0 / octaves as f32;
+            FloatImage {
+                width: img.width,
+                height: img.height,
+                data: acc.iter().map(|v| v * inv).collect(),
+            }
+        }
+        GlareType::Streaks => {
+            if streaks == 0 {
+                return Err("[CHECK] glare streaks count must be >= 1".into());
+            }
+            let mut acc = vec![0.0f32; highways.data.len()];
+            for k in 0..streaks {
+                let ang = angle_deg + (k as f32) * 180.0 / streaks as f32;
+                let streak = directional_blur(
+                    &highways,
+                    DirectionalMode::Linear,
+                    16,
+                    ang,
+                    size as f32 * 8.0,
+                )?;
+                for (a, v) in acc.iter_mut().zip(streak.data.iter()) {
+                    *a += *v;
+                }
+            }
+            let inv = 1.0 / streaks as f32;
+            FloatImage {
+                width: img.width,
+                height: img.height,
+                data: acc.iter().map(|v| v * inv).collect(),
+            }
+        }
+        GlareType::Ghosts => {
+            let count = octaves;
+            let mut acc = highways.data.clone();
+            let (w, h) = (img.width as i32, img.height as i32);
+            for k in 1..=count {
+                let ang = (angle_deg + k as f32 * 137.5).to_radians();
+                let dist = size as f32 * (k as f32 + 1.0);
+                let (dx, dy) = (dist * ang.cos(), dist * ang.sin());
+                let gain = 0.5f32.powi(k as i32);
+                for y in 0..h {
+                    for x in 0..w {
+                        let v = bilinear_sample(
+                            &highways,
+                            x as f32 - dx,
+                            y as f32 - dy,
+                        );
+                        let i = ((y * w + x) * 4) as usize;
+                        for ch in 0..3 {
+                            acc[i + ch] += v[ch] * gain;
+                        }
+                    }
+                }
+            }
+            FloatImage {
+                width: img.width,
+                height: img.height,
+                data: acc,
+            }
+        }
+        GlareType::SimpleStar => {
+            let horiz = directional_blur(
+                &highways,
+                DirectionalMode::Linear,
+                16,
+                0.0,
+                size as f32 * 16.0,
+            )?;
+            let vert = directional_blur(
+                &highways,
+                DirectionalMode::Linear,
+                16,
+                90.0,
+                size as f32 * 16.0,
+            )?;
+            let mut data = vec![0.0f32; img.data.len()];
+            for i in 0..data.len() {
+                data[i] = (horiz.data[i] + vert.data[i]) * 0.5;
+            }
+            FloatImage {
+                width: img.width,
+                height: img.height,
+                data,
+            }
+        }
+        GlareType::SunBeams => {
+            let taps = iterations.clamp(1, 64);
+            let spread = (size as f32 * 0.1).clamp(0.0, 4.0);
+            let (sx, sy) = (
+                (img.width - 1) as f32 * sun_x.clamp(0.0, 1.0),
+                (img.height - 1) as f32 * sun_y.clamp(0.0, 1.0),
+            );
+            let (w, h) = (img.width as i32, img.height as i32);
+            let mut data = vec![0.0f32; img.data.len()];
+            for y in 0..h {
+                for x in 0..w {
+                    let mut acc = [0.0f32; 4];
+                    for k in 0..taps {
+                        let s = if taps > 1 {
+                            (k as f32) / (taps - 1) as f32 * (1.0 + spread)
+                        } else {
+                            0.0
+                        };
+                        let v = bilinear_sample(
+                            &highways,
+                            sx + (x as f32 - sx) * s,
+                            sy + (y as f32 - sy) * s,
+                        );
+                        for ch in 0..4 {
+                            acc[ch] += v[ch];
+                        }
+                    }
+                    let i = ((y * w + x) * 4) as usize;
+                    for ch in 0..4 {
+                        data[i + ch] = acc[ch] / taps as f32;
+                    }
+                }
+            }
+            FloatImage {
+                width: img.width,
+                height: img.height,
+                data,
+            }
+        }
+    };
+
+    let t = ((mix.clamp(-1.0, 1.0)) + 1.0) * 0.5;
+    let mut out = vec![0.0f32; img.data.len()];
+    for i in (0..img.data.len()).step_by(4) {
+        for ch in 0..3 {
+            out[i + ch] = img.data[i + ch] * t + glow.data[i + ch] * (1.0 - t);
+        }
+        out[i + 3] = img.data[i + 3];
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

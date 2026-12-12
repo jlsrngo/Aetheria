@@ -35,7 +35,8 @@ use render_gpu::pipeline::compositor_pass::{evaluate_image_op_gpu, GpuImageOp};
 
 use super::algos::{
     bilateral_blur, convolve_general, convolve_separable, directional_blur, filter_image,
-    gaussian_kernel_1d, pixelate, posterize, BlurType, DirectionalMode, FilterKind,
+    gaussian_kernel_1d, glare, pixelate, posterize, BlurType, DirectionalMode, FilterKind,
+    GlareType,
 };
 use super::file_output::{write_file_outputs, FileOutputFormat, FileSlot};
 use super::nodes::{apply_node, CompNode, FloatImage};
@@ -114,6 +115,22 @@ fn default_blur_sigma() -> f32 {
 
 fn default_filter_factor() -> f32 {
     1.0
+}
+
+fn default_one_u32() -> u32 {
+    1
+}
+
+fn default_glare_threshold() -> f32 {
+    1.0
+}
+
+fn default_glare_size() -> u32 {
+    4
+}
+
+fn default_glare_iterations() -> u32 {
+    6
 }
 
 /// Named typed socket declaration (template interface entries, bundle fields).
@@ -339,6 +356,31 @@ pub enum DagNodeKind {
     Pixelate { pixel_size: u32 },
     /// Hard quantization to `steps` levels on RGB (K-CMP3.1 CPU only).
     Posterize { steps: u32 },
+    /// Glare/bloom with Blender Mix semantics (K-CMP3.2 CPU only):
+    /// `mix` -1 = glare only, 0 = half, 1 = image only. `size` scales
+    /// blur radii (fog/bloom octaves via `iterations`; streak length;
+    /// ghost offsets; star length; sun-beam spread), `sun_x`/`sun_y`
+    /// position SunBeams in 0..=1 image coords.
+    Glare {
+        #[serde(default)]
+        glare_type: GlareType,
+        #[serde(default = "default_glare_threshold")]
+        threshold: f32,
+        #[serde(default)]
+        mix: f32,
+        #[serde(default = "default_glare_size")]
+        size: u32,
+        #[serde(default = "default_one_u32")]
+        streaks: u32,
+        #[serde(default)]
+        angle_deg: f32,
+        #[serde(default = "default_glare_iterations")]
+        iterations: u32,
+        #[serde(default = "default_mix_factor")]
+        sun_x: f32,
+        #[serde(default = "default_mix_factor")]
+        sun_y: f32,
+    },
 }
 
 fn decls_to_sockets(decls: &[DagSocketDecl]) -> Vec<(String, SocketType)> {
@@ -424,7 +466,8 @@ impl DagNodeKind {
             | Self::DirectionalBlur { .. }
             | Self::Convolve { .. }
             | Self::Pixelate { .. }
-            | Self::Posterize { .. } => vec![("image".to_string(), SocketType::Image)],
+            | Self::Posterize { .. }
+            | Self::Glare { .. } => vec![("image".to_string(), SocketType::Image)],
             Self::Filter { .. } => vec![
                 ("image".to_string(), SocketType::Image),
                 ("factor".to_string(), SocketType::Float),
@@ -475,7 +518,8 @@ impl DagNodeKind {
             | Self::Filter { .. }
             | Self::Convolve { .. }
             | Self::Pixelate { .. }
-            | Self::Posterize { .. } => vec![("image".to_string(), SocketType::Image)],
+            | Self::Posterize { .. }
+            | Self::Glare { .. } => vec![("image".to_string(), SocketType::Image)],
             Self::GroupInstance { template } => decls_to_sockets(&template.outputs),
             Self::RepeatZone { body, .. } => decls_to_sockets(&body.outputs),
             Self::Blur { .. }
@@ -1793,6 +1837,38 @@ impl CompositorDag {
                     }
                     let img = resolve_image(&values, &node.id, "image")?;
                     let out = posterize(&img, *steps)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Glare {
+                    glare_type,
+                    threshold,
+                    mix,
+                    size,
+                    streaks,
+                    angle_deg,
+                    iterations,
+                    sun_x,
+                    sun_y,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' glare not implemented on GPU backend (K-CMP3 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = glare(
+                        &img,
+                        *glare_type,
+                        *threshold,
+                        *mix,
+                        *size,
+                        *streaks,
+                        *angle_deg,
+                        *iterations,
+                        *sun_x,
+                        *sun_y,
+                    )?;
                     vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::FileOutput { slots, exr_path } => {
@@ -3578,5 +3654,87 @@ mod tests {
         assert_eq!(get("conv.image"), inputs[&AovChannel::Combined].data);
         assert_eq!(get("pix.image"), vec![0.5, 0.5, 0.5, 1.0, 0.5, 0.5, 0.5, 1.0]);
         assert_eq!(get("post.image"), vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+    }
+
+    /// K-CMP3.2: FogGlow spreads the bright-pass impulse across the row
+    /// (glare-only Mix=-1), Mix=+1 returns the original untouched,
+    /// SunBeams keeps the sun pixel saturated, Streaks smear along angle.
+    #[test]
+    fn dag_glare_fog_mix_sun_and_streaks_analytic() {
+        let glare_dag = |kind: GlareType, mix: f32, streaks: u32| CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "gl".into(),
+                    kind: DagNodeKind::Glare {
+                        glare_type: kind,
+                        threshold: 0.5,
+                        mix,
+                        size: 1,
+                        streaks,
+                        angle_deg: 0.0,
+                        iterations: 1,
+                        sun_x: 0.5,
+                        sun_y: 0.5,
+                    },
+                },
+            ],
+            links: vec![link("src", "image", "gl", "image")],
+        };
+        let mut inputs = BTreeMap::new();
+        inputs.insert(
+            AovChannel::Combined,
+            gray(9, 1, &[0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+        // FogGlow glare-only: blur radius 4 spreads impulse to the edges.
+        let fog = glare_dag(GlareType::FogGlow, -1.0, 1);
+        let out = fog
+            .evaluate_output("gl", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert!(out.data[0] > 0.05, "fog glow reaches edge: {}", out.data[0]);
+        // A radius-4 window covers the whole 9px row, so the glow is
+        // uniform (1/9 per pixel) — still proves full-row spread.
+        assert!(
+            (out.data[4 * 4] - out.data[0]).abs() < 1e-6,
+            "uniform glow: center {} edge {}",
+            out.data[4 * 4],
+            out.data[0]
+        );
+        // Mix=+1 returns the original impulse exactly.
+        let orig = glare_dag(GlareType::FogGlow, 1.0, 1);
+        let out = orig
+            .evaluate_output("gl", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert_eq!(out.data[4 * 4], 1.0);
+        assert_eq!(out.data[0], 0.0);
+        // Streaks along 0 degrees smear the impulse sideways.
+        let streak = glare_dag(GlareType::Streaks, -1.0, 1);
+        let out = streak
+            .evaluate_output("gl", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert!(out.data[5 * 4] > 0.01, "streak neighbor: {}", out.data[5 * 4]);
+
+        // SunBeams: the sun pixel itself stays saturated in glare-only mode.
+        let mut inputs5 = BTreeMap::new();
+        let mut impulse = vec![0.0f32; 25];
+        impulse[12] = 1.0;
+        inputs5.insert(AovChannel::Combined, gray(5, 5, &impulse));
+        let sun = glare_dag(GlareType::SunBeams, -1.0, 1);
+        let out = sun
+            .evaluate_output("gl", "image", &inputs5)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert!((out.data[(2 * 5 + 2) * 4] - 1.0).abs() < 1e-6, "sun center saturated");
     }
 }

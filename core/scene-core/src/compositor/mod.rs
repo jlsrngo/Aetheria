@@ -12,7 +12,7 @@ pub mod dag;
 pub mod file_output;
 pub mod nodes;
 
-pub use algos::{BlurType, DirectionalMode, FilterKind};
+pub use algos::{BlurType, DirectionalMode, FilterKind, GlareType};
 pub use dag::{
     CompositorDag, DagEvalBackend, DagEvalContext, DagLink, DagNode, DagNodeKind, DagSocketDecl,
     DagTemplate,     DagValue, SocketType, SplitAxis, StripInfoData, ViewportCompositorMode,
