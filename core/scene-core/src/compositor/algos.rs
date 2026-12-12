@@ -1920,6 +1920,225 @@ pub(crate) fn levels_stats(img: &FloatImage, channel: LevelsChannel) -> (f32, f3
     (mean, var.sqrt(), min, max)
 }
 
+/// RGB -> HSV (hue in turns 0..1), Blender `rgb_to_hsv_v` semantics.
+pub(crate) fn rgb_to_hsv(r: f32, g: f32, b: f32) -> [f32; 3] {
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let chroma = max - min;
+    let mut h = 0.0f32;
+    if chroma > 0.0 {
+        if max == r {
+            h = (((g - b) / chroma) % 6.0) / 6.0;
+        } else if max == g {
+            h = ((b - r) / chroma + 2.0) / 6.0;
+        } else {
+            h = ((r - g) / chroma + 4.0) / 6.0;
+        }
+        h = h.rem_euclid(1.0);
+    }
+    let s = if max > 0.0 { chroma / max } else { 0.0 };
+    [h, s, max]
+}
+
+/// HSV (hue in turns) -> RGB, Blender `hsv_to_rgb_v` semantics.
+pub(crate) fn hsv_to_rgb(hsv: [f32; 3]) -> [f32; 3] {
+    let (h, s, v) = (hsv[0].rem_euclid(1.0), hsv[1], hsv[2]);
+    let h6 = h * 6.0;
+    let sector = h6.floor() as i32;
+    let f = h6 - sector as f32;
+    let p = v * (1.0 - s);
+    let q = v * (1.0 - f * s);
+    let t = v * (1.0 - (1.0 - f) * s);
+    match sector.rem_euclid(6) {
+        0 => [v, t, p],
+        1 => [q, v, p],
+        2 => [p, v, t],
+        3 => [p, q, v],
+        4 => [t, p, v],
+        _ => [v, p, q],
+    }
+}
+
+fn sorted_curve_points(points: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    let mut sorted: Vec<[f32; 2]> = points.to_vec();
+    sorted.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap_or(std::cmp::Ordering::Equal));
+    sorted
+}
+
+/// Catmull-Rom evaluation through sorted [x, y] points with clamped
+/// ends (documented deviation from Blender's Bezier curve handles:
+/// no handles in this representation). Single point = constant.
+pub(crate) fn eval_curve(points: &[[f32; 2]], x: f32) -> Result<f32, String> {
+    if points.is_empty() {
+        return Err("[CHECK] curve needs at least one point".into());
+    }
+    for p in points {
+        if !p[0].is_finite() || !p[1].is_finite() {
+            return Err("[CHECK] curve points must be finite".into());
+        }
+    }
+    if !x.is_finite() {
+        return Err("[CHECK] curve input must be finite".into());
+    }
+    let pts = sorted_curve_points(points);
+    if pts.len() == 1 || x <= pts[0][0] {
+        return Ok(pts[0][1]);
+    }
+    if x >= pts.last().unwrap()[0] {
+        return Ok(pts.last().unwrap()[1]);
+    }
+    let seg = pts.windows(2).position(|w| x >= w[0][0] && x <= w[1][0]).unwrap();
+    let p1 = pts[seg];
+    let p2 = pts[seg + 1];
+    let p0 = if seg > 0 { pts[seg - 1] } else { p1 };
+    let p3 = if seg + 2 < pts.len() { pts[seg + 2] } else { p2 };
+    let span = p2[0] - p1[0];
+    if span <= 0.0 {
+        return Ok(p2[1]);
+    }
+    let t = (x - p1[0]) / span;
+    let t2 = t * t;
+    let t3 = t2 * t;
+    Ok(0.5
+        * ((2.0 * p1[1])
+            + (-p0[1] + p2[1]) * t
+            + (2.0 * p0[1] - 5.0 * p1[1] + 4.0 * p2[1] - p3[1]) * t2
+            + (-p0[1] + 3.0 * p1[1] - 3.0 * p2[1] + p3[1]) * t3))
+}
+
+/// Wrapped (periodic in x with period 1) curve evaluation for hue
+/// curves: the segment between the last point and the first point
+/// shifted by +1 is also interpolated.
+pub(crate) fn eval_curve_wrapped(points: &[[f32; 2]], x: f32) -> Result<f32, String> {
+    if points.is_empty() {
+        return Err("[CHECK] curve needs at least one point".into());
+    }
+    let xw = x.rem_euclid(1.0);
+    let mut pts = sorted_curve_points(points);
+    // Extend with wrapped copies so Catmull-Rom end segments work.
+    if pts.len() >= 2 {
+        let first = pts[0];
+        let last = *pts.last().unwrap();
+        let mut extended = vec![[last[0] - 1.0, last[1]]];
+        extended.extend_from_slice(&pts);
+        extended.push([first[0] + 1.0, first[1]]);
+        pts = extended;
+    }
+    eval_curve(&pts, xw)
+}
+
+fn curve_or_identity(points: &[[f32; 2]], x: f32) -> Result<f32, String> {
+    if points.is_empty() {
+        Ok(x)
+    } else {
+        eval_curve(points, x)
+    }
+}
+
+fn curve_or_half(points: &[[f32; 2]], x: f32) -> Result<f32, String> {
+    if points.is_empty() {
+        Ok(0.5)
+    } else {
+        eval_curve_wrapped(points, x)
+    }
+}
+
+/// Blender HueCorrect (pin-exact adjustments): identity curves are the
+/// constant 0.5 (empty fields mean identity here).
+pub(crate) fn hue_correct_image(
+    img: &FloatImage,
+    hue_curve: &[[f32; 2]],
+    saturation_curve: &[[f32; 2]],
+    value_curve: &[[f32; 2]],
+    factor: f32,
+) -> Result<FloatImage, String> {
+    let mut out = img.data.clone();
+    for px in out.chunks_exact_mut(4) {
+        let mut hsv = rgb_to_hsv(px[0], px[1], px[2]);
+        let parameter = hsv[0];
+        hsv[0] = (hsv[0] + curve_or_half(hue_curve, parameter)? - 0.5).rem_euclid(1.0);
+        hsv[1] = (hsv[1] * curve_or_half(saturation_curve, parameter)? * 2.0).clamp(0.0, 1.0);
+        hsv[2] *= curve_or_half(value_curve, parameter)? * 2.0;
+        let rgb = hsv_to_rgb(hsv);
+        for ch in 0..3 {
+            let corrected = rgb[ch].max(0.0);
+            px[ch] = px[ch] * (1.0 - factor) + corrected * factor;
+        }
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// HSV adjust: hue shift (turns, wrapped), saturation/value scales
+/// (clamped 0..=1 after scaling), mixed by `factor`.
+pub(crate) fn hsv_adjust_image(
+    img: &FloatImage,
+    hue_shift: f32,
+    saturation_scale: f32,
+    value_scale: f32,
+    factor: f32,
+) -> Result<FloatImage, String> {
+    for v in [hue_shift, saturation_scale, value_scale, factor] {
+        if !v.is_finite() {
+            return Err("[CHECK] hsv parameters must be finite".into());
+        }
+    }
+    let mut out = img.data.clone();
+    for px in out.chunks_exact_mut(4) {
+        let mut hsv = rgb_to_hsv(px[0], px[1], px[2]);
+        hsv[0] = (hsv[0] + hue_shift).rem_euclid(1.0);
+        hsv[1] = (hsv[1] * saturation_scale).clamp(0.0, 1.0);
+        hsv[2] *= value_scale;
+        let rgb = hsv_to_rgb(hsv);
+        for ch in 0..3 {
+            px[ch] = px[ch] * (1.0 - factor) + rgb[ch] * factor;
+        }
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// RGB Curves (K-CMP4.2): black/white level remap first, then the
+/// per-channel curve, then the master curve (empty curve = identity).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rgb_curves_image(
+    img: &FloatImage,
+    master: &[[f32; 2]],
+    red: &[[f32; 2]],
+    green: &[[f32; 2]],
+    blue: &[[f32; 2]],
+    black_level: f32,
+    white_level: f32,
+) -> Result<FloatImage, String> {
+    if !black_level.is_finite() || !white_level.is_finite() || white_level <= black_level {
+        return Err(format!(
+            "[CHECK] rgb curves white level must exceed black level ({}..={})",
+            black_level, white_level
+        ));
+    }
+    let curves = [red, green, blue];
+    let span = white_level - black_level;
+    let mut out = img.data.clone();
+    for px in out.chunks_exact_mut(4) {
+        for ch in 0..3 {
+            let t = ((px[ch] - black_level) / span).clamp(0.0, 1.0);
+            let channelled = curve_or_identity(curves[ch], t)?;
+            px[ch] = curve_or_identity(master, channelled)?;
+        }
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

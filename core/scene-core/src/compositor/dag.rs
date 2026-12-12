@@ -37,10 +37,11 @@ use super::algos::{
     asc_cdl, bilateral_blur, blender_lift_gamma_gain, bokeh_blur, color_correction,
     convolve_general, convolve_separable, defocus_blur, despeckle_median, dilate_erode_disc,
     directional_blur, exposure_grade, feather_alpha, filter_image, gaussian_kernel_1d, glare,
-    inpaint_fill, kuwahara_anisotropic, kuwahara_classic, levels_stats, normalize_image, pixelate,
-    posterize, smaa_edge_smooth, tone_map_photoreceptor, tone_map_simple, vector_blur,
-    whitepoint_balance, BlurType, ColorBalanceMode, ColorCorrectionBand, DilateErodeMode,
-    DirectionalMode, FilterKind, GlareType, KuwaharaMode, LevelsChannel, ToneMapType,
+    hue_correct_image, hsv_adjust_image, inpaint_fill, kuwahara_anisotropic, kuwahara_classic,
+    levels_stats, normalize_image, pixelate, posterize, rgb_curves_image, smaa_edge_smooth,
+    tone_map_photoreceptor, tone_map_simple, vector_blur, whitepoint_balance, BlurType,
+    ColorBalanceMode, ColorCorrectionBand, DilateErodeMode, DirectionalMode, FilterKind,
+    GlareType, KuwaharaMode, LevelsChannel, ToneMapType,
 };
 use super::file_output::{write_file_outputs, FileOutputFormat, FileSlot};
 use super::nodes::{apply_node, CompNode, FloatImage};
@@ -563,6 +564,47 @@ pub enum DagNodeKind {
         #[serde(default)]
         chromatic_adaptation: f32,
     },
+    /// Hue Correct (K-CMP4.2 CPU only): per-hue curves sampled at each
+    /// pixel's hue (empty = identity constant 0.5 per Blender rules:
+    /// hue offset = eval-0.5, saturation/value scaled by eval*2).
+    HueCorrect {
+        #[serde(default)]
+        hue_curve: Vec<[f32; 2]>,
+        #[serde(default)]
+        saturation_curve: Vec<[f32; 2]>,
+        #[serde(default)]
+        value_curve: Vec<[f32; 2]>,
+        #[serde(default = "default_filter_factor")]
+        factor: f32,
+    },
+    /// HSV shift/scale (K-CMP4.2 CPU only): hue offset in turns,
+    /// saturation/value scales, mixed by `factor`.
+    Hsv {
+        #[serde(default)]
+        hue: f32,
+        #[serde(default = "default_one_f32")]
+        saturation: f32,
+        #[serde(default = "default_one_f32")]
+        value: f32,
+        #[serde(default = "default_filter_factor")]
+        factor: f32,
+    },
+    /// RGB Curves (K-CMP4.2 CPU only): black/white level remap, then
+    /// per-channel curve, then master curve (empty = identity).
+    RgbCurves {
+        #[serde(default)]
+        master: Vec<[f32; 2]>,
+        #[serde(default)]
+        red: Vec<[f32; 2]>,
+        #[serde(default)]
+        green: Vec<[f32; 2]>,
+        #[serde(default)]
+        blue: Vec<[f32; 2]>,
+        #[serde(default)]
+        black_level: f32,
+        #[serde(default = "default_one_f32")]
+        white_level: f32,
+    },
 }
 
 fn decls_to_sockets(decls: &[DagSocketDecl]) -> Vec<(String, SocketType)> {
@@ -681,6 +723,11 @@ impl DagNodeKind {
             | Self::Levels { .. }
             | Self::Normalize
             | Self::ToneMap { .. } => vec![("image".to_string(), SocketType::Image)],
+            Self::HueCorrect { .. } | Self::Hsv { .. } => vec![
+                ("image".to_string(), SocketType::Image),
+                ("factor".to_string(), SocketType::Float),
+            ],
+            Self::RgbCurves { .. } => vec![("image".to_string(), SocketType::Image)],
             Self::Filter { .. } => vec![
                 ("image".to_string(), SocketType::Image),
                 ("factor".to_string(), SocketType::Float),
@@ -744,7 +791,10 @@ impl DagNodeKind {
             | Self::ColorCorrection { .. }
             | Self::Exposure { .. }
             | Self::Normalize
-            | Self::ToneMap { .. } => vec![("image".to_string(), SocketType::Image)],
+            | Self::ToneMap { .. }
+            | Self::HueCorrect { .. }
+            | Self::Hsv { .. }
+            | Self::RgbCurves { .. } => vec![("image".to_string(), SocketType::Image)],
             Self::Levels { .. } => vec![
                 ("mean".to_string(), SocketType::Float),
                 ("standard_deviation".to_string(), SocketType::Float),
@@ -2367,6 +2417,72 @@ impl CompositorDag {
                             *chromatic_adaptation,
                         )?,
                     };
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::HueCorrect {
+                    hue_curve,
+                    saturation_curve,
+                    value_curve,
+                    factor,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' hue correct not implemented on GPU backend (K-CMP4 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let f = resolve_factor(&values, &node.id, *factor)?;
+                    let out = hue_correct_image(
+                        &img,
+                        hue_curve,
+                        saturation_curve,
+                        value_curve,
+                        f,
+                    )?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Hsv {
+                    hue,
+                    saturation,
+                    value,
+                    factor,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' hsv not implemented on GPU backend (K-CMP4 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let f = resolve_factor(&values, &node.id, *factor)?;
+                    let out = hsv_adjust_image(&img, *hue, *saturation, *value, f)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::RgbCurves {
+                    master,
+                    red,
+                    green,
+                    blue,
+                    black_level,
+                    white_level,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' rgb curves not implemented on GPU backend (K-CMP4 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = rgb_curves_image(
+                        &img,
+                        master,
+                        red,
+                        green,
+                        blue,
+                        *black_level,
+                        *white_level,
+                    )?;
                     vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::FileOutput { slots, exr_path } => {
@@ -4792,5 +4908,81 @@ mod tests {
             .unwrap()
             .clone();
         assert!((out.data[0] - 0.5).abs() < 1e-6, "photoreceptor: {}", out.data[0]);
+    }
+
+    /// K-CMP4.2 pin-semantics oracles for HueCorrect / HSV / RGB Curves.
+    #[test]
+    fn dag_hue_hsv_curves_analytic_4() {
+        let solid = |rgb: [f32; 3]| FloatImage {
+            width: 1,
+            height: 1,
+            data: vec![rgb[0], rgb[1], rgb[2], 1.0],
+        };
+        let run = |node: DagNode, img: FloatImage| -> FloatImage {
+            let mut inputs = BTreeMap::new();
+            inputs.insert(AovChannel::Combined, img);
+            let id = node.id.clone();
+            let dag = CompositorDag {
+                nodes: vec![aov_node("src", AovChannel::Combined), node],
+                links: vec![link("src", "image", &id, "image")],
+            };
+            dag.evaluate_output(&id, "image", &inputs)
+                .unwrap()
+                .as_image()
+                .unwrap()
+                .clone()
+        };
+        // HueCorrect on pure red: h += 0.75-0.5 = 0.25; s *= 0.25*2 = 0.5;
+        // v *= 0.5*2 = 1 -> hsv(0.25, 0.5, 1) = (0.75, 1, 0.5).
+        let out = run(
+            DagNode {
+                id: "hc".into(),
+                kind: DagNodeKind::HueCorrect {
+                    hue_curve: vec![[0.0, 0.75], [1.0, 0.75]],
+                    saturation_curve: vec![[0.0, 0.25], [1.0, 0.25]],
+                    value_curve: vec![[0.0, 0.5], [1.0, 0.5]],
+                    factor: 1.0,
+                },
+            },
+            solid([1.0, 0.0, 0.0]),
+        );
+        assert!((out.data[0] - 0.75).abs() < 1e-5, "hc r: {}", out.data[0]);
+        assert!((out.data[1] - 1.0).abs() < 1e-5, "hc g: {}", out.data[1]);
+        assert!((out.data[2] - 0.5).abs() < 1e-5, "hc b: {}", out.data[2]);
+
+        // HSV: red shifted +1/3 turn, saturation halved -> (0.5, 1, 0.5).
+        let out = run(
+            DagNode {
+                id: "hsv".into(),
+                kind: DagNodeKind::Hsv {
+                    hue: 1.0 / 3.0,
+                    saturation: 0.5,
+                    value: 1.0,
+                    factor: 1.0,
+                },
+            },
+            solid([1.0, 0.0, 0.0]),
+        );
+        assert!((out.data[0] - 0.5).abs() < 1e-5, "hsv r: {}", out.data[0]);
+        assert!((out.data[1] - 1.0).abs() < 1e-5, "hsv g: {}", out.data[1]);
+        assert!((out.data[2] - 0.5).abs() < 1e-5, "hsv b: {}", out.data[2]);
+
+        // RGB Curves: red curve knot (0.5 -> 0.75) passes through exactly.
+        let out = run(
+            DagNode {
+                id: "rc".into(),
+                kind: DagNodeKind::RgbCurves {
+                    master: vec![],
+                    red: vec![[0.0, 0.0], [0.5, 0.75], [1.0, 1.0]],
+                    green: vec![],
+                    blue: vec![],
+                    black_level: 0.0,
+                    white_level: 1.0,
+                },
+            },
+            solid([0.5, 0.5, 0.5]),
+        );
+        assert!((out.data[0] - 0.75).abs() < 1e-6, "rc r: {}", out.data[0]);
+        assert!((out.data[1] - 0.5).abs() < 1e-6, "rc g identity: {}", out.data[1]);
     }
 }
