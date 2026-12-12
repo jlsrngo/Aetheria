@@ -2,6 +2,70 @@
 use super::prelude::*;
 use super::*;
 
+/// Extended brush parameters for interactive viewport sculpting
+/// (`UnifiedScene::apply_viewport_brush_ex`).
+#[derive(Debug, Clone, Copy)]
+pub struct ViewportSculptOptions {
+    pub falloff: geometry::core::deform::SculptFalloff,
+    pub cavity_automask: f64,
+    pub cavity_invert: bool,
+    pub dyntopo_max_edge: Option<f64>,
+    pub dir: [f32; 3],
+}
+
+impl Default for ViewportSculptOptions {
+    fn default() -> Self {
+        Self {
+            falloff: geometry::core::deform::SculptFalloff::WendlandC2,
+            cavity_automask: 0.0,
+            cavity_invert: false,
+            dyntopo_max_edge: None,
+            dir: [0.0, 0.0, 0.0],
+        }
+    }
+}
+
+fn parse_viewport_sculpt_mode(name: &str) -> Result<geometry::core::deform::SculptMode, String> {
+    use geometry::core::deform::SculptMode;
+    match name.trim().to_ascii_lowercase().as_str() {
+        "inflate" => Ok(SculptMode::Inflate),
+        "grab" => Ok(SculptMode::Grab),
+        "pinch" => Ok(SculptMode::Pinch),
+        "flatten" => Ok(SculptMode::Flatten),
+        "crease" => Ok(SculptMode::Crease),
+        "smooth" => Ok(SculptMode::Smooth),
+        "clay_strips" | "claystrips" => Ok(SculptMode::ClayStrips),
+        "layer" => Ok(SculptMode::Layer),
+        "cloth_fold" | "clothfold" => Ok(SculptMode::ClothFold),
+        "multiplane_scrape" | "multiplanescrape" | "scrape" => Ok(SculptMode::MultiplaneScrape),
+        "snake_hook" | "snakehook" => Ok(SculptMode::SnakeHook),
+        "thumb" => Ok(SculptMode::Thumb),
+        "pose" => Ok(SculptMode::Pose),
+        "slide_relax" | "sliderelax" => Ok(SculptMode::SlideRelax),
+        "draw_sharp" | "drawsharp" => Ok(SculptMode::DrawSharp),
+        "rotate" => Ok(SculptMode::Rotate),
+        "boundary" => Ok(SculptMode::Boundary),
+        "fill" => Ok(SculptMode::Fill),
+        "draw" => Ok(SculptMode::Draw),
+        "elastic_deform" | "elasticdeform" => Ok(SculptMode::ElasticDeform),
+        "nudge" => Ok(SculptMode::Nudge),
+        "mask" => Ok(SculptMode::Mask),
+        "face_sets" | "facesets" => Ok(SculptMode::FaceSets),
+        "clay" => Ok(SculptMode::Clay),
+        "clay_thumb" | "claythumb" => Ok(SculptMode::ClayThumb),
+        "topology_rake" | "topologyrake" => Ok(SculptMode::TopologyRake),
+        "draw_vector_displacement" | "vector_displacement" => Ok(SculptMode::DrawVectorDisplacement),
+        "enhance_details" | "enhancedetails" => Ok(SculptMode::EnhanceDetails),
+        "multires_displacement_eraser" => Ok(SculptMode::MultiresDisplacementEraser),
+        "multires_displacement_smear" => Ok(SculptMode::MultiresDisplacementSmear),
+        "scene_project" | "sceneproject" => Ok(SculptMode::SceneProject),
+        "smooth_mask" | "smoothmask" => Ok(SculptMode::SmoothMask),
+        "surface_smooth" | "surfacesmooth" => Ok(SculptMode::SurfaceSmooth),
+        "topology_slide" | "topologyslide" => Ok(SculptMode::TopologySlide),
+        other => Err(format!("[CHECK] Unknown sculpt brush '{other}'")),
+    }
+}
+
 impl UnifiedScene {
     /// Applies `NprV3Settings` (multi-light Point/Spot, IBL, PCSS, SSAO, Bloom, DoF, AgX) and selects `RenderProfile::NprV3`.
     pub fn set_lookdev_settings(&mut self, settings: NprV3Settings) {
@@ -315,6 +379,111 @@ impl UnifiedScene {
                 "[CHECK] Unknown viewport brush mode '{other}'. Use sculpt | weight_paint | texture_paint."
             )),
         }
+    }
+
+    /// Extended interactive viewport brush with explicit `SculptFalloff`,
+    /// cavity automasking, directional grab vector, optional local dyntopo
+    /// retessellation, and all 34 `SculptMode` brushes.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_viewport_brush_ex(
+        &mut self,
+        entity_id: &str,
+        mode: &str,
+        hit_point_yup: [f32; 3],
+        radius: f32,
+        strength: f32,
+        color: Option<[f32; 3]>,
+        sculpt_kind: Option<&str>,
+        bone_name: Option<&str>,
+        opts: ViewportSculptOptions,
+    ) -> Result<(), String> {
+        if !mode.trim().eq_ignore_ascii_case("sculpt") {
+            return self.apply_viewport_brush(
+                entity_id,
+                mode,
+                hit_point_yup,
+                radius,
+                strength,
+                color,
+                sculpt_kind,
+                bone_name,
+            );
+        }
+        let forma_part = self
+            .entities
+            .get(entity_id)
+            .ok_or_else(|| {
+                format!("[CHECK] apply_viewport_brush_ex: unknown entity '{entity_id}'")
+            })?
+            .forma_part
+            .clone();
+        let center_zup = geometry::core::math::Vec3::new(
+            hit_point_yup[0] as f64,
+            -(hit_point_yup[2] as f64),
+            hit_point_yup[1] as f64,
+        );
+        let dir_zup = geometry::core::math::Vec3::new(
+            opts.dir[0] as f64,
+            -(opts.dir[2] as f64),
+            opts.dir[1] as f64,
+        );
+        let rad = (radius as f64).clamp(0.01, 2.0);
+        let strn = (strength as f64).clamp(0.01, 1.0);
+        let sm = parse_viewport_sculpt_mode(sculpt_kind.unwrap_or("inflate"))?;
+        let op_id = (self.entities[entity_id].mesh_revision as u32).saturating_add(7);
+        let base_arc = self.session.get_poly_part(&forma_part)?;
+        let working = if let Some(max_edge_length) = opts.dyntopo_max_edge {
+            let settings = geometry::core::dyntopo::DyntopoSettings {
+                max_edge_length: max_edge_length.max(1e-4),
+                voxel_size: (max_edge_length * 0.7).max(1e-4),
+            };
+            let (retess, _changed) = geometry::core::dyntopo::dyntopo_retessellate_local(
+                &base_arc,
+                center_zup,
+                rad,
+                &settings,
+                op_id,
+            )?;
+            retess
+        } else {
+            (*base_arc).clone()
+        };
+        let disp = if matches!(sm, geometry::core::deform::SculptMode::Smooth) {
+            (strn * 3.0).ceil()
+        } else {
+            strn * 0.035
+        };
+        let params = geometry::core::deform::SculptParams {
+            falloff: opts.falloff,
+            mask: None,
+            restrict_seed: None,
+            cavity_automask: opts.cavity_automask,
+            cavity_invert: opts.cavity_invert,
+        };
+        let sculpted = geometry::core::deform::deform_sculpt_ex(
+            &working, sm, center_zup, rad, disp, dir_zup, 0, params, op_id,
+        )?;
+        let _ = self.update_part_geometry(entity_id, sculpted)?;
+        Ok(())
+    }
+
+    /// Extracts one or more connected face sets from an entity's authoritative
+    /// Forma mesh (`geometry::core::deform::extract_face_sets`).
+    pub fn extract_entity_face_set(
+        &self,
+        entity_id: &str,
+        set_ids: &[u32],
+    ) -> Result<geometry::core::PolyMesh, String> {
+        let forma_part = self
+            .entities
+            .get(entity_id)
+            .ok_or_else(|| {
+                format!("[CHECK] extract_entity_face_set: unknown entity '{entity_id}'")
+            })?
+            .forma_part
+            .clone();
+        let poly = self.session.get_poly_part(&forma_part)?;
+        geometry::core::deform::extract_face_sets(&poly, set_ids)
     }
 
     /// Updates editable per-bone keyframes and invalidates ONLY Pose/Frame evaluation

@@ -1,0 +1,240 @@
+use geometry::core::invariants::MeshInvariants;
+use geometry::core::math::Vec3 as FVec3;
+use geometry::core::primitives::make_sphere;
+use geometry::core::PolyMesh;
+use geometry::grease_pencil::GpInterpolateParams;
+use geometry::nodes::{
+    comb_hair_direction, distribute_hair_roots, hair_strands_to_tube_mesh,
+    interpolate_hair_curves, smooth_hair, HairCurveSet, HairInterpolateParams, HairStrand,
+};
+use scene_core::bridges::hullyeah_bridge::hullyeah_quadrify_with_landmarks_forma;
+use scene_core::grease_pencil::{GpLayer, GpPoint, GpStroke};
+use std::collections::BTreeSet;
+
+fn gvec(v: FVec3) -> glam::Vec3 {
+    glam::Vec3::new(v.x as f32, v.y as f32, v.z as f32)
+}
+
+#[test]
+fn hair_pipeline_head_groom_two_styles_simulate_and_render_mesh() {
+    let scalp = make_sphere(0.15, 12, 8, 1);
+    let roots = distribute_hair_roots(&scalp, 6, 42);
+    assert!(!roots.is_empty(), "scalp must yield hair roots");
+
+    let guide_strands: Vec<HairStrand> = roots
+        .iter()
+        .map(|r| {
+            let dir = if r.normal.len_sq() > 1e-12 {
+                r.normal.normalized()
+            } else {
+                FVec3::Z
+            };
+            let n = 5usize;
+            let pts = (0..n)
+                .map(|i| r.pos + dir * (0.24 * i as f64 / (n - 1) as f64))
+                .collect();
+            let radii = (0..n)
+                .map(|i| 0.006 * (1.0 - 0.7 * i as f64 / (n - 1) as f64))
+                .collect();
+            HairStrand::new(pts, radii)
+        })
+        .collect();
+    let guides = HairCurveSet::new(guide_strands);
+
+    // Style 1: sleek +X combed & smoothed hair
+    let mut style_sleek = interpolate_hair_curves(
+        &guides,
+        &HairInterpolateParams {
+            children_per_guide: 2,
+            curl_radius: 0.0,
+            curl_turns_per_unit: 0.0,
+            seed: 101,
+            ..Default::default()
+        },
+    )
+    .expect("sleek interpolate");
+    comb_hair_direction(&mut style_sleek, FVec3::new(1.0, 0.0, -0.2), 0.14).expect("comb");
+    smooth_hair(&mut style_sleek, 1, 0.3).expect("smooth");
+
+    // Style 2: curly hair with spiral curl radius
+    let style_curly = interpolate_hair_curves(
+        &guides,
+        &HairInterpolateParams {
+            children_per_guide: 2,
+            curl_radius: 0.025,
+            curl_turns_per_unit: 3.0,
+            seed: 202,
+            ..Default::default()
+        },
+    )
+    .expect("curly interpolate");
+
+    let sleek_mesh = hair_strands_to_tube_mesh(&style_sleek, 4, 10).expect("sleek tube mesh");
+    let curly_mesh = hair_strands_to_tube_mesh(&style_curly, 4, 11).expect("curly tube mesh");
+    assert!(!sleek_mesh.faces.is_empty() && !curly_mesh.faces.is_empty());
+    let avg_x = |m: &PolyMesh| m.verts.iter().map(|v| v.x).sum::<f64>() / m.verts.len() as f64;
+    assert!(
+        avg_x(&sleek_mesh) > avg_x(&curly_mesh) + 0.02,
+        "combed style ({}) must shift +X relative to curly style ({})",
+        avg_x(&sleek_mesh),
+        avg_x(&curly_mesh)
+    );
+
+    // Hand off groomed strands to core/motion Verlet particle_hair & simulate gravity
+    let mut motion_strands = Vec::with_capacity(style_sleek.strands.len());
+    for s in &style_sleek.strands {
+        let (root, pts, seg_len) = s.motion_points().expect("motion_points");
+        let gpts: Vec<glam::Vec3> = pts.into_iter().map(gvec).collect();
+        motion_strands.push(motion::HairStrand {
+            root: gvec(root),
+            prev: gpts.clone(),
+            points: gpts,
+            seg_len: seg_len as f32,
+            is_child: false,
+            parent_index: None,
+        });
+    }
+    let initial_tip_y_sum: f32 = motion_strands
+        .iter()
+        .map(|s| s.points.last().unwrap().y)
+        .sum();
+    let mut hair_sim = motion::HairSystem {
+        strands: motion_strands,
+    };
+    for _ in 0..12 {
+        motion::step_hair_system(
+            &mut hair_sim,
+            glam::Vec3::new(0.0, -9.81, 0.0),
+            1.0 / 60.0,
+            4,
+            None,
+        );
+    }
+    let sim_tip_y_sum: f32 = hair_sim
+        .strands
+        .iter()
+        .map(|s| s.points.last().unwrap().y)
+        .sum();
+    assert!(
+        sim_tip_y_sum < initial_tip_y_sum - 0.01,
+        "gravity must droop simulated hair tips: initial={initial_tip_y_sum} sim={sim_tip_y_sum}"
+    );
+
+    // Reconstruct geometry strands & tube mesh from simulated output
+    let sim_geom = HairCurveSet::new(
+        hair_sim
+            .strands
+            .iter()
+            .zip(style_sleek.strands.iter())
+            .map(|(ms, orig)| {
+                let pts = ms
+                    .points
+                    .iter()
+                    .map(|p| FVec3::new(p.x as f64, p.y as f64, p.z as f64))
+                    .collect();
+                HairStrand::new(pts, orig.radii.clone())
+            })
+            .collect(),
+    );
+    let rendered_sim = hair_strands_to_tube_mesh(&sim_geom, 4, 12).expect("sim tube mesh");
+    assert!(rendered_sim.verts.iter().all(|v| v.is_finite()));
+    assert!(!rendered_sim.faces.is_empty());
+}
+
+#[test]
+fn face_landmark_retopo_and_shapekey_expression_deform() {
+    // Construct a 5x5 triangulated face patch (25 verts, 32 tris) in XY plane
+    let mut patch = PolyMesh::new();
+    for iy in 0..5 {
+        for ix in 0..5 {
+            patch.add_vert(FVec3::new(ix as f64 * 0.25, iy as f64 * 0.25, 0.0));
+        }
+    }
+    for iy in 0..4 {
+        for ix in 0..4 {
+            let a = iy * 5 + ix;
+            let b = a + 1;
+            let c = a + 6;
+            let d = a + 5;
+            patch.add_face([a, b, c].as_slice(), 1, None);
+            patch.add_face([a, c, d].as_slice(), 1, None);
+        }
+    }
+
+    // Landmark curve along row iy = 2 (vertices 10 -> 11 -> 12 -> 13 -> 14)
+    let landmark_curve: Vec<FVec3> = (0..5).map(|ix| FVec3::new(ix as f64 * 0.25, 0.5, 0.0)).collect();
+    let (quad_face, report) =
+        hullyeah_quadrify_with_landmarks_forma(&patch, &[landmark_curve], 45.0, false, 2)
+            .expect("landmark quadrify");
+    assert!(report.quads.len() >= 4, "expected quads from patch: {:?}", report.quads.len());
+    assert_eq!(MeshInvariants::compute(&quad_face).non_manifold_edges, 0);
+
+    // Every landmark chain edge (10-11, 11-12, 12-13, 13-14) must survive intact in output edges
+    let mut out_edges: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for f in &quad_face.faces {
+        let m = f.verts.len();
+        for i in 0..m {
+            let (u, v) = (f.verts[i], f.verts[(i + 1) % m]);
+            out_edges.insert(if u < v { (u, v) } else { (v, u) });
+        }
+    }
+    for (u, v) in [(10usize, 11usize), (11, 12), (12, 13), (13, 14)] {
+        assert!(
+            out_edges.contains(&(u, v)),
+            "landmark edge ({u}, {v}) was broken during retopo"
+        );
+    }
+
+    // Apply expression ShapeKeyBank deform on retopo mesh vertices
+    let mut bank = rigging::shapekeys::ShapeKeyBank::new();
+    let smile_deltas: Vec<rigging::shapekeys::ShapeKeyDelta> = [10usize, 11, 12, 13, 14]
+        .iter()
+        .map(|&vi| rigging::shapekeys::ShapeKeyDelta {
+            vertex_index: vi,
+            offset: [0.0, 0.04, 0.02],
+        })
+        .collect();
+    bank.insert_target("mouthSmileLeft", smile_deltas);
+    assert!(bank.set_weight("mouthSmileLeft", 0.75));
+
+    let mut pos: Vec<[f32; 3]> = quad_face
+        .verts
+        .iter()
+        .map(|v| [v.x as f32, v.y as f32, v.z as f32])
+        .collect();
+    bank.apply_in_place(&mut pos);
+    let mut morphed = quad_face.clone();
+    for (v, p) in morphed.verts.iter_mut().zip(pos.iter()) {
+        *v = FVec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+    }
+    assert!(morphed.verts.iter().all(|v| v.is_finite()));
+    let dy = morphed.verts[12].y - quad_face.verts[12].y;
+    let dz = morphed.verts[12].z - quad_face.verts[12].z;
+    assert!((dy - 0.03).abs() < 1e-5 && (dz - 0.015).abs() < 1e-5, "dy={dy} dz={dz}");
+}
+
+#[test]
+fn grease_pencil_layer_interpolates_between_keyframes() {
+    let mut layer = GpLayer::new("ink");
+    let make_stroke = |y: f32, pressure: f32, color: [f32; 4]| GpStroke {
+        points: vec![
+            GpPoint { co: [0.0, y, 0.0], pressure, vertex_group_weight: 0.0, color },
+            GpPoint { co: [1.0, y, 0.0], pressure, vertex_group_weight: 0.0, color },
+        ],
+        material_index: 0,
+        cyclic: false,
+    };
+    layer.add_stroke(1, make_stroke(0.0, 0.2, [1.0, 0.0, 0.0, 1.0]));
+    layer.add_stroke(11, make_stroke(2.0, 0.8, [0.0, 0.0, 1.0, 1.0]));
+
+    let held = layer.strokes_at(6);
+    assert_eq!(held.len(), 1);
+    assert!((held[0].points[0].co[1] - 0.0).abs() < 1e-6);
+
+    let interp = layer.strokes_at_interpolated(6, &GpInterpolateParams::default());
+    assert_eq!(interp.len(), 1);
+    let p0 = interp[0].points[0];
+    assert!((p0.co[1] - 1.0).abs() < 1e-5, "midpoint y={}", p0.co[1]);
+    assert!((p0.pressure - 0.5).abs() < 1e-5, "midpoint pressure={}", p0.pressure);
+    assert!((p0.color[0] - 0.5).abs() < 1e-5 && (p0.color[2] - 0.5).abs() < 1e-5);
+}

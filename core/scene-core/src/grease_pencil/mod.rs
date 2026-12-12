@@ -111,6 +111,89 @@ impl GpLayer {
         }
     }
 
+    /// Strokes evaluated at `frame` with keyframe interpolation via
+    /// `geometry::grease_pencil::interpolate_strokes_between_frames` when `frame`
+    /// sits between two keyframes of matching stroke count (falling back to
+    /// hold `strokes_at` otherwise).
+    pub fn strokes_at_interpolated(
+        &self,
+        frame: i32,
+        params: &geometry::grease_pencil::GpInterpolateParams,
+    ) -> Vec<GpStroke> {
+        if self.hide {
+            return Vec::new();
+        }
+        if let Some(exact) = self.frames.get(&frame) {
+            return exact.strokes.clone();
+        }
+        let prev = self.frames.range(..frame).next_back();
+        let next = self.frames.range((frame + 1)..).next();
+        if let (Some((&pf, pf_frame)), Some((&nf, nf_frame))) = (prev, next) {
+            if nf > pf
+                && !pf_frame.strokes.is_empty()
+                && pf_frame.strokes.len() == nf_frame.strokes.len()
+            {
+                let to_geom_data = |strokes: &[GpStroke]| -> Vec<geometry::grease_pencil::GpStrokeData> {
+                    strokes
+                        .iter()
+                        .map(|s| {
+                            let pts = s
+                                .points
+                                .iter()
+                                .map(|p| geometry::core::math::Vec3::new(p.co[0] as f64, p.co[1] as f64, p.co[2] as f64))
+                                .collect();
+                            let radii = s.points.iter().map(|p| p.pressure as f64).collect();
+                            let colors = s
+                                .points
+                                .iter()
+                                .map(|p| [p.color[0] as f64, p.color[1] as f64, p.color[2] as f64, p.color[3] as f64])
+                                .collect();
+                            geometry::grease_pencil::GpStrokeData::with_radii_colors_cyclic(
+                                pts, radii, colors, s.cyclic,
+                            )
+                        })
+                        .collect()
+                };
+                let t = (frame - pf) as f64 / (nf - pf) as f64;
+                if let Ok(inbetweens) = geometry::grease_pencil::interpolate_strokes_between_frames(
+                    &to_geom_data(&pf_frame.strokes),
+                    &to_geom_data(&nf_frame.strokes),
+                    t,
+                    params,
+                ) {
+                    return inbetweens
+                        .into_iter()
+                        .enumerate()
+                        .map(|(si, gs)| {
+                            let material_index = pf_frame.strokes[si].material_index;
+                            let points = gs
+                                .points
+                                .iter()
+                                .enumerate()
+                                .map(|(pi, &p)| {
+                                    let pressure = gs.radii.get(pi).copied().unwrap_or(1.0) as f32;
+                                    let c = gs.colors.get(pi).copied().unwrap_or([1.0, 1.0, 1.0, 1.0]);
+                                    GpPoint {
+                                        co: [p.x as f32, p.y as f32, p.z as f32],
+                                        pressure,
+                                        vertex_group_weight: 0.0,
+                                        color: [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32],
+                                    }
+                                })
+                                .collect();
+                            GpStroke {
+                                points,
+                                material_index,
+                                cyclic: gs.cyclic,
+                            }
+                        })
+                        .collect();
+                }
+            }
+        }
+        self.strokes_at(frame).to_vec()
+    }
+
     /// First/last keyframed frame numbers, if any.
     pub fn frame_range(&self) -> Option<(i32, i32)> {
         let first = self.frames.keys().next().copied();

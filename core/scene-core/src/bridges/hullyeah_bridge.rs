@@ -15,7 +15,10 @@ use geometry::core::mesh::PolyMesh;
 use conditioning::cad::simplify_planar;
 use conditioning::math::Vec3 as HVec3;
 use conditioning::mesh::{Mesh as HMesh, UvReport};
-use conditioning::quad::{quadrify_mesh, QuadOptions, QuadReport};
+use conditioning::quad::{
+    quadrify_mesh, quadrify_mesh_with_landmarks, quadrify_retopo_with_landmarks, QuadOptions,
+    QuadReport,
+};
 use conditioning::remesh::remesh_isotropic;
 use conditioning::repair::{fill_holes, fix_normals, prune_components, repair_non_manifold, weld};
 use conditioning::uv::unwrap_and_pack_uvs;
@@ -204,18 +207,7 @@ pub fn hullyeah_voxel_remesh_forma(
     hullyeah_to_forma_poly(&hm, op_id)
 }
 
-/// Dual-graph augmenting-path triangle-to-quad retopology returning a true quad-dominant Forma `PolyMesh`.
-pub fn hullyeah_quadrify_forma(
-    mesh: &PolyMesh,
-    max_angle_deg: f64,
-    op_id: u32,
-) -> (PolyMesh, QuadReport) {
-    let hm = forma_poly_to_hullyeah(mesh, "forma_quadrify");
-    let opts = QuadOptions {
-        max_angle_deg: max_angle_deg.clamp(5.0, 80.0),
-        ..QuadOptions::default()
-    };
-    let report = quadrify_mesh(&hm, opts);
+fn quad_report_to_poly_mesh(hm: &HMesh, report: &QuadReport, op_id: u32) -> PolyMesh {
     let mut out = PolyMesh::new();
     for &v in &hm.verts {
         out.add_vert(FVec3::new(v.x, v.y, v.z));
@@ -228,7 +220,49 @@ pub fn hullyeah_quadrify_forma(
         out.add_face(t.as_slice(), op_id, Some("tri"));
     }
     out.ensure_outward_winding();
-    (out, report)
+    out
+}
+
+/// Dual-graph augmenting-path triangle-to-quad retopology returning a true quad-dominant Forma `PolyMesh`.
+pub fn hullyeah_quadrify_forma(
+    mesh: &PolyMesh,
+    max_angle_deg: f64,
+    op_id: u32,
+) -> (PolyMesh, QuadReport) {
+    let hm = forma_poly_to_hullyeah(mesh, "forma_quadrify");
+    let opts = QuadOptions {
+        max_angle_deg: max_angle_deg.clamp(5.0, 80.0),
+        ..QuadOptions::default()
+    };
+    let report = quadrify_mesh(&hm, opts);
+    (quad_report_to_poly_mesh(&hm, &report, op_id), report)
+}
+
+/// Landmark-constrained quad retopology (§6 face parity): polyline landmarks
+/// (eyelids, lips, jaw) snap to mesh edges that neither pairing nor retopo
+/// flips are allowed to cross or remove.
+pub fn hullyeah_quadrify_with_landmarks_forma(
+    mesh: &PolyMesh,
+    landmark_curves: &[Vec<FVec3>],
+    max_angle_deg: f64,
+    retopo: bool,
+    op_id: u32,
+) -> Result<(PolyMesh, QuadReport), String> {
+    let mut hm = forma_poly_to_hullyeah(mesh, "forma_quadrify_landmarks");
+    let opts = QuadOptions {
+        max_angle_deg: max_angle_deg.clamp(5.0, 80.0),
+        ..QuadOptions::default()
+    };
+    let h_curves: Vec<Vec<HVec3>> = landmark_curves
+        .iter()
+        .map(|curve| curve.iter().map(|p| HVec3::new(p.x, p.y, p.z)).collect())
+        .collect();
+    let report = if retopo {
+        quadrify_retopo_with_landmarks(&mut hm, opts, &h_curves)?
+    } else {
+        quadrify_mesh_with_landmarks(&hm, opts, &h_curves)?
+    };
+    Ok((quad_report_to_poly_mesh(&hm, &report, op_id), report))
 }
 
 /// Exact coplanar & collinear-ridge CAD facet simplification locking 3-plane corners.
