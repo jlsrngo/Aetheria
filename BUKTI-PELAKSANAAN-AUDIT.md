@@ -32,3 +32,32 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
 - **Verifikasi:** `cargo test -p geometry --lib geonode_sparse_volume_vdb_spz_and_xpbd_parity`
   → **1 passed** (compile penuh lib test 6m24s karena cache dingin pasca-perubahan
   header modul; hasil akhir `ok`).
+
+---
+
+## B2 — ImportSpz: parser v2/v3 penuh (semua section Gaussian)
+
+- **Temuan:** parser hanya membaca posisi i24 dan membuang
+  alpha/color/scale/rotation/SH; v4 Zstd ditolak generik; DEFLATE Huffman
+  tidak pernah dites (hanya stored block).
+- **Perubahan (`core/geometry/src/nodes/io_formats.rs`):**
+  - `parse_spz_gaussians` baru → `SpzGaussians { points, opacity (byte/255),
+    color_dc (0.5 + SH_C0·(byte/255−0.5)/0.15), scales (exp(byte/16−10)),
+    rotations (v2 first-three 3B / v3 smallest-three 4B), sh_raw verbatim,
+    sh_degree, antialiased }`. Urutan stream & decode mengikuti spesifikasi
+    Niantic (`load-spz.cc`) yang sama dengan yang dipakai Blender.
+  - Validasi header gaya Blender `spz_header.cc`: `sh_degree ≤ 4`,
+    `fractional_bits < 24`; payload dipvalidasi utuh
+    (positions+alphas+colors+scales+rotations+SH `((deg+1)²−1)×3` B/pt).
+  - v1 (half-float) dan v4 (NGSP Zstd TOC) ditolak dengan pesan eksplisit.
+  - `parse_spz_bytes` dipertahankan (delegasi ke parser penuh, ambil points).
+  - Fixture lama di `geonodes_parity.rs` dilengkapi section penuh + asersi
+    decode opacity/DC/scale/quaternion.
+  - Tes unit baru di `io_formats.rs`: v3 smallest-three, penolakan
+    truncated/v4/header-buruk, dan **roundtrip DEFLATE fixed-Huffman nyata**
+    (encoder literal-only RFC1951 di dalam tes).
+- **Batas jujur:** v4 (Zstd) dan SH dequantization belum dikerjakan — SH
+  diekspos sebagai byte mentah (`sh_raw`), bukan diam-diam dibuang.
+  Koordinat tetap frame XYZ mentah file (perilaku lama dipertahankan).
+- **Verifikasi:** `cargo test -p geometry --lib -- io_formats geonode_sparse`
+  → **4 passed**.

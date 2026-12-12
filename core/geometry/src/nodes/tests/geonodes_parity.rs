@@ -452,6 +452,12 @@ fn geonode_sparse_volume_vdb_spz_and_xpbd_parity() {
     spz_raw.extend_from_slice(&enc_i24(4096)); // x = 1.0
     spz_raw.extend_from_slice(&enc_i24(-2048)); // y = -0.5
     spz_raw.extend_from_slice(&enc_i24(8192)); // z = 2.0
+    // B2: full v2 sections after positions (alpha, DC colors, log scales,
+    // first-three rotation) — the parser now requires and decodes all of them.
+    spz_raw.push(255); // alpha byte -> opacity 1.0
+    spz_raw.extend_from_slice(&[128, 128, 128]); // DC bytes -> display ~0.5+0.2821*(128/255-0.5)/0.15
+    spz_raw.extend_from_slice(&[160, 160, 160]); // log scales: 160/16-10 = 0 -> linear 1.0
+    spz_raw.extend_from_slice(&[128, 128, 128]); // v2 rotation xyz ~0.00392 each, w ~ 1
 
     let mut gzip_spz = vec![0x1F, 0x8B, 8, 0, 0, 0, 0, 0, 0, 3];
     // Stored DEFLATE block: BFINAL=1, BTYPE=00 => 0x01, LEN, NLEN
@@ -464,6 +470,15 @@ fn geonode_sparse_volume_vdb_spz_and_xpbd_parity() {
     let pts = parse_spz_bytes(&gzip_spz).unwrap();
     assert_eq!(pts.len(), 1);
     assert!((pts[0].pos - Vec3::new(1.0, -0.5, 2.0)).len() < 1e-6);
+    // B2: full Gaussian decode (opacity / DC color / linear scale / quaternion).
+    let g = crate::nodes::io_formats::parse_spz_gaussians(&gzip_spz).unwrap();
+    assert_eq!(g.opacity, vec![1.0]);
+    assert!((g.color_dc[0][0] - 0.503_68).abs() < 1e-3, "DC color: {:?}", g.color_dc[0]);
+    assert!(g.scales[0].iter().all(|&s| (s - 1.0).abs() < 1e-6), "scales: {:?}", g.scales[0]);
+    let q = g.rotations[0];
+    let qlen = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    assert!((qlen - 1.0).abs() < 1e-6 && q[3] > 0.99, "v2 first-three quat: {q:?}");
+    assert!(g.sh_raw.is_empty() && g.sh_degree == 0);
 
     // 3. Graph evaluation: ImportVdb -> VolumeToMesh, ToSparseVolume -> ToDenseVolume, ImportSpz, XpbdSolver
     let tmp = std::env::temp_dir().join(format!("aetheria_vdb_spz_{}", std::process::id()));
