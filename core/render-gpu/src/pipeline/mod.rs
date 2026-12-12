@@ -8,6 +8,7 @@ pub mod gsplat;
 pub mod light_probes;
 pub mod render_settings;
 pub mod renderer;
+pub mod sim_render;
 pub mod ssgi_ssr;
 pub mod volumetric;
 pub mod wavefront;

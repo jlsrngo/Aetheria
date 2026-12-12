@@ -424,6 +424,56 @@ fn kmot_sim15_scene_geo_node_stack_evaluates() {
 }
 
 #[test]
+fn kmot_sim21_scene_volume_converts_to_render_boxes_and_marches() {
+    let mut scene = UnifiedScene::from_forma_script("vol21_test", Some("a = box(1, 1, 1)"))
+        .expect("scene from forma script");
+    let cfg = motion::VolumeSimConfig {
+        dims: [10, 14, 10],
+        bounds_min: [-0.5, 0.0, -0.5],
+        bounds_max: [0.5, 1.4, 0.5],
+        ..Default::default()
+    };
+    scene.attach_volume_sim("smoke", cfg).expect("attach volume");
+    let emitter = motion::VolumeEmitter {
+        center: [0.0, 0.2, 0.0],
+        radius: 0.18,
+        density_rate: 6.0,
+        temperature_target: 2.5,
+        fuel_rate: 1.5,
+        velocity: [0.0, 0.4, 0.0],
+        color: [0.9, 0.2, 0.05],
+    };
+    for _ in 0..14 {
+        scene.step_volume_sim("smoke", 1.0 / 30.0, &[emitter.clone()]).unwrap();
+    }
+    let boxes = scene.volume_grid_boxes();
+    assert_eq!(boxes.len(), 1);
+    let b = &boxes[0];
+    assert_eq!(b.dims, [10, 14, 10]);
+    assert_eq!(b.color.len(), 10 * 14 * 10, "RGB smoke color preserved");
+    // Ray through the plume attenuates and picks up warm emission.
+    let (tr, rad) = render_cpu::cpu::volume::raymarch_volume_grids(
+        &boxes,
+        &[],
+        render_cpu::ir::Vec3::ZERO,
+        render_cpu::ir::Vec3::new(0.0, 0.35, -0.5),
+        render_cpu::ir::Vec3::new(0.0, 0.0, 1.0),
+        10.0,
+        0.0,
+    );
+    assert!(tr < 0.99, "plume must attenuate the ray: tr={tr}");
+    assert!(rad.x > 0.0 && rad.is_finite(), "plume radiance finite: {rad:?}");
+    // Shadow transmittance agrees (<= 1, and < 1 through the plume).
+    let shadow = render_cpu::cpu::volume::shadow_transmittance_volume_grids(
+        &boxes,
+        render_cpu::ir::Vec3::new(0.0, 0.35, -0.5),
+        render_cpu::ir::Vec3::new(0.0, 0.0, 1.0),
+        10.0,
+    );
+    assert!(shadow < 1.0 && shadow >= 0.0, "shadow transmittance {shadow}");
+}
+
+#[test]
 fn kmot_sim20_cloth_point_cache_scrub_is_deterministic() {
     let mut scene = UnifiedScene::from_forma_script("cache_test", Some("a = box(2, 2, 2)"))
         .expect("scene from forma script");

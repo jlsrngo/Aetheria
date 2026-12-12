@@ -14,6 +14,9 @@ pub struct VolumeGridBox {
     pub bounds_max: Vec3,
     pub density: Vec<f32>,
     pub temperature: Vec<f32>,
+    /// Per-voxel RGB smoke color (K-SIM21/K-SIM7 colored smoke);
+    /// empty = use uniform `albedo`.
+    pub color: Vec<Vec3>,
     pub albedo: Vec3,
     pub sigma_scale: f32,
     pub emission_scale: f32,
@@ -111,6 +114,47 @@ impl VolumeGridBox {
         };
         (interp(&self.density), interp(&self.temperature))
     }
+
+    /// Trilinear RGB color sample (K-SIM21); `albedo` when no color field.
+    pub fn sample_color_trilinear(&self, p: Vec3) -> Vec3 {
+        let [nx, ny, nz] = self.dims;
+        let n = nx * ny * nz;
+        if self.color.len() < n || nx < 2 || ny < 2 || nz < 2 {
+            return self.albedo;
+        }
+        let ext = (self.bounds_max - self.bounds_min).max(Vec3::splat(1e-4));
+        let u = (p.x - self.bounds_min.x) / ext.x;
+        let v = (p.y - self.bounds_min.y) / ext.y;
+        let w = (p.z - self.bounds_min.z) / ext.z;
+        if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) || !(0.0..=1.0).contains(&w) {
+            return self.albedo;
+        }
+        let fx = u * (nx - 1) as f32;
+        let fy = v * (ny - 1) as f32;
+        let fz = w * (nz - 1) as f32;
+        let x0 = (fx.floor() as usize).min(nx - 1);
+        let y0 = (fy.floor() as usize).min(ny - 1);
+        let z0 = (fz.floor() as usize).min(nz - 1);
+        let x1 = (x0 + 1).min(nx - 1);
+        let y1 = (y0 + 1).min(ny - 1);
+        let z1 = (z0 + 1).min(nz - 1);
+        let (tx, ty, tz) = (fx - x0 as f32, fy - y0 as f32, fz - z0 as f32);
+        let idx = |x: usize, y: usize, z: usize| -> usize { (z * ny + y) * nx + x };
+        let chan = |get: &dyn Fn(Vec3) -> f32| -> f32 {
+            let g = |x: usize, y: usize, z: usize| get(self.color[idx(x, y, z)]);
+            let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
+            l(
+                l(l(g(x0, y0, z0), g(x1, y0, z0), tx), l(g(x0, y1, z0), g(x1, y1, z0), tx), ty),
+                l(l(g(x0, y0, z1), g(x1, y0, z1), tx), l(g(x0, y1, z1), g(x1, y1, z1), tx), ty),
+                tz,
+            )
+        };
+        Vec3::new(
+            chan(&|c| c.x).max(0.0),
+            chan(&|c| c.y).max(0.0),
+            chan(&|c| c.z).max(0.0),
+        )
+    }
 }
 
 /// Maps dimensionless normalized fire temperature `[0..10]` into linear HDR blackbody emission RGB.
@@ -161,14 +205,16 @@ pub fn raymarch_volume_grids(
             }
             let step_tr = (-sigma_t * dt).exp();
             let emit = blackbody_fire_emission(temp) * grid.emission_scale.max(0.0);
-            let mut scatter = env_sky * 0.25 * grid.albedo;
+            // K-SIM21: per-voxel RGB smoke color modulates scattering.
+            let albedo = grid.sample_color_trilinear(p);
+            let mut scatter = env_sky * 0.25 * albedo;
             for lgt in lights.iter().take(4) {
                 let to_l = match lgt.kind {
                     crate::ir::LightKind::Sun { .. } => (-lgt.dir).normalize(),
                     _ => (lgt.pos - p).normalize(),
                 };
                 let phase = WorldVolume::eval_hg(ray_d.dot(to_l), g);
-                scatter += lgt.radiance() * phase * 0.08 * grid.albedo;
+                scatter += lgt.radiance() * phase * 0.08 * albedo;
             }
             let step_contrib = (emit + scatter * sigma_t) * ((1.0 - step_tr) / sigma_t.max(1e-3)).min(dt);
             rad_total += step_contrib * tr * tr_total;
@@ -250,6 +296,7 @@ mod tests {
             bounds_max: Vec3::new(0.8, 0.8, 1.3),
             density,
             temperature,
+            color: Vec::new(),
             albedo: Vec3::new(0.8, 0.8, 0.8),
             sigma_scale: 1.5,
             emission_scale: 2.0,

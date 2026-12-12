@@ -997,6 +997,44 @@ impl UnifiedScene {
         self.volume_sims.keys().map(|s| s.as_str()).collect()
     }
 
+    /// K-SIM21: converts attached gas grids to render-cpu
+    /// `VolumeGridBox`es for offline/CPU volumetric rendering
+    /// (density/temperature + K-SIM7 RGB smoke color preserved).
+    pub fn volume_grid_boxes(&self) -> Vec<render_cpu::cpu::volume::VolumeGridBox> {
+        let mut out = Vec::new();
+        for grid in self.volume_sims.values() {
+            let (dims, bmin, bmax, density, temperature) = grid.export_voxel_data();
+            let n = dims[0] * dims[1] * dims[2];
+            let color: Vec<render_cpu::ir::Vec3> = if grid.color_r.len() == n
+                && grid.color_g.len() == n
+                && grid.color_b.len() == n
+            {
+                (0..n)
+                    .map(|i| {
+                        render_cpu::ir::Vec3::new(grid.color_r[i], grid.color_g[i], grid.color_b[i])
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            out.push(render_cpu::cpu::volume::VolumeGridBox {
+                dims,
+                bounds_min: render_cpu::ir::Vec3::from_array(bmin),
+                bounds_max: render_cpu::ir::Vec3::from_array(bmax),
+                density,
+                temperature,
+                color,
+                albedo: render_cpu::ir::Vec3::splat(0.85),
+                sigma_scale: 1.5,
+                emission_scale: 1.5,
+                anisotropy: 0.35,
+                step_rate: 1.0,
+                max_steps: 0,
+            });
+        }
+        out
+    }
+
     // --- K-SIM2 soft bodies ---
 
     /// Attaches a goal-spring soft-body solver to an entity mesh.
