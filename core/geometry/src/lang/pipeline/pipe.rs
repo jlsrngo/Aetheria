@@ -87,6 +87,21 @@ fn parse_boundary_deform(
     }
 }
 
+fn parse_elastic_deform(
+    s: &str,
+    ctx: &str,
+) -> Result<crate::core::deform::SculptElasticDeform, String> {
+    use crate::core::deform::SculptElasticDeform;
+    match s.to_ascii_lowercase().as_str() {
+        "grab" => Ok(SculptElasticDeform::Grab),
+        "grab_biscale" | "biscale" => Ok(SculptElasticDeform::GrabBiscale),
+        "grab_triscale" | "triscale" => Ok(SculptElasticDeform::GrabTriscale),
+        "scale" => Ok(SculptElasticDeform::Scale),
+        "twist" => Ok(SculptElasticDeform::Twist),
+        _ => Err(format!("{ctx}: unknown elastic_deform '{s}'")),
+    }
+}
+
 impl<'a> Parser<'a> {
     /// A mesh, or a list of meshes taken as their boolean union, so
     /// `[cyl(...) for i in range(n)] | flat()` and `add([a, b])` work.
@@ -1528,6 +1543,12 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_str(&ctx).and_then(|s| parse_boundary_deform(s, &ctx)))
                     .transpose()?
                     .unwrap_or_default();
+                let elastic_deform = kw
+                    .get("elastic_deform")
+                    .or_else(|| kw.get("elastic_type"))
+                    .map(|v| v.as_str(&ctx).and_then(|s| parse_elastic_deform(s, &ctx)))
+                    .transpose()?
+                    .unwrap_or_default();
                 let params = crate::core::deform::SculptParams {
                     falloff,
                     mask: None,
@@ -1535,6 +1556,7 @@ impl<'a> Parser<'a> {
                     cavity_automask,
                     cavity_invert,
                     boundary_deform,
+                    elastic_deform,
                     ..Default::default()
                 };
                 crate::core::deform::deform_sculpt_ex(

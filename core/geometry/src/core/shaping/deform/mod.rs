@@ -13,8 +13,8 @@ pub use face_sets::{
     connected_face_component, extract_face_sets, face_set_ids, face_set_sculpt_mask,
 };
 pub use sculpt::{
-    deform_sculpt, deform_sculpt_ex, deform_sculpt_stroke, SculptBoundaryDeform, SculptFalloff,
-    SculptMode, SculptParams,
+    deform_sculpt, deform_sculpt_ex, deform_sculpt_stroke, SculptBoundaryDeform,
+    SculptElasticDeform, SculptFalloff, SculptMode, SculptParams,
 };
 pub use sculpt_session::SculptSession;
 

@@ -151,6 +151,26 @@ pub enum SculptBoundaryDeform {
     Smooth,
 }
 
+/// Elastic-deform Kelvinlet family (kernel parity K11; Blender
+/// `BRUSH_ELASTIC_DEFORM_*` in `elastic_deform.cc` / `kelvinlet.cc`):
+/// `Grab` (default), `GrabBiscale`, `GrabTriscale`, `Scale`, `Twist`.
+/// Selected via [`SculptParams::elastic_deform`]; the `ElasticDeform`
+/// sculpt mode dispatches on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SculptElasticDeform {
+    /// Single-scale Kelvinlet grab (formula 6).
+    #[default]
+    Grab,
+    /// Two-scale Kelvinlet grab (formula 6 at rs and 2*rs).
+    GrabBiscale,
+    /// Three-scale Kelvinlet grab (formula 6 at rs, 2*rs, 4*rs).
+    GrabTriscale,
+    /// Radial Kelvinlet scale (formula 16, RK4-integrated).
+    Scale,
+    /// Tangential Kelvinlet twist (formula 15, RK4-integrated).
+    Twist,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SculptParams<'a> {
     pub falloff: SculptFalloff,
@@ -170,6 +190,9 @@ pub struct SculptParams<'a> {
     /// Boundary-brush deformation family (`SculptMode::Boundary` only;
     /// default `Bend`, Blender's default).
     pub boundary_deform: SculptBoundaryDeform,
+    /// Elastic-deform Kelvinlet family (`SculptMode::ElasticDeform`
+    /// only; default `Grab`, Blender's default).
+    pub elastic_deform: SculptElasticDeform,
 }
 
 /// Vertex adjacency (neighbors via shared face edges, with duplicates) for sculpt modes.
@@ -405,6 +428,7 @@ pub fn deform_sculpt_ex(
         0,
         params.falloff,
         params.boundary_deform,
+        params.elastic_deform,
         op_id,
     )?;
     if params.mask.is_some() || params.restrict_seed.is_some() || params.cavity_automask > 0.0 {
@@ -568,6 +592,7 @@ fn deform_sculpt_inner(
     subdivs: usize,
     falloff: SculptFalloff,
     boundary_deform: SculptBoundaryDeform,
+    elastic_deform: SculptElasticDeform,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
@@ -1336,7 +1361,10 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::ElasticDeform => {
-            // Kelvinlet elastic grab (Blender `BKE_kelvinlet_grab`,
+            // Kelvinlet elastic deform (Blender `BKE_kelvinlet_*`,
+            // `elastic_deform.cc` / `kelvinlet.cc`, kernel parity K11):
+            // Grab family below; Scale/Twist variants dispatch on
+            // `params.elastic_deform`. Kelvinlet elastic grab (Blender `BKE_kelvinlet_grab`,
             // Pixar Tech Memo #17-03 formula 6; kernel parity K11):
             // displacement follows the regularized Kelvinlet profile
             //   K(r) = (a-b)/re + b r^2/re^3 + a rs^2/(2 re^3),
@@ -1355,16 +1383,87 @@ fn deform_sculpt_inner(
             let ka = 1.0f64;
             let kb = ka / (4.0 * (1.0 - nu));
             let rs = radius.max(1e-12);
-            let kelvin = |r: f64| -> f64 {
-                let re = (r * r + rs * rs).sqrt();
-                (ka - kb) / re + (kb * r * r) / re.powi(3) + (ka * rs * rs) / (2.0 * re.powi(3))
+            // Regularized Kelvinlet (formula 6) at regularization `rs_i`.
+            let kelvin_at = |r: f64, rs_i: f64| -> f64 {
+                let re = (r * r + rs_i * rs_i).sqrt();
+                (ka - kb) / re + (kb * r * r) / re.powi(3) + (ka * rs_i * rs_i) / (2.0 * re.powi(3))
             };
-            let k0 = kelvin(0.0);
             let orig = out.verts.clone();
-            for i in 0..out.verts.len() {
-                let r = (orig[i] - center).len();
-                let fade = if k0 > 0.0 { kelvin(r) / k0 } else { 0.0 };
-                out.verts[i] = orig[i] + delta * (strength * fade);
+            match elastic_deform {
+                SculptElasticDeform::Grab
+                | SculptElasticDeform::GrabBiscale
+                | SculptElasticDeform::GrabTriscale => {
+                    // Blender `BKE_kelvinlet_init_params`: radius_scaled
+                    // cumulative factors 1, 2, 2. The fade is normalized
+                    // by its center value so the dab center displaces by
+                    // exactly `strength` along `dir` (mu and the `c`
+                    // factor cancel under this normalization, as before).
+                    let rs_scaled = [rs, rs * 2.0, rs * 4.0];
+                    let kc = 2.0 * (3.0 * ka - 2.0 * kb);
+                    let fade = |r: f64| -> f64 {
+                        match elastic_deform {
+                            SculptElasticDeform::GrabBiscale => {
+                                let u = kelvin_at(r, rs_scaled[0]) - kelvin_at(r, rs_scaled[1]);
+                                u * kc / (1.0 / rs_scaled[0] - 1.0 / rs_scaled[1])
+                            }
+                            SculptElasticDeform::GrabTriscale => {
+                                let sq = |i: usize| rs_scaled[i] * rs_scaled[i];
+                                let w1 = -((sq(2) - sq(0)) / (sq(2) - sq(1)));
+                                let w2 = (sq(1) - sq(0)) / (sq(2) - sq(1));
+                                let u = kelvin_at(r, rs_scaled[0])
+                                    + w1 * kelvin_at(r, rs_scaled[1])
+                                    + w2 * kelvin_at(r, rs_scaled[2]);
+                                let denom = 1.0 / rs_scaled[0] + w1 / rs_scaled[1] + w2 / rs_scaled[2];
+                                u * kc / denom
+                            }
+                            _ => kelvin_at(r, rs_scaled[0]),
+                        }
+                    };
+                    let f0 = fade(0.0);
+                    for i in 0..out.verts.len() {
+                        let r = (orig[i] - center).len();
+                        let f = if f0 > 0.0 { fade(r) / f0 } else { 0.0 };
+                        out.verts[i] = orig[i] + delta * (strength * f);
+                    }
+                }
+                SculptElasticDeform::Scale | SculptElasticDeform::Twist => {
+                    // Blender mu = 1 (`BKE_kelvinlet_init_params`):
+                    // a = 1/(4*pi), b = a/(4*(1-nu)), c = 2*(3a-2b).
+                    // Our dab `strength` maps to Blender's force f
+                    // directly (Blender: |grab_delta| * mouse-dir sign *
+                    // bstrength); negative strength inverts the field.
+                    let a = 1.0 / (4.0 * std::f64::consts::PI);
+                    let b = a / (4.0 * (1.0 - nu));
+                    let c = 2.0 * (3.0 * a - 2.0 * b);
+                    let brush_normal =
+                        sculpt_avg_normal(&orig, &normals, &affected, center, radius, falloff);
+                    let field = |p: Vec3| -> Vec3 {
+                        let rv = p - center;
+                        let re = (rv.len_sq() + rs * rs).sqrt();
+                        let re3 = re * re * re;
+                        let re5 = re3 * re * re;
+                        if elastic_deform == SculptElasticDeform::Scale {
+                            let u = (2.0 * b - a) / re3 + (3.0 * rs * rs) / (2.0 * re5);
+                            rv * (u * c * strength)
+                        } else {
+                            let u = -a / re3 + (3.0 * rs * rs) / (2.0 * re5);
+                            brush_normal.cross(rv) * (u * c * strength)
+                        }
+                    };
+                    for i in 0..out.verts.len() {
+                        let p0 = orig[i];
+                        // RK4 integration over the displacement field
+                        // (Blender `sculpt_kelvinet_integrate`; note our k4
+                        // stage uses the standard step p0 + k3 where
+                        // Blender subtracts the brush location again).
+                        let k1 = field(p0);
+                        let k2 = field(p0 + k1 * 0.5);
+                        let k3 = field(p0 + k2 * 0.5);
+                        let k4 = field(p0 + k3);
+                        let disp = (k1 + k2 * 2.0 + k3 * 2.0 + k4) * (1.0 / 6.0);
+                        out.verts[i] = p0 + disp;
+                    }
+                }
             }
         }
         SculptMode::Nudge => {

@@ -752,6 +752,95 @@ fn elastic_deform_kelvinlet_decay_profile() {
 }
 
 #[test]
+fn elastic_deform_bi_triscale_scale_twist_match_kelvinlet_formulas() {
+    // Audit K11-Kelvinlet variants (Blender `kelvinlet.cc`):
+    // `BKE_kelvinlet_grab_biscale` / `_grab_triscale` (formula 6 fade
+    // families at rs, 2rs, 4rs) and RK4-integrated `_scale` (formula 16)
+    // / `_twist` (formula 15).
+    let n_dim = 21usize;
+    let mut mesh = PolyMesh::new();
+    for row in 0..n_dim {
+        for col in 0..n_dim {
+            mesh.add_vert(Vec3::new(col as f64 - 10.0, row as f64 - 10.0, 0.0));
+        }
+    }
+    for row in 0..n_dim - 1 {
+        for col in 0..n_dim - 1 {
+            let a = row * n_dim + col;
+            mesh.faces.push(crate::core::Face::new(
+                smallvec::smallvec![a, a + 1, a + 1 + n_dim, a + n_dim],
+                1,
+                1,
+            ));
+        }
+    }
+    let center = Vec3::ZERO;
+    let ci = 10 * n_dim + 10;
+    let run = |variant: SculptElasticDeform, strength: f64| {
+        deform_sculpt_ex(
+            &mesh,
+            SculptMode::ElasticDeform,
+            center,
+            2.0,
+            strength,
+            Vec3::Z,
+            0,
+            SculptParams {
+                elastic_deform: variant,
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap()
+    };
+    // Analytic formula-6 fades (a=1 scale, b=1/(4(1-nu)), nu=0.4).
+    let b = 1.0f64 / (4.0 * 0.6);
+    let kelvin_at = |r: f64, rs_i: f64| -> f64 {
+        let re = (r * r + rs_i * rs_i).sqrt();
+        (1.0 - b) / re + (b * r * r) / re.powi(3) + (rs_i * rs_i) / (2.0 * re.powi(3))
+    };
+    let kc = 2.0 * (3.0 - 2.0 * b);
+    let fade_bi = |r: f64| -> f64 {
+        let u = kelvin_at(r, 2.0) - kelvin_at(r, 4.0);
+        u * kc / (1.0 / 2.0 - 1.0 / 4.0)
+    };
+    let fade_tri = |r: f64| -> f64 {
+        let w1 = -((64.0 - 4.0) / (64.0 - 16.0));
+        let w2 = (16.0 - 4.0) / (64.0 - 16.0);
+        let u = kelvin_at(r, 2.0) + w1 * kelvin_at(r, 4.0) + w2 * kelvin_at(r, 8.0);
+        let denom = 1.0 / 2.0 + w1 / 4.0 + w2 / 8.0;
+        u * kc / denom
+    };
+    let grab = run(SculptElasticDeform::Grab, 1.0);
+    let bi = run(SculptElasticDeform::GrabBiscale, 1.0);
+    let tri = run(SculptElasticDeform::GrabTriscale, 1.0);
+    // All grab variants displace the center by exactly `strength` (the
+    // K(0) normalization convention shared with the Grab mode).
+    for out in [&bi, &tri] {
+        assert!((out.verts[ci].z - 1.0).abs() < 1e-12, "center z={}", out.verts[ci].z);
+    }
+    assert!((bi.verts[ci + 2].z - fade_bi(2.0) / fade_bi(0.0)).abs() < 1e-9);
+    assert!((tri.verts[ci + 2].z - fade_tri(2.0) / fade_tri(0.0)).abs() < 1e-9);
+    // Multi-scale fades are more compact than the single-scale tail.
+    assert!(tri.verts[ci + 4].z < bi.verts[ci + 4].z && bi.verts[ci + 4].z < grab.verts[ci + 4].z);
+    // Scale (formula 16): radial field, zero at the center, decaying.
+    let scaled = run(SculptElasticDeform::Scale, 2.0);
+    let disp2 = scaled.verts[ci + 2] - mesh.verts[ci + 2];
+    assert!(disp2.x > 0.0 && disp2.y.abs() < 1e-12 && disp2.z.abs() < 1e-12, "scale outward: {disp2:?}");
+    assert!((scaled.verts[ci] - mesh.verts[ci]).len() < 1e-12, "scale center fixed");
+    let disp8 = scaled.verts[ci + 8] - mesh.verts[ci + 8];
+    assert!(disp8.x > 0.0 && disp8.len() < disp2.len(), "scale decays: {} vs {}", disp8.len(), disp2.len());
+    let scaled_neg = run(SculptElasticDeform::Scale, -2.0);
+    assert!((scaled_neg.verts[ci + 2] - mesh.verts[ci + 2]).x < 0.0, "negative strength inverts scale");
+    // Twist (formula 15): tangential field around the brush normal (+Z
+    // on this flat grid), zero at the center, staying in plane.
+    let twisted = run(SculptElasticDeform::Twist, 2.0);
+    let tdisp = twisted.verts[ci + 2] - mesh.verts[ci + 2];
+    assert!(tdisp.y > 0.0 && tdisp.z.abs() < 1e-12, "twist tangential: {tdisp:?}");
+    assert!((twisted.verts[ci] - mesh.verts[ci]).len() < 1e-12, "twist center fixed");
+}
+
+#[test]
 fn pose_bends_around_limb_perpendicular_axis() {
     let base = flat_strip();
     let out = deform_sculpt(
