@@ -202,6 +202,10 @@ fn default_anchored_scale() -> [f32; 2] {
     [0.18, 0.18]
 }
 
+fn default_true_map_range() -> bool {
+    true
+}
+
 fn default_octaves() -> u32 {
     3
 }
@@ -264,6 +268,134 @@ pub struct GradientStop {
     pub color: ParamValue,
 }
 
+/// Blender Math node operations (`NODE_MATH_*`, K-MAT14; full 42-op set).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MathOp {
+    #[default]
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Sine,
+    Cosine,
+    Tangent,
+    Arcsine,
+    Arccosine,
+    Arctangent,
+    Power,
+    Logarithm,
+    Minimum,
+    Maximum,
+    Round,
+    LessThan,
+    GreaterThan,
+    Modulo,
+    Absolute,
+    Arctan2,
+    Floor,
+    Ceil,
+    Fraction,
+    Sqrt,
+    InvSqrt,
+    Sign,
+    Exponent,
+    Radians,
+    Degrees,
+    Sinh,
+    Cosh,
+    Tanh,
+    Trunc,
+    Snap,
+    Wrap,
+    Compare,
+    MultiplyAdd,
+    Pingpong,
+    SmoothMin,
+    SmoothMax,
+    FlooredModulo,
+}
+
+/// Blender Vector Math node operations (`NODE_VECTOR_MATH_*`, K-MAT14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VectorMathOp {
+    #[default]
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    CrossProduct,
+    Project,
+    Reflect,
+    DotProduct,
+    Distance,
+    Length,
+    Scale,
+    Normalize,
+    Snap,
+    Floor,
+    Ceil,
+    Modulo,
+    Fraction,
+    Absolute,
+    Minimum,
+    Maximum,
+    Wrap,
+    Sine,
+    Cosine,
+    Tangent,
+    Refract,
+    Faceforward,
+    MultiplyAdd,
+    Power,
+    Sign,
+    Round,
+}
+
+/// Blender Map Range interpolation types (`NODE_MAP_RANGE_*`, K-MAT14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MapRangeInterp {
+    #[default]
+    Linear,
+    Stepped,
+    Smoothstep,
+    Smootherstep,
+}
+
+/// ColorRamp interpolation (`ColorBand` interp types, K-MAT14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RampInterp {
+    #[default]
+    Linear,
+    Constant,
+    Ease,
+    BSpline,
+    Cardinal,
+}
+
+/// Blender Vector Rotate modes (K-MAT14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VectorRotateMode {
+    #[default]
+    EulerXyz,
+    AxisAngle,
+    Quaternion,
+}
+
+/// Separate/Combine color space (K-MAT14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorMode {
+    #[default]
+    Rgb,
+    Hsv,
+    Hsl,
+}
+
 /// Closed v1 composable operator set for surface graphs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -306,6 +438,9 @@ pub enum NodeOp {
     Gradient {
         input: NodeInput,
         stops: Vec<GradientStop>,
+        /// K-MAT14 ColorRamp interpolation between stops (default linear).
+        #[serde(default)]
+        interp: RampInterp,
     },
     Stretch {
         #[serde(default)]
@@ -478,6 +613,118 @@ pub enum NodeOp {
         #[serde(default = "default_out_max")]
         out_high: f32,
     },
+    // --- K-MAT14 full Blender math/vector/color node catalog ---
+    /// Blender Math node: `a` (Value), `b` (Value_001), `c` (Value_002,
+    /// used by wrap/compare/multiply_add/smooth_min/max).
+    Math {
+        #[serde(rename = "operation")]
+        op: MathOp,
+        a: NodeInput,
+        #[serde(default)]
+        b: Option<NodeInput>,
+        #[serde(default)]
+        c: Option<NodeInput>,
+        #[serde(default)]
+        clamp: bool,
+    },
+    /// Blender Vector Math node; `scale` is the Scale socket (also IOR for
+    /// refract), `c` is the third vector (multiply_add / wrap max / refract
+    /// unused / faceforward reference).
+    VectorMath {
+        #[serde(rename = "operation")]
+        op: VectorMathOp,
+        a: NodeInput,
+        #[serde(default)]
+        b: Option<NodeInput>,
+        #[serde(default)]
+        c: Option<NodeInput>,
+        #[serde(default = "default_out_max")]
+        scale: f32,
+    },
+    VectorRotate {
+        vector: NodeInput,
+        #[serde(default)]
+        rotation: Option<NodeInput>,
+        #[serde(default)]
+        angle: Option<NodeInput>,
+        #[serde(default)]
+        mode: VectorRotateMode,
+    },
+    /// 2-operand math on a single component of a vector (Separate XYZ/Color
+    /// read port: component 0/1/2 of the input's vec3 interpretation).
+    SeparateXyz {
+        input: NodeInput,
+        #[serde(default)]
+        component: u8,
+    },
+    CombineXyz {
+        x: NodeInput,
+        y: NodeInput,
+        z: NodeInput,
+    },
+    SeparateColor {
+        input: NodeInput,
+        #[serde(default)]
+        component: u8,
+        #[serde(default)]
+        mode: ColorMode,
+    },
+    CombineColor {
+        a: NodeInput,
+        b: NodeInput,
+        c: NodeInput,
+        #[serde(default)]
+        mode: ColorMode,
+    },
+    /// Blender Hue/Saturation/Value node (hue input 0.5 = neutral shift).
+    HsvAdjust {
+        input: NodeInput,
+        hue: NodeInput,
+        saturation: NodeInput,
+        value: NodeInput,
+        #[serde(default)]
+        fac: Option<NodeInput>,
+    },
+    BrightContrast {
+        input: NodeInput,
+        bright: NodeInput,
+        contrast: NodeInput,
+    },
+    Gamma {
+        input: NodeInput,
+        gamma: NodeInput,
+    },
+    RgbToBw {
+        input: NodeInput,
+    },
+    MapRange {
+        input: NodeInput,
+        from_min: f32,
+        from_max: f32,
+        #[serde(default)]
+        to_min: f32,
+        #[serde(default = "default_out_max")]
+        to_max: f32,
+        #[serde(default)]
+        interp: MapRangeInterp,
+        #[serde(default = "default_true_map_range")]
+        clamp: bool,
+    },
+    /// Blender Blackbody node (temperature in Kelvin, clamped 800..12000
+    /// by the upstream table design; values outside use endpoint rows).
+    Blackbody {
+        temperature: NodeInput,
+    },
+    /// Blender Wavelength node (380..780 nm, linear RGB output).
+    Wavelength {
+        wavelength: NodeInput,
+    },
+    /// Blender Mix node in Rotation mode: quaternion slerp of Euler XYZ.
+    MixRotation {
+        a: NodeInput,
+        b: NodeInput,
+        t: NodeInput,
+    },
     WearMask {
         kind: crate::generators::GeneratorKind,
         #[serde(default = "default_half")]
@@ -562,6 +809,63 @@ impl NodeOp {
                 out.push(b);
                 out.push(height_a);
                 out.push(height_b);
+            }
+            NodeOp::Math { a, b, c, .. } | NodeOp::VectorMath { a, b, c, .. } => {
+                out.push(a);
+                if let Some(i) = b {
+                    out.push(i);
+                }
+                if let Some(i) = c {
+                    out.push(i);
+                }
+            }
+            NodeOp::VectorRotate { vector, rotation, angle, .. } => {
+                out.push(vector);
+                if let Some(i) = rotation {
+                    out.push(i);
+                }
+                if let Some(i) = angle {
+                    out.push(i);
+                }
+            }
+            NodeOp::SeparateXyz { input, .. }
+            | NodeOp::SeparateColor { input, .. }
+            | NodeOp::RgbToBw { input }
+            | NodeOp::MapRange { input, .. }
+            | NodeOp::Blackbody { temperature: input }
+            | NodeOp::Wavelength { wavelength: input } => out.push(input),
+            NodeOp::CombineXyz { x, y, z } => {
+                out.push(x);
+                out.push(y);
+                out.push(z);
+            }
+            NodeOp::CombineColor { a, b, c, .. } => {
+                out.push(a);
+                out.push(b);
+                out.push(c);
+            }
+            NodeOp::HsvAdjust { input, hue, saturation, value, fac } => {
+                out.push(input);
+                out.push(hue);
+                out.push(saturation);
+                out.push(value);
+                if let Some(f) = fac {
+                    out.push(f);
+                }
+            }
+            NodeOp::BrightContrast { input, bright, contrast } => {
+                out.push(input);
+                out.push(bright);
+                out.push(contrast);
+            }
+            NodeOp::Gamma { input, gamma } => {
+                out.push(input);
+                out.push(gamma);
+            }
+            NodeOp::MixRotation { a, b, t } => {
+                out.push(a);
+                out.push(b);
+                out.push(t);
             }
         }
     }
@@ -873,6 +1177,29 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
                 {
                     return Err(format!(
                         "[CHECK] {path}.nodes.{nid}: invalid wear_mask parameters"
+                    ));
+                }
+            }
+            NodeOp::SeparateXyz { component, .. } | NodeOp::SeparateColor { component, .. } => {
+                if *component > 2 {
+                    return Err(format!(
+                        "[CHECK] {path}.nodes.{nid}: separate component {component} outside 0..=2"
+                    ));
+                }
+            }
+            NodeOp::MapRange { from_min, from_max, to_min, to_max, .. } => {
+                if ![*from_min, *from_max, *to_min, *to_max].iter().all(|v| v.is_finite())
+                    || (from_max - from_min).abs() < 1e-12
+                {
+                    return Err(format!(
+                        "[CHECK] {path}.nodes.{nid}: invalid map_range range"
+                    ));
+                }
+            }
+            NodeOp::VectorMath { scale, .. } => {
+                if !scale.is_finite() {
+                    return Err(format!(
+                        "[CHECK] {path}.nodes.{nid}: non-finite vector_math scale"
                     ));
                 }
             }

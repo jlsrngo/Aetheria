@@ -37,6 +37,7 @@ pub enum BlendMode {
     PinLight,
     Tint,
     Saturation,
+    Hue,
     Color,
     Value,
     NormalMapCombine,
@@ -127,6 +128,7 @@ impl BlendMode {
             BlendMode::NormalMapCombine => "Normal map combine",
             BlendMode::NormalMapDetail => "Normal map detail",
             BlendMode::NormalMapInverseDetail => "Normal map inverse detail",
+            BlendMode::Hue => "Hue",
         }
     }
 
@@ -164,6 +166,7 @@ impl BlendMode {
             BlendMode::NormalMapCombine => "NmCb",
             BlendMode::NormalMapDetail => "NmDt",
             BlendMode::NormalMapInverseDetail => "NmID",
+            BlendMode::Hue => "Hue",
         }
     }
 
@@ -278,6 +281,7 @@ pub fn blend1(mode: BlendMode, a: f32, b: f32) -> f32 {
         }
         BlendMode::Tint
         | BlendMode::Saturation
+        | BlendMode::Hue
         | BlendMode::Color
         | BlendMode::Value
         | BlendMode::NormalMapCombine
@@ -358,6 +362,9 @@ pub fn blend3(mode: BlendMode, a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     match mode {
         BlendMode::Color => set_lum(b, lum(a)),
         BlendMode::Saturation => set_lum(set_sat(a, sat(b)), lum(a)),
+        // K-MAT14/Blender Mix "Hue": hue of top (b), saturation and
+        // luminance of base (a) — completes the 16 Photoshop blend modes.
+        BlendMode::Hue => set_lum(set_sat(b, sat(a)), lum(a)),
         BlendMode::Value => {
             let va = a[0].max(a[1]).max(a[2]);
             let vb = b[0].max(b[1]).max(b[2]);

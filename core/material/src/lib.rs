@@ -38,9 +38,14 @@ pub use core::image_buf::{
 };
 pub use core::invariants::{evaluate_material_invariants, MaterialQualityReport};
 pub use core::ir::{
-    validate_graph, AttrKind, CellMode, CoordSpace, GradientStop, MaterialGraph, MaterialRef,
-    NodeInput, NodeOp, NoiseKind, OutputSlots, ParamValue, RepeatMode, SdfFrame, SdfShape,
-    SurfaceShaderMode, ToonOverride, MATERIAL_IR_VERSION,
+    validate_graph, AttrKind, CellMode, ColorMode, CoordSpace, GradientStop, MapRangeInterp,
+    MaterialGraph, MaterialRef, MathOp, NodeInput, NodeOp, NoiseKind, OutputSlots, ParamValue,
+    RampInterp, RepeatMode, SdfFrame, SdfShape, SurfaceShaderMode, ToonOverride,
+    VectorMathOp, VectorRotateMode, MATERIAL_IR_VERSION,
+};
+pub use core::shader_math::{
+    eval_blackbody, eval_bright_contrast, eval_gamma, eval_hsv_adjust, eval_map_range, eval_math,
+    eval_mix_rotation, eval_rgb_to_bw, eval_vector_math, eval_vector_rotate, eval_wavelength,
 };
 pub use core::layers::{
     bake_smart_material, bake_smart_material_with_cache, evaluate_smart_mask,

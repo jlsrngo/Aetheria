@@ -1,0 +1,670 @@
+//! Pure Blender shader math/color functions (kernel K-MAT14): Math node,
+//! Vector Math node, Map Range, Bright/Contrast, HSV adjust, RGB->BW,
+//! Blackbody (Kelvin) and Wavelength (nm) conversions.
+//!
+//! Formulas follow Blender @ `065ab41f…` (`node_shader_math.cc`,
+//! `node_shader_vector_math.cc`, `gpu_shader_material_bright_contrast.glsl`
+//! / `svm_brightness.h`, `imbuf/intern/colormanagement.cc` tables).
+//! Safe-divide guards (x/0 -> 0) match Blender's Cycles/GPU behavior.
+
+use super::ir::{ColorMode, MapRangeInterp, MathOp, ParamValue, VectorMathOp, VectorRotateMode};
+
+fn safe_div(a: f32, b: f32) -> f32 {
+    if b == 0.0 { 0.0 } else { a / b }
+}
+
+fn fract_floored(x: f32) -> f32 {
+    x - x.floor()
+}
+
+/// Blender `wrapf` in the form used by the Math/VectorMath nodes:
+/// `x - (min-max) * floor((x-max)/(min-max))`, range 0 -> min.
+pub fn wrap_value(x: f32, min: f32, max: f32) -> f32 {
+    let range = min - max;
+    if range == 0.0 {
+        return min;
+    }
+    x - range * ((x - max) / range).floor()
+}
+
+/// Blender smooth minimum (`make_smoothmin` in `node_shader_math.cc`).
+fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
+    if k == 0.0 {
+        return a.min(b);
+    }
+    let h = ((k - (a - b).abs()).max(0.0)) / k;
+    a.min(b) - h * h * h * k * (1.0 / 6.0)
+}
+
+/// Evaluates the Blender Math node. `b`/`c` default to 0 when absent.
+pub fn eval_math(op: MathOp, a: f32, b: f32, c: f32) -> f32 {
+    let out = match op {
+        MathOp::Add => a + b,
+        MathOp::Subtract => a - b,
+        MathOp::Multiply => a * b,
+        MathOp::Divide => safe_div(a, b),
+        MathOp::Sine => a.sin(),
+        MathOp::Cosine => a.cos(),
+        MathOp::Tangent => a.tan(),
+        MathOp::Arcsine => a.asin(),
+        MathOp::Arccosine => a.acos(),
+        MathOp::Arctangent => a.atan(),
+        MathOp::Power => a.powf(b),
+        MathOp::Logarithm => safe_div(a.ln(), b.ln()),
+        MathOp::Minimum => a.min(b),
+        MathOp::Maximum => a.max(b),
+        MathOp::Round => a.round(),
+        MathOp::LessThan => if a < b { 1.0 } else { 0.0 },
+        MathOp::GreaterThan => if a > b { 1.0 } else { 0.0 },
+        MathOp::Modulo => {
+            if b == 0.0 { 0.0 } else { a - b * (a / b).trunc() }
+        }
+        MathOp::Absolute => a.abs(),
+        MathOp::Arctan2 => a.atan2(b),
+        MathOp::Floor => a.floor(),
+        MathOp::Ceil => a.ceil(),
+        MathOp::Fraction => fract_floored(a),
+        MathOp::Sqrt => a.sqrt(),
+        MathOp::InvSqrt => safe_div(1.0, a.sqrt()),
+        MathOp::Sign => {
+            if a > 0.0 { 1.0 } else if a < 0.0 { -1.0 } else { 0.0 }
+        }
+        MathOp::Exponent => a.exp(),
+        MathOp::Radians => a * (std::f32::consts::PI / 180.0),
+        MathOp::Degrees => a * (180.0 / std::f32::consts::PI),
+        MathOp::Sinh => a.sinh(),
+        MathOp::Cosh => a.cosh(),
+        MathOp::Tanh => a.tanh(),
+        MathOp::Trunc => a.trunc(),
+        MathOp::Snap => safe_div(a, b).floor() * b,
+        MathOp::Wrap => wrap_value(a, b, c),
+        MathOp::Compare => {
+            if (a - b).abs() <= c.abs() {
+                1.0
+            } else if a > b {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        MathOp::MultiplyAdd => a * b + c,
+        MathOp::Pingpong => {
+            if b == 0.0 {
+                0.0
+            } else {
+                let f = fract_floored((a - b) / (2.0 * b));
+                (f * 2.0 * b - b).abs()
+            }
+        }
+        MathOp::SmoothMin => smooth_min(a, b, c),
+        MathOp::SmoothMax => -smooth_min(-a, -b, -c),
+        MathOp::FlooredModulo => {
+            if b == 0.0 { 0.0 } else { a - (a / b).floor() * b }
+        }
+    };
+    if out.is_finite() { out } else { 0.0 }
+}
+
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn len3(a: [f32; 3]) -> f32 {
+    dot3(a, a).sqrt()
+}
+
+fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// Evaluates the Blender Vector Math node. `scale` is the Scale socket
+/// (multiplies Scale/Normalize/Project/Reflect results; IOR for Refract).
+pub fn eval_vector_math(op: VectorMathOp, a: [f32; 3], b: [f32; 3], c: [f32; 3], scale: f32) -> ParamValue {
+    let v = |x: [f32; 3]| ParamValue::Vec3(x.map(|v| if v.is_finite() { v } else { 0.0 }));
+    let s = |x: f32| ParamValue::Scalar(if x.is_finite() { x } else { 0.0 });
+    match op {
+        VectorMathOp::Add => v([a[0] + b[0], a[1] + b[1], a[2] + b[2]]),
+        VectorMathOp::Subtract => v([a[0] - b[0], a[1] - b[1], a[2] - b[2]]),
+        VectorMathOp::Multiply => v([a[0] * b[0], a[1] * b[1], a[2] * b[2]]),
+        VectorMathOp::Divide => v([safe_div(a[0], b[0]), safe_div(a[1], b[1]), safe_div(a[2], b[2])]),
+        VectorMathOp::CrossProduct => v(cross3(a, b)),
+        VectorMathOp::Project => {
+            let ls = dot3(b, b);
+            if ls == 0.0 {
+                v([0.0; 3])
+            } else {
+                let f = dot3(a, b) / ls * scale;
+                v([b[0] * f, b[1] * f, b[2] * f])
+            }
+        }
+        VectorMathOp::Reflect => {
+            let d = 2.0 * dot3(b, a) * scale;
+            v([a[0] * scale - d * b[0], a[1] * scale - d * b[1], a[2] * scale - d * b[2]])
+        }
+        VectorMathOp::DotProduct => s(dot3(a, b)),
+        VectorMathOp::Distance => s(len3([b[0] - a[0], b[1] - a[1], b[2] - a[2]])),
+        VectorMathOp::Length => s(len3(a)),
+        VectorMathOp::Scale => v([a[0] * scale, a[1] * scale, a[2] * scale]),
+        VectorMathOp::Normalize => {
+            let l = len3(a);
+            if l <= 1e-12 {
+                v([0.0; 3])
+            } else {
+                let f = scale / l;
+                v([a[0] * f, a[1] * f, a[2] * f])
+            }
+        }
+        VectorMathOp::Snap => v([
+            safe_div(a[0], b[0]).floor() * b[0],
+            safe_div(a[1], b[1]).floor() * b[1],
+            safe_div(a[2], b[2]).floor() * b[2],
+        ]),
+        VectorMathOp::Floor => v(a.map(|x| x.floor())),
+        VectorMathOp::Ceil => v(a.map(|x| x.ceil())),
+        VectorMathOp::Modulo => v([
+            if b[0] == 0.0 { 0.0 } else { a[0] - b[0] * (a[0] / b[0]).trunc() },
+            if b[1] == 0.0 { 0.0 } else { a[1] - b[1] * (a[1] / b[1]).trunc() },
+            if b[2] == 0.0 { 0.0 } else { a[2] - b[2] * (a[2] / b[2]).trunc() },
+        ]),
+        VectorMathOp::Fraction => v(a.map(fract_floored)),
+        VectorMathOp::Absolute => v(a.map(|x| x.abs())),
+        VectorMathOp::Minimum => v([a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2])]),
+        VectorMathOp::Maximum => v([a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])]),
+        VectorMathOp::Wrap => v([
+            wrap_value(a[0], b[0], c[0]),
+            wrap_value(a[1], b[1], c[1]),
+            wrap_value(a[2], b[2], c[2]),
+        ]),
+        VectorMathOp::Sine => v(a.map(|x| x.sin())),
+        VectorMathOp::Cosine => v(a.map(|x| x.cos())),
+        VectorMathOp::Tangent => v(a.map(|x| x.tan())),
+        VectorMathOp::Refract => {
+            // GLSL refract(I=a, N=b, eta=scale) as in Blender's node.
+            let eta = scale;
+            let cos_i = dot3(b, a);
+            let k = 1.0 - eta * eta * (1.0 - cos_i * cos_i);
+            if k < 0.0 {
+                v([0.0; 3])
+            } else {
+                let f = eta * cos_i + k.sqrt();
+                v([eta * a[0] - f * b[0], eta * a[1] - f * b[1], eta * a[2] - f * b[2]])
+            }
+        }
+        VectorMathOp::Faceforward => {
+            if dot3(c, b) >= 0.0 {
+                v([-a[0], -a[1], -a[2]])
+            } else {
+                v(a)
+            }
+        }
+        VectorMathOp::MultiplyAdd => v([
+            a[0] * b[0] + c[0],
+            a[1] * b[1] + c[1],
+            a[2] * b[2] + c[2],
+        ]),
+        VectorMathOp::Power => v([
+            a[0].powf(b[0]),
+            a[1].powf(b[1]),
+            a[2].powf(b[2]),
+        ]),
+        VectorMathOp::Sign => v(a.map(|x| {
+            if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 }
+        })),
+        VectorMathOp::Round => v(a.map(|x| x.round())),
+    }
+}
+
+/// Blender Map Range lane evaluation (Linear/Stepped/Smoothstep/Smootherstep).
+pub fn eval_map_range(x: f32, from_min: f32, from_max: f32, to_min: f32, to_max: f32, interp: MapRangeInterp, clamp: bool) -> f32 {
+    let mut t = safe_div(x - from_min, from_max - from_min);
+    if clamp {
+        t = t.clamp(0.0, 1.0);
+    }
+    let f = match interp {
+        MapRangeInterp::Linear => t,
+        MapRangeInterp::Stepped => t.floor(),
+        MapRangeInterp::Smoothstep => {
+            let t = t.clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        }
+        MapRangeInterp::Smootherstep => {
+            let t = t.clamp(0.0, 1.0);
+            t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+        }
+    };
+    let out = to_min + f * (to_max - to_min);
+    if out.is_finite() { out } else { 0.0 }
+}
+
+/// Blender Brightness/Contrast (`brightness_contrast` GLSL / SVM):
+/// `out = max((1+contrast)*c + bright - 0.5*contrast, 0)`.
+pub fn eval_bright_contrast(color: [f32; 3], bright: f32, contrast: f32) -> [f32; 3] {
+    let a = 1.0 + contrast;
+    let b = bright - contrast * 0.5;
+    color.map(|c| (a * c + b).max(0.0))
+}
+
+/// Blender Gamma node: `pow(max(color,0), gamma)` componentwise.
+pub fn eval_gamma(color: [f32; 3], gamma: f32) -> [f32; 3] {
+    color.map(|c| c.max(0.0).powf(gamma))
+}
+
+/// Blender RGB to BW weights (Rec.709 luma used by `rgb_to_bw`).
+pub fn eval_rgb_to_bw(color: [f32; 3]) -> f32 {
+    0.2126 * color[0] + 0.7152 * color[1] + 0.0722 * color[2]
+}
+
+pub fn rgb_to_hsv(c: [f32; 3]) -> [f32; 3] {
+    let mx = c[0].max(c[1]).max(c[2]);
+    let mn = c[0].min(c[1]).min(c[2]);
+    let d = mx - mn;
+    let h = if d <= 1e-12 {
+        0.0
+    } else if mx == c[0] {
+        ((c[1] - c[2]) / d).rem_euclid(6.0) / 6.0
+    } else if mx == c[1] {
+        ((c[2] - c[0]) / d + 2.0) / 6.0
+    } else {
+        ((c[0] - c[1]) / d + 4.0) / 6.0
+    };
+    let s = if mx <= 1e-12 { 0.0 } else { d / mx };
+    [h, s, mx]
+}
+
+pub fn hsv_to_rgb(hsv: [f32; 3]) -> [f32; 3] {
+    let h = hsv[0].rem_euclid(1.0) * 6.0;
+    let s = hsv[1].clamp(0.0, 1.0);
+    let v = hsv[2];
+    let c = v * s;
+    let x = c * (1.0 - ((h % 2.0) - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = match h.floor() as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    [r + m, g + m, b + m]
+}
+
+pub fn rgb_to_hsl(c: [f32; 3]) -> [f32; 3] {
+    let mx = c[0].max(c[1]).max(c[2]);
+    let mn = c[0].min(c[1]).min(c[2]);
+    let d = mx - mn;
+    let l = (mx + mn) * 0.5;
+    let h0 = rgb_to_hsv(c)[0];
+    let s = if d <= 1e-12 {
+        0.0
+    } else {
+        d / (1.0 - (2.0 * l - 1.0).abs()).max(1e-12)
+    };
+    [h0, s.clamp(0.0, 1.0), l]
+}
+
+pub fn hsl_to_rgb(hsl: [f32; 3]) -> [f32; 3] {
+    let l = hsl[2];
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * hsl[1].clamp(0.0, 1.0);
+    let x = c * (1.0 - (((hsl[0].rem_euclid(1.0) * 6.0) % 2.0) - 1.0).abs());
+    let m = l - c * 0.5;
+    let h = hsl[0].rem_euclid(1.0) * 6.0;
+    let (r, g, b) = match h.floor() as i32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    [r + m, g + m, b + m]
+}
+
+/// Separate Color component in RGB/HSV/HSL space.
+pub fn separate_color_component(color: [f32; 3], component: u8, mode: ColorMode) -> f32 {
+    let v = match mode {
+        ColorMode::Rgb => color,
+        ColorMode::Hsv => rgb_to_hsv(color),
+        ColorMode::Hsl => rgb_to_hsl(color),
+    };
+    v[component.min(2) as usize]
+}
+
+/// Combine Color components in RGB/HSV/HSL space.
+pub fn combine_color(a: f32, b: f32, c: f32, mode: ColorMode) -> [f32; 3] {
+    match mode {
+        ColorMode::Rgb => [a, b, c],
+        ColorMode::Hsv => hsv_to_rgb([a, b, c]),
+        ColorMode::Hsl => hsl_to_rgb([a, b, c]),
+    }
+}
+
+/// Blender Hue/Saturation/Value node (`hsvadjust` GLSL):
+/// hue shifts by `hue-0.5` (wraps), saturation/value scale, then mix by fac.
+pub fn eval_hsv_adjust(color: [f32; 3], hue: f32, saturation: f32, value: f32, fac: f32) -> [f32; 3] {
+    let mut hsv = rgb_to_hsv(color);
+    hsv[0] = (hsv[0] + (hue - 0.5)).rem_euclid(1.0);
+    hsv[1] = (hsv[1] * saturation).clamp(0.0, 1.0);
+    hsv[2] *= value;
+    let adjusted = hsv_to_rgb(hsv);
+    let f = fac.clamp(0.0, 1.0);
+    [
+        color[0] + (adjusted[0] - color[0]) * f,
+        color[1] + (adjusted[1] - color[1]) * f,
+        color[2] + (adjusted[2] - color[2]) * f,
+    ]
+}
+
+fn quat_from_euler_xyz(e: [f32; 3]) -> [f32; 4] {
+    let (cx, sx) = ((e[0] * 0.5).cos(), (e[0] * 0.5).sin());
+    let (cy, sy) = ((e[1] * 0.5).cos(), (e[1] * 0.5).sin());
+    let (cz, sz) = ((e[2] * 0.5).cos(), (e[2] * 0.5).sin());
+    [
+        cx * cy * cz + sx * sy * sz,
+        sx * cy * cz - cx * sy * sz,
+        cx * sy * cz + sx * cy * sz,
+        cx * cy * sz - sx * sy * cz,
+    ]
+}
+
+fn quat_normalize(q: [f32; 4]) -> [f32; 4] {
+    let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if l <= 1e-12 {
+        [1.0, 0.0, 0.0, 0.0]
+    } else {
+        q.map(|v| v / l)
+    }
+}
+
+fn quat_to_euler_xyz(q: [f32; 4]) -> [f32; 3] {
+    let [w, x, y, z] = quat_normalize(q);
+    let siny = (2.0 * (w * y - z * x)).clamp(-1.0, 1.0);
+    let ey = siny.asin();
+    let (ex, ez) = if siny.abs() > 0.999_999 {
+        (0.0, 2.0 * z.atan2(w))
+    } else {
+        (
+            (2.0 * (w * x + y * z)).atan2(1.0 - 2.0 * (x * x + y * y)),
+            (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z)),
+        )
+    };
+    [ex, ey, ez]
+}
+
+fn quat_rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
+    let [w, x, y, z] = q;
+    let u = [x, y, z];
+    let uv = cross3(u, v);
+    let uuv = cross3(u, uv);
+    [
+        v[0] + 2.0 * (uv[0] * w + uuv[0]),
+        v[1] + 2.0 * (uv[1] * w + uuv[1]),
+        v[2] + 2.0 * (uv[2] * w + uuv[2]),
+    ]
+}
+
+/// Blender Vector Rotate node. Quaternion mode deviation: the 4th component
+/// comes from `angle` (our ParamValue tops out at Vec3).
+pub fn eval_vector_rotate(vector: [f32; 3], rotation: [f32; 3], angle: f32, mode: VectorRotateMode) -> [f32; 3] {
+    let q = match mode {
+        VectorRotateMode::EulerXyz => quat_from_euler_xyz(rotation),
+        VectorRotateMode::AxisAngle => {
+            let axis = {
+                let l = len3(rotation);
+                if l <= 1e-12 { [1.0, 0.0, 0.0] } else { rotation.map(|v| v / l) }
+            };
+            let half = angle * 0.5;
+            let s = half.sin();
+            [half.cos(), axis[0] * s, axis[1] * s, axis[2] * s]
+        }
+        VectorRotateMode::Quaternion => quat_normalize([angle, rotation[0], rotation[1], rotation[2]]),
+    };
+    quat_rotate(quat_normalize(q), vector)
+}
+
+/// Quaternion slerp between two Euler XYZ rotations (Blender Mix Rotation).
+pub fn eval_mix_rotation(a_euler: [f32; 3], b_euler: [f32; 3], t: f32) -> [f32; 3] {
+    let qa = quat_normalize(quat_from_euler_xyz(a_euler));
+    let mut qb = quat_normalize(quat_from_euler_xyz(b_euler));
+    let t = t.clamp(0.0, 1.0);
+    let mut dot = qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3];
+    if dot < 0.0 {
+        qb = qb.map(|v| -v);
+        dot = -dot;
+    }
+    let q = if dot > 0.999_999 {
+        quat_normalize(qa.iter().zip(qb.iter()).map(|(x, y)| x + (y - x) * t).collect::<Vec<_>>().try_into().unwrap())
+    } else {
+        let theta = dot.clamp(-1.0, 1.0).acos();
+        let sin_t = theta.sin();
+        let wa = ((1.0 - t) * theta).sin() / sin_t;
+        let wb = (t * theta).sin() / sin_t;
+        quat_normalize([
+            qa[0] * wa + qb[0] * wb,
+            qa[1] * wa + qb[1] * wb,
+            qa[2] * wa + qb[2] * wb,
+            qa[3] * wa + qb[3] * wb,
+        ])
+    };
+    quat_to_euler_xyz(q)
+}
+
+// --- Blackbody (Blender `blackbody_table_*` approximation, 800..12000 K) ---
+const BB_R: [[f32; 3]; 7] = [
+    [1.61919106e03, -2.05010916e-03, 5.02995757],
+    [2.48845471e03, -1.11330907e-03, 3.22621544],
+    [3.34143193e03, -4.86551192e-04, 1.76486769],
+    [4.09461742e03, -1.27446582e-04, 0.725731635],
+    [4.67028036e03, 2.91258199e-05, 0.126703442],
+    [4.59509185e03, 2.87495649e-05, 0.150345020],
+    [3.78717450e03, 9.35907826e-06, 0.399075871],
+];
+const BB_G: [[f32; 3]; 7] = [
+    [-4.88999748e02, 6.04330754e-04, -7.55807526e-02],
+    [-7.55994277e02, 3.16730098e-04, 4.78306139e-01],
+    [-1.02363977e03, 1.20223470e-04, 9.36662319e-01],
+    [-1.26571316e03, 4.87340896e-06, 1.27054498],
+    [-1.42529332e03, -4.01150431e-05, 1.43972784],
+    [-1.17554822e03, -2.16378048e-05, 1.30408023],
+    [-5.00799571e02, -4.59832026e-06, 1.09098763],
+];
+const BB_B: [[f32; 4]; 7] = [
+    [5.96945309e-11, -4.85742887e-08, -9.70622247e-05, -4.07936148e-03],
+    [2.40430366e-11, 5.55021075e-08, -1.98503712e-04, 2.89312858e-02],
+    [-1.40949732e-11, 1.89878968e-07, -3.56632824e-04, 9.10767778e-02],
+    [-3.61460868e-11, 2.84822009e-07, -4.93211319e-04, 1.56723440e-01],
+    [-1.97075738e-11, 1.75359352e-07, -2.50542825e-04, -2.22783266e-02],
+    [-1.61997957e-13, -1.64216008e-08, 3.86216271e-04, -7.38077418e-01],
+    [6.72650283e-13, -2.73078809e-08, 4.24098264e-04, -7.52335691e-01],
+];
+
+/// Blender `IMB_colormanagement_blackbody_temperature_to_rgb`:
+/// rec709 approximation table, then rec709->scene-linear (identity matrix
+/// in the default OCIO config), clamped >= 0.
+pub fn eval_blackbody(temperature: f32) -> [f32; 3] {
+    let rec = if temperature >= 12000.0 {
+        [0.82629548, 0.99450805, 1.56630771]
+    } else if temperature < 800.0 {
+        [5.41329449, -0.20319390, -0.08225352]
+    } else {
+        let i = if temperature >= 6365.0 {
+            6
+        } else if temperature >= 3315.0 {
+            5
+        } else if temperature >= 1902.0 {
+            4
+        } else if temperature >= 1449.0 {
+            3
+        } else if temperature >= 1167.0 {
+            2
+        } else if temperature >= 965.0 {
+            1
+        } else {
+            0
+        };
+        let t_inv = 1.0 / temperature;
+        let r = BB_R[i];
+        let g = BB_G[i];
+        let b = BB_B[i];
+        [
+            r[0] * t_inv + r[1] * temperature + r[2],
+            g[0] * t_inv + g[1] * temperature + g[2],
+            ((b[0] * temperature + b[1]) * temperature + b[2]) * temperature + b[3],
+        ]
+    };
+    rec.map(|v| v.max(0.0))
+}
+
+// CIE 1931 color-matching functions, 380..780 nm every 5 nm (Blender table).
+const CIE_MATCH: [[f32; 3]; 81] = [
+    [0.0014, 0.0000, 0.0065], [0.0022, 0.0001, 0.0105], [0.0042, 0.0001, 0.0201],
+    [0.0076, 0.0002, 0.0362], [0.0143, 0.0004, 0.0679], [0.0232, 0.0006, 0.1102],
+    [0.0435, 0.0012, 0.2074], [0.0776, 0.0022, 0.3713], [0.1344, 0.0040, 0.6456],
+    [0.2148, 0.0073, 1.0391], [0.2839, 0.0116, 1.3856], [0.3285, 0.0168, 1.6230],
+    [0.3483, 0.0230, 1.7471], [0.3481, 0.0298, 1.7826], [0.3362, 0.0380, 1.7721],
+    [0.3187, 0.0480, 1.7441], [0.2908, 0.0600, 1.6692], [0.2511, 0.0739, 1.5281],
+    [0.1954, 0.0910, 1.2876], [0.1421, 0.1126, 1.0419], [0.0956, 0.1390, 0.8130],
+    [0.0580, 0.1693, 0.6162], [0.0320, 0.2080, 0.4652], [0.0147, 0.2586, 0.3533],
+    [0.0049, 0.3230, 0.2720], [0.0024, 0.4073, 0.2123], [0.0093, 0.5030, 0.1582],
+    [0.0291, 0.6082, 0.1117], [0.0633, 0.7100, 0.0782], [0.1096, 0.7932, 0.0573],
+    [0.1655, 0.8620, 0.0422], [0.2257, 0.9149, 0.0298], [0.2904, 0.9540, 0.0203],
+    [0.3597, 0.9803, 0.0134], [0.4334, 0.9950, 0.0087], [0.5121, 1.0000, 0.0057],
+    [0.5945, 0.9950, 0.0039], [0.6784, 0.9786, 0.0027], [0.7621, 0.9520, 0.0021],
+    [0.8425, 0.9154, 0.0018], [0.9163, 0.8700, 0.0017], [0.9786, 0.8163, 0.0014],
+    [1.0263, 0.7570, 0.0011], [1.0567, 0.6949, 0.0010], [1.0622, 0.6310, 0.0008],
+    [1.0456, 0.5668, 0.0006], [1.0026, 0.5030, 0.0003], [0.9384, 0.4412, 0.0002],
+    [0.8544, 0.3810, 0.0002], [0.7514, 0.3210, 0.0001], [0.6424, 0.2650, 0.0000],
+    [0.5419, 0.2170, 0.0000], [0.4479, 0.1750, 0.0000], [0.3608, 0.1382, 0.0000],
+    [0.2835, 0.1070, 0.0000], [0.2187, 0.0816, 0.0000], [0.1649, 0.0610, 0.0000],
+    [0.1212, 0.0446, 0.0000], [0.0874, 0.0320, 0.0000], [0.0636, 0.0232, 0.0000],
+    [0.0468, 0.0170, 0.0000], [0.0329, 0.0119, 0.0000], [0.0227, 0.0082, 0.0000],
+    [0.0158, 0.0057, 0.0000], [0.0114, 0.0041, 0.0000], [0.0081, 0.0029, 0.0000],
+    [0.0058, 0.0021, 0.0000], [0.0041, 0.0015, 0.0000], [0.0029, 0.0010, 0.0000],
+    [0.0020, 0.0007, 0.0000], [0.0014, 0.0005, 0.0000], [0.0010, 0.0004, 0.0000],
+    [0.0007, 0.0002, 0.0000], [0.0005, 0.0002, 0.0000], [0.0003, 0.0001, 0.0000],
+    [0.0002, 0.0001, 0.0000], [0.0002, 0.0001, 0.0000], [0.0001, 0.0000, 0.0000],
+    [0.0001, 0.0000, 0.0000], [0.0001, 0.0000, 0.0000], [0.0000, 0.0000, 0.0000],
+];
+
+/// Blender `IMB_colormanagement_wavelength_to_rgb`: CIE XYZ (linear interp
+/// over the flat table, as upstream) -> scene-linear sRGB matrix, clamp >= 0.
+pub fn eval_wavelength(lambda_nm: f32) -> [f32; 3] {
+    let flat: [f32; 81 * 3] = std::array::from_fn(|i| CIE_MATCH[i / 3][i % 3]);
+    let ii = (lambda_nm - 380.0) / 5.0;
+    let i = ii.floor() as i32;
+    let xyz = if i < 0 || i >= 80 {
+        [0.0; 3]
+    } else {
+        let f = ii - i as f32;
+        let base = (i as usize) * 3;
+        [
+            flat[base] + f * (flat[base + 3] - flat[base]),
+            flat[base + 1] + f * (flat[base + 4] - flat[base + 1]),
+            flat[base + 2] + f * (flat[base + 5] - flat[base + 2]),
+        ]
+    };
+    // XYZ (D65) -> linear sRGB (standard OCIO default working matrix).
+    let m = [
+        [3.2404542, -1.5371385, -0.4985314],
+        [-0.9692660, 1.8760108, 0.0415560],
+        [0.0556434, -0.2040259, 1.0572252],
+    ];
+    [
+        (m[0][0] * xyz[0] + m[0][1] * xyz[1] + m[0][2] * xyz[2]).max(0.0),
+        (m[1][0] * xyz[0] + m[1][1] * xyz[1] + m[1][2] * xyz[2]).max(0.0),
+        (m[2][0] * xyz[0] + m[2][1] * xyz[1] + m[2][2] * xyz[2]).max(0.0),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kmot_mat14_math_oracles() {
+        // Blender node semantics (node_shader_math.cc MaterialX section).
+        assert_eq!(eval_math(MathOp::Add, 2.0, 3.0, 0.0), 5.0);
+        assert_eq!(eval_math(MathOp::Divide, 1.0, 0.0, 0.0), 0.0, "safe divide guard");
+        assert_eq!(eval_math(MathOp::Logarithm, 8.0, 2.0, 0.0), 3.0, "log base b");
+        assert_eq!(eval_math(MathOp::Snap, 3.7, 2.0, 0.0), 2.0, "snap floors");
+        assert_eq!(eval_math(MathOp::Pingpong, 0.5, 1.0, 0.0), 0.5);
+        assert_eq!(eval_math(MathOp::Pingpong, 1.0, 1.0, 0.0), 1.0);
+        assert_eq!(eval_math(MathOp::Pingpong, 2.0, 1.0, 0.0), 0.0);
+        assert_eq!(eval_math(MathOp::Pingpong, 3.0, 0.0, 0.0), 0.0);
+        assert_eq!(eval_math(MathOp::Wrap, 12.0, 0.0, 10.0), 2.0);
+        assert_eq!(eval_math(MathOp::Wrap, -3.0, 0.0, 10.0), 7.0);
+        assert_eq!(eval_math(MathOp::FlooredModulo, -1.0, 2.0, 0.0), 1.0);
+        assert_eq!(eval_math(MathOp::Modulo, -1.0, 2.0, 0.0), -1.0, "trunc modulo keeps sign");
+        assert_eq!(eval_math(MathOp::SmoothMin, 0.0, 1.0, 0.0), 0.0, "k=0 is plain min");
+        let smin = eval_math(MathOp::SmoothMin, 0.0, 0.1, 1.0);
+        assert!(smin < 0.0 && smin > -0.2, "smooth min dips below min: {smin}");
+        assert_eq!(eval_math(MathOp::Fraction, -0.25, 0.0, 0.0), 0.75);
+        assert_eq!(eval_math(MathOp::Compare, 1.0, 1.05, 0.1), 1.0);
+        assert_eq!(eval_math(MathOp::Compare, 0.0, 1.0, 0.1), 0.0);
+        assert_eq!(eval_math(MathOp::Compare, 2.0, 1.0, 0.1), 1.0);
+        assert_eq!(eval_math(MathOp::MultiplyAdd, 2.0, 3.0, 4.0), 10.0);
+    }
+
+    #[test]
+    fn kmot_mat14_vector_math_oracles() {
+        let v = |p: ParamValue| p.as_vec3();
+        assert_eq!(
+            v(eval_vector_math(VectorMathOp::CrossProduct, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0; 3], 1.0)),
+            [0.0, 0.0, 1.0]
+        );
+        assert_eq!(eval_vector_math(VectorMathOp::DotProduct, [1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [0.0; 3], 1.0).as_scalar(), 32.0);
+        assert_eq!(eval_vector_math(VectorMathOp::Length, [3.0, 4.0, 0.0], [0.0; 3], [0.0; 3], 1.0).as_scalar(), 5.0);
+        // Project (2,2,0) onto (1,0,0) scaled 1 -> (2,0,0).
+        assert_eq!(v(eval_vector_math(VectorMathOp::Project, [2.0, 2.0, 0.0], [1.0, 0.0, 0.0], [0.0; 3], 1.0)), [2.0, 0.0, 0.0]);
+        // Reflect (1,-1,0) about normal (0,1,0) -> (1,1,0).
+        assert_eq!(v(eval_vector_math(VectorMathOp::Reflect, [1.0, -1.0, 0.0], [0.0, 1.0, 0.0], [0.0; 3], 1.0)), [1.0, 1.0, 0.0]);
+        // Normalize (0,3,0) scale 2 -> (0,2,0).
+        assert_eq!(v(eval_vector_math(VectorMathOp::Normalize, [0.0, 3.0, 0.0], [0.0; 3], [0.0; 3], 2.0)), [0.0, 2.0, 0.0]);
+        // Faceforward: dot(ref,normal) >= 0 flips the vector.
+        assert_eq!(v(eval_vector_math(VectorMathOp::Faceforward, [1.0, 2.0, 3.0], [0.0, 1.0, 0.0], [0.0, 1.0, 0.0], 1.0)), [-1.0, -2.0, -3.0]);
+        // Snap floors per component.
+        assert_eq!(v(eval_vector_math(VectorMathOp::Snap, [3.7, -0.2, 5.9], [2.0, 1.0, 2.0], [0.0; 3], 1.0)), [2.0, -1.0, 4.0]);
+    }
+
+    #[test]
+    fn kmot_mat14_color_oracles() {
+        // Bright/contrast: neutral -> identity; contrast 1 doubles slope.
+        assert_eq!(eval_bright_contrast([0.25, 0.5, 0.75], 0.0, 0.0), [0.25, 0.5, 0.75]);
+        assert_eq!(eval_bright_contrast([0.5, 0.5, 0.5], 0.1, 1.0), [0.6, 0.6, 0.6]);
+        // Gamma.
+        assert_eq!(eval_gamma([0.25, 0.0, 1.0], 2.0), [0.0625, 0.0, 1.0]);
+        // RGB->BW luma weights.
+        assert!((eval_rgb_to_bw([1.0, 0.0, 0.0]) - 0.2126).abs() < 1e-7);
+        // HSV adjust: hue+0.5 rotates red -> cyan; saturation 0 -> gray value.
+        let cyan = eval_hsv_adjust([1.0, 0.0, 0.0], 1.0, 1.0, 1.0, 1.0);
+        assert!(cyan[1] > 0.9 && cyan[2] > 0.9 && cyan[0] < 0.1, "red +0.5 hue must be cyan: {cyan:?}");
+        let gray = eval_hsv_adjust([1.0, 0.0, 0.0], 0.5, 0.0, 1.0, 1.0);
+        assert_eq!(gray, [1.0, 1.0, 1.0]);
+        // MapRange stepped/smootherstep endpoints.
+        assert_eq!(eval_map_range(0.75, 0.0, 1.0, 0.0, 1.0, MapRangeInterp::Stepped, true), 0.0);
+        assert_eq!(eval_map_range(0.5, 0.0, 1.0, 0.0, 2.0, MapRangeInterp::Smootherstep, true), 1.0);
+        // Blackbody: 6500K near-white, 2000K strongly red-dominant (Blender table).
+        let daylight = eval_blackbody(6500.0);
+        assert!(daylight.iter().all(|c| *c > 0.7 && *c < 1.6), "6500K must be near white: {daylight:?}");
+        let warm = eval_blackbody(2000.0);
+        assert!(warm[0] > warm[2] + 0.5, "2000K must be warm red: {warm:?}");
+        let hot = eval_blackbody(12000.0);
+        assert_eq!(hot, [0.82629548, 0.99450805, 1.56630771]);
+        // Wavelength: 555nm is peak green; 450nm blue-dominant; outside -> black.
+        let green = eval_wavelength(555.0);
+        assert!(green[1] > green[0] && green[1] > green[2], "555nm must be green: {green:?}");
+        let blue = eval_wavelength(450.0);
+        assert!(blue[2] > blue[0], "450nm must be blue-dominant: {blue:?}");
+        assert_eq!(eval_wavelength(300.0), [0.0, 0.0, 0.0]);
+        // Vector rotate: +90deg about Z maps X -> Y.
+        let r = eval_vector_rotate([1.0, 0.0, 0.0], [0.0, 0.0, std::f32::consts::FRAC_PI_2], 0.0, VectorRotateMode::EulerXyz);
+        assert!(r[1] > 0.999 && r[0].abs() < 0.001, "Euler Z90 must map X->Y: {r:?}");
+        // Mix rotation 0 -> 90deg about Z at t=0.5 bisects.
+        let mid = eval_mix_rotation([0.0, 0.0, 0.0], [0.0, 0.0, std::f32::consts::FRAC_PI_2], 0.5);
+        assert!((mid[2] - std::f32::consts::FRAC_PI_4).abs() < 1e-4, "slerp midpoint: {mid:?}");
+    }
+}

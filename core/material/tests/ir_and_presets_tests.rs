@@ -212,3 +212,54 @@ fn g10_no_baked_lighting_or_highlight_band_in_albedo() {
         );
     }
 }
+
+#[test]
+fn kmot_mat14_graph_math_and_color_nodes_evaluate() {
+    // K-MAT14: Blender Math pingpong -> MapRange stepped -> height;
+    // Blackbody 6500K -> base color; Ease ColorRamp (Gradient) -> roughness.
+    let json = r#"{
+      "version": 1,
+      "params": {},
+      "nodes": {
+        "t": { "op": "math", "operation": "pingpong", "a": 2.5, "b": 1.0 },
+        "h": { "op": "map_range", "input": "t", "from_min": 0.0, "from_max": 1.0, "to_min": 0.2, "to_max": 0.8, "interp": "stepped", "clamp": true },
+        "bb": { "op": "blackbody", "temperature": 6500.0 },
+        "ramp_in": { "op": "math", "operation": "multiply_add", "a": 0.5, "b": 1.0, "c": 0.0 },
+        "ramp": { "op": "gradient", "input": "ramp_in", "interp": "ease", "stops": [
+          { "pos": 0.0, "color": [0.0, 0.0, 0.0] },
+          { "pos": 1.0, "color": [1.0, 1.0, 1.0] }
+        ] },
+        "vm": { "op": "vector_math", "operation": "length", "a": [0.3, 0.4, 0.0] },
+        "m": { "op": "const", "value": 0.0 },
+        "ao": { "op": "const", "value": 1.0 }
+      },
+      "outputs": {
+        "base_color": "bb",
+        "roughness": "vm",
+        "metallic": "m",
+        "height": "h",
+        "ao": "ao"
+      }
+    }"#;
+    let graph: MaterialGraph = serde_json::from_str(json).expect("parse K-MAT14 graph");
+    let compiled = CompiledGraph::compile(&graph, "kmat14").expect("compile K-MAT14 graph");
+    let out = compiled.evaluate(&SurfaceSample::default());
+    // pingpong(2.5, 1) = 0.5 -> stepped map_range t=0.5 -> floor=0 -> to_min 0.2.
+    assert!((out.height - 0.2).abs() < 1e-6, "stepped map_range height: {}", out.height);
+    // VectorMath length(0.3,0.4,0) = 0.5 (as roughness passthrough).
+    assert!((out.roughness - 0.5).abs() < 1e-6, "vector length: {}", out.roughness);
+    // Blackbody 6500K near-white.
+    assert!(out.base_color.iter().all(|c| *c > 0.7), "blackbody base: {:?}", out.base_color);
+
+    // Invalid separate component and degenerate map_range are [CHECK] errors.
+    let bad1: MaterialGraph = serde_json::from_str(
+        r#"{"version":1,"params":{},"nodes":{"s":{"op":"separate_xyz","input":[1.0,2.0,3.0],"component":5},"c":{"op":"const","value":0.0}},"outputs":{"base_color":"c","roughness":"c","metallic":"c","height":"s","ao":"c"}}"#,
+    )
+    .expect("parse");
+    assert!(validate_graph(&bad1, "bad").unwrap_err().contains("[CHECK]"));
+    let bad2: MaterialGraph = serde_json::from_str(
+        r#"{"version":1,"params":{},"nodes":{"s":{"op":"map_range","input":0.5,"from_min":1.0,"from_max":1.0},"c":{"op":"const","value":0.0}},"outputs":{"base_color":"c","roughness":"c","metallic":"c","height":"s","ao":"c"}}"#,
+    )
+    .expect("parse");
+    assert!(validate_graph(&bad2, "bad").unwrap_err().contains("[CHECK]"));
+}

@@ -110,6 +110,7 @@ enum CompiledOp {
     Gradient {
         input: CompiledInput,
         stops: Vec<(f32, [f32; 3])>,
+        interp: crate::core::graph::ir::RampInterp,
     },
     Stretch {
         coord: Option<CompiledInput>,
@@ -246,6 +247,86 @@ enum CompiledOp {
         noise_scale: f32,
         seed: u32,
         invert: bool,
+    },
+    // K-MAT14 full Blender math/vector/color catalog.
+    Math {
+        op: crate::core::graph::ir::MathOp,
+        a: CompiledInput,
+        b: Option<CompiledInput>,
+        c: Option<CompiledInput>,
+        clamp: bool,
+    },
+    VectorMath {
+        op: crate::core::graph::ir::VectorMathOp,
+        a: CompiledInput,
+        b: Option<CompiledInput>,
+        c: Option<CompiledInput>,
+        scale: f32,
+    },
+    VectorRotate {
+        vector: CompiledInput,
+        rotation: Option<CompiledInput>,
+        angle: Option<CompiledInput>,
+        mode: crate::core::graph::ir::VectorRotateMode,
+    },
+    SeparateXyz {
+        input: CompiledInput,
+        component: u8,
+    },
+    CombineXyz {
+        x: CompiledInput,
+        y: CompiledInput,
+        z: CompiledInput,
+    },
+    SeparateColor {
+        input: CompiledInput,
+        component: u8,
+        mode: crate::core::graph::ir::ColorMode,
+    },
+    CombineColor {
+        a: CompiledInput,
+        b: CompiledInput,
+        c: CompiledInput,
+        mode: crate::core::graph::ir::ColorMode,
+    },
+    HsvAdjust {
+        input: CompiledInput,
+        hue: CompiledInput,
+        saturation: CompiledInput,
+        value: CompiledInput,
+        fac: Option<CompiledInput>,
+    },
+    BrightContrast {
+        input: CompiledInput,
+        bright: CompiledInput,
+        contrast: CompiledInput,
+    },
+    Gamma {
+        input: CompiledInput,
+        gamma: CompiledInput,
+    },
+    RgbToBw {
+        input: CompiledInput,
+    },
+    MapRange {
+        input: CompiledInput,
+        from_min: f32,
+        from_max: f32,
+        to_min: f32,
+        to_max: f32,
+        interp: crate::core::graph::ir::MapRangeInterp,
+        clamp: bool,
+    },
+    Blackbody {
+        temperature: CompiledInput,
+    },
+    Wavelength {
+        wavelength: CompiledInput,
+    },
+    MixRotation {
+        a: CompiledInput,
+        b: CompiledInput,
+        t: CompiledInput,
     },
 }
 
@@ -474,21 +555,80 @@ fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> Para
                 c[2] + (o[2] - 0.5) * *strength,
             ])
         }
-        CompiledOp::Gradient { input, stops } => {
+        CompiledOp::Gradient { input, stops, interp } => {
             let t = input.eval(regs).as_scalar().clamp(0.0, 1.0);
             if t <= stops[0].0 {
                 return ParamValue::Vec3(stops[0].1);
             }
-            for w in stops.windows(2) {
+            for (wi, w) in stops.windows(2).enumerate() {
                 let (p0, c0) = w[0];
                 let (p1, c1) = w[1];
                 if t <= p1 {
                     let f = ((t - p0) / (p1 - p0).max(1e-6)).clamp(0.0, 1.0);
-                    return ParamValue::Vec3([
-                        c0[0] + (c1[0] - c0[0]) * f,
-                        c0[1] + (c1[1] - c0[1]) * f,
-                        c0[2] + (c1[2] - c0[2]) * f,
-                    ]);
+                    // K-MAT14 ColorRamp interpolation between stops.
+                    let col = match interp {
+                        crate::core::graph::ir::RampInterp::Linear => [
+                            c0[0] + (c1[0] - c0[0]) * f,
+                            c0[1] + (c1[1] - c0[1]) * f,
+                            c0[2] + (c1[2] - c0[2]) * f,
+                        ],
+                        crate::core::graph::ir::RampInterp::Constant => c0,
+                        crate::core::graph::ir::RampInterp::Ease => {
+                            let e = f * f * (3.0 - 2.0 * f);
+                            [
+                                c0[0] + (c1[0] - c0[0]) * e,
+                                c0[1] + (c1[1] - c0[1]) * e,
+                                c0[2] + (c1[2] - c0[2]) * e,
+                            ]
+                        }
+                        crate::core::graph::ir::RampInterp::Cardinal => {
+                            // Catmull-Rom spline through stops (endpoint
+                            // duplication), tension 0.5 — Blender "Cardinal".
+                            let n = stops.len();
+                            let pm = stops[wi.saturating_sub(1)];
+                            let p2 = stops[(wi + 2).min(n - 1)];
+                            let cardinal = |cm: [f32; 3], c0v: [f32; 3], c1v: [f32; 3], cp: [f32; 3]| {
+                                let f2 = f * f;
+                                let f3 = f2 * f;
+                                [
+                                    0.0,
+                                    1.0,
+                                    2.0,
+                                ]
+                                .iter()
+                                .zip([0, 1, 2])
+                                .map(|(_, k)| {
+                                    0.5 * ((2.0 * c0v[k])
+                                        + (-cm[k] + c1v[k]) * f
+                                        + (2.0 * cm[k] - 5.0 * c0v[k] + 4.0 * c1v[k] - cp[k]) * f2
+                                        + (-cm[k] + 3.0 * c0v[k] - 3.0 * c1v[k] + cp[k]) * f3)
+                                })
+                                .collect::<Vec<_>>()
+                                .try_into()
+                                .unwrap()
+                            };
+                            cardinal(pm.1, c0, c1, p2.1)
+                        }
+                        crate::core::graph::ir::RampInterp::BSpline => {
+                            // Uniform B-spline segment (does not pass through
+                            // interior stops) with duplicated endpoints.
+                            let n = stops.len();
+                            let pm = stops[wi.saturating_sub(1)].1;
+                            let p2 = stops[(wi + 2).min(n - 1)].1;
+                            let f2 = f * f;
+                            let f3 = f2 * f;
+                            let w0 = (1.0 - f).powi(3) / 6.0;
+                            let w1 = (3.0 * f3 - 6.0 * f2 + 4.0) / 6.0;
+                            let w2 = (-3.0 * f3 + 3.0 * f2 + 3.0 * f + 1.0) / 6.0;
+                            let w3 = f3 / 6.0;
+                            [
+                                pm[0] * w0 + c0[0] * w1 + c1[0] * w2 + p2[0] * w3,
+                                pm[1] * w0 + c0[1] * w1 + c1[1] * w2 + p2[1] * w3,
+                                pm[2] * w0 + c0[2] * w1 + c1[2] * w2 + p2[2] * w3,
+                            ]
+                        }
+                    };
+                    return ParamValue::Vec3(col);
                 }
             }
             ParamValue::Vec3(stops[stops.len() - 1].1)
@@ -877,6 +1017,94 @@ fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> Para
             };
             ParamValue::Scalar(crate::generators::evaluate_generator(*kind, &params, &inputs))
         }
+        // K-MAT14 full Blender math/vector/color catalog.
+        CompiledOp::Math { op, a, b, c, clamp } => {
+            let av = a.eval(regs).as_scalar();
+            let bv = b.as_ref().map(|i| i.eval(regs).as_scalar()).unwrap_or(0.0);
+            let cv = c.as_ref().map(|i| i.eval(regs).as_scalar()).unwrap_or(0.0);
+            let mut out = crate::core::graph::shader_math::eval_math(*op, av, bv, cv);
+            if *clamp {
+                out = out.clamp(0.0, 1.0);
+            }
+            ParamValue::Scalar(out)
+        }
+        CompiledOp::VectorMath { op, a, b, c, scale } => {
+            let av = a.eval(regs).as_vec3();
+            let bv = b.as_ref().map(|i| i.eval(regs).as_vec3()).unwrap_or([0.0; 3]);
+            let cv = c.as_ref().map(|i| i.eval(regs).as_vec3()).unwrap_or([0.0; 3]);
+            crate::core::graph::shader_math::eval_vector_math(*op, av, bv, cv, *scale)
+        }
+        CompiledOp::VectorRotate { vector, rotation, angle, mode } => {
+            let v = vector.eval(regs).as_vec3();
+            let r = rotation.as_ref().map(|i| i.eval(regs).as_vec3()).unwrap_or([0.0; 3]);
+            let ang = angle.as_ref().map(|i| i.eval(regs).as_scalar()).unwrap_or(0.0);
+            ParamValue::Vec3(crate::core::graph::shader_math::eval_vector_rotate(v, r, ang, *mode))
+        }
+        CompiledOp::SeparateXyz { input, component } => {
+            ParamValue::Scalar(input.eval(regs).as_vec3()[(*component).min(2) as usize])
+        }
+        CompiledOp::CombineXyz { x, y, z } => ParamValue::Vec3([
+            x.eval(regs).as_scalar(),
+            y.eval(regs).as_scalar(),
+            z.eval(regs).as_scalar(),
+        ]),
+        CompiledOp::SeparateColor { input, component, mode } => ParamValue::Scalar(
+            crate::core::graph::shader_math::separate_color_component(input.eval(regs).as_vec3(), *component, *mode),
+        ),
+        CompiledOp::CombineColor { a, b, c, mode } => ParamValue::Vec3(
+            crate::core::graph::shader_math::combine_color(
+                a.eval(regs).as_scalar(),
+                b.eval(regs).as_scalar(),
+                c.eval(regs).as_scalar(),
+                *mode,
+            ),
+        ),
+        CompiledOp::HsvAdjust { input, hue, saturation, value, fac } => {
+            let f = fac.as_ref().map(|i| i.eval(regs).as_scalar()).unwrap_or(1.0);
+            ParamValue::Vec3(crate::core::graph::shader_math::eval_hsv_adjust(
+                input.eval(regs).as_vec3(),
+                hue.eval(regs).as_scalar(),
+                saturation.eval(regs).as_scalar(),
+                value.eval(regs).as_scalar(),
+                f,
+            ))
+        }
+        CompiledOp::BrightContrast { input, bright, contrast } => ParamValue::Vec3(
+            crate::core::graph::shader_math::eval_bright_contrast(
+                input.eval(regs).as_vec3(),
+                bright.eval(regs).as_scalar(),
+                contrast.eval(regs).as_scalar(),
+            ),
+        ),
+        CompiledOp::Gamma { input, gamma } => ParamValue::Vec3(crate::core::graph::shader_math::eval_gamma(
+            input.eval(regs).as_vec3(),
+            gamma.eval(regs).as_scalar(),
+        )),
+        CompiledOp::RgbToBw { input } => {
+            ParamValue::Scalar(crate::core::graph::shader_math::eval_rgb_to_bw(input.eval(regs).as_vec3()))
+        }
+        CompiledOp::MapRange { input, from_min, from_max, to_min, to_max, interp, clamp } => {
+            ParamValue::Scalar(crate::core::graph::shader_math::eval_map_range(
+                input.eval(regs).as_scalar(),
+                *from_min,
+                *from_max,
+                *to_min,
+                *to_max,
+                *interp,
+                *clamp,
+            ))
+        }
+        CompiledOp::Blackbody { temperature } => ParamValue::Vec3(crate::core::graph::shader_math::eval_blackbody(
+            temperature.eval(regs).as_scalar(),
+        )),
+        CompiledOp::Wavelength { wavelength } => ParamValue::Vec3(crate::core::graph::shader_math::eval_wavelength(
+            wavelength.eval(regs).as_scalar(),
+        )),
+        CompiledOp::MixRotation { a, b, t } => ParamValue::Vec3(crate::core::graph::shader_math::eval_mix_rotation(
+            a.eval(regs).as_vec3(),
+            b.eval(regs).as_vec3(),
+            t.eval(regs).as_scalar(),
+        )),
     }
 }
 
@@ -935,13 +1163,14 @@ impl CompiledGraph {
                     strength: *strength,
                     space: *space,
                 },
-                NodeOp::Gradient { input, stops } => {
+                NodeOp::Gradient { input, stops, interp } => {
                     let mut s: Vec<(f32, [f32; 3])> =
                         stops.iter().map(|g| (g.pos, g.color.as_vec3())).collect();
                     s.sort_by(|a, b| a.0.total_cmp(&b.0));
                     CompiledOp::Gradient {
                         input: lower_in(input),
                         stops: s,
+                        interp: *interp,
                     }
                 }
                 NodeOp::Stretch {
@@ -1204,6 +1433,85 @@ impl CompiledGraph {
                     noise_scale: *noise_scale,
                     seed: *seed,
                     invert: *invert,
+                },
+                NodeOp::Math { op, a, b, c, clamp } => CompiledOp::Math {
+                    op: *op,
+                    a: lower_in(a),
+                    b: b.as_ref().map(lower_in),
+                    c: c.as_ref().map(lower_in),
+                    clamp: *clamp,
+                },
+                NodeOp::VectorMath { op, a, b, c, scale } => CompiledOp::VectorMath {
+                    op: *op,
+                    a: lower_in(a),
+                    b: b.as_ref().map(lower_in),
+                    c: c.as_ref().map(lower_in),
+                    scale: *scale,
+                },
+                NodeOp::VectorRotate { vector, rotation, angle, mode } => CompiledOp::VectorRotate {
+                    vector: lower_in(vector),
+                    rotation: rotation.as_ref().map(lower_in),
+                    angle: angle.as_ref().map(lower_in),
+                    mode: *mode,
+                },
+                NodeOp::SeparateXyz { input, component } => CompiledOp::SeparateXyz {
+                    input: lower_in(input),
+                    component: *component,
+                },
+                NodeOp::CombineXyz { x, y, z } => CompiledOp::CombineXyz {
+                    x: lower_in(x),
+                    y: lower_in(y),
+                    z: lower_in(z),
+                },
+                NodeOp::SeparateColor { input, component, mode } => CompiledOp::SeparateColor {
+                    input: lower_in(input),
+                    component: *component,
+                    mode: *mode,
+                },
+                NodeOp::CombineColor { a, b, c, mode } => CompiledOp::CombineColor {
+                    a: lower_in(a),
+                    b: lower_in(b),
+                    c: lower_in(c),
+                    mode: *mode,
+                },
+                NodeOp::HsvAdjust { input, hue, saturation, value, fac } => CompiledOp::HsvAdjust {
+                    input: lower_in(input),
+                    hue: lower_in(hue),
+                    saturation: lower_in(saturation),
+                    value: lower_in(value),
+                    fac: fac.as_ref().map(lower_in),
+                },
+                NodeOp::BrightContrast { input, bright, contrast } => CompiledOp::BrightContrast {
+                    input: lower_in(input),
+                    bright: lower_in(bright),
+                    contrast: lower_in(contrast),
+                },
+                NodeOp::Gamma { input, gamma } => CompiledOp::Gamma {
+                    input: lower_in(input),
+                    gamma: lower_in(gamma),
+                },
+                NodeOp::RgbToBw { input } => CompiledOp::RgbToBw { input: lower_in(input) },
+                NodeOp::MapRange { input, from_min, from_max, to_min, to_max, interp, clamp } => {
+                    CompiledOp::MapRange {
+                        input: lower_in(input),
+                        from_min: *from_min,
+                        from_max: *from_max,
+                        to_min: *to_min,
+                        to_max: *to_max,
+                        interp: *interp,
+                        clamp: *clamp,
+                    }
+                }
+                NodeOp::Blackbody { temperature } => CompiledOp::Blackbody {
+                    temperature: lower_in(temperature),
+                },
+                NodeOp::Wavelength { wavelength } => CompiledOp::Wavelength {
+                    wavelength: lower_in(wavelength),
+                },
+                NodeOp::MixRotation { a, b, t } => CompiledOp::MixRotation {
+                    a: lower_in(a),
+                    b: lower_in(b),
+                    t: lower_in(t),
                 },
             };
             ops.push(cop);
