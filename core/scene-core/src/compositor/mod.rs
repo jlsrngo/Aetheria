@@ -15,7 +15,7 @@ pub mod nodes;
 pub use algos::{
     AlphaOverMode, BlendMode16, BlurType, ColorBalanceMode, ColorCorrectionBand, CombineMode,
     DilateErodeMode, DirectionalMode, FilterKind, FlipAxis, GlareType, KeyChannel, KuwaharaMode,
-    LevelsChannel, ToneMapType,
+    LevelsChannel, MathOp, ToneMapType, VectorMathOp,
 };
 pub use dag::{
     CompositorDag, DagEvalBackend, DagEvalContext, DagLink, DagNode, DagNodeKind, DagSocketDecl,

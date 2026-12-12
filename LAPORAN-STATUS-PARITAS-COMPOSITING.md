@@ -47,6 +47,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP6.2 warp lanjut | Node `CornerPin` (homografi 4-titik, solver linear 8×8), `Displace` (offset (v−0.5)·2·scale dari citra displacement), `LensDistortion` (polinomial radial per-kanal + dispersi + fit + jitter deterministik per-frame dari konteks), `MapUV` (sampling UV bilinear-nol). CPU saja; deviasi: model projector/fit Blender didekati terdokumentasi di doc-comment | push ini |
 | K-CMP6.3 tracking | Node `MovieDistortion` (aproksimasi radial model klip), `PlaneTrackDeform` (rectify quad track via homografi berdimensi-output), `Stabilize2D` (kompensasi similarity manual; auto-tracking ditunda), `TrackPosition` (interpolasi keyframe (frame,x,y) pada frame konteks → Vector). **K-CMP6 dinyatakan selesai** dengan deviasi ini | push ini |
 | K-CMP7.1 BlendMix | Node `BlendMix` 16 mode blend Blender (Mix..Luminosity; mode HSL lewat HSV; semua kanal) + pencampuran faktor terclamp. CPU saja. Catatan owner: matematika shader material adalah domain graf shader 3D, bukan evaluator citra — node bersama Compositor tetap di `scene-core` | push ini |
+| K-CMP7.2 Math/VectorMath | Node `Math` 40 op (aritmetika/trig/hiperbolik/perbandingan/smooth-min-max/pingpong/wrap/snap/konversi; clamp opsional; hasil non-finite disanitasi 0 terdokumentasi) + `VectorMath` 15 op (output dinamis Vector/Float per op). CPU saja | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -160,6 +161,11 @@ Verifikasi K-CMP7.1: `cargo test -p scene-core --lib compositor` → 42 passed
 difference/dodge/burn/softlight eksak, Hue abu tetap abu, Luminosity
 mengambil nilai blend).
 
+Verifikasi K-CMP7.2: `cargo test -p scene-core --lib compositor` → 43 passed
+(oracle baru `dag_math_vector_analytic_7`: power/divide-by-zero/modulo
+euclid/pingpong/smooth-min/less-than/sine/clamp/multiply-add/degrees +
+cross/dot/normalize/project/length eksak).
+
 Deviasi tercatat: evaluasi CPU menyalin `FloatImage` pada setiap edge
 (buffer berbagi ala Blender ditunda; lihat doc-comment di `dag.rs`);
 `nodes.rs` lama (6 fitur terakumulasi) tidak direfaktor dalam commit ini
@@ -172,7 +178,7 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP7 (sisa 7.2–7.4)** — Math/VectorMath lalu MapRange/Clamp/ColorRamp/FloatCurve lalu tekstur prosedural; lalu K-CMP8–K-CMP20 sesuai tabel kernel di dokumen
+1. **K-CMP7 (sisa 7.3–7.4)** — MapRange/Clamp/ColorRamp/FloatCurve lalu tekstur prosedural; lalu K-CMP8–K-CMP20 sesuai tabel kernel di dokumen
    spesifikasi (19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,

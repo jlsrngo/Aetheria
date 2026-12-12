@@ -3356,6 +3356,330 @@ pub(crate) fn blend_mix_image(
     })
 }
 
+/// Scalar Math node operations (K-CMP7.2; Blender Math node set).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MathOp {
+    #[default]
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    MultiplyAdd,
+    Power,
+    Logarithm,
+    Sqrt,
+    InverseSqrt,
+    Absolute,
+    Exponent,
+    Floor,
+    Ceil,
+    Fraction,
+    Modulo,
+    Wrap,
+    Snap,
+    PingPong,
+    SmoothMin,
+    SmoothMax,
+    LessThan,
+    GreaterThan,
+    Minimum,
+    Maximum,
+    Sign,
+    Round,
+    Truncate,
+    Sine,
+    Cosine,
+    Tangent,
+    Arcsine,
+    Arccosine,
+    Arctangent,
+    Sinh,
+    Cosh,
+    Tanh,
+    Atan2,
+    ToDegrees,
+    ToRadians,
+}
+
+fn sanitize_math(v: f32) -> f32 {
+    if v.is_finite() {
+        v
+    } else {
+        0.0
+    }
+}
+
+/// Scalar math evaluation (K-CMP7.2). Non-finite intermediate results
+/// sanitize to 0 (documented; Blender propagates NaN in places).
+/// `clamp` clamps the output to [0, 1] (Blender Math checkbox).
+pub(crate) fn eval_math(op: MathOp, a: f32, b: f32, c: f32, clamp: bool) -> f32 {
+    let r = match op {
+        MathOp::Add => a + b,
+        MathOp::Subtract => a - b,
+        MathOp::Multiply => a * b,
+        MathOp::Divide => {
+            if b == 0.0 {
+                0.0
+            } else {
+                a / b
+            }
+        }
+        MathOp::MultiplyAdd => a * b + c,
+        MathOp::Power => a.powf(b),
+        MathOp::Logarithm => {
+            if a > 0.0 {
+                a.ln()
+            } else {
+                0.0
+            }
+        }
+        MathOp::Sqrt => {
+            if a >= 0.0 {
+                a.sqrt()
+            } else {
+                0.0
+            }
+        }
+        MathOp::InverseSqrt => {
+            if a > 0.0 {
+                1.0 / a.sqrt()
+            } else {
+                0.0
+            }
+        }
+        MathOp::Absolute => a.abs(),
+        MathOp::Exponent => a.exp(),
+        MathOp::Floor => a.floor(),
+        MathOp::Ceil => a.ceil(),
+        MathOp::Fraction => a - a.floor(),
+        MathOp::Modulo => {
+            if b == 0.0 {
+                0.0
+            } else {
+                a - b * (a / b).floor()
+            }
+        }
+        MathOp::Wrap => {
+            // b = min, c = max (Blender Wrap inputs).
+            let range = c - b;
+            if range <= 0.0 {
+                b
+            } else {
+                b + (a - b).rem_euclid(range)
+            }
+        }
+        MathOp::Snap => {
+            if b == 0.0 {
+                a
+            } else {
+                (a / b).round() * b
+            }
+        }
+        MathOp::PingPong => {
+            if b <= 0.0 {
+                0.0
+            } else {
+                let m = a.rem_euclid(2.0 * b);
+                if m <= b {
+                    m
+                } else {
+                    2.0 * b - m
+                }
+            }
+        }
+        MathOp::SmoothMin | MathOp::SmoothMax => {
+            let k = b;
+            if k <= 0.0 {
+                if op == MathOp::SmoothMin {
+                    a.min(c)
+                } else {
+                    a.max(c)
+                }
+            } else {
+                let h = (0.5 + 0.5 * (if op == MathOp::SmoothMin { c - a } else { a - c }) / k)
+                    .clamp(0.0, 1.0);
+                let (first, second) = if op == MathOp::SmoothMin { (c, a) } else { (c, a) };
+                let mixed = first * (1.0 - h) + second * h;
+                let adj = k * h * (1.0 - h);
+                if op == MathOp::SmoothMin {
+                    mixed - adj
+                } else {
+                    mixed + adj
+                }
+            }
+        }
+        MathOp::LessThan => {
+            if a < b {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        MathOp::GreaterThan => {
+            if a > b {
+                1.0
+            } else {
+                0.0
+            }
+        }
+        MathOp::Minimum => a.min(b),
+        MathOp::Maximum => a.max(b),
+        MathOp::Sign => {
+            if a > 0.0 {
+                1.0
+            } else if a < 0.0 {
+                -1.0
+            } else {
+                0.0
+            }
+        }
+        MathOp::Round => a.round(),
+        MathOp::Truncate => a.trunc(),
+        MathOp::Sine => a.sin(),
+        MathOp::Cosine => a.cos(),
+        MathOp::Tangent => a.tan(),
+        MathOp::Arcsine => a.clamp(-1.0, 1.0).asin(),
+        MathOp::Arccosine => a.clamp(-1.0, 1.0).acos(),
+        MathOp::Arctangent => a.atan(),
+        MathOp::Sinh => a.sinh(),
+        MathOp::Cosh => a.cosh(),
+        MathOp::Tanh => a.tanh(),
+        MathOp::Atan2 => a.atan2(b),
+        MathOp::ToDegrees => a * 180.0 / std::f32::consts::PI,
+        MathOp::ToRadians => a * std::f32::consts::PI / 180.0,
+    };
+    let r = sanitize_math(r);
+    if clamp {
+        r.clamp(0.0, 1.0)
+    } else {
+        r
+    }
+}
+
+/// Vector Math operations (K-CMP7.2; Blender Vector Math node set).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VectorMathOp {
+    #[default]
+    Add,
+    Subtract,
+    Multiply,
+    Scale,
+    Length,
+    Distance,
+    Normalize,
+    PositivePart,
+    CrossProduct,
+    DotProduct,
+    Project,
+    Reflect,
+    Refract,
+    FaceForward,
+    Midpoint,
+}
+
+impl VectorMathOp {
+    /// Length/Distance/DotProduct produce scalar Float outputs.
+    pub fn is_float_output(&self) -> bool {
+        matches!(
+            self,
+            Self::Length | Self::Distance | Self::DotProduct
+        )
+    }
+}
+
+/// Vector math result (vector or scalar output per op).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum VectorMathResult {
+    Vector([f32; 3]),
+    Float(f32),
+}
+
+/// Vector math evaluation (K-CMP7.2). `scale` is the Scale op's scalar
+/// (linked socket overrides the field in the node arm); Refract uses
+/// eta = 1/scale when scale != 0 else 1 (documented v1 mapping).
+pub(crate) fn eval_vector_math(
+    op: VectorMathOp,
+    a: [f32; 3],
+    b: [f32; 3],
+    scale: f32,
+) -> VectorMathResult {
+    let dot = |x: [f32; 3], y: [f32; 3]| x[0] * y[0] + x[1] * y[1] + x[2] * y[2];
+    let len = |x: [f32; 3]| dot(x, x).sqrt();
+    match op {
+        VectorMathOp::Add => VectorMathResult::Vector([a[0] + b[0], a[1] + b[1], a[2] + b[2]]),
+        VectorMathOp::Subtract => {
+            VectorMathResult::Vector([a[0] - b[0], a[1] - b[1], a[2] - b[2]])
+        }
+        VectorMathOp::Multiply => {
+            VectorMathResult::Vector([a[0] * b[0], a[1] * b[1], a[2] * b[2]])
+        }
+        VectorMathOp::Scale => {
+            VectorMathResult::Vector([a[0] * scale, a[1] * scale, a[2] * scale])
+        }
+        VectorMathOp::Length => VectorMathResult::Float(sanitize_math(len(a))),
+        VectorMathOp::Distance => {
+            VectorMathResult::Float(sanitize_math(len([a[0] - b[0], a[1] - b[1], a[2] - b[2]])))
+        }
+        VectorMathOp::DotProduct => VectorMathResult::Float(sanitize_math(dot(a, b))),
+        VectorMathOp::Normalize => {
+            let l = len(a);
+            if l > 0.0 {
+                VectorMathResult::Vector([a[0] / l, a[1] / l, a[2] / l])
+            } else {
+                VectorMathResult::Vector(a)
+            }
+        }
+        VectorMathOp::PositivePart => {
+            VectorMathResult::Vector([a[0].max(0.0), a[1].max(0.0), a[2].max(0.0)])
+        }
+        VectorMathOp::Midpoint => {
+            VectorMathResult::Vector([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5])
+        }
+        VectorMathOp::CrossProduct => VectorMathResult::Vector([
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]),
+        VectorMathOp::Project => {
+            let denom = dot(b, b);
+            if denom == 0.0 {
+                VectorMathResult::Vector([0.0; 3])
+            } else {
+                let t = dot(a, b) / denom;
+                VectorMathResult::Vector([b[0] * t, b[1] * t, b[2] * t])
+            }
+        }
+        VectorMathOp::Reflect => {
+            let d = 2.0 * dot(a, b);
+            VectorMathResult::Vector([a[0] - d * b[0], a[1] - d * b[1], a[2] - d * b[2]])
+        }
+        VectorMathOp::Refract => {
+            let eta = if scale != 0.0 { 1.0 / scale } else { 1.0 };
+            let cos_i = -dot(a, b);
+            let k = 1.0 - eta * eta * (1.0 - cos_i * cos_i);
+            if k < 0.0 {
+                VectorMathResult::Vector([0.0; 3])
+            } else {
+                let f = eta * cos_i - k.sqrt();
+                VectorMathResult::Vector([
+                    eta * a[0] + f * b[0],
+                    eta * a[1] + f * b[1],
+                    eta * a[2] + f * b[2],
+                ])
+            }
+        }
+        VectorMathOp::FaceForward => {
+            if dot(a, b) < 0.0 {
+                VectorMathResult::Vector([-a[0], -a[1], -a[2]])
+            } else {
+                VectorMathResult::Vector(a)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

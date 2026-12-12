@@ -40,7 +40,8 @@ use super::algos::{
     color_spill_image, combine_color_value, convolve_general, convolve_separable, crop_image,
     cryptomatte_matte, cryptomatte_name_to_float, defocus_blur, despeckle_median,
     difference_key_image, dilate_erode_disc, directional_blur, displace_image, distance_key_image,
-    exposure_grade, feather_alpha, filter_image, flip_image, gaussian_kernel_1d, glare,
+    eval_math, eval_vector_math, exposure_grade, feather_alpha, filter_image, flip_image,
+    gaussian_kernel_1d, glare,
     homography_warp, homography_warp_to, hue_correct_image,
     hsv_adjust_image, id_mask_image, inpaint_fill, invert_image, keying_image, keying_screen_image,
     kuwahara_anisotropic, kuwahara_classic, lens_distortion_image, levels_stats,
@@ -49,7 +50,8 @@ use super::algos::{
     smaa_edge_smooth, tone_map_photoreceptor, tone_map_simple, transform_image, vector_blur,
     whitepoint_balance, AlphaOverMode, BlendMode16, BlurType, ColorBalanceMode,
     ColorCorrectionBand, CombineMode, DilateErodeMode, DirectionalMode, FilterKind, FlipAxis,
-    GlareType, KeyChannel, KuwaharaMode, LevelsChannel, ToneMapType,
+    GlareType, KeyChannel, KuwaharaMode, LevelsChannel, MathOp, ToneMapType, VectorMathOp,
+    VectorMathResult,
 };
 use super::file_output::{write_file_outputs, FileOutputFormat, FileSlot};
 use super::nodes::{apply_node, CompNode, FloatImage};
@@ -920,6 +922,32 @@ pub enum DagNodeKind {
         #[serde(default = "default_one_f32")]
         factor: f32,
     },
+    /// Scalar math (K-CMP7.2 CPU only): 40 Blender Math operations on
+    /// linked/field Float inputs (a, b, c), optional 0..=1 clamp.
+    Math {
+        #[serde(default)]
+        op: MathOp,
+        #[serde(default = "default_mix_factor")]
+        value_a: f32,
+        #[serde(default = "default_mix_factor")]
+        value_b: f32,
+        #[serde(default)]
+        value_c: f32,
+        #[serde(default)]
+        clamp: bool,
+    },
+    /// Vector math (K-CMP7.2 CPU only): output socket is `vector`
+    /// (Vector) or `value` (Float) depending on the operation.
+    VectorMath {
+        #[serde(default)]
+        op: VectorMathOp,
+        #[serde(default)]
+        vector_a: [f32; 3],
+        #[serde(default)]
+        vector_b: [f32; 3],
+        #[serde(default = "default_one_f32")]
+        scale: f32,
+    },
     /// Movie-clip distortion (K-CMP6.3 CPU only): radial polynomial
     /// approximation of the clip distortion model (single-k v1).
     MovieDistortion {
@@ -1159,6 +1187,16 @@ impl DagNodeKind {
                 ("image_b".to_string(), SocketType::Image),
                 ("factor".to_string(), SocketType::Float),
             ],
+            Self::Math { .. } => vec![
+                ("value_a".to_string(), SocketType::Float),
+                ("value_b".to_string(), SocketType::Float),
+                ("value_c".to_string(), SocketType::Float),
+            ],
+            Self::VectorMath { .. } => vec![
+                ("vector_a".to_string(), SocketType::Vector),
+                ("vector_b".to_string(), SocketType::Vector),
+                ("scale".to_string(), SocketType::Float),
+            ],
             Self::Filter { .. } => vec![
                 ("image".to_string(), SocketType::Image),
                 ("factor".to_string(), SocketType::Float),
@@ -1277,6 +1315,14 @@ impl DagNodeKind {
             | Self::PlaneTrackDeform { .. }
             | Self::Stabilize2D { .. } => vec![("image".to_string(), SocketType::Image)],
             Self::TrackPosition { .. } => vec![("position".to_string(), SocketType::Vector)],
+            Self::Math { .. } => vec![("value".to_string(), SocketType::Float)],
+            Self::VectorMath { op, .. } => {
+                if op.is_float_output() {
+                    vec![("value".to_string(), SocketType::Float)]
+                } else {
+                    vec![("vector".to_string(), SocketType::Vector)]
+                }
+            }
             Self::GroupInstance { template } => decls_to_sockets(&template.outputs),
             Self::RepeatZone { body, .. } => decls_to_sockets(&body.outputs),
             Self::Blur { .. }
@@ -3792,6 +3838,91 @@ impl CompositorDag {
                     let f = resolve_factor(&values, &node.id, *factor)?;
                     let out = blend_mix_image(&a, &b, *mode, f)?;
                     vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Math {
+                    op,
+                    value_a,
+                    value_b,
+                    value_c,
+                    clamp,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' math not implemented on GPU backend (K-CMP7 CPU)",
+                            node.id
+                        ));
+                    }
+                    let resolve_f = |socket: &str, default: f32| -> Result<f32, String> {
+                        if incoming.contains_key(&(node.id.clone(), socket.to_string())) {
+                            match resolve(&values, &node.id, socket)? {
+                                DagValue::Float(v) => Ok(v),
+                                other => Err(format!(
+                                    "[CHECK] Compositor DAG node '{}' input '{socket}' expected float, got {}",
+                                    node.id,
+                                    other.socket_type().name()
+                                )),
+                            }
+                        } else {
+                            Ok(default)
+                        }
+                    };
+                    let a = resolve_f("value_a", *value_a)?;
+                    let b = resolve_f("value_b", *value_b)?;
+                    let c = resolve_f("value_c", *value_c)?;
+                    let v = eval_math(*op, a, b, c, *clamp);
+                    vec![("value".to_string(), DagValue::Float(v))]
+                }
+                DagNodeKind::VectorMath {
+                    op,
+                    vector_a,
+                    vector_b,
+                    scale,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' vector math not implemented on GPU backend (K-CMP7 CPU)",
+                            node.id
+                        ));
+                    }
+                    let resolve_v = |socket: &str, default: [f32; 3]| -> Result<[f32; 3], String> {
+                        if incoming.contains_key(&(node.id.clone(), socket.to_string())) {
+                            match resolve(&values, &node.id, socket)? {
+                                DagValue::Vector(v) => Ok(v),
+                                other => Err(format!(
+                                    "[CHECK] Compositor DAG node '{}' input '{socket}' expected vector, got {}",
+                                    node.id,
+                                    other.socket_type().name()
+                                )),
+                            }
+                        } else {
+                            Ok(default)
+                        }
+                    };
+                    let va = resolve_v("vector_a", *vector_a)?;
+                    let vb = resolve_v("vector_b", *vector_b)?;
+                    let s = if incoming.contains_key(&(node.id.clone(), "scale".to_string())) {
+                        match resolve(&values, &node.id, "scale")? {
+                            DagValue::Float(v) => v,
+                            other => {
+                                return Err(format!(
+                                    "[CHECK] Compositor DAG node '{}' input 'scale' expected float, got {}",
+                                    node.id,
+                                    other.socket_type().name()
+                                ))
+                            }
+                        }
+                    } else {
+                        *scale
+                    };
+                    match eval_vector_math(*op, va, vb, s) {
+                        VectorMathResult::Vector(v) => {
+                            ensure_finite(&node.id, "vector math", &v)?;
+                            vec![("vector".to_string(), DagValue::Vector(v))]
+                        }
+                        VectorMathResult::Float(v) => {
+                            vec![("value".to_string(), DagValue::Float(v))]
+                        }
+                    }
                 }
                 DagNodeKind::FileOutput { slots, exr_path } => {
                     let mut resolved: BTreeMap<String, FloatImage> = BTreeMap::new();
@@ -7267,5 +7398,83 @@ mod tests {
         // Luminosity mode takes the blend's HSV value (red v=1 -> white).
         let out = run(BlendMode16::Luminosity, g(0.5), [1.0, 0.0, 0.0, 1.0]);
         assert!((out[0] - 1.0).abs() < 1e-6, "luminosity takes blend value: {out:?}");
+    }
+
+    /// K-CMP7.2 analytic oracles for scalar Math and VectorMath.
+    #[test]
+    fn dag_math_vector_analytic_7() {
+        let math = |op: MathOp, a: f32, b: f32, c: f32, clamp: bool| -> f32 {
+            let dag = CompositorDag {
+                nodes: vec![DagNode {
+                    id: "m".into(),
+                    kind: DagNodeKind::Math {
+                        op,
+                        value_a: a,
+                        value_b: b,
+                        value_c: c,
+                        clamp,
+                    },
+                }],
+                links: vec![],
+            };
+            match dag
+                .evaluate_ctx(&DagEvalContext::default(), DagEvalBackend::Cpu)
+                .unwrap()
+                .get("m.value")
+                .unwrap()
+            {
+                DagValue::Float(v) => *v,
+                other => panic!("math not float: {other:?}"),
+            }
+        };
+        assert_eq!(math(MathOp::Power, 2.0, 10.0, 0.0, false), 1024.0);
+        assert_eq!(math(MathOp::Divide, 1.0, 0.0, 0.0, false), 0.0);
+        assert_eq!(math(MathOp::Modulo, -5.0, 3.0, 0.0, false), 1.0);
+        assert!((math(MathOp::PingPong, 1.25, 1.0, 0.0, false) - 0.75).abs() < 1e-6);
+        assert_eq!(math(MathOp::SmoothMin, 1.0, 0.5, 2.0, false), 1.0);
+        assert_eq!(math(MathOp::LessThan, 1.0, 2.0, 0.0, false), 1.0);
+        assert!((math(MathOp::Sine, std::f32::consts::FRAC_PI_2, 0.0, 0.0, false) - 1.0).abs() < 1e-6);
+        assert_eq!(math(MathOp::Exponent, 2.0, 0.0, 0.0, true), 1.0, "clamp caps at 1");
+        assert_eq!(math(MathOp::MultiplyAdd, 2.0, 3.0, 4.0, false), 10.0);
+        assert!((math(MathOp::ToDegrees, std::f32::consts::PI, 0.0, 0.0, false) - 180.0).abs() < 1e-4);
+
+        let vmath = |op: VectorMathOp, a: [f32; 3], b: [f32; 3]| -> DagValue {
+            let dag = CompositorDag {
+                nodes: vec![DagNode {
+                    id: "vm".into(),
+                    kind: DagNodeKind::VectorMath {
+                        op,
+                        vector_a: a,
+                        vector_b: b,
+                        scale: 1.0,
+                    },
+                }],
+                links: vec![],
+            };
+            let all = dag
+                .evaluate_ctx(&DagEvalContext::default(), DagEvalBackend::Cpu)
+                .unwrap();
+            all.values().next().unwrap().clone()
+        };
+        assert_eq!(
+            vmath(VectorMathOp::CrossProduct, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            DagValue::Vector([0.0, 0.0, 1.0])
+        );
+        assert_eq!(
+            vmath(VectorMathOp::DotProduct, [1.0, 2.0, 3.0], [4.0, 5.0, 6.0]),
+            DagValue::Float(32.0)
+        );
+        assert_eq!(
+            vmath(VectorMathOp::Normalize, [3.0, 0.0, 0.0], [0.0; 3]),
+            DagValue::Vector([1.0, 0.0, 0.0])
+        );
+        assert_eq!(
+            vmath(VectorMathOp::Project, [2.0, 2.0, 0.0], [1.0, 0.0, 0.0]),
+            DagValue::Vector([2.0, 0.0, 0.0])
+        );
+        assert_eq!(
+            vmath(VectorMathOp::Length, [3.0, 4.0, 0.0], [0.0; 3]),
+            DagValue::Float(5.0)
+        );
     }
 }
