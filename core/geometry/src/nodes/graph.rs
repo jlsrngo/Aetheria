@@ -739,6 +739,27 @@ pub enum GeoNodeKind {
         step_output: String,
         steps: usize,
         dt: f64,
+        /// K-SIM16 Skip: execute the step body every `skip_frames+1`
+        /// frames with `sim_dt` scaled by the stride (bake speedup).
+        #[serde(default)]
+        skip_frames: usize,
+    },
+    /// K-SIM16 Repeat Zone: stateless loop feeding `state_param`.
+    RepeatZone {
+        initial: String,
+        body_nodes: BTreeMap<String, GeoNodeKind>,
+        state_param: String,
+        body_output: String,
+        iterations: usize,
+    },
+    /// K-SIM16 For Each Geometry Element: body subgraph evaluated per
+    /// element (point = single-vertex mesh, face = single-face mesh),
+    /// outputs joined (Blender per-element semantics subset).
+    ForEachElement {
+        input: String,
+        domain: String,
+        body_nodes: BTreeMap<String, GeoNodeKind>,
+        body_output: String,
     },
     /// Deterministic snapshot marker storing `bake_hash` on mesh output (§1C).
     BakeGeometry {
@@ -803,6 +824,24 @@ pub enum GeoNodeKind {
         pin_top: bool,
         #[serde(default)]
         floor_z: Option<f64>,
+        /// K-SIM16: Gauss-Seidel passes per step (default 4).
+        #[serde(default = "default_xpbd_iters")]
+        iterations: usize,
+        /// K-SIM16 pin_position constraint: vertex indices held fixed.
+        #[serde(default)]
+        pinned_indices: Vec<usize>,
+        /// K-SIM16 rod_bend_twist analogue: diagonal (bend) distance
+        /// constraints across face diagonals; 0 disables (legacy).
+        #[serde(default)]
+        bend_stiffness: f64,
+        /// K-SIM16 friction_edge/face analogue: tangential velocity
+        /// damping for verts resting on `floor_z` (0..1).
+        #[serde(default)]
+        friction: f64,
+        /// K-SIM16 constraint graph coloring: order distance
+        /// constraints by greedy edge coloring (parallel-safe groups).
+        #[serde(default)]
+        constraint_coloring: bool,
     },
     // --- K-SIM15 control flow / context / nested groups ---
     /// Blender Menu Switch: selects `inputs[menu_index]`.
@@ -851,6 +890,9 @@ fn default_sparse_tol() -> f32 {
 }
 fn default_xpbd_steps() -> usize {
     12
+}
+fn default_xpbd_iters() -> usize {
+    4
 }
 fn default_xpbd_dt() -> f64 {
     1.0 / 60.0
@@ -1238,6 +1280,45 @@ pub(super) fn reduce_field_over_mesh(
 }
 
 
+/// K-SIM16 constraint graph coloring: greedy edge coloring of the
+/// mesh distance-constraint graph (edges sorted lexicographically).
+/// Returns one color per edge; edges sharing a vertex always differ,
+/// so same-color constraints are independent (parallel-safe groups).
+pub fn color_distance_constraints(mesh: &PolyMesh) -> Vec<usize> {
+    let mut edge_set = BTreeSet::new();
+    for f in &mesh.faces {
+        let k = f.verts.len();
+        for i in 0..k {
+            let a = f.verts[i];
+            let b = f.verts[(i + 1) % k];
+            if a != b {
+                edge_set.insert((a.min(b), a.max(b)));
+            }
+        }
+    }
+    let edges: Vec<(usize, usize)> = edge_set.into_iter().collect();
+    let mut colors = vec![0usize; edges.len()];
+    let mut vert_colors: std::collections::HashMap<usize, std::collections::HashSet<usize>> =
+        std::collections::HashMap::new();
+    for (ei, &(a, b)) in edges.iter().enumerate() {
+        let mut used: std::collections::HashSet<usize> = std::collections::HashSet::new();
+        if let Some(s) = vert_colors.get(&a) {
+            used.extend(s.iter().copied());
+        }
+        if let Some(s) = vert_colors.get(&b) {
+            used.extend(s.iter().copied());
+        }
+        let mut c = 0usize;
+        while used.contains(&c) {
+            c += 1;
+        }
+        colors[ei] = c;
+        vert_colors.entry(a).or_default().insert(c);
+        vert_colors.entry(b).or_default().insert(c);
+    }
+    colors
+}
+
 thread_local! {
     static NODE_GROUP_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -1592,6 +1673,8 @@ impl GeometryNodeGraph {
             GeoNodeKind::GridResample { .. } => eval_volume::eval_grid_resample(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::GridMath { .. } => eval_volume::eval_grid_math(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SimulationZone { .. } => eval_sim::eval_simulation_zone(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::RepeatZone { .. } => eval_sim::eval_repeat_zone(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::ForEachElement { .. } => eval_sim::eval_for_each_element(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::BakeGeometry { .. } => eval_sim::eval_bake_geometry(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::ImportObj { .. } => eval_sim::eval_import_obj(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::ImportStl { .. } => eval_sim::eval_import_stl(self, node_id, kind, external, visiting, cache),

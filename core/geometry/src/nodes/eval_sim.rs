@@ -33,6 +33,7 @@ pub(super) fn eval_simulation_zone(
         step_output,
         steps,
         dt,
+        skip_frames,
     } = kind
     else {
         unreachable!()
@@ -51,15 +52,133 @@ pub(super) fn eval_simulation_zone(
         nodes: step_nodes.clone(),
         output_node: step_output.clone(),
     };
-    for step_idx in 0..total_steps {
+    // K-SIM16 Skip: body runs every (skip+1)th frame with scaled sim_dt.
+    let stride = skip_frames.saturating_add(1).max(1);
+    let mut frame = 0usize;
+    while frame < total_steps {
+        let chunk = stride.min(total_steps - frame);
         let mut step_cache = BTreeMap::new();
         step_cache.insert(state_param.clone(), state);
-        step_cache.insert("sim_dt".to_string(), GeoValue::Float(*dt));
-        step_cache.insert("sim_frame".to_string(), GeoValue::Float(step_idx as f64));
+        step_cache.insert("sim_dt".to_string(), GeoValue::Float(*dt * chunk as f64));
+        step_cache.insert("sim_frame".to_string(), GeoValue::Float(frame as f64));
         let mut step_visiting = BTreeSet::new();
         state = step_graph.eval_node(step_output, external, &mut step_visiting, &mut step_cache)?;
+        frame += chunk;
     }
     Ok(state)
+}
+
+/// K-SIM16 Repeat Zone: stateless iteration (Blender Repeat Zone subset).
+pub(super) fn eval_repeat_zone(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::RepeatZone {
+        initial,
+        body_nodes,
+        state_param,
+        body_output,
+        iterations,
+    } = kind
+    else {
+        unreachable!()
+    };
+    let mut state = graph.eval_node(initial, external, visiting, cache)?;
+    let total = (*iterations).min(1024);
+    if total == 0 || body_nodes.is_empty() {
+        return Ok(state);
+    }
+    let body_graph = GeometryNodeGraph {
+        nodes: body_nodes.clone(),
+        output_node: body_output.clone(),
+    };
+    for idx in 0..total {
+        let mut body_cache = BTreeMap::new();
+        body_cache.insert(state_param.clone(), state);
+        body_cache.insert("repeat_index".to_string(), GeoValue::Float(idx as f64));
+        let mut body_visiting = BTreeSet::new();
+        state = body_graph.eval_node(body_output, external, &mut body_visiting, &mut body_cache)?;
+        let _ = node_id;
+    }
+    Ok(state)
+}
+
+/// K-SIM16 For Each Geometry Element: per-element body evaluation,
+/// outputs joined into one mesh (point/face domains).
+pub(super) fn eval_for_each_element(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::ForEachElement {
+        input,
+        domain,
+        body_nodes,
+        body_output,
+    } = kind
+    else {
+        unreachable!()
+    };
+    if domain != "point" && domain != "face" {
+        return Err(format!(
+            "[CHECK] ForEachElement '{node_id}': domain must be \"point\" or \"face\" (got '{domain}')"
+        ));
+    }
+    let mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(input, external, visiting, cache)?)?;
+    let body_graph = GeometryNodeGraph {
+        nodes: body_nodes.clone(),
+        output_node: body_output.clone(),
+    };
+    let mut joined = PolyMesh::new();
+    let mut append = |joined: &mut PolyMesh, src: &PolyMesh| {
+        let voff = joined.verts.len();
+        joined.verts.extend_from_slice(&src.verts);
+        if joined.materials.is_empty() {
+            joined.materials = src.materials.clone();
+        }
+        for f in &src.faces {
+            let verts: SmallVec<[usize; 4]> = f.verts.iter().map(|&v| v + voff).collect();
+            let fi = joined.add_face(verts, 0, None);
+            joined.faces[fi].uvs = f.uvs.clone();
+            joined.faces[fi].mat_id = f.mat_id;
+        }
+    };
+    let run_body = |elem_mesh: PolyMesh, joined: &mut PolyMesh| -> Result<(), String> {
+        let mut ext = external.clone();
+        ext.insert("input".to_string(), elem_mesh);
+        let mut visiting2 = BTreeSet::new();
+        let mut cache2 = BTreeMap::new();
+        let val = body_graph.eval_node(body_output, &ext, &mut visiting2, &mut cache2)?;
+        let out_mesh = GeometryNodeGraph::coerce_to_mesh(val)?;
+        append(joined, &out_mesh);
+        Ok(())
+    };
+    if domain == "point" {
+        for v in &mesh.verts {
+            let mut elem = PolyMesh::new();
+            elem.add_vert(*v);
+            run_body(elem, &mut joined)?;
+        }
+    } else {
+        for fi in 0..mesh.faces.len() {
+            let mut elem = PolyMesh::new();
+            elem.materials = mesh.materials.clone();
+            let mut idxs = Vec::new();
+            for &vi in &mesh.faces[fi].verts {
+                idxs.push(elem.add_vert(mesh.verts[vi]));
+            }
+            elem.add_face(idxs.as_slice(), 0, None);
+            run_body(elem, &mut joined)?;
+        }
+    }
+    Ok(GeoValue::Mesh(joined))
 }
 
 pub(super) fn eval_bake_geometry(
@@ -407,6 +526,11 @@ pub(super) fn eval_xpbd_solver(
         damping,
         pin_top,
         floor_z,
+        iterations,
+        pinned_indices,
+        bend_stiffness,
+        friction,
+        constraint_coloring,
     } = kind
     else {
         unreachable!()
@@ -432,10 +556,49 @@ pub(super) fn eval_xpbd_solver(
             }
         }
     }
-    let constraints: Vec<(usize, usize, f64)> = edge_set
+    let compliance = ((1.0 - stiffness.clamp(0.0, 1.0)) * 0.01) / (*dt * *dt);
+    // (a, b, rest_length, compliance) — distance constraints.
+    let mut constraints: Vec<(usize, usize, f64, f64)> = edge_set
         .into_iter()
-        .map(|(a, b)| (a, b, (out.verts[b] - out.verts[a]).len()))
+        .map(|(a, b)| (a, b, (out.verts[b] - out.verts[a]).len(), compliance))
         .collect();
+    // K-SIM16 bend (rod_bend_twist analogue): face-diagonal distance
+    // constraints, active only when bend_stiffness > 0 (legacy default off).
+    if *bend_stiffness > 0.0 {
+        let bend_comp = ((1.0 - bend_stiffness.clamp(0.0, 1.0)) * 0.01) / (*dt * *dt);
+        let mut diag_set = BTreeSet::new();
+        for f in &out.faces {
+            let k = f.verts.len();
+            if k >= 4 {
+                for i in 0..k {
+                    let a = f.verts[i];
+                    let b = f.verts[(i + 2) % k];
+                    if a != b {
+                        diag_set.insert((a.min(b), a.max(b)));
+                    }
+                }
+            }
+        }
+        for (a, b) in diag_set {
+            constraints.push((a, b, (out.verts[b] - out.verts[a]).len(), bend_comp));
+        }
+    }
+    // K-SIM16 constraint coloring: stable-order constraints by color group.
+    if *constraint_coloring {
+        let colors = super::graph::color_distance_constraints(&out);
+        let mut order: Vec<usize> = (0..constraints.len()).collect();
+        order.sort_by_key(|&i| {
+            let (a, b, _, _) = constraints[i];
+            // Distance constraints occupy the first `colors.len()` slots in
+            // lexicographic edge order (bend diagonals appended after).
+            let key = constraints[..colors.len()]
+                .iter()
+                .position(|&(x, y, _, _)| x == a && y == b)
+                .unwrap_or(usize::MAX);
+            colors.get(key).copied().unwrap_or(0)
+        });
+        constraints = order.into_iter().map(|i| constraints[i]).collect();
+    }
     let max_z = out
         .verts
         .iter()
@@ -449,9 +612,14 @@ pub(super) fn eval_xpbd_solver(
             }
         }
     }
+    // K-SIM16 pin_position constraint.
+    for &pi in pinned_indices {
+        if pi < inv_mass.len() {
+            inv_mass[pi] = 0.0;
+        }
+    }
     let mut vel = vec![Vec3::ZERO; out.verts.len()];
     let damp = (1.0 - *damping).clamp(0.0, 1.0);
-    let compliance = ((1.0 - stiffness.clamp(0.0, 1.0)) * 0.01) / (*dt * *dt);
     let total_steps = (*steps).min(512);
     for _ in 0..total_steps {
         let prev = out.verts.clone();
@@ -463,11 +631,11 @@ pub(super) fn eval_xpbd_solver(
             out.verts[i] += vel[i] * *dt;
         }
         // Gauss-Seidel XPBD distance projection passes
-        for _ in 0..4 {
-            for &(a, b, rest) in &constraints {
+        for _ in 0..(*iterations).clamp(1, 32) {
+            for &(a, b, rest, comp_c) in &constraints {
                 let wa = inv_mass[a];
                 let wb = inv_mass[b];
-                let wsum = wa + wb + compliance;
+                let wsum = wa + wb + comp_c;
                 if wsum <= 1e-12 {
                     continue;
                 }
@@ -496,6 +664,16 @@ pub(super) fn eval_xpbd_solver(
         for i in 0..out.verts.len() {
             if inv_mass[i] > 0.0 {
                 vel[i] = (out.verts[i] - prev[i]) / *dt;
+                // K-SIM16 friction: damp tangential velocity on the floor.
+                if *friction > 0.0 {
+                    if let Some(fz) = floor_z {
+                        if out.verts[i].z <= *fz + 1e-9 {
+                            let keep = 1.0 - friction.clamp(0.0, 1.0);
+                            vel[i].x *= keep;
+                            vel[i].y *= keep;
+                        }
+                    }
+                }
             } else {
                 vel[i] = Vec3::ZERO;
             }

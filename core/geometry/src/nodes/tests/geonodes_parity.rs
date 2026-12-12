@@ -334,6 +334,7 @@ fn simulation_zone_bake_and_import_nodes_work() {
             step_output: "move_step".into(),
             steps: 4,
             dt: 1.0 / 24.0,
+            skip_frames: 0,
         },
     );
     nodes.insert(
@@ -544,6 +545,11 @@ fn geonode_sparse_volume_vdb_spz_and_xpbd_parity() {
             damping: 0.02,
             pin_top: false,
             floor_z: Some(-0.2),
+            iterations: 4,
+            pinned_indices: vec![],
+            bend_stiffness: 0.0,
+            friction: 0.0,
+            constraint_coloring: false,
         },
     );
     let g = GeometryNodeGraph {
