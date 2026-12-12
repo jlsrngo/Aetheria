@@ -448,6 +448,57 @@ impl UnifiedScene {
         Ok((end_frame - start_frame + 1).max(0) as usize)
     }
 
+    // --- K-SIM10 particle systems ---
+
+    /// Attaches a stepped Newtonian particle system to an entity (spawned
+    /// from `spec` at `origin`, Y-up metres).
+    pub fn attach_particle_system(
+        &mut self,
+        entity_id: &str,
+        spec: &motion::EmitterSpecV1,
+        origin: Vec3,
+        count: usize,
+        config: motion::ParticleSimConfig,
+    ) -> Result<(), String> {
+        if !self.entities.contains_key(entity_id) {
+            return Err(format!("[CHECK] attach_particle_system: unknown entity '{entity_id}'"));
+        }
+        motion::validate_emitter_spec(spec)?;
+        let sim = motion::ParticleSim::spawn(spec, origin, count, config);
+        self.particle_sims.insert(entity_id.to_string(), sim);
+        self.datablocks.invalidate_frames();
+        Ok(())
+    }
+
+    /// Steps one attached particle system with force fields + sphere/ground
+    /// collision and optional sub-emitters; returns alive count.
+    pub fn step_particle_system(
+        &mut self,
+        entity_id: &str,
+        dt: f32,
+        fields: &[motion::ForceFieldSpec],
+        colliders: &[(glam::Vec3, f32)],
+        ground_y: Option<f32>,
+        sub_emitters: &[motion::EmitterSpecV1],
+    ) -> Result<usize, String> {
+        let sim = self
+            .particle_sims
+            .get_mut(entity_id)
+            .ok_or_else(|| format!("[CHECK] step_particle_system: no system for '{entity_id}'"))?;
+        sim.step(dt, fields, colliders, ground_y, sub_emitters);
+        let alive = sim.alive_count();
+        self.datablocks.invalidate_frames();
+        Ok(alive)
+    }
+
+    /// Current render samples of an attached particle system.
+    pub fn sample_particle_system(&self, entity_id: &str) -> Vec<motion::Particle3dSample> {
+        self.particle_sims
+            .get(entity_id)
+            .map(|s| s.samples())
+            .unwrap_or_default()
+    }
+
     /// Samples cached cloth positions for an entity at `time_s` (interpolated
     /// between baked frames). `None` when no cache covers the time.
     pub fn sample_cloth_cache(&self, entity_id: &str, time_s: f32) -> Option<Vec<[f32; 3]>> {

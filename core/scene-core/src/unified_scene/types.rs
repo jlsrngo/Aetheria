@@ -166,6 +166,8 @@ pub struct UnifiedScene {
     pub active_cloths: BTreeMap<String, XpbdSoftBody>,
     /// K-SIM20 unified point caches by name (cloth cache named by entity id).
     pub point_caches: motion::PointCacheSet,
+    /// K-SIM10 stepped particle systems by entity id.
+    pub particle_sims: BTreeMap<String, motion::ParticleSim>,
     /// Last evaluated timestamp for deterministic cloth scrub resets.
     pub last_cloth_time_s: f32,
     /// Editable per-bone keyframe tracks layered on top of `SimulationWorld` (`MVC §2.7`).

@@ -27,6 +27,14 @@ pub enum EmitterSourceShape {
         #[serde(rename = "lengthM")]
         length_m: f32,
     },
+    /// K-SIM10 mesh vertex emission (points from `mesh_points`).
+    MeshVertices,
+    /// K-SIM10 mesh surface emission (area-weighted triangles).
+    MeshSurface,
+    /// K-SIM10 mesh volume emission (surface point pushed along the normal
+    /// by up to `volume_thickness_m` — documented approximation of
+    /// Blender's tetrahedra volume emission).
+    MeshVolume,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53,6 +61,33 @@ pub struct EmitterSpecV1 {
     pub sprite_kind: String,
     #[serde(default)]
     pub default_seed: u64,
+    /// K-SIM10 mesh emission support points (world/object space).
+    #[serde(default)]
+    pub mesh_points: Vec<[f32; 3]>,
+    /// K-SIM10 mesh emission triangles (indices into `mesh_points`).
+    #[serde(default)]
+    pub mesh_triangles: Vec<[u32; 3]>,
+    /// K-SIM10 volume emission thickness in metres.
+    #[serde(default, rename = "volumeThicknessM")]
+    pub volume_thickness_m: f32,
+    /// K-SIM10 particle texture slot multipliers (time/lifetime/density/
+    /// size/velocity/force/gravity sampled-value equivalents).
+    #[serde(default)]
+    pub texture_slots: ParticleTextureSlots,
+}
+
+/// Scalar texture-slot multipliers (Blender Particle Texture slots,
+/// bake-evaluator form: sampled texel values become plain multipliers).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ParticleTextureSlots {
+    pub time: f32,
+    pub lifetime: f32,
+    pub density: f32,
+    pub size: f32,
+    pub velocity: f32,
+    pub force: f32,
+    pub gravity: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -230,7 +265,7 @@ fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-fn sample_curve(curve: &[f32], t: f32) -> f32 {
+pub(crate) fn sample_curve(curve: &[f32], t: f32) -> f32 {
     if curve.is_empty() {
         return 0.04;
     }
@@ -243,7 +278,7 @@ fn sample_curve(curve: &[f32], t: f32) -> f32 {
     lerp_f32(curve[i0], curve[i1], scaled - i0 as f32)
 }
 
-fn sample_color_ramp(ramp: &[[f32; 4]], t: f32) -> [f32; 4] {
+pub(crate) fn sample_color_ramp(ramp: &[[f32; 4]], t: f32) -> [f32; 4] {
     if ramp.is_empty() {
         return [1.0, 1.0, 1.0, 1.0];
     }
@@ -273,6 +308,63 @@ fn orthonormal_basis(dir: Vec3) -> (Vec3, Vec3, Vec3) {
     let right = fwd.cross(ref_up).normalize();
     let up = right.cross(fwd).normalize();
     (fwd, right, up)
+}
+
+fn mesh_surface_offset(spec: &EmitterSpecV1, seed: u64, i: usize, volume: bool) -> Vec3 {
+    if spec.mesh_points.is_empty() || spec.mesh_triangles.is_empty() {
+        return Vec3::ZERO;
+    }
+    // Area-weighted triangle pick (deterministic per particle index).
+    let mut total = 0.0f32;
+    let mut areas: Vec<f32> = Vec::with_capacity(spec.mesh_triangles.len());
+    for t in &spec.mesh_triangles {
+        let a = Vec3::from_array(spec.mesh_points[t[0] as usize]);
+        let b = Vec3::from_array(spec.mesh_points[t[1] as usize]);
+        let c = Vec3::from_array(spec.mesh_points[t[2] as usize]);
+        let area = 0.5 * (b - a).cross(c - a).length();
+        areas.push(area);
+        total += area;
+    }
+    if total <= 1e-12 {
+        let idx = (rand01(seed, i, 20) * spec.mesh_points.len() as f32) as usize;
+        return Vec3::from_array(spec.mesh_points[idx.min(spec.mesh_points.len() - 1)]);
+    }
+    let mut pick = rand01(seed, i, 21) * total;
+    let mut tri = spec.mesh_triangles[0];
+    for (k2, t) in spec.mesh_triangles.iter().enumerate() {
+        pick -= areas[k2];
+        if pick <= 0.0 {
+            tri = *t;
+            break;
+        }
+    }
+    let (a, b, c) = (
+        Vec3::from_array(spec.mesh_points[tri[0] as usize]),
+        Vec3::from_array(spec.mesh_points[tri[1] as usize]),
+        Vec3::from_array(spec.mesh_points[tri[2] as usize]),
+    );
+    let r1 = rand01(seed, i, 22).sqrt();
+    let r2 = rand01(seed, i, 23);
+    let p = a + (b - a) * r1 * (1.0 - r2) + (c - a) * (r1 * r2);
+    if volume {
+        let n = (b - a).cross(c - a).normalize_or_zero();
+        let thickness = if spec.volume_thickness_m > 0.0 {
+            spec.volume_thickness_m
+        } else {
+            0.1
+        };
+        p + n * ((rand01(seed, i, 24) - 0.5) * thickness)
+    } else {
+        p
+    }
+}
+
+fn slot_mult(v: f32) -> f32 {
+    if v > 0.0 && v.is_finite() {
+        v
+    } else {
+        1.0
+    }
 }
 
 /// Evaluates all alive particles at relative time `t_rel` using closed-form ballistic kinematics
@@ -313,7 +405,11 @@ pub fn evaluate_emitter_particles(
         .cone_angle_deg
         .to_radians()
         .clamp(0.0, std::f32::consts::PI);
-    let acc = Vec3::new(0.0, GRAVITY_Y * spec.gravity_scale, 0.0);
+    let acc = Vec3::new(
+        0.0,
+        GRAVITY_Y * spec.gravity_scale * slot_mult(spec.texture_slots.gravity),
+        0.0,
+    );
     let drag = spec.drag.max(0.0);
 
     let mut out = Vec::new();
@@ -327,11 +423,11 @@ pub fn evaluate_emitter_particles(
         if age < 0.0 {
             continue;
         }
-        let life = lerp_f32(
+        let life = (lerp_f32(
             spec.lifetime_range_sec[0],
             spec.lifetime_range_sec[1],
             rand01(seed, i, 1),
-        )
+        ) * slot_mult(spec.texture_slots.lifetime))
         .max(1e-3);
         if age > life {
             continue;
@@ -339,6 +435,18 @@ pub fn evaluate_emitter_particles(
 
         let offset = match spec.source_shape {
             EmitterSourceShape::Point => Vec3::ZERO,
+            EmitterSourceShape::MeshVertices => {
+                if spec.mesh_points.is_empty() {
+                    Vec3::ZERO
+                } else {
+                    let idx = (rand01(seed, i, 20) * spec.mesh_points.len() as f32) as usize;
+                    let idx = idx.min(spec.mesh_points.len() - 1);
+                    Vec3::from_array(spec.mesh_points[idx])
+                }
+            }
+            EmitterSourceShape::MeshSurface | EmitterSourceShape::MeshVolume => {
+                mesh_surface_offset(spec, seed, i, spec.source_shape == EmitterSourceShape::MeshVolume)
+            }
             EmitterSourceShape::Disc { radius_m } => {
                 let r = radius_m * rand01(seed, i, 2).sqrt();
                 let th = rand01(seed, i, 3) * std::f32::consts::TAU;
@@ -359,7 +467,7 @@ pub fn evaluate_emitter_particles(
             spec.speed_range_m_s[0],
             spec.speed_range_m_s[1],
             rand01(seed, i, 5),
-        );
+        ) * slot_mult(spec.texture_slots.velocity);
         let theta = cone_rad * rand01(seed, i, 6).sqrt();
         let phi = rand01(seed, i, 7) * std::f32::consts::TAU;
         let dir_i =
@@ -378,7 +486,7 @@ pub fn evaluate_emitter_particles(
         out.push(Particle3dSample {
             index: i,
             world_pos,
-            size: sample_curve(&spec.size_curve, age_norm).max(0.001),
+            size: (sample_curve(&spec.size_curve, age_norm) * slot_mult(spec.texture_slots.size)).max(0.001),
             color: sample_color_ramp(&spec.color_ramp, age_norm),
             age_norm,
         });

@@ -102,7 +102,7 @@ pub use core::overlay::{
 pub use core::particles::{
     available_emitter_ids, evaluate_emitter_particles, extract_particle_render_instances,
     load_emitter_preset, resolve_multi_character_capsule_separation, validate_emitter_spec,
-    CharacterCapsule, EmitterSourceShape, EmitterSpecV1, Particle3dSample,
+    CharacterCapsule, EmitterSourceShape, EmitterSpecV1, Particle3dSample, ParticleTextureSlots,
     ParticleRenderInstance, GRAVITY_Y, MAX_PARTICLES_3D,
 };
 pub use core::physics::{ClothSim, ContactEvent};
@@ -120,6 +120,10 @@ pub use core::sim::force_fields::{
 };
 pub use core::sim::boids::{
     BoidAgent, BoidMode, BoidRule, BoidSettings, BoidSystem, RulesetType,
+};
+pub use core::sim::particle_sim::{
+    morph_keyed_samples, CollisionMode, ParticleSim, ParticleSimConfig, ParticleState,
+    RotationMode, SphFluid,
 };
 pub use core::registry::{
     ChannelDomainMeta, ChannelEvaluatorFn, ChannelMeta, ChannelRegistry, ChannelValueType,

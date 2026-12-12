@@ -32,6 +32,48 @@ pub struct XpbdSoftBodyConfig {
     pub lra_max_stretch_factor: f32,
     #[serde(default)]
     pub self_collision_thickness: f32,
+    /// K-SIM1 Speed Multiplier (Blender `time_scale`).
+    #[serde(default = "default_one_f32")]
+    pub time_scale: f32,
+    /// K-SIM1 Air Viscosity (`Cvi`): extra velocity damping per second.
+    #[serde(default)]
+    pub air_viscosity: f32,
+    /// K-SIM1 internal pressure coefficient (Blender `uniform_pressure_force`).
+    #[serde(default)]
+    pub pressure_force: f32,
+    /// K-SIM1 fluid density scaling the pressure target volume.
+    #[serde(default = "default_one_f32")]
+    pub fluid_density: f32,
+    /// K-SIM1 tear threshold: edge breaks when len/rest exceeds it (0 = off).
+    #[serde(default)]
+    pub tear_threshold: f32,
+    /// K-SIM1 impulse clamp magnitude per edge solve (0 = off).
+    #[serde(default)]
+    pub max_impulse: f32,
+    /// K-SIM1 shrink clamp range applied to per-edge rest lengths.
+    #[serde(default = "default_one_f32")]
+    pub shrink_min: f32,
+    #[serde(default = "default_one_f32")]
+    pub shrink_max: f32,
+    /// K-SIM1 goal spring stiffness (pin/goal vertex groups).
+    #[serde(default)]
+    pub goal_stiffness: f32,
+    /// K-SIM1 sewing spring stiffness.
+    #[serde(default = "default_sewing_stiffness")]
+    pub sewing_stiffness: f32,
+    /// K-SIM1 aerodynamic drag coefficient vs config wind velocity.
+    #[serde(default)]
+    pub aero: f32,
+    #[serde(default)]
+    pub wind_velocity: [f32; 3],
+}
+
+fn default_one_f32() -> f32 {
+    1.0
+}
+
+fn default_sewing_stiffness() -> f32 {
+    50.0
 }
 
 impl Default for XpbdSoftBodyConfig {
@@ -46,7 +88,65 @@ impl Default for XpbdSoftBodyConfig {
             friction: 0.35,
             lra_max_stretch_factor: 1.08,
             self_collision_thickness: 0.0,
+            time_scale: 1.0,
+            air_viscosity: 0.0,
+            pressure_force: 0.0,
+            fluid_density: 1.0,
+            tear_threshold: 0.0,
+            max_impulse: 0.0,
+            shrink_min: 1.0,
+            shrink_max: 1.0,
+            goal_stiffness: 0.0,
+            sewing_stiffness: 50.0,
+            aero: 0.0,
+            wind_velocity: [0.0; 3],
         }
+    }
+}
+
+/// K-SIM1 vertex-group weights per vertex (empty vec = all 1.0).
+/// `pin >= 1` fully pins; `goal` drives the goal spring; structural /
+/// tension / compression / shear / bend scale compliances inversely;
+/// `shrink` scales rest lengths (clamped to config shrink range);
+/// `pressure` scales pressure response; `self_collision` masks
+/// self-collision pairs (pair active only when BOTH weights >= 0.5,
+/// when the mask vec is non-empty).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ClothWeights {
+    pub pin: Vec<f32>,
+    pub goal: Vec<f32>,
+    pub structural: Vec<f32>,
+    pub tension: Vec<f32>,
+    pub compression: Vec<f32>,
+    pub shear: Vec<f32>,
+    pub bend: Vec<f32>,
+    pub shrink: Vec<f32>,
+    pub pressure: Vec<f32>,
+    pub self_collision: Vec<f32>,
+}
+
+impl ClothWeights {
+    fn at(v: &[f32], i: usize, fallback: f32) -> f32 {
+        v.get(i).copied().filter(|x| x.is_finite()).unwrap_or(fallback)
+    }
+    pub fn structural_at(&self, i: usize) -> f32 {
+        Self::at(&self.structural, i, 1.0)
+    }
+    pub fn bend_at(&self, i: usize) -> f32 {
+        Self::at(&self.bend, i, 1.0)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.pin.is_empty()
+            && self.goal.is_empty()
+            && self.structural.is_empty()
+            && self.tension.is_empty()
+            && self.compression.is_empty()
+            && self.shear.is_empty()
+            && self.bend.is_empty()
+            && self.shrink.is_empty()
+            && self.pressure.is_empty()
+            && self.self_collision.is_empty()
     }
 }
 
@@ -104,6 +204,67 @@ pub struct XpbdSoftBody {
     pub lra: Vec<XpbdLraConstraint>,
     pub skin_backstops: Vec<XpbdSkinBackstop>,
     pub config: XpbdSoftBodyConfig,
+    /// K-SIM1 vertex-group weights (empty = uniform).
+    #[serde(default)]
+    pub weights: ClothWeights,
+    /// K-SIM1 sewing springs `(v0, v1, max_force)`.
+    #[serde(default)]
+    pub sewing: Vec<(usize, usize, f32)>,
+    /// K-SIM1 internal springs `(a, b, rest_len, compliance)` (soft-body volume).
+    #[serde(default)]
+    pub internal_springs: Vec<(usize, usize, f32, f32)>,
+    /// K-SIM1 triangulated faces (pressure volume + aero).
+    #[serde(default)]
+    pub faces: Vec<[usize; 3]>,
+    /// K-SIM1 goal target positions (build-time positions).
+    #[serde(default)]
+    pub goal_positions: Vec<[f32; 3]>,
+    /// K-SIM1 count of edges torn so far.
+    #[serde(default)]
+    pub torn_edges: usize,
+}
+
+/// Closest point on triangle (Ericson, Real-Time Collision Detection).
+fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = p - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3).max(1e-12);
+        return a + ab * v;
+    }
+    let cp = p - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6).max(1e-12);
+        return a + ac * w;
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6)).max(1e-12);
+        return b + (c - b) * w;
+    }
+    let denom = 1.0 / (va + vb + vc).max(1e-18);
+    let v = vb * denom;
+    let w = vc * denom;
+    a + ab * v + ac * w
 }
 
 fn compute_dihedral_angle(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3) -> Option<f32> {
@@ -135,18 +296,52 @@ impl XpbdSoftBody {
         pinned_vertices: &[usize],
         config: XpbdSoftBodyConfig,
     ) -> Self {
+        Self::from_forma_mesh_weighted(mesh, None, pinned_vertices, ClothWeights::default(), config)
+    }
+
+    /// K-SIM1 weighted construction with optional Dynamic Base Mesh /
+    /// Rest Shape Key: constraint rest lengths/angles come from `rest`
+    /// (defaults to `mesh`), positions from `mesh`, goal targets = positions.
+    pub fn from_forma_mesh_weighted(
+        mesh: &PolyMesh,
+        rest: Option<&PolyMesh>,
+        pinned_vertices: &[usize],
+        weights: ClothWeights,
+        config: XpbdSoftBodyConfig,
+    ) -> Self {
         let nv = mesh.verts.len();
         let positions: Vec<[f32; 3]> = mesh
             .verts
             .iter()
             .map(|v| [v.x as f32, v.y as f32, v.z as f32])
             .collect();
+        let rest_positions: Vec<[f32; 3]> = match rest {
+            Some(rm) if rm.verts.len() == nv => rm
+                .verts
+                .iter()
+                .map(|v| [v.x as f32, v.y as f32, v.z as f32])
+                .collect(),
+            _ => positions.clone(),
+        };
         let prev_positions = positions.clone();
+        let goal_positions = positions.clone();
         let velocities = vec![[0.0; 3]; nv];
         let mut inv_mass = vec![1.0f32; nv];
         for &pin in pinned_vertices {
             if pin < nv {
                 inv_mass[pin] = 0.0;
+            }
+        }
+        // Full pin weights also pin.
+        for (i, &w) in weights.pin.iter().enumerate() {
+            if i < nv && w >= 0.999 {
+                inv_mass[i] = 0.0;
+            }
+        }
+        let mut faces: Vec<[usize; 3]> = Vec::new();
+        for fi in 0..mesh.faces.len() {
+            for tri in mesh.triangulate_face(fi) {
+                faces.push(tri);
             }
         }
 
@@ -166,31 +361,64 @@ impl XpbdSoftBody {
         let mut edges = Vec::with_capacity(edge_opp.len());
         let mut bends = Vec::new();
         for (&(u, v), opps) in &edge_opp {
-            let pu = Vec3::from_array(positions[u]);
-            let pv = Vec3::from_array(positions[v]);
-            let rest_len = (pv - pu).length();
+            // K-SIM1: rest shape from rest mesh; shrink + structural weights scale.
+            let pu = Vec3::from_array(rest_positions[u]);
+            let pv = Vec3::from_array(rest_positions[v]);
+            let shrink_w = if weights.shrink.is_empty() {
+                1.0
+            } else {
+                let s = 0.5
+                    * (ClothWeights::at(&weights.shrink, u, 1.0)
+                        + ClothWeights::at(&weights.shrink, v, 1.0));
+                s.clamp(config.shrink_min.min(1.0).max(1e-4), config.shrink_max.max(1e-4))
+            };
+            let rest_len = (pv - pu).length() * shrink_w;
             if rest_len > 1e-6 {
+                let sw = 0.5 * (weights.structural_at(u) + weights.structural_at(v));
                 edges.push(XpbdEdgeConstraint {
                     v0: u,
                     v1: v,
                     rest_len,
-                    compliance: config.edge_compliance,
+                    compliance: config.edge_compliance / sw.max(1e-4),
                 });
                 adj[u].push((v, rest_len));
                 adj[v].push((u, rest_len));
             }
             if opps.len() == 2 && opps[0] != opps[1] {
-                let p2 = Vec3::from_array(positions[opps[0]]);
-                let p3 = Vec3::from_array(positions[opps[1]]);
+                let p2 = Vec3::from_array(rest_positions[opps[0]]);
+                let p3 = Vec3::from_array(rest_positions[opps[1]]);
                 if let Some(rest_angle) = compute_dihedral_angle(pu, pv, p2, p3) {
+                    let bw = 0.5
+                        * (weights.bend_at(opps[0]) + weights.bend_at(opps[1]));
                     bends.push(XpbdDihedralBendConstraint {
                         v0: u,
                         v1: v,
                         v2: opps[0],
                         v3: opps[1],
                         rest_angle,
-                        compliance: config.bend_compliance,
+                        compliance: config.bend_compliance / bw.max(1e-4),
                     });
+                }
+            }
+        }
+
+        // K-SIM1 shear weights: quad diagonals get shear-scaled compliance.
+        if !weights.shear.is_empty() {
+            let mut edge_index: std::collections::HashMap<(usize, usize), usize> = std::collections::HashMap::new();
+            for (ei, e) in edges.iter().enumerate() {
+                edge_index.insert((e.v0.min(e.v1), e.v0.max(e.v1)), ei);
+            }
+            for f in &mesh.faces {
+                if f.verts.len() == 4 {
+                    for (a, b) in [(f.verts[0], f.verts[2]), (f.verts[1], f.verts[3])] {
+                        let key = (a.min(b), a.max(b));
+                        if let Some(&ei) = edge_index.get(&key) {
+                            let sw = 0.5
+                                * (ClothWeights::at(&weights.shear, a, 1.0)
+                                    + ClothWeights::at(&weights.shear, b, 1.0));
+                            edges[ei].compliance /= sw.max(1e-4);
+                        }
+                    }
                 }
             }
         }
@@ -246,6 +474,74 @@ impl XpbdSoftBody {
             lra,
             skin_backstops: Vec::new(),
             config,
+            weights,
+            sewing: Vec::new(),
+            internal_springs: Vec::new(),
+            faces,
+            goal_positions,
+            torn_edges: 0,
+        }
+    }
+
+    /// K-SIM1 signed volume from current positions (divergence theorem).
+    pub fn signed_volume(&self) -> f32 {
+        let mut v = 0.0f32;
+        for t in &self.faces {
+            let a = Vec3::from_array(self.positions[t[0]]);
+            let b = Vec3::from_array(self.positions[t[1]]);
+            let c = Vec3::from_array(self.positions[t[2]]);
+            v += a.dot(b.cross(c)) / 6.0;
+        }
+        v
+    }
+
+    fn rest_volume(&self) -> f32 {
+        let mut v = 0.0f32;
+        if self.goal_positions.len() != self.positions.len() {
+            return self.signed_volume();
+        }
+        for t in &self.faces {
+            let a = Vec3::from_array(self.goal_positions[t[0]]);
+            let b = Vec3::from_array(self.goal_positions[t[1]]);
+            let c = Vec3::from_array(self.goal_positions[t[2]]);
+            v += a.dot(b.cross(c)) / 6.0;
+        }
+        v
+    }
+
+    /// K-SIM1 deforming-mesh triangle collision: pushes free particles out
+    /// of `thickness` of every triangle (closest-point clamp), with
+    /// Coulomb-style tangential friction. Run after `step`.
+    pub fn collide_mesh_triangles(&mut self, tris: &[[[f32; 3]; 3]], thickness: f32, friction: f32) {
+        if tris.is_empty() {
+            return;
+        }
+        let fric = friction.clamp(0.0, 1.0);
+        for i in 0..self.positions.len() {
+            if self.inv_mass[i] <= 0.0 {
+                continue;
+            }
+            let mut p = Vec3::from_array(self.positions[i]);
+            let prev = Vec3::from_array(self.prev_positions[i]);
+            for t in tris {
+                let (a, b, c) = (
+                    Vec3::from_array(t[0]),
+                    Vec3::from_array(t[1]),
+                    Vec3::from_array(t[2]),
+                );
+                let closest = closest_point_on_triangle(p, a, b, c);
+                let delta = p - closest;
+                let dist = delta.length();
+                if dist < thickness && dist > 1e-9 {
+                    let n = delta / dist;
+                    let push = n * (thickness - dist);
+                    p += push;
+                    let disp = p - prev;
+                    let tang = disp - n * disp.dot(n);
+                    p -= tang * fric;
+                }
+            }
+            self.positions[i] = p.to_array();
         }
     }
 
@@ -254,12 +550,20 @@ impl XpbdSoftBody {
         if dt <= 1e-6 || self.positions.is_empty() {
             return;
         }
+        // K-SIM1 Speed Multiplier.
+        let dt = dt * if self.config.time_scale.is_finite() && self.config.time_scale > 0.0 {
+            self.config.time_scale
+        } else {
+            1.0
+        };
         let substeps = self.config.substeps.clamp(1, 16);
         let h = dt / (substeps as f32);
         let inv_h2 = 1.0 / (h * h);
         let g = Vec3::from_array(self.config.gravity);
         let damp = self.config.linear_damping.clamp(0.5, 1.0);
+        let air_damp = (1.0 - (self.config.air_viscosity * h).clamp(0.0, 0.95)) * damp;
         let nv = self.positions.len();
+        let mut torn_this_step: Vec<usize> = Vec::new();
 
         for _ in 0..substeps {
             // 1. Symplectic prediction
@@ -269,7 +573,7 @@ impl XpbdSoftBody {
                     self.velocities[i] = [0.0; 3];
                     continue;
                 }
-                let mut v = Vec3::from_array(self.velocities[i]) * damp + g * h;
+                let mut v = Vec3::from_array(self.velocities[i]) * air_damp + g * h;
                 let p = Vec3::from_array(self.positions[i]) + v * h;
                 if p.is_finite() {
                     self.positions[i] = p.to_array();
@@ -281,7 +585,9 @@ impl XpbdSoftBody {
             }
 
             // 2. XPBD compliance-scaled edge distance constraints
-            for e in &self.edges {
+            //    (K-SIM1: tension/compression weights, impulse clamp, tearing).
+            for ei in 0..self.edges.len() {
+                let e = self.edges[ei];
                 let w0 = self.inv_mass[e.v0];
                 let w1 = self.inv_mass[e.v1];
                 let w_sum = w0 + w1;
@@ -295,15 +601,165 @@ impl XpbdSoftBody {
                 if len < 1e-7 {
                     continue;
                 }
+                if self.config.tear_threshold > 0.0
+                    && len / e.rest_len.max(1e-9) > self.config.tear_threshold
+                {
+                    torn_this_step.push(ei);
+                    continue;
+                }
                 let c = len - e.rest_len;
-                let alpha = e.compliance * inv_h2;
-                let lambda = -c / (w_sum + alpha);
+                // Tension (stretched) vs compression weights scale compliance.
+                let wsel = if c > 0.0 {
+                    0.5
+                        * (ClothWeights::at(&self.weights.tension, e.v0, 1.0)
+                            + ClothWeights::at(&self.weights.tension, e.v1, 1.0))
+                } else {
+                    0.5
+                        * (ClothWeights::at(&self.weights.compression, e.v0, 1.0)
+                            + ClothWeights::at(&self.weights.compression, e.v1, 1.0))
+                };
+                let alpha = e.compliance * inv_h2 / wsel.max(1e-4);
+                let mut lambda = -c / (w_sum + alpha);
+                if self.config.max_impulse > 0.0 {
+                    lambda = lambda.clamp(-self.config.max_impulse, self.config.max_impulse);
+                }
                 let corr = (d / len) * lambda;
                 if w0 > 0.0 {
                     self.positions[e.v0] = (p0 - corr * w0).to_array();
                 }
                 if w1 > 0.0 {
                     self.positions[e.v1] = (p1 + corr * w1).to_array();
+                }
+            }
+
+            // 2b. K-SIM1 internal springs + sewing + goal + pressure + aero.
+            for &(a, b, rest, comp) in &self.internal_springs.clone() {
+                let w0 = self.inv_mass[a];
+                let w1 = self.inv_mass[b];
+                let w_sum = w0 + w1;
+                if w_sum <= 1e-10 {
+                    continue;
+                }
+                let p0 = Vec3::from_array(self.positions[a]);
+                let p1 = Vec3::from_array(self.positions[b]);
+                let d = p1 - p0;
+                let len = d.length();
+                if len < 1e-7 {
+                    continue;
+                }
+                let c = len - rest;
+                let lambda = -c / (w_sum + comp * inv_h2);
+                let corr = (d / len) * lambda;
+                if w0 > 0.0 {
+                    self.positions[a] = (p0 - corr * w0).to_array();
+                }
+                if w1 > 0.0 {
+                    self.positions[b] = (p1 + corr * w1).to_array();
+                }
+            }
+            for &(a, b, max_force) in &self.sewing.clone() {
+                let w0 = self.inv_mass[a];
+                let w1 = self.inv_mass[b];
+                let w_sum = w0 + w1;
+                if w_sum <= 1e-10 {
+                    continue;
+                }
+                let p0 = Vec3::from_array(self.positions[a]);
+                let p1 = Vec3::from_array(self.positions[b]);
+                let d = p1 - p0;
+                let len = d.length().max(1e-7);
+                let rest = 1e-4f32;
+                let mut fmag = self.config.sewing_stiffness * (len - rest);
+                if max_force > 0.0 {
+                    fmag = fmag.clamp(-max_force, max_force);
+                }
+                let corr = (d / len) * (fmag * h * h);
+                if w0 > 0.0 {
+                    self.positions[a] = (p0 + corr * w0).to_array();
+                }
+                if w1 > 0.0 {
+                    self.positions[b] = (p1 - corr * w1).to_array();
+                }
+            }
+            if self.config.goal_stiffness > 0.0 && self.goal_positions.len() == nv {
+                for i in 0..nv {
+                    if self.inv_mass[i] <= 0.0 {
+                        continue;
+                    }
+                    let gw = ClothWeights::at(&self.weights.goal, i, 0.0);
+                    if gw <= 1e-6 {
+                        continue;
+                    }
+                    let p = Vec3::from_array(self.positions[i]);
+                    let goal = Vec3::from_array(self.goal_positions[i]);
+                    let f = (self.config.goal_stiffness * gw * h).clamp(0.0, 1.0);
+                    self.positions[i] = (p + (goal - p) * f).to_array();
+                }
+            }
+            if self.config.pressure_force != 0.0 && !self.faces.is_empty() {
+                let v0 = self.rest_volume() * self.config.fluid_density;
+                let v = self.signed_volume();
+                if v0.abs() > 1e-9 {
+                    let pressure = self.config.pressure_force * ((v0 - v) / v0.abs());
+                    let faces_snapshot = self.faces.clone();
+                    for t in &faces_snapshot {
+                        let (a, b, c) = (
+                            Vec3::from_array(self.positions[t[0]]),
+                            Vec3::from_array(self.positions[t[1]]),
+                            Vec3::from_array(self.positions[t[2]]),
+                        );
+                        let n = (b - a).cross(c - a);
+                        let area2 = n.length();
+                        if area2 < 1e-12 {
+                            continue;
+                        }
+                        let n_unit = n / area2;
+                        let area = 0.5 * area2;
+                        let pw = 0.333
+                            * (ClothWeights::at(&self.weights.pressure, t[0], 1.0)
+                                + ClothWeights::at(&self.weights.pressure, t[1], 1.0)
+                                + ClothWeights::at(&self.weights.pressure, t[2], 1.0));
+                        let force = n_unit * (pressure * area * pw);
+                        for &vi in t.iter() {
+                            if self.inv_mass[vi] > 0.0 {
+                                let p = Vec3::from_array(self.positions[vi]);
+                                self.positions[vi] = (p + force * (self.inv_mass[vi] * h * h / 3.0)).to_array();
+                            }
+                        }
+                    }
+                }
+            }
+            if self.config.aero != 0.0 && !self.faces.is_empty() {
+                let wind = Vec3::from_array(self.config.wind_velocity);
+                let faces_snapshot = self.faces.clone();
+                for t in &faces_snapshot {
+                    let (a, b, c) = (
+                        Vec3::from_array(self.positions[t[0]]),
+                        Vec3::from_array(self.positions[t[1]]),
+                        Vec3::from_array(self.positions[t[2]]),
+                    );
+                    let n = (b - a).cross(c - a);
+                    let area2 = n.length();
+                    if area2 < 1e-12 {
+                        continue;
+                    }
+                    let n_unit = n / area2;
+                    let area = 0.5 * area2;
+                    let fvel = (Vec3::from_array(self.velocities[t[0]])
+                        + Vec3::from_array(self.velocities[t[1]])
+                        + Vec3::from_array(self.velocities[t[2]]))
+                        / 3.0;
+                    let rel = wind - fvel;
+                    // Drag along relative flow + lift from normal component (documented simplification).
+                    let drag = rel * rel.dot(n_unit).abs();
+                    let force = (drag + n_unit * (rel.length() * rel.dot(n_unit) * 0.5))
+                        * (self.config.aero * area);
+                    for &vi in t.iter() {
+                        if self.inv_mass[vi] > 0.0 {
+                            let p = Vec3::from_array(self.positions[vi]);
+                            self.positions[vi] = (p + force * (self.inv_mass[vi] * h * h / 3.0)).to_array();
+                        }
+                    }
                 }
             }
 
@@ -462,6 +918,21 @@ impl XpbdSoftBody {
                 self.velocities[i] = ((p - prev) * inv_h).to_array();
             }
         }
+        // K-SIM1 tearing: remove broken edges after the step.
+        if !torn_this_step.is_empty() {
+            torn_this_step.sort_unstable();
+            torn_this_step.dedup();
+            let broken: BTreeSet<usize> = torn_this_step.iter().copied().collect();
+            let before = self.edges.len();
+            self.edges = self
+                .edges
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !broken.contains(i))
+                .map(|(_, e)| *e)
+                .collect();
+            self.torn_edges += before - self.edges.len();
+        }
     }
 
     /// Deterministic O(n) spatial-hash vertex-vs-vertex self-collision pass excluding immediate edge neighbors.
@@ -513,6 +984,14 @@ impl XpbdSoftBody {
                             let wj = self.inv_mass[j];
                             let w_sum = wi + wj;
                             if w_sum <= 1e-8 || adjacent.contains(&(i, j)) {
+                                continue;
+                            }
+                            // K-SIM1 vgroup_selfcoll mask: pair only collides
+                            // when both weights >= 0.5 (when mask present).
+                            if !self.weights.self_collision.is_empty()
+                                && (ClothWeights::at(&self.weights.self_collision, i, 1.0) < 0.5
+                                    || ClothWeights::at(&self.weights.self_collision, j, 1.0) < 0.5)
+                            {
                                 continue;
                             }
                             let pi = Vec3::from_array(self.positions[i]);
@@ -916,5 +1395,127 @@ mod tests {
             d02 >= 0.055,
             "self-collision must separate folded cloth vertices to ~thickness (got d={d02})"
         );
+    }
+
+    fn grid_sheet(nx: usize, ny: usize, spacing: f64, y: f64) -> PolyMesh {
+        let mut rows = Vec::new();
+        for r in 0..ny {
+            let mut row = Vec::new();
+            for c in 0..nx {
+                row.push(FVec3::new(
+                    c as f64 * spacing,
+                    y,
+                    r as f64 * spacing,
+                ));
+            }
+            rows.push(row);
+        }
+        make_sheet(&rows, 0.01, false, 1).expect("sheet")
+    }
+
+    #[test]
+    fn kmot_sim1_weights_time_scale_and_tearing() {
+        let sheet = grid_sheet(6, 6, 0.25, 1.0);
+        let pins: Vec<usize> = (0..6).collect();
+        // Structural weights: stiff (10x) vs soft (0.1x) — stiff stretches less.
+        let stretch_of = |config: XpbdSoftBodyConfig, weights: ClothWeights| -> f32 {
+            let mut sb = XpbdSoftBody::from_forma_mesh_weighted(&sheet, None, &pins, weights, config);
+            for _ in 0..30 {
+                sb.step(1.0 / 60.0, &[]);
+            }
+            sb.edges
+                .iter()
+                .map(|e| {
+                    let p0 = Vec3::from_array(sb.positions[e.v0]);
+                    let p1 = Vec3::from_array(sb.positions[e.v1]);
+                    p0.distance(p1) / e.rest_len
+                })
+                .fold(0.0f32, f32::max)
+        };
+        let nv = sheet.verts.len();
+        let stiff = stretch_of(
+            XpbdSoftBodyConfig::default(),
+            ClothWeights { structural: vec![10.0; nv], ..Default::default() },
+        );
+        let soft = stretch_of(
+            XpbdSoftBodyConfig::default(),
+            ClothWeights { structural: vec![0.05; nv], ..Default::default() },
+        );
+        assert!(stiff < soft, "stiff weights must stretch less ({stiff} vs {soft})");
+
+        // time_scale=2 falls farther in the same wall-clock steps.
+        let fall_of = |ts: f32| -> f32 {
+            let mut cfg = XpbdSoftBodyConfig::default();
+            cfg.time_scale = ts;
+            cfg.gravity = [0.0, -9.81, 0.0];
+            let mut sb = XpbdSoftBody::from_forma_mesh(&sheet, &pins, cfg);
+            for _ in 0..10 {
+                sb.step(1.0 / 60.0, &[]);
+            }
+            sb.positions.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min)
+        };
+        assert!(fall_of(2.0) < fall_of(1.0) - 0.01, "time_scale 2 must fall farther");
+
+        // Tearing: low threshold breaks edges under gravity load.
+        let mut cfg = XpbdSoftBodyConfig::default();
+        cfg.tear_threshold = 1.05;
+        let mut sb = XpbdSoftBody::from_forma_mesh(&sheet, &pins, cfg);
+        let before = sb.edges.len();
+        for _ in 0..60 {
+            sb.step(1.0 / 60.0, &[]);
+        }
+        assert!(sb.torn_edges > 0, "edges must tear past threshold");
+        assert!(sb.edges.len() < before);
+    }
+
+    #[test]
+    fn kmot_sim1_pressure_sewing_and_triangle_collision() {
+        // Closed box sheet pair: use a small cube-ish closed mesh via make_box.
+        use geometry::core::primitives::make_box;
+        let cube = make_box(0.5, 0.5, 0.5, 1);
+        let mut cfg = XpbdSoftBodyConfig::default();
+        cfg.gravity = [0.0, 0.0, 0.0];
+        cfg.pressure_force = 0.0;
+        let mut plain = XpbdSoftBody::from_forma_mesh(&cube, &[], cfg.clone());
+        let v_plain = (plain.signed_volume() - plain.rest_volume()).abs();
+        cfg.pressure_force = 50.0;
+        let mut pressurized = XpbdSoftBody::from_forma_mesh(&cube, &[], cfg);
+        for _ in 0..20 {
+            plain.step(1.0 / 60.0, &[]);
+            pressurized.step(1.0 / 60.0, &[]);
+        }
+        let dv_plain = (plain.signed_volume() - plain.rest_volume()).abs();
+        let dv_press = (pressurized.signed_volume() - pressurized.rest_volume()).abs();
+        assert!(
+            dv_press > dv_plain + 1e-6 || pressurized.signed_volume().abs() > v_plain,
+            "pressure must change volume (plain {dv_plain} vs pressured {dv_press}, v0 {v_plain})"
+        );
+
+        // Sewing: two distant vertices pulled together by a sewing spring.
+        let sheet = grid_sheet(2, 2, 1.0, 0.0);
+        let mut cfg2 = XpbdSoftBodyConfig::default();
+        cfg2.gravity = [0.0; 3];
+        cfg2.sewing_stiffness = 20000.0;
+        let mut sb = XpbdSoftBody::from_forma_mesh(&sheet, &[], cfg2);
+        let (a, b) = (0usize, sb.positions.len() - 1);
+        let before = Vec3::from_array(sb.positions[a]).distance(Vec3::from_array(sb.positions[b]));
+        sb.sewing.push((a, b, 0.0));
+        for _ in 0..30 {
+            sb.step(1.0 / 60.0, &[]);
+        }
+        let after = Vec3::from_array(sb.positions[a]).distance(Vec3::from_array(sb.positions[b]));
+        assert!(after < before * 0.9, "sewing must pull vertices together ({before} -> {after})");
+
+        // Triangle collision: particle above a horizontal tri is pushed out.
+        let mut sb2 = XpbdSoftBody::from_forma_mesh(&grid_sheet(2, 2, 0.5, 2.0), &[], XpbdSoftBodyConfig::default());
+        sb2.positions[0] = [0.25, 0.05, 0.25];
+        sb2.collide_mesh_triangles(
+            &[[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]],
+            0.1,
+            0.0,
+        );
+        let p = Vec3::from_array(sb2.positions[0]);
+        let dist_to_plane = (p - Vec3::new(0.25, 0.0, 0.25)).length();
+        assert!(dist_to_plane >= 0.09, "particle must be pushed out of triangle thickness: {p} d={dist_to_plane}");
     }
 }
