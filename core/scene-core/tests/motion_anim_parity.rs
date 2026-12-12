@@ -62,6 +62,26 @@ fn kmot_scene_anim_data_drives_material_and_material_fcurve_cycles() {
     let frame_sub = scene.evaluate_at(1.25).unwrap();
     assert!((frame_sub.parts["a"].roughness - 0.3125).abs() < 1e-3, "subframe roughness={}", frame_sub.parts["a"].roughness);
 
+    // Camera F-Curve + camera/light driver targets land in frame params.
+    scene
+        .add_camera_fcurve("cam", "fov", vec![lin(0.0, 30.0), lin(2.0, 50.0)], motion::FcurveSpec::default())
+        .unwrap();
+    let mut anim2 = motion::AnimData::default();
+    anim2.drivers.push(motion::SceneDriverSpec {
+        target: "light:key/intensity".into(),
+        kind: motion::DriverKind::Scripted { expression: "t * 2".into() },
+        variables: vec![motion::DriverVarBinding {
+            name: "t".into(),
+            source: motion::DriverVarSource::Time,
+        }],
+        rest_value: 0.0,
+        influence: 1.0,
+    });
+    scene.set_entity_anim_data("a", anim2).unwrap();
+    let frame_cam = scene.evaluate_at(1.0).unwrap();
+    assert!((frame_cam.camera_params["camera:cam/fov"] - 40.0).abs() < 1e-4, "cam={:?}", frame_cam.camera_params);
+    assert!((frame_cam.light_params["light:key/intensity"] - 2.0).abs() < 1e-9, "light={:?}", frame_cam.light_params);
+
     // Unknown entities / dangling actions are [CHECK] errors.
     assert!(scene.set_entity_anim_data("nope", motion::AnimData::default()).is_err());
     let mut dangling = motion::AnimData::default();

@@ -356,6 +356,12 @@ impl UnifiedScene {
         // weights; `physics_kinematic_blend` channels blend the ragdoll below.
         let mut driver_material: BTreeMap<(String, String), f64> = BTreeMap::new();
         let mut driver_shapekeys: BTreeMap<String, f64> = BTreeMap::new();
+        let mut camera_params: BTreeMap<String, f64> = BTreeMap::new();
+        let mut light_params: BTreeMap<String, f64> = BTreeMap::new();
+        for (key, (keys, spec)) in &self.camera_fcurves {
+            let v = motion::interpolate_keyframes_scalar_ex(keys, time_s.max(0.0), 0.0, spec);
+            camera_params.insert(format!("camera:{key}"), v as f64);
+        }
         let mut physics_blend = 0.0f32;
         if !self.anim_data.is_empty() {
             let mut ctx = motion::SceneEvalContext {
@@ -400,6 +406,10 @@ impl UnifiedScene {
                         }
                     } else if let Some(name) = target.strip_prefix("shapekey:") {
                         driver_shapekeys.insert(name.to_string(), *value);
+                    } else if target.starts_with("camera:") {
+                        camera_params.insert(target.clone(), *value);
+                    } else if target.starts_with("light:") {
+                        light_params.insert(target.clone(), *value);
                     }
                 }
                 let _ = entity_id;
@@ -703,6 +713,8 @@ impl UnifiedScene {
             poses,
             motion_applied_bones,
             parts,
+            camera_params,
+            light_params,
         })
     }
 }

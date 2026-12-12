@@ -126,6 +126,11 @@ pub struct EvaluatedSceneFrame {
     pub poses: BTreeMap<String, BoneWorldPose>,
     pub motion_applied_bones: Vec<String>,
     pub parts: BTreeMap<String, EvaluatedPartGeometry>,
+    /// K-MOT9/K-MOT10 evaluated camera parameters by target path
+    /// (`"camera:{id}/{param}"` from drivers and camera F-Curves).
+    pub camera_params: BTreeMap<String, f64>,
+    /// K-MOT9 evaluated light parameters by driver target (`"light:..."`).
+    pub light_params: BTreeMap<String, f64>,
 }
 
 /// Unified multi-kernel scene graph linking Construction, Forma, Rig, Motion, Material Core, and Render.

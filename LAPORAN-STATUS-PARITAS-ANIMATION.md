@@ -40,12 +40,13 @@ Handle `Aligned` per-keyframe penuh diselesaikan sebagian via pasangan segmen
 
 ## Belum dikerjakan (antrean sesuai §10)
 
-1. **Sisa kecil Fase A/C:** driver/light/camera targets selain `mat:`/`shapekey:`
-   dievaluasi dan tersedia di peta output, tetapi penulisan ke properti light/
-   kamera pertama belum ada konsumen di `evaluate_at` (jalur kamera produksi
-   tetap `ShotSequencer`; `sample_camera_param`/`active_camera_id_at` siap pakai);
-   animasi properti modifier-stack & Grease Pencil via F-Curve belum disambungkan
-   (material & shapekey sudah). Integrasi `character_actions` compiler ke
-   `ActionClip`+`NlaTrack` (output compiler lama tetap dipertahankan utuh).
+1. **Sisa kecil Fase A/C:** target driver `camera:`/`light:` kini mendarat di
+   `EvaluatedSceneFrame.camera_params/light_params` (+ `camera_fcurves` selalu
+   disampel ke frame); jalur kamera produksi tetap `ShotSequencer` (frame params
+   tersedia untuk konsumen render/export). Yang belum: animasi properti
+   modifier-stack & Grease Pencil via F-Curve (material/shapekey/kamera/light
+   sudah), jembatan compiler `character_actions` → `ActionClip`+`NlaTrack`
+   (output compiler lama tetap dipertahankan utuh), dan E2E Playwright K-MOT14
+   (vitest + Rust endpoint test + tsc sudah lulus; gate browser penuh belum).
 2. **Gate akhir dokumen:** oracle numerik `cargo test -p motion` + integrasi
    `UnifiedScene` + `cargo check --workspace --tests`; `test:fast` 1× di akhir kampanye.
