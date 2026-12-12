@@ -30,6 +30,36 @@ pub struct VolumeSimConfig {
     pub burn_rate: f32,
     #[serde(default = "default_pressure_iters")]
     pub pressure_iters: usize,
+    // --- K-SIM7 Mantaflow expansions (serde-defaulted, backward compatible) ---
+    /// CFL condition number; substeps = ceil(max_vel*dt/(dx*cfl)) clamped
+    /// to `[timesteps_min, timesteps_max]`.
+    #[serde(default = "default_cfl")]
+    pub cfl_condition: f32,
+    #[serde(default = "default_ts_min")]
+    pub timesteps_min: u32,
+    #[serde(default = "default_ts_max")]
+    pub timesteps_max: u32,
+    /// Dissolve Slow: logarithmic density decay `d /= (1 + speed*dt)` per step.
+    #[serde(default)]
+    pub dissolve_slow: bool,
+    #[serde(default = "default_dissolve_speed")]
+    pub dissolve_speed: f32,
+    /// Wavelet turbulence noise up-resolution factor (1 = off, 2/3/4 = Blender res_noise).
+    #[serde(default = "default_res_noise")]
+    pub res_noise: u32,
+    #[serde(default = "default_noise_strength")]
+    pub noise_strength: f32,
+    #[serde(default)]
+    pub wavelet_seed: u32,
+    /// Extra vorticity confinement scaled by local temperature (flames).
+    #[serde(default)]
+    pub flame_vorticity: f32,
+    #[serde(default)]
+    pub open_top: bool,
+    #[serde(default)]
+    pub open_bottom: bool,
+    #[serde(default)]
+    pub open_sides: bool,
 }
 
 fn default_buoyancy_alpha() -> f32 {
@@ -53,6 +83,24 @@ fn default_burn_rate() -> f32 {
 fn default_pressure_iters() -> usize {
     16
 }
+fn default_cfl() -> f32 {
+    1.0
+}
+fn default_ts_min() -> u32 {
+    1
+}
+fn default_ts_max() -> u32 {
+    4
+}
+fn default_dissolve_speed() -> f32 {
+    0.5
+}
+fn default_res_noise() -> u32 {
+    1
+}
+fn default_noise_strength() -> f32 {
+    0.5
+}
 
 impl Default for VolumeSimConfig {
     fn default() -> Self {
@@ -67,6 +115,18 @@ impl Default for VolumeSimConfig {
             cooling: default_cooling(),
             burn_rate: default_burn_rate(),
             pressure_iters: default_pressure_iters(),
+            cfl_condition: default_cfl(),
+            timesteps_min: default_ts_min(),
+            timesteps_max: default_ts_max(),
+            dissolve_slow: false,
+            dissolve_speed: default_dissolve_speed(),
+            res_noise: default_res_noise(),
+            noise_strength: default_noise_strength(),
+            wavelet_seed: 0,
+            flame_vorticity: 0.0,
+            open_top: false,
+            open_bottom: false,
+            open_sides: false,
         }
     }
 }
@@ -81,6 +141,9 @@ pub struct VolumeEmitter {
     pub temperature_target: f32,
     pub fuel_rate: f32,
     pub velocity: [f32; 3],
+    /// RGB smoke color mixed conservatively with resident density (K-SIM7).
+    #[serde(default)]
+    pub color: [f32; 3],
 }
 
 /// Deterministic 3D voxel fluid simulation grid (`Y-up` meters in Studio space).
@@ -96,6 +159,13 @@ pub struct VolumeGrid3D {
     pub vel_x: Vec<f32>,
     pub vel_y: Vec<f32>,
     pub vel_z: Vec<f32>,
+    /// K-SIM7 RGB colored-smoke fields (empty in legacy payloads; lazily sized).
+    #[serde(default)]
+    pub color_r: Vec<f32>,
+    #[serde(default)]
+    pub color_g: Vec<f32>,
+    #[serde(default)]
+    pub color_b: Vec<f32>,
     pressure: Vec<f32>,
     divergence: Vec<f32>,
     scratch: Vec<f32>,
@@ -165,6 +235,9 @@ impl VolumeGrid3D {
             vel_x: vec![0.0; n],
             vel_y: vec![0.0; n],
             vel_z: vec![0.0; n],
+            color_r: vec![0.0; n],
+            color_g: vec![0.0; n],
+            color_b: vec![0.0; n],
             pressure: vec![0.0; n],
             divergence: vec![0.0; n],
             scratch: vec![0.0; n],
@@ -233,9 +306,56 @@ impl VolumeGrid3D {
         )
     }
 
-    /// Advances the fluid grid forward by `dt` seconds deterministically.
+    fn ensure_color_fields(&mut self) {
+        let n = self.nx * self.ny * self.nz;
+        if self.color_r.len() != n {
+            self.color_r.resize(n, 0.0);
+        }
+        if self.color_g.len() != n {
+            self.color_g.resize(n, 0.0);
+        }
+        if self.color_b.len() != n {
+            self.color_b.resize(n, 0.0);
+        }
+    }
+
+    /// K-SIM7 adaptive time stepping: `ceil(max_vel*dt/(h*cfl))` clamped
+    /// to `[timesteps_min, timesteps_max]` (at least 1).
+    pub fn cfl_timesteps(&self, dt: f32) -> u32 {
+        let bmin = self.config.bounds_min;
+        let bmax = self.config.bounds_max;
+        let h = ((bmax[0] - bmin[0]) / self.nx as f32)
+            .min((bmax[1] - bmin[1]) / self.ny as f32)
+            .min((bmax[2] - bmin[2]) / self.nz as f32)
+            .max(1e-6);
+        let mut vmax = 0.0f32;
+        for i in 0..self.vel_x.len() {
+            let s = self.vel_x[i].powi(2) + self.vel_y[i].powi(2) + self.vel_z[i].powi(2);
+            if s > vmax {
+                vmax = s;
+            }
+        }
+        let vmax = vmax.sqrt();
+        let num = vmax * dt / h / self.config.cfl_condition.max(1e-3);
+        let lo = self.config.timesteps_min.max(1);
+        let hi = self.config.timesteps_max.max(lo);
+        (num.ceil() as u32).clamp(lo, hi).max(1)
+    }
+
+    /// Advances the fluid grid by `dt` seconds with CFL adaptive substeps
+    /// (K-SIM7). Each substep injects emitters with the substep dt so
+    /// total injected mass matches the outer step.
     pub fn step(&mut self, dt_raw: f32, emitters: &[VolumeEmitter]) {
         let dt = dt_raw.clamp(1e-4, 0.05);
+        let n = self.cfl_timesteps(dt);
+        let sub = dt / n as f32;
+        for _ in 0..n {
+            self.step_once(sub, emitters);
+        }
+    }
+
+    fn step_once(&mut self, dt: f32, emitters: &[VolumeEmitter]) {
+        self.ensure_color_fields();
         let bmin = self.config.bounds_min;
         let bmax = self.config.bounds_max;
         let dx = ((bmax[0] - bmin[0]) / self.nx as f32).max(1e-3);
@@ -258,8 +378,16 @@ impl VolumeGrid3D {
                         if dist2 <= r2 {
                             let falloff = (1.0 - (dist2 / r2)).max(0.0);
                             let i = self.idx(x, y, z);
-                            self.density[i] =
-                                (self.density[i] + em.density_rate * dt * falloff).clamp(0.0, 12.0);
+                            let old_d = self.density[i];
+                            let add = em.density_rate * dt * falloff;
+                            // Conservative RGB mixing (K-SIM7 colored smoke).
+                            let denom = old_d + add;
+                            if denom > 1e-9 {
+                                self.color_r[i] = (self.color_r[i] * old_d + em.color[0] * add) / denom;
+                                self.color_g[i] = (self.color_g[i] * old_d + em.color[1] * add) / denom;
+                                self.color_b[i] = (self.color_b[i] * old_d + em.color[2] * add) / denom;
+                            }
+                            self.density[i] = (old_d + add).clamp(0.0, 12.0);
                             self.fuel[i] =
                                 (self.fuel[i] + em.fuel_rate * dt * falloff).clamp(0.0, 10.0);
                             let t_target = em.temperature_target.max(0.0);
@@ -284,6 +412,14 @@ impl VolumeGrid3D {
                 self.fuel[i] -= consumed;
                 self.temperature[i] = (self.temperature[i] + consumed * 2.2).clamp(0.0, 15.0);
                 self.density[i] = (self.density[i] + consumed * 0.65).clamp(0.0, 12.0);
+            }
+        }
+
+        // K-SIM7 Dissolve Slow (logarithmic): d /= (1 + speed*dt) per step.
+        if self.config.dissolve_slow {
+            let f = 1.0 / (1.0 + self.config.dissolve_speed * dt);
+            for d in self.density.iter_mut() {
+                *d *= f;
             }
         }
 
@@ -347,7 +483,11 @@ impl VolumeGrid3D {
                             let ny_v = gy / gl;
                             let nz_v = gz / gl;
                             let w_mag = self.divergence[i];
-                            let scale = eps * dx * w_mag * dt;
+                            // K-SIM7 flame vorticity: confinement boosted where hot.
+                            let flame_boost = 1.0
+                                + self.config.flame_vorticity
+                                    * (self.temperature[i] / 3.0).clamp(0.0, 2.0);
+                            let scale = eps * flame_boost * dx * w_mag * dt;
                             self.vel_x[i] += nx_v * scale * 0.2;
                             self.vel_y[i] += ny_v * scale * 0.2;
                             self.vel_z[i] += nz_v * scale * 0.2;
@@ -432,6 +572,275 @@ impl VolumeGrid3D {
 
         advect_scalar(&self.fuel, &mut self.scratch, &vx_f, &vy_f, &vz_f, d_decay);
         self.fuel.copy_from_slice(&self.scratch);
+
+        // K-SIM7 RGB color advection (same decay as density).
+        advect_scalar(&self.color_r.clone(), &mut self.scratch, &vx_f, &vy_f, &vz_f, d_decay);
+        self.color_r.copy_from_slice(&self.scratch);
+        advect_scalar(&self.color_g.clone(), &mut self.scratch, &vx_f, &vy_f, &vz_f, d_decay);
+        self.color_g.copy_from_slice(&self.scratch);
+        advect_scalar(&self.color_b.clone(), &mut self.scratch, &vx_f, &vy_f, &vz_f, d_decay);
+        self.color_b.copy_from_slice(&self.scratch);
+
+        self.apply_boundary_conditions();
+    }
+
+    /// K-SIM7 open borders: closed faces zero the normal velocity;
+    /// open top/bottom/sides preserve outflow there.
+    fn apply_boundary_conditions(&mut self) {
+        let (nx, ny, nz) = (self.nx, self.ny, self.nz);
+        if !self.config.open_bottom {
+            for z in 0..nz {
+                for x in 0..nx {
+                    self.vel_y[grid_idx(nx, ny, x, 0, z)] = 0.0;
+                }
+            }
+        }
+        if !self.config.open_top {
+            for z in 0..nz {
+                for x in 0..nx {
+                    self.vel_y[grid_idx(nx, ny, x, ny - 1, z)] = 0.0;
+                }
+            }
+        }
+        if !self.config.open_sides {
+            for z in 0..nz {
+                for y in 0..ny {
+                    self.vel_x[grid_idx(nx, ny, 0, y, z)] = 0.0;
+                    self.vel_x[grid_idx(nx, ny, nx - 1, y, z)] = 0.0;
+                }
+            }
+            for y in 0..ny {
+                for x in 0..nx {
+                    self.vel_z[grid_idx(nx, ny, x, y, 0)] = 0.0;
+                    self.vel_z[grid_idx(nx, ny, x, y, nz - 1)] = 0.0;
+                }
+            }
+        }
+    }
+
+    /// K-SIM7 adaptive domain: crops the grid (dims + all fields) to the
+    /// active density AABB expanded by `margin_cells`, preserving the
+    /// world-space mapping of retained cells exactly. `orig_min/max`
+    /// clamp the result to the original domain. Empty grid: no-op.
+    /// Returns true if the grid was cropped.
+    pub fn adapt_bounds(
+        &mut self,
+        orig_min: [f32; 3],
+        orig_max: [f32; 3],
+        margin_cells: f32,
+        threshold: f32,
+    ) -> bool {
+        let bmin = self.config.bounds_min;
+        let bmax = self.config.bounds_max;
+        let dims = [self.nx, self.ny, self.nz];
+        let cell = [
+            ((bmax[0] - bmin[0]) / dims[0] as f32).max(1e-6),
+            ((bmax[1] - bmin[1]) / dims[1] as f32).max(1e-6),
+            ((bmax[2] - bmin[2]) / dims[2] as f32).max(1e-6),
+        ];
+        let (mut lo, mut hi) = ([usize::MAX; 3], [0usize; 3]);
+        let mut any = false;
+        for z in 0..self.nz {
+            for y in 0..self.ny {
+                for x in 0..self.nx {
+                    if self.density[self.idx(x, y, z)] > threshold {
+                        any = true;
+                        lo[0] = lo[0].min(x);
+                        lo[1] = lo[1].min(y);
+                        lo[2] = lo[2].min(z);
+                        hi[0] = hi[0].max(x);
+                        hi[1] = hi[1].max(y);
+                        hi[2] = hi[2].max(z);
+                    }
+                }
+            }
+        }
+        if !any {
+            return false;
+        }
+        let m = margin_cells.ceil().max(0.0) as usize;
+        let mut wlo = [0usize; 3];
+        let mut whi = [0usize; 3];
+        for a in 0..3 {
+            wlo[a] = lo[a].saturating_sub(m);
+            whi[a] = (hi[a] + m).min(dims[a] - 1);
+            // Clamp window corners inside the original domain (world space).
+            while wlo[a] < dims[a] - 1 && bmin[a] + wlo[a] as f32 * cell[a] < orig_min[a] {
+                wlo[a] += 1;
+            }
+            while whi[a] > 0 && bmin[a] + (whi[a] as f32 + 1.0) * cell[a] > orig_max[a] {
+                whi[a] -= 1;
+            }
+            if whi[a] < wlo[a] {
+                whi[a] = wlo[a];
+            }
+        }
+        let ndims = [whi[0] - wlo[0] + 1, whi[1] - wlo[1] + 1, whi[2] - wlo[2] + 1];
+        if ndims == dims && wlo == [0, 0, 0] {
+            return false;
+        }
+        let crop = |src: &[f32]| -> Vec<f32> {
+            let mut out = vec![0.0f32; ndims[0] * ndims[1] * ndims[2]];
+            for z in 0..ndims[2] {
+                for y in 0..ndims[1] {
+                    for x in 0..ndims[0] {
+                        out[grid_idx(ndims[0], ndims[1], x, y, z)] =
+                            src[grid_idx(dims[0], dims[1], wlo[0] + x, wlo[1] + y, wlo[2] + z)];
+                    }
+                }
+            }
+            out
+        };
+        self.ensure_color_fields();
+        self.density = crop(&self.density.clone());
+        self.temperature = crop(&self.temperature.clone());
+        self.fuel = crop(&self.fuel.clone());
+        self.vel_x = crop(&self.vel_x.clone());
+        self.vel_y = crop(&self.vel_y.clone());
+        self.vel_z = crop(&self.vel_z.clone());
+        self.color_r = crop(&self.color_r.clone());
+        self.color_g = crop(&self.color_g.clone());
+        self.color_b = crop(&self.color_b.clone());
+        self.pressure = crop(&self.pressure.clone());
+        self.divergence = crop(&self.divergence.clone());
+        self.scratch = crop(&self.scratch.clone());
+        self.nx = ndims[0];
+        self.ny = ndims[1];
+        self.nz = ndims[2];
+        self.config.dims = ndims;
+        for a in 0..3 {
+            self.config.bounds_min[a] = bmin[a] + wlo[a] as f32 * cell[a];
+            self.config.bounds_max[a] = bmin[a] + (whi[a] as f32 + 1.0) * cell[a];
+        }
+        true
+    }
+
+    fn hash3(x: i32, y: i32, z: i32, seed: u32) -> f32 {
+        let mut h = (x as u32).wrapping_mul(0x8da6b343)
+            ^ (y as u32).wrapping_mul(0xd8163841)
+            ^ (z as u32).wrapping_mul(0xcb1ab31f)
+            ^ seed.wrapping_mul(0x9e3779b1);
+        h ^= h >> 16;
+        h = h.wrapping_mul(0x85ebca6b);
+        h ^= h >> 13;
+        h = h.wrapping_mul(0xc2b2ae35);
+        h ^= h >> 16;
+        ((h >> 8) as f32) / 16777216.0
+    }
+
+    fn value_noise(&self, px: f32, py: f32, pz: f32, freq: f32, salt: u32) -> f32 {
+        let x = px * freq;
+        let y = py * freq;
+        let z = pz * freq;
+        let x0 = x.floor() as i32;
+        let y0 = y.floor() as i32;
+        let z0 = z.floor() as i32;
+        let tx = (x - x0 as f32).clamp(0.0, 1.0);
+        let ty = (y - y0 as f32).clamp(0.0, 1.0);
+        let tz = (z - z0 as f32).clamp(0.0, 1.0);
+        let sx = tx * tx * (3.0 - 2.0 * tx);
+        let sy = ty * ty * (3.0 - 2.0 * ty);
+        let sz = tz * tz * (3.0 - 2.0 * tz);
+        let seed = self.config.wavelet_seed ^ salt;
+        let mut acc = 0.0f32;
+        for (dx, wx) in [(0i32, 1.0 - sx), (1i32, sx)] {
+            for (dy, wy) in [(0i32, 1.0 - sy), (1i32, sy)] {
+                for (dz, wz) in [(0i32, 1.0 - sz), (1i32, sz)] {
+                    acc += Self::hash3(x0 + dx, y0 + dy, z0 + dz, seed) * wx * wy * wz;
+                }
+            }
+        }
+        acc
+    }
+
+    /// K-SIM7 wavelet detail in ~[-1, 1]: 3-octave value noise at
+    /// `res_noise`× base grid frequency (deterministic per seed).
+    /// Returns 0 when `res_noise <= 1`.
+    pub fn wavelet_detail(&self, world_pos: [f32; 3]) -> f32 {
+        if self.config.res_noise <= 1 {
+            return 0.0;
+        }
+        let bmin = self.config.bounds_min;
+        let bmax = self.config.bounds_max;
+        let cell = ((bmax[0] - bmin[0]) / self.nx as f32
+            + (bmax[1] - bmin[1]) / self.ny as f32
+            + (bmax[2] - bmin[2]) / self.nz as f32)
+            / 3.0;
+        let base_freq = self.config.res_noise as f32 / cell.max(1e-6);
+        let n = self.value_noise(world_pos[0], world_pos[1], world_pos[2], base_freq, 1) * 0.55
+            + self.value_noise(world_pos[0], world_pos[1], world_pos[2], base_freq * 2.0, 2) * 0.30
+            + self.value_noise(world_pos[0], world_pos[1], world_pos[2], base_freq * 4.0, 3) * 0.15;
+        n * 2.0 - 1.0
+    }
+
+    /// Density with wavelet up-resolution modulation (base trilinear when off).
+    pub fn sample_density_upres(&self, world_pos: [f32; 3]) -> f32 {
+        let (base, _) = self.sample_trilinear(world_pos);
+        if self.config.res_noise <= 1 || self.config.noise_strength == 0.0 {
+            return base;
+        }
+        let f = (1.0 + self.config.noise_strength * self.wavelet_detail(world_pos)).max(0.0);
+        base * f
+    }
+
+    /// Velocity with wavelet perturbation (base trilinear grid coords).
+    pub fn sample_velocity_upres(&self, world_pos: [f32; 3]) -> [f32; 3] {
+        let bmin = self.config.bounds_min;
+        let bmax = self.config.bounds_max;
+        let ext = [
+            (bmax[0] - bmin[0]).max(1e-4),
+            (bmax[1] - bmin[1]).max(1e-4),
+            (bmax[2] - bmin[2]).max(1e-4),
+        ];
+        let u = (world_pos[0] - bmin[0]) / ext[0];
+        let v = (world_pos[1] - bmin[1]) / ext[1];
+        let w = (world_pos[2] - bmin[2]) / ext[2];
+        if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) || !(0.0..=1.0).contains(&w) {
+            return [0.0; 3];
+        }
+        let gx = u * (self.nx - 1) as f32;
+        let gy = v * (self.ny - 1) as f32;
+        let gz = w * (self.nz - 1) as f32;
+        let mut vel = [
+            self.sample_field(&self.vel_x, gx, gy, gz),
+            self.sample_field(&self.vel_y, gx, gy, gz),
+            self.sample_field(&self.vel_z, gx, gy, gz),
+        ];
+        if self.config.res_noise > 1 && self.config.noise_strength != 0.0 {
+            let s = self.config.noise_strength;
+            vel[0] += self.wavelet_detail(world_pos) * s;
+            vel[1] += self.wavelet_detail([world_pos[1], world_pos[2], world_pos[0]]) * s;
+            vel[2] += self.wavelet_detail([world_pos[2], world_pos[0], world_pos[1]]) * s;
+        }
+        vel
+    }
+
+    /// K-SIM7 RGB smoke color at world position (trilinear; zeros if legacy).
+    pub fn sample_color_trilinear(&self, world_pos: [f32; 3]) -> [f32; 3] {
+        if self.color_r.len() != self.nx * self.ny * self.nz {
+            return [0.0; 3];
+        }
+        let bmin = self.config.bounds_min;
+        let bmax = self.config.bounds_max;
+        let ext = [
+            (bmax[0] - bmin[0]).max(1e-4),
+            (bmax[1] - bmin[1]).max(1e-4),
+            (bmax[2] - bmin[2]).max(1e-4),
+        ];
+        let u = (world_pos[0] - bmin[0]) / ext[0];
+        let v = (world_pos[1] - bmin[1]) / ext[1];
+        let w = (world_pos[2] - bmin[2]) / ext[2];
+        if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) || !(0.0..=1.0).contains(&w) {
+            return [0.0; 3];
+        }
+        let gx = u * (self.nx - 1) as f32;
+        let gy = v * (self.ny - 1) as f32;
+        let gz = w * (self.nz - 1) as f32;
+        [
+            self.sample_field(&self.color_r, gx, gy, gz).max(0.0),
+            self.sample_field(&self.color_g, gx, gy, gz).max(0.0),
+            self.sample_field(&self.color_b, gx, gy, gz).max(0.0),
+        ]
     }
 
     fn project_velocity(&mut self, dx: f32, dy: f32, dz: f32) {
@@ -525,6 +934,7 @@ mod tests {
             temperature_target: 3.5,
             fuel_rate: 2.5,
             velocity: [0.0, 0.8, 0.0],
+            color: [0.8, 0.3, 0.1],
         };
         for _ in 0..24 {
             grid.step(1.0 / 30.0, &[emitter.clone()]);
@@ -534,5 +944,197 @@ mod tests {
         assert!(d_low > 0.2 && t_low > 0.5);
         assert!(d_mid > 0.05 && t_mid > 0.1, "smoke+heat plume must rise: d_mid={d_mid}, t_mid={t_mid}");
         assert!(grid.density.iter().all(|v| v.is_finite() && *v >= 0.0));
+    }
+
+    fn small_grid(extra: VolumeSimConfig) -> VolumeGrid3D {
+        let _ = extra;
+        VolumeGrid3D::new(VolumeSimConfig {
+            dims: [10, 14, 10],
+            bounds_min: [-0.5, 0.0, -0.5],
+            bounds_max: [0.5, 1.4, 0.5],
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn kmot_sim7_cfl_and_dissolve_slow() {
+        let mut grid = small_grid(VolumeSimConfig::default());
+        // Zero velocity -> timesteps_min.
+        assert_eq!(grid.cfl_timesteps(1.0 / 30.0), 1);
+        // Strong velocity -> clamped to timesteps_max (default 4).
+        for v in grid.vel_x.iter_mut() {
+            *v = 30.0;
+        }
+        let n = grid.cfl_timesteps(0.05);
+        assert_eq!(n, grid.config.timesteps_max, "CFL must clamp to timesteps_max");
+        for v in grid.vel_x.iter_mut() {
+            *v = 0.0;
+        }
+        // Dissolve slow decays density monotonically (no emitters, no flow).
+        let mut slow = small_grid(VolumeSimConfig::default());
+        slow.config.dissolve_slow = true;
+        slow.config.dissolve_speed = 2.0;
+        slow.config.dissipation = 0.0;
+        for d in slow.density.iter_mut() {
+            *d = 1.0;
+        }
+        let d0 = slow.density.iter().sum::<f32>();
+        slow.step(1.0 / 30.0, &[]);
+        let d1 = slow.density.iter().sum::<f32>();
+        // Per-substep factor 1/(1+2*dt_sub): strictly less, still positive.
+        assert!(d1 < d0 && d1 > 0.0, "dissolve slow must decay: {d0} -> {d1}");
+        // Dissolve off + dissipation off: density unchanged by decay (advection of uniform field).
+        let mut plain = small_grid(VolumeSimConfig::default());
+        plain.config.dissipation = 0.0;
+        for d in plain.density.iter_mut() {
+            *d = 1.0;
+        }
+        plain.step(1.0 / 30.0, &[]);
+        let p1 = plain.density.iter().sum::<f32>();
+        assert!((p1 - d0).abs() < 1e-3, "without dissolve/dissipation uniform density persists: {p1}");
+        assert!(d1 < p1 - 1e-3);
+    }
+
+    #[test]
+    fn kmot_sim7_wavelet_upres_and_color() {
+        let mut cfg = VolumeSimConfig {
+            dims: [10, 14, 10],
+            bounds_min: [-0.5, 0.0, -0.5],
+            bounds_max: [0.5, 1.4, 0.5],
+            res_noise: 2,
+            noise_strength: 0.8,
+            ..Default::default()
+        };
+        let mut grid = VolumeGrid3D::new(cfg.clone());
+        // Wavelet off returns base exactly.
+        cfg.res_noise = 1;
+        let plain = VolumeGrid3D::new(cfg);
+        let pos = [0.03, 0.35, -0.02];
+        assert_eq!(grid.sample_density_upres(pos), grid.sample_density_upres(pos));
+        assert_eq!(plain.sample_density_upres(pos), plain.sample_trilinear(pos).0);
+        // Detail varies sub-grid and is deterministic.
+        let d1 = grid.wavelet_detail(pos);
+        let d2 = grid.wavelet_detail([pos[0] + 0.01, pos[1], pos[2]]);
+        assert!((d1 - d2).abs() > 1e-4, "wavelet detail must vary sub-grid: {d1} vs {d2}");
+        assert_eq!(d1, grid.wavelet_detail(pos), "wavelet must be deterministic");
+        // Colored smoke: emitter color appears near the source.
+        let emitter = VolumeEmitter {
+            center: [0.0, 0.2, 0.0],
+            radius: 0.2,
+            density_rate: 5.0,
+            temperature_target: 0.0,
+            fuel_rate: 0.0,
+            velocity: [0.0, 0.0, 0.0],
+            color: [0.9, 0.2, 0.05],
+        };
+        for _ in 0..10 {
+            grid.step(1.0 / 30.0, &[emitter.clone()]);
+        }
+        let col = grid.sample_color_trilinear([0.0, 0.2, 0.0]);
+        assert!(col[0] > 0.5 && col[1] < 0.45 && col[2] < 0.2, "red smoke color must dominate: {col:?}");
+        let up = grid.sample_density_upres([0.0, 0.2, 0.0]);
+        let base = grid.sample_trilinear([0.0, 0.2, 0.0]).0;
+        assert!(base > 0.1);
+        assert!(up > 0.0 && (up - base).abs() > 1e-6, "upres must modulate density: base={base} up={up}");
+        assert!(grid.sample_velocity_upres(pos).iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn kmot_sim7_adaptive_domain_and_open_borders() {
+        let orig_min = [-0.5, 0.0, -0.5];
+        let orig_max = [0.5, 1.4, 0.5];
+        let mut grid = VolumeGrid3D::new(VolumeSimConfig {
+            dims: [10, 14, 10],
+            bounds_min: orig_min,
+            bounds_max: orig_max,
+            ..Default::default()
+        });
+        // Dense blob only in lower-center region.
+        let emitter = VolumeEmitter {
+            center: [0.0, 0.25, 0.0],
+            radius: 0.15,
+            density_rate: 6.0,
+            temperature_target: 0.0,
+            fuel_rate: 0.0,
+            velocity: [0.0, 0.0, 0.0],
+            color: [0.0; 3],
+        };
+        for _ in 0..8 {
+            grid.step(1.0 / 30.0, &[emitter.clone()]);
+        }
+        let changed = grid.adapt_bounds(orig_min, orig_max, 2.0, 1e-3);
+        assert!(changed, "bounds must shrink around blob");
+        assert!(grid.config.bounds_max[1] < 1.0, "top must shrink: {:?}", grid.config.bounds_max);
+        assert!(grid.config.bounds_min[1] >= 0.0);
+        let (d, _) = grid.sample_trilinear([0.0, 0.25, 0.0]);
+        assert!(d > 0.05, "blob must remain sampleable after adapt: {d}");
+        // Empty grid: adapt is a no-op (bounds preserved).
+        let mut empty = VolumeGrid3D::new(VolumeSimConfig {
+            dims: [10, 14, 10],
+            bounds_min: orig_min,
+            bounds_max: orig_max,
+            ..Default::default()
+        });
+        let changed2 = empty.adapt_bounds(orig_min, orig_max, 2.0, 1e-3);
+        assert!(!changed2, "empty grid must not be cropped");
+        assert_eq!(empty.config.bounds_min, orig_min);
+        assert_eq!(empty.config.bounds_max, orig_max);
+
+        // Open borders: closed top zeroes top-layer vel_y; open preserves it.
+        let mut closed = small_grid(VolumeSimConfig::default());
+        for v in closed.vel_y.iter_mut() {
+            *v = 5.0;
+        }
+        closed.step(1.0 / 30.0, &[]);
+        let top_closed = (0..closed.nx).all(|x| closed.vel_y[closed.idx(x, closed.ny - 1, 0)] == 0.0)
+            && (0..closed.nz).all(|z| closed.vel_y[closed.idx(0, closed.ny - 1, z)] == 0.0);
+        assert!(top_closed, "closed top must zero normal velocity after step");
+        let mut open_cfg = VolumeSimConfig::default();
+        open_cfg.open_top = true;
+        let mut open = VolumeGrid3D::new(VolumeSimConfig {
+            dims: [10, 14, 10],
+            bounds_min: [-0.5, 0.0, -0.5],
+            bounds_max: [0.5, 1.4, 0.5],
+            open_top: true,
+            ..Default::default()
+        });
+        let _ = open_cfg;
+        for v in open.vel_y.iter_mut() {
+            *v = 5.0;
+        }
+        open.step(1.0 / 30.0, &[]);
+        let top_open_any = (0..open.nx).any(|x| open.vel_y[open.idx(x, open.ny - 1, 0)] != 0.0);
+        assert!(top_open_any, "open top must preserve outflow velocity");
+    }
+
+    #[test]
+    fn kmot_sim7_flame_vorticity_changes_flow() {
+        let emitter = VolumeEmitter {
+            center: [0.0, 0.3, 0.0],
+            radius: 0.25,
+            density_rate: 3.0,
+            temperature_target: 4.0,
+            fuel_rate: 1.0,
+            velocity: [1.5, 0.5, 0.0],
+            color: [0.0; 3],
+        };
+        let mk = |fv: f32| {
+            let mut g = VolumeGrid3D::new(VolumeSimConfig {
+                dims: [10, 14, 10],
+                bounds_min: [-0.5, 0.0, -0.5],
+                bounds_max: [0.5, 1.4, 0.5],
+                flame_vorticity: fv,
+                vorticity_eps: 1.2,
+                ..Default::default()
+            });
+            for _ in 0..10 {
+                g.step(1.0 / 30.0, &[emitter.clone()]);
+            }
+            g
+        };
+        let a = mk(0.0);
+        let b = mk(3.0);
+        assert_ne!(a.vel_x, b.vel_x, "flame vorticity must alter the flow field");
+        assert!(b.vel_x.iter().all(|v| v.is_finite()) && b.density.iter().all(|v| v.is_finite()));
     }
 }

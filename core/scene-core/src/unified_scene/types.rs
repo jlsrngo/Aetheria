@@ -172,6 +172,8 @@ pub struct UnifiedScene {
     pub soft_bodies: BTreeMap<String, motion::SoftBody>,
     /// K-SIM8 rigid-body components by entity id.
     pub rigid_bodies: BTreeMap<String, RigidBodyComponent>,
+    /// K-SIM7 Mantaflow gas volume grids by name.
+    pub volume_sims: BTreeMap<String, motion::VolumeGrid3D>,
     /// Last evaluated timestamp for deterministic cloth scrub resets.
     pub last_cloth_time_s: f32,
     /// Editable per-bone keyframe tracks layered on top of `SimulationWorld` (`MVC §2.7`).

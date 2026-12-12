@@ -288,6 +288,44 @@ fn kmot_sim9_scene_fracture_glue_holds_together() {
 }
 
 #[test]
+fn kmot_sim7_scene_volume_attach_step_adapt() {
+    let mut scene = UnifiedScene::from_forma_script("vol_test", Some("a = box(1, 1, 1)"))
+        .expect("scene from forma script");
+    let cfg = motion::VolumeSimConfig {
+        dims: [10, 14, 10],
+        bounds_min: [-0.5, 0.0, -0.5],
+        bounds_max: [0.5, 1.4, 0.5],
+        res_noise: 2,
+        ..Default::default()
+    };
+    scene.attach_volume_sim("smoke", cfg).expect("attach volume");
+    assert!(scene.attach_volume_sim("smoke", motion::VolumeSimConfig::default()).unwrap_err().contains("[CHECK]"));
+    let emitter = motion::VolumeEmitter {
+        center: [0.0, 0.2, 0.0],
+        radius: 0.18,
+        density_rate: 5.0,
+        temperature_target: 2.0,
+        fuel_rate: 1.0,
+        velocity: [0.0, 0.4, 0.0],
+        color: [0.85, 0.25, 0.1],
+    };
+    for _ in 0..12 {
+        scene.step_volume_sim("smoke", 1.0 / 30.0, &[emitter.clone()]).unwrap();
+    }
+    let (density, temp, color) = scene.sample_volume_sim("smoke", [0.0, 0.2, 0.0]).unwrap();
+    assert!(density > 0.05, "volume density at emitter: {density}");
+    assert!(temp > 0.05, "volume temperature at emitter: {temp}");
+    assert!(color[0] > 0.4, "red smoke color: {color:?}");
+    let changed = scene
+        .adapt_volume_domain("smoke", [-0.5, 0.0, -0.5], [0.5, 1.4, 0.5], 2.0, 1e-3)
+        .unwrap();
+    assert!(changed, "adaptive domain must crop around the plume");
+    let (d2, _, _) = scene.sample_volume_sim("smoke", [0.0, 0.2, 0.0]).unwrap();
+    assert!(d2 > 0.01, "plume remains sampleable after crop: {d2}");
+    assert!(scene.step_volume_sim("nope", 0.01, &[]).unwrap_err().contains("[CHECK]"));
+}
+
+#[test]
 fn kmot_sim20_cloth_point_cache_scrub_is_deterministic() {
     let mut scene = UnifiedScene::from_forma_script("cache_test", Some("a = box(2, 2, 2)"))
         .expect("scene from forma script");

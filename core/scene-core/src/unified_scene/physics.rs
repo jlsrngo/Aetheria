@@ -782,6 +782,69 @@ impl UnifiedScene {
         Ok(ids)
     }
 
+    // --- K-SIM7 gas volume (Mantaflow) wiring ---
+
+    /// Attaches a gas volume grid under `name` (duplicate is a [CHECK] error).
+    pub fn attach_volume_sim(&mut self, name: &str, config: motion::VolumeSimConfig) -> Result<(), String> {
+        if self.volume_sims.contains_key(name) {
+            return Err(format!("[CHECK] attach_volume_sim: '{name}' already exists"));
+        }
+        self.volume_sims.insert(name.to_string(), motion::VolumeGrid3D::new(config));
+        Ok(())
+    }
+
+    /// Steps a volume grid with CFL adaptive substeps (inside the grid).
+    pub fn step_volume_sim(
+        &mut self,
+        name: &str,
+        dt: f32,
+        emitters: &[motion::VolumeEmitter],
+    ) -> Result<(), String> {
+        let grid = self
+            .volume_sims
+            .get_mut(name)
+            .ok_or_else(|| format!("[CHECK] step_volume_sim: unknown volume '{name}'"))?;
+        grid.step(dt, emitters);
+        self.datablocks.invalidate_frames();
+        Ok(())
+    }
+
+    /// Adaptive-domain crop of a volume grid to its active density AABB.
+    pub fn adapt_volume_domain(
+        &mut self,
+        name: &str,
+        orig_min: [f32; 3],
+        orig_max: [f32; 3],
+        margin_cells: f32,
+        threshold: f32,
+    ) -> Result<bool, String> {
+        let grid = self
+            .volume_sims
+            .get_mut(name)
+            .ok_or_else(|| format!("[CHECK] adapt_volume_domain: unknown volume '{name}'"))?;
+        Ok(grid.adapt_bounds(orig_min, orig_max, margin_cells, threshold))
+    }
+
+    /// Samples `(density_upres, temperature, rgb_color)` at a Y-up world pos.
+    pub fn sample_volume_sim(
+        &self,
+        name: &str,
+        world_pos: [f32; 3],
+    ) -> Result<(f32, f32, [f32; 3]), String> {
+        let grid = self
+            .volume_sims
+            .get(name)
+            .ok_or_else(|| format!("[CHECK] sample_volume_sim: unknown volume '{name}'"))?;
+        let density = grid.sample_density_upres(world_pos);
+        let (_, temp) = grid.sample_trilinear(world_pos);
+        let color = grid.sample_color_trilinear(world_pos);
+        Ok((density, temp, color))
+    }
+
+    pub fn volume_sim_names(&self) -> Vec<&str> {
+        self.volume_sims.keys().map(|s| s.as_str()).collect()
+    }
+
     // --- K-SIM2 soft bodies ---
 
     /// Attaches a goal-spring soft-body solver to an entity mesh.
