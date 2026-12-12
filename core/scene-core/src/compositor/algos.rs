@@ -772,6 +772,151 @@ pub(crate) fn glare(
     })
 }
 
+/// Extracts a normalized convolution kernel from a bokeh image's
+/// luminance (odd dimensions required, positive sum required).
+pub(crate) fn bokeh_kernel(bokeh: &FloatImage) -> Result<(Vec<f32>, u32, u32), String> {
+    if bokeh.width == 0 || bokeh.height == 0 || bokeh.width % 2 == 0 || bokeh.height % 2 == 0 {
+        return Err(format!(
+            "[CHECK] bokeh kernel dimensions must be odd and non-zero ({}x{})",
+            bokeh.width, bokeh.height
+        ));
+    }
+    let mut kernel: Vec<f32> = Vec::with_capacity((bokeh.width as usize) * (bokeh.height as usize));
+    let mut sum = 0.0f32;
+    for px in bokeh.data.chunks_exact(4) {
+        let luma = (px[0] + px[1] + px[2]) / 3.0;
+        kernel.push(luma);
+        sum += luma;
+    }
+    if !sum.is_finite() || sum <= 0.0 {
+        return Err(format!(
+            "[CHECK] bokeh kernel sum must be positive (got {sum})"
+        ));
+    }
+    for k in &mut kernel {
+        *k /= sum;
+    }
+    Ok((kernel, bokeh.width, bokeh.height))
+}
+
+/// Bokeh blur: convolution with the normalized bokeh-image kernel.
+pub(crate) fn bokeh_blur(img: &FloatImage, bokeh: &FloatImage) -> Result<FloatImage, String> {
+    let (kernel, kw, kh) = bokeh_kernel(bokeh)?;
+    convolve_general(img, &kernel, kw, kh)
+}
+
+/// Depth-of-field defocus (K-CMP3.3): per-pixel gather box radius
+/// `clamp(|z - focus_z| * scale, 0, max_blur)` where `z` is the depth
+/// image's red channel in the same units as `focus_z`. In-focus pixels
+/// (`z == focus_z`) are unchanged. Blender's f-stop/aperture circle
+/// derivation is approximated by the explicit `scale`/`max_blur`
+/// mapping (documented deviation).
+pub(crate) fn defocus_blur(
+    img: &FloatImage,
+    z: &FloatImage,
+    focus_z: f32,
+    max_blur: f32,
+    scale: f32,
+) -> Result<FloatImage, String> {
+    if z.width != img.width || z.height != img.height {
+        return Err(format!(
+            "[CHECK] defocus depth dimensions {}x{} differ from image {}x{}",
+            z.width, z.height, img.width, img.height
+        ));
+    }
+    if !focus_z.is_finite() || !max_blur.is_finite() || !scale.is_finite() {
+        return Err("[CHECK] defocus parameters must be finite".into());
+    }
+    if max_blur < 0.0 {
+        return Err("[CHECK] defocus max_blur must be >= 0".into());
+    }
+    let (w, h) = (img.width as i32, img.height as i32);
+    let mut out = vec![0.0f32; img.data.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            let zv = z.data[i];
+            let r = ((zv - focus_z).abs() * scale).clamp(0.0, max_blur).round() as i32;
+            if r == 0 {
+                out[i..i + 4].copy_from_slice(&img.data[i..i + 4]);
+                continue;
+            }
+            let mut acc = [0.0f32; 4];
+            let mut count = 0.0f32;
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    let cx = (x + dx).clamp(0, w - 1) as usize;
+                    let cy = (y + dy).clamp(0, h - 1) as usize;
+                    let si = (cy * img.width as usize + cx) * 4;
+                    for ch in 0..4 {
+                        acc[ch] += img.data[si + ch];
+                    }
+                    count += 1.0;
+                }
+            }
+            for ch in 0..4 {
+                out[i + ch] = acc[ch] / count;
+            }
+        }
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// Motion-vector blur (K-CMP3.3): per-pixel average of `samples`
+/// bilinear taps spread symmetrically along the vector image's
+/// (R, G) velocity in pixels, scaled by `scale`.
+pub(crate) fn vector_blur(
+    img: &FloatImage,
+    vector: &FloatImage,
+    samples: u32,
+    scale: f32,
+) -> Result<FloatImage, String> {
+    if vector.width != img.width || vector.height != img.height {
+        return Err(format!(
+            "[CHECK] vector blur vector dimensions {}x{} differ from image {}x{}",
+            vector.width, vector.height, img.width, img.height
+        ));
+    }
+    if samples == 0 {
+        return Err("[CHECK] vector blur samples must be >= 1".into());
+    }
+    if !scale.is_finite() {
+        return Err("[CHECK] vector blur scale must be finite".into());
+    }
+    let (w, h) = (img.width as i32, img.height as i32);
+    let mut out = vec![0.0f32; img.data.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            let (vx, vy) = (vector.data[i] * scale, vector.data[i + 1] * scale);
+            let mut acc = [0.0f32; 4];
+            for k in 0..samples as i32 {
+                let t = if samples > 1 {
+                    k as f32 / (samples - 1) as f32 - 0.5
+                } else {
+                    0.0
+                };
+                let v = bilinear_sample(img, x as f32 + vx * t, y as f32 + vy * t);
+                for ch in 0..4 {
+                    acc[ch] += v[ch];
+                }
+            }
+            for ch in 0..4 {
+                out[i + ch] = acc[ch] / samples as f32;
+            }
+        }
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

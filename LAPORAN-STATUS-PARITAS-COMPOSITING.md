@@ -35,6 +35,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP2.2 node berkas/info | `Image` (berkas PNG/JPEG via `image`, EXR layer pertama RGBA via `exr`; isolasi path urusan pemanggil), `ImageInfo` (width/height; aspect ditunda), `ImageCoordinates` (field Image-typed R=x,G=y — deviasi tipe Vector), `BokehImage` (apertur poligon prosedural), `TimeCurve` (interpolasi linear terurut, ujung clamp), `StripInfo` (skalar konteks strip, `[CHECK]` tanpa konteks). Deviasi tertunda terdokumentasi: `StringToImage` (keputusan dependensi font), `MovieClip` (integrasi tracking K-CMP6), `Mask` (datablock mask K-CMP8), ekstraksi 66 pass produksi dari renderer — K-CMP2 dinyatakan selesai dengan deviasi ini | push ini |
 | K-CMP3.1 fondasi filter | File baru `compositor/algos.rs` (kernel Gaussian terpotong 3σ ternormalisasi, konvolusi separable/umum edge-clamp, SAT box blur, bilinear, bilateral, directional linear/zoom/spin, pixelate average, posterize, kernel Filter pin persis Blender `065ab41f` `node_composite_filter.cc` incl. mode edge-magnitude + Factor) + node DAG: perluasan `Blur` (Box legacy/FastGaussian/Gaussian/Bokeh/VariableSize), `BilateralBlur`, `DirectionalBlur`, `Filter`, `Convolve`, `Pixelate`, `Posterize` (CPU; backend GPU menolak eksplisit `[CHECK]` untuk op baru). Deviasi: Gaussian kernel-terpotong menggantikan IIR rekursif Deriche/Van Vliet Blender (setara sampai galat truncasi) | push ini |
 | K-CMP3.2 Glare | Node `Glare` + `algos::glare`: bright-pass luma > threshold; `FogGlow` piramida blur SAT multi-oktaf, `Bloom` basis lebih ketat, `Streaks` (sudut-sudut menyebar), `Ghosts` (salinan bergeser golden-angle ber-gain menurun), `SimpleStar` (blur arah horizontal+vertikal), `SunBeams` (tap radial dari posisi matahari); pencampuran Mix Blender (-1 glare murni, 0 setengah, +1 citra murni), alpha asli dipertahankan. CPU saja (GPU `[CHECK]` eksplisit). Deviasi: pemetaan parameter internal Blender (piramida downsample aslinya) diganti padanan terdokumentasi di doc-comment | push ini |
+| K-CMP3.3 depth/motion blur | Node `BokehBlur` (kernel dari citra bokeh ternormalisasi via `algos::bokeh_kernel`, dipakai ulang oleh `Blur{Bokeh}`), `Defocus` (gather per-piksel radius `clamp(|z-focus|*scale, 0, max_blur)` dari channel-Z; identitas di fokus), `VectorBlur` (tap bilinear sepanjang vektor gerak R,G). CPU saja. Deviasi: pemetaan f-stop Blender diganti `scale`/`max_blur` eksplisit; bounding mask BokehBlur ditunda | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -87,6 +88,11 @@ Verifikasi K-CMP3.2: `cargo test -p scene-core --lib compositor` → 30 passed
 seragam pada impuls 9px, Mix=+1 mengembalikan impuls persis, Streaks
 menyapu tetangga, SunBeams pusat jenuh).
 
+Verifikasi K-CMP3.3: `cargo test -p scene-core --lib compositor` → 31 passed
+(oracle baru `dag_bokeh_defocus_vector_analytic`: kernel bokeh seragam =
+sepertiga; defocus identitas di fokus vs gather 0.2 jauh dari fokus;
+vector blur sepertiga sepanjang kecepatan).
+
 Deviasi tercatat: evaluasi CPU menyalin `FloatImage` pada setiap edge
 (buffer berbagi ala Blender ditunda; lihat doc-comment di `dag.rs`);
 `nodes.rs` lama (6 fitur terakumulasi) tidak direfaktor dalam commit ini
@@ -99,7 +105,7 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP3 (sisa 3.3–3.4)** — BokehBlur/Defocus/VectorBlur, SMAA/Denoise/Despeckle/DilateErode-distance/Inpaint/Kuwahara; lalu K-CMP4–K-CMP20 sesuai tabel kernel di dokumen
+1. **K-CMP3 (sisa 3.4)** — SMAA/Denoise/Despeckle/DilateErode-distance/Inpaint/Kuwahara; lalu K-CMP4–K-CMP20 sesuai tabel kernel di dokumen
    spesifikasi (19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,

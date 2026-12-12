@@ -34,9 +34,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use render_gpu::pipeline::compositor_pass::{evaluate_image_op_gpu, GpuImageOp};
 
 use super::algos::{
-    bilateral_blur, convolve_general, convolve_separable, directional_blur, filter_image,
-    gaussian_kernel_1d, glare, pixelate, posterize, BlurType, DirectionalMode, FilterKind,
-    GlareType,
+    bilateral_blur, bokeh_blur, convolve_general, convolve_separable, defocus_blur,
+    directional_blur, filter_image, gaussian_kernel_1d, glare, pixelate, posterize, vector_blur,
+    BlurType, DirectionalMode, FilterKind, GlareType,
 };
 use super::file_output::{write_file_outputs, FileOutputFormat, FileSlot};
 use super::nodes::{apply_node, CompNode, FloatImage};
@@ -119,6 +119,14 @@ fn default_filter_factor() -> f32 {
 
 fn default_one_u32() -> u32 {
     1
+}
+
+fn default_one_f32() -> f32 {
+    1.0
+}
+
+fn default_vector_samples() -> u32 {
+    8
 }
 
 fn default_glare_threshold() -> f32 {
@@ -381,6 +389,26 @@ pub enum DagNodeKind {
         #[serde(default = "default_mix_factor")]
         sun_y: f32,
     },
+    /// Bokeh-shaped blur from a linked `bokeh` kernel image (K-CMP3.3
+    /// CPU only; optional bounding mask deferred).
+    BokehBlur,
+    /// Depth-of-field defocus (K-CMP3.3 CPU only): per-pixel gather
+    /// radius `clamp(|z - focus_z| * scale, 0, max_blur)` from the
+    /// linked `z` depth image's red channel.
+    Defocus {
+        focus_z: f32,
+        max_blur: f32,
+        #[serde(default = "default_one_f32")]
+        scale: f32,
+    },
+    /// Motion-vector blur (K-CMP3.3 CPU only): `samples` taps spread
+    /// along the linked `vector` (R,G as pixel velocity) by `scale`.
+    VectorBlur {
+        #[serde(default = "default_vector_samples")]
+        samples: u32,
+        #[serde(default = "default_one_f32")]
+        scale: f32,
+    },
 }
 
 fn decls_to_sockets(decls: &[DagSocketDecl]) -> Vec<(String, SocketType)> {
@@ -468,6 +496,18 @@ impl DagNodeKind {
             | Self::Pixelate { .. }
             | Self::Posterize { .. }
             | Self::Glare { .. } => vec![("image".to_string(), SocketType::Image)],
+            Self::BokehBlur => vec![
+                ("image".to_string(), SocketType::Image),
+                ("bokeh".to_string(), SocketType::Image),
+            ],
+            Self::Defocus { .. } => vec![
+                ("image".to_string(), SocketType::Image),
+                ("z".to_string(), SocketType::Image),
+            ],
+            Self::VectorBlur { .. } => vec![
+                ("image".to_string(), SocketType::Image),
+                ("vector".to_string(), SocketType::Image),
+            ],
             Self::Filter { .. } => vec![
                 ("image".to_string(), SocketType::Image),
                 ("factor".to_string(), SocketType::Float),
@@ -519,7 +559,10 @@ impl DagNodeKind {
             | Self::Convolve { .. }
             | Self::Pixelate { .. }
             | Self::Posterize { .. }
-            | Self::Glare { .. } => vec![("image".to_string(), SocketType::Image)],
+            | Self::Glare { .. }
+            | Self::BokehBlur
+            | Self::Defocus { .. }
+            | Self::VectorBlur { .. } => vec![("image".to_string(), SocketType::Image)],
             Self::GroupInstance { template } => decls_to_sockets(&template.outputs),
             Self::RepeatZone { body, .. } => decls_to_sockets(&body.outputs),
             Self::Blur { .. }
@@ -1088,35 +1131,7 @@ impl CompositorDag {
                         }
                         (DagEvalBackend::Cpu, BlurType::Bokeh) => {
                             let bokeh = resolve_image(&values, &node.id, "bokeh")?;
-                            if bokeh.width == 0
-                                || bokeh.height == 0
-                                || bokeh.width % 2 == 0
-                                || bokeh.height % 2 == 0
-                            {
-                                return Err(format!(
-                                    "[CHECK] Compositor DAG node '{}' bokeh kernel dimensions must be odd and non-zero ({}x{})",
-                                    node.id, bokeh.width, bokeh.height
-                                ));
-                            }
-                            let mut kernel: Vec<f32> = Vec::with_capacity(
-                                (bokeh.width as usize) * (bokeh.height as usize),
-                            );
-                            let mut sum = 0.0f32;
-                            for px in bokeh.data.chunks_exact(4) {
-                                let luma = (px[0] + px[1] + px[2]) / 3.0;
-                                kernel.push(luma);
-                                sum += luma;
-                            }
-                            if !sum.is_finite() || sum <= 0.0 {
-                                return Err(format!(
-                                    "[CHECK] Compositor DAG node '{}' bokeh kernel sum must be positive (got {sum})",
-                                    node.id
-                                ));
-                            }
-                            for k in &mut kernel {
-                                *k /= sum;
-                            }
-                            convolve_general(&img, &kernel, bokeh.width, bokeh.height)?
+                            bokeh_blur(&img, &bokeh)?
                         }
                         (DagEvalBackend::Cpu, BlurType::VariableSize) => {
                             let size_img = resolve_image(&values, &node.id, "size")?;
@@ -1869,6 +1884,46 @@ impl CompositorDag {
                         *sun_x,
                         *sun_y,
                     )?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::BokehBlur => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' bokeh blur not implemented on GPU backend (K-CMP3 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let bokeh = resolve_image(&values, &node.id, "bokeh")?;
+                    let out = bokeh_blur(&img, &bokeh)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Defocus {
+                    focus_z,
+                    max_blur,
+                    scale,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' defocus not implemented on GPU backend (K-CMP3 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let z = resolve_image(&values, &node.id, "z")?;
+                    let out = defocus_blur(&img, &z, *focus_z, *max_blur, *scale)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::VectorBlur { samples, scale } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' vector blur not implemented on GPU backend (K-CMP3 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let vector = resolve_image(&values, &node.id, "vector")?;
+                    let out = vector_blur(&img, &vector, *samples, *scale)?;
                     vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::FileOutput { slots, exr_path } => {
@@ -3736,5 +3791,113 @@ mod tests {
             .unwrap()
             .clone();
         assert!((out.data[(2 * 5 + 2) * 4] - 1.0).abs() < 1e-6, "sun center saturated");
+    }
+
+    /// K-CMP3.3: uniform bokeh kernel spreads the impulse in thirds;
+    /// defocus is identity at focus depth and a 5x5 gather (0.2) far
+    /// from focus; vector blur smears the impulse along velocity.
+    #[test]
+    fn dag_bokeh_defocus_vector_analytic() {
+        // BokehBlur with a uniform 3x1 kernel image (via Specular AOV).
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(5, 1, &[0.0, 0.0, 1.0, 0.0, 0.0]));
+        inputs.insert(AovChannel::Specular, gray(3, 1, &[0.5, 0.5, 0.5]));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                aov_node("kern", AovChannel::Specular),
+                DagNode {
+                    id: "bb".into(),
+                    kind: DagNodeKind::BokehBlur,
+                },
+            ],
+            links: vec![
+                link("src", "image", "bb", "image"),
+                link("kern", "image", "bb", "bokeh"),
+            ],
+        };
+        let out = dag
+            .evaluate_output("bb", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        for x in 1..4 {
+            assert!((out.data[x * 4] - 1.0 / 3.0).abs() < 1e-6, "bokeh x={x}: {}", out.data[x * 4]);
+        }
+        assert_eq!(out.data[0], 0.0);
+
+        // Defocus: in-focus identity, far-from-focus 5x1 gather = 0.2.
+        let defocus_dag = |depth: f32| {
+            let mut inputs = BTreeMap::new();
+            inputs.insert(AovChannel::Combined, gray(5, 1, &[0.0, 0.0, 1.0, 0.0, 0.0]));
+            inputs.insert(AovChannel::Depth, gray(5, 1, &[depth; 5]));
+            let dag = CompositorDag {
+                nodes: vec![
+                    aov_node("src", AovChannel::Combined),
+                    aov_node("z", AovChannel::Depth),
+                    DagNode {
+                        id: "df".into(),
+                        kind: DagNodeKind::Defocus {
+                            focus_z: 0.5,
+                            max_blur: 8.0,
+                            scale: 4.0,
+                        },
+                    },
+                ],
+                links: vec![
+                    link("src", "image", "df", "image"),
+                    link("z", "image", "df", "z"),
+                ],
+            };
+            dag.evaluate_output("df", "image", &inputs)
+                .unwrap()
+                .as_image()
+                .unwrap()
+                .clone()
+        };
+        let sharp = defocus_dag(0.5);
+        assert_eq!(sharp.data[2 * 4], 1.0);
+        assert_eq!(sharp.data[0], 0.0);
+        let blurred = defocus_dag(0.0);
+        assert!((blurred.data[2 * 4] - 0.2).abs() < 1e-6, "defocus center: {}", blurred.data[2 * 4]);
+
+        // VectorBlur: constant velocity (2,0) with 3 taps -> thirds.
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(5, 1, &[0.0, 0.0, 1.0, 0.0, 0.0]));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "vel".into(),
+                    kind: DagNodeKind::BlankImage {
+                        width: 5,
+                        height: 1,
+                        color: [2.0, 0.0, 0.0, 1.0],
+                    },
+                },
+                DagNode {
+                    id: "vb".into(),
+                    kind: DagNodeKind::VectorBlur {
+                        samples: 3,
+                        scale: 1.0,
+                    },
+                },
+            ],
+            links: vec![
+                link("src", "image", "vb", "image"),
+                link("vel", "image", "vb", "vector"),
+            ],
+        };
+        let out = dag
+            .evaluate_output("vb", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        let want = [0.0f32, 1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0, 0.0];
+        for x in 0..5 {
+            assert!((out.data[x * 4] - want[x]).abs() < 1e-5, "vector x={x}: {}", out.data[x * 4]);
+        }
     }
 }
