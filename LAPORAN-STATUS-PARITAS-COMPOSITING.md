@@ -57,6 +57,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP10.3 evaluasi per-kind + SRT | `evaluate_frame` kini menangani per-jenis: `Color`/`ColorMix` solid, `AdjustmentLayer` (modifier atas akumulasi), `GaussianBlur`/`Glow` atas tumpukan, `Mask` (pengali premultiplied), `Wipe` (masker sudut/blur per-piksel), `MultiCamSelector` (kunci sumber `"{id}#{n}"`), jenis transisi memaksa blend modenya, `Text` transparan (rendering ditunda — keputusan font) dan `StripStack::export_srt` (cue terurut, timestamp fps, fps tak-valid→24). **K-CMP10 dinyatakan selesai** dengan deviasi ini | push ini |
 | K-CMP11.1 modifier video | Tujuh varian modifier video baru (`BrightnessContrast`, `ColorBalance` LGG Blender, `Curves` per-kanal/master, `HueCorrect`, `Mask` datablock, `ToneMap`, `WhiteBalance` via gain OCIO render-cpu) diterapkan lewat helper tunggal `apply_strip_modifier` di jalur strip biasa maupun AdjustmentLayer; varian audio lolos-terus di jalur citra (DSP di 11.2) | push ini |
 | K-CMP11.2 audio DSP | File baru `sequencer/sound.rs`: `SoundEqualizer` (RBJ peaking biquad per band), `SoundCompressor` (envelope attack/release + threshold/ratio + makeup), `SoundEcho` (delay+feedback+mix), `SoundPitch` (resampling playback-rate; durasi berubah — koreksi pitch penuh menyusul di retiming) + `apply_sound_modifiers` berantai (varian video lolos-terus, simetris dengan jalur citra). **K-CMP11 dinyatakan selesai** (8 video + 4 audio + Compositor) | push ini |
+| K-CMP12.1 operasi NLE inti | Di `sequencer/strips.rs`: field strip baru (`source_offset` di `source_frame_at`, `linked_id`, `locked`, `color_tag`, `meta_collapsed`, semua serde-default) + header channel `VseChannel` (`StripStack.channels`, mute dihormati `strips_at`) + operasi editing sebagai method `StripStack` dengan validasi `[CHECK]` pasca-mutasi: Split Hard (kontinuitas sumber via offset) / Soft (offset tetap — diskontinuitas terdokumentasi), Box Blade (semua level, filter channel opsional), Ripple Delete/TrimStart/TrimEnd (top-level, geser channel sama), Slip, Gap Insert/Remove (overlap = `[CHECK]`), Swap posisi/data/inputs (top-level), Snap edge, Connect/Disconnect (mutual), Meta Make (top-level, anak terurut timeline, span union) / Separate (remap invers-retiming + opacity terlipat) / Toggle, Lock/Mute/ColorTag per-strip, Rename/Mute/Lock per-channel; strip/channel terkunci menolak edit `[CHECK]`. Deviasi: ripple/meta-make top-level v1; transform evaluasi strip menyusul 12.2 | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -215,6 +216,14 @@ Verifikasi K-CMP11.2: `cargo test -p scene-core --lib sequencer` → 13 passed
 menetap ≈0.1495 pada sinyal −6dB, echo impuls 1/0.5/0.25, pitch +12st
 panjang separuh + rantai mengabaikan varian video).
 
+Verifikasi K-CMP12.1: `cargo test -p scene-core --lib sequencer` → 15 passed
+(oracle baru `split_semantics_and_channel_headers`: split keras speed-2
+kontinu sumber 18→20, split lunak diskontinu 10, blade tersaring channel =
+2 split, mute channel menyembunyikan strip, lock menolak slip; dan
+`nle_editing_operations`: ripple trim/delete + gap insert/remove (overlap
+`[CHECK]`), swap inputs/posisi, snap, connect/disconnect mutual, meta
+make→toggle→separate dengan opacity terlipat 0.5).
+
 Deviasi tercatat: evaluasi CPU menyalin `FloatImage` pada setiap edge
 (buffer berbagi ala Blender ditunda; lihat doc-comment di `dag.rs`);
 `nodes.rs` lama (6 fitur terakumulasi) tidak direfaktor dalam commit ini
@@ -227,7 +236,7 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP12–K-CMP20** — antrean Fase B/C/D sesuai tabel kernel di dokumen
+1. **K-CMP12.2** — evaluasi transform strip (crop/fit/filter/fade); lalu K-CMP13–K-CMP20
    spesifikasi (19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,

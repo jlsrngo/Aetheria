@@ -313,6 +313,22 @@ pub struct Strip {
     /// Effect radius in px for GaussianBlur/Glow strips (K-CMP10.1).
     #[serde(default)]
     pub effect_radius: u32,
+    /// Source-frame offset added by slip/split retiming (K-CMP12.1).
+    #[serde(default)]
+    pub source_offset: i32,
+    /// Linked A/V partner strip id (K-CMP12.1 Connect).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_id: Option<String>,
+    /// Edit lock (K-CMP12.1): mutating ops reject locked strips.
+    #[serde(default)]
+    pub locked: bool,
+    /// Color tag label (K-CMP12.1; "" = none, Blender color tags).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub color_tag: String,
+    /// Meta collapse display state (K-CMP12.1 Meta Toggle; evaluation
+    /// unaffected).
+    #[serde(default)]
+    pub meta_collapsed: bool,
 }
 
 fn default_strip_alpha() -> f32 {
@@ -358,6 +374,11 @@ impl Strip {
             wipe_angle_deg: 0.0,
             wipe_blur: 0.0,
             effect_radius: 0,
+            source_offset: 0,
+            linked_id: None,
+            locked: false,
+            color_tag: String::new(),
+            meta_collapsed: false,
         }
     }
 
@@ -403,9 +424,12 @@ impl Strip {
         !self.mute && axis_frame >= self.start_frame as f32 && axis_frame <= self.end_frame as f32
     }
 
-    /// Source frame mapped from a timeline-axis frame through this strip's retiming.
+    /// Source frame mapped from a timeline-axis frame through this strip's
+    /// retiming (speed) plus slip/split offset (K-CMP12.1).
     fn source_frame_at(&self, axis_frame: f32) -> i32 {
-        self.start_frame + ((axis_frame - self.start_frame as f32) * self.speed).round() as i32
+        self.start_frame
+            + self.source_offset
+            + ((axis_frame - self.start_frame as f32) * self.speed).round() as i32
     }
 }
 
@@ -443,11 +467,37 @@ pub struct ResolvedStrip {
     pub effect_radius: u32,
 }
 
+/// VSE channel header (K-CMP12.1): name/mute/lock per channel index.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VseChannel {
+    pub index: i32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(default)]
+    pub mute: bool,
+    #[serde(default)]
+    pub locked: bool,
+}
+
+impl VseChannel {
+    pub fn new(index: i32) -> Self {
+        Self {
+            index,
+            name: String::new(),
+            mute: false,
+            locked: false,
+        }
+    }
+}
+
 /// Ordered strip stack (the editorial timeline document).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct StripStack {
     pub strips: Vec<Strip>,
+    /// Channel headers (K-CMP12.1); missing entries default to unmuted.
+    pub channels: Vec<VseChannel>,
 }
 
 impl StripStack {
@@ -483,9 +533,15 @@ impl StripStack {
     /// Leaf strips active at `frame`, flattened through metas and sorted by
     /// `(channel, start_frame, id)` — the order a compositor consumes them.
     pub fn strips_at(&self, frame: i32) -> Vec<ResolvedStrip> {
+        let muted_channels: std::collections::HashSet<i32> = self
+            .channels
+            .iter()
+            .filter(|c| c.mute)
+            .map(|c| c.index)
+            .collect();
         let mut out = Vec::new();
         for strip in &self.strips {
-            collect_active(strip, frame as f32, 1.0, &mut out);
+            collect_active(strip, frame as f32, 1.0, &muted_channels, &mut out);
         }
         out.sort_by(|a, b| {
             a.channel
@@ -761,6 +817,523 @@ impl StripStack {
         }
         out
     }
+
+    // ---- K-CMP12.1: NLE editing & channel operations ----
+
+    fn validate_tree(&self) -> Result<(), String> {
+        let mut seen = Vec::new();
+        for s in &self.strips {
+            s.validate(&mut seen)?;
+        }
+        Ok(())
+    }
+
+    fn check_unlocked(&self, strip: &Strip) -> Result<(), String> {
+        if strip.locked {
+            return Err(format!("[CHECK] strip '{}' is locked", strip.id));
+        }
+        if let Some(ch) = self.channels.iter().find(|c| c.index == strip.channel) {
+            if ch.locked {
+                return Err(format!("[CHECK] channel {} is locked", strip.channel));
+            }
+        }
+        Ok(())
+    }
+
+    fn find_read(&self, id: &str) -> Result<Strip, String> {
+        find_strip(&self.strips, id)
+            .cloned()
+            .ok_or_else(|| format!("[CHECK] strip '{id}' not found"))
+    }
+
+    fn top_index(&self, id: &str) -> Result<usize, String> {
+        self.strips
+            .iter()
+            .position(|s| s.id == id)
+            .ok_or_else(|| {
+                format!("[CHECK] strip '{id}' not found at top level (ripple/meta ops are top-level in v1)")
+            })
+    }
+
+    /// Read-only lookup by id at any nesting depth (K-CMP12.1).
+    pub fn get_strip(&self, id: &str) -> Option<&Strip> {
+        find_strip(&self.strips, id)
+    }
+
+    fn find_mut_any(&mut self, id: &str) -> Result<&mut Strip, String> {
+        find_strip_mut(&mut self.strips, id)
+            .ok_or_else(|| format!("[CHECK] strip '{id}' not found"))
+    }
+
+    /// Split (Hard/Soft) at `frame` (K-CMP12.1). Hard preserves source
+    /// continuity through the strip speed; Soft keeps the right piece's
+    /// source offset unchanged (documented discontinuity at speed != 1).
+    /// Returns `[left_id, right_id]`.
+    pub fn split_strip(&mut self, id: &str, frame: i32, soft: bool) -> Result<Vec<String>, String> {
+        let target = self.find_read(id)?;
+        self.check_unlocked(&target)?;
+        if frame <= target.start_frame || frame > target.end_frame {
+            return Err(format!(
+                "[CHECK] split frame {frame} outside strip '{id}' range {}..={}",
+                target.start_frame, target.end_frame
+            ));
+        }
+        let mut right_id = format!("{id}_r{frame}");
+        let mut suffix = 2;
+        while contains_strip_id(&self.strips, &right_id) {
+            right_id = format!("{id}_r{frame}_{suffix}");
+            suffix += 1;
+        }
+        let out = split_in(&mut self.strips, id, frame, soft, &right_id)?;
+        self.validate_tree()?;
+        Ok(out)
+    }
+
+    /// Box Blade (K-CMP12.1): hard-split every strip crossing either
+    /// boundary frame (optionally restricted to a channel range).
+    /// Returns the number of splits performed.
+    pub fn box_blade(
+        &mut self,
+        frame_a: i32,
+        frame_b: i32,
+        channels: Option<(i32, i32)>,
+    ) -> Result<usize, String> {
+        if frame_a >= frame_b {
+            return Err(format!(
+                "[CHECK] box blade requires frame_a < frame_b (got {frame_a} >= {frame_b})"
+            ));
+        }
+        let mut ids = Vec::new();
+        fn collect(strips: &[Strip], ids: &mut Vec<String>) {
+            for s in strips {
+                ids.push(s.id.clone());
+                collect(&s.children, ids);
+            }
+        }
+        collect(&self.strips, &mut ids);
+        let mut count = 0usize;
+        for id in ids {
+            let Some(cur0) = self.get_strip(&id).cloned() else {
+                continue;
+            };
+            if let Some((c0, c1)) = channels {
+                if cur0.channel < c0 || cur0.channel > c1 {
+                    continue;
+                }
+            }
+            let mut cur = id.clone();
+            if cur0.start_frame < frame_a && frame_a <= cur0.end_frame {
+                let r = self.split_strip(&cur, frame_a, false)?;
+                count += 1;
+                cur = r[1].clone();
+            }
+            if let Some(now) = self.get_strip(&cur).cloned() {
+                if now.start_frame < frame_b && frame_b <= now.end_frame {
+                    self.split_strip(&cur, frame_b, false)?;
+                    count += 1;
+                }
+            }
+        }
+        Ok(count)
+    }
+
+    /// Ripple delete (K-CMP12.1, top-level): remove the strip and shift
+    /// later same-channel strips left by its duration.
+    pub fn ripple_delete(&mut self, id: &str) -> Result<(), String> {
+        let idx = self.top_index(id)?;
+        let target = self.strips[idx].clone();
+        self.check_unlocked(&target)?;
+        let dur = target.end_frame - target.start_frame + 1;
+        let channel = target.channel;
+        let start0 = target.start_frame;
+        self.strips.remove(idx);
+        for s in &mut self.strips {
+            if s.channel == channel && s.start_frame > start0 {
+                s.start_frame -= dur;
+                s.end_frame -= dur;
+            }
+        }
+        self.validate_tree()
+    }
+
+    /// Ripple trim of the start edge (K-CMP12.1, top-level): following
+    /// same-channel strips shift by the same delta.
+    pub fn ripple_trim_start(&mut self, id: &str, new_start: i32) -> Result<(), String> {
+        let idx = self.top_index(id)?;
+        let target = self.strips[idx].clone();
+        self.check_unlocked(&target)?;
+        let old_start = target.start_frame;
+        if new_start <= old_start || new_start > target.end_frame {
+            return Err(format!(
+                "[CHECK] ripple trim start {new_start} must be within strip '{id}' after {old_start}"
+            ));
+        }
+        let delta = new_start - old_start;
+        self.strips[idx].start_frame = new_start;
+        for (i, s) in self.strips.iter_mut().enumerate() {
+            if i != idx && s.channel == target.channel && s.start_frame > old_start {
+                s.start_frame -= delta;
+                s.end_frame -= delta;
+            }
+        }
+        self.validate_tree()
+    }
+
+    /// Ripple trim of the end edge (K-CMP12.1, top-level).
+    pub fn ripple_trim_end(&mut self, id: &str, new_end: i32) -> Result<(), String> {
+        let idx = self.top_index(id)?;
+        let target = self.strips[idx].clone();
+        self.check_unlocked(&target)?;
+        let old_end = target.end_frame;
+        if new_end < target.start_frame || new_end == old_end {
+            return Err(format!(
+                "[CHECK] ripple trim end {new_end} invalid for strip '{id}' (start {}, current end {})",
+                target.start_frame, old_end
+            ));
+        }
+        let delta = new_end - old_end;
+        self.strips[idx].end_frame = new_end;
+        for (i, s) in self.strips.iter_mut().enumerate() {
+            if i != idx && s.channel == target.channel && s.start_frame > old_end {
+                s.start_frame += delta;
+                s.end_frame += delta;
+            }
+        }
+        self.validate_tree()
+    }
+
+    /// Slip (K-CMP12.1): shift the source window without moving the strip.
+    pub fn slip_strip(&mut self, id: &str, delta_frames: i32) -> Result<(), String> {
+        let target = self.find_read(id)?;
+        self.check_unlocked(&target)?;
+        self.find_mut_any(id)?.source_offset += delta_frames;
+        self.validate_tree()
+    }
+
+    /// Gap insert (K-CMP12.1, top-level): shift strips on `channel`
+    /// starting at/after `frame` right by `amount`.
+    pub fn gap_insert(&mut self, frame: i32, channel: i32, amount: i32) -> Result<(), String> {
+        if amount <= 0 {
+            return Err(format!("[CHECK] gap insert amount must be positive (got {amount})"));
+        }
+        if let Some(ch) = self.channels.iter().find(|c| c.index == channel) {
+            if ch.locked {
+                return Err(format!("[CHECK] channel {channel} is locked"));
+            }
+        }
+        for s in &mut self.strips {
+            if s.channel == channel && s.start_frame >= frame {
+                s.start_frame += amount;
+                s.end_frame += amount;
+            }
+        }
+        self.validate_tree()
+    }
+
+    /// Gap remove (K-CMP12.1, top-level): close an empty region of
+    /// `amount` frames starting at `frame`. Fails if any (matching)
+    /// strip overlaps the removed region.
+    pub fn gap_remove(
+        &mut self,
+        frame: i32,
+        amount: i32,
+        channel: Option<i32>,
+    ) -> Result<(), String> {
+        if amount <= 0 {
+            return Err(format!("[CHECK] gap remove amount must be positive (got {amount})"));
+        }
+        let matches = |s: &Strip| channel.is_none_or(|c| s.channel == c);
+        for s in &self.strips {
+            if matches(s) && s.start_frame < frame + amount && s.end_frame >= frame {
+                return Err(format!(
+                    "[CHECK] gap_remove overlaps strip '{}' ({}..={})",
+                    s.id, s.start_frame, s.end_frame
+                ));
+            }
+        }
+        for s in &mut self.strips {
+            if matches(s) && s.start_frame >= frame + amount {
+                s.start_frame -= amount;
+                s.end_frame -= amount;
+            }
+        }
+        self.validate_tree()
+    }
+
+    /// Swap positions (channel + range) of two top-level strips.
+    pub fn swap_strips(&mut self, a: &str, b: &str) -> Result<(), String> {
+        if a == b {
+            return Err("[CHECK] swap_strips requires two distinct strips".into());
+        }
+        let ia = self.top_index(a)?;
+        let ib = self.top_index(b)?;
+        self.check_unlocked(&self.strips[ia].clone())?;
+        self.check_unlocked(&self.strips[ib].clone())?;
+        let (ca, sa, ea) = (
+            self.strips[ia].channel,
+            self.strips[ia].start_frame,
+            self.strips[ia].end_frame,
+        );
+        (self.strips[ia].channel, self.strips[ia].start_frame, self.strips[ia].end_frame) =
+            (self.strips[ib].channel, self.strips[ib].start_frame, self.strips[ib].end_frame);
+        (self.strips[ib].channel, self.strips[ib].start_frame, self.strips[ib].end_frame) =
+            (ca, sa, ea);
+        self.validate_tree()
+    }
+
+    /// Swap strip data (all fields except id) of two top-level strips.
+    pub fn swap_strip_data(&mut self, a: &str, b: &str) -> Result<(), String> {
+        if a == b {
+            return Err("[CHECK] swap_strip_data requires two distinct strips".into());
+        }
+        let ia = self.top_index(a)?;
+        let ib = self.top_index(b)?;
+        self.check_unlocked(&self.strips[ia].clone())?;
+        self.check_unlocked(&self.strips[ib].clone())?;
+        let sa = self.strips[ia].clone();
+        let sb = self.strips[ib].clone();
+        let mut na = sb;
+        na.id = sa.id.clone();
+        let mut nb = sa;
+        nb.id = self.strips[ib].id.clone();
+        self.strips[ia] = na;
+        self.strips[ib] = nb;
+        self.validate_tree()
+    }
+
+    /// Swap inputs (K-CMP12.1): exchange source offset + speed only.
+    pub fn swap_inputs(&mut self, a: &str, b: &str) -> Result<(), String> {
+        if a == b {
+            return Err("[CHECK] swap_inputs requires two distinct strips".into());
+        }
+        let ia = self.top_index(a)?;
+        let ib = self.top_index(b)?;
+        self.check_unlocked(&self.strips[ia].clone())?;
+        self.check_unlocked(&self.strips[ib].clone())?;
+        let (oa, va) = (self.strips[ia].source_offset, self.strips[ia].speed);
+        self.strips[ia].source_offset = self.strips[ib].source_offset;
+        self.strips[ia].speed = self.strips[ib].speed;
+        self.strips[ib].source_offset = oa;
+        self.strips[ib].speed = va;
+        self.validate_tree()
+    }
+
+    /// Snap one strip edge to `frame` (K-CMP12.1).
+    pub fn snap_strip(&mut self, id: &str, frame: i32, use_start_edge: bool) -> Result<(), String> {
+        let target = self.find_read(id)?;
+        self.check_unlocked(&target)?;
+        let s = self.find_mut_any(id)?;
+        if use_start_edge {
+            s.start_frame = frame;
+        } else {
+            s.end_frame = frame;
+        }
+        self.validate_tree()
+    }
+
+    /// Connect two strips as linked partners (K-CMP12.1, mutual).
+    pub fn connect_strips(&mut self, a: &str, b: &str) -> Result<(), String> {
+        if a == b {
+            return Err("[CHECK] connect_strips requires two distinct strips".into());
+        }
+        self.find_read(a)?;
+        self.find_read(b)?;
+        self.find_mut_any(a)?.linked_id = Some(b.to_string());
+        self.find_mut_any(b)?.linked_id = Some(a.to_string());
+        self.validate_tree()
+    }
+
+    /// Disconnect a strip (K-CMP12.1): clears its link and any back-link.
+    pub fn disconnect_strip(&mut self, id: &str) -> Result<(), String> {
+        self.find_read(id)?;
+        self.find_mut_any(id)?.linked_id = None;
+        clear_links_to(&mut self.strips, id);
+        self.validate_tree()
+    }
+
+    /// Make Meta (K-CMP12.1): wrap top-level strips (given ids, taken in
+    /// timeline order) into a new meta strip spanning their union.
+    /// Children keep their frames (meta speed 1.0; documented v1).
+    pub fn meta_make(
+        &mut self,
+        ids: &[String],
+        meta_id: &str,
+        name: &str,
+        channel: i32,
+    ) -> Result<(), String> {
+        if ids.is_empty() {
+            return Err("[CHECK] meta_make requires at least one strip id".into());
+        }
+        if contains_strip_id(&self.strips, meta_id) {
+            return Err(format!("[CHECK] meta strip id '{meta_id}' already exists"));
+        }
+        for id in ids {
+            let idx = self.top_index(id)?;
+            self.check_unlocked(&self.strips[idx].clone())?;
+        }
+        let mut children = Vec::new();
+        for id in ids {
+            let pos = self.top_index(id)?;
+            children.push(self.strips.remove(pos));
+        }
+        children.sort_by(|a, b| a.start_frame.cmp(&b.start_frame).then_with(|| a.id.cmp(&b.id)));
+        let start = children.iter().map(|c| c.start_frame).min().unwrap_or(0);
+        let end = children.iter().map(|c| c.end_frame).max().unwrap_or(start);
+        self.strips.push(Strip::meta(meta_id, name, channel, start, end, children));
+        self.validate_tree()
+    }
+
+    /// Separate Meta (K-CMP12.1): replace a top-level meta strip with its
+    /// children remapped to timeline frames (inverse retiming), opacity
+    /// folded in to preserve the product.
+    pub fn meta_separate(&mut self, id: &str) -> Result<(), String> {
+        let idx = self.top_index(id)?;
+        let meta = self.strips[idx].clone();
+        if meta.kind != StripKind::Meta {
+            return Err(format!("[CHECK] strip '{id}' is not a meta strip"));
+        }
+        self.check_unlocked(&meta)?;
+        let mut children = meta.children.clone();
+        for child in &mut children {
+            child.start_frame = meta.start_frame
+                + ((child.start_frame - meta.start_frame - meta.source_offset) as f32
+                    / meta.speed)
+                    .round() as i32;
+            child.end_frame = meta.start_frame
+                + ((child.end_frame - meta.start_frame - meta.source_offset) as f32
+                    / meta.speed)
+                    .round() as i32;
+            child.opacity = (child.opacity * meta.opacity).clamp(0.0, 1.0);
+        }
+        self.strips.remove(idx);
+        for (i, child) in children.into_iter().enumerate() {
+            self.strips.insert(idx + i, child);
+        }
+        self.validate_tree()
+    }
+
+    /// Meta Toggle (K-CMP12.1): flip collapse display state.
+    pub fn meta_toggle(&mut self, id: &str) -> Result<bool, String> {
+        let s = self.find_mut_any(id)?;
+        s.meta_collapsed = !s.meta_collapsed;
+        Ok(s.meta_collapsed)
+    }
+
+    /// Set strip lock flag (K-CMP12.1).
+    pub fn set_strip_locked(&mut self, id: &str, locked: bool) -> Result<(), String> {
+        self.find_mut_any(id)?.locked = locked;
+        Ok(())
+    }
+
+    /// Set strip mute flag (K-CMP12.1).
+    pub fn set_strip_muted(&mut self, id: &str, mute: bool) -> Result<(), String> {
+        self.find_mut_any(id)?.mute = mute;
+        Ok(())
+    }
+
+    /// Set strip color tag (K-CMP12.1; empty clears).
+    pub fn set_strip_color_tag(&mut self, id: &str, tag: &str) -> Result<(), String> {
+        self.find_mut_any(id)?.color_tag = tag.to_string();
+        Ok(())
+    }
+
+    /// Channel header lookup (K-CMP12.1).
+    pub fn channel(&self, index: i32) -> Option<&VseChannel> {
+        self.channels.iter().find(|c| c.index == index)
+    }
+
+    fn ensure_channel(&mut self, index: i32) -> &mut VseChannel {
+        if !self.channels.iter().any(|c| c.index == index) {
+            self.channels.push(VseChannel::new(index));
+            self.channels.sort_by_key(|c| c.index);
+        }
+        self.channels.iter_mut().find(|c| c.index == index).expect("channel ensured")
+    }
+
+    /// Rename a channel header (K-CMP12.1; created on demand).
+    pub fn rename_channel(&mut self, index: i32, name: &str) {
+        self.ensure_channel(index).name = name.to_string();
+    }
+
+    /// Mute/unmute a channel header (K-CMP12.1; muted channels resolve
+    /// no strips in `strips_at`).
+    pub fn set_channel_muted(&mut self, index: i32, mute: bool) {
+        self.ensure_channel(index).mute = mute;
+    }
+
+    /// Lock/unlock a channel header (K-CMP12.1; locked channels reject
+    /// edits to their strips).
+    pub fn set_channel_locked(&mut self, index: i32, locked: bool) {
+        self.ensure_channel(index).locked = locked;
+    }
+}
+
+fn find_strip<'a>(strips: &'a [Strip], id: &str) -> Option<&'a Strip> {
+    for s in strips {
+        if s.id == id {
+            return Some(s);
+        }
+        if let Some(found) = find_strip(&s.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn find_strip_mut<'a>(strips: &'a mut [Strip], id: &str) -> Option<&'a mut Strip> {
+    for s in strips.iter_mut() {
+        if s.id == id {
+            return Some(s);
+        }
+        if let Some(found) = find_strip_mut(&mut s.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn contains_strip_id(strips: &[Strip], id: &str) -> bool {
+    find_strip(strips, id).is_some()
+}
+
+fn clear_links_to(strips: &mut [Strip], id: &str) {
+    for s in strips.iter_mut() {
+        if s.linked_id.as_deref() == Some(id) {
+            s.linked_id = None;
+        }
+        clear_links_to(&mut s.children, id);
+    }
+}
+
+fn split_in(
+    strips: &mut Vec<Strip>,
+    id: &str,
+    frame: i32,
+    soft: bool,
+    right_id: &str,
+) -> Result<Vec<String>, String> {
+    for i in 0..strips.len() {
+        if strips[i].id == id {
+            let mut right = strips[i].clone();
+            right.id = right_id.to_string();
+            right.start_frame = frame;
+            if !soft {
+                right.source_offset = strips[i].source_offset
+                    + ((frame - strips[i].start_frame) as f32 * strips[i].speed).round() as i32
+                    - (frame - strips[i].start_frame);
+            }
+            strips[i].end_frame = frame - 1;
+            let left_id = strips[i].id.clone();
+            strips.insert(i + 1, right);
+            return Ok(vec![left_id, right_id.to_string()]);
+        }
+        if strips[i].kind == StripKind::Meta {
+            if let Ok(r) = split_in(&mut strips[i].children, id, frame, soft, right_id) {
+                return Ok(r);
+            }
+        }
+    }
+    Err(format!("[CHECK] strip '{id}' not found"))
 }
 
 /// Applies one strip modifier to a straight-alpha strip image
@@ -1082,8 +1655,14 @@ fn blend_over_premul(
     })
 }
 
-fn collect_active(strip: &Strip, axis_frame: f32, opacity_product: f32, out: &mut Vec<ResolvedStrip>) {
-    if !strip.is_active_at(axis_frame) {
+fn collect_active(
+    strip: &Strip,
+    axis_frame: f32,
+    opacity_product: f32,
+    muted_channels: &std::collections::HashSet<i32>,
+    out: &mut Vec<ResolvedStrip>,
+) {
+    if !strip.is_active_at(axis_frame) || muted_channels.contains(&strip.channel) {
         return;
     }
     let opacity = (opacity_product * strip.opacity).clamp(0.0, 1.0);
@@ -1091,7 +1670,7 @@ fn collect_active(strip: &Strip, axis_frame: f32, opacity_product: f32, out: &mu
         // Children live in meta-local time: remap the axis frame through meta retiming.
         let meta_local = strip.source_frame_at(axis_frame) as f32;
         for child in &strip.children {
-            collect_active(child, meta_local, opacity, out);
+            collect_active(child, meta_local, opacity, muted_channels, out);
         }
         return;
     }
@@ -1701,5 +2280,126 @@ mod tests {
         );
         // Straight-out alpha is the masked 0.5 (premul round-trip).
         assert!((out[3] - 0.5).abs() < 1e-5, "mask modifier alpha: {out:?}");
+    }
+
+    /// K-CMP12.1: split/blade semantics, retiming offset, locks, channels.
+    #[test]
+    fn split_semantics_and_channel_headers() {
+        // Hard split at speed 2 preserves source continuity.
+        let mut stack = StripStack::new();
+        let mut s = Strip::new("a", "A", StripKind::Image, 1, 0, 20);
+        s.speed = 2.0;
+        stack.add_strip(s).unwrap();
+        let ids = stack.split_strip("a", 10, false).unwrap();
+        assert_eq!(ids, vec!["a".to_string(), "a_r10".to_string()]);
+        let at10 = stack.strips_at(10);
+        assert_eq!(at10.len(), 1);
+        assert_eq!(at10[0].id, "a_r10");
+        assert_eq!(at10[0].source_frame, 20, "hard split continuity");
+        assert_eq!(stack.strips_at(9)[0].source_frame, 18);
+        // Split outside range fails.
+        assert!(stack.split_strip("a", 0, false).is_err());
+
+        // Soft split keeps offset unchanged (documented discontinuity).
+        let mut stack = StripStack::new();
+        let mut s = Strip::new("a", "A", StripKind::Image, 1, 0, 20);
+        s.speed = 2.0;
+        stack.add_strip(s).unwrap();
+        stack.split_strip("a", 10, true).unwrap();
+        assert_eq!(stack.strips_at(10)[0].source_frame, 10);
+
+        // Box blade splits crossing strips at both boundaries.
+        let mut stack = StripStack::new();
+        stack.add_strip(Strip::new("b", "B", StripKind::Image, 1, 0, 30)).unwrap();
+        stack.add_strip(Strip::new("c", "C", StripKind::Image, 2, 0, 30)).unwrap();
+        let n = stack.box_blade(10, 20, Some((1, 1))).unwrap();
+        assert_eq!(n, 2);
+        assert!(stack.get_strip("b_r10").is_some());
+        assert!(stack.get_strip("b_r10_r20").is_some());
+        assert!(stack.get_strip("c_r10").is_none(), "channel filter excludes ch2");
+
+        // Channel headers: rename + mute hides strips; lock rejects edits.
+        stack.rename_channel(2, "Foreground");
+        assert_eq!(stack.channel(2).unwrap().name, "Foreground");
+        stack.set_channel_muted(2, true);
+        assert!(stack.strips_at(5).iter().all(|r| r.channel != 2));
+        stack.set_channel_muted(2, false);
+        stack.set_channel_locked(1, true);
+        let err = stack.slip_strip("b", 3).unwrap_err();
+        assert!(err.contains("locked"), "channel lock: {err}");
+        stack.set_channel_locked(1, false);
+        stack.set_strip_locked("b", true);
+        assert!(stack.slip_strip("b", 3).unwrap_err().contains("locked"));
+        stack.set_strip_locked("b", false);
+        stack.slip_strip("b", 5).unwrap();
+        assert_eq!(stack.get_strip("b").unwrap().source_offset, 5);
+        stack.set_strip_color_tag("b", "red").unwrap();
+        assert_eq!(stack.get_strip("b").unwrap().color_tag, "red");
+    }
+
+    /// K-CMP12.1: ripple trim/delete, gap insert/remove, swap, snap,
+    /// connect/disconnect, meta make/separate/toggle.
+    #[test]
+    fn nle_editing_operations() {
+        // Ripple trim start shifts following same-channel strips.
+        let mut stack = StripStack::new();
+        stack.add_strip(Strip::new("d", "D", StripKind::Image, 1, 0, 9)).unwrap();
+        stack.add_strip(Strip::new("e", "E", StripKind::Image, 1, 20, 29)).unwrap();
+        stack.ripple_trim_start("d", 5).unwrap();
+        assert_eq!(stack.get_strip("d").unwrap().start_frame, 5);
+        assert_eq!(stack.get_strip("e").unwrap().start_frame, 15);
+        // Ripple delete (duration 5) closes the hole by its duration.
+        stack.ripple_delete("d").unwrap();
+        assert_eq!(stack.get_strip("e").unwrap().start_frame, 10);
+        assert_eq!(stack.get_strip("e").unwrap().end_frame, 19);
+        // Gap insert / remove round-trip.
+        stack.gap_insert(0, 1, 4).unwrap();
+        assert_eq!(stack.get_strip("e").unwrap().start_frame, 14);
+        assert!(stack.gap_remove(10, 5, Some(1)).unwrap_err().contains("overlaps"));
+        stack.gap_remove(0, 4, Some(1)).unwrap();
+        assert_eq!(stack.get_strip("e").unwrap().start_frame, 10);
+
+        // Swap positions / inputs; snap edge.
+        let mut stack = StripStack::new();
+        let mut x = Strip::new("x", "X", StripKind::Image, 1, 0, 9);
+        x.speed = 1.5;
+        let mut y = Strip::new("y", "Y", StripKind::Image, 2, 20, 29);
+        y.speed = 0.5;
+        stack.add_strip(x).unwrap();
+        stack.add_strip(y).unwrap();
+        stack.swap_inputs("x", "y").unwrap();
+        assert_eq!(stack.get_strip("x").unwrap().speed, 0.5);
+        assert_eq!(stack.get_strip("y").unwrap().speed, 1.5);
+        stack.swap_strips("x", "y").unwrap();
+        assert_eq!(stack.get_strip("x").unwrap().channel, 2);
+        assert_eq!(stack.get_strip("x").unwrap().start_frame, 20);
+        stack.snap_strip("x", 25, true).unwrap();
+        assert_eq!(stack.get_strip("x").unwrap().start_frame, 25);
+        // Connect/disconnect mutual links.
+        stack.connect_strips("x", "y").unwrap();
+        assert_eq!(stack.get_strip("x").unwrap().linked_id.as_deref(), Some("y"));
+        assert_eq!(stack.get_strip("y").unwrap().linked_id.as_deref(), Some("x"));
+        stack.disconnect_strip("x").unwrap();
+        assert!(stack.get_strip("y").unwrap().linked_id.is_none());
+
+        // Meta make / toggle / separate round-trip with opacity folding.
+        let mut stack = StripStack::new();
+        stack.add_strip(Strip::new("m1", "M1", StripKind::Image, 1, 0, 9)).unwrap();
+        stack.add_strip(Strip::new("m2", "M2", StripKind::Image, 1, 10, 19)).unwrap();
+        stack
+            .meta_make(&["m1".to_string(), "m2".to_string()], "meta", "Sequence", 3)
+            .unwrap();
+        let meta = stack.get_strip("meta").unwrap().clone();
+        assert_eq!(meta.kind, StripKind::Meta);
+        assert_eq!((meta.start_frame, meta.end_frame), (0, 19));
+        assert_eq!(stack.strips_at(5).len(), 1);
+        assert!(stack.meta_toggle("meta").unwrap());
+        assert!(!stack.meta_toggle("meta").unwrap());
+        stack.strips[0].opacity = 0.5;
+        stack.meta_separate("meta").unwrap();
+        assert!(stack.get_strip("meta").is_none());
+        let m1 = stack.get_strip("m1").unwrap();
+        assert_eq!((m1.start_frame, m1.end_frame), (0, 9));
+        assert!((m1.opacity - 0.5).abs() < 1e-6, "opacity folded: {}", m1.opacity);
     }
 }
