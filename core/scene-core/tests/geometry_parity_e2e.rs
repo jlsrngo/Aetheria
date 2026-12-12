@@ -88,6 +88,7 @@ fn hair_pipeline_head_groom_two_styles_simulate_and_render_mesh() {
         motion_strands.push(motion::HairStrand {
             root: gvec(root),
             prev: gpts.clone(),
+            rest: gpts.clone(),
             points: gpts,
             seg_len: seg_len as f32,
             is_child: false,

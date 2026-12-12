@@ -320,6 +320,9 @@ fn bench_06_articulated_joints_ball_hinge_and_fixed() {
         body_b: link1_id,
         anchor_a: Vec3::ZERO,
         anchor_b: Vec3::new(-0.5, 0.0, 0.0),
+        break_threshold: 0.0,
+        disable_linked_collisions: false,
+        override_iterations: 0,
     });
     pw.add_constraint(JoltConstraint::Hinge {
         body_a: link1_id,
@@ -330,6 +333,9 @@ fn bench_06_articulated_joints_ball_hinge_and_fixed() {
         axis_b: Vec3::Z,
         min_angle_rad: -1.2,
         max_angle_rad: 1.2,
+        break_threshold: 0.0,
+        disable_linked_collisions: false,
+        override_iterations: 0,
     });
     pw.add_constraint(JoltConstraint::Fixed {
         body_a: link2_id,
@@ -337,6 +343,9 @@ fn bench_06_articulated_joints_ball_hinge_and_fixed() {
         anchor_a: Vec3::new(0.3, 0.0, 0.0),
         anchor_b: Vec3::ZERO,
         rel_rot: Quat::IDENTITY,
+        break_threshold: 0.0,
+        disable_linked_collisions: false,
+        override_iterations: 0,
     });
 
     for _ in 0..120 {
@@ -383,6 +392,9 @@ fn bench_07_spring_and_rope_simulation() {
         rest_length: 1.0,
         stiffness: 65.0,
         damping: 3.5,
+        break_threshold: 0.0,
+        disable_linked_collisions: false,
+        override_iterations: 0,
     });
     pw.add_constraint(JoltConstraint::Distance {
         body_a: ceiling_id,
@@ -391,6 +403,9 @@ fn bench_07_spring_and_rope_simulation() {
         anchor_b: Vec3::ZERO,
         min_dist: 0.0,
         max_dist: 1.5,
+        break_threshold: 0.0,
+        disable_linked_collisions: false,
+        override_iterations: 0,
     });
 
     for _ in 0..180 {
