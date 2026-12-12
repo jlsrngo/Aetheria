@@ -1236,6 +1236,14 @@ fn eval_extrapolated(
     }
 }
 
+pub(crate) fn smooth_key_values_pub(
+    keys: &[ScalarKeyframe],
+    iterations: usize,
+    factor: f32,
+) -> Vec<ScalarKeyframe> {
+    smooth_key_values(keys, iterations, factor)
+}
+
 fn smooth_key_values(keys: &[ScalarKeyframe], iterations: usize, factor: f32) -> Vec<ScalarKeyframe> {
     let mut out = keys.to_vec();
     if out.len() < 3 {

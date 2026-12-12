@@ -3,6 +3,7 @@
 
 pub mod character_actions;
 pub mod camera_solve;
+pub mod curve_ops;
 pub mod coordinator;
 pub mod driver_eval;
 pub mod interaction;

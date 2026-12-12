@@ -51,6 +51,11 @@ pub use core::interpolation::{
     FcurveSpec, FnGeneratorKind, HandleType, InterpMode, KeyframeType, NoiseBlendMode,
     PathSample, ScalarKeyframe, Transform3D,
 };
+pub use core::timeline::curve_ops::{
+    bake_fcurve_to_samples, clean_keyframes, equalize_handles, euler_discontinuity_filter,
+    euler_discontinuity_filter_report, keys_to_samples, mirror_keys, samples_to_fcurve_spec,
+    samples_to_keys, simplify_fcurve, sound_to_fcurve, smooth_keys,
+};
 pub use core::timeline::camera_solve::{
     bundle_adjust, mean_reprojection_error, solve_camera_pnp, triangulate_point, BundleAdjustmentConfig,
     CameraPose,
