@@ -45,10 +45,11 @@ pub use core::interpolation::{
     eval_elastic_param, eval_penner_ease, interpolate_catmull_rom_vec3,
     interpolate_keyframes_scalar, interpolate_keyframes_scalar_ex,
     interpolate_keyframes_wrapped_scalar, interpolate_transform3d, is_supported_ease,
-    normalize_keyframes, recompute_auto_handles, retime_monotonic_time, sample_arc_length_path,
-    sample_time_clamped, slerp_shortest_path, tangent_to_yaw_deg, CycleRepeatMode, EasingDir,
-    ExtrapolationMode, FcurveModifier, FcurveSpec, FnGeneratorKind, HandleType, InterpMode,
-    KeyframeType, PathSample, ScalarKeyframe, Transform3D,
+    gaussian_smooth_at, normalize_keyframes, recompute_auto_handles, retime_monotonic_time,
+    sample_arc_length_path, sample_time_clamped, slerp_shortest_path, tangent_to_yaw_deg,
+    CycleRepeatMode, EasingDir, ExtrapolationMode, FcurveModifier, FcurveModifierEntry,
+    FcurveSpec, FnGeneratorKind, HandleType, InterpMode, KeyframeType, NoiseBlendMode,
+    PathSample, ScalarKeyframe, Transform3D,
 };
 pub use core::timeline::camera_solve::{
     bundle_adjust, mean_reprojection_error, solve_camera_pnp, triangulate_point, BundleAdjustmentConfig,

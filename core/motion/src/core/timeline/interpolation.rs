@@ -913,7 +913,41 @@ pub enum CycleRepeatMode {
     Offset,
 }
 
-/// One entry of a Blender-style F-Curve modifier stack, applied in order after base evaluation.
+fn default_one_f32() -> f32 {
+    1.0
+}
+fn default_noise_roughness() -> f32 {
+    0.5
+}
+fn default_noise_lacunarity() -> f32 {
+    2.0
+}
+fn default_smooth_sigma() -> f32 {
+    0.33
+}
+fn default_filter_width() -> f32 {
+    6.0
+}
+
+/// How a Noise modifier combines with the curve (Blender `FCM_NOISE_MODIF_*`).
+/// Default is `Add` for backward compatibility with legacy Aetheria noise spec
+/// (Blender's own default is Replace; select it explicitly for Blender parity).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NoiseBlendMode {
+    #[default]
+    Add,
+    Subtract,
+    Multiply,
+    Replace,
+}
+
+/// One entry of a Blender-style F-Curve modifier stack (kernel K-MOT4).
+/// Execution order follows Blender `evaluate_fcurve_ex`: time modifiers
+/// (Stepped/Cycles/Limits-time) run in *reverse* stack order, then the base
+/// curve, then value modifiers in forward order — each blended by its
+/// `influence` including `restrict_range`/`blend_in`/`blend_out` ramps
+/// (`eval_fmodifier_influence`, ported from `fmodifier.cc`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum FcurveModifier {
@@ -922,18 +956,33 @@ pub enum FcurveModifier {
         coefficients: [f32; 4],
         additive: bool,
     },
-    /// Function generator: `offset + amplitude * kind(frequency*t + phase)`.
+    /// Function generator: `offset + amplitude * kind(frequency*t + phase)`;
+    /// `additive` adds to the curve instead of replacing it (Blender flag).
     FnGenerator {
         kind: FnGeneratorKind,
         amplitude: f32,
         phase: f32,
         frequency: f32,
         offset: f32,
+        #[serde(default)]
+        additive: bool,
     },
-    /// Envelope multiplier from `(time, value)` control points, blended by `influence` (0..=1).
+    /// Envelope. Legacy form (`points` multipliers blended by `influence`) is
+    /// kept for backward compatibility; when `points_minmax` is non-empty the
+    /// true Blender model applies: `fac = (v - (midval + ref_min)) /
+    /// (ref_max - ref_min)`, result `min(t) + fac * (max(t) - min(t))` with
+    /// `(min, max)` interpolated from the `(time, min, max)` points.
     Envelope {
         points: Vec<(f32, f32)>,
         influence: f32,
+        #[serde(default)]
+        midval: f32,
+        #[serde(default)]
+        ref_min: f32,
+        #[serde(default = "default_one_f32")]
+        ref_max: f32,
+        #[serde(default)]
+        points_minmax: Vec<(f32, f32, f32)>,
     },
     /// Repeat the curve outside its range; `-1` repeats forever in that direction.
     Cycles {
@@ -941,31 +990,158 @@ pub enum FcurveModifier {
         after: i32,
         mode: CycleRepeatMode,
     },
-    /// Deterministic value noise added on top of the curve.
+    /// Deterministic value noise. `roughness` is the per-octave amplitude
+    /// factor and `lacunarity` the per-octave frequency factor (Blender
+    /// `FMod_Noise`); defaults 0.5 / 2.0 reproduce the legacy octaves exactly.
     Noise {
         scale: f32,
         strength: f32,
         phase: f32,
         depth: u32,
+        #[serde(default)]
+        offset: f32,
+        #[serde(default)]
+        modification: NoiseBlendMode,
+        #[serde(default = "default_noise_roughness")]
+        roughness: f32,
+        #[serde(default = "default_noise_lacunarity")]
+        lacunarity: f32,
     },
-    /// Clamp the evaluated value.
+    /// Clamp evaluated value (`min`/`max`) and optionally evaluation time
+    /// (`time_min`/`time_max`, Blender `rect.xmin/xmax` limits).
     Limits {
         min: Option<f32>,
         max: Option<f32>,
+        #[serde(default)]
+        time_min: Option<f32>,
+        #[serde(default)]
+        time_max: Option<f32>,
     },
     /// Quantize evaluation time to a fixed step (Blender Stepped modifier).
     Stepped { step: f32, offset: f32 },
-    /// Smooth keyframe values toward their neighbor average before evaluation.
-    Smooth { iterations: usize, factor: f32 },
+    /// Legacy key-value smoothing (`gaussian: false`, pre-pass over key values,
+    /// backward compatible) or Blender Gaussian sample smoothing
+    /// (`gaussian: true`, sigma/filter_width over the unmodified curve).
+    Smooth {
+        iterations: usize,
+        factor: f32,
+        #[serde(default = "default_smooth_sigma")]
+        sigma: f32,
+        #[serde(default = "default_filter_width")]
+        filter_width: f32,
+        #[serde(default)]
+        gaussian: bool,
+    },
 }
 
-/// Full per-curve evaluation spec: extrapolation on both ends + modifier stack.
+/// Common Blender `FModifier` properties wrapping one modifier kind (K-MOT4).
+/// Serialized flat alongside the kind (legacy JSON without these fields reads
+/// back as enabled / influence 1 / unrestricted).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FcurveModifierEntry {
+    #[serde(flatten)]
+    pub modifier: FcurveModifier,
+    pub enabled: bool,
+    pub influence: f32,
+    /// Blender `sfra..efra` restriction (curve-time units); `None` = unrestricted.
+    pub restrict_range: Option<(f32, f32)>,
+    /// Blend-in/out ramps inside the restricted range (curve-time units).
+    pub blend_in: f32,
+    pub blend_out: f32,
+}
+
+impl Default for FcurveModifierEntry {
+    fn default() -> Self {
+        Self {
+            modifier: FcurveModifier::Limits {
+                min: None,
+                max: None,
+                time_min: None,
+                time_max: None,
+            },
+            enabled: true,
+            influence: 1.0,
+            restrict_range: None,
+            blend_in: 0.0,
+            blend_out: 0.0,
+        }
+    }
+}
+
+impl FcurveModifierEntry {
+    pub fn new(modifier: FcurveModifier) -> Self {
+        Self {
+            modifier,
+            ..Default::default()
+        }
+    }
+
+    pub fn with_influence(modifier: FcurveModifier, influence: f32) -> Self {
+        Self {
+            modifier,
+            influence,
+            ..Default::default()
+        }
+    }
+
+    pub fn with_range(
+        modifier: FcurveModifier,
+        sfra: f32,
+        efra: f32,
+        blend_in: f32,
+        blend_out: f32,
+    ) -> Self {
+        Self {
+            modifier,
+            restrict_range: Some((sfra, efra)),
+            blend_in,
+            blend_out,
+            ..Default::default()
+        }
+    }
+
+    /// Blender `eval_fmodifier_influence`: 0 when disabled or outside the
+    /// restricted range, linear ramps across blend_in/blend_out, else influence.
+    pub fn influence_at(&self, evaltime: f32) -> f32 {
+        if !self.enabled {
+            return 0.0;
+        }
+        let influence = if self.influence.is_finite() {
+            self.influence
+        } else {
+            1.0
+        };
+        if let Some((sfra, efra)) = self.restrict_range {
+            if evaltime < sfra || evaltime > efra {
+                return 0.0;
+            }
+            if self.blend_in > 0.0 && (sfra..=sfra + self.blend_in).contains(&evaltime) {
+                let a = sfra;
+                let b = sfra + self.blend_in;
+                return influence * (evaltime - a) / (b - a);
+            }
+            if self.blend_out > 0.0 && (efra - self.blend_out..=efra).contains(&evaltime) {
+                let a = efra;
+                let b = efra - self.blend_out;
+                return influence * (evaltime - a) / (b - a);
+            }
+        }
+        influence
+    }
+}
+
+/// Full per-curve evaluation spec: extrapolation on both ends + modifier stack
+/// + optional dense `FPoint` samples (Blender `fcurve_eval_samples`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FcurveSpec {
     pub extrapolate_before: ExtrapolationMode,
     pub extrapolate_after: ExtrapolationMode,
-    pub modifiers: Vec<FcurveModifier>,
+    pub modifiers: Vec<FcurveModifierEntry>,
+    /// Dense `(time, value)` samples; when non-empty they are the base curve
+    /// (evaluated piecewise-linearly) instead of `keys`.
+    pub samples: Vec<[f32; 2]>,
 }
 
 fn eval_inside_range(keys: &[ScalarKeyframe], t: f32) -> f32 {
@@ -1060,46 +1236,6 @@ fn eval_extrapolated(
     }
 }
 
-fn eval_cycles_modifier(
-    keys: &[ScalarKeyframe],
-    t: f32,
-    before: i32,
-    after: i32,
-    mode: CycleRepeatMode,
-) -> f32 {
-    let first = &keys[0];
-    let last = &keys[keys.len() - 1];
-    let span_v = last.value - first.value;
-    let (wrapped, cycles) = wrap_into_span(t, first.t, last.t);
-    if t < first.t {
-        let needed = -cycles;
-        if before >= 0 && needed > before {
-            return match mode {
-                CycleRepeatMode::Absolute => first.value,
-                CycleRepeatMode::Offset => first.value - before as f32 * span_v,
-            };
-        }
-        let base = eval_inside_range(keys, wrapped);
-        match mode {
-            CycleRepeatMode::Absolute => base,
-            CycleRepeatMode::Offset => base + cycles as f32 * span_v,
-        }
-    } else {
-        let needed = cycles;
-        if after >= 0 && needed > after {
-            return match mode {
-                CycleRepeatMode::Absolute => last.value,
-                CycleRepeatMode::Offset => last.value + after as f32 * span_v,
-            };
-        }
-        let base = eval_inside_range(keys, wrapped);
-        match mode {
-            CycleRepeatMode::Absolute => base,
-            CycleRepeatMode::Offset => base + cycles as f32 * span_v,
-        }
-    }
-}
-
 fn smooth_key_values(keys: &[ScalarKeyframe], iterations: usize, factor: f32) -> Vec<ScalarKeyframe> {
     let mut out = keys.to_vec();
     if out.len() < 3 {
@@ -1122,8 +1258,27 @@ fn lattice_hash(n: f32, phase: f32) -> f32 {
 }
 
 /// Deterministic 1D value noise in `[-1, 1]` (Blender Noise modifier equivalent).
-fn fcurve_noise_1d(t: f32, scale: f32, phase: f32, depth: u32) -> f32 {
+/// `roughness` scales amplitude per octave, `lacunarity` frequency per octave
+/// (defaults 0.5 / 2.0 reproduce the pre-K-MOT4 octaves exactly).
+fn fcurve_noise_1d_params(
+    t: f32,
+    scale: f32,
+    phase: f32,
+    depth: u32,
+    roughness: f32,
+    lacunarity: f32,
+) -> f32 {
     let scale = if scale.is_finite() && scale > 1e-6 { scale } else { 1.0 };
+    let rough = if roughness.is_finite() && roughness > 0.0 {
+        roughness
+    } else {
+        0.5
+    };
+    let lac = if lacunarity.is_finite() && lacunarity > 0.0 {
+        lacunarity
+    } else {
+        2.0
+    };
     let mut sum = 0.0f32;
     let mut amp = 1.0f32;
     let mut freq = scale;
@@ -1136,8 +1291,8 @@ fn fcurve_noise_1d(t: f32, scale: f32, phase: f32, depth: u32) -> f32 {
         let v = lattice_hash(n0, phase) * (1.0 - u) + lattice_hash(n0 + 1.0, phase) * u;
         sum += v * amp;
         norm += amp;
-        amp *= 0.5;
-        freq *= 2.0;
+        amp *= rough;
+        freq *= lac;
     }
     if norm > 1e-6 { sum / norm } else { 0.0 }
 }
@@ -1184,87 +1339,369 @@ fn fn_generator_eval(kind: FnGeneratorKind, arg: f32) -> f32 {
     }
 }
 
+/// Blender envelope `(min, max)` at `t` from `(time, min, max)` points
+/// (`fcm_envelope_evaluate` interpolation, edge values extended outside).
+fn envelope_minmax_at(points: &[(f32, f32, f32)], t: f32) -> (f32, f32) {
+    if points.is_empty() {
+        return (0.0, 1.0);
+    }
+    let mut pts: Vec<(f32, f32, f32)> = points.to_vec();
+    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if t <= pts[0].0 {
+        return (pts[0].1, pts[0].2);
+    }
+    let last = pts[pts.len() - 1];
+    if t >= last.0 {
+        return (last.1, last.2);
+    }
+    for w in pts.windows(2) {
+        let (t0, mn0, mx0) = w[0];
+        let (t1, mn1, mx1) = w[1];
+        if t >= t0 && t <= t1 {
+            let diff = t1 - t0;
+            if diff.abs() <= 1e-9 {
+                return (mn1, mx1);
+            }
+            let afac = (t - t0) / diff;
+            let bfac = (t1 - t) / diff;
+            return (bfac * mn0 + afac * mn1, bfac * mx0 + afac * mx1);
+        }
+    }
+    (last.1, last.2)
+}
+
+/// Cycles time remap (Blender `fcm_cycles_time`): `(wrapped_time, y_offset)`
+/// where the value phase adds `y_offset` (`storage->cycyofs`).
+fn cycles_time_remap(
+    t: f32,
+    first_t: f32,
+    last_t: f32,
+    first_v: f32,
+    last_v: f32,
+    before: i32,
+    after: i32,
+    mode: CycleRepeatMode,
+) -> (f32, f32) {
+    let span_v = last_v - first_v;
+    let (wrapped, cycles) = wrap_into_span(t, first_t, last_t);
+    if t < first_t {
+        let needed = -cycles;
+        if before >= 0 && needed > before {
+            return (
+                first_t,
+                match mode {
+                    CycleRepeatMode::Absolute => 0.0,
+                    CycleRepeatMode::Offset => -before as f32 * span_v,
+                },
+            );
+        }
+        (
+            wrapped,
+            match mode {
+                CycleRepeatMode::Absolute => 0.0,
+                CycleRepeatMode::Offset => cycles as f32 * span_v,
+            },
+        )
+    } else {
+        let needed = cycles;
+        if after >= 0 && needed > after {
+            return (
+                last_t,
+                match mode {
+                    CycleRepeatMode::Absolute => 0.0,
+                    CycleRepeatMode::Offset => after as f32 * span_v,
+                },
+            );
+        }
+        (
+            wrapped,
+            match mode {
+                CycleRepeatMode::Absolute => 0.0,
+                CycleRepeatMode::Offset => cycles as f32 * span_v,
+            },
+        )
+    }
+}
+
+/// Blender Gaussian Smooth sample (`fcm_smooth_frame`): weighted average of the
+/// unmodified curve at unit-spaced samples in `[t - filter_width, t + filter_width]`
+/// with weights `exp(-((d / filter_width)^2) / (2 sigma^2))` (normalized).
+/// Sub-unit times interpolate between the smoothed neighbouring unit frames,
+/// exactly like `fcm_smooth_evaluate`.
+pub fn gaussian_smooth_at(keys: &[ScalarKeyframe], t: f32, sigma: f32, filter_width: f32) -> f32 {
+    if keys.is_empty() {
+        return 0.0;
+    }
+    let fw = if filter_width.is_finite() && filter_width > 0.1 {
+        filter_width
+    } else {
+        6.0
+    };
+    let sig = if sigma.is_finite() && sigma > 1e-6 { sigma } else { 0.33 };
+    let frame = |ft: f32| -> f32 {
+        let start = (ft - fw).floor();
+        let end = (ft + fw).ceil();
+        let two_sigma_sq = 2.0 * sig * sig;
+        let mut weighted = 0.0f32;
+        let mut total_w = 0.0f32;
+        let mut sample_time = start;
+        while sample_time <= end {
+            let d = sample_time - ft;
+            let dn = d / fw;
+            let w = (-(dn * dn) / two_sigma_sq).exp();
+            weighted += w * eval_inside_range(keys, sample_time.clamp(keys[0].t, keys[keys.len() - 1].t));
+            total_w += w;
+            sample_time += 1.0;
+        }
+        if total_w > 1e-12 {
+            weighted / total_w
+        } else {
+            eval_inside_range(keys, ft.clamp(keys[0].t, keys[keys.len() - 1].t))
+        }
+    };
+    let lo = t.floor();
+    let frac = t - lo;
+    if frac.abs() <= f32::EPSILON {
+        frame(t)
+    } else {
+        let a = frame(lo);
+        let b = frame(lo + 1.0);
+        a + (b - a) * frac
+    }
+}
+
 /// Evaluates a curve with per-curve extrapolation modes and an F-Curve modifier stack.
 ///
-/// Pipeline (Blender parity): optional Smooth pre-pass → Stepped time quantization for the
-/// base curve → Cycles modifier or extrapolation outside the key range → base evaluation →
-/// remaining modifiers (Generator, FnGenerator, Envelope, Noise, Limits) in stack order.
+/// Pipeline (Blender `evaluate_fcurve_ex` parity, K-MOT4): legacy Smooth pre-pass
+/// (compat) → time modifiers in reverse stack order (Stepped/Cycles/Limits-time,
+/// each blended by its influence) → base evaluation at the modified time (FPoint
+/// samples when present, else Cycles-remapped time inside the span, else
+/// extrapolation) → value modifiers in forward stack order, each blended by
+/// `eval_fmodifier_influence` (enabled/range/blend ramps).
 pub fn interpolate_keyframes_scalar_ex(
     keys: &[ScalarKeyframe],
     t: f32,
     default_val: f32,
     spec: &FcurveSpec,
 ) -> f32 {
-    if keys.is_empty() {
+    if keys.is_empty() && spec.samples.is_empty() {
         return default_val;
     }
+    // FPoint dense samples become the base curve (piecewise-linear keys).
+    let sample_keys: Vec<ScalarKeyframe> = spec
+        .samples
+        .iter()
+        .filter(|s| s[0].is_finite() && s[1].is_finite())
+        .map(|s| {
+            ScalarKeyframe {
+                t: s[0],
+                value: s[1],
+                ease: Some("linear".into()),
+                ..Default::default()
+            }
+        })
+        .collect();
+    // Legacy Smooth pre-pass (compat): first enabled non-Gaussian Smooth entry
+    // smooths key values before base evaluation, as before K-MOT4.
     let smoothed;
-    let working: &[ScalarKeyframe] =
-        if let Some((iterations, factor)) =
-            spec.modifiers.iter().find_map(|m| match m {
-                FcurveModifier::Smooth { iterations, factor } => Some((*iterations, *factor)),
-                _ => None,
-            }) {
-            smoothed = smooth_key_values(keys, iterations, factor);
-            &smoothed
-        } else {
-            keys
-        };
+    let working: &[ScalarKeyframe] = if !sample_keys.is_empty() {
+        &sample_keys
+    } else if let Some((iterations, factor)) =
+        spec.modifiers.iter().find_map(|e| match &e.modifier {
+            FcurveModifier::Smooth {
+                iterations,
+                factor,
+                gaussian: false,
+                ..
+            } if e.enabled => Some((*iterations, *factor)),
+            _ => None,
+        }) {
+        smoothed = smooth_key_values(keys, iterations, factor);
+        &smoothed
+    } else {
+        keys
+    };
+    if working.is_empty() {
+        return default_val;
+    }
+    let first = &working[0];
+    let last = &working[working.len() - 1];
+    let (first_t, last_t, first_v, last_v) = (first.t, last.t, first.value, last.value);
 
-    let mut t_base = t;
-    if let Some(FcurveModifier::Stepped { step, offset }) = spec.modifiers.iter().find(|m| {
-        matches!(m, FcurveModifier::Stepped { .. })
-    }) {
-        if *step > 1e-6 && step.is_finite() {
-            t_base = offset + ((t - offset) / step).floor() * step;
+    // Time modifiers in reverse stack order (Blender evaluate_time_fmodifiers).
+    let mut devaltime = t;
+    let mut cycles_yofs: std::collections::HashMap<usize, f32> = std::collections::HashMap::new();
+    let mut cycles_active = false;
+    for (idx, entry) in spec.modifiers.iter().enumerate().rev() {
+        if !entry.enabled {
+            continue;
+        }
+        let fac = entry.influence_at(devaltime);
+        if fac <= 0.0 {
+            continue;
+        }
+        match &entry.modifier {
+            FcurveModifier::Stepped { step, offset } => {
+                if *step > 1e-6 && step.is_finite() && offset.is_finite() {
+                    let nval = offset + ((devaltime - offset) / step).floor() * step;
+                    devaltime += (nval - devaltime) * fac;
+                }
+            }
+            FcurveModifier::Cycles {
+                before,
+                after,
+                mode,
+            } => {
+                let (nt, yofs) =
+                    cycles_time_remap(devaltime, first_t, last_t, first_v, last_v, *before, *after, *mode);
+                cycles_yofs.insert(idx, yofs);
+                cycles_active = true;
+                devaltime += (nt - devaltime) * fac;
+            }
+            FcurveModifier::Limits {
+                time_min, time_max, ..
+            } => {
+                let mut nt = devaltime;
+                if let Some(lo) = time_min.filter(|v| v.is_finite()) {
+                    nt = nt.max(lo);
+                }
+                if let Some(hi) = time_max.filter(|v| v.is_finite()) {
+                    nt = nt.min(hi);
+                }
+                devaltime += (nt - devaltime) * fac;
+            }
+            _ => {}
         }
     }
 
-    let first = &working[0];
-    let last = &working[working.len() - 1];
-    let mut value = if t_base < first.t || t_base > last.t {
-        if let Some((before, after, mode)) =
-            spec.modifiers.iter().find_map(|m| match m {
-                FcurveModifier::Cycles { before, after, mode } => Some((*before, *after, *mode)),
-                _ => None,
-            }) {
-            eval_cycles_modifier(working, t_base, before, after, mode)
+    // Base evaluation at the modified time.
+    let mut value = if devaltime < first_t || devaltime > last_t {
+        if cycles_active {
+            eval_inside_range(working, devaltime.clamp(first_t, last_t))
         } else {
-            eval_extrapolated(working, t_base, spec.extrapolate_before, spec.extrapolate_after)
+            eval_extrapolated(working, devaltime, spec.extrapolate_before, spec.extrapolate_after)
         }
     } else {
-        eval_inside_range(working, t_base)
+        eval_inside_range(working, devaltime)
     };
 
-    for m in &spec.modifiers {
-        match m {
-            FcurveModifier::Generator { coefficients, additive } => {
+    // Value modifiers in forward stack order (Blender evaluate_value_fmodifiers).
+    for (idx, entry) in spec.modifiers.iter().enumerate() {
+        if !entry.enabled {
+            continue;
+        }
+        let fac = entry.influence_at(devaltime);
+        if fac <= 0.0 {
+            continue;
+        }
+        match &entry.modifier {
+            FcurveModifier::Generator {
+                coefficients,
+                additive,
+            } => {
                 let [a, b, c, d] = *coefficients;
-                let poly = ((a * t + b) * t + c) * t + d;
-                value = if *additive { value + poly } else { poly };
+                let poly = ((a * devaltime + b) * devaltime + c) * devaltime + d;
+                let nval = if *additive { value + poly } else { poly };
+                value += (nval - value) * fac;
             }
-            FcurveModifier::FnGenerator { kind, amplitude, phase, frequency, offset } => {
-                value = offset + amplitude * fn_generator_eval(*kind, frequency * t + phase);
+            FcurveModifier::FnGenerator {
+                kind,
+                amplitude,
+                phase,
+                frequency,
+                offset,
+                additive,
+            } => {
+                let fnv =
+                    offset + amplitude * fn_generator_eval(*kind, frequency * devaltime + phase);
+                let nval = if *additive { value + fnv } else { fnv };
+                value += (nval - value) * fac;
             }
-            FcurveModifier::Envelope { points, influence } => {
-                let env = envelope_at(points, t);
-                let inf = influence.clamp(0.0, 1.0);
-                value *= 1.0 + inf * (env - 1.0);
+            FcurveModifier::Envelope {
+                points,
+                influence,
+                midval,
+                ref_min,
+                ref_max,
+                points_minmax,
+            } => {
+                if points_minmax.is_empty() {
+                    // Legacy multiplier form; entry influence and the variant's
+                    // own influence combine (both default 1 in legacy data).
+                    let env = envelope_at(points, devaltime);
+                    let inf = influence.clamp(0.0, 1.0) * fac;
+                    value *= 1.0 + inf * (env - 1.0);
+                } else {
+                    let (mn, mx) = envelope_minmax_at(points_minmax, devaltime);
+                    let denom = ref_max - ref_min;
+                    let ratio = if denom.abs() > 1e-9 {
+                        (value - (midval + ref_min)) / denom
+                    } else {
+                        0.0
+                    };
+                    let nval = mn + ratio * (mx - mn);
+                    value += (nval - value) * fac;
+                }
             }
-            FcurveModifier::Noise { scale, strength, phase, depth } => {
-                value += strength * fcurve_noise_1d(t, *scale, *phase, *depth);
+            FcurveModifier::Noise {
+                scale,
+                strength,
+                phase,
+                depth,
+                offset,
+                modification,
+                roughness,
+                lacunarity,
+            } => {
+                let n = fcurve_noise_1d_params(
+                    devaltime - offset,
+                    *scale,
+                    *phase,
+                    *depth,
+                    *roughness,
+                    *lacunarity,
+                );
+                let nval = match modification {
+                    NoiseBlendMode::Add => value + n * strength,
+                    NoiseBlendMode::Subtract => value - n * strength,
+                    NoiseBlendMode::Multiply => value * n * strength,
+                    // Blender Replace: cvalue + (noise01 - 0.5) * strength.
+                    NoiseBlendMode::Replace => value + 0.5 * n * strength,
+                };
+                value += (nval - value) * fac;
             }
-            FcurveModifier::Limits { min, max } => {
+            FcurveModifier::Limits { min, max, .. } => {
+                let mut nval = value;
                 if let Some(lo) = min.filter(|v| v.is_finite()) {
-                    value = value.max(lo);
+                    nval = nval.max(lo);
                 }
                 if let Some(hi) = max.filter(|v| v.is_finite()) {
-                    value = value.min(hi);
+                    nval = nval.min(hi);
+                }
+                value += (nval - value) * fac;
+            }
+            FcurveModifier::Cycles { .. } => {
+                if let Some(yofs) = cycles_yofs.get(&idx) {
+                    value += yofs * fac;
                 }
             }
-            FcurveModifier::Cycles { .. }
-            | FcurveModifier::Stepped { .. }
-            | FcurveModifier::Smooth { .. } => {}
+            FcurveModifier::Smooth {
+                sigma,
+                filter_width,
+                gaussian: true,
+                ..
+            } => {
+                let src: &[ScalarKeyframe] = if !sample_keys.is_empty() {
+                    &sample_keys
+                } else {
+                    keys
+                };
+                if !src.is_empty() {
+                    let nval = gaussian_smooth_at(src, devaltime, *sigma, *filter_width);
+                    value += (nval - value) * fac;
+                }
+            }
+            FcurveModifier::Smooth { .. } | FcurveModifier::Stepped { .. } => {}
         }
     }
     value
@@ -1676,6 +2113,7 @@ mod tests {
             extrapolate_before: ExtrapolationMode::Linear,
             extrapolate_after: ExtrapolationMode::Linear,
             modifiers: vec![],
+            ..Default::default()
         };
         assert!((interpolate_keyframes_scalar_ex(&keys, -0.5, 0.0, &linear) + 5.0).abs() < 1e-4);
         assert!((interpolate_keyframes_scalar_ex(&keys, 1.5, 0.0, &linear) - 15.0).abs() < 1e-4);
@@ -1684,6 +2122,7 @@ mod tests {
             extrapolate_before: ExtrapolationMode::Cycle,
             extrapolate_after: ExtrapolationMode::Cycle,
             modifiers: vec![],
+            ..Default::default()
         };
         assert!((interpolate_keyframes_scalar_ex(&keys, 1.5, 0.0, &cycle) - 5.0).abs() < 1e-4);
         assert!((interpolate_keyframes_scalar_ex(&keys, -0.5, 0.0, &cycle) - 5.0).abs() < 1e-4);
@@ -1692,6 +2131,7 @@ mod tests {
             extrapolate_before: ExtrapolationMode::CycleWithOffset,
             extrapolate_after: ExtrapolationMode::CycleWithOffset,
             modifiers: vec![],
+            ..Default::default()
         };
         assert!((interpolate_keyframes_scalar_ex(&keys, 1.5, 0.0, &cycle_off) - 15.0).abs() < 1e-4);
         assert!((interpolate_keyframes_scalar_ex(&keys, 2.5, 0.0, &cycle_off) - 25.0).abs() < 1e-4);
@@ -1701,6 +2141,7 @@ mod tests {
             extrapolate_before: ExtrapolationMode::Bounce,
             extrapolate_after: ExtrapolationMode::Bounce,
             modifiers: vec![],
+            ..Default::default()
         };
         assert!((interpolate_keyframes_scalar_ex(&keys, 1.25, 0.0, &bounce) - 7.5).abs() < 1e-4);
         assert!((interpolate_keyframes_scalar_ex(&keys, 2.5, 0.0, &bounce) - 5.0).abs() < 1e-4);
@@ -1713,52 +2154,53 @@ mod tests {
 
         // Generator (non-additive replaces, additive adds): poly = t + 2.
         let gen = FcurveSpec {
-            modifiers: vec![FcurveModifier::Generator {
+            modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Generator {
                 coefficients: [0.0, 0.0, 1.0, 2.0],
                 additive: false,
-            }],
+            })],
             ..Default::default()
         };
         assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &gen) - 2.5).abs() < 1e-4);
         let gen_add = FcurveSpec {
-            modifiers: vec![FcurveModifier::Generator {
+            modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Generator {
                 coefficients: [0.0, 0.0, 1.0, 2.0],
                 additive: true,
-            }],
+            })],
             ..Default::default()
         };
         assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &gen_add) - 7.5).abs() < 1e-4);
 
         // FnGenerator sine at phase PI/2 -> offset + amplitude.
         let fng = FcurveSpec {
-            modifiers: vec![FcurveModifier::FnGenerator {
+            modifiers: vec![FcurveModifierEntry::new(FcurveModifier::FnGenerator {
                 kind: FnGeneratorKind::Sine,
                 amplitude: 2.0,
                 phase: std::f32::consts::FRAC_PI_2,
                 frequency: 0.0,
                 offset: 1.0,
-            }],
+                additive: false,
+            })],
             ..Default::default()
         };
         assert!((interpolate_keyframes_scalar_ex(&keys, 123.0, 0.0, &fng) - 3.0).abs() < 1e-4);
 
         // Cycles modifier, finite repeats then hold.
         let cyc_abs = FcurveSpec {
-            modifiers: vec![FcurveModifier::Cycles {
+            modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Cycles {
                 before: 0,
                 after: 1,
                 mode: CycleRepeatMode::Absolute,
-            }],
+            })],
             ..Default::default()
         };
         assert!((interpolate_keyframes_scalar_ex(&keys, 1.5, 0.0, &cyc_abs) - 5.0).abs() < 1e-4);
         assert!((interpolate_keyframes_scalar_ex(&keys, 2.5, 0.0, &cyc_abs) - 10.0).abs() < 1e-4);
         let cyc_off = FcurveSpec {
-            modifiers: vec![FcurveModifier::Cycles {
+            modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Cycles {
                 before: -1,
                 after: 1,
                 mode: CycleRepeatMode::Offset,
-            }],
+            })],
             ..Default::default()
         };
         assert!((interpolate_keyframes_scalar_ex(&keys, 1.5, 0.0, &cyc_off) - 15.0).abs() < 1e-4);
@@ -1766,12 +2208,16 @@ mod tests {
 
         // Noise: deterministic and bounded by strength around the base curve.
         let noisy = FcurveSpec {
-            modifiers: vec![FcurveModifier::Noise {
+            modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Noise {
                 scale: 3.0,
                 strength: 1.0,
                 phase: 0.7,
                 depth: 4,
-            }],
+                offset: 0.0,
+                modification: NoiseBlendMode::Add,
+                roughness: 0.5,
+                lacunarity: 2.0,
+            })],
             ..Default::default()
         };
         for t in [0.13, 0.37, 0.71, 0.99] {
@@ -1784,7 +2230,7 @@ mod tests {
 
         // Limits clamp.
         let lim = FcurveSpec {
-            modifiers: vec![FcurveModifier::Limits { min: Some(0.0), max: Some(5.0) }],
+            modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Limits { min: Some(0.0), max: Some(5.0), time_min: None, time_max: None })],
             ..Default::default()
         };
         assert_eq!(interpolate_keyframes_scalar_ex(&keys, 1.0, 0.0, &lim), 5.0);
@@ -1792,7 +2238,7 @@ mod tests {
 
         // Stepped quantizes base evaluation time.
         let stepped = FcurveSpec {
-            modifiers: vec![FcurveModifier::Stepped { step: 0.5, offset: 0.0 }],
+            modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Stepped { step: 0.5, offset: 0.0 })],
             ..Default::default()
         };
         assert!((interpolate_keyframes_scalar_ex(&keys, 0.7, 0.0, &stepped) - 5.0).abs() < 1e-4);
@@ -1800,10 +2246,14 @@ mod tests {
 
         // Envelope multiplies (influence 1): env(0.5)=1.5 over base 5 -> 7.5.
         let env = FcurveSpec {
-            modifiers: vec![FcurveModifier::Envelope {
+            modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Envelope {
                 points: vec![(0.0, 1.0), (1.0, 2.0)],
                 influence: 1.0,
-            }],
+                midval: 0.0,
+                ref_min: 0.0,
+                ref_max: 1.0,
+                points_minmax: vec![],
+            })],
             ..Default::default()
         };
         assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &env) - 7.5).abs() < 1e-4);
@@ -1811,7 +2261,7 @@ mod tests {
         // Smooth pulls the middle key toward the neighbor average.
         let tri = lin_keys(&[(0.0, 0.0), (1.0, 10.0), (2.0, 0.0)]);
         let smooth = FcurveSpec {
-            modifiers: vec![FcurveModifier::Smooth { iterations: 1, factor: 1.0 }],
+            modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Smooth { iterations: 1, factor: 1.0, sigma: 0.33, filter_width: 6.0, gaussian: false })],
             ..Default::default()
         };
         assert_eq!(interpolate_keyframes_scalar_ex(&tri, 1.0, 0.0, &smooth), 0.0);
@@ -1919,5 +2369,159 @@ mod tests {
         assert_eq!(g.keyframe_type, KeyframeType::Keyframe);
         g.keyframe_type = KeyframeType::Breakdown;
         assert_eq!(g.keyframe_type, KeyframeType::Breakdown);
+    }
+
+    #[test]
+    fn kmot4_modifier_common_props_range_influence_and_stack_order() {
+        let keys = lin_keys(&[(0.0, 0.0), (1.0, 10.0)]);
+        let gen = FcurveModifier::Generator {
+            coefficients: [0.0, 0.0, 1.0, 2.0],
+            additive: false,
+        };
+
+        // influence 0.5 blends halfway between base (5.0) and poly (2.5) at t=0.5.
+        let half = FcurveSpec {
+            modifiers: vec![FcurveModifierEntry::with_influence(gen.clone(), 0.5)],
+            ..Default::default()
+        };
+        assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &half) - 3.75).abs() < 1e-4);
+
+        // restrict_range: outside [0.25, 0.75] the modifier contributes nothing.
+        let ranged = FcurveSpec {
+            modifiers: vec![FcurveModifierEntry::with_range(gen.clone(), 0.25, 0.75, 0.0, 0.0)],
+            ..Default::default()
+        };
+        assert!((interpolate_keyframes_scalar_ex(&keys, 0.1, 0.0, &ranged) - 1.0).abs() < 1e-4);
+        assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &ranged) - 2.5).abs() < 1e-4);
+
+        // blend_in ramp: at sfra+blend/2 the factor is 0.5 (Blender formula).
+        let ramped = FcurveSpec {
+            modifiers: vec![FcurveModifierEntry::with_range(gen.clone(), 0.0, 1.0, 0.4, 0.0)],
+            ..Default::default()
+        };
+        // t=0.2: fac=0.5, base=2.0, poly=2.2 -> 2.1
+        assert!((interpolate_keyframes_scalar_ex(&keys, 0.2, 0.0, &ramped) - 2.1).abs() < 1e-4);
+
+        // disabled modifier is inert.
+        let mut disabled = FcurveModifierEntry::new(gen.clone());
+        disabled.enabled = false;
+        let off = FcurveSpec {
+            modifiers: vec![disabled],
+            ..Default::default()
+        };
+        assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &off) - 5.0).abs() < 1e-4);
+
+        // Stack order: Limits after Generator clamps the replaced value;
+        // reversed order lets the Generator overwrite the clamp (order matters).
+        let lim = FcurveModifier::Limits {
+            min: Some(0.0),
+            max: Some(2.0),
+            time_min: None,
+            time_max: None,
+        };
+        let gen_then_lim = FcurveSpec {
+            modifiers: vec![
+                FcurveModifierEntry::new(gen.clone()),
+                FcurveModifierEntry::new(lim.clone()),
+            ],
+            ..Default::default()
+        };
+        assert!((interpolate_keyframes_scalar_ex(&keys, 1.0, 0.0, &gen_then_lim) - 2.0).abs() < 1e-4);
+        let lim_then_gen = FcurveSpec {
+            modifiers: vec![
+                FcurveModifierEntry::new(lim),
+                FcurveModifierEntry::new(gen),
+            ],
+            ..Default::default()
+        };
+        assert!((interpolate_keyframes_scalar_ex(&keys, 1.0, 0.0, &lim_then_gen) - 3.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn kmot4_fn_additive_noise_modes_envelope_blender_gaussian_and_samples() {
+        let keys = lin_keys(&[(0.0, 0.0), (1.0, 10.0)]);
+
+        // FnGenerator additive adds offset+amp*sin(...) to the base curve.
+        let fng_add = FcurveSpec {
+            modifiers: vec![FcurveModifierEntry::new(FcurveModifier::FnGenerator {
+                kind: FnGeneratorKind::Sine,
+                amplitude: 2.0,
+                phase: std::f32::consts::FRAC_PI_2,
+                frequency: 0.0,
+                offset: 1.0,
+                additive: true,
+            })],
+            ..Default::default()
+        };
+        assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &fng_add) - 8.0).abs() < 1e-4);
+
+        // Noise Subtract mirrors Add around the base curve for same params.
+        let mk_noise = |mode: NoiseBlendMode| FcurveSpec {
+            modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Noise {
+                scale: 3.0,
+                strength: 2.0,
+                phase: 0.7,
+                depth: 4,
+                offset: 0.0,
+                modification: mode,
+                roughness: 0.5,
+                lacunarity: 2.0,
+            })],
+            ..Default::default()
+        };
+        for t in [0.21, 0.5, 0.83] {
+            let base = interpolate_keyframes_scalar(&keys, t, 0.0);
+            let add = interpolate_keyframes_scalar_ex(&keys, t, 0.0, &mk_noise(NoiseBlendMode::Add));
+            let sub = interpolate_keyframes_scalar_ex(&keys, t, 0.0, &mk_noise(NoiseBlendMode::Subtract));
+            assert!(((add - base) + (sub - base)).abs() < 1e-5, "t={t} add={add} sub={sub} base={base}");
+            let mul = interpolate_keyframes_scalar_ex(&keys, t, 0.0, &mk_noise(NoiseBlendMode::Multiply));
+            assert!(mul.is_finite());
+        }
+
+        // Blender Envelope: midval=0 ref [0,10]; at t=0.5 points give min=1 max=3;
+        // base=5 -> fac=0.5 -> 1 + 0.5*(3-1) = 2.0.
+        let env = FcurveSpec {
+            modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Envelope {
+                points: vec![],
+                influence: 1.0,
+                midval: 0.0,
+                ref_min: 0.0,
+                ref_max: 10.0,
+                points_minmax: vec![(0.0, 0.0, 2.0), (1.0, 2.0, 4.0)],
+            })],
+            ..Default::default()
+        };
+        assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &env) - 2.0).abs() < 1e-4);
+
+        // Gaussian Smooth flattens a spike toward neighbours (legacy Smooth differs).
+        let spike = lin_keys(&[(0.0, 0.0), (1.0, 10.0), (2.0, 0.0), (3.0, 0.0), (4.0, 0.0)]);
+        let gauss = FcurveSpec {
+            modifiers: vec![FcurveModifierEntry::new(FcurveModifier::Smooth {
+                iterations: 0,
+                factor: 0.0,
+                sigma: 0.33,
+                filter_width: 2.0,
+                gaussian: true,
+            })],
+            ..Default::default()
+        };
+        let smoothed = interpolate_keyframes_scalar_ex(&spike, 1.0, 0.0, &gauss);
+        assert!(smoothed > 2.0 && smoothed < 8.0, "gaussian smoothed spike={smoothed}");
+
+        // FPoint samples are the base curve (piecewise linear), keys ignored.
+        let sampled = FcurveSpec {
+            samples: vec![[0.0, 0.0], [1.0, 4.0], [2.0, 4.0]],
+            ..Default::default()
+        };
+        assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &sampled) - 2.0).abs() < 1e-4);
+        assert!((interpolate_keyframes_scalar_ex(&keys, 1.5, 0.0, &sampled) - 4.0).abs() < 1e-4);
+
+        // Legacy JSON (bare kind objects, no common fields) still deserializes.
+        let legacy_json = r#"{"extrapolateBefore":"constant","extrapolateAfter":"constant","modifiers":[{"type":"generator","coefficients":[0,0,1,2],"additive":false}]}"#;
+        let spec: FcurveSpec = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(spec.modifiers.len(), 1);
+        assert!(spec.modifiers[0].enabled);
+        assert_eq!(spec.modifiers[0].influence, 1.0);
+        assert!((interpolate_keyframes_scalar_ex(&keys, 0.5, 0.0, &spec) - 2.5).abs() < 1e-4);
     }
 }
