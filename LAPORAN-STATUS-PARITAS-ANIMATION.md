@@ -19,6 +19,12 @@ Dope ops, kamera/fisika, kontrak LLM) → D (UI Studio tipis).
 
 | K-MOT1 Action datablock | File baru `core/timeline/action.rs`: `ActionClip` (id/name/frame_range/fps/groups/slots/markers) + `ActionChannelBag` (channel target-path deterministik, bone-rot quat keys, root keys) + `ActionGroup`/`ActionMarker`; sampling slot → channels/`MotionLayer`; `validate()` `[CHECK]`; `ScalarKeyframe` kini `Serialize/Deserialize+PartialEq` (serde-default, compatible) agar datablock round-trip JSON; oracle 2-slot independen | push ini |
 
+| K-MOT7 NLA engine | `overlay.rs`: `NlaTrack/NlaStrip/NlaStack`, 5 blend mode (Replace/Add/Subtract/Multiply/Combine — combine: loc additive, rot quat-multiply, scale multiplikatif), 3 extend mode, trim/repeat/scale/reverse, channel/bone masks, solo/muted; hold-before-start hanya clip pertama per track (agar transisi sekuensial tidak tertimpa) | push ini |
+| K-MOT8 NLA II | Transition strips (blend pose ujung→awal antar clip, slerp bone) + `auto_blend_transitions`; Meta strips rekursif; `animated_influence` & `animated_strip_time` (strip FModifiers menempel ke kurva animasi strip, ala Blender); `bake_nla_to_action` (bake-down, reproduksi live <1e-4 di grid sampel) | push ini |
+| K-MOT6 Dope Sheet | File baru `dope_ops.rs`: `retime_range_keys/shift_keys/snap_keys_to_frame/stagger_channels` (delay per level rantai tulang), `cycle_aware_lock`, `KeyingSet` 6 preset Blender, `TimelineMarker` + `markers_from_words_json` (format `.words.json` core/audio) + `active_camera_at` (jalur K-MOT10) | push ini |
+| K-MOT9 Drivers terpadu | `driver_eval.rs`: `SceneDriverSpec/DriverVarBinding/DriverVarSource` (Property/BoneChannel/EntityChannel/RotationalDifference/Distance/Time) + `SceneEvalContext` + `evaluate_all_drivers` (target map, duplikat `[CHECK]`) | push ini |
+| K-MOT2 AnimData (sisi motion) | File baru `anim_data.rs`: `AnimData` per entitas (active slotted action + NLA + tweak additive bone-only + overrides + drivers) & `evaluate_anim_data` satu pintu (driver membaca channel pose hasil animasi); wiring `UnifiedScene` menyusul di bawah | push ini |
+
 Verifikasi K-MOT3: `cargo test -p motion --lib` → 56 passed (3 oracle baru:
 clamp `correct_bezpart`, midpoint Bezier 2D = 2.625 vs linear 1.5, AutoClamped
 extremum horizontal; Back dip berubah oleh overshoot; Elastic berparameter ≠ preset).

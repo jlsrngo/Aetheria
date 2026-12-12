@@ -15,6 +15,7 @@ pub use core::{
 pub use core::timeline::action::{
     ActionChannelBag, ActionClip, ActionGroup, ActionMarker, ActionMarkerKind,
 };
+pub use core::timeline::anim_data::{evaluate_anim_data, AnimData, AnimEvalOutput};
 pub use core::character_actions::{
     compile_character_action_sequence, parse_action_sequence_from_prompt, CharacterActionKind,
     CharacterActionSequence, CharacterActionStep, CompiledActionTimeline,
@@ -54,6 +55,10 @@ pub use core::interpolation::{
     FcurveSpec, FnGeneratorKind, HandleType, InterpMode, KeyframeType, NoiseBlendMode,
     PathSample, ScalarKeyframe, Transform3D,
 };
+pub use core::timeline::dope_ops::{
+    active_camera_at, cycle_aware_lock, markers_from_words_json, retime_range_keys,
+    shift_keys, snap_keys_to_frame, stagger_channels, KeyingSet, MarkerKind, TimelineMarker,
+};
 pub use core::timeline::curve_ops::{
     bake_fcurve_to_samples, clean_keyframes, equalize_handles, euler_discontinuity_filter,
     euler_discontinuity_filter_report, keys_to_samples, mirror_keys, samples_to_fcurve_spec,
@@ -64,7 +69,9 @@ pub use core::timeline::camera_solve::{
     CameraPose,
 };
 pub use core::timeline::driver_eval::{
-    evaluate_driver, evaluate_driver_expression, DriverKind, DriverSpec, DriverVariable,
+    evaluate_all_drivers, evaluate_driver, evaluate_driver_expression, evaluate_scene_driver,
+    resolve_driver_variables, DriverKind, DriverSpec, DriverVarBinding, DriverVarSource,
+    DriverVariable, SceneDriverSpec, SceneEvalContext,
 };
 pub use core::timeline::mocap_import::{
     bvh_frame_positions, bvh_joint_names, bvh_to_scalar_tracks, parse_bvh, BvhClip, BvhJoint,
@@ -86,9 +93,10 @@ pub use core::motion_ir::{
     MotionOpKind, SolverConfigIr, MOTION_GRAMMAR_SPEC,
 };
 pub use core::overlay::{
-    evaluate_character_layer_stack, evaluate_nla_timeline, extract_root_motion, BlendMode,
-    EvaluatedCharacterPose, LayerStage, MotionLayer, MotionPersonalitySpec, NlaMotionClip,
-    RootMotionState,
+    auto_blend_transitions, bake_nla_to_action, evaluate_character_layer_stack,
+    evaluate_nla_stack, evaluate_nla_timeline, extract_root_motion, AnimatedCurve, BlendMode,
+    EvaluatedCharacterPose, LayerStage, MotionLayer, MotionPersonalitySpec, NlaBlendMode,
+    NlaExtendMode, NlaMotionClip, NlaStack, NlaStrip, NlaStripKind, NlaTrack, RootMotionState,
 };
 pub use core::particles::{
     available_emitter_ids, evaluate_emitter_particles, extract_particle_render_instances,

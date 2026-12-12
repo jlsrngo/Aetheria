@@ -6,8 +6,9 @@
 //! fixed semantics, and every failure is a hard `[CHECK]` error (unknown variable,
 //! division by zero, syntax error) rather than a silent fallback value.
 
+use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// One named driver input variable (e.g. a bone channel value or another property).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -102,6 +103,168 @@ pub fn evaluate_driver(spec: &DriverSpec) -> Result<f64, String> {
     };
     let influence = spec.influence.clamp(0.0, 1.0);
     Ok(spec.rest_value + influence * (computed - spec.rest_value))
+}
+
+// ============================================================================
+// Unified scene driver registry (kernel K-MOT9): variables bound to real
+// scene sources, evaluated deterministically per frame and written to any
+// target path (shapekey/material/light/camera/rig property). No Python.
+// ============================================================================
+
+/// Where a driver variable reads its value from in a [`SceneEvalContext`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "source", rename_all = "camelCase")]
+pub enum DriverVarSource {
+    /// Generic property path looked up in `values` (e.g. `"scene:time_s"`,
+    /// `"mat:cloth/roughness"`, a pose channel name produced by AnimData).
+    Property(String),
+    /// Bone transform channel: `bone_channels["{bone}.{channel}"]`.
+    BoneChannel { bone: String, channel: String },
+    /// Entity transform channel: `entity_channels["{entity}.{channel}"]`.
+    EntityChannel { entity: String, channel: String },
+    /// Rotational difference (radians, unsigned angle) between two bones'
+    /// rotations in `bone_rotations`.
+    RotationalDifference { a: String, b: String },
+    /// Euclidean distance between two points in `points`.
+    Distance { a: String, b: String },
+    /// Current evaluation time in seconds.
+    Time,
+}
+
+/// One bound driver variable: expression name ← scene source path.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverVarBinding {
+    pub name: String,
+    pub source: DriverVarSource,
+}
+
+/// A scene driver: evaluates to a value written at `target`.
+/// Target conventions: `"mat:{entity}/{param}"`, `"shapekey:{name}"`,
+/// `"rig:{bone}/{prop}"`, `"light:{id}/{prop}"`, `"camera:{id}/{prop}"`,
+/// or any free-form property path the caller interprets.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneDriverSpec {
+    pub target: String,
+    pub kind: DriverKind,
+    #[serde(default)]
+    pub variables: Vec<DriverVarBinding>,
+    #[serde(default)]
+    pub rest_value: f64,
+    #[serde(default = "default_driver_influence")]
+    pub influence: f64,
+}
+
+fn default_driver_influence() -> f64 {
+    1.0
+}
+
+/// Everything a driver variable source may read during one frame evaluation.
+#[derive(Debug, Clone, Default)]
+pub struct SceneEvalContext {
+    pub time_s: f64,
+    pub values: HashMap<String, f64>,
+    pub bone_channels: HashMap<String, f64>,
+    pub entity_channels: HashMap<String, f64>,
+    pub bone_rotations: HashMap<String, Quat>,
+    pub points: HashMap<String, Vec3>,
+}
+
+impl SceneEvalContext {
+    pub fn bone_channel_key(bone: &str, channel: &str) -> String {
+        format!("{bone}.{channel}")
+    }
+
+    pub fn entity_channel_key(entity: &str, channel: &str) -> String {
+        format!("{entity}.{channel}")
+    }
+}
+
+/// Resolves bound variables to concrete [`DriverVariable`]s for this frame.
+pub fn resolve_driver_variables(
+    bindings: &[DriverVarBinding],
+    ctx: &SceneEvalContext,
+) -> Result<Vec<DriverVariable>, String> {
+    let mut out = Vec::with_capacity(bindings.len());
+    for b in bindings {
+        let value = match &b.source {
+            DriverVarSource::Property(path) => ctx
+                .values
+                .get(path)
+                .copied()
+                .ok_or_else(|| format!("[CHECK] Driver '{}' property '{}' not in scene context", b.name, path))?,
+            DriverVarSource::BoneChannel { bone, channel } => {
+                let key = SceneEvalContext::bone_channel_key(bone, channel);
+                ctx.bone_channels
+                    .get(&key)
+                    .copied()
+                    .ok_or_else(|| format!("[CHECK] Driver '{}' bone channel '{}' not in scene context", b.name, key))?
+            }
+            DriverVarSource::EntityChannel { entity, channel } => {
+                let key = SceneEvalContext::entity_channel_key(entity, channel);
+                ctx.entity_channels
+                    .get(&key)
+                    .copied()
+                    .ok_or_else(|| format!("[CHECK] Driver '{}' entity channel '{}' not in scene context", b.name, key))?
+            }
+            DriverVarSource::RotationalDifference { a: pa_name, b: pb_name } => {
+                let qa = ctx
+                    .bone_rotations
+                    .get(pa_name)
+                    .ok_or_else(|| format!("[CHECK] Driver '{}' rotation '{}' not in scene context", b.name, pa_name))?;
+                let qb = ctx
+                    .bone_rotations
+                    .get(pb_name)
+                    .ok_or_else(|| format!("[CHECK] Driver '{}' rotation '{}' not in scene context", b.name, pb_name))?;
+                qa.angle_between(*qb) as f64
+            }
+            DriverVarSource::Distance { a: pa_name, b: pb_name } => {
+                let pa = ctx
+                    .points
+                    .get(pa_name)
+                    .ok_or_else(|| format!("[CHECK] Driver '{}' point '{}' not in scene context", b.name, pa_name))?;
+                let pb = ctx
+                    .points
+                    .get(pb_name)
+                    .ok_or_else(|| format!("[CHECK] Driver '{}' point '{}' not in scene context", b.name, pb_name))?;
+                pa.distance(*pb) as f64
+            }
+            DriverVarSource::Time => ctx.time_s,
+        };
+        out.push(DriverVariable { name: b.name.clone(), value });
+    }
+    Ok(out)
+}
+
+/// Evaluates one scene driver against this frame's context.
+pub fn evaluate_scene_driver(spec: &SceneDriverSpec, ctx: &SceneEvalContext) -> Result<f64, String> {
+    if spec.target.trim().is_empty() {
+        return Err("[CHECK] SceneDriver target is empty".into());
+    }
+    let variables = resolve_driver_variables(&spec.variables, ctx)?;
+    let driver = DriverSpec {
+        kind: spec.kind.clone(),
+        variables,
+        rest_value: spec.rest_value,
+        influence: spec.influence,
+    };
+    evaluate_driver(&driver)
+}
+
+/// Evaluates all drivers; duplicate targets are a `[CHECK]` error.
+pub fn evaluate_all_drivers(
+    specs: &[SceneDriverSpec],
+    ctx: &SceneEvalContext,
+) -> Result<BTreeMap<String, f64>, String> {
+    let mut out = BTreeMap::new();
+    for spec in specs {
+        let v = evaluate_scene_driver(spec, ctx)?;
+        if out.insert(spec.target.clone(), v).is_some() {
+            return Err(format!("[CHECK] Duplicate scene driver target '{}'", spec.target));
+        }
+    }
+    Ok(out)
 }
 
 // ============================================================================
@@ -549,5 +712,77 @@ mod tests {
         }
         let nan_var = vars(&[("x", f64::NAN)]);
         assert!(evaluate_driver_expression("x", &nan_var).is_err());
+    }
+
+    #[test]
+    fn kmot9_scene_drivers_resolve_sources_and_write_targets() {
+        let mut ctx = SceneEvalContext {
+            time_s: 2.0,
+            ..Default::default()
+        };
+        ctx.points.insert("hand".into(), Vec3::new(0.0, 0.0, 0.0));
+        ctx.points.insert("target".into(), Vec3::new(3.0, 4.0, 0.0));
+        ctx.bone_rotations.insert("upper".into(), Quat::IDENTITY);
+        ctx.bone_rotations.insert("fore".into(), Quat::from_rotation_z(std::f32::consts::FRAC_PI_2));
+        ctx.bone_channels.insert("HandR.loc_x".into(), 2.5);
+        ctx.values.insert("scene:time_s".into(), 2.0);
+
+        // emissive = clamp(distance(hand,target),0,1)*5 -> distance is 5, clamped expression = 1*5 = 5.
+        let emissive = SceneDriverSpec {
+            target: "mat:blade/emissive".into(),
+            kind: DriverKind::Scripted("clamp(d, 0, 1) * 5".into()),
+            variables: vec![DriverVarBinding {
+                name: "d".into(),
+                source: DriverVarSource::Distance { a: "hand".into(), b: "target".into() },
+            }],
+            rest_value: 0.0,
+            influence: 1.0,
+        };
+        assert!((evaluate_scene_driver(&emissive, &ctx).unwrap() - 5.0).abs() < 1e-9);
+
+        // wheel rotation = chassis_x / wheel_radius via EntityChannel.
+        ctx.entity_channels.insert("chassis.pos_x".into(), 10.0);
+        let wheel = SceneDriverSpec {
+            target: "rig:Wheel/rot_z".into(),
+            kind: DriverKind::Scripted("x / 0.5".into()),
+            variables: vec![DriverVarBinding {
+                name: "x".into(),
+                source: DriverVarSource::EntityChannel { entity: "chassis".into(), channel: "pos_x".into() },
+            }],
+            rest_value: 0.0,
+            influence: 1.0,
+        };
+        assert!((evaluate_scene_driver(&wheel, &ctx).unwrap() - 20.0).abs() < 1e-9);
+
+        // Rotational difference + bone channel + time + property sources.
+        let combo = SceneDriverSpec {
+            target: "shapekey:jawOpen".into(),
+            kind: DriverKind::Scripted("rot_diff + bone_x + t + prop".into()),
+            variables: vec![
+                DriverVarBinding { name: "rot_diff".into(), source: DriverVarSource::RotationalDifference { a: "upper".into(), b: "fore".into() } },
+                DriverVarBinding { name: "bone_x".into(), source: DriverVarSource::BoneChannel { bone: "HandR".into(), channel: "loc_x".into() } },
+                DriverVarBinding { name: "t".into(), source: DriverVarSource::Time },
+                DriverVarBinding { name: "prop".into(), source: DriverVarSource::Property("scene:time_s".into()) },
+            ],
+            rest_value: 0.0,
+            influence: 1.0,
+        };
+        let expect = (std::f32::consts::FRAC_PI_2 as f64) + 2.5 + 2.0 + 2.0;
+        assert!((evaluate_scene_driver(&combo, &ctx).unwrap() - expect).abs() < 1e-6);
+
+        // All drivers map; duplicates and missing sources are [CHECK].
+        let all = evaluate_all_drivers(&[emissive.clone(), wheel.clone(), combo.clone()], &ctx).unwrap();
+        assert_eq!(all.len(), 3);
+        let dup = evaluate_all_drivers(&[wheel.clone(), wheel], &ctx).unwrap_err();
+        assert!(dup.contains("[CHECK]"), "{dup}");
+        let missing = SceneDriverSpec {
+            target: "x".into(),
+            kind: DriverKind::Sum,
+            variables: vec![DriverVarBinding { name: "m".into(), source: DriverVarSource::Property("nope".into()) }],
+            rest_value: 0.0,
+            influence: 1.0,
+        };
+        assert!(evaluate_scene_driver(&missing, &ctx).unwrap_err().contains("[CHECK]"));
+        let _ = emissive;
     }
 }

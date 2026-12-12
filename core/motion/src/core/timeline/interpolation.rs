@@ -1134,7 +1134,7 @@ impl FcurveModifierEntry {
 
 /// Full per-curve evaluation spec: extrapolation on both ends + modifier stack
 /// + optional dense `FPoint` samples (Blender `fcurve_eval_samples`).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FcurveSpec {
     pub extrapolate_before: ExtrapolationMode,

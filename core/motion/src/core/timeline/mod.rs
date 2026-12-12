@@ -2,10 +2,12 @@
 //! overlay/NLA evaluation, semantic interaction, and world-level evaluation.
 
 pub mod action;
+pub mod anim_data;
 pub mod character_actions;
 pub mod camera_solve;
 pub mod curve_ops;
 pub mod coordinator;
+pub mod dope_ops;
 pub mod driver_eval;
 pub mod interaction;
 pub mod interpolation;
