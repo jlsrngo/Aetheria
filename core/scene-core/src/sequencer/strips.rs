@@ -28,9 +28,47 @@ pub enum StripKind {
     /// Compositor effect strip (K-CMP9): processes the accumulated
     /// stack below it through its `compositor_dag`.
     Compositor,
+    /// HD sound strip (K-CMP10.1; evaluation shares Sound sources).
+    SoundHd,
+    /// Image-sequence strip (K-CMP10.1; per-frame sources by strip id).
+    ImageSequence,
+    /// Text strip (K-CMP10.1 kinds, 10.3 SRT; rasterization deferred).
+    Text,
+    /// Solid-color generator strip (K-CMP10.3).
+    Color,
+    /// Adjustment layer over the stack below (K-CMP10.3).
+    AdjustmentLayer,
+    /// Multi-camera selector (K-CMP10.3; source key `"{id}#{index}"`).
+    MultiCamSelector,
+    /// Crossfade transition strip (K-CMP10.3).
+    Cross,
+    /// Gamma-space crossfade transition strip (K-CMP10.3).
+    GammaCross,
+    /// Wipe transition strip (K-CMP10.3).
+    Wipe,
+    /// Alpha-over transition strip (K-CMP10.1 kinds, 10.3 evaluation).
+    AlphaOver,
+    /// Alpha-under transition strip (K-CMP10.1 kinds, 10.3 evaluation).
+    AlphaUnder,
+    /// Additive blend strip kind (K-CMP10.1 kinds, 10.3 evaluation).
+    Add,
+    /// Subtractive blend strip kind (K-CMP10.1 kinds, 10.3 evaluation).
+    Subtract,
+    /// Multiply blend strip kind (K-CMP10.1 kinds, 10.3 evaluation).
+    Multiply,
+    /// Gaussian-blur effect over the stack below (K-CMP10.3).
+    GaussianBlur,
+    /// Glow effect over the stack below (K-CMP10.3).
+    Glow,
+    /// Speed-control retiming strip (K-CMP10.1; speed mapping exists).
+    SpeedControl,
+    /// Solid-color blend over the stack below (K-CMP10.3).
+    ColorMix,
 }
 
-/// How a strip blends into the channels below it (Blender strip blend modes).
+/// How a strip blends into the channels below it (Blender strip blend
+/// modes, K-CMP10.1: all 26 `STRIP_BLEND_*`; the first five keep their
+/// historical serde names/order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StripBlend {
@@ -40,6 +78,27 @@ pub enum StripBlend {
     Add,
     Subtract,
     Multiply,
+    Replace,
+    AlphaUnder,
+    GammaCross,
+    Screen,
+    Overlay,
+    SoftLight,
+    HardLight,
+    Darken,
+    Lighten,
+    ColorDodge,
+    ColorBurn,
+    LinearBurn,
+    LinearLight,
+    VividLight,
+    PinLight,
+    Difference,
+    Exclusion,
+    Hue,
+    Saturation,
+    Color,
+    Value,
 }
 
 /// Non-destructive strip modifier (K-CMP9: Compositor modifier only;
@@ -80,6 +139,34 @@ pub struct Strip {
     /// Ordered strip modifiers applied to this strip's image (K-CMP9).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub strip_modifiers: Vec<StripModifier>,
+    /// Solid color for Color / ColorMix strips (K-CMP10.1).
+    #[serde(default)]
+    pub color: [f32; 3],
+    /// Alpha for Color strips (K-CMP10.1).
+    #[serde(default = "default_strip_alpha")]
+    pub alpha: f32,
+    /// Text content for Text strips / SRT export (K-CMP10.1).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// Font size for Text strips (rendering deferred; carried for UI).
+    #[serde(default)]
+    pub font_size: f32,
+    /// Multi-camera selector index (K-CMP10.1).
+    #[serde(default)]
+    pub camera_index: u32,
+    /// Wipe angle in degrees (K-CMP10.1 Wipe strips).
+    #[serde(default)]
+    pub wipe_angle_deg: f32,
+    /// Wipe edge softness 0..=1 (K-CMP10.1).
+    #[serde(default)]
+    pub wipe_blur: f32,
+    /// Effect radius in px for GaussianBlur/Glow strips (K-CMP10.1).
+    #[serde(default)]
+    pub effect_radius: u32,
+}
+
+fn default_strip_alpha() -> f32 {
+    1.0
 }
 
 fn default_opacity() -> f32 {
@@ -113,6 +200,14 @@ impl Strip {
             children: Vec::new(),
             compositor_dag: None,
             strip_modifiers: Vec::new(),
+            color: [0.0; 3],
+            alpha: 1.0,
+            text: String::new(),
+            font_size: 0.0,
+            camera_index: 0,
+            wipe_angle_deg: 0.0,
+            wipe_blur: 0.0,
+            effect_radius: 0,
         }
     }
 
@@ -354,6 +449,73 @@ fn straight_from_premul(img: &crate::compositor::FloatImage) -> crate::composito
     }
 }
 
+fn straight_blend(mode: StripBlend, bg: [f32; 3], fg: [f32; 3]) -> [f32; 3] {
+    use crate::compositor::algos::{blend_pixel, BlendMode16};
+    let mapped = match mode {
+        StripBlend::Screen => Some(BlendMode16::Screen),
+        StripBlend::Overlay => Some(BlendMode16::Overlay),
+        StripBlend::SoftLight => Some(BlendMode16::SoftLight),
+        StripBlend::HardLight => Some(BlendMode16::HardLight),
+        StripBlend::Darken => Some(BlendMode16::Darken),
+        StripBlend::Lighten => Some(BlendMode16::Lighten),
+        StripBlend::ColorDodge => Some(BlendMode16::ColorDodge),
+        StripBlend::ColorBurn => Some(BlendMode16::ColorBurn),
+        StripBlend::Difference => Some(BlendMode16::Difference),
+        StripBlend::Hue => Some(BlendMode16::Hue),
+        StripBlend::Saturation => Some(BlendMode16::Saturation),
+        StripBlend::Color => Some(BlendMode16::Color),
+        StripBlend::Value => Some(BlendMode16::Luminosity),
+        _ => None,
+    };
+    if let Some(m) = mapped {
+        let out = blend_pixel(m, [bg[0], bg[1], bg[2], 1.0], [fg[0], fg[1], fg[2], 1.0]);
+        return [out[0], out[1], out[2]];
+    }
+    let mut out = [0.0f32; 3];
+    for ch in 0..3 {
+        let (a, b) = (bg[ch], fg[ch]);
+        out[ch] = match mode {
+            StripBlend::LinearBurn => a + b - 1.0,
+            StripBlend::LinearLight => {
+                if b < 0.5 {
+                    a + 2.0 * b - 1.0
+                } else {
+                    a + 2.0 * (b - 0.5)
+                }
+            }
+            StripBlend::VividLight => {
+                if b < 0.5 {
+                    let bb = (2.0 * b).clamp(0.0, 1.0);
+                    if bb <= 0.0 {
+                        0.0
+                    } else {
+                        (1.0 - (1.0 - a) / bb).max(0.0)
+                    }
+                } else {
+                    let bb = (2.0 * (b - 0.5)).clamp(0.0, 1.0);
+                    if bb >= 1.0 {
+                        1.0
+                    } else if bb <= 0.0 {
+                        a
+                    } else {
+                        (a / (1.0 - bb)).min(1.0)
+                    }
+                }
+            }
+            StripBlend::PinLight => {
+                if b < 0.5 {
+                    a.min(2.0 * b)
+                } else {
+                    a.max(2.0 * (b - 0.5))
+                }
+            }
+            StripBlend::Exclusion => 0.5 - 2.0 * (a - 0.5) * (b - 0.5),
+            _ => a,
+        };
+    }
+    out
+}
+
 fn blend_over_premul(
     bg: &crate::compositor::FloatImage,
     fg: &crate::compositor::FloatImage,
@@ -393,6 +555,46 @@ fn blend_over_premul(
                     let bg_s = if ba > 0.0 { bg.data[i + ch] / ba } else { 0.0 };
                     let fg_s = if fa > 0.0 { fg.data[i + ch] / fa } else { 0.0 };
                     out[i + ch] = bg_s * fg_s * out_a;
+                }
+                out[i + 3] = out_a;
+            }
+            StripBlend::Replace => {
+                out[i..i + 4].copy_from_slice(&fg.data[i..i + 4]);
+            }
+            StripBlend::AlphaUnder => {
+                for ch in 0..3 {
+                    out[i + ch] = bg.data[i + ch] + fg.data[i + ch] * (1.0 - ba);
+                }
+                out[i + 3] = ba + fa * (1.0 - ba);
+            }
+            StripBlend::GammaCross => {
+                let out_a = fa + ba * (1.0 - fa);
+                for ch in 0..3 {
+                    let bg_s = if ba > 0.0 { bg.data[i + ch] / ba } else { 0.0 };
+                    let fg_s = if fa > 0.0 { fg.data[i + ch] / fa } else { 0.0 };
+                    let mixed = bg_s.max(0.0).powf(1.0 / 2.2) * (1.0 - fa)
+                        + fg_s.max(0.0).powf(1.0 / 2.2) * fa;
+                    out[i + ch] = mixed.powf(2.2) * out_a;
+                }
+                out[i + 3] = out_a;
+            }
+            _ => {
+                // Separable/HSL modes via straight-space blending with
+                // source-over alpha (documented unified alpha rule).
+                let bg_s = [
+                    if ba > 0.0 { bg.data[i] / ba } else { 0.0 },
+                    if ba > 0.0 { bg.data[i + 1] / ba } else { 0.0 },
+                    if ba > 0.0 { bg.data[i + 2] / ba } else { 0.0 },
+                ];
+                let fg_s = [
+                    if fa > 0.0 { fg.data[i] / fa } else { 0.0 },
+                    if fa > 0.0 { fg.data[i + 1] / fa } else { 0.0 },
+                    if fa > 0.0 { fg.data[i + 2] / fa } else { 0.0 },
+                ];
+                let blended = straight_blend(mode, bg_s, fg_s);
+                let out_a = fa + ba * (1.0 - fa);
+                for ch in 0..3 {
+                    out[i + ch] = blended[ch] * out_a;
                 }
                 out[i + 3] = out_a;
             }
@@ -613,5 +815,157 @@ mod tests {
             standalone.unwrap_err().contains("strip context"),
             "standalone StripInfo must require context"
         );
+    }
+
+    /// K-CMP10.1: all 26 Blender strip types (plus legacy Transition)
+    /// and all 26 blend modes exist, validate, and serde-round-trip.
+    #[test]
+    fn all_strip_kinds_and_blends_roundtrip() {
+        let kinds = [
+            StripKind::Image,
+            StripKind::Meta,
+            StripKind::Scene,
+            StripKind::Movie,
+            StripKind::Sound,
+            StripKind::SoundHd,
+            StripKind::ImageSequence,
+            StripKind::MovieClip,
+            StripKind::Mask,
+            StripKind::Text,
+            StripKind::Color,
+            StripKind::AdjustmentLayer,
+            StripKind::MultiCamSelector,
+            StripKind::Cross,
+            StripKind::GammaCross,
+            StripKind::Wipe,
+            StripKind::AlphaOver,
+            StripKind::AlphaUnder,
+            StripKind::Add,
+            StripKind::Subtract,
+            StripKind::Multiply,
+            StripKind::GaussianBlur,
+            StripKind::Glow,
+            StripKind::SpeedControl,
+            StripKind::ColorMix,
+            StripKind::Compositor,
+        ];
+        assert_eq!(kinds.len(), 26, "26 Blender strip types (Transition legacy excluded)");
+        let mut stack = StripStack::new();
+        for (i, kind) in kinds.iter().enumerate() {
+            stack
+                .add_strip(Strip::new(
+                    format!("s{i}"),
+                    format!("Strip {i}"),
+                    *kind,
+                    i as i32 + 1,
+                    0,
+                    10,
+                ))
+                .unwrap();
+        }
+        let json = serde_json::to_string(&stack).unwrap();
+        let back: StripStack = serde_json::from_str(&json).unwrap();
+        assert_eq!(stack, back);
+
+        let blends = [
+            StripBlend::Replace,
+            StripBlend::Cross,
+            StripBlend::AlphaOver,
+            StripBlend::AlphaUnder,
+            StripBlend::GammaCross,
+            StripBlend::Add,
+            StripBlend::Subtract,
+            StripBlend::Multiply,
+            StripBlend::Screen,
+            StripBlend::Overlay,
+            StripBlend::SoftLight,
+            StripBlend::HardLight,
+            StripBlend::Darken,
+            StripBlend::Lighten,
+            StripBlend::ColorDodge,
+            StripBlend::ColorBurn,
+            StripBlend::LinearBurn,
+            StripBlend::LinearLight,
+            StripBlend::VividLight,
+            StripBlend::PinLight,
+            StripBlend::Difference,
+            StripBlend::Exclusion,
+            StripBlend::Hue,
+            StripBlend::Saturation,
+            StripBlend::Color,
+            StripBlend::Value,
+        ];
+        assert_eq!(blends.len(), 26);
+        let names: std::collections::HashSet<String> = blends
+            .iter()
+            .map(|b| serde_json::to_string(b).unwrap())
+            .collect();
+        assert_eq!(names.len(), 26, "blend serde names unique: {names:?}");
+    }
+
+    /// K-CMP10.2: all 26 blend modes evaluate; spot analytic values.
+    #[test]
+    fn all_blend_modes_evaluate_analytic() {
+        use crate::compositor::{DagEvalBackend, FloatImage};
+        use std::collections::BTreeMap;
+        let solid = |px: [f32; 4]| FloatImage {
+            width: 1,
+            height: 1,
+            data: px.to_vec(),
+        };
+        let run = |mode: StripBlend, bg: [f32; 4], fg: [f32; 4]| -> [f32; 4] {
+            let mut stack = StripStack::new();
+            stack.add_strip(Strip::new("bg", "BG", StripKind::Image, 1, 0, 10)).unwrap();
+            let mut top = Strip::new("fg", "FG", StripKind::Image, 2, 0, 10);
+            top.blend = mode;
+            stack.add_strip(top).unwrap();
+            let mut sources = BTreeMap::new();
+            sources.insert("bg".to_string(), solid(bg));
+            sources.insert("fg".to_string(), solid(fg));
+            let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
+            [out.data[0], out.data[1], out.data[2], out.data[3]]
+        };
+        let g = |v: f32| [v, v, v, 1.0];
+        assert!((run(StripBlend::Multiply, g(0.5), g(0.5))[0] - 0.25).abs() < 1e-6);
+        assert!((run(StripBlend::Screen, g(0.5), g(0.5))[0] - 0.75).abs() < 1e-6);
+        assert!((run(StripBlend::LinearBurn, g(0.75), g(0.75))[0] - 0.5).abs() < 1e-6);
+        assert!((run(StripBlend::Difference, g(0.75), g(0.25))[0] - 0.5).abs() < 1e-6);
+        let replaced = run(StripBlend::Replace, g(0.9), [0.2, 0.4, 0.6, 0.8]);
+        for ch in 0..4 {
+            assert!(
+                (replaced[ch] - [0.2, 0.4, 0.6, 0.8][ch]).abs() < 1e-6,
+                "replace ch{ch}: {}",
+                replaced[ch]
+            );
+        }
+        // AlphaUnder with opaque bg keeps bg.
+        assert_eq!(run(StripBlend::AlphaUnder, [0.0, 0.0, 1.0, 1.0], [0.5, 0.0, 0.0, 0.5])[2], 1.0);
+        // Hue on gray base stays gray.
+        let out = run(StripBlend::Hue, g(0.5), [1.0, 0.0, 0.0, 1.0]);
+        assert!((out[0] - 0.5).abs() < 1e-6 && (out[1] - 0.5).abs() < 1e-6);
+        // Smoke: every mode evaluates finite.
+        for mode in [
+            StripBlend::Replace,
+            StripBlend::AlphaUnder,
+            StripBlend::GammaCross,
+            StripBlend::Overlay,
+            StripBlend::SoftLight,
+            StripBlend::HardLight,
+            StripBlend::Darken,
+            StripBlend::Lighten,
+            StripBlend::ColorDodge,
+            StripBlend::ColorBurn,
+            StripBlend::LinearBurn,
+            StripBlend::LinearLight,
+            StripBlend::VividLight,
+            StripBlend::PinLight,
+            StripBlend::Exclusion,
+            StripBlend::Saturation,
+            StripBlend::Color,
+            StripBlend::Value,
+        ] {
+            let out = run(mode, g(0.4), g(0.6));
+            assert!(out.iter().all(|v| v.is_finite()), "mode {mode:?} finite: {out:?}");
+        }
     }
 }

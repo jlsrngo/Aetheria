@@ -52,6 +52,8 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP7.4 tekstur prosedural | Sembilan generator `NoiseTexture` (fBm nilai), `VoronoiTexture` (F1/SmoothF1/DistanceToEdge jittered-grid), `WaveTexture` (bands/rings × sine/sawtooth/triangle), `GaborTexture` (stand-in sinusoid berfase-noise — deviasi), `BrickTexture` (running bond + mortar + bias), `CheckerTexture`, `GradientTexture` (6 tipe), `MagicTexture`, `WhiteNoise` (hash splitmix deterministik). CPU saja. **K-CMP7 dinyatakan selesai** dengan deviasi ini | push ini |
 | K-CMP8 roto masks | File baru `compositor/mask.rs`: datablock `MaskDatablock` (spline Bezier + feather per-titik, shape keys per-frame dengan validasi topologi, cyclic/no-fill, 9 blend layer + invert) dengan rasterizer terdokumentasi (flatten Bezier 16 langkah + even-odd + signed-distance nearest-segment untuk feather); node DAG `Mask` mengevaluasi datablock pada frame konteks. Deviasi: solver CDT/Sweep-Line Blender diganti scanline even-odd; point/plane-track parenting ditunda | push ini |
 | K-CMP9 unifikasi VSE | `StripStack::evaluate_frame` (komposit premultiplied bottom-up per channel dengan 5 blend mode eksisting; Cross = AlphaOver v1 terdokumentasi) + strip `Compositor` effect (`CompositorDag::evaluate_final_image` atas akumulasi di bawahnya) + modifier `StripModifier::Compositor` per-strip; konteks `StripInfo` (channel/start/end/duration dari strip teresolve, frame sumber retimed) kini terpasang nyata. Sumber media per-strip dari pemanggil (decoder menyusul di K-CMP10) | push ini |
+| K-CMP10.1 jenis/blend | `StripKind` diperluas ke 26 tipe Blender (legacy `Transition` dipertahankan) + field strip baru (color/alpha/text/font_size/camera_index/wipe/effect_radius, semua serde-default) + `StripBlend` 26 mode (5 lama pertama). Round-trip + validasi teruji | push ini |
+| K-CMP10.2 blend eval | `evaluate_frame` kini mengevaluasi seluruh 26 blend mode (premul eksak untuk AlphaOver/Cross/Add/Subtract/Multiply/Replace/AlphaUnder; GammaCross di ruang gamma; sisanya straight-space via `algos::blend_pixel` + LinearBurn/LinearLight/VividLight/PinLight/Exclusion inline, alpha source-over seragam terdokumentasi) | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -190,6 +192,11 @@ Verifikasi K-CMP9: `cargo test -p scene-core --lib compositor; sequencer` →
 effect strip meng-grade akumulasi 0.5→0.75, modifier meng-grade stripnya
 sendiri, StripInfo DAG sukses hanya dengan konteks strip).
 
+Verifikasi K-CMP10.1+10.2: `cargo test -p scene-core --lib sequencer` → 7 passed
+(round-trip 26 kind + 26 blend unik; blend analitis multiply/screen/
+linearburn/difference/replace/under/hue + smoke semua mode finite) dan
+`--lib compositor` → 51 passed tanpa regresi.
+
 Deviasi tercatat: evaluasi CPU menyalin `FloatImage` pada setiap edge
 (buffer berbagi ala Blender ditunda; lihat doc-comment di `dag.rs`);
 `nodes.rs` lama (6 fitur terakumulasi) tidak direfaktor dalam commit ini
@@ -202,7 +209,7 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP10–K-CMP20** — antrean Fase B/C/D sesuai tabel kernel di dokumen
+1. **K-CMP10 (sisa 10.3)** — evaluasi per-kind (Color/Adjustment/Wipe/Blur/Glow/Mask/MultiCam) + ekspor SRT; lalu K-CMP11–K-CMP20 sesuai tabel kernel di dokumen
    spesifikasi (19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,
