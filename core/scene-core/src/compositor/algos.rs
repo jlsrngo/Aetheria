@@ -2994,6 +2994,218 @@ pub(crate) fn crop_image(img: &FloatImage, x: i32, y: i32, width: u32, height: u
     }
 }
 
+fn solve_square(mut a: Vec<Vec<f64>>, mut b: Vec<f64>) -> Option<Vec<f64>> {
+    let n = b.len();
+    for col in 0..n {
+        let pivot = (col..n).max_by(|&i, &j| {
+            a[i][col].abs().partial_cmp(&a[j][col].abs()).unwrap_or(std::cmp::Ordering::Equal)
+        })?;
+        if a[pivot][col].abs() < 1e-12 {
+            return None;
+        }
+        a.swap(col, pivot);
+        b.swap(col, pivot);
+        let inv_pivot = 1.0 / a[col][col];
+        for row in 0..n {
+            if row == col {
+                continue;
+            }
+            let factor = a[row][col] * inv_pivot;
+            if factor == 0.0 {
+                continue;
+            }
+            for c in col..n {
+                a[row][c] -= factor * a[col][c];
+            }
+            b[row] -= factor * b[col];
+        }
+    }
+    let mut x = vec![0.0f64; n];
+    for i in 0..n {
+        x[i] = b[i] / a[i][i];
+    }
+    Some(x)
+}
+
+/// Homography warp (K-CMP6.2 CornerPin): destination corners map back
+/// to source corners (TL, TR, BR, BL order); bilinear sampling,
+/// transparent black outside. Degenerate corner sets are `[CHECK]`.
+pub(crate) fn homography_warp(
+    img: &FloatImage,
+    src_corners: [[f32; 2]; 4],
+    dst_corners: [[f32; 2]; 4],
+) -> Result<FloatImage, String> {
+    // Solve dst -> src homography (h33 = 1) from 4 correspondences.
+    let mut a: Vec<Vec<f64>> = Vec::with_capacity(8);
+    let mut b: Vec<f64> = Vec::with_capacity(8);
+    for i in 0..4 {
+        let (x, y) = (dst_corners[i][0] as f64, dst_corners[i][1] as f64);
+        let (u, v) = (src_corners[i][0] as f64, src_corners[i][1] as f64);
+        a.push(vec![x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y]);
+        b.push(u);
+        a.push(vec![0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y]);
+        b.push(v);
+    }
+    let h = solve_square(a, b).ok_or("[CHECK] corner pin corners are degenerate (singular homography)")?;
+    let (iw, ih) = (img.width as i32, img.height as i32);
+    let mut out = vec![0.0f32; img.data.len()];
+    for y in 0..ih {
+        for x in 0..iw {
+            let (fx, fy) = (x as f64, y as f64);
+            let denom = h[6] * fx + h[7] * fy + 1.0;
+            if denom.abs() < 1e-12 {
+                continue;
+            }
+            let sx = ((h[0] * fx + h[1] * fy + h[2]) / denom) as f32;
+            let sy = ((h[3] * fx + h[4] * fy + h[5]) / denom) as f32;
+            let v = sample_bilinear_zero(img, sx, sy);
+            let i = ((y * iw + x) * 4) as usize;
+            out[i..i + 4].copy_from_slice(&v);
+        }
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// Displacement warp (K-CMP6.2): destination pixel samples the source
+/// at `dst + ((disp.r - 0.5) * 2 * scale_x, (disp.g - 0.5) * 2 * scale_y)`
+/// (middle gray = no displacement, Blender convention).
+pub(crate) fn displace_image(
+    img: &FloatImage,
+    disp: &FloatImage,
+    scale_x: f32,
+    scale_y: f32,
+) -> Result<FloatImage, String> {
+    if disp.width != img.width || disp.height != img.height {
+        return Err(format!(
+            "[CHECK] displace dimensions {}x{} differ from image {}x{}",
+            disp.width, disp.height, img.width, img.height
+        ));
+    }
+    if !scale_x.is_finite() || !scale_y.is_finite() {
+        return Err("[CHECK] displace scales must be finite".into());
+    }
+    let (iw, ih) = (img.width as i32, img.height as i32);
+    let mut out = vec![0.0f32; img.data.len()];
+    for y in 0..ih {
+        for x in 0..iw {
+            let i = ((y * iw + x) * 4) as usize;
+            let ox = (disp.data[i] - 0.5) * 2.0 * scale_x;
+            let oy = (disp.data[i + 1] - 0.5) * 2.0 * scale_y;
+            let v = sample_bilinear_zero(img, x as f32 + ox, y as f32 + oy);
+            out[i..i + 4].copy_from_slice(&v);
+        }
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// Radial lens distortion (K-CMP6.2): per-channel inverse radial
+/// solve `rd = ru (1 + k_c ru^2)` by Newton iterations in normalized
+/// coordinates (half-size units; documented approximation of
+/// Blender's projector/fit model). `fit` pre-scales coordinates by
+/// `1 / (1 + max(k, 0))`; `center_offset` shifts the distortion
+/// center in pixels (jitter source, resolved by the node arm).
+pub(crate) fn lens_distortion_image(
+    img: &FloatImage,
+    distortion: f32,
+    dispersion: f32,
+    fit: bool,
+    center_offset: [f32; 2],
+) -> Result<FloatImage, String> {
+    for (name, v) in [
+        ("distortion", distortion),
+        ("dispersion", dispersion),
+        ("center offset x", center_offset[0]),
+        ("center offset y", center_offset[1]),
+    ] {
+        if !v.is_finite() {
+            return Err(format!("[CHECK] lens distortion {name} must be finite"));
+        }
+    }
+    let (iw, ih) = (img.width as i32, img.height as i32);
+    let (cx, cy) = (
+        (img.width as f32 - 1.0) * 0.5 + center_offset[0],
+        (img.height as f32 - 1.0) * 0.5 + center_offset[1],
+    );
+    let fit_scale = if fit && distortion > 0.0 {
+        1.0 / (1.0 + distortion)
+    } else {
+        1.0
+    };
+    let channel_k = |ch: usize| -> f32 {
+        match ch {
+            0 => distortion * (1.0 + dispersion),
+            2 => distortion * (1.0 - dispersion),
+            _ => distortion,
+        }
+    };
+    let solve_ru = |rd: f32, k: f32| -> f32 {
+        // Newton solve rd = ru (1 + k ru^2); starts at ru = rd.
+        let mut ru = rd;
+        for _ in 0..4 {
+            let f = ru * (1.0 + k * ru * ru) - rd;
+            let df = 1.0 + 3.0 * k * ru * ru;
+            if df.abs() < 1e-9 {
+                break;
+            }
+            ru -= f / df;
+        }
+        ru
+    };
+    let mut out = vec![0.0f32; img.data.len()];
+    for y in 0..ih {
+        for x in 0..iw {
+            let nx = (x as f32 - cx) / (img.width as f32 * 0.5).max(1.0) * fit_scale;
+            let ny = (y as f32 - cy) / (img.height as f32 * 0.5).max(1.0) * fit_scale;
+            let rd = (nx * nx + ny * ny).sqrt();
+            let i = ((y * iw + x) * 4) as usize;
+            if rd < 1e-9 {
+                out[i..i + 4].copy_from_slice(&img.data[i..i + 4]);
+                continue;
+            }
+            for ch in 0..3 {
+                let ru = solve_ru(rd, channel_k(ch));
+                let s = ru / rd;
+                let v = sample_bilinear_zero(img, cx + nx * s * (img.width as f32 * 0.5), cy + ny * s * (img.height as f32 * 0.5));
+                out[i + ch] = v[ch];
+            }
+            out[i + 3] = bilinear_sample(img, x as f32, y as f32)[3];
+        }
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// UV remap (K-CMP6.2): output pixel samples `img` at
+/// `(uv.r * (w-1), uv.g * (h-1))`, transparent outside.
+pub(crate) fn map_uv_image(img: &FloatImage, uv: &FloatImage) -> FloatImage {
+    let mut out = vec![0.0f32; (uv.width as usize) * (uv.height as usize) * 4];
+    for y in 0..uv.height as i32 {
+        for x in 0..uv.width as i32 {
+            let ui = ((y * uv.width as i32 + x) * 4) as usize;
+            let sx = uv.data[ui] * (img.width as f32 - 1.0);
+            let sy = uv.data[ui + 1] * (img.height as f32 - 1.0);
+            let v = sample_bilinear_zero(img, sx, sy);
+            out[ui..ui + 4].copy_from_slice(&v);
+        }
+    }
+    FloatImage {
+        width: uv.width,
+        height: uv.height,
+        data: out,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -38,11 +38,13 @@ use super::algos::{
     bokeh_blur, channel_key_image, chroma_key_image, color_correction, color_key_image,
     color_spill_image, combine_color_value, convolve_general, convolve_separable, crop_image,
     cryptomatte_matte, cryptomatte_name_to_float, defocus_blur, despeckle_median,
-    difference_key_image, dilate_erode_disc, directional_blur, distance_key_image, exposure_grade,
-    feather_alpha, filter_image, flip_image, gaussian_kernel_1d, glare, hue_correct_image,
+    difference_key_image, dilate_erode_disc, directional_blur, displace_image, distance_key_image,
+    exposure_grade, feather_alpha, filter_image, flip_image, gaussian_kernel_1d, glare,
+    homography_warp, hue_correct_image,
     hsv_adjust_image, id_mask_image, inpaint_fill, invert_image, keying_image, keying_screen_image,
-    kuwahara_anisotropic, kuwahara_classic, levels_stats, luminance_key_image, normalize_image,
-    pixelate, posterize, rgb_curves_image, rgb_to_bw_image, separate_color_value, set_alpha_image,
+    kuwahara_anisotropic, kuwahara_classic, lens_distortion_image, levels_stats,
+    luminance_key_image, map_uv_image, normalize_image, pixelate, posterize, rgb_curves_image,
+    rgb_to_bw_image, separate_color_value, set_alpha_image,
     smaa_edge_smooth, tone_map_photoreceptor, tone_map_simple, transform_image, vector_blur,
     whitepoint_balance, AlphaOverMode, BlurType, ColorBalanceMode, ColorCorrectionBand,
     CombineMode, DilateErodeMode, DirectionalMode, FilterKind, FlipAxis, GlareType, KeyChannel,
@@ -877,6 +879,38 @@ pub enum DagNodeKind {
         width: u32,
         height: u32,
     },
+    /// Corner pin (K-CMP6.2 CPU only): input corners pinned to the
+    /// destination corners (pixels, TL/TR/BR/BL) via homography warp.
+    CornerPin {
+        top_left: [f32; 2],
+        top_right: [f32; 2],
+        bottom_right: [f32; 2],
+        bottom_left: [f32; 2],
+    },
+    /// Displacement warp (K-CMP6.2 CPU only): samples the image offset
+    /// by the linked `displacement` image ((v-0.5)*2*scale per axis).
+    Displace {
+        #[serde(default = "default_one_f32")]
+        scale_x: f32,
+        #[serde(default = "default_one_f32")]
+        scale_y: f32,
+    },
+    /// Radial lens distortion (K-CMP6.2 CPU only): barrel/pincushion
+    /// polynomial with per-channel dispersion, optional fit scaling
+    /// and deterministic per-frame jitter center (from context frame).
+    LensDistortion {
+        #[serde(default)]
+        distortion: f32,
+        #[serde(default)]
+        dispersion: f32,
+        #[serde(default)]
+        fit: bool,
+        #[serde(default)]
+        jitter: f32,
+    },
+    /// UV remap (K-CMP6.2 CPU only): samples `image` at the linked
+    /// `uv` image coordinates (R,G in 0..=1 spans the source).
+    MapUv,
 }
 
 fn decls_to_sockets(decls: &[DagSocketDecl]) -> Vec<(String, SocketType)> {
@@ -1058,6 +1092,17 @@ impl DagNodeKind {
             | Self::Scale { .. }
             | Self::Flip { .. }
             | Self::Crop { .. } => vec![("image".to_string(), SocketType::Image)],
+            Self::CornerPin { .. } | Self::LensDistortion { .. } => {
+                vec![("image".to_string(), SocketType::Image)]
+            }
+            Self::Displace { .. } => vec![
+                ("image".to_string(), SocketType::Image),
+                ("displacement".to_string(), SocketType::Image),
+            ],
+            Self::MapUv => vec![
+                ("image".to_string(), SocketType::Image),
+                ("uv".to_string(), SocketType::Image),
+            ],
             Self::Filter { .. } => vec![
                 ("image".to_string(), SocketType::Image),
                 ("factor".to_string(), SocketType::Float),
@@ -1166,7 +1211,11 @@ impl DagNodeKind {
             | Self::Rotate { .. }
             | Self::Scale { .. }
             | Self::Flip { .. }
-            | Self::Crop { .. } => vec![("image".to_string(), SocketType::Image)],
+            | Self::Crop { .. }
+            | Self::CornerPin { .. }
+            | Self::Displace { .. }
+            | Self::LensDistortion { .. }
+            | Self::MapUv => vec![("image".to_string(), SocketType::Image)],
             Self::GroupInstance { template } => decls_to_sockets(&template.outputs),
             Self::RepeatZone { body, .. } => decls_to_sockets(&body.outputs),
             Self::Blur { .. }
@@ -3489,6 +3538,84 @@ impl CompositorDag {
                     }
                     let img = resolve_image(&values, &node.id, "image")?;
                     let out = crop_image(&img, *x, *y, *width, *height);
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::CornerPin {
+                    top_left,
+                    top_right,
+                    bottom_right,
+                    bottom_left,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' corner pin not implemented on GPU backend (K-CMP6 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let src = [
+                        [0.0, 0.0],
+                        [img.width as f32 - 1.0, 0.0],
+                        [img.width as f32 - 1.0, img.height as f32 - 1.0],
+                        [0.0, img.height as f32 - 1.0],
+                    ];
+                    let dst = [*top_left, *top_right, *bottom_right, *bottom_left];
+                    let out = homography_warp(&img, src, dst)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Displace { scale_x, scale_y } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' displace not implemented on GPU backend (K-CMP6 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let disp = resolve_image(&values, &node.id, "displacement")?;
+                    let out = displace_image(&img, &disp, *scale_x, *scale_y)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::LensDistortion {
+                    distortion,
+                    dispersion,
+                    fit,
+                    jitter,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' lens distortion not implemented on GPU backend (K-CMP6 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let center_offset = if *jitter != 0.0 {
+                        if !jitter.is_finite() {
+                            return Err(format!(
+                                "[CHECK] Compositor DAG node '{}' lens jitter must be finite",
+                                node.id
+                            ));
+                        }
+                        let h = (ctx.frame as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                        let fx = ((h >> 40) & 0xffffff) as f32 / 0xffffff as f32;
+                        let fy = ((h >> 16) & 0xffffff) as f32 / 0xffffff as f32;
+                        [(fx - 0.5) * 2.0 * *jitter, (fy - 0.5) * 2.0 * *jitter]
+                    } else {
+                        [0.0, 0.0]
+                    };
+                    let out =
+                        lens_distortion_image(&img, *distortion, *dispersion, *fit, center_offset)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::MapUv => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' map uv not implemented on GPU backend (K-CMP6 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let uv = resolve_image(&values, &node.id, "uv")?;
+                    let out = map_uv_image(&img, &uv);
                     vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::FileOutput { slots, exr_path } => {
@@ -6674,5 +6801,158 @@ mod tests {
             gray(2, 1, &[0.3, 0.7]),
         );
         assert_eq!(out.data, gray(2, 1, &[0.3, 0.7]).data);
+    }
+
+    /// K-CMP6.2 analytic oracles for corner pin, displace, lens
+    /// distortion and UV remapping.
+    #[test]
+    fn dag_corner_displace_lens_mapuv_analytic_6() {
+        let run1 = |node: DagNode, img: FloatImage| -> FloatImage {
+            let mut inputs = BTreeMap::new();
+            inputs.insert(AovChannel::Combined, img);
+            let id = node.id.clone();
+            let dag = CompositorDag {
+                nodes: vec![aov_node("src", AovChannel::Combined), node],
+                links: vec![link("src", "image", &id, "image")],
+            };
+            dag.evaluate_output(&id, "image", &inputs)
+                .unwrap()
+                .as_image()
+                .unwrap()
+                .clone()
+        };
+        // CornerPin identity corners reproduce the input exactly.
+        let img = gray(3, 3, &[0.0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1.0]);
+        let out = run1(
+            DagNode {
+                id: "cp".into(),
+                kind: DagNodeKind::CornerPin {
+                    top_left: [0.0, 0.0],
+                    top_right: [2.0, 0.0],
+                    bottom_right: [2.0, 2.0],
+                    bottom_left: [0.0, 2.0],
+                },
+            },
+            img.clone(),
+        );
+        assert_eq!(out.data, img.data);
+        // CornerPin shifted +1x moves the center impulse right.
+        let mut impulse = vec![0.0f32; 9];
+        impulse[4] = 1.0;
+        let out = run1(
+            DagNode {
+                id: "cp".into(),
+                kind: DagNodeKind::CornerPin {
+                    top_left: [1.0, 0.0],
+                    top_right: [3.0, 0.0],
+                    bottom_right: [3.0, 2.0],
+                    bottom_left: [1.0, 2.0],
+                },
+            },
+            gray(3, 3, &impulse),
+        );
+        assert!((out.data[(1 * 3 + 2) * 4] - 1.0).abs() < 1e-5, "pinned impulse right: {}", out.data[(1 * 3 + 2) * 4]);
+
+        // Displace: constant R=1,G=0.5 offset (+1, 0) -> out[x]=src[x+1].
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(3, 1, &[0.0, 1.0, 0.0]));
+        inputs.insert(
+            AovChannel::Specular,
+            FloatImage {
+                width: 3,
+                height: 1,
+                data: vec![1.0, 0.5, 0.0, 1.0, 1.0, 0.5, 0.0, 1.0, 1.0, 0.5, 0.0, 1.0],
+            },
+        );
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                aov_node("disp", AovChannel::Specular),
+                DagNode {
+                    id: "dis".into(),
+                    kind: DagNodeKind::Displace {
+                        scale_x: 1.0,
+                        scale_y: 1.0,
+                    },
+                },
+            ],
+            links: vec![
+                link("src", "image", "dis", "image"),
+                link("disp", "image", "dis", "displacement"),
+            ],
+        };
+        let out = dag
+            .evaluate_output("dis", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert_eq!(out.data[0], 1.0, "displace pulls impulse left in dst");
+        assert_eq!(out.data[4], 0.0);
+
+        // LensDistortion: zero distortion is identity; barrel k=0.5
+        // pulls the corner sample inward (0 < v < 0.25 at px0).
+        let ramp = gray(5, 1, &[0.0, 0.25, 0.5, 0.75, 1.0]);
+        let out = run1(
+            DagNode {
+                id: "lens".into(),
+                kind: DagNodeKind::LensDistortion {
+                    distortion: 0.0,
+                    dispersion: 0.0,
+                    fit: false,
+                    jitter: 0.0,
+                },
+            },
+            ramp.clone(),
+        );
+        assert_eq!(out.data, ramp.data);
+        let out = run1(
+            DagNode {
+                id: "lens".into(),
+                kind: DagNodeKind::LensDistortion {
+                    distortion: 0.5,
+                    dispersion: 0.0,
+                    fit: false,
+                    jitter: 0.0,
+                },
+            },
+            ramp,
+        );
+        assert!(out.data[0] > 0.05 && out.data[0] < 0.15, "barrel corner: {}", out.data[0]);
+        assert_eq!(out.data[2 * 4], 0.5, "lens center unchanged");
+
+        // MapUV: reversed UV row swaps the two source pixels.
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(2, 1, &[0.0, 1.0]));
+        inputs.insert(
+            AovChannel::Specular,
+            FloatImage {
+                width: 2,
+                height: 1,
+                data: vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            },
+        );
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                aov_node("uv", AovChannel::Specular),
+                DagNode {
+                    id: "muv".into(),
+                    kind: DagNodeKind::MapUv,
+                },
+            ],
+            links: vec![
+                link("src", "image", "muv", "image"),
+                link("uv", "image", "muv", "uv"),
+            ],
+        };
+        let out = dag
+            .evaluate_output("muv", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert_eq!(out.data[0], 1.0);
+        assert_eq!(out.data[4], 0.0);
     }
 }

@@ -44,6 +44,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP5.2 suite keying | Node `Keying` (subset terdokumentasi: matte jarak-RMS + despill kanal dominan + garbage/core opsional + dilate/feather alpha + pre-blur), `KeyingScreen`, `ChromaKey`, `ColorKey`, `ChannelKey`, `DifferenceKey`, `DistanceKey`, `LuminanceKey`, `ColorSpill` — semua premultiplied, CPU saja (GPU `[CHECK]` eksplisit). Deviasi: pipeline screen-balance/keyer internal Blender yang penuh tidak direplikasi; semantik v1 tertulis di doc-comment | push ini |
 | K-CMP5.3 Cryptomatte/IDMask | `Cryptomatte` (picking kanal rank R/G/B terhadap daftar id numerik + nama via MurmurHash3 x64→float; seleksi kosong = matte hitam; toleransi eksplisit) + `IdMask` (R membulat == indeks). Deviasi: encoding hash→float memakai repacking terdokumentasi (bukan bit-twiddle Psyop persis pada kasus tepi eksponen) — konsisten internal, EXR engine lain dapat meleset jarang. **K-CMP5 dinyatakan selesai** dengan deviasi ini | push ini |
 | K-CMP6.1 geometri 2D inti | Node `Transform` (translasi+rotasi+skala tentang pusat, bilinear, transparan di luar), `Translate`, `Rotate`, `Scale` (delegasi ke helper warp yang sama), `Flip` X/Y/Both, `Crop` (jendela persegi dengan isian transparan, dimensi output berubah). Helper `sample_bilinear_zero` (toleransi epsilon tepi) + `transform_image`/`flip_image`/`crop_image` di `algos.rs`. CPU saja | push ini |
+| K-CMP6.2 warp lanjut | Node `CornerPin` (homografi 4-titik, solver linear 8×8), `Displace` (offset (v−0.5)·2·scale dari citra displacement), `LensDistortion` (polinomial radial per-kanal + dispersi + fit + jitter deterministik per-frame dari konteks), `MapUV` (sampling UV bilinear-nol). CPU saja; deviasi: model projector/fit Blender didekati terdokumentasi di doc-comment | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -142,6 +143,11 @@ Verifikasi K-CMP6.1: `cargo test -p scene-core --lib compositor` → 39 passed
 transparansi luar, flip, rotasi 180, skala 2× bilinear 0.25, crop [8,7] 2×1,
 transform nol = identitas).
 
+Verifikasi K-CMP6.2: `cargo test -p scene-core --lib compositor` → 40 passed
+(oracle baru `dag_corner_displace_lens_mapuv_analytic_6`: corner pin identitas
++ geser impuls, displace +1 menarik impuls, lens nol=identitas + barrel sudut
+0.089 pusat tetap, MapUV swap piksel).
+
 Deviasi tercatat: evaluasi CPU menyalin `FloatImage` pada setiap edge
 (buffer berbagi ala Blender ditunda; lihat doc-comment di `dag.rs`);
 `nodes.rs` lama (6 fitur terakumulasi) tidak direfaktor dalam commit ini
@@ -154,7 +160,7 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP6 (sisa 6.2–6.3)** — CornerPin/Displace/LensDistortion/MapUV lalu MovieDistortion/PlaneTrackDeform/Stabilize2D/TrackPosition; lalu K-CMP7–K-CMP20 sesuai tabel kernel di dokumen
+1. **K-CMP6 (sisa 6.3)** — MovieDistortion/PlaneTrackDeform/Stabilize2D/TrackPosition; lalu K-CMP7–K-CMP20 sesuai tabel kernel di dokumen
    spesifikasi (19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,
