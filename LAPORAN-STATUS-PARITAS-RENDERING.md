@@ -13,6 +13,8 @@ tetap 0 dependency domain) + bridge `core/scene-core/src/bridges/jolteon_bridge.
 |---|---|---|
 | K-REN1 (Fase A, sebagian) | Borgol bridge dilepas: resolusi/SPP kini divalidasi `[CHECK]` (maks 16384px/256MP/8192 SPP, bukan clamp diam 1024/64); `DirectJolteonPart.lobes` meneruskan OpenPBR penuh (coat/transmission/SSS/fuzz/anisotropy/thin-film); `OfflineRenderOptions` + `render_parts_direct_offline_cpu_ex` meneruskan lights fisik, DoF kamera, denoise/seed/adaptive/bounces/tonemap/exposure, border & time-limit; `RenderConfig.border/time_limit_s` dihormati loop Path (tile+band) dan di-crop pasca-buffer untuk semua engine; cabang JolteonCpu di export meneruskan Sun dari `light_dir` + DoF dari `frame.camera_params` (K-MOT10) | push ini |
 
+| K-REN8 (CPU, sebagian) | `CameraProjection::Panoramic` 7 mode (Equirectangular, Fisheye Equidistant/Equisolid/Polynomial, Mirrorball, CentralCylindrical, EquiangularCubemapFace) di `render-cpu` IR + `panorama_direction`/`project_point` invers (equirect+equidistant eksak), `StereoMode` (OffAxis/Parallel/ToeIn/Spherical→ToeIn) via `Camera::stereo_pair`; raygen Path + preview/realtime memakai panoramik; preview world→screen tetap aproksimasi perspektif (terdokumentasi di kode). GPU `Camera3D` panoramik menyusul di K-REN10 | push ini |
+
 Verifikasi K-REN1: `cargo test -p scene-core --lib -- jolteon_bridge` → 2 passed
 (uncap 1280px, lobes mengubah render Path, border menghitamkan sudut di luar crop,
 guard `[CHECK]`); `cargo test -p render-cpu --lib` → 28 passed.

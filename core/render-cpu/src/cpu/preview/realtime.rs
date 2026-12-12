@@ -189,6 +189,12 @@ pub fn render_realtime_frame_into(
                 let ndc_x = 2.0 * sx - 1.0 + 2.0 * cam.shift_x;
 
                 let ray = match cam.projection {
+                    CameraProjection::Panoramic(_) => {
+                        let dir = cam
+                            .panorama_direction(crate::ir::Vec2::new(ndc_x, ndc_y))
+                            .unwrap_or(cam_f);
+                        Ray::new(cam.pos, dir, cam.z_near, cam.z_far)
+                    }
                     CameraProjection::Perspective => {
                         let dir = (cam_f + cam_r * (ndc_x * half_w) + cam_u * (ndc_y * half_h)).normalize();
                         Ray::new(cam.pos, dir, cam.z_near, cam.z_far)
@@ -478,6 +484,13 @@ pub(crate) fn apply_world_volume_raymarch(
                     let hw = ortho_scale * 0.5;
                     let hh = hw / aspect.max(0.01);
                     (scene.camera.pos + cam_r * (ndc_x * hw) + cam_u * (ndc_y * hh), cam_f)
+                }
+                CameraProjection::Panoramic(_) => {
+                    let d = scene
+                        .camera
+                        .panorama_direction(crate::ir::Vec2::new(ndc_x, ndc_y))
+                        .unwrap_or(cam_f);
+                    (scene.camera.pos, d)
                 }
                 CameraProjection::Perspective => {
                     let d = (cam_f + cam_r * (ndc_x * half_w) + cam_u * (ndc_y * half_h)).normalize();

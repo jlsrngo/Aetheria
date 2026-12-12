@@ -235,7 +235,9 @@ pub fn render_fast_eevee(scene: &Scene, bvh: &SceneBvh, env: &BakedEnv, cfg: &Re
         };
         let proj_v = |v: Vec3| -> (f32, f32, f32) {
             let (ndc_x, ndc_y, rev_z) = match proj {
-                CameraProjection::Perspective => {
+                // Preview approximation: panoramic projections reuse the perspective
+                // divide here (exact handling lives in `Camera::project_point`).
+                CameraProjection::Perspective | CameraProjection::Panoramic(_) => {
                     let iw = 1.0 / v.z.max(zn);
                     let nx = v.x * iw / half_w - 2.0 * shift_x;
                     let ny = v.y * iw / half_h - 2.0 * shift_y;

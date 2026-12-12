@@ -39,6 +39,13 @@ pub(crate) fn generate_camera_ray(
     let ndc_y = 1.0 - 2.0 * sy + 2.0 * cam.shift_y;
 
     match cam.projection {
+        CameraProjection::Panoramic(_) => {
+            // K-REN8: spherical/fisheye directions are central (no thin-lens DoF).
+            let dir = cam
+                .panorama_direction(Vec2::new(ndc_x, ndc_y))
+                .unwrap_or(f);
+            Ray::new(cam.pos, dir, cam.z_near, cam.z_far)
+        }
         CameraProjection::Orthographic { ortho_scale } => {
             let hw = ortho_scale * 0.5;
             let hh = hw / aspect.max(0.01);

@@ -404,6 +404,13 @@ pub fn render_scene_streaming_png<W: std::io::Write>(
                 for px in 0..w {
                     let ndc_x = 2.0 * ((px as f32 + 0.5) / wf) - 1.0 + 2.0 * scene.camera.shift_x;
                     let ray = match scene.camera.projection {
+                        CameraProjection::Panoramic(_) => {
+                            let dir = scene
+                                .camera
+                                .panorama_direction(crate::ir::Vec2::new(ndc_x, ndc_y))
+                                .unwrap_or(cam_f);
+                            Ray::new(scene.camera.pos, dir, scene.camera.z_near, scene.camera.z_far)
+                        }
                         CameraProjection::Perspective => {
                             let dir = (cam_f + cam_r * (ndc_x * half_w) + cam_u * (ndc_y * half_h)).normalize();
                             Ray::new(scene.camera.pos, dir, scene.camera.z_near, scene.camera.z_far)

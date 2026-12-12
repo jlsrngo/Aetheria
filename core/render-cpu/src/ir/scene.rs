@@ -148,6 +148,32 @@ impl SceneObject {
 pub enum CameraProjection {
     Perspective,
     Orthographic { ortho_scale: f32 },
+    /// Panoramic projection (K-REN8); see [`PanoramaKind`].
+    Panoramic(PanoramaKind),
+}
+
+/// Blender panoramic camera types (7). Fisheye polynomial coefficients live in
+/// [`Camera::fisheye_coeffs`]; the panorama field of view in
+/// [`Camera::panorama_fov_deg`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanoramaKind {
+    Equirectangular,
+    FisheyeEquidistant,
+    FisheyeEquisolid,
+    FisheyePolynomial,
+    Mirrorball,
+    CentralCylindrical,
+    EquiangularCubemapFace,
+}
+
+/// Stereo camera modes (K-REN8). `Spherical` collapses to ToeIn in this
+/// implementation (pole merge is a film-sequencing concern, not a ray model).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StereoMode {
+    OffAxis,
+    Parallel,
+    ToeIn,
+    Spherical,
 }
 
 /// Physical camera with Blender-exact lens/sensor/shift/DoF parity.
@@ -172,6 +198,12 @@ pub struct Camera {
     pub z_near: f32,
     pub z_far: f32,
     pub projection: CameraProjection,
+    /// Panoramic field of view in degrees (latitude range for equirectangular,
+    /// full cone angle for fisheyes; K-REN8).
+    pub panorama_fov_deg: f32,
+    /// Fisheye lens polynomial coefficients `[k1, k2, k3, k4]`:
+    /// `theta = (fov/2) * (k1*r + k2*r^3 + k3*r^5 + k4*r^7)` over normalized radius.
+    pub fisheye_coeffs: [f32; 4],
 }
 
 impl Default for Camera {
@@ -193,6 +225,8 @@ impl Default for Camera {
             z_near: 0.05,
             z_far: 1000.0,
             projection: CameraProjection::Perspective,
+            panorama_fov_deg: 180.0,
+            fisheye_coeffs: [1.0, 0.0, 0.0, 0.0],
         }
     }
 }
@@ -206,6 +240,86 @@ impl Camera {
         } else {
             0.0
         }
+    }
+
+    /// Panoramic ray direction for NDC `(x, y)` in `[-1, 1]` (y up), in world
+    /// space (K-REN8). Returns `None` for non-panoramic projections.
+    pub fn panorama_direction(&self, ndc: Vec2) -> Option<Vec3> {
+        let CameraProjection::Panoramic(kind) = self.projection else {
+            return None;
+        };
+        let (r, u, f) = self.basis();
+        let fov_rad = (self.panorama_fov_deg.clamp(1.0, 360.0) * PI / 180.0).min(PI);
+        let dir = match kind {
+            PanoramaKind::Equirectangular => {
+                let az = ndc.x * PI;
+                let el = ndc.y * fov_rad * 0.5;
+                f * (el.cos() * az.cos()) + r * (el.cos() * az.sin()) + u * el.sin()
+            }
+            PanoramaKind::CentralCylindrical => {
+                let az = ndc.x * PI;
+                let el = ndc.y * fov_rad * 0.5;
+                f * az.cos() + r * az.sin() + u * el.tan()
+            }
+            PanoramaKind::EquiangularCubemapFace => {
+                let t = (PI * 0.25).tan();
+                f + r * (ndc.x * t) + u * (ndc.y * t)
+            }
+            PanoramaKind::FisheyeEquidistant
+            | PanoramaKind::FisheyeEquisolid
+            | PanoramaKind::FisheyePolynomial
+            | PanoramaKind::Mirrorball => {
+                let rr = ndc.x.hypot(ndc.y).min(1.5);
+                let az = ndc.y.atan2(ndc.x);
+                let theta = match kind {
+                    PanoramaKind::FisheyeEquidistant => rr * fov_rad * 0.5,
+                    PanoramaKind::FisheyeEquisolid => {
+                        let ff = 1.0 / (2.0 * (fov_rad * 0.25).sin());
+                        2.0 * (rr / (2.0 * ff)).clamp(0.0, 1.0).asin()
+                    }
+                    PanoramaKind::FisheyePolynomial => {
+                        let [c1, c2, c3, c4] = self.fisheye_coeffs;
+                        let r2 = rr * rr;
+                        (fov_rad * 0.5)
+                            * (c1 * rr + c2 * rr * r2 + c3 * rr * r2 * r2 + c4 * rr * r2 * r2 * r2)
+                    }
+                    PanoramaKind::Mirrorball => (1.0 - rr * rr).clamp(-1.0, 1.0).acos(),
+                    _ => unreachable!(),
+                }
+                .clamp(0.0, PI);
+                f * theta.cos() + (r * az.cos() + u * az.sin()) * theta.sin()
+            }
+        };
+        Some(dir.normalize())
+    }
+
+    /// Stereo eye pair (K-REN8): offset along camera-right by `separation`.
+    /// Parallel keeps axes parallel; ToeIn/Spherical converge both eyes on the
+    /// focus point at `focus_distance`; OffAxis keeps the target and shifts
+    /// the principal point via `shift_x` (small-angle approximation).
+    pub fn stereo_pair(&self, mode: StereoMode, separation: f32) -> (Camera, Camera) {
+        let (r, _u, f) = self.basis();
+        let half = separation.max(0.0) * 0.5;
+        let focus_pt = self.pos + f * self.focus_distance.max(0.05);
+        let mk = |sign: f32| -> Camera {
+            let mut c = *self;
+            c.pos = self.pos + r * (sign * half);
+            match mode {
+                StereoMode::Parallel => {
+                    c.target = self.target + r * (sign * half);
+                }
+                StereoMode::ToeIn | StereoMode::Spherical => {
+                    c.target = focus_pt;
+                }
+                StereoMode::OffAxis => {
+                    c.target = self.target;
+                    let denom = (self.focus_distance.max(0.05) * (self.fov_y_deg * 0.5 * PI / 180.0).tan() * 2.0).max(1e-4);
+                    c.shift_x = self.shift_x - sign * half / denom;
+                }
+            }
+            (c)
+        };
+        (mk(-1.0), mk(1.0))
     }
 
     /// Compute orthonormal camera basis `(right, up, forward)` in Z-up world space.
@@ -254,6 +368,47 @@ impl Camera {
     pub fn project_point(&self, p: Vec3, aspect: f32) -> Option<(f32, f32, f32)> {
         let (right, up, forward) = self.basis();
         let rel = p - self.pos;
+        if let CameraProjection::Panoramic(kind) = self.projection {
+            // Panoramic accepts points anywhere on the sphere (depth = distance).
+            let dist = rel.len();
+            if dist <= self.z_near || dist < 1e-9 {
+                return None;
+            }
+            let d = rel / dist;
+            let fov_rad = (self.panorama_fov_deg.clamp(1.0, 360.0) * PI / 180.0).min(PI);
+            let (ndc_x, ndc_y) = match kind {
+                PanoramaKind::Equirectangular => {
+                    let az = d.dot(right).atan2(d.dot(forward));
+                    let el = d.dot(up).clamp(-1.0, 1.0).asin();
+                    (az / PI, el / (fov_rad * 0.5))
+                }
+                PanoramaKind::FisheyeEquidistant => {
+                    let theta = d.dot(forward).clamp(-1.0, 1.0).acos();
+                    let rr = theta / (fov_rad * 0.5);
+                    if rr > 1.0 + 1e-4 {
+                        return None;
+                    }
+                    let s = theta.sin();
+                    if s < 1e-6 {
+                        (0.0, 0.0)
+                    } else {
+                        (d.dot(right) / s * rr, d.dot(up) / s * rr)
+                    }
+                }
+                // Central cylindrical / cubemap-face reuse the equirectangular
+                // inverse as an approximation for picking/audit only.
+                PanoramaKind::CentralCylindrical | PanoramaKind::EquiangularCubemapFace => {
+                    let az = d.dot(right).atan2(d.dot(forward));
+                    let el = d.dot(up).clamp(-1.0, 1.0).asin();
+                    (az / PI, el / (fov_rad * 0.5))
+                }
+                PanoramaKind::FisheyeEquisolid
+                | PanoramaKind::FisheyePolynomial
+                | PanoramaKind::Mirrorball => return None,
+            };
+            let _ = aspect;
+            return Some((0.5 * (ndc_x + 1.0), 0.5 * (1.0 - ndc_y), dist));
+        }
         let z = rel.dot(forward);
         if z <= self.z_near { return None; }
         let x = rel.dot(right);
@@ -273,6 +428,8 @@ impl Camera {
                 let ndc_y = y / half_h - 2.0 * self.shift_y;
                 Some((0.5 * (ndc_x + 1.0), 0.5 * (1.0 - ndc_y), z))
             }
+            // Handled above before the z-plane rejection.
+            CameraProjection::Panoramic(_) => None,
         }
     }
 }
@@ -1003,5 +1160,71 @@ mod volume_tests {
             }
             assert!((sum - 1.0).abs() < 1e-3, "HG integral for g={g} was {sum}");
         }
+    }
+
+    #[test]
+    fn kmot_ren8_panoramic_directions_stereo_and_inverse_projection() {
+        let mut cam = Camera::default();
+        cam.pos = Vec3::ZERO;
+        cam.target = Vec3::new(0.0, 1.0, 0.0); // looking +Y (Z-up world: forward=Y)
+        cam.up = Vec3::Z;
+        let (_r, _u, f) = cam.basis();
+
+        // Equirectangular: centre = forward; right rim (az=+90deg) = right axis.
+        cam.projection = CameraProjection::Panoramic(PanoramaKind::Equirectangular);
+        let centre = cam.panorama_direction(Vec2::new(0.0, 0.0)).unwrap();
+        assert!(centre.dot(f) > 0.999, "centre={centre:?} f={f:?}");
+        let rim = cam.panorama_direction(Vec2::new(0.5, 0.0)).unwrap();
+        assert!(rim.dot(f).abs() < 1e-4 && rim.len() > 0.999, "rim={rim:?}");
+        // Backwards point projects (no z-plane rejection for panoramas).
+        let back = cam.project_point(Vec3::new(0.0, -10.0, 0.0), 1.0).expect("back point projects");
+        assert!(back.2 > 9.9 && back.0 > 0.99, "back={back:?}");
+
+        // Fisheye equidistant: rim at fov/2 from forward.
+        cam.projection = CameraProjection::Panoramic(PanoramaKind::FisheyeEquidistant);
+        cam.panorama_fov_deg = 180.0;
+        let edge = cam.panorama_direction(Vec2::new(1.0, 0.0)).unwrap();
+        assert!(edge.dot(f).abs() < 1e-4, "equidistant rim dot f={}", edge.dot(f));
+        // Equisolid rim also lands at fov/2 (by construction of f).
+        cam.projection = CameraProjection::Panoramic(PanoramaKind::FisheyeEquisolid);
+        let edge2 = cam.panorama_direction(Vec2::new(1.0, 0.0)).unwrap();
+        assert!(edge2.dot(f).abs() < 1e-3, "equisolid rim dot f={}", edge2.dot(f));
+        // Polynomial with default coeffs matches equidistant at mid-radius too.
+        cam.projection = CameraProjection::Panoramic(PanoramaKind::FisheyePolynomial);
+        let mid_poly = cam.panorama_direction(Vec2::new(0.5, 0.0)).unwrap();
+        cam.projection = CameraProjection::Panoramic(PanoramaKind::FisheyeEquidistant);
+        let mid_eq = cam.panorama_direction(Vec2::new(0.5, 0.0)).unwrap();
+        assert!(mid_poly.dot(mid_eq) > 0.9999);
+        // Mirrorball centre = forward, rim = perpendicular.
+        cam.projection = CameraProjection::Panoramic(PanoramaKind::Mirrorball);
+        let mb = cam.panorama_direction(Vec2::new(1.0, 0.0)).unwrap();
+        assert!(mb.dot(f).abs() < 1e-3, "mirrorball rim={mb:?}");
+        // Cubemap face centre = forward, corner within 90deg face.
+        cam.projection = CameraProjection::Panoramic(PanoramaKind::EquiangularCubemapFace);
+        let cc = cam.panorama_direction(Vec2::new(1.0, 1.0)).unwrap();
+        assert!(cc.dot(f) > 0.3 && cc.dot(f) < 0.6, "cubemap corner dot f={}", cc.dot(f));
+
+        // Inverse projection round-trip (equidistant): direction -> uv -> direction.
+        cam.projection = CameraProjection::Panoramic(PanoramaKind::FisheyeEquidistant);
+        let orig = cam.panorama_direction(Vec2::new(0.3, -0.4)).unwrap();
+        let p = cam.pos + orig * 7.0;
+        let (u, v, _d) = cam.project_point(p, 1.0).unwrap();
+        let back_dir = cam
+            .panorama_direction(Vec2::new(2.0 * u - 1.0, 1.0 - 2.0 * v))
+            .unwrap();
+        assert!(back_dir.dot(orig) > 0.9999, "roundtrip dot={}", back_dir.dot(orig));
+
+        // Stereo: parallel eyes symmetric; toe-in targets converge on focus pt.
+        cam.projection = CameraProjection::Perspective;
+        cam.focus_distance = 4.0;
+        let (l, r) = cam.stereo_pair(StereoMode::Parallel, 0.12);
+        assert!(((l.pos - cam.pos).len() - 0.06).abs() < 1e-6, "left eye offset={}", (l.pos - cam.pos).len());
+        assert!(((r.pos - cam.pos).len() - 0.06).abs() < 1e-6, "right eye offset={}", (r.pos - cam.pos).len());
+        assert!((l.target - r.target).len() > 0.1, "parallel targets stay offset");
+        let (lt, rt) = cam.stereo_pair(StereoMode::ToeIn, 0.12);
+        assert!((lt.target - rt.target).len() < 1e-6, "toe-in targets converge");
+        let (_r2, _u2, f2) = cam.basis();
+        let focus_pt = cam.pos + f2 * 4.0;
+        assert!((lt.target - focus_pt).len() < 1e-5);
     }
 }
