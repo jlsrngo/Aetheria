@@ -64,4 +64,38 @@ impl RigRenderer {
     pub fn splat_count(&self, key: u64) -> u32 {
         self.gbuffer.splat_count(key)
     }
+
+    /// K-REN19: uploads hair-curve segments drawn over the NprV3 frame.
+    pub fn upload_curves(
+        &mut self,
+        key: u64,
+        segments: &[crate::pipeline::curves::CurveSegmentData],
+    ) -> Result<(), String> {
+        self.gbuffer.upload_curves(&self.device, key, segments)
+    }
+
+    /// K-REN19: removes a curve set.
+    pub fn remove_curves(&mut self, key: u64) {
+        self.gbuffer.remove_curves(key);
+    }
+
+    /// K-REN19: curve segment count for `key` (0 when absent).
+    pub fn curve_count(&self, key: u64) -> u32 {
+        self.gbuffer.curve_count(key)
+    }
+
+    /// K-REN19: uploads a point cloud via the splat pass (tiny sigma billboards).
+    pub fn upload_point_cloud(
+        &mut self,
+        key: u64,
+        points: &[[f32; 3]],
+        size_m: f32,
+        color: [f32; 4],
+    ) -> Result<(), String> {
+        let splats: Vec<crate::pipeline::gsplat::SplatData> = points
+            .iter()
+            .map(|p| crate::pipeline::gsplat::SplatData::new(*p, [size_m, size_m, size_m], color))
+            .collect();
+        self.gbuffer.upload_splats(&self.device, key, &splats)
+    }
 }

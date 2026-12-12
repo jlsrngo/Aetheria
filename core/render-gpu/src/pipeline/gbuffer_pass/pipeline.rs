@@ -24,6 +24,11 @@ pub(crate) struct GbufferPipeline {
     pub(crate) splat_bgl: wgpu::BindGroupLayout,
     pub(crate) splat_uniform_buf: wgpu::Buffer,
     pub(crate) splat_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
+    // K-REN19 hair-curve segment pass state.
+    pub(crate) curve_pipeline: wgpu::RenderPipeline,
+    pub(crate) curve_bgl: wgpu::BindGroupLayout,
+    pub(crate) curve_uniform_buf: wgpu::Buffer,
+    pub(crate) curve_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
 }
 
 impl GbufferPipeline {
@@ -649,6 +654,88 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             mapped_at_creation: false,
         });
 
+        // K-REN19 hair-curve segment pipeline (cylindrical billboards).
+        let curve_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("nprv3-curve-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let curve_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("curves-shader"),
+            source: wgpu::ShaderSource::Wgsl(crate::pipeline::curves::CURVES_WGSL.into()),
+        });
+        let curve_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("nprv3-curve-layout"),
+            bind_group_layouts: &[&curve_bgl],
+            push_constant_ranges: &[],
+        });
+        let curve_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("nprv3-curves-pipeline"),
+            layout: Some(&curve_pl_layout),
+            vertex: wgpu::VertexState {
+                module: &curve_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &curve_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        let curve_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("nprv3-curve-uniform"),
+            size: std::mem::size_of::<crate::pipeline::gsplat::SplatUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         Self {
             gb_frame_bgl,
             gb_object_bgl,
@@ -671,6 +758,10 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             splat_bgl,
             splat_uniform_buf,
             splat_sets: std::collections::HashMap::new(),
+            curve_pipeline,
+            curve_bgl,
+            curve_uniform_buf,
+            curve_sets: std::collections::HashMap::new(),
         }
     }
 }

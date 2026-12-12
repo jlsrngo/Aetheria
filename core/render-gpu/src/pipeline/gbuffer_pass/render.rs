@@ -1053,6 +1053,19 @@ impl GbufferPipeline {
             );
         }
 
+        // K-REN19: hair-curve segments over the resolved frame.
+        if !self.curve_sets.is_empty() {
+            self.draw_curves(
+                device,
+                &mut encoder,
+                queue,
+                t,
+                cur_vp,
+                glam::Vec3::new(inv_view_mat.x_axis.x, inv_view_mat.x_axis.y, inv_view_mat.x_axis.z),
+                glam::Vec3::new(inv_view_mat.y_axis.x, inv_view_mat.y_axis.y, inv_view_mat.y_axis.z),
+            );
+        }
+
         // K-REN17: snapshot this frame into the TAA history for the next frame.
         encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {

@@ -2,6 +2,7 @@
 //! screen-space GI/SSR, volumetrics, and NPR render settings.
 
 pub mod csm_shadows;
+pub mod curves;
 pub mod gbuffer_pass;
 pub mod gsplat;
 pub mod light_probes;

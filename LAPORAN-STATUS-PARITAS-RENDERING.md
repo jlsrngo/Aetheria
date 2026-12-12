@@ -48,6 +48,8 @@ tetap 0 dependency domain) + bridge `core/scene-core/src/bridges/jolteon_bridge.
 
 | K-REN22 (sebagian) | Format output produksi di `encode.rs`: PNG 16-bit streaming (`StreamPngEncoder::new_16`/`write_row_16`, generalised bpp) + decoder PNG kini menerima RGBA16, `encode_png_rgba16`; writer TIFF baseline little-endian tak terkompresi (`encode_tiff_rgba` 8/16-bit, single strip, IFD terverifikasi di test). Terverifikasi roundtrip PNG16 bit-identik + layout TIFF. Belum: DPX/Cineon/WebP/AVIF, codec EXR (ZIP/PIZ/DWAA...), sistem Multi-ViewLayer | push ini |
 
+| K-REN19 (kurva/pointcloud) | Pipeline kurva rambut: segmen sebagai quad silindris camera-facing (`pipeline/curves.rs`, side vector dari cross(axis, view-dir) agar segmen sejajar-kanan tetap terlihat), profil melintang lembut, API `upload_curves/remove_curves/curve_count` + `polyline_segments` builder; point cloud via jalur splat (`upload_point_cloud`). Digambar di atas frame resolve NprV3. Belum: volume/GP raster native, ShaderToRGB graph, depth-test kurva/splat vs G-buffer | push ini |
+
 Verifikasi K-REN1: `cargo test -p scene-core --lib -- jolteon_bridge` → 2 passed
 (uncap 1280px, lobes mengubah render Path, border menghitamkan sudut di luar crop,
 guard `[CHECK]`); `cargo test -p render-cpu --lib` → 28 passed.

@@ -598,6 +598,56 @@
     }
 
     #[test]
+    fn kmot_ren19_curves_and_point_cloud_paint_over_frame() {
+        use crate::pipeline::curves::polyline_segments;
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(95, &uv_sphere(0.5, 24, 32));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.1, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 95,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.45, 0.7, 1.0],
+            shadow_color: [0.15, 0.2, 0.35, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.08, 0.09, 0.12, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+        let base = renderer.render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()]).unwrap();
+
+        // A fat green curve strand crossing the sphere centre horizontally.
+        let strands = vec![vec![[-0.45, 0.0, 0.62], [0.0, 0.0, 0.62], [0.45, 0.0, 0.62]]];
+        let radii = vec![vec![0.045, 0.045, 0.045]];
+        let segs = polyline_segments(&strands, &radii, [0.1, 1.0, 0.2, 1.0]);
+        assert_eq!(segs.len(), 2);
+        renderer.upload_curves(11, &segs).unwrap();
+        assert_eq!(renderer.curve_count(11), 2);
+        let with_curve = renderer.render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()]).unwrap();
+        assert_ne!(with_curve, base, "curve pass must alter the frame");
+        // Centre pixel (on the strand) must be greener than baseline.
+        let centre = (64 * 128 + 64) * 4;
+        let green_gain = (with_curve[centre + 1] as i32 - with_curve[centre] as i32)
+            - (base[centre + 1] as i32 - base[centre] as i32);
+        assert!(green_gain > 15, "curve must green the centre (gain={green_gain})");
+
+        // Point cloud via splats at a corner.
+        renderer.remove_curves(11);
+        renderer
+            .upload_point_cloud(12, &[[0.55, 0.45, 0.4], [0.62, 0.5, 0.4]], 0.05, [0.2, 0.3, 1.0, 1.0])
+            .unwrap();
+        assert_eq!(renderer.splat_count(12), 2);
+        let with_pts = renderer.render_frame_rgba(128, 128, bg, sun, &cam, &[item]).unwrap();
+        assert_ne!(with_pts, base, "point cloud must alter the frame");
+    }
+
+    #[test]
     fn kmot_ren14_sphere_probes_tint_sides_warm_and_cool() {
         use crate::schema::NprV3Settings;
         use crate::{IrradianceProbeSh, SphereProbeDesc};

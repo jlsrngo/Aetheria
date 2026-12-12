@@ -16,9 +16,10 @@ pub mod scene;
 
 pub use color::oklab;
 pub use pipeline::{
-    csm_shadows, gbuffer_pass, gsplat, light_probes, render_settings, renderer, ssgi_ssr,
+    csm_shadows, curves, gbuffer_pass, gsplat, light_probes, render_settings, renderer, ssgi_ssr,
     volumetric,
 };
+pub use curves::{polyline_segments, CurveSegmentData};
 pub use scene::{camera, mesh};
 
 pub use camera::Camera3D;
