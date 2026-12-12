@@ -9,7 +9,11 @@ use super::types::Chart;
 
 /// Project a single chart via planar orthonormal basis (exact 0-distortion for flat charts)
 /// OR Least Squares Conformal Maps (LSCM) via pure-Rust sparse Conjugate Gradient for curved charts!
-pub(crate) fn solve_chart_lscm(mesh: &PolyMesh, faces: &[usize]) -> Chart {
+pub(crate) fn solve_chart_lscm(
+    mesh: &PolyMesh,
+    faces: &[usize],
+    user_pins: &std::collections::BTreeSet<usize>,
+) -> Chart {
     let mut g2l: HashMap<usize, usize> = HashMap::new();
     let mut local_to_global: Vec<usize> = Vec::new();
     let mut face_local_verts: Vec<Vec<usize>> = Vec::with_capacity(faces.len());
@@ -91,7 +95,14 @@ pub(crate) fn solve_chart_lscm(mesh: &PolyMesh, faces: &[usize]) -> Chart {
                 bverts.insert(b);
             }
         }
-        let mut bvec: Vec<usize> = if bverts.len() >= 2 {
+        // K-MAT1: with >= 2 user pins in this chart they become the LSCM
+        // anchors (Blender `PVERT_PIN`); otherwise classic farthest-boundary pair.
+        let local_user_pins: Vec<usize> = (0..n_verts)
+            .filter(|&lvi| user_pins.contains(&local_to_global[lvi]))
+            .collect();
+        let mut bvec: Vec<usize> = if local_user_pins.len() >= 2 {
+            local_user_pins
+        } else if bverts.len() >= 2 {
             bverts.into_iter().collect()
         } else {
             (0..n_verts).collect()
@@ -331,7 +342,11 @@ pub(crate) fn solve_chart_lscm(mesh: &PolyMesh, faces: &[usize]) -> Chart {
             let (lscm_str, lscm_cv) = chart_uv_distortion(mesh, &local_to_global, &tris, &uvs);
             if lscm_cv > 0.08 {
                 let mut arap_uvs = uvs.clone();
-                if relax_chart_arap(mesh, &local_to_global, &tris, &mut arap_uvs, area_3d, 5) {
+                // K-MAT1: user pins stay fixed through ARAP relaxation.
+                let pinned_mask: Vec<bool> = (0..n_verts)
+                    .map(|lvi| user_pins.contains(&local_to_global[lvi]) || lvi == pin0 || lvi == pin1)
+                    .collect();
+                if relax_chart_arap(mesh, &local_to_global, &tris, &mut arap_uvs, area_3d, 5, &pinned_mask) {
                     let (arap_bad, _) =
                         count_bad_uv_tris(mesh, faces, &face_local_verts, &arap_uvs, area_3d);
                     if arap_bad == 0 {

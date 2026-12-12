@@ -7,10 +7,13 @@ mod api;
 mod charts;
 mod cuts;
 mod lscm;
+mod minimize;
 mod pack;
 mod relax;
 mod types;
 
-pub use api::{collect_split_oracle_groups, unwrap_lscm, unwrap_lscm_with_policy};
+pub use api::{
+    collect_split_oracle_groups, unwrap_lscm, unwrap_lscm_with_policy, unwrap_with_options,
+};
 pub use cuts::{SplitOracleCandidate, SplitOracleGroup};
-pub use types::UvStats;
+pub use types::{UnwrapOptions, UvStats};

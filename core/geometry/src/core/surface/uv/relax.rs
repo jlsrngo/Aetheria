@@ -64,6 +64,7 @@ pub(crate) fn relax_chart_arap(
     u_pos: &mut [[f64; 2]],
     area_3d: f64,
     iters: usize,
+    pinned: &[bool],
 ) -> bool {
     let nv = u_pos.len();
     if nv < 3 || tris.is_empty() {
@@ -161,6 +162,9 @@ pub(crate) fn relax_chart_arap(
 
         let mut cand = u_pos.to_vec();
         for v in 0..nv {
+            if pinned.get(v).copied().unwrap_or(false) {
+                continue; // K-MAT1: pinned verts never move.
+            }
             if acc_w[v] > 1e-14 {
                 let nx = acc_x[v] / acc_w[v];
                 let ny = acc_y[v] / acc_w[v];

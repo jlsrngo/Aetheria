@@ -2,6 +2,80 @@
 use crate::math::Vec3;
 use crate::mesh::{EdgeAdjacency, PolyMesh};
 use serde::Serialize;
+use std::collections::BTreeSet;
+
+/// Explicit unwrap controls (kernel K-MAT1, Blender `UnwrapOptions` subset):
+/// manual edge seams (never crossed during chart segmentation), vertex pins
+/// (2 anchors drive the LSCM solve; all pins are held fixed through ARAP
+/// relaxation and minimize-stretch), non-square image aspect correction, and
+/// the Blender minimize-stretch polish iterations.
+///
+/// Deviations (documented in `LAPORAN-STATUS-PARITAS-SHADING.md`):
+/// `fill_holes` and `use_subsurf_data` are validated/stored but not yet
+/// applied — our charts already cover every face, and subdivision-contour
+/// unwrapping needs the Subdiv modifier evaluation path.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnwrapOptions {
+    pub angle_deg: f64,
+    pub margin: f32,
+    /// Global vertex-id edge pairs (`(min, max)` normalized) charts must not cross.
+    pub seams: BTreeSet<(usize, usize)>,
+    /// Global vertex ids held fixed (Blender `PVERT_PIN`).
+    pub pinned_verts: BTreeSet<usize>,
+    pub fill_holes: bool,
+    pub correct_aspect: bool,
+    /// Image width/height ratio used by `correct_aspect` (must be > 0).
+    pub image_aspect: f64,
+    pub use_subsurf_data: bool,
+    /// Post-LSCM `p_chart_stretch_minimize` passes (0 disables).
+    pub minimize_stretch_iterations: u32,
+}
+
+impl Default for UnwrapOptions {
+    fn default() -> Self {
+        Self {
+            angle_deg: 66.0,
+            margin: 0.001,
+            seams: BTreeSet::new(),
+            pinned_verts: BTreeSet::new(),
+            fill_holes: true,
+            correct_aspect: true,
+            image_aspect: 1.0,
+            use_subsurf_data: false,
+            minimize_stretch_iterations: 0,
+        }
+    }
+}
+
+impl UnwrapOptions {
+    /// Normalizes a seam pair to `(min, max)` (Blender edge identity is unordered).
+    pub fn seam(a: usize, b: usize) -> (usize, usize) {
+        if a <= b { (a, b) } else { (b, a) }
+    }
+
+    pub fn validate(&self, vert_count: usize) -> Result<(), String> {
+        if !self.angle_deg.is_finite() || !(1.0..=179.0).contains(&self.angle_deg) {
+            return Err(format!("[CHECK] UnwrapOptions angle_deg {} outside 1..=179", self.angle_deg));
+        }
+        if !self.image_aspect.is_finite() || self.image_aspect <= 0.0 {
+            return Err(format!("[CHECK] UnwrapOptions image_aspect {} must be finite > 0", self.image_aspect));
+        }
+        if self.minimize_stretch_iterations > 64 {
+            return Err("[CHECK] UnwrapOptions minimize_stretch_iterations > 64".into());
+        }
+        for &(a, b) in &self.seams {
+            if a == b || a >= vert_count || b >= vert_count {
+                return Err(format!("[CHECK] UnwrapOptions seam ({a},{b}) invalid for {vert_count} verts"));
+            }
+        }
+        for &v in &self.pinned_verts {
+            if v >= vert_count {
+                return Err(format!("[CHECK] UnwrapOptions pinned vert {v} out of range ({vert_count} verts)"));
+            }
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct UvStats {

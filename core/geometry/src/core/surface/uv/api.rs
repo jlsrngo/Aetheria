@@ -9,8 +9,9 @@ use super::cuts::{
     generate_cut_candidates, partition_chart_by_cut, SplitOracleCandidate, SplitOracleGroup,
 };
 use super::lscm::solve_chart_lscm;
+use super::minimize::minimize_stretch_chart;
 use super::pack::try_pack_maxrects;
-use super::types::{Chart, UvMeshPrep, UvStats};
+use super::types::{Chart, UnwrapOptions, UvMeshPrep, UvStats};
 
 /// Unwrap `mesh` using dihedral angle seam segmentation + LSCM + ARAP + rotating-calipers +
 /// multi-strategy MaxRects atlas packing guided by Sculta's 2-stage `int4` decision models.
@@ -29,7 +30,38 @@ pub fn unwrap_lscm(mesh: &mut PolyMesh, angle_deg: f64, margin: f32) -> Result<U
         prep.total_area,
         &prep.adj,
     );
-    unwrap_lscm_inner(mesh, &prep, angle_deg, margin, UV_POLICY_ARMS[arm], None)
+    unwrap_lscm_inner(mesh, &prep, angle_deg, margin, UV_POLICY_ARMS[arm], None, None)
+}
+
+/// K-MAT1: unwrap with explicit Blender-style controls (manual seams,
+/// vertex pins, aspect correction, minimize-stretch polish).
+pub fn unwrap_with_options(
+    mesh: &mut PolyMesh,
+    options: &UnwrapOptions,
+) -> Result<UvStats, String> {
+    if mesh.faces.is_empty() || mesh.verts.is_empty() {
+        return Err("unwrap: empty mesh".into());
+    }
+    options.validate(mesh.verts.len())?;
+    let prep = UvMeshPrep::new(mesh);
+    let arm = predict_policy_arm_cached(
+        mesh,
+        options.angle_deg,
+        &prep.face_n,
+        &prep.face_c,
+        &prep.face_a,
+        prep.total_area,
+        &prep.adj,
+    );
+    unwrap_lscm_inner(
+        mesh,
+        &prep,
+        options.angle_deg,
+        options.margin,
+        UV_POLICY_ARMS[arm],
+        None,
+        Some(options.clone()),
+    )
 }
 
 /// Unwrap `mesh` with an explicit `UvPolicy` (used by `unwrap_lscm` and offline policy evaluation).
@@ -43,7 +75,7 @@ pub fn unwrap_lscm_with_policy(
         return Err("unwrap: empty mesh".into());
     }
     let prep = UvMeshPrep::new(mesh);
-    unwrap_lscm_inner(mesh, &prep, angle_deg, margin, policy, None)
+    unwrap_lscm_inner(mesh, &prep, angle_deg, margin, policy, None, None)
 }
 
 /// Collect exact 28-cut ground-truth split groups across Pass 1 concave charts on `mesh`
@@ -67,6 +99,7 @@ pub fn collect_split_oracle_groups(
         margin,
         policy,
         Some(&mut groups),
+        None,
     );
     groups
 }
@@ -78,13 +111,21 @@ fn unwrap_lscm_inner(
     margin: f32,
     policy: UvPolicy,
     mut oracle_out: Option<&mut Vec<SplitOracleGroup>>,
+    opts: Option<UnwrapOptions>,
 ) -> Result<UvStats, String> {
+    let no_seams = std::collections::BTreeSet::new();
+    let no_pins = std::collections::BTreeSet::new();
+    let seams_ref: &std::collections::BTreeSet<(usize, usize)> =
+        opts.as_ref().map(|o| &o.seams).unwrap_or(&no_seams);
+    let pins_ref: &std::collections::BTreeSet<usize> =
+        opts.as_ref().map(|o| &o.pinned_verts).unwrap_or(&no_pins);
     let chart_face_lists = segment_charts(
         mesh,
         prep,
         angle_deg,
         policy.seed_dot_min,
         policy.absorb_small,
+        seams_ref,
     );
     let face_nbrs = &prep.face_nbrs;
     let total_mesh_area = prep.total_area;
@@ -101,7 +142,7 @@ fn unwrap_lscm_inner(
     let min_child_faces: usize = if split_min_faces <= 4 { 1 } else { 2 };
     let inv_max_depth: usize = 10;
     while let Some((fl, depth)) = pending.pop_front() {
-        let ch = solve_chart_lscm(mesh, &fl);
+        let ch = solve_chart_lscm(mesh, &fl, pins_ref);
 
         // Priority 1: eliminate any inverted or collapsed UV triangles by splitting offending charts
         if ch.bad_tris > 0 && fl.len() >= 2 && depth < inv_max_depth {
@@ -228,7 +269,7 @@ fn unwrap_lscm_inner(
                 let mut any_bad = false;
                 for half in [a_faces, b_faces] {
                     for comp in split_connected_components(&half, face_nbrs) {
-                        let sub = solve_chart_lscm(mesh, &comp);
+                        let sub = solve_chart_lscm(mesh, &comp, pins_ref);
                         if sub.bad_tris > 0 {
                             any_bad = true;
                             break;
@@ -313,7 +354,7 @@ fn unwrap_lscm_inner(
                 let mut ok = true;
                 for half in [a_faces, b_faces] {
                     for comp in split_connected_components(&half, face_nbrs) {
-                        let sub = solve_chart_lscm(mesh, &comp);
+                        let sub = solve_chart_lscm(mesh, &comp, pins_ref);
                         if sub.bad_tris > ch.bad_tris {
                             ok = false;
                             break;
@@ -342,7 +383,65 @@ fn unwrap_lscm_inner(
         }
         final_charts.push(ch);
     }
-    let charts = final_charts;
+    let mut charts = final_charts;
+
+    // K-MAT1 post stages: Blender minimize-stretch polish (pins held fixed)
+    // and non-square image aspect correction, both before atlas packing.
+    if let Some(o) = &opts {
+        if o.minimize_stretch_iterations > 0 {
+            for ch in charts.iter_mut() {
+                let mut local_to_global = vec![usize::MAX; ch.uvs.len()];
+                let mut tris: Vec<[usize; 3]> = Vec::new();
+                for (lfi, &fi) in ch.faces.iter().enumerate() {
+                    let lv = &ch.face_local_verts[lfi];
+                    for (c, &lvi) in lv.iter().enumerate() {
+                        local_to_global[lvi] = mesh.faces[fi].verts[c];
+                    }
+                    for [ca, cb, cc] in mesh.triangulate_face_corners(fi) {
+                        tris.push([lv[ca], lv[cb], lv[cc]]);
+                    }
+                }
+                if local_to_global.iter().any(|&g| g == usize::MAX) {
+                    continue;
+                }
+                let pinned_mask: Vec<bool> = local_to_global
+                    .iter()
+                    .map(|g| o.pinned_verts.contains(g))
+                    .collect();
+                for it in 0..o.minimize_stretch_iterations {
+                    minimize_stretch_chart(
+                        mesh,
+                        &local_to_global,
+                        &tris,
+                        &mut ch.uvs,
+                        &pinned_mask,
+                        0x4D4154 ^ (it as u64).wrapping_mul(0x100_0000_01B3),
+                    );
+                }
+                // Re-derive the packing bbox after the polish moved verts.
+                let mut mn = [f64::INFINITY; 2];
+                let mut mx = [f64::NEG_INFINITY; 2];
+                for uv in &ch.uvs {
+                    mn[0] = mn[0].min(uv[0]);
+                    mn[1] = mn[1].min(uv[1]);
+                    mx[0] = mx[0].max(uv[0]);
+                    mx[1] = mx[1].max(uv[1]);
+                }
+                if mn[0].is_finite() {
+                    ch.w = (mx[0] - mn[0]).max(1e-9);
+                    ch.h = (mx[1] - mn[1]).max(1e-9);
+                }
+            }
+        }
+        if o.correct_aspect && (o.image_aspect - 1.0).abs() > 1e-12 {
+            for ch in charts.iter_mut() {
+                for uv in ch.uvs.iter_mut() {
+                    uv[0] *= o.image_aspect;
+                }
+                ch.w *= o.image_aspect;
+            }
+        }
+    }
 
     let sizes: Vec<(f64, f64)> = charts.iter().map(|c| (c.w, c.h)).collect();
     let total_rect_area: f64 = sizes.iter().map(|(w, h)| w * h).sum();
@@ -450,7 +549,16 @@ fn unwrap_lscm_inner(
                 2 => (chart.w - u, chart.h - v),
                 _ => (chart.h - v, u),
             };
-            let pu = ((ox + ru) * inv_bin).clamp(0.0, 1.0) as f32;
+            // K-MAT1/Blender `uv_parametrizer_pack`: after packing in
+            // aspect-scaled space, final UVs scale x by `aspect_y` (= h/w),
+            // so a 2:1 image yields u in [0, 0.5] with square texels.
+            let aspect_post = match &opts {
+                Some(o) if o.correct_aspect && (o.image_aspect - 1.0).abs() > 1e-12 => {
+                    1.0 / o.image_aspect
+                }
+                _ => 1.0,
+            };
+            let pu = (((ox + ru) * inv_bin).clamp(0.0, 1.0) * aspect_post) as f32;
             let pv = ((oy + rv) * inv_bin).clamp(0.0, 1.0) as f32;
             packed_uv.push([pu, pv]);
         }

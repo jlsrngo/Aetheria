@@ -43,12 +43,42 @@ pub(crate) fn segment_charts(
     angle_deg: f64,
     seed_dot_min: f64,
     absorb_small: bool,
+    seams: &std::collections::BTreeSet<(usize, usize)>,
 ) -> Vec<Vec<usize>> {
     let nf = mesh.faces.len();
     let cos_thresh = angle_deg.clamp(5.0, 179.0).to_radians().cos();
     let face_n = &prep.face_n;
     let face_a = &prep.face_a;
-    let face_nbrs = &prep.face_nbrs;
+    // K-MAT1: manual seams remove the shared-edge adjacency entirely, so no
+    // flood-fill or absorption pass can ever cross a seam (Blender `BM_ELEM_SEAM`).
+    let has_seam = |fi: usize, nb: usize| -> bool {
+        if seams.is_empty() {
+            return false;
+        }
+        let fa = &mesh.faces[fi].verts;
+        let fb = &mesh.faces[nb].verts;
+        let mut shared: [usize; 2] = [usize::MAX; 2];
+        let mut n = 0usize;
+        for a in fa.iter() {
+            if fb.contains(a) {
+                if n < 2 {
+                    shared[n] = *a;
+                }
+                n += 1;
+            }
+        }
+        n == 2 && seams.contains(&super::types::UnwrapOptions::seam(shared[0], shared[1]))
+    };
+    let filtered_nbrs: Vec<Vec<usize>> = if seams.is_empty() {
+        prep.face_nbrs.clone()
+    } else {
+        prep.face_nbrs
+            .iter()
+            .enumerate()
+            .map(|(fi, nbrs)| nbrs.iter().copied().filter(|&nb| !has_seam(fi, nb)).collect())
+            .collect()
+    };
+    let face_nbrs = &filtered_nbrs;
 
     // Seed flood-fill from largest-area faces first so major surfaces claim coherent charts
     let mut seed_order: Vec<usize> = (0..nf).collect();
