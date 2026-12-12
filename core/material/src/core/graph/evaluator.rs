@@ -443,6 +443,59 @@ enum CompiledOp {
         mid_level: CompiledInput,
         scale: CompiledInput,
     },
+    // K-MAT9/10/11/16/20 closures and world/light nodes (bake semantics:
+    // closure color passthrough + emission; see shader_math docs).
+    BsdfColor {
+        color: CompiledInput,
+        emission: Option<CompiledInput>,
+        emission_strength: Option<CompiledInput>,
+        toon: Option<(CompiledInput, CompiledInput)>,
+    },
+    Passthrough(CompiledInput),
+    MixShader {
+        fac: CompiledInput,
+        a: CompiledInput,
+        b: CompiledInput,
+    },
+    AddShader {
+        a: CompiledInput,
+        b: CompiledInput,
+    },
+    VolumeInfo {
+        output: crate::core::graph::ir::VolumeInfoOutput,
+        color: Option<CompiledInput>,
+        density: Option<CompiledInput>,
+    },
+    Raycast {
+        output: crate::core::graph::ir::RaycastOutput,
+    },
+    LightInfo {
+        output: crate::core::graph::ir::LightInfoOutput,
+    },
+    NormalDot {
+        a: CompiledInput,
+        b: CompiledInput,
+    },
+    SkyTexture {
+        model: crate::core::graph::ir::SkyModel,
+        sun_elevation: f32,
+        sun_rotation: f32,
+        turbidity: f32,
+        coord: Option<CompiledInput>,
+    },
+    LightFalloff {
+        kind: crate::core::graph::ir::LightFalloffKind,
+        strength: CompiledInput,
+        distance: CompiledInput,
+    },
+    IesLight {
+        profile: Vec<f32>,
+        direction: Option<CompiledInput>,
+    },
+    Background {
+        color: CompiledInput,
+        strength: CompiledInput,
+    },
 }
 
 /// Flattened, validated, cycle-free graph ready for fast repeated texel evaluation.
@@ -460,6 +513,8 @@ pub struct CompiledGraph {
     out_opacity: Option<CompiledInput>,
     pub toon: Option<ToonOverride>,
     pub bake_lighting_into_albedo: bool,
+    /// K-MAT20 custom AOVs by name (from OutputAov nodes + outputs.aovs).
+    pub aovs: std::collections::BTreeMap<String, CompiledInput>,
 }
 
 #[inline]
@@ -1543,6 +1598,116 @@ fn eval_op(
                 * scale.eval(regs).as_scalar();
             ParamValue::Vec3([dn[0] * amt, dn[1] * amt, dn[2] * amt])
         }
+        // K-MAT9/10/11/16/20 closures (bake-evaluator semantics documented
+        // at the NodeOp definitions; runtime shading is render-gpu/cpu).
+        CompiledOp::BsdfColor { color, emission, emission_strength, toon } => {
+            let mut c = color.eval(regs).as_vec3();
+            if let Some((size_in, smooth_in)) = toon {
+                let size = size_in.eval(regs).as_scalar();
+                let smooth = smooth_in.eval(regs).as_scalar();
+                let cosi = dot3(normalize3(sample.normal), normalize3(sample.incoming));
+                let f = if smooth.abs() < 1e-6 {
+                    if cosi > size { 1.0 } else { 0.0 }
+                } else {
+                    let t = ((cosi - (size - smooth)) / (2.0 * smooth)).clamp(0.0, 1.0);
+                    t * t * (3.0 - 2.0 * t)
+                };
+                c = c.map(|v| v * f);
+            }
+            if let Some(em) = emission {
+                let s = emission_strength
+                    .as_ref()
+                    .map(|i| i.eval(regs).as_scalar())
+                    .unwrap_or(1.0);
+                let e = em.eval(regs).as_vec3();
+                c = [c[0] + e[0] * s, c[1] + e[1] * s, c[2] + e[2] * s];
+            }
+            ParamValue::Vec3(c)
+        }
+        CompiledOp::Passthrough(inp) => inp.eval(regs),
+        CompiledOp::MixShader { fac, a, b } => {
+            let f = fac.eval(regs).as_scalar().clamp(0.0, 1.0);
+            let (va, vb) = (a.eval(regs).as_vec3(), b.eval(regs).as_vec3());
+            ParamValue::Vec3([
+                va[0] + (vb[0] - va[0]) * f,
+                va[1] + (vb[1] - va[1]) * f,
+                va[2] + (vb[2] - va[2]) * f,
+            ])
+        }
+        CompiledOp::AddShader { a, b } => {
+            let (va, vb) = (a.eval(regs).as_vec3(), b.eval(regs).as_vec3());
+            ParamValue::Vec3([va[0] + vb[0], va[1] + vb[1], va[2] + vb[2]])
+        }
+        CompiledOp::VolumeInfo { output, color, density } => {
+            use crate::core::graph::ir::VolumeInfoOutput as V;
+            match output {
+                V::Color => ParamValue::Vec3(
+                    color.as_ref().map(|i| i.eval(regs).as_vec3()).unwrap_or([0.0; 3]),
+                ),
+                V::Density => ParamValue::Scalar(
+                    density.as_ref().map(|i| i.eval(regs).as_scalar()).unwrap_or(0.0),
+                ),
+                V::Flame | V::Temperature => ParamValue::Scalar(0.0),
+            }
+        }
+        CompiledOp::Raycast { output } => {
+            use crate::core::graph::ir::RaycastOutput as R;
+            match output {
+                R::HitPosition => ParamValue::Vec3([0.0; 3]),
+                R::HitNormal => ParamValue::Vec3(sample.normal),
+                _ => ParamValue::Scalar(0.0),
+            }
+        }
+        CompiledOp::LightInfo { output } => {
+            use crate::core::graph::ir::LightInfoOutput as L;
+            match output {
+                L::Position => ParamValue::Vec3(sample.position_world),
+                L::Normal => ParamValue::Vec3(sample.normal),
+                L::Roughness => ParamValue::Scalar(0.5),
+                L::LightIndex => ParamValue::Scalar(0.0),
+                L::Factor => ParamValue::Scalar(1.0),
+                L::Mask => ParamValue::Scalar(1.0),
+                L::Direction => ParamValue::Vec3(normalize3(sample.incoming)),
+                L::Distance => ParamValue::Scalar(
+                    ((sample.camera_pos[0] - sample.position_world[0]).powi(2)
+                        + (sample.camera_pos[1] - sample.position_world[1]).powi(2)
+                        + (sample.camera_pos[2] - sample.position_world[2]).powi(2))
+                    .sqrt(),
+                ),
+            }
+        }
+        CompiledOp::NormalDot { a, b } => ParamValue::Scalar(dot3(
+            normalize3(a.eval(regs).as_vec3()),
+            normalize3(b.eval(regs).as_vec3()),
+        )),
+        CompiledOp::SkyTexture { model: _, sun_elevation, sun_rotation, turbidity, coord } => {
+            let dir = coord
+                .as_ref()
+                .map(|i| normalize3(i.eval(regs).as_vec3()))
+                .unwrap_or_else(|| normalize3(sample.incoming));
+            let sun = crate::core::graph::shader_math::sky_sun_direction(*sun_elevation, *sun_rotation);
+            ParamValue::Vec3(crate::core::graph::shader_math::eval_preetham_sky(dir, sun, *turbidity))
+        }
+        CompiledOp::LightFalloff { kind, strength, distance } => ParamValue::Scalar(
+            crate::core::graph::shader_math::eval_light_falloff(
+                *kind,
+                strength.eval(regs).as_scalar(),
+                distance.eval(regs).as_scalar(),
+            ),
+        ),
+        CompiledOp::IesLight { profile, direction } => {
+            let dir = direction
+                .as_ref()
+                .map(|i| normalize3(i.eval(regs).as_vec3()))
+                .unwrap_or_else(|| normalize3(sample.incoming));
+            let cos_t = dot3(dir, normalize3(sample.normal)).clamp(-1.0, 1.0);
+            ParamValue::Scalar(crate::core::graph::shader_math::eval_ies(profile, cos_t.acos()))
+        }
+        CompiledOp::Background { color, strength } => {
+            let c = color.eval(regs).as_vec3();
+            let s = strength.eval(regs).as_scalar();
+            ParamValue::Vec3([c[0] * s, c[1] * s, c[2] * s])
+        }
     }
 }
 
@@ -2052,6 +2217,104 @@ impl CompiledGraph {
                     mid_level: lower_in(mid_level),
                     scale: lower_in(scale),
                 },
+                NodeOp::Principled { base_color, emission, emission_strength, .. } => CompiledOp::BsdfColor {
+                    color: lower_in(base_color),
+                    emission: emission.as_ref().map(lower_in),
+                    emission_strength: emission_strength.as_ref().map(lower_in),
+                    toon: None,
+                },
+                NodeOp::OpenPbr { base_color, emission, emission_strength, .. } => CompiledOp::BsdfColor {
+                    color: lower_in(base_color),
+                    emission: emission.as_ref().map(lower_in),
+                    emission_strength: emission_strength.as_ref().map(lower_in),
+                    toon: None,
+                },
+                NodeOp::Diffuse { color, .. }
+                | NodeOp::Glossy { color, .. }
+                | NodeOp::Glass { color, .. }
+                | NodeOp::Refraction { color, .. }
+                | NodeOp::Translucent { color }
+                | NodeOp::Transparent { color }
+                | NodeOp::Sheen { color, .. }
+                | NodeOp::Specular { color, .. }
+                | NodeOp::Hair { color, .. }
+                | NodeOp::PrincipledHair { color, .. }
+                | NodeOp::VolumePrincipled { color, .. }
+                | NodeOp::VolumeAbsorption { color, .. }
+                | NodeOp::VolumeScatter { color, .. } => CompiledOp::BsdfColor {
+                    color: lower_in(color),
+                    emission: None,
+                    emission_strength: None,
+                    toon: None,
+                },
+                NodeOp::VolumeCoefficients { absorption, .. } => CompiledOp::BsdfColor {
+                    color: lower_in(absorption),
+                    emission: None,
+                    emission_strength: None,
+                    toon: None,
+                },
+                NodeOp::Toon { color, size, smooth, .. } => CompiledOp::BsdfColor {
+                    color: lower_in(color),
+                    emission: None,
+                    emission_strength: None,
+                    toon: Some((lower_in(size), lower_in(smooth))),
+                },
+                NodeOp::Emission { color, strength } => CompiledOp::BsdfColor {
+                    color: CompiledInput::Scalar(0.0),
+                    emission: Some(lower_in(color)),
+                    emission_strength: strength.as_ref().map(lower_in),
+                    toon: None,
+                },
+                NodeOp::Holdout | NodeOp::RayPortal => CompiledOp::BsdfColor {
+                    color: CompiledInput::Scalar(0.0),
+                    emission: None,
+                    emission_strength: None,
+                    toon: None,
+                },
+                NodeOp::MixShader { fac, a, b } => CompiledOp::MixShader {
+                    fac: lower_in(fac),
+                    a: lower_in(a),
+                    b: lower_in(b),
+                },
+                NodeOp::AddShader { a, b } => CompiledOp::AddShader {
+                    a: lower_in(a),
+                    b: lower_in(b),
+                },
+                NodeOp::VolumeInfo { output, color, density } => CompiledOp::VolumeInfo {
+                    output: *output,
+                    color: color.as_ref().map(lower_in),
+                    density: density.as_ref().map(lower_in),
+                },
+                NodeOp::ShaderToRgb { input } => CompiledOp::Passthrough(lower_in(input)),
+                NodeOp::OutputAov { input, .. } => CompiledOp::Passthrough(lower_in(input)),
+                NodeOp::Raycast { output } => CompiledOp::Raycast { output: *output },
+                NodeOp::LightInfo { output } => CompiledOp::LightInfo { output: *output },
+                NodeOp::NormalDot { a, b } => CompiledOp::NormalDot {
+                    a: lower_in(a),
+                    b: lower_in(b),
+                },
+                NodeOp::SkyTexture { model, sun_elevation, sun_rotation, turbidity, coord } => {
+                    CompiledOp::SkyTexture {
+                        model: *model,
+                        sun_elevation: *sun_elevation,
+                        sun_rotation: *sun_rotation,
+                        turbidity: *turbidity,
+                        coord: coord.as_ref().map(lower_in),
+                    }
+                }
+                NodeOp::LightFalloff { kind, strength, distance } => CompiledOp::LightFalloff {
+                    kind: *kind,
+                    strength: lower_in(strength),
+                    distance: lower_in(distance),
+                },
+                NodeOp::IesLight { profile, direction } => CompiledOp::IesLight {
+                    profile: profile.clone(),
+                    direction: direction.as_ref().map(lower_in),
+                },
+                NodeOp::Background { color, strength } => CompiledOp::Background {
+                    color: lower_in(color),
+                    strength: lower_in(strength),
+                },
             };
             ops.push(cop);
         }
@@ -2084,6 +2347,19 @@ impl CompiledGraph {
         }
         let height_op_indices: Vec<usize> = (0..ops.len()).filter(|&i| needed[i]).collect();
 
+        // K-MAT20: collect AOV inputs (outputs.aovs entries + OutputAov nodes).
+        let mut aovs: std::collections::BTreeMap<String, CompiledInput> = graph
+            .outputs
+            .aovs
+            .iter()
+            .map(|(k, v)| (k.clone(), lower_in(v)))
+            .collect();
+        for nid in &order {
+            if let NodeOp::OutputAov { input, name } = &graph.nodes[nid] {
+                aovs.insert(name.clone(), lower_in(input));
+            }
+        }
+
         Ok(Self {
             ops,
             height_op_indices,
@@ -2096,12 +2372,28 @@ impl CompiledGraph {
             out_opacity: graph.outputs.opacity.as_ref().map(lower_in),
             toon: graph.toon,
             bake_lighting_into_albedo: graph.bake_lighting_into_albedo,
+            aovs,
         })
     }
 
     pub fn evaluate(&self, sample: &SurfaceSample) -> EvalResult {
         let mut regs = Vec::with_capacity(self.ops.len());
         self.evaluate_into(sample, &mut regs)
+    }
+
+    /// K-MAT20: evaluates the frame outputs plus every custom AOV in one pass.
+    pub fn evaluate_with_aovs(
+        &self,
+        sample: &SurfaceSample,
+    ) -> (EvalResult, std::collections::BTreeMap<String, ParamValue>) {
+        let mut regs = Vec::with_capacity(self.ops.len());
+        let out = self.evaluate_into(sample, &mut regs);
+        let aovs = self
+            .aovs
+            .iter()
+            .map(|(k, inp)| (k.clone(), inp.eval(&regs)))
+            .collect();
+        (out, aovs)
     }
 
     pub fn evaluate_into(&self, sample: &SurfaceSample, regs: &mut Vec<ParamValue>) -> EvalResult {

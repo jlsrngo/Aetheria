@@ -949,6 +949,124 @@ pub fn normal_map_transform(
     }
 }
 
+/// XYZ (D65) -> linear sRGB (shared by Wavelength and Sky evaluations).
+pub fn xyz_to_linear_srgb(xyz: [f32; 3]) -> [f32; 3] {
+    let m = [
+        [3.2404542, -1.5371385, -0.4985314],
+        [-0.9692660, 1.8760108, 0.0415560],
+        [0.0556434, -0.2040259, 1.0572252],
+    ];
+    [
+        (m[0][0] * xyz[0] + m[0][1] * xyz[1] + m[0][2] * xyz[2]).max(0.0),
+        (m[1][0] * xyz[0] + m[1][1] * xyz[1] + m[1][2] * xyz[2]).max(0.0),
+        (m[2][0] * xyz[0] + m[2][1] * xyz[1] + m[2][2] * xyz[2]).max(0.0),
+    ]
+}
+
+fn sky_perez(lam: [f32; 5], theta: f32, gamma: f32) -> f32 {
+    let ct = theta.cos();
+    let cg = gamma.cos();
+    (1.0 + lam[0] * (lam[1] / ct).exp()) * (1.0 + lam[2] * (lam[3] * gamma).exp() + lam[4] * cg * cg)
+}
+
+/// Blender Preetham sky (`sky_precompute_old` + Perez function +
+/// `node_tex_sky_preetham`): evaluates linear RGB radiance for a view
+/// direction given the sun direction and turbidity.
+pub fn eval_preetham_sky(dir: [f32; 3], sun_dir: [f32; 3], turbidity: f32) -> [f32; 3] {
+    let t = turbidity.max(0.1);
+    let theta = sun_dir[2].clamp(-1.0, 1.0).acos(); // sun zenith angle
+    let theta2 = theta * theta;
+    let theta3 = theta2 * theta;
+    let t2 = t * t;
+    let chi = (4.0 / 9.0 - t / 120.0) * (std::f32::consts::PI - 2.0 * theta);
+    let mut radiance = [
+        ((4.0453 * t - 4.9710) * chi.tan() - 0.2155 * t + 2.4192) * 0.06,
+        (0.00166 * theta3 - 0.00375 * theta2 + 0.00209 * theta) * t2
+            + (-0.02903 * theta3 + 0.06377 * theta2 - 0.03202 * theta + 0.00394) * t
+            + (0.11693 * theta3 - 0.21196 * theta2 + 0.06052 * theta + 0.25886),
+        (0.00275 * theta3 - 0.00610 * theta2 + 0.00317 * theta) * t2
+            + (-0.04214 * theta3 + 0.08970 * theta2 - 0.04153 * theta + 0.00516) * t
+            + (0.15346 * theta3 - 0.26756 * theta2 + 0.06670 * theta + 0.26688),
+    ];
+    let config_y = [
+        0.1787 * t - 1.4630,
+        -0.3554 * t + 0.4275,
+        -0.0227 * t + 5.3251,
+        0.1206 * t - 2.5771,
+        -0.0670 * t + 0.3703,
+    ];
+    let config_x = [
+        -0.0193 * t - 0.2592,
+        -0.0665 * t + 0.0008,
+        -0.0004 * t + 0.2125,
+        -0.0641 * t - 0.8989,
+        -0.0033 * t + 0.0452,
+    ];
+    let config_y2 = [
+        -0.0167 * t - 0.2608,
+        -0.0950 * t + 0.0092,
+        -0.0079 * t + 0.2102,
+        -0.0441 * t - 1.6537,
+        -0.0109 * t + 0.0529,
+    ];
+    radiance[0] /= sky_perez(config_y, theta, 0.0);
+    radiance[1] /= sky_perez(config_x, theta, 0.0);
+    radiance[2] /= sky_perez(config_y2, theta, 0.0);
+
+    let view_theta = dir[2].clamp(-1.0, 1.0).acos();
+    let gamma = (dir[0] * sun_dir[0] + dir[1] * sun_dir[1] + dir[2] * sun_dir[2]).clamp(-1.0, 1.0).acos();
+    let big_y = radiance[0] * sky_perez(config_y, view_theta, gamma);
+    let x = radiance[1] * sky_perez(config_x, view_theta, gamma);
+    let y = radiance[2] * sky_perez(config_y2, view_theta, gamma);
+    let xyz = if y.abs() > 1e-12 {
+        [big_y * x / y, big_y, big_y * (1.0 - x - y) / y]
+    } else {
+        [0.0, 0.0, 0.0]
+    };
+    xyz_to_linear_srgb(xyz)
+}
+
+/// Sun direction from Blender Sky Texture elevation/rotation:
+/// elevation above horizon, rotation azimuth (0 = +Y, clockwise).
+pub fn sky_sun_direction(elevation: f32, rotation: f32) -> [f32; 3] {
+    let (ce, se) = (elevation.cos(), elevation.sin());
+    let (cr, sr) = rotation.sin_cos();
+    let v = [ce * sr, ce * cr, se];
+    let l = len3(v);
+    if l > 1e-12 { v.map(|x| x / l) } else { [0.0, 1.0, 0.0] }
+}
+
+/// Blender Light Falloff node curves (strength scaled by distance falloff).
+pub fn eval_light_falloff(kind: crate::core::graph::ir::LightFalloffKind, strength: f32, distance: f32) -> f32 {
+    use crate::core::graph::ir::LightFalloffKind as K;
+    let d = distance.max(0.0);
+    let out = match kind {
+        K::Constant => strength,
+        K::Linear => strength / d.max(1e-4),
+        K::Quadratic => strength / (d * d).max(1e-8),
+    };
+    if out.is_finite() { out } else { 0.0 }
+}
+
+/// IES candela sampling: uniform-azimuth profile over 0..180 degrees
+/// (Blender IES light distribution lookup, simplified azimuth model).
+pub fn eval_ies(profile: &[f32], theta_rad: f32) -> f32 {
+    if profile.is_empty() {
+        return 0.0;
+    }
+    if profile.len() == 1 {
+        return profile[0].max(0.0);
+    }
+    let deg = theta_rad.clamp(0.0, std::f32::consts::PI) * 180.0 / std::f32::consts::PI;
+    let step = 180.0 / (profile.len() - 1) as f32;
+    let pos = (deg / step).clamp(0.0, (profile.len() - 1) as f32);
+    let i = pos.floor() as usize;
+    let frac = pos - i as f32;
+    let a = profile[i];
+    let b = profile[(i + 1).min(profile.len() - 1)];
+    (a + (b - a) * frac).max(0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

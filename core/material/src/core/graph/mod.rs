@@ -8,3 +8,4 @@ pub mod layers;
 pub mod presets;
 pub mod procedural;
 pub mod shader_math;
+pub mod wgsl;

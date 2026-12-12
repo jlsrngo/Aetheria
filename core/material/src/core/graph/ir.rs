@@ -388,6 +388,10 @@ fn default_anchored_scale() -> [f32; 2] {
     [0.18, 0.18]
 }
 
+fn default_turbidity() -> f32 {
+    2.2
+}
+
 fn default_noise4_perlin() -> bool {
     true
 }
@@ -1082,6 +1086,221 @@ pub enum NodeOp {
         mid_level: NodeInput,
         scale: NodeInput,
     },
+    // --- K-MAT9/K-MAT10/K-MAT11/K-MAT16/K-MAT20 closure, volume, world/light nodes ---
+    /// Principled BSDF (bake evaluator returns base color + emission;
+    /// runtime shading lives in render-gpu/render-cpu — documented).
+    Principled {
+        base_color: NodeInput,
+        #[serde(default)]
+        metallic: Option<NodeInput>,
+        #[serde(default)]
+        roughness: Option<NodeInput>,
+        #[serde(default)]
+        ior: Option<NodeInput>,
+        #[serde(default)]
+        alpha: Option<NodeInput>,
+        #[serde(default)]
+        emission: Option<NodeInput>,
+        #[serde(default)]
+        emission_strength: Option<NodeInput>,
+    },
+    /// OpenPBR Surface (subset of lobes carried as named inputs).
+    OpenPbr {
+        base_color: NodeInput,
+        #[serde(default)]
+        metallic: Option<NodeInput>,
+        #[serde(default)]
+        roughness: Option<NodeInput>,
+        #[serde(default)]
+        ior: Option<NodeInput>,
+        #[serde(default)]
+        transmission: Option<NodeInput>,
+        #[serde(default)]
+        coat_weight: Option<NodeInput>,
+        #[serde(default)]
+        coat_roughness: Option<NodeInput>,
+        #[serde(default)]
+        sheen_weight: Option<NodeInput>,
+        #[serde(default)]
+        emission: Option<NodeInput>,
+        #[serde(default)]
+        emission_strength: Option<NodeInput>,
+    },
+    Diffuse {
+        color: NodeInput,
+        #[serde(default)]
+        roughness: Option<NodeInput>,
+    },
+    Glossy {
+        color: NodeInput,
+        #[serde(default)]
+        distribution: GlossyDistribution,
+        #[serde(default)]
+        roughness: Option<NodeInput>,
+    },
+    Glass {
+        color: NodeInput,
+        #[serde(default)]
+        distribution: GlossyDistribution,
+        #[serde(default)]
+        roughness: Option<NodeInput>,
+        #[serde(default)]
+        ior: Option<NodeInput>,
+    },
+    Refraction {
+        color: NodeInput,
+        #[serde(default)]
+        distribution: GlossyDistribution,
+        #[serde(default)]
+        roughness: Option<NodeInput>,
+        #[serde(default)]
+        ior: Option<NodeInput>,
+    },
+    /// Toon BSDF (K-MAT11): Size/Smooth stepped response.
+    Toon {
+        color: NodeInput,
+        #[serde(default)]
+        kind: ToonKind,
+        size: NodeInput,
+        smooth: NodeInput,
+    },
+    Translucent {
+        color: NodeInput,
+    },
+    Transparent {
+        color: NodeInput,
+    },
+    Sheen {
+        color: NodeInput,
+        #[serde(default)]
+        roughness: Option<NodeInput>,
+    },
+    Emission {
+        color: NodeInput,
+        #[serde(default)]
+        strength: Option<NodeInput>,
+    },
+    Holdout,
+    Specular {
+        color: NodeInput,
+        #[serde(default)]
+        distribution: GlossyDistribution,
+        #[serde(default)]
+        roughness: Option<NodeInput>,
+    },
+    Hair {
+        color: NodeInput,
+        #[serde(default)]
+        offset: Option<NodeInput>,
+        #[serde(default)]
+        roughness: Option<NodeInput>,
+    },
+    PrincipledHair {
+        color: NodeInput,
+        #[serde(default)]
+        melanin: Option<NodeInput>,
+        #[serde(default)]
+        roughness: Option<NodeInput>,
+        #[serde(default)]
+        ior: Option<NodeInput>,
+    },
+    RayPortal,
+    MixShader {
+        fac: NodeInput,
+        a: NodeInput,
+        b: NodeInput,
+    },
+    AddShader {
+        a: NodeInput,
+        b: NodeInput,
+    },
+    VolumePrincipled {
+        color: NodeInput,
+        density: NodeInput,
+        #[serde(default)]
+        anisotropy: Option<NodeInput>,
+        #[serde(default)]
+        emission: Option<NodeInput>,
+        #[serde(default)]
+        emission_strength: Option<NodeInput>,
+    },
+    VolumeAbsorption {
+        color: NodeInput,
+        density: NodeInput,
+    },
+    VolumeScatter {
+        color: NodeInput,
+        density: NodeInput,
+        #[serde(default)]
+        anisotropy: Option<NodeInput>,
+    },
+    VolumeCoefficients {
+        absorption: NodeInput,
+        scattering: NodeInput,
+        #[serde(default)]
+        anisotropy: Option<NodeInput>,
+    },
+    VolumeInfo {
+        #[serde(default)]
+        output: VolumeInfoOutput,
+        #[serde(default)]
+        color: Option<NodeInput>,
+        #[serde(default)]
+        density: Option<NodeInput>,
+    },
+    /// Shader To RGB bridge (K-MAT11): bake passthrough of closure color;
+    /// runtime NPR conversion happens in render-gpu (documented).
+    ShaderToRgb {
+        input: NodeInput,
+    },
+    Raycast {
+        #[serde(default)]
+        output: RaycastOutput,
+    },
+    LightInfo {
+        #[serde(default)]
+        output: LightInfoOutput,
+    },
+    NormalDot {
+        a: NodeInput,
+        b: NodeInput,
+    },
+    /// Sky Texture (K-MAT20): Preetham exact; Nishita/HosekWilkie use the
+    /// Preetham evaluation in the bake evaluator (documented deviation).
+    SkyTexture {
+        #[serde(default)]
+        model: SkyModel,
+        #[serde(default)]
+        sun_elevation: f32,
+        #[serde(default)]
+        sun_rotation: f32,
+        #[serde(default = "default_turbidity")]
+        turbidity: f32,
+        #[serde(default)]
+        coord: Option<NodeInput>,
+    },
+    LightFalloff {
+        #[serde(default)]
+        kind: LightFalloffKind,
+        strength: NodeInput,
+        distance: NodeInput,
+    },
+    /// IES light profile (uniform-azimuth candela table over 0..180 deg).
+    IesLight {
+        profile: Vec<f32>,
+        #[serde(default)]
+        direction: Option<NodeInput>,
+    },
+    /// World Background (color * strength).
+    Background {
+        color: NodeInput,
+        strength: NodeInput,
+    },
+    /// Custom AOV passthrough (K-MAT20): value also registered in outputs.aovs.
+    OutputAov {
+        input: NodeInput,
+        name: String,
+    },
     WearMask {
         kind: crate::generators::GeneratorKind,
         #[serde(default = "default_half")]
@@ -1300,6 +1519,144 @@ impl NodeOp {
                 out.push(mid_level);
                 out.push(scale);
             }
+            NodeOp::Principled { base_color, metallic, roughness, ior, alpha, emission, emission_strength } => {
+                out.push(base_color);
+                for o in [metallic, roughness, ior, alpha, emission, emission_strength] {
+                    if let Some(i) = o {
+                        out.push(i);
+                    }
+                }
+            }
+            NodeOp::OpenPbr { base_color, metallic, roughness, ior, transmission, coat_weight, coat_roughness, sheen_weight, emission, emission_strength } => {
+                out.push(base_color);
+                for o in [metallic, roughness, ior, transmission, coat_weight, coat_roughness, sheen_weight, emission, emission_strength] {
+                    if let Some(i) = o {
+                        out.push(i);
+                    }
+                }
+            }
+            NodeOp::Diffuse { color, roughness } => {
+                out.push(color);
+                if let Some(i) = roughness {
+                    out.push(i);
+                }
+            }
+            NodeOp::Glossy { color, roughness, .. }
+            | NodeOp::Specular { color, roughness, .. } => {
+                out.push(color);
+                if let Some(i) = roughness {
+                    out.push(i);
+                }
+            }
+            NodeOp::Glass { color, roughness, ior, .. }
+            | NodeOp::Refraction { color, roughness, ior, .. } => {
+                out.push(color);
+                if let Some(i) = roughness {
+                    out.push(i);
+                }
+                if let Some(i) = ior {
+                    out.push(i);
+                }
+            }
+            NodeOp::Toon { color, size, smooth, .. } => {
+                out.push(color);
+                out.push(size);
+                out.push(smooth);
+            }
+            NodeOp::Translucent { color }
+            | NodeOp::Transparent { color }
+            | NodeOp::ShaderToRgb { input: color } => out.push(color),
+            NodeOp::Sheen { color, roughness } => {
+                out.push(color);
+                if let Some(i) = roughness {
+                    out.push(i);
+                }
+            }
+            NodeOp::Emission { color, strength } => {
+                out.push(color);
+                if let Some(i) = strength {
+                    out.push(i);
+                }
+            }
+            NodeOp::Holdout | NodeOp::RayPortal => {}
+            NodeOp::Hair { color, offset, roughness } => {
+                out.push(color);
+                if let Some(i) = offset {
+                    out.push(i);
+                }
+                if let Some(i) = roughness {
+                    out.push(i);
+                }
+            }
+            NodeOp::PrincipledHair { color, melanin, roughness, ior } => {
+                out.push(color);
+                for o in [melanin, roughness, ior] {
+                    if let Some(i) = o {
+                        out.push(i);
+                    }
+                }
+            }
+            NodeOp::MixShader { fac, a, b } => {
+                out.push(fac);
+                out.push(a);
+                out.push(b);
+            }
+            NodeOp::AddShader { a, b } => {
+                out.push(a);
+                out.push(b);
+            }
+            NodeOp::VolumePrincipled { color, density, anisotropy, emission, emission_strength } => {
+                out.push(color);
+                out.push(density);
+                for o in [anisotropy, emission, emission_strength] {
+                    if let Some(i) = o {
+                        out.push(i);
+                    }
+                }
+            }
+            NodeOp::VolumeAbsorption { color, density } | NodeOp::VolumeScatter { color, density, .. } => {
+                out.push(color);
+                out.push(density);
+            }
+            NodeOp::VolumeCoefficients { absorption, scattering, anisotropy } => {
+                out.push(absorption);
+                out.push(scattering);
+                if let Some(i) = anisotropy {
+                    out.push(i);
+                }
+            }
+            NodeOp::VolumeInfo { color, density, .. } => {
+                if let Some(i) = color {
+                    out.push(i);
+                }
+                if let Some(i) = density {
+                    out.push(i);
+                }
+            }
+            NodeOp::Raycast { .. } | NodeOp::LightInfo { .. } => {}
+            NodeOp::NormalDot { a, b } => {
+                out.push(a);
+                out.push(b);
+            }
+            NodeOp::SkyTexture { coord, .. } => {
+                if let Some(i) = coord {
+                    out.push(i);
+                }
+            }
+            NodeOp::LightFalloff { strength, distance, .. } => {
+                out.push(strength);
+                out.push(distance);
+            }
+            NodeOp::IesLight { direction, .. } => {
+                if let Some(i) = direction {
+                    out.push(i);
+                }
+            }
+            NodeOp::Background { color, strength } => {
+                out.push(color);
+                out.push(strength);
+            }
+            NodeOp::OutputAov { input, .. } => out.push(input),
         }
     }
 }
@@ -1346,6 +1703,98 @@ pub struct OutputSlots {
     pub emissive: Option<NodeInput>,
     #[serde(default)]
     pub opacity: Option<NodeInput>,
+    /// K-MAT20 custom AOV outputs by name (from `OutputAov` nodes).
+    #[serde(default)]
+    pub aovs: std::collections::BTreeMap<String, NodeInput>,
+}
+
+/// K-MAT20 shader editor context (Object | World | Light graph).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShaderContext {
+    #[default]
+    Object,
+    World,
+    Light,
+}
+
+/// Glossy/Glass distribution modes (Blender `SHD_GLOSSY_*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GlossyDistribution {
+    #[default]
+    Ggx,
+    Beckmann,
+    AshikhminShirley,
+    MultiGgx,
+}
+
+/// Toon BSDF component type (K-MAT11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToonKind {
+    #[default]
+    Diffuse,
+    Glossy,
+}
+
+/// Sky texture model (K-MAT20). Nishita/HosekWilkie fall back to the
+/// Preetham evaluation in the bake evaluator (documented deviation).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkyModel {
+    #[default]
+    Preetham,
+    Nishita,
+    HosekWilkie,
+}
+
+/// Light falloff curve (K-MAT20, Blender Light Falloff node).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LightFalloffKind {
+    #[default]
+    Quadratic,
+    Linear,
+    Constant,
+}
+
+/// Raycast node output selector (K-MAT11; bake context has no raycaster).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RaycastOutput {
+    #[default]
+    IsHit,
+    SelfHit,
+    HitDistance,
+    HitPosition,
+    HitNormal,
+}
+
+/// Light Info node output selector (K-MAT11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LightInfoOutput {
+    #[default]
+    Position,
+    Normal,
+    Roughness,
+    LightIndex,
+    Factor,
+    Mask,
+    Direction,
+    Distance,
+}
+
+/// Volume Info node output selector (K-MAT16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VolumeInfoOutput {
+    #[default]
+    Color,
+    Density,
+    Flame,
+    Temperature,
 }
 
 /// Complete serializable surface synthesis graph.
@@ -1361,6 +1810,9 @@ pub struct MaterialGraph {
     pub toon: Option<ToonOverride>,
     #[serde(default)]
     pub bake_lighting_into_albedo: bool,
+    /// K-MAT20 shader context this graph belongs to (Object/World/Light).
+    #[serde(default)]
+    pub context: ShaderContext,
     /// K-MAT15 reusable node-group definitions by name (expanded at compile).
     #[serde(default)]
     pub groups: BTreeMap<String, NodeGroupDef>,
@@ -1532,6 +1984,12 @@ impl MaterialGraph {
             ao: rewrite_input(&out.outputs.ao, &alias),
             emissive: out.outputs.emissive.as_ref().map(|i| rewrite_input(i, &alias)),
             opacity: out.outputs.opacity.as_ref().map(|i| rewrite_input(i, &alias)),
+            aovs: out
+                .outputs
+                .aovs
+                .iter()
+                .map(|(k, v)| (k.clone(), rewrite_input(v, &alias)))
+                .collect(),
         };
         Ok((out, alias))
     }
@@ -1710,6 +2168,109 @@ fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
             f(mid_level);
             f(scale);
         }
+        NodeOp::Principled { base_color, metallic, roughness, ior, alpha, emission, emission_strength } => {
+            f(base_color);
+            for o in [metallic, roughness, ior, alpha, emission, emission_strength] {
+                opt(o, f);
+            }
+        }
+        NodeOp::OpenPbr { base_color, metallic, roughness, ior, transmission, coat_weight, coat_roughness, sheen_weight, emission, emission_strength } => {
+            f(base_color);
+            for o in [metallic, roughness, ior, transmission, coat_weight, coat_roughness, sheen_weight, emission, emission_strength] {
+                opt(o, f);
+            }
+        }
+        NodeOp::Diffuse { color, roughness } => {
+            f(color);
+            opt(roughness, f);
+        }
+        NodeOp::Glossy { color, roughness, .. } | NodeOp::Specular { color, roughness, .. } => {
+            f(color);
+            opt(roughness, f);
+        }
+        NodeOp::Glass { color, roughness, ior, .. } | NodeOp::Refraction { color, roughness, ior, .. } => {
+            f(color);
+            opt(roughness, f);
+            opt(ior, f);
+        }
+        NodeOp::Toon { color, size, smooth, .. } => {
+            f(color);
+            f(size);
+            f(smooth);
+        }
+        NodeOp::Translucent { color } | NodeOp::Transparent { color } | NodeOp::ShaderToRgb { input: color } => {
+            f(color)
+        }
+        NodeOp::Sheen { color, roughness } => {
+            f(color);
+            opt(roughness, f);
+        }
+        NodeOp::Emission { color, strength } => {
+            f(color);
+            opt(strength, f);
+        }
+        NodeOp::Holdout | NodeOp::RayPortal => {}
+        NodeOp::Hair { color, offset, roughness } => {
+            f(color);
+            opt(offset, f);
+            opt(roughness, f);
+        }
+        NodeOp::PrincipledHair { color, melanin, roughness, ior } => {
+            f(color);
+            for o in [melanin, roughness, ior] {
+                opt(o, f);
+            }
+        }
+        NodeOp::MixShader { fac, a, b } => {
+            f(fac);
+            f(a);
+            f(b);
+        }
+        NodeOp::AddShader { a, b } => {
+            f(a);
+            f(b);
+        }
+        NodeOp::VolumePrincipled { color, density, anisotropy, emission, emission_strength } => {
+            f(color);
+            f(density);
+            for o in [anisotropy, emission, emission_strength] {
+                opt(o, f);
+            }
+        }
+        NodeOp::VolumeAbsorption { color, density } => {
+            f(color);
+            f(density);
+        }
+        NodeOp::VolumeScatter { color, density, anisotropy } => {
+            f(color);
+            f(density);
+            opt(anisotropy, f);
+        }
+        NodeOp::VolumeCoefficients { absorption, scattering, anisotropy } => {
+            f(absorption);
+            f(scattering);
+            opt(anisotropy, f);
+        }
+        NodeOp::VolumeInfo { color, density, .. } => {
+            opt(color, f);
+            opt(density, f);
+        }
+        NodeOp::Raycast { .. } | NodeOp::LightInfo { .. } => {}
+        NodeOp::NormalDot { a, b } => {
+            f(a);
+            f(b);
+        }
+        NodeOp::SkyTexture { coord, .. } => opt(coord, f),
+        NodeOp::LightFalloff { strength, distance, .. } => {
+            f(strength);
+            f(distance);
+        }
+        NodeOp::IesLight { direction, .. } => opt(direction, f),
+        NodeOp::Background { color, strength } => {
+            f(color);
+            f(strength);
+        }
+        NodeOp::OutputAov { input, .. } => f(input),
     }
 }
 
@@ -2059,6 +2620,27 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
                             "[CHECK] {path}.nodes.{nid}: curves need >=2 finite increasing points per channel"
                         ));
                     }
+                }
+            }
+            NodeOp::OutputAov { name, .. } => {
+                if name.trim().is_empty() {
+                    return Err(format!(
+                        "[CHECK] {path}.nodes.{nid}: output_aov requires a non-empty name"
+                    ));
+                }
+            }
+            NodeOp::SkyTexture { turbidity, sun_elevation, sun_rotation, .. } => {
+                if !turbidity.is_finite() || *turbidity <= 0.0 || !sun_elevation.is_finite() || !sun_rotation.is_finite() {
+                    return Err(format!(
+                        "[CHECK] {path}.nodes.{nid}: invalid sky_texture parameters"
+                    ));
+                }
+            }
+            NodeOp::IesLight { profile, .. } => {
+                if profile.is_empty() || profile.iter().any(|v| !v.is_finite()) {
+                    return Err(format!(
+                        "[CHECK] {path}.nodes.{nid}: ies_light profile must be non-empty finite candela values"
+                    ));
                 }
             }
             NodeOp::MagicTexture { depth, .. } => {

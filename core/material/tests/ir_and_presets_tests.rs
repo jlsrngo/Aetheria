@@ -449,3 +449,62 @@ fn kmot_mat15_node_groups_expand_and_evaluate() {
     let g3: MaterialGraph = serde_json::from_str(cyclic).expect("parse cyclic");
     assert!(g3.expand_groups().unwrap_err().contains("[CHECK]"), "cyclic group must error");
 }
+
+#[test]
+fn kmot_mat9plus_closures_sky_aov_evaluate() {
+    // Principled -> ShaderToRGB -> base color; LightFalloff -> height;
+    // SkyTexture -> roughness (world graph semantics in bake evaluator);
+    // OutputAov passthrough registered by name.
+    let json = r#"{
+      "version": 1,
+      "params": {},
+      "context": "world",
+      "nodes": {
+        "pr": { "op": "principled", "base_color": [0.8, 0.2, 0.1], "metallic": 0.9, "roughness": 0.3, "emission": [0.1, 0.0, 0.0], "emission_strength": 2.0 },
+        "s2r": { "op": "shader_to_rgb", "input": "pr" },
+        "lf": { "op": "light_falloff", "kind": "quadratic", "strength": 4.0, "distance": 2.0 },
+        "sky": { "op": "sky_texture", "model": "preetham", "sun_elevation": 0.785398, "sun_rotation": 0.0, "turbidity": 2.2, "coord": [0.0, 0.0, 1.0] },
+        "aov": { "op": "output_aov", "input": "lf", "name": "custom_mask" },
+        "c": { "op": "const", "value": 0.5 }
+      },
+      "outputs": { "base_color": "s2r", "roughness": "sky", "metallic": "c", "height": "aov", "ao": "c" }
+    }"#;
+    let graph: MaterialGraph = serde_json::from_str(json).expect("parse closure graph");
+    assert_eq!(graph.context, material::ShaderContext::World);
+    let compiled = CompiledGraph::compile(&graph, "kmat9").expect("compile closures");
+    let (out, aovs) = compiled.evaluate_with_aovs(&SurfaceSample::default());
+    // Principled bake color = base + emission*strength = [0.8+0.2, 0.2, 0.1].
+    assert!((out.base_color[0] - 1.0).abs() < 1e-6, "principled+s2r red: {:?}", out.base_color);
+    assert!((out.base_color[1] - 0.2).abs() < 1e-6 && (out.base_color[2] - 0.1).abs() < 1e-6);
+    // LightFalloff quadratic: 4 / 2^2 = 1 -> AOV + height (clamped in EvalResult height to [0,1]).
+    let aov_v = aovs["custom_mask"].as_scalar();
+    assert!((aov_v - 1.0).abs() < 1e-6, "custom AOV falloff: {aov_v}");
+    assert!((out.height - 1.0).abs() < 1e-6);
+    // Sky at zenith looking at sun-ish direction must be bright (roughness passthrough of sky luminance via vec3->scalar luma, clamped [0.04,1]).
+    assert!(out.roughness > 0.04, "sky roughness channel: {}", out.roughness);
+
+    // MixShader/AddShader + Toon stepped response.
+    let json2 = r#"{
+      "version": 1, "params": {},
+      "nodes": {
+        "toon": { "op": "toon", "color": [1.0, 0.0, 0.0], "kind": "diffuse", "size": 0.5, "smooth": 0.0 },
+        "emit": { "op": "emission", "color": [0.0, 1.0, 0.0], "strength": 0.5 },
+        "mixs": { "op": "mix_shader", "fac": 0.5, "a": "toon", "b": "emit" },
+        "c": { "op": "const", "value": 0.5 }
+      },
+      "outputs": { "base_color": "mixs", "roughness": "c", "metallic": "c", "height": "c", "ao": "c" }
+    }"#;
+    let g2: MaterialGraph = serde_json::from_str(json2).expect("parse2");
+    let compiled2 = CompiledGraph::compile(&g2, "kmat11").expect("compile2");
+    let mut sample = SurfaceSample::default();
+    sample.normal = [0.0, 0.0, 1.0];
+    sample.incoming = [0.0, 0.0, 1.0]; // cosi = 1 > size 0.5 -> toon lit (factor 1)
+    let out2 = compiled2.evaluate(&sample);
+    // mix(toon=[1,0,0], emit=[0,0.5,0], 0.5) = [0.5, 0.25, 0]
+    assert!((out2.base_color[0] - 0.5).abs() < 1e-6, "mix shader: {:?}", out2.base_color);
+    assert!((out2.base_color[1] - 0.25).abs() < 1e-6);
+    // Facing away: toon factor 0 -> mix gives half emission green.
+    sample.incoming = [0.0, 0.0, -1.0];
+    let out3 = compiled2.evaluate(&sample);
+    assert!(out3.base_color[0].abs() < 1e-6, "back-facing toon must vanish: {:?}", out3.base_color);
+}

@@ -42,10 +42,12 @@ pub use core::ir::{
     GeometryOutput, GradientStop, GradientTextureKind, ImageExtension,
     ImageInterp, ImageProjection, ImageTextureData, LayerWeightOutput, LightPathOutput,
     MapRangeInterp, MaterialGraph, MaterialRef, MathOp, NodeInput, NodeOp, NoiseKind,
-    NormalMapSpace, ObjectInfoOutput, OutputSlots, ParamValue, RampInterp, RepeatMode, SdfFrame,
-    SdfShape, SurfaceShaderMode, TangentAxis, TexCoordOutput, ToonOverride, VectorMathOp,
-    VectorRotateMode, MATERIAL_IR_VERSION,
+    GlossyDistribution, LightFalloffKind, LightInfoOutput, NormalMapSpace, ObjectInfoOutput,
+    OutputSlots, ParamValue, RampInterp, RaycastOutput, RepeatMode, SdfFrame, SdfShape,
+    ShaderContext, SkyModel, SurfaceShaderMode, TangentAxis, TexCoordOutput, ToonKind,
+    ToonOverride, VectorMathOp, VectorRotateMode, VolumeInfoOutput, MATERIAL_IR_VERSION,
 };
+pub use core::wgsl::compile_graph_wgsl;
 pub use core::shader_math::{
     eval_blackbody, eval_bright_contrast, eval_gamma, eval_hsv_adjust, eval_map_range, eval_math,
     eval_mix_rotation, eval_rgb_to_bw, eval_vector_math, eval_vector_rotate, eval_wavelength,

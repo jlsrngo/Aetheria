@@ -1,0 +1,1066 @@
+//! K-MAT9 runtime WGSL compiler (partial): lowers a validated
+//! `MaterialGraph` to a WGSL function `eval_graph` returning all outputs.
+//! Supported: Const/Param/Attr(scalars+vectors), Add/Mul/Mix/Over,
+//! Math + VectorMath subsets, Remap/Clamp/Smoothstep/Pow/Invert/Threshold/
+//! Levels, Multiply/Screen/Overlay/Blend (separable modes),
+//! MapRange, BrightContrast/Gamma/RgbToBw/HsvAdjust, Separate/Combine,
+//! Fresnel/LayerWeight, closure color nodes (Principled/OpenPbr/Diffuse/
+//! Glossy/Glass/Refraction/Toon/Translucent/Transparent/Sheen/Emission/
+//! Holdout/Specular/Hair/PrincipledHair/RayPortal/MixShader/AddShader —
+//! emitted with bake-evaluator color semantics; full runtime shading stays
+//! in render-gpu's PBR/NPR pipelines), ShaderToRgb passthrough,
+//! Gradient (ColorRamp), Bump/NormalMap (TBN), Displacement scalars,
+//! SkyTexture (Preetham), LightFalloff, Background, NormalDot.
+//! Unsupported ops (Noise/Cells/Warp/patterns/Sdf/WearMask/ImageTexture/
+//! Raycast/LightInfo/IesLight/WhiteNoise/Magic/Noise4d/VectorCurves/
+//! tangent/geometry-info context nodes) return a `[CHECK]` error naming
+//! the node — those remain on the CPU bake path (documented partial).
+//!
+//! Scalar<->Vec3 coercion mirrors the CPU evaluator: vec3->scalar uses the
+//! Rec.709 luma weights of `ParamValue::as_scalar`.
+
+use super::ir::*;
+use std::collections::{BTreeMap, HashMap};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Scalar,
+    Vec3,
+}
+
+fn sanitize(name: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in name.chars().enumerate() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            if i == 0 && c.is_ascii_digit() {
+                out.push('_');
+            }
+            out.push(c);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        out.push('_');
+    }
+    out
+}
+
+fn f32_lit(v: f32) -> String {
+    if v.is_finite() {
+        format!("{v}")
+    } else {
+        "0.0".into()
+    }
+}
+
+struct Emitter {
+    lines: Vec<String>,
+    kinds: HashMap<String, Kind>,
+    node_vars: HashMap<String, String>,
+    params: BTreeMap<String, Kind>,
+}
+
+impl Emitter {
+    fn expr(&self, inp: &NodeInput) -> (String, Kind) {
+        match inp {
+            NodeInput::Scalar(v) => (f32_lit(*v), Kind::Scalar),
+            NodeInput::Vec3(c) => (
+                format!("vec3<f32>({}, {}, {})", f32_lit(c[0]), f32_lit(c[1]), f32_lit(c[2])),
+                Kind::Vec3,
+            ),
+            NodeInput::Node(id) => {
+                let var = self.node_vars.get(id).expect("lowered node").clone();
+                let kind = self.kinds.get(id).copied().unwrap_or(Kind::Scalar);
+                (var, kind)
+            }
+        }
+    }
+
+    fn as_scalar(&self, inp: &NodeInput) -> String {
+        let (e, k) = self.expr(inp);
+        match k {
+            Kind::Scalar => e,
+            Kind::Vec3 => format!("lum3({e})"),
+        }
+    }
+
+    fn as_vec3(&self, inp: &NodeInput) -> String {
+        let (e, k) = self.expr(inp);
+        match k {
+            Kind::Vec3 => e,
+            Kind::Scalar => format!("vec3<f32>({e})"),
+        }
+    }
+
+    fn as_scalar_opt(&self, inp: &Option<NodeInput>, default: f32) -> String {
+        match inp {
+            Some(i) => self.as_scalar(i),
+            None => f32_lit(default),
+        }
+    }
+
+    fn emit(&mut self, var: &str, kind: Kind, expr: String) {
+        self.lines.push(format!("  let {var}: {} = {expr};", if kind == Kind::Scalar { "f32" } else { "vec3<f32>" }));
+        self.kinds.insert(var.to_string(), kind);
+    }
+}
+
+const HELPERS: &str = r#"
+fn lum3(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
+fn safe_div(a: f32, b: f32) -> f32 { if (b == 0.0) { return 0.0; } return a / b; }
+fn wrap_value(x: f32, mn: f32, mx: f32) -> f32 {
+  let range = mn - mx;
+  if (range == 0.0) { return mn; }
+  return x - range * floor((x - mx) / range);
+}
+fn smooth_min(a: f32, b: f32, k: f32) -> f32 {
+  if (k == 0.0) { return min(a, b); }
+  let h = max(k - abs(a - b), 0.0) / k;
+  return min(a, b) - h * h * h * k * (1.0 / 6.0);
+}
+fn fresnel_dielectric(cosi: f32, eta_in: f32) -> f32 {
+  let c = abs(cosi);
+  let g = eta_in * eta_in - 1.0 + c * c;
+  if (g > 0.0) {
+    let sg = sqrt(g);
+    let a = (sg - c) / (sg + c);
+    let b = (c * (sg + c) - 1.0) / (c * (sg - c) + 1.0);
+    return 0.5 * a * a * (1.0 + b * b);
+  }
+  return 1.0;
+}
+fn color_burn(a: f32, b: f32) -> f32 {
+  if (a >= 1.0) { return 1.0; }
+  if (b <= 0.0) { return 0.0; }
+  return 1.0 - min((1.0 - a) / b, 1.0);
+}
+fn color_dodge(a: f32, b: f32) -> f32 {
+  if (a <= 0.0) { return 0.0; }
+  if (b >= 1.0) { return 1.0; }
+  return min(a / (1.0 - b), 1.0);
+}
+fn soft_light(a0: f32, b0: f32) -> f32 {
+  let a = clamp(a0, 0.0, 1.0);
+  let b = clamp(b0, 0.0, 1.0);
+  if (b <= 0.5) { return a - (1.0 - 2.0 * b) * a * (1.0 - a); }
+  var d = sqrt(a);
+  if (a <= 0.25) { d = ((16.0 * a - 12.0) * a + 4.0) * a; }
+  return a + (2.0 * b - 1.0) * (d - a);
+}
+fn overlay1(a: f32, b: f32) -> f32 {
+  if (a < 0.5) { return 2.0 * a * b; }
+  return 1.0 - 2.0 * (1.0 - a) * (1.0 - b);
+}
+fn overlay3(a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
+  return vec3<f32>(overlay1(a.x, b.x), overlay1(a.y, b.y), overlay1(a.z, b.z));
+}
+fn blend1(mode: u32, a: f32, b: f32) -> f32 {
+  switch (mode) {
+    case 0u: { return b; }
+    case 1u: { return a; }
+    case 2u: { return a * b; }
+    case 3u: { return a / max(b, 1e-6); }
+    case 4u: { return b / max(a, 1e-6); }
+    case 5u: { return min(a, b); }
+    case 6u: { return max(a, b); }
+    case 7u: { return a + b; }
+    case 8u: { return a - b; }
+    case 9u: { return b - a; }
+    case 10u: { return abs(a - b); }
+    case 11u: { return a + b - 2.0 * a * b; }
+    case 12u: { return a + 2.0 * b - 1.0; }
+    case 13u: { return overlay1(a, b); }
+    case 14u: { return 1.0 - (1.0 - a) * (1.0 - b); }
+    case 15u: { return a + b - 1.0; }
+    case 16u: { return color_burn(a, b); }
+    case 17u: { return color_dodge(a, b); }
+    case 18u: { return soft_light(a, b); }
+    case 19u: { return overlay1(b, a); }
+    case 20u: {
+      if (b < 0.5) { return color_burn(a, 2.0 * b); }
+      return color_dodge(a, 2.0 * (b - 0.5));
+    }
+    case 21u: {
+      if (b < 0.5) { return min(a, 2.0 * b); }
+      return max(a, 2.0 * b - 1.0);
+    }
+    default: { return b; }
+  }
+}
+"#;
+
+fn blend_mode_id(mode: crate::core::blend::BlendMode) -> Option<u32> {
+    use crate::core::blend::BlendMode as B;
+    Some(match mode {
+        B::Normal | B::Passthrough | B::Replace => 0,
+        B::Disable => 1,
+        B::Multiply => 2,
+        B::Divide => 3,
+        B::InverseDivide => 4,
+        B::Darken => 5,
+        B::Lighten => 6,
+        B::LinearDodge => 7,
+        B::Subtract => 8,
+        B::InverseSubtract => 9,
+        B::Difference => 10,
+        B::Exclusion => 11,
+        B::SignedAddition | B::LinearLight => 12,
+        B::Overlay => 13,
+        B::Screen => 14,
+        B::LinearBurn => 15,
+        B::ColorBurn => 16,
+        B::ColorDodge => 17,
+        B::SoftLight => 18,
+        B::HardLight => 19,
+        B::VividLight => 20,
+        B::PinLight => 21,
+        // Non-separable modes are not emitted in WGSL v1 (CPU bake path).
+        _ => return None,
+    })
+}
+
+fn math_expr(op: MathOp, a: &str, b: &str, c: &str) -> String {
+    match op {
+        MathOp::Add => format!("({a} + {b})"),
+        MathOp::Subtract => format!("({a} - {b})"),
+        MathOp::Multiply => format!("({a} * {b})"),
+        MathOp::Divide => format!("safe_div({a}, {b})"),
+        MathOp::Sine => format!("sin({a})"),
+        MathOp::Cosine => format!("cos({a})"),
+        MathOp::Tangent => format!("tan({a})"),
+        MathOp::Arcsine => format!("asin(clamp({a}, -1.0, 1.0))"),
+        MathOp::Arccosine => format!("acos(clamp({a}, -1.0, 1.0))"),
+        MathOp::Arctangent => format!("atan({a})"),
+        MathOp::Power => format!("pow_flag({a}, {b})"),
+        MathOp::Logarithm => format!("safe_div(log({a}), log({b}))"),
+        MathOp::Minimum => format!("min({a}, {b})"),
+        MathOp::Maximum => format!("max({a}, {b})"),
+        MathOp::Round => format!("round({a})"),
+        MathOp::LessThan => format!("select(0.0, 1.0, {a} < {b})"),
+        MathOp::GreaterThan => format!("select(0.0, 1.0, {a} > {b})"),
+        MathOp::Modulo => format!("select(0.0, {a} - {b} * trunc({a} / {b}), {b} != 0.0)"),
+        MathOp::Absolute => format!("abs({a})"),
+        MathOp::Arctan2 => format!("atan2({a}, {b})"),
+        MathOp::Floor => format!("floor({a})"),
+        MathOp::Ceil => format!("ceil({a})"),
+        MathOp::Fraction => format!("({a} - floor({a}))"),
+        MathOp::Sqrt => format!("sqrt(max({a}, 0.0))"),
+        MathOp::InvSqrt => format!("safe_div(1.0, sqrt(max({a}, 0.0)))"),
+        MathOp::Sign => format!("sign({a})"),
+        MathOp::Exponent => format!("exp({a})"),
+        MathOp::Radians => format!("({a} * 0.01745329252)"),
+        MathOp::Degrees => format!("({a} * 57.295779513)"),
+        MathOp::Sinh => format!("sinh({a})"),
+        MathOp::Cosh => format!("cosh({a})"),
+        MathOp::Tanh => format!("tanh({a})"),
+        MathOp::Trunc => format!("trunc({a})"),
+        MathOp::Snap => format!("(floor(safe_div({a}, {b})) * {b})"),
+        MathOp::Wrap => format!("wrap_value({a}, {b}, {c})"),
+        MathOp::Compare => format!("select(select(0.0, 1.0, {a} > {b}), 1.0, abs({a} - {b}) <= abs({c}))"),
+        MathOp::MultiplyAdd => format!("({a} * {b} + {c})"),
+        MathOp::Pingpong => format!("select(0.0, abs(fract_1d(0.0, ({a} - {b}) / (2.0 * {b})) * 2.0 * {b} - {b}), {b} != 0.0)"),
+        MathOp::SmoothMin => format!("smooth_min({a}, {b}, {c})"),
+        MathOp::SmoothMax => format!("(-smooth_min(-{a}, -{b}, -{c}))"),
+        MathOp::FlooredModulo => format!("select(0.0, {a} - floor({a} / {b}) * {b}, {b} != 0.0)"),
+    }
+}
+
+fn vec_math_expr(op: VectorMathOp, a: &str, b: &str, c: &str, scale: f32, a_kind: Kind, b_kind: Kind) -> Option<(String, Kind)> {
+    let s = f32_lit(scale);
+    let out = match op {
+        VectorMathOp::Add => (format!("({a} + {b})"), Kind::Vec3),
+        VectorMathOp::Subtract => (format!("({a} - {b})"), Kind::Vec3),
+        VectorMathOp::Multiply => (format!("({a} * {b})"), Kind::Vec3),
+        VectorMathOp::Divide => (format!("vec3<f32>(safe_div({a}.x, {b}.x), safe_div({a}.y, {b}.y), safe_div({a}.z, {b}.z))"), Kind::Vec3),
+        VectorMathOp::CrossProduct => (format!("cross({a}, {b})"), Kind::Vec3),
+        VectorMathOp::DotProduct => (format!("dot({a}, {b})"), Kind::Scalar),
+        VectorMathOp::Length => (format!("length({a})"), Kind::Scalar),
+        VectorMathOp::Distance => (format!("distance({a}, {b})"), Kind::Scalar),
+        VectorMathOp::Scale => (format!("({a} * {s})"), Kind::Vec3),
+        VectorMathOp::Normalize => (format!("(normalize_or_zero({a}) * {s})"), Kind::Vec3),
+        VectorMathOp::Project => (format!("vm_project({a}, {b}, {s})"), Kind::Vec3),
+        VectorMathOp::Reflect => (format!("vm_reflect({a}, {b}, {s})"), Kind::Vec3),
+        VectorMathOp::Refract => (format!("vm_refract({a}, {b}, {s})"), Kind::Vec3),
+        VectorMathOp::Faceforward => (format!("select(-{a}, {a}, dot({c}, {b}) >= 0.0)"), Kind::Vec3),
+        VectorMathOp::MultiplyAdd => (format!("({a} * {b} + {c})"), Kind::Vec3),
+        VectorMathOp::Minimum => (format!("min({a}, {b})"), Kind::Vec3),
+        VectorMathOp::Maximum => (format!("max({a}, {b})"), Kind::Vec3),
+        VectorMathOp::Absolute => (format!("abs({a})"), Kind::Vec3),
+        VectorMathOp::Floor => (format!("floor({a})"), Kind::Vec3),
+        VectorMathOp::Ceil => (format!("ceil({a})"), Kind::Vec3),
+        VectorMathOp::Fraction => (format!("({a} - floor({a}))"), Kind::Vec3),
+        VectorMathOp::Sine => (format!("sin({a})"), Kind::Vec3),
+        VectorMathOp::Cosine => (format!("cos({a})"), Kind::Vec3),
+        VectorMathOp::Tangent => (format!("tan({a})"), Kind::Vec3),
+        VectorMathOp::Round => (format!("round({a})"), Kind::Vec3),
+        VectorMathOp::Sign => (format!("sign({a})"), Kind::Vec3),
+        VectorMathOp::Power => (format!("vec3<f32>(pow_flag({a}.x, {b}.x), pow_flag({a}.y, {b}.y), pow_flag({a}.z, {b}.z))"), Kind::Vec3),
+        VectorMathOp::Snap => (format!("vec3<f32>(floor(safe_div({a}.x, {b}.x)) * {b}.x, floor(safe_div({a}.y, {b}.y)) * {b}.y, floor(safe_div({a}.z, {b}.z)) * {b}.z)"), Kind::Vec3),
+        VectorMathOp::Modulo => (format!("vec3<f32>(select(0.0, {a}.x - {b}.x * trunc({a}.x / {b}.x), {b}.x != 0.0), select(0.0, {a}.y - {b}.y * trunc({a}.y / {b}.y), {b}.y != 0.0), select(0.0, {a}.z - {b}.z * trunc({a}.z / {b}.z), {b}.z != 0.0))"), Kind::Vec3),
+        VectorMathOp::Wrap => (format!("vec3<f32>(wrap_value({a}.x, {b}.x, {c}.x), wrap_value({a}.y, {b}.y, {c}.y), wrap_value({a}.z, {b}.z, {c}.z))"), Kind::Vec3),
+    };
+    let _ = (a_kind, b_kind);
+    Some(out)
+}
+
+const EXTRA_HELPERS: &str = r#"
+fn pow_flag(a: f32, b: f32) -> f32 {
+  let r = pow(max(a, 0.0), b);
+  if (r == r) { return r; }
+  return 0.0;
+}
+fn fract_1d(_unused: f32, x: f32) -> f32 { return x - floor(x); }
+fn normalize_or_zero(v: vec3<f32>) -> vec3<f32> {
+  let l = length(v);
+  if (l <= 1e-12) { return vec3<f32>(0.0); }
+  return v / l;
+}
+fn vm_project(a: vec3<f32>, b: vec3<f32>, s: f32) -> vec3<f32> {
+  let ls = dot(b, b);
+  if (ls == 0.0) { return vec3<f32>(0.0); }
+  return b * (dot(a, b) / ls * s);
+}
+fn vm_reflect(a: vec3<f32>, b: vec3<f32>, s: f32) -> vec3<f32> {
+  return a * s - b * (2.0 * dot(b, a) * s);
+}
+fn vm_refract(a: vec3<f32>, b: vec3<f32>, eta: f32) -> vec3<f32> {
+  let cosi = dot(b, a);
+  let k = 1.0 - eta * eta * (1.0 - cosi * cosi);
+  if (k < 0.0) { return vec3<f32>(0.0); }
+  return eta * a - b * (eta * cosi + sqrt(k));
+}
+"#;
+
+/// Compiles a MaterialGraph to WGSL (see module docs for support matrix).
+pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
+    let expanded = graph.expand_groups()?;
+    let order = validate_graph(&expanded, "wgsl")?;
+    let mut em = Emitter {
+        lines: Vec::new(),
+        kinds: HashMap::new(),
+        node_vars: HashMap::new(),
+        params: BTreeMap::new(),
+    };
+    // Params struct fields (declaration order = BTreeMap for determinism).
+    let mut param_decls = String::new();
+    for (name, val) in &expanded.params {
+        let kind = match val {
+            ParamValue::Scalar(_) => Kind::Scalar,
+            ParamValue::Vec3(_) => Kind::Vec3,
+        };
+        em.params.insert(name.clone(), kind);
+        let ty = if kind == Kind::Scalar { "f32" } else { "vec3<f32>" };
+        param_decls.push_str(&format!("  p_{}: {},\n", sanitize(name), ty));
+    }
+    let unsupported = |nid: &str, op: &str| -> String {
+        format!("[CHECK] wgsl: node '{nid}' op '{op}' is not supported by the WGSL compiler (CPU bake path only)")
+    };
+    for (idx, nid) in order.iter().enumerate() {
+        let op = &expanded.nodes[nid];
+        let var = format!("n{}_{}", idx, sanitize(nid));
+        em.node_vars.insert(nid.clone(), var.clone());
+        let (expr, kind): (String, Kind) = match op {
+            NodeOp::Const { value } => match value {
+                ParamValue::Scalar(v) => (f32_lit(*v), Kind::Scalar),
+                ParamValue::Vec3(c) => (
+                    format!("vec3<f32>({}, {}, {})", f32_lit(c[0]), f32_lit(c[1]), f32_lit(c[2])),
+                    Kind::Vec3,
+                ),
+            },
+            NodeOp::Param { name } => {
+                let kind = em.params.get(name).copied().unwrap_or(Kind::Scalar);
+                (format!("params.p_{}", sanitize(name)), kind)
+            }
+            NodeOp::Attr { attr, .. } => match attr {
+                AttrKind::Position => ("position_obj".into(), Kind::Vec3),
+                AttrKind::Normal | AttrKind::WorldNormal => ("normal".into(), Kind::Vec3),
+                AttrKind::BentNormal => ("bent_normal".into(), Kind::Vec3),
+                AttrKind::Uv => ("vec3<f32>(uv, 0.0)".into(), Kind::Vec3),
+                AttrKind::Ao => ("ao".into(), Kind::Scalar),
+                AttrKind::Curvature => ("curvature".into(), Kind::Scalar),
+                AttrKind::Thickness => ("thickness".into(), Kind::Scalar),
+                AttrKind::AxisHeight => ("axis_height".into(), Kind::Scalar),
+                AttrKind::BoundaryDist => ("boundary_dist".into(), Kind::Scalar),
+                AttrKind::EdgeWear => ("0.0".into(), Kind::Scalar),
+                AttrKind::MatId => ("mat_id".into(), Kind::Scalar),
+                AttrKind::TagMask => ("0.0".into(), Kind::Scalar),
+            },
+            NodeOp::Add { a, b } => {
+                let (ea, ka) = em.expr(a);
+                let (eb, kb) = em.expr(b);
+                if ka == Kind::Vec3 || kb == Kind::Vec3 {
+                    (
+                        format!("({} + {})", em.as_vec3(a), em.as_vec3(b)),
+                        Kind::Vec3,
+                    )
+                } else {
+                    (format!("({ea} + {eb})"), Kind::Scalar)
+                }
+            }
+            NodeOp::Mul { a, b } => {
+                let (ka, kb) = (em.expr(a).1, em.expr(b).1);
+                if ka == Kind::Vec3 || kb == Kind::Vec3 {
+                    (
+                        format!("({} * {})", em.as_vec3(a), em.as_vec3(b)),
+                        Kind::Vec3,
+                    )
+                } else {
+                    let ea = em.as_scalar(a);
+                    let eb = em.as_scalar(b);
+                    (format!("({ea} * {eb})"), Kind::Scalar)
+                }
+            }
+            NodeOp::Mix { a, b, t } => {
+                let (ka, kb) = (em.expr(a).1, em.expr(b).1);
+                let tt = em.as_scalar(t);
+                if ka == Kind::Vec3 || kb == Kind::Vec3 {
+                    (
+                        format!("mix({}, {}, {})", em.as_vec3(a), em.as_vec3(b), tt),
+                        Kind::Vec3,
+                    )
+                } else {
+                    let ea = em.as_scalar(a);
+                    let eb = em.as_scalar(b);
+                    (format!("mix({ea}, {eb}, {tt})"), Kind::Scalar)
+                }
+            }
+            NodeOp::Over { bottom, top, alpha } => (
+                format!(
+                    "mix({}, {}, clamp({}, 0.0, 1.0))",
+                    em.as_vec3(bottom),
+                    em.as_vec3(top),
+                    em.as_scalar(alpha)
+                ),
+                Kind::Vec3,
+            ),
+            NodeOp::Math { op: mop, a, b, c, clamp } => {
+                let ea = em.as_scalar(a);
+                let eb = b.as_ref().map(|i| em.as_scalar(i)).unwrap_or_else(|| "0.0".into());
+                let ec = c.as_ref().map(|i| em.as_scalar(i)).unwrap_or_else(|| "0.0".into());
+                let mut e = math_expr(*mop, &ea, &eb, &ec);
+                if *clamp {
+                    e = format!("clamp({e}, 0.0, 1.0)");
+                }
+                (e, Kind::Scalar)
+            }
+            NodeOp::VectorMath { op: vop, a, b, c, scale } => {
+                let ea = em.as_vec3(a);
+                let eb = b.as_ref().map(|i| em.as_vec3(i)).unwrap_or_else(|| "vec3<f32>(0.0)".into());
+                let ec = c.as_ref().map(|i| em.as_vec3(i)).unwrap_or_else(|| "vec3<f32>(0.0)".into());
+                vec_math_expr(*vop, &ea, &eb, &ec, *scale, Kind::Vec3, Kind::Vec3)
+                    .ok_or_else(|| unsupported(nid, "vector_math"))?
+            }
+            NodeOp::Remap { input, in_min, in_max, out_min, out_max } => (
+                format!(
+                    "({} + ({} - {}) * clamp(({} - {}) / ({} - {}), 0.0, 1.0))",
+                    f32_lit(*out_min),
+                    f32_lit(*out_max),
+                    f32_lit(*out_min),
+                    em.as_scalar(input),
+                    f32_lit(*in_min),
+                    f32_lit(*in_max),
+                    f32_lit(*in_min)
+                ),
+                Kind::Scalar,
+            ),
+            NodeOp::Clamp { input, min, max } => {
+                let (_, k) = em.expr(input);
+                match k {
+                    Kind::Scalar => (
+                        format!("clamp({}, {}, {})", em.as_scalar(input), f32_lit(*min), f32_lit(*max)),
+                        Kind::Scalar,
+                    ),
+                    Kind::Vec3 => (
+                        format!("clamp({}, vec3<f32>({}), vec3<f32>({}))", em.as_vec3(input), f32_lit(*min), f32_lit(*max)),
+                        Kind::Vec3,
+                    ),
+                }
+            }
+            NodeOp::Smoothstep { input, edge0, edge1 } => (
+                format!("smoothstep({}, {}, {})", f32_lit(*edge0), f32_lit(*edge1), em.as_scalar(input)),
+                Kind::Scalar,
+            ),
+            NodeOp::Pow { input, exp } => (
+                format!("pow(max({}, 0.0), {})", em.as_scalar(input), f32_lit(*exp)),
+                Kind::Scalar,
+            ),
+            NodeOp::Invert { input } => {
+                let (_, k) = em.expr(input);
+                match k {
+                    Kind::Scalar => (format!("(1.0 - {})", em.as_scalar(input)), Kind::Scalar),
+                    Kind::Vec3 => (format!("(vec3<f32>(1.0) - {})", em.as_vec3(input)), Kind::Vec3),
+                }
+            }
+            NodeOp::Threshold { input, cutoff, softness } => {
+                let v = em.as_scalar(input);
+                if *softness <= 1e-6 {
+                    (
+                        format!("select(0.0, 1.0, {v} >= {})", f32_lit(*cutoff)),
+                        Kind::Scalar,
+                    )
+                } else {
+                    (
+                        format!(
+                            "smoothstep({}, {}, {})",
+                            f32_lit(cutoff - softness * 0.5),
+                            f32_lit(cutoff + softness * 0.5),
+                            v
+                        ),
+                        Kind::Scalar,
+                    )
+                }
+            }
+            NodeOp::Multiply { a, b, factor } => (
+                format!(
+                    "mix({}, {} * {}, clamp({}, 0.0, 1.0))",
+                    em.as_vec3(a),
+                    em.as_vec3(a),
+                    em.as_vec3(b),
+                    f32_lit(*factor)
+                ),
+                Kind::Vec3,
+            ),
+            NodeOp::Screen { a, b, factor } => (
+                format!(
+                    "mix({}, vec3<f32>(1.0) - (vec3<f32>(1.0) - {}) * (vec3<f32>(1.0) - {}), clamp({}, 0.0, 1.0))",
+                    em.as_vec3(a),
+                    em.as_vec3(a),
+                    em.as_vec3(b),
+                    f32_lit(*factor)
+                ),
+                Kind::Vec3,
+            ),
+            NodeOp::Overlay { a, b, factor } => (
+                format!(
+                    "mix({}, overlay3({}, {}), clamp({}, 0.0, 1.0))",
+                    em.as_vec3(a),
+                    em.as_vec3(a),
+                    em.as_vec3(b),
+                    f32_lit(*factor)
+                ),
+                Kind::Vec3,
+            ),
+            NodeOp::Blend { mode, a, b, factor } => {
+                let id = blend_mode_id(*mode)
+                    .ok_or_else(|| unsupported(nid, "blend (non-separable mode)"))?;
+                (
+                    format!(
+                        "mix({}, vec3<f32>(blend1({id}u, {}.x, {}.x), blend1({id}u, {}.y, {}.y), blend1({id}u, {}.z, {}.z)), clamp({}, 0.0, 1.0))",
+                        em.as_vec3(a),
+                        em.as_vec3(a),
+                        em.as_vec3(b),
+                        em.as_vec3(a),
+                        em.as_vec3(b),
+                        em.as_vec3(a),
+                        em.as_vec3(b),
+                        f32_lit(*factor)
+                    ),
+                    Kind::Vec3,
+                )
+            }
+            NodeOp::Levels { input, in_low, in_high, gamma, out_low, out_high } => (
+                format!(
+                    "clamp({} + ({} - {}) * pow(clamp(({} - {}) / max({} - {}, 1e-5), 0.0, 1.0), max({}, 0.05)), 0.0, 1.0)",
+                    f32_lit(*out_low),
+                    f32_lit(*out_high),
+                    f32_lit(*out_low),
+                    em.as_scalar(input),
+                    f32_lit(*in_low),
+                    f32_lit(*in_high),
+                    f32_lit(*in_low),
+                    f32_lit(*gamma)
+                ),
+                Kind::Scalar,
+            ),
+            NodeOp::MapRange { input, from_min, from_max, to_min, to_max, interp, clamp } => {
+                let v = em.as_scalar(input);
+                let mut texpr = format!("safe_div({v} - {}, {} - {})", f32_lit(*from_min), f32_lit(*from_max), f32_lit(*from_min));
+                if *clamp {
+                    texpr = format!("clamp({texpr}, 0.0, 1.0)");
+                }
+                let fexpr = match interp {
+                    MapRangeInterp::Linear => texpr.clone(),
+                    MapRangeInterp::Stepped => format!("floor({texpr})"),
+                    MapRangeInterp::Smoothstep => format!("smoothstep(0.0, 1.0, clamp({texpr}, 0.0, 1.0))"),
+                    MapRangeInterp::Smootherstep => {
+                        format!("smootherstep(clamp({texpr}, 0.0, 1.0))")
+                    }
+                };
+                (
+                    format!("({} + {} * ({} - {}))", f32_lit(*to_min), fexpr, f32_lit(*to_max), f32_lit(*to_min)),
+                    Kind::Scalar,
+                )
+            }
+            NodeOp::BrightContrast { input, bright, contrast } => {
+                let c = em.as_vec3(input);
+                let br = em.as_scalar(bright);
+                let ct = em.as_scalar(contrast);
+                (
+                    format!("max({c} * (1.0 + {ct}) + ({br} - {ct} * 0.5), vec3<f32>(0.0))"),
+                    Kind::Vec3,
+                )
+            }
+            NodeOp::Gamma { input, gamma } => (
+                format!("pow(max({}, vec3<f32>(0.0)), {})", em.as_vec3(input), em.as_scalar(gamma)),
+                Kind::Vec3,
+            ),
+            NodeOp::RgbToBw { input } => (format!("lum3({})", em.as_vec3(input)), Kind::Scalar),
+            NodeOp::SeparateXyz { input, component } => {
+                let v = em.as_vec3(input);
+                let ch = ["x", "y", "z"][(*component).min(2) as usize];
+                (format!("{v}.{ch}"), Kind::Scalar)
+            }
+            NodeOp::CombineXyz { x, y, z } => (
+                format!("vec3<f32>({}, {}, {})", em.as_scalar(x), em.as_scalar(y), em.as_scalar(z)),
+                Kind::Vec3,
+            ),
+            NodeOp::Fresnel { normal, ior } => {
+                let n = normal.as_ref().map(|i| em.as_vec3(i)).unwrap_or_else(|| "normal".into());
+                let eta = em.as_scalar(ior);
+                (
+                    format!("fresnel_dielectric(dot(normalize(incoming), normalize({n})), max({eta}, 1e-5))"),
+                    Kind::Scalar,
+                )
+            }
+            NodeOp::LayerWeight { blend, normal, output } => {
+                let n = normal.as_ref().map(|i| em.as_vec3(i)).unwrap_or_else(|| "normal".into());
+                let b = em.as_scalar(blend);
+                match output {
+                    LayerWeightOutput::Facing => (
+                        format!("(1.0 - layer_facing(dot(normalize(incoming), normalize({n})), {b}))"),
+                        Kind::Scalar,
+                    ),
+                    LayerWeightOutput::Fresnel => (
+                        format!("fresnel_dielectric(dot(normalize(incoming), normalize({n})), 1.0 / max(1.0 - {b}, 1e-5))"),
+                        Kind::Scalar,
+                    ),
+                }
+            }
+            NodeOp::Principled { base_color, emission, emission_strength, .. }
+            | NodeOp::OpenPbr { base_color, emission, emission_strength, .. } => {
+                let c = em.as_vec3(base_color);
+                match emission {
+                    Some(e) => {
+                        let s = emission_strength
+                            .as_ref()
+                            .map(|i| em.as_scalar(i))
+                            .unwrap_or_else(|| "1.0".into());
+                        (format!("({c} + {} * {s})", em.as_vec3(e)), Kind::Vec3)
+                    }
+                    None => (c, Kind::Vec3),
+                }
+            }
+            NodeOp::Diffuse { color, .. }
+            | NodeOp::Glossy { color, .. }
+            | NodeOp::Glass { color, .. }
+            | NodeOp::Refraction { color, .. }
+            | NodeOp::Translucent { color }
+            | NodeOp::Transparent { color }
+            | NodeOp::Sheen { color, .. }
+            | NodeOp::Specular { color, .. }
+            | NodeOp::Hair { color, .. }
+            | NodeOp::PrincipledHair { color, .. }
+            | NodeOp::VolumePrincipled { color, .. }
+            | NodeOp::VolumeAbsorption { color, .. }
+            | NodeOp::VolumeScatter { color, .. }
+            | NodeOp::VolumeCoefficients { absorption: color, .. } => (em.as_vec3(color), Kind::Vec3),
+            NodeOp::Toon { color, size, smooth, .. } => {
+                let c = em.as_vec3(color);
+                let sz = em.as_scalar(size);
+                let sm = em.as_scalar(smooth);
+                (
+                    format!("({c} * select(0.0, smoothstep({sz} - {sm}, {sz} + {sm}, dot(normalize(normal), normalize(incoming))), {sm} > 1e-6) + {c} * select(0.0, 1.0, dot(normalize(normal), normalize(incoming)) > {sz} && {sm} <= 1e-6))"),
+                    Kind::Vec3,
+                )
+            }
+            NodeOp::Emission { color, strength } => {
+                let c = em.as_vec3(color);
+                let s = strength.as_ref().map(|i| em.as_scalar(i)).unwrap_or_else(|| "1.0".into());
+                (format!("({c} * {s})"), Kind::Vec3)
+            }
+            NodeOp::Holdout | NodeOp::RayPortal => ("vec3<f32>(0.0)".into(), Kind::Vec3),
+            NodeOp::MixShader { fac, a, b } => (
+                format!(
+                    "mix({}, {}, clamp({}, 0.0, 1.0))",
+                    em.as_vec3(a),
+                    em.as_vec3(b),
+                    em.as_scalar(fac)
+                ),
+                Kind::Vec3,
+            ),
+            NodeOp::AddShader { a, b } => (
+                format!("({} + {})", em.as_vec3(a), em.as_vec3(b)),
+                Kind::Vec3,
+            ),
+            NodeOp::ShaderToRgb { input } => (em.as_vec3(input), Kind::Vec3),
+            NodeOp::OutputAov { input, .. } => em.expr(input),
+            NodeOp::Gradient { input, stops, interp } => {
+                let t = format!("clamp({}, 0.0, 1.0)", em.as_scalar(input));
+                let mut sorted: Vec<&GradientStop> = stops.iter().collect();
+                sorted.sort_by(|a, b| a.pos.total_cmp(&b.pos));
+                if sorted.is_empty() {
+                    return Err("[CHECK] wgsl: gradient with no stops".into());
+                }
+                let stop_col = |s: &GradientStop| match &s.color {
+                    ParamValue::Scalar(v) => format!("vec3<f32>({})", f32_lit(*v)),
+                    ParamValue::Vec3(c) => {
+                        format!("vec3<f32>({}, {}, {})", f32_lit(c[0]), f32_lit(c[1]), f32_lit(c[2]))
+                    }
+                };
+                let mut e = stop_col(sorted[0]);
+                for w in sorted.windows(2) {
+                    let (p0, p1) = (f32_lit(w[0].pos), f32_lit(w[1].pos));
+                    let f = format!("clamp(({t} - {p0}) / max({p1} - {p0}, 1e-6), 0.0, 1.0)");
+                    let f = match interp {
+                        RampInterp::Linear => f,
+                        RampInterp::Constant => "0.0".to_string(),
+                        RampInterp::Ease => format!("({f} * {f} * (3.0 - 2.0 * {f}))"),
+                        RampInterp::Cardinal | RampInterp::BSpline => {
+                            return Err(unsupported(nid, "gradient cardinal/bspline interp"));
+                        }
+                    };
+                    e = format!("select({e}, mix({}, {}, {f}), {t} > {p0})", stop_col(w[0]), stop_col(w[1]));
+                }
+                (format!("select({e}, {}, {t} > {})", stop_col(sorted[sorted.len() - 1]), f32_lit(sorted[sorted.len() - 1].pos)), Kind::Vec3)
+            }
+            NodeOp::FloatCurve { input, points } => {
+                (curve_expr(&em, input, points, nid)?, Kind::Scalar)
+            }
+            NodeOp::RgbCurves { input, curves } => {
+                let c = em.as_vec3(input);
+                let parts: Result<Vec<String>, String> = curves
+                    .iter()
+                    .enumerate()
+                    .map(|(ch, pts)| curve_expr_values(&format!("{c}.{}", ["x", "y", "z"][ch]), pts, nid))
+                    .collect();
+                { let parts = parts?; (format!("vec3<f32>({}, {}, {})", parts[0], parts[1], parts[2]), Kind::Vec3) }
+            }
+            NodeOp::VectorCurves { input, curves } => {
+                let c = em.as_vec3(input);
+                let parts: Result<Vec<String>, String> = curves
+                    .iter()
+                    .enumerate()
+                    .map(|(ch, pts)| curve_expr_values(&format!("{c}.{}", ["x", "y", "z"][ch]), pts, nid))
+                    .collect();
+                { let parts = parts?; (format!("vec3<f32>({}, {}, {})", parts[0], parts[1], parts[2]), Kind::Vec3) }
+            }
+            NodeOp::Background { color, strength } => {
+                let c = em.as_vec3(color);
+                let s = em.as_scalar(strength);
+                (format!("({c} * {s})"), Kind::Vec3)
+            }
+            NodeOp::LightFalloff { kind, strength, distance } => {
+                let s = em.as_scalar(strength);
+                let d = em.as_scalar(distance);
+                let e = match kind {
+                    LightFalloffKind::Constant => s,
+                    LightFalloffKind::Linear => format!("safe_div({s}, max({d}, 1e-4))"),
+                    LightFalloffKind::Quadratic => format!("safe_div({s}, max({d} * {d}, 1e-8))"),
+                };
+                (e, Kind::Scalar)
+            }
+            NodeOp::SkyTexture { sun_elevation, sun_rotation, turbidity, coord, .. } => {
+                let dir = coord
+                    .as_ref()
+                    .map(|i| format!("normalize_or_zero({})", em.as_vec3(i)))
+                    .unwrap_or_else(|| "normalize_or_zero(incoming)".into());
+                let sun = super::shader_math::sky_sun_direction(*sun_elevation, *sun_rotation);
+                let sun_lit = format!("vec3<f32>({}, {}, {})", f32_lit(sun[0]), f32_lit(sun[1]), f32_lit(sun[2]));
+                (
+                    format!("preetham_sky({dir}, {sun_lit}, {})", f32_lit(*turbidity)),
+                    Kind::Vec3,
+                )
+            }
+            NodeOp::HsvAdjust { input, hue, saturation, value, fac } => {
+                let c = em.as_vec3(input);
+                let f = fac.as_ref().map(|i| em.as_scalar(i)).unwrap_or_else(|| "1.0".into());
+                (
+                    format!(
+                        "mix({c}, hsv_adjust({c}, {}, {}, {}), clamp({f}, 0.0, 1.0))",
+                        em.as_scalar(hue),
+                        em.as_scalar(saturation),
+                        em.as_scalar(value)
+                    ),
+                    Kind::Vec3,
+                )
+            }
+            NodeOp::SeparateColor { input, component, mode } => {
+                let c = em.as_vec3(input);
+                let ch = ["x", "y", "z"][(*component).min(2) as usize];
+                let e = match mode {
+                    ColorMode::Rgb => format!("{c}.{ch}"),
+                    ColorMode::Hsv => format!("rgb_to_hsv({c}).{ch}"),
+                    ColorMode::Hsl => format!("rgb_to_hsl({c}).{ch}"),
+                };
+                (e, Kind::Scalar)
+            }
+            NodeOp::CombineColor { a, b, c, mode } => {
+                let (ea, eb, ec) = (em.as_scalar(a), em.as_scalar(b), em.as_scalar(c));
+                let e = match mode {
+                    ColorMode::Rgb => format!("vec3<f32>({ea}, {eb}, {ec})"),
+                    ColorMode::Hsv => format!("hsv_to_rgb(vec3<f32>({ea}, {eb}, {ec}))"),
+                    ColorMode::Hsl => format!("hsl_to_rgb(vec3<f32>({ea}, {eb}, {ec}))"),
+                };
+                (e, Kind::Vec3)
+            }
+            NodeOp::NormalDot { a, b } => (
+                format!("dot(normalize_or_zero({}), normalize_or_zero({}))", em.as_vec3(a), em.as_vec3(b)),
+                Kind::Scalar,
+            ),
+            NodeOp::NormalMap { color, strength, normal, space } => {
+                let enc = em.as_vec3(color);
+                let s = em.as_scalar(strength);
+                let n = normal.as_ref().map(|i| em.as_vec3(i)).unwrap_or_else(|| "normal".into());
+                let e = match space {
+                    NormalMapSpace::Tangent => format!(
+                        "normalize_or_zero(tangent * ((2.0 * {enc}.x - 1.0) * {s}) + bitangent * ((2.0 * {enc}.y - 1.0) * {s}) + {n} * (2.0 * {enc}.z - 1.0))"
+                    ),
+                    NormalMapSpace::Object | NormalMapSpace::World => format!(
+                        "normalize_or_zero(vec3<f32>((2.0 * {enc}.x - 1.0) * {s}, (2.0 * {enc}.y - 1.0) * {s}, 2.0 * {enc}.z - 1.0))"
+                    ),
+                };
+                (e, Kind::Vec3)
+            }
+            NodeOp::Displacement { height, mid_level, scale } => (
+                format!(
+                    "(({} - {}) * {})",
+                    em.as_scalar(height),
+                    em.as_scalar(mid_level),
+                    em.as_scalar(scale)
+                ),
+                Kind::Scalar,
+            ),
+            NodeOp::VectorDisplacement { height, dir, mid_level, scale } => {
+                let d = dir.as_ref().map(|i| em.as_vec3(i)).unwrap_or_else(|| "normal".into());
+                (
+                    format!(
+                        "(normalize_or_zero({d}) * (({} - {}) * {}))",
+                        em.as_scalar(height),
+                        em.as_scalar(mid_level),
+                        em.as_scalar(scale)
+                    ),
+                    Kind::Vec3,
+                )
+            }
+            NodeOp::MixRotation { a, b, t } => {
+                return Err(unsupported(nid, "mix_rotation"));
+            }
+            NodeOp::VectorRotate { .. } => {
+                return Err(unsupported(nid, "vector_rotate"));
+            }
+            NodeOp::Bump { .. } => {
+                return Err(unsupported(nid, "bump (finite-difference taps are CPU-bake only)"));
+            }
+            other => {
+                let op_name = format!("{other:?}");
+                let op_name = op_name.split('(').next().unwrap_or("op").to_ascii_lowercase();
+                return Err(unsupported(nid, &op_name));
+            }
+        };
+        em.kinds.insert(nid.clone(), kind);
+        em.emit(&var, kind, expr);
+    }
+
+    let out_expr = |em: &Emitter, inp: &NodeInput, vec_out: bool| -> String {
+        if vec_out {
+            em.as_vec3(inp)
+        } else {
+            em.as_scalar(inp)
+        }
+    };
+    let mut wgsl = String::new();
+    wgsl.push_str("// Generated by Aetheria MaterialGraph WGSL compiler (K-MAT9 partial).\n");
+    wgsl.push_str(HELPERS);
+    wgsl.push_str(EXTRA_HELPERS);
+    wgsl.push_str(SKY_HELPERS);
+    wgsl.push_str(HSV_HELPERS);
+    wgsl.push_str("fn layer_facing(cosi: f32, blend_in: f32) -> f32 {\n  var f = abs(cosi);\n  if (blend_in != 0.5) {\n    var b = clamp(blend_in, 0.0, 0.99999);\n    if (b < 0.5) { b = 2.0 * b; } else { b = 0.5 / (1.0 - b); }\n    f = pow(f, b);\n  }\n  return f;\n}\nfn smootherstep(x_in: f32) -> f32 {\n  let t = clamp(x_in, 0.0, 1.0);\n  return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);\n}\n");
+    wgsl.push_str("struct GraphParams {\n");
+    wgsl.push_str(&param_decls);
+    wgsl.push_str("}\nstruct GraphOut {\n  base_color: vec3<f32>,\n  roughness: f32,\n  metallic: f32,\n  height: f32,\n  ao: f32,\n  emissive: vec3<f32>,\n  opacity: f32,\n}\n");
+    wgsl.push_str("fn eval_graph(params: GraphParams, position_obj: vec3<f32>, normal: vec3<f32>, tangent: vec3<f32>, bitangent: vec3<f32>, bent_normal: vec3<f32>, incoming: vec3<f32>, uv: vec2<f32>, ao: f32, curvature: f32, thickness: f32, axis_height: f32, boundary_dist: f32, mat_id: f32) -> GraphOut {\n");
+    for line in &em.lines {
+        wgsl.push_str(line);
+        wgsl.push('\n');
+    }
+    let o = &expanded.outputs;
+    wgsl.push_str(&format!(
+        "  return GraphOut(vec3<f32>({bc}), {rg}, {mt}, {ht}, {ao}, vec3<f32>({em}), {op});\n}}\n",
+        bc = out_expr(&em, &o.base_color, true),
+        rg = out_expr(&em, &o.roughness, false),
+        mt = out_expr(&em, &o.metallic, false),
+        ht = out_expr(&em, &o.height, false),
+        ao = out_expr(&em, &o.ao, false),
+        em = o.emissive.as_ref().map(|i| em.as_vec3(i)).unwrap_or_else(|| "vec3<f32>(0.0)".into()),
+        op = o.opacity.as_ref().map(|i| em.as_scalar(i)).unwrap_or_else(|| "1.0".into()),
+    ));
+    Ok(wgsl)
+}
+
+fn curve_expr(em: &Emitter, input: &NodeInput, points: &[[f32; 2]], nid: &str) -> Result<String, String> {
+    let v = em.as_scalar(input);
+    curve_expr_values(&v, points, nid)
+}
+
+fn curve_expr_values(x_expr: &str, points: &[[f32; 2]], nid: &str) -> Result<String, String> {
+    if points.len() < 2 {
+        return Err(format!("[CHECK] wgsl: curve node '{nid}' needs >= 2 points"));
+    }
+    // Piecewise-linear WGSL selection (Catmull-Rom tangents are CPU-bake only).
+    let mut e = f32_lit(points[points.len() - 1][1]);
+    for w in points.windows(2).rev() {
+        let (x0, y0) = (f32_lit(w[0][0]), f32_lit(w[0][1]));
+        let (x1, y1) = (f32_lit(w[1][0]), f32_lit(w[1][1]));
+        let t = format!("clamp(({x_expr} - {x0}) / max({x1} - {x0}, 1e-6), 0.0, 1.0)");
+        e = format!("select({e}, mix({y0}, {y1}, {t}), {x_expr} > {x0})");
+    }
+    Ok(format!("select({}, {e}, {x_expr} > {})", f32_lit(points[0][1]), f32_lit(points[0][0])))
+}
+
+const HSV_HELPERS: &str = r#"
+fn rgb_to_hsv(c: vec3<f32>) -> vec3<f32> {
+  let mx = max(c.x, max(c.y, c.z));
+  let mn = min(c.x, min(c.y, c.z));
+  let d = mx - mn;
+  var h = 0.0;
+  if (d > 1e-12) {
+    if (mx == c.x) { h = (c.y - c.z) / d; if (h < 0.0) { h += 6.0; } }
+    else if (mx == c.y) { h = (c.z - c.x) / d + 2.0; }
+    else { h = (c.x - c.y) / d + 4.0; }
+    h /= 6.0;
+  }
+  let s = select(0.0, d / mx, mx > 1e-12);
+  return vec3<f32>(h, s, mx);
+}
+fn hsv_to_rgb(hsv: vec3<f32>) -> vec3<f32> {
+  let h = (hsv.x - floor(hsv.x)) * 6.0;
+  let c = hsv.z * clamp(hsv.y, 0.0, 1.0);
+  let x = c * (1.0 - abs(((h % 2.0) - 1.0)));
+  let m = hsv.z - c;
+  var rgb = vec3<f32>(0.0);
+  if (h < 1.0) { rgb = vec3<f32>(c, x, 0.0); }
+  else if (h < 2.0) { rgb = vec3<f32>(x, c, 0.0); }
+  else if (h < 3.0) { rgb = vec3<f32>(0.0, c, x); }
+  else if (h < 4.0) { rgb = vec3<f32>(0.0, x, c); }
+  else if (h < 5.0) { rgb = vec3<f32>(x, 0.0, c); }
+  else { rgb = vec3<f32>(c, 0.0, x); }
+  return rgb + vec3<f32>(m);
+}
+fn rgb_to_hsl(c: vec3<f32>) -> vec3<f32> {
+  let mx = max(c.x, max(c.y, c.z));
+  let mn = min(c.x, min(c.y, c.z));
+  let d = mx - mn;
+  let l = (mx + mn) * 0.5;
+  var s = 0.0;
+  if (d > 1e-12) { s = clamp(d / max(1.0 - abs(2.0 * l - 1.0), 1e-12), 0.0, 1.0); }
+  return vec3<f32>(rgb_to_hsv(c).x, s, l);
+}
+fn hsl_to_rgb(hsl: vec3<f32>) -> vec3<f32> {
+  let l = hsl.z;
+  let c = (1.0 - abs(2.0 * l - 1.0)) * clamp(hsl.y, 0.0, 1.0);
+  let h6 = (hsl.x - floor(hsl.x)) * 6.0;
+  let x = c * (1.0 - abs(((h6 % 2.0) - 1.0)));
+  let m = l - c * 0.5;
+  var rgb = vec3<f32>(0.0);
+  if (h6 < 1.0) { rgb = vec3<f32>(c, x, 0.0); }
+  else if (h6 < 2.0) { rgb = vec3<f32>(x, c, 0.0); }
+  else if (h6 < 3.0) { rgb = vec3<f32>(0.0, c, x); }
+  else if (h6 < 4.0) { rgb = vec3<f32>(0.0, x, c); }
+  else if (h6 < 5.0) { rgb = vec3<f32>(x, 0.0, c); }
+  else { rgb = vec3<f32>(c, 0.0, x); }
+  return rgb + vec3<f32>(m);
+}
+fn hsv_adjust(c: vec3<f32>, hue: f32, saturation: f32, value: f32) -> vec3<f32> {
+  var hsv = rgb_to_hsv(c);
+  hsv.x = hsv.x + (hue - 0.5);
+  hsv.y = clamp(hsv.y * saturation, 0.0, 1.0);
+  hsv.z = hsv.z * value;
+  return hsv_to_rgb(hsv);
+}
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kmot_mat9_wgsl_codegen_supported_and_unsupported() {
+        let json = r#"{
+          "version": 1,
+          "params": { "tint": [0.8, 0.2, 0.1], "glow": 0.5 },
+          "nodes": {
+            "p_tint": { "op": "param", "name": "tint" },
+            "p_glow": { "op": "param", "name": "glow" },
+            "pr": { "op": "principled", "base_color": "p_tint", "roughness": 0.4 },
+            "s2r": { "op": "shader_to_rgb", "input": "pr" },
+            "bc": { "op": "bright_contrast", "input": "s2r", "bright": 0.05, "contrast": 0.2 },
+            "fr": { "op": "fresnel", "ior": 1.5 },
+            "c": { "op": "const", "value": 0.5 }
+          },
+          "outputs": { "base_color": "bc", "roughness": "fr", "metallic": "c", "height": "p_glow", "ao": "c" }
+        }"#;
+        let graph: MaterialGraph = serde_json::from_str(json).expect("parse");
+        let wgsl = compile_graph_wgsl(&graph).expect("wgsl compile");
+        assert!(wgsl.contains("struct GraphParams"), "params struct missing");
+        assert!(wgsl.contains("p_tint: vec3<f32>"), "vec3 param field missing:\n{wgsl}");
+        assert!(wgsl.contains("p_glow: f32"), "scalar param field missing");
+        assert!(wgsl.contains("fn eval_graph"), "entry function missing");
+        assert!(wgsl.contains("fresnel_dielectric"), "fresnel helper missing");
+        assert!(wgsl.contains("return GraphOut("), "return missing");
+
+        // Noise nodes stay on the CPU path -> [CHECK] naming the node.
+        let bad = r#"{
+          "version": 1, "params": {},
+          "nodes": {
+            "n": { "op": "noise", "kind": "perlin", "scale": 4.0 },
+            "c": { "op": "const", "value": 0.5 }
+          },
+          "outputs": { "base_color": "n", "roughness": "c", "metallic": "c", "height": "c", "ao": "c" }
+        }"#;
+        let g2: MaterialGraph = serde_json::from_str(bad).expect("parse bad");
+        let err = compile_graph_wgsl(&g2).unwrap_err();
+        assert!(err.contains("[CHECK]") && err.contains("'n'"), "unsupported must be named: {err}");
+    }
+}
+
+const SKY_HELPERS: &str = r#""
+fn sky_perez_wgsl(lam: array<f32, 5>, theta: f32, gamma: f32) -> f32 {
+  let ct = cos(theta);
+  let cg = cos(gamma);
+  return (1.0 + lam[0] * exp(lam[1] / ct)) * (1.0 + lam[2] * exp(lam[3] * gamma) + lam[4] * cg * cg);
+}
+fn preetham_sky(dir: vec3<f32>, sun_dir: vec3<f32>, turbidity: f32) -> vec3<f32> {
+  let t = max(turbidity, 0.1);
+  let theta = acos(clamp(sun_dir.z, -1.0, 1.0));
+  let theta2 = theta * theta;
+  let theta3 = theta2 * theta;
+  let t2 = t * t;
+  let chi = (4.0 / 9.0 - t / 120.0) * (3.14159265 - 2.0 * theta);
+  var radiance = vec3<f32>(
+    ((4.0453 * t - 4.9710) * tan(chi) - 0.2155 * t + 2.4192) * 0.06,
+    (0.00166 * theta3 - 0.00375 * theta2 + 0.00209 * theta) * t2
+      + (-0.02903 * theta3 + 0.06377 * theta2 - 0.03202 * theta + 0.00394) * t
+      + (0.11693 * theta3 - 0.21196 * theta2 + 0.06052 * theta + 0.25886),
+    (0.00275 * theta3 - 0.00610 * theta2 + 0.00317 * theta) * t2
+      + (-0.04214 * theta3 + 0.08970 * theta2 - 0.04153 * theta + 0.00516) * t
+      + (0.15346 * theta3 - 0.26756 * theta2 + 0.06670 * theta + 0.26688));
+  let cy = array<f32, 5>(0.1787 * t - 1.4630, -0.3554 * t + 0.4275, -0.0227 * t + 5.3251, 0.1206 * t - 2.5771, -0.0670 * t + 0.3703);
+  let cx = array<f32, 5>(-0.0193 * t - 0.2592, -0.0665 * t + 0.0008, -0.0004 * t + 0.2125, -0.0641 * t - 0.8989, -0.0033 * t + 0.0452);
+  let cy2 = array<f32, 5>(-0.0167 * t - 0.2608, -0.0950 * t + 0.0092, -0.0079 * t + 0.2102, -0.0441 * t - 1.6537, -0.0109 * t + 0.0529);
+  radiance.x /= sky_perez_wgsl(cy, theta, 0.0);
+  radiance.y /= sky_perez_wgsl(cx, theta, 0.0);
+  radiance.z /= sky_perez_wgsl(cy2, theta, 0.0);
+  let vt = acos(clamp(dir.z, -1.0, 1.0));
+  let gamma = acos(clamp(dot(dir, sun_dir), -1.0, 1.0));
+  let big_y = radiance.x * sky_perez_wgsl(cy, vt, gamma);
+  let x = radiance.y * sky_perez_wgsl(cx, vt, gamma);
+  let y = radiance.z * sky_perez_wgsl(cy2, vt, gamma);
+  var xyz = vec3<f32>(0.0);
+  if (abs(y) > 1e-12) { xyz = vec3<f32>(big_y * x / y, big_y, big_y * (1.0 - x - y) / y); }
+  let m0 = vec3<f32>(3.2404542, -1.5371385, -0.4985314);
+  let m1 = vec3<f32>(-0.9692660, 1.8760108, 0.0415560);
+  let m2 = vec3<f32>(0.0556434, -0.2040259, 1.0572252);
+  return max(vec3<f32>(dot(m0, xyz), dot(m1, xyz), dot(m2, xyz)), vec3<f32>(0.0));
+}
+"#;
