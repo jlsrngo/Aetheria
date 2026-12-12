@@ -346,6 +346,47 @@ fn kmot_sim18_deform_curves_on_surface_projects_to_cube() {
 }
 
 #[test]
+fn kmot_sim18_mesh_wraps_bevel_dual_separate_edgesplit_uv() {
+    // Fase 3A wraps: MeshBevel / DualMesh / SeparateComponents /
+    // EdgeSplit / UvUnwrap / UvPackIslands over existing core ops.
+    let g = graph(
+        vec![
+            ("box", cube_node()),
+            ("box2", GeoNodeKind::Transform { input: "box".into(), translate: [3.0, 0.0, 0.0], rotate_deg: [0.0, 0.0, 0.0], scale: [1.0, 1.0, 1.0] }),
+            ("joined", GeoNodeKind::JoinGeometry { inputs: vec!["box".into(), "box2".into()] }),
+            ("bev", GeoNodeKind::MeshBevel { input: "box".into(), width: 0.1, segments: 1, profile: 2.0 }),
+            ("dual", GeoNodeKind::DualMesh { input: "box".into() }),
+            ("sep", GeoNodeKind::SeparateComponents { input: "joined".into() }),
+            ("split", GeoNodeKind::EdgeSplit { input: "box".into(), split_angle_deg: 10.0 }),
+            ("uv", GeoNodeKind::UvUnwrap { input: "box".into(), angle_deg: 66.0, margin: 0.001 }),
+            ("pack", GeoNodeKind::UvPackIslands { input: "uv".into(), margin: 0.001 }),
+        ],
+        "bev",
+    );
+    let beveled = mesh_of(eval(&g, "bev"));
+    let inv = crate::invariants::MeshInvariants::compute(&beveled);
+    assert!(inv.watertight && beveled.verts.len() > 8, "beveled cube watertight with more verts: {inv:?}");
+    let dual = mesh_of(eval(&g, "dual"));
+    assert_eq!(dual.verts.len(), 6);
+    assert_eq!(dual.faces.len(), 8);
+    let dinv = crate::invariants::MeshInvariants::compute(&dual);
+    assert!(dinv.watertight && (dinv.volume.abs() - 4.0 / 3.0).abs() < 1e-9, "dual octahedron: {dinv:?}");
+    match eval(&g, "sep") {
+        GeoValue::Instances(insts) => {
+            assert_eq!(insts.len(), 2, "two loose cubes -> two instances");
+            assert!(insts.iter().all(|i| i.mesh.faces.len() == 6));
+        }
+        other => panic!("expected Instances {other:?}"),
+    }
+    let split = mesh_of(eval(&g, "split"));
+    assert!(split.verts.len() > 8, "edge split duplicates corner verts: {}", split.verts.len());
+    let uv = mesh_of(eval(&g, "uv"));
+    assert!(uv.faces.iter().all(|f| f.uvs.len() == f.verts.len()), "unwrap fills corner UVs");
+    let packed = mesh_of(eval(&g, "pack"));
+    assert!(packed.faces.iter().flat_map(|f| f.uvs.iter()).all(|uv| (-0.01..=1.01).contains(&uv[0]) && (-0.01..=1.01).contains(&uv[1])), "packed UVs stay in the atlas");
+}
+
+#[test]
 fn kmot_sim18_curves_and_merge() {
     let g = graph(
         vec![

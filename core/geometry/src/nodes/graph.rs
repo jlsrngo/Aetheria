@@ -60,6 +60,45 @@ pub enum GeoNodeKind {
         #[serde(default)]
         open_top: bool,
     },
+    /// Bevels all edges of the input mesh (Blender Mesh Bevel node;
+    /// edge-selection socket input is not modeled, so all edges bevel).
+    MeshBevel {
+        input: String,
+        width: f64,
+        #[serde(default = "default_bevel_segments")]
+        segments: usize,
+        #[serde(default = "default_bevel_profile")]
+        profile: f64,
+    },
+    /// Splits vertices at sharp edges (Blender Edge Split node).
+    EdgeSplit {
+        input: String,
+        #[serde(default = "default_edge_split_angle")]
+        split_angle_deg: f64,
+    },
+    /// Dual mesh of a closed-manifold input (Blender Dual Mesh node).
+    DualMesh {
+        input: String,
+    },
+    /// Splits loose parts into instances (Blender Separate Components).
+    SeparateComponents {
+        input: String,
+    },
+    /// LSCM unwrap (Blender UV Unwrap node analogue).
+    UvUnwrap {
+        input: String,
+        #[serde(default = "default_uv_unwrap_angle")]
+        angle_deg: f64,
+        #[serde(default = "default_uv_margin")]
+        margin: f32,
+    },
+    /// Packs UV islands (Blender Pack UV Islands; scoped analogue via
+    /// the kernel lightmap unwrap+pack pipeline).
+    UvPackIslands {
+        input: String,
+        #[serde(default = "default_uv_margin")]
+        margin: f32,
+    },
     CurveToMesh {
         curve: String,
         radius: f64,
@@ -1297,6 +1336,26 @@ fn default_hair_radial() -> usize {
     6
 }
 
+fn default_bevel_segments() -> usize {
+    1
+}
+
+fn default_bevel_profile() -> f64 {
+    2.0
+}
+
+fn default_edge_split_angle() -> f64 {
+    30.0
+}
+
+fn default_uv_unwrap_angle() -> f64 {
+    66.0
+}
+
+fn default_uv_margin() -> f32 {
+    0.001
+}
+
 fn default_grid_thick() -> f64 {
     0.04
 }
@@ -1934,6 +1993,12 @@ impl GeometryNodeGraph {
             GeoNodeKind::Transform { .. } => eval_mesh::eval_transform(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::Subdivide { .. } => eval_mesh::eval_subdivide(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::Solidify { .. } => eval_mesh::eval_solidify(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::MeshBevel { .. } => eval_mesh::eval_mesh_bevel(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::EdgeSplit { .. } => eval_mesh::eval_edge_split(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::DualMesh { .. } => eval_mesh::eval_dual_mesh(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SeparateComponents { .. } => eval_mesh::eval_separate_components(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::UvUnwrap { .. } => eval_mesh::eval_uv_unwrap(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::UvPackIslands { .. } => eval_mesh::eval_uv_pack_islands(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::CurveToMesh { .. } => eval_mesh::eval_curve_to_mesh(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::Boolean { .. } => eval_mesh::eval_boolean(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::DistributePointsOnFaces { .. } => eval_points::eval_distribute_points_on_faces(self, node_id, kind, external, visiting, cache),

@@ -98,6 +98,183 @@ pub(super) fn eval_solidify(
             })
 }
 
+pub(super) fn eval_mesh_bevel(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::MeshBevel { input, width, segments, profile } = kind else { unreachable!() };
+    let mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(input, external, visiting, cache)?)?;
+    let (out, _) = crate::core::ops::bevel_edges_ex(
+        &mesh,
+        &crate::selector::EdgeSelector::All,
+        crate::core::ops::BevelOptions {
+            width: *width,
+            segments: *segments,
+            super_r: *profile,
+            ..Default::default()
+        },
+        1,
+    )
+    .map_err(|e| format!("[CHECK] MeshBevel '{node_id}': {e}"))?;
+    Ok(GeoValue::Mesh(out))
+}
+
+pub(super) fn eval_edge_split(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::EdgeSplit { input, split_angle_deg } = kind else { unreachable!() };
+    let mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(input, external, visiting, cache)?)?;
+    let mut stack = crate::modifiers::ModifierStack::new();
+    stack.push(
+        "edge_split",
+        crate::modifiers::ModifierKind::EdgeSplit { split_angle_deg: *split_angle_deg },
+    );
+    let out = stack
+        .evaluate(&mesh, 1)
+        .map_err(|e| format!("[CHECK] EdgeSplit '{node_id}': {e}"))?;
+    Ok(GeoValue::Mesh(out))
+}
+
+pub(super) fn eval_dual_mesh(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::DualMesh { input } = kind else { unreachable!() };
+    let mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(input, external, visiting, cache)?)?;
+    let out = crate::core::ops::dual_mesh(&mesh, 1)
+        .map_err(|e| format!("[CHECK] DualMesh '{node_id}': {e}"))?;
+    Ok(GeoValue::Mesh(out))
+}
+
+pub(super) fn eval_separate_components(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SeparateComponents { input } = kind else { unreachable!() };
+    let mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(input, external, visiting, cache)?)?;
+    // Loose-parts split (Blender Separate Components): flood-fill faces
+    // over shared edges; one identity-transform instance per component.
+    // Vertices not referenced by any face are dropped.
+    let mut edge_faces: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        for k in 0..f.verts.len() {
+            let a = f.verts[k];
+            let b = f.verts[(k + 1) % f.verts.len()];
+            let key = if a < b { (a, b) } else { (b, a) };
+            edge_faces.entry(key).or_default().push(fi);
+        }
+    }
+    let mut visited = vec![false; mesh.faces.len()];
+    let mut instances: Vec<GeoInstance> = Vec::new();
+    for start in 0..mesh.faces.len() {
+        if visited[start] {
+            continue;
+        }
+        let mut comp: Vec<usize> = Vec::new();
+        let mut stack = vec![start];
+        visited[start] = true;
+        while let Some(fi) = stack.pop() {
+            comp.push(fi);
+            let f = &mesh.faces[fi];
+            for k in 0..f.verts.len() {
+                let a = f.verts[k];
+                let b = f.verts[(k + 1) % f.verts.len()];
+                let key = if a < b { (a, b) } else { (b, a) };
+                if let Some(neigh) = edge_faces.get(&key) {
+                    for &nf in neigh {
+                        if !visited[nf] {
+                            visited[nf] = true;
+                            stack.push(nf);
+                        }
+                    }
+                }
+            }
+        }
+        comp.sort_unstable();
+        // Compact sub-mesh over the component's referenced vertices.
+        let mut used: Vec<usize> = Vec::new();
+        for &fi in &comp {
+            for &vi in &mesh.faces[fi].verts {
+                if !used.contains(&vi) {
+                    used.push(vi);
+                }
+            }
+        }
+        used.sort_unstable();
+        let remap: BTreeMap<usize, usize> = used.iter().enumerate().map(|(i, &v)| (v, i)).collect();
+        let mut sub = PolyMesh::new();
+        sub.materials = mesh.materials.clone();
+        sub.smooth_angle_deg = mesh.smooth_angle_deg;
+        sub.weighted_normals = mesh.weighted_normals;
+        for &vi in &used {
+            sub.add_vert(mesh.verts[vi]);
+        }
+        for &fi in &comp {
+            let mut f = mesh.faces[fi].clone();
+            f.verts = f.verts.iter().map(|&vi| remap[&vi]).collect();
+            sub.faces.push(f);
+        }
+        instances.push(GeoInstance {
+            mesh: sub,
+            pos: Vec3::ZERO,
+            normal: Vec3::Z,
+            yaw_rad: 0.0,
+            scale: Vec3::new(1.0, 1.0, 1.0),
+        });
+    }
+    let _ = node_id;
+    Ok(GeoValue::Instances(instances))
+}
+
+pub(super) fn eval_uv_unwrap(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::UvUnwrap { input, angle_deg, margin } = kind else { unreachable!() };
+    let mut mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(input, external, visiting, cache)?)?;
+    crate::core::surface::uv::unwrap_lscm(&mut mesh, *angle_deg, *margin)
+        .map_err(|e| format!("[CHECK] UvUnwrap '{node_id}': {e}"))?;
+    Ok(GeoValue::Mesh(mesh))
+}
+
+pub(super) fn eval_uv_pack_islands(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::UvPackIslands { input, margin } = kind else { unreachable!() };
+    let mut mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(input, external, visiting, cache)?)?;
+    // Scoped analogue: the kernel lightmap pipeline unwraps (LSCM) and
+    // packs the atlas in [0,1]^2 (Blender Pack Islands only repacks).
+    crate::core::surface::uv::lightmap_pack(&mut mesh, 66.0, *margin, 0)
+        .map_err(|e| format!("[CHECK] UvPackIslands '{node_id}': {e}"))?;
+    Ok(GeoValue::Mesh(mesh))
+}
+
 pub(super) fn eval_curve_to_mesh(
     graph: &GeometryNodeGraph,
     node_id: &str,

@@ -19,6 +19,7 @@ use std::f64::consts::PI;
 
 pub mod bevel;
 pub mod decimate;
+pub mod dual_mesh;
 pub mod extrude;
 pub mod inset;
 pub mod mirror_array;
@@ -31,6 +32,7 @@ pub use bevel::{
     bevel_vertices, bevel_vertices_with_warning, BevelAmountType, BevelMiter, BevelOptions,
 };
 pub use decimate::decimate_mesh;
+pub use dual_mesh::dual_mesh;
 pub use extrude::{extrude_edges, extrude_faces, extrude_faces_individual, extrude_verts};
 pub use inset::{inset_edges, inset_faces, inset_faces_with_options, InsetOptions};
 pub use mirror_array::{
