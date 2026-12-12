@@ -34,6 +34,8 @@ struct ResolveUniform {
     prev_view_proj: mat4x4<f32>,
     light_view_proj: mat4x4<f32>,
     inv_view: mat4x4<f32>,
+    // K-REN18 physical DoF: x = physical flag, y = focal_px, z = blades, w = rotation
+    dof_extra: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: ResolveUniform;
@@ -182,22 +184,53 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         vec2<i32>(1, 1), vec2<i32>(-1, 1), vec2<i32>(1, -1), vec2<i32>(-1, -1)
     );
 
-    // 1. Depth of Field (CoC blur gated on normalized view-Z difference)
+    // 1. Depth of Field: legacy normalized-Z CoC, or K-REN18 physical CoC
+    //    (thin-lens vergence: coc_px = aperture_r * |1/focus - 1/dist| * focal_px)
+    //    with two-ring gather, polygonal blade shaping and anamorphic ratio.
     if (dof_str > 1e-4 && center_z < 0.999) {
-        let focus_z = clamp(u.post_params.w, 0.01, 0.99);
-        let aperture = clamp(u.post_extra.x, 0.002, 0.25);
-        let coc = clamp(abs(center_z - focus_z) * aperture * 40.0 * dof_str, 0.0, 6.0);
+        let physical = u.dof_extra.x > 0.5;
+        var coc: f32;
+        if (physical) {
+            let focus_m = max(u.post_params.w, 1e-3);
+            let aperture_r = u.post_extra.x;
+            let focal_px = max(u.dof_extra.y, 1.0);
+            let vergence = abs(1.0 / focus_m - 1.0 / max(world_dist, 1e-3));
+            coc = clamp(aperture_r * vergence * focal_px * dof_str, 0.0, 12.0);
+        } else {
+            let focus_z = clamp(u.post_params.w, 0.01, 0.99);
+            let aperture = clamp(u.post_extra.x, 0.002, 0.25);
+            coc = clamp(abs(center_z - focus_z) * aperture * 40.0 * dof_str, 0.0, 6.0);
+        }
         if (coc > 0.2) {
-            let rad = i32(round(coc)) * s;
             var acc = rgb;
             var wsum = 1.0;
-            for (var k = 0u; k < 8u; k = k + 1u) {
-                let sc = clamp(base_c + dirs[k] * rad, vec2<i32>(0, 0), max_c);
-                let nz_q = textureLoad(normal_z_tex, sc, 0);
-                let z_diff = abs(nz_q.w - center_z);
-                let w = select(1.0, 0.15, (nz_q.w < center_z - 0.03) && (z_diff > 0.04));
-                acc = acc + textureLoad(ssaa_tex, sc, 0).rgb * w;
-                wsum = wsum + w;
+            let rings = select(1, 2, physical);
+            for (var ring = 0; ring < rings; ring = ring + 1) {
+                let ring_scale = select(1.0, select(0.5, 1.0, ring == 0), ring > 0);
+                let rad = i32(round(coc * ring_scale)) * s;
+                if (rad <= 0) {
+                    continue;
+                }
+                for (var k = 0u; k < 8u; k = k + 1u) {
+                    var tap_scale = 1.0;
+                    if (physical && u.dof_extra.z >= 3.0) {
+                        let sector = 6.2831853 / u.dof_extra.z;
+                        let ang = atan2(f32(dirs[k].y), f32(dirs[k].x)) - u.dof_extra.w;
+                        let m = ang - sector * floor(ang / sector);
+                        let local = abs(m - sector * 0.5);
+                        tap_scale = clamp(cos(sector * 0.5) / max(cos(local), 1e-3), 0.5, 1.3);
+                    }
+                    let off = vec2<i32>(
+                        i32(round(f32(dirs[k].x) * f32(rad) * tap_scale * select(1.0, u.dims.w, physical))),
+                        i32(round(f32(dirs[k].y) * f32(rad) * tap_scale)),
+                    );
+                    let sc = clamp(base_c + off, vec2<i32>(0, 0), max_c);
+                    let nz_q = textureLoad(normal_z_tex, sc, 0);
+                    let z_diff = abs(nz_q.w - center_z);
+                    let w = select(1.0, 0.15, (nz_q.w < center_z - 0.03) && (z_diff > 0.04));
+                    acc = acc + textureLoad(ssaa_tex, sc, 0).rgb * w;
+                    wsum = wsum + w;
+                }
             }
             rgb = acc / max(wsum, 1e-5);
         }

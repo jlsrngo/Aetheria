@@ -93,6 +93,25 @@ pub struct NprV3Settings {
     pub dof_focus_z: f32,
     #[serde(alias = "dofAperture", default = "default_dof_aperture")]
     pub dof_aperture: f32,
+    /// K-REN18 physical DoF: f-stop (`0` = legacy normalized aperture path).
+    #[serde(alias = "dofFstop", default)]
+    pub dof_fstop: f32,
+    /// K-REN18 physical DoF: focal length in mm (default 50).
+    #[serde(alias = "dofFocalMm", default = "default_dof_focal_mm")]
+    pub dof_focal_mm: f32,
+    /// K-REN18 physical DoF: absolute focus distance in meters
+    /// (`0` = derive from normalized `dof_focus_z * scene_rad`).
+    #[serde(alias = "dofFocusDistanceM", default)]
+    pub dof_focus_distance_m: f32,
+    /// K-REN18 aperture blades (`0` = circular bokeh, `>=3` polygonal).
+    #[serde(alias = "dofBlades", default)]
+    pub dof_blades: u32,
+    /// K-REN18 aperture rotation in radians.
+    #[serde(alias = "dofRotation", default)]
+    pub dof_rotation: f32,
+    /// K-REN18 anamorphic ratio (x-axis CoC stretch; 1.0 = spherical).
+    #[serde(alias = "dofRatio", default = "default_dof_ratio")]
+    pub dof_ratio: f32,
     #[serde(alias = "pcssSoftness", default)]
     pub pcss_softness: f32,
     #[serde(alias = "agxTonemap", default)]
@@ -125,6 +144,12 @@ fn default_dof_focus_z() -> f32 {
 fn default_dof_aperture() -> f32 {
     0.025
 }
+fn default_dof_focal_mm() -> f32 {
+    50.0
+}
+fn default_dof_ratio() -> f32 {
+    1.0
+}
 
 impl Default for NprV3Settings {
     fn default() -> Self {
@@ -145,6 +170,12 @@ impl Default for NprV3Settings {
             dof_strength: 0.0,
             dof_focus_z: default_dof_focus_z(),
             dof_aperture: default_dof_aperture(),
+            dof_fstop: 0.0,
+            dof_focal_mm: default_dof_focal_mm(),
+            dof_focus_distance_m: 0.0,
+            dof_blades: 0,
+            dof_rotation: 0.0,
+            dof_ratio: default_dof_ratio(),
             pcss_softness: 0.0,
             agx_tonemap: false,
             csm_enabled: false,
@@ -233,6 +264,16 @@ impl NprV3Settings {
             || !self.pcss_softness.is_finite()
             || !self.ssr_strength.is_finite()
             || self.ssr_strength < 0.0
+            || !self.dof_fstop.is_finite()
+            || self.dof_fstop < 0.0
+            || !self.dof_focal_mm.is_finite()
+            || self.dof_focal_mm <= 0.0
+            || !self.dof_focus_distance_m.is_finite()
+            || self.dof_focus_distance_m < 0.0
+            || !self.dof_rotation.is_finite()
+            || !self.dof_ratio.is_finite()
+            || !(0.1..=8.0).contains(&self.dof_ratio)
+            || (self.dof_blades > 0 && self.dof_blades < 3)
         {
             return Err("[CHECK] npr_v3_settings lighting/postfx contains invalid value".into());
         }

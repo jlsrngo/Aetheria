@@ -28,6 +28,8 @@ tetap 0 dependency domain) + bridge `core/scene-core/src/bridges/jolteon_bridge.
 | K-REN3 (parsial) | Field guiding permukaan: grid spasial 4³ sel × distribusi arah okthedral 8×16 (`cpu/path/guiding.rs`) dengan area solid-angle bin sejati (Jacobian numerik; pdf ternormalisasi terverifikasi integral bola), cosine-weighted sample merging, mixture-pdf; config `guiding_enabled/weight` di `RenderConfig`. Belum: sampling arah bounce memakai field di integrator (tanpa perubahan bias saat ini) | `c33fbe9` |
 | K-REN5 (parsial) | `DenoiseSettings` (prefilter None/Fast/Accurate, quality Fast/Balanced/High → mode efektif, upscale factor, start_sample) di `RenderConfig`; `denoise_atrous_with_settings` menghormati start-sample, memetakan quality, menjalankan prefilter 0/1/2 pass pada jalur OIDN-quality, dan round-trip downscale→denoise→bilinear-upscale untuk upscale>1. Belum: runtime OIDN/OptiX/DLSS native (fallback pure-Rust tetap), specular-albedo aux pass khusus | push ini |
 
+| K-REN18 (GPU, sebagian) | Physical bokeh DoF di `render-gpu`: settings `dof_fstop/focal_mm/focus_distance_m/blades/rotation/ratio` (serde-default, validasi), uniform `dof_extra` baru, CoC fisik thin-lens `aperture_r·|1/focus−1/dist|·focal_px` dari jarak-dunia hasil rekonstruksi, gather 2-ring dengan shaping poligon blade + rasio anamorfik; jalur legacy normalized-Z dipertahankan saat f-stop=0. Terverifikasi render: f/1.4 lebih blur dari f/16 (gradien tepi). Belum: overscan, jittered-DoF temporal, HQ slight-focus scatter terpisah | push ini |
+
 Verifikasi K-REN1: `cargo test -p scene-core --lib -- jolteon_bridge` → 2 passed
 (uncap 1280px, lobes mengubah render Path, border menghitamkan sudut di luar crop,
 guard `[CHECK]`); `cargo test -p render-cpu --lib` → 28 passed.

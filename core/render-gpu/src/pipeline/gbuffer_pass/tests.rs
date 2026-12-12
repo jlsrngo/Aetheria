@@ -551,6 +551,80 @@
     }
 
     #[test]
+    fn kmot_ren18_physical_dof_fstop_controls_blur_strength() {
+        use crate::schema::NprV3Settings;
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(85, &uv_sphere(0.72, 32, 48));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.15, 2.4),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 36.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 85,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.65, 0.85, 1.0],
+            shadow_color: [0.16, 0.25, 0.42, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.10, 0.12, 0.16, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+
+        let render_with = |renderer: &mut RigRenderer, fstop: f32| -> Vec<u8> {
+            let mut s = NprV3Settings::default();
+            s.outline_ink_hex = Some("#2b1910".to_string());
+            s.dof_strength = 1.0;
+            s.dof_fstop = fstop;
+            s.dof_focal_mm = 50.0;
+            s.dof_focus_distance_m = 1.2; // sphere at ~2.4m is well out of focus
+            renderer.set_npr_v3_settings(Some(s));
+            renderer
+                .render_frame_rgba(256, 256, bg, sun, &cam, &[item.clone()])
+                .expect("dof render")
+        };
+        let wide = render_with(&mut renderer, 1.4);
+        let stopped = render_with(&mut renderer, 16.0);
+
+        // Mean horizontal gradient magnitude over the frame: stronger blur
+        // (f/1.4) must soften edges vs f/16.
+        let gradient = |rgba: &[u8]| -> f64 {
+            let (w, h) = (256usize, 256usize);
+            let mut sum = 0.0f64;
+            let mut cnt = 0u64;
+            for y in 0..h {
+                for x in 1..w {
+                    let i = (y * w + x) * 4;
+                    let j = (y * w + x - 1) * 4;
+                    sum += (0..3)
+                        .map(|c| (rgba[i + c] as i32 - rgba[j + c] as i32).abs() as f64)
+                        .sum::<f64>();
+                    cnt += 1;
+                }
+            }
+            sum / cnt as f64
+        };
+        let g_wide = gradient(&wide);
+        let g_stopped = gradient(&stopped);
+        assert_ne!(wide, stopped, "f-stop must change the physical DoF render");
+        assert!(
+            g_wide < g_stopped * 0.92,
+            "f/1.4 must blur more than f/16 (grad wide={g_wide:.3} stopped={g_stopped:.3})"
+        );
+
+        // Settings validation rejects nonsense f-stops/blades.
+        let mut bad = NprV3Settings::default();
+        bad.dof_blades = 2;
+        assert!(bad.validate().is_err());
+        let mut bad2 = NprV3Settings::default();
+        bad2.dof_fstop = -1.0;
+        assert!(bad2.validate().is_err());
+    }
+
+    #[test]
     fn nprv3_csm_spot_shadows_ssgi_and_motion_blur_render_cleanly() {
         use crate::schema::{GpuExtraLight, GpuLightKind, NprV3Settings};
         let mut renderer = RigRenderer::new().expect("wgpu renderer");

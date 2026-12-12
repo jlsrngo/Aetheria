@@ -87,21 +87,45 @@ impl GbufferPipeline {
                 (0.0, 0.0, 0.0, 0.0, 0.0, 24.0, [0.0; 3], [0.0; 3])
             };
 
+        // K-REN18 physical DoF packing: aperture radius (m) from f-stop/focal,
+        // focus distance (m), and focal length in output pixels.
+        let dof_physical = settings.dof_fstop > 0.0 || settings.dof_focus_distance_m > 0.0;
+        let dof_aperture_r_m = if settings.dof_fstop > 0.0 {
+            (settings.dof_focal_mm.max(1.0) / 1000.0) / (2.0 * settings.dof_fstop)
+        } else {
+            0.0
+        };
+        let dof_focus_m = if settings.dof_focus_distance_m > 0.0 {
+            settings.dof_focus_distance_m
+        } else {
+            settings.dof_focus_z.clamp(0.0, 1.0) * scene_rad
+        };
+        let dof_focal_px = (t.out_h as f32)
+            / (2.0 * (camera.fov_deg * 0.5).to_radians().tan().max(1e-3));
+
         let resolve_u = ResolveUniform {
             dims: [
                 (t.out_w * t.ssaa_scale) as f32,
                 (t.out_h * t.ssaa_scale) as f32,
                 t.ssaa_scale as f32,
-                0.0,
+                settings.dof_ratio,
             ],
             post_params: [
                 settings.ssao_strength.clamp(0.0, 2.0),
                 settings.bloom_strength.clamp(0.0, 2.0),
                 settings.dof_strength.clamp(0.0, 2.0),
-                settings.dof_focus_z.clamp(0.0, 1.0),
+                if dof_physical {
+                    dof_focus_m
+                } else {
+                    settings.dof_focus_z.clamp(0.0, 1.0)
+                },
             ],
             post_extra: [
-                settings.dof_aperture.max(0.001),
+                if dof_physical {
+                    dof_aperture_r_m
+                } else {
+                    settings.dof_aperture.max(0.001)
+                },
                 if settings.agx_tonemap { 1.0 } else { 0.0 },
                 settings.ssgi_strength.clamp(0.0, 2.0),
                 settings.motion_blur_strength.clamp(0.0, 2.0),
@@ -125,6 +149,12 @@ impl GbufferPipeline {
             prev_view_proj: t.prev_view_proj.unwrap_or(cur_vp).to_cols_array_2d(),
             light_view_proj: light_vp.to_cols_array_2d(),
             inv_view: inv_view_mat.to_cols_array_2d(),
+            dof_extra: [
+                if dof_physical { 1.0 } else { 0.0 },
+                dof_focal_px,
+                settings.dof_blades as f32,
+                settings.dof_rotation,
+            ],
         };
         queue.write_buffer(&t.resolve_ubuf, 0, bytemuck::bytes_of(&resolve_u));
         let resolve_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
