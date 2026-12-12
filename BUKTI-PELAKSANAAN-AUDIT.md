@@ -559,3 +559,24 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   (grid 21×21: pusat = strength persis, rasio analitik K(2)/K(0) dan
   K(8)/K(0) cocok <1e-9, decay monoton berekor panjang, x/y tak berubah)
   dan tes propagasi lama tetap hijau.
+
+---
+
+## B2-lanjutan — SPZ SH dequantization (Niantic `unquantizeSH`)
+
+- **Temuan B2 (sisa):** section SH diekspos hanya sebagai byte mentah
+  (`sh_raw`); koefisien SH terdequantisasi belum tersedia.
+- **Perubahan (`core/geometry/src/nodes/io_formats.rs`):**
+  `SpzGaussians` kini juga mengekspos `sh: Vec<f32>` — layout identik
+  dengan `sh_raw` (DC excluded, interleaved RGB), nilai
+  `(byte − 128)/128` persis rumus `unquantizeSH` Niantic
+  (`src/cc/splat-utils.h` di pin yang sama dengan audit). `sh_raw`
+  dipertahankan verbatim.
+- **Batas jujur:** SPZ v4 (NGSP/Zstd) tetap ditolak eksplisit — itu
+  butuh dekoder Zstd (keputusan dependensi tersendiri, belum diambil).
+  Konversi frame koordinat (RUB→XYZ) tetap tidak dilakukan, seperti
+  perilaku parser sebelumnya (didokumentasikan di doc parser).
+- **Verifikasi:** `cargo test -p geometry --lib -- spz` → **5 passed**,
+  termasuk tes baru `spz_sh_dequantized_matches_niantic_unquantize`
+  (degree 1: nilai tepian −1.0/0.0/0.9921875, tengah −0.5/0.5, presisi
+  <1e-9; degree 0: section kosong) dan tes paritas B1/B2 lama tetap hijau.

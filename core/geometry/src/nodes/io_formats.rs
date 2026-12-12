@@ -293,8 +293,10 @@ pub fn decode_gzip_if_needed(bytes: &[u8]) -> Result<Vec<u8>, String> {
 /// `deserializePackedGaussians`, same order Blender's `spz_read` uses):
 /// positions (9 B/pt, i24 fixed point) → alphas (1 B/pt) → colors (3 B/pt,
 /// SH-DC) → scales (3 B/pt, log) → rotations (v2: 3 B/pt first-three;
-/// v3: 4 B/pt smallest-three) → SH coefficients (`(deg+1)² × 3` B/pt, kept
-/// raw — DC color is already decoded from the colors section).
+/// v3: 4 B/pt smallest-three) → SH coefficients (`((deg+1)²−1) × 3` B/pt;
+/// DC color is already decoded from the colors section, and the stored
+/// bytes are exposed both verbatim (`sh_raw`) and dequantized (`sh`,
+/// `(byte − 128)/128` per Niantic `unquantizeSH`).
 /// Coordinates are kept in the file's raw XYZ frame (no axis conversion,
 /// matching the previous `parse_spz_bytes` behavior).
 #[derive(Debug, Clone, PartialEq)]
@@ -309,9 +311,12 @@ pub struct SpzGaussians {
     pub scales: Vec<[f32; 3]>,
     /// Unit quaternions (x, y, z, w), decoded per version rotation packing.
     pub rotations: Vec<[f64; 4]>,
-    /// Raw SH coefficient bytes (`num_points × (deg+1)² × 3`, interleaved
-    /// R,G,B per coefficient) — preserved verbatim, not dequantized.
+    /// Raw SH coefficient bytes (`num_points × ((deg+1)²−1) × 3`, interleaved
+    /// R,G,B per coefficient, DC term excluded) — preserved verbatim.
     pub sh_raw: Vec<u8>,
+    /// Dequantized SH coefficients, same layout as `sh_raw`:
+    /// `(byte − 128) / 128` per Niantic `unquantizeSH` (splat-utils.h).
+    pub sh: Vec<f32>,
     pub sh_degree: u8,
     pub antialiased: bool,
 }
@@ -457,6 +462,7 @@ pub fn parse_spz_gaussians(bytes: &[u8]) -> Result<SpzGaussians, String> {
     }
     let sh_len = num_points.saturating_mul(sh_dim).saturating_mul(3);
     let sh_raw = raw[cur..cur + sh_len].to_vec();
+    let sh: Vec<f32> = sh_raw.iter().map(|&b| (b as f32 - 128.0) / 128.0).collect();
     Ok(SpzGaussians {
         points,
         opacity,
@@ -464,6 +470,7 @@ pub fn parse_spz_gaussians(bytes: &[u8]) -> Result<SpzGaussians, String> {
         scales,
         rotations,
         sh_raw,
+        sh,
         sh_degree,
         antialiased: flags & 0x01 != 0,
     })
@@ -672,6 +679,41 @@ mod tests {
         assert!((g.color_dc[0][0] - (0.5 + 0.282_094_79 * (-0.5 / 0.15))).abs() < 1e-5);
         // Positions survive the full-section stride.
         assert!((g.points[0].pos.x - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn spz_sh_dequantized_matches_niantic_unquantize() {
+        // Degree 1: ((1+1)^2 - 1) * 3 = 9 stored SH bytes for one point.
+        let mut raw = spz_header(3, 1, 1, 12);
+        raw.extend_from_slice(&enc_i24(0));
+        raw.extend_from_slice(&enc_i24(0));
+        raw.extend_from_slice(&enc_i24(0));
+        raw.push(255); // alpha
+        raw.extend_from_slice(&[128, 128, 128]); // DC colors
+        raw.extend_from_slice(&[160, 160, 160]); // log scales
+        raw.extend_from_slice(&(3u32 << 30).to_le_bytes()); // rotations
+        let sh_bytes: [u8; 9] = [0, 128, 255, 64, 192, 127, 129, 1, 254];
+        raw.extend_from_slice(&sh_bytes);
+        let g = parse_spz_gaussians(&raw).unwrap();
+        assert_eq!(g.sh_degree, 1);
+        assert_eq!(g.sh_raw, sh_bytes.to_vec());
+        // Niantic unquantizeSH: (byte - 128) / 128.
+        let expected: [f32; 9] = [-1.0, 0.0, 0.9921875, -0.5, 0.5, -0.0078125, 0.0078125, -0.9921875, 0.984375];
+        assert_eq!(g.sh.len(), 9);
+        for (got, want) in g.sh.iter().zip(expected.iter()) {
+            assert!((got - want).abs() < 1e-9, "sh {got} != {want}");
+        }
+        // Degree 0 carries no SH section at all.
+        let mut raw0 = spz_header(3, 1, 0, 12);
+        raw0.extend_from_slice(&enc_i24(0));
+        raw0.extend_from_slice(&enc_i24(0));
+        raw0.extend_from_slice(&enc_i24(0));
+        raw0.push(255);
+        raw0.extend_from_slice(&[128, 128, 128]);
+        raw0.extend_from_slice(&[160, 160, 160]);
+        raw0.extend_from_slice(&(3u32 << 30).to_le_bytes());
+        let g0 = parse_spz_gaussians(&raw0).unwrap();
+        assert!(g0.sh_raw.is_empty() && g0.sh.is_empty());
     }
 
     #[test]
