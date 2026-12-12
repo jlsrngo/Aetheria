@@ -13,7 +13,7 @@ pub mod nodes;
 
 pub use dag::{
     CompositorDag, DagEvalBackend, DagEvalContext, DagLink, DagNode, DagNodeKind, DagSocketDecl,
-    DagTemplate, DagValue, SocketType, SplitAxis, ViewportCompositorMode,
+    DagTemplate,     DagValue, SocketType, SplitAxis, StripInfoData, ViewportCompositorMode,
 };
 pub use file_output::{FileOutputFormat, FileSlot};
 pub use nodes::{CompNode, CompositorGraph, FloatImage};

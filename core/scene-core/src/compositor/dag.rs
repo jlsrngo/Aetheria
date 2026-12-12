@@ -253,6 +253,34 @@ pub enum DagNodeKind {
     /// `(x, y, z)` in 0..=1 relative coords becomes
     /// `(x * width, y * height, z)` against the declared reference size.
     RelativeToPixel { width: u32, height: u32 },
+    /// External image file (`image` output; `.exr` first layer RGBA or
+    /// png/jpeg via the `image` crate). Path isolation is the caller's duty.
+    Image { path: String },
+    /// Image dimensions of the linked `image` (Float `width`/`height`
+    /// outputs; aspect-ratio outputs deferred — not exposed by loaders).
+    ImageInfo,
+    /// Per-pixel normalized coordinates as an Image-typed field
+    /// (deviation: Blender types this Vector; scalar vector fields are
+    /// not in the value model yet). R = (x+0.5)/width, G = (y+0.5)/height,
+    /// B = 0, A = 1 against the declared reference size.
+    ImageCoordinates { width: u32, height: u32 },
+    /// Procedural bokeh aperture image (K-CMP2.2): white inside the
+    /// regular `blades`-gon (vertex angle `rotation_deg`, x scaled by
+    /// `ratio`), black outside, alpha 1. `blades` must be >= 3.
+    BokehImage {
+        size: u32,
+        blades: u32,
+        rotation_deg: f32,
+        ratio: f32,
+    },
+    /// Time remapping curve (K-CMP2.2): linked `time` Float evaluated
+    /// through piecewise-linear `points` ([time, value] pairs, sorted by
+    /// time at evaluation, ends clamped) to the `value` Float output.
+    TimeCurve { points: Vec<[f32; 2]> },
+    /// VSE strip metadata scalars from the evaluation context
+    /// (`start_frame`/`end_frame`/`duration`/`channel` Float outputs);
+    /// errors `[CHECK]` without strip context.
+    StripInfo,
 }
 
 fn decls_to_sockets(decls: &[DagSocketDecl]) -> Vec<(String, SocketType)> {
@@ -319,6 +347,9 @@ impl DagNodeKind {
                 ("depth_b".to_string(), SocketType::Image),
             ],
             Self::RelativeToPixel { .. } => vec![("vector".to_string(), SocketType::Vector)],
+            Self::Image { .. } | Self::ImageCoordinates { .. } | Self::BokehImage { .. } | Self::StripInfo => Vec::new(),
+            Self::ImageInfo => vec![("image".to_string(), SocketType::Image)],
+            Self::TimeCurve { .. } => vec![("time".to_string(), SocketType::Float)],
         }
     }
 
@@ -346,6 +377,20 @@ impl DagNodeKind {
                 ("seconds".to_string(), SocketType::Float),
             ],
             Self::RelativeToPixel { .. } => vec![("vector".to_string(), SocketType::Vector)],
+            Self::Image { .. }
+            | Self::ImageCoordinates { .. }
+            | Self::BokehImage { .. } => vec![("image".to_string(), SocketType::Image)],
+            Self::ImageInfo => vec![
+                ("width".to_string(), SocketType::Float),
+                ("height".to_string(), SocketType::Float),
+            ],
+            Self::TimeCurve { .. } => vec![("value".to_string(), SocketType::Float)],
+            Self::StripInfo => vec![
+                ("start_frame".to_string(), SocketType::Float),
+                ("end_frame".to_string(), SocketType::Float),
+                ("duration".to_string(), SocketType::Float),
+                ("channel".to_string(), SocketType::Float),
+            ],
             Self::GroupInstance { template } => decls_to_sockets(&template.outputs),
             Self::RepeatZone { body, .. } => decls_to_sockets(&body.outputs),
             Self::Blur { .. }
@@ -397,6 +442,65 @@ fn ensure_finite(node_id: &str, what: &str, values: &[f32]) -> Result<(), String
     Ok(())
 }
 
+/// Loads an image file for the `Image` node (K-CMP2.2): `.exr` via the
+/// `exr` crate (first layer, R/G/B/A channels, missing alpha = 1),
+/// everything else via the `image` crate (png/jpeg features). Path
+/// resolution and workspace isolation are the caller's duty (Studio
+/// bridge / LLM tool layer); this helper only opens the given path.
+fn load_image_file(node_id: &str, path: &str) -> Result<FloatImage, String> {
+    if path.to_lowercase().ends_with(".exr") {
+        use exr::prelude::*;
+        let image = read()
+            .no_deep_data()
+            .largest_resolution_level()
+            .all_channels()
+            .all_layers()
+            .all_attributes()
+            .from_file(path)
+            .map_err(|e| {
+                format!("[CHECK] Compositor DAG node '{node_id}' cannot load EXR '{path}': {e}")
+            })?;
+        let layer = image.layer_data.first().ok_or_else(|| {
+            format!("[CHECK] Compositor DAG node '{node_id}' EXR '{path}' has no layers")
+        })?;
+        let (w, h) = (layer.size.0 as u32, layer.size.1 as u32);
+        let n = (w as usize).checked_mul(h as usize).ok_or_else(|| {
+            format!("[CHECK] Compositor DAG node '{node_id}' EXR '{path}' dimensions overflow")
+        })?;
+        let channel = |name: &str| -> Option<Vec<f32>> {
+            layer
+                .channel_data
+                .list
+                .iter()
+                .find(|c| c.name.to_string() == name)
+                .map(|c| c.sample_data.values_as_f32().collect())
+        };
+        let (r, g, b) = match (channel("R"), channel("G"), channel("B")) {
+            (Some(r), Some(g), Some(b)) => (r, g, b),
+            _ => {
+                return Err(format!(
+                    "[CHECK] Compositor DAG node '{node_id}' EXR '{path}' lacks R/G/B color channels"
+                ))
+            }
+        };
+        let a = channel("A").unwrap_or_else(|| vec![1.0f32; n]);
+        let mut data = vec![0.0f32; n * 4];
+        for i in 0..n {
+            data[i * 4] = r[i];
+            data[i * 4 + 1] = g[i];
+            data[i * 4 + 2] = b[i];
+            data[i * 4 + 3] = a[i];
+        }
+        return FloatImage::new(w, h, data);
+    }
+    let decoded = image::open(path).map_err(|e| {
+        format!("[CHECK] Compositor DAG node '{node_id}' cannot load image '{path}': {e}")
+    })?;
+    let rgba = decoded.to_rgba32f();
+    let (w, h) = (rgba.width(), rgba.height());
+    FloatImage::new(w, h, rgba.into_raw())
+}
+
 /// Named render-pass name for a legacy `AovChannel` (K-CMP2.1 plumbing:
 /// the context passes map is keyed by these names).
 fn aov_pass_name(channel: AovChannel) -> &'static str {
@@ -422,6 +526,18 @@ pub struct DagEvalContext {
     pub time_s: f32,
     /// Named passes keyed by pass name (`"Combined"`, `"Depth"`, ...).
     pub passes: BTreeMap<String, FloatImage>,
+    /// VSE strip metadata for `StripInfo` when the DAG runs inside the
+    /// sequencer (K-CMP2.2/K-CMP9); `None` outside VSE.
+    pub strip: Option<StripInfoData>,
+}
+
+/// Strip metadata exposed by the `StripInfo` node (K-CMP2.2 scalar subset:
+/// channel + frame range; name/aspect outputs deferred with K-CMP9/10).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StripInfoData {
+    pub channel: i32,
+    pub start_frame: i64,
+    pub end_frame: i64,
 }
 
 impl DagEvalContext {
@@ -435,6 +551,7 @@ impl DagEvalContext {
             frame: 0,
             time_s: 0.0,
             passes,
+            strip: None,
         }
     }
 }
@@ -1245,6 +1362,178 @@ impl CompositorDag {
                     ensure_finite(&node.id, "relative-to-pixel result", &out)?;
                     vec![("vector".to_string(), DagValue::Vector(out))]
                 }
+                DagNodeKind::Image { path } => {
+                    let img = load_image_file(&node.id, path)?;
+                    vec![("image".to_string(), DagValue::Image(img))]
+                }
+                DagNodeKind::ImageInfo => {
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    vec![
+                        (
+                            "width".to_string(),
+                            DagValue::Float(img.width as f32),
+                        ),
+                        (
+                            "height".to_string(),
+                            DagValue::Float(img.height as f32),
+                        ),
+                    ]
+                }
+                DagNodeKind::ImageCoordinates { width, height } => {
+                    if *width == 0 || *height == 0 {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' image coordinates dimensions must be non-zero ({}x{})",
+                            node.id, width, height
+                        ));
+                    }
+                    let mut data = vec![0.0f32; (*width as usize) * (*height as usize) * 4];
+                    for y in 0..*height {
+                        for x in 0..*width {
+                            let i = ((y * *width + x) * 4) as usize;
+                            data[i] = (x as f32 + 0.5) / *width as f32;
+                            data[i + 1] = (y as f32 + 0.5) / *height as f32;
+                            data[i + 3] = 1.0;
+                        }
+                    }
+                    vec![(
+                        "image".to_string(),
+                        DagValue::Image(FloatImage::new(*width, *height, data)?),
+                    )]
+                }
+                DagNodeKind::BokehImage {
+                    size,
+                    blades,
+                    rotation_deg,
+                    ratio,
+                } => {
+                    ensure_finite(&node.id, "bokeh rotation", &[*rotation_deg])?;
+                    ensure_finite(&node.id, "bokeh ratio", &[*ratio])?;
+                    if *size == 0 {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' bokeh size must be non-zero",
+                            node.id
+                        ));
+                    }
+                    if *blades < 3 {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' bokeh blades must be >= 3 (got {})",
+                            node.id, blades
+                        ));
+                    }
+                    let center = (*size as f32 - 1.0) * 0.5;
+                    let circumradius = *size as f32 * 0.5;
+                    let rot = rotation_deg.to_radians();
+                    let verts: Vec<(f32, f32)> = (0..*blades)
+                        .map(|k| {
+                            let a = rot + (k as f32) * std::f32::consts::TAU / *blades as f32;
+                            (
+                                center + circumradius * a.cos() * *ratio,
+                                center + circumradius * a.sin(),
+                            )
+                        })
+                        .collect();
+                    let mut data = vec![0.0f32; (*size as usize) * (*size as usize) * 4];
+                    for y in 0..*size {
+                        for x in 0..*size {
+                            let (px, py) = (x as f32, y as f32);
+                            let mut inside = true;
+                            let mut sign = 0.0f32;
+                            for k in 0..verts.len() {
+                                let (x1, y1) = verts[k];
+                                let (x2, y2) = verts[(k + 1) % verts.len()];
+                                let cross =
+                                    (x2 - x1) * (py - y1) - (y2 - y1) * (px - x1);
+                                if cross.abs() < 1e-9 {
+                                    continue;
+                                }
+                                let s = cross.signum();
+                                if sign == 0.0 {
+                                    sign = s;
+                                } else if s != sign {
+                                    inside = false;
+                                    break;
+                                }
+                            }
+                            let i = ((y * *size + x) * 4) as usize;
+                            let v = if inside { 1.0 } else { 0.0 };
+                            data[i] = v;
+                            data[i + 1] = v;
+                            data[i + 2] = v;
+                            data[i + 3] = 1.0;
+                        }
+                    }
+                    vec![(
+                        "image".to_string(),
+                        DagValue::Image(FloatImage::new(*size, *size, data)?),
+                    )]
+                }
+                DagNodeKind::TimeCurve { points } => {
+                    if points.is_empty() {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' time curve needs at least one point",
+                            node.id
+                        ));
+                    }
+                    for p in points {
+                        ensure_finite(&node.id, "time curve point", p)?;
+                    }
+                    let t = match resolve(&values, &node.id, "time")? {
+                        DagValue::Float(v) => v,
+                        other => {
+                            return Err(format!(
+                                "[CHECK] Compositor DAG node '{}' input 'time' expected float, got {}",
+                                node.id,
+                                other.socket_type().name()
+                            ))
+                        }
+                    };
+                    let mut sorted: Vec<[f32; 2]> = points.clone();
+                    sorted.sort_by(|a, b| a[0].partial_cmp(&b[0]).unwrap_or(std::cmp::Ordering::Equal));
+                    let value = if t <= sorted[0][0] {
+                        sorted[0][1]
+                    } else if t >= sorted.last().unwrap()[0] {
+                        sorted.last().unwrap()[1]
+                    } else {
+                        let mut v = sorted.last().unwrap()[1];
+                        for w in sorted.windows(2) {
+                            if t >= w[0][0] && t <= w[1][0] {
+                                let span = w[1][0] - w[0][0];
+                                let f = if span > 0.0 { (t - w[0][0]) / span } else { 0.0 };
+                                v = w[0][1] + (w[1][1] - w[0][1]) * f;
+                                break;
+                            }
+                        }
+                        v
+                    };
+                    ensure_finite(&node.id, "time curve result", &[value])?;
+                    vec![("value".to_string(), DagValue::Float(value))]
+                }
+                DagNodeKind::StripInfo => {
+                    let strip = ctx.strip.as_ref().ok_or_else(|| {
+                        format!(
+                            "[CHECK] Compositor DAG node '{}' Strip Info requires strip context (none in evaluation context)",
+                            node.id
+                        )
+                    })?;
+                    vec![
+                        (
+                            "start_frame".to_string(),
+                            DagValue::Float(strip.start_frame as f32),
+                        ),
+                        (
+                            "end_frame".to_string(),
+                            DagValue::Float(strip.end_frame as f32),
+                        ),
+                        (
+                            "duration".to_string(),
+                            DagValue::Float((strip.end_frame - strip.start_frame) as f32),
+                        ),
+                        (
+                            "channel".to_string(),
+                            DagValue::Float(strip.channel as f32),
+                        ),
+                    ]
+                }
                 DagNodeKind::FileOutput { slots, exr_path } => {
                     let mut resolved: BTreeMap<String, FloatImage> = BTreeMap::new();
                     for slot in slots {
@@ -1319,6 +1608,7 @@ impl CompositorDag {
                 "Combined".to_string(),
                 FloatImage::from_rgba8(width, height, rgba)?,
             )]),
+            strip: None,
         };
         let all = self.evaluate_ctx(&ctx, backend)?;
         let key = format!("{}.image", viewers[0]);
@@ -2548,6 +2838,7 @@ mod tests {
             frame: 42,
             time_s: 1.75,
             passes,
+            strip: None,
         };
         let dag = CompositorDag {
             nodes: vec![
@@ -2685,5 +2976,150 @@ mod tests {
         let ctx = DagEvalContext::default();
         let err = missing.evaluate_ctx(&ctx, DagEvalBackend::Cpu).unwrap_err();
         assert!(err.contains("not present in evaluation context"), "missing err: {err}");
+    }
+
+    /// K-CMP2.2: file-backed Image (PNG + EXR), ImageInfo, coordinates,
+    /// bokeh aperture, time curve and strip info evaluate analytically.
+    #[test]
+    fn dag_image_family_nodes_end_to_end() {
+        let dir = std::env::temp_dir().join(format!("aetheria-cmp22-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png_path = dir.join("in.png");
+        image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 255, 0, 255])
+            .unwrap()
+            .save_with_format(&png_path, image::ImageFormat::Png)
+            .unwrap();
+        let exr_path = dir.join("in.exr");
+        {
+            let mut imgs = BTreeMap::new();
+            imgs.insert("beauty".to_string(), gray(1, 1, &[1.0]));
+            crate::compositor::file_output::write_file_outputs(
+                "fixture",
+                &[crate::compositor::file_output::FileSlot {
+                    name: "beauty".to_string(),
+                    format: crate::compositor::file_output::FileOutputFormat::Exr,
+                    path: String::new(),
+                }],
+                Some(exr_path.to_str().unwrap()),
+                &imgs,
+            )
+            .unwrap();
+        }
+        let mut passes = BTreeMap::new();
+        passes.insert("Combined".to_string(), gray(3, 2, &[0.5; 6]));
+        let ctx = DagEvalContext {
+            frame: 0,
+            time_s: 0.0,
+            passes,
+            strip: Some(StripInfoData {
+                channel: 3,
+                start_frame: 10,
+                end_frame: 40,
+            }),
+        };
+        let dag = CompositorDag {
+            nodes: vec![
+                DagNode {
+                    id: "img".into(),
+                    kind: DagNodeKind::Image {
+                        path: png_path.to_str().unwrap().to_string(),
+                    },
+                },
+                DagNode {
+                    id: "imgx".into(),
+                    kind: DagNodeKind::Image {
+                        path: exr_path.to_str().unwrap().to_string(),
+                    },
+                },
+                DagNode {
+                    id: "info".into(),
+                    kind: DagNodeKind::ImageInfo,
+                },
+                DagNode {
+                    id: "coords".into(),
+                    kind: DagNodeKind::ImageCoordinates { width: 2, height: 2 },
+                },
+                DagNode {
+                    id: "bokeh".into(),
+                    kind: DagNodeKind::BokehImage {
+                        size: 5,
+                        blades: 4,
+                        rotation_deg: 45.0,
+                        ratio: 1.0,
+                    },
+                },
+                DagNode {
+                    id: "t".into(),
+                    kind: DagNodeKind::ValueInput { value: 0.5 },
+                },
+                DagNode {
+                    id: "curve".into(),
+                    kind: DagNodeKind::TimeCurve {
+                        points: vec![[2.0, 10.0], [0.0, 0.0], [1.0, 10.0]],
+                    },
+                },
+                DagNode {
+                    id: "strip".into(),
+                    kind: DagNodeKind::StripInfo,
+                },
+            ],
+            links: vec![
+                link("img", "image", "info", "image"),
+                link("t", "value", "curve", "time"),
+            ],
+        };
+        let result = dag.evaluate_ctx(&ctx, DagEvalBackend::Cpu);
+        let _ = std::fs::remove_dir_all(&dir);
+        let all = result.unwrap();
+        let get = |key: &str| all.get(key).cloned().expect(key);
+        let img = get("img.image").as_image().unwrap().clone();
+        assert_eq!(img.data, vec![1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0]);
+        let imgx = get("imgx.image").as_image().unwrap().clone();
+        assert!(
+            (imgx.data[0] - 1.0).abs() < 1e-6 && (imgx.data[3] - 1.0).abs() < 1e-6,
+            "exr px: {:?}",
+            imgx.data
+        );
+        assert_eq!(get("info.width"), DagValue::Float(2.0));
+        assert_eq!(get("info.height"), DagValue::Float(1.0));
+        let coords = get("coords.image").as_image().unwrap().clone();
+        assert!((coords.data[12] - 0.75).abs() < 1e-6 && (coords.data[13] - 0.75).abs() < 1e-6);
+        let bok = get("bokeh.image").as_image().unwrap().clone();
+        assert_eq!(bok.data[(2 * 5 + 2) * 4], 1.0, "bokeh center white");
+        assert_eq!(bok.data[0], 0.0, "bokeh corner black");
+        assert_eq!(get("curve.value"), DagValue::Float(5.0));
+        assert_eq!(get("strip.start_frame"), DagValue::Float(10.0));
+        assert_eq!(get("strip.duration"), DagValue::Float(30.0));
+        assert_eq!(get("strip.channel"), DagValue::Float(3.0));
+    }
+
+    #[test]
+    fn dag_image_missing_file_and_strip_context_are_checked() {
+        let missing = CompositorDag {
+            nodes: vec![DagNode {
+                id: "img".into(),
+                kind: DagNodeKind::Image {
+                    path: "/nonexistent-aetheria-cmp22.png".to_string(),
+                },
+            }],
+            links: vec![],
+        };
+        let err = missing
+            .evaluate_ctx(&DagEvalContext::default(), DagEvalBackend::Cpu)
+            .unwrap_err();
+        assert!(err.contains("/nonexistent-aetheria-cmp22.png"), "missing err: {err}");
+
+        let strip = CompositorDag {
+            nodes: vec![DagNode {
+                id: "strip".into(),
+                kind: DagNodeKind::StripInfo,
+            }],
+            links: vec![],
+        };
+        let err = strip
+            .evaluate_ctx(&DagEvalContext::default(), DagEvalBackend::Cpu)
+            .unwrap_err();
+        assert!(err.contains("strip context"), "strip err: {err}");
     }
 }

@@ -32,6 +32,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP1.3 GPU compute | `core/render-gpu/src/pipeline/compositor_pass.rs`: evaluator compute `wgpu` headless (device per-panggilan, tanpa fallback CPU diam-diam — `[CHECK]` bila tak ada adapter) untuk 6 op gambar dengan semantik identik kernel CPU (blur jendela langsung setara separable CPU sampai urutan jumlah float; dilate/erode ping-pong per iterasi; sudut `pow(x,0)=1` diselaraskan). `scene-core`: `DagEvalBackend::{Cpu,Gpu}` + `evaluate_with_backend` (orkestrasi struktural tetap CPU; `evaluate()` = Cpu). Deviasi: presentasi viewport live 60 FPS mode `Disabled`/`Camera`/`Always` menyusul di wiring K-CMP1.4 | push ini |
 | K-CMP1.4 wiring Fase A (K-CMP1 selesai) | `UnifiedScene.compositor_dag` + `compositor_viewport_mode` (`ViewportCompositorMode::{Disabled,Camera,Always}`, default Disabled) di kedua konstruktor; helper `CompositorDag::apply_to_rgba8` (final = Viewer unik, backend eksplisit); jalur preview `render_frame_with_backend` menerapkan DAG setelah stack kecuali mode Disabled; `video_export` menyelesaikan DAG `req.or(scene)` lalu menerapkan di jalur sekuensial (via field scene) maupun single-shot (setelah stack; export final selalu compositing tanpa peduli mode viewport); request edit Studio meneruskan kedua field; registry video meneruskan field DAG. Deviasi: `Camera` ≡ `Always` sampai ada jalur preview non-kamera; backend DAG di jalur kabel = CPU (GPU dipilih eksplisit via `evaluate_with_backend`); node Composite khusus menyusul di K-CMP2 | push ini |
 | K-CMP2.1 konteks pass + input dasar | `DagEvalContext{frame, time_s, passes: BTreeMap<String, FloatImage>}` + `evaluate_ctx` (API AOV lama mendelegasikan; `AovImageInput` membaca nama pass kanonis); node `RenderLayers` (pass hilang dari konteks = `[CHECK]`), `BlankImage`, `SceneTime`, `Switch`, `SwitchView`, `DepthCombine` (blur opsional pada depth, pilihan per-pixel dekat), `RelativeToPixel`. Deviasi: ekstraksi 66 pass produksi dari renderer menyusul — peta nama adalah kontraknya, jalur kabel saat ini hanya memasok `Combined` | push ini |
+| K-CMP2.2 node berkas/info | `Image` (berkas PNG/JPEG via `image`, EXR layer pertama RGBA via `exr`; isolasi path urusan pemanggil), `ImageInfo` (width/height; aspect ditunda), `ImageCoordinates` (field Image-typed R=x,G=y — deviasi tipe Vector), `BokehImage` (apertur poligon prosedural), `TimeCurve` (interpolasi linear terurut, ujung clamp), `StripInfo` (skalar konteks strip, `[CHECK]` tanpa konteks). Deviasi tertunda terdokumentasi: `StringToImage` (keputusan dependensi font), `MovieClip` (integrasi tracking K-CMP6), `Mask` (datablock mask K-CMP8), ekstraksi 66 pass produksi dari renderer — K-CMP2 dinyatakan selesai dengan deviasi ini | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -69,6 +70,11 @@ Verifikasi K-CMP2.1: `cargo test -p scene-core --lib compositor` → 23 passed
 (2 oracle baru: passes bernama + blank/time/switch/view/relative analitis;
 depth combine per-pixel + pass hilang `[CHECK]`).
 
+Verifikasi K-CMP2.2: `cargo test -p scene-core --lib compositor` → 25 passed
+(2 oracle baru: Image PNG+EXR round-trip piksel eksak + info/coords/bokeh/
+curve/strip analitis; berkas hilang path-named + strip tanpa konteks =
+`[CHECK]`). **K-CMP2 dinyatakan selesai** dengan deviasi tertunda di atas.
+
 Deviasi tercatat: evaluasi CPU menyalin `FloatImage` pada setiap edge
 (buffer berbagi ala Blender ditunda; lihat doc-comment di `dag.rs`);
 `nodes.rs` lama (6 fitur terakumulasi) tidak direfaktor dalam commit ini
@@ -81,12 +87,12 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP2 (sisa 2.2)** — Image/ImageInfo/ImageCoordinates/BokehImage/StringToImage/TimeCurve/StripInfo, lalu K-CMP3–K-CMP20 sesuai tabel kernel di dokumen
-   spesifikasi (input nodes, 19 algoritma filter, color grading/OCIO,
+1. **K-CMP3–K-CMP20** — antrean Fase B/C/D sesuai tabel kernel di dokumen
+   spesifikasi (19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,
    proxy/cache/scopes, audio AV-sync, FFmpeg mastering, LLM contract,
-   Studio UI).
+   Studio UI; sisa deviasi K-CMP2: StringToImage/MovieClip/Mask-node).
 2. **Gate akhir dokumen:** `cargo check --workspace --tests` + oracle
    numerik per kernel (-fokus) + test crate penuh per fase; `test:fast`
    1× di akhir kampanye pada tree beku.
