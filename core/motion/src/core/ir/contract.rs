@@ -191,6 +191,27 @@ fn default_back_overshoot() -> f32 {
     1.70158
 }
 
+impl UniversalKeyframe {
+    /// Converts this JSON keyframe to the kernel [`ScalarKeyframe`] (K-MOT3 fields carried).
+    pub fn to_scalar(&self) -> crate::core::interpolation::ScalarKeyframe {
+        crate::core::interpolation::ScalarKeyframe {
+            t: self.t,
+            value: self.value,
+            ease: self.ease.clone(),
+            bezier: self.bezier,
+            handle_left: self.handle_left,
+            handle_right: self.handle_right,
+            handle_type: self.handle_type,
+            interpolation: self.interpolation,
+            easing_dir: self.easing_dir,
+            back_overshoot: self.back_overshoot,
+            elastic_amplitude: self.elastic_amplitude,
+            elastic_period: self.elastic_period,
+            keyframe_type: self.keyframe_type,
+        }
+    }
+}
+
 /// A standalone F-Curve channel with full modifier spec (K-MOT13): the
 /// declarative form an LLM emits instead of hundreds of baked keys.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1229,7 +1250,7 @@ mod tests {
                 "actionStartS": 0.0, "actionEndS": 2.0, "repeat": 2.0, "blendMode": "combine"
             }] }] } },
             "fcurveChannels": [{ "targetId": "hero", "channel": "opacity", "keys": [{ "t": 0.0, "value": 0.0 }], "spec": { "modifiers": [] } }],
-            "drivers": [{ "target": "mat:hero/roughness", "kind": { "kind": "sum" },
+            "drivers": [{ "target": "mat:hero/roughness", "kind": { "kind": "scripted", "expression": "x * 2" },
                 "variables": [{ "name": "x", "source": { "source": "time" } }] }],
             "markers": [
                 { "timeS": 0.5, "name": "hello", "kind": "wordSync" },

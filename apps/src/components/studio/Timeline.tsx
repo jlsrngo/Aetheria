@@ -11,12 +11,12 @@ import { TimelineClipLanes } from "./timeline/TimelineClipLanes";
 import { MotionEditorSuite } from "./timeline/MotionEditorSuite";
 import {
   buildDefaultFcurveChannels,
-  evaluateFcurveAt,
   type FcurveChannel,
   type NlaStrip,
   type PropertyDriver,
   type StudioTimelineEditorMode,
 } from "./timeline/motionCurveMath";
+import { channelValueKey, sampleMotion } from "./timeline/motionSampleClient";
 
 interface TimelineProps {
   compositionId: string;
@@ -252,17 +252,28 @@ export const Timeline: React.FC<TimelineProps> = ({
           drivers={activeDrivers}
           onSeek={onSeek}
           onChangeChannels={(nextChannels) => {
+            actions.updateActiveProps({ fcurveChannels: nextChannels });
             const offsetYCh = nextChannels.find((c) => c.property === "offsetY");
-            const nextOffsets = { ...(activeComposition.props.layerOffsets ?? {}) };
             if (offsetYCh) {
-              const yVal = Math.round(evaluateFcurveAt(offsetYCh, currentFrame));
-              const prevOff = nextOffsets[offsetYCh.layerId] ?? { x: 0, y: 0 };
-              nextOffsets[offsetYCh.layerId] = { x: prevOff.x, y: yVal };
+              // K-MOT14: offset preview value comes from Rust `core/motion`.
+              const safeFps = Math.max(1, fps);
+              void sampleMotion({
+                t: currentFrame / safeFps,
+                fps: safeFps,
+                channels: [offsetYCh],
+              }).then((res) => {
+                const yVal = res?.values[channelValueKey(offsetYCh)];
+                if (yVal === undefined || !Number.isFinite(yVal)) return;
+                const curOffsets = activeComposition.props.layerOffsets ?? {};
+                const prevOff = curOffsets[offsetYCh.layerId] ?? { x: 0, y: 0 };
+                actions.updateActiveProps({
+                  layerOffsets: {
+                    ...curOffsets,
+                    [offsetYCh.layerId]: { x: prevOff.x, y: Math.round(yVal) },
+                  },
+                });
+              });
             }
-            actions.updateActiveProps({
-              fcurveChannels: nextChannels,
-              layerOffsets: nextOffsets,
-            });
           }}
           onChangeNlaStrips={(nextNla) => actions.updateActiveProps({ nlaStrips: nextNla })}
           onChangeDrivers={(nextDrv) => actions.updateActiveProps({ propertyDrivers: nextDrv })}

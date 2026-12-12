@@ -36,6 +36,8 @@ memakai solver kubik Cardano `findzero`); hasil identik pada segmen monoton.
 Handle `Aligned` per-keyframe penuh diselesaikan sebagian via pasangan segmen
 (panjang dipertahankan, arah = chord) — lihat doc-comment di kode.
 
+| K-MOT14 UI Studio tipis | Endpoint `POST /api/studio/motion/sample` (studio-host, sampling Rust murni: channels/FcurveChannels series+values, drivers, AnimData pose+drivers utk doc v2) + route; TS: evaluator lokal **dihapus** dari `motionCurveMath.ts` (sisa: tipe, `recomputeKeyframeHandles` drag-helper, default builder), klien tipis baru `motionSampleClient.ts` (konversi frame→detik + driver→ekspresi scripted), `MotionEditorSuite` & preview offsetY `Timeline.tsx` kini membaca sampel Rust (fallback macet-ke-titik-keyframe bila engine tak terjangkau); `DriverKind::Scripted` kini struct-variant JSON `{"kind":"scripted","expression":...}` agar driver dari JSON LLM/UI bekerja; oracle: Rust test endpoint + vitest konversi/helper (4 test) + tsc bersih di file tersentuh | push ini |
+
 ## Belum dikerjakan (antrean sesuai §10)
 
 1. **Sisa kecil Fase A/C:** driver/light/camera targets selain `mat:`/`shapekey:`
@@ -45,7 +47,5 @@ Handle `Aligned` per-keyframe penuh diselesaikan sebagian via pasangan segmen
    animasi properti modifier-stack & Grease Pencil via F-Curve belum disambungkan
    (material & shapekey sudah). Integrasi `character_actions` compiler ke
    `ActionClip`+`NlaTrack` (output compiler lama tetap dipertahankan utuh).
-2. **Fase D (K-MOT14):** hapus evaluator duplikat TS `motionCurveMath.ts`, hubungkan
-   `MotionEditorSuite.tsx` ke `core/studio-host` → `UnifiedScene`.
-3. **Gate akhir dokumen:** oracle numerik `cargo test -p motion` + integrasi
+2. **Gate akhir dokumen:** oracle numerik `cargo test -p motion` + integrasi
    `UnifiedScene` + `cargo check --workspace --tests`; `test:fast` 1× di akhir kampanye.

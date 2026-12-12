@@ -255,7 +255,7 @@ mod tests {
         anim.overrides.insert("headYaw".into(), 33.0);
         anim.drivers.push(crate::core::timeline::driver_eval::SceneDriverSpec {
             target: "mat:blade/emissive".into(),
-            kind: crate::core::timeline::driver_eval::DriverKind::Scripted("legL * 0.1".into()),
+            kind: crate::core::timeline::driver_eval::DriverKind::Scripted { expression: "legL * 0.1".into() },
             variables: vec![crate::core::timeline::driver_eval::DriverVarBinding {
                 name: "legL".into(),
                 source: crate::core::timeline::driver_eval::DriverVarSource::Property("legL".into()),

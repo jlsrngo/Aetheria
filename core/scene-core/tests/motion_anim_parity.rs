@@ -43,7 +43,7 @@ fn kmot_scene_anim_data_drives_material_and_material_fcurve_cycles() {
     };
     anim.drivers.push(motion::SceneDriverSpec {
         target: "mat:a/roughness".into(),
-        kind: motion::DriverKind::Scripted("legL * 0.05".into()),
+        kind: motion::DriverKind::Scripted { expression: "legL * 0.05".into() },
         variables: vec![motion::DriverVarBinding {
             name: "legL".into(),
             source: motion::DriverVarSource::Property("legL".into()),

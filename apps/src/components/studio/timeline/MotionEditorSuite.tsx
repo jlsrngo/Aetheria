@@ -1,11 +1,8 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Plus, Trash2, Activity, Layers, Sliders, Cpu } from "lucide-react";
 import { cn } from "../../../lib/utils";
 import type { VideoLayerSpec } from "../../../types/video";
 import {
-  evaluateDriverAt,
-  evaluateFcurveAt,
-  evaluateNlaStripsAt,
   recomputeKeyframeHandles,
   type AnimationKeyframe,
   type FcurveChannel,
@@ -15,6 +12,11 @@ import {
   type PropertyDriver,
   type StudioTimelineEditorMode,
 } from "./motionCurveMath";
+import {
+  channelValueKey,
+  sampleMotion,
+  type MotionSampleResponse,
+} from "./motionSampleClient";
 
 interface MotionEditorSuiteProps {
   mode: Exclude<StudioTimelineEditorMode, "tracks">;
@@ -68,6 +70,44 @@ export const MotionEditorSuite: React.FC<MotionEditorSuiteProps> = ({
 
   const lastFrame = Math.max(1, durationInFrames - 1);
 
+  // K-MOT14: all curve/driver values come from Rust `core/motion`
+  // (`POST /api/studio/motion/sample`); TS never evaluates curves locally.
+  // If the engine is unreachable, we fall back to the raw keyframe points.
+  const [sampled, setSampled] = useState<MotionSampleResponse | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const safeFps = Math.max(1, fps);
+    sampleMotion({
+      t: currentFrame / safeFps,
+      fps: safeFps,
+      samples: 65,
+      range: [0, lastFrame / safeFps],
+      channels,
+      drivers,
+    }).then((res) => {
+      if (!cancelled) setSampled(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [channels, drivers, currentFrame, fps, lastFrame]);
+
+  const fallbackLinearValue = (ch: FcurveChannel, frame: number): number => {
+    const kfs = [...ch.keyframes].sort((a, b) => a.frame - b.frame);
+    if (kfs.length === 0) return 0;
+    if (frame <= kfs[0].frame) return kfs[0].value;
+    if (frame >= kfs[kfs.length - 1].frame) return kfs[kfs.length - 1].value;
+    for (let i = 0; i < kfs.length - 1; i += 1) {
+      const a = kfs[i];
+      const b = kfs[i + 1];
+      if (frame >= a.frame && frame <= b.frame) {
+        const u = (frame - a.frame) / Math.max(1e-4, b.frame - a.frame);
+        return a.value + (b.value - a.value) * u;
+      }
+    }
+    return 0;
+  };
+
   const valueBounds = useMemo(() => {
     if (!activeChannel || activeChannel.keyframes.length === 0) {
       return { minV: 0, maxV: 1 };
@@ -95,15 +135,22 @@ export const MotionEditorSuite: React.FC<MotionEditorSuiteProps> = ({
 
   const curvePath = useMemo(() => {
     if (!activeChannel) return "";
-    const samples = 64;
     const parts: string[] = [];
-    for (let i = 0; i <= samples; i += 1) {
-      const f = (i / samples) * lastFrame;
-      const v = evaluateFcurveAt(activeChannel, f);
-      parts.push(`${i === 0 ? "M" : "L"}${toSvgX(f).toFixed(1)},${toSvgY(v).toFixed(1)}`);
+    const series = sampled?.series[channelValueKey(activeChannel)];
+    if (series && series.length > 1) {
+      const safeFps = Math.max(1, fps);
+      series.forEach(([tSec, v], i) => {
+        parts.push(`${i === 0 ? "M" : "L"}${toSvgX(tSec * safeFps).toFixed(1)},${toSvgY(v).toFixed(1)}`);
+      });
+      return parts.join(" ");
     }
+    // Engine unreachable: draw the raw keyframe points only.
+    const kfs = [...activeChannel.keyframes].sort((a, b) => a.frame - b.frame);
+    kfs.forEach((k, i) => {
+      parts.push(`${i === 0 ? "M" : "L"}${toSvgX(k.frame).toFixed(1)},${toSvgY(k.value).toFixed(1)}`);
+    });
     return parts.join(" ");
-  }, [activeChannel, lastFrame, valueBounds]);
+  }, [activeChannel, sampled, fps, lastFrame, valueBounds]);
 
   const updateChannel = (channelId: string, updater: (ch: FcurveChannel) => FcurveChannel) => {
     onChangeChannels(channels.map((c) => (c.id === channelId ? updater(c) : c)));
@@ -149,7 +196,8 @@ export const MotionEditorSuite: React.FC<MotionEditorSuiteProps> = ({
 
   const insertKeyframeAtCurrent = () => {
     if (!activeChannel) return;
-    const val = Number(evaluateFcurveAt(activeChannel, currentFrame).toFixed(2));
+    const sampledVal = sampled?.values[channelValueKey(activeChannel)];
+    const val = Number((sampledVal ?? fallbackLinearValue(activeChannel, currentFrame)).toFixed(2));
     const existing = activeChannel.keyframes.find((k) => Math.abs(k.frame - currentFrame) < 1);
     const id = existing?.id || `kf-${Date.now()}`;
     updateChannel(activeChannel.id, (ch) => {
@@ -182,7 +230,10 @@ export const MotionEditorSuite: React.FC<MotionEditorSuiteProps> = ({
   };
 
   const activeValueNow = activeChannel
-    ? evaluateFcurveAt(activeChannel, currentFrame).toFixed(2)
+    ? (
+        sampled?.values[channelValueKey(activeChannel)] ??
+        fallbackLinearValue(activeChannel, currentFrame)
+      ).toFixed(2)
     : "0.00";
 
   return (
@@ -477,7 +528,12 @@ export const MotionEditorSuite: React.FC<MotionEditorSuiteProps> = ({
             </button>
           </div>
           {nlaStrips.map((strip, idx) => {
-            const active = evaluateNlaStripsAt([strip], strip.layerId, currentFrame).length > 0;
+            // Display state only (strip span incl. repeat/scale); pose
+            // evaluation itself is Rust-side (K-MOT14).
+            const totalLen =
+              Math.max(1, (strip.endFrame - strip.startFrame) * Math.max(0.1, strip.scale)) *
+              Math.max(1, strip.repeat);
+            const active = currentFrame >= strip.startFrame && currentFrame <= strip.startFrame + totalLen;
             return (
               <div
                 key={strip.id}
@@ -581,7 +637,7 @@ export const MotionEditorSuite: React.FC<MotionEditorSuiteProps> = ({
             </button>
           </div>
           {drivers.map((drv, idx) => {
-            const evaluated = evaluateDriverAt(drv, currentFrame, fps);
+            const evaluated = sampled?.drivers[drv.id] ?? 0;
             return (
               <div
                 key={drv.id}

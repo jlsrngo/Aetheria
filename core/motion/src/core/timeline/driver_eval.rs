@@ -27,7 +27,8 @@ pub enum DriverKind {
     Min,
     Max,
     /// Arithmetic expression over variable names, e.g. `"sin(x) * 0.5 + y"`.
-    Scripted(String),
+    /// JSON shape: `{"kind":"scripted","expression":"..."}`.
+    Scripted { expression: String },
 }
 
 /// A complete driver specification: kind + variables + influence blending toward a rest value.
@@ -53,7 +54,7 @@ impl DriverSpec {
     }
 
     pub fn scripted(expression: impl Into<String>, variables: Vec<DriverVariable>) -> Self {
-        Self::new(DriverKind::Scripted(expression.into()), variables)
+        Self::new(DriverKind::Scripted { expression: expression.into() }, variables)
     }
 }
 
@@ -90,7 +91,7 @@ pub fn evaluate_driver(spec: &DriverSpec) -> Result<f64, String> {
             .iter()
             .map(|v| v.value)
             .fold(f64::NEG_INFINITY, f64::max),
-        DriverKind::Scripted(expr) => evaluate_driver_expression(expr, &spec.variables)?,
+        DriverKind::Scripted { expression } => evaluate_driver_expression(expression, &spec.variables)?,
     };
     let computed = if computed.is_finite() {
         computed
@@ -730,7 +731,7 @@ mod tests {
         // emissive = clamp(distance(hand,target),0,1)*5 -> distance is 5, clamped expression = 1*5 = 5.
         let emissive = SceneDriverSpec {
             target: "mat:blade/emissive".into(),
-            kind: DriverKind::Scripted("clamp(d, 0, 1) * 5".into()),
+            kind: DriverKind::Scripted { expression: "clamp(d, 0, 1) * 5".into() },
             variables: vec![DriverVarBinding {
                 name: "d".into(),
                 source: DriverVarSource::Distance { a: "hand".into(), b: "target".into() },
@@ -744,7 +745,7 @@ mod tests {
         ctx.entity_channels.insert("chassis.pos_x".into(), 10.0);
         let wheel = SceneDriverSpec {
             target: "rig:Wheel/rot_z".into(),
-            kind: DriverKind::Scripted("x / 0.5".into()),
+            kind: DriverKind::Scripted { expression: "x / 0.5".into() },
             variables: vec![DriverVarBinding {
                 name: "x".into(),
                 source: DriverVarSource::EntityChannel { entity: "chassis".into(), channel: "pos_x".into() },
@@ -757,7 +758,7 @@ mod tests {
         // Rotational difference + bone channel + time + property sources.
         let combo = SceneDriverSpec {
             target: "shapekey:jawOpen".into(),
-            kind: DriverKind::Scripted("rot_diff + bone_x + t + prop".into()),
+            kind: DriverKind::Scripted { expression: "rot_diff + bone_x + t + prop".into() },
             variables: vec![
                 DriverVarBinding { name: "rot_diff".into(), source: DriverVarSource::RotationalDifference { a: "upper".into(), b: "fore".into() } },
                 DriverVarBinding { name: "bone_x".into(), source: DriverVarSource::BoneChannel { bone: "HandR".into(), channel: "loc_x".into() } },

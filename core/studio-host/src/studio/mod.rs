@@ -69,6 +69,10 @@ pub fn router() -> Router {
             "/api/studio/kernels/evaluate",
             post(engine_routes::handle_evaluate_compositional_scene),
         )
+        .route(
+            "/api/studio/motion/sample",
+            post(engine_routes::handle_post_motion_sample),
+        )
         // 2. Workspace Assets, Media Streaming, GPU Telemetry & Studio Presets/Skills
         .route(
             "/api/get-static-files",
