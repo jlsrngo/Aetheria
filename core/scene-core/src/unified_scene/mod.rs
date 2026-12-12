@@ -13,6 +13,7 @@ mod construction;
 mod evaluation;
 mod export;
 mod lookdev;
+mod paint;
 mod physics;
 mod prelude;
 mod types;

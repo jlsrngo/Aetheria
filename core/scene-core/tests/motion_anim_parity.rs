@@ -109,3 +109,47 @@ fn kmot_scene_anim_data_drives_material_and_material_fcurve_cycles() {
     dangling.active_action = Some("ghost".into());
     assert!(scene.set_entity_anim_data("a", dangling).unwrap_err().contains("[CHECK]"));
 }
+
+#[test]
+fn kmot_mat6_unified_scene_paint_stroke_wiring() {
+    let mut scene = UnifiedScene::from_forma_script("paint_test", Some("a = box(2, 2, 2)"))
+        .expect("scene from forma script");
+    let stamp = material::BrushStamp {
+        color: [1.0, 0.0, 0.0],
+        radius: 0.35,
+        hardness: 0.5,
+        opacity: 1.0,
+        ..Default::default()
+    };
+    let changed = scene
+        .paint_stroke_3d(
+            "a",
+            &[(glam::Vec3::new(0.0, 0.0, 1.0), glam::Vec3::Z)],
+            &stamp,
+            &material::StrokeConfig::default(),
+            &material::Symmetry::default(),
+        )
+        .expect("3D paint stroke on box top");
+    assert!(changed > 0, "stroke must change texels, got {changed}");
+    assert!(scene.paint_dirty("a"), "session must be dirty after stroke");
+    let session = scene.paint_session("a").expect("paint session exists");
+    let reddish = session
+        .canvas
+        .albedo_linear
+        .iter()
+        .filter(|c| c[0] > 0.7 && c[1] < 0.3)
+        .count();
+    assert!(reddish > 10, "red stroke must land on canvas texels, got {reddish}");
+
+    // Unknown entity is a [CHECK] error.
+    assert!(scene
+        .paint_stroke_3d(
+            "nope",
+            &[(glam::Vec3::ZERO, glam::Vec3::Z)],
+            &stamp,
+            &material::StrokeConfig::default(),
+            &material::Symmetry::default(),
+        )
+        .unwrap_err()
+        .contains("[CHECK]"));
+}

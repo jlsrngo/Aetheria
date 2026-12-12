@@ -57,7 +57,10 @@ pub use core::noise3d::{
     value_noise_3d, wave_3d, worley_3d,
 };
 pub use core::paint::{
-    commit_paint_onto_maps, rasterize_3d_stamp, rasterize_uv_stamp, BrushStamp, PaintCanvas,
+    bleed_seams, commit_paint_onto_maps, flood_fill, gradient_fill, rasterize_3d_project_image,
+    rasterize_3d_stamp, rasterize_3d_stroke_advanced, rasterize_uv_stamp, sharpen_uv_stamp,
+    soften_sharpen_3d_stamp, soften_uv_stamp, BrushStamp, PaintCanvas, PaintLayer, PaintSlot,
+    PaintStack, ProjectImageTransform, StrokeConfig, Symmetry, UdimPaintSet,
 };
 pub use core::presets::PresetRegistry;
 pub use core::procedural::{evaluate_swatch_bundle, MaterialBundle};

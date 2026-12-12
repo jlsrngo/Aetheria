@@ -215,6 +215,17 @@ pub struct UnifiedScene {
     /// Persistent spatial sculpt session cache per entity `(mesh_revision, SculptSession)`
     /// for amortized multi-dab viewport sculpting without whole-mesh re-indexing.
     pub sculpt_sessions: BTreeMap<String, (u64, geometry::core::deform::SculptSession)>,
+    /// K-MAT6 per-entity texture-paint sessions (canvas + mesh revision +
+    /// dirty flag for incremental GPU texture upload).
+    pub paint_sessions: BTreeMap<String, PaintSession>,
+}
+
+/// K-MAT6 live texture-paint session for one entity.
+#[derive(Debug, Clone)]
+pub struct PaintSession {
+    pub canvas: material::PaintCanvas,
+    pub mesh_revision: u64,
+    pub dirty: bool,
 }
 
 /// One render view layer (Blender `ViewLayer` subset, K-REN22).
