@@ -36,10 +36,11 @@ use render_gpu::pipeline::compositor_pass::{evaluate_image_op_gpu, GpuImageOp};
 use super::algos::{
     alpha_convert_image, alpha_over_image, asc_cdl, bilateral_blur, blender_lift_gamma_gain,
     bokeh_blur, channel_key_image, chroma_key_image, color_correction, color_key_image,
-    color_spill_image, combine_color_value, convolve_general, convolve_separable, defocus_blur,
-    despeckle_median, difference_key_image, dilate_erode_disc, directional_blur, distance_key_image,
-    exposure_grade, feather_alpha, filter_image, gaussian_kernel_1d, glare, hue_correct_image,
-    hsv_adjust_image, inpaint_fill, invert_image, keying_image, keying_screen_image,
+    color_spill_image, combine_color_value, convolve_general, convolve_separable,
+    cryptomatte_matte, cryptomatte_name_to_float, defocus_blur, despeckle_median,
+    difference_key_image, dilate_erode_disc, directional_blur, distance_key_image, exposure_grade,
+    feather_alpha, filter_image, gaussian_kernel_1d, glare, hue_correct_image, hsv_adjust_image,
+    id_mask_image, inpaint_fill, invert_image, keying_image, keying_screen_image,
     kuwahara_anisotropic, kuwahara_classic, levels_stats, luminance_key_image, normalize_image,
     pixelate, posterize, rgb_curves_image, rgb_to_bw_image, separate_color_value, set_alpha_image,
     smaa_edge_smooth, tone_map_photoreceptor, tone_map_simple, vector_blur, whitepoint_balance,
@@ -812,6 +813,23 @@ pub enum DagNodeKind {
         #[serde(default = "default_one_f32")]
         strength: f32,
     },
+    /// Cryptomatte picking (K-CMP5.3 CPU only): matte where any rank
+    /// channel (R/G/B) matches a selected name-hash or numeric id
+    /// within `tolerance`. Empty selection yields an all-black matte.
+    Cryptomatte {
+        #[serde(default)]
+        names: Vec<String>,
+        #[serde(default)]
+        ids: Vec<f32>,
+        #[serde(default)]
+        tolerance: f32,
+    },
+    /// Object-index mask (K-CMP5.3 CPU only): white where the R
+    /// channel rounds to `index`.
+    IdMask {
+        #[serde(default)]
+        index: u32,
+    },
 }
 
 fn decls_to_sockets(decls: &[DagSocketDecl]) -> Vec<(String, SocketType)> {
@@ -984,6 +1002,9 @@ impl DagNodeKind {
                 ("image_a".to_string(), SocketType::Image),
                 ("image_b".to_string(), SocketType::Image),
             ],
+            Self::Cryptomatte { .. } | Self::IdMask { .. } => {
+                vec![("image".to_string(), SocketType::Image)]
+            }
             Self::Filter { .. } => vec![
                 ("image".to_string(), SocketType::Image),
                 ("factor".to_string(), SocketType::Float),
@@ -1084,7 +1105,9 @@ impl DagNodeKind {
             | Self::DifferenceKey { .. }
             | Self::DistanceKey { .. }
             | Self::LuminanceKey { .. }
-            | Self::ColorSpill { .. } => vec![("image".to_string(), SocketType::Image)],
+            | Self::ColorSpill { .. }
+            | Self::Cryptomatte { .. }
+            | Self::IdMask { .. } => vec![("image".to_string(), SocketType::Image)],
             Self::GroupInstance { template } => decls_to_sockets(&template.outputs),
             Self::RepeatZone { body, .. } => decls_to_sockets(&body.outputs),
             Self::Blur { .. }
@@ -3287,6 +3310,36 @@ impl CompositorDag {
                     }
                     let img = resolve_image(&values, &node.id, "image")?;
                     let out = color_spill_image(&img, *key_color, *balance, *strength)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Cryptomatte {
+                    names,
+                    ids,
+                    tolerance,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' cryptomatte not implemented on GPU backend (K-CMP5 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let mut all_ids: Vec<f32> = ids.clone();
+                    for name in names {
+                        all_ids.push(cryptomatte_name_to_float(name));
+                    }
+                    let out = cryptomatte_matte(&img, &all_ids, *tolerance)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::IdMask { index } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' id mask not implemented on GPU backend (K-CMP5 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = id_mask_image(&img, *index);
                     vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::FileOutput { slots, exr_path } => {
@@ -6291,5 +6344,92 @@ mod tests {
         );
         assert_eq!(out.data[0], 0.0);
         assert_eq!(out.data[4], 1.0);
+    }
+
+    /// K-CMP5.3: MurmurHash determinism, numeric + name Cryptomatte
+    /// picking, empty-selection black matte, and IDMask rounding.
+    #[test]
+    fn dag_cryptomatte_idmask_analytic_5() {
+        use crate::compositor::algos::murmur3_x64_128;
+        assert_eq!(murmur3_x64_128(b"", 0), (0, 0));
+        let hero = cryptomatte_name_to_float("Hero");
+        assert_eq!(hero, cryptomatte_name_to_float("Hero"), "deterministic");
+        assert_ne!(hero, cryptomatte_name_to_float("Sidekick"), "names differ");
+        assert!(hero.is_finite());
+
+        let run1 = |node: DagNode, img: FloatImage| -> FloatImage {
+            let mut inputs = BTreeMap::new();
+            inputs.insert(AovChannel::Combined, img);
+            let id = node.id.clone();
+            let dag = CompositorDag {
+                nodes: vec![aov_node("src", AovChannel::Combined), node],
+                links: vec![link("src", "image", &id, "image")],
+            };
+            dag.evaluate_output(&id, "image", &inputs)
+                .unwrap()
+                .as_image()
+                .unwrap()
+                .clone()
+        };
+        // Numeric id pick on rank channels [0.5, 0.25] -> [1, 0].
+        let out = run1(
+            DagNode {
+                id: "cm".into(),
+                kind: DagNodeKind::Cryptomatte {
+                    names: vec![],
+                    ids: vec![0.5],
+                    tolerance: 0.0,
+                },
+            },
+            gray(2, 1, &[0.5, 0.25]),
+        );
+        assert_eq!(out.data[0], 1.0);
+        assert_eq!(out.data[4], 0.0);
+
+        // Name pick round-trips through our own hash encoding.
+        let img = FloatImage {
+            width: 2,
+            height: 1,
+            data: vec![hero, 0.0, 0.0, 1.0, 0.25, 0.0, 0.0, 1.0],
+        };
+        let out = run1(
+            DagNode {
+                id: "cm".into(),
+                kind: DagNodeKind::Cryptomatte {
+                    names: vec!["Hero".to_string()],
+                    ids: vec![],
+                    tolerance: 0.0,
+                },
+            },
+            img,
+        );
+        assert_eq!(out.data[0], 1.0);
+        assert_eq!(out.data[4], 0.0);
+
+        // Empty selection -> all-black matte (Blender behavior).
+        let out = run1(
+            DagNode {
+                id: "cm".into(),
+                kind: DagNodeKind::Cryptomatte {
+                    names: vec![],
+                    ids: vec![],
+                    tolerance: 0.0,
+                },
+            },
+            gray(1, 1, &[0.5]),
+        );
+        assert_eq!(out.data[0], 0.0);
+
+        // IDMask index 2 on R [1, 2, 3] -> [0, 1, 0].
+        let out = run1(
+            DagNode {
+                id: "idm".into(),
+                kind: DagNodeKind::IdMask { index: 2 },
+            },
+            gray(3, 1, &[1.0, 2.0, 3.0]),
+        );
+        assert_eq!(out.data[0], 0.0);
+        assert_eq!(out.data[4], 1.0);
+        assert_eq!(out.data[8], 0.0);
     }
 }

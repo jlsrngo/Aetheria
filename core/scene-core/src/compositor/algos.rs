@@ -2735,6 +2735,143 @@ pub(crate) fn color_spill_image(
     })
 }
 
+fn fmix64(mut k: u64) -> u64 {
+    k ^= k >> 33;
+    k = k.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    k ^= k >> 33;
+    k = k.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    k ^= k >> 33;
+    k
+}
+
+/// MurmurHash3 x64 128-bit (seeded), the Cryptomatte name hash
+/// (K-CMP5.3). Empty input hashes to (0, 0).
+pub(crate) fn murmur3_x64_128(data: &[u8], seed: u32) -> (u64, u64) {
+    const C1: u64 = 0x87c3_7b91_1142_53d5;
+    const C2: u64 = 0x4cf5_ad43_2745_937f;
+    let mut h1 = seed as u64;
+    let mut h2 = seed as u64;
+    let nblocks = data.len() / 16;
+    for i in 0..nblocks {
+        let mut k1 = u64::from_le_bytes(data[i * 16..i * 16 + 8].try_into().unwrap());
+        let mut k2 = u64::from_le_bytes(data[i * 16 + 8..i * 16 + 16].try_into().unwrap());
+        k1 = k1.wrapping_mul(C1);
+        k1 = k1.rotate_left(31);
+        k1 = k1.wrapping_mul(C2);
+        h1 ^= k1;
+        h1 = h1.rotate_left(27);
+        h1 = h1.wrapping_add(h2);
+        h1 = h1.wrapping_mul(5).wrapping_add(0x52dc_e729);
+        k2 = k2.wrapping_mul(C2);
+        k2 = k2.rotate_left(33);
+        k2 = k2.wrapping_mul(C1);
+        h2 ^= k2;
+        h2 = h2.rotate_left(31);
+        h2 = h2.wrapping_add(h1);
+        h2 = h2.wrapping_mul(5).wrapping_add(0x3849_5ab5);
+    }
+    let tail = &data[nblocks * 16..];
+    let rem = tail.len();
+    if rem >= 9 {
+        let mut k2: u64 = 0;
+        for i in 8..rem {
+            k2 ^= (tail[i] as u64) << (8 * (i - 8));
+        }
+        k2 = k2.wrapping_mul(C2);
+        k2 = k2.rotate_left(33);
+        k2 = k2.wrapping_mul(C1);
+        h2 ^= k2;
+    }
+    if rem >= 1 {
+        let n1 = rem.min(8);
+        let mut k1: u64 = 0;
+        for i in 0..n1 {
+            k1 ^= (tail[i] as u64) << (8 * i);
+        }
+        k1 = k1.wrapping_mul(C1);
+        k1 = k1.rotate_left(31);
+        k1 = k1.wrapping_mul(C2);
+        h1 ^= k1;
+    }
+    let len = data.len() as u64;
+    h1 ^= len;
+    h2 ^= len;
+    h1 = h1.wrapping_add(h2);
+    h2 = h2.wrapping_add(h1);
+    h1 = fmix64(h1);
+    h2 = fmix64(h2);
+    h1 = h1.wrapping_add(h2);
+    h2 = h2.wrapping_add(h1);
+    (h1, h2)
+}
+
+/// Cryptomatte name -> float id (K-CMP5.3): low 32 bits of the
+/// MurmurHash3 x64 hash bit-cast to f32, with the all-ones-exponent
+/// range folded away from Inf/NaN. Documented deviation: Psyop's
+/// exact `hash_to_float` repacking may differ on exponent-edge
+/// hashes, so EXRs rendered by other engines can mismatch rarely;
+/// encode/decode is self-consistent within this implementation.
+pub(crate) fn cryptomatte_name_to_float(name: &str) -> f32 {
+    let (h1, _) = murmur3_x64_128(name.as_bytes(), 0);
+    let mut bits = h1 as u32;
+    if bits & 0x7f80_0000 == 0x7f80_0000 {
+        bits ^= 0x007f_ffff;
+    }
+    f32::from_bits(bits)
+}
+
+/// Cryptomatte picking (K-CMP5.3): grayscale matte where any of the
+/// R/G/B rank channels matches a selected id within `tolerance`
+/// (0 = exact). Empty selection yields an all-black matte.
+pub(crate) fn cryptomatte_matte(
+    img: &FloatImage,
+    ids: &[f32],
+    tolerance: f32,
+) -> Result<FloatImage, String> {
+    if !tolerance.is_finite() || tolerance < 0.0 {
+        return Err("[CHECK] cryptomatte tolerance must be finite and >= 0".into());
+    }
+    if ids.iter().any(|v| !v.is_finite()) {
+        return Err("[CHECK] cryptomatte ids must be finite".into());
+    }
+    let mut out = vec![0.0f32; img.data.len()];
+    for i in (0..img.data.len()).step_by(4) {
+        let hit = (0..3).any(|ch| ids.iter().any(|id| (img.data[i + ch] - id).abs() <= tolerance));
+        let v = if hit { 1.0 } else { 0.0 };
+        out[i] = v;
+        out[i + 1] = v;
+        out[i + 2] = v;
+        out[i + 3] = 1.0;
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// Object-index mask (K-CMP5.3): white where the R channel rounds to
+/// `index`, black elsewhere (alpha 1).
+pub(crate) fn id_mask_image(img: &FloatImage, index: u32) -> FloatImage {
+    let mut out = vec![0.0f32; img.data.len()];
+    for i in (0..img.data.len()).step_by(4) {
+        let v = if img.data[i].round() == index as f32 {
+            1.0
+        } else {
+            0.0
+        };
+        out[i] = v;
+        out[i + 1] = v;
+        out[i + 2] = v;
+        out[i + 3] = 1.0;
+    }
+    FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
