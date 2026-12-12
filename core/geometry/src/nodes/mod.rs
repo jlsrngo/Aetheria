@@ -12,6 +12,7 @@
 //! dispatch/evaluation in `graph`. Public paths stay stable via the
 //! re-exports below.
 
+pub mod blosc;
 pub mod color_field;
 pub mod curve;
 pub mod eval_attribute;
@@ -28,6 +29,7 @@ pub mod geometry_set_ops;
 pub mod graph;
 pub mod hair;
 pub mod io_formats;
+pub mod openvdb;
 pub mod rotation_field;
 pub mod topology;
 pub mod value;

@@ -376,3 +376,64 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   **tidak** ikut ter-commit di batch ini; verifikasi compile scene-core
   menyusul pada batch berikutnya saat motion kompilasi. `npm run
   test:fast` juga tidak dijalankan (tree tidak beku karena sesi paralel).
+
+---
+
+## B1-lanjutan — Reader OpenVDB asli ditulis sendiri (bukan dependensi crate)
+
+- **Keputusan sesi ini (atas permintaan user):** bukan menambah crate
+  `vdb-rs`/`blosc-src` sebagai dependensi, melainkan menulis reader milik
+  sendiri di dalam `core/geometry` — logika format mengikuti OpenVDB
+  (`AcademySoftwareFoundation/openvdb` io) dan pembacaan vdb-rs
+  (Traverse-Research, MIT) sebagai referensi, ditulis ulang khusus f32.
+  Nol dependensi baru (`Cargo.toml` tidak disentuh): ZIP memakai inflater
+  DEFLATE in-house yang sudah ada.
+- **Perubahan:**
+  - `core/geometry/src/nodes/blosc.rs` (baru) — dekoder frame Blosc
+    pure-Rust: header 16-byte tervalidasi, blok split forward-compat,
+    codec LZ4 (dekoder blok strict sendiri) dan ZLIB (via inflater
+    in-house), filter byte-unshuffle + bitunshuffle skalar; BLOSCLZ/
+    Snappy/Zstd ditolak eksplisit. Semua ukuran divalidasi terhadap
+    panjang input sebelum alokasi.
+  - `core/geometry/src/nodes/openvdb.rs` (baru) — parser arsip OpenVDB
+    di atas slice: header/descriptor/metadata/transform, tree topology +
+    leaf blocks dua fase, ekspansi node-mask compression, konversi
+    half-float, lalu konversi ke `SparseVolumeGrid` (leaf 8³ ditranspose
+    dari urutan OpenVDB x-major ke brick kita; tile Node4/Node5 diisi
+    per-brick). Root tile aktif & skala voxel non-uniform ditolak eksplisit.
+  - `io_formats.rs` — `parse_vdb_bytes` kini dispatch: container custom
+    (terdeteksi magic + panjang eksak) atau arsip OpenVDB asli (magic
+    `" BDV\0\0\0\0"` — byte order berbeda dari magic custom `" VDB…"`).
+    `graph.rs` doc `ImportVdb` diperbarui; `mod.rs` deklarasi modul baru.
+- **Bug upstream yang tidak ikut disalin:** spike terhadap vdb-rs 0.6.0
+  membuktikan crate itu abort (alokasi ±5×10¹⁷ byte) saat membaca grid
+  density `fire.vdb`. Penyebab pada port awal kami ditemukan lewat
+  tracing: early-return `count == 0` (hanya ada di `main` GitHub vdb-rs,
+  tidak di rilis 0.6.0) menyebabkan desync 24 byte pada node kosong —
+  OpenVDB selalu menulis prefix i64 + frame Blosc kosong 16 byte bahkan
+  untuk 0 elemen. Reader kami selalu membaca prefix, dan setiap ukuran
+  hasil dekompresi dicocokkan dengan jumlah elemen yang diharapkan
+  sebelum alokasi.
+- **Batas jujur:** mendukung file versi >= 213 (guid >= 218, transform
+  >= 216), single-buffer, grid `Tree_float_*` (termasuk HalfFloat
+  ter-upconvert), codec Blosc LZ4/ZLIB + ZIP + tanpa kompresi. Belum:
+  payload Blosc Zstd/Snappy/BLOSCLZ, grid Vec3/point/instanced,
+  skala non-uniform, root tile aktif, file versi lama (213–217 ditolak
+  eksplisit). Penulisan `.vdb` asli tetap tidak ada — export tetap
+  container custom kita (kemampuan baca adalah tujuan batch ini).
+- **Verifikasi:**
+  - `cargo test -p geometry --lib -- blosc openvdb geonode_sparse_volume`
+    → **12 passed** (frame memcpy/LZ4 literal/LZ4 match/byte-shuffle/
+    bitshuffle roundtrip; arsip sintetis versi 224 dengan asersi
+    transposisi sumbu (1,2,3)≠(3,2,1); penolakan non-uniform & root-tile;
+    tes B1/B2 lama tetap hijau).
+  - Tes fixture asli (ignored, `AETHERIA_OPENVDB_FIXTURE_DIR`):
+    `smoke.vdb` density terbaca (voxel_size 0.4761904761904765 persis,
+    rentang nilai [0, 5.7148438] cocok spike vdb-rs), `torus.vdb`
+    level-set terbaca (rentang bertanda), `explosion.vdb` density +
+    temperature terbaca, `fire.vdb` density → `Err` sopan (bukan abort),
+    `sphere.vdb`/`cube.vdb` → `Err` metadata (file lama).
+  - `cargo test -p geometry --lib` penuh → **335 passed, 0 failed**
+    (1 ignored = tes fixture asli di atas); tidak ada warning baru dari
+    file batch ini. `npm run test:fast` tidak dijalankan (tree tidak
+    beku: sesi paralel geometry/motion aktif selama sesi ini).

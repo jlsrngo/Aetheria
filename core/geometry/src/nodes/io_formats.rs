@@ -180,7 +180,7 @@ fn dynamic_tables(r: &mut BitReader<'_>) -> Result<(HuffTable, HuffTable), Strin
     ))
 }
 
-fn inflate_deflate(data: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn inflate_deflate(data: &[u8]) -> Result<Vec<u8>, String> {
     const LEN_BASE: [usize; 29] = [
         3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
         131, 163, 195, 227, 258,
@@ -500,11 +500,39 @@ pub fn encode_vdb_sparse(grid: &SparseVolumeGrid) -> Vec<u8> {
     out
 }
 
-/// Decodes an Aetheria-custom sparse volume stream (`" VDB\0\0\0\0"`).
-/// Real OpenVDB `.vdb` files (header version + GridDescriptor + tree nodes +
-/// Blosc/Zlib payloads) are **not** supported and are rejected here (audit B1):
-/// a genuine OpenVDB reader is a separate, large work item.
+/// Decodes a sparse-volume stream: the Aetheria custom container
+/// (`" VDB\0\0\0\0"` + exact-length brick payload) or a real OpenVDB
+/// archive (FloatGrid subset, see `super::openvdb`). The custom container
+/// is recognized by magic plus exact total length
+/// (`52 + brick_count * brick_stride`); the real OpenVDB magic is the
+/// distinct byte order `" BDV\0\0\0\0"` (audit B1 follow-up).
 pub fn parse_vdb_bytes(bytes: &[u8]) -> Result<SparseVolumeGrid, String> {
+    if is_custom_vdb_container(bytes) {
+        return parse_vdb_custom(bytes);
+    }
+    if bytes.len() >= 12 && &bytes[0..8] == b" BDV\0\0\0\0" {
+        return super::openvdb::parse_openvdb_bytes(bytes);
+    }
+    Err("[CHECK] invalid sparse-volume magic: expected the Aetheria custom \
+         container (' VDB\\0\\0\\0\\0') or a supported OpenVDB archive; \
+         unsupported or invalid OpenVDB data is not supported by this parser (see audit B1)"
+        .into())
+}
+
+fn is_custom_vdb_container(bytes: &[u8]) -> bool {
+    if bytes.len() < 52 || &bytes[0..8] != b" VDB\0\0\0\0" {
+        return false;
+    }
+    let brick_count = u32::from_le_bytes(bytes[48..52].try_into().unwrap()) as usize;
+    let brick_stride = 12 + SparseVolumeGrid::BRICK_CELLS * 4;
+    brick_count
+        .checked_mul(brick_stride)
+        .and_then(|n| n.checked_add(52))
+        .is_some_and(|total| total == bytes.len())
+}
+
+/// Decodes an Aetheria-custom sparse volume stream (`" VDB\0\0\0\0"`).
+fn parse_vdb_custom(bytes: &[u8]) -> Result<SparseVolumeGrid, String> {
     if bytes.len() < 48 || &bytes[0..8] != b" VDB\0\0\0\0" {
         return Err(
             "[CHECK] invalid sparse-volume magic: expected the Aetheria custom \
