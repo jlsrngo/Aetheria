@@ -337,6 +337,12 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(true);
+                let harden_normals = kw
+                    .get("harden_normals")
+                    .or_else(|| kw.get("harden"))
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
                 // Kernel parity K2 amount modes: amount_type="percent"|"absolute"|"offset".
                 let amount_type = match kw
                     .get("amount_type")
@@ -361,6 +367,7 @@ impl<'a> Parser<'a> {
                     miter_inner,
                     clamp_overlap,
                     amount_type,
+                    harden_normals,
                 };
                 let (out, warn) = crate::core::ops::bevel_edges_ex(&mesh, &sel, opts, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?;

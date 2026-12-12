@@ -358,6 +358,13 @@ impl PolyMesh {
         for (fi, f) in self.faces.iter().enumerate() {
             let fn0 = face_n[fi];
             let fn0_valid = fn0.len_sq() > 1e-18;
+            // Faces tagged `flat_shaded` (e.g. hardened bevel strips,
+            // Blender `harden_normals`) keep their exact face normal at
+            // every corner regardless of the smooth angle.
+            if fn0_valid && f.has_tag("flat_shaded") {
+                out.push(vec![fn0.normalized(); f.verts.len()]);
+                continue;
+            }
             let mut cn = Vec::with_capacity(f.verts.len());
             for &vi in &f.verts {
                 let mut acc = Vec3::ZERO;

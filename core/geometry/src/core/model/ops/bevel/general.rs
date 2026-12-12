@@ -831,6 +831,15 @@ pub(crate) fn bevel_general_polyhedron(
             out.faces[fi].surface = Some(SurfaceRef::new(sid, true));
         }
     }
+    if opts.harden_normals {
+        // Blender `harden_normals`: bevel faces shade flat (exact face
+        // normal at every corner) regardless of the smooth angle.
+        for face in &mut out.faces {
+            if face.has_tag("bevel") || face.has_tag("bevel_corner") {
+                face.add_tag("flat_shaded");
+            }
+        }
+    }
     Ok((out, min_clamped_w))
 }
 
@@ -975,6 +984,67 @@ mod tests {
     }
 
     #[test]
+    fn bevel_harden_normals_flattens_strip_corner_normals() {
+        // Blender `harden_normals`: on a fully smooth mesh, unhardened
+        // bevel strips blend corner normals across faces; hardened
+        // strips keep the exact face normal at every corner.
+        let mut wedge = PolyMesh::new();
+        let apex_x = 1.0 / (15.0f64.to_radians()).tan();
+        let pts = [
+            (0.0, -1.0, -1.0),
+            (apex_x, 0.0, -1.0),
+            (0.0, 1.0, -1.0),
+            (0.0, -1.0, 1.0),
+            (apex_x, 0.0, 1.0),
+            (0.0, 1.0, 1.0),
+        ];
+        for &(x, y, z) in &pts {
+            wedge.add_vert(Vec3::new(x, y, z));
+        }
+        wedge.add_face(smallvec![0, 2, 1], 1, None);
+        wedge.add_face(smallvec![3, 4, 5], 1, None);
+        wedge.add_face(smallvec![0, 1, 4, 3], 1, None);
+        wedge.add_face(smallvec![1, 2, 5, 4], 1, None);
+        wedge.add_face(smallvec![2, 0, 3, 5], 1, None);
+        wedge.smooth_angle_deg = Some(180.0);
+        let run = |harden: bool| -> PolyMesh {
+            crate::core::model::ops::bevel_edges_ex(
+                &wedge,
+                &EdgeSelector::All,
+                BevelOptions {
+                    width: 0.25,
+                    segments: 4,
+                    super_r: 2.0,
+                    harden_normals: harden,
+                    ..Default::default()
+                },
+                7,
+            )
+            .unwrap()
+            .0
+        };
+        let hardened = run(true);
+        let plain = run(false);
+        let flat_deviation = |m: &PolyMesh| -> f64 {
+            let cn = m.compute_corner_normals();
+            let mut dev = 0.0f64;
+            for (fi, f) in m.faces.iter().enumerate() {
+                if !(f.has_tag("bevel") || f.has_tag("bevel_corner")) {
+                    continue;
+                }
+                let fn0 = m.face_normal(fi);
+                for c in &cn[fi] {
+                    dev = dev.max((*c - fn0).len());
+                }
+            }
+            dev
+        };
+        assert!(hardened.faces.iter().any(|f| f.has_tag("flat_shaded")), "harden tags bevel faces");
+        assert!(flat_deviation(&hardened) < 1e-12, "hardened strips must shade flat");
+        assert!(flat_deviation(&plain) > 1e-3, "unhardened strips blend on a smooth mesh");
+    }
+
+    #[test]
     fn bevel_miter_modes_and_grid_corner_stay_watertight() {
         // Sharp triangular wedge prism (30 deg apex) differentiates Sharp vs Average vs Patch miter.
         let mut wedge = PolyMesh::new();
@@ -1008,6 +1078,7 @@ mod tests {
                     miter_inner: m,
                     clamp_overlap: true,
                     amount_type: Default::default(),
+                    harden_normals: false,
                 },
                 7,
             )

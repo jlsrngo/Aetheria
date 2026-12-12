@@ -39,6 +39,11 @@ pub struct BevelOptions {
     pub clamp_overlap: bool,
     #[serde(default)]
     pub amount_type: BevelAmountType,
+    /// Harden bevel-face normals (Blender `harden_normals`): bevel strip
+    /// and corner faces are tagged `flat_shaded` so corner normals stay
+    /// at the exact face normal. General path only (prism paths unchanged).
+    #[serde(default)]
+    pub harden_normals: bool,
 }
 
 impl Default for BevelOptions {
@@ -51,6 +56,7 @@ impl Default for BevelOptions {
             miter_inner: BevelMiter::Sharp,
             clamp_overlap: true,
             amount_type: BevelAmountType::Offset,
+            harden_normals: false,
         }
     }
 }

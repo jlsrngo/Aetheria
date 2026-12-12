@@ -443,6 +443,7 @@ pub fn inset_edges(
             miter_inner: crate::core::ops::BevelMiter::Sharp,
             clamp_overlap: true,
             amount_type: crate::core::ops::BevelAmountType::Offset,
+            harden_normals: false,
         },
         op_id,
     )?;
