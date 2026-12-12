@@ -1,7 +1,7 @@
 //! Bevel entry points and prism/general dispatch.
 use super::super::*;
 
-use super::general::bevel_general_polyhedron;
+use super::general::{bevel_general_polyhedron, bevel_profile_samples_curve};
 use super::prism::{try_bevel_vertical_prism, try_bevel_z_rims};
 
 /// Corner miter style for bevel junctions (Blender `bmesh_bevel.cc` miter modes,
@@ -63,6 +63,33 @@ pub fn bevel_edges_ex(
     opts: BevelOptions,
     op_id: u32,
 ) -> Result<(PolyMesh, Option<String>), String> {
+    bevel_edges_guarded(mesh, sel, opts, None, op_id)
+}
+
+/// Bevel with a custom profile curve (kernel parity K2; Blender
+/// `CurveProfile`): `curve` is a polyline of `(s, c)` profile
+/// coordinates from `(1, 0)` to `(0, 1)`, arc-length resampled to
+/// `opts.segments` samples on the general path. Prism-exact paths
+/// (vertical/rim selectors) keep their exact circular profile and
+/// report a warning when a curve is supplied.
+pub fn bevel_edges_with_curve_profile(
+    mesh: &PolyMesh,
+    sel: &EdgeSelector,
+    opts: BevelOptions,
+    curve: &[[f64; 2]],
+    op_id: u32,
+) -> Result<(PolyMesh, Option<String>), String> {
+    bevel_profile_samples_curve(curve, 1)?; // validation: >= 2 finite points
+    bevel_edges_guarded(mesh, sel, opts, Some(curve), op_id)
+}
+
+fn bevel_edges_guarded(
+    mesh: &PolyMesh,
+    sel: &EdgeSelector,
+    opts: BevelOptions,
+    profile_curve: Option<&[[f64; 2]]>,
+    op_id: u32,
+) -> Result<(PolyMesh, Option<String>), String> {
     if !opts.width.is_finite() || opts.width < 0.0 {
         return Err(format!(
             "[CHECK] bevel width must be finite and >= 0 (got {})",
@@ -75,7 +102,7 @@ pub fn bevel_edges_ex(
             opts.super_r
         ));
     }
-    let (out, warning) = bevel_edges_unchecked_opts(mesh, sel, opts, op_id)?;
+    let (out, warning) = bevel_edges_unchecked_opts(mesh, sel, opts, profile_curve, op_id)?;
     let width = opts.width;
     // Never trade a closed solid for an open or non-manifold one. When the edges leave
     // almost no room (the width collapses to ~0), the chamfer can tear the surface instead.
@@ -194,6 +221,7 @@ pub(crate) fn bevel_edges_unchecked(
             super_r,
             ..Default::default()
         },
+        None,
         op_id,
     )
 }
@@ -202,6 +230,7 @@ pub(crate) fn bevel_edges_unchecked_opts(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
     opts: BevelOptions,
+    profile_curve: Option<&[[f64; 2]]>,
     op_id: u32,
 ) -> Result<(PolyMesh, Option<String>), String> {
     let width = opts.width;
@@ -272,6 +301,9 @@ pub(crate) fn bevel_edges_unchecked_opts(
                     "bevel: width={width} clamped to {w_used:.4} to fit edge geometry"
                 ));
             }
+            if profile_curve.is_some() {
+                warnings.push("bevel: custom profile curve ignored on prism-exact path (vertical selector keeps circular profile)".into());
+            }
             return Ok((filleted, join_warnings(warnings)));
         }
     }
@@ -301,6 +333,9 @@ pub(crate) fn bevel_edges_unchecked_opts(
                     face.mat_id = base_material;
                 }
             }
+            if profile_curve.is_some() {
+                warnings.push("bevel: custom profile curve ignored on prism-exact path (rim selector keeps circular profile)".into());
+            }
             return Ok((beveled, join_warnings(warnings)));
         }
     }
@@ -326,6 +361,7 @@ pub(crate) fn bevel_edges_unchecked_opts(
             segments,
             ..opts
         },
+        profile_curve,
         op_id,
     )?;
     if let Some(w_used) = clamped_w {

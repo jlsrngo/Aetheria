@@ -54,10 +54,68 @@ pub(crate) fn bevel_profile_samples(segments: usize, super_r: f64) -> Vec<(f64, 
     out_v
 }
 
+/// Custom bevel profile curve (Blender `CurveProfile`, kernel parity
+/// K2): `curve` is a polyline of `(s, c)` profile coordinates (s along
+/// the first face direction, c along the second); endpoints are pinned
+/// to `(1, 0)` / `(0, 1)` like the superellipse samples and the polyline
+/// is arc-length resampled to `segments + 1` samples.
+pub(crate) fn bevel_profile_samples_curve(
+    curve: &[[f64; 2]],
+    segments: usize,
+) -> Result<Vec<(f64, f64)>, String> {
+    if curve.len() < 2 {
+        return Err("[CHECK] bevel profile curve needs at least 2 points".into());
+    }
+    for p in curve {
+        if !p[0].is_finite() || !p[1].is_finite() {
+            return Err("[CHECK] bevel profile curve points must be finite".into());
+        }
+    }
+    if segments <= 1 {
+        return Ok(vec![(1.0, 0.0), (0.0, 1.0)]);
+    }
+    let mut pts: Vec<(f64, f64)> = curve.iter().map(|p| (p[0].max(0.0), p[1].max(0.0))).collect();
+    pts[0] = (1.0, 0.0);
+    if let Some(last) = pts.last_mut() {
+        *last = (0.0, 1.0);
+    }
+    let mut cum = vec![0.0f64; pts.len()];
+    for i in 1..pts.len() {
+        let d = (pts[i].0 - pts[i - 1].0).powi(2) + (pts[i].1 - pts[i - 1].1).powi(2);
+        cum[i] = cum[i - 1] + d.sqrt();
+    }
+    let total = *cum.last().unwrap_or(&0.0);
+    if total <= 1e-12 {
+        return Err("[CHECK] bevel profile curve has zero length".into());
+    }
+    let mut out_v: Vec<(f64, f64)> = Vec::with_capacity(segments + 1);
+    for j in 0..=segments {
+        let target = total * j as f64 / segments as f64;
+        let seg = cum.partition_point(|&c| c < target).clamp(1, pts.len() - 1);
+        let t0 = cum[seg - 1];
+        let t1 = cum[seg];
+        let f = if t1 > t0 {
+            ((target - t0) / (t1 - t0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        out_v.push((
+            pts[seg - 1].0 + (pts[seg].0 - pts[seg - 1].0) * f,
+            pts[seg - 1].1 + (pts[seg].1 - pts[seg - 1].1) * f,
+        ));
+    }
+    out_v[0] = (1.0, 0.0);
+    if let Some(last) = out_v.last_mut() {
+        *last = (0.0, 1.0);
+    }
+    Ok(out_v)
+}
+
 pub(crate) fn bevel_general_polyhedron(
     mesh: &PolyMesh,
     selected_edges: &[(usize, usize)],
     opts: BevelOptions,
+    profile_curve: Option<&[[f64; 2]]>,
     op_id: u32,
 ) -> Result<(PolyMesh, Option<f64>), String> {
     let width = opts.width;
@@ -536,7 +594,10 @@ pub(crate) fn bevel_general_polyhedron(
     }
 
     // 2. Emit bevel strips ONLY across selected edges (deterministic sorted order)
-    let profile_samples = bevel_profile_samples(segments, super_r);
+    let profile_samples = match profile_curve {
+        Some(curve) => bevel_profile_samples_curve(curve, segments)?,
+        None => bevel_profile_samples(segments, super_r),
+    };
     // Lateral ring polylines per selected edge ((u,v) sorted) for corner fans.
     let mut edge_rings: HashMap<(usize, usize), (Vec<usize>, Vec<usize>)> = HashMap::new();
     let adj = mesh.build_adjacency();
@@ -848,6 +909,69 @@ mod tests {
         for &(s, c) in &sl {
             assert!((s + c - 1.0).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn bevel_curve_profile_samples_resample_and_validate() {
+        // Line curve resamples onto s + c = 1 with pinned endpoints.
+        let line = bevel_profile_samples_curve(&[[1.0, 0.0], [0.7, 0.3], [0.3, 0.7], [0.0, 1.0]], 4).unwrap();
+        assert_eq!(line.len(), 5);
+        assert_eq!(line[0], (1.0, 0.0));
+        assert_eq!(line[4], (0.0, 1.0));
+        for &(s, c) in &line {
+            assert!((s + c - 1.0).abs() < 1e-9, "line sample on diagonal: {:?}", (s, c));
+        }
+        // Concave scoop curve: interior samples bulge toward the corner
+        // (s + c < 1), unlike the circular superellipse (s + c > 1).
+        let scoop = [[1.0, 0.0], [0.8, 0.04], [0.55, 0.1], [0.3, 0.3], [0.1, 0.55], [0.04, 0.8], [0.0, 1.0]];
+        let samples = bevel_profile_samples_curve(&scoop, 4).unwrap();
+        assert!(samples.iter().skip(1).take(3).all(|&(s, c)| s + c < 0.95), "scoop samples: {samples:?}");
+        // Validation: too few points / non-finite coordinates.
+        assert!(bevel_profile_samples_curve(&[[1.0, 0.0]], 4).is_err());
+        assert!(bevel_profile_samples_curve(&[[1.0, 0.0], [f64::NAN, 0.5], [0.0, 1.0]], 4).is_err());
+    }
+
+    #[test]
+    fn bevel_with_curve_profile_changes_general_path_strip() {
+        // Same wedge fixture as the miter test: a custom scoop profile
+        // must bevel watertight and differ from the circular profile.
+        let mut wedge = PolyMesh::new();
+        let apex_x = 1.0 / (15.0f64.to_radians()).tan();
+        let pts = [
+            (0.0, -1.0, -1.0),
+            (apex_x, 0.0, -1.0),
+            (0.0, 1.0, -1.0),
+            (0.0, -1.0, 1.0),
+            (apex_x, 0.0, 1.0),
+            (0.0, 1.0, 1.0),
+        ];
+        for &(x, y, z) in &pts {
+            wedge.add_vert(Vec3::new(x, y, z));
+        }
+        wedge.add_face(smallvec![0, 2, 1], 1, None);
+        wedge.add_face(smallvec![3, 4, 5], 1, None);
+        wedge.add_face(smallvec![0, 1, 4, 3], 1, None);
+        wedge.add_face(smallvec![1, 2, 5, 4], 1, None);
+        wedge.add_face(smallvec![2, 0, 3, 5], 1, None);
+        let opts = BevelOptions {
+            width: 0.25,
+            segments: 4,
+            super_r: 2.0,
+            ..Default::default()
+        };
+        let scoop = [[1.0, 0.0], [0.8, 0.04], [0.55, 0.1], [0.3, 0.3], [0.1, 0.55], [0.04, 0.8], [0.0, 1.0]];
+        let (custom, _) = crate::core::model::ops::bevel_edges_with_curve_profile(&wedge, &EdgeSelector::All, opts, &scoop, 7).unwrap();
+        let inv = crate::invariants::MeshInvariants::compute(&custom);
+        assert!(inv.watertight && inv.non_manifold_edges == 0, "curve profile bevel must stay watertight: {inv:?}");
+        let (circular, _) = crate::core::model::ops::bevel_edges_ex(&wedge, &EdgeSelector::All, opts, 7).unwrap();
+        assert_eq!(custom.verts.len(), circular.verts.len());
+        let max_diff = custom
+            .verts
+            .iter()
+            .zip(&circular.verts)
+            .map(|(a, b)| (*a - *b).len())
+            .fold(0.0f64, f64::max);
+        assert!(max_diff > 1e-6, "custom profile must change the strip: max diff {max_diff}");
     }
 
     #[test]

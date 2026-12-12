@@ -26,7 +26,8 @@ pub mod smooth_repair;
 pub mod subsurf;
 pub mod vcolor;
 pub use bevel::{
-    bevel_edges, bevel_edges_ex, bevel_edges_with_profile, bevel_edges_with_warning,
+    bevel_edges, bevel_edges_ex, bevel_edges_with_curve_profile, bevel_edges_with_profile,
+    bevel_edges_with_warning,
     bevel_vertices, bevel_vertices_with_warning, BevelAmountType, BevelMiter, BevelOptions,
 };
 pub use decimate::decimate_mesh;
