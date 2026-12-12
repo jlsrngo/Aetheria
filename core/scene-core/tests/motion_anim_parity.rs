@@ -1,0 +1,70 @@
+//! K-MOT2/K-MOT11/K-MOT12 scene wiring: AnimData + drivers + material
+//! F-Curves evaluated through `UnifiedScene::evaluate_at`.
+
+use scene_core::unified_scene::UnifiedScene;
+
+fn lin(t: f32, v: f32) -> motion::ScalarKeyframe {
+    let mut k = motion::ScalarKeyframe::new(t, v);
+    k.interpolation = Some(motion::InterpMode::Linear);
+    k
+}
+
+#[test]
+fn kmot_scene_anim_data_drives_material_and_material_fcurve_cycles() {
+    let mut scene = UnifiedScene::from_forma_script("anim_test", Some("a = box(2, 2, 2)"))
+        .expect("scene from forma script");
+    assert!(scene.entities.contains_key("a"), "entities: {:?}", scene.entities.keys().collect::<Vec<_>>());
+
+    // Material F-Curve with Cycles modifier: metallic 0 -> 1 over [0,1],
+    // repeating; at t=1.5 the wrapped value is 0.5 (legacy linear would hold 1).
+    let spec = motion::FcurveSpec {
+        modifiers: vec![motion::FcurveModifierEntry::new(motion::FcurveModifier::Cycles {
+            before: -1,
+            after: -1,
+            mode: motion::CycleRepeatMode::Absolute,
+        })],
+        ..Default::default()
+    };
+    scene
+        .add_material_fcurve("a", "metallic", vec![lin(0.0, 0.0), lin(1.0, 1.0)], spec)
+        .unwrap();
+    let frame = scene.evaluate_at(1.5).unwrap();
+    let metallic = frame.parts["a"].metallic;
+    assert!((metallic - 0.5).abs() < 1e-4, "metallic at wrapped t=1.5: {metallic}");
+
+    // AnimData: active action channel legL 0->10 over [0,2]; driver writes
+    // roughness = legL * 0.05 (0.25 at t=1).
+    let mut walk = motion::ActionClip::new("walk", "Walk", 30.0, (0.0, 60.0));
+    walk.set_channel("", "legL", vec![lin(0.0, 0.0), lin(2.0, 10.0)]).unwrap();
+    scene.register_action(walk).unwrap();
+    let mut anim = motion::AnimData {
+        active_action: Some("walk".into()),
+        ..Default::default()
+    };
+    anim.drivers.push(motion::SceneDriverSpec {
+        target: "mat:a/roughness".into(),
+        kind: motion::DriverKind::Scripted("legL * 0.05".into()),
+        variables: vec![motion::DriverVarBinding {
+            name: "legL".into(),
+            source: motion::DriverVarSource::Property("legL".into()),
+        }],
+        rest_value: 0.55,
+        influence: 1.0,
+    });
+    scene.set_entity_anim_data("a", anim).unwrap();
+
+    let frame1 = scene.evaluate_at(1.0).unwrap();
+    let roughness = frame1.parts["a"].roughness;
+    assert!((roughness - 0.25).abs() < 1e-4, "driver roughness at t=1: {roughness}");
+
+    // Subframe evaluation (K-MOT12 shutter sampling): fractional t works and
+    // tracks the driver curve (legL=6.25 at t=1.25 -> roughness 0.3125).
+    let frame_sub = scene.evaluate_at(1.25).unwrap();
+    assert!((frame_sub.parts["a"].roughness - 0.3125).abs() < 1e-3, "subframe roughness={}", frame_sub.parts["a"].roughness);
+
+    // Unknown entities / dangling actions are [CHECK] errors.
+    assert!(scene.set_entity_anim_data("nope", motion::AnimData::default()).is_err());
+    let mut dangling = motion::AnimData::default();
+    dangling.active_action = Some("ghost".into());
+    assert!(scene.set_entity_anim_data("a", dangling).unwrap_err().contains("[CHECK]"));
+}

@@ -127,6 +127,23 @@ fn edit_effect_stack(mut doc: Value, arguments: &Value) -> Value {
     }
 }
 
+/// Deterministic animation telemetry for LLM inspection (K-MOT13): action
+/// inventory with durations/slots, NLA/driver/marker counts, camera cuts.
+fn animation_summary(doc: &motion::UniversalMotionDoc) -> Value {
+    json!({
+        "actions": doc.actions.iter().map(|a| json!({
+            "id": a.id,
+            "durationS": a.duration_s(),
+            "slots": a.slot_ids(),
+        })).collect::<Vec<_>>(),
+        "nlaTrackEntities": doc.nla_tracks.len(),
+        "fcurveChannels": doc.fcurve_channels.len(),
+        "drivers": doc.drivers.len(),
+        "markers": doc.markers.len(),
+        "cameraCuts": doc.markers.iter().filter(|m| m.kind == motion::MarkerKind::CameraCut).count(),
+    })
+}
+
 pub fn execute_universal_motion(_workspace_dir: &str, arguments: &Value) -> Value {
     let action = arguments
         .get("action")
@@ -149,6 +166,7 @@ pub fn execute_universal_motion(_workspace_dir: &str, arguments: &Value) -> Valu
                 "duration": doc.duration,
                 "fps": doc.fps,
                 "domains": motion::domain_summary(&doc),
+                "animation": animation_summary(&doc),
             }),
             Err(e) => json!({ "success": false, "error": e }),
         },
@@ -196,6 +214,7 @@ pub fn execute_universal_motion(_workspace_dir: &str, arguments: &Value) -> Valu
                     "duration": duration_s,
                     "bakedFrames": frames,
                     "domains": domains,
+                    "animation": animation_summary(&migrated),
                     "output": format!("Applied Universal Motion document to UnifiedScene '{}' ({} baked frames, {:.2}s).", scene_id, frames, duration_s)
                 }),
                 Err(e) => json!({ "success": false, "error": e }),

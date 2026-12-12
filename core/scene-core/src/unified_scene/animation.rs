@@ -346,12 +346,121 @@ impl UnifiedScene {
         self.datablocks.invalidate_frames();
     }
 
+    /// Registers (or replaces) a reusable slotted action datablock (K-MOT1).
+    pub fn register_action(&mut self, clip: motion::ActionClip) -> Result<(), String> {
+        clip.validate()?;
+        self.action_registry.insert(clip.id.clone(), clip);
+        self.depsgraph.mark_pose_dirty();
+        self.datablocks.invalidate_frames();
+        Ok(())
+    }
+
+    /// Attaches per-entity AnimData (K-MOT2): active action/NLA/tweak/
+    /// overrides/drivers evaluated in `evaluate_at` through `core/motion`.
+    pub fn set_entity_anim_data(
+        &mut self,
+        entity_id: &str,
+        anim: motion::AnimData,
+    ) -> Result<(), String> {
+        if !self.entities.contains_key(entity_id) {
+            return Err(format!("[CHECK] set_entity_anim_data: unknown entity '{entity_id}'"));
+        }
+        anim.validate(&self.action_registry)?;
+        self.anim_data.insert(entity_id.to_string(), anim);
+        self.depsgraph.mark_pose_dirty();
+        self.datablocks.invalidate_frames();
+        Ok(())
+    }
+
+    /// K-MOT11: animated material parameter through a full `FcurveSpec`
+    /// (extrapolation/modifiers/easing), replacing the legacy linear lerp for
+    /// this `(entity, param)`. Legacy `add_material_keyframe` remains sugar
+    /// for plain linear tracks.
+    pub fn add_material_fcurve(
+        &mut self,
+        entity_id: &str,
+        param: &str,
+        keys: Vec<motion::ScalarKeyframe>,
+        spec: motion::FcurveSpec,
+    ) -> Result<(), String> {
+        let keys = motion::normalize_keyframes(keys)?;
+        self.material_fcurves.insert(
+            (entity_id.to_string(), param.trim().to_ascii_lowercase()),
+            (keys, spec),
+        );
+        self.datablocks.invalidate_frames();
+        Ok(())
+    }
+
+    /// K-MOT10: camera parameter F-Curve (`fov`, `focus_distance`, `f_stop`).
+    pub fn add_camera_fcurve(
+        &mut self,
+        camera_id: &str,
+        param: &str,
+        keys: Vec<motion::ScalarKeyframe>,
+        spec: motion::FcurveSpec,
+    ) -> Result<(), String> {
+        let keys = motion::normalize_keyframes(keys)?;
+        self.camera_fcurves.insert(
+            format!("{camera_id}/{}", param.trim().to_ascii_lowercase()),
+            (keys, spec),
+        );
+        self.datablocks.invalidate_frames();
+        Ok(())
+    }
+
+    /// Samples a camera parameter at `time_s` (F-Curve path when registered).
+    pub fn sample_camera_param(&self, camera_id: &str, param: &str, time_s: f32) -> Option<f32> {
+        let key = format!("{camera_id}/{}", param.trim().to_ascii_lowercase());
+        self.camera_fcurves
+            .get(&key)
+            .map(|(keys, spec)| motion::interpolate_keyframes_scalar_ex(keys, time_s.max(0.0), 0.0, spec))
+    }
+
+    /// Replaces the scene timeline markers (K-MOT6/K-MOT10).
+    pub fn set_timeline_markers(&mut self, markers: Vec<motion::TimelineMarker>) {
+        self.timeline_markers = markers;
+        self.datablocks.invalidate_frames();
+    }
+
+    /// Active camera id at `time_s` from `CameraCut` markers (K-MOT10).
+    pub fn active_camera_id_at(&self, time_s: f32, fallback: &str) -> String {
+        motion::active_camera_at(&self.timeline_markers, time_s, fallback)
+    }
+
+    /// K-MOT12 kinematic↔ragdoll blend channel (`0` = Action/NLA pose,
+    /// `1` = full Jolt ragdoll) sampled from the entity's AnimData at `time_s`.
+    pub fn sample_physics_kinematic_blend(&self, entity_id: &str, time_s: f32) -> f32 {
+        let Some(anim) = self.anim_data.get(entity_id) else {
+            return 0.0;
+        };
+        let ctx = motion::SceneEvalContext {
+            time_s: time_s as f64,
+            ..Default::default()
+        };
+        match motion::evaluate_anim_data(anim, &self.action_registry, &ctx, time_s.max(0.0)) {
+            Ok(out) => out
+                .pose
+                .channels
+                .get("physics_kinematic_blend")
+                .map(|v| v.clamp(0.0, 1.0))
+                .unwrap_or(0.0),
+            Err(_) => 0.0,
+        }
+    }
+
     pub(crate) fn sample_material_param(
         &self,
         entity_id: &str,
         param: &str,
         time_s: f32,
     ) -> Option<f32> {
+        if let Some((keys, spec)) = self
+            .material_fcurves
+            .get(&(entity_id.to_string(), param.to_ascii_lowercase()))
+        {
+            return Some(motion::interpolate_keyframes_scalar_ex(keys, time_s.max(0.0), 0.0, spec));
+        }
         let mut keys: Vec<(f32, f32)> = self
             .material_keyframes
             .iter()

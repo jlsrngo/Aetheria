@@ -462,6 +462,15 @@ impl UniversalMotionRuntime {
                     value: k.value,
                     ease: k.ease.clone(),
                     bezier: k.bezier,
+                    handle_left: k.handle_left,
+                    handle_right: k.handle_right,
+                    handle_type: k.handle_type,
+                    interpolation: k.interpolation,
+                    easing_dir: k.easing_dir,
+                    back_overshoot: k.back_overshoot,
+                    elastic_amplitude: k.elastic_amplitude,
+                    elastic_period: k.elastic_period,
+                    keyframe_type: k.keyframe_type,
                     ..Default::default()
                 })
                 .collect();

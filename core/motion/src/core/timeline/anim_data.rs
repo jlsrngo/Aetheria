@@ -10,7 +10,9 @@
 //! channels, so drivers can read animated values and write any target).
 
 use crate::core::action::ActionClip;
+use crate::core::interpolation::ScalarKeyframe;
 use crate::core::timeline::driver_eval::{evaluate_all_drivers, SceneDriverSpec, SceneEvalContext};
+use glam::Quat;
 use crate::core::overlay::{
     blend_layer_into, evaluate_nla_stack, EvaluatedCharacterPose, NlaBlendMode, NlaStack,
 };
@@ -147,6 +149,75 @@ pub fn evaluate_anim_data(
     Ok(AnimEvalOutput { pose, drivers })
 }
 
+/// Bake Physics → Action (K-MOT12): converts dense simulated series (bone
+/// rotation tracks and scalar channels, e.g. Jolt/XPBD/IK samples) into a
+/// clean editable [`ActionClip`], greedily keeping only samples where the
+/// rotation moved by more than `rot_tol_rad` or the channel by more than
+/// `value_tol` since the last kept sample (endpoints always kept). The result
+/// tracks the simulation within tolerance and can be re-edited or exported.
+pub fn bake_physics_to_action(
+    id: impl Into<String>,
+    name: impl Into<String>,
+    fps: f32,
+    bone_rot_series: &BTreeMap<String, Vec<(f32, Quat)>>,
+    channel_series: &BTreeMap<String, Vec<(f32, f32)>>,
+    rot_tol_rad: f32,
+    value_tol: f32,
+) -> Result<ActionClip, String> {
+    if !fps.is_finite() || fps <= 0.0 {
+        return Err("[CHECK] bake_physics_to_action fps must be finite and > 0".into());
+    }
+    let mut all_times: Vec<f32> = Vec::new();
+    for series in bone_rot_series.values() {
+        all_times.extend(series.iter().map(|(t, _)| *t));
+    }
+    for series in channel_series.values() {
+        all_times.extend(series.iter().map(|(t, _)| *t));
+    }
+    let (t0, t1) = match (all_times.iter().cloned().fold(f32::INFINITY, f32::min), all_times.iter().cloned().fold(f32::NEG_INFINITY, f32::max)) {
+        (a, b) if a.is_finite() && b.is_finite() && b > a => (a, b),
+        _ => return Err("[CHECK] bake_physics_to_action requires at least two distinct sample times".into()),
+    };
+    let mut clip = ActionClip::new(id, name, fps, (t0 * fps, t1 * fps));
+    let rot_tol = if rot_tol_rad.is_finite() { rot_tol_rad.max(0.0) } else { 0.0 };
+    let val_tol = if value_tol.is_finite() { value_tol.max(0.0) } else { 0.0 };
+    for (bone, series) in bone_rot_series {
+        if series.is_empty() {
+            continue;
+        }
+        let mut kept: Vec<(f32, Quat)> = Vec::new();
+        for (i, &(t, q)) in series.iter().enumerate() {
+            let keep = i == 0
+                || i + 1 == series.len()
+                || kept
+                    .last()
+                    .map(|&(_, lq)| lq.angle_between(q) > rot_tol)
+                    .unwrap_or(true);
+            if keep {
+                kept.push((t, q));
+            }
+        }
+        clip.set_bone_rot_keys("", bone, kept)?;
+    }
+    for (path, series) in channel_series {
+        if series.is_empty() {
+            continue;
+        }
+        let mut kept: Vec<crate::core::interpolation::ScalarKeyframe> = Vec::new();
+        for (i, &(t, v)) in series.iter().enumerate() {
+            let keep = i == 0
+                || i + 1 == series.len()
+                || kept.last().map(|k| (v - k.value).abs() > val_tol).unwrap_or(true);
+            if keep {
+                kept.push(ScalarKeyframe::new(t, v));
+            }
+        }
+        clip.set_channel("", path, kept)?;
+    }
+    clip.validate()?;
+    Ok(clip)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,5 +288,44 @@ mod tests {
         assert!(dangling.validate(&actions).unwrap_err().contains("[CHECK]"));
         let out2 = evaluate_anim_data(&dangling, &actions, &ctx, 0.0).unwrap();
         assert!(out2.pose.channels.is_empty());
+    }
+
+    #[test]
+    fn kmot12_bake_physics_to_action_simplifies_within_tolerance() {
+        // Dense 60fps series: bone rotates 0 -> 90deg over 1s; channel sines.
+        let mut rot_series: BTreeMap<String, Vec<(f32, Quat)>> = BTreeMap::new();
+        let mut samples = Vec::new();
+        for i in 0..=60 {
+            let u = i as f32 / 60.0;
+            samples.push((u, Quat::from_rotation_z(u * std::f32::consts::FRAC_PI_2)));
+        }
+        rot_series.insert("HandR".into(), samples);
+        let mut ch_series: BTreeMap<String, Vec<(f32, f32)>> = BTreeMap::new();
+        ch_series.insert(
+            "tail_swing".into(),
+            (0..=60).map(|i| { let t = i as f32 / 60.0; (t, (t * 6.2831).sin()) }).collect(),
+        );
+        let clip = bake_physics_to_action(
+            "sim_bake", "Sim Bake", 60.0,
+            &rot_series, &ch_series,
+            0.18, // ~10 degrees
+            0.15,
+        )
+        .unwrap();
+        clip.validate().unwrap();
+        let bag = clip.get_slot("").unwrap();
+        let kept_rot = &bag.bone_rot_keys["HandR"];
+        assert!(kept_rot.len() <= 11, "kept rot keys={}", kept_rot.len());
+        assert!(kept_rot.first().unwrap().1.angle_between(Quat::IDENTITY) < 1e-6);
+        let last_q = kept_rot.last().unwrap().1;
+        let last_angle = last_q.angle_between(Quat::from_rotation_z(std::f32::consts::FRAC_PI_2));
+        assert!(last_angle < 1e-3, "last kept t={} angle_diff={last_angle} kept={}", kept_rot.last().unwrap().0, kept_rot.len());
+        let kept_ch = &bag.channels["tail_swing"];
+        assert!(kept_ch.len() < 61, "kept channel keys={}", kept_ch.len());
+        // Reconstructed channel tracks the sine within a loose bound.
+        let layer = clip.sample_slot_layer("", 0.25).unwrap();
+        let expect = (0.25f32 * 6.2831).sin();
+        assert!((layer.channels["tail_swing"] - expect).abs() < 0.35, "v={} expect={expect}", layer.channels["tail_swing"]);
+        assert!(bake_physics_to_action("x", "X", 0.0, &rot_series, &ch_series, 0.1, 0.1).is_err());
     }
 }

@@ -1,10 +1,16 @@
 //! Fase 1A — Decoupled Universal Motion JSON Contract (`aetheria.universal-motion/v1`),
 //! schema versioning, v0->v1 migration, and strict `[CHECK]` validation.
 
+use crate::core::action::ActionClip;
+use crate::core::dope_ops::TimelineMarker;
 use crate::core::effects::{validate_effects, EffectSpec};
 use crate::core::interaction::{AttachmentEdge, AttachmentGraph};
-use crate::core::interpolation::is_supported_ease;
+use crate::core::interpolation::{
+    is_supported_ease, EasingDir, FcurveSpec, HandleType, InterpMode, KeyframeType,
+};
+use crate::core::overlay::NlaStack;
 use crate::core::registry::{ChannelRegistry, CustomBoneBinding};
+use crate::core::timeline::driver_eval::SceneDriverSpec;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -110,8 +116,20 @@ pub struct UniversalCamera {
     pub transform: TransformSpec,
     #[serde(default = "default_fov")]
     pub fov: f32,
+    /// Depth-of-field focus distance (scene units, K-MOT10).
+    #[serde(default = "default_focus_distance")]
+    pub focus_distance: f32,
+    /// Depth-of-field f-stop (K-MOT10).
+    #[serde(default = "default_f_stop")]
+    pub f_stop: f32,
 }
 
+fn default_focus_distance() -> f32 {
+    10.0
+}
+fn default_f_stop() -> f32 {
+    2.8
+}
 fn default_cam_mode() -> String {
     "track".to_string()
 }
@@ -148,6 +166,42 @@ pub struct UniversalKeyframe {
     pub ease: Option<String>,
     #[serde(default)]
     pub bezier: Option<[f32; 4]>,
+    /// K-MOT3 2D Graph Editor handles `(time, value)`.
+    #[serde(default)]
+    pub handle_left: Option<[f32; 2]>,
+    #[serde(default)]
+    pub handle_right: Option<[f32; 2]>,
+    #[serde(default)]
+    pub handle_type: HandleType,
+    #[serde(default)]
+    pub interpolation: Option<InterpMode>,
+    #[serde(default)]
+    pub easing_dir: EasingDir,
+    #[serde(default = "default_back_overshoot")]
+    pub back_overshoot: f32,
+    #[serde(default)]
+    pub elastic_amplitude: f32,
+    #[serde(default)]
+    pub elastic_period: f32,
+    #[serde(default)]
+    pub keyframe_type: KeyframeType,
+}
+
+fn default_back_overshoot() -> f32 {
+    1.70158
+}
+
+/// A standalone F-Curve channel with full modifier spec (K-MOT13): the
+/// declarative form an LLM emits instead of hundreds of baked keys.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FcurveChannelSpec {
+    pub target_id: String,
+    pub channel: String,
+    #[serde(default)]
+    pub keys: Vec<UniversalKeyframe>,
+    #[serde(default)]
+    pub spec: FcurveSpec,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -308,6 +362,22 @@ pub struct UniversalMotionDoc {
     pub channels: Vec<UniversalChannelTrack>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extensions: Option<MotionExtensionsSpec>,
+    // --- K-MOT13 (v2, fully backward compatible: all default-empty) ---
+    /// Reusable slotted action clips referenced by NLA strips.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<ActionClip>,
+    /// Per-entity NLA stacks by entity id.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub nla_tracks: std::collections::BTreeMap<String, NlaStack>,
+    /// Standalone F-Curve channels with modifier specs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fcurve_channels: Vec<FcurveChannelSpec>,
+    /// Scene drivers (K-MOT9).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drivers: Vec<SceneDriverSpec>,
+    /// Timeline markers (word-sync, beats, camera cuts).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<TimelineMarker>,
 }
 
 fn default_fps() -> u32 {
@@ -697,6 +767,12 @@ pub fn validate_universal_motion_doc_with_registry(
         if !c.fov.is_finite() || c.fov < 5.0 || c.fov > 140.0 {
             return Err(format!("[CHECK] cameras[{i}].fov must be [5..=140]"));
         }
+        if !c.focus_distance.is_finite() || c.focus_distance < 0.05 || c.focus_distance > 5000.0 {
+            return Err(format!("[CHECK] cameras[{i}].focusDistance must be [0.05..=5000]"));
+        }
+        if !c.f_stop.is_finite() || c.f_stop < 0.5 || c.f_stop > 64.0 {
+            return Err(format!("[CHECK] cameras[{i}].fStop must be [0.5..=64]"));
+        }
         if let Some(tid) = c.target.as_deref() {
             if tid.trim().is_empty() || !ids.contains(tid) {
                 return Err(format!(
@@ -871,6 +947,106 @@ pub fn validate_universal_motion_doc_with_registry(
                     return Err(format!("[CHECK] channels[{i}].keys[{ki}].bezier NaN/Inf"));
                 }
             }
+            for (label, h) in [("handleLeft", k.handle_left), ("handleRight", k.handle_right)] {
+                if let Some(h) = h {
+                    if h.iter().any(|x| !x.is_finite()) {
+                        return Err(format!("[CHECK] channels[{i}].keys[{ki}].{label} NaN/Inf"));
+                    }
+                }
+            }
+            if !k.back_overshoot.is_finite()
+                || !k.elastic_amplitude.is_finite()
+                || k.elastic_amplitude < 0.0
+                || !k.elastic_period.is_finite()
+                || k.elastic_period < 0.0
+            {
+                return Err(format!(
+                    "[CHECK] channels[{i}].keys[{ki}] back/elastic parameters must be finite (elastic >= 0)"
+                ));
+            }
+        }
+    }
+
+    // K-MOT13 v2 collections.
+    {
+        let mut action_ids = HashSet::new();
+        for (i, clip) in doc.actions.iter().enumerate() {
+            if !action_ids.insert(clip.id.clone()) {
+                return Err(format!("[CHECK] actions[{i}].id '{}' is duplicate", clip.id));
+            }
+            clip.validate().map_err(|e| format!("[CHECK] actions[{i}]: {}", e.trim_start_matches("[CHECK] ")))?;
+        }
+        for (entity_id, stack) in &doc.nla_tracks {
+            if !ids.contains(entity_id) {
+                return Err(format!("[CHECK] nlaTracks['{}'] entity not found in actors/objects/cameras", entity_id));
+            }
+            stack.validate()?;
+            for track in &stack.tracks {
+                for strip in &track.strips {
+                    fn check_strip(strip: &crate::core::overlay::NlaStrip, action_ids: &HashSet<String>) -> Result<(), String> {
+                        if strip.kind == crate::core::overlay::NlaStripKind::Clip
+                            && !action_ids.contains(&strip.action_id)
+                        {
+                            return Err(format!(
+                                "[CHECK] nlaTracks strip '{}' references unknown action '{}'",
+                                strip.id, strip.action_id
+                            ));
+                        }
+                        for child in &strip.strips {
+                            check_strip(child, action_ids)?;
+                        }
+                        Ok(())
+                    }
+                    check_strip(strip, &action_ids)?;
+                }
+            }
+        }
+        for (i, fc) in doc.fcurve_channels.iter().enumerate() {
+            if !ids.contains(&fc.target_id) {
+                return Err(format!("[CHECK] fcurveChannels[{i}].targetId='{}' not found", fc.target_id));
+            }
+            if fc.channel.trim().is_empty() {
+                return Err(format!("[CHECK] fcurveChannels[{i}].channel is empty"));
+            }
+            if fc.keys.is_empty() {
+                return Err(format!("[CHECK] fcurveChannels[{i}].keys cannot be empty"));
+            }
+            for (ki, k) in fc.keys.iter().enumerate() {
+                if !k.t.is_finite() || !k.value.is_finite() {
+                    return Err(format!("[CHECK] fcurveChannels[{i}].keys[{ki}] NaN/Inf"));
+                }
+                if let Some(ease) = k.ease.as_deref() {
+                    if !is_supported_ease(ease) {
+                        return Err(format!("[CHECK] fcurveChannels[{i}].keys[{ki}].ease='{}' is unsupported", ease));
+                    }
+                }
+            }
+        }
+        for (i, d) in doc.drivers.iter().enumerate() {
+            if d.target.trim().is_empty() {
+                return Err(format!("[CHECK] drivers[{i}].target is empty"));
+            }
+            let mut names = HashSet::new();
+            for v in &d.variables {
+                if v.name.trim().is_empty() || !names.insert(v.name.clone()) {
+                    return Err(format!("[CHECK] drivers[{i}] variable name empty or duplicate ('{}')", v.name));
+                }
+            }
+        }
+        for (i, m) in doc.markers.iter().enumerate() {
+            if !m.time_s.is_finite() || m.time_s < 0.0 {
+                return Err(format!("[CHECK] markers[{i}].time_s must be finite and >= 0"));
+            }
+            if m.kind == crate::core::dope_ops::MarkerKind::CameraCut {
+                match &m.camera_id {
+                    Some(cam) if ids.contains(cam) => {}
+                    _ => {
+                        return Err(format!(
+                            "[CHECK] markers[{i}] cameraCut must reference a camera in the document"
+                        ))
+                    }
+                }
+            }
         }
     }
 
@@ -1030,5 +1206,56 @@ mod tests {
         }))
         .unwrap_err()
         .contains("channels[0].channel"));
+    }
+
+    #[test]
+    fn kmot13_v2_collections_validate_and_compile_to_ir() {
+        let v2 = serde_json::json!({
+            "schema": UNIVERSAL_MOTION_SCHEMA,
+            "schemaVersion": 1,
+            "duration": 4.0,
+            "fps": 30,
+            "actors": [{ "id": "hero", "domain": "rig" }],
+            "cameras": [{ "id": "cam", "mode": "track", "target": "hero", "fov": 40.0, "focusDistance": 3.5, "fStop": 4.0 }],
+            "actions": [{
+                "id": "walk", "name": "Walk", "frameRange": [0, 60], "fps": 30,
+                "slots": { "default": { "channels": { "legL": [
+                    { "t": 0.0, "value": 0.0, "interpolation": "linear" },
+                    { "t": 2.0, "value": 10.0, "interpolation": "linear", "handleType": "autoClamped" }
+                ] } } }
+            }],
+            "nlaTracks": { "hero": { "tracks": [{ "name": "base", "strips": [{
+                "id": "s1", "actionId": "walk", "startS": 0.0, "endS": 4.0,
+                "actionStartS": 0.0, "actionEndS": 2.0, "repeat": 2.0, "blendMode": "combine"
+            }] }] } },
+            "fcurveChannels": [{ "targetId": "hero", "channel": "opacity", "keys": [{ "t": 0.0, "value": 0.0 }], "spec": { "modifiers": [] } }],
+            "drivers": [{ "target": "mat:hero/roughness", "kind": { "kind": "sum" },
+                "variables": [{ "name": "x", "source": { "source": "time" } }] }],
+            "markers": [
+                { "timeS": 0.5, "name": "hello", "kind": "wordSync" },
+                { "timeS": 2.0, "name": "cut:cam", "kind": "cameraCut", "cameraId": "cam" }
+            ]
+        });
+        let doc = migrate_universal_motion_json(v2).expect("valid v2 doc");
+        assert_eq!(doc.actions.len(), 1);
+        assert_eq!(doc.cameras[0].focus_distance, 3.5);
+        assert_eq!(doc.cameras[0].f_stop, 4.0);
+        let ir = crate::core::motion_ir::parse_universal_doc_to_ir(&doc).expect("v2 compiles to IR");
+        assert!(ir.actions.contains_key("walk"));
+        assert!(ir.anim_data.contains_key("hero"));
+        assert_eq!(ir.anim_data["hero"].nla.tracks.len(), 1);
+        assert_eq!(ir.fcurves.len(), 1);
+        assert_eq!(ir.drivers.len(), 1);
+        assert_eq!(ir.markers.len(), 2);
+
+        // Unknown action referenced by an NLA strip is a [CHECK] error.
+        let bad = serde_json::json!({
+            "schema": UNIVERSAL_MOTION_SCHEMA, "schemaVersion": 1, "duration": 2.0,
+            "actors": [{ "id": "hero", "domain": "rig" }],
+            "nlaTracks": { "hero": { "tracks": [{ "name": "t", "strips": [{
+                "id": "s", "actionId": "ghost", "startS": 0.0, "endS": 1.0, "actionEndS": 1.0
+            }] }] } }
+        });
+        assert!(migrate_universal_motion_json(bad).unwrap_err().contains("unknown action"));
     }
 }

@@ -23,7 +23,9 @@ Dope ops, kamera/fisika, kontrak LLM) → D (UI Studio tipis).
 | K-MOT8 NLA II | Transition strips (blend pose ujung→awal antar clip, slerp bone) + `auto_blend_transitions`; Meta strips rekursif; `animated_influence` & `animated_strip_time` (strip FModifiers menempel ke kurva animasi strip, ala Blender); `bake_nla_to_action` (bake-down, reproduksi live <1e-4 di grid sampel) | push ini |
 | K-MOT6 Dope Sheet | File baru `dope_ops.rs`: `retime_range_keys/shift_keys/snap_keys_to_frame/stagger_channels` (delay per level rantai tulang), `cycle_aware_lock`, `KeyingSet` 6 preset Blender, `TimelineMarker` + `markers_from_words_json` (format `.words.json` core/audio) + `active_camera_at` (jalur K-MOT10) | push ini |
 | K-MOT9 Drivers terpadu | `driver_eval.rs`: `SceneDriverSpec/DriverVarBinding/DriverVarSource` (Property/BoneChannel/EntityChannel/RotationalDifference/Distance/Time) + `SceneEvalContext` + `evaluate_all_drivers` (target map, duplikat `[CHECK]`) | push ini |
-| K-MOT2 AnimData (sisi motion) | File baru `anim_data.rs`: `AnimData` per entitas (active slotted action + NLA + tweak additive bone-only + overrides + drivers) & `evaluate_anim_data` satu pintu (driver membaca channel pose hasil animasi); wiring `UnifiedScene` menyusul di bawah | push ini |
+| K-MOT2 AnimData (sisi motion) | File baru `anim_data.rs`: `AnimData` per entitas (active slotted action + NLA + tweak additive bone-only + overrides + drivers) & `evaluate_anim_data` satu pintu (driver membaca channel pose hasil animasi); wiring `UnifiedScene` menyusul di bawah | `28e1b05` |
+| K-MOT2/K-MOT11 wiring scene + K-MOT10 kamera + K-MOT12 fisika | `UnifiedScene`: `action_registry/anim_data/material_fcurves/camera_fcurves/timeline_markers`; `evaluate_at` menjalankan AnimData (bone offsets), driver `mat:`/`shapekey:` menulis material+shapekey, `sample_material_param` kini FcurveSpec-first (legacy tetap sugar), kamera `sample_camera_param` + cut markers; `physics_kinematic_blend` slerp pose kinematik↔ragdoll Jolt; `bake_physics_to_action` (motion, greedy tolerance) | push ini |
+| K-MOT13 kontrak LLM v2 | `UniversalMotionDoc`: `actions/nlaTracks/fcurveChannels/drivers/markers` (serde-default, v1 utuh) + `UniversalKeyframe` handle/interp fields + kamera `focusDistance/fStop`; validasi penuh `[CHECK]` (action unik, strip→action dikenal, marker cameraCut sah); `MotionIrProgram` membawa actions/anim_data/fcurves/drivers/markers; GBNF +11 op komposisional; telemetry `animation` di tool `universal_motion` (validate/apply) + apply mendaftarkan actions/AnimData/markers ke scene; oracle: round-trip JSON v2 + IR + e2e scene `motion_anim_parity.rs` | push ini |
 
 Verifikasi K-MOT3: `cargo test -p motion --lib` → 56 passed (3 oracle baru:
 clamp `correct_bezpart`, midpoint Bezier 2D = 2.625 vs linear 1.5, AutoClamped
@@ -36,21 +38,14 @@ Handle `Aligned` per-keyframe penuh diselesaikan sebagian via pasangan segmen
 
 ## Belum dikerjakan (antrean sesuai §10)
 
-1. **Fase A — kabel putus (K-MOT2/K-MOT4/K-MOT9 sebagian):** `AnimData` per entitas di
-   `UnifiedScene` (active action/slot + NLA tracks + drivers dievaluasi satu pintu di
-   `evaluate_at`); `material_keyframes` sample lewat `FcurveSpec` (API lama tetap sugar);
-   `DriverSpec` terhubung ke scene (shapekey/material/light/camera).
-2. **Fase B sisa (K-MOT4/K-MOT5/K-MOT7/K-MOT8):** FModifier common props
-   (`enabled/influence/sfra..efra/blend_in/out`) + eksekusi stack-order sejati,
-   FnGenerator `additive`, Envelope Blender (`midval/min/max`), Noise blend modes,
-   `FPoint` samples + bake; `curve_ops.rs` (Euler discontinuity filter, simplify/clean,
-   sound-to-fcurve); NLA penuh (Track/Strip, 5 blend, 3 extend, repeat/scale/reverse,
-   transitions, meta, animated strip time/influence, bake-down).
-3. **Fase C (K-MOT1/K-MOT6/K-MOT10–K-MOT13):** `ActionClip`/`ActionSlot`/`ActionGroup`,
-   Dope ops (`stagger_hierarchy`, retime/shift/snap, cycle-aware, KeyingSets, markers
-   `.words.json`), kamera (FOV/DoF fcurve, CameraCut), `physics_kinematic_blend` +
-   `bake_physics_to_action`, `UniversalMotionDoc` v2 fields + GBNF ops baru + telemetry tool.
-4. **Fase D (K-MOT14):** hapus evaluator duplikat TS `motionCurveMath.ts`, hubungkan
+1. **Sisa kecil Fase A/C:** driver/light/camera targets selain `mat:`/`shapekey:`
+   dievaluasi dan tersedia di peta output, tetapi penulisan ke properti light/
+   kamera pertama belum ada konsumen di `evaluate_at` (jalur kamera produksi
+   tetap `ShotSequencer`; `sample_camera_param`/`active_camera_id_at` siap pakai);
+   animasi properti modifier-stack & Grease Pencil via F-Curve belum disambungkan
+   (material & shapekey sudah). Integrasi `character_actions` compiler ke
+   `ActionClip`+`NlaTrack` (output compiler lama tetap dipertahankan utuh).
+2. **Fase D (K-MOT14):** hapus evaluator duplikat TS `motionCurveMath.ts`, hubungkan
    `MotionEditorSuite.tsx` ke `core/studio-host` → `UnifiedScene`.
-5. **Gate akhir dokumen:** oracle numerik `cargo test -p motion` + integrasi
+3. **Gate akhir dokumen:** oracle numerik `cargo test -p motion` + integrasi
    `UnifiedScene` + `cargo check --workspace --tests`; `test:fast` 1× di akhir kampanye.

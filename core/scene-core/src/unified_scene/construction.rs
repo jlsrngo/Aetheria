@@ -85,6 +85,11 @@ impl UnifiedScene {
             viseme_track: Vec::new(),
             emitter_specs: Vec::new(),
             material_keyframes: Vec::new(),
+            action_registry: BTreeMap::new(),
+            anim_data: BTreeMap::new(),
+            material_fcurves: BTreeMap::new(),
+            camera_fcurves: BTreeMap::new(),
+            timeline_markers: Vec::new(),
             sequencer: None,
             compositor: None,
         };
@@ -169,6 +174,11 @@ impl UnifiedScene {
             viseme_track: Vec::new(),
             emitter_specs: Vec::new(),
             material_keyframes: Vec::new(),
+            action_registry: BTreeMap::new(),
+            anim_data: BTreeMap::new(),
+            material_fcurves: BTreeMap::new(),
+            camera_fcurves: BTreeMap::new(),
+            timeline_markers: Vec::new(),
             sequencer: None,
             compositor: None,
         })

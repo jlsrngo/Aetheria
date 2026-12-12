@@ -188,6 +188,18 @@ pub struct UnifiedScene {
     pub emitter_specs: Vec<(String, [f32; 3], motion::EmitterSpecV1, f32)>,
     /// Animated material parameter keyframes `(entity_id, param_name, time_s, value)`.
     pub material_keyframes: Vec<(String, String, f32, f32)>,
+    /// K-MOT1 reusable action datablocks by action id (shared across entities).
+    pub action_registry: BTreeMap<String, motion::ActionClip>,
+    /// K-MOT2 per-entity AnimData (active action/NLA/tweak/overrides/drivers).
+    pub anim_data: BTreeMap<String, motion::AnimData>,
+    /// K-MOT11 material-parameter F-Curves by `(entity_id, param)`; evaluated
+    /// through `FcurveSpec` and taking precedence over the legacy linear
+    /// `material_keyframes` above (which remain as sugar).
+    pub material_fcurves: BTreeMap<(String, String), (Vec<motion::ScalarKeyframe>, motion::FcurveSpec)>,
+    /// K-MOT10 camera-parameter F-Curves by `"{camera_id}/{param}"` (fov, focus_distance, f_stop...).
+    pub camera_fcurves: BTreeMap<String, (Vec<motion::ScalarKeyframe>, motion::FcurveSpec)>,
+    /// K-MOT6/K-MOT10 timeline markers (word-sync, beats, camera cuts, pose tags).
+    pub timeline_markers: Vec<motion::TimelineMarker>,
     /// Optional multi-shot camera & transition timeline (`scene_core::sequencer::ShotSequencer`).
     pub sequencer: Option<crate::sequencer::ShotSequencer>,
     /// Optional post-render lookdev pass chain (`scene_core::compositor::CompositorStack`).

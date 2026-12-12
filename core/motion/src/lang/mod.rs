@@ -39,6 +39,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn grammar_gbnf_contains_k_mot13_compositional_ops() {
+        for op in [
+            "\"action\"",
+            "\"nla_strip\"",
+            "\"nla_transition\"",
+            "\"fcurve\"",
+            "\"fmod\"",
+            "\"stagger\"",
+            "\"marker\"",
+            "\"driver\"",
+            "\"retime_range\"",
+            "\"simplify\"",
+            "\"camera_cut\"",
+        ] {
+            assert!(SPEC_MOTION_GBNF.contains(op), "grammar/aetheria_motion.gbnf missing op {op}");
+        }
+        assert!(MOTION_GRAMMAR_SPEC.contains("nla_strip"));
+    }
+
+    #[test]
     fn grammar_gbnf_contains_all_16_canonical_ops() {
         for op in [
             "\"move\"",

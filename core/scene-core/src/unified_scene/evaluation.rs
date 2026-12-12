@@ -179,6 +179,30 @@ impl UnifiedScene {
         let frames = world.bake(dur);
         self.motion = Some(world);
         self.motion_duration_s = dur;
+        // K-MOT13: carry v2 collections into the scene (action registry,
+        // per-entity AnimData for entities present in this scene, markers).
+        if let Ok(raw_val) = serde_json::from_str::<serde_json::Value>(motion_json) {
+            if let Ok(doc) = motion::migrate_universal_motion_json(raw_val) {
+                for clip in &doc.actions {
+                    self.action_registry.insert(clip.id.clone(), clip.clone());
+                }
+                for (entity_id, stack) in &doc.nla_tracks {
+                    if self.entities.contains_key(entity_id) {
+                        self.anim_data.insert(
+                            entity_id.clone(),
+                            motion::AnimData {
+                                nla: stack.clone(),
+                                drivers: doc.drivers.clone(),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
+                if !doc.markers.is_empty() {
+                    self.timeline_markers = doc.markers.clone();
+                }
+            }
+        }
         self.depsgraph.mark_pose_dirty();
         self.datablocks.invalidate_frames();
         Ok(frames)
@@ -326,6 +350,62 @@ impl UnifiedScene {
             }
         }
 
+        // K-MOT2/K-MOT9/K-MOT11/K-MOT12: per-entity AnimData (slotted action +
+        // NLA stack + tweak + overrides) evaluated through `core/motion` on top
+        // of the layers above; drivers write material params and shapekey
+        // weights; `physics_kinematic_blend` channels blend the ragdoll below.
+        let mut driver_material: BTreeMap<(String, String), f64> = BTreeMap::new();
+        let mut driver_shapekeys: BTreeMap<String, f64> = BTreeMap::new();
+        let mut physics_blend = 0.0f32;
+        if !self.anim_data.is_empty() {
+            let mut ctx = motion::SceneEvalContext {
+                time_s: time_s.max(0.0) as f64,
+                ..Default::default()
+            };
+            if let Some(ref rig) = working_rig {
+                for (name, bone) in &rig.skeleton.bones {
+                    ctx.bone_rotations.insert(name.clone(), bone.local_rot);
+                    ctx.bone_channels
+                        .insert(motion::SceneEvalContext::bone_channel_key(name, "loc_x"), bone.local_pos.x as f64);
+                    ctx.bone_channels
+                        .insert(motion::SceneEvalContext::bone_channel_key(name, "loc_y"), bone.local_pos.y as f64);
+                    ctx.bone_channels
+                        .insert(motion::SceneEvalContext::bone_channel_key(name, "loc_z"), bone.local_pos.z as f64);
+                }
+                if let Ok(poses) = rig.evaluate() {
+                    for (name, pose) in &poses {
+                        ctx.points.insert(name.clone(), pose.world_head);
+                    }
+                }
+            }
+            for (entity_id, anim) in &self.anim_data {
+                let out = motion::evaluate_anim_data(anim, &self.action_registry, &ctx, time_s.max(0.0))?;
+                if let Some(v) = out.pose.channels.get("physics_kinematic_blend") {
+                    physics_blend = physics_blend.max(v.clamp(0.0, 1.0));
+                }
+                if let Some(ref mut rig) = working_rig {
+                    for (bone_name, q) in &out.pose.bone_rot_offsets {
+                        if let Some(b) = rig.skeleton.bones.get_mut(bone_name) {
+                            b.local_rot = (b.local_rot * *q).normalize();
+                            if !motion_applied_bones.iter().any(|x| x == bone_name) {
+                                motion_applied_bones.push(bone_name.clone());
+                            }
+                        }
+                    }
+                }
+                for (target, value) in &out.drivers {
+                    if let Some(rest) = target.strip_prefix("mat:") {
+                        if let Some((ent, param)) = rest.split_once('/') {
+                            driver_material.insert((ent.to_string(), param.to_string()), *value);
+                        }
+                    } else if let Some(name) = target.strip_prefix("shapekey:") {
+                        driver_shapekeys.insert(name.to_string(), *value);
+                    }
+                }
+                let _ = entity_id;
+            }
+        }
+
         // Consume authoritative JoltPhysics outputs (ragdoll + ground/character controller)
         // directly into the transient working rig so evaluated poses & rendered meshes reflect physics.
         if let Some(ref mut rig) = working_rig {
@@ -356,6 +436,15 @@ impl UnifiedScene {
                             rb.local_pos += root_delta_zup;
                         }
                     }
+                    // K-MOT12: capture the kinematic (Action/NLA) pose so the
+                    // `physics_kinematic_blend` channel can slerp between it
+                    // (0) and the full ragdoll pose (1) instead of popping.
+                    let pre_ragdoll_rots: BTreeMap<String, glam::Quat> = rig
+                        .skeleton
+                        .bones
+                        .iter()
+                        .map(|(k, b)| (k.clone(), b.local_rot))
+                        .collect();
                     for (bone_name, (_pos_yup, rot_yup)) in rag_poses {
                         if let Some(b) = rig.skeleton.bones.get_mut(&bone_name) {
                             let rest_q = self
@@ -366,6 +455,14 @@ impl UnifiedScene {
                             let delta_yup = (rot_yup * rest_q.inverse()).normalize();
                             let delta_zup = (c_y2z * delta_yup * c_inv).normalize();
                             b.local_rot = delta_zup;
+                        }
+                    }
+                    if physics_blend < 1.0 - 1e-6 {
+                        for (bone_name, bone) in rig.skeleton.bones.iter_mut() {
+                            if let Some(pre_q) = pre_ragdoll_rots.get(bone_name) {
+                                bone.local_rot =
+                                    motion::slerp_shortest_path(*pre_q, bone.local_rot, physics_blend);
+                            }
                         }
                     }
                     true
@@ -446,6 +543,10 @@ impl UnifiedScene {
                 } else if let Some(rms) = rms_opt {
                     bank.apply_lipsync_rms(rms, self.lipsync_smile_bias);
                 }
+                // K-MOT9: scene drivers targeting shapekeys write last.
+                for (name, v) in &driver_shapekeys {
+                    bank.set_weight(name, *v as f32);
+                }
             }
         }
 
@@ -489,7 +590,7 @@ impl UnifiedScene {
                 .or_else(|| eval_poly.materials.first())
                 .map(|m| (m.color, m.metallic, m.roughness, m.emissive))
                 .unwrap_or(([0.78, 0.78, 0.80, 1.0], 0.05, 0.55, [0.0; 3]));
-            if !self.material_keyframes.is_empty() {
+            if !self.material_keyframes.is_empty() || !self.material_fcurves.is_empty() {
                 if let Some(m) = self.sample_material_param(&ent.id, "metallic", time_s) {
                     metallic = m.clamp(0.0, 1.0);
                 }
@@ -509,6 +610,26 @@ impl UnifiedScene {
                 if let Some(b) = self.sample_material_param(&ent.id, "base_b", time_s) {
                     base_color[2] = b.clamp(0.0, 1.0);
                 }
+            }
+            // K-MOT9: driver outputs (`mat:{entity}/{param}`) win over keyframes.
+            if let Some(&v) = driver_material.get(&(ent.id.clone(), "metallic".into())) {
+                metallic = (v as f32).clamp(0.0, 1.0);
+            }
+            if let Some(&v) = driver_material.get(&(ent.id.clone(), "roughness".into())) {
+                roughness = (v as f32).clamp(0.04, 1.0);
+            }
+            if let Some(&v) = driver_material.get(&(ent.id.clone(), "emissive".into())) {
+                let s = (v as f32).max(0.0);
+                emissive = [base_color[0] * s, base_color[1] * s, base_color[2] * s];
+            }
+            if let Some(&v) = driver_material.get(&(ent.id.clone(), "base_r".into())) {
+                base_color[0] = (v as f32).clamp(0.0, 1.0);
+            }
+            if let Some(&v) = driver_material.get(&(ent.id.clone(), "base_g".into())) {
+                base_color[1] = (v as f32).clamp(0.0, 1.0);
+            }
+            if let Some(&v) = driver_material.get(&(ent.id.clone(), "base_b".into())) {
+                base_color[2] = (v as f32).clamp(0.0, 1.0);
             }
 
             let mut mesh_data = if let Some(sb) = self.active_cloths.get(&ent.id) {
