@@ -60,6 +60,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP12.1 operasi NLE inti | Di `sequencer/strips.rs`: field strip baru (`source_offset` di `source_frame_at`, `linked_id`, `locked`, `color_tag`, `meta_collapsed`, semua serde-default) + header channel `VseChannel` (`StripStack.channels`, mute dihormati `strips_at`) + operasi editing sebagai method `StripStack` dengan validasi `[CHECK]` pasca-mutasi: Split Hard (kontinuitas sumber via offset) / Soft (offset tetap — diskontinuitas terdokumentasi), Box Blade (semua level, filter channel opsional), Ripple Delete/TrimStart/TrimEnd (top-level, geser channel sama), Slip, Gap Insert/Remove (overlap = `[CHECK]`), Swap posisi/data/inputs (top-level), Snap edge, Connect/Disconnect (mutual), Meta Make (top-level, anak terurut timeline, span union) / Separate (remap invers-retiming + opacity terlipat) / Toggle, Lock/Mute/ColorTag per-strip, Rename/Mute/Lock per-channel; strip/channel terkunci menolak edit `[CHECK]`. Deviasi: ripple/meta-make top-level v1; transform evaluasi strip menyusul 12.2 | push ini |
 | K-CMP12.2 transform strip (K-CMP12 selesai) | Di `sequencer/strips.rs`: field strip `transform_x/y`, `transform_scale_x/y` (validasi finite/non-nol `[CHECK]`), `transform_rotation_deg`, `transform_origin_x/y` (pivotal fraksi kanvas, default 0.5), `crop_left/right/top/bottom`, `mirror_x/y`, `transform_fit` (`StripTransformFit::{Fill,Fit,Stretch}`), `strip_filter` (`StripFilterType::{Bilinear,Nearest,Cubic,Subsampled}`), `fade_in_frames`/`fade_out_frames` — semua serde-default + diteruskan `ResolvedStrip`. `apply_strip_transform` dalam `evaluate_frame`: crop (`algos::crop_image`, crop mengosongkan = `[CHECK]`) → mirror (`flip_image`) → warp similarity tentang pivot origin dengan fit terhadap kanvas (akumulator, atau ukuran hasil-crop bila strip pertama — deviasi v1 terdokumentasi karena API evaluasi tak membawa ukuran scene) → sampling per filter (Cubic Catmull-Rom 4×4 lokal; Subsampled→Bilinear, deviasi) → ramp fade pada alpha (frame pertama fade-in = `1/n`). Transform identitas = bit-exact jalur lama. **K-CMP12 dinyatakan selesai** (41 operasi: 12.1 editing + 12.2 transform), deviasi di atas | push ini |
 | K-CMP13.1 retiming keys | Di `sequencer/strips.rs`: `RetimingKey{frame, speed_factor, transition_frames}` + field `Strip.retiming_keys` (serde-default, validasi `[CHECK]`: frame terurut ketat di dalam strip, faktor finite ≥ 0 — 0 = freeze). `source_frame_at` kini mengintegrasikan kecepatan segmen secara analitis (sebelum key pertama = `Strip.speed`; key menggantikan `speed` sesudahnya; `transition_frames` menginterpolasi kecepatan linear sepanjang span yang *berakhir* di key — ramp integral kuadratik eksak). Operasi `StripStack`: `add_retiming_key` (upsert), `delete_retiming_key`, `reset_retiming` (hapus key, `speed` utuh), `set_segment_speed` (key resume otomatis dari kecepatan efektif), `freeze_frame` (speed 0 satu frame lalu resume), `Strip::effective_speed_at`. Pitch correction menyusul 13.2 | push ini |
+| K-CMP13.2 pitch correction (K-CMP13 selesai) | Di `sequencer/sound.rs`: `pitch_correct_time_stretch` WSOLA (jendela Hann ≤1024, hop sintesis window/4, pencarian korelasi ±window/2 terhadap kelanjutan alami frame sebelumnya, overlap-add ternormalisasi bobot; durasi ×1/speed dengan pitch tetap; speed 1 = salinan bit-exact; input <16 sampel → fallback resampling linear terdokumentasi; speed ≤0/non-finite atau sr 0 = `[CHECK]`). Di `strips.rs`: field `Strip.pitch_correction` (`SEQ_AUDIO_PITCH_CORRECTION`) + `Strip::retime_audio_samples` (kecepatan rata-rata dari integral retiming; tanpa flag = resampling playback-rate `apply_pitch`, dengan flag = WSOLA; span beku-penuh = `[CHECK]`) + `StripStack::set_pitch_correction`. Deviasi: kecepatan variabel diringkas ke rata-rata untuk peregangan domain-sampel (audio engine per-frame menyusul K-CMP16). **K-CMP13 dinyatakan selesai** | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -226,6 +227,13 @@ kontinu sumber 18→20, split lunak diskontinu 10, blade tersaring channel =
 `[CHECK]`), swap inputs/posisi, snap, connect/disconnect mutual, meta
 make→toggle→separate dengan opacity terlipat 0.5).
 
+Verifikasi K-CMP13.2: `cargo test -p scene-core --lib sequencer` → 19 passed
+(oracle baru `pitch_correction_preserves_pitch_at_half_and_double_speed`:
+identitas bit-exact di 1×, 0.5× → 16000 sampel @ ~440 Hz (bukan 220),
+2× → 4000 sampel @ ~440 Hz (bukan 880), RMS dalam 0.6–1.4×; dan
+`pitch_correction_wiring`: key 0.5× tanpa flag → ~220 Hz, dengan flag →
+~440 Hz pada panjang yang sama).
+
 Verifikasi K-CMP13.1: `cargo test -p scene-core --lib sequencer` → 17 passed
 (oracle baru `retiming_keys_freeze_and_ramps`: segmen 2x→0.5x analitis
 20/100/105, freeze menahan frame sumber 20→20→21, segment-speed 3x
@@ -251,8 +259,9 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP13.2** — WSOLA pitch correction; lalu K-CMP14–K-CMP20 sesuai
-   tabel kernel di dokumen spesifikasi
+1. **K-CMP14–K-CMP20** — antrean Fase C/D sesuai tabel kernel di dokumen
+   spesifikasi (proxy/timecode/cache/prefetch/scopes, audio AV-sync,
+   FFmpeg mastering, LLM contract, UI)
    spesifikasi (19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,

@@ -3,8 +3,9 @@
 //! Pure-Rust f32 sample processing for the four audio strip modifiers:
 //! RBJ peaking-EQ bands, an envelope-follower dynamics compressor,
 //! a feedback echo, and playback-rate pitch resampling (linear
-//! interpolation; duration changes with pitch — pitch-corrected
-//! retiming is K-CMP13 territory). Video modifiers pass through
+//! interpolation; duration changes with pitch). Pitch-corrected
+//! time-stretching (WSOLA, K-CMP13.2) lives below as
+//! `pitch_correct_time_stretch`. Video modifiers pass through
 //! unchanged here (mirroring how audio modifiers pass through the
 //! image path in `strips::apply_strip_modifier`).
 
@@ -204,6 +205,122 @@ pub fn apply_pitch(
     Ok(out)
 }
 
+/// Pitch-preserving time-stretch (K-CMP13.2, WSOLA): output length
+/// scales by `1/speed` (speed 2 = twice as fast/short, 0.5 = half
+/// speed/long) while pitch stays at the input pitch — the
+/// `SEQ_AUDIO_PITCH_CORRECTION` behavior. Hann-window overlap-add
+/// (window ≤ 1024, synthesis hop = window/4) with a correlation
+/// search (±window/2) for the most continuous analysis position.
+/// Inputs shorter than the minimum window fall back to linear
+/// resampling (documented). Speed 1.0 returns a bit-exact copy.
+pub fn pitch_correct_time_stretch(
+    samples: &[f32],
+    speed: f32,
+    sample_rate: u32,
+) -> Result<Vec<f32>, String> {
+    if sample_rate == 0 {
+        return Err("[CHECK] pitch correction sample rate must be > 0".into());
+    }
+    if !speed.is_finite() || speed <= 0.0 {
+        return Err(format!(
+            "[CHECK] pitch correction speed must be finite and > 0 (got {speed})"
+        ));
+    }
+    if samples.is_empty() {
+        return Ok(Vec::new());
+    }
+    if (speed - 1.0).abs() < 1e-6 {
+        return Ok(samples.to_vec());
+    }
+    let out_len = ((samples.len() as f32) / speed).round().max(1.0) as usize;
+    let win = samples.len().min(1024);
+    if win < 16 {
+        // Documented fallback for tiny inputs: linear resampling.
+        let mut out = Vec::with_capacity(out_len);
+        for i in 0..out_len {
+            let pos = i as f32 * speed;
+            let x0 = pos.floor() as usize;
+            let frac = pos - x0 as f32;
+            let a = samples[x0.min(samples.len() - 1)];
+            let b = samples[(x0 + 1).min(samples.len() - 1)];
+            out.push(a * (1.0 - frac) + b * frac);
+        }
+        return Ok(out);
+    }
+    let hs = (win / 4).max(1);
+    let ha = hs as f32 * speed;
+    let window: Vec<f32> = (0..win)
+        .map(|i| {
+            0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / (win - 1) as f32).cos()
+        })
+        .collect();
+    let mut out = vec![0.0f32; out_len + win];
+    let mut weights = vec![0.0f32; out_len + win];
+    let mut in_pos = 0.0f32;
+    let mut prev_in_pos: i32 = 0;
+    let mut out_pos = 0usize;
+    let max_in = (samples.len() - win) as i32;
+    while out_pos < out_len {
+        let nominal = in_pos.round() as i32;
+        let chosen = if out_pos == 0 {
+            0
+        } else {
+            // WSOLA search: maximize correlation of the candidate
+            // segment against the natural continuation of the
+            // previous frame's tail.
+            let template_start = (prev_in_pos + hs as i32).clamp(0, max_in);
+            let overlap = (win - hs).min((samples.len() as i32 - template_start) as usize);
+            let search = (win / 2) as i32;
+            let mut best = nominal.clamp(0, max_in);
+            let mut best_score = f32::NEG_INFINITY;
+            let mut cand = (nominal - search).max(0);
+            while cand <= (nominal + search).min(max_in) {
+                let mut score = 0.0f32;
+                for i in 0..overlap {
+                    score += samples[(template_start as usize) + i]
+                        * samples[(cand as usize) + i];
+                }
+                if score > best_score {
+                    best_score = score;
+                    best = cand;
+                }
+                cand += 1;
+            }
+            best
+        };
+        prev_in_pos = chosen;
+        for i in 0..win {
+            let oi = out_pos + i;
+            if oi >= out.len() {
+                break;
+            }
+            out[oi] += window[i] * samples[chosen as usize + i];
+            weights[oi] += window[i];
+        }
+        in_pos += ha;
+        out_pos += hs;
+        if (chosen as usize) + win >= samples.len() && out_pos >= out_len {
+            break;
+        }
+        if in_pos > max_in as f32 && (chosen as usize) + win >= samples.len() {
+            break;
+        }
+    }
+    let mut result: Vec<f32> = (0..out_len)
+        .map(|i| {
+            if weights[i] > 1e-6 {
+                out[i] / weights[i]
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    if result.len() < out_len {
+        result.resize(out_len, 0.0);
+    }
+    Ok(result)
+}
+
 /// Applies the audio DSP modifiers of a strip in order; video
 /// modifiers pass through unchanged (documented symmetric rule with
 /// the image path in `strips::apply_strip_modifier`).
@@ -351,5 +468,43 @@ mod tests {
         )
         .unwrap();
         assert_eq!(chained.len(), 500, "video modifier passes through audio path");
+    }
+
+    fn est_freq(samples: &[f32], sr: u32) -> f32 {
+        // Positive-going zero crossings over the middle half.
+        let start = samples.len() / 4;
+        let end = samples.len() * 3 / 4;
+        let mut crossings = 0u32;
+        for i in (start + 1)..end {
+            if samples[i - 1] <= 0.0 && samples[i] > 0.0 {
+                crossings += 1;
+            }
+        }
+        crossings as f32 * sr as f32 / (end - start) as f32
+    }
+
+    /// K-CMP13.2: WSOLA stretch changes duration, keeps pitch.
+    #[test]
+    fn pitch_correction_preserves_pitch_at_half_and_double_speed() {
+        let input = sine(440.0, 8000, 8000, 0.5);
+        // Speed 1.0 is bit-exact identity.
+        let same = pitch_correct_time_stretch(&input, 1.0, 8000).unwrap();
+        assert_eq!(same, input);
+        // Half speed: twice as long, still ~440 Hz (not 220).
+        let slow = pitch_correct_time_stretch(&input, 0.5, 8000).unwrap();
+        assert!((slow.len() as f32 - 16000.0).abs() <= 32.0, "slow len {}", slow.len());
+        let f = est_freq(&slow, 8000);
+        assert!((f - 440.0).abs() < 25.0, "slow pitch {f} Hz");
+        let ratio = rms(&slow) / rms(&input);
+        assert!((0.6..1.4).contains(&ratio), "slow rms ratio {ratio}");
+        // Double speed: half as long, still ~440 Hz (not 880).
+        let fast = pitch_correct_time_stretch(&input, 2.0, 8000).unwrap();
+        assert!((fast.len() as f32 - 4000.0).abs() <= 32.0, "fast len {}", fast.len());
+        let f = est_freq(&fast, 8000);
+        assert!((f - 440.0).abs() < 25.0, "fast pitch {f} Hz");
+        // Invalid speeds rejected.
+        assert!(pitch_correct_time_stretch(&input, 0.0, 8000).is_err());
+        assert!(pitch_correct_time_stretch(&input, -1.0, 8000).is_err());
+        assert!(pitch_correct_time_stretch(&input, 0.5, 0).is_err());
     }
 }

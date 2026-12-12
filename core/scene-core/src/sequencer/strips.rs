@@ -423,6 +423,11 @@ pub struct Strip {
     /// `speed` mapping).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retiming_keys: Vec<RetimingKey>,
+    /// Pitch correction for retimed audio (`SEQ_AUDIO_PITCH_CORRECTION`,
+    /// K-CMP13.2): WSOLA time-stretch keeps pitch; off = playback-rate
+    /// resampling (chipmunk/robot artifacts at extreme speeds).
+    #[serde(default)]
+    pub pitch_correction: bool,
 }
 
 fn default_strip_alpha() -> f32 {
@@ -491,6 +496,7 @@ impl Strip {
             fade_in_frames: 0,
             fade_out_frames: 0,
             retiming_keys: Vec::new(),
+            pitch_correction: false,
         }
     }
 
@@ -669,6 +675,40 @@ impl Strip {
             prev_frame = kf;
         }
         cur_speed
+    }
+
+    /// Retimes this strip's audio samples by its average effective
+    /// speed (K-CMP13.2): source span / timeline span over the strip
+    /// range (variable-speed keys collapse to their mean for the
+    /// sample-domain stretch — documented v1). With
+    /// `pitch_correction` the stretch is WSOLA pitch-preserving;
+    /// without it, playback-rate resampling (pitch follows speed).
+    /// A fully frozen strip (zero span) is `[CHECK]`.
+    pub fn retime_audio_samples(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+    ) -> Result<Vec<f32>, String> {
+        let span_frames = (self.end_frame - self.start_frame).max(1) as f32;
+        let avg_speed = if self.retiming_keys.is_empty() {
+            self.speed
+        } else {
+            (self.retiming_source_at(self.end_frame as f32)
+                - self.retiming_source_at(self.start_frame as f32))
+                / span_frames
+        };
+        if !avg_speed.is_finite() || avg_speed <= 0.0 {
+            return Err(format!(
+                "[CHECK] strip '{}' retimed average speed must be > 0 (got {avg_speed})",
+                self.id
+            ));
+        }
+        if self.pitch_correction {
+            crate::sequencer::sound::pitch_correct_time_stretch(samples, avg_speed, sample_rate)
+        } else {
+            let semitones = 12.0 * avg_speed.log2();
+            crate::sequencer::sound::apply_pitch(samples, semitones, 0.0)
+        }
     }
 }
 
@@ -1650,6 +1690,12 @@ impl StripStack {
             upsert_retiming_key(s, frame + 1, prev, 0);
         }
         self.validate_tree()
+    }
+
+    /// Toggle pitch correction on a strip (K-CMP13.2).
+    pub fn set_pitch_correction(&mut self, id: &str, enabled: bool) -> Result<(), String> {
+        self.find_mut_any(id)?.pitch_correction = enabled;
+        Ok(())
     }
 }
 
@@ -3163,5 +3209,37 @@ mod tests {
         let mut bad = Strip::new("bad", "Bad", StripKind::Image, 1, 0, 9);
         bad.retiming_keys.push(RetimingKey { frame: 50, speed_factor: 1.0, transition_frames: 0 });
         assert!(stack.add_strip(bad).unwrap_err().contains("retiming key"));
+    }
+
+    /// K-CMP13.2: pitch-corrected retiming keeps pitch where plain
+    /// playback-rate retiming shifts it.
+    #[test]
+    fn pitch_correction_wiring() {
+        let sr = 8000u32;
+        let samples: Vec<f32> = (0..8000)
+            .map(|i| 0.5 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin())
+            .collect();
+        let est = |v: &[f32]| -> f32 {
+            let (a, b) = (v.len() / 4, v.len() * 3 / 4);
+            let mut c = 0u32;
+            for i in (a + 1)..b {
+                if v[i - 1] <= 0.0 && v[i] > 0.0 {
+                    c += 1;
+                }
+            }
+            c as f32 * sr as f32 / (b - a) as f32
+        };
+        let mut stack = StripStack::new();
+        stack.add_strip(Strip::new("vo", "VO", StripKind::Sound, 1, 0, 99)).unwrap();
+        stack.add_retiming_key("vo", 0, 0.5, 0).unwrap();
+        // Without correction: 0.5x playback-rate -> ~220 Hz.
+        let plain = stack.get_strip("vo").unwrap().retime_audio_samples(&samples, sr).unwrap();
+        assert!((plain.len() as f32 - 16000.0).abs() <= 32.0, "plain len {}", plain.len());
+        assert!((est(&plain) - 220.0).abs() < 15.0, "plain pitch {}", est(&plain));
+        // With correction: still ~440 Hz.
+        stack.set_pitch_correction("vo", true).unwrap();
+        let corrected = stack.get_strip("vo").unwrap().retime_audio_samples(&samples, sr).unwrap();
+        assert!((corrected.len() as f32 - 16000.0).abs() <= 32.0, "corrected len {}", corrected.len());
+        assert!((est(&corrected) - 440.0).abs() < 25.0, "corrected pitch {}", est(&corrected));
     }
 }
