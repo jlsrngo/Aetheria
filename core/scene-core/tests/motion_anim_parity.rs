@@ -370,6 +370,60 @@ fn kmot_sim4_scene_hair_attach_step_collide() {
 }
 
 #[test]
+fn kmot_sim15_scene_geo_node_stack_evaluates() {
+    use std::collections::BTreeMap;
+    let mut scene = UnifiedScene::from_forma_script("gn_test", Some("a = box(2, 2, 2)"))
+        .expect("scene from forma script");
+    let mut nodes = BTreeMap::new();
+    nodes.insert(
+        "ext".to_string(),
+        geometry::nodes::GeoNodeKind::ExternalMesh { input_key: "input".to_string() },
+    );
+    nodes.insert(
+        "shift".to_string(),
+        geometry::nodes::GeoNodeKind::Transform {
+            input: "ext".to_string(),
+            translate: [1.0, 0.0, 0.0],
+            rotate_deg: [0.0; 3],
+            scale: [1.0; 3],
+        },
+    );
+    let graph = geometry::nodes::GeometryNodeGraph {
+        nodes,
+        output_node: "shift".to_string(),
+    };
+    let n = scene.attach_geometry_node_graph("a", graph).expect("attach graph");
+    assert_eq!(n, 1);
+    assert_eq!(scene.geo_node_graph_count("a"), 1);
+    // Direct stack evaluation translates the base by +1 in x.
+    let base = scene.session.get_poly_part(&scene.entities["a"].forma_part).unwrap().clone();
+    let out = scene.evaluate_geo_node_stack("a", &base, 0.0).unwrap();
+    let base_min_x = base.verts.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
+    let out_min_x = out.verts.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
+    assert!((out_min_x - base_min_x - 1.0).abs() < 1e-9, "graph translate: {base_min_x} -> {out_min_x}");
+    // evaluate_at integrates the stack (part verts shifted, finite).
+    let frame = scene.evaluate_at(0.0).unwrap();
+    let part = &frame.parts["a"];
+    assert!(part.mesh_data.vertices.iter().all(|v| v.pos.iter().all(|c| c.is_finite())));
+    let xs: Vec<f32> = part.mesh_data.vertices.iter().map(|v| v.pos[0]).collect();
+    // Unshifted box spans x in [-1, 1]; the +1 graph translate moves it to [0, 2].
+    assert!(xs.iter().cloned().fold(f32::INFINITY, f32::min) > -0.5, "evaluated part shifted +x: {xs:?}");
+    // Missing output node / unknown entity are [CHECK] errors.
+    assert!(scene
+        .attach_geometry_node_graph(
+            "a",
+            geometry::nodes::GeometryNodeGraph {
+                nodes: BTreeMap::new(),
+                output_node: "missing".to_string(),
+            },
+        )
+        .unwrap_err()
+        .contains("[CHECK]"));
+    assert_eq!(scene.clear_geometry_node_graphs("a").unwrap(), 1);
+    assert_eq!(scene.geo_node_graph_count("a"), 0);
+}
+
+#[test]
 fn kmot_sim20_cloth_point_cache_scrub_is_deterministic() {
     let mut scene = UnifiedScene::from_forma_script("cache_test", Some("a = box(2, 2, 2)"))
         .expect("scene from forma script");

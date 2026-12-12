@@ -54,6 +54,27 @@ pub struct FieldContext {
     /// Spline type code of the current spline in curve domains
     /// (0=Poly, 1=Bezier, 2=Nurbs; see [`CurveSplineType`]).
     pub spline_type_code: i64,
+    /// Scene time in seconds for `FieldExpr::SceneTime` (K-SIM15);
+    /// 0 falls back to the thread-local scope set by graph evaluation.
+    pub scene_time_s: f64,
+}
+
+thread_local! {
+    static SCENE_TIME_S: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+/// Sets the thread-local scene-time scope used by `FieldExpr::SceneTime`
+/// during graph evaluation; returns the previous value.
+pub fn set_scene_time_scope(t: f64) -> f64 {
+    SCENE_TIME_S.with(|c| {
+        let prev = c.get();
+        c.set(t);
+        prev
+    })
+}
+
+pub fn scene_time_scope() -> f64 {
+    SCENE_TIME_S.with(|c| c.get())
 }
 
 impl Default for FieldContext {
@@ -80,6 +101,7 @@ impl Default for FieldContext {
             point_in_spline: -1,
             spline_point_count: 0,
             spline_type_code: 0,
+            scene_time_s: 0.0,
         }
     }
 }
@@ -118,6 +140,8 @@ pub enum FieldExpr {
     PosY,
     PosZ,
     DistanceFromOrigin,
+    /// Scene time in seconds (Blender Scene Time node, K-SIM15).
+    SceneTime,
     HashNoise {
         #[serde(default = "default_one_f64")]
         scale: f64,
@@ -495,6 +519,13 @@ impl FieldExpr {
                             (ctx.index as f64) / ((ctx.count - 1) as f64)
                         }
                     }
+                }
+            }
+            Self::SceneTime => {
+                if ctx.scene_time_s != 0.0 {
+                    ctx.scene_time_s
+                } else {
+                    scene_time_scope()
                 }
             }
             Self::PosX => ctx.pos.x,

@@ -178,6 +178,9 @@ pub struct UnifiedScene {
     pub hair_systems: BTreeMap<String, motion::HairSystem>,
     /// K-SIM4 hair dynamics params by entity id.
     pub hair_params: BTreeMap<String, motion::HairSimParams>,
+    /// K-SIM15 Geometry Nodes graph stacks by entity id (applied in order
+    /// during evaluation, after shape-key morph, before skinning).
+    pub geo_node_graphs: BTreeMap<String, Vec<geometry::nodes::GeometryNodeGraph>>,
     /// Last evaluated timestamp for deterministic cloth scrub resets.
     pub last_cloth_time_s: f32,
     /// Editable per-bone keyframe tracks layered on top of `SimulationWorld` (`MVC §2.7`).

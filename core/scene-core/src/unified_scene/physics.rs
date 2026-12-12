@@ -782,6 +782,71 @@ impl UnifiedScene {
         Ok(ids)
     }
 
+    // --- K-SIM15 Geometry Nodes wiring ---
+
+    /// Attaches a Geometry Nodes graph to an entity's modifier stack
+    /// (graphs apply in attach order during evaluation).
+    pub fn attach_geometry_node_graph(
+        &mut self,
+        entity_id: &str,
+        graph: geometry::nodes::GeometryNodeGraph,
+    ) -> Result<usize, String> {
+        if !self.entities.contains_key(entity_id) {
+            return Err(format!("[CHECK] attach_geometry_node_graph: unknown entity '{entity_id}'"));
+        }
+        if !graph.nodes.contains_key(&graph.output_node) {
+            return Err(format!(
+                "[CHECK] attach_geometry_node_graph: output node '{}' missing from graph",
+                graph.output_node
+            ));
+        }
+        let stack = self.geo_node_graphs.entry(entity_id.to_string()).or_default();
+        stack.push(graph);
+        let n = stack.len();
+        self.datablocks.invalidate_frames();
+        Ok(n)
+    }
+
+    pub fn geo_node_graph_count(&self, entity_id: &str) -> usize {
+        self.geo_node_graphs.get(entity_id).map(|v| v.len()).unwrap_or(0)
+    }
+
+    pub fn clear_geometry_node_graphs(&mut self, entity_id: &str) -> Result<usize, String> {
+        let removed = self
+            .geo_node_graphs
+            .remove(entity_id)
+            .map(|v| v.len())
+            .ok_or_else(|| format!("[CHECK] clear_geometry_node_graphs: '{entity_id}' has no graphs"))?;
+        self.datablocks.invalidate_frames();
+        Ok(removed)
+    }
+
+    /// Evaluates the entity's GeoNodes stack over `base` (Forma space)
+    /// at scene time `time_s` (SceneTime field context). The base mesh
+    /// is bound under both `"input"` and the entity id external keys.
+    pub fn evaluate_geo_node_stack(
+        &self,
+        entity_id: &str,
+        base: &geometry::core::PolyMesh,
+        time_s: f32,
+    ) -> Result<geometry::core::PolyMesh, String> {
+        let stack = self
+            .geo_node_graphs
+            .get(entity_id)
+            .ok_or_else(|| format!("[CHECK] evaluate_geo_node_stack: '{entity_id}' has no graphs"))?;
+        let mut ext: std::collections::BTreeMap<String, geometry::core::PolyMesh> =
+            std::collections::BTreeMap::new();
+        ext.insert("input".to_string(), base.clone());
+        ext.insert(entity_id.to_string(), base.clone());
+        let mut current = base.clone();
+        for graph in stack {
+            current = graph.evaluate_mesh_with_time(&ext, time_s as f64)?;
+            ext.insert("input".to_string(), current.clone());
+            ext.insert(entity_id.to_string(), current.clone());
+        }
+        Ok(current)
+    }
+
     // --- K-SIM4 hair dynamics wiring ---
 
     /// Emits a hair system from an entity's evaluated Forma surface

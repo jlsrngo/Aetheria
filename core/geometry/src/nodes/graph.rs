@@ -804,6 +804,46 @@ pub enum GeoNodeKind {
         #[serde(default)]
         floor_z: Option<f64>,
     },
+    // --- K-SIM15 control flow / context / nested groups ---
+    /// Blender Menu Switch: selects `inputs[menu_index]`.
+    MenuSwitch {
+        inputs: Vec<String>,
+        menu_index: usize,
+    },
+    /// Blender Index Switch: selects `inputs[index]`.
+    IndexSwitch {
+        inputs: Vec<String>,
+        index: i64,
+    },
+    /// Viewer passthrough (preview via `evaluate_viewer`).
+    Viewer {
+        input: String,
+    },
+    /// Warning passthrough (message collected via `collect_warnings`).
+    Warning {
+        input: String,
+        message: String,
+    },
+    /// Scene context: passthrough of another object supplied as an
+    /// external input under `object_key` (Blender Object Info analogue).
+    ObjectInfo {
+        object_key: String,
+    },
+    /// Scene context: the host object itself (external `"input"` mesh).
+    SelfObject {
+        #[serde(default = "default_self_object_input")]
+        input: String,
+    },
+    /// Nested node group: evaluates the inline subgraph with its
+    /// `"input"` external bound to this node's evaluated input mesh.
+    NodeGroup {
+        subgraph: Box<GeometryNodeGraph>,
+        input: String,
+    },
+}
+
+fn default_self_object_input() -> String {
+    "input".to_string()
 }
 
 fn default_sparse_tol() -> f32 {
@@ -1198,6 +1238,40 @@ pub(super) fn reduce_field_over_mesh(
 }
 
 
+thread_local! {
+    static NODE_GROUP_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn eval_node_group(
+    subgraph: &GeometryNodeGraph,
+    input: &str,
+    parent: &GeometryNodeGraph,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let depth = NODE_GROUP_DEPTH.with(|c| {
+        let d = c.get() + 1;
+        c.set(d);
+        d
+    });
+    if depth > 16 {
+        NODE_GROUP_DEPTH.with(|c| c.set(depth - 1));
+        return Err("[CHECK] NodeGroup nesting exceeds 16 levels".into());
+    }
+    let result = (|| -> Result<GeoValue, String> {
+        let val = parent.eval_node(input, external, visiting, cache)?;
+        let mesh = GeometryNodeGraph::coerce_to_mesh(val)?;
+        let mut ext = external.clone();
+        ext.insert("input".to_string(), mesh);
+        let mut visiting2 = BTreeSet::new();
+        let mut cache2 = BTreeMap::new();
+        subgraph.eval_node(&subgraph.output_node.clone(), &ext, &mut visiting2, &mut cache2)
+    })();
+    NODE_GROUP_DEPTH.with(|c| c.set(depth - 1));
+    result
+}
+
 impl GeometryNodeGraph {
     /// Evaluates the DAG bottom-up starting at `output_node`, rejecting cycles with `[CHECK]`.
     pub fn evaluate_mesh(
@@ -1208,6 +1282,45 @@ impl GeometryNodeGraph {
         let mut visiting: BTreeSet<String> = BTreeSet::new();
         let val = self.eval_node(&self.output_node, external_inputs, &mut visiting, &mut cache)?;
         Self::coerce_to_mesh(val)
+    }
+
+    /// Like [`Self::evaluate_mesh`] with a scene-time scope for
+    /// `FieldExpr::SceneTime` (K-SIM15 scene context).
+    pub fn evaluate_mesh_with_time(
+        &self,
+        external_inputs: &BTreeMap<String, PolyMesh>,
+        scene_time_s: f64,
+    ) -> Result<PolyMesh, String> {
+        let prev = super::field::set_scene_time_scope(scene_time_s);
+        let r = self.evaluate_mesh(external_inputs);
+        super::field::set_scene_time_scope(prev);
+        r
+    }
+
+    /// Evaluates a single named node (Viewer preview, K-SIM15).
+    pub fn evaluate_viewer(
+        &self,
+        node_id: &str,
+        external_inputs: &BTreeMap<String, PolyMesh>,
+    ) -> Result<GeoValue, String> {
+        let mut cache: BTreeMap<String, GeoValue> = BTreeMap::new();
+        let mut visiting: BTreeSet<String> = BTreeSet::new();
+        self.eval_node(node_id, external_inputs, &mut visiting, &mut cache)
+    }
+
+    /// Collects `Warning` node messages (including inside nested groups).
+    pub fn collect_warnings(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for kind in self.nodes.values() {
+            match kind {
+                GeoNodeKind::Warning { message, .. } => out.push(message.clone()),
+                GeoNodeKind::NodeGroup { subgraph, .. } => {
+                    out.extend(subgraph.collect_warnings())
+                }
+                _ => {}
+            }
+        }
+        out
     }
 
     pub(super) fn coerce_to_mesh(val: GeoValue) -> Result<PolyMesh, String> {
@@ -1490,6 +1603,28 @@ impl GeometryNodeGraph {
             GeoNodeKind::ToSparseVolume { .. } => eval_volume::eval_to_sparse_volume(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::ToDenseVolume { .. } => eval_volume::eval_to_dense_volume(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::XpbdSolver { .. } => eval_sim::eval_xpbd_solver(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::MenuSwitch { inputs, menu_index } => {
+                let sel = inputs.get(*menu_index).ok_or_else(|| {
+                    format!("[CHECK] MenuSwitch index {menu_index} out of range ({} inputs)", inputs.len())
+                })?;
+                self.eval_node(sel, external, visiting, cache)
+            }
+            GeoNodeKind::IndexSwitch { inputs, index } => {
+                let sel = inputs.get(*index as usize).filter(|_| *index >= 0).ok_or_else(|| {
+                    format!("[CHECK] IndexSwitch index {index} out of range ({} inputs)", inputs.len())
+                })?;
+                self.eval_node(sel, external, visiting, cache)
+            }
+            GeoNodeKind::Viewer { input } => self.eval_node(input, external, visiting, cache),
+            GeoNodeKind::Warning { input, .. } => self.eval_node(input, external, visiting, cache),
+            GeoNodeKind::ObjectInfo { object_key } => external
+                .get(object_key)
+                .map(|m| GeoValue::Mesh(m.clone()))
+                .ok_or_else(|| format!("[CHECK] ObjectInfo: unknown external object '{object_key}'")),
+            GeoNodeKind::SelfObject { input } => self.eval_node(input, external, visiting, cache),
+            GeoNodeKind::NodeGroup { subgraph, input } => {
+                eval_node_group(subgraph, input, self, external, visiting, cache)
+            }
         };
         let result = result?;
 

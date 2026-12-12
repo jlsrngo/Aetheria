@@ -607,7 +607,23 @@ impl UnifiedScene {
                 }
                 cloned
             });
-            let eval_poly: &PolyMesh = morphed_poly_opt.as_ref().unwrap_or(poly.as_ref());
+            // K-SIM15: Geometry Nodes stack applied over the (morphed) base.
+            let geonode_poly_opt: Option<PolyMesh> =
+                if self.geo_node_graphs.contains_key(&ent.id) {
+                    Some(
+                        self.evaluate_geo_node_stack(
+                            &ent.id,
+                            morphed_poly_opt.as_ref().unwrap_or(poly.as_ref()),
+                            time_s,
+                        )?,
+                    )
+                } else {
+                    None
+                };
+            let eval_poly: &PolyMesh = geonode_poly_opt
+                .as_ref()
+                .or_else(|| morphed_poly_opt.as_ref())
+                .unwrap_or(poly.as_ref());
 
             let (mut base_color, mut metallic, mut roughness, mut emissive) = eval_poly
                 .faces
