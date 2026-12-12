@@ -303,6 +303,49 @@ fn kmot_sim18_clusters_shortest_paths_and_hull() {
 }
 
 #[test]
+fn kmot_sim18_deform_curves_on_surface_projects_to_cube() {
+    // Blender Deform Curves on Surface (scoped analogue: closest-point
+    // projection): points above the cube snap onto its faces exactly.
+    let line = GeoNodeKind::LineCurve {
+        points: vec![[0.3, 0.2, 3.0], [-0.4, 0.1, 2.5], [2.0, 0.0, 0.5]],
+    };
+    let g = graph(
+        vec![
+            ("box", cube_node()),
+            ("line", line.clone()),
+            (
+                "def",
+                GeoNodeKind::DeformCurvesOnSurface { curve: "line".into(), surface: "box".into() },
+            ),
+        ],
+        "def",
+    );
+    match eval(&g, "def") {
+        GeoValue::Curve(p) => {
+            assert_eq!(p.len(), 3);
+            assert!((p[0] - Vec3::new(0.3, 0.2, 1.0)).len() < 1e-9, "top snap: {:?}", p[0]);
+            assert!((p[1] - Vec3::new(-0.4, 0.1, 1.0)).len() < 1e-9, "top snap: {:?}", p[1]);
+            assert!((p[2] - Vec3::new(1.0, 0.0, 0.5)).len() < 1e-9, "side snap: {:?}", p[2]);
+        }
+        other => panic!("expected Curve {other:?}"),
+    }
+    // Non-mesh surface input is an explicit error, not a silent pass.
+    let g2 = graph(
+        vec![
+            ("line", line),
+            (
+                "bad",
+                GeoNodeKind::DeformCurvesOnSurface { curve: "line".into(), surface: "line".into() },
+            ),
+        ],
+        "bad",
+    );
+    assert!(g2
+        .eval_node("bad", &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+        .is_err());
+}
+
+#[test]
 fn kmot_sim18_curves_and_merge() {
     let g = graph(
         vec![

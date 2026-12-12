@@ -394,6 +394,50 @@ pub(super) fn eval_sample_nearest_surface(
     Ok(GeoValue::Bundle(entries))
 }
 
+/// Deform Curves on Surface (Blender `node_geo_deform_curves_on_surface`;
+/// scoped analogue): Blender transfers curves by surface UV attachment
+/// + rest-position frames between original/evaluated surface meshes;
+/// this graph value model carries no surface attachment, so each
+/// point/handle is projected to its closest surface point instead.
+pub(super) fn eval_deform_curves_on_surface(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::DeformCurvesOnSurface { curve, surface } = kind else { unreachable!() };
+    let surface_mesh = mesh_input(graph, surface, node_id, "DeformCurvesOnSurface", external, visiting, cache)?;
+    let project = |p: Vec3| -> Result<Vec3, String> {
+        Ok(crate::nodes::closest_point_on_mesh(&surface_mesh, p)
+            .map_err(|e| format!("[CHECK] DeformCurvesOnSurface '{node_id}': {e}"))?
+            .0)
+    };
+    match graph.eval_node(curve, external, visiting, cache)? {
+        GeoValue::Curve(points) => {
+            let mut out = Vec::with_capacity(points.len());
+            for p in points {
+                out.push(project(p)?);
+            }
+            Ok(GeoValue::Curve(out))
+        }
+        GeoValue::AttributedCurve { points, handles_left, handles_right, spline_type, attributes } => {
+            let project_all = |pts: Vec<Vec3>| -> Result<Vec<Vec3>, String> {
+                pts.into_iter().map(|p| project(p)).collect()
+            };
+            Ok(GeoValue::AttributedCurve {
+                points: project_all(points)?,
+                handles_left: project_all(handles_left)?,
+                handles_right: project_all(handles_right)?,
+                spline_type,
+                attributes,
+            })
+        }
+        _ => Err(format!("[CHECK] DeformCurvesOnSurface '{node_id}' expected Curve input")),
+    }
+}
+
 pub(super) fn eval_sample_uv_surface(
     graph: &GeometryNodeGraph,
     node_id: &str,

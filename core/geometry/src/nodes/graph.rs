@@ -450,6 +450,12 @@ pub enum GeoNodeKind {
     },
     /// Converts a curve into a single-stroke Grease Pencil (Blender Curves to Grease Pencil).
     CurvesToGreasePencil { curve: String },
+    /// Deforms curves onto a surface mesh (Blender Deform Curves on
+    /// Surface; Aetheria projects each point/handle to its closest
+    /// surface point — Blender transfers via surface UV attachment +
+    /// rest-position frames, which this graph value model does not
+    /// carry, so closest-point projection is the scoped analogue).
+    DeformCurvesOnSurface { curve: String, surface: String },
     /// Converts one GP stroke (`stroke_index`, default first) into a curve
     /// polyline (Blender Grease Pencil to Curves, single-stroke boundary).
     GreasePencilToCurves {
@@ -2067,6 +2073,7 @@ impl GeometryNodeGraph {
             GeoNodeKind::Raycast { .. } => spatial::eval_raycast(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::IndexOfNearest { .. } => spatial::eval_index_of_nearest(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SampleNearestSurface { .. } => spatial::eval_sample_nearest_surface(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::DeformCurvesOnSurface { .. } => spatial::eval_deform_curves_on_surface(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SampleUvSurface { .. } => spatial::eval_sample_uv_surface(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::AccumulateField { .. } => spatial::eval_accumulate_field(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::AttributeStatistic { .. } => spatial::eval_attribute_statistic(self, node_id, kind, external, visiting, cache),
