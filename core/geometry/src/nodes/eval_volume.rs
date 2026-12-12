@@ -122,6 +122,688 @@ pub(super) fn eval_sdf_sphere_volume(
             })
 }
 
+use crate::core::model::geometry_set::VolumeGrid;
+
+fn require_volume(
+    graph: &GeometryNodeGraph,
+    input: &str,
+    node_id: &str,
+    op_name: &str,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<VolumeGrid, String> {
+    match graph.eval_node(input, external, visiting, cache)? {
+        GeoValue::Volume(grid) => Ok(grid),
+        _ => Err(format!("[CHECK] {op_name} '{node_id}' expected Volume input")),
+    }
+}
+
+#[inline]
+fn grid_idx(dims: [usize; 3], x: usize, y: usize, z: usize) -> usize {
+    x + dims[0] * (y + dims[1] * z)
+}
+
+#[inline]
+fn at_clamped(g: &VolumeGrid, x: isize, y: isize, z: isize) -> f32 {
+    if g.dims.iter().any(|&d| d == 0) {
+        return 0.0;
+    }
+    let cx = x.clamp(0, (g.dims[0] - 1) as isize) as usize;
+    let cy = y.clamp(0, (g.dims[1] - 1) as isize) as usize;
+    let cz = z.clamp(0, (g.dims[2] - 1) as isize) as usize;
+    g.density[grid_idx(g.dims, cx, cy, cz)]
+}
+
+#[inline]
+fn voxel_pos(g: &VolumeGrid, x: usize, y: usize, z: usize) -> Vec3 {
+    Vec3::new(
+        g.origin.x + (x as f64 + 0.5) * g.voxel_size,
+        g.origin.y + (y as f64 + 0.5) * g.voxel_size,
+        g.origin.z + (z as f64 + 0.5) * g.voxel_size,
+    )
+}
+
+fn convolve_3x3x3(g: &VolumeGrid, median: bool) -> Result<VolumeGrid, String> {
+    let [nx, ny, nz] = g.dims;
+    let mut out = vec![0.0f32; g.density.len()];
+    let mut win = Vec::with_capacity(27);
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                win.clear();
+                let mut sum = 0.0f32;
+                for dz in -1..=1 {
+                    for dy in -1..=1 {
+                        for dx in -1..=1 {
+                            let v = at_clamped(g, x as isize + dx, y as isize + dy, z as isize + dz);
+                            win.push(v);
+                            sum += v;
+                        }
+                    }
+                }
+                let val = if median {
+                    win.sort_by(|a, b| a.total_cmp(b));
+                    win[win.len() / 2]
+                } else {
+                    sum / 27.0
+                };
+                out[grid_idx(g.dims, x, y, z)] = val;
+            }
+        }
+    }
+    VolumeGrid::new(g.origin, g.voxel_size, g.dims, out)
+}
+
+fn morph_6nbr(g: &VolumeGrid, dilate: bool, iterations: usize) -> Result<VolumeGrid, String> {
+    let [nx, ny, nz] = g.dims;
+    let mut cur = g.clone();
+    let iters = iterations.clamp(1, 32);
+    let nbrs: [(isize, isize, isize); 7] = [
+        (0, 0, 0),
+        (-1, 0, 0),
+        (1, 0, 0),
+        (0, -1, 0),
+        (0, 1, 0),
+        (0, 0, -1),
+        (0, 0, 1),
+    ];
+    for _ in 0..iters {
+        let mut next = vec![0.0f32; cur.density.len()];
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let mut best = at_clamped(&cur, x as isize, y as isize, z as isize);
+                    for &(dx, dy, dz) in &nbrs[1..] {
+                        let v = at_clamped(&cur, x as isize + dx, y as isize + dy, z as isize + dz);
+                        best = if dilate { best.max(v) } else { best.min(v) };
+                    }
+                    next[grid_idx(cur.dims, x, y, z)] = best;
+                }
+            }
+        }
+        cur = VolumeGrid::new(cur.origin, cur.voxel_size, cur.dims, next)?;
+    }
+    Ok(cur)
+}
+
+pub(super) fn eval_grid_advect(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::GridAdvect {
+        volume,
+        velocity,
+        dt,
+    } = kind
+    else {
+        unreachable!()
+    };
+    if !dt.is_finite() || velocity.iter().any(|v| !v.is_finite()) {
+        return Err(format!(
+            "[CHECK] GridAdvect '{node_id}': velocity and dt must be finite"
+        ));
+    }
+    let g = require_volume(graph, volume, node_id, "GridAdvect", external, visiting, cache)?;
+    let vel = Vec3::new(velocity[0], velocity[1], velocity[2]);
+    let [nx, ny, nz] = g.dims;
+    let mut out = vec![0.0f32; g.density.len()];
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                let p = voxel_pos(&g, x, y, z) - vel * *dt;
+                out[grid_idx(g.dims, x, y, z)] = g.sample(p);
+            }
+        }
+    }
+    Ok(GeoValue::Volume(VolumeGrid::new(
+        g.origin,
+        g.voxel_size,
+        g.dims,
+        out,
+    )?))
+}
+
+pub(super) fn eval_grid_clip(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::GridClip { volume, min, max } = kind else {
+        unreachable!()
+    };
+    if !min.is_finite() || !max.is_finite() {
+        return Err(format!("[CHECK] GridClip '{node_id}': bounds must be finite"));
+    }
+    let g = require_volume(graph, volume, node_id, "GridClip", external, visiting, cache)?;
+    let (lo, hi) = (min.min(*max), min.max(*max));
+    let out: Vec<f32> = g.density.iter().map(|v| v.clamp(lo, hi)).collect();
+    Ok(GeoValue::Volume(VolumeGrid::new(
+        g.origin,
+        g.voxel_size,
+        g.dims,
+        out,
+    )?))
+}
+
+pub(super) fn eval_grid_curl(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::GridCurl { vx, vy, vz } = kind else {
+        unreachable!()
+    };
+    let gx = require_volume(graph, vx, node_id, "GridCurl", external, visiting, cache)?;
+    let gy = require_volume(graph, vy, node_id, "GridCurl", external, visiting, cache)?;
+    let gz = require_volume(graph, vz, node_id, "GridCurl", external, visiting, cache)?;
+    let [nx, ny, nz] = gx.dims;
+    let h = gx.voxel_size as f32;
+    let inv2h = 0.5 / h.max(1e-6);
+    let mut out = vec![0.0f32; gx.density.len()];
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                let p = voxel_pos(&gx, x, y, z);
+                let dx_step = Vec3::new(gx.voxel_size, 0.0, 0.0);
+                let dy_step = Vec3::new(0.0, gx.voxel_size, 0.0);
+                let dz_step = Vec3::new(0.0, 0.0, gx.voxel_size);
+                let dw_dy = (gz.sample(p + dy_step) - gz.sample(p - dy_step)) * inv2h;
+                let dv_dz = (gy.sample(p + dz_step) - gy.sample(p - dz_step)) * inv2h;
+                let du_dz = (gx.sample(p + dz_step) - gx.sample(p - dz_step)) * inv2h;
+                let dw_dx = (gz.sample(p + dx_step) - gz.sample(p - dx_step)) * inv2h;
+                let dv_dx = (gy.sample(p + dx_step) - gy.sample(p - dx_step)) * inv2h;
+                let du_dy = (gx.sample(p + dy_step) - gx.sample(p - dy_step)) * inv2h;
+                let cx = dw_dy - dv_dz;
+                let cy = du_dz - dw_dx;
+                let cz = dv_dx - du_dy;
+                out[grid_idx(gx.dims, x, y, z)] = (cx * cx + cy * cy + cz * cz).sqrt();
+            }
+        }
+    }
+    Ok(GeoValue::Volume(VolumeGrid::new(
+        gx.origin,
+        gx.voxel_size,
+        gx.dims,
+        out,
+    )?))
+}
+
+pub(super) fn eval_grid_divergence(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::GridDivergence { vx, vy, vz } = kind else {
+        unreachable!()
+    };
+    let gx = require_volume(graph, vx, node_id, "GridDivergence", external, visiting, cache)?;
+    let gy = require_volume(graph, vy, node_id, "GridDivergence", external, visiting, cache)?;
+    let gz = require_volume(graph, vz, node_id, "GridDivergence", external, visiting, cache)?;
+    let [nx, ny, nz] = gx.dims;
+    let inv2h = 0.5 / (gx.voxel_size as f32).max(1e-6);
+    let mut out = vec![0.0f32; gx.density.len()];
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                let p = voxel_pos(&gx, x, y, z);
+                let du_dx = (gx.sample(p + Vec3::new(gx.voxel_size, 0.0, 0.0))
+                    - gx.sample(p - Vec3::new(gx.voxel_size, 0.0, 0.0)))
+                    * inv2h;
+                let dv_dy = (gy.sample(p + Vec3::new(0.0, gx.voxel_size, 0.0))
+                    - gy.sample(p - Vec3::new(0.0, gx.voxel_size, 0.0)))
+                    * inv2h;
+                let dw_dz = (gz.sample(p + Vec3::new(0.0, 0.0, gx.voxel_size))
+                    - gz.sample(p - Vec3::new(0.0, 0.0, gx.voxel_size)))
+                    * inv2h;
+                out[grid_idx(gx.dims, x, y, z)] = du_dx + dv_dy + dw_dz;
+            }
+        }
+    }
+    Ok(GeoValue::Volume(VolumeGrid::new(
+        gx.origin,
+        gx.voxel_size,
+        gx.dims,
+        out,
+    )?))
+}
+
+pub(super) fn eval_grid_gradient(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::GridGradient { volume, axis } = kind else {
+        unreachable!()
+    };
+    let g = require_volume(graph, volume, node_id, "GridGradient", external, visiting, cache)?;
+    let [nx, ny, nz] = g.dims;
+    let inv2h = 0.5 / (g.voxel_size as f32).max(1e-6);
+    let mode = axis.to_ascii_lowercase();
+    let mut out = vec![0.0f32; g.density.len()];
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                let (xi, yi, zi) = (x as isize, y as isize, z as isize);
+                let gx = (at_clamped(&g, xi + 1, yi, zi) - at_clamped(&g, xi - 1, yi, zi)) * inv2h;
+                let gy = (at_clamped(&g, xi, yi + 1, zi) - at_clamped(&g, xi, yi - 1, zi)) * inv2h;
+                let gz = (at_clamped(&g, xi, yi, zi + 1) - at_clamped(&g, xi, yi, zi - 1)) * inv2h;
+                let val = match mode.as_str() {
+                    "x" => gx,
+                    "y" => gy,
+                    "z" => gz,
+                    "magnitude" | "mag" | "length" => (gx * gx + gy * gy + gz * gz).sqrt(),
+                    _ => {
+                        return Err(format!(
+                            "[CHECK] GridGradient '{node_id}': unknown axis '{axis}' (use x|y|z|magnitude)"
+                        ));
+                    }
+                };
+                out[grid_idx(g.dims, x, y, z)] = val;
+            }
+        }
+    }
+    Ok(GeoValue::Volume(VolumeGrid::new(
+        g.origin,
+        g.voxel_size,
+        g.dims,
+        out,
+    )?))
+}
+
+pub(super) fn eval_grid_laplacian(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::GridLaplacian { volume } = kind else {
+        unreachable!()
+    };
+    let g = require_volume(graph, volume, node_id, "GridLaplacian", external, visiting, cache)?;
+    let [nx, ny, nz] = g.dims;
+    let h2 = ((g.voxel_size * g.voxel_size) as f32).max(1e-12);
+    let mut out = vec![0.0f32; g.density.len()];
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                let (xi, yi, zi) = (x as isize, y as isize, z as isize);
+                let c = at_clamped(&g, xi, yi, zi);
+                let s = at_clamped(&g, xi + 1, yi, zi)
+                    + at_clamped(&g, xi - 1, yi, zi)
+                    + at_clamped(&g, xi, yi + 1, zi)
+                    + at_clamped(&g, xi, yi - 1, zi)
+                    + at_clamped(&g, xi, yi, zi + 1)
+                    + at_clamped(&g, xi, yi, zi - 1);
+                out[grid_idx(g.dims, x, y, z)] = (s - 6.0 * c) / h2;
+            }
+        }
+    }
+    Ok(GeoValue::Volume(VolumeGrid::new(
+        g.origin,
+        g.voxel_size,
+        g.dims,
+        out,
+    )?))
+}
+
+pub(super) fn eval_grid_mean(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::GridMean { volume, iterations } = kind else {
+        unreachable!()
+    };
+    let mut g = require_volume(graph, volume, node_id, "GridMean", external, visiting, cache)?;
+    for _ in 0..(*iterations).clamp(1, 16) {
+        g = convolve_3x3x3(&g, false)?;
+    }
+    Ok(GeoValue::Volume(g))
+}
+
+pub(super) fn eval_grid_median(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::GridMedian { volume } = kind else {
+        unreachable!()
+    };
+    let g = require_volume(graph, volume, node_id, "GridMedian", external, visiting, cache)?;
+    Ok(GeoValue::Volume(convolve_3x3x3(&g, true)?))
+}
+
+pub(super) fn eval_grid_poisson(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::GridPoisson { rhs, iterations } = kind else {
+        unreachable!()
+    };
+    let r = require_volume(graph, rhs, node_id, "GridPoisson", external, visiting, cache)?;
+    let [nx, ny, nz] = r.dims;
+    let h2 = (r.voxel_size * r.voxel_size) as f32;
+    let mut u = vec![0.0f32; r.density.len()];
+    let mut next = vec![0.0f32; r.density.len()];
+    let get = |buf: &[f32], x: isize, y: isize, z: isize| -> f32 {
+        if x < 0 || y < 0 || z < 0 || x >= nx as isize || y >= ny as isize || z >= nz as isize {
+            0.0
+        } else {
+            buf[grid_idx(r.dims, x as usize, y as usize, z as usize)]
+        }
+    };
+    for _ in 0..(*iterations).clamp(1, 256) {
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let (xi, yi, zi) = (x as isize, y as isize, z as isize);
+                    let sum6 = get(&u, xi + 1, yi, zi)
+                        + get(&u, xi - 1, yi, zi)
+                        + get(&u, xi, yi + 1, zi)
+                        + get(&u, xi, yi - 1, zi)
+                        + get(&u, xi, yi, zi + 1)
+                        + get(&u, xi, yi, zi - 1);
+                    let idx = grid_idx(r.dims, x, y, z);
+                    next[idx] = (sum6 - h2 * r.density[idx]) / 6.0;
+                }
+            }
+        }
+        u.copy_from_slice(&next);
+    }
+    Ok(GeoValue::Volume(VolumeGrid::new(
+        r.origin,
+        r.voxel_size,
+        r.dims,
+        u,
+    )?))
+}
+
+pub(super) fn eval_grid_prune(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::GridPrune { volume, threshold } = kind else {
+        unreachable!()
+    };
+    if !threshold.is_finite() || *threshold < 0.0 {
+        return Err(format!(
+            "[CHECK] GridPrune '{node_id}': threshold must be finite and >= 0"
+        ));
+    }
+    let g = require_volume(graph, volume, node_id, "GridPrune", external, visiting, cache)?;
+    let out: Vec<f32> = g
+        .density
+        .iter()
+        .map(|&v| if v.abs() < *threshold { 0.0 } else { v })
+        .collect();
+    Ok(GeoValue::Volume(VolumeGrid::new(
+        g.origin,
+        g.voxel_size,
+        g.dims,
+        out,
+    )?))
+}
+
+pub(super) fn eval_grid_dilate(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::GridDilate { volume, iterations } = kind else {
+        unreachable!()
+    };
+    let g = require_volume(graph, volume, node_id, "GridDilate", external, visiting, cache)?;
+    Ok(GeoValue::Volume(morph_6nbr(&g, true, *iterations)?))
+}
+
+pub(super) fn eval_grid_erode(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::GridErode { volume, iterations } = kind else {
+        unreachable!()
+    };
+    let g = require_volume(graph, volume, node_id, "GridErode", external, visiting, cache)?;
+    Ok(GeoValue::Volume(morph_6nbr(&g, false, *iterations)?))
+}
+
+pub(super) fn eval_grid_topology_boolean(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::GridTopologyBoolean { a, b, op } = kind else {
+        unreachable!()
+    };
+    let ga = require_volume(graph, a, node_id, "GridTopologyBoolean", external, visiting, cache)?;
+    let gb = require_volume(graph, b, node_id, "GridTopologyBoolean", external, visiting, cache)?;
+    let signed_sdf = ga.density.iter().any(|&v| v < 0.0) || gb.density.iter().any(|&v| v < 0.0);
+    let [nx, ny, nz] = ga.dims;
+    let mode = op.to_ascii_lowercase();
+    let mut out = vec![0.0f32; ga.density.len()];
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                let va = ga.density[grid_idx(ga.dims, x, y, z)];
+                let vb = gb.sample(voxel_pos(&ga, x, y, z));
+                let res = if signed_sdf {
+                    match mode.as_str() {
+                        "union" => va.min(vb),
+                        "intersect" => va.max(vb),
+                        "difference" | "diff" | "sub" => va.max(-vb),
+                        _ => {
+                            return Err(format!(
+                                "[CHECK] GridTopologyBoolean '{node_id}': unknown op '{op}' (use union|intersect|difference)"
+                            ));
+                        }
+                    }
+                } else {
+                    match mode.as_str() {
+                        "union" => va.max(vb),
+                        "intersect" => va.min(vb),
+                        "difference" | "diff" | "sub" => (va - vb).max(0.0),
+                        _ => {
+                            return Err(format!(
+                                "[CHECK] GridTopologyBoolean '{node_id}': unknown op '{op}' (use union|intersect|difference)"
+                            ));
+                        }
+                    }
+                };
+                out[grid_idx(ga.dims, x, y, z)] = res;
+            }
+        }
+    }
+    Ok(GeoValue::Volume(VolumeGrid::new(
+        ga.origin,
+        ga.voxel_size,
+        ga.dims,
+        out,
+    )?))
+}
+
+pub(super) fn eval_grid_sample(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::GridSample { volume, position } = kind else {
+        unreachable!()
+    };
+    if position.iter().any(|v| !v.is_finite()) {
+        return Err(format!("[CHECK] GridSample '{node_id}': position must be finite"));
+    }
+    let g = require_volume(graph, volume, node_id, "GridSample", external, visiting, cache)?;
+    Ok(GeoValue::Float(
+        g.sample(Vec3::new(position[0], position[1], position[2])) as f64,
+    ))
+}
+
+pub(super) fn eval_grid_voxel_info(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::GridVoxelInfo { volume } = kind else {
+        unreachable!()
+    };
+    let g = require_volume(graph, volume, node_id, "GridVoxelInfo", external, visiting, cache)?;
+    let active = g.density.iter().filter(|&&v| v.abs() > 1e-6).count();
+    Ok(GeoValue::Float(active as f64))
+}
+
+pub(super) fn eval_grid_resample(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::GridResample { volume, voxel_size } = kind else {
+        unreachable!()
+    };
+    if !voxel_size.is_finite() || *voxel_size <= 0.0 {
+        return Err(format!(
+            "[CHECK] GridResample '{node_id}': voxel_size must be positive and finite"
+        ));
+    }
+    let g = require_volume(graph, volume, node_id, "GridResample", external, visiting, cache)?;
+    let new_vs = (*voxel_size).clamp(0.005, 10.0);
+    let span = Vec3::new(
+        g.dims[0] as f64 * g.voxel_size,
+        g.dims[1] as f64 * g.voxel_size,
+        g.dims[2] as f64 * g.voxel_size,
+    );
+    let dims = [
+        ((span.x / new_vs).ceil() as usize).clamp(1, 64),
+        ((span.y / new_vs).ceil() as usize).clamp(1, 64),
+        ((span.z / new_vs).ceil() as usize).clamp(1, 64),
+    ];
+    let mut out = Vec::with_capacity(dims[0] * dims[1] * dims[2]);
+    for z in 0..dims[2] {
+        for y in 0..dims[1] {
+            for x in 0..dims[0] {
+                let p = Vec3::new(
+                    g.origin.x + (x as f64 + 0.5) * new_vs,
+                    g.origin.y + (y as f64 + 0.5) * new_vs,
+                    g.origin.z + (z as f64 + 0.5) * new_vs,
+                );
+                out.push(g.sample(p));
+            }
+        }
+    }
+    Ok(GeoValue::Volume(VolumeGrid::new(
+        g.origin,
+        new_vs,
+        dims,
+        out,
+    )?))
+}
+
+pub(super) fn eval_grid_math(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::GridMath { a, b, op, scalar } = kind else {
+        unreachable!()
+    };
+    if !scalar.is_finite() {
+        return Err(format!("[CHECK] GridMath '{node_id}': scalar must be finite"));
+    }
+    let ga = require_volume(graph, a, node_id, "GridMath", external, visiting, cache)?;
+    let gb = match b {
+        Some(bid) => Some(require_volume(graph, bid, node_id, "GridMath", external, visiting, cache)?),
+        None => None,
+    };
+    let [nx, ny, nz] = ga.dims;
+    let mode = op.to_ascii_lowercase();
+    let mut out = vec![0.0f32; ga.density.len()];
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                let va = ga.density[grid_idx(ga.dims, x, y, z)];
+                let vb = match &gb {
+                    Some(bg) => bg.sample(voxel_pos(&ga, x, y, z)),
+                    None => *scalar,
+                };
+                let res = match mode.as_str() {
+                    "add" => va + vb,
+                    "sub" => va - vb,
+                    "mul" => va * vb,
+                    "max" => va.max(vb),
+                    "min" => va.min(vb),
+                    "invert" => 1.0 - va,
+                    _ => {
+                        return Err(format!(
+                            "[CHECK] GridMath '{node_id}': unknown op '{op}' (use add|sub|mul|max|min|invert)"
+                        ));
+                    }
+                };
+                out[grid_idx(ga.dims, x, y, z)] = res;
+            }
+        }
+    }
+    Ok(GeoValue::Volume(VolumeGrid::new(
+        ga.origin,
+        ga.voxel_size,
+        ga.dims,
+        out,
+    )?))
+}
+
 pub(super) fn eval_sdf_box_volume(
     _graph: &GeometryNodeGraph,
     _node_id: &str,

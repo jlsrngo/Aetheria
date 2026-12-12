@@ -3,6 +3,7 @@
 mod curve;
 mod dag_scatter;
 mod fields_attributes;
+mod geonodes_parity;
 mod grease_sdf;
 mod set_primitives;
 mod topology_sample;

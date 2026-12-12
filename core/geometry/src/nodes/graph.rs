@@ -603,6 +603,172 @@ pub enum GeoNodeKind {
         #[serde(default)]
         seed: u64,
     },
+    /// Combines keyed node outputs into a `GeoValue::Bundle` (§1C).
+    CombineBundle {
+        entries: BTreeMap<String, String>,
+    },
+    /// Merges multiple bundles deterministically (later keys overwrite earlier, §1C).
+    JoinBundle {
+        bundles: Vec<String>,
+    },
+    /// Extracts one named entry out of a bundle (§1C).
+    SeparateBundle {
+        bundle: String,
+        key: String,
+    },
+    /// Packs node outputs into an ordered `GeoValue::List` (§1C).
+    CombineList {
+        items: Vec<String>,
+    },
+    /// Indexes into a `GeoValue::List` (§1C).
+    GetListItem {
+        list: String,
+        index: usize,
+    },
+    /// Captures a parameterized subgraph closure (§1C).
+    Closure {
+        input_param: String,
+        body_nodes: BTreeMap<String, GeoNodeKind>,
+        output_node: String,
+    },
+    /// Evaluates a closure with a supplied input value (§1C).
+    EvaluateClosure {
+        closure: String,
+        input: String,
+    },
+    /// Semi-Lagrangian grid advection by constant velocity * dt (§1C).
+    GridAdvect {
+        volume: String,
+        velocity: [f64; 3],
+        dt: f64,
+    },
+    /// Clamps grid voxel values to [min, max] (§1C).
+    GridClip {
+        volume: String,
+        min: f32,
+        max: f32,
+    },
+    /// Curl magnitude of a 3-component velocity grid tuple (§1C).
+    GridCurl {
+        vx: String,
+        vy: String,
+        vz: String,
+    },
+    /// Divergence of a 3-component velocity grid tuple (§1C).
+    GridDivergence {
+        vx: String,
+        vy: String,
+        vz: String,
+    },
+    /// Finite-difference spatial gradient along x|y|z|magnitude (§1C).
+    GridGradient {
+        volume: String,
+        axis: String,
+    },
+    /// 6-neighbor discrete Laplacian of a scalar grid (§1C).
+    GridLaplacian {
+        volume: String,
+    },
+    /// Iterative 3x3x3 box-filter smoothing on a volume grid (§1C).
+    GridMean {
+        volume: String,
+        #[serde(default = "default_one_usize")]
+        iterations: usize,
+    },
+    /// 3x3x3 median filter on a volume grid (§1C).
+    GridMedian {
+        volume: String,
+    },
+    /// Iterative Jacobi Poisson solver `nabla^2 u = rhs` (§1C).
+    GridPoisson {
+        rhs: String,
+        #[serde(default = "default_poisson_iters")]
+        iterations: usize,
+    },
+    /// Zeroes voxels with `|v| < threshold` (§1C).
+    GridPrune {
+        volume: String,
+        threshold: f32,
+    },
+    /// Morphological 6-neighbor max dilation (§1C).
+    GridDilate {
+        volume: String,
+        #[serde(default = "default_one_usize")]
+        iterations: usize,
+    },
+    /// Morphological 6-neighbor min erosion (§1C).
+    GridErode {
+        volume: String,
+        #[serde(default = "default_one_usize")]
+        iterations: usize,
+    },
+    /// Voxel-grid union/intersect/difference boolean (§1C).
+    GridTopologyBoolean {
+        a: String,
+        b: String,
+        op: String,
+    },
+    /// Trilinearly samples a volume grid at `position` -> `Float` (§1C).
+    GridSample {
+        volume: String,
+        position: [f64; 3],
+    },
+    /// Counts active voxels (`|v| > 1e-6`) -> `Float` (§1C).
+    GridVoxelInfo {
+        volume: String,
+    },
+    /// Trilinearly resamples a volume grid to a target `voxel_size` (§1C).
+    GridResample {
+        volume: String,
+        voxel_size: f64,
+    },
+    /// Elementwise volume math (`add|sub|mul|max|min|invert`, §1C).
+    GridMath {
+        a: String,
+        #[serde(default)]
+        b: Option<String>,
+        op: String,
+        #[serde(default)]
+        scalar: f32,
+    },
+    /// Multi-step stateful simulation feedback zone (§1C).
+    SimulationZone {
+        initial: String,
+        step_nodes: BTreeMap<String, GeoNodeKind>,
+        state_param: String,
+        step_output: String,
+        steps: usize,
+        dt: f64,
+    },
+    /// Deterministic snapshot marker storing `bake_hash` on mesh output (§1C).
+    BakeGeometry {
+        input: String,
+        bake_id: String,
+    },
+    /// Reads a Wavefront OBJ file into `GeoValue::Mesh` (§1C).
+    ImportObj {
+        path: String,
+    },
+    /// Reads a binary or ASCII STL file into `GeoValue::Mesh` (§1C).
+    ImportStl {
+        path: String,
+    },
+    /// Reads XYZ rows from CSV into `GeoValue::Points` (§1C).
+    ImportCsv {
+        path: String,
+    },
+    /// Reads plain-text file stats (`line_count`, `byte_count`) into `Bundle` (§1C).
+    ImportText {
+        path: String,
+    },
+    /// Reads an ASCII PLY file into `GeoValue::Mesh` or `GeoValue::Points` (§1C).
+    ImportPly {
+        path: String,
+    },
+}
+
+fn default_poisson_iters() -> usize {
+    16
 }
 
 fn default_one_usize() -> usize {
@@ -1233,6 +1399,37 @@ impl GeometryNodeGraph {
             GeoNodeKind::CombineScale { .. } => eval_mesh::eval_combine_scale(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::EndpointSelection { .. } => eval_curve::eval_endpoint_selection(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::HairGroomCurves { .. } => eval_curve::eval_hair_groom_curves(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::CombineBundle { .. } => eval_bundle::eval_combine_bundle(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::JoinBundle { .. } => eval_bundle::eval_join_bundle(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SeparateBundle { .. } => eval_bundle::eval_separate_bundle(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::CombineList { .. } => eval_bundle::eval_combine_list(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GetListItem { .. } => eval_bundle::eval_get_list_item(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::Closure { .. } => eval_bundle::eval_closure(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::EvaluateClosure { .. } => eval_bundle::eval_evaluate_closure(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridAdvect { .. } => eval_volume::eval_grid_advect(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridClip { .. } => eval_volume::eval_grid_clip(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridCurl { .. } => eval_volume::eval_grid_curl(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridDivergence { .. } => eval_volume::eval_grid_divergence(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridGradient { .. } => eval_volume::eval_grid_gradient(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridLaplacian { .. } => eval_volume::eval_grid_laplacian(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridMean { .. } => eval_volume::eval_grid_mean(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridMedian { .. } => eval_volume::eval_grid_median(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridPoisson { .. } => eval_volume::eval_grid_poisson(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridPrune { .. } => eval_volume::eval_grid_prune(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridDilate { .. } => eval_volume::eval_grid_dilate(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridErode { .. } => eval_volume::eval_grid_erode(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridTopologyBoolean { .. } => eval_volume::eval_grid_topology_boolean(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridSample { .. } => eval_volume::eval_grid_sample(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridVoxelInfo { .. } => eval_volume::eval_grid_voxel_info(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridResample { .. } => eval_volume::eval_grid_resample(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridMath { .. } => eval_volume::eval_grid_math(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SimulationZone { .. } => eval_sim::eval_simulation_zone(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::BakeGeometry { .. } => eval_sim::eval_bake_geometry(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::ImportObj { .. } => eval_sim::eval_import_obj(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::ImportStl { .. } => eval_sim::eval_import_stl(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::ImportCsv { .. } => eval_sim::eval_import_csv(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::ImportText { .. } => eval_sim::eval_import_text(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::ImportPly { .. } => eval_sim::eval_import_ply(self, node_id, kind, external, visiting, cache),
         };
         let result = result?;
 

@@ -12,9 +12,9 @@ antrean lintas domain, dan aturan kerja global.
 
 | Domain | Laporan status | Dokumen spesifikasi | Isi ringkas |
 |---|---|---|---|
-| Geometry (Section 1) | [`LAPORAN-STATUS-PARITAS-GEOMETRY.md`](LAPORAN-STATUS-PARITAS-GEOMETRY.md) | `DOKUMENTASI-GEOMETRI-RUMIT-SETARA-BLENDER.md` (Bagian I) | Kernel K1–K18, §3–§9, II.1 Grease Pencil — **selesai** |
+| Geometry (Section 1) | [`LAPORAN-STATUS-PARITAS-GEOMETRY.md`](LAPORAN-STATUS-PARITAS-GEOMETRY.md) | `DOKUMENTASI-GEOMETRI-RUMIT-SETARA-BLENDER.md` (Bagian I) | Kernel K1–K18, §1–§9 + wiring penuh (`modifiers`, `Forma-Pipe`, `GBNF`, §1C `Bundle`/`Grid`/`SimulationZone`/`Import`, `scene-core` bridges + E2E §5/§6/II.1) — **selesai** |
 | Rigging (Section 3) | [`LAPORAN-STATUS-PARITAS-RIGGING.md`](LAPORAN-STATUS-PARITAS-RIGGING.md) | `DOKUMENTASI-RIGGING-SKINNING-SETARA-BLENDER.md` | **SELESAI** — K-RIG1–K-RIG24 tuntas, gate akhir dokumen lulus |
-| Animation (Section 4) | [`LAPORAN-STATUS-PARITAS-ANIMATION.md`](LAPORAN-STATUS-PARITAS-ANIMATION.md) | `DOKUMENTASI-ANIMATION-MOTION-SETARA-BLENDER.md` | II.3 — K-MOT3 selesai, antrean Fase A–D di laporan domain |
+| Animation (Section 4) | [`LAPORAN-STATUS-PARITAS-ANIMATION.md`](LAPORAN-STATUS-PARITAS-ANIMATION.md) | `DOKUMENTASI-ANIMATION-MOTION-SETARA-BLENDER.md` | II.3 — K-MOT1–K-MOT14 selesai (sisa kecil tercatat di laporan domain) |
 | Shading/UV (Section 5) | *(belum dibuat)* | `DOKUMENTASI-SHADING-TEXTURING-UV-SETARA-BLENDER.md` | II.4 |
 | Physics (Section 6) | *(belum dibuat)* | `DOKUMENTASI-PHYSICS-SIMULATION-GEONODES-SETARA-BLENDER.md` | II.5 |
 | Rendering (Section 7) | *(belum dibuat)* | `DOKUMENTASI-RENDERING-CYCLES-EEVEE-SETARA-BLENDER.md` | II.6 |

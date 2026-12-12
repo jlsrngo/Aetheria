@@ -15,11 +15,13 @@
 pub mod color_field;
 pub mod curve;
 pub mod eval_attribute;
+pub mod eval_bundle;
 pub mod eval_curve;
 pub mod eval_gp;
 pub mod eval_mesh;
 pub mod eval_points;
 pub mod eval_primitives;
+pub mod eval_sim;
 pub mod eval_volume;
 pub mod field;
 pub mod geometry_set_ops;

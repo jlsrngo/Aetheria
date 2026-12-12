@@ -104,6 +104,16 @@ pub enum GeoValue {
     Volume(crate::core::model::geometry_set::VolumeGrid),
     /// Scalar field reduction result (Field Average/Min/Max nodes).
     Float(f64),
+    /// Heterogeneous key-value geometry bundle (Blender Bundle / Bundle Ops, §1C).
+    Bundle(std::collections::BTreeMap<String, GeoValue>),
+    /// Ordered heterogeneous value list (Blender List / Combine List, §1C).
+    List(Vec<GeoValue>),
+    /// Captured subgraph closure evaluated lazily via `EvaluateClosure` (§1C).
+    Closure {
+        input_param: String,
+        body_nodes: std::collections::BTreeMap<String, super::graph::GeoNodeKind>,
+        output_node: String,
+    },
 }
 
 /// Builds an [`GeoValue::AttributedCurve`] with handles on the points and no attributes.
