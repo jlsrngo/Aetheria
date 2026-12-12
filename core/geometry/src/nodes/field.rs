@@ -311,6 +311,28 @@ pub enum FieldExpr {
         #[serde(default)]
         vertex_index: Option<Box<FieldExpr>>,
     },
+    /// Blender *Face Neighbors* `Face Count`: neighbor faces of a face
+    /// (faces sharing an edge with it, excluding itself).
+    FaceNeighborCount {
+        #[serde(default)]
+        face_index: Option<Box<FieldExpr>>,
+    },
+    /// Blender *Edge Neighbors* `Face Count`: faces using an edge.
+    EdgeNeighborFaceCount {
+        #[serde(default)]
+        edge_index: Option<Box<FieldExpr>>,
+    },
+    /// Blender *Edge Vertices* `Vertex Index 1` (lower endpoint in this
+    /// kernel's sorted edge list).
+    EdgeVertexIndex1 {
+        #[serde(default)]
+        edge_index: Option<Box<FieldExpr>>,
+    },
+    /// Blender *Edge Vertices* `Vertex Index 2` (higher endpoint here).
+    EdgeVertexIndex2 {
+        #[serde(default)]
+        edge_index: Option<Box<FieldExpr>>,
+    },
     /// Blender *Face of Corner*: face index of a corner (current corner by default).
     FaceOfCorner {
         #[serde(default)]
@@ -932,6 +954,50 @@ impl FieldExpr {
                     0.0
                 } else {
                     topo.vert_edges[vertex as usize].len() as f64
+                }
+            }
+            Self::FaceNeighborCount { face_index } => {
+                let Some(topo) = &ctx.topology else {
+                    return 0.0;
+                };
+                let face = topology_target_index(face_index, ctx, ctx.index as f64);
+                if face < 0 {
+                    0.0
+                } else {
+                    topo.face_neighbor_count(face as usize) as f64
+                }
+            }
+            Self::EdgeNeighborFaceCount { edge_index } => {
+                let Some(topo) = &ctx.topology else {
+                    return 0.0;
+                };
+                let edge = topology_target_index(edge_index, ctx, ctx.index as f64);
+                if edge < 0 || (edge as usize) >= topo.edge_corners.len() {
+                    0.0
+                } else {
+                    topo.edge_corners[edge as usize].len() as f64
+                }
+            }
+            Self::EdgeVertexIndex1 { edge_index } => {
+                let Some(topo) = &ctx.topology else {
+                    return 0.0;
+                };
+                let edge = topology_target_index(edge_index, ctx, ctx.index as f64);
+                if edge < 0 {
+                    0.0
+                } else {
+                    topo.edges.get(edge as usize).map(|e| e.0 as f64).unwrap_or(0.0)
+                }
+            }
+            Self::EdgeVertexIndex2 { edge_index } => {
+                let Some(topo) = &ctx.topology else {
+                    return 0.0;
+                };
+                let edge = topology_target_index(edge_index, ctx, ctx.index as f64);
+                if edge < 0 {
+                    0.0
+                } else {
+                    topo.edges.get(edge as usize).map(|e| e.1 as f64).unwrap_or(0.0)
                 }
             }
             Self::FaceOfCorner { corner_index } => {

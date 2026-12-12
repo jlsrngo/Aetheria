@@ -403,6 +403,50 @@ fn kmot_sim18_curve_spline_attrs_and_scene_time() {
 }
 
 #[test]
+fn kmot_sim18_input_mesh_topology_fields() {
+    // Blender Input Mesh Face/Edge Neighbors + Edge Vertices fields:
+    // cube faces each neighbor 4 faces; cube edges touch 2 faces and
+    // connect sorted vertex pairs with endpoints on the cube corners.
+    let store = |input: &str, name: &str, domain: &str, field: FieldExpr| GeoNodeKind::StoreNamedAttribute {
+        input: input.into(),
+        name: name.into(),
+        domain: domain.into(),
+        value_field: Box::new(field),
+    };
+    let g = graph(
+        vec![
+            ("box", cube_node()),
+            ("fc", store("box", "nbrs", "face", FieldExpr::FaceNeighborCount { face_index: None })),
+            ("ec", store("fc", "fcnt", "edge", FieldExpr::EdgeNeighborFaceCount { edge_index: None })),
+            ("v1", store("ec", "v1", "edge", FieldExpr::EdgeVertexIndex1 { edge_index: None })),
+            ("v2", store("v1", "v2", "edge", FieldExpr::EdgeVertexIndex2 { edge_index: None })),
+            ("px", store("v2", "p1x", "edge", FieldExpr::VecX { inner: Box::new(VectorFieldExpr::EdgeVertexPosition1) })),
+        ],
+        "px",
+    );
+    let attrs = match eval(&g, "px") {
+        GeoValue::Attributed { attributes, .. } => attributes,
+        other => panic!("expected Attributed {other:?}"),
+    };
+    let floats = |name: &str| match &attrs.get(name).unwrap().storage {
+        AttributeStorage::Float(v) => v.clone(),
+        other => panic!("{name} storage {other:?}"),
+    };
+    let nbrs = floats("nbrs");
+    assert_eq!(nbrs.len(), 6);
+    assert!(nbrs.iter().all(|x| *x == 4.0), "cube face neighbor counts: {nbrs:?}");
+    let fcnt = floats("fcnt");
+    assert_eq!(fcnt.len(), 12);
+    assert!(fcnt.iter().all(|x| *x == 2.0), "cube edge face counts: {fcnt:?}");
+    let v1 = floats("v1");
+    let v2 = floats("v2");
+    assert_eq!(v1.len(), 12);
+    assert!(v1.iter().zip(&v2).all(|(a, b)| a < b), "sorted endpoints: {v1:?} vs {v2:?}");
+    let p1x = floats("p1x");
+    assert!(p1x.iter().all(|x| x.abs() == 1.0), "endpoint x on cube corners: {p1x:?}");
+}
+
+#[test]
 fn kmot_sim18_mesh_wraps_bevel_dual_separate_edgesplit_uv() {
     // Fase 3A wraps: MeshBevel / DualMesh / SeparateComponents /
     // EdgeSplit / UvUnwrap / UvPackIslands over existing core ops.

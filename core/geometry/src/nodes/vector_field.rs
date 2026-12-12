@@ -15,6 +15,11 @@ pub enum VectorFieldExpr {
     ConstVec { value: [f64; 3] },
     /// Current element position.
     Position,
+    /// Position of the first edge vertex (Blender Edge Vertices
+    /// `Position 1`; lower endpoint in this kernel's sorted edge list).
+    EdgeVertexPosition1,
+    /// Position of the second edge vertex (Blender `Position 2`).
+    EdgeVertexPosition2,
     /// Current element normal.
     Normal,
     /// Vector from three scalar fields (Blender Combine XYZ / Combine Vector).
@@ -58,11 +63,23 @@ pub enum VectorFieldExpr {
     },
 }
 
+fn edge_vertex_position(ctx: &FieldContext, second: bool) -> Vec3 {
+    let Some(topo) = &ctx.topology else {
+        return ctx.pos;
+    };
+    let Some(&(a, b)) = topo.edges.get(ctx.index) else {
+        return ctx.pos;
+    };
+    topo.vert_pos(if second { b } else { a })
+}
+
 impl VectorFieldExpr {
     pub fn eval_vec(&self, ctx: &FieldContext) -> Vec3 {
         match self {
             Self::ConstVec { value } => Vec3::new(value[0], value[1], value[2]),
             Self::Position => ctx.pos,
+            Self::EdgeVertexPosition1 => edge_vertex_position(ctx, false),
+            Self::EdgeVertexPosition2 => edge_vertex_position(ctx, true),
             Self::Normal => ctx.normal,
             Self::CombineXYZ { x, y, z } => Vec3::new(x.eval(ctx), y.eval(ctx), z.eval(ctx)),
             Self::AddVec { a, b } => a.eval_vec(ctx) + b.eval_vec(ctx),

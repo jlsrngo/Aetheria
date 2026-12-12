@@ -194,6 +194,32 @@ impl MeshTopology {
         self.corner_face.len()
     }
 
+    pub(super) fn vert_pos(&self, vi: usize) -> Vec3 {
+        self.verts.get(vi).copied().unwrap_or(Vec3::ZERO)
+    }
+
+    /// Unique neighboring faces of `face_i` (faces sharing an edge,
+    /// excluding itself), for the Face Neighbors field.
+    pub(super) fn face_neighbor_count(&self, face_i: usize) -> i64 {
+        if face_i >= self.face_corner_start.len().saturating_sub(1) {
+            return 0;
+        }
+        let mut set = std::collections::BTreeSet::new();
+        for corner in self.face_corner_start[face_i]..self.face_corner_start[face_i + 1] {
+            let ei = self.corner_next_edge[corner];
+            if ei < 0 {
+                continue;
+            }
+            for &c in &self.edge_corners[ei as usize] {
+                let f = self.corner_face[c];
+                if f != face_i {
+                    set.insert(f);
+                }
+            }
+        }
+        set.len() as i64
+    }
+
     pub(super) fn corner_context(&self, corner: usize, parent: &FieldContext) -> FieldContext {
         let vi = self.corner_vertex[corner];
         let fi = self.corner_face[corner];
