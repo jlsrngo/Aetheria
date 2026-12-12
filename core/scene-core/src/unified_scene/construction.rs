@@ -92,6 +92,7 @@ impl UnifiedScene {
             timeline_markers: Vec::new(),
             sequencer: None,
             compositor: None,
+            sculpt_sessions: BTreeMap::new(),
         };
         let mod_ids: Vec<String> = scene.modifier_stacks.keys().cloned().collect();
         for id in mod_ids {
@@ -181,6 +182,7 @@ impl UnifiedScene {
             timeline_markers: Vec::new(),
             sequencer: None,
             compositor: None,
+            sculpt_sessions: BTreeMap::new(),
         })
     }
 

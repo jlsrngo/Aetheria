@@ -179,6 +179,33 @@ pub struct UnifiedBrushEdit {
     pub color: Option<[f32; 3]>,
     pub sculpt_kind: Option<String>,
     pub bone_name: Option<String>,
+    #[serde(default)]
+    pub falloff: Option<String>,
+    #[serde(default)]
+    pub cavity_automask: Option<f64>,
+    #[serde(default)]
+    pub cavity_invert: Option<bool>,
+    #[serde(default)]
+    pub dyntopo_max_edge: Option<f64>,
+    #[serde(default)]
+    pub dir: Option<[f32; 3]>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnifiedRetopoLandmarksInput {
+    pub curves: Vec<Vec<[f32; 3]>>,
+    #[serde(default)]
+    pub max_angle_deg: Option<f64>,
+    #[serde(default)]
+    pub retopo: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnifiedExtractFaceSetInput {
+    pub set_ids: Vec<u32>,
+    pub target_entity_id: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -222,6 +249,12 @@ pub struct UnifiedEditRequest {
     pub material: Option<UnifiedMaterialEdit>,
     /// Interactive viewport brush (`sculpt`, `weight_paint`, `texture_paint`) at a 3D hit point.
     pub brush: Option<UnifiedBrushEdit>,
+    /// Landmark-guided quad retopology on `entity_id`.
+    #[serde(default)]
+    pub retopo_landmarks: Option<UnifiedRetopoLandmarksInput>,
+    /// Extract connected face set IDs from `entity_id` into a new standalone entity.
+    #[serde(default)]
+    pub extract_face_set: Option<UnifiedExtractFaceSetInput>,
     /// Non-destructive procedural modifier stack (`geometry::modifiers::ModifierStack`) for `entity_id`.
     pub modifier_stack: Option<geometry::modifiers::ModifierStack>,
     /// Stylized anime stroke FX or slash arc part (`geometry::stroke_fx`).

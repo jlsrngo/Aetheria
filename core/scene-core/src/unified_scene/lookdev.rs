@@ -104,38 +104,17 @@ impl UnifiedScene {
         let strn = (strength as f64).clamp(0.01, 1.0);
 
         match mode.trim().to_ascii_lowercase().as_str() {
-            "sculpt" => {
-                let poly = self.session.get_poly_part(&forma_part)?;
-                let sm = match sculpt_kind
-                    .unwrap_or("inflate")
-                    .trim()
-                    .to_ascii_lowercase()
-                    .as_str()
-                {
-                    "smooth" => geometry::core::deform::SculptMode::Smooth,
-                    "flatten" => geometry::core::deform::SculptMode::Flatten,
-                    "pinch" => geometry::core::deform::SculptMode::Pinch,
-                    "crease" => geometry::core::deform::SculptMode::Crease,
-                    _ => geometry::core::deform::SculptMode::Inflate,
-                };
-                let disp = if matches!(sm, geometry::core::deform::SculptMode::Smooth) {
-                    (strn * 3.0).ceil()
-                } else {
-                    strn * 0.035
-                };
-                let sculpted = geometry::core::deform::deform_sculpt(
-                    &poly,
-                    sm,
-                    center_zup,
-                    rad,
-                    disp,
-                    geometry::core::math::Vec3::ZERO,
-                    0,
-                    (self.entities[entity_id].mesh_revision as u32).saturating_add(7),
-                )?;
-                let _ = self.update_part_geometry(entity_id, sculpted)?;
-                Ok(())
-            }
+            "sculpt" => self.apply_viewport_brush_ex(
+                entity_id,
+                mode,
+                hit_point_yup,
+                radius,
+                strength,
+                color,
+                sculpt_kind,
+                bone_name,
+                ViewportSculptOptions::default(),
+            ),
             "weight_paint" => {
                 let poly = self.effective_poly_part(entity_id)?;
                 let rig = self
@@ -409,14 +388,12 @@ impl UnifiedScene {
                 bone_name,
             );
         }
-        let forma_part = self
-            .entities
-            .get(entity_id)
-            .ok_or_else(|| {
+        let (forma_part, current_rev) = {
+            let ent = self.entities.get(entity_id).ok_or_else(|| {
                 format!("[CHECK] apply_viewport_brush_ex: unknown entity '{entity_id}'")
-            })?
-            .forma_part
-            .clone();
+            })?;
+            (ent.forma_part.clone(), ent.mesh_revision)
+        };
         let center_zup = geometry::core::math::Vec3::new(
             hit_point_yup[0] as f64,
             -(hit_point_yup[2] as f64),
@@ -430,24 +407,7 @@ impl UnifiedScene {
         let rad = (radius as f64).clamp(0.01, 2.0);
         let strn = (strength as f64).clamp(0.01, 1.0);
         let sm = parse_viewport_sculpt_mode(sculpt_kind.unwrap_or("inflate"))?;
-        let op_id = (self.entities[entity_id].mesh_revision as u32).saturating_add(7);
-        let base_arc = self.session.get_poly_part(&forma_part)?;
-        let working = if let Some(max_edge_length) = opts.dyntopo_max_edge {
-            let settings = geometry::core::dyntopo::DyntopoSettings {
-                max_edge_length: max_edge_length.max(1e-4),
-                voxel_size: (max_edge_length * 0.7).max(1e-4),
-            };
-            let (retess, _changed) = geometry::core::dyntopo::dyntopo_retessellate_local(
-                &base_arc,
-                center_zup,
-                rad,
-                &settings,
-                op_id,
-            )?;
-            retess
-        } else {
-            (*base_arc).clone()
-        };
+        let op_id = (current_rev as u32).saturating_add(7);
         let disp = if matches!(sm, geometry::core::deform::SculptMode::Smooth) {
             (strn * 3.0).ceil()
         } else {
@@ -460,11 +420,106 @@ impl UnifiedScene {
             cavity_automask: opts.cavity_automask,
             cavity_invert: opts.cavity_invert,
         };
-        let sculpted = geometry::core::deform::deform_sculpt_ex(
-            &working, sm, center_zup, rad, disp, dir_zup, 0, params, op_id,
-        )?;
+        let sculpted = if let Some(max_edge_length) = opts.dyntopo_max_edge {
+            self.sculpt_sessions.remove(entity_id);
+            let base_arc = self.session.get_poly_part(&forma_part)?;
+            let settings = geometry::core::dyntopo::DyntopoSettings {
+                max_edge_length: max_edge_length.max(1e-4),
+                voxel_size: (max_edge_length * 0.7).max(1e-4),
+            };
+            let (retess, _changed) = geometry::core::dyntopo::dyntopo_retessellate_local(
+                &base_arc,
+                center_zup,
+                rad,
+                &settings,
+                op_id,
+            )?;
+            geometry::core::deform::deform_sculpt_ex(
+                &retess, sm, center_zup, rad, disp, dir_zup, 0, params, op_id,
+            )?
+        } else {
+            let needs_rebuild = self
+                .sculpt_sessions
+                .get(entity_id)
+                .map(|(rev, _)| *rev != current_rev)
+                .unwrap_or(true);
+            if needs_rebuild {
+                let base_arc = self.session.get_poly_part(&forma_part)?;
+                let session =
+                    geometry::core::deform::SculptSession::new((*base_arc).clone(), 0.0);
+                self.sculpt_sessions
+                    .insert(entity_id.to_string(), (current_rev, session));
+            }
+            let (_, session) = self
+                .sculpt_sessions
+                .get_mut(entity_id)
+                .ok_or_else(|| "[CHECK] missing sculpt session entry".to_string())?;
+            let _moved = session.apply_dab(sm, center_zup, rad, disp, dir_zup, params, op_id)?;
+            session.mesh().clone()
+        };
         let _ = self.update_part_geometry(entity_id, sculpted)?;
+        if opts.dyntopo_max_edge.is_none() {
+            if let (Some(new_rev), Some((cached_rev, _))) = (
+                self.entities.get(entity_id).map(|e| e.mesh_revision),
+                self.sculpt_sessions.get_mut(entity_id),
+            ) {
+                *cached_rev = new_rev;
+            }
+        }
         Ok(())
+    }
+
+    /// Landmark-guided quad retopology for an entity's authoritative Forma mesh.
+    /// Converts Studio Y-up curve polylines into Forma Z-up before invoking `hullyeah_quadrify_with_landmarks_forma`.
+    pub fn retopologize_entity_with_landmarks(
+        &mut self,
+        entity_id: &str,
+        landmark_curves_yup: &[Vec<[f32; 3]>],
+        max_angle_deg: f64,
+        retopo: bool,
+    ) -> Result<usize, String> {
+        let (forma_part, rev) = {
+            let ent = self.entities.get(entity_id).ok_or_else(|| {
+                format!("[CHECK] retopologize_entity_with_landmarks: unknown entity '{entity_id}'")
+            })?;
+            (ent.forma_part.clone(), ent.mesh_revision)
+        };
+        let poly = self.session.get_poly_part(&forma_part)?;
+        let curves_zup: Vec<Vec<geometry::core::math::Vec3>> = landmark_curves_yup
+            .iter()
+            .map(|c| {
+                c.iter()
+                    .map(|p| {
+                        geometry::core::math::Vec3::new(p[0] as f64, -(p[2] as f64), p[1] as f64)
+                    })
+                    .collect()
+            })
+            .collect();
+        let (quad_mesh, report) =
+            crate::bridges::hullyeah_bridge::hullyeah_quadrify_with_landmarks_forma(
+                &poly,
+                &curves_zup,
+                max_angle_deg,
+                retopo,
+                (rev as u32).saturating_add(11),
+            )?;
+        self.sculpt_sessions.remove(entity_id);
+        let _ = self.update_part_geometry(entity_id, quad_mesh)?;
+        Ok(report.quads.len())
+    }
+
+    /// Extracts one or more face-set IDs from `source_entity_id` and registers the result
+    /// as a standalone Studio entity `target_entity_id`. Returns the extracted face count.
+    pub fn extract_entity_face_set_as_part(
+        &mut self,
+        source_entity_id: &str,
+        target_entity_id: &str,
+        set_ids: &[u32],
+    ) -> Result<usize, String> {
+        let extracted = self.extract_entity_face_set(source_entity_id, set_ids)?;
+        let face_count = extracted.faces.len();
+        self.insert_fx_poly_part(target_entity_id, "extracted_face_set", extracted)?;
+        Ok(face_count)
     }
 
     /// Extracts one or more connected face sets from an entity's authoritative

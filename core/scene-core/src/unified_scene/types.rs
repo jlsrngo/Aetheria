@@ -209,4 +209,7 @@ pub struct UnifiedScene {
     pub sequencer: Option<crate::sequencer::ShotSequencer>,
     /// Optional post-render lookdev pass chain (`scene_core::compositor::CompositorStack`).
     pub compositor: Option<crate::compositor::CompositorStack>,
+    /// Persistent spatial sculpt session cache per entity `(mesh_revision, SculptSession)`
+    /// for amortized multi-dab viewport sculpting without whole-mesh re-indexing.
+    pub sculpt_sessions: BTreeMap<String, (u64, geometry::core::deform::SculptSession)>,
 }

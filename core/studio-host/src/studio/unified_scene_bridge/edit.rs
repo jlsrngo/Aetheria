@@ -7,6 +7,27 @@ use super::summarize::summarize_entities;
 use super::types::{UnifiedEditRequest, UnifiedEditResponse, UnifiedStrokeFxInput};
 use scene_core::scene_registry::scene_registry;
 
+fn parse_sculpt_falloff(name: Option<&str>) -> Result<geometry::core::deform::SculptFalloff, String> {
+    use geometry::core::deform::SculptFalloff;
+    match name
+        .unwrap_or("wendland_c2")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "wendland_c2" | "wendland" | "default" => Ok(SculptFalloff::WendlandC2),
+        "smoothstep" => Ok(SculptFalloff::Smoothstep),
+        "quadratic" | "quad" => Ok(SculptFalloff::Quadratic),
+        "linear" => Ok(SculptFalloff::Linear),
+        "sphere" => Ok(SculptFalloff::Sphere),
+        "cosine" | "cos" => Ok(SculptFalloff::Cosine),
+        "constant" | "flat" => Ok(SculptFalloff::Constant),
+        other => Err(format!(
+            "[CHECK] Unknown sculpt falloff '{other}' (expected wendland_c2|smoothstep|quadratic|linear|sphere|cosine|constant)"
+        )),
+    }
+}
+
 /// `POST /api/studio/unified/edit` — Live Transform Gizmo (Forma mesh translate/rotate/scale),
 /// Material Core parameter inspection/re-baking, and editable `CharacterActionSequence` tracks.
 pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl IntoResponse {
@@ -243,7 +264,14 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
                 .as_deref()
                 .ok_or_else(|| "[CHECK] brush edit requires entityId".to_string())?;
             skip_post_rebake = brush.mode.trim().eq_ignore_ascii_case("texture_paint");
-            scene.apply_viewport_brush(
+            let opts = scene_core::unified_scene::ViewportSculptOptions {
+                falloff: parse_sculpt_falloff(brush.falloff.as_deref())?,
+                cavity_automask: brush.cavity_automask.unwrap_or(0.0),
+                cavity_invert: brush.cavity_invert.unwrap_or(false),
+                dyntopo_max_edge: brush.dyntopo_max_edge,
+                dir: brush.dir.unwrap_or([0.0, 0.0, 0.0]),
+            };
+            scene.apply_viewport_brush_ex(
                 eid,
                 &brush.mode,
                 brush.hit_point,
@@ -252,7 +280,29 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
                 brush.color,
                 brush.sculpt_kind.as_deref(),
                 brush.bone_name.as_deref(),
+                opts,
             )?;
+        }
+
+        if let Some(ref rl) = req.retopo_landmarks {
+            let eid = req
+                .entity_id
+                .as_deref()
+                .ok_or_else(|| "[CHECK] retopoLandmarks edit requires entityId".to_string())?;
+            let _ = scene.retopologize_entity_with_landmarks(
+                eid,
+                &rl.curves,
+                rl.max_angle_deg.unwrap_or(45.0),
+                rl.retopo.unwrap_or(false),
+            )?;
+        }
+
+        if let Some(ref ex) = req.extract_face_set {
+            let eid = req
+                .entity_id
+                .as_deref()
+                .ok_or_else(|| "[CHECK] extractFaceSet edit requires entityId".to_string())?;
+            let _ = scene.extract_entity_face_set_as_part(eid, &ex.target_entity_id, &ex.set_ids)?;
         }
 
         if let Some(ref fx) = req.stroke_fx {

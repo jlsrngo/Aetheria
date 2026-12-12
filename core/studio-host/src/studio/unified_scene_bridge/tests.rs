@@ -513,6 +513,73 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
     .await;
     assert_eq!(st_dr, 200);
 
+    // 3f. Extended viewport sculpt (falloff + cavity automask + persistent session) + face-set extract + landmark retopo
+    let brush_extract_payload = serde_json::json!({
+        "sceneId": scene_id,
+        "entityId": "cloak",
+        "rebakeMaterial": false,
+        "brush": {
+            "mode": "sculpt",
+            "hitPoint": [0.0, 0.9, -0.15],
+            "radius": 0.25,
+            "strength": 0.5,
+            "sculptKind": "clay_strips",
+            "falloff": "smoothstep",
+            "cavityAutomask": 0.25,
+            "cavityInvert": false
+        },
+        "extractFaceSet": {
+            "setIds": [0],
+            "targetEntityId": "cloak_fs0"
+        }
+    });
+    let (st_bx, _, body_bx) = handle_local_request(
+        "POST",
+        "/api/studio/unified/edit",
+        json_auth_headers(),
+        Some(brush_extract_payload.to_string().into_bytes()),
+    )
+    .await;
+    assert_eq!(
+        st_bx,
+        200,
+        "extended brush/extract failed: {}",
+        String::from_utf8_lossy(&body_bx)
+    );
+    let bx_json: serde_json::Value = serde_json::from_slice(&body_bx).unwrap();
+    assert!(
+        bx_json["data"]["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["id"] == "cloak_fs0"),
+        "extractFaceSet must register new entity 'cloak_fs0'"
+    );
+
+    let retopo_payload = serde_json::json!({
+        "sceneId": scene_id,
+        "entityId": "cloak_fs0",
+        "rebakeMaterial": false,
+        "retopoLandmarks": {
+            "curves": [[[0.0, 0.9, -0.15], [0.1, 0.9, -0.15]]],
+            "maxAngleDeg": 45.0,
+            "retopo": false
+        }
+    });
+    let (st_rt, _, body_rt) = handle_local_request(
+        "POST",
+        "/api/studio/unified/edit",
+        json_auth_headers(),
+        Some(retopo_payload.to_string().into_bytes()),
+    )
+    .await;
+    assert_eq!(
+        st_rt,
+        200,
+        "retopoLandmarks failed: {}",
+        String::from_utf8_lossy(&body_rt)
+    );
+
     // 4. Export validated GLB bytes
     let export_payload = serde_json::json!({
         "sceneId": scene_id,

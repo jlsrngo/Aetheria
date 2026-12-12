@@ -238,3 +238,94 @@ fn grease_pencil_layer_interpolates_between_keyframes() {
     assert!((p0.pressure - 0.5).abs() < 1e-5, "midpoint pressure={}", p0.pressure);
     assert!((p0.color[0] - 0.5).abs() < 1e-5 && (p0.color[2] - 0.5).abs() < 1e-5);
 }
+
+#[test]
+fn unified_scene_sculpt_session_reuses_cache_across_dabs_and_extracts_face_sets() {
+    use geometry::core::deform::SculptFalloff;
+    use scene_core::unified_scene::{UnifiedScene, ViewportSculptOptions};
+
+    let mut scene = UnifiedScene::from_forma_script(
+        "sculpt_e2e",
+        Some("body = sphere(0.5, 16, rings=10) | add(box(0.3, 0.3, 0.3, at=(1.5, 0, 0)))"),
+    )
+    .expect("sculpt_e2e scene");
+    let before_v = scene.session.get_poly_part("body").unwrap().verts.clone();
+    let opts = ViewportSculptOptions {
+        falloff: SculptFalloff::Smoothstep,
+        cavity_automask: 0.2,
+        cavity_invert: false,
+        dyntopo_max_edge: None,
+        dir: [0.0, 0.0, 0.0],
+    };
+    scene
+        .apply_viewport_brush_ex(
+            "body",
+            "sculpt",
+            [0.5, 0.0, 0.0],
+            0.35,
+            0.8,
+            None,
+            Some("clay_strips"),
+            None,
+            opts,
+        )
+        .expect("dab 1");
+    let rev1 = scene.entities["body"].mesh_revision;
+    assert_eq!(scene.sculpt_sessions.get("body").map(|(r, _)| *r), Some(rev1));
+
+    scene
+        .apply_viewport_brush_ex(
+            "body",
+            "sculpt",
+            [0.5, 0.05, 0.0],
+            0.35,
+            0.8,
+            None,
+            Some("clay_strips"),
+            None,
+            opts,
+        )
+        .expect("dab 2");
+    let rev2 = scene.entities["body"].mesh_revision;
+    assert!(rev2 > rev1);
+    assert_eq!(scene.sculpt_sessions.get("body").map(|(r, _)| *r), Some(rev2));
+    let after_v = scene.session.get_poly_part("body").unwrap().verts.clone();
+    assert!(
+        before_v
+            .iter()
+            .zip(after_v.iter())
+            .any(|(a, b)| (*b - *a).len() > 1e-4),
+        "cached sculpt dabs must displace geometry"
+    );
+
+    // Dyntopo dab must evict cached non-dyntopo session & refine local topology
+    let prev_v_len = after_v.len();
+    let dyntopo_opts = ViewportSculptOptions {
+        dyntopo_max_edge: Some(0.15),
+        ..Default::default()
+    };
+    scene
+        .apply_viewport_brush_ex(
+            "body",
+            "sculpt",
+            [0.0, 0.5, 0.0],
+            0.3,
+            0.5,
+            None,
+            Some("inflate"),
+            None,
+            dyntopo_opts,
+        )
+        .expect("dyntopo dab");
+    assert!(
+        scene.sculpt_sessions.get("body").is_none(),
+        "dyntopo dab must invalidate persistent session cache"
+    );
+    assert!(scene.session.get_poly_part("body").unwrap().verts.len() >= prev_v_len);
+
+    let extracted_faces = scene
+        .extract_entity_face_set_as_part("body", "body_part0", &[0])
+        .expect("extract face set 0 as entity");
+    assert!(extracted_faces > 0);
+    assert!(scene.entities.contains_key("body_part0"));
+}
