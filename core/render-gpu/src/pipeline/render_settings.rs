@@ -213,6 +213,9 @@ pub struct NprV3Settings {
     pub taa_blend: f32,
     #[serde(alias = "irradianceProbe", default, skip_serializing_if = "Option::is_none")]
     pub irradiance_probe: Option<crate::pipeline::light_probes::IrradianceProbeSh>,
+    /// K-REN14 multiple sphere probes (max 4; empty = single-probe path).
+    #[serde(alias = "sphereProbes", default, skip_serializing_if = "Vec::is_empty")]
+    pub sphere_probes: Vec<crate::pipeline::light_probes::SphereProbeDesc>,
     #[serde(alias = "planarReflection", default, skip_serializing_if = "Option::is_none")]
     pub planar_reflection: Option<crate::pipeline::light_probes::PlanarReflectionDesc>,
     #[serde(alias = "volumetric", default, skip_serializing_if = "Option::is_none")]
@@ -283,6 +286,7 @@ impl Default for NprV3Settings {
             taa_enabled: false,
             taa_blend: default_taa_blend(),
             irradiance_probe: None,
+            sphere_probes: Vec::new(),
             planar_reflection: None,
             volumetric: None,
         }
@@ -390,6 +394,15 @@ impl NprV3Settings {
             return Err("[CHECK] npr_v3_settings lighting/postfx contains invalid value".into());
         }
         if let Some(ref probe) = self.irradiance_probe {
+            probe.validate()?;
+        }
+        if self.sphere_probes.len() > 4 {
+            return Err(format!(
+                "[CHECK] sphere_probes count {} exceeds GPU limit 4",
+                self.sphere_probes.len()
+            ));
+        }
+        for probe in &self.sphere_probes {
             probe.validate()?;
         }
         if let Some(ref pr) = self.planar_reflection {

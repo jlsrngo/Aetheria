@@ -40,6 +40,8 @@ tetap 0 dependency domain) + bridge `core/scene-core/src/bridges/jolteon_bridge.
 
 | K-REN13 (GPU, sebagian) | SSR kini memakai `ssr_thickness_m`/`ssr_max_distance_m` settings (sebelumnya hard-coded 0.28/4.5) lewat slot `sss_extra.z/w`; SSGI horizon memakai `fast_gi_rings` 1..=4 (uniform `ssgi_extra`, normalisasi tap mengikuti jumlah ring). Terverifikasi render: thickness & rings mengubah output. Belum: Hi-Z pyramid trace, ray-denoiser khusus, rough refraction/thickness amend | push ini |
 
+| K-REN14 (GPU, sebagian) | Multi sphere probes: `SphereProbeDesc` (maks 4, validasi) + `NprV3Settings.sphere_probes`; uniform `probe_vol_meta/probe_points/probe_coeffs` pada `GbFrameUniform`; shader memadukan SH9 antar-probe dengan falloff radius (fallback probe terdekat di luar semua radius) menggantikan probe tunggal bila terisi. Terverifikasi render: probe hangat/kekananan mewarnai sisi sphere secara berbeda. Belum: irradiance volume grid 3D/surfel baking multi-bounce, cubemap reflection probes, lookdev spheres di UI | push ini |
+
 Verifikasi K-REN1: `cargo test -p scene-core --lib -- jolteon_bridge` → 2 passed
 (uncap 1280px, lobes mengubah render Path, border menghitamkan sudut di luar crop,
 guard `[CHECK]`); `cargo test -p render-cpu --lib` → 28 passed.

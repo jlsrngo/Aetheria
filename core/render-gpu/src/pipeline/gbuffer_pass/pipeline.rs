@@ -443,7 +443,7 @@ impl GbufferPipeline {
             label: Some("nprv3-contact-shadow-shader"),
             source: wgpu::ShaderSource::Wgsl(r#"
 struct GbLight { pos_kind: vec4<f32>, dir_range: vec4<f32>, color_intensity: vec4<f32>, spot_params: vec4<f32>, area_params: vec4<f32>, area_up: vec4<f32> };
-struct Frame { view_proj: mat4x4<f32>, view: mat4x4<f32>, camera_pos: vec4<f32>, light_dir: vec4<f32>, fog_color: vec4<f32>, light_view_proj: mat4x4<f32>, scene_params: vec4<f32>, light_meta: vec4<f32>, ibl_params: vec4<f32>, csm_meta: vec4<f32>, clip_plane: vec4<f32>, probe_meta: vec4<f32>, probe_sh: array<vec4<f32>, 9>, extra_lights: array<GbLight, 8>, csm_view_projs: array<mat4x4<f32>, 3>, extra_light_shadow_vps: array<mat4x4<f32>, 5> };
+struct Frame { view_proj: mat4x4<f32>, view: mat4x4<f32>, camera_pos: vec4<f32>, light_dir: vec4<f32>, fog_color: vec4<f32>, light_view_proj: mat4x4<f32>, scene_params: vec4<f32>, light_meta: vec4<f32>, ibl_params: vec4<f32>, csm_meta: vec4<f32>, clip_plane: vec4<f32>, probe_meta: vec4<f32>, probe_sh: array<vec4<f32>, 9>, extra_lights: array<GbLight, 8>, csm_view_projs: array<mat4x4<f32>, 3>, extra_light_shadow_vps: array<mat4x4<f32>, 5>, probe_vol_meta: vec4<f32>, probe_points: array<vec4<f32>, 4>, probe_coeffs: array<vec4<f32>, 36> };
 struct Object { model: mat4x4<f32>, base_color: vec4<f32>, shadow_color: vec4<f32>, outline_color: vec4<f32>, params: vec4<f32>, rim_color: vec4<f32>, mtoon_params: vec4<f32>, uv_transform: vec4<f32>, material_flags: vec4<f32>, emissive_factor: vec4<f32>, extra_material: vec4<f32>, pbr_factors: vec4<f32>, id_info: vec4<u32> };
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(0) var<uniform> object: Object;

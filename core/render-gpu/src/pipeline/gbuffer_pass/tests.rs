@@ -551,6 +551,69 @@
     }
 
     #[test]
+    fn kmot_ren14_sphere_probes_tint_sides_warm_and_cool() {
+        use crate::schema::NprV3Settings;
+        use crate::{IrradianceProbeSh, SphereProbeDesc};
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(93, &uv_sphere(0.72, 32, 48));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.15, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 93,
+            model: Mat4::IDENTITY,
+            base_color: [0.55, 0.55, 0.55, 1.0],
+            shadow_color: [0.2, 0.2, 0.2, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let warm = IrradianceProbeSh::from_sky_ground([1.3, 0.55, 0.2], [0.5, 0.25, 0.12], 2.2);
+        let cool = IrradianceProbeSh::from_sky_ground([0.25, 0.5, 1.3], [0.12, 0.2, 0.5], 2.2);
+        let mut s = NprV3Settings::default();
+        s.outline_ink_hex = Some("#2b1910".to_string());
+        s.sphere_probes = vec![
+            SphereProbeDesc::from_irradiance_probe([-1.3, 0.2, 0.3], 3.5, &warm),
+            SphereProbeDesc::from_irradiance_probe([1.3, 0.2, 0.3], 3.5, &cool),
+        ];
+        assert!(s.validate().is_ok());
+        // More than 4 probes is a [CHECK] error.
+        let mut bad = NprV3Settings::default();
+        bad.sphere_probes = (0..5)
+            .map(|_| SphereProbeDesc::from_irradiance_probe([0.0; 3], 1.0, &warm))
+            .collect();
+        assert!(bad.validate().is_err());
+
+        renderer.set_npr_v3_settings(Some(s));
+        let rgba = renderer
+            .render_frame_rgba(160, 160, [0.06, 0.07, 0.09, 1.0], Vec3::new(0.0, 1.0, 0.25), &cam, &[item])
+            .expect("sphere probes render");
+        let side_rb = |x0: usize, x1: usize| -> f64 {
+            let (w, h) = (160usize, 160usize);
+            let mut sum = 0.0f64;
+            let mut cnt = 0u64;
+            for y in 58..102 {
+                for x in x0..x1 {
+                    let i = (y * w + x) * 4;
+                    sum += rgba[i] as f64 - rgba[i + 2] as f64;
+                    cnt += 1;
+                }
+            }
+            sum / cnt as f64
+        };
+        let left = side_rb(48, 72);
+        let right = side_rb(88, 112);
+        assert!(
+            left > right + 3.0,
+            "warm probe must tint the left side warmer than the cool right side (left R-B={left:.2} right={right:.2})"
+        );
+    }
+
+    #[test]
     fn kmot_ren13_ssr_thickness_and_fast_gi_rings_change_render() {
         use crate::schema::NprV3Settings;
         let mut renderer = RigRenderer::new().expect("wgpu renderer");

@@ -117,6 +117,50 @@ impl IrradianceProbeSh {
     }
 }
 
+/// One sphere reflection/irradiance probe (K-REN14): SH9 baked irradiance at a
+/// world centre with a smooth influence radius. Up to 4 are blended in the
+/// toon shader by inverse-distance falloff (nearest probe wins outright when
+/// outside every radius).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SphereProbeDesc {
+    pub center: [f32; 3],
+    /// Influence radius in meters (`0` = global fallback probe).
+    pub radius: f32,
+    pub intensity: f32,
+    /// L2 SH coefficients packed as `[r, g, b, 0.0]` (same layout as the single probe).
+    pub sh_coeffs: [[f32; 4]; 9],
+}
+
+impl SphereProbeDesc {
+    pub fn from_irradiance_probe(center: [f32; 3], radius: f32, probe: &IrradianceProbeSh) -> Self {
+        Self {
+            center,
+            radius,
+            intensity: probe.intensity,
+            sh_coeffs: probe.sh_coeffs,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.center.iter().all(|v| v.is_finite()) {
+            return Err("[CHECK] sphere_probe.center contains NaN/Inf".into());
+        }
+        if !self.radius.is_finite() || self.radius < 0.0 {
+            return Err(format!("[CHECK] sphere_probe.radius={} must be finite >= 0", self.radius));
+        }
+        if !self.intensity.is_finite() || self.intensity < 0.0 {
+            return Err(format!("[CHECK] sphere_probe.intensity={} must be finite >= 0", self.intensity));
+        }
+        for (i, c) in self.sh_coeffs.iter().enumerate() {
+            if !c.iter().all(|v| v.is_finite()) {
+                return Err(format!("[CHECK] sphere_probe.sh_coeffs[{i}] contains NaN/Inf"));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Real spherical harmonics basis functions `Y_{l,m}` (l = 0, 1, 2) for unit direction `d`.
 #[inline]
 pub fn sh_basis_l2(d: Vec3) -> [f32; 9] {

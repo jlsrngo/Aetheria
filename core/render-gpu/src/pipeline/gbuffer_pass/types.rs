@@ -38,6 +38,12 @@ pub(crate) struct GbFrameUniform {
     pub(crate) extra_lights: [GbLightUniform; 8],
     pub(crate) csm_view_projs: [[[f32; 4]; 4]; 3],
     pub(crate) extra_light_shadow_vps: [[[f32; 4]; 4]; 5],
+    /// K-REN14: x = sphere probe count (0 = single-probe path), yzw unused.
+    pub(crate) probe_vol_meta: [f32; 4],
+    /// K-REN14 probe centres (xyz) + intensity (w), max 4.
+    pub(crate) probe_points: [[f32; 4]; 4],
+    /// K-REN14 per-probe SH9 coefficients (4 probes × 9).
+    pub(crate) probe_coeffs: [[f32; 4]; 36],
 }
 
 #[repr(C)]

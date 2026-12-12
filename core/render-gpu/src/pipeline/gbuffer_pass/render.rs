@@ -299,6 +299,22 @@ impl GbufferPipeline {
             } else {
                 (0.0, 0.0, [[0.0; 4]; 9])
             };
+        // K-REN14 sphere-probe volume packing (max 4 probes, shader-blended).
+        let sphere_count = settings.sphere_probes.len().min(4);
+        let (probe_enabled, probe_intensity) = if sphere_count > 0 {
+            (1.0, 1.0)
+        } else {
+            (probe_enabled, probe_intensity)
+        };
+        let mut probe_points = [[0.0f32; 4]; 4];
+        let mut probe_coeffs = [[0.0f32; 4]; 36];
+        for (i, p) in settings.sphere_probes.iter().take(4).enumerate() {
+            probe_points[i] = [p.center[0], p.center[1], p.center[2], p.intensity.max(0.0)];
+            probe_coeffs[i * 9..i * 9 + 9].copy_from_slice(&p.sh_coeffs);
+            // Radius rides in the unused .w of the first SH coefficient.
+            probe_coeffs[i * 9][3] = p.radius.max(0.0);
+        }
+        let probe_vol_meta = [sphere_count as f32, 0.0, 0.0, 0.0];
 
         let gb_frame_u = GbFrameUniform {
             view_proj: cur_vp.to_cols_array_2d(),
@@ -347,6 +363,9 @@ impl GbufferPipeline {
                 extra_shadow_vps_mat[3].to_cols_array_2d(),
                 extra_shadow_vps_mat[4].to_cols_array_2d(),
             ],
+            probe_vol_meta,
+            probe_points,
+            probe_coeffs,
         };
         let frame_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("nprv3-frame-ubuf"),

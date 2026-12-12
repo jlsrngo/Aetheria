@@ -43,6 +43,10 @@ struct GbFrameUniform {
     extra_lights: array<GbLightUniform, 8>,
     csm_view_projs: array<mat4x4<f32>, 3>,
     extra_light_shadow_vps: array<mat4x4<f32>, 5>,
+    // K-REN14: x = sphere probe count, yzw unused
+    probe_vol_meta: vec4<f32>,
+    probe_points: array<vec4<f32>, 4>,
+    probe_coeffs: array<vec4<f32>, 36>,
 };
 
 struct GbObjectUniform {
@@ -295,7 +299,7 @@ fn sample_extra_light_shadow(world_pos: vec3<f32>, n: vec3<f32>, slot_f: f32) ->
     return acc / 9.0;
 }
 
-fn eval_sh9_irradiance(n: vec3<f32>) -> vec3<f32> {
+fn eval_sh9_irradiance(world_pos: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let x = n.x;
     let y = n.y;
     let z = n.z;
@@ -310,6 +314,59 @@ fn eval_sh9_irradiance(n: vec3<f32>) -> vec3<f32> {
         (1.0925484 * x * z) * 0.25,
         (0.5462742 * (x * x - y * y)) * 0.25,
     );
+    // K-REN14: sphere-probe volume blend (inverse-distance falloff with a
+    // smooth radius, nearest probe as fallback) replaces the single probe.
+    var blended = array<vec4<f32>, 9>();
+    var vol_weight_sum = 0.0;
+    var vol_intensity = 0.0;
+    let probe_count = u32(clamp(frame.probe_vol_meta.x + 0.5, 0.0, 4.0));
+    if (probe_count > 0u) {
+        var nearest_w = -1.0;
+        for (var p: u32 = 0u; p < probe_count; p = p + 1u) {
+            let ctr = frame.probe_points[p].xyz;
+            let radius = max(frame.probe_coeffs[p * 9u].w, 0.0);
+            let dist = length(world_pos - ctr);
+            var w = 1.0;
+            if (radius > 1e-4) {
+                w = smoothstep(radius, radius * 0.35, dist);
+            }
+            if (w > nearest_w) {
+                nearest_w = w;
+            }
+            let wi = w * max(frame.probe_points[p].w, 0.0);
+            vol_weight_sum = vol_weight_sum + wi;
+            vol_intensity = vol_intensity + wi;
+            for (var k: u32 = 0u; k < 9u; k = k + 1u) {
+                blended[k] = blended[k] + frame.probe_coeffs[p * 9u + k] * wi;
+            }
+        }
+        if (vol_weight_sum > 1e-5) {
+            for (var k: u32 = 0u; k < 9u; k = k + 1u) {
+                blended[k] = blended[k] / vol_weight_sum;
+            }
+        } else {
+            // Outside every radius: nearest probe at full weight.
+            var best = 0u;
+            var best_d = 1e30;
+            for (var p: u32 = 0u; p < probe_count; p = p + 1u) {
+                let d = length(world_pos - frame.probe_points[p].xyz);
+                if (d < best_d) {
+                    best_d = d;
+                    best = p;
+                }
+            }
+            for (var k: u32 = 0u; k < 9u; k = k + 1u) {
+                blended[k] = frame.probe_coeffs[best * 9u + k];
+            }
+            vol_intensity = max(frame.probe_points[best].w, 0.0);
+            vol_weight_sum = 1.0;
+        }
+        var vacc = vec3<f32>(0.0);
+        for (var k: u32 = 0u; k < 9u; k = k + 1u) {
+            vacc = vacc + blended[k].rgb * basis[k];
+        }
+        return max(vacc, vec3<f32>(0.0)) * vol_intensity * max(frame.probe_meta.y, 0.0);
+    }
     var acc = vec3<f32>(0.0);
     for (var k: u32 = 0u; k < 9u; k = k + 1u) {
         acc = acc + frame.probe_sh[k].rgb * basis[k];
@@ -410,7 +467,7 @@ fn eval_extra_lights_and_ibl(
         accum = accum + mix(ground_col, sky_col, hemi) * albedo_lin * frame.ibl_params.w * 0.35;
     }
     if (frame.probe_meta.x > 0.5) {
-        accum = accum + eval_sh9_irradiance(n) * albedo_lin;
+        accum = accum + eval_sh9_irradiance(world_pos, n) * albedo_lin;
     }
     return accum;
 }
