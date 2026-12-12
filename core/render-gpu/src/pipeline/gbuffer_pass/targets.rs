@@ -195,6 +195,7 @@ impl GbufferPipeline {
                 light_view_proj: Mat4::IDENTITY.to_cols_array_2d(),
                 inv_view: Mat4::IDENTITY.to_cols_array_2d(),
                 dof_extra: [0.0; 4],
+                froxel_extra: [0.0; 4],
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });

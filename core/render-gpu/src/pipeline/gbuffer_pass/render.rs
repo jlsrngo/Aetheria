@@ -82,7 +82,7 @@ impl GbufferPipeline {
             .as_ref()
             .filter(|v| v.enabled && v.density > 1e-5)
             .copied();
-        let (vol_dens, vol_scat, vol_g, vol_falloff, vol_base, vol_max_d, vol_alb, vol_emit) =
+        let (vol_dens, vol_scat, vol_g, vol_falloff, vol_base, vol_max_d, vol_alb, vol_emit, froxel_extra) =
             if let Some(v) = vol_active {
                 (
                     v.density.max(0.0),
@@ -93,9 +93,15 @@ impl GbufferPipeline {
                     v.max_distance.max(0.5),
                     v.albedo,
                     v.emission,
+                    [
+                        v.start_distance.max(0.0),
+                        v.steps.clamp(1, 64) as f32,
+                        if v.exponential_steps { 1.0 } else { 0.0 },
+                        0.0,
+                    ],
                 )
             } else {
-                (0.0, 0.0, 0.0, 0.0, 0.0, 24.0, [0.0; 3], [0.0; 3])
+                (0.0, 0.0, 0.0, 0.0, 0.0, 24.0, [0.0; 3], [0.0; 3], [0.0; 4])
             };
 
         // K-REN18 physical DoF packing: aperture radius (m) from f-stop/focal,
@@ -171,6 +177,7 @@ impl GbufferPipeline {
                 settings.dof_blades as f32,
                 settings.dof_rotation,
             ],
+            froxel_extra,
         };
         queue.write_buffer(&t.resolve_ubuf, 0, bytemuck::bytes_of(&resolve_u));
         let resolve_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {

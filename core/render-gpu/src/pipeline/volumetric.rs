@@ -27,6 +27,20 @@ pub struct GpuVolumeSettings {
     pub albedo: [f32; 3],
     /// Self-emission radiance term (linear RGB).
     pub emission: [f32; 3],
+    /// K-REN15 froxel raymarch step count (1..=64 in shader; default 16).
+    #[serde(default = "default_volume_steps")]
+    pub steps: u32,
+    /// K-REN15 exponential step distribution (denser steps near the camera)
+    /// instead of uniform spacing.
+    #[serde(default)]
+    pub exponential_steps: bool,
+    /// K-REN15 custom range start in meters along the ray (0 = at camera).
+    #[serde(default)]
+    pub start_distance: f32,
+}
+
+fn default_volume_steps() -> u32 {
+    16
 }
 
 impl Default for GpuVolumeSettings {
@@ -41,6 +55,9 @@ impl Default for GpuVolumeSettings {
             max_distance: 24.0,
             albedo: [0.85, 0.90, 1.0],
             emission: [0.0, 0.0, 0.0],
+            steps: default_volume_steps(),
+            exponential_steps: false,
+            start_distance: 0.0,
         }
     }
 }
@@ -73,6 +90,12 @@ impl GpuVolumeSettings {
         {
             return Err("[CHECK] volumetric albedo/emission must be finite and >= 0".into());
         }
+        if self.steps == 0 || self.steps > 64 {
+            return Err(format!("[CHECK] volumetric.steps={} must be in 1..=64", self.steps));
+        }
+        if !self.start_distance.is_finite() || self.start_distance < 0.0 {
+            return Err("[CHECK] volumetric.start_distance must be finite and >= 0".into());
+        }
         Ok(())
     }
 }
@@ -84,6 +107,20 @@ pub fn eval_hg_phase(cos_theta: f32, g: f32) -> f32 {
     let g2 = g * g;
     let denom = (1.0 + g2 - 2.0 * g * cos_theta).max(1e-4);
     (1.0 - g2) / (4.0 * std::f32::consts::PI * denom * denom.sqrt())
+}
+
+/// Froxel-style march position (K-REN15) for normalized step `u01` over a
+/// segment of length `seg_len` starting at `start_distance`: linear spacing,
+/// or exponential spacing concentrated near the camera (`exp(3u)` shaping,
+/// matching the WGSL march in `medoid_resolve.wgsl` §3b).
+pub fn march_offset(cfg: &GpuVolumeSettings, u01: f32, seg_len: f32) -> f32 {
+    let u = u01.clamp(0.0, 1.0);
+    if cfg.exponential_steps {
+        let k = 3.0f32;
+        seg_len * ((k * u).exp() - 1.0) / (k.exp() - 1.0)
+    } else {
+        seg_len * u
+    }
 }
 
 /// Height-exponential volumetric density at Y-up coordinate `y`.
@@ -105,6 +142,32 @@ mod tests {
         let fwd = eval_hg_phase(1.0, 0.65);
         let back = eval_hg_phase(-1.0, 0.65);
         assert!(fwd > back * 10.0, "HG phase should strongly favor forward scatter: {fwd} vs {back}");
+    }
+
+    #[test]
+    fn kmot_ren15_march_offset_linear_vs_exponential_distribution() {
+        let lin = GpuVolumeSettings::default();
+        let exp_cfg = GpuVolumeSettings { exponential_steps: true, ..Default::default() };
+        // Endpoints agree; exponential concentrates steps near the camera.
+        assert!((march_offset(&lin, 0.0, 10.0)).abs() < 1e-6);
+        assert!((march_offset(&lin, 1.0, 10.0) - 10.0).abs() < 1e-4);
+        assert!((march_offset(&exp_cfg, 1.0, 10.0) - 10.0).abs() < 1e-4);
+        let mid_lin = march_offset(&lin, 0.5, 10.0);
+        let mid_exp = march_offset(&exp_cfg, 0.5, 10.0);
+        assert!((mid_lin - 5.0).abs() < 1e-4);
+        assert!(mid_exp < mid_lin - 1.0, "exp mid={mid_exp} lin={mid_lin}");
+        // Monotonic in u for both.
+        let mut prev = -1.0f32;
+        for i in 0..=16 {
+            let v = march_offset(&exp_cfg, i as f32 / 16.0, 10.0);
+            assert!(v >= prev);
+            prev = v;
+        }
+        // Validation: steps bounds.
+        let bad = GpuVolumeSettings { enabled: true, steps: 0, ..Default::default() };
+        assert!(bad.validate().is_err());
+        let bad2 = GpuVolumeSettings { enabled: true, steps: 128, ..Default::default() };
+        assert!(bad2.validate().is_err());
     }
 
     #[test]

@@ -36,6 +36,8 @@ struct ResolveUniform {
     inv_view: mat4x4<f32>,
     // K-REN18 physical DoF: x = physical flag, y = focal_px, z = blades, w = rotation
     dof_extra: vec4<f32>,
+    // K-REN15 froxel march: x = start_distance_m, y = steps, z = exponential flag, w = unused
+    froxel_extra: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: ResolveUniform;
@@ -366,18 +368,34 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         rgb = clamp(rgb + (glow / 8.0) * bloom_str, vec3<f32>(0.0), vec3<f32>(1.0));
     }
 
-    // 3b. Shadowed Height-Exponential GPU Volumetrics (M35)
+    // 3b. Shadowed Height-Exponential GPU Volumetrics (M35) + K-REN15
+    // froxel-style march: configurable steps, exponential step distribution
+    // (denser near the camera) and custom range start.
     if (vol_dens > 1e-4) {
+        let march_start = max(u.froxel_extra.x, 0.0);
         let max_march = min(world_dist, max(u.vol_ext.z, 0.5));
-        let steps = 16;
-        let dt = max_march / f32(steps);
+        let seg_len = max(max_march - march_start, 0.0);
+        let steps = clamp(i32(u.froxel_extra.y + 0.5), 1, 64);
+        let exp_steps = u.froxel_extra.z > 0.5;
         let sun_dir = normalize(u.vol_sun_dir.xyz + vec3<f32>(0.0, 1e-5, 0.0));
         let phase = eval_hg_phase(dot(-ray_dir, sun_dir), u.planar_opts.w);
         var tr = 1.0;
         var in_scatter = vec3<f32>(0.0);
         let jitter = fract(sin(dot(in.pos.xy, vec2<f32>(12.9898, 78.233))) * 43758.5453);
-        for (var st = 0; st < steps; st = st + 1) {
-            let t = (f32(st) + 0.25 + 0.5 * jitter) * dt;
+        for (var st = 0; st < 64; st = st + 1) {
+            if (st >= steps) {
+                break;
+            }
+            let u01 = (f32(st) + 0.25 + 0.5 * jitter) / f32(steps);
+            var t_off = seg_len * u01;
+            var dt_local = seg_len / f32(steps);
+            if (exp_steps) {
+                let k = 3.0;
+                let ek = exp(k);
+                t_off = seg_len * ((exp(k * u01) - 1.0) / max(ek - 1.0, 1e-4));
+                dt_local = seg_len * (k * exp(k * u01) / max(ek - 1.0, 1e-4)) / f32(steps);
+            }
+            let t = march_start + t_off;
             let sp = u.camera_pos.xyz + ray_dir * t;
             let dy = max(sp.y - u.vol_ext.y, 0.0);
             let local_d = vol_dens * exp(-max(u.vol_ext.x, 0.0) * dy);
@@ -389,7 +407,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 if (l_uv.x > 0.01 && l_uv.x < 0.99 && l_uv.y > 0.01 && l_uv.y < 0.99 && l_ndc.z > 0.0 && l_ndc.z < 1.0) {
                     vis = textureSampleCompareLevel(shadow_map, shadow_sampler, l_uv, l_ndc.z - 0.002);
                 }
-                let step_tr = exp(-local_d * dt);
+                let step_tr = exp(-local_d * dt_local);
                 let scatter_src = u.vol_albedo.rgb * u.planar_opts.z * (0.28 + 1.4 * vis * phase) + u.vol_emission.rgb;
                 let step_integ = scatter_src * ((1.0 - step_tr) / max(local_d, 1e-4)) * local_d;
                 in_scatter = in_scatter + step_integ * tr;

@@ -32,6 +32,8 @@ tetap 0 dependency domain) + bridge `core/scene-core/src/bridges/jolteon_bridge.
 
 | K-REN20 (GPU, sebagian) | Readback pass EEVEE: `RigRenderer::readback_gbuffer_passes` → `GpuPassBuffers` (normal view-space, albedo, object-id, normalized-Z + `scene_rad`) dari tekstur G-buffer SSAA (downsample 2×2, decode f16 sendiri, staging buffer per tekstur); tekstur normal/albedo/object-id kini `COPY_SRC`. Terverifikasi render sphere: pid/k normal/albedo/Z valid di tengah, background 0 di sudut. Belum: mist terhitung di GPU (turunan CPU dari Z tersedia), pass Direct/Indirect split & Cryptomatte multi-rank dari EEVEE, custom AOV | push ini |
 
+| K-REN15 (GPU, sebagian) | Froxel-style frustum march: `GpuVolumeSettings.steps/exponential_steps/start_distance` (validasi 1..=64) + uniform `froxel_extra`; shader §3b kini march dengan distribusi eksponensial opsional (langkah rapat dekat kamera, `march_offset` CPU mirror teruji) dan range start kustom, tetap dengan shadow-map god-ray sampling per langkah. Belum: grid froxel 3D persisten dengan injeksi cahaya 3D & VDB heterogen di GPU (march tetap per-pixel dari kamera) | push ini |
+
 Verifikasi K-REN1: `cargo test -p scene-core --lib -- jolteon_bridge` → 2 passed
 (uncap 1280px, lobes mengubah render Path, border menghitamkan sudut di luar crop,
 guard `[CHECK]`); `cargo test -p render-cpu --lib` → 28 passed.

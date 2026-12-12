@@ -85,6 +85,8 @@ pub(crate) struct ResolveUniform {
     pub(crate) inv_view: [[f32; 4]; 4],
     /// K-REN18: x = physical-mode flag, y = focal_px (proj scale), z = blades, w = rotation.
     pub(crate) dof_extra: [f32; 4],
+    /// K-REN15: x = start_distance_m, y = steps, z = exponential-steps flag, w = unused.
+    pub(crate) froxel_extra: [f32; 4],
 }
 
 pub(crate) struct GbufferTargets {

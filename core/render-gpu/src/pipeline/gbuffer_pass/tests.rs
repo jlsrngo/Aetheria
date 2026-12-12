@@ -914,6 +914,9 @@
             max_distance: 16.0,
             albedo: [0.9, 0.75, 0.55],
             emission: [0.06, 0.04, 0.02],
+            steps: 16,
+            exponential_steps: false,
+            start_distance: 0.0,
         });
         renderer.set_npr_v3_settings(Some(vol_cfg));
         let vol_px = renderer
