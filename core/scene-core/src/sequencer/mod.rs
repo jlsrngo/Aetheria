@@ -11,7 +11,10 @@ use std::collections::BTreeMap;
 pub mod sound;
 pub mod strips;
 
-pub use strips::{ResolvedStrip, Strip, StripBlend, StripKind, StripModifier, StripStack};
+pub use strips::{
+    ResolvedStrip, Strip, StripBlend, StripFilterType, StripKind, StripModifier, StripStack,
+    StripTransformFit, VseChannel,
+};
 
 /// Transition mode applied when exiting a shot into the next shot.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

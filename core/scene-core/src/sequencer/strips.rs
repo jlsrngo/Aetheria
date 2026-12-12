@@ -101,6 +101,30 @@ pub enum StripBlend {
     Value,
 }
 
+/// How a strip's (cropped) image fits the canvas (K-CMP12.2):
+/// `Fill` covers (uniform scale = max axis ratio), `Fit` letterboxes
+/// (uniform scale = min axis ratio), `Stretch` scales axes independently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StripTransformFit {
+    #[default]
+    Fill,
+    Fit,
+    Stretch,
+}
+
+/// Strip resampling filter (K-CMP12.2). `Subsampled` maps to Bilinear in
+/// v1 (documented deviation; a mip chain is deferred).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StripFilterType {
+    #[default]
+    Bilinear,
+    Nearest,
+    Cubic,
+    Subsampled,
+}
+
 /// Curves modifier channel selector (K-CMP11.1).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -124,6 +148,10 @@ pub struct EqBand {
 
 fn default_seq_one() -> f32 {
     1.0
+}
+
+fn default_strip_origin() -> f32 {
+    0.5
 }
 
 fn default_seq_ones3() -> [f32; 3] {
@@ -329,6 +357,49 @@ pub struct Strip {
     /// unaffected).
     #[serde(default)]
     pub meta_collapsed: bool,
+    /// 2D transform translation in canvas pixels (K-CMP12.2).
+    #[serde(default)]
+    pub transform_x: f32,
+    #[serde(default)]
+    pub transform_y: f32,
+    /// 2D transform scale factors (K-CMP12.2; must be finite non-zero).
+    #[serde(default = "default_seq_one")]
+    pub transform_scale_x: f32,
+    #[serde(default = "default_seq_one")]
+    pub transform_scale_y: f32,
+    /// 2D transform rotation in degrees (K-CMP12.2).
+    #[serde(default)]
+    pub transform_rotation_deg: f32,
+    /// Transform pivot as a canvas fraction 0..=1 (K-CMP12.2; 0.5 = center).
+    #[serde(default = "default_strip_origin")]
+    pub transform_origin_x: f32,
+    #[serde(default = "default_strip_origin")]
+    pub transform_origin_y: f32,
+    /// Crop amounts in source pixels (K-CMP12.2).
+    #[serde(default)]
+    pub crop_left: u32,
+    #[serde(default)]
+    pub crop_right: u32,
+    #[serde(default)]
+    pub crop_top: u32,
+    #[serde(default)]
+    pub crop_bottom: u32,
+    /// Mirror flips applied after crop (K-CMP12.2).
+    #[serde(default)]
+    pub mirror_x: bool,
+    #[serde(default)]
+    pub mirror_y: bool,
+    /// Fit mode into the canvas (K-CMP12.2).
+    #[serde(default)]
+    pub transform_fit: StripTransformFit,
+    /// Resampling filter (K-CMP12.2).
+    #[serde(default)]
+    pub strip_filter: StripFilterType,
+    /// Fade-in / fade-out lengths in frames (K-CMP12.2; 0 = no fade).
+    #[serde(default)]
+    pub fade_in_frames: u32,
+    #[serde(default)]
+    pub fade_out_frames: u32,
 }
 
 fn default_strip_alpha() -> f32 {
@@ -379,6 +450,23 @@ impl Strip {
             locked: false,
             color_tag: String::new(),
             meta_collapsed: false,
+            transform_x: 0.0,
+            transform_y: 0.0,
+            transform_scale_x: 1.0,
+            transform_scale_y: 1.0,
+            transform_rotation_deg: 0.0,
+            transform_origin_x: 0.5,
+            transform_origin_y: 0.5,
+            crop_left: 0,
+            crop_right: 0,
+            crop_top: 0,
+            crop_bottom: 0,
+            mirror_x: false,
+            mirror_y: false,
+            transform_fit: StripTransformFit::Fill,
+            strip_filter: StripFilterType::Bilinear,
+            fade_in_frames: 0,
+            fade_out_frames: 0,
         }
     }
 
@@ -409,6 +497,19 @@ impl Strip {
         }
         if !self.opacity.is_finite() || !(self.speed > 0.0 && self.speed.is_finite()) {
             return Err(format!("[CHECK] Strip '{}' has invalid opacity/speed", self.id));
+        }
+        if !self.transform_scale_x.is_finite()
+            || !self.transform_scale_y.is_finite()
+            || self.transform_scale_x == 0.0
+            || self.transform_scale_y == 0.0
+            || !self.transform_x.is_finite()
+            || !self.transform_y.is_finite()
+            || !self.transform_rotation_deg.is_finite()
+        {
+            return Err(format!(
+                "[CHECK] Strip '{}' has invalid transform scale/translation/rotation",
+                self.id
+            ));
         }
         if seen.contains(&self.id) {
             return Err(format!("[CHECK] Duplicate strip id '{}'", self.id));
@@ -465,6 +566,42 @@ pub struct ResolvedStrip {
     pub wipe_blur: f32,
     #[serde(default)]
     pub effect_radius: u32,
+    /// 2D transform + crop + mirror + fit/filter + fades carried from the
+    /// leaf strip (K-CMP12.2).
+    #[serde(default)]
+    pub transform_x: f32,
+    #[serde(default)]
+    pub transform_y: f32,
+    #[serde(default = "default_seq_one")]
+    pub transform_scale_x: f32,
+    #[serde(default = "default_seq_one")]
+    pub transform_scale_y: f32,
+    #[serde(default)]
+    pub transform_rotation_deg: f32,
+    #[serde(default = "default_strip_origin")]
+    pub transform_origin_x: f32,
+    #[serde(default = "default_strip_origin")]
+    pub transform_origin_y: f32,
+    #[serde(default)]
+    pub crop_left: u32,
+    #[serde(default)]
+    pub crop_right: u32,
+    #[serde(default)]
+    pub crop_top: u32,
+    #[serde(default)]
+    pub crop_bottom: u32,
+    #[serde(default)]
+    pub mirror_x: bool,
+    #[serde(default)]
+    pub mirror_y: bool,
+    #[serde(default)]
+    pub transform_fit: StripTransformFit,
+    #[serde(default)]
+    pub strip_filter: StripFilterType,
+    #[serde(default)]
+    pub fade_in_frames: u32,
+    #[serde(default)]
+    pub fade_out_frames: u32,
 }
 
 /// VSE channel header (K-CMP12.1): name/mute/lock per channel index.
@@ -736,6 +873,11 @@ impl StripStack {
                         None => continue,
                     }
                 };
+            // K-CMP12.2: strip 2D transform (crop/mirror/fit/filter/fade)
+            // applies to the strip's own image before modifiers-blend;
+            // canvas = accumulator size, else the cropped source size.
+            let canvas = acc.as_ref().map(|a| (a.width, a.height));
+            let strip_img = apply_strip_transform(&strip_img, r, canvas, frame)?;
             let mut fg = to_premul(&strip_img, r.opacity);
             if r.kind == StripKind::Wipe {
                 let ang = r.wipe_angle_deg.to_radians();
@@ -1336,6 +1478,181 @@ fn split_in(
     Err(format!("[CHECK] strip '{id}' not found"))
 }
 
+/// Fade ramp for a resolved strip at a timeline frame (K-CMP12.2):
+/// first fade-in frame contributes `1/fade_in`, last fade-out frame
+/// `1/fade_out`; no fades configured = 1.0.
+fn strip_fade_factor(r: &ResolvedStrip, frame: i32) -> f32 {
+    let mut f = 1.0f32;
+    if r.fade_in_frames > 0 {
+        let pos = (frame - r.start_frame).max(0);
+        f = f.min(((pos + 1) as f32 / r.fade_in_frames as f32).clamp(0.0, 1.0));
+    }
+    if r.fade_out_frames > 0 {
+        let rem = (r.end_frame - frame).max(0);
+        f = f.min(((rem + 1) as f32 / r.fade_out_frames as f32).clamp(0.0, 1.0));
+    }
+    f
+}
+
+fn cubic_weight(d: f32) -> f32 {
+    let d = d.abs();
+    if d < 1.0 {
+        1.5 * d * d * d - 2.5 * d * d + 1.0
+    } else if d < 2.0 {
+        -0.5 * d * d * d + 2.5 * d * d - 4.0 * d + 2.0
+    } else {
+        0.0
+    }
+}
+
+fn sample_cubic_zero(img: &crate::compositor::FloatImage, x: f32, y: f32) -> [f32; 4] {
+    let x0 = x.floor() as i32;
+    let y0 = y.floor() as i32;
+    let mut acc = [0.0f32; 4];
+    for j in 0..4 {
+        for i in 0..4 {
+            let sx = x0 + i - 1;
+            let sy = y0 + j - 1;
+            if sx < 0 || sy < 0 || sx as u32 >= img.width || sy as u32 >= img.height {
+                continue;
+            }
+            let w = cubic_weight(x - sx as f32) * cubic_weight(y - sy as f32);
+            let si = ((sy as u32 * img.width + sx as u32) * 4) as usize;
+            for ch in 0..4 {
+                acc[ch] += img.data[si + ch] * w;
+            }
+        }
+    }
+    acc
+}
+
+/// Applies a strip's 2D transform (K-CMP12.2): crop, mirror, fit into
+/// the canvas (`None` canvas = cropped source size), similarity warp
+/// about the origin pivot with the strip filter, then the fade ramp on
+/// alpha. Identity transforms short-circuit bit-exactly. `Subsampled`
+/// filtering maps to Bilinear in v1 (documented deviation).
+fn apply_strip_transform(
+    img: &crate::compositor::FloatImage,
+    r: &ResolvedStrip,
+    canvas: Option<(u32, u32)>,
+    frame: i32,
+) -> Result<crate::compositor::FloatImage, String> {
+    use crate::compositor::algos::{crop_image, flip_image, sample_bilinear_zero, FlipAxis};
+    let fade = strip_fade_factor(r, frame);
+    let cw = img.width as i32 - r.crop_left as i32 - r.crop_right as i32;
+    let ch = img.height as i32 - r.crop_top as i32 - r.crop_bottom as i32;
+    if cw <= 0 || ch <= 0 {
+        return Err(format!(
+            "[CHECK] strip '{}' crop empties the image ({}x{} minus crop)",
+            r.id, img.width, img.height
+        ));
+    }
+    let cropped = if r.crop_left + r.crop_right + r.crop_top + r.crop_bottom > 0 {
+        crop_image(img, r.crop_left as i32, r.crop_top as i32, cw as u32, ch as u32)
+    } else {
+        img.clone()
+    };
+    let mirrored = match (r.mirror_x, r.mirror_y) {
+        (true, true) => flip_image(&cropped, FlipAxis::Both),
+        (true, false) => flip_image(&cropped, FlipAxis::X),
+        (false, true) => flip_image(&cropped, FlipAxis::Y),
+        (false, false) => cropped,
+    };
+    let (out_w, out_h) = canvas.unwrap_or((mirrored.width, mirrored.height));
+    let needs_warp = out_w != mirrored.width
+        || out_h != mirrored.height
+        || r.transform_x != 0.0
+        || r.transform_y != 0.0
+        || r.transform_scale_x != 1.0
+        || r.transform_scale_y != 1.0
+        || r.transform_rotation_deg != 0.0;
+    let mut out = if !needs_warp {
+        mirrored
+    } else {
+        if !r.transform_scale_x.is_finite()
+            || !r.transform_scale_y.is_finite()
+            || r.transform_scale_x == 0.0
+            || r.transform_scale_y == 0.0
+            || !r.transform_x.is_finite()
+            || !r.transform_y.is_finite()
+            || !r.transform_rotation_deg.is_finite()
+        {
+            return Err(format!(
+                "[CHECK] strip '{}' has invalid transform scale/translation/rotation",
+                r.id
+            ));
+        }
+        let (sw, sh) = (mirrored.width as f32, mirrored.height as f32);
+        let (tw, th) = (out_w as f32, out_h as f32);
+        let (fsx, fsy) = match r.transform_fit {
+            StripTransformFit::Stretch => (tw / sw, th / sh),
+            StripTransformFit::Fill => {
+                let s = (tw / sw).max(th / sh);
+                (s, s)
+            }
+            StripTransformFit::Fit => {
+                let s = (tw / sw).min(th / sh);
+                (s, s)
+            }
+        };
+        let scale_x = fsx * r.transform_scale_x;
+        let scale_y = fsy * r.transform_scale_y;
+        let (pivot_x, pivot_y) = (
+            r.transform_origin_x.clamp(0.0, 1.0) * (tw - 1.0).max(0.0),
+            r.transform_origin_y.clamp(0.0, 1.0) * (th - 1.0).max(0.0),
+        );
+        let (src_cx, src_cy) = ((sw - 1.0) * 0.5, (sh - 1.0) * 0.5);
+        let a = r.transform_rotation_deg.to_radians();
+        let (cos_a, sin_a) = (a.cos(), a.sin());
+        let mut data = vec![0.0f32; (out_w as usize) * (out_h as usize) * 4];
+        for y in 0..out_h as i32 {
+            for x in 0..out_w as i32 {
+                let dx = x as f32 - pivot_x - r.transform_x;
+                let dy = y as f32 - pivot_y - r.transform_y;
+                let rx = dx * cos_a + dy * sin_a;
+                let ry = -dx * sin_a + dy * cos_a;
+                let sx = src_cx + rx / scale_x;
+                let sy = src_cy + ry / scale_y;
+                let v = match r.strip_filter {
+                    StripFilterType::Nearest => {
+                        let ix = sx.round() as i32;
+                        let iy = sy.round() as i32;
+                        if ix < 0
+                            || iy < 0
+                            || ix as u32 >= mirrored.width
+                            || iy as u32 >= mirrored.height
+                        {
+                            [0.0; 4]
+                        } else {
+                            let si = ((iy as u32 * mirrored.width + ix as u32) * 4) as usize;
+                            let mut px = [0.0f32; 4];
+                            px.copy_from_slice(&mirrored.data[si..si + 4]);
+                            px
+                        }
+                    }
+                    StripFilterType::Cubic => sample_cubic_zero(&mirrored, sx, sy),
+                    StripFilterType::Bilinear | StripFilterType::Subsampled => {
+                        sample_bilinear_zero(&mirrored, sx, sy)
+                    }
+                };
+                let di = ((y as u32 * out_w + x as u32) * 4) as usize;
+                data[di..di + 4].copy_from_slice(&v);
+            }
+        }
+        crate::compositor::FloatImage {
+            width: out_w,
+            height: out_h,
+            data,
+        }
+    };
+    if fade < 1.0 {
+        for px in out.data.chunks_exact_mut(4) {
+            px[3] *= fade;
+        }
+    }
+    Ok(out)
+}
+
 /// Applies one strip modifier to a straight-alpha strip image
 /// (K-CMP11.1). `ctx` must carry the strip image as its `Combined`
 /// pass (callers build it via their dag_ctx closure); audio DSP
@@ -1691,6 +2008,23 @@ fn collect_active(
         wipe_angle_deg: strip.wipe_angle_deg,
         wipe_blur: strip.wipe_blur,
         effect_radius: strip.effect_radius,
+        transform_x: strip.transform_x,
+        transform_y: strip.transform_y,
+        transform_scale_x: strip.transform_scale_x,
+        transform_scale_y: strip.transform_scale_y,
+        transform_rotation_deg: strip.transform_rotation_deg,
+        transform_origin_x: strip.transform_origin_x,
+        transform_origin_y: strip.transform_origin_y,
+        crop_left: strip.crop_left,
+        crop_right: strip.crop_right,
+        crop_top: strip.crop_top,
+        crop_bottom: strip.crop_bottom,
+        mirror_x: strip.mirror_x,
+        mirror_y: strip.mirror_y,
+        transform_fit: strip.transform_fit,
+        strip_filter: strip.strip_filter,
+        fade_in_frames: strip.fade_in_frames,
+        fade_out_frames: strip.fade_out_frames,
     });
 }
 
@@ -2328,9 +2662,9 @@ mod tests {
         let err = stack.slip_strip("b", 3).unwrap_err();
         assert!(err.contains("locked"), "channel lock: {err}");
         stack.set_channel_locked(1, false);
-        stack.set_strip_locked("b", true);
+        stack.set_strip_locked("b", true).unwrap();
         assert!(stack.slip_strip("b", 3).unwrap_err().contains("locked"));
-        stack.set_strip_locked("b", false);
+        stack.set_strip_locked("b", false).unwrap();
         stack.slip_strip("b", 5).unwrap();
         assert_eq!(stack.get_strip("b").unwrap().source_offset, 5);
         stack.set_strip_color_tag("b", "red").unwrap();
@@ -2401,5 +2735,106 @@ mod tests {
         let m1 = stack.get_strip("m1").unwrap();
         assert_eq!((m1.start_frame, m1.end_frame), (0, 9));
         assert!((m1.opacity - 0.5).abs() < 1e-6, "opacity folded: {}", m1.opacity);
+    }
+
+    /// K-CMP12.2: strip transform evaluation (translate/crop/mirror/
+    /// rotation/fit/fade) inside evaluate_frame.
+    #[test]
+    fn strip_transform_evaluation() {
+        use crate::compositor::{DagEvalBackend, FloatImage};
+        use std::collections::BTreeMap;
+        let run = |mut strip: Strip, sources: &BTreeMap<String, FloatImage>, frame: i32| {
+            let mut stack = StripStack::new();
+            stack.add_strip(strip.clone()).unwrap();
+            stack.evaluate_frame(frame, sources, DagEvalBackend::Cpu)
+        };
+        let img = |id: &str, pixels: &[[f32; 4]]| {
+            let mut m = BTreeMap::new();
+            m.insert(
+                id.to_string(),
+                FloatImage {
+                    width: pixels.len() as u32,
+                    height: 1,
+                    data: pixels.iter().flatten().copied().collect(),
+                },
+            );
+            m
+        };
+        // Translate +1px moves the impulse right (single-strip canvas).
+        let mut s = Strip::new("s", "S", StripKind::Image, 1, 0, 9);
+        s.transform_x = 1.0;
+        let src = img("s", &[[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]]);
+        let out = run(s, &src, 5).unwrap();
+        assert!((out.data[0] - 0.0).abs() < 1e-6 && (out.data[4] - 1.0).abs() < 1e-5, "translate: {:?}", out.data);
+        // Crop shrinks single-strip output to the cropped window.
+        let mut s = Strip::new("s", "S", StripKind::Image, 1, 0, 9);
+        s.crop_left = 1;
+        s.crop_right = 1;
+        let src = img("s", &[[0.0, 0.0, 0.0, 1.0], [0.25, 0.0, 0.0, 1.0], [0.5, 0.0, 0.0, 1.0], [0.75, 0.0, 0.0, 1.0]]);
+        let out = run(s, &src, 5).unwrap();
+        assert_eq!((out.width, out.height), (2, 1));
+        assert!((out.data[0] - 0.25).abs() < 1e-6 && (out.data[4] - 0.5).abs() < 1e-6, "crop: {:?}", out.data);
+        // Crop that empties the image is a [CHECK] error.
+        let mut s = Strip::new("s", "S", StripKind::Image, 1, 0, 9);
+        s.crop_left = 10;
+        assert!(run(s, &src, 5).unwrap_err().contains("crop"));
+        // Mirror X swaps the two pixels.
+        let mut s = Strip::new("s", "S", StripKind::Image, 1, 0, 9);
+        s.mirror_x = true;
+        let src = img("s", &[[1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]]);
+        let out = run(s, &src, 5).unwrap();
+        assert!((out.data[2] - 1.0).abs() < 1e-6 && (out.data[4] - 1.0).abs() < 1e-6, "mirror: {:?}", out.data);
+        // Rotation 180 swaps the two pixels (bilinear at centers is exact).
+        let mut s = Strip::new("s", "S", StripKind::Image, 1, 0, 9);
+        s.transform_rotation_deg = 180.0;
+        let out = run(s, &src, 5).unwrap();
+        assert!((out.data[2] - 1.0).abs() < 1e-5 && (out.data[4] - 1.0).abs() < 1e-5, "rotate180: {:?}", out.data);
+
+        // Fit/Fill against a 4x1 accumulator canvas (nearest, exact).
+        let mut stack = StripStack::new();
+        stack.add_strip(Strip::new("bg", "BG", StripKind::Image, 1, 0, 9)).unwrap();
+        let mut fg_strip = Strip::new("fg", "FG", StripKind::Image, 2, 0, 9);
+        fg_strip.strip_filter = StripFilterType::Nearest;
+        fg_strip.transform_fit = StripTransformFit::Fit;
+        stack.add_strip(fg_strip.clone()).unwrap();
+        let mut sources = img("bg", &[[0.0; 4], [0.0; 4], [0.0; 4], [0.0, 0.0, 0.0, 1.0]]);
+        sources.insert(
+            "fg".to_string(),
+            FloatImage { width: 2, height: 1, data: vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0] },
+        );
+        let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
+        // Fit: 2px image centered on transparent-over-black canvas.
+        assert!((out.data[4] - 1.0).abs() < 1e-5 && (out.data[10] - 1.0).abs() < 1e-5, "fit: {:?}", out.data);
+        assert!((out.data[0]).abs() < 1e-5 && (out.data[12]).abs() < 1e-5, "fit edges: {:?}", out.data);
+        // Fill: uniform 2x nearest upscale [R,R,B,B].
+        let mut stack = StripStack::new();
+        stack.add_strip(Strip::new("bg", "BG", StripKind::Image, 1, 0, 9)).unwrap();
+        fg_strip.transform_fit = StripTransformFit::Fill;
+        stack.add_strip(fg_strip).unwrap();
+        let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
+        assert!((out.data[0] - 1.0).abs() < 1e-5 && (out.data[4] - 1.0).abs() < 1e-5
+            && (out.data[10] - 1.0).abs() < 1e-5 && (out.data[14] - 1.0).abs() < 1e-5,
+            "fill: {:?}", out.data);
+
+        // Cubic filter stays finite on a rotated strip.
+        let mut s = Strip::new("s", "S", StripKind::Image, 1, 0, 9);
+        s.transform_rotation_deg = 30.0;
+        s.strip_filter = StripFilterType::Cubic;
+        let src = img("s", &[[1.0, 0.0, 0.0, 1.0], [0.0, 1.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]]);
+        let out = run(s, &src, 5).unwrap();
+        assert!(out.data.iter().all(|v| v.is_finite()), "cubic finite");
+
+        // Fades ramp alpha: last fade-out frame = 1/5, first fade-in = 1/5.
+        let mut s = Strip::new("s", "S", StripKind::Image, 1, 0, 9);
+        s.fade_out_frames = 5;
+        let src = img("s", &[[0.5, 0.5, 0.5, 1.0]]);
+        let out = run(s.clone(), &src, 9).unwrap();
+        assert!((out.data[3] - 0.2).abs() < 1e-5, "fade-out last alpha: {}", out.data[3]);
+        let out = run(s, &src, 5).unwrap();
+        assert!((out.data[3] - 1.0).abs() < 1e-5, "fade-out done alpha: {}", out.data[3]);
+        let mut s = Strip::new("s", "S", StripKind::Image, 1, 0, 9);
+        s.fade_in_frames = 5;
+        let out = run(s, &src, 0).unwrap();
+        assert!((out.data[3] - 0.2).abs() < 1e-5, "fade-in first alpha: {}", out.data[3]);
     }
 }
