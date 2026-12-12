@@ -50,6 +50,8 @@ tetap 0 dependency domain) + bridge `core/scene-core/src/bridges/jolteon_bridge.
 
 | K-REN19 (kurva/pointcloud) | Pipeline kurva rambut: segmen sebagai quad silindris camera-facing (`pipeline/curves.rs`, side vector dari cross(axis, view-dir) agar segmen sejajar-kanan tetap terlihat), profil melintang lembut, API `upload_curves/remove_curves/curve_count` + `polyline_segments` builder; point cloud via jalur splat (`upload_point_cloud`). Digambar di atas frame resolve NprV3. Belum: volume/GP raster native, ShaderToRGB graph, depth-test kurva/splat vs G-buffer | push ini |
 
+| K-REN24 (sebagian) | Viewport Shading switcher di Studio: kontrol Solid/Preview/Rendered di panel karakter terhubung ke `render_profile` pada build + frame render bridge (`parse_render_profile` dengan alias solid/preview/rendered, diterapkan ke `UnifiedScene.render_profile`); spp preview tak lagi di-clamp 32. Belum: mode Wireframe/Workbench (pipeline polygon-line), Material Preview lookdev spheres, Render Slots A/B + pass/AOV viewer, tile HUD | push ini |
+
 Verifikasi K-REN1: `cargo test -p scene-core --lib -- jolteon_bridge` → 2 passed
 (uncap 1280px, lobes mengubah render Path, border menghitamkan sudut di luar crop,
 guard `[CHECK]`); `cargo test -p render-cpu --lib` → 28 passed.

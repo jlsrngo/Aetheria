@@ -12,6 +12,20 @@ fn default_true() -> bool {
     true
 }
 
+/// Parses a viewport shading / render-profile name (K-REN24):
+/// `legacy|solid`, `npr_v2|preview`, `npr_v3|rendered`.
+pub fn parse_render_profile(name: &str) -> Result<render_gpu::renderer::RenderProfile, String> {
+    use render_gpu::renderer::RenderProfile;
+    match name.trim().to_ascii_lowercase().as_str() {
+        "legacy" | "solid" => Ok(RenderProfile::Legacy),
+        "npr_v2" | "nprv2" | "preview" | "material_preview" => Ok(RenderProfile::NprV2),
+        "npr_v3" | "nprv3" | "rendered" | "eevee" => Ok(RenderProfile::NprV3),
+        other => Err(format!(
+            "[CHECK] unknown render_profile '{other}' (use legacy|npr_v2|npr_v3)"
+        )),
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnifiedBuildRequest {
@@ -30,6 +44,9 @@ pub struct UnifiedBuildRequest {
     pub style_pack: Option<String>,
     /// Optional natural-language action prompt compiled into a `CharacterActionSequence`.
     pub prompt: Option<String>,
+    /// K-REN24 viewport shading profile (`legacy|npr_v2|npr_v3`, aliases `solid|preview|rendered`).
+    #[serde(default)]
+    pub render_profile: Option<String>,
     /// Optional inline Material Core JSON document overriding auto-synthesized materials.
     pub material_doc: Option<String>,
     #[serde(default = "default_true")]
@@ -130,6 +147,9 @@ pub struct UnifiedRenderRequest {
     pub camera_pan: Option<[f32; 2]>,
     #[serde(default)]
     pub transparent_background: bool,
+    /// K-REN24 viewport shading profile override for this render.
+    #[serde(default)]
+    pub render_profile: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

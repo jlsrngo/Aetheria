@@ -270,6 +270,8 @@ export async function buildUnifiedScene(opts?: {
   conditionTorso?: boolean;
   bakeMaterials?: boolean;
   sequence?: CharacterActionSequence;
+  /** K-REN24 viewport shading profile: legacy|npr_v2|npr_v3 (aliases solid|preview|rendered). */
+  renderProfile?: string;
 }): Promise<UnifiedBuildResponse> {
   const res = await apiFetch(`${API_BASE}/studio/unified/build`, {
     method: "POST",
@@ -282,6 +284,7 @@ export async function buildUnifiedScene(opts?: {
       conditionTorso: opts?.conditionTorso ?? true,
       bakeMaterials: opts?.bakeMaterials ?? true,
       sequence: opts?.sequence ?? (opts?.prompt ? undefined : DEFAULT_CHARACTER_ACTIONS),
+      renderProfile: opts?.renderProfile,
     }),
   });
   return unwrapEnvelope<UnifiedBuildResponse>(res);
@@ -315,6 +318,8 @@ export async function renderUnifiedSceneFrame(opts: {
   cameraDistance?: number;
   cameraPan?: [number, number];
   transparentBackground?: boolean;
+  /** K-REN24 viewport shading profile override for this frame. */
+  renderProfile?: string;
   signal?: AbortSignal;
 }): Promise<UnifiedRenderResponse> {
   const { signal, ...payload } = opts;

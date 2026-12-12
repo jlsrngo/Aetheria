@@ -963,6 +963,15 @@ fn unified_3d_scene_renders_animated_mp4_with_audio_without_html_or_cdp() {
         sequencer: None,
         compositor: None,
         lipsync_rms_track: None,
+        engine: None,
+        denoise: None,
+        seed: None,
+        adaptive_threshold: None,
+        max_bounces: None,
+        time_limit_s: None,
+        border: None,
+        tonemap: None,
+        exposure_ev: None,
     })
     .expect_err("path traversal must be rejected");
     assert_eq!(escape_err.0, axum::http::StatusCode::FORBIDDEN);

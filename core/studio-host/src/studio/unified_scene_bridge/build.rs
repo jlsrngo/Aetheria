@@ -79,6 +79,9 @@ pub async fn handle_unified_build(Json(req): Json<UnifiedBuildRequest>) -> impl 
                     .to_string(),
             );
         };
+        if let Some(ref profile) = req.render_profile {
+            scene.render_profile = Some(super::types::parse_render_profile(profile)?);
+        }
         if let Some(ref mat_doc) = req.material_doc {
             if is_demo_fixture {
                 scene.set_material_doc(mat_doc)?;

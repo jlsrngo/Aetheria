@@ -133,6 +133,9 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
   const [gizmoMode, setGizmoMode] = useState<GizmoMode>("translate");
   const [toolMode, setToolMode] = useState<ViewportToolMode>("gizmo");
+  // K-REN24 viewport shading mode -> Rust render profile (bridge parse_render_profile).
+  const [shadingMode, setShadingMode] = useState<"solid" | "preview" | "rendered">("rendered");
+  const renderProfile = shadingMode === "solid" ? "legacy" : shadingMode === "preview" ? "npr_v2" : "npr_v3";
   const [brushRadius, setBrushRadius] = useState(0.12);
   const [brushStrength, setBrushStrength] = useState(0.45);
   const [activeGizmoAxis, setActiveGizmoAxis] = useState<GizmoAxis | null>(null);
@@ -182,6 +185,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
         conditionTorso: true,
         bakeMaterials: true,
         sequence: cleanPrompt ? undefined : actionSequence,
+        renderProfile,
       });
       setScene(built);
       setRagdollEnabled(Boolean(built.ragdollEnabled));
@@ -335,6 +339,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
             cameraDistance: cameraDist,
             cameraPan,
             transparentBackground: transparentBg,
+            renderProfile,
             signal: ctrl.signal,
           }),
         ]);
@@ -371,6 +376,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
     transparentBg,
     isPlaying,
     renderBump,
+    renderProfile,
   ]);
 
   const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1075,6 +1081,36 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
                     Hullyeah ({selectedEntity.conditioningProvenance.operation}): {selectedEntity.conditioningProvenance.outputVerts}v / {selectedEntity.conditioningProvenance.outputFaces}f · UV {selectedEntity.conditioningProvenance.preservedUvs ? "OK" : "rebuilt"}
                   </div>
                 )}
+              </div>
+
+              {/* K-REN24 Viewport Shading switcher (Solid / Material Preview / Rendered NPR) */}
+              <div
+                data-testid="viewport-shading-switcher"
+                className="flex items-center gap-1 p-1 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[10px]"
+              >
+                <span className="px-1 text-[var(--text-muted)]">Shading</span>
+                {(
+                  [
+                    ["solid", "Solid"],
+                    ["preview", "Preview"],
+                    ["rendered", "Rendered"],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    data-testid={`shading-mode-${mode}`}
+                    aria-pressed={shadingMode === mode}
+                    onClick={() => setShadingMode(mode)}
+                    className={`flex-1 h-6 rounded font-medium cursor-pointer ${
+                      shadingMode === mode
+                        ? "bg-[#cf6613] text-white"
+                        : "bg-[var(--bg-panel)] text-[var(--text-muted)]"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
 
               {/* Interactive Viewport Tools (Transform Gizmo, Sculpt Brush, Weight/Texture Paint) */}

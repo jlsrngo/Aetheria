@@ -26,12 +26,15 @@ pub async fn handle_unified_render(Json(req): Json<UnifiedRenderRequest>) -> imp
 
         let light_dir = Vec3::new(0.42, 0.74, 0.54).normalize();
 
-        let reg = scene_registry()
+        let mut reg = scene_registry()
             .lock()
             .map_err(|_| "Unified scene registry lock poisoned".to_string())?;
         let scene = reg
-            .get(&req.scene_id)
+            .get_mut(&req.scene_id)
             .ok_or_else(|| format!("Unknown unified sceneId '{}'", req.scene_id))?;
+        if let Some(ref profile) = req.render_profile {
+            scene.render_profile = Some(super::types::parse_render_profile(profile)?);
+        }
 
         let clear = if req.transparent_background {
             [0.0, 0.0, 0.0, 0.0]
@@ -50,7 +53,7 @@ pub async fn handle_unified_render(Json(req): Json<UnifiedRenderRequest>) -> imp
         );
 
         let (rgba, summary, backend_label) = if use_jolteon {
-            let spp = req.spp.unwrap_or(1).clamp(1, 32);
+            let spp = req.spp.unwrap_or(1);
             let (_frame, rgba, sum) = scene.render_frame_with_backend(
                 RenderBackend::JolteonCpu {
                     path_traced: req.path_traced,
