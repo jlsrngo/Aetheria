@@ -36,16 +36,17 @@ use render_gpu::pipeline::compositor_pass::{evaluate_image_op_gpu, GpuImageOp};
 use super::algos::{
     alpha_convert_image, alpha_over_image, asc_cdl, bilateral_blur, blender_lift_gamma_gain,
     bokeh_blur, channel_key_image, chroma_key_image, color_correction, color_key_image,
-    color_spill_image, combine_color_value, convolve_general, convolve_separable,
+    color_spill_image, combine_color_value, convolve_general, convolve_separable, crop_image,
     cryptomatte_matte, cryptomatte_name_to_float, defocus_blur, despeckle_median,
     difference_key_image, dilate_erode_disc, directional_blur, distance_key_image, exposure_grade,
-    feather_alpha, filter_image, gaussian_kernel_1d, glare, hue_correct_image, hsv_adjust_image,
-    id_mask_image, inpaint_fill, invert_image, keying_image, keying_screen_image,
+    feather_alpha, filter_image, flip_image, gaussian_kernel_1d, glare, hue_correct_image,
+    hsv_adjust_image, id_mask_image, inpaint_fill, invert_image, keying_image, keying_screen_image,
     kuwahara_anisotropic, kuwahara_classic, levels_stats, luminance_key_image, normalize_image,
     pixelate, posterize, rgb_curves_image, rgb_to_bw_image, separate_color_value, set_alpha_image,
-    smaa_edge_smooth, tone_map_photoreceptor, tone_map_simple, vector_blur, whitepoint_balance,
-    AlphaOverMode, BlurType, ColorBalanceMode, ColorCorrectionBand, CombineMode, DilateErodeMode,
-    DirectionalMode, FilterKind, GlareType, KeyChannel, KuwaharaMode, LevelsChannel, ToneMapType,
+    smaa_edge_smooth, tone_map_photoreceptor, tone_map_simple, transform_image, vector_blur,
+    whitepoint_balance, AlphaOverMode, BlurType, ColorBalanceMode, ColorCorrectionBand,
+    CombineMode, DilateErodeMode, DirectionalMode, FilterKind, FlipAxis, GlareType, KeyChannel,
+    KuwaharaMode, LevelsChannel, ToneMapType,
 };
 use super::file_output::{write_file_outputs, FileOutputFormat, FileSlot};
 use super::nodes::{apply_node, CompNode, FloatImage};
@@ -830,6 +831,52 @@ pub enum DagNodeKind {
         #[serde(default)]
         index: u32,
     },
+    /// Similarity transform about the image center (K-CMP6.1 CPU only):
+    /// translate + rotate + scale, bilinear, transparent outside.
+    Transform {
+        #[serde(default)]
+        translate_x: f32,
+        #[serde(default)]
+        translate_y: f32,
+        #[serde(default)]
+        angle_deg: f32,
+        #[serde(default = "default_one_f32")]
+        scale_x: f32,
+        #[serde(default = "default_one_f32")]
+        scale_y: f32,
+    },
+    /// Translation by (x, y) pixels (K-CMP6.1 CPU only).
+    Translate {
+        #[serde(default)]
+        x: f32,
+        #[serde(default)]
+        y: f32,
+    },
+    /// Rotation about the image center (K-CMP6.1 CPU only).
+    Rotate {
+        #[serde(default)]
+        angle_deg: f32,
+    },
+    /// Axis scaling about the image center (K-CMP6.1 CPU only).
+    Scale {
+        #[serde(default = "default_one_f32")]
+        scale_x: f32,
+        #[serde(default = "default_one_f32")]
+        scale_y: f32,
+    },
+    /// Mirror flip (K-CMP6.1 CPU only).
+    Flip {
+        #[serde(default)]
+        axis: FlipAxis,
+    },
+    /// Rectangular crop with transparent fill outside (K-CMP6.1 CPU only);
+    /// output size is width x height, offsets may be negative.
+    Crop {
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    },
 }
 
 fn decls_to_sockets(decls: &[DagSocketDecl]) -> Vec<(String, SocketType)> {
@@ -1005,6 +1052,12 @@ impl DagNodeKind {
             Self::Cryptomatte { .. } | Self::IdMask { .. } => {
                 vec![("image".to_string(), SocketType::Image)]
             }
+            Self::Transform { .. }
+            | Self::Translate { .. }
+            | Self::Rotate { .. }
+            | Self::Scale { .. }
+            | Self::Flip { .. }
+            | Self::Crop { .. } => vec![("image".to_string(), SocketType::Image)],
             Self::Filter { .. } => vec![
                 ("image".to_string(), SocketType::Image),
                 ("factor".to_string(), SocketType::Float),
@@ -1107,7 +1160,13 @@ impl DagNodeKind {
             | Self::LuminanceKey { .. }
             | Self::ColorSpill { .. }
             | Self::Cryptomatte { .. }
-            | Self::IdMask { .. } => vec![("image".to_string(), SocketType::Image)],
+            | Self::IdMask { .. }
+            | Self::Transform { .. }
+            | Self::Translate { .. }
+            | Self::Rotate { .. }
+            | Self::Scale { .. }
+            | Self::Flip { .. }
+            | Self::Crop { .. } => vec![("image".to_string(), SocketType::Image)],
             Self::GroupInstance { template } => decls_to_sockets(&template.outputs),
             Self::RepeatZone { body, .. } => decls_to_sockets(&body.outputs),
             Self::Blur { .. }
@@ -3340,6 +3399,96 @@ impl CompositorDag {
                     }
                     let img = resolve_image(&values, &node.id, "image")?;
                     let out = id_mask_image(&img, *index);
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Transform {
+                    translate_x,
+                    translate_y,
+                    angle_deg,
+                    scale_x,
+                    scale_y,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' transform not implemented on GPU backend (K-CMP6 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = transform_image(
+                        &img,
+                        *translate_x,
+                        *translate_y,
+                        *angle_deg,
+                        *scale_x,
+                        *scale_y,
+                    )?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Translate { x, y } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' translate not implemented on GPU backend (K-CMP6 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = transform_image(&img, *x, *y, 0.0, 1.0, 1.0)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Rotate { angle_deg } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' rotate not implemented on GPU backend (K-CMP6 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = transform_image(&img, 0.0, 0.0, *angle_deg, 1.0, 1.0)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Scale { scale_x, scale_y } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' scale not implemented on GPU backend (K-CMP6 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = transform_image(&img, 0.0, 0.0, 0.0, *scale_x, *scale_y)?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Flip { axis } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' flip not implemented on GPU backend (K-CMP6 CPU)",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = flip_image(&img, *axis);
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::Crop {
+                    x,
+                    y,
+                    width,
+                    height,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' crop not implemented on GPU backend (K-CMP6 CPU)",
+                            node.id
+                        ));
+                    }
+                    if *width == 0 || *height == 0 {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' crop dimensions must be non-zero",
+                            node.id
+                        ));
+                    }
+                    let img = resolve_image(&values, &node.id, "image")?;
+                    let out = crop_image(&img, *x, *y, *width, *height);
                     vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::FileOutput { slots, exr_path } => {
@@ -6431,5 +6580,99 @@ mod tests {
         assert_eq!(out.data[0], 0.0);
         assert_eq!(out.data[4], 1.0);
         assert_eq!(out.data[8], 0.0);
+    }
+
+    /// K-CMP6.1 analytic oracles for the 2D geometry family.
+    #[test]
+    fn dag_transform_family_analytic_6() {
+        let run1 = |node: DagNode, img: FloatImage| -> FloatImage {
+            let mut inputs = BTreeMap::new();
+            inputs.insert(AovChannel::Combined, img);
+            let id = node.id.clone();
+            let dag = CompositorDag {
+                nodes: vec![aov_node("src", AovChannel::Combined), node],
+                links: vec![link("src", "image", &id, "image")],
+            };
+            dag.evaluate_output(&id, "image", &inputs)
+                .unwrap()
+                .as_image()
+                .unwrap()
+                .clone()
+        };
+        // Translate +1x moves the impulse right.
+        let out = run1(
+            DagNode {
+                id: "tr".into(),
+                kind: DagNodeKind::Translate { x: 1.0, y: 0.0 },
+            },
+            gray(3, 1, &[1.0, 0.0, 0.0]),
+        );
+        // px0 samples outside the source -> fully transparent.
+        assert_eq!(out.data, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+        // Flip X mirrors the row.
+        let out = run1(
+            DagNode {
+                id: "fl".into(),
+                kind: DagNodeKind::Flip {
+                    axis: FlipAxis::X,
+                },
+            },
+            gray(3, 1, &[1.0, 0.0, 0.0]),
+        );
+        assert_eq!(out.data[8], 1.0, "flip x impulse at right");
+        assert_eq!(out.data[0], 0.0);
+        // Rotate 180 about center (1,0) swaps the ends.
+        let out = run1(
+            DagNode {
+                id: "rot".into(),
+                kind: DagNodeKind::Rotate { angle_deg: 180.0 },
+            },
+            gray(3, 1, &[1.0, 0.0, 0.0]),
+        );
+        assert!((out.data[8] - 1.0).abs() < 1e-5, "rot180 impulse right: {}", out.data[8]);
+        assert!(out.data[0].abs() < 1e-5, "rot180 left empty");
+        // Scale 2x about center 1.5: dst x=2 samples src 1.75 -> 0.25.
+        let out = run1(
+            DagNode {
+                id: "scl".into(),
+                kind: DagNodeKind::Scale {
+                    scale_x: 2.0,
+                    scale_y: 1.0,
+                },
+            },
+            gray(4, 1, &[0.0, 1.0, 0.0, 0.0]),
+        );
+        assert!((out.data[2 * 4] - 0.25).abs() < 1e-6, "scale2 x2: {}", out.data[2 * 4]);
+        // Crop window (1,0,2x1) of [9,8,7] -> [8,7] at 2x1.
+        let out = run1(
+            DagNode {
+                id: "crp".into(),
+                kind: DagNodeKind::Crop {
+                    x: 1,
+                    y: 0,
+                    width: 2,
+                    height: 1,
+                },
+            },
+            gray(3, 1, &[9.0, 8.0, 7.0]),
+        );
+        assert_eq!((out.width, out.height), (2, 1));
+        assert_eq!(out.data[0], 8.0);
+        assert_eq!(out.data[4], 7.0);
+        // Transform with zero motion is the identity.
+        let out = run1(
+            DagNode {
+                id: "tf".into(),
+                kind: DagNodeKind::Transform {
+                    translate_x: 0.0,
+                    translate_y: 0.0,
+                    angle_deg: 0.0,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                },
+            },
+            gray(2, 1, &[0.3, 0.7]),
+        );
+        assert_eq!(out.data, gray(2, 1, &[0.3, 0.7]).data);
     }
 }

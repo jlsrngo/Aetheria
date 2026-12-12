@@ -2872,6 +2872,128 @@ pub(crate) fn id_mask_image(img: &FloatImage, index: u32) -> FloatImage {
     }
 }
 
+/// Bilinear sample returning transparent black outside the image
+/// (2D transform semantics; contrast with edge-clamped sampling).
+pub(crate) fn sample_bilinear_zero(img: &FloatImage, x: f32, y: f32) -> [f32; 4] {
+    let (w, h) = (img.width as f32, img.height as f32);
+    // Epsilon tolerance so exact-edge rotations (sin(pi) ~ -8.7e-8)
+    // still sample the border instead of falling outside.
+    let eps = 1e-4;
+    if x < -eps || y < -eps || x > w - 1.0 + eps || y > h - 1.0 + eps {
+        return [0.0; 4];
+    }
+    bilinear_sample(img, x, y)
+}
+
+/// Similarity transform about the image center (K-CMP6.1): destination
+/// pixel maps to `center + R^-1 S^-1 (dst - center - t)` with bilinear
+/// sampling and transparent black outside.
+pub(crate) fn transform_image(
+    img: &FloatImage,
+    translate_x: f32,
+    translate_y: f32,
+    angle_deg: f32,
+    scale_x: f32,
+    scale_y: f32,
+) -> Result<FloatImage, String> {
+    for (name, v) in [
+        ("translate_x", translate_x),
+        ("translate_y", translate_y),
+        ("angle", angle_deg),
+        ("scale_x", scale_x),
+        ("scale_y", scale_y),
+    ] {
+        if !v.is_finite() {
+            return Err(format!("[CHECK] transform {name} must be finite"));
+        }
+    }
+    if scale_x == 0.0 || scale_y == 0.0 {
+        return Err("[CHECK] transform scales must be non-zero".into());
+    }
+    let (iw, ih) = (img.width as i32, img.height as i32);
+    let (cx, cy) = ((img.width as f32 - 1.0) * 0.5, (img.height as f32 - 1.0) * 0.5);
+    let a = angle_deg.to_radians();
+    let (cos_a, sin_a) = (a.cos(), a.sin());
+    let mut out = vec![0.0f32; img.data.len()];
+    for y in 0..ih {
+        for x in 0..iw {
+            // Inverse map: undo translation, then rotation, then scale.
+            let dx = x as f32 - cx - translate_x;
+            let dy = y as f32 - cy - translate_y;
+            let rx = dx * cos_a + dy * sin_a;
+            let ry = -dx * sin_a + dy * cos_a;
+            let sx = cx + rx / scale_x;
+            let sy = cy + ry / scale_y;
+            let v = sample_bilinear_zero(img, sx, sy);
+            let i = ((y * iw + x) * 4) as usize;
+            out[i..i + 4].copy_from_slice(&v);
+        }
+    }
+    Ok(FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    })
+}
+
+/// Flip axis selector (K-CMP6.1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlipAxis {
+    #[default]
+    X,
+    Y,
+    Both,
+}
+
+/// Mirror flip (K-CMP6.1).
+pub(crate) fn flip_image(img: &FloatImage, axis: FlipAxis) -> FloatImage {
+    let (w, h) = (img.width as usize, img.height as usize);
+    let mut out = vec![0.0f32; img.data.len()];
+    for y in 0..h {
+        for x in 0..w {
+            let sx = match axis {
+                FlipAxis::X | FlipAxis::Both => w - 1 - x,
+                FlipAxis::Y => x,
+            };
+            let sy = match axis {
+                FlipAxis::Y | FlipAxis::Both => h - 1 - y,
+                FlipAxis::X => y,
+            };
+            let si = (sy * w + sx) * 4;
+            let di = (y * w + x) * 4;
+            out[di..di + 4].copy_from_slice(&img.data[si..si + 4]);
+        }
+    }
+    FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    }
+}
+
+/// Rectangular crop to (x, y, width, height) with transparent black
+/// outside the source (K-CMP6.1); offsets may be negative.
+pub(crate) fn crop_image(img: &FloatImage, x: i32, y: i32, width: u32, height: u32) -> FloatImage {
+    let mut out = vec![0.0f32; (width as usize) * (height as usize) * 4];
+    for oy in 0..height as i32 {
+        for ox in 0..width as i32 {
+            let (sx, sy) = (x + ox, y + oy);
+            if sx < 0 || sy < 0 || sx as u32 >= img.width || sy as u32 >= img.height {
+                continue;
+            }
+            let si = ((sy as usize) * (img.width as usize) + sx as usize) * 4;
+            let di = ((oy as usize) * (width as usize) + ox as usize) * 4;
+            out[di..di + 4].copy_from_slice(&img.data[si..si + 4]);
+        }
+    }
+    FloatImage {
+        width,
+        height,
+        data: out,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
