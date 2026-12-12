@@ -462,6 +462,7 @@ impl UniversalMotionRuntime {
                     value: k.value,
                     ease: k.ease.clone(),
                     bezier: k.bezier,
+                    ..Default::default()
                 })
                 .collect();
             let norm_keys = normalize_keyframes(keys)?;

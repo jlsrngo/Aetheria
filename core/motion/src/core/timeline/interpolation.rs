@@ -25,12 +25,145 @@ impl Default for Transform3D {
     }
 }
 
+/// Graph Editor handle mode (Blender `eBezTriple_Handle`, kernel K-MOT3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HandleType {
+    /// Handles are free 2D points exactly as stored.
+    #[default]
+    Free,
+    /// Both handles stay collinear through the keyframe (lengths preserved).
+    Aligned,
+    /// Handles point at the neighbouring keyframes (1/3 of the neighbour delta).
+    Vector,
+    /// Handles recomputed from neighbour slopes (`calchandleNurb_intern`).
+    Auto,
+    /// Auto handles clamped at extrema / neighbour values (`HD_AUTO_ANIM`).
+    AutoClamped,
+}
+
+/// Easing direction of a Penner interpolation mode (Blender `eBezTriple_Easing`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EasingDir {
+    /// Blender default: same as EaseOut.
+    #[default]
+    Auto,
+    EaseIn,
+    EaseOut,
+    EaseInOut,
+}
+
+/// Per-segment interpolation mode (Blender `eBezTriple_Interpolation`, K-MOT3).
+/// Stored on the *first* keyframe of the segment, like Blender `prevbezt->ipo`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InterpMode {
+    Constant,
+    Linear,
+    Bezier,
+    Back,
+    Bounce,
+    Circ,
+    Cubic,
+    Elastic,
+    Expo,
+    Quad,
+    Quart,
+    Quint,
+    Sine,
+}
+
+impl InterpMode {
+    /// Penner family name for the non-Bezier ease modes (`elastic`/`back` are
+    /// evaluated with their Blender parameters instead of the legacy presets).
+    pub fn family(self) -> Option<&'static str> {
+        match self {
+            InterpMode::Constant
+            | InterpMode::Linear
+            | InterpMode::Bezier
+            | InterpMode::Back
+            | InterpMode::Elastic => None,
+            InterpMode::Bounce => Some("bounce"),
+            InterpMode::Circ => Some("circ"),
+            InterpMode::Cubic => Some("cubic"),
+            InterpMode::Expo => Some("expo"),
+            InterpMode::Quad => Some("quad"),
+            InterpMode::Quart => Some("quart"),
+            InterpMode::Quint => Some("quint"),
+            InterpMode::Sine => Some("sine"),
+        }
+    }
+}
+
+/// Semantic keyframe type (Blender `eBezTriple_KeyframeType`, K-MOT3/K-MOT6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KeyframeType {
+    #[default]
+    Keyframe,
+    Breakdown,
+    Extreme,
+    Jitter,
+    MovingHold,
+    Generated,
+}
+
 #[derive(Debug, Clone)]
 pub struct ScalarKeyframe {
     pub t: f32,
     pub value: f32,
     pub ease: Option<String>,
     pub bezier: Option<[f32; 4]>,
+    /// 2D `(time, value)` left handle (Blender `vec[0]`); `None` = resolved from `handle_type`.
+    pub handle_left: Option<[f32; 2]>,
+    /// 2D `(time, value)` right handle (Blender `vec[2]`); `None` = resolved from `handle_type`.
+    pub handle_right: Option<[f32; 2]>,
+    pub handle_type: HandleType,
+    /// Explicit segment interpolation; `None` keeps the legacy `ease`/`bezier` path.
+    pub interpolation: Option<InterpMode>,
+    pub easing_dir: EasingDir,
+    /// Blender `back` overshoot parameter (default 1.70158).
+    pub back_overshoot: f32,
+    /// Blender `amplitude` for Elastic (0 = auto: tracks the value change).
+    pub elastic_amplitude: f32,
+    /// Blender `period` for Elastic in segment-time units (0 = auto: 0.3 * duration).
+    pub elastic_period: f32,
+    pub keyframe_type: KeyframeType,
+}
+
+impl Default for ScalarKeyframe {
+    fn default() -> Self {
+        Self {
+            t: 0.0,
+            value: 0.0,
+            ease: None,
+            bezier: None,
+            handle_left: None,
+            handle_right: None,
+            handle_type: HandleType::Free,
+            interpolation: None,
+            easing_dir: EasingDir::Auto,
+            back_overshoot: 1.70158,
+            elastic_amplitude: 0.0,
+            elastic_period: 0.0,
+            keyframe_type: KeyframeType::Keyframe,
+        }
+    }
+}
+
+impl ScalarKeyframe {
+    pub fn new(t: f32, value: f32) -> Self {
+        Self {
+            t,
+            value,
+            ..Default::default()
+        }
+    }
+
+    pub fn point(&self) -> [f32; 2] {
+        [self.t, self.value]
+    }
 }
 
 /// Clamps and sanitizes sample time `t` onto `[0, duration]` cleanly even for zero-duration timelines.
@@ -111,6 +244,382 @@ pub fn eval_cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
     3.0 * inv * inv * u * y1 + 3.0 * inv * u * u * y2 + u * u * u
 }
 
+/// Blender `BKE_fcurve_correct_bezpart` (pin `065ab41f`): clamp handle time-lengths
+/// so a Bezier segment's handles cannot exceed the keyframe span (anti-looping).
+/// `v2`/`v3` are the mutable segment handles; `v1`/`v4` are the keyframe points.
+pub fn correct_bezpart(v1: [f32; 2], v2: &mut [f32; 2], v3: &mut [f32; 2], v4: [f32; 2]) {
+    let h1 = [v1[0] - v2[0], v1[1] - v2[1]];
+    let h2 = [v4[0] - v3[0], v4[1] - v3[1]];
+    let len = v4[0] - v1[0];
+    let len1 = h1[0].abs();
+    let len2 = h2[0].abs();
+    if (len1 + len2) == 0.0 {
+        return;
+    }
+    if len1 > len {
+        let fac = len / len1;
+        v2[0] = v1[0] - fac * h1[0];
+        v2[1] = v1[1] - fac * h1[1];
+    }
+    if len2 > len {
+        let fac = len / len2;
+        v3[0] = v4[0] - fac * h2[0];
+        v3[1] = v4[1] - fac * h2[1];
+    }
+}
+
+fn bezier2d(p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], p3: [f32; 2], u: f32) -> [f32; 2] {
+    let v = 1.0 - u;
+    let a = v * v * v;
+    let b = 3.0 * v * v * u;
+    let c = 3.0 * v * u * u;
+    let d = u * u * u;
+    [
+        a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0],
+        a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1],
+    ]
+}
+
+/// Evaluates a corrected 2D Bezier segment at absolute time `t` (Blender
+/// `findzero` + `berekeny`): scan for the first `x(u) = t` crossing, then bisect.
+/// On monotonic segments this matches Blender's cubic-root result; the scan also
+/// stays defined for the (post-correction) mildly non-monotonic handle case.
+pub fn eval_bezier_segment_2d(
+    v1: [f32; 2],
+    v2_in: [f32; 2],
+    v3_in: [f32; 2],
+    v4: [f32; 2],
+    t: f32,
+) -> f32 {
+    if (v1[1] - v4[1]).abs() < f32::EPSILON
+        && (v2_in[1] - v3_in[1]).abs() < f32::EPSILON
+        && (v3_in[1] - v4[1]).abs() < f32::EPSILON
+    {
+        return v1[1];
+    }
+    let mut v2 = v2_in;
+    let mut v3 = v3_in;
+    correct_bezpart(v1, &mut v2, &mut v3, v4);
+    let x_at = |u: f32| bezier2d(v1, v2, v3, v4, u)[0];
+    let lo_t = v1[0].min(v4[0]);
+    let hi_t = v1[0].max(v4[0]);
+    let tt = t.clamp(lo_t.min(x_at(0.0)), hi_t.max(x_at(1.0)));
+    // First crossing scan (deterministic), then bisection refinement.
+    let steps = 64usize;
+    let mut prev_u = 0.0f32;
+    let mut prev_err = x_at(0.0) - tt;
+    let mut bracket: Option<(f32, f32)> = if prev_err.abs() <= 1e-7 {
+        Some((0.0, 0.0))
+    } else {
+        None
+    };
+    if bracket.is_none() {
+        for i in 1..=steps {
+            let u = i as f32 / steps as f32;
+            let err = x_at(u) - tt;
+            if err.abs() <= 1e-7 || (prev_err < 0.0) != (err < 0.0) {
+                bracket = Some((prev_u, u));
+                break;
+            }
+            prev_u = u;
+            prev_err = err;
+        }
+    }
+    let Some((mut a, mut b)) = bracket else {
+        // No crossing inside the segment: clamp to the nearer endpoint value.
+        return if (x_at(1.0) - tt).abs() < (x_at(0.0) - tt).abs() {
+            v4[1]
+        } else {
+            v1[1]
+        };
+    };
+    let fa = x_at(a) - tt;
+    for _ in 0..48 {
+        let m = 0.5 * (a + b);
+        let fm = x_at(m) - tt;
+        if fm.abs() < 1e-7 || (b - a) < 1e-7 {
+            a = m;
+            b = m;
+            break;
+        }
+        if (fa < 0.0) == (fm < 0.0) {
+            a = m;
+        } else {
+            b = m;
+        }
+    }
+    bezier2d(v1, v2, v3, v4, 0.5 * (a + b))[1]
+}
+
+/// Resolves Auto/AutoClamped handles for every key; `continuous_acceleration`
+/// requests Blender `FCURVE_SMOOTH_CONT_ACCEL` handling (uniform 1/3 spans).
+/// Faithful 2D port of `calchandleNurb_intern`'s F-Curve branch.
+pub fn recompute_auto_handles(
+    keys: &[ScalarKeyframe],
+    continuous_acceleration: bool,
+) -> Vec<ScalarKeyframe> {
+    let mut out = keys.to_vec();
+    let n = out.len();
+    if n < 2 {
+        return out;
+    }
+    let pts: Vec<[f32; 2]> = out.iter().map(|k| k.point()).collect();
+    let pt = |i: isize| -> [f32; 2] {
+        if i < 0 {
+            let a = pts[0];
+            let b = pts[1];
+            [2.0 * a[0] - b[0], 2.0 * a[1] - b[1]]
+        } else if i as usize >= n {
+            let a = pts[n - 1];
+            let b = pts[n - 2];
+            [2.0 * a[0] - b[0], 2.0 * a[1] - b[1]]
+        } else {
+            pts[i as usize]
+        }
+    };
+    for idx in 0..n {
+        let p2 = out[idx].point();
+        let p1 = pt(idx as isize - 1);
+        let p3 = pt(idx as isize + 1);
+        let dvec_a = [p2[0] - p1[0], p2[1] - p1[1]];
+        let dvec_b = [p3[0] - p2[0], p3[1] - p2[1]];
+        let mut len_a = dvec_a[0];
+        let mut len_b = dvec_b[0];
+        if len_a == 0.0 {
+            len_a = 1.0;
+        }
+        if len_b == 0.0 {
+            len_b = 1.0;
+        }
+        let ht = out[idx].handle_type;
+        let is_auto = |h: HandleType| matches!(h, HandleType::Auto | HandleType::AutoClamped);
+        if is_auto(ht) {
+            let tvec = [
+                dvec_b[0] / len_b + dvec_a[0] / len_a,
+                dvec_b[1] / len_b + dvec_a[1] / len_a,
+            ];
+            let mut len = if continuous_acceleration {
+                6.0 / 2.5614
+            } else {
+                tvec[0]
+            };
+            len *= 2.5614;
+            if len != 0.0 {
+                if !continuous_acceleration {
+                    len_a = len_a.min(5.0 * len_b);
+                    len_b = len_b.min(5.0 * len_a);
+                }
+                let clamped = ht == HandleType::AutoClamped;
+                let has_both = idx > 0 && idx + 1 < n;
+                let mut left_violate = false;
+                let mut right_violate = false;
+                let mut hl = [p2[0] - tvec[0] * (len_a / len), p2[1] - tvec[1] * (len_a / len)];
+                let mut hr = [p2[0] + tvec[0] * (len_b / len), p2[1] + tvec[1] * (len_b / len)];
+                if clamped && has_both {
+                    let prev_y = out[idx - 1].value;
+                    let next_y = out[idx + 1].value;
+                    let ydiff1 = prev_y - p2[1];
+                    let ydiff2 = next_y - p2[1];
+                    if (ydiff1 <= 0.0 && ydiff2 <= 0.0) || (ydiff1 >= 0.0 && ydiff2 >= 0.0) {
+                        hl[1] = p2[1];
+                        hr[1] = p2[1];
+                    } else {
+                        if ydiff1 <= 0.0 {
+                            if prev_y > hl[1] {
+                                hl[1] = prev_y;
+                                left_violate = true;
+                            }
+                        } else if prev_y < hl[1] {
+                            hl[1] = prev_y;
+                            left_violate = true;
+                        }
+                        if ydiff2 <= 0.0 {
+                            if next_y < hr[1] {
+                                hr[1] = next_y;
+                                right_violate = true;
+                            }
+                        } else if next_y > hr[1] {
+                            hr[1] = next_y;
+                            right_violate = true;
+                        }
+                    }
+                }
+                if left_violate || right_violate {
+                    let h1_x = hl[0] - p2[0];
+                    let h2_x = p2[0] - hr[0];
+                    if left_violate {
+                        if h1_x.abs() > 1e-9 {
+                            hr[1] = p2[1] + ((p2[1] - hl[1]) / h1_x) * h2_x;
+                        }
+                    } else if h2_x.abs() > 1e-9 {
+                        hl[1] = p2[1] + ((p2[1] - hr[1]) / h2_x) * h1_x;
+                    }
+                }
+                out[idx].handle_left = Some(hl);
+                out[idx].handle_right = Some(hr);
+            }
+        } else if ht == HandleType::Vector {
+            out[idx].handle_left = Some([p2[0] - dvec_a[0] / 3.0, p2[1] - dvec_a[1] / 3.0]);
+            out[idx].handle_right = Some([p2[0] + dvec_b[0] / 3.0, p2[1] + dvec_b[1] / 3.0]);
+        }
+    }
+    out
+}
+
+/// Segment handles `(right handle of k0, left handle of k1)` resolved from stored
+/// 2D handles / handle types for the pair (Auto types take pre-resolved handles
+/// when `resolved` is supplied by the caller).
+fn resolve_segment_handles(
+    k0: &ScalarKeyframe,
+    k1: &ScalarKeyframe,
+    resolved: Option<&[ScalarKeyframe]>,
+    idx0: usize,
+) -> ([f32; 2], [f32; 2]) {
+    let p0 = k0.point();
+    let p1 = k1.point();
+    let span = p1[0] - p0[0];
+    let get = |k: &ScalarKeyframe, idx: usize, right: bool| -> Option<[f32; 2]> {
+        if matches!(k.handle_type, HandleType::Auto | HandleType::AutoClamped) {
+            if let Some(res) = resolved {
+                let stored = if right {
+                    res[idx].handle_right
+                } else {
+                    res[idx].handle_left
+                };
+                if stored.is_some() {
+                    return stored;
+                }
+            }
+        }
+        if k.handle_type == HandleType::Vector {
+            if right {
+                Some([
+                    p0[0] + (p1[0] - p0[0]) / 3.0,
+                    p0[1] + (p1[1] - p0[1]) / 3.0,
+                ])
+            } else {
+                Some([
+                    p1[0] - (p1[0] - p0[0]) / 3.0,
+                    p1[1] - (p1[1] - p0[1]) / 3.0,
+                ])
+            }
+        } else if right {
+            k.handle_right
+        } else {
+            k.handle_left
+        }
+    };
+    let mut hr0 = get(k0, idx0, true).unwrap_or([p0[0] + span / 3.0, p0[1]]);
+    let mut hl1 = get(k1, idx0 + 1, false).unwrap_or([p1[0] - span / 3.0, p1[1]]);
+    if k0.handle_type == HandleType::Aligned || k1.handle_type == HandleType::Aligned {
+        // Keep the stored lengths, force collinearity through the segment pair's
+        // dominant handle direction (per-key alignment is handled by recompute
+        // callers; here the pair direction is the segment chord fallback).
+        let dir = [p1[0] - p0[0], p1[1] - p0[1]];
+        let dl = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt();
+        if dl > 1e-9 && k0.handle_type == HandleType::Aligned {
+            let l0 = ((hr0[0] - p0[0]).powi(2) + (hr0[1] - p0[1]).powi(2)).sqrt();
+            let u = [dir[0] / dl, dir[1] / dl];
+            hr0 = [p0[0] + u[0] * l0, p0[1] + u[1] * l0];
+        }
+        if dl > 1e-9 && k1.handle_type == HandleType::Aligned {
+            let l1 = ((hl1[0] - p1[0]).powi(2) + (hl1[1] - p1[1]).powi(2)).sqrt();
+            let u = [dir[0] / dl, dir[1] / dl];
+            hl1 = [p1[0] - u[0] * l1, p1[1] - u[1] * l1];
+        }
+    }
+    (hr0, hl1)
+}
+
+/// Blender-parameterized Back easing (`BLI_easing_back_*`).
+pub fn eval_back_param(dir: EasingDir, t: f32, overshoot: f32) -> f32 {
+    let u = t.clamp(0.0, 1.0);
+    let s = overshoot;
+    match dir {
+        EasingDir::EaseIn => u * u * ((s + 1.0) * u - s),
+        EasingDir::EaseInOut => {
+            let so = s * 1.525;
+            if u < 0.5 {
+                let v = u * 2.0;
+                0.5 * (v * v * ((so + 1.0) * v - so))
+            } else {
+                let v = u * 2.0 - 2.0;
+                0.5 * (v * v * ((so + 1.0) * v + so) + 2.0)
+            }
+        }
+        // EaseOut (and Auto, Blender's default).
+        _ => {
+            let v = u - 1.0;
+            v * v * ((s + 1.0) * v + s) + 1.0
+        }
+    }
+}
+
+/// Blender-parameterized Elastic easing (`BLI_easing_elastic_*`, normalized duration 1).
+pub fn eval_elastic_param(
+    dir: EasingDir,
+    t: f32,
+    amplitude: f32,
+    period: f32,
+    change: f32,
+) -> f32 {
+    let u = t.clamp(0.0, 1.0);
+    let pi = std::f32::consts::PI;
+    let out_val = |u: f32| -> f32 {
+        if u <= 0.0 || u >= 1.0 {
+            return u;
+        }
+        let mut amp = amplitude;
+        let mut per = period;
+        if per <= 0.0 {
+            per = 0.3;
+        }
+        let mut s = per / 4.0;
+        if amp <= 0.0 || amp < change.abs() {
+            amp = change;
+            if amp.abs() < 1e-9 {
+                return u;
+            }
+        } else {
+            s = per / (2.0 * pi) * (change / amp).clamp(-1.0, 1.0).asin();
+        }
+        let time = -u;
+        amp * 2.0f32.powf(10.0 * time) * ((time - s) * (2.0 * pi) / per).sin() / change + 1.0
+    };
+    let in_val = |u: f32| -> f32 {
+        if u <= 0.0 || u >= 1.0 {
+            return u;
+        }
+        let mut amp = amplitude;
+        let mut per = period;
+        if per <= 0.0 {
+            per = 0.3;
+        }
+        let mut s = per / 4.0;
+        if amp <= 0.0 || amp < change.abs() {
+            amp = change;
+            if amp.abs() < 1e-9 {
+                return u;
+            }
+        } else {
+            s = per / (2.0 * pi) * (change / amp).clamp(-1.0, 1.0).asin();
+        }
+        let time = u - 1.0;
+        -(amp * 2.0f32.powf(10.0 * time) * ((time + s) * (2.0 * pi) / per).sin()) / change
+    };
+    match dir {
+        EasingDir::EaseIn => in_val(u),
+        EasingDir::EaseInOut => {
+            if u < 0.5 {
+                0.5 * in_val(u * 2.0)
+            } else {
+                0.5 * out_val(u * 2.0 - 1.0) + 0.5
+            }
+        }
+        _ => out_val(u),
+    }
+}
+
 pub fn is_supported_ease(name: &str) -> bool {
     let k = name.trim().to_ascii_lowercase();
     if matches!(
@@ -132,8 +641,8 @@ pub fn is_supported_ease(name: &str) -> bool {
     ) {
         return true;
     }
-    const FAMS: [&str; 9] = [
-        "quad", "cubic", "quart", "quint", "sine", "circ", "back", "bounce", "elastic",
+    const FAMS: [&str; 10] = [
+        "quad", "cubic", "quart", "quint", "sine", "circ", "back", "bounce", "elastic", "expo",
     ];
     ["in_", "out_", "in_out_"]
         .iter()
@@ -167,6 +676,13 @@ fn ease_in_family(fam: &str, t: f32) -> f32 {
         "quint" => t * t * t * t * t,
         "sine" => 1.0 - (t * pi * 0.5).cos(),
         "circ" => 1.0 - (1.0 - t * t).max(0.0).sqrt(),
+        "expo" => {
+            if t <= 0.0 {
+                0.0
+            } else {
+                2.0f32.powf(10.0 * (t - 1.0))
+            }
+        }
         "back" => {
             let c1 = 1.70158;
             (c1 + 1.0) * t * t * t - c1 * t * t
@@ -248,6 +764,96 @@ pub fn eval_ease(ease_name: Option<&str>, bezier: Option<[f32; 4]>, t: f32) -> f
     }
 }
 
+fn resolved_auto_keys(keys: &[ScalarKeyframe]) -> Option<Vec<ScalarKeyframe>> {
+    if keys.iter().any(|k| {
+        matches!(
+            k.handle_type,
+            HandleType::Auto | HandleType::AutoClamped | HandleType::Vector
+        )
+    }) {
+        Some(recompute_auto_handles(keys, false))
+    } else {
+        None
+    }
+}
+
+/// Evaluates segment `idx -> idx+1` at `t`. Explicit `interpolation` on the first
+/// key wins (Blender semantics); otherwise stored 2D handles select the 2D Bezier
+/// path, and legacy `ease`/`bezier` behaviour is preserved exactly.
+fn eval_segment_at(
+    keys: &[ScalarKeyframe],
+    resolved: Option<&[ScalarKeyframe]>,
+    idx: usize,
+    t: f32,
+) -> f32 {
+    let k0 = &keys[idx];
+    let k1 = &keys[(idx + 1).min(keys.len() - 1)];
+    let span = k1.t - k0.t;
+    if span <= 1e-6 {
+        return k1.value;
+    }
+    let u = ((t - k0.t) / span).clamp(0.0, 1.0);
+    let delta = k1.value - k0.value;
+    if let Some(mode) = k0.interpolation {
+        return match mode {
+            InterpMode::Constant => k0.value,
+            InterpMode::Linear => k0.value + delta * u,
+            InterpMode::Bezier => {
+                let (hr, hl) = resolve_segment_handles(k0, k1, resolved, idx);
+                eval_bezier_segment_2d(k0.point(), hr, hl, k1.point(), t)
+            }
+            InterpMode::Back => {
+                k0.value + delta * eval_back_param(k0.easing_dir, u, k0.back_overshoot)
+            }
+            InterpMode::Elastic => {
+                let period_norm = if k0.elastic_period > 0.0 {
+                    k0.elastic_period / span
+                } else {
+                    0.0
+                };
+                k0.value
+                    + delta
+                        * eval_elastic_param(
+                            k0.easing_dir,
+                            u,
+                            k0.elastic_amplitude,
+                            period_norm,
+                            delta,
+                        )
+            }
+            _ => {
+                let fam = mode.family().unwrap_or("linear");
+                let w = match k0.easing_dir {
+                    EasingDir::EaseIn => ease_in_family(fam, u),
+                    EasingDir::EaseInOut => ease_in_out_family(fam, u),
+                    EasingDir::Auto | EasingDir::EaseOut => 1.0 - ease_in_family(fam, 1.0 - u),
+                };
+                k0.value + delta * w
+            }
+        };
+    }
+    let has_2d_handles = k0.handle_right.is_some()
+        || k1.handle_left.is_some()
+        || matches!(
+            k0.handle_type,
+            HandleType::Auto | HandleType::AutoClamped | HandleType::Vector
+        )
+        || matches!(
+            k1.handle_type,
+            HandleType::Auto | HandleType::AutoClamped | HandleType::Vector
+        );
+    if has_2d_handles {
+        let (hr, hl) = resolve_segment_handles(k0, k1, resolved, idx);
+        return eval_bezier_segment_2d(k0.point(), hr, hl, k1.point(), t);
+    }
+    let w = eval_ease(
+        k1.ease.as_deref().or(k0.ease.as_deref()),
+        k1.bezier.or(k0.bezier),
+        u,
+    );
+    k0.value + delta * w
+}
+
 pub fn interpolate_keyframes_scalar(keys: &[ScalarKeyframe], t: f32, default_val: f32) -> f32 {
     if keys.is_empty() {
         return default_val;
@@ -260,19 +866,9 @@ pub fn interpolate_keyframes_scalar(keys: &[ScalarKeyframe], t: f32, default_val
         return last.value;
     }
     let idx = keys.partition_point(|k| k.t <= t).saturating_sub(1);
-    let k0 = &keys[idx];
-    let k1 = &keys[(idx + 1).min(keys.len() - 1)];
-    let span = k1.t - k0.t;
-    if span <= 1e-6 {
-        return k1.value;
-    }
-    let u = ((t - k0.t) / span).clamp(0.0, 1.0);
-    let w = eval_ease(
-        k1.ease.as_deref().or(k0.ease.as_deref()),
-        k1.bezier.or(k0.bezier),
-        u,
-    );
-    k0.value + (k1.value - k0.value) * w
+    let resolved = resolved_auto_keys(keys);
+    let resolved_ref = resolved.as_deref();
+    eval_segment_at(keys, resolved_ref, idx, t)
 }
 
 // ============================================================================
@@ -377,19 +973,8 @@ fn eval_inside_range(keys: &[ScalarKeyframe], t: f32) -> f32 {
         return keys[0].value;
     }
     let idx = keys.partition_point(|k| k.t <= t).saturating_sub(1);
-    let k0 = &keys[idx];
-    let k1 = &keys[(idx + 1).min(keys.len() - 1)];
-    let span = k1.t - k0.t;
-    if span <= 1e-6 {
-        return k1.value;
-    }
-    let u = ((t - k0.t) / span).clamp(0.0, 1.0);
-    let w = eval_ease(
-        k1.ease.as_deref().or(k0.ease.as_deref()),
-        k1.bezier.or(k0.bezier),
-        u,
-    );
-    k0.value + (k1.value - k0.value) * w
+    let resolved = resolved_auto_keys(keys);
+    eval_segment_at(keys, resolved.as_deref(), idx, t)
 }
 
 fn edge_slope(keys: &[ScalarKeyframe], at_start: bool) -> f32 {
@@ -957,18 +1542,21 @@ mod tests {
                 value: 0.0,
                 ease: None,
                 bezier: None,
+                ..Default::default()
             },
             ScalarKeyframe {
                 t: 1.0,
                 value: 5.0,
                 ease: None,
                 bezier: None,
+                ..Default::default()
             },
             ScalarKeyframe {
                 t: 1.0,
                 value: 10.0,
                 ease: Some("in_out_cubic".into()),
                 bezier: None,
+                ..Default::default()
             },
         ])
         .unwrap();
@@ -1016,12 +1604,14 @@ mod tests {
                 value: 170.0,
                 ease: Some("linear".into()),
                 bezier: None,
+                ..Default::default()
             },
             ScalarKeyframe {
                 t: 1.0,
                 value: -170.0,
                 ease: Some("linear".into()),
                 bezier: None,
+                ..Default::default()
             },
         ];
         let mid_ang = interpolate_keyframes_wrapped_scalar(&wrap_keys, 0.5, 0.0, -180.0, 180.0);
@@ -1036,6 +1626,7 @@ mod tests {
             value: 1.0,
             ease: None,
             bezier: None,
+            ..Default::default()
         }])
         .is_err());
 
@@ -1062,6 +1653,7 @@ mod tests {
                 value,
                 ease: Some("linear".into()),
                 bezier: None,
+                ..Default::default()
             })
             .collect()
     }
@@ -1223,5 +1815,109 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(interpolate_keyframes_scalar_ex(&tri, 1.0, 0.0, &smooth), 0.0);
+    }
+
+    #[test]
+    fn kmot3_correct_bezpart_clamps_handle_time_lengths() {
+        // Blender formula: len=2, len1=|0-5|=5 -> fac=0.4; h1=v1-v2=(-5,-10).
+        let mut v2 = [5.0f32, 10.0];
+        let mut v3 = [2.0f32, 2.0];
+        correct_bezpart([0.0, 0.0], &mut v2, &mut v3, [2.0, 2.0]);
+        assert!((v2[0] - 2.0).abs() < 1e-6 && (v2[1] - 4.0).abs() < 1e-5, "v2={v2:?}");
+        // Handles already inside the span are untouched.
+        let mut a = [0.5f32, 3.0];
+        let mut b = [1.5f32, 3.0];
+        correct_bezpart([0.0, 0.0], &mut a, &mut b, [2.0, 2.0]);
+        assert_eq!(a, [0.5, 3.0]);
+        assert_eq!(b, [1.5, 3.0]);
+    }
+
+    #[test]
+    fn kmot3_bezier_2d_handles_and_auto_clamped_extremum() {
+        // Free 2D handles above the chord: midpoint value 2.625, not linear 1.5.
+        let mut k0 = ScalarKeyframe::new(0.0, 0.0);
+        k0.interpolation = Some(InterpMode::Bezier);
+        k0.handle_right = Some([1.0, 3.0]);
+        let mut k1 = ScalarKeyframe::new(3.0, 3.0);
+        k1.handle_left = Some([2.0, 3.0]);
+        let keys = vec![k0, k1];
+        let mid = interpolate_keyframes_scalar(&keys, 1.5, 0.0);
+        assert!((mid - 2.625).abs() < 1e-3, "mid={mid}");
+
+        // Same fixture with looping handles gets corrected (finite, monotonic-ish):
+        // handle_right time overshoots the whole span.
+        let mut k0 = ScalarKeyframe::new(0.0, 0.0);
+        k0.interpolation = Some(InterpMode::Bezier);
+        k0.handle_right = Some([30.0, -20.0]);
+        let mut k1 = ScalarKeyframe::new(3.0, 3.0);
+        k1.handle_left = Some([-30.0, 25.0]);
+        let keys = vec![k0, k1];
+        for t in [0.0, 0.75, 1.5, 2.25, 3.0] {
+            let v = interpolate_keyframes_scalar(&keys, t, 0.0);
+            assert!(v.is_finite(), "t={t} v={v}");
+        }
+        assert_eq!(interpolate_keyframes_scalar(&keys, 0.0, 0.0), 0.0);
+        assert_eq!(interpolate_keyframes_scalar(&keys, 3.0, 0.0), 3.0);
+
+        // AutoClamped extremum: middle key handles are locked horizontal (y = peak).
+        let mk = |t: f32, v: f32| {
+            let mut k = ScalarKeyframe::new(t, v);
+            k.handle_type = HandleType::AutoClamped;
+            k
+        };
+        let keys = vec![mk(0.0, 0.0), mk(1.0, 10.0), mk(2.0, 0.0)];
+        let resolved = recompute_auto_handles(&keys, false);
+        assert!((resolved[1].handle_left.unwrap()[1] - 10.0).abs() < 1e-6);
+        assert!((resolved[1].handle_right.unwrap()[1] - 10.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn kmot3_interp_modes_back_elastic_constant_vector() {
+        // Constant holds the first key's value for the whole segment.
+        let mut k0 = ScalarKeyframe::new(0.0, 2.0);
+        k0.interpolation = Some(InterpMode::Constant);
+        let k1 = ScalarKeyframe::new(2.0, 8.0);
+        assert_eq!(interpolate_keyframes_scalar(&[k0.clone(), k1.clone()], 1.99, 0.0), 2.0);
+
+        // Back EaseIn dips below zero; overshoot parameter changes the dip.
+        let mut b0 = ScalarKeyframe::new(0.0, 0.0);
+        b0.interpolation = Some(InterpMode::Back);
+        b0.easing_dir = EasingDir::EaseIn;
+        let dip_default = interpolate_keyframes_scalar(&[b0.clone(), ScalarKeyframe::new(1.0, 10.0)], 0.5, 0.0);
+        assert!(dip_default < 0.0, "dip={dip_default}");
+        b0.back_overshoot = 3.0;
+        let dip3 = interpolate_keyframes_scalar(&[b0.clone(), ScalarKeyframe::new(1.0, 10.0)], 0.5, 0.0);
+        assert!((dip3 - dip_default).abs() > 0.5, "dip3={dip3} dip={dip_default}");
+
+        // Elastic with explicit period/amplitude differs from the auto preset
+        // somewhere in (0,1) and still hits the endpoints exactly.
+        let mut e0 = ScalarKeyframe::new(0.0, 0.0);
+        e0.interpolation = Some(InterpMode::Elastic);
+        e0.easing_dir = EasingDir::EaseOut;
+        e0.elastic_period = 0.45;
+        e0.elastic_amplitude = 2.0;
+        let keys = vec![e0, ScalarKeyframe::new(1.0, 10.0)];
+        assert_eq!(interpolate_keyframes_scalar(&keys, 0.0, 0.0), 0.0);
+        assert_eq!(interpolate_keyframes_scalar(&keys, 1.0, 0.0), 10.0);
+        let legacy = eval_penner_ease(Some("out_elastic"), 0.37);
+        let paramd = interpolate_keyframes_scalar(&keys, 0.37, 0.0) / 10.0;
+        assert!((paramd - legacy).abs() > 0.02, "param={paramd} legacy={legacy}");
+
+        // Vector handles override stale stored handles (point at neighbours).
+        let mut v0 = ScalarKeyframe::new(0.0, 0.0);
+        v0.handle_type = HandleType::Vector;
+        v0.handle_right = Some([0.1, -99.0]); // must be ignored
+        let mut v1 = ScalarKeyframe::new(3.0, 9.0);
+        v1.handle_type = HandleType::Vector;
+        v1.handle_left = Some([2.9, 99.0]); // must be ignored
+        let keys = vec![v0, v1];
+        let v = interpolate_keyframes_scalar(&keys, 1.5, 0.0);
+        assert!((v - 4.5).abs() < 1e-3, "vector mid={v}");
+
+        // KeyframeType defaults and round-trips through struct update.
+        let mut g = ScalarKeyframe::new(0.0, 0.0);
+        assert_eq!(g.keyframe_type, KeyframeType::Keyframe);
+        g.keyframe_type = KeyframeType::Breakdown;
+        assert_eq!(g.keyframe_type, KeyframeType::Breakdown);
     }
 }

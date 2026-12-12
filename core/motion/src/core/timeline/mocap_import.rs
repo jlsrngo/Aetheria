@@ -216,6 +216,7 @@ fn collect_tracks(
                 value: row[idx],
                 ease: Some("linear".into()),
                 bezier: None,
+                ..Default::default()
             })
             .collect();
         out.push((format!("{}.{}", joint.name, channel), keys));
