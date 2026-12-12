@@ -113,6 +113,10 @@ pub(crate) struct GbufferTargets {
     pub(crate) albedo_tex: wgpu::Texture,
     pub(crate) object_id_tex: wgpu::Texture,
     pub(crate) last_scene_rad: f32,
+    // K-REN17 TAA history (previous final frame).
+    pub(crate) history_tex: wgpu::Texture,
+    pub(crate) history_view: wgpu::TextureView,
+    pub(crate) frame_index: u32,
 }
 
 /// CPU-side EEVEE render passes read back after a frame (K-REN20), at output

@@ -551,6 +551,77 @@
     }
 
     #[test]
+    fn kmot_ren17_halton_jitter_sequence_values() {
+        use super::render::{halton, halton_jitter};
+        // Radical inverses: base2: 1/2, 1/4, 3/4, 1/8... base3: 1/3, 2/3, 1/9...
+        assert!((halton(2, 1) - 0.5).abs() < 1e-6);
+        assert!((halton(2, 2) - 0.25).abs() < 1e-6);
+        assert!((halton(2, 3) - 0.75).abs() < 1e-6);
+        assert!((halton(3, 1) - 1.0 / 3.0).abs() < 1e-6);
+        assert!((halton(3, 2) - 2.0 / 3.0).abs() < 1e-6);
+        let (jx, jy) = halton_jitter(1, 256, 256);
+        assert!(jx.abs() < 2.0 / 256.0 && jy.abs() < 2.0 / 256.0);
+    }
+
+    #[test]
+    fn kmot_ren17_taa_history_blends_and_stabilizes_static_frames() {
+        use crate::schema::NprV3Settings;
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(87, &uv_sphere(0.72, 32, 48));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.15, 2.4),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 36.0,
+            ..Default::default()
+        };
+        let item_at = |x: f32| DrawItem {
+            mesh_key: 87,
+            model: Mat4::from_translation(Vec3::new(x, 0.0, 0.0)),
+            base_color: [0.35, 0.65, 0.85, 1.0],
+            shadow_color: [0.16, 0.25, 0.42, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.10, 0.12, 0.16, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+        let mean_diff = |a: &[u8], b: &[u8]| -> f64 {
+            a.iter()
+                .zip(b.iter())
+                .map(|(&x, &y)| (x as i32 - y as i32).abs() as f64)
+                .sum::<f64>()
+                / a.len() as f64
+        };
+
+        // Static scene, TAA on: frame 2 must (nearly) reproduce frame 1 even
+        // though each frame samples a different Halton sub-pixel position.
+        let mut s = NprV3Settings::default();
+        s.outline_ink_hex = Some("#2b1910".to_string());
+        s.taa_enabled = true;
+        s.taa_blend = 0.9;
+        renderer.set_npr_v3_settings(Some(s.clone()));
+        let f1 = renderer.render_frame_rgba(128, 128, bg, sun, &cam, &[item_at(0.0)]).unwrap();
+        let f2 = renderer.render_frame_rgba(128, 128, bg, sun, &cam, &[item_at(0.0)]).unwrap();
+        let static_diff = mean_diff(&f1, &f2);
+        assert!(static_diff < 3.0, "static TAA frames must stabilize (diff={static_diff:.3})");
+
+        // Moving sphere: TAA frame 2 must differ from the un-blended frame.
+        let f2_taa = renderer.render_frame_rgba(128, 128, bg, sun, &cam, &[item_at(0.10)]).unwrap();
+        s.taa_enabled = false;
+        renderer.set_npr_v3_settings(Some(s));
+        let _ = renderer.render_frame_rgba(128, 128, bg, sun, &cam, &[item_at(0.0)]).unwrap();
+        let f2_plain = renderer.render_frame_rgba(128, 128, bg, sun, &cam, &[item_at(0.10)]).unwrap();
+        let move_diff_taa = mean_diff(&f1, &f2_taa);
+        let move_diff_plain = mean_diff(&f1, &f2_plain);
+        assert_ne!(f2_taa, f2_plain, "TAA history blend must affect the moving frame");
+        assert!(
+            move_diff_taa < move_diff_plain,
+            "TAA must temporally stabilize motion (taa={move_diff_taa:.3} plain={move_diff_plain:.3})"
+        );
+    }
+
+    #[test]
     fn kmot_ren20_gbuffer_pass_readback_returns_normal_albedo_object_and_depth() {
         let mut renderer = RigRenderer::new().expect("wgpu renderer");
         renderer.set_render_profile(RenderProfile::NprV3);

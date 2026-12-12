@@ -124,6 +124,17 @@ impl GbufferPipeline {
         let object_id_view = object_id_tex.create_view(&Default::default());
         let depth_view = depth_tex.create_view(&Default::default());
         let outlined_view = outlined_tex.create_view(&Default::default());
+        let history_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("nprv3-history"),
+            size: out_size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let history_view = history_tex.create_view(&Default::default());
         let planar_refl_view = planar_refl_tex.create_view(&Default::default());
         let planar_refl_depth_view = planar_refl_depth_tex.create_view(&Default::default());
         let final_view = final_tex.create_view(&Default::default());
@@ -223,6 +234,9 @@ impl GbufferPipeline {
             albedo_tex,
             object_id_tex,
             last_scene_rad: 16.0,
+            history_tex,
+            history_view,
+            frame_index: 0,
         });
     }
 }

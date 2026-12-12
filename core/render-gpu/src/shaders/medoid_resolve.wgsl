@@ -44,6 +44,7 @@ struct ResolveUniform {
 @group(0) @binding(3) var planar_refl_tex: texture_2d<f32>;
 @group(0) @binding(4) var shadow_map: texture_depth_2d;
 @group(0) @binding(5) var shadow_sampler: sampler_comparison;
+@group(0) @binding(6) var history_tex: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -157,7 +158,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let ssr_str = max(u.fx_meta.z, 0.0);
     let planar_str = max(u.fx_meta.w, 0.0);
     let vol_dens = max(u.planar_opts.y, 0.0);
-    if (ssao_str <= 1e-4 && bloom_str <= 1e-4 && dof_str <= 1e-4 && !agx_on && ssgi_str <= 1e-4 && mb_str <= 1e-4 && ssr_str <= 1e-4 && planar_str <= 1e-4 && vol_dens <= 1e-4) {
+    if (ssao_str <= 1e-4 && bloom_str <= 1e-4 && dof_str <= 1e-4 && !agx_on && ssgi_str <= 1e-4 && mb_str <= 1e-4 && ssr_str <= 1e-4 && planar_str <= 1e-4 && vol_dens <= 1e-4 && u.vol_ext.w <= 1e-4) {
         return base_col;
     }
 
@@ -404,6 +405,23 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // 4. Optional Blender AgX filmic curve
     if (agx_on) {
         rgb = agx_tonemap(rgb);
+    }
+
+    // 4b. K-REN17 TAA: blend reprojected history (display-referred) with a
+    // soft neighbourhood clamp against the current pixel to suppress ghosting.
+    let taa_w = u.vol_ext.w;
+    if (taa_w > 0.001 && u.fx_meta.y > 0.5 && center_z < 0.995) {
+        let prev_clip = u.prev_view_proj * vec4<f32>(world_p, 1.0);
+        if (prev_clip.w > 1e-4) {
+            let pn = prev_clip.xy / prev_clip.w;
+            let puv = vec2<f32>(pn.x * 0.5 + 0.5, 0.5 - pn.y * 0.5);
+            if (puv.x >= 0.0 && puv.x <= 1.0 && puv.y >= 0.0 && puv.y <= 1.0) {
+                let hp = clamp(vec2<i32>(puv * out_dims), vec2<i32>(0, 0), vec2<i32>(out_dims) - vec2<i32>(1, 1));
+                let hist = textureLoad(history_tex, hp, 0).rgb;
+                let clamped_hist = clamp(hist, rgb - vec3<f32>(0.35), rgb + vec3<f32>(0.35));
+                rgb = mix(rgb, clamped_hist, clamp(taa_w, 0.0, 0.98));
+            }
+        }
     }
 
     return vec4<f32>(rgb, base_col.a);

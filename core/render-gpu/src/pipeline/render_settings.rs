@@ -126,6 +126,12 @@ pub struct NprV3Settings {
     pub ssr_strength: f32,
     #[serde(alias = "motionBlurStrength", default)]
     pub motion_blur_strength: f32,
+    /// K-REN17 temporal anti-aliasing (Halton jitter + history blend).
+    #[serde(alias = "taaEnabled", default)]
+    pub taa_enabled: bool,
+    /// K-REN17 history weight (`0.9` default; clamped `0..=0.98` at packing).
+    #[serde(alias = "taaBlend", default = "default_taa_blend")]
+    pub taa_blend: f32,
     #[serde(alias = "irradianceProbe", default, skip_serializing_if = "Option::is_none")]
     pub irradiance_probe: Option<crate::pipeline::light_probes::IrradianceProbeSh>,
     #[serde(alias = "planarReflection", default, skip_serializing_if = "Option::is_none")]
@@ -149,6 +155,9 @@ fn default_dof_focal_mm() -> f32 {
 }
 fn default_dof_ratio() -> f32 {
     1.0
+}
+fn default_taa_blend() -> f32 {
+    0.9
 }
 
 impl Default for NprV3Settings {
@@ -183,6 +192,8 @@ impl Default for NprV3Settings {
             ssgi_strength: 0.0,
             ssr_strength: 0.0,
             motion_blur_strength: 0.0,
+            taa_enabled: false,
+            taa_blend: default_taa_blend(),
             irradiance_probe: None,
             planar_reflection: None,
             volumetric: None,
@@ -273,6 +284,8 @@ impl NprV3Settings {
             || !self.dof_rotation.is_finite()
             || !self.dof_ratio.is_finite()
             || !(0.1..=8.0).contains(&self.dof_ratio)
+            || !self.taa_blend.is_finite()
+            || !(0.0..=1.0).contains(&self.taa_blend)
             || (self.dof_blades > 0 && self.dof_blades < 3)
         {
             return Err("[CHECK] npr_v3_settings lighting/postfx contains invalid value".into());

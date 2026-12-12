@@ -31,8 +31,11 @@ impl GbufferPipeline {
         let default_settings = crate::schema::NprV3Settings::default();
         let settings = settings_opt.unwrap_or(&default_settings);
         self.ensure_targets(device, queue, width, height, settings, camera);
+        let mut frame_index = 0u32;
         if let Some(t) = self.targets.as_mut() {
             t.last_scene_rad = camera.eye.distance(camera.target).max(16.0);
+            t.frame_index = t.frame_index.wrapping_add(1);
+            frame_index = t.frame_index;
         }
         let t = self.targets.as_ref().ok_or("NprV3 targets missing")?;
         let outline_u = Self::build_outline_uniform(
@@ -47,7 +50,12 @@ impl GbufferPipeline {
         let view_mat = Mat4::look_at_rh(camera.eye, camera.target, camera.up);
         let inv_view_mat = view_mat.inverse();
         let cam_fwd = (camera.target - camera.eye).normalize_or_zero();
-        let cur_vp = camera.view_proj(aspect);
+        let mut cur_vp = camera.view_proj(aspect);
+        // K-REN17: Halton (2,3) sub-pixel jitter for temporal accumulation.
+        if settings.taa_enabled {
+            let (jx, jy) = halton_jitter(frame_index, t.out_w, t.out_h);
+            cur_vp = Mat4::from_translation(glam::Vec3::new(jx, jy, 0.0)) * cur_vp;
+        }
         let inv_vp = cur_vp.inverse();
         let tan_half_fov = (camera.fov_deg.to_radians() * 0.5).tan().max(0.05);
         let scene_rad = camera.eye.distance(camera.target).max(16.0);
@@ -141,7 +149,12 @@ impl GbufferPipeline {
             ],
             planar_plane: [pr_plane_n.x, pr_plane_n.y, pr_plane_n.z, pr_plane_d],
             planar_opts: [pr_tol, vol_dens, vol_scat, vol_g],
-            vol_ext: [vol_falloff, vol_base, vol_max_d, 0.0],
+            vol_ext: [
+                vol_falloff,
+                vol_base,
+                vol_max_d,
+                if settings.taa_enabled { settings.taa_blend.clamp(0.0, 0.98) } else { 0.0 },
+            ],
             vol_albedo: [vol_alb[0], vol_alb[1], vol_alb[2], 0.0],
             vol_emission: [vol_emit[0], vol_emit[1], vol_emit[2], 0.0],
             vol_sun_dir: [light_dir.x, light_dir.y, light_dir.z, 0.0],
@@ -187,6 +200,10 @@ impl GbufferPipeline {
                 wgpu::BindGroupEntry {
                     binding: 5,
                     resource: wgpu::BindingResource::Sampler(shadow_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(&t.history_view),
                 },
             ],
         });
@@ -974,6 +991,27 @@ impl GbufferPipeline {
             rpass.draw(0..3, 0..1);
         }
 
+        // K-REN17: snapshot this frame into the TAA history for the next frame.
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &t.final_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &t.history_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &t.final_tex,
@@ -1167,6 +1205,28 @@ fn readback_texture(
     drop(mapped);
     staging.unmap();
     out
+}
+
+/// Radical-inverse Halton sequence value in `(0, 1)` (K-REN17 TAA jitter).
+pub(crate) fn halton(base: u32, mut index: u32) -> f32 {
+    if index == 0 {
+        index = 1;
+    }
+    let mut result = 0.0f32;
+    let mut f = 1.0f32 / base as f32;
+    while index > 0 {
+        result += f * (index % base) as f32;
+        index /= base;
+        f /= base as f32;
+    }
+    result
+}
+
+/// Halton (2,3) sub-pixel jitter in NDC units for frame `index` (K-REN17).
+pub(crate) fn halton_jitter(index: u32, width: u32, height: u32) -> (f32, f32) {
+    let jx = (halton(2, index) - 0.5) * 2.0 / (width.max(1) as f32);
+    let jy = (halton(3, index) - 0.5) * 2.0 / (height.max(1) as f32);
+    (jx, jy)
 }
 
 /// IEEE-754 half-precision bits → f32 (for Rgba16Float G-buffer readback).
