@@ -731,6 +731,98 @@ pub enum GeoNodeKind {
         #[serde(default)]
         scalar: f32,
     },
+    // --- K-SIM17 sparse/SDF/PDE grid operators (remainder of the 28) ---
+    /// Deactivate Voxels: zeroes cells with `|v| <= threshold`.
+    GridDeactivate {
+        volume: String,
+        #[serde(default)]
+        threshold: f32,
+    },
+    /// Grid to Points: active-cell centers as points.
+    GridToPoints {
+        volume: String,
+        #[serde(default)]
+        threshold: f32,
+    },
+    /// Volume Cube: dense cube grid filled with `value`.
+    VolumeCube {
+        center: [f64; 3],
+        size: f64,
+        voxel_size: f64,
+        #[serde(default = "default_one_f32")]
+        value: f32,
+    },
+    /// SDF boolean on volume grids (`union|min`, `intersect|max`, `difference|max(a,-b)`).
+    SdfGridBoolean {
+        a: String,
+        b: String,
+        op: String,
+    },
+    /// SDF offset: adds `offset` to every cell.
+    SdfOffset {
+        volume: String,
+        offset: f64,
+    },
+    /// SDF fillet approximation: neighbor-mean blur passes scaled by radius.
+    SdfFillet {
+        volume: String,
+        radius: f64,
+    },
+    /// SDF mean curvature `div(grad/|grad|)` per cell.
+    SdfMeanCurvature {
+        volume: String,
+    },
+    /// SDF mean (neighbor blur, SDF-named alias of GridMean).
+    SdfMean {
+        volume: String,
+        #[serde(default = "default_one_usize")]
+        iterations: usize,
+    },
+    /// SDF median (SDF-named alias of GridMedian).
+    SdfMedian {
+        volume: String,
+    },
+    /// SDF Laplacian (SDF-named alias of GridLaplacian).
+    SdfLaplacian {
+        volume: String,
+    },
+    /// Field to Grid: evaluates a scalar field at voxel centers.
+    FieldToGrid {
+        field: Box<FieldExpr>,
+        voxel_size: f64,
+        bounds_min: [f64; 3],
+        bounds_max: [f64; 3],
+    },
+    /// Points to SDF Grid: unsigned distance to nearest point per cell.
+    PointsToSdfGrid {
+        points: String,
+        voxel_size: f64,
+        bounds_min: [f64; 3],
+        bounds_max: [f64; 3],
+    },
+    /// Sample Grid Index: value at a voxel index -> Float.
+    GridSampleIndex {
+        volume: String,
+        index: [i64; 3],
+    },
+    /// Set Grid Background: inactive (zero) cells take `background`.
+    GridSetBackground {
+        volume: String,
+        background: f32,
+    },
+    /// Set Grid Transform: translates the grid origin.
+    GridSetTransform {
+        volume: String,
+        translate: [f64; 3],
+    },
+    /// Rasterize Points: stamps density within `radius` of points.
+    RasterizePoints {
+        points: String,
+        voxel_size: f64,
+        radius: f64,
+        bounds_min: [f64; 3],
+        bounds_max: [f64; 3],
+    },
     /// Multi-step stateful simulation feedback zone (§1C).
     SimulationZone {
         initial: String,
@@ -893,6 +985,9 @@ fn default_xpbd_steps() -> usize {
 }
 fn default_xpbd_iters() -> usize {
     4
+}
+fn default_one_f32() -> f32 {
+    1.0
 }
 fn default_xpbd_dt() -> f64 {
     1.0 / 60.0
@@ -1672,6 +1767,22 @@ impl GeometryNodeGraph {
             GeoNodeKind::GridVoxelInfo { .. } => eval_volume::eval_grid_voxel_info(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::GridResample { .. } => eval_volume::eval_grid_resample(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::GridMath { .. } => eval_volume::eval_grid_math(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridDeactivate { .. } => eval_volume::eval_grid_deactivate(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridToPoints { .. } => eval_volume::eval_grid_to_points(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::VolumeCube { .. } => eval_volume::eval_volume_cube(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SdfGridBoolean { .. } => eval_volume::eval_sdf_grid_boolean(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SdfOffset { .. } => eval_volume::eval_sdf_offset(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SdfFillet { .. } => eval_volume::eval_sdf_fillet(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SdfMeanCurvature { .. } => eval_volume::eval_sdf_mean_curvature(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SdfMean { .. } => eval_volume::eval_sdf_mean(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SdfMedian { .. } => eval_volume::eval_sdf_median(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SdfLaplacian { .. } => eval_volume::eval_sdf_laplacian(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::FieldToGrid { .. } => eval_volume::eval_field_to_grid(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::PointsToSdfGrid { .. } => eval_volume::eval_points_to_sdf_grid(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridSampleIndex { .. } => eval_volume::eval_grid_sample_index(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridSetBackground { .. } => eval_volume::eval_grid_set_background(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GridSetTransform { .. } => eval_volume::eval_grid_set_transform(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::RasterizePoints { .. } => eval_volume::eval_rasterize_points(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SimulationZone { .. } => eval_sim::eval_simulation_zone(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::RepeatZone { .. } => eval_sim::eval_repeat_zone(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::ForEachElement { .. } => eval_sim::eval_for_each_element(self, node_id, kind, external, visiting, cache),

@@ -8,5 +8,6 @@ mod grease_sdf;
 mod set_primitives;
 mod sim15_context;
 mod sim16_zones;
+mod sim17_grids;
 mod topology_sample;
 mod vector_graph;
