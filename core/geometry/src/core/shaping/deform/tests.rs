@@ -9,6 +9,60 @@ fn moved_any(a: &PolyMesh, b: &PolyMesh) -> bool {
 }
 
 #[test]
+fn boundary_brush_bends_interior_around_fixed_ring() {
+    // Kernel parity K11 (Blender sculpt_boundary.cc, Bend): on an open
+    // grid sheet the boundary ring stays fixed (pivots) while interior
+    // vertices rotate around their nearest ring vertex.
+    let n = 7usize; // 7x7 grid, spacing 0.5, z = 0
+    let mut mesh = PolyMesh::new();
+    for r in 0..n {
+        for c in 0..n {
+            mesh.add_vert(Vec3::new(
+                (c as f64 - 3.0) * 0.5,
+                (r as f64 - 3.0) * 0.5,
+                0.0,
+            ));
+        }
+    }
+    for r in 0..n - 1 {
+        for c in 0..n - 1 {
+            let a = r * n + c;
+            mesh.faces.push(crate::mesh::Face::new(
+                smallvec::smallvec![a, a + 1, a + n + 1, a + n],
+                1,
+                1,
+            ));
+        }
+    }
+    let center = Vec3::new(0.0, 0.0, 0.0);
+    let out = deform_sculpt(&mesh, SculptMode::Boundary, center, 2.0, 0.15, Vec3::ZERO, 0, 3).unwrap();
+    // Ring verts are pivots and stay fixed (at least the propagated
+    // boundary segment under the brush); boundary verts beyond the
+    // propagation stop (corners) are assigned interior verts and may bend.
+    let mut fixed_border = 0usize;
+    for r in 0..n {
+        for c in 0..n {
+            let border = r == 0 || c == 0 || r == n - 1 || c == n - 1;
+            if border {
+                let i = r * n + c;
+                if (out.verts[i] - mesh.verts[i]).len() < 1e-9 {
+                    fixed_border += 1;
+                }
+            }
+        }
+    }
+    assert!(fixed_border >= 5, "propagated ring pivots must stay fixed, got {fixed_border}");
+    // Interior verts bend out of plane.
+    let center_i = 3 * n + 3;
+    assert!(
+        (out.verts[center_i] - mesh.verts[center_i]).len() > 1e-3,
+        "interior center must bend: {:?}",
+        out.verts[center_i]
+    );
+    assert!(out.verts.iter().all(|v| v.is_finite()));
+}
+
+#[test]
 fn snake_hook_thumb_pose_and_slide_relax_change_geometry() {
     let base = make_sphere(1.0, 24, 12, 1);
     let top = Vec3::new(0.0, 1.0, 0.0);

@@ -1046,9 +1046,23 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Boundary => {
-            // Smooth only boundary vertices (verts on single-face edges), tangentially.
+            // Blender boundary brush, Bend deformation (`sculpt_boundary.cc`,
+            // kernel parity K11): find the closest boundary vertex to the
+            // brush seed (topological flood fill), propagate along the
+            // boundary ring with Blender's stop rules (corners where a
+            // vertex has >2 boundary neighbors, or ≤2 neighbors total, stop
+            // expansion), assign every affected vertex to its nearest ring
+            // vertex, then bend interior vertices around their assigned
+            // boundary pivot: axis = normalize(cross(pos[orig]-pos[i],
+            // normal[i])), angle = π · (strength/radius) · falloff.
+            // Ring vertices are pivots and stay fixed. No boundary within
+            // the brush radius -> mesh unchanged (Blender: "No active
+            // boundary under the cursor").
+            let nv = out.verts.len();
+            let orig = out.verts.clone();
             let mut edge_faces: std::collections::BTreeMap<(usize, usize), usize> =
                 std::collections::BTreeMap::new();
+            let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); nv];
             for face in &out.faces {
                 let m = face.verts.len();
                 for i in 0..m {
@@ -1056,41 +1070,129 @@ fn deform_sculpt_inner(
                     let b = face.verts[(i + 1) % m];
                     let key = if a < b { (a, b) } else { (b, a) };
                     *edge_faces.entry(key).or_insert(0) += 1;
+                    adjacency[a].push(b);
+                    adjacency[b].push(a);
                 }
             }
-            let mut is_boundary = vec![false; out.verts.len()];
+            for adj in adjacency.iter_mut() {
+                adj.sort_unstable();
+                adj.dedup();
+            }
+            let mut is_boundary = vec![false; nv];
             for ((a, b), count) in &edge_faces {
                 if *count == 1 {
                     is_boundary[*a] = true;
                     is_boundary[*b] = true;
                 }
             }
-            let orig = out.verts.clone();
-            let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); orig.len()];
-            for face in &out.faces {
-                let m = face.verts.len();
-                for i in 0..m {
-                    adjacency[face.verts[i]].push(face.verts[(i + 1) % m]);
-                    adjacency[face.verts[(i + 1) % m]].push(face.verts[i]);
+            // Seed: affected vertex nearest the brush center.
+            let seed = (0..nv)
+                .filter(|&i| in_affected[i])
+                .min_by(|&a, &b| {
+                    (orig[a] - center)
+                        .len_sq()
+                        .total_cmp(&(orig[b] - center).len_sq())
+                });
+            if let Some(seed) = seed {
+                // Closest boundary vertex by topological steps (BFS),
+                // expanding only within brush radius of the seed position.
+                let seed_pos = orig[seed];
+                let radius_sq = radius * radius;
+                let mut steps = vec![usize::MAX; nv];
+                let mut queue = std::collections::VecDeque::new();
+                steps[seed] = 0;
+                queue.push_back(seed);
+                let mut closest_boundary: Option<usize> = if is_boundary[seed] {
+                    Some(seed)
+                } else {
+                    None
+                };
+                while let Some(v) = queue.pop_front() {
+                    for &nb in &adjacency[v] {
+                        if steps[nb] != usize::MAX {
+                            continue;
+                        }
+                        if (orig[nb] - seed_pos).len_sq() >= radius_sq {
+                            continue;
+                        }
+                        steps[nb] = steps[v] + 1;
+                        if is_boundary[nb]
+                            && closest_boundary.is_none_or(|cb| steps[nb] < steps[cb])
+                        {
+                            closest_boundary = Some(nb);
+                        }
+                        queue.push_back(nb);
+                    }
                 }
-            }
-            for i in 0..out.verts.len() {
-                if !is_boundary[i] || adjacency[i].is_empty() || !in_affected[i] {
-                    continue;
+                if let Some(bseed) = closest_boundary {
+                    let editable = |v: usize| -> bool {
+                        // Blender check_counts: >2 neighbors and <=2 of
+                        // them boundary, else propagation stops here.
+                        let ncount = adjacency[v].len();
+                        let bcount = adjacency[v].iter().filter(|&&nb| is_boundary[nb]).count();
+                        ncount > 2 && bcount <= 2
+                    };
+                    // Ring propagation along boundary verts only.
+                    let mut in_ring = vec![false; nv];
+                    let mut ring: Vec<usize> = Vec::new();
+                    let mut queue = std::collections::VecDeque::new();
+                    in_ring[bseed] = true;
+                    ring.push(bseed);
+                    queue.push_back(bseed);
+                    while let Some(v) = queue.pop_front() {
+                        if !editable(v) {
+                            continue;
+                        }
+                        for &nb in &adjacency[v] {
+                            if is_boundary[nb] && !in_ring[nb] {
+                                in_ring[nb] = true;
+                                ring.push(nb);
+                                queue.push_back(nb);
+                            }
+                        }
+                    }
+                    // Assignment: multi-source BFS from the ring (nearest
+                    // ring vertex by topological steps) over affected verts.
+                    let mut assigned = vec![usize::MAX; nv];
+                    let mut queue = std::collections::VecDeque::new();
+                    for &rv in &ring {
+                        assigned[rv] = rv;
+                        queue.push_back(rv);
+                    }
+                    while let Some(v) = queue.pop_front() {
+                        for &nb in &adjacency[v] {
+                            if assigned[nb] == usize::MAX && in_affected[nb] {
+                                assigned[nb] = assigned[v];
+                                queue.push_back(nb);
+                            }
+                        }
+                    }
+                    let angle_scale = std::f64::consts::PI * (strength / radius.max(1e-9));
+                    for i in 0..nv {
+                        let o = assigned[i];
+                        if o == usize::MAX || o == i || !in_affected[i] {
+                            continue;
+                        }
+                        let d = (orig[i] - center).len();
+                        if d >= radius {
+                            continue;
+                        }
+                        let dir_to_orig = orig[o] - orig[i];
+                        if dir_to_orig.len_sq() < 1e-24 {
+                            continue;
+                        }
+                        let axis_raw = dir_to_orig.cross(normals[i]);
+                        if axis_raw.len_sq() < 1e-24 {
+                            continue;
+                        }
+                        let axis = axis_raw.normalized();
+                        let angle = angle_scale * falloff.evaluate(d, radius);
+                        let rel = orig[i] - orig[o];
+                        let (s, c) = angle.sin_cos();
+                        out.verts[i] = orig[o] + rel * c + axis.cross(rel) * s
+                            + axis * (rel.dot(axis) * (1.0 - c));
+                    }
                 }
-                let d = (orig[i] - center).len();
-                if d >= radius {
-                    continue;
-                }
-                let w = falloff.evaluate(d, radius);
-                let mut avg = Vec3::ZERO;
-                for &ni in &adjacency[i] {
-                    avg = avg + orig[ni];
-                }
-                avg = avg * (1.0 / adjacency[i].len() as f64);
-                let delta = avg - orig[i];
-                let tangential = delta - normals[i] * delta.dot(normals[i]);
-                out.verts[i] = orig[i] + tangential * (strength.clamp(0.0, 1.0) * w);
             }
         }
         SculptMode::Fill => {

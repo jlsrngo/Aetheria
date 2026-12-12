@@ -309,3 +309,29 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   termasuk tes baru `bevel_percent_and_absolute_resolve_on_prism`
   (Percent(25) pada edge len-2 identik Offset(0.5)) dan
   `bevel_percent_mixed_lengths_and_general_path_rejected`.
+
+---
+
+## K11-Boundary — Brush Boundary ditulis ulang sebagai Bend sejati (Blender `sculpt_boundary.cc`)
+
+- **Temuan:** implementasi lama hanya smoothing tangensial pada vertex
+  boundary — bukan algoritma Blender (flood-fill closest boundary vert,
+  propagasi ring dengan stop-rule, assignment BFS, deformasi Bend).
+- **Perubahan (`core/geometry/src/core/shaping/deform/sculpt.rs`):**
+  `SculptMode::Boundary` kini mengimplementasikan deformasi **Bend**:
+  1. seed = affected vertex terdekat ke center; closest boundary vertex
+     via BFS topologis dibatasi radius (Blender
+     `get_closest_boundary_vert`); tidak ada boundary → no-op (tetap).
+  2. propagasi ring di sepanjang boundary verts dengan stop-rule
+     Blender `check_counts` (neighbor_count > 2 dan boundary neighbors ≤ 2).
+  3. assignment multi-source BFS dari ring ke affected verts.
+  4. bend: axis = normalize(cross(pos[orig]−pos[i], normal[i])),
+     angle = π·(strength/radius)·falloff; ring verts adalah pivot (tetap).
+  Sub-mode Expand/Twist/Inflate/Grab/Smooth Blender belum dipetakan ke API
+  dab (tidak ada parameter sub-mode di `SculptParams`) — Bend adalah
+  default Blender dan yang diimplementasikan; sisanya tercatat terbuka.
+- **Verifikasi:** `cargo test -p geometry --lib -- boundary_brush snake_hook`
+  → **3 passed**, termasuk tes baru
+  `boundary_brush_bends_interior_around_fixed_ring` (grid terbuka: pivot
+  ring tetap, interior center bend keluar bidang) dan tes sphere tertutup
+  lama tetap hijau (no boundary → unchanged).
