@@ -204,14 +204,130 @@ fn corrective_edges(mesh: &PolyMesh, vert_count: usize) -> Vec<(usize, usize)> {
     edges.into_iter().collect()
 }
 
+/// Matrix-free preconditioned conjugate-gradient solve of the LaplacianDeform
+/// normal equations `(LᵀL + D) x = rhs` (audit B3), where `D` is the unit
+/// diagonal on `extra_diag` vertices (anchors / isolated). Jacobi
+/// preconditioner from `diag(LᵀL) + D`; warm-started at the deformed input
+/// positions. Returns `None` on breakdown/non-convergence (caller reports
+/// the system as singular, matching the dense path's contract).
+fn pcg_solve_laplacian_normal(
+    lap_rows: &[Vec<(usize, f64)>],
+    extra_diag: &[bool],
+    rhs: &[[f64; 3]],
+    x0: &[Vec3],
+) -> Option<Vec<Vec3>> {
+    let nv = rhs.len();
+    if nv == 0 || lap_rows.len() != nv || extra_diag.len() != nv || x0.len() != nv {
+        return None;
+    }
+    // Jacobi diagonal of LᵀL (+1 where extra_diag).
+    let mut diag = vec![0.0f64; nv];
+    for row in lap_rows {
+        for &(i, li) in row {
+            diag[i] += li * li;
+        }
+    }
+    for i in 0..nv {
+        if extra_diag[i] {
+            diag[i] += 1.0;
+        }
+        if diag[i] <= 0.0 || !diag[i].is_finite() {
+            diag[i] = 1.0;
+        }
+    }
+    let matvec = |x: &[f64], out: &mut [f64]| {
+        // t = L x
+        let mut t = vec![0.0f64; nv];
+        for (r, row) in lap_rows.iter().enumerate() {
+            let mut s = 0.0;
+            for &(i, li) in row {
+                s += li * x[i];
+            }
+            t[r] = s;
+        }
+        // out = Lᵀ t (+ x on extra_diag)
+        out.iter_mut().for_each(|v| *v = 0.0);
+        for (r, row) in lap_rows.iter().enumerate() {
+            for &(i, li) in row {
+                out[i] += li * t[r];
+            }
+        }
+        for i in 0..nv {
+            if extra_diag[i] {
+                out[i] += x[i];
+            }
+        }
+    };
+    let max_iter = (4 * nv).clamp(2000, 30_000);
+    let mut solution = vec![Vec3::ZERO; nv];
+    for c in 0..3 {
+        let b: Vec<f64> = rhs.iter().map(|r| r[c]).collect();
+        let bnorm = b.iter().map(|v| v * v).sum::<f64>().sqrt().max(1.0);
+        let tol = 1e-10 * bnorm;
+        let mut x: Vec<f64> = x0.iter().map(|p| [p.x, p.y, p.z][c]).collect();
+        let mut ax = vec![0.0f64; nv];
+        matvec(&x, &mut ax);
+        let mut r: Vec<f64> = b.iter().zip(&ax).map(|(bi, ai)| bi - ai).collect();
+        let rnorm = |r: &[f64]| r.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if rnorm(&r) > tol {
+            let mut z: Vec<f64> = r.iter().zip(&diag).map(|(ri, di)| ri / di).collect();
+            let mut p = z.clone();
+            let mut rz: f64 = r.iter().zip(&z).map(|(ri, zi)| ri * zi).sum();
+            let mut converged = false;
+            for _ in 0..max_iter {
+                let mut ap = vec![0.0f64; nv];
+                matvec(&p, &mut ap);
+                let pap: f64 = p.iter().zip(&ap).map(|(pi, ai)| pi * ai).sum();
+                if !(pap > 0.0) || !pap.is_finite() {
+                    break;
+                }
+                let alpha = rz / pap;
+                for i in 0..nv {
+                    x[i] += alpha * p[i];
+                    r[i] -= alpha * ap[i];
+                }
+                if rnorm(&r) <= tol {
+                    converged = true;
+                    break;
+                }
+                for i in 0..nv {
+                    z[i] = r[i] / diag[i];
+                }
+                let rz_new: f64 = r.iter().zip(&z).map(|(ri, zi)| ri * zi).sum();
+                if !(rz_new > 0.0) || !rz_new.is_finite() {
+                    break;
+                }
+                let beta = rz_new / rz;
+                for i in 0..nv {
+                    p[i] = z[i] + beta * p[i];
+                }
+                rz = rz_new;
+            }
+            if !converged {
+                return None;
+            }
+        }
+        for i in 0..nv {
+            match c {
+                0 => solution[i].x = x[i],
+                1 => solution[i].y = x[i],
+                _ => solution[i].z = x[i],
+            }
+        }
+    }
+    Some(solution)
+}
+
 /// Anchored Laplacian deform (Blender `MOD_laplaciandeform`, kernel parity K12):
 /// solve `L x = delta_rotated(rest)` in the least-squares sense with anchor
 /// rows pinning `anchors` to their positions in the deformed input `mesh`,
 /// where `L` is the cotangent Laplacian of the rest shape (`rest`) and
 /// `delta` its differential coordinates. `iterations` extra solves re-rotate
 /// the differential coordinates into the current solution's local frames
-/// (Blender `rotateDifferentialCoordinates`, `repeat` default 1). The dense
-/// substrate solver caps the mesh at 1200 vertices.
+/// (Blender `rotateDifferentialCoordinates`, `repeat` default 1).
+/// Solver (audit B3): meshes up to 1200 vertices keep the exact dense
+/// normal-equations path; larger meshes use a matrix-free preconditioned
+/// conjugate-gradient solve of the same normal equations (no vertex cap).
 pub(crate) fn apply_laplacian_deform(
     mesh: &PolyMesh,
     rest: &[Vec3],
@@ -239,11 +355,7 @@ pub(crate) fn apply_laplacian_deform(
             return Err(format!("[CHECK] LaplacianDeform anchor index {a} out of range"));
         }
     }
-    if nv > 1200 {
-        return Err(format!(
-            "[CHECK] LaplacianDeform mesh has {nv} vertices; dense solve cap is 1200"
-        ));
-    }
+    // Audit B3: no vertex cap — >1200 vertices take the PCG path below.
     let mut out = mesh.clone();
     if nv == 0 {
         return Ok(out);
@@ -261,8 +373,10 @@ pub(crate) fn apply_laplacian_deform(
         }
     }
 
-    // Cotangent Laplacian L and differential coordinates delta on the rest shape.
-    let mut lap = vec![vec![0.0f64; nv]; nv];
+    // Cotangent Laplacian L (sparse rows, audit B3: no dense nv×nv matrix) and
+    // differential coordinates delta on the rest shape. Contributions are
+    // accumulated in triangle order per entry, identical to the old dense build.
+    let mut lap_acc: Vec<std::collections::BTreeMap<usize, f64>> = vec![std::collections::BTreeMap::new(); nv];
     let mut delta = vec![Vec3::ZERO; nv];
     let mut no_acc = vec![Vec3::ZERO; nv];
     let mut ring: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); nv];
@@ -280,9 +394,9 @@ pub(crate) fn apply_laplacian_deform(
             ring[i0].insert(i2);
             let w2 = cotangent_weight(rest[i2], rest[i0], rest[i1]);
             let w3 = cotangent_weight(rest[i1], rest[i2], rest[i0]);
-            lap[i0][i0] += w2 + w3;
-            lap[i0][i1] -= w2;
-            lap[i0][i2] -= w3;
+            *lap_acc[i0].entry(i0).or_insert(0.0) += w2 + w3;
+            *lap_acc[i0].entry(i1).or_insert(0.0) -= w2;
+            *lap_acc[i0].entry(i2).or_insert(0.0) -= w3;
             delta[i0] += rest[i0] * (w2 + w3) - rest[i1] * w2 - rest[i2] * w3;
         }
     }
@@ -305,14 +419,14 @@ pub(crate) fn apply_laplacian_deform(
         }
     }
 
-    // Sparse rows of L for normal-equation assembly.
-    let lap_rows: Vec<Vec<(usize, f64)>> = lap
+    // Sparse rows of L for normal-equation assembly (zero entries dropped,
+    // exactly as the former dense-row filter did).
+    let lap_rows: Vec<Vec<(usize, f64)>> = lap_acc
         .iter()
         .map(|row| {
             row.iter()
-                .enumerate()
                 .filter(|(_, &v)| v != 0.0)
-                .map(|(j, &v)| (j, v))
+                .map(|(&j, &v)| (j, v))
                 .collect()
         })
         .collect();
@@ -323,32 +437,47 @@ pub(crate) fn apply_laplacian_deform(
         }
         flags
     };
+    // Extra unit diagonal (anchors + isolated-unanchored vertices pin to input).
+    let extra_diag: Vec<bool> = (0..nv)
+        .map(|i| is_anchor[i] || lap_rows[i].is_empty())
+        .collect();
     let solve_once = |delta_rot: &[Vec3]| -> Option<Vec<Vec3>> {
-        let mut mat = vec![vec![0.0f64; nv]; nv];
         let mut rhs = vec![[0.0f64; 3]; nv];
         for (r, row) in lap_rows.iter().enumerate() {
             for &(i, li) in row {
                 rhs[i][0] += li * delta_rot[r].x;
                 rhs[i][1] += li * delta_rot[r].y;
                 rhs[i][2] += li * delta_rot[r].z;
-                for &(j, lj) in row {
-                    mat[i][j] += li * lj;
-                }
             }
         }
         for &a in &anchor_set {
-            mat[a][a] += 1.0;
             rhs[a][0] += mesh.verts[a].x;
             rhs[a][1] += mesh.verts[a].y;
             rhs[a][2] += mesh.verts[a].z;
         }
         // Isolated vertices (zero L row, unanchored) stay at their input position.
         for i in 0..nv {
-            if lap_rows[i].is_empty() && !is_anchor[i] {
-                mat[i][i] += 1.0;
+            if extra_diag[i] && !is_anchor[i] {
                 rhs[i][0] += mesh.verts[i].x;
                 rhs[i][1] += mesh.verts[i].y;
                 rhs[i][2] += mesh.verts[i].z;
+            }
+        }
+        if nv > 1200 {
+            // Audit B3: matrix-free PCG on the same normal equations.
+            return pcg_solve_laplacian_normal(&lap_rows, &extra_diag, &rhs, &mesh.verts);
+        }
+        let mut mat = vec![vec![0.0f64; nv]; nv];
+        for row in lap_rows.iter() {
+            for &(i, li) in row {
+                for &(j, lj) in row {
+                    mat[i][j] += li * lj;
+                }
+            }
+        }
+        for i in 0..nv {
+            if extra_diag[i] {
+                mat[i][i] += 1.0;
             }
         }
         solve_dense_system(mat, rhs)
@@ -358,6 +487,16 @@ pub(crate) fn apply_laplacian_deform(
     let Some(mut solution) = solve_once(&delta) else {
         return Err("[CHECK] LaplacianDeform linear system is singular".into());
     };
+    // Face lists per vertex for the rotation pass (audit B3: was an
+    // O(nv x faces) scan per vertex per iteration; order preserved).
+    let mut vert_faces: Vec<Vec<usize>> = vec![Vec::new(); nv];
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        for &vi in &face.verts {
+            if vi < nv {
+                vert_faces[vi].push(fi);
+            }
+        }
+    }
     for _ in 0..iterations {
         // Rotate differential coordinates into the current solution's frames.
         let mut rotated = delta.clone();
@@ -375,17 +514,16 @@ pub(crate) fn apply_laplacian_deform(
             let (alpha, beta, gamma) = (ni.dot(delta[i]), uij.dot(delta[i]), e2.dot(delta[i]));
             // Deformed frame from the current solution.
             let mut ni2 = Vec3::ZERO;
-            for face in &mesh.faces {
-                if face.verts.contains(&i) {
-                    let m = face.verts.len();
-                    for t in 1..m - 1 {
-                        let (a, b, c) = (
-                            solution[face.verts[0]],
-                            solution[face.verts[t]],
-                            solution[face.verts[t + 1]],
-                        );
-                        ni2 += (b - a).cross(c - a).normalized();
-                    }
+            for &fi in &vert_faces[i] {
+                let face = &mesh.faces[fi];
+                let m = face.verts.len();
+                for t in 1..m - 1 {
+                    let (a, b, c) = (
+                        solution[face.verts[0]],
+                        solution[face.verts[t]],
+                        solution[face.verts[t + 1]],
+                    );
+                    ni2 += (b - a).cross(c - a).normalized();
                 }
             }
             let ni2 = ni2.normalized();

@@ -61,3 +61,25 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   Koordinat tetap frame XYZ mentah file (perilaku lama dipertahankan).
 - **Verifikasi:** `cargo test -p geometry --lib -- io_formats geonode_sparse`
   → **4 passed**.
+
+---
+
+## B3 — LaplacianDeform: cap 1200 vertex dihapus (solver PCG)
+
+- **Temuan:** `apply_laplacian_deform` error untuk mesh >1200 vertex
+  (`deform_apply.rs` lama:242-244); bangun matriks `lap` dense O(nv²);
+  loop rotasi O(nv×faces) per iterasi.
+- **Perubahan (`core/geometry/src/modifiers/deform_apply.rs`):**
+  - Cap dihapus. ≤1200 vertex tetap memakai jalur dense eksisting
+    (numerik tes lama tidak berubah); >1200 memakai
+    `pcg_solve_laplacian_normal` baru — PCG matrix-free atas persamaan
+    normal yang sama (`LᵀL + D`), preconditioner Jacobi dari `diag(LᵀL)+D`,
+    warm-start di posisi input, toleransi residual relatif 1e-10.
+  - `lap` dense diganti akumulasi baris sparse (`BTreeMap` per baris,
+    urutan kontribusi per entri identik dengan build lama).
+  - Daftar face per-vertex diprahitung untuk pass rotasi
+    (urutan penjumlahan identik).
+- **Verifikasi:** `cargo test -p geometry --lib -- laplacian` → **6 passed**,
+  termasuk tes baru `laplacian_deform_over_1200_verts_uses_pcg_path`
+  (grid 40×40 = 1600 vertex: identitas <1e-6 + bend terpropagasi) dan
+  tes lama `laplacian_deform_identity_rigid_and_harmonic_bend` tetap hijau.

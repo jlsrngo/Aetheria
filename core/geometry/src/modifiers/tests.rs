@@ -1257,6 +1257,67 @@ fn laplacian_deform_identity_rigid_and_harmonic_bend() {
     assert!(mismatch.evaluate(&rest, 1).is_err());
 }
 
+#[test]
+fn laplacian_deform_over_1200_verts_uses_pcg_path() {
+    // Audit B3: 40x40 grid = 1600 vertices. The former dense cap made this a
+    // hard [CHECK] error; now the PCG normal-equations path must solve it.
+    let n = 40usize;
+    let mut rest = crate::core::PolyMesh::new();
+    for row in 0..n {
+        for col in 0..n {
+            rest.add_vert(Vec3::new(col as f64, row as f64, 0.0));
+        }
+    }
+    for row in 0..n - 1 {
+        for col in 0..n - 1 {
+            let a = row * n + col;
+            rest.faces.push(crate::core::Face::new(
+                smallvec::smallvec![a, a + 1, a + n + 1, a + n],
+                1,
+                1,
+            ));
+        }
+    }
+    let anchors: Vec<usize> = (0..n).map(|row| row * n).collect();
+    // Identity: rest input with column anchors reproduces the rest shape.
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "lap",
+        ModifierKind::LaplacianDeform {
+            anchors: anchors.clone(),
+            rest: Some(Box::new(rest.clone())),
+            iterations: 2,
+        },
+    );
+    let same = stack.evaluate(&rest, 1).unwrap();
+    let max_id = same
+        .verts
+        .iter()
+        .zip(&rest.verts)
+        .map(|(a, b)| (*a - *b).len())
+        .fold(0.0f64, f64::max);
+    assert!(max_id < 1e-6, "PCG identity max_err={max_id}");
+    // Bend: raise the anchored column; the sheet must follow smoothly.
+    let mut deformed = rest.clone();
+    for &a in &anchors {
+        deformed.verts[a].z = 1.0;
+    }
+    let mut bend = ModifierStack::new();
+    bend.push(
+        "lap",
+        ModifierKind::LaplacianDeform {
+            anchors,
+            rest: Some(Box::new(rest.clone())),
+            iterations: 3,
+        },
+    );
+    let out = bend.evaluate(&deformed, 1).unwrap();
+    assert!((out.verts[0].z - 1.0).abs() < 0.3, "anchor follows: z={}", out.verts[0].z);
+    let center = out.verts[(n / 2) * n + n / 2];
+    assert!(center.z > 0.1, "bend propagates to center: {center:?}");
+    assert!(out.verts.iter().all(|v| v.is_finite()));
+}
+
 fn corrective_grid() -> crate::core::PolyMesh {
     // 3x3 grid in the XY plane; vertex index = row * 3 + col, coords in {-1, 0, 1}.
     let mut mesh = crate::core::PolyMesh::new();
