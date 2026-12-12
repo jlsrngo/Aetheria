@@ -374,6 +374,10 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
         if let Some(ref comp) = req.compositor {
             scene.compositor = Some(comp.clone());
         }
+        if let Some(ref dag) = req.compositor_dag {
+            scene.compositor_dag = Some(dag.clone());
+        }
+        scene.compositor_viewport_mode = req.compositor_viewport_mode;
 
         let mut motion_frame_count = 0usize;
         if let Some(ref seq) = req.sequence {

@@ -54,6 +54,8 @@ pub struct UnifiedVideoRenderRequest {
     pub sequencer: Option<crate::sequencer::ShotSequencer>,
     /// Optional post-render lookdev pass chain (`CompositorStack`) overriding `scene.compositor`.
     pub compositor: Option<crate::compositor::CompositorStack>,
+    /// Optional branching compositor DAG overriding `scene.compositor_dag` (K-CMP1.4).
+    pub compositor_dag: Option<crate::compositor::CompositorDag>,
     /// Optional explicit `(time_s, rms)` envelope samples driving facial `ShapeKeyBank` lip-sync.
     pub lipsync_rms_track: Option<Vec<(f32, f32)>>,
     /// Absolute, workspace-isolated destination `.mp4` path.
@@ -188,6 +190,15 @@ pub fn render_unified_scene_to_mp4(
         .or_else(|| scene.sequencer.clone())
         .filter(|s| !s.shots.is_empty());
     let active_comp = req.compositor.clone().or_else(|| scene.compositor.clone());
+    // Mirror of active_comp resolution for the branching DAG (K-CMP1.4);
+    // published onto the scene so the sequenced helper reads one source.
+    let active_dag = req
+        .compositor_dag
+        .clone()
+        .or_else(|| scene.compositor_dag.clone());
+    if active_dag.is_some() {
+        scene.compositor_dag = active_dag.clone();
+    }
 
     let ffmpeg_bin = crate::ffmpeg_util::locate_ffmpeg_binary().ok_or_else(|| {
         "[CHECK] FFmpeg binary not found on PATH or bundled runtime; cannot encode 3D MP4"
@@ -379,6 +390,17 @@ pub fn render_unified_scene_to_mp4(
                             break;
                         }
                     }
+                    if let Some(ref dag) = active_dag {
+                        if let Err(e) = dag.apply_to_rgba8(
+                            width,
+                            height,
+                            &mut buf,
+                            crate::compositor::DagEvalBackend::Cpu,
+                        ) {
+                            pipe_err = Some(format!("3D frame {frame_idx} compositor DAG failed: {e}"));
+                            break;
+                        }
+                    }
                     buf
                 }
                 Err(e) => {
@@ -529,6 +551,16 @@ pub fn render_sequenced_frame_rgba_ex(
     }
     if let Some(comp) = compositor {
         comp.apply_rgba8(width, height, &mut rgba)?;
+    }
+    // K-CMP1.4: branching DAG (scene-published by the export entry point)
+    // after the legacy pass chain, mirroring the single-shot path.
+    if let Some(ref dag) = scene.compositor_dag {
+        dag.apply_to_rgba8(
+            width,
+            height,
+            &mut rgba,
+            crate::compositor::DagEvalBackend::Cpu,
+        )?;
     }
     Ok(rgba)
 }

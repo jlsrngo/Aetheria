@@ -1113,6 +1113,7 @@ fn unified_3d_scene_renders_animated_mp4_with_audio_without_html_or_cdp() {
                 }],
                 sequencer: None,
                 compositor: None,
+                compositor_dag: None,
                 lipsync_rms_track: None,
                 output_path: mp4_path.clone(),
                 offline_options: Default::default(),

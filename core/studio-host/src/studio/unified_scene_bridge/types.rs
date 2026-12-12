@@ -295,6 +295,12 @@ pub struct UnifiedEditRequest {
     pub sequencer: Option<scene_core::sequencer::ShotSequencer>,
     /// Post-render compositor pass chain (`scene_core::compositor::CompositorStack`).
     pub compositor: Option<scene_core::compositor::CompositorStack>,
+    /// Branching compositor DAG applied after the pass chain (K-CMP1.4).
+    #[serde(default)]
+    pub compositor_dag: Option<scene_core::compositor::CompositorDag>,
+    /// Viewport presentation mode for the DAG (K-CMP1.4).
+    #[serde(default)]
+    pub compositor_viewport_mode: scene_core::compositor::ViewportCompositorMode,
     pub sequence: Option<CharacterActionSequence>,
     pub bone_keyframes: Option<Vec<BoneKeyframe>>,
     pub ragdoll_enabled: Option<bool>,

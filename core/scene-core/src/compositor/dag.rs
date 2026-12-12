@@ -345,6 +345,21 @@ pub enum DagEvalBackend {
     Gpu,
 }
 
+/// Viewport presentation mode for the DAG (K-CMP1.4, mirroring Blender's
+/// Viewport Compositor visibility): `Disabled` skips the DAG in previews,
+/// `Camera` applies it for camera views, `Always` applies unconditionally.
+/// Final video export always composites regardless of this mode; until a
+/// non-camera preview path exists, `Camera` and `Always` behave alike in
+/// the wired preview paths.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewportCompositorMode {
+    #[default]
+    Disabled,
+    Camera,
+    Always,
+}
+
 fn gpu_image(
     op: GpuImageOp,
     img: &FloatImage,
@@ -978,6 +993,61 @@ impl CompositorDag {
         all.get(&key).cloned().ok_or_else(|| {
             format!("[CHECK] Compositor DAG has no evaluated output '{key}'")
         })
+    }
+
+    /// Applies the DAG to an RGBA8 frame in place (K-CMP1.4 wiring for
+    /// previews and video export): the frame becomes the `Combined` AOV
+    /// input and the unique `Viewer` node's image becomes the result
+    /// (converted back to RGBA8). A dedicated Composite output node
+    /// arrives with K-CMP2; until then exactly one `Viewer` is required.
+    pub fn apply_to_rgba8(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &mut [u8],
+        backend: DagEvalBackend,
+    ) -> Result<(), String> {
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or("[CHECK] Compositor DAG RGBA8 dimensions overflow")?;
+        if rgba.len() != expected {
+            return Err(format!(
+                "[CHECK] Compositor DAG RGBA8 buffer len {} != expected {expected}",
+                rgba.len()
+            ));
+        }
+        let viewers: Vec<String> = self
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.kind, DagNodeKind::Viewer))
+            .map(|n| n.id.clone())
+            .collect();
+        if viewers.len() != 1 {
+            return Err(format!(
+                "[CHECK] Compositor DAG RGBA8 application requires exactly one Viewer node, found {}",
+                viewers.len()
+            ));
+        }
+        let mut inputs = BTreeMap::new();
+        inputs.insert(
+            AovChannel::Combined,
+            FloatImage::from_rgba8(width, height, rgba)?,
+        );
+        let all = self.evaluate_with_backend(&inputs, backend)?;
+        let key = format!("{}.image", viewers[0]);
+        let out = all
+            .get(&key)
+            .and_then(|v| v.as_image())
+            .ok_or_else(|| format!("[CHECK] Compositor DAG Viewer output '{key}' is not an image"))?;
+        if out.width != width || out.height != height {
+            return Err(format!(
+                "[CHECK] Compositor DAG Viewer output dimensions {}x{} differ from frame {}x{}",
+                out.width, out.height, width, height
+            ));
+        }
+        rgba.copy_from_slice(&out.to_rgba8());
+        Ok(())
     }
 }
 
@@ -2129,5 +2199,54 @@ mod tests {
                 "idx {i}: gpu {g} vs cpu {c} (tol {tol})"
             );
         }
+    }
+
+    /// K-CMP1.4 wiring helper: RGBA8 in -&gt; Combined AOV -&gt; DAG -&gt; unique
+    /// Viewer -&gt; RGBA8 out. ColorBalance gain x2 on R saturates px1's red
+    /// (255) and doubles px0's (128 -&gt; 255 clamped); G/B untouched.
+    #[test]
+    fn dag_apply_to_rgba8_via_unique_viewer() {
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "grade".into(),
+                    kind: DagNodeKind::ColorBalance {
+                        lift: [0.0; 3],
+                        gamma: [1.0; 3],
+                        gain: [2.0, 1.0, 1.0],
+                    },
+                },
+                DagNode {
+                    id: "viewer".into(),
+                    kind: DagNodeKind::Viewer,
+                },
+            ],
+            links: vec![
+                link("src", "image", "grade", "image"),
+                link("grade", "image", "viewer", "image"),
+            ],
+        };
+        let mut rgba = vec![128u8, 64, 32, 255, 255, 255, 255, 255];
+        dag.apply_to_rgba8(2, 1, &mut rgba, DagEvalBackend::Cpu)
+            .expect("dag rgba8 apply ok");
+        assert_eq!(rgba, vec![255, 64, 32, 255, 255, 255, 255, 255]);
+
+        // Buffer length mismatch and missing Viewer are [CHECK] errors.
+        let mut short = vec![0u8; 4];
+        let err = dag
+            .apply_to_rgba8(2, 1, &mut short, DagEvalBackend::Cpu)
+            .unwrap_err();
+        assert!(err.contains("buffer len"), "len err: {err}");
+
+        let no_viewer = CompositorDag {
+            nodes: vec![aov_node("src", AovChannel::Combined)],
+            links: vec![],
+        };
+        let mut buf = vec![0u8; 8];
+        let err = no_viewer
+            .apply_to_rgba8(2, 1, &mut buf, DagEvalBackend::Cpu)
+            .unwrap_err();
+        assert!(err.contains("exactly one Viewer"), "viewer err: {err}");
     }
 }

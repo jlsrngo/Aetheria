@@ -94,6 +94,8 @@ impl UnifiedScene {
             active_view_layer: None,
             sequencer: None,
             compositor: None,
+            compositor_dag: None,
+            compositor_viewport_mode: Default::default(),
             sculpt_sessions: BTreeMap::new(),
             paint_sessions: BTreeMap::new(),
         };
@@ -187,6 +189,8 @@ impl UnifiedScene {
             active_view_layer: None,
             sequencer: None,
             compositor: None,
+            compositor_dag: None,
+            compositor_viewport_mode: Default::default(),
             sculpt_sessions: BTreeMap::new(),
             paint_sessions: BTreeMap::new(),
         })

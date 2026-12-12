@@ -182,6 +182,19 @@ impl UnifiedScene {
         if let Some(ref comp) = self.compositor {
             comp.apply_rgba8(width, height, &mut rgba)?;
         }
+        // K-CMP1.4: branching DAG after the legacy pass chain, gated by the
+        // viewport mode (Disabled skips previews; final video export uses
+        // the raw path and always composites).
+        if self.compositor_viewport_mode != crate::compositor::ViewportCompositorMode::Disabled {
+            if let Some(ref dag) = self.compositor_dag {
+                dag.apply_to_rgba8(
+                    width,
+                    height,
+                    &mut rgba,
+                    crate::compositor::DagEvalBackend::Cpu,
+                )?;
+            }
+        }
         Ok((frame, rgba, summary))
     }
 

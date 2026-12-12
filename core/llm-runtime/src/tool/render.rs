@@ -168,6 +168,7 @@ pub fn render_registered_scene_video_sync(
             audio_tracks,
             sequencer: req.sequencer,
             compositor: req.compositor,
+            compositor_dag: None,
             lipsync_rms_track: req.lipsync_rms_track,
         },
     )

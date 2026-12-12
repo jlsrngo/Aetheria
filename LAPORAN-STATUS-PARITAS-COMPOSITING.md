@@ -30,6 +30,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP1.2a struktur DAG | `dag.rs`: `GroupInstance` (template `Box<DagTemplate>` embedded + boundary `GroupInput`/`GroupOutput`, validasi interface rekursif `validate_template`), `RepeatZone` (iterasi terbatas, soket `carried` feed-forward antar-iterasi, iterasi ≥ 1 `[CHECK]`), `BundleCreate`/`Unbundle` (closure bundle `DagValue::Bundle` + `SocketType::Bundle`), `Split` A/B wipe (Vertical/Horizontal analitis); batas kedalaman nesting 32 `[CHECK]`; registry soket kini penuh milik-kind (`Vec` owned). Deviasi: template embedded per instance (bukan registry nama bersama ala datablock grup Blender) — nol perubahan struct/serde lama; migrasi ke registry bersifat aditif tanpa mengubah evaluasi | push ini |
 | K-CMP1.2b File Output | File baru `compositor/file_output.rs` + varian `DagNodeKind::FileOutput{slots, exr_path}`: slot PNG → satu berkas per slot (RGBA8 via crate `image` eksisting, dir induk dibuat otomatis); slot EXR → satu berkas OpenEXR multi-layer RGBA f32 (crate `exr` 1.74.3 baru di `scene-core`, layer = nama slot, `FAST_LOSSLESS`); validasi slot unik + `exr_path` wajib non-kosong bila ada slot EXR `[CHECK]`, dimensi antar-layer EXR harus sama. Deviasi: tulis langsung non-atomik (atomik milik render queue K-WF14) dan tanpa template path `{frame}` (menyusul K-CMP14/K-CMP18) | push ini |
 | K-CMP1.3 GPU compute | `core/render-gpu/src/pipeline/compositor_pass.rs`: evaluator compute `wgpu` headless (device per-panggilan, tanpa fallback CPU diam-diam — `[CHECK]` bila tak ada adapter) untuk 6 op gambar dengan semantik identik kernel CPU (blur jendela langsung setara separable CPU sampai urutan jumlah float; dilate/erode ping-pong per iterasi; sudut `pow(x,0)=1` diselaraskan). `scene-core`: `DagEvalBackend::{Cpu,Gpu}` + `evaluate_with_backend` (orkestrasi struktural tetap CPU; `evaluate()` = Cpu). Deviasi: presentasi viewport live 60 FPS mode `Disabled`/`Camera`/`Always` menyusul di wiring K-CMP1.4 | push ini |
+| K-CMP1.4 wiring Fase A (K-CMP1 selesai) | `UnifiedScene.compositor_dag` + `compositor_viewport_mode` (`ViewportCompositorMode::{Disabled,Camera,Always}`, default Disabled) di kedua konstruktor; helper `CompositorDag::apply_to_rgba8` (final = Viewer unik, backend eksplisit); jalur preview `render_frame_with_backend` menerapkan DAG setelah stack kecuali mode Disabled; `video_export` menyelesaikan DAG `req.or(scene)` lalu menerapkan di jalur sekuensial (via field scene) maupun single-shot (setelah stack; export final selalu compositing tanpa peduli mode viewport); request edit Studio meneruskan kedua field; registry video meneruskan field DAG. Deviasi: `Camera` ≡ `Always` sampai ada jalur preview non-kamera; backend DAG di jalur kabel = CPU (GPU dipilih eksplisit via `evaluate_with_backend`); node Composite khusus menyusul di K-CMP2 | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -57,6 +58,12 @@ analitis — pola skip tercentang bila adapter tidak ada) dan
 `cargo test -p scene-core --lib compositor` → 20 passed (termasuk oracle
 DAG GPU-vs-CPU <0.5% pada graf blur + colorbalance(pow) + mix).
 
+Verifikasi K-CMP1.4: `cargo test -p scene-core --lib compositor` → 21 passed
+(oracle baru `dag_apply_to_rgba8_via_unique_viewer`); `cargo check
+--workspace --tests` bersih (hanya warning pre-existing), membuktikan
+literal downstream (llm-runtime, studio-host, Tauri) utuh. **K-CMP1
+dinyatakan selesai** setelah commit ini (1.1 + 1.2a + 1.2b + 1.3 + 1.4).
+
 Deviasi tercatat: evaluasi CPU menyalin `FloatImage` pada setiap edge
 (buffer berbagi ala Blender ditunda; lihat doc-comment di `dag.rs`);
 `nodes.rs` lama (6 fitur terakumulasi) tidak direfaktor dalam commit ini
@@ -69,16 +76,12 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP1.4 (tutup Fase A)** — kabel `CompositorDag` ke `UnifiedScene`,
-   `video_export.rs`, dan `core/studio-host` + mode viewport
-   `Disabled`/`Camera`/`Always`; K-CMP1 dinyatakan selesai setelah
-   langkah ini.
-2. **K-CMP2–K-CMP20** — antrean Fase B/C/D sesuai tabel kernel di dokumen
+1. **K-CMP2–K-CMP20** — antrean Fase B/C/D sesuai tabel kernel di dokumen
    spesifikasi (input nodes, 19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,
    proxy/cache/scopes, audio AV-sync, FFmpeg mastering, LLM contract,
    Studio UI).
-3. **Gate akhir dokumen:** `cargo check --workspace --tests` + oracle
+2. **Gate akhir dokumen:** `cargo check --workspace --tests` + oracle
    numerik per kernel (-fokus) + test crate penuh per fase; `test:fast`
    1× di akhir kampanye pada tree beku.

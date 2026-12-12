@@ -232,6 +232,13 @@ pub struct UnifiedScene {
     pub sequencer: Option<crate::sequencer::ShotSequencer>,
     /// Optional post-render lookdev pass chain (`scene_core::compositor::CompositorStack`).
     pub compositor: Option<crate::compositor::CompositorStack>,
+    /// Optional branching compositor DAG applied after the pass chain
+    /// (K-CMP1.4; final image = unique Viewer output, see
+    /// `CompositorDag::apply_to_rgba8`).
+    pub compositor_dag: Option<crate::compositor::CompositorDag>,
+    /// Viewport presentation mode for the DAG in previews (K-CMP1.4);
+    /// final video export always composites.
+    pub compositor_viewport_mode: crate::compositor::ViewportCompositorMode,
     /// Persistent spatial sculpt session cache per entity `(mesh_revision, SculptSession)`
     /// for amortized multi-dab viewport sculpting without whole-mesh re-indexing.
     pub sculpt_sessions: BTreeMap<String, (u64, geometry::core::deform::SculptSession)>,
