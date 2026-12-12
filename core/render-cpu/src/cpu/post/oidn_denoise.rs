@@ -14,11 +14,19 @@ use crate::ir::{DenoiseMode, Vec3};
 
 /// Prefilters noisy auxiliary AOVs (`albedo`, `normal`) with an edge-stopping 3x3 cross-bilateral kernel.
 fn prefilter_aux_features(buf: &RenderBuffers) -> (Vec<Vec3>, Vec<Vec3>) {
+    prefilter_aux_features_from(buf, &buf.albedo, &buf.normal)
+}
+
+fn prefilter_aux_features_from(
+    buf: &RenderBuffers,
+    alb_src: &[Vec3],
+    nrm_src: &[Vec3],
+) -> (Vec<Vec3>, Vec<Vec3>) {
     let w = buf.width as usize;
     let h = buf.height as usize;
     let n = w * h;
-    let mut alb_out = buf.albedo.clone();
-    let mut nrm_out = buf.normal.clone();
+    let mut alb_out = alb_src.to_vec();
+    let mut nrm_out = nrm_src.to_vec();
     if n == 0 {
         return (alb_out, nrm_out);
     }
@@ -32,8 +40,8 @@ fn prefilter_aux_features(buf: &RenderBuffers) -> (Vec<Vec3>, Vec<Vec3>) {
                 continue;
             }
             let z0 = buf.depth[idx];
-            let n0 = buf.normal[idx];
-            let a0 = buf.albedo[idx];
+            let n0 = nrm_src[idx];
+            let a0 = alb_src[idx];
             let mut sum_a = Vec3::ZERO;
             let mut sum_n = Vec3::ZERO;
             let mut sum_w = 0.0f32;
@@ -48,13 +56,13 @@ fn prefilter_aux_features(buf: &RenderBuffers) -> (Vec<Vec3>, Vec<Vec3>) {
                         continue;
                     }
                     let kx = KERN[(dx + 1) as usize];
-                    let wn = n0.dot(buf.normal[ni]).max(0.0).powi(16);
+                    let wn = n0.dot(nrm_src[ni]).max(0.0).powi(16);
                     let wz = (-((z0 - buf.depth[ni]).abs()) / (z0.max(0.1) * 0.04)).exp();
-                    let da = a0 - buf.albedo[ni];
+                    let da = a0 - alb_src[ni];
                     let wa = (-da.dot(da) / 0.12).exp();
                     let wt = kx * ky * wn * wz * wa;
-                    sum_a += buf.albedo[ni] * wt;
-                    sum_n += buf.normal[ni] * wt;
+                    sum_a += alb_src[ni] * wt;
+                    sum_n += nrm_src[ni] * wt;
                     sum_w += wt;
                 }
             }
@@ -241,6 +249,12 @@ fn upsample_reconstruct(fine: &mut PyrLevel, coarse: &PyrLevel) {
 
 /// Applies OIDN-quality auxiliary-prefiltered pyramidal + À-Trous denoising in place on `buf`.
 pub fn denoise_oidn_quality(buf: &mut RenderBuffers) {
+    denoise_oidn_quality_with(buf, 1);
+}
+
+/// K-REN5: OIDN-quality denoise with configurable auxiliary prefilter passes
+/// (`0` = raw aux features, `1` = Fast, `2` = Accurate).
+pub fn denoise_oidn_quality_with(buf: &mut RenderBuffers, prefilter_passes: u32) {
     let w = buf.width as usize;
     let h = buf.height as usize;
     let n = w * h;
@@ -249,7 +263,12 @@ pub fn denoise_oidn_quality(buf: &mut RenderBuffers) {
     }
 
     // 1. Cross-bilateral prefiltering of auxiliary Albedo & Normal AOVs
-    let (pref_albedo, pref_normal) = prefilter_aux_features(buf);
+    let (mut pref_albedo, mut pref_normal) = (buf.albedo.clone(), buf.normal.clone());
+    for _ in 0..prefilter_passes {
+        let next = prefilter_aux_features_from(buf, &pref_albedo, &pref_normal);
+        pref_albedo = next.0;
+        pref_normal = next.1;
+    }
 
     // 2. Demodulate radiance by prefiltered albedo so textures remain sharp
     let mut demod = vec![Vec3::ZERO; n];
@@ -349,5 +368,70 @@ mod tests {
         // Zero bleed across obj_id boundary: pixel x=15 (red) vs x=16 (blue) stay sharply distinct
         assert!(buf.beauty[16 * w + 15].x > buf.beauty[16 * w + 15].z);
         assert!(buf.beauty[16 * w + 16].z > buf.beauty[16 * w + 16].x);
+    }
+
+    fn noisy_buf() -> RenderBuffers {
+        let (w, h) = (32usize, 32usize);
+        let mut buf = RenderBuffers::new(w as u32, h as u32, 0);
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                let base = if x >= 16 { Vec3::new(0.2, 0.75, 0.9) } else { Vec3::new(0.8, 0.2, 0.2) };
+                buf.albedo[i] = base;
+                buf.normal[i] = Vec3::Z;
+                buf.depth[i] = 2.0;
+                buf.obj_id[i] = if x >= 16 { 2 } else { 1 };
+                buf.variance[i] = 0.25;
+                let jitter = if ((x * 13 + y * 29) & 1) == 0 { 1.45 } else { 0.55 };
+                buf.beauty[i] = base * jitter;
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn kmot_ren5_denoise_settings_start_sample_quality_and_upscale() {
+        use crate::cpu::post::postfx::denoise_atrous_with_settings;
+        use crate::ir::{DenoiseMode, DenoisePrefilter, DenoiseQuality, DenoiseSettings};
+
+        // Start-sample gate: spp <= start leaves beauty bit-identical.
+        let mut gated = noisy_buf();
+        let before = gated.beauty.clone();
+        let s = DenoiseSettings { start_sample: 16, ..Default::default() };
+        denoise_atrous_with_settings(&mut gated, DenoiseMode::OidnQuality, &s, 16);
+        assert_eq!(gated.beauty, before);
+        denoise_atrous_with_settings(&mut gated, DenoiseMode::OidnQuality, &s, 17);
+        assert_ne!(gated.beauty, before);
+
+        // Quality mapping.
+        let hi = DenoiseSettings { quality: DenoiseQuality::High, ..Default::default() };
+        assert_eq!(hi.effective_mode(DenoiseMode::Atrous5x5), DenoiseMode::OidnQuality);
+        assert_eq!(hi.effective_mode(DenoiseMode::Off), DenoiseMode::Off);
+        assert!(DenoiseSettings { upscale_factor: 9.0, ..Default::default() }.validate().is_err());
+
+        // Upscale denoise round-trip reduces error vs noisy input.
+        let mut up = noisy_buf();
+        let s_up = DenoiseSettings { upscale_factor: 2.0, quality: DenoiseQuality::High, prefilter: DenoisePrefilter::Accurate, ..Default::default() };
+        denoise_atrous_with_settings(&mut up, DenoiseMode::OidnQuality, &s_up, 64);
+        let err = |b: &RenderBuffers| -> f32 {
+            (0..b.beauty.len())
+                .map(|i| {
+                    let gt = if (i % 32) >= 16 { Vec3::new(0.2, 0.75, 0.9) } else { Vec3::new(0.8, 0.2, 0.2) };
+                    (b.beauty[i] - gt).len()
+                })
+                .sum::<f32>() / b.beauty.len() as f32
+        };
+        assert!(err(&up) < err(&noisy_buf()) * 0.6, "upscale err={} noisy={}", err(&up), err(&noisy_buf()));
+
+        // Prefilter passes change the result on noisy aux features.
+        let mut raw_aux = noisy_buf();
+        for i in 0..raw_aux.albedo.len() {
+            raw_aux.albedo[i] *= if i % 2 == 0 { 1.3 } else { 0.7 };
+        }
+        let mut a_none = raw_aux.clone();
+        let mut a_acc = raw_aux.clone();
+        denoise_oidn_quality_with(&mut a_none, 0);
+        denoise_oidn_quality_with(&mut a_acc, 2);
+        assert_ne!(a_none.beauty, a_acc.beauty, "prefilter passes must matter");
     }
 }

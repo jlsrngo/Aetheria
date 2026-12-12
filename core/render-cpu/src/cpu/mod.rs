@@ -145,7 +145,7 @@ pub fn render_scene_with_cache(
     };
 
     if cfg.engine == RenderEngineKind::Path {
-        postfx::denoise_atrous(&mut buffers, cfg.denoise);
+        postfx::denoise_atrous_with_settings(&mut buffers, cfg.denoise, &cfg.denoise_settings, cfg.spp);
     }
     if cfg.bloom_strength > 1e-4 && cfg.engine != RenderEngineKind::Realtime {
         postfx::apply_dual_kawase_bloom(&mut buffers.beauty, cfg.width as usize, cfg.height as usize, cfg.bloom_strength);
@@ -260,7 +260,7 @@ pub fn render_contact_sheet(scene: &Scene, cfg: &RenderConfig, kind: &str) -> Re
             RenderEngineKind::Path => path_cycles::render_path_cycles(s, &bvh, &baked_env, tile_cfg),
         };
         if tile_cfg.engine == RenderEngineKind::Path {
-            postfx::denoise_atrous(&mut buf, tile_cfg.denoise);
+            postfx::denoise_atrous_with_settings(&mut buf, tile_cfg.denoise, &tile_cfg.denoise_settings, tile_cfg.spp);
         }
         let mut rgba = postfx::resolve_to_rgba8(&buf, tile_cfg.tonemap, tile_cfg.exposure_ev, tile_cfg.auto_exposure, tile_cfg.transparent_bg);
         if tile_cfg.engine == RenderEngineKind::Realtime && tile_cfg.fxaa_enabled {

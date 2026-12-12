@@ -1087,6 +1087,84 @@ pub enum DenoiseMode {
     OidnQuality,
 }
 
+/// Denoiser prefilter strength (K-REN5, Blender OIDN Prefilter setting).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DenoisePrefilter {
+    None,
+    Fast,
+    #[default]
+    Accurate,
+}
+
+impl DenoisePrefilter {
+    pub fn passes(self) -> u32 {
+        match self {
+            DenoisePrefilter::None => 0,
+            DenoisePrefilter::Fast => 1,
+            DenoisePrefilter::Accurate => 2,
+        }
+    }
+}
+
+/// Denoiser quality tier (K-REN5): maps onto the available pure-Rust modes
+/// (Fast → 3×3, Balanced → À-Trous 5×5, High → OIDN-quality pyramid).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DenoiseQuality {
+    Fast,
+    #[default]
+    Balanced,
+    High,
+}
+
+/// Production denoiser settings (K-REN5): prefilter, quality, upscale factor,
+/// and the sample at which denoising engages. Hardware OIDN/OptiX/DLSS
+/// runtimes plug in behind `effective_mode` when available on the host.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DenoiseSettings {
+    pub prefilter: DenoisePrefilter,
+    pub quality: DenoiseQuality,
+    /// Denoise at `1/upscale_factor` resolution then upscale (1.0 = native).
+    pub upscale_factor: f32,
+    /// Denoising engages only once rendered samples exceed this count.
+    pub start_sample: u32,
+}
+
+impl Default for DenoiseSettings {
+    fn default() -> Self {
+        Self {
+            prefilter: DenoisePrefilter::Accurate,
+            quality: DenoiseQuality::Balanced,
+            upscale_factor: 1.0,
+            start_sample: 0,
+        }
+    }
+}
+
+impl DenoiseSettings {
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.upscale_factor.is_finite() || !(0.5..=4.0).contains(&self.upscale_factor) {
+            return Err(format!(
+                "[CHECK] denoise upscale_factor {} outside [0.5..=4.0]",
+                self.upscale_factor
+            ));
+        }
+        Ok(())
+    }
+
+    /// Effective concrete mode: `Off` always wins; otherwise the quality tier
+    /// selects the strongest available pure-Rust implementation.
+    pub fn effective_mode(&self, requested: DenoiseMode) -> DenoiseMode {
+        if requested == DenoiseMode::Off {
+            return DenoiseMode::Off;
+        }
+        match self.quality {
+            DenoiseQuality::Fast => DenoiseMode::Fast3x3,
+            DenoiseQuality::Balanced => DenoiseMode::Atrous5x5,
+            DenoiseQuality::High => DenoiseMode::OidnQuality,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct RenderConfig {
     pub width: u32,
@@ -1148,6 +1226,8 @@ pub struct RenderConfig {
     pub guiding_enabled: bool,
     /// K-REN3 BSDF/guiding mixture weight for indirect bounces (`0..=1`).
     pub guiding_weight: f32,
+    /// K-REN5 production denoiser settings (prefilter/quality/upscale/start).
+    pub denoise_settings: DenoiseSettings,
 }
 
 impl RenderConfig {
@@ -1206,6 +1286,7 @@ impl Default for RenderConfig {
             mist_falloff: 1.0,
             guiding_enabled: false,
             guiding_weight: 0.96,
+            denoise_settings: DenoiseSettings::default(),
         }
     }
 }

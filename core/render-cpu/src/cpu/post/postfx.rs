@@ -304,6 +304,133 @@ pub fn denoise_atrous(buf: &mut RenderBuffers, mode: DenoiseMode) {
     }
 }
 
+/// K-REN5 production denoise entry: honours `start_sample` (no denoising at
+/// or below the engagement sample), the quality-tier mode mapping, the
+/// prefilter pass count (OIDN-quality path), and an optional denoise-time
+/// downscale/upscale round-trip. Invalid settings fall back to `mode`.
+pub fn denoise_atrous_with_settings(
+    buf: &mut RenderBuffers,
+    mode: DenoiseMode,
+    settings: &crate::ir::DenoiseSettings,
+    spp: u32,
+) {
+    if mode == DenoiseMode::Off {
+        return;
+    }
+    if settings.start_sample > 0 && spp <= settings.start_sample {
+        return;
+    }
+    let effective = settings.effective_mode(mode);
+    if effective == DenoiseMode::Off {
+        return;
+    }
+    let upscale = settings.upscale_factor;
+    if settings.validate().is_ok() && upscale > 1.001 && buf.width >= 16 && buf.height >= 16 {
+        let denoised_small = {
+            let mut small = downscale_buffers_for_denoise(buf, upscale);
+            denoise_atrous_inner(&mut small, effective, settings);
+            small.beauty
+        };
+        upscale_beauty_into(buf, &denoised_small, upscale);
+        return;
+    }
+    denoise_atrous_inner(buf, effective, settings);
+}
+
+fn denoise_atrous_inner(
+    buf: &mut RenderBuffers,
+    effective: DenoiseMode,
+    settings: &crate::ir::DenoiseSettings,
+) {
+    if effective == DenoiseMode::OidnQuality {
+        crate::cpu::post::oidn_denoise::denoise_oidn_quality_with(buf, settings.prefilter.passes());
+    } else {
+        denoise_atrous(buf, effective);
+    }
+}
+
+fn downscale_buffers_for_denoise(buf: &RenderBuffers, factor: f32) -> RenderBuffers {
+    let dw = ((buf.width as f32 / factor).ceil() as u32).max(1);
+    let dh = ((buf.height as f32 / factor).ceil() as u32).max(1);
+    let mut small = RenderBuffers::new(dw, dh, 0);
+    let (sw, sh) = (buf.width as usize, buf.height as usize);
+    for y in 0..dh as usize {
+        for x in 0..dw as usize {
+            let sx = (((x as f32 + 0.5) * factor) as i32).clamp(0, sw as i32 - 1) as usize;
+            let sy = (((y as f32 + 0.5) * factor) as i32).clamp(0, sh as i32 - 1) as usize;
+            // 2x2 box average around the source centre for continuous planes.
+            let mut b = Vec3::ZERO;
+            let mut a = Vec3::ZERO;
+            let mut nrm = Vec3::ZERO;
+            let mut z = 0.0f32;
+            let mut cnt = 0.0f32;
+            for oy in 0..2 {
+                for ox in 0..2 {
+                    let xx = (sx + ox).min(sw - 1);
+                    let yy = (sy + oy).min(sh - 1);
+                    let si = yy * sw + xx;
+                    if buf.obj_id.get(si).copied().unwrap_or(0) != buf.obj_id[y * dw as usize + x.min(dw as usize - 1)] && buf.obj_id.get(si).copied().unwrap_or(0) == 0 {
+                        continue;
+                    }
+                    b += buf.beauty[si];
+                    a += buf.albedo[si];
+                    nrm += buf.normal[si];
+                    z += buf.depth[si];
+                    cnt += 1.0;
+                }
+            }
+            let inv = 1.0 / cnt.max(1.0);
+            let di = y * dw as usize + x;
+            small.beauty[di] = b * inv;
+            small.albedo[di] = a * inv;
+            if nrm.len_sq() > 1e-9 {
+                small.normal[di] = nrm.normalize();
+            }
+            small.depth[di] = z * inv;
+            let ci = sy * sw + sx;
+            small.obj_id[di] = buf.obj_id[ci];
+            small.material_id[di] = buf.material_id[ci];
+            small.variance[di] = buf.variance.get(ci).copied().unwrap_or(0.0);
+            small.bypass_denoise[di] = buf.bypass_denoise.get(ci).copied().unwrap_or(false);
+            small.alpha[di] = buf.alpha[ci];
+            small.roughness[di] = buf.roughness[ci];
+        }
+    }
+    small
+}
+
+fn upscale_beauty_into(buf: &mut RenderBuffers, small_beauty: &[Vec3], factor: f32) {
+    let (w, h) = (buf.width as usize, buf.height as usize);
+    let dw = ((w as f32 / factor).ceil() as i32).max(1);
+    let dh = ((h as f32 / factor).ceil() as i32).max(1);
+    let sample = |x: usize, y: usize| -> Vec3 {
+        let gx = ((x as f32 + 0.5) / factor - 0.5).clamp(0.0, (dw - 1) as f32);
+        let gy = ((y as f32 + 0.5) / factor - 0.5).clamp(0.0, (dh - 1) as f32);
+        let x0 = gx.floor() as i32;
+        let y0 = gy.floor() as i32;
+        let x1 = (x0 + 1).min(dw - 1);
+        let y1 = (y0 + 1).min(dh - 1);
+        let fx = gx - x0 as f32;
+        let fy = gy - y0 as f32;
+        let idx = |xx: i32, yy: i32| -> usize {
+            (yy.max(0) as usize) * dw as usize + xx.max(0) as usize
+        };
+        let c00 = small_beauty[idx(x0, y0)];
+        let c10 = small_beauty[idx(x1, y0)];
+        let c01 = small_beauty[idx(x0, y1)];
+        let c11 = small_beauty[idx(x1, y1)];
+        c00 * ((1.0 - fx) * (1.0 - fy))
+            + c10 * (fx * (1.0 - fy))
+            + c01 * ((1.0 - fx) * fy)
+            + c11 * (fx * fy)
+    };
+    for y in 0..h {
+        for x in 0..w {
+            buf.beauty[y * w + x] = sample(x, y);
+        }
+    }
+}
+
 /// Dual Kawase physical bloom with Karis firefly-free average on Mip 0→1.
 pub fn apply_dual_kawase_bloom(beauty: &mut [Vec3], w: usize, h: usize, strength: f32) {
     if strength <= 1e-4 || w < 16 || h < 16 { return; }
