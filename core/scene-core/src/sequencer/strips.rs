@@ -289,6 +289,25 @@ fn default_seq_tone_key() -> f32 {
     0.18
 }
 
+/// One retiming key on a strip (K-CMP13.1): at timeline `frame` the
+/// effective speed becomes `speed_factor` (absolute; 0 = freeze frame)
+/// until the next key. `transition_frames` ramps the speed linearly
+/// from the previous segment's speed over the frames *ending* at
+/// `frame` (speed-transition ramp). When keys exist they replace
+/// `Strip.speed` (kept only for the pre-first-key segment).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetimingKey {
+    pub frame: i32,
+    pub speed_factor: f32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub transition_frames: u32,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
 /// One editorial strip. Meta strips nest children evaluated in meta-local time.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -400,6 +419,10 @@ pub struct Strip {
     pub fade_in_frames: u32,
     #[serde(default)]
     pub fade_out_frames: u32,
+    /// Retiming keys sorted by frame (K-CMP13.1; empty = legacy uniform
+    /// `speed` mapping).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retiming_keys: Vec<RetimingKey>,
 }
 
 fn default_strip_alpha() -> f32 {
@@ -467,6 +490,7 @@ impl Strip {
             strip_filter: StripFilterType::Bilinear,
             fade_in_frames: 0,
             fade_out_frames: 0,
+            retiming_keys: Vec::new(),
         }
     }
 
@@ -511,6 +535,30 @@ impl Strip {
                 self.id
             ));
         }
+        // Retiming keys (K-CMP13.1): strictly increasing frames inside
+        // the strip range, finite non-negative speed factors (0 = freeze).
+        let mut prev_key_frame: Option<i32> = None;
+        for key in &self.retiming_keys {
+            if key.frame < self.start_frame || key.frame > self.end_frame {
+                return Err(format!(
+                    "[CHECK] Strip '{}' retiming key frame {} outside {}..={}",
+                    self.id, key.frame, self.start_frame, self.end_frame
+                ));
+            }
+            if prev_key_frame.is_some_and(|p| key.frame <= p) {
+                return Err(format!(
+                    "[CHECK] Strip '{}' retiming key frames must be strictly increasing",
+                    self.id
+                ));
+            }
+            if !key.speed_factor.is_finite() || key.speed_factor < 0.0 {
+                return Err(format!(
+                    "[CHECK] Strip '{}' retiming key at {} has invalid speed factor {}",
+                    self.id, key.frame, key.speed_factor
+                ));
+            }
+            prev_key_frame = Some(key.frame);
+        }
         if seen.contains(&self.id) {
             return Err(format!("[CHECK] Duplicate strip id '{}'", self.id));
         }
@@ -526,11 +574,101 @@ impl Strip {
     }
 
     /// Source frame mapped from a timeline-axis frame through this strip's
-    /// retiming (speed) plus slip/split offset (K-CMP12.1).
+    /// retiming (speed) plus slip/split offset (K-CMP12.1). With
+    /// retiming keys (K-CMP13.1) the mapping integrates the piecewise
+    /// segment speeds (freeze = 0, ramps linear in speed).
     fn source_frame_at(&self, axis_frame: f32) -> i32 {
-        self.start_frame
-            + self.source_offset
-            + ((axis_frame - self.start_frame as f32) * self.speed).round() as i32
+        if self.retiming_keys.is_empty() {
+            self.start_frame
+                + self.source_offset
+                + ((axis_frame - self.start_frame as f32) * self.speed).round() as i32
+        } else {
+            self.retiming_source_at(axis_frame).round() as i32
+        }
+    }
+
+    /// Float source frame under retiming keys (K-CMP13.1): analytic
+    /// integral of segment speeds from `start_frame` (speed = strip
+    /// `speed` before the first key, then each key's factor; a key's
+    /// `transition_frames` ramp linearly interpolates the speed over
+    /// the span ending at that key).
+    fn retiming_source_at(&self, axis_frame: f32) -> f32 {
+        let start = self.start_frame as f32;
+        let base = start + self.source_offset as f32;
+        if axis_frame <= start {
+            return base;
+        }
+        let mut cursor = start;
+        let mut integral = 0.0f32;
+        let mut cur_speed = self.speed;
+        let mut prev_frame = start;
+        for key in &self.retiming_keys {
+            let kf = key.frame as f32;
+            if kf <= cursor {
+                cur_speed = key.speed_factor;
+                prev_frame = kf;
+                continue;
+            }
+            let ramp_start = if key.transition_frames > 0 {
+                (kf - key.transition_frames as f32).max(prev_frame)
+            } else {
+                kf
+            };
+            let const_end = ramp_start.min(axis_frame);
+            if const_end > cursor {
+                integral += cur_speed * (const_end - cursor);
+                cursor = const_end;
+            }
+            if cursor >= axis_frame {
+                break;
+            }
+            if ramp_start < kf {
+                let ramp_end = kf.min(axis_frame);
+                let seg_len = kf - ramp_start;
+                let done = ramp_end - ramp_start;
+                integral += cur_speed * done
+                    + (key.speed_factor - cur_speed) * done * done / (2.0 * seg_len);
+                cursor = ramp_end;
+            }
+            if cursor >= axis_frame {
+                break;
+            }
+            cur_speed = key.speed_factor;
+            prev_frame = kf;
+        }
+        if cursor < axis_frame {
+            integral += cur_speed * (axis_frame - cursor);
+        }
+        base + integral
+    }
+
+    /// Effective playback speed at a timeline frame (K-CMP13.1):
+    /// strip `speed` without keys; segment speed (ramp-lerped inside a
+    /// transition) with keys. Freeze segments report 0.
+    pub fn effective_speed_at(&self, axis_frame: f32) -> f32 {
+        if self.retiming_keys.is_empty() {
+            return self.speed;
+        }
+        let start = self.start_frame as f32;
+        let t = axis_frame.max(start);
+        let mut cur_speed = self.speed;
+        let mut prev_frame = start;
+        for key in &self.retiming_keys {
+            let kf = key.frame as f32;
+            if t < kf {
+                if key.transition_frames > 0 {
+                    let ramp_start = (kf - key.transition_frames as f32).max(prev_frame);
+                    if t >= ramp_start && kf > ramp_start {
+                        let f = (t - ramp_start) / (kf - ramp_start);
+                        return cur_speed + (key.speed_factor - cur_speed) * f;
+                    }
+                }
+                return cur_speed;
+            }
+            cur_speed = key.speed_factor;
+            prev_frame = kf;
+        }
+        cur_speed
     }
 }
 
@@ -1408,6 +1546,111 @@ impl StripStack {
     pub fn set_channel_locked(&mut self, index: i32, locked: bool) {
         self.ensure_channel(index).locked = locked;
     }
+
+    // ---- K-CMP13.1: retiming keys / freeze frame / segment speed ----
+
+    /// Add or update a retiming key (K-CMP13.1): at `frame` the segment
+    /// speed becomes `speed_factor` (0 = freeze) until the next key;
+    /// `transition_frames` ramps the speed into this key.
+    pub fn add_retiming_key(
+        &mut self,
+        id: &str,
+        frame: i32,
+        speed_factor: f32,
+        transition_frames: u32,
+    ) -> Result<(), String> {
+        let target = self.find_read(id)?;
+        self.check_unlocked(&target)?;
+        if frame < target.start_frame || frame > target.end_frame {
+            return Err(format!(
+                "[CHECK] retiming key frame {frame} outside strip '{id}' range {}..={}",
+                target.start_frame, target.end_frame
+            ));
+        }
+        if !speed_factor.is_finite() || speed_factor < 0.0 {
+            return Err(format!(
+                "[CHECK] retiming speed factor must be finite and >= 0 (got {speed_factor})"
+            ));
+        }
+        upsert_retiming_key(self.find_mut_any(id)?, frame, speed_factor, transition_frames);
+        self.validate_tree()
+    }
+
+    /// Delete the retiming key at `frame` (K-CMP13.1).
+    pub fn delete_retiming_key(&mut self, id: &str, frame: i32) -> Result<(), String> {
+        let target = self.find_read(id)?;
+        self.check_unlocked(&target)?;
+        let s = self.find_mut_any(id)?;
+        let pos = s
+            .retiming_keys
+            .iter()
+            .position(|k| k.frame == frame)
+            .ok_or_else(|| format!("[CHECK] strip '{id}' has no retiming key at frame {frame}"))?;
+        s.retiming_keys.remove(pos);
+        self.validate_tree()
+    }
+
+    /// Reset retiming (K-CMP13.1): remove all keys (uniform `speed`
+    /// mapping applies again; the `speed` field itself is untouched).
+    pub fn reset_retiming(&mut self, id: &str) -> Result<(), String> {
+        let target = self.find_read(id)?;
+        self.check_unlocked(&target)?;
+        self.find_mut_any(id)?.retiming_keys.clear();
+        self.validate_tree()
+    }
+
+    /// Set the speed of one segment (K-CMP13.1): key at `from_frame`
+    /// with `speed_factor`, plus a resume key at `to_frame` restoring
+    /// the speed effective there before this call.
+    pub fn set_segment_speed(
+        &mut self,
+        id: &str,
+        from_frame: i32,
+        to_frame: i32,
+        speed_factor: f32,
+    ) -> Result<(), String> {
+        let target = self.find_read(id)?;
+        self.check_unlocked(&target)?;
+        if from_frame < target.start_frame
+            || to_frame > target.end_frame
+            || from_frame >= to_frame
+        {
+            return Err(format!(
+                "[CHECK] segment speed range {from_frame}..{to_frame} invalid for strip '{id}' ({}..={})",
+                target.start_frame, target.end_frame
+            ));
+        }
+        if !speed_factor.is_finite() || speed_factor < 0.0 {
+            return Err(format!(
+                "[CHECK] segment speed factor must be finite and >= 0 (got {speed_factor})"
+            ));
+        }
+        let resume = target.effective_speed_at(to_frame as f32);
+        let s = self.find_mut_any(id)?;
+        upsert_retiming_key(s, from_frame, speed_factor, 0);
+        upsert_retiming_key(s, to_frame, resume, 0);
+        self.validate_tree()
+    }
+
+    /// Freeze frame (K-CMP13.1): hold the source frame at `frame`
+    /// (speed 0) until the next frame, then resume the prior speed.
+    pub fn freeze_frame(&mut self, id: &str, frame: i32) -> Result<(), String> {
+        let target = self.find_read(id)?;
+        self.check_unlocked(&target)?;
+        if frame < target.start_frame || frame > target.end_frame {
+            return Err(format!(
+                "[CHECK] freeze frame {frame} outside strip '{id}' range {}..={}",
+                target.start_frame, target.end_frame
+            ));
+        }
+        let prev = target.effective_speed_at(frame as f32);
+        let s = self.find_mut_any(id)?;
+        upsert_retiming_key(s, frame, 0.0, 0);
+        if frame < target.end_frame {
+            upsert_retiming_key(s, frame + 1, prev, 0);
+        }
+        self.validate_tree()
+    }
 }
 
 fn find_strip<'a>(strips: &'a [Strip], id: &str) -> Option<&'a Strip> {
@@ -1476,6 +1719,28 @@ fn split_in(
         }
     }
     Err(format!("[CHECK] strip '{id}' not found"))
+}
+
+fn upsert_retiming_key(
+    strip: &mut Strip,
+    frame: i32,
+    speed_factor: f32,
+    transition_frames: u32,
+) {
+    if let Some(k) = strip.retiming_keys.iter_mut().find(|k| k.frame == frame) {
+        k.speed_factor = speed_factor;
+        k.transition_frames = transition_frames;
+        return;
+    }
+    let pos = strip.retiming_keys.partition_point(|k| k.frame < frame);
+    strip.retiming_keys.insert(
+        pos,
+        RetimingKey {
+            frame,
+            speed_factor,
+            transition_frames,
+        },
+    );
 }
 
 /// Fade ramp for a resolved strip at a timeline frame (K-CMP12.2):
@@ -2836,5 +3101,67 @@ mod tests {
         s.fade_in_frames = 5;
         let out = run(s, &src, 0).unwrap();
         assert!((out.data[3] - 0.2).abs() < 1e-5, "fade-in first alpha: {}", out.data[3]);
+    }
+
+    /// K-CMP13.1: retiming keys integrate segment speeds; freeze holds
+    /// the source; ramps lerp speed analytically.
+    #[test]
+    fn retiming_keys_freeze_and_ramps() {
+        let src_at = |stack: &StripStack, frame: i32| {
+            stack
+                .strips_at(frame)
+                .into_iter()
+                .find(|r| r.id == "s")
+                .map(|r| r.source_frame)
+        };
+        // Piecewise segments: 0..50 at 2x, then 0.5x.
+        let mut stack = StripStack::new();
+        stack.add_strip(Strip::new("s", "S", StripKind::Image, 1, 0, 99)).unwrap();
+        stack.add_retiming_key("s", 0, 2.0, 0).unwrap();
+        stack.add_retiming_key("s", 50, 0.5, 0).unwrap();
+        assert_eq!(src_at(&stack, 10), Some(20));
+        assert_eq!(src_at(&stack, 50), Some(100));
+        assert_eq!(src_at(&stack, 60), Some(105));
+        assert_eq!(stack.get_strip("s").unwrap().effective_speed_at(60.0), 0.5);
+        // Delete + reset restore segments/legacy mapping.
+        stack.delete_retiming_key("s", 50).unwrap();
+        assert_eq!(src_at(&stack, 60), Some(120));
+        assert!(stack.delete_retiming_key("s", 50).unwrap_err().contains("no retiming key"));
+        stack.reset_retiming("s").unwrap();
+        assert_eq!(src_at(&stack, 60), Some(60), "legacy speed after reset");
+
+        // Freeze frame holds source for one frame then resumes.
+        let mut stack = StripStack::new();
+        stack.add_strip(Strip::new("s", "S", StripKind::Image, 1, 0, 99)).unwrap();
+        stack.freeze_frame("s", 20).unwrap();
+        assert_eq!(src_at(&stack, 20), Some(20));
+        assert_eq!(src_at(&stack, 21), Some(20), "frozen hold");
+        assert_eq!(src_at(&stack, 22), Some(21));
+        assert_eq!(stack.get_strip("s").unwrap().effective_speed_at(20.5), 0.0);
+
+        // Segment speed with automatic resume key.
+        let mut stack = StripStack::new();
+        stack.add_strip(Strip::new("s", "S", StripKind::Image, 1, 0, 99)).unwrap();
+        stack.set_segment_speed("s", 20, 40, 3.0).unwrap();
+        assert_eq!(src_at(&stack, 20), Some(20));
+        assert_eq!(src_at(&stack, 40), Some(80));
+        assert_eq!(src_at(&stack, 50), Some(90));
+
+        // Speed ramp: transition 10 into key(10, 2.0) from base speed 1.
+        let mut stack = StripStack::new();
+        stack.add_strip(Strip::new("s", "S", StripKind::Image, 1, 0, 99)).unwrap();
+        stack.add_retiming_key("s", 10, 2.0, 10).unwrap();
+        assert_eq!(src_at(&stack, 5), Some(6), "ramp integral 6.25 rounds to 6");
+        assert_eq!(src_at(&stack, 10), Some(15), "ramp integral avg 1.5 x 10");
+        assert_eq!(src_at(&stack, 15), Some(25));
+        let s = stack.get_strip("s").unwrap();
+        assert!((s.effective_speed_at(5.0) - 1.5).abs() < 1e-6, "ramp midpoint speed");
+
+        // Validation: bad speed / out-of-range key rejected.
+        assert!(stack.add_retiming_key("s", 30, -1.0, 0).unwrap_err().contains("speed factor"));
+        assert!(stack.add_retiming_key("s", 500, 1.0, 0).unwrap_err().contains("outside"));
+        let mut bad = Strip::new("bad", "Bad", StripKind::Image, 1, 0, 9);
+        bad.retiming_keys.push(RetimingKey { frame: 50, speed_factor: 1.0, transition_frames: 0 });
+        assert!(stack.add_strip(bad).unwrap_err().contains("retiming key"));
     }
 }

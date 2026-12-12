@@ -12,8 +12,8 @@ pub mod sound;
 pub mod strips;
 
 pub use strips::{
-    ResolvedStrip, Strip, StripBlend, StripFilterType, StripKind, StripModifier, StripStack,
-    StripTransformFit, VseChannel,
+    ResolvedStrip, RetimingKey, Strip, StripBlend, StripFilterType, StripKind, StripModifier,
+    StripStack, StripTransformFit, VseChannel,
 };
 
 /// Transition mode applied when exiting a shot into the next shot.
