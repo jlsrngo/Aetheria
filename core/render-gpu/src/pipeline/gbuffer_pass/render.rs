@@ -178,6 +178,12 @@ impl GbufferPipeline {
                 settings.dof_rotation,
             ],
             froxel_extra,
+            sss_extra: [
+                settings.sss_strength.clamp(0.0, 2.0),
+                settings.sss_radius.max(0.0),
+                0.0,
+                0.0,
+            ],
         };
         queue.write_buffer(&t.resolve_ubuf, 0, bytemuck::bytes_of(&resolve_u));
         let resolve_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {

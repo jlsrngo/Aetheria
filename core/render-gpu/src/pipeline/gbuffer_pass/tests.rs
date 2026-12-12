@@ -551,6 +551,78 @@
     }
 
     #[test]
+    fn kmot_ren16_sss_softens_terminator_dark_side() {
+        use crate::schema::NprV3Settings;
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(88, &uv_sphere(0.72, 32, 48));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.15, 2.4),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 36.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 88,
+            model: Mat4::IDENTITY,
+            base_color: [0.85, 0.45, 0.35, 1.0],
+            shadow_color: [0.30, 0.12, 0.10, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        // Key light from +X: the left limb is the shadow terminator.
+        let sun = Vec3::new(0.85, 0.25, 0.45);
+
+        let mut off = NprV3Settings::default();
+        off.outline_ink_hex = Some("#2b1910".to_string());
+        renderer.set_npr_v3_settings(Some(off));
+        let plain = renderer.render_frame_rgba(128, 128, [0.10, 0.12, 0.16, 1.0], sun, &cam, &[item.clone()]).unwrap();
+
+        // Locate the terminator: strongest red drop along the centre row.
+        let row = 64usize;
+        let mut edge_x = 64usize;
+        let mut best = 0i32;
+        for x in 16..112 {
+            let i = (row * 128 + x) * 4;
+            let j = (row * 128 + x - 1) * 4;
+            let d = (plain[j] as i32 - plain[i] as i32).abs();
+            if d > best {
+                best = d;
+                edge_x = x;
+            }
+        }
+        // Mean red just left (dark side) of the terminator: SSS bleed raises it.
+        let dark_side_mean = |rgba: &[u8]| -> f64 {
+            let (w, _h) = (128usize, 128usize);
+            let mut sum = 0.0f64;
+            let mut cnt = 0u64;
+            for y in 52..76 {
+                for x in (edge_x.saturating_sub(5))..edge_x {
+                    let i = (y * w + x) * 4;
+                    sum += rgba[i] as f64;
+                    cnt += 1;
+                }
+            }
+            sum / cnt as f64
+        };
+
+        let mut on = NprV3Settings::default();
+        on.outline_ink_hex = Some("#2b1910".to_string());
+        on.sss_strength = 1.0;
+        on.sss_radius = 24.0;
+        renderer.set_npr_v3_settings(Some(on));
+        let sss = renderer.render_frame_rgba(128, 128, [0.10, 0.12, 0.16, 1.0], sun, &cam, &[item]).unwrap();
+
+        assert_ne!(plain, sss, "SSS must alter the render");
+        let (d_plain, d_sss) = (dark_side_mean(&plain), dark_side_mean(&sss));
+        assert!(
+            d_sss > d_plain + 0.5,
+            "SSS must bleed light across the terminator at x={edge_x} (plain={d_plain:.2} sss={d_sss:.2})"
+        );
+    }
+
+    #[test]
     fn kmot_ren17_halton_jitter_sequence_values() {
         use super::render::{halton, halton_jitter};
         // Radical inverses: base2: 1/2, 1/4, 3/4, 1/8... base3: 1/3, 2/3, 1/9...

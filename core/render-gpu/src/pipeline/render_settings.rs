@@ -126,6 +126,12 @@ pub struct NprV3Settings {
     pub ssr_strength: f32,
     #[serde(alias = "motionBlurStrength", default)]
     pub motion_blur_strength: f32,
+    /// K-REN16 separable screen-space SSS strength (`0` = off).
+    #[serde(alias = "sssStrength", default)]
+    pub sss_strength: f32,
+    /// K-REN16 SSS blur radius in pixels at scene focal plane (default 6).
+    #[serde(alias = "sssRadius", default = "default_sss_radius")]
+    pub sss_radius: f32,
     /// K-REN17 temporal anti-aliasing (Halton jitter + history blend).
     #[serde(alias = "taaEnabled", default)]
     pub taa_enabled: bool,
@@ -158,6 +164,9 @@ fn default_dof_ratio() -> f32 {
 }
 fn default_taa_blend() -> f32 {
     0.9
+}
+fn default_sss_radius() -> f32 {
+    6.0
 }
 
 impl Default for NprV3Settings {
@@ -192,6 +201,8 @@ impl Default for NprV3Settings {
             ssgi_strength: 0.0,
             ssr_strength: 0.0,
             motion_blur_strength: 0.0,
+            sss_strength: 0.0,
+            sss_radius: default_sss_radius(),
             taa_enabled: false,
             taa_blend: default_taa_blend(),
             irradiance_probe: None,
@@ -286,6 +297,10 @@ impl NprV3Settings {
             || !(0.1..=8.0).contains(&self.dof_ratio)
             || !self.taa_blend.is_finite()
             || !(0.0..=1.0).contains(&self.taa_blend)
+            || !self.sss_strength.is_finite()
+            || self.sss_strength < 0.0
+            || !self.sss_radius.is_finite()
+            || self.sss_radius < 0.0
             || (self.dof_blades > 0 && self.dof_blades < 3)
         {
             return Err("[CHECK] npr_v3_settings lighting/postfx contains invalid value".into());

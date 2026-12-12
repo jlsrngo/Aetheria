@@ -38,6 +38,8 @@ struct ResolveUniform {
     dof_extra: vec4<f32>,
     // K-REN15 froxel march: x = start_distance_m, y = steps, z = exponential flag, w = unused
     froxel_extra: vec4<f32>,
+    // K-REN16 separable SSS: x = strength, y = radius_px, z/w = unused
+    sss_extra: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: ResolveUniform;
@@ -160,7 +162,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let ssr_str = max(u.fx_meta.z, 0.0);
     let planar_str = max(u.fx_meta.w, 0.0);
     let vol_dens = max(u.planar_opts.y, 0.0);
-    if (ssao_str <= 1e-4 && bloom_str <= 1e-4 && dof_str <= 1e-4 && !agx_on && ssgi_str <= 1e-4 && mb_str <= 1e-4 && ssr_str <= 1e-4 && planar_str <= 1e-4 && vol_dens <= 1e-4 && u.vol_ext.w <= 1e-4) {
+    if (ssao_str <= 1e-4 && bloom_str <= 1e-4 && dof_str <= 1e-4 && !agx_on && ssgi_str <= 1e-4 && mb_str <= 1e-4 && ssr_str <= 1e-4 && planar_str <= 1e-4 && vol_dens <= 1e-4 && u.vol_ext.w <= 1e-4 && u.sss_extra.x <= 1e-4) {
         return base_col;
     }
 
@@ -282,6 +284,34 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
         if (w_gi > 1e-5) {
             rgb = clamp(rgb + (gi / 8.0) * ssgi_str * 0.48, vec3<f32>(0.0), vec3<f32>(1.5));
+        }
+    }
+
+    // 2b2. K-REN16 separable screen-space SSS: edge-stopping (depth + normal)
+    // blur of the shaded colour, radius growing with view depth.
+    let sss_str = u.sss_extra.x;
+    if (sss_str > 1e-4 && center_z < 0.995) {
+        let radius_px = clamp(u.sss_extra.y * (0.35 + center_z * 1.3), 0.0, 14.0);
+        if (radius_px > 0.25) {
+            var acc = rgb;
+            var wsum = 1.0;
+            for (var ring = 1; ring <= 2; ring = ring + 1) {
+                let rad = i32(round(radius_px * f32(ring) * 0.5)) * s;
+                if (rad <= 0) {
+                    continue;
+                }
+                for (var k = 0u; k < 8u; k = k + 1u) {
+                    let sc = clamp(base_c + dirs[k] * rad, vec2<i32>(0, 0), max_c);
+                    let nz_q = textureLoad(normal_z_tex, sc, 0);
+                    let qn = normalize(nz_q.xyz + vec3<f32>(1e-5));
+                    let w_depth = exp(-abs(nz_q.w - center_z) * 10.0);
+                    let w_face = pow(max(dot(view_n, qn), 0.0), 2.0);
+                    let w = w_depth * w_face / f32(ring);
+                    acc = acc + textureLoad(ssaa_tex, sc, 0).rgb * w;
+                    wsum = wsum + w;
+                }
+            }
+            rgb = mix(rgb, acc / max(wsum, 1e-5), clamp(sss_str, 0.0, 1.0));
         }
     }
 

@@ -87,6 +87,8 @@ pub(crate) struct ResolveUniform {
     pub(crate) dof_extra: [f32; 4],
     /// K-REN15: x = start_distance_m, y = steps, z = exponential-steps flag, w = unused.
     pub(crate) froxel_extra: [f32; 4],
+    /// K-REN16: x = sss_strength, y = sss_radius_px, z = unused, w = unused.
+    pub(crate) sss_extra: [f32; 4],
 }
 
 pub(crate) struct GbufferTargets {
