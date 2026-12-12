@@ -59,6 +59,7 @@ pub fn stroke_to_polymesh(spec: &AnimeStrokeSpec, op_id: u32) -> Result<PolyMesh
         transmission: 0.0,
         ior: 1.0,
         double_sided: true,
+        ..Default::default()
     });
 
     let pts: Vec<Vec3> = spec

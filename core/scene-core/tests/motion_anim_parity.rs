@@ -153,3 +153,69 @@ fn kmot_mat6_unified_scene_paint_stroke_wiring() {
         .unwrap_err()
         .contains("[CHECK]"));
 }
+
+#[test]
+fn kmot_mat17_shader_param_animation_any_socket() {
+    let mut scene = UnifiedScene::from_forma_script("shader_anim", Some("a = box(2, 2, 2)"))
+        .expect("scene from forma script");
+    // Inline material graph with a scalar param (neon) and a vec3 param (glow).
+    let graph: material::MaterialGraph = serde_json::from_str(
+        r#"{
+          "version": 1,
+          "params": { "neon": 0.0, "glow": [0.1, 0.2, 0.3] },
+          "nodes": {
+            "p_neon": { "op": "param", "name": "neon" },
+            "p_glow": { "op": "param", "name": "glow" },
+            "c": { "op": "const", "value": 0.5 }
+          },
+          "outputs": { "base_color": "p_glow", "roughness": "c", "metallic": "p_neon", "height": "c", "ao": "c" }
+        }"#,
+    )
+    .expect("parse graph");
+    let mut sys = material::lang::MaterialSystem::new();
+    sys.materials.insert("mat_a".into(), material::MaterialRef::Inline(graph));
+    scene.material_system = Some(sys);
+    scene.entities.get_mut("a").unwrap().material_id = Some("mat_a".into());
+
+    // Animate arbitrary sockets: neon scalar + glow green component.
+    scene
+        .add_material_fcurve("a", "neon", vec![lin(0.0, 0.0), lin(2.0, 1.0)], motion::FcurveSpec::default())
+        .unwrap();
+    scene
+        .add_material_fcurve("a", "glow_g", vec![lin(0.0, 0.2), lin(2.0, 0.9)], motion::FcurveSpec::default())
+        .unwrap();
+
+    // Frame resolution carries any-name params (not just the legacy six).
+    let frame = scene.evaluate_at(1.0).unwrap();
+    let part = &frame.parts["a"];
+    assert!(
+        (part.shader_params["neon"] - 0.5).abs() < 1e-4,
+        "neon at t=1 must be 0.5: {:?}",
+        part.shader_params
+    );
+    assert!(
+        (part.shader_params["glow_g"] - 0.55).abs() < 1e-4,
+        "glow_g at t=1 must be 0.55: {:?}",
+        part.shader_params
+    );
+
+    // Applying at t=2 writes graph params (vec3 component compose) + recompiles.
+    let applied = scene.apply_shader_params_at("a", 2.0).unwrap();
+    assert_eq!(applied, 2, "neon + glow must both apply");
+    let sys = scene.material_system.as_ref().unwrap();
+    match &sys.materials["mat_a"] {
+        material::MaterialRef::Inline(g) => {
+            assert_eq!(g.params["neon"], material::ParamValue::Scalar(1.0));
+            assert_eq!(g.params["glow"], material::ParamValue::Vec3([0.1, 0.9, 0.3]));
+        }
+        material::MaterialRef::Preset { .. } => panic!("expected inline graph"),
+    }
+    assert!(sys.compiled.contains_key("mat_a"), "inline graph must recompile");
+    // Recompiled graph now bakes neon=1 into metallic.
+    let compiled = &sys.compiled["mat_a"];
+    let out = compiled.evaluate(&material::SurfaceSample::default());
+    assert!((out.metallic - 1.0).abs() < 1e-6, "recompiled metallic: {}", out.metallic);
+
+    // Unknown entity / missing material are [CHECK] errors.
+    assert!(scene.apply_shader_params_at("nope", 0.0).unwrap_err().contains("[CHECK]"));
+}

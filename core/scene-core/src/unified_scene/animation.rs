@@ -501,6 +501,162 @@ impl UnifiedScene {
         }
     }
 
+    /// K-MAT17: every animatable shader param name bound to this entity via
+    /// material F-Curves, legacy keyframes, or `mat:{entity}/{param}` drivers.
+    pub fn shader_param_names(&self, entity_id: &str) -> Vec<String> {
+        let mut names = std::collections::BTreeSet::new();
+        for (ent, param) in self.material_fcurves.keys() {
+            if ent == entity_id {
+                names.insert(param.clone());
+            }
+        }
+        for (ent, param, _, _) in &self.material_keyframes {
+            if ent == entity_id {
+                names.insert(param.clone());
+            }
+        }
+        if let Some(anim) = self.anim_data.get(entity_id) {
+            for d in &anim.drivers {
+                if let Some(rest) = d.target.strip_prefix("mat:") {
+                    if let Some((ent, param)) = rest.split_once('/') {
+                        if ent == entity_id {
+                            names.insert(param.to_ascii_lowercase());
+                        }
+                    }
+                }
+            }
+        }
+        names.into_iter().collect()
+    }
+
+    /// K-MAT17: animated shader params at `time_s` from F-Curves + legacy
+    /// keyframes (drivers are frame-scoped and merged in `evaluate_at`).
+    pub fn sample_shader_params(
+        &self,
+        entity_id: &str,
+        time_s: f32,
+    ) -> std::collections::BTreeMap<String, f32> {
+        let mut out = std::collections::BTreeMap::new();
+        for name in self.shader_param_names(entity_id) {
+            if let Some(v) = self.sample_material_param(entity_id, &name, time_s) {
+                out.insert(name, v);
+            }
+        }
+        out
+    }
+
+    /// K-MAT17: writes animated values into the entity's live material
+    /// graph params (scalar params directly; `name_r/g/b` or `name_x/y/z`
+    /// component tracks compose Vec3 params) and recompiles the compiled
+    /// graph for inline materials. Returns the number of params applied.
+    pub fn apply_shader_params_at(
+        &mut self,
+        entity_id: &str,
+        time_s: f32,
+    ) -> Result<usize, String> {
+        let ent = self
+            .entities
+            .get(entity_id)
+            .ok_or_else(|| format!("[CHECK] apply_shader_params_at: unknown entity '{entity_id}'"))?
+            .clone();
+        let mat_id = ent
+            .material_id
+            .ok_or_else(|| format!("[CHECK] apply_shader_params_at: entity '{entity_id}' has no material_id"))?;
+        let animated = self.sample_shader_params(entity_id, time_s);
+        if animated.is_empty() {
+            return Ok(0);
+        }
+        let lower: std::collections::BTreeMap<String, f32> = animated
+            .iter()
+            .map(|(k, v)| (k.to_ascii_lowercase(), *v))
+            .collect();
+        let comp = |lower: &std::collections::BTreeMap<String, f32>, base: &str, idx: usize| -> Option<f32> {
+            let suffixes: [&str; 6] = ["_r", "_g", "_b", "_x", "_y", "_z"];
+            for s in [suffixes[idx], suffixes[idx + 3]] {
+                if let Some(v) = lower.get(&format!("{}{}", base.to_ascii_lowercase(), s)) {
+                    return Some(*v);
+                }
+            }
+            None
+        };
+        let sys = self
+            .material_system
+            .as_mut()
+            .ok_or_else(|| "[CHECK] apply_shader_params_at: scene has no material_system".to_string())?;
+        let mref = sys
+            .materials
+            .get_mut(&mat_id)
+            .ok_or_else(|| format!("[CHECK] apply_shader_params_at: unknown material '{mat_id}'"))?;
+        let mut applied = 0usize;
+        let mut recompile_graph: Option<material::MaterialGraph> = None;
+        match mref {
+            material::MaterialRef::Inline(graph) => {
+                let keys: Vec<String> = graph.params.keys().cloned().collect();
+                for key in keys {
+                    let cur = graph.params.get(&key).copied();
+                    // Scalar params store Scalar; vec3 params store Vec3.
+                    let store = match cur {
+                        Some(material::ParamValue::Scalar(_)) => {
+                            lower.get(&key.to_ascii_lowercase()).copied().map(material::ParamValue::Scalar)
+                        }
+                        Some(material::ParamValue::Vec3(c)) => {
+                            let mut nc = c;
+                            let mut any = false;
+                            for i in 0..3 {
+                                if let Some(v) = comp(&lower, &key, i) {
+                                    nc[i] = v;
+                                    any = true;
+                                }
+                            }
+                            any.then_some(material::ParamValue::Vec3(nc))
+                        }
+                        None => None,
+                    };
+                    if let Some(v) = store {
+                        graph.params.insert(key, v);
+                        applied += 1;
+                    }
+                }
+                recompile_graph = Some(graph.clone());
+            }
+            material::MaterialRef::Preset { params, .. } => {
+                let keys: Vec<String> = params.keys().cloned().collect();
+                for key in keys {
+                    let cur = params.get(&key).copied();
+                    let store = match cur {
+                        Some(material::ParamValue::Scalar(_)) => {
+                            lower.get(&key.to_ascii_lowercase()).copied().map(material::ParamValue::Scalar)
+                        }
+                        Some(material::ParamValue::Vec3(c)) => {
+                            let mut nc = c;
+                            let mut any = false;
+                            for i in 0..3 {
+                                if let Some(v) = comp(&lower, &key, i) {
+                                    nc[i] = v;
+                                    any = true;
+                                }
+                            }
+                            any.then_some(material::ParamValue::Vec3(nc))
+                        }
+                        None => None,
+                    };
+                    if let Some(v) = store {
+                        params.insert(key, v);
+                        applied += 1;
+                    }
+                }
+            }
+        }
+        if let Some(graph) = recompile_graph {
+            let compiled = material::CompiledGraph::compile(&graph, &mat_id)?;
+            sys.compiled.insert(mat_id.clone(), compiled);
+        }
+        if applied > 0 {
+            self.datablocks.invalidate_frames();
+        }
+        Ok(applied)
+    }
+
     pub(crate) fn sample_material_param(
         &self,
         entity_id: &str,

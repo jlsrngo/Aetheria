@@ -344,6 +344,8 @@ pub fn export_arbitrary_rig_glb_with_materials_and_animation(
     // Build primitives and glTF materials for every bound mesh part (converting Forma Z-up -> glTF Y-up).
     let mut primitives: Vec<Value> = Vec::new();
     let mut gltf_materials: Vec<Value> = Vec::new();
+    // K-MAT18: glTF material extensions used by any exported material.
+    let mut used_extensions: std::collections::BTreeSet<&'static str> = std::collections::BTreeSet::new();
     let mut gltf_images: Vec<Value> = Vec::new();
     let mut gltf_textures: Vec<Value> = Vec::new();
     for (part_name, binding) in &rig.bindings {
@@ -727,6 +729,13 @@ pub fn export_arbitrary_rig_glb_with_materials_and_animation(
                 mat_json["emissiveTexture"] = json!({ "index": em_tex });
                 mat_json["emissiveFactor"] = json!([1.0, 1.0, 1.0]);
             }
+            if let Some(m) = dom_mat {
+                if let Some(exts) =
+                    geometry::core::export::material_extensions_json(m, &mut used_extensions)
+                {
+                    mat_json["extensions"] = exts;
+                }
+            }
             gltf_materials.push(mat_json);
         } else if let Some(m) = dom_mat {
             let srgb_to_lin = |c: f32| {
@@ -738,7 +747,12 @@ pub fn export_arbitrary_rig_glb_with_materials_and_animation(
                 }
             };
             let alpha_mode = if m.color[3] < 0.999 { "BLEND" } else { "OPAQUE" };
-            gltf_materials.push(json!({
+            let emissive_lin = [
+                srgb_to_lin(m.emissive[0]),
+                srgb_to_lin(m.emissive[1]),
+                srgb_to_lin(m.emissive[2]),
+            ];
+            let mut plain_json = json!({
                 "name": m.name,
                 "pbrMetallicRoughness": {
                     "baseColorFactor": [
@@ -752,7 +766,16 @@ pub fn export_arbitrary_rig_glb_with_materials_and_animation(
                 },
                 "doubleSided": m.double_sided,
                 "alphaMode": alpha_mode
-            }));
+            });
+            if m.emissive.iter().any(|c| *c > 1e-6) {
+                plain_json["emissiveFactor"] = json!(emissive_lin);
+            }
+            if let Some(exts) =
+                geometry::core::export::material_extensions_json(m, &mut used_extensions)
+            {
+                plain_json["extensions"] = exts;
+            }
+            gltf_materials.push(plain_json);
         } else {
             gltf_materials.push(json!({
                 "name": part_name,
@@ -1031,6 +1054,10 @@ pub fn export_arbitrary_rig_glb_with_materials_and_animation(
         }]);
         gltf_json["images"] = json!(gltf_images);
         gltf_json["textures"] = json!(gltf_textures);
+    }
+    if !used_extensions.is_empty() {
+        gltf_json["extensionsUsed"] =
+            json!(used_extensions.iter().copied().collect::<Vec<_>>());
     }
 
     let mut json_bytes = serde_json::to_vec(&gltf_json)
@@ -1420,5 +1447,62 @@ mod tests {
         let acc_idx = targets[0]["POSITION"].as_u64().unwrap() as usize;
         let acc = &json["accessors"][acc_idx];
         assert!(acc.get("min").is_some() && acc.get("max").is_some(), "morph acc bounds: {acc}");
+    }
+
+    #[test]
+    fn kmot_mat18_rig_glb_emits_khr_material_extensions() {
+        // K-MAT18: clearcoat car paint + transmission glass + MToon character
+        // material extensions must land in the rig GLB JSON with
+        // extensionsUsed registration.
+        let mut mesh = make_cylinder(0.10, 1.2, 12, 1);
+        mesh.materials = vec![geometry::core::mesh::Material {
+            name: "car_paint".into(),
+            color: [0.8, 0.05, 0.05, 1.0],
+            metallic: 0.9,
+            roughness: 0.35,
+            emissive: [0.0, 0.0, 0.0],
+            emissive_strength: 2.5,
+            transmission: 0.0,
+            ior: 1.5,
+            double_sided: false,
+            clearcoat: 1.0,
+            clearcoat_roughness: 0.08,
+            sheen: 0.0,
+            sheen_color: [1.0, 1.0, 1.0],
+            sheen_roughness: 0.5,
+            iridescence: 0.0,
+            anisotropy: 0.6,
+            mtoon: None,
+        }];
+        // Emissive color so the strength extension has a factor to scale.
+        mesh.materials[0].emissive = [0.2, 0.0, 0.0];
+        let mut rig = RigSystem::new();
+        rig.skeleton
+            .add_bone(RigBone::new("root", None, Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.2)))
+            .unwrap();
+        let binding = bind_forma_mesh_geodesic_voxel("p", &mesh, &rig.skeleton, None, 20, 3.0).expect("bind");
+        rig.bindings.insert("p".into(), binding);
+        let mut meshes = BTreeMap::new();
+        meshes.insert("p".to_string(), mesh);
+        let glb = export_arbitrary_rig_glb_bytes(&meshes, &rig).unwrap();
+        let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let json: serde_json::Value = serde_json::from_slice(&glb[20..20 + json_len]).unwrap();
+        let used = json["extensionsUsed"].as_array().expect("extensionsUsed present");
+        let used_names: Vec<&str> = used.iter().filter_map(|v| v.as_str()).collect();
+        assert!(used_names.contains(&"KHR_materials_clearcoat"), "used: {used_names:?}");
+        assert!(used_names.contains(&"KHR_materials_anisotropy"), "used: {used_names:?}");
+        assert!(used_names.contains(&"KHR_materials_emissive_strength"), "used: {used_names:?}");
+        let mat = &json["materials"][0];
+        let exts = &mat["extensions"];
+        assert_eq!(exts["KHR_materials_clearcoat"]["clearcoatFactor"], serde_json::json!(1.0));
+        let ccr = exts["KHR_materials_clearcoat"]["clearcoatRoughnessFactor"].as_f64().unwrap();
+        assert!((ccr - 0.08).abs() < 1e-6, "clearcoat roughness factor: {ccr}");
+        let aniso = exts["KHR_materials_anisotropy"]["anisotropyStrength"].as_f64().unwrap();
+        assert!((aniso - 0.6).abs() < 1e-6, "anisotropy strength: {aniso}");
+        assert_eq!(
+            exts["KHR_materials_emissive_strength"]["emissiveStrength"],
+            serde_json::json!(2.5)
+        );
+        assert!(mat["emissiveFactor"].is_array(), "emissive factor emitted: {mat}");
     }
 }

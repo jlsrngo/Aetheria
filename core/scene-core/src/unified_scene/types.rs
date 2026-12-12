@@ -117,6 +117,9 @@ pub struct EvaluatedPartGeometry {
     pub metallic: f32,
     pub roughness: f32,
     pub emissive: [f32; 3],
+    /// K-MAT17 animated shader-graph scalar params resolved this frame for
+    /// this entity (F-Curves/keyframes merged with `mat:` drivers; drivers win).
+    pub shader_params: std::collections::BTreeMap<String, f32>,
 }
 
 /// Complete causal frame evaluation result across Motion -> Rig -> Forma Skinning.

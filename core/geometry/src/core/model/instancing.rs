@@ -413,6 +413,23 @@ fn compute_mesh_signature(mesh: &PolyMesh) -> MeshSignature {
         mat_hash = fnv_mix(mat_hash, m.transmission.to_bits() as u64);
         mat_hash = fnv_mix(mat_hash, m.ior.to_bits() as u64);
         mat_hash = fnv_mix(mat_hash, m.double_sided as u64);
+        // K-MAT18 extension fields participate in the signature.
+        mat_hash = fnv_mix(mat_hash, m.clearcoat.to_bits() as u64);
+        mat_hash = fnv_mix(mat_hash, m.clearcoat_roughness.to_bits() as u64);
+        mat_hash = fnv_mix(mat_hash, m.sheen.to_bits() as u64);
+        for c in m.sheen_color {
+            mat_hash = fnv_mix(mat_hash, c.to_bits() as u64);
+        }
+        mat_hash = fnv_mix(mat_hash, m.sheen_roughness.to_bits() as u64);
+        mat_hash = fnv_mix(mat_hash, m.iridescence.to_bits() as u64);
+        mat_hash = fnv_mix(mat_hash, m.anisotropy.to_bits() as u64);
+        mat_hash = fnv_mix(mat_hash, m.mtoon.is_some() as u64);
+        if let Some(mt) = &m.mtoon {
+            for c in mt.shade_color.iter().chain(mt.outline_color.iter()) {
+                mat_hash = fnv_mix(mat_hash, c.to_bits() as u64);
+            }
+            mat_hash = fnv_mix(mat_hash, mt.outline_width.to_bits() as u64);
+        }
     }
 
     let mut topo_uv_hash = FNV_OFFSET;

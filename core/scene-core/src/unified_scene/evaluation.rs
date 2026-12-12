@@ -657,6 +657,14 @@ impl UnifiedScene {
             if let Some(&v) = driver_material.get(&(ent.id.clone(), "base_b".into())) {
                 base_color[2] = (v as f32).clamp(0.0, 1.0);
             }
+            // K-MAT17: every bound shader param (any name) resolved this
+            // frame — F-Curves/keyframes first, `mat:` drivers win.
+            let mut shader_params = self.sample_shader_params(&ent.id, time_s);
+            for ((e, p), v) in driver_material.iter() {
+                if e == &ent.id {
+                    shader_params.insert(p.clone(), *v as f32);
+                }
+            }
 
             let mut mesh_data = if let Some(sb) = self.active_cloths.get(&ent.id) {
                 let simulated = sb.to_forma_mesh(eval_poly);
@@ -720,6 +728,7 @@ impl UnifiedScene {
                     metallic,
                     roughness,
                     emissive,
+                    shader_params,
                 },
             );
         }

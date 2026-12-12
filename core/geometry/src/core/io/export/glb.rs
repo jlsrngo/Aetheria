@@ -33,7 +33,6 @@ fn build_gltf_material(
     if mat.double_sided {
         obj["doubleSided"] = serde_json::json!(true);
     }
-    let mut mat_exts = serde_json::Map::new();
     if mat.has_emissive() {
         let em = [
             srgb_to_linear(mat.emissive[0]),
@@ -41,13 +40,28 @@ fn build_gltf_material(
             srgb_to_linear(mat.emissive[2]),
         ];
         obj["emissiveFactor"] = serde_json::json!(em);
-        if (mat.emissive_strength - 1.0).abs() > 1e-4 {
-            used_extensions.insert("KHR_materials_emissive_strength");
-            mat_exts.insert(
-                "KHR_materials_emissive_strength".into(),
-                serde_json::json!({ "emissiveStrength": mat.emissive_strength.max(0.0) }),
-            );
-        }
+    }
+    if let Some(exts) = material_extensions_json(mat, used_extensions) {
+        obj["extensions"] = exts;
+    }
+    obj
+}
+
+/// K-MAT18: builds the glTF material `extensions` object for a `Material`
+/// (emissive strength / transmission / ior / clearcoat / sheen /
+/// iridescence / anisotropy / VRMC MToon), recording used extension names.
+/// Shared by the geometry exporter and the scene-core rig bridge exporter.
+pub fn material_extensions_json(
+    mat: &Material,
+    used_extensions: &mut BTreeSet<&'static str>,
+) -> Option<serde_json::Value> {
+    let mut mat_exts = serde_json::Map::new();
+    if mat.has_emissive() && (mat.emissive_strength - 1.0).abs() > 1e-4 {
+        used_extensions.insert("KHR_materials_emissive_strength");
+        mat_exts.insert(
+            "KHR_materials_emissive_strength".into(),
+            serde_json::json!({ "emissiveStrength": mat.emissive_strength.max(0.0) }),
+        );
     }
     let trans = mat.transmission.clamp(0.0, 1.0);
     if trans > 1e-4 {
@@ -65,15 +79,77 @@ fn build_gltf_material(
             serde_json::json!({ "ior": ior }),
         );
     }
-    if !mat_exts.is_empty() {
-        obj["extensions"] = serde_json::Value::Object(mat_exts);
+    let clearcoat = mat.clearcoat.clamp(0.0, 1.0);
+    if clearcoat > 1e-4 {
+        used_extensions.insert("KHR_materials_clearcoat");
+        mat_exts.insert(
+            "KHR_materials_clearcoat".into(),
+            serde_json::json!({
+                "clearcoatFactor": clearcoat,
+                "clearcoatRoughnessFactor": mat.clearcoat_roughness.clamp(0.0, 1.0)
+            }),
+        );
     }
-    obj
+    let sheen = mat.sheen.clamp(0.0, 1.0);
+    if sheen > 1e-4 {
+        used_extensions.insert("KHR_materials_sheen");
+        mat_exts.insert(
+            "KHR_materials_sheen".into(),
+            serde_json::json!({
+                "sheenColorFactor": [
+                    srgb_to_linear(mat.sheen_color[0]),
+                    srgb_to_linear(mat.sheen_color[1]),
+                    srgb_to_linear(mat.sheen_color[2])
+                ],
+                "sheenRoughnessFactor": mat.sheen_roughness.clamp(0.0, 1.0)
+            }),
+        );
+    }
+    let iridescence = mat.iridescence.clamp(0.0, 1.0);
+    if iridescence > 1e-4 {
+        used_extensions.insert("KHR_materials_iridescence");
+        mat_exts.insert(
+            "KHR_materials_iridescence".into(),
+            serde_json::json!({ "iridescenceFactor": iridescence }),
+        );
+    }
+    let anisotropy = mat.anisotropy.clamp(0.0, 1.0);
+    if anisotropy > 1e-4 {
+        used_extensions.insert("KHR_materials_anisotropy");
+        mat_exts.insert(
+            "KHR_materials_anisotropy".into(),
+            serde_json::json!({ "anisotropyStrength": anisotropy }),
+        );
+    }
+    if let Some(mt) = &mat.mtoon {
+        used_extensions.insert("VRMC_materials_mtoon");
+        let lin = |c: [f32; 3]| {
+            [
+                srgb_to_linear(c[0]),
+                srgb_to_linear(c[1]),
+                srgb_to_linear(c[2]),
+            ]
+        };
+        mat_exts.insert(
+            "VRMC_materials_mtoon".into(),
+            serde_json::json!({
+                "baseColorFactor": srgb_rgba_to_linear(mat.color),
+                "shadeColorFactor": lin(mt.shade_color),
+                "outlineWidthFactor": mt.outline_width.max(0.0),
+                "outlineColorFactor": lin(mt.outline_color)
+            }),
+        );
+    }
+    if mat_exts.is_empty() {
+        None
+    } else {
+        Some(serde_json::Value::Object(mat_exts))
+    }
 }
 
 fn gltf_material_dedup_key(mat: &Material) -> String {
     format!(
-        "{}:{:?}:{}:{}:{:?}:{}:{}:{}:{}",
+        "{}:{:?}:{}:{}:{:?}:{}:{}:{}:{}:{}:{}:{:?}:{}:{}:{}:{}:{:?}",
         mat.name,
         mat.color,
         mat.metallic,
@@ -83,6 +159,14 @@ fn gltf_material_dedup_key(mat: &Material) -> String {
         mat.transmission,
         mat.ior,
         mat.double_sided,
+        mat.clearcoat,
+        mat.clearcoat_roughness,
+        mat.sheen_color,
+        mat.sheen_roughness,
+        mat.sheen,
+        mat.iridescence,
+        mat.anisotropy,
+        mat.mtoon,
     )
 }
 

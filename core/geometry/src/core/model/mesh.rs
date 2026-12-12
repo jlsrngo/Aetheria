@@ -42,6 +42,47 @@ pub struct Material {
     /// Render both sides of faces (emits glTF `doubleSided: true`).
     #[serde(default)]
     pub double_sided: bool,
+    /// K-MAT18 clearcoat layer strength (`KHR_materials_clearcoat`), 0..1.
+    #[serde(default)]
+    pub clearcoat: f32,
+    /// Clearcoat roughness factor, 0..1.
+    #[serde(default)]
+    pub clearcoat_roughness: f32,
+    /// K-MAT18 sheen (fabric fuzz) strength (`KHR_materials_sheen`), 0..1.
+    #[serde(default)]
+    pub sheen: f32,
+    /// Sheen color (sRGB); used when `sheen > 0`.
+    #[serde(default)]
+    pub sheen_color: [f32; 3],
+    /// Sheen roughness factor, 0..1.
+    #[serde(default)]
+    pub sheen_roughness: f32,
+    /// K-MAT18 thin-film iridescence strength (`KHR_materials_iridescence`), 0..1.
+    #[serde(default)]
+    pub iridescence: f32,
+    /// K-MAT18 anisotropic highlight strength (`KHR_materials_anisotropy`), 0..1.
+    #[serde(default)]
+    pub anisotropy: f32,
+    /// K-MAT18 VRM MToon parameters (`VRMC_materials_mtoon`) when present.
+    #[serde(default)]
+    pub mtoon: Option<MtoonParams>,
+}
+
+/// VRM 1.0 MToon extension parameters (K-MAT18 subset carried by Material).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MtoonParams {
+    /// Shade (shadow-side) color, sRGB 0..1.
+    pub shade_color: [f32; 3],
+    /// Outline width in texture units (glTF `outlineWidthFactor`).
+    #[serde(default)]
+    pub outline_width: f32,
+    /// Outline color, sRGB 0..1.
+    #[serde(default = "default_mtoon_outline")]
+    pub outline_color: [f32; 3],
+}
+
+fn default_mtoon_outline() -> [f32; 3] {
+    [0.0, 0.0, 0.0]
 }
 
 impl Default for Material {
@@ -56,6 +97,14 @@ impl Default for Material {
             transmission: 0.0,
             ior: 1.5,
             double_sided: false,
+            clearcoat: 0.0,
+            clearcoat_roughness: 0.0,
+            sheen: 0.0,
+            sheen_color: [1.0, 1.0, 1.0],
+            sheen_roughness: 0.5,
+            iridescence: 0.0,
+            anisotropy: 0.0,
+            mtoon: None,
         }
     }
 }

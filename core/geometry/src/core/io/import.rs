@@ -825,6 +825,61 @@ fn read_glb_geometry(
                         .get("doubleSided")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
+                    // K-MAT18: KHR extension factors round-trip into Material.
+                    let ext_f = |ext: &str, field: &str| -> f32 {
+                        exts.and_then(|e| e.get(ext))
+                            .and_then(|e| e.get(field))
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(0.0) as f32
+                    };
+                    let clearcoat = ext_f("KHR_materials_clearcoat", "clearcoatFactor");
+                    let clearcoat_roughness =
+                        ext_f("KHR_materials_clearcoat", "clearcoatRoughnessFactor");
+                    // KHR sheen has no strength factor: presence implies the
+                    // layer is active (strength 1.0 round-trip approximation).
+                    let sheen = if exts.and_then(|e| e.get("KHR_materials_sheen")).is_some() {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    let sheen_roughness = ext_f("KHR_materials_sheen", "sheenRoughnessFactor");
+                    let sheen_color = exts
+                        .and_then(|e| e.get("KHR_materials_sheen"))
+                        .and_then(|e| e.get("sheenColorFactor"))
+                        .and_then(|v| v.as_array())
+                        .filter(|a| a.len() >= 3)
+                        .map(|a| [
+                            crate::export::linear_to_srgb(a[0].as_f64().unwrap_or(0.0) as f32),
+                            crate::export::linear_to_srgb(a[1].as_f64().unwrap_or(0.0) as f32),
+                            crate::export::linear_to_srgb(a[2].as_f64().unwrap_or(0.0) as f32),
+                        ])
+                        .unwrap_or([1.0, 1.0, 1.0]);
+                    let iridescence = ext_f("KHR_materials_iridescence", "iridescenceFactor");
+                    let anisotropy = ext_f("KHR_materials_anisotropy", "anisotropyStrength");
+                    let mtoon = exts
+                        .and_then(|e| e.get("VRMC_materials_mtoon"))
+                        .map(|mt| {
+                            let lin3 = |key: &str, fallback: [f32; 3]| -> [f32; 3] {
+                                mt.get(key)
+                                    .and_then(|v| v.as_array())
+                                    .filter(|a| a.len() >= 3)
+                                    .map(|a| [
+                                        crate::export::linear_to_srgb(a[0].as_f64().unwrap_or(0.0) as f32),
+                                        crate::export::linear_to_srgb(a[1].as_f64().unwrap_or(0.0) as f32),
+                                        crate::export::linear_to_srgb(a[2].as_f64().unwrap_or(0.0) as f32),
+                                    ])
+                                    .unwrap_or(fallback)
+                            };
+                            crate::mesh::MtoonParams {
+                                shade_color: lin3("shadeColorFactor", [0.0, 0.0, 0.0]),
+                                outline_width: mt
+                                    .get("outlineWidthFactor")
+                                    .and_then(|v| v.as_f64())
+                                    .unwrap_or(0.0) as f32,
+                                outline_color: lin3("outlineColorFactor", [0.0, 0.0, 0.0]),
+                            }
+                        });
+
                     let name = mval.get("name").and_then(|v| v.as_str()).unwrap_or("imported_mat").to_string();
                     // Slot 0 stays the default material so primitives without one keep it (#187).
                     if out.materials.is_empty() {
@@ -841,6 +896,14 @@ fn read_glb_geometry(
                         transmission,
                         ior,
                         double_sided,
+                        clearcoat,
+                        clearcoat_roughness,
+                        sheen,
+                        sheen_color,
+                        sheen_roughness,
+                        iridescence,
+                        anisotropy,
+                        mtoon,
                     });
                     mat_map.insert(mi, slot);
                     Some(slot)

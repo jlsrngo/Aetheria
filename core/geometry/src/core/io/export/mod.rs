@@ -14,8 +14,9 @@ pub use dispatch::{
     export_mesh, export_mesh_bytes, export_mesh_bytes_with_unit, export_mesh_with_unit,
 };
 pub use glb::{
-    write_glb, write_glb_bytes, write_glb_bytes_with_unit, write_glb_with_unit,
-    write_scene_glb_bytes, write_scene_glb_bytes_with_options, write_scene_glb_bytes_with_unit,
+    material_extensions_json, write_glb, write_glb_bytes, write_glb_bytes_with_unit,
+    write_glb_with_unit, write_scene_glb_bytes, write_scene_glb_bytes_with_options,
+    write_scene_glb_bytes_with_unit,
 };
 pub use obj::{write_obj, write_obj_bytes, write_scene_obj_bytes};
 pub use step::{
