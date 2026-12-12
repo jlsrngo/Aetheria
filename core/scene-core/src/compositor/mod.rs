@@ -10,7 +10,10 @@ use serde::{Deserialize, Serialize};
 pub mod dag;
 pub mod nodes;
 
-pub use dag::{CompositorDag, DagLink, DagNode, DagNodeKind, DagValue, SocketType};
+pub use dag::{
+    CompositorDag, DagLink, DagNode, DagNodeKind, DagSocketDecl, DagTemplate, DagValue, SocketType,
+    SplitAxis,
+};
 pub use nodes::{CompNode, CompositorGraph, FloatImage};
 
 /// Auxiliary AOV channel identifier for selective compositor passes.

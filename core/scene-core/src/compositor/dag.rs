@@ -1,13 +1,26 @@
-//! True branching compositor DAG (`scene_core::compositor::dag`, kernel K-CMP1.1).
+//! True branching compositor DAG (`scene_core::compositor::dag`,
+//! kernels K-CMP1.1 + K-CMP1.2a).
 //!
 //! Evolves the linear `super::nodes::CompositorGraph` chain into a free-form
-//! DAG with typed sockets (`Float`/`Color`/`Vector`/`Image`, mirroring
-//! Blender's compositor socket taxonomy at pin `065ab41f`), deterministic
-//! topological evaluation, and `[CHECK]`-prefixed validation errors for
-//! duplicate ids, unknown nodes/sockets, socket-type mismatches, multiple
-//! drivers, cycles, and missing inputs. This is the CPU Float32 evaluator;
-//! the GPU Viewport Compositor backend lands in K-CMP1.3 (`core/render-gpu`),
-//! and node groups / repeat zones / closure bundles in K-CMP1.2.
+//! DAG with typed sockets (`Float`/`Color`/`Vector`/`Image`/`Bundle`,
+//! mirroring Blender's compositor socket taxonomy at pin `065ab41f`),
+//! deterministic topological evaluation, and `[CHECK]`-prefixed validation
+//! errors for duplicate ids, unknown nodes/sockets, socket-type mismatches,
+//! multiple drivers, cycles, and missing inputs.
+//!
+//! K-CMP1.2a adds Blender-style structure on top of the flat DAG:
+//! `GroupInstance` (embedded sub-DAG template with `GroupInput`/`GroupOutput`
+//! boundaries), `RepeatZone` (bounded iteration with carried sockets),
+//! `BundleCreate`/`Unbundle` (closure-style typed bundles), and `Split`
+//! (A/B wipe). Templates are embedded per instance (`Box<DagTemplate>`), so
+//! group recursion is structurally impossible in serialized data; evaluation
+//! still enforces a nesting-depth cap of 32 as a safety net. A shared named
+//! template registry (Blender group-datablock semantics) can replace the
+//! embedding additively later without changing evaluation.
+//!
+//! This is the CPU Float32 evaluator; the GPU Viewport Compositor backend
+//! lands in K-CMP1.3 (`core/render-gpu`), `File Output` in K-CMP1.2b
+//! (`super::file_output`), and pipeline wiring in K-CMP1.4.
 //!
 //! Image kernels delegate to `super::nodes::apply_node` so the numeric
 //! definitions stay single-sourced in `nodes.rs`; the legacy linear
@@ -20,13 +33,17 @@ use super::nodes::{apply_node, CompNode, FloatImage};
 use super::AovChannel;
 
 /// Typed DAG socket category (Blender compositor socket types).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum SocketType {
     Float,
     Color,
     Vector,
+    #[default]
     Image,
+    Bundle,
 }
 
 impl SocketType {
@@ -36,6 +53,7 @@ impl SocketType {
             Self::Color => "color",
             Self::Vector => "vector",
             Self::Image => "image",
+            Self::Bundle => "bundle",
         }
     }
 }
@@ -47,6 +65,8 @@ pub enum DagValue {
     Color([f32; 4]),
     Vector([f32; 3]),
     Image(FloatImage),
+    /// Closure-style named bundle of typed values (K-CMP1.2a).
+    Bundle(BTreeMap<String, DagValue>),
 }
 
 impl DagValue {
@@ -56,6 +76,7 @@ impl DagValue {
             Self::Color(_) => SocketType::Color,
             Self::Vector(_) => SocketType::Vector,
             Self::Image(_) => SocketType::Image,
+            Self::Bundle(_) => SocketType::Bundle,
         }
     }
 
@@ -65,16 +86,52 @@ impl DagValue {
             _ => None,
         }
     }
+
+    pub fn as_bundle(&self) -> Option<&BTreeMap<String, DagValue>> {
+        match self {
+            Self::Bundle(map) => Some(map),
+            _ => None,
+        }
+    }
 }
 
 fn default_mix_factor() -> f32 {
     0.5
 }
 
-/// DAG node kinds available in K-CMP1.1: AOV/constant sources, the six
-/// existing image kernels re-expressed with explicit sockets, and the
-/// pass-through `Viewer` sink. Full input/glare/keying suites are
-/// K-CMP2..K-CMP7.
+/// Named typed socket declaration (template interface entries, bundle fields).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DagSocketDecl {
+    pub name: String,
+    #[serde(default)]
+    pub socket_type: SocketType,
+}
+
+/// Nested DAG template: interface declarations + body DAG whose
+/// `GroupInput`/`GroupOutput` boundary nodes must match the declarations
+/// exactly (names and types), validated on every use.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DagTemplate {
+    pub inputs: Vec<DagSocketDecl>,
+    pub outputs: Vec<DagSocketDecl>,
+    pub dag: Box<CompositorDag>,
+}
+
+/// A/B wipe axis for `DagNodeKind::Split`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitAxis {
+    Horizontal,
+    #[default]
+    Vertical,
+}
+
+/// DAG node kinds: AOV/constant sources, the six existing image kernels
+/// re-expressed with explicit sockets, the pass-through `Viewer` sink, and
+/// the K-CMP1.2a structural kinds (groups, repeat zone, bundles, split).
+/// Full input/glare/keying suites are K-CMP2..K-CMP7.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DagNodeKind {
@@ -109,47 +166,116 @@ pub enum DagNodeKind {
     MaskMultiply,
     /// Pass-through sink marking the backdrop output of a CPU evaluation.
     Viewer,
+    /// Group-input boundary (only valid inside a `DagTemplate` body);
+    /// emits the bound `value` output socket.
+    GroupInput {
+        name: String,
+        #[serde(default)]
+        socket_type: SocketType,
+    },
+    /// Group-output boundary (only valid inside a `DagTemplate` body);
+    /// sink collecting the `value` input socket under `name`.
+    GroupOutput {
+        name: String,
+        #[serde(default)]
+        socket_type: SocketType,
+    },
+    /// Instantiates an embedded sub-DAG template; instance sockets are the
+    /// template interface declarations.
+    GroupInstance { template: Box<DagTemplate> },
+    /// Executes `body` `iterations` times (must be >= 1); sockets named in
+    /// `carried` feed their previous-iteration exit value into the next
+    /// iteration's entry value. Instance sockets are the body interface.
+    RepeatZone {
+        iterations: usize,
+        #[serde(default)]
+        carried: Vec<String>,
+        body: Box<DagTemplate>,
+    },
+    /// Collects the named field inputs into one `Bundle` value (`bundle` out).
+    BundleCreate { fields: Vec<DagSocketDecl> },
+    /// Splits a `Bundle` input (`bundle` in) into per-field outputs.
+    Unbundle { fields: Vec<DagSocketDecl> },
+    /// A/B wipe between `image_a` and `image_b` at `factor` (linked Float
+    /// socket overrides `factor`, clamped to 0..=1). `Vertical`: A left of
+    /// the wipe, B right (`x < factor * width` picks A). `Horizontal`: A
+    /// above, B below (`y < factor * height`, row-major from the top row).
+    Split {
+        #[serde(default)]
+        axis: SplitAxis,
+        #[serde(default = "default_mix_factor")]
+        factor: f32,
+    },
+}
+
+fn decls_to_sockets(decls: &[DagSocketDecl]) -> Vec<(String, SocketType)> {
+    decls
+        .iter()
+        .map(|d| (d.name.clone(), d.socket_type))
+        .collect()
 }
 
 impl DagNodeKind {
     /// Named input sockets with their types (central socket registry).
-    pub fn input_sockets(&self) -> &'static [(&'static str, SocketType)] {
+    pub fn input_sockets(&self) -> Vec<(String, SocketType)> {
         match self {
             Self::AovImageInput { .. }
             | Self::ValueInput { .. }
             | Self::ColorInput { .. }
-            | Self::VectorInput { .. } => &[],
+            | Self::VectorInput { .. }
+            | Self::GroupInput { .. } => Vec::new(),
             Self::Blur { .. }
             | Self::DilateErode { .. }
             | Self::ColorBalance { .. }
             | Self::BrightContrast { .. }
-            | Self::Viewer => &[("image", SocketType::Image)],
-            Self::Mix { .. } => &[
-                ("image_a", SocketType::Image),
-                ("image_b", SocketType::Image),
-                ("factor", SocketType::Float),
+            | Self::Viewer => vec![("image".to_string(), SocketType::Image)],
+            Self::Mix { .. } => vec![
+                ("image_a".to_string(), SocketType::Image),
+                ("image_b".to_string(), SocketType::Image),
+                ("factor".to_string(), SocketType::Float),
             ],
-            Self::MaskMultiply => &[
-                ("image", SocketType::Image),
-                ("mask", SocketType::Image),
+            Self::MaskMultiply => vec![
+                ("image".to_string(), SocketType::Image),
+                ("mask".to_string(), SocketType::Image),
+            ],
+            Self::GroupOutput { socket_type, .. } => {
+                vec![("value".to_string(), *socket_type)]
+            }
+            Self::GroupInstance { template } => decls_to_sockets(&template.inputs),
+            Self::RepeatZone { body, .. } => decls_to_sockets(&body.inputs),
+            Self::BundleCreate { fields } => decls_to_sockets(fields),
+            Self::Unbundle { .. } => vec![("bundle".to_string(), SocketType::Bundle)],
+            Self::Split { .. } => vec![
+                ("image_a".to_string(), SocketType::Image),
+                ("image_b".to_string(), SocketType::Image),
+                ("factor".to_string(), SocketType::Float),
             ],
         }
     }
 
     /// Named output sockets with their types (central socket registry).
-    pub fn output_sockets(&self) -> &'static [(&'static str, SocketType)] {
+    pub fn output_sockets(&self) -> Vec<(String, SocketType)> {
         match self {
-            Self::AovImageInput { .. } => &[("image", SocketType::Image)],
-            Self::ValueInput { .. } => &[("value", SocketType::Float)],
-            Self::ColorInput { .. } => &[("color", SocketType::Color)],
-            Self::VectorInput { .. } => &[("vector", SocketType::Vector)],
+            Self::AovImageInput { .. } => vec![("image".to_string(), SocketType::Image)],
+            Self::ValueInput { .. } => vec![("value".to_string(), SocketType::Float)],
+            Self::ColorInput { .. } => vec![("color".to_string(), SocketType::Color)],
+            Self::VectorInput { .. } => vec![("vector".to_string(), SocketType::Vector)],
+            Self::GroupInput { socket_type, .. } => {
+                vec![("value".to_string(), *socket_type)]
+            }
+            Self::GroupOutput { .. } => Vec::new(),
+            Self::GroupInstance { template } => decls_to_sockets(&template.outputs),
+            Self::RepeatZone { body, .. } => decls_to_sockets(&body.outputs),
             Self::Blur { .. }
             | Self::DilateErode { .. }
             | Self::ColorBalance { .. }
             | Self::BrightContrast { .. }
             | Self::Mix { .. }
             | Self::MaskMultiply
-            | Self::Viewer => &[("image", SocketType::Image)],
+            | Self::Viewer
+            | Self::Split { .. } => vec![("image".to_string(), SocketType::Image)],
+            Self::BundleCreate { .. } => vec![("bundle".to_string(), SocketType::Bundle)],
+            Self::Unbundle { fields } => decls_to_sockets(fields),
         }
     }
 }
@@ -189,14 +315,22 @@ fn ensure_finite(node_id: &str, what: &str, values: &[f32]) -> Result<(), String
     Ok(())
 }
 
+/// Maximum group/repeat nesting depth accepted by the evaluator.
+const MAX_NESTING_DEPTH: usize = 32;
+
 impl CompositorDag {
     fn node_by_id<'a>(&'a self, id: &str) -> Option<&'a DagNode> {
         self.nodes.iter().find(|n| n.id == id)
     }
 
     /// Validates ids, link endpoints, socket existence/types, single-driver
-    /// inputs, and acyclicity. All errors carry the `[CHECK]` prefix.
+    /// inputs, acyclicity, and (recursively) embedded template interfaces.
+    /// All errors carry the `[CHECK]` prefix.
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_impl(false)
+    }
+
+    fn validate_impl(&self, in_template: bool) -> Result<(), String> {
         let mut ids: HashSet<&str> = HashSet::new();
         for node in &self.nodes {
             if !ids.insert(node.id.as_str()) {
@@ -204,6 +338,57 @@ impl CompositorDag {
                     "[CHECK] Compositor DAG duplicate node id '{}'",
                     node.id
                 ));
+            }
+        }
+        for node in &self.nodes {
+            match &node.kind {
+                DagNodeKind::GroupInput { .. } | DagNodeKind::GroupOutput { .. }
+                    if !in_template =>
+                {
+                    return Err(format!(
+                        "[CHECK] Compositor DAG node '{}' group boundary outside a template",
+                        node.id
+                    ));
+                }
+                DagNodeKind::GroupInstance { template } => {
+                    validate_template(template, &node.id)?;
+                }
+                DagNodeKind::RepeatZone {
+                    iterations,
+                    carried,
+                    body,
+                } => {
+                    if *iterations == 0 {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' repeat zone iterations must be >= 1",
+                            node.id
+                        ));
+                    }
+                    validate_template(body, &node.id)?;
+                    for name in carried {
+                        let is_input = body.inputs.iter().any(|d| &d.name == name);
+                        let is_output = body.outputs.iter().any(|d| &d.name == name);
+                        if !is_input || !is_output {
+                            return Err(format!(
+                                "[CHECK] Compositor DAG node '{}' carried socket '{name}' must exist in the repeat body interface inputs and outputs",
+                                node.id
+                            ));
+                        }
+                    }
+                }
+                DagNodeKind::BundleCreate { fields }
+                | DagNodeKind::Unbundle { fields } => {
+                    let mut seen: HashSet<&str> = HashSet::new();
+                    for field in fields {
+                        if !seen.insert(field.name.as_str()) {
+                            return Err(format!(
+                                "[CHECK] Compositor DAG node '{}' duplicate bundle field '{}'",
+                                node.id, field.name
+                            ));
+                        }
+                    }
+                }
+                _ => {}
             }
         }
         let mut driven: HashSet<(&str, &str)> = HashSet::new();
@@ -224,7 +409,7 @@ impl CompositorDag {
                 .kind
                 .output_sockets()
                 .iter()
-                .find(|(name, _)| *name == link.from_socket)
+                .find(|(name, _)| name.as_str() == link.from_socket)
                 .map(|(_, ty)| *ty)
                 .ok_or_else(|| {
                     format!(
@@ -236,7 +421,7 @@ impl CompositorDag {
                 .kind
                 .input_sockets()
                 .iter()
-                .find(|(name, _)| *name == link.to_socket)
+                .find(|(name, _)| name.as_str() == link.to_socket)
                 .map(|(_, ty)| *ty)
                 .ok_or_else(|| {
                     format!(
@@ -329,7 +514,24 @@ impl CompositorDag {
         &self,
         inputs: &BTreeMap<AovChannel, FloatImage>,
     ) -> Result<BTreeMap<String, DagValue>, String> {
-        self.validate()?;
+        let mut group_outputs = BTreeMap::new();
+        self.eval_nodes(inputs, &BTreeMap::new(), 0, false, &mut group_outputs)
+    }
+
+    fn eval_nodes(
+        &self,
+        inputs: &BTreeMap<AovChannel, FloatImage>,
+        overrides: &BTreeMap<String, DagValue>,
+        depth: usize,
+        in_template: bool,
+        group_outputs: &mut BTreeMap<String, DagValue>,
+    ) -> Result<BTreeMap<String, DagValue>, String> {
+        if depth > MAX_NESTING_DEPTH {
+            return Err(format!(
+                "[CHECK] Compositor DAG group nesting exceeds depth limit {MAX_NESTING_DEPTH}"
+            ));
+        }
+        self.validate_impl(in_template)?;
         let order = self.topological_order()?;
         let incoming: HashMap<(String, String), &DagLink> = self
             .links
@@ -366,10 +568,26 @@ impl CompositorDag {
                 )),
             }
         };
+        let resolve_factor = |values: &BTreeMap<String, DagValue>,
+                              node_id: &str,
+                              default: f32|
+         -> Result<f32, String> {
+            if incoming.contains_key(&(node_id.to_string(), "factor".to_string())) {
+                match resolve(values, node_id, "factor")? {
+                    DagValue::Float(v) => Ok(v),
+                    other => Err(format!(
+                        "[CHECK] Compositor DAG node '{node_id}' input 'factor' expected float, got {}",
+                        other.socket_type().name()
+                    )),
+                }
+            } else {
+                Ok(default)
+            }
+        };
 
         for id in &order {
             let node = self.node_by_id(id).expect("order comes from own nodes");
-            let out: Vec<(&'static str, DagValue)> = match &node.kind {
+            let out: Vec<(String, DagValue)> = match &node.kind {
                 DagNodeKind::AovImageInput { channel } => {
                     let img = inputs.get(channel).cloned().ok_or_else(|| {
                         format!(
@@ -377,25 +595,25 @@ impl CompositorDag {
                             node.id, channel
                         )
                     })?;
-                    vec![("image", DagValue::Image(img))]
+                    vec![("image".to_string(), DagValue::Image(img))]
                 }
                 DagNodeKind::ValueInput { value } => {
                     ensure_finite(&node.id, "float", &[*value])?;
-                    vec![("value", DagValue::Float(*value))]
+                    vec![("value".to_string(), DagValue::Float(*value))]
                 }
                 DagNodeKind::ColorInput { color } => {
                     ensure_finite(&node.id, "color", color)?;
-                    vec![("color", DagValue::Color(*color))]
+                    vec![("color".to_string(), DagValue::Color(*color))]
                 }
                 DagNodeKind::VectorInput { vector } => {
                     ensure_finite(&node.id, "vector", vector)?;
-                    vec![("vector", DagValue::Vector(*vector))]
+                    vec![("vector".to_string(), DagValue::Vector(*vector))]
                 }
                 DagNodeKind::Blur { radius } => {
                     let img = resolve_image(&values, &node.id, "image")?;
                     let empty = BTreeMap::new();
                     let out = apply_node(&img, &CompNode::Blur { radius: *radius }, &empty)?;
-                    vec![("image", DagValue::Image(out))]
+                    vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::DilateErode { iterations, erode } => {
                     let img = resolve_image(&values, &node.id, "image")?;
@@ -408,7 +626,7 @@ impl CompositorDag {
                         },
                         &empty,
                     )?;
-                    vec![("image", DagValue::Image(out))]
+                    vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::ColorBalance { lift, gamma, gain } => {
                     let img = resolve_image(&values, &node.id, "image")?;
@@ -422,7 +640,7 @@ impl CompositorDag {
                         },
                         &empty,
                     )?;
-                    vec![("image", DagValue::Image(out))]
+                    vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::BrightContrast {
                     brightness,
@@ -438,24 +656,12 @@ impl CompositorDag {
                         },
                         &empty,
                     )?;
-                    vec![("image", DagValue::Image(out))]
+                    vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::Mix { factor } => {
                     let a = resolve_image(&values, &node.id, "image_a")?;
                     let b = resolve_image(&values, &node.id, "image_b")?;
-                    let f = match incoming.get(&(node.id.clone(), "factor".to_string())) {
-                        Some(_) => match resolve(&values, &node.id, "factor")? {
-                            DagValue::Float(v) => v,
-                            other => {
-                                return Err(format!(
-                                    "[CHECK] Compositor DAG node '{}' input 'factor' expected float, got {}",
-                                    node.id,
-                                    other.socket_type().name()
-                                ))
-                            }
-                        },
-                        None => *factor,
-                    };
+                    let f = resolve_factor(&values, &node.id, *factor)?;
                     // Single numeric source: reuse the linear mix kernel with
                     // the second input staged under a scratch AOV key.
                     let mut staged = BTreeMap::new();
@@ -468,7 +674,7 @@ impl CompositorDag {
                         },
                         &staged,
                     )?;
-                    vec![("image", DagValue::Image(out))]
+                    vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::MaskMultiply => {
                     let img = resolve_image(&values, &node.id, "image")?;
@@ -482,11 +688,128 @@ impl CompositorDag {
                         },
                         &staged,
                     )?;
-                    vec![("image", DagValue::Image(out))]
+                    vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::Viewer => {
                     let img = resolve_image(&values, &node.id, "image")?;
-                    vec![("image", DagValue::Image(img))]
+                    vec![("image".to_string(), DagValue::Image(img))]
+                }
+                DagNodeKind::GroupInput { name, .. } => {
+                    let v = overrides.get(name).cloned().ok_or_else(|| {
+                        format!(
+                            "[CHECK] Compositor DAG node '{}' missing group input '{name}'",
+                            node.id
+                        )
+                    })?;
+                    vec![("value".to_string(), v)]
+                }
+                DagNodeKind::GroupOutput { name, .. } => {
+                    let v = resolve(&values, &node.id, "value")?;
+                    group_outputs.insert(name.clone(), v);
+                    Vec::new()
+                }
+                DagNodeKind::GroupInstance { template } => {
+                    eval_template_instance(
+                        &node.id,
+                        template,
+                        inputs,
+                        depth,
+                        &values,
+                        &incoming,
+                    )?
+                }
+                DagNodeKind::RepeatZone {
+                    iterations,
+                    carried,
+                    body,
+                } => eval_repeat_zone(
+                    &node.id,
+                    body,
+                    *iterations,
+                    carried,
+                    inputs,
+                    depth,
+                    &values,
+                    &incoming,
+                )?,
+                DagNodeKind::BundleCreate { fields } => {
+                    let mut map: BTreeMap<String, DagValue> = BTreeMap::new();
+                    for field in fields {
+                        let v = resolve(&values, &node.id, &field.name)?;
+                        if v.socket_type() != field.socket_type {
+                            return Err(format!(
+                                "[CHECK] Compositor DAG node '{}' bundle field '{}' expected {}, got {}",
+                                node.id,
+                                field.name,
+                                field.socket_type.name(),
+                                v.socket_type().name()
+                            ));
+                        }
+                        map.insert(field.name.clone(), v);
+                    }
+                    vec![("bundle".to_string(), DagValue::Bundle(map))]
+                }
+                DagNodeKind::Unbundle { fields } => {
+                    let bundle = resolve(&values, &node.id, "bundle")?;
+                    let map = bundle.as_bundle().ok_or_else(|| {
+                        format!(
+                            "[CHECK] Compositor DAG node '{}' input 'bundle' expected bundle, got {}",
+                            node.id,
+                            bundle.socket_type().name()
+                        )
+                    })?;
+                    let mut outs: Vec<(String, DagValue)> = Vec::with_capacity(fields.len());
+                    for field in fields {
+                        let v = map.get(&field.name).cloned().ok_or_else(|| {
+                            format!(
+                                "[CHECK] Compositor DAG node '{}' bundle has no field '{}'",
+                                node.id, field.name
+                            )
+                        })?;
+                        if v.socket_type() != field.socket_type {
+                            return Err(format!(
+                                "[CHECK] Compositor DAG node '{}' bundle field '{}' expected {}, got {}",
+                                node.id,
+                                field.name,
+                                field.socket_type.name(),
+                                v.socket_type().name()
+                            ));
+                        }
+                        outs.push((field.name.clone(), v));
+                    }
+                    outs
+                }
+                DagNodeKind::Split { axis, factor } => {
+                    let a = resolve_image(&values, &node.id, "image_a")?;
+                    let b = resolve_image(&values, &node.id, "image_b")?;
+                    if a.width != b.width || a.height != b.height {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' split input dimensions differ ({}x{} vs {}x{})",
+                            node.id, a.width, a.height, b.width, b.height
+                        ));
+                    }
+                    let f = resolve_factor(&values, &node.id, *factor)?.clamp(0.0, 1.0);
+                    let (w, h) = (a.width as usize, a.height as usize);
+                    let mut data = vec![0.0f32; a.data.len()];
+                    for y in 0..h {
+                        for x in 0..w {
+                            let take_a = match axis {
+                                SplitAxis::Vertical => (x as f32) < f * (w as f32),
+                                SplitAxis::Horizontal => (y as f32) < f * (h as f32),
+                            };
+                            let src = if take_a { &a } else { &b };
+                            let i = (y * w + x) * 4;
+                            data[i..i + 4].copy_from_slice(&src.data[i..i + 4]);
+                        }
+                    }
+                    vec![(
+                        "image".to_string(),
+                        DagValue::Image(FloatImage {
+                            width: a.width,
+                            height: a.height,
+                            data,
+                        }),
+                    )]
                 }
             };
             for (socket, value) in out {
@@ -511,6 +834,199 @@ impl CompositorDag {
     }
 }
 
+fn decl_map(decls: &[DagSocketDecl], ctx: &str, what: &str) -> Result<BTreeMap<String, SocketType>, String> {
+    let mut map: BTreeMap<String, SocketType> = BTreeMap::new();
+    for decl in decls {
+        if map.insert(decl.name.clone(), decl.socket_type).is_some() {
+            return Err(format!(
+                "[CHECK] Compositor DAG {ctx} duplicate {what} declaration '{}'",
+                decl.name
+            ));
+        }
+    }
+    Ok(map)
+}
+
+/// Validates one embedded template: body DAG well-formed in-template, and
+/// body boundary nodes matching the declared interface exactly.
+fn validate_template(template: &DagTemplate, ctx_node: &str) -> Result<(), String> {
+    template.dag.validate_impl(true)?;
+    let declared_inputs = decl_map(&template.inputs, ctx_node, "input")?;
+    let declared_outputs = decl_map(&template.outputs, ctx_node, "output")?;
+    let mut body_inputs: BTreeMap<String, SocketType> = BTreeMap::new();
+    let mut body_outputs: BTreeMap<String, SocketType> = BTreeMap::new();
+    for node in &template.dag.nodes {
+        match &node.kind {
+            DagNodeKind::GroupInput { name, socket_type } => {
+                if body_inputs.insert(name.clone(), *socket_type).is_some() {
+                    return Err(format!(
+                        "[CHECK] Compositor DAG node '{ctx_node}' template duplicate group input '{name}'"
+                    ));
+                }
+            }
+            DagNodeKind::GroupOutput { name, socket_type } => {
+                if body_outputs.insert(name.clone(), *socket_type).is_some() {
+                    return Err(format!(
+                        "[CHECK] Compositor DAG node '{ctx_node}' template duplicate group output '{name}'"
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    if body_inputs != declared_inputs {
+        return Err(format!(
+            "[CHECK] Compositor DAG node '{ctx_node}' template input interface mismatch (declared {declared_inputs:?} vs body {body_inputs:?})"
+        ));
+    }
+    if body_outputs != declared_outputs {
+        return Err(format!(
+            "[CHECK] Compositor DAG node '{ctx_node}' template output interface mismatch (declared {declared_outputs:?} vs body {body_outputs:?})"
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_linked(
+    values: &BTreeMap<String, DagValue>,
+    incoming: &HashMap<(String, String), &DagLink>,
+    node_id: &str,
+    socket: &str,
+) -> Result<DagValue, String> {
+    let link = incoming
+        .get(&(node_id.to_string(), socket.to_string()))
+        .ok_or_else(|| {
+            format!("[CHECK] Compositor DAG node '{node_id}' input '{socket}' is not linked")
+        })?;
+    let key = format!("{}.{}", link.from_node, link.from_socket);
+    values.get(&key).cloned().ok_or_else(|| {
+        format!("[CHECK] Compositor DAG link '{key}' has no evaluated value")
+    })
+}
+
+fn eval_template_instance(
+    node_id: &str,
+    template: &DagTemplate,
+    inputs: &BTreeMap<AovChannel, FloatImage>,
+    depth: usize,
+    values: &BTreeMap<String, DagValue>,
+    incoming: &HashMap<(String, String), &DagLink>,
+) -> Result<Vec<(String, DagValue)>, String> {
+    let mut overrides: BTreeMap<String, DagValue> = BTreeMap::new();
+    for decl in &template.inputs {
+        let v = resolve_linked(values, incoming, node_id, &decl.name)?;
+        if v.socket_type() != decl.socket_type {
+            return Err(format!(
+                "[CHECK] Compositor DAG node '{node_id}' group input '{}' expected {}, got {}",
+                decl.name,
+                decl.socket_type.name(),
+                v.socket_type().name()
+            ));
+        }
+        overrides.insert(decl.name.clone(), v);
+    }
+    let mut sub_outputs: BTreeMap<String, DagValue> = BTreeMap::new();
+    template
+        .dag
+        .eval_nodes(inputs, &overrides, depth + 1, true, &mut sub_outputs)?;
+    let mut outs: Vec<(String, DagValue)> = Vec::with_capacity(template.outputs.len());
+    for decl in &template.outputs {
+        let v = sub_outputs.get(&decl.name).cloned().ok_or_else(|| {
+            format!(
+                "[CHECK] Compositor DAG node '{node_id}' template produced no output '{}'",
+                decl.name
+            )
+        })?;
+        if v.socket_type() != decl.socket_type {
+            return Err(format!(
+                "[CHECK] Compositor DAG node '{node_id}' group output '{}' expected {}, got {}",
+                decl.name,
+                decl.socket_type.name(),
+                v.socket_type().name()
+            ));
+        }
+        outs.push((decl.name.clone(), v));
+    }
+    Ok(outs)
+}
+
+fn eval_repeat_zone(
+    node_id: &str,
+    body: &DagTemplate,
+    iterations: usize,
+    carried: &[String],
+    inputs: &BTreeMap<AovChannel, FloatImage>,
+    depth: usize,
+    values: &BTreeMap<String, DagValue>,
+    incoming: &HashMap<(String, String), &DagLink>,
+) -> Result<Vec<(String, DagValue)>, String> {
+    if iterations == 0 {
+        return Err(format!(
+            "[CHECK] Compositor DAG node '{node_id}' repeat zone iterations must be >= 1"
+        ));
+    }
+    let mut base: BTreeMap<String, DagValue> = BTreeMap::new();
+    for decl in &body.inputs {
+        let v = resolve_linked(values, incoming, node_id, &decl.name)?;
+        if v.socket_type() != decl.socket_type {
+            return Err(format!(
+                "[CHECK] Compositor DAG node '{node_id}' repeat input '{}' expected {}, got {}",
+                decl.name,
+                decl.socket_type.name(),
+                v.socket_type().name()
+            ));
+        }
+        base.insert(decl.name.clone(), v);
+    }
+    let mut carried_state: BTreeMap<String, DagValue> = BTreeMap::new();
+    for name in carried {
+        let v = base.get(name).cloned().ok_or_else(|| {
+            format!(
+                "[CHECK] Compositor DAG node '{node_id}' carried socket '{name}' has no initial input value"
+            )
+        })?;
+        carried_state.insert(name.clone(), v);
+    }
+    let mut last: BTreeMap<String, DagValue> = BTreeMap::new();
+    for _ in 0..iterations {
+        let mut overrides = base.clone();
+        for (name, v) in &carried_state {
+            overrides.insert(name.clone(), v.clone());
+        }
+        let mut sub_outputs: BTreeMap<String, DagValue> = BTreeMap::new();
+        body.dag
+            .eval_nodes(inputs, &overrides, depth + 1, true, &mut sub_outputs)?;
+        for name in carried {
+            let v = sub_outputs.get(name).cloned().ok_or_else(|| {
+                format!(
+                    "[CHECK] Compositor DAG node '{node_id}' repeat body produced no carried output '{name}'"
+                )
+            })?;
+            carried_state.insert(name.clone(), v);
+        }
+        last = sub_outputs;
+    }
+    let mut outs: Vec<(String, DagValue)> = Vec::with_capacity(body.outputs.len());
+    for decl in &body.outputs {
+        let v = last.get(&decl.name).cloned().ok_or_else(|| {
+            format!(
+                "[CHECK] Compositor DAG node '{node_id}' repeat body produced no output '{}'",
+                decl.name
+            )
+        })?;
+        if v.socket_type() != decl.socket_type {
+            return Err(format!(
+                "[CHECK] Compositor DAG node '{node_id}' repeat output '{}' expected {}, got {}",
+                decl.name,
+                decl.socket_type.name(),
+                v.socket_type().name()
+            ));
+        }
+        outs.push((decl.name.clone(), v));
+    }
+    Ok(outs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -529,6 +1045,20 @@ mod tests {
             from_socket: from_socket.to_string(),
             to_node: to_node.to_string(),
             to_socket: to_socket.to_string(),
+        }
+    }
+
+    fn decl(name: &str, socket_type: SocketType) -> DagSocketDecl {
+        DagSocketDecl {
+            name: name.to_string(),
+            socket_type,
+        }
+    }
+
+    fn aov_node(id: &str, channel: AovChannel) -> DagNode {
+        DagNode {
+            id: id.to_string(),
+            kind: DagNodeKind::AovImageInput { channel },
         }
     }
 
@@ -843,5 +1373,542 @@ mod tests {
         let parsed: CompositorDag = serde_json::from_str(minimal).unwrap();
         assert_eq!(parsed.nodes.len(), 1);
         assert!(parsed.links.is_empty());
+    }
+
+    /// Template: image in -&gt; Blur(1) -&gt; BrightContrast(+0.25) -&gt; image out.
+    /// Oracle on Combined [0,1]: blur [1/3, 2/3], then +0.25 -&gt; [7/12, 11/12].
+    /// The grouped instance must equal both the analytic values and the
+    /// flat (ungrouped) chain computing the same ops.
+    #[test]
+    fn dag_group_instance_matches_manual_chain() {
+        let template = DagTemplate {
+            inputs: vec![decl("image", SocketType::Image)],
+            outputs: vec![decl("image", SocketType::Image)],
+            dag: Box::new(CompositorDag {
+                nodes: vec![
+                    DagNode {
+                        id: "gin".into(),
+                        kind: DagNodeKind::GroupInput {
+                            name: "image".into(),
+                            socket_type: SocketType::Image,
+                        },
+                    },
+                    DagNode {
+                        id: "blur".into(),
+                        kind: DagNodeKind::Blur { radius: 1 },
+                    },
+                    DagNode {
+                        id: "bright".into(),
+                        kind: DagNodeKind::BrightContrast {
+                            brightness: 0.25,
+                            contrast: 1.0,
+                        },
+                    },
+                    DagNode {
+                        id: "gout".into(),
+                        kind: DagNodeKind::GroupOutput {
+                            name: "image".into(),
+                            socket_type: SocketType::Image,
+                        },
+                    },
+                ],
+                links: vec![
+                    link("gin", "value", "blur", "image"),
+                    link("blur", "image", "bright", "image"),
+                    link("bright", "image", "gout", "value"),
+                ],
+            }),
+        };
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(2, 1, &[0.0, 1.0]));
+        let grouped = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "grp".into(),
+                    kind: DagNodeKind::GroupInstance {
+                        template: Box::new(template.clone()),
+                    },
+                },
+            ],
+            links: vec![link("src", "image", "grp", "image")],
+        };
+        let out = grouped
+            .evaluate_output("grp", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert!((out.data[0] - 7.0 / 12.0).abs() < 1e-6, "grouped px0: {}", out.data[0]);
+        assert!((out.data[4] - 11.0 / 12.0).abs() < 1e-6, "grouped px1: {}", out.data[4]);
+
+        // Same ops without grouping must produce identical pixels.
+        let flat = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "blur".into(),
+                    kind: DagNodeKind::Blur { radius: 1 },
+                },
+                DagNode {
+                    id: "bright".into(),
+                    kind: DagNodeKind::BrightContrast {
+                        brightness: 0.25,
+                        contrast: 1.0,
+                    },
+                },
+            ],
+            links: vec![
+                link("src", "image", "blur", "image"),
+                link("blur", "image", "bright", "image"),
+            ],
+        };
+        let flat_out = flat
+            .evaluate_output("bright", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert_eq!(out.data, flat_out.data);
+    }
+
+    /// Repeat body: image in -&gt; BrightContrast(+0.1) -&gt; image out, carried
+    /// `image` socket. 3 iterations over 0.0 must accumulate to 0.3;
+    /// 1 iteration must give exactly one step (0.1) — proving the loop,
+    /// not a single pass, ran.
+    #[test]
+    fn dag_repeat_zone_accumulates_carried_image() {
+        let body = DagTemplate {
+            inputs: vec![decl("image", SocketType::Image)],
+            outputs: vec![decl("image", SocketType::Image)],
+            dag: Box::new(CompositorDag {
+                nodes: vec![
+                    DagNode {
+                        id: "gin".into(),
+                        kind: DagNodeKind::GroupInput {
+                            name: "image".into(),
+                            socket_type: SocketType::Image,
+                        },
+                    },
+                    DagNode {
+                        id: "step".into(),
+                        kind: DagNodeKind::BrightContrast {
+                            brightness: 0.1,
+                            contrast: 1.0,
+                        },
+                    },
+                    DagNode {
+                        id: "gout".into(),
+                        kind: DagNodeKind::GroupOutput {
+                            name: "image".into(),
+                            socket_type: SocketType::Image,
+                        },
+                    },
+                ],
+                links: vec![
+                    link("gin", "value", "step", "image"),
+                    link("step", "image", "gout", "value"),
+                ],
+            }),
+        };
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(1, 1, &[0.0]));
+        for (iterations, expected) in [(1usize, 0.1f32), (3usize, 0.3f32)] {
+            let dag = CompositorDag {
+                nodes: vec![
+                    aov_node("src", AovChannel::Combined),
+                    DagNode {
+                        id: "rep".into(),
+                        kind: DagNodeKind::RepeatZone {
+                            iterations,
+                            carried: vec!["image".to_string()],
+                            body: Box::new(body.clone()),
+                        },
+                    },
+                ],
+                links: vec![link("src", "image", "rep", "image")],
+            };
+            let out = dag
+                .evaluate_output("rep", "image", &inputs)
+                .unwrap()
+                .as_image()
+                .unwrap()
+                .clone();
+            assert!(
+                (out.data[0] - expected).abs() < 1e-6,
+                "iterations={iterations} px0 {} != {expected}",
+                out.data[0]
+            );
+        }
+    }
+
+    /// Bundle round-trip: ValueInput(0.25) -&gt; BundleCreate{factor: Float}
+    /// -&gt; Unbundle -&gt; Mix.factor reproduces the K-CMP1.1 float-socket
+    /// oracle (px0 = 0.5625).
+    #[test]
+    fn dag_bundle_carries_typed_values_to_mix() {
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(2, 1, &[0.0, 1.0]));
+        inputs.insert(AovChannel::Specular, gray(2, 1, &[1.0, 0.0]));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("combined", AovChannel::Combined),
+                aov_node("specular", AovChannel::Specular),
+                DagNode {
+                    id: "blur".into(),
+                    kind: DagNodeKind::Blur { radius: 1 },
+                },
+                DagNode {
+                    id: "bright".into(),
+                    kind: DagNodeKind::BrightContrast {
+                        brightness: 0.25,
+                        contrast: 1.0,
+                    },
+                },
+                DagNode {
+                    id: "factor".into(),
+                    kind: DagNodeKind::ValueInput { value: 0.25 },
+                },
+                DagNode {
+                    id: "bundle".into(),
+                    kind: DagNodeKind::BundleCreate {
+                        fields: vec![decl("factor", SocketType::Float)],
+                    },
+                },
+                DagNode {
+                    id: "unbundle".into(),
+                    kind: DagNodeKind::Unbundle {
+                        fields: vec![decl("factor", SocketType::Float)],
+                    },
+                },
+                DagNode {
+                    id: "mix".into(),
+                    kind: DagNodeKind::Mix { factor: 0.5 },
+                },
+            ],
+            links: vec![
+                link("combined", "image", "blur", "image"),
+                link("specular", "image", "bright", "image"),
+                link("factor", "value", "bundle", "factor"),
+                link("bundle", "bundle", "unbundle", "bundle"),
+                link("blur", "image", "mix", "image_a"),
+                link("bright", "image", "mix", "image_b"),
+                link("unbundle", "factor", "mix", "factor"),
+            ],
+        };
+        let out = dag
+            .evaluate_output("mix", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert!((out.data[0] - 0.5625).abs() < 1e-6, "bundled factor px0: {}", out.data[0]);
+    }
+
+    /// Split wipe oracles: Vertical f=0.5 on 4x1 picks A,A,B,B left-to-right;
+    /// Horizontal f=0.5 on 1x4 picks A,A,B,B top-to-bottom.
+    #[test]
+    fn dag_split_wipes_analytically() {
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(4, 1, &[1.0, 1.0, 1.0, 1.0]));
+        inputs.insert(AovChannel::Specular, gray(4, 1, &[0.0, 0.0, 0.0, 0.0]));
+        let vertical = CompositorDag {
+            nodes: vec![
+                aov_node("a", AovChannel::Combined),
+                aov_node("b", AovChannel::Specular),
+                DagNode {
+                    id: "split".into(),
+                    kind: DagNodeKind::Split {
+                        axis: SplitAxis::Vertical,
+                        factor: 0.5,
+                    },
+                },
+            ],
+            links: vec![
+                link("a", "image", "split", "image_a"),
+                link("b", "image", "split", "image_b"),
+            ],
+        };
+        let out = vertical
+            .evaluate_output("split", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        let row: Vec<f32> = (0..4).map(|x| out.data[x * 4]).collect();
+        assert_eq!(row, vec![1.0, 1.0, 0.0, 0.0], "vertical wipe row: {row:?}");
+
+        let mut inputs_h = BTreeMap::new();
+        inputs_h.insert(AovChannel::Combined, gray(1, 4, &[1.0, 1.0, 1.0, 1.0]));
+        inputs_h.insert(AovChannel::Specular, gray(1, 4, &[0.0, 0.0, 0.0, 0.0]));
+        let horizontal = CompositorDag {
+            nodes: vec![
+                aov_node("a", AovChannel::Combined),
+                aov_node("b", AovChannel::Specular),
+                DagNode {
+                    id: "split".into(),
+                    kind: DagNodeKind::Split {
+                        axis: SplitAxis::Horizontal,
+                        factor: 0.5,
+                    },
+                },
+            ],
+            links: vec![
+                link("a", "image", "split", "image_a"),
+                link("b", "image", "split", "image_b"),
+            ],
+        };
+        let out = horizontal
+            .evaluate_output("split", "image", &inputs_h)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        let col: Vec<f32> = (0..4).map(|y| out.data[y * 4]).collect();
+        assert_eq!(col, vec![1.0, 1.0, 0.0, 0.0], "horizontal wipe column: {col:?}");
+    }
+
+    #[test]
+    fn dag_group_repeat_and_split_errors_are_checked() {
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(1, 1, &[0.5]));
+
+        // Repeat iterations == 0.
+        let identity_body = DagTemplate {
+            inputs: vec![decl("image", SocketType::Image)],
+            outputs: vec![decl("image", SocketType::Image)],
+            dag: Box::new(CompositorDag {
+                nodes: vec![
+                    DagNode {
+                        id: "gin".into(),
+                        kind: DagNodeKind::GroupInput {
+                            name: "image".into(),
+                            socket_type: SocketType::Image,
+                        },
+                    },
+                    DagNode {
+                        id: "gout".into(),
+                        kind: DagNodeKind::GroupOutput {
+                            name: "image".into(),
+                            socket_type: SocketType::Image,
+                        },
+                    },
+                ],
+                links: vec![link("gin", "value", "gout", "value")],
+            }),
+        };
+        let zero_iterations = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "rep".into(),
+                    kind: DagNodeKind::RepeatZone {
+                        iterations: 0,
+                        carried: vec!["image".to_string()],
+                        body: Box::new(identity_body.clone()),
+                    },
+                },
+            ],
+            links: vec![link("src", "image", "rep", "image")],
+        };
+        assert!(zero_iterations
+            .validate()
+            .unwrap_err()
+            .contains("iterations must be >= 1"));
+
+        // Carried socket outside the body interface.
+        let bad_carried = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "rep".into(),
+                    kind: DagNodeKind::RepeatZone {
+                        iterations: 2,
+                        carried: vec!["nope".to_string()],
+                        body: Box::new(identity_body.clone()),
+                    },
+                },
+            ],
+            links: vec![link("src", "image", "rep", "image")],
+        };
+        assert!(bad_carried.validate().unwrap_err().contains("carried socket"));
+
+        // Template interface mismatch: declared output has no boundary node.
+        let mut mismatched_template = identity_body.clone();
+        mismatched_template.outputs = vec![decl("other", SocketType::Image)];
+        let mismatched = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "grp".into(),
+                    kind: DagNodeKind::GroupInstance {
+                        template: Box::new(mismatched_template),
+                    },
+                },
+            ],
+            links: vec![link("src", "image", "grp", "image")],
+        };
+        assert!(mismatched
+            .validate()
+            .unwrap_err()
+            .contains("interface mismatch"));
+
+        // Group boundary at top level.
+        let stray_boundary = CompositorDag {
+            nodes: vec![DagNode {
+                id: "gin".into(),
+                kind: DagNodeKind::GroupInput {
+                    name: "image".into(),
+                    socket_type: SocketType::Image,
+                },
+            }],
+            links: vec![],
+        };
+        assert!(stray_boundary
+            .validate()
+            .unwrap_err()
+            .contains("outside a template"));
+
+        // Unbundle field absent from the bundle at evaluation time.
+        let missing_field = CompositorDag {
+            nodes: vec![
+                DagNode {
+                    id: "factor".into(),
+                    kind: DagNodeKind::ValueInput { value: 0.25 },
+                },
+                DagNode {
+                    id: "bundle".into(),
+                    kind: DagNodeKind::BundleCreate {
+                        fields: vec![decl("factor", SocketType::Float)],
+                    },
+                },
+                DagNode {
+                    id: "unbundle".into(),
+                    kind: DagNodeKind::Unbundle {
+                        fields: vec![decl("missing", SocketType::Float)],
+                    },
+                },
+            ],
+            links: vec![
+                link("factor", "value", "bundle", "factor"),
+                link("bundle", "bundle", "unbundle", "bundle"),
+            ],
+        };
+        let err = missing_field.evaluate(&inputs).unwrap_err();
+        assert!(err.contains("bundle has no field 'missing'"), "missing field err: {err}");
+
+        // Split dimension mismatch.
+        let mut dim_inputs = BTreeMap::new();
+        dim_inputs.insert(AovChannel::Combined, gray(2, 1, &[1.0, 1.0]));
+        dim_inputs.insert(AovChannel::Specular, gray(1, 1, &[0.0]));
+        let bad_split = CompositorDag {
+            nodes: vec![
+                aov_node("a", AovChannel::Combined),
+                aov_node("b", AovChannel::Specular),
+                DagNode {
+                    id: "split".into(),
+                    kind: DagNodeKind::Split {
+                        axis: SplitAxis::Vertical,
+                        factor: 0.5,
+                    },
+                },
+            ],
+            links: vec![
+                link("a", "image", "split", "image_a"),
+                link("b", "image", "split", "image_b"),
+            ],
+        };
+        assert!(bad_split
+            .evaluate(&dim_inputs)
+            .unwrap_err()
+            .contains("split input dimensions differ"));
+    }
+
+    /// Nesting deeper than the evaluator cap is rejected with `[CHECK]`
+    /// instead of recursing unboundedly.
+    #[test]
+    fn dag_excessive_group_nesting_is_checked() {
+        fn wrap(inner: DagTemplate) -> DagTemplate {
+            DagTemplate {
+                inputs: vec![decl("image", SocketType::Image)],
+                outputs: vec![decl("image", SocketType::Image)],
+                dag: Box::new(CompositorDag {
+                    nodes: vec![
+                        DagNode {
+                            id: "gin".into(),
+                            kind: DagNodeKind::GroupInput {
+                                name: "image".into(),
+                                socket_type: SocketType::Image,
+                            },
+                        },
+                        DagNode {
+                            id: "inner".into(),
+                            kind: DagNodeKind::GroupInstance {
+                                template: Box::new(inner),
+                            },
+                        },
+                        DagNode {
+                            id: "gout".into(),
+                            kind: DagNodeKind::GroupOutput {
+                                name: "image".into(),
+                                socket_type: SocketType::Image,
+                            },
+                        },
+                    ],
+                    links: vec![
+                        link("gin", "value", "inner", "image"),
+                        link("inner", "image", "gout", "value"),
+                    ],
+                }),
+            }
+        }
+        // Identity template, then wrapped MAX+2 times by hand-built nesting.
+        let mut template = DagTemplate {
+            inputs: vec![decl("image", SocketType::Image)],
+            outputs: vec![decl("image", SocketType::Image)],
+            dag: Box::new(CompositorDag {
+                nodes: vec![
+                    DagNode {
+                        id: "gin".into(),
+                        kind: DagNodeKind::GroupInput {
+                            name: "image".into(),
+                            socket_type: SocketType::Image,
+                        },
+                    },
+                    DagNode {
+                        id: "gout".into(),
+                        kind: DagNodeKind::GroupOutput {
+                            name: "image".into(),
+                            socket_type: SocketType::Image,
+                        },
+                    },
+                ],
+                links: vec![link("gin", "value", "gout", "value")],
+            }),
+        };
+        for _ in 0..(MAX_NESTING_DEPTH + 2) {
+            template = wrap(template);
+        }
+        let dag = CompositorDag {
+            nodes: vec![
+                DagNode {
+                    id: "src".into(),
+                    kind: DagNodeKind::AovImageInput {
+                        channel: AovChannel::Combined,
+                    },
+                },
+                DagNode {
+                    id: "grp".into(),
+                    kind: DagNodeKind::GroupInstance {
+                        template: Box::new(template),
+                    },
+                },
+            ],
+            links: vec![link("src", "image", "grp", "image")],
+        };
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(1, 1, &[0.5]));
+        let err = dag.evaluate(&inputs).unwrap_err();
+        assert!(err.contains("nesting exceeds depth limit"), "depth err: {err}");
     }
 }

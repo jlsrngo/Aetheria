@@ -27,6 +27,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | Kernel | Isi | Commit |
 |---|---|---|
 | K-CMP1.1 fondasi DAG CPU | File baru `core/scene-core/src/compositor/dag.rs`: `CompositorDag` sejati bercabang bebas dengan soket bertipe `Float`/`Color`/`Vector`/`Image` (registry soket terpusat `input_sockets`/`output_sockets`), `validate()` `[CHECK]` (id duplikat, node/soket tak dikenal, mismatch tipe, driver ganda) + `topological_order()` deterministik (Kahn atas ready-set terurut) dengan penolakan siklus `[CHECK]`; evaluator CPU Float32 `evaluate`/`evaluate_output` mengeksekusi semua node dalam urutan topo dan memakai ulang kernel gambar lama (`nodes::apply_node`, kini `pub(crate)`) sebagai sumber numerik tunggal — `Blur`/`DilateErode`/`ColorBalance`/`BrightContrast` terdelegasi langsung, `Mix`/`MaskMultiply` terdelegasi via AOV scratch; sumber `AovImageInput` + konstanta `Value`/`Color`/`Vector` + sink passthrough `Viewer`. API linier lama (`CompositorGraph`/`CompNode`/`CompositorStack`) tidak berubah (tambahan murni; field serde baru `#[serde(default)]`) | push ini |
+| K-CMP1.2a struktur DAG | `dag.rs`: `GroupInstance` (template `Box<DagTemplate>` embedded + boundary `GroupInput`/`GroupOutput`, validasi interface rekursif `validate_template`), `RepeatZone` (iterasi terbatas, soket `carried` feed-forward antar-iterasi, iterasi ≥ 1 `[CHECK]`), `BundleCreate`/`Unbundle` (closure bundle `DagValue::Bundle` + `SocketType::Bundle`), `Split` A/B wipe (Vertical/Horizontal analitis); batas kedalaman nesting 32 `[CHECK]`; registry soket kini penuh milik-kind (`Vec` owned). Deviasi: template embedded per instance (bukan registry nama bersama ala datablock grup Blender) — nol perubahan struct/serde lama; migrasi ke registry bersifat aditif tanpa mengubah evaluasi | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -34,6 +35,12 @@ terhadap urutan deklarasi; soket Float menggerakkan faktor Mix → 0.5625,
 berbeda dari default 19/24; siklus/mismatch/duplikat = `[CHECK]`; input
 hilang = `[CHECK]`; round-trip serde + default `links` kosong; 4 test
 lama tetap hijau).
+
+Verifikasi K-CMP1.2a: `cargo test -p scene-core --lib compositor` → 15 passed
+(6 oracle baru: instance grup == rantai manual == analitis 7/12, 11/12;
+repeat carried 3×(+0.1) → 0.3 vs 1× → 0.1; bundle Float → Mix = 0.5625;
+split vertikal/horizontal = A,A,B,B; error grup/repeat/split `[CHECK]`;
+nesting > 32 ditolak).
 
 Deviasi tercatat: evaluasi CPU menyalin `FloatImage` pada setiap edge
 (buffer berbagi ala Blender ditunda; lihat doc-comment di `dag.rs`);
@@ -47,10 +54,10 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP1.2** — Node Groups bersarang, Repeat Zone, Closure/Bundle,
-   node `Split` A/B, `File Output` multi-slot PNG + EXR multi-layer
+1. **K-CMP1.2b** — `File Output` multi-slot PNG + EXR multi-layer
    (dependensi EXR baru di `scene-core`, keputusan pemilik 2026-12-12;
-   crate `image` eksisting hanya png/jpeg).
+   crate `image` eksisting hanya png/jpeg; writer EXR `render-cpu`
+   khusus `RenderBuffers` sehingga tidak dipakai ulang).
 2. **K-CMP1.3** — GPU Real-Time Viewport Compositor (`wgpu`, pure-leaf di
    `core/render-gpu`): `Disabled`/`Camera`/`Always`, oracle GPU-vs-CPU
    `< 0.5%` delta (dicatat parsial bila adapter tidak tersedia).
