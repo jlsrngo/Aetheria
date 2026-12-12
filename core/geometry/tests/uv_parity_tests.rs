@@ -1,8 +1,12 @@
 //! K-MAT1 oracles: manual seams, vertex pins, aspect correction, and
 //! minimize-stretch polish on top of the LSCM unwrap pipeline.
 
-use geometry::core::primitives::make_sphere;
-use geometry::core::uv::{unwrap_lscm, unwrap_with_options, UnwrapOptions};
+use geometry::core::primitives::{make_box, make_sphere};
+use geometry::core::uv::{
+    cube_project, cylinder_project, follow_active_quads, lightmap_pack, project_from_view,
+    reset_uvs, smart_uv_project, sphere_project, unwrap_lscm, unwrap_with_options, FollowMode,
+    UnwrapOptions, ViewBasis,
+};
 use std::collections::BTreeSet;
 
 fn uv_range(mesh: &geometry::mesh::PolyMesh) -> ([f32; 2], [f32; 2]) {
@@ -122,4 +126,199 @@ fn kmot_mat1_minimize_stretch_runs_and_preserves_pins() {
     let mut bad2 = UnwrapOptions::default();
     bad2.image_aspect = 0.0;
     assert!(unwrap_with_options(&mut mesh, &bad2).unwrap_err().contains("[CHECK]"));
+}
+
+// ---- K-MAT2 projections ----
+
+#[test]
+fn kmot_mat2_cube_project_box_faces_axis_aligned() {
+    let mut mesh = make_box(2.0, 2.0, 2.0, 1);
+    let stats = cube_project(&mut mesh, 2.0, None, 0.001).unwrap();
+    assert_eq!(stats.inverted_tris, 0);
+    let (mn, mx) = uv_range(&mesh);
+    assert!(mn.iter().chain(mx.iter()).all(|c| *c >= -1e-6 && *c <= 1.0 + 1e-6), "cube UVs must land in [0,1]^2: {mn:?}..{mx:?}");
+    // Each quad face must be an axis-aligned rectangle in UV (dominant-axis plane).
+    for f in &mesh.faces {
+        assert_eq!(f.uvs.len(), f.verts.len());
+        let us: Vec<f32> = f.uvs.iter().map(|uv| uv[0]).collect();
+        let vs: Vec<f32> = f.uvs.iter().map(|uv| uv[1]).collect();
+        let axis_aligned = us.iter().filter(|&&u| (u - us[0]).abs() < 1e-6).count() >= 2
+            || vs.iter().filter(|&&v| (v - vs[0]).abs() < 1e-6).count() >= 2;
+        assert!(axis_aligned, "cube-projected face must be axis-aligned: {us:?}/{vs:?}");
+    }
+}
+
+#[test]
+fn kmot_mat2_smart_project_box_groups() {
+    let mut mesh = make_box(2.0, 2.0, 2.0, 1);
+    let stats = smart_uv_project(&mut mesh, 66.0, 0.001, 0.0).unwrap();
+    assert_eq!(stats.inverted_tris, 0, "smart UV must not flip box faces");
+    let (mn, mx) = uv_range(&mesh);
+    assert!(mn.iter().chain(mx.iter()).all(|c| *c >= -1e-6 && *c <= 1.0 + 1e-6));
+    assert!(stats.charts >= 2, "box needs several projection groups, got {}", stats.charts);
+    // Invalid angle is a [CHECK] error.
+    let mut m2 = make_box(2.0, 2.0, 2.0, 1);
+    assert!(smart_uv_project(&mut m2, 270.0, 0.001, 0.0).unwrap_err().contains("[CHECK]"));
+}
+
+#[test]
+fn kmot_mat2_sphere_and_cylinder_wrap_continuity() {
+    use geometry::math::Vec3;
+    // Sphere: pole verts (max |z|) take u = 0.5 before bounds fit (raw pole
+    // rule); after fit they share one u column.
+    let mut sph = make_sphere(1.0, 24, 16, 1);
+    let stats = sphere_project(&mut sph, Vec3::Z, None, &BTreeSet::new()).unwrap();
+    assert_eq!(stats.inverted_tris, 0, "sphere projection must not flip (fit may mirror globally, signs checked)");
+    let (mn, mx) = uv_range(&sph);
+    assert!(mn.iter().chain(mx.iter()).all(|c| *c >= -1e-6 && *c <= 1.0 + 1e-6));
+    // No edge may span the u wrap seam (>0.6 raw jump pre-fit would show as
+    // near-full-width quads); branch continuity prevents it.
+    let mut pole_us: Vec<f32> = Vec::new();
+    for f in &sph.faces {
+        for (ci, &gv) in f.verts.iter().enumerate() {
+            if sph.verts[gv].z.abs() > 0.999 {
+                pole_us.push(f.uvs[ci][0]);
+            }
+        }
+    }
+    assert!(!pole_us.is_empty());
+    let spread = pole_us.iter().cloned().fold(f32::MIN, f32::max) - pole_us.iter().cloned().fold(f32::MAX, f32::min);
+    assert!(spread < 0.05, "pole UVs must share one u column, spread {spread}");
+
+    // Open cylinder side: v spans the fitted height, u wraps continuously.
+    let mut cyl = {
+        use geometry::mesh::PolyMesh;
+        let mut m = PolyMesh::new();
+        let seg = 16usize;
+        let center = |i: usize| geometry::math::Vec3::new((i as f64 / seg as f64 * std::f64::consts::TAU).cos(), (i as f64 / seg as f64 * std::f64::consts::TAU).sin(), 0.0);
+        let mut bot = Vec::new();
+        let mut top = Vec::new();
+        for i in 0..seg {
+            let b = center(i);
+            bot.push(m.add_vert(Vec3::new(b.x, b.y, -1.0)));
+            top.push(m.add_vert(Vec3::new(b.x, b.y, 1.0)));
+        }
+        for i in 0..seg {
+            let j = (i + 1) % seg;
+            m.add_face([bot[i], bot[j], top[j], top[i]], 1, None);
+        }
+        m
+    };
+    let stats = cylinder_project(&mut cyl, Vec3::Z, None, &BTreeSet::new()).unwrap();
+    assert_eq!(stats.inverted_tris, 0, "cylinder side must unwrap without flips");
+    let (mn, mx) = uv_range(&cyl);
+    assert!(mn.iter().chain(mx.iter()).all(|c| *c >= -1e-6 && *c <= 1.0 + 1e-6));
+    // Adjacent corners along the wrap must be close in u (no seam tear):
+    // every quad's u span stays small.
+    for f in &cyl.faces {
+        let us: Vec<f32> = f.uvs.iter().map(|uv| uv[0]).collect();
+        let span = us.iter().cloned().fold(f32::MIN, f32::max) - us.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(span < 0.3, "cylinder quad u span must stay continuous, got {span}");
+    }
+}
+
+#[test]
+fn kmot_mat2_project_from_view_and_reset_and_lightmap() {
+    use geometry::math::Vec3;
+    // Ortho view down -Z onto an XY plane chart: uv == normalized position.
+    let mut plane = make_plane_2x1();
+    let view = ViewBasis {
+        eye: Vec3::new(1.0, 0.5, 5.0),
+        right: Vec3::X,
+        up: Vec3::Y,
+        forward: Vec3::new(0.0, 0.0, -1.0),
+        tan_half_fov_y: -0.5, // ortho half-height 0.5
+        aspect: 2.0,
+    };
+    project_from_view(&mut plane, &view, false, false).unwrap();
+    // Corner (0,0): x=-1 -> u=0.5 + 0.5*(-1)/(0.5*2) = 0; y=-0.5 -> v=0.
+    let mut found00 = false;
+    let mut found11 = false;
+    for f in &plane.faces {
+        for uv in &f.uvs {
+            if (uv[0] - 0.0).abs() < 1e-5 && (uv[1] - 0.0).abs() < 1e-5 {
+                found00 = true;
+            }
+            if (uv[0] - 1.0).abs() < 1e-5 && (uv[1] - 1.0).abs() < 1e-5 {
+                found11 = true;
+            }
+        }
+    }
+    assert!(found00 && found11, "ortho project-from-view must hit exact corners");
+
+    reset_uvs(&mut plane).unwrap();
+    assert!(plane.faces.iter().flat_map(|f| f.uvs.iter()).all(|&uv| uv == [0.0, 0.0]));
+
+    let mut sph = make_sphere(1.0, 16, 12, 1);
+    let stats = lightmap_pack(&mut sph, 66.0, 0.002, 2).unwrap();
+    assert_eq!(stats.inverted_tris, 0);
+    let (mn, mx) = uv_range(&sph);
+    assert!(mn.iter().chain(mx.iter()).all(|c| *c >= -1e-6 && *c <= 1.0 + 1e-6));
+}
+
+#[test]
+fn kmot_mat2_follow_active_quads_straightens_bent_strip() {
+    use geometry::math::Vec3;
+    // Bent ribbon: 4 quads running +X, then bending 90° to +Y. Active quad
+    // (first) has a unit UV square. Even mode must produce equal spacings;
+    // Length mode must scale by each quad's true 3D width (all widths 1
+    // here except give the last quad width 2).
+    let mut m = geometry::mesh::PolyMesh::new();
+    // Path points (centerline) with left/right offsets.
+    let path: [(f64, f64, f64); 5] = [
+        (0.0, 0.0, 0.0),
+        (1.0, 0.0, 0.0),
+        (2.0, 0.0, 0.0),
+        (3.0, 0.0, 0.0),
+        (3.0, 1.0, 0.0),
+    ];
+    let widths = [1.0f64, 1.0, 1.0, 1.0, 2.0];
+    let mut rows: Vec<(usize, usize)> = Vec::new();
+    for (i, &(x, y, z)) in path.iter().enumerate() {
+        // Width direction: perpendicular in XY plane.
+        let dir = if i + 1 < path.len() {
+            let (nx, ny, _) = path[i + 1];
+            Vec3::new(ny - y, -(nx - x), 0.0)
+        } else {
+            let (px, py, _) = path[i - 1];
+            Vec3::new(y - py, -(x - px), 0.0)
+        };
+        let d = dir.normalized() * (widths[i] * 0.5);
+        let c = Vec3::new(x, y, z);
+        rows.push((m.add_vert(c - d), m.add_vert(c + d)));
+    }
+    let mut quads = Vec::new();
+    for i in 0..rows.len() - 1 {
+        // CCW from +Z: [L_i, L_{i+1}, R_{i+1}, R_i].
+        let fi = m.add_face([rows[i].0, rows[i + 1].0, rows[i + 1].1, rows[i].1], 1, None);
+        quads.push(fi);
+    }
+    // Active quad unit square: u along strip, v across (L->R).
+    m.faces[quads[0]].uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let stats = follow_active_quads(&mut m, quads[0], FollowMode::Even).unwrap();
+    assert_eq!(stats.inverted_tris, 0, "followed strip must not flip");
+    // Even: every quad's UV height (across strip) equals the active height 1
+    // in v-extent terms: last quad v span == first quad v span.
+    let vspan = |fi: usize| -> f32 {
+        let vs: Vec<f32> = m.faces[fi].uvs.iter().map(|uv| uv[1]).collect();
+        vs.iter().cloned().fold(f32::MIN, f32::max) - vs.iter().cloned().fold(f32::MAX, f32::min)
+    };
+    // Strip turns in 3D but UV strip direction stays straight: u (along
+    // strip) increases monotonically across quads.
+    let ustart = |fi: usize| m.faces[fi].uvs.iter().map(|uv| uv[0]).fold(f32::INFINITY, f32::min);
+    assert!(ustart(quads[3]) > ustart(quads[0]) + 1.5, "strip must advance in u");
+    assert!((vspan(quads[3]) - vspan(quads[0])).abs() < 0.05, "Even mode keeps strip width: {} vs {}", vspan(quads[3]), vspan(quads[0]));
+    // Length mode on the wide last quad: its across distance doubles.
+    m.faces[quads[0]].uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    follow_active_quads(&mut m, quads[0], FollowMode::Length).unwrap();
+    let last_w = {
+        // Across-distance of last quad: distance between its two row edges.
+        let f = &m.faces[quads[3]];
+        let d = |a: usize, b: usize| {
+            let (p, q) = (f.uvs[a], f.uvs[b]);
+            ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt()
+        };
+        d(0, 1).max(d(1, 2))
+    };
+    assert!(last_w > 1.4, "Length mode must widen the 2x quad, got across={last_w}");
 }
