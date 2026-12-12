@@ -184,6 +184,70 @@ fn shrinkwrap_barycentric(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> [f64; 3] {
     [1.0 - v - w, v, w]
 }
 
+/// Newton iteration for the closest point on a flat triangle (Blender
+/// shrinkwrap `target_project` / `BLI_newton3d_solve` analogue, K14):
+/// minimizes `|S(u,v) - p|^2` over barycentric `(u, v)` with the analytic
+/// constant Hessian, clamping each iterate back into the triangle; once a
+/// clamp activates, the solve finishes with 1D Newton steps along that
+/// edge. Returns `(point, barycentric [wa, wb, wc])`.
+fn shrinkwrap_newton_closest(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, [f64; 3]) {
+    let e1 = b - a;
+    let e2 = c - a;
+    let d00 = e1.dot(e1);
+    let d01 = e1.dot(e2);
+    let d11 = e2.dot(e2);
+    let det = d00 * d11 - d01 * d01;
+    if det.abs() < 1e-24 || !det.is_finite() {
+        return (a, [1.0, 0.0, 0.0]);
+    }
+    let edge_finish = |u: f64, v: f64| -> (Vec3, [f64; 3]) {
+        // Active constraint from the violated region of (u, v).
+        if u < 0.0 && v < 0.0 {
+            return (a, [1.0, 0.0, 0.0]);
+        }
+        let (p0, p1, bary_of) = if u < 0.0 {
+            (a, c, 0u8)
+        } else if v < 0.0 {
+            (a, b, 1u8)
+        } else {
+            (b, c, 2u8)
+        };
+        let d = p1 - p0;
+        let dd = d.dot(d);
+        let mut t = if dd > 1e-24 { (p - p0).dot(d) / dd } else { 0.0 };
+        t = t.clamp(0.0, 1.0);
+        let pt = p0 + d * t;
+        let bary = match bary_of {
+            0 => [1.0 - t, 0.0, t],
+            1 => [1.0 - t, t, 0.0],
+            _ => [0.0, 1.0 - t, t],
+        };
+        (pt, bary)
+    };
+    let mut uv = (1.0 / 3.0f64, 1.0 / 3.0f64);
+    for _ in 0..32 {
+        let s = a + e1 * uv.0 + e2 * uv.1;
+        let r = s - p;
+        let g = (2.0 * e1.dot(r), 2.0 * e2.dot(r));
+        if g.0.abs() < 1e-13 && g.1.abs() < 1e-13 {
+            break;
+        }
+        // H = 2*[[d00, d01], [d01, d11]]; step = H^-1 g.
+        let step_u = (d11 * g.0 - d01 * g.1) / (2.0 * det);
+        let step_v = (-d01 * g.0 + d00 * g.1) / (2.0 * det);
+        uv.0 -= step_u;
+        uv.1 -= step_v;
+        if uv.0 < 0.0 || uv.1 < 0.0 || uv.0 + uv.1 > 1.0 {
+            return edge_finish(uv.0, uv.1);
+        }
+        if step_u.abs() < 1e-13 && step_v.abs() < 1e-13 {
+            break;
+        }
+    }
+    let pt = a + e1 * uv.0 + e2 * uv.1;
+    (pt, [1.0 - uv.0 - uv.1, uv.0, uv.1])
+}
+
 fn shrinkwrap_smooth_normal(
     tri: [usize; 3],
     bary: [f64; 3],
@@ -208,8 +272,9 @@ fn shrinkwrap_nearest_surface_hit(
     target: &PolyMesh,
     point: Vec3,
     vnormals: &[Vec3],
+    newton: bool,
 ) -> Option<ShrinkHit> {
-    let mut best: Option<(f64, ShrinkHit)> = None;
+    let mut best: Option<(f64, ShrinkHit, [usize; 3], Vec3, Vec3, Vec3)> = None;
     for face in &target.faces {
         let m = face.verts.len();
         if m < 3 {
@@ -220,7 +285,7 @@ fn shrinkwrap_nearest_surface_hit(
             let (a, b, c) = (target.verts[tri[0]], target.verts[tri[1]], target.verts[tri[2]]);
             let cp = closest_point_on_triangle(point, a, b, c);
             let d2 = (point - cp).len_sq();
-            if best.as_ref().is_some_and(|(bd, _)| d2 >= *bd) {
+            if best.as_ref().is_some_and(|(bd, ..)| d2 >= *bd) {
                 continue;
             }
             let fnrm = (b - a).cross(c - a).normalized();
@@ -236,10 +301,26 @@ fn shrinkwrap_nearest_surface_hit(
                     face_normal: fnrm,
                     smooth_normal: smooth,
                 },
+                tri,
+                a,
+                b,
+                c,
             ));
         }
     }
-    best.map(|(_, h)| h)
+    let (bd, mut hit, tri, a, b, c) = best?;
+    if newton {
+        // K14: refine the winning triangle by Newton iteration (Blender
+        // target_project). The exact closest point remains the guard: the
+        // Newton result is accepted only when it is not farther away, so
+        // this path can never regress below the exact search.
+        let (npt, nbary) = shrinkwrap_newton_closest(point, a, b, c);
+        if (point - npt).len_sq() <= bd + 1e-9 * (1.0 + bd) {
+            hit.point = npt;
+            hit.smooth_normal = shrinkwrap_smooth_normal(tri, nbary, vnormals, hit.face_normal);
+        }
+    }
+    Some(hit)
 }
 
 fn shrinkwrap_ray_hit(
@@ -379,8 +460,9 @@ fn shrinkwrap_snap(
 
 /// Shrinkwrap with explicit method/snap-mode options (kernel parity K14).
 /// `TargetProject` resolves the nearest target surface normal at each source
-/// vertex and raycasts along +/- that normal with `project_limit` clamping,
-/// falling back to `NearestSurface` if neither ray hits.
+/// vertex (closest triangle refined by Newton iteration, K14) and raycasts
+/// along +/- that normal with `project_limit` clamping, falling back to the
+/// nearest-surface hit if neither ray hits.
 pub(crate) fn apply_shrinkwrap_ex(
     mesh: &PolyMesh,
     target: &PolyMesh,
@@ -466,13 +548,13 @@ pub(crate) fn apply_shrinkwrap_ex(
                 }
             }
             ShrinkwrapMethod::NearestSurface => {
-                match shrinkwrap_nearest_surface_hit(target, p, &vnormals) {
+                match shrinkwrap_nearest_surface_hit(target, p, &vnormals, false) {
                     Some(hit) => shrinkwrap_snap(opts.snap_mode, p, &hit, offset),
                     None => p,
                 }
             }
             ShrinkwrapMethod::TargetProject => {
-                match shrinkwrap_nearest_surface_hit(target, p, &vnormals) {
+                match shrinkwrap_nearest_surface_hit(target, p, &vnormals, true) {
                     Some(near_hit) => {
                         let axis = near_hit.smooth_normal;
                         let mut best: Option<(f64, ShrinkHit)> = None;
@@ -841,4 +923,44 @@ pub(crate) fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<Pol
         out.append_mesh(&joint);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn newton_closest_interior_is_plane_projection() {
+        let (a, b, c) = (
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        let (pt, bary) = shrinkwrap_newton_closest(Vec3::new(0.25, 0.25, 2.0), a, b, c);
+        assert!((pt - Vec3::new(0.25, 0.25, 0.0)).len() < 1e-12, "pt={pt:?}");
+        assert!(
+            (bary[0] - 0.5).abs() < 1e-12 && (bary[1] - 0.25).abs() < 1e-12 && (bary[2] - 0.25).abs() < 1e-12,
+            "bary={bary:?}"
+        );
+    }
+
+    #[test]
+    fn newton_closest_clamps_to_hypotenuse_and_vertex() {
+        let (a, b, c) = (
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        );
+        // Beyond the hypotenuse: constrained optimum is its midpoint.
+        let (pt, bary) = shrinkwrap_newton_closest(Vec3::new(0.8, 0.8, 1.0), a, b, c);
+        assert!((pt - Vec3::new(0.5, 0.5, 0.0)).len() < 1e-12, "pt={pt:?}");
+        assert!((bary[1] - 0.5).abs() < 1e-12 && (bary[2] - 0.5).abs() < 1e-12, "bary={bary:?}");
+        // Beyond vertex b: optimum is the vertex itself.
+        let (pt, bary) = shrinkwrap_newton_closest(Vec3::new(2.0, -1.0, 3.0), a, b, c);
+        assert!((pt - b).len() < 1e-12, "pt={pt:?}");
+        assert!((bary[1] - 1.0).abs() < 1e-12, "bary={bary:?}");
+        // Below the a-c edge (u < 0): optimum on that edge segment.
+        let (pt, _) = shrinkwrap_newton_closest(Vec3::new(-0.5, 0.4, 1.0), a, b, c);
+        assert!((pt - Vec3::new(0.0, 0.4, 0.0)).len() < 1e-12, "pt={pt:?}");
+    }
 }

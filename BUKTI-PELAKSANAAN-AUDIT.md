@@ -502,3 +502,32 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
 - **Verifikasi:** `cargo test -p studio-host --lib
   unified_studio_http_build_evaluate_render_export_and_isolation`
   → **1 passed**.
+
+---
+
+## K14 — Shrinkwrap TargetProject: Newton refinement (kelas algoritma Blender)
+
+- **Temuan audit (§3.1):** `TargetProject` memakai raycast sepanjang normal
+  hasil pencarian titik-terdekat eksak; Blender `shrinkwrap.cc`
+  menyelesaikan titik terdekat dengan iterasi Newton
+  (`BLI_newton3d_solve`) atas fungsi deviasi segitiga.
+- **Perubahan (`core/geometry/src/modifiers/topology_apply.rs`):**
+  pencarian permukaan terdekat jalur `TargetProject` kini
+  `shrinkwrap_newton_closest`: iterasi Newton atas barycentric `(u,v)`
+  dengan Hessian analitik konstan dan clamp ke dalam segitiga per iterasi;
+  saat clamp aktif, selesai dengan langkah Newton 1D sepanjang edge aktif
+  (step analitik `t* = (p−P0)·D / D·D` ter-clamp [0,1]). Hasil Newton
+  diterima hanya bila jaraknya tidak melebihi hasil eksak
+  `closest_point_on_triangle` (guard: jalur ini tidak pernah lebih buruk
+  dari pencarian eksak sebelumnya). Jalur `NearestSurface`/`Project`
+  tidak berubah.
+- **Batas jujur:** untuk segitiga datar, langkah Newton bebas adalah
+  proyeksi bidang eksak dalam satu langkah; nilai tambahnya adalah
+  struktur iterasi + clamp ala Blender, bukan hasil yang berbeda pada
+  kasus interior. Solver Newton 3D generik `BLI_newton3d_solve` +
+  pencarian BVH tidak diporting (pencarian triangle kandidat tetap
+  brute-force atas semua face target).
+- **Verifikasi:** `cargo test -p geometry --lib -- shrinkwrap newton_closest`
+  → **6 passed**, termasuk tes unit baru (proyeksi interior eksak,
+  clamp ke hipotenusa [titik tengah], clamp ke vertex, clamp ke edge a–c)
+  dan tes stack `TargetProject` lama tetap hijau.
