@@ -106,6 +106,10 @@ pub enum GeoValue {
     SparseVolume(crate::core::model::geometry_set::SparseVolumeGrid),
     /// Scalar field reduction result (Field Average/Min/Max nodes).
     Float(f64),
+    /// Text value (K-SIM19 string suite).
+    Str(String),
+    /// 4x4 matrix, row-major (K-SIM19 matrix nodes).
+    Matrix([f64; 16]),
     /// Heterogeneous key-value geometry bundle (Blender Bundle / Bundle Ops, §1C).
     Bundle(std::collections::BTreeMap<String, GeoValue>),
     /// Ordered heterogeneous value list (Blender List / Combine List, §1C).

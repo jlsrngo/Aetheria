@@ -1080,6 +1080,117 @@ pub enum GeoNodeKind {
         from_index: i64,
         to_index: i64,
     },
+    // --- K-SIM19 function nodes (matrix / string / list / bundle) ---
+    CombineMatrix {
+        #[serde(default)]
+        translate: [f64; 3],
+        #[serde(default)]
+        rotate_deg: [f64; 3],
+        #[serde(default = "default_unit_scale")]
+        scale: [f64; 3],
+    },
+    MatrixMultiply {
+        a: String,
+        b: String,
+    },
+    MatrixInvert {
+        input: String,
+    },
+    MatrixTranspose {
+        input: String,
+    },
+    MatrixDeterminant {
+        input: String,
+    },
+    MatrixTransformPoint {
+        matrix: String,
+        point: [f64; 3],
+    },
+    MatrixProjectPoint {
+        matrix: String,
+        point: [f64; 3],
+    },
+    InputString {
+        value: String,
+    },
+    StringLength {
+        input: String,
+    },
+    StringFind {
+        input: String,
+        pattern: String,
+    },
+    StringFormat {
+        template: String,
+        value_input: String,
+    },
+    StringMatch {
+        input: String,
+        pattern: String,
+    },
+    StringReplace {
+        input: String,
+        from: String,
+        to: String,
+    },
+    StringReverse {
+        input: String,
+    },
+    StringSetCase {
+        input: String,
+        mode: String,
+    },
+    StringSlice {
+        input: String,
+        start: i64,
+        end: i64,
+    },
+    StringSplit {
+        input: String,
+        #[serde(default)]
+        delimiter: String,
+    },
+    StringToValue {
+        input: String,
+    },
+    ValueToString {
+        input: String,
+    },
+    SpecialCharacters {
+        char_kind: String,
+    },
+    StringToCurves {
+        input: String,
+        #[serde(default = "default_one_f64")]
+        size: f64,
+    },
+    ListLength {
+        input: String,
+    },
+    SortList {
+        input: String,
+        #[serde(default)]
+        descending: bool,
+    },
+    FilterList {
+        input: String,
+    },
+    FieldToList {
+        mesh: String,
+        field: Box<FieldExpr>,
+    },
+    GetBundleItem {
+        bundle: String,
+        item: String,
+    },
+    StoreBundleItem {
+        bundle: String,
+        item: String,
+        value_input: String,
+    },
+    ClosureToList {
+        input: String,
+    },
     // --- K-SIM15 control flow / context / nested groups ---
     /// Blender Menu Switch: selects `inputs[menu_index]`.
     MenuSwitch {
@@ -1977,6 +2088,36 @@ impl GeometryNodeGraph {
             GeoNodeKind::SetCurveRadius { .. } => spatial::eval_set_curve_radius(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::OffsetPointInCurve { .. } => spatial::eval_offset_point_in_curve(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::MaterialReplace { .. } => spatial::eval_material_replace(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::CombineMatrix { .. }
+            | GeoNodeKind::MatrixMultiply { .. }
+            | GeoNodeKind::MatrixInvert { .. }
+            | GeoNodeKind::MatrixTranspose { .. }
+            | GeoNodeKind::MatrixDeterminant { .. }
+            | GeoNodeKind::MatrixTransformPoint { .. }
+            | GeoNodeKind::MatrixProjectPoint { .. }
+            | GeoNodeKind::InputString { .. }
+            | GeoNodeKind::StringLength { .. }
+            | GeoNodeKind::StringFind { .. }
+            | GeoNodeKind::StringFormat { .. }
+            | GeoNodeKind::StringMatch { .. }
+            | GeoNodeKind::StringReplace { .. }
+            | GeoNodeKind::StringReverse { .. }
+            | GeoNodeKind::StringSetCase { .. }
+            | GeoNodeKind::StringSlice { .. }
+            | GeoNodeKind::StringSplit { .. }
+            | GeoNodeKind::StringToValue { .. }
+            | GeoNodeKind::ValueToString { .. }
+            | GeoNodeKind::SpecialCharacters { .. }
+            | GeoNodeKind::StringToCurves { .. }
+            | GeoNodeKind::ListLength { .. }
+            | GeoNodeKind::SortList { .. }
+            | GeoNodeKind::FilterList { .. }
+            | GeoNodeKind::FieldToList { .. }
+            | GeoNodeKind::GetBundleItem { .. }
+            | GeoNodeKind::StoreBundleItem { .. }
+            | GeoNodeKind::ClosureToList { .. } => {
+                function_ops::eval_function_op(self, node_id, kind, external, visiting, cache)
+            }
             GeoNodeKind::MenuSwitch { inputs, menu_index } => {
                 let sel = inputs.get(*menu_index).ok_or_else(|| {
                     format!("[CHECK] MenuSwitch index {menu_index} out of range ({} inputs)", inputs.len())

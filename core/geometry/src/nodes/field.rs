@@ -415,6 +415,97 @@ pub enum FieldExpr {
         #[serde(default = "default_handle_mode_both")]
         mode: String,
     },
+    // --- K-SIM19 function nodes (scalar) ---
+    /// Blender Boolean Math node as a field (threshold > 0.5).
+    BooleanMath {
+        a: Box<FieldExpr>,
+        #[serde(default)]
+        b: Option<Box<FieldExpr>>,
+        operation: String,
+    },
+    /// Blender Compare node as a field.
+    Compare {
+        a: Box<FieldExpr>,
+        b: Box<FieldExpr>,
+        operation: String,
+        #[serde(default)]
+        epsilon: f64,
+    },
+    /// Blender Integer Math node as a field.
+    IntegerMath {
+        a: Box<FieldExpr>,
+        #[serde(default)]
+        b: Option<Box<FieldExpr>>,
+        operation: String,
+    },
+    /// Blender Bit Math node as a field.
+    BitMath {
+        a: Box<FieldExpr>,
+        #[serde(default)]
+        b: Option<Box<FieldExpr>>,
+        operation: String,
+    },
+    /// Blender Float to Integer node as a field (`mode`: round/floor/ceil/trunc).
+    FloatToInteger {
+        inner: Box<FieldExpr>,
+        #[serde(default = "default_round_mode")]
+        mode: String,
+    },
+    /// Blender Hash Value node: deterministic hash of a scalar input.
+    HashValue {
+        value: Box<FieldExpr>,
+        #[serde(default)]
+        seed_offset: u64,
+    },
+    /// Blender Map Range node as a field (linear mode; inverse/stepped deferred).
+    MapRange {
+        value: Box<FieldExpr>,
+        from_min: f64,
+        from_max: f64,
+        to_min: f64,
+        to_max: f64,
+        #[serde(default = "default_true_bool_field")]
+        clamp_result: bool,
+    },
+    /// Voronoi F1 distance field (Blender Voronoi Texture Distance output,
+    /// feature points jittered per unit cell by hash).
+    VoronoiF1 {
+        #[serde(default = "default_one_f64")]
+        scale: f64,
+        #[serde(default)]
+        seed_offset: u64,
+    },
+}
+
+fn default_round_mode() -> String {
+    "round".to_string()
+}
+fn default_true_bool_field() -> bool {
+    true
+}
+
+fn voronoi_f1(p: Vec3, seed: u64) -> f64 {
+    let cell = [p.x.floor() as i64, p.y.floor() as i64, p.z.floor() as i64];
+    let mut best = f64::INFINITY;
+    for dz in -1..=1 {
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let c = [cell[0] + dx, cell[1] + dy, cell[2] + dz];
+                let mut h = seed
+                    ^ (c[0] as u64).wrapping_mul(0x9E3779B97F4A7C15)
+                    ^ (c[1] as u64).wrapping_mul(0xC2B2AE3D27D4EB4F)
+                    ^ (c[2] as u64).wrapping_mul(0x165667B19E3779F9);
+                let mut jit = [0.0f64; 3];
+                for k in 0..3 {
+                    h = splitmix64_geo(h);
+                    jit[k] = ((h >> 11) as f64) / ((1u64 << 53) as f64);
+                }
+                let fp = Vec3::new(c[0] as f64 + jit[0], c[1] as f64 + jit[1], c[2] as f64 + jit[2]);
+                best = best.min((p - fp).len());
+            }
+        }
+    }
+    best
 }
 
 pub(crate) fn default_one_f64() -> f64 {
@@ -425,7 +516,7 @@ fn default_handle_mode_both() -> String {
     "both".to_string()
 }
 
-fn splitmix64_geo(mut x: u64) -> u64 {
+pub(crate) fn splitmix64_geo(mut x: u64) -> u64 {
     x = x.wrapping_add(0x9e3779b97f4a7c15);
     let mut z = x;
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
@@ -527,6 +618,94 @@ impl FieldExpr {
                 } else {
                     scene_time_scope()
                 }
+            }
+            Self::BooleanMath { a, b, operation } => {
+                let av = a.eval(ctx) > 0.5;
+                let bv = b.as_ref().map(|x| x.eval(ctx) > 0.5).unwrap_or(false);
+                let r = match operation.as_str() {
+                    "and" => av && bv,
+                    "or" => av || bv,
+                    "xor" => av ^ bv,
+                    "nand" => !(av && bv),
+                    "nor" => !(av || bv),
+                    "xnor" => !(av ^ bv),
+                    "not" => !av,
+                    _ => av && bv,
+                };
+                if r { 1.0 } else { 0.0 }
+            }
+            Self::Compare { a, b, operation, epsilon } => {
+                let (x, y) = (a.eval(ctx), b.eval(ctx));
+                let r = match operation.as_str() {
+                    "less_than" => x < y,
+                    "less_equal" => x <= y,
+                    "greater_than" => x > y,
+                    "greater_equal" => x >= y,
+                    "equal" => (x - y).abs() <= *epsilon,
+                    "not_equal" => (x - y).abs() > *epsilon,
+                    _ => x < y,
+                };
+                if r { 1.0 } else { 0.0 }
+            }
+            Self::IntegerMath { a, b, operation } => {
+                let x = a.eval(ctx).round() as i64;
+                let y = b.as_ref().map(|v| v.eval(ctx).round() as i64).unwrap_or(0);
+                let r: i64 = match operation.as_str() {
+                    "add" => x.wrapping_add(y),
+                    "subtract" => x.wrapping_sub(y),
+                    "multiply" => x.wrapping_mul(y),
+                    "divide" => if y == 0 { 0 } else { x / y },
+                    "modulo" => if y == 0 { 0 } else { x % y },
+                    "power" => {
+                        if y < 0 { 0 } else { x.checked_pow(y.min(62) as u32).unwrap_or(i64::MAX) }
+                    }
+                    "minimum" => x.min(y),
+                    "maximum" => x.max(y),
+                    "absolute" => x.abs(),
+                    _ => x.wrapping_add(y),
+                };
+                r as f64
+            }
+            Self::BitMath { a, b, operation } => {
+                let x = a.eval(ctx).round() as i64;
+                let y = b.as_ref().map(|v| v.eval(ctx).round() as i64).unwrap_or(0);
+                let r: i64 = match operation.as_str() {
+                    "bitwise_and" | "and" => x & y,
+                    "bitwise_or" | "or" => x | y,
+                    "bitwise_xor" | "xor" => x ^ y,
+                    "bitwise_not" | "not" => !x,
+                    "shift_left" => x.wrapping_shl((y & 63) as u32),
+                    "shift_right" => x.wrapping_shr((y & 63) as u32),
+                    _ => x & y,
+                };
+                r as f64
+            }
+            Self::FloatToInteger { inner, mode } => {
+                let v = inner.eval(ctx);
+                match mode.as_str() {
+                    "floor" => v.floor(),
+                    "ceil" => v.ceil(),
+                    "trunc" => v.trunc(),
+                    _ => v.round(),
+                }
+            }
+            Self::HashValue { value, seed_offset } => {
+                let v = value.eval(ctx);
+                let h = splitmix64_geo(
+                    v.to_bits() ^ (ctx.index as u64).wrapping_mul(0x9E3779B97F4A7C15) ^ seed_offset ^ ctx.seed,
+                );
+                ((h >> 11) as f64) / ((1u64 << 53) as f64)
+            }
+            Self::MapRange { value, from_min, from_max, to_min, to_max, clamp_result } => {
+                let denom = from_max - from_min;
+                let mut t = if denom.abs() < 1e-30 { 0.0 } else { (value.eval(ctx) - from_min) / denom };
+                if *clamp_result {
+                    t = t.clamp(0.0, 1.0);
+                }
+                to_min + t * (to_max - to_min)
+            }
+            Self::VoronoiF1 { scale, seed_offset } => {
+                voronoi_f1(ctx.pos * scale.max(1e-4), *seed_offset ^ ctx.seed)
             }
             Self::PosX => ctx.pos.x,
             Self::PosY => ctx.pos.y,

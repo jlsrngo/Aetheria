@@ -95,6 +95,14 @@ pub enum RotationFieldExpr {
     },
     /// Inverse rotation (Blender Invert Rotation).
     InvertRotation { inner: Box<RotationFieldExpr> },
+    /// Align a rotation axis to a vector (K-SIM19): rotates `inner` so
+    /// that its `axis` (0=x, 1=y, 2=z) points along `vector`.
+    AlignRotationToVector {
+        inner: Box<RotationFieldExpr>,
+        vector: Box<VectorFieldExpr>,
+        #[serde(default)]
+        axis: i64,
+    },
 }
 
 impl RotationFieldExpr {
@@ -111,6 +119,34 @@ impl RotationFieldExpr {
             Self::InvertRotation { inner } => {
                 let q = inner.eval_rotation(ctx);
                 [q[0], -q[1], -q[2], -q[3]]
+            }
+            Self::AlignRotationToVector { inner, vector, axis } => {
+                let q = inner.eval_rotation(ctx);
+                let axis_v = match axis {
+                    1 => Vec3::Y,
+                    2 => Vec3::Z,
+                    _ => Vec3::X,
+                };
+                let current = quat_rotate_vec(q, axis_v).normalized();
+                let target = vector.eval_vec(ctx).normalized();
+                if current.len() < 1e-12 || target.len() < 1e-12 {
+                    return q;
+                }
+                let dot = current.dot(target).clamp(-1.0, 1.0);
+                let align = if dot > 0.99999 {
+                    [1.0, 0.0, 0.0, 0.0]
+                } else if dot < -0.99999 {
+                    // 180° about any axis perpendicular to current.
+                    let perp = if current.y.abs() < 0.9 {
+                        Vec3::Y.cross(current).normalized()
+                    } else {
+                        Vec3::X.cross(current).normalized()
+                    };
+                    quat_from_axis_angle(perp, std::f64::consts::PI)
+                } else {
+                    quat_from_axis_angle(current.cross(target), dot.acos())
+                };
+                quat_normalize(quat_mul(align, q))
             }
         }
     }
