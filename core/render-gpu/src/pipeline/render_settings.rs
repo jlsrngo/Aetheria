@@ -185,6 +185,15 @@ pub struct NprV3Settings {
     pub ssgi_strength: f32,
     #[serde(alias = "ssrStrength", default)]
     pub ssr_strength: f32,
+    /// K-REN13 SSR raymarch thickness in meters (`0` = legacy 0.28/scene_rad).
+    #[serde(alias = "ssrThicknessM", default)]
+    pub ssr_thickness_m: f32,
+    /// K-REN13 SSR max raymarch distance in meters (`0` = legacy 4.5).
+    #[serde(alias = "ssrMaxDistanceM", default)]
+    pub ssr_max_distance_m: f32,
+    /// K-REN13 Fast-GI horizon rings (1..=4; `0` = legacy 2-ring SSGI).
+    #[serde(alias = "fastGiRings", default)]
+    pub fast_gi_rings: u32,
     #[serde(alias = "motionBlurStrength", default)]
     pub motion_blur_strength: f32,
     /// K-REN12 per-light direct contribution luminance clamp (`0` = off).
@@ -264,6 +273,9 @@ impl Default for NprV3Settings {
             csm_far_m: default_csm_far_m(),
             ssgi_strength: 0.0,
             ssr_strength: 0.0,
+            ssr_thickness_m: 0.0,
+            ssr_max_distance_m: 0.0,
+            fast_gi_rings: 0,
             motion_blur_strength: 0.0,
             direct_light_clamp: 0.0,
             sss_strength: 0.0,
@@ -351,6 +363,11 @@ impl NprV3Settings {
             || !self.pcss_softness.is_finite()
             || !self.ssr_strength.is_finite()
             || self.ssr_strength < 0.0
+            || !self.ssr_thickness_m.is_finite()
+            || self.ssr_thickness_m < 0.0
+            || !self.ssr_max_distance_m.is_finite()
+            || self.ssr_max_distance_m < 0.0
+            || self.fast_gi_rings > 4
             || !self.dof_fstop.is_finite()
             || self.dof_fstop < 0.0
             || !self.dof_focal_mm.is_finite()

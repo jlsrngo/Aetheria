@@ -181,6 +181,16 @@ impl GbufferPipeline {
             sss_extra: [
                 settings.sss_strength.clamp(0.0, 2.0),
                 settings.sss_radius.max(0.0),
+                if settings.ssr_thickness_m > 0.0 {
+                    settings.ssr_thickness_m / scene_rad.max(1e-3)
+                } else {
+                    0.0
+                },
+                settings.ssr_max_distance_m.max(0.0),
+            ],
+            ssgi_extra: [
+                if settings.fast_gi_rings == 0 { 2.0 } else { settings.fast_gi_rings as f32 },
+                0.0,
                 0.0,
                 0.0,
             ],

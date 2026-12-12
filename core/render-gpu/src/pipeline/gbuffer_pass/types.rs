@@ -93,6 +93,8 @@ pub(crate) struct ResolveUniform {
     pub(crate) froxel_extra: [f32; 4],
     /// K-REN16: x = sss_strength, y = sss_radius_px, z = unused, w = unused.
     pub(crate) sss_extra: [f32; 4],
+    /// K-REN13: x = fast-GI rings (1..=4), yzw unused.
+    pub(crate) ssgi_extra: [f32; 4],
 }
 
 pub(crate) struct GbufferTargets {

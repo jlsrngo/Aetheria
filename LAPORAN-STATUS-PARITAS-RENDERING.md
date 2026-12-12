@@ -38,6 +38,8 @@ tetap 0 dependency domain) + bridge `core/scene-core/src/bridges/jolteon_bridge.
 | K-REN16 (GPU, sebagian) | Separable screen-space SSS di resolve (blur edge-stopping depth+normal, radius ∝ kedalaman), settings `sss_strength/sss_radius`; terverifikasi bleed terminator pada sphere. Belum: profil Christensen-Burley transmission terpisah, separate-albedo penuh | `ee25414` |
 | K-REN12 (GPU, sebagian) | Area lights GPU: kind Rect/Disk pada `GpuExtraLight` (+size/up/temperature Kelvin dengan `kelvin_gains` relatif 6500 K), evaluasi solid-angle difus (rect via Van Oosterom 2-triangle, disk via proyeksi) di toon shader, `direct_light_clamp` per-lampu; shadow VP area memakai jalur spot. Belum: LTC specular terfit, clustered culling, IES GPU, light-linking GPU | push ini |
 
+| K-REN13 (GPU, sebagian) | SSR kini memakai `ssr_thickness_m`/`ssr_max_distance_m` settings (sebelumnya hard-coded 0.28/4.5) lewat slot `sss_extra.z/w`; SSGI horizon memakai `fast_gi_rings` 1..=4 (uniform `ssgi_extra`, normalisasi tap mengikuti jumlah ring). Terverifikasi render: thickness & rings mengubah output. Belum: Hi-Z pyramid trace, ray-denoiser khusus, rough refraction/thickness amend | push ini |
+
 Verifikasi K-REN1: `cargo test -p scene-core --lib -- jolteon_bridge` → 2 passed
 (uncap 1280px, lobes mengubah render Path, border menghitamkan sudut di luar crop,
 guard `[CHECK]`); `cargo test -p render-cpu --lib` → 28 passed.

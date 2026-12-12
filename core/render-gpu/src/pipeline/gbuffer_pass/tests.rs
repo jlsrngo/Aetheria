@@ -551,6 +551,61 @@
     }
 
     #[test]
+    fn kmot_ren13_ssr_thickness_and_fast_gi_rings_change_render() {
+        use crate::schema::NprV3Settings;
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(91, &uv_sphere(0.55, 32, 48));
+        renderer.upload_mesh(92, &ground_quad(5.0, 5.0));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 1.1, 2.8),
+            target: Vec3::new(0.0, 0.1, 0.0),
+            up: Vec3::Y,
+            fov_deg: 40.0,
+            ..Default::default()
+        };
+        let items = [
+            DrawItem {
+                mesh_key: 91,
+                model: Mat4::IDENTITY,
+                base_color: [0.75, 0.55, 0.35, 1.0],
+                shadow_color: [0.3, 0.2, 0.12, 1.0],
+                kind: DrawKind::Toon,
+                ..Default::default()
+            },
+            DrawItem {
+                mesh_key: 92,
+                model: Mat4::from_translation(Vec3::new(0.0, -0.56, 0.0)) * Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+                base_color: [0.42, 0.44, 0.48, 1.0],
+                shadow_color: [0.18, 0.18, 0.2, 1.0],
+                kind: DrawKind::Toon,
+                ..Default::default()
+            },
+        ];
+        let sun = Vec3::new(0.45, 0.75, 0.35);
+        let render_with = |renderer: &mut RigRenderer, thickness: f32, rings: u32| -> Vec<u8> {
+            let mut s = NprV3Settings::default();
+            s.outline_ink_hex = Some("#2b1910".to_string());
+            s.ssr_strength = 1.0;
+            s.ssr_thickness_m = thickness;
+            s.ssgi_strength = 1.0;
+            s.fast_gi_rings = rings;
+            renderer.set_npr_v3_settings(Some(s));
+            renderer
+                .render_frame_rgba(160, 160, [0.10, 0.12, 0.16, 1.0], sun, &cam, &items)
+                .expect("ssr/ssgi render")
+        };
+        let thin = render_with(&mut renderer, 0.02, 1);
+        let thick = render_with(&mut renderer, 1.5, 1);
+        let rings4 = render_with(&mut renderer, 0.02, 4);
+        let mean_diff = |a: &[u8], b: &[u8]| -> f64 {
+            a.iter().zip(b.iter()).map(|(&x, &y)| (x as i32 - y as i32).abs() as f64).sum::<f64>() / a.len() as f64
+        };
+        assert!(mean_diff(&thin, &thick) > 0.3, "SSR thickness must change hits (diff={:.3})", mean_diff(&thin, &thick));
+        assert!(mean_diff(&thin, &rings4) > 0.2, "Fast-GI rings must change SSGI (diff={:.3})", mean_diff(&thin, &rings4));
+    }
+
+    #[test]
     fn kmot_ren12_kelvin_gains_and_area_light_rendering() {
         use crate::schema::{kelvin_gains, GpuExtraLight, GpuLightKind, NprV3Settings};
         // 6500 K is neutral; 3200 K is warm (R gain > B gain).

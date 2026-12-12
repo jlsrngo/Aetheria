@@ -40,6 +40,8 @@ struct ResolveUniform {
     froxel_extra: vec4<f32>,
     // K-REN16 separable SSS: x = strength, y = radius_px, z/w = unused
     sss_extra: vec4<f32>,
+    // K-REN13: x = fast-GI rings, yzw = unused
+    ssgi_extra: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: ResolveUniform;
@@ -263,12 +265,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         rgb = rgb * ao;
     }
 
-    // 2b. Horizon-Aware 2-Ring SSGI Indirect Bounce (M33)
+    // 2b. Horizon-Aware SSGI Indirect Bounce (M33) + K-REN13 Fast-GI rings
     if (ssgi_str > 1e-4 && center_z < 0.995) {
+        let gi_rings = clamp(i32(u.ssgi_extra.x + 0.5), 1, 4);
         var gi = vec3<f32>(0.0);
         var w_gi = 0.0;
         for (var k = 0u; k < 8u; k = k + 1u) {
-            for (var ring = 1; ring <= 2; ring = ring + 1) {
+            for (var ring = 1; ring <= gi_rings; ring = ring + 1) {
                 let sc = clamp(base_c + dirs[k] * (ring * 6 * s), vec2<i32>(0, 0), max_c);
                 let nz_q = textureLoad(normal_z_tex, sc, 0);
                 if (nz_q.w < 0.995) {
@@ -283,7 +286,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             }
         }
         if (w_gi > 1e-5) {
-            rgb = clamp(rgb + (gi / 8.0) * ssgi_str * 0.48, vec3<f32>(0.0), vec3<f32>(1.5));
+            rgb = clamp(rgb + (gi / f32(8 * gi_rings)) * ssgi_str * 0.48, vec3<f32>(0.0), vec3<f32>(1.5));
         }
     }
 
@@ -318,8 +321,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // 2c. Real World-Ray Screen-Space Reflections (SSR, M33)
     if (ssr_str > 1e-4 && center_z < 0.995) {
         let refl_dir = normalize(reflect(ray_dir, world_n));
-        let max_dist_m = 4.5;
-        let thickness = 0.28 / scene_rad;
+        let max_dist_m = select(4.5, u.sss_extra.w, u.sss_extra.w > 0.0);
+        let thickness = select(0.28 / scene_rad, u.sss_extra.z, u.sss_extra.z > 0.0);
         var hit_col = vec3<f32>(0.0);
         var hit_w = 0.0;
         for (var step_i = 1; step_i <= 16; step_i = step_i + 1) {

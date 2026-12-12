@@ -197,6 +197,7 @@ impl GbufferPipeline {
                 dof_extra: [0.0; 4],
                 froxel_extra: [0.0; 4],
                 sss_extra: [0.0; 4],
+                ssgi_extra: [0.0; 4],
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
