@@ -83,13 +83,124 @@ struct LaplacianLoop {
     f: [f64; 3],
 }
 
+/// Matrix-free PCG solve of the normal equations `(AᵀA) x = Aᵀ rhs` for
+/// the sparse implicit-Laplacian system (audit K8), where `rows` are the
+/// assembled sparse rows of `A`. Jacobi preconditioner from `diag(AᵀA)`;
+/// warm-started at the current unknown positions. Returns `None` on
+/// breakdown/non-convergence (caller keeps the input positions, matching
+/// the dense path's contract).
+fn pcg_normal_solve(
+    rows: &[BTreeMap<usize, f64>],
+    rhs: &[[f64; 3]],
+    x0: &[Vec3],
+) -> Option<Vec<Vec3>> {
+    let nv = rhs.len();
+    if nv == 0 || rows.len() != nv || x0.len() != nv {
+        return None;
+    }
+    let mut diag = vec![0.0f64; nv];
+    for row in rows {
+        for (&i, &v) in row {
+            diag[i] += v * v;
+        }
+    }
+    for d in diag.iter_mut() {
+        if *d <= 0.0 || !d.is_finite() {
+            *d = 1.0;
+        }
+    }
+    let matvec = |x: &[f64], out: &mut [f64]| {
+        // t = A x
+        let mut t = vec![0.0f64; nv];
+        for (r, row) in rows.iter().enumerate() {
+            let mut s = 0.0;
+            for (&i, &v) in row {
+                s += v * x[i];
+            }
+            t[r] = s;
+        }
+        // out = Aᵀ t
+        out.iter_mut().for_each(|v| *v = 0.0);
+        for (r, row) in rows.iter().enumerate() {
+            for (&i, &v) in row {
+                out[i] += v * t[r];
+            }
+        }
+    };
+    let max_iter = (4 * nv).clamp(2000, 30_000);
+    let mut solution = vec![Vec3::ZERO; nv];
+    for c in 0..3 {
+        // b = Aᵀ rhs_c
+        let mut b = vec![0.0f64; nv];
+        for (r, row) in rows.iter().enumerate() {
+            for (&i, &v) in row {
+                b[i] += v * rhs[r][c];
+            }
+        }
+        let bnorm = b.iter().map(|v| v * v).sum::<f64>().sqrt().max(1.0);
+        let tol = 1e-10 * bnorm;
+        let mut x: Vec<f64> = x0.iter().map(|p| [p.x, p.y, p.z][c]).collect();
+        let mut ax = vec![0.0f64; nv];
+        matvec(&x, &mut ax);
+        let mut r: Vec<f64> = b.iter().zip(&ax).map(|(bi, ai)| bi - ai).collect();
+        let rnorm = |r: &[f64]| r.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if rnorm(&r) > tol {
+            let mut z: Vec<f64> = r.iter().zip(&diag).map(|(ri, di)| ri / di).collect();
+            let mut p = z.clone();
+            let mut rz: f64 = r.iter().zip(&z).map(|(ri, zi)| ri * zi).sum();
+            let mut converged = false;
+            for _ in 0..max_iter {
+                let mut ap = vec![0.0f64; nv];
+                matvec(&p, &mut ap);
+                let pap: f64 = p.iter().zip(&ap).map(|(pi, ai)| pi * ai).sum();
+                if !(pap > 0.0) || !pap.is_finite() {
+                    break;
+                }
+                let alpha = rz / pap;
+                for i in 0..nv {
+                    x[i] += alpha * p[i];
+                    r[i] -= alpha * ap[i];
+                }
+                if rnorm(&r) <= tol {
+                    converged = true;
+                    break;
+                }
+                for i in 0..nv {
+                    z[i] = r[i] / diag[i];
+                }
+                let rz_new: f64 = r.iter().zip(&z).map(|(ri, zi)| ri * zi).sum();
+                if !(rz_new > 0.0) || !rz_new.is_finite() {
+                    break;
+                }
+                let beta = rz_new / rz;
+                for i in 0..nv {
+                    p[i] = z[i] + beta * p[i];
+                }
+                rz = rz_new;
+            }
+            if !converged {
+                return None;
+            }
+        }
+        for i in 0..nv {
+            match c {
+                0 => solution[i].x = x[i],
+                1 => solution[i].y = x[i],
+                _ => solution[i].z = x[i],
+            }
+        }
+    }
+    Some(solution)
+}
+
 /// One implicit cotangent-Laplacian sweep (Blender `bmo_smooth_laplacian_vert_exec`
 /// system): selected faces are faces whose vertices are all selected; unknown
 /// variables are the selected, non-degenerate vertices; all other vertices
 /// stay fixed and contribute to the right-hand side. `lambda` drives both the
 /// interior cotangent term (`lambda_factor`) and the boundary term
-/// (`lambda_border`). Systems above 1500 unknowns use an explicit
-/// cotangent-weighted Jacobi fallback with the same weights.
+/// (`lambda_border`). Systems above 1500 unknowns solve the same sparse
+/// system with a matrix-free PCG normal-equations iteration (audit K8:
+/// no dense matrix and no fidelity cliff at the threshold).
 fn laplacian_implicit_sweep(
     mesh: &PolyMesh,
     selected: &BTreeSet<usize>,
@@ -134,7 +245,6 @@ fn laplacian_implicit_sweep(
 
     let mut zerola = vec![false; n];
     let mut vlengths = vec![0.0f64; n];
-    let mut border_weights: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); n];
     let mut border_edges: Vec<(usize, usize, f64)> = Vec::new();
     for (&(a, b), &c) in &edge_count {
         if c == 1 && !(selected.contains(&a) && selected.contains(&b)) {
@@ -144,8 +254,6 @@ fn laplacian_implicit_sweep(
                 vlengths[a] += w;
                 vlengths[b] += w;
                 border_edges.push((a, b, w));
-                border_weights[a].insert(b, w);
-                border_weights[b].insert(a, w);
             } else {
                 zerola[a] = true;
                 zerola[b] = true;
@@ -207,57 +315,6 @@ fn laplacian_implicit_sweep(
         return positions.clone();
     }
 
-    // Unscaled cotangent neighbor weights (explicit fallback).
-    let mut f_neigh: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); n];
-    for t in &triples {
-        if ok(t.prev) {
-            *f_neigh[t.prev].entry(t.curr).or_default() += t.f[1];
-            *f_neigh[t.prev].entry(t.next).or_default() += t.f[0];
-        }
-        if ok(t.curr) {
-            *f_neigh[t.curr].entry(t.next).or_default() += t.f[2];
-            *f_neigh[t.curr].entry(t.prev).or_default() += t.f[1];
-        }
-        if ok(t.next) {
-            *f_neigh[t.next].entry(t.curr).or_default() += t.f[2];
-            *f_neigh[t.next].entry(t.prev).or_default() += t.f[0];
-        }
-    }
-
-    if unknowns.len() > 1500 {
-        let mut out = positions.clone();
-        for &v in &unknowns {
-            if vert_boundary[v] {
-                let bw = &border_weights[v];
-                if bw.is_empty() {
-                    continue;
-                }
-                let s: f64 = bw.values().sum();
-                let mut avg = Vec3::ZERO;
-                for (&ni, &w) in bw {
-                    avg += positions[ni] * w;
-                }
-                avg = avg * (1.0 / s);
-                let k = (2.0 * lambda).clamp(0.0, 1.0);
-                out[v] = positions[v] + (avg - positions[v]) * k;
-            } else {
-                let fw = &f_neigh[v];
-                let s: f64 = fw.values().sum();
-                if s == 0.0 {
-                    continue;
-                }
-                let mut avg = Vec3::ZERO;
-                for (&ni, &w) in fw {
-                    avg += positions[ni] * w;
-                }
-                avg = avg * (1.0 / s);
-                let k = (lambda / (4.0 * ring_areas[v])).clamp(0.0, 1.0);
-                out[v] = positions[v] + (avg - positions[v]) * k;
-            }
-        }
-        return out;
-    }
-
     let vw: Vec<f64> = (0..n)
         .map(|i| {
             let w = vweights[i] * ring_areas[i];
@@ -279,7 +336,7 @@ fn laplacian_implicit_sweep(
         .collect();
 
     let unk = unknowns.len();
-    let mut mat = vec![vec![0.0f64; unk]; unk];
+    let mut rows: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); unk];
     let mut rhs: Vec<[f64; 3]> = unknowns
         .iter()
         .map(|&v| {
@@ -288,7 +345,7 @@ fn laplacian_implicit_sweep(
         })
         .collect();
     for (i, &v) in unknowns.iter().enumerate() {
-        mat[i][i] = if vert_boundary[v] {
+        *rows[i].entry(i).or_default() += if vert_boundary[v] {
             1.0 + lambda * 2.0
         } else {
             1.0 + lambda / (4.0 * ring_areas[v])
@@ -296,8 +353,8 @@ fn laplacian_implicit_sweep(
     }
     // Entries for one row (unknown) into a column vertex; fixed columns move
     // to the right-hand side.
-    fn add_entry(
-        mat: &mut Vec<Vec<f64>>,
+    fn add_sparse(
+        rows: &mut Vec<BTreeMap<usize, f64>>,
         rhs: &mut Vec<[f64; 3]>,
         unk_index: &[usize],
         positions: &[Vec3],
@@ -311,7 +368,7 @@ fn laplacian_implicit_sweep(
         }
         let col = unk_index[col_vert];
         if col != usize::MAX {
-            mat[row][col] += val;
+            *rows[row].entry(col).or_default() += val;
         } else {
             let p = positions[col_vert];
             rhs[row][0] -= val * p.x;
@@ -321,27 +378,44 @@ fn laplacian_implicit_sweep(
     }
     for t in &triples {
         if ok(t.prev) {
-            add_entry(&mut mat, &mut rhs, &unk_index, positions, t.prev, t.curr, t.f[1] * vw[t.prev]);
-            add_entry(&mut mat, &mut rhs, &unk_index, positions, t.prev, t.next, t.f[0] * vw[t.prev]);
+            add_sparse(&mut rows, &mut rhs, &unk_index, positions, t.prev, t.curr, t.f[1] * vw[t.prev]);
+            add_sparse(&mut rows, &mut rhs, &unk_index, positions, t.prev, t.next, t.f[0] * vw[t.prev]);
         }
         if ok(t.curr) {
-            add_entry(&mut mat, &mut rhs, &unk_index, positions, t.curr, t.next, t.f[2] * vw[t.curr]);
-            add_entry(&mut mat, &mut rhs, &unk_index, positions, t.curr, t.prev, t.f[1] * vw[t.curr]);
+            add_sparse(&mut rows, &mut rhs, &unk_index, positions, t.curr, t.next, t.f[2] * vw[t.curr]);
+            add_sparse(&mut rows, &mut rhs, &unk_index, positions, t.curr, t.prev, t.f[1] * vw[t.curr]);
         }
         if ok(t.next) {
-            add_entry(&mut mat, &mut rhs, &unk_index, positions, t.next, t.curr, t.f[2] * vw[t.next]);
-            add_entry(&mut mat, &mut rhs, &unk_index, positions, t.next, t.prev, t.f[0] * vw[t.next]);
+            add_sparse(&mut rows, &mut rhs, &unk_index, positions, t.next, t.curr, t.f[2] * vw[t.next]);
+            add_sparse(&mut rows, &mut rhs, &unk_index, positions, t.next, t.prev, t.f[0] * vw[t.next]);
         }
     }
     for &(a, b, w) in &border_edges {
         if !zerola[a] && !zerola[b] {
-            add_entry(&mut mat, &mut rhs, &unk_index, positions, a, b, w * vl[a]);
-            add_entry(&mut mat, &mut rhs, &unk_index, positions, b, a, w * vl[b]);
+            add_sparse(&mut rows, &mut rhs, &unk_index, positions, a, b, w * vl[a]);
+            add_sparse(&mut rows, &mut rhs, &unk_index, positions, b, a, w * vl[b]);
         }
     }
 
-    let Some(solution) = solve_dense_system(mat, rhs) else {
-        return positions.clone();
+    // Small systems keep the exact dense solve; large systems solve the
+    // same sparse system by PCG on the normal equations (audit K8).
+    let solution: Vec<[f64; 3]> = if unk <= 1500 {
+        let mut mat = vec![vec![0.0f64; unk]; unk];
+        for (i, row) in rows.iter().enumerate() {
+            for (&c, &v) in row {
+                mat[i][c] = v;
+            }
+        }
+        let Some(sol) = solve_dense_system(mat, rhs) else {
+            return positions.clone();
+        };
+        sol
+    } else {
+        let x0: Vec<Vec3> = unknowns.iter().map(|&v| positions[v]).collect();
+        let Some(sol) = pcg_normal_solve(&rows, &rhs, &x0) else {
+            return positions.clone();
+        };
+        sol.iter().map(|p| [p.x, p.y, p.z]).collect()
     };
     let mut out = positions.clone();
     for (i, &v) in unknowns.iter().enumerate() {
@@ -542,6 +616,51 @@ mod tests {
             [0usize, 1, 3, 4].iter().any(|&v| quad_sel.verts[v] != mesh.verts[v]),
             "selected quad vertices move"
         );
+    }
+
+    #[test]
+    fn smooth_laplacian_over_1500_unknowns_uses_pcg_path() {
+        // 41x41 grid: 1681 unknowns > 1500 threshold, so the implicit
+        // system takes the sparse PCG path (audit K8) instead of the
+        // former explicit-Jacobi fidelity cliff.
+        let n_dim = 41usize;
+        let mut mesh = PolyMesh::new();
+        for row in 0..n_dim {
+            for col in 0..n_dim {
+                mesh.add_vert(Vec3::new(col as f64, row as f64, 0.0));
+            }
+        }
+        for row in 0..n_dim - 1 {
+            for col in 0..n_dim - 1 {
+                let a = row * n_dim + col;
+                mesh.faces.push(Face::new(
+                    smallvec::smallvec![a, a + 1, a + 1 + n_dim, a + n_dim],
+                    1,
+                    1,
+                ));
+            }
+        }
+        let center = 20 * n_dim + 20;
+        mesh.verts[center].z = 1.0;
+        let all: Vec<usize> = (0..n_dim * n_dim).collect();
+        let out = smooth_laplacian_verts(&mesh, &all, 1.0, 1, 1).unwrap();
+        assert!(out.verts.iter().all(|v| v.is_finite()));
+        // Spike pulled down toward the plane, implicit height mostly kept.
+        assert!(
+            out.verts[center].z > 0.5 && out.verts[center].z < 1.0,
+            "center z={}",
+            out.verts[center].z
+        );
+        // x/y symmetry of the PCG solution around the spike.
+        let px = out.verts[center + 1].z;
+        let py = out.verts[center + n_dim].z;
+        assert!((px - py).abs() < 1e-9, "symmetry {px} vs {py}");
+        let before: f64 = mesh.verts.iter().map(|v| v.z * v.z).sum();
+        let after: f64 = out.verts.iter().map(|v| v.z * v.z).sum();
+        assert!(after < before, "roughness {before} -> {after}");
+        // lambda = 0 is the identity even on the PCG path.
+        let id = smooth_laplacian_verts(&mesh, &all, 0.0, 1, 1).unwrap();
+        assert_eq!(id.verts, mesh.verts);
     }
 
     #[test]

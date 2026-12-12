@@ -462,3 +462,27 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   `rest` sejak commit K-SIM3 `a9acf49` sesi paralel; file tes itu tidak
   tersentuh batch ini). `npm run test:fast` tetap belum dijalankan (tree
   tidak beku karena sesi paralel aktif).
+
+---
+
+## K8 — LaplacianSmooth: cap 1500 dihapus (PCG normal-equations)
+
+- **Temuan audit (§3.1):** `laplacian_implicit_sweep` memakai solver dense
+  sampai 1500 unknowns, lalu jatuh ke fallback Jacobi eksplisit dengan
+  kualitas berbeda (dan tanpa guard validasi solusi) — fidelity cliff.
+- **Perubahan (`core/geometry/src/core/model/ops/cleanup.rs`):**
+  perakitan sistem kini selalu sparse (baris `BTreeMap`, urutan akumulasi
+  per entri identik dengan build dense lama). ≤1500 tetap memakai jalur
+  dense persis sama (numerik tes lama tidak berubah); >1500 memakai
+  `pcg_normal_solve` baru — PCG matrix-free atas normal equations
+  `(AᵀA)x = Aᵀrhs` yang sama, preconditioner Jacobi dari `diag(AᵀA)`,
+  warm-start di posisi input, toleransi residual relatif 1e-10
+  (pola sama dengan B3). Jalur PCG kini juga melewati guard
+  `validate_solution` yang sama dengan jalur dense. Fallback Jacobi
+  eksplisit dan pembangunan `f_neigh`/`border_weights` khusus-nya dihapus.
+- **Verifikasi:** `cargo test -p geometry --lib -- smooth_laplacian`
+  → **5 passed**, termasuk tes baru
+  `smooth_laplacian_over_1500_unknowns_uses_pcg_path` (grid 41×41,
+  spike tengah: finite, tinggi spike turun tapi terjaga, simetri x/y
+  <1e-9, roughness turun, λ=0 identitas persis) dan 4 tes lama tetap
+  hijau tanpa perubahan asersi. Tidak ada warning baru dari file ini.
