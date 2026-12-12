@@ -51,6 +51,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP7.3 range/ramp | Node `MapRange` (Linear/Stepped/Smoothstep + clamp), `Clamp` (MinMax/Range wrap), `ColorRamp` (Ease/Linear/Constant/Cardinal; BSpline dipetakan ke Cardinal terdokumentasi), `FloatCurve` (Catmull-Rom). CPU saja | push ini |
 | K-CMP7.4 tekstur prosedural | Sembilan generator `NoiseTexture` (fBm nilai), `VoronoiTexture` (F1/SmoothF1/DistanceToEdge jittered-grid), `WaveTexture` (bands/rings × sine/sawtooth/triangle), `GaborTexture` (stand-in sinusoid berfase-noise — deviasi), `BrickTexture` (running bond + mortar + bias), `CheckerTexture`, `GradientTexture` (6 tipe), `MagicTexture`, `WhiteNoise` (hash splitmix deterministik). CPU saja. **K-CMP7 dinyatakan selesai** dengan deviasi ini | push ini |
 | K-CMP8 roto masks | File baru `compositor/mask.rs`: datablock `MaskDatablock` (spline Bezier + feather per-titik, shape keys per-frame dengan validasi topologi, cyclic/no-fill, 9 blend layer + invert) dengan rasterizer terdokumentasi (flatten Bezier 16 langkah + even-odd + signed-distance nearest-segment untuk feather); node DAG `Mask` mengevaluasi datablock pada frame konteks. Deviasi: solver CDT/Sweep-Line Blender diganti scanline even-odd; point/plane-track parenting ditunda | push ini |
+| K-CMP9 unifikasi VSE | `StripStack::evaluate_frame` (komposit premultiplied bottom-up per channel dengan 5 blend mode eksisting; Cross = AlphaOver v1 terdokumentasi) + strip `Compositor` effect (`CompositorDag::evaluate_final_image` atas akumulasi di bawahnya) + modifier `StripModifier::Compositor` per-strip; konteks `StripInfo` (channel/start/end/duration dari strip teresolve, frame sumber retimed) kini terpasang nyata. Sumber media per-strip dari pemanggil (decoder menyusul di K-CMP10) | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -184,6 +185,11 @@ Verifikasi K-CMP8: `cargo test -p scene-core --lib compositor` → 50 passed
 interpolasi shape-key menggeser spline + topologi mismatch `[CHECK]`,
 blend multiply tumpang-tindih; node `Mask` DAG pusat=1 sudut=0).
 
+Verifikasi K-CMP9: `cargo test -p scene-core --lib compositor; sequencer` →
+51 + 5 passed (oracle baru `compositor_effect_strip_modifier_and_stripinfo_evaluate`:
+effect strip meng-grade akumulasi 0.5→0.75, modifier meng-grade stripnya
+sendiri, StripInfo DAG sukses hanya dengan konteks strip).
+
 Deviasi tercatat: evaluasi CPU menyalin `FloatImage` pada setiap edge
 (buffer berbagi ala Blender ditunda; lihat doc-comment di `dag.rs`);
 `nodes.rs` lama (6 fitur terakumulasi) tidak direfaktor dalam commit ini
@@ -196,7 +202,7 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP9–K-CMP20** — antrean Fase B/C/D sesuai tabel kernel di dokumen
+1. **K-CMP10–K-CMP20** — antrean Fase B/C/D sesuai tabel kernel di dokumen
    spesifikasi (19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,

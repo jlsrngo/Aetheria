@@ -4619,6 +4619,8 @@ impl CompositorDag {
                 rgba.len()
             ));
         }
+        // Delegate final-image selection to evaluate_final_image below
+        // (kept inline here to preserve the RGBA8-specific error wording).
         let viewers: Vec<String> = self
             .nodes
             .iter()
@@ -4654,6 +4656,34 @@ impl CompositorDag {
         }
         rgba.copy_from_slice(&out.to_rgba8());
         Ok(())
+    }
+
+    /// Evaluates the DAG and returns the unique `Viewer` node's image
+    /// (K-CMP9 VSE unification entry point; same selection rule as
+    /// `apply_to_rgba8` but on FloatImage inputs via the context).
+    pub fn evaluate_final_image(
+        &self,
+        ctx: &DagEvalContext,
+        backend: DagEvalBackend,
+    ) -> Result<FloatImage, String> {
+        let viewers: Vec<String> = self
+            .nodes
+            .iter()
+            .filter(|n| matches!(n.kind, DagNodeKind::Viewer))
+            .map(|n| n.id.clone())
+            .collect();
+        if viewers.len() != 1 {
+            return Err(format!(
+                "[CHECK] Compositor DAG final image requires exactly one Viewer node, found {}",
+                viewers.len()
+            ));
+        }
+        let all = self.evaluate_ctx(ctx, backend)?;
+        let key = format!("{}.image", viewers[0]);
+        all.get(&key)
+            .and_then(|v| v.as_image())
+            .cloned()
+            .ok_or_else(|| format!("[CHECK] Compositor DAG Viewer output '{key}' is not an image"))
     }
 }
 

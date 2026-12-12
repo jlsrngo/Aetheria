@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 pub mod strips;
 
-pub use strips::{ResolvedStrip, Strip, StripBlend, StripKind, StripStack};
+pub use strips::{ResolvedStrip, Strip, StripBlend, StripKind, StripModifier, StripStack};
 
 /// Transition mode applied when exiting a shot into the next shot.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

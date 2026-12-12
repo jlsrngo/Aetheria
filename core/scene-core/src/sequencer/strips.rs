@@ -25,6 +25,9 @@ pub enum StripKind {
     Mask,
     /// Transition/generator strip (cross/add/subtract family lives in `StripBlend`).
     Transition,
+    /// Compositor effect strip (K-CMP9): processes the accumulated
+    /// stack below it through its `compositor_dag`.
+    Compositor,
 }
 
 /// How a strip blends into the channels below it (Blender strip blend modes).
@@ -37,6 +40,16 @@ pub enum StripBlend {
     Add,
     Subtract,
     Multiply,
+}
+
+/// Non-destructive strip modifier (K-CMP9: Compositor modifier only;
+/// the full 13-modifier stack is K-CMP11).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StripModifier {
+    /// Runs the embedded compositor DAG over the strip's image with
+    /// the strip's `StripInfo` evaluation context.
+    Compositor { dag: crate::compositor::CompositorDag },
 }
 
 /// One editorial strip. Meta strips nest children evaluated in meta-local time.
@@ -61,6 +74,12 @@ pub struct Strip {
     /// Nested strips (meta strips only; ignored for leaf kinds).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Strip>,
+    /// Compositor DAG for Compositor effect strips (K-CMP9).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compositor_dag: Option<crate::compositor::CompositorDag>,
+    /// Ordered strip modifiers applied to this strip's image (K-CMP9).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub strip_modifiers: Vec<StripModifier>,
 }
 
 fn default_opacity() -> f32 {
@@ -92,6 +111,8 @@ impl Strip {
             mute: false,
             speed: 1.0,
             children: Vec::new(),
+            compositor_dag: None,
+            strip_modifiers: Vec::new(),
         }
     }
 
@@ -155,6 +176,13 @@ pub struct ResolvedStrip {
     /// Opacity accumulated through meta ancestors (product), clamped `0..=1`.
     pub opacity: f32,
     pub blend: StripBlend,
+    /// Timeline-axis frame range of the leaf strip (StripInfo context).
+    pub start_frame: i32,
+    pub end_frame: i32,
+    /// Compositor DAG carried from the leaf strip (K-CMP9).
+    pub compositor_dag: Option<crate::compositor::CompositorDag>,
+    /// Strip modifiers carried from the leaf strip (K-CMP9).
+    pub strip_modifiers: Vec<StripModifier>,
 }
 
 /// Ordered strip stack (the editorial timeline document).
@@ -208,6 +236,173 @@ impl StripStack {
         });
         out
     }
+
+    /// Evaluates one timeline frame to a straight-alpha FloatImage
+    /// (K-CMP9 unification): resolved strips composite bottom-up in
+    /// channel order over a premultiplied accumulator. Compositor
+    /// effect strips run their DAG over the accumulated image below
+    /// (or their named source when the stack below is empty); strip
+    /// modifiers run after the strip's own image. Sources are
+    /// caller-provided per strip id (media decoders are K-CMP10);
+    /// a missing source contributes transparently. The five current
+    /// blend modes apply (Cross compositing semantics arrive with
+    /// K-CMP10; here Cross behaves as AlphaOver, documented).
+    pub fn evaluate_frame(
+        &self,
+        frame: i32,
+        sources: &std::collections::BTreeMap<String, crate::compositor::FloatImage>,
+        backend: crate::compositor::DagEvalBackend,
+    ) -> Result<crate::compositor::FloatImage, String> {
+        let resolved = self.strips_at(frame);
+        if resolved.is_empty() {
+            return Err(format!(
+                "[CHECK] VSE evaluate_frame: no active strips at frame {frame}"
+            ));
+        }
+        let mut acc: Option<crate::compositor::FloatImage> = None;
+        for r in &resolved {
+            let strip_ctx = crate::compositor::StripInfoData {
+                channel: r.channel,
+                start_frame: r.start_frame as i64,
+                end_frame: r.end_frame as i64,
+            };
+            let dag_ctx = |input: crate::compositor::FloatImage| {
+                crate::compositor::DagEvalContext {
+                    frame: r.source_frame as i64,
+                    time_s: r.source_frame as f32 / 24.0,
+                    passes: std::collections::BTreeMap::from([("Combined".to_string(), input)]),
+                    strip: Some(strip_ctx.clone()),
+                }
+            };
+            let strip_img: crate::compositor::FloatImage =
+                if r.kind == StripKind::Compositor {
+                    let dag = r.compositor_dag.as_ref().ok_or_else(|| {
+                        format!("[CHECK] Compositor effect strip '{}' has no DAG", r.id)
+                    })?;
+                    let input = match (&acc, sources.get(&r.id)) {
+                        (Some(a), _) => straight_from_premul(a),
+                        (None, Some(s)) => s.clone(),
+                        (None, None) => {
+                            return Err(format!(
+                                "[CHECK] Compositor effect strip '{}' has no image below it and no source",
+                                r.id
+                            ))
+                        }
+                    };
+                    dag.evaluate_final_image(&dag_ctx(input), backend)?
+                } else {
+                    match sources.get(&r.id) {
+                        Some(src) => {
+                            let mut cur = src.clone();
+                            for modifier in &r.strip_modifiers {
+                                match modifier {
+                                    StripModifier::Compositor { dag } => {
+                                        cur = dag.evaluate_final_image(&dag_ctx(cur), backend)?;
+                                    }
+                                }
+                            }
+                            cur
+                        }
+                        None => continue,
+                    }
+                };
+            let fg = to_premul(&strip_img, r.opacity);
+            acc = Some(match acc {
+                None => fg,
+                Some(bg) => blend_over_premul(&bg, &fg, r.blend, &r.id)?,
+            });
+        }
+        acc.map(|prem| straight_from_premul(&prem)).ok_or_else(|| {
+            "[CHECK] VSE evaluate_frame: no strip images available (sources missing)".to_string()
+        })
+    }
+}
+
+fn to_premul(img: &crate::compositor::FloatImage, opacity: f32) -> crate::compositor::FloatImage {
+    let mut out = img.data.clone();
+    for px in out.chunks_exact_mut(4) {
+        let a = px[3] * opacity;
+        px[0] *= a;
+        px[1] *= a;
+        px[2] *= a;
+        px[3] = a;
+    }
+    crate::compositor::FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    }
+}
+
+fn straight_from_premul(img: &crate::compositor::FloatImage) -> crate::compositor::FloatImage {
+    let mut out = img.data.clone();
+    for px in out.chunks_exact_mut(4) {
+        if px[3] > 0.0 {
+            px[0] /= px[3];
+            px[1] /= px[3];
+            px[2] /= px[3];
+        } else {
+            px[0] = 0.0;
+            px[1] = 0.0;
+            px[2] = 0.0;
+        }
+    }
+    crate::compositor::FloatImage {
+        width: img.width,
+        height: img.height,
+        data: out,
+    }
+}
+
+fn blend_over_premul(
+    bg: &crate::compositor::FloatImage,
+    fg: &crate::compositor::FloatImage,
+    mode: StripBlend,
+    strip_id: &str,
+) -> Result<crate::compositor::FloatImage, String> {
+    if bg.width != fg.width || bg.height != fg.height {
+        return Err(format!(
+            "[CHECK] VSE strip '{strip_id}' dimensions {}x{} differ from stack {}x{}",
+            fg.width, fg.height, bg.width, bg.height
+        ));
+    }
+    let mut out = vec![0.0f32; bg.data.len()];
+    for i in (0..bg.data.len()).step_by(4) {
+        let (fa, ba) = (fg.data[i + 3], bg.data[i + 3]);
+        match mode {
+            StripBlend::AlphaOver | StripBlend::Cross => {
+                for ch in 0..3 {
+                    out[i + ch] = fg.data[i + ch] + bg.data[i + ch] * (1.0 - fa);
+                }
+                out[i + 3] = fa + ba * (1.0 - fa);
+            }
+            StripBlend::Add => {
+                for ch in 0..4 {
+                    out[i + ch] = fg.data[i + ch] + bg.data[i + ch];
+                }
+                out[i + 3] = out[i + 3].min(1.0);
+            }
+            StripBlend::Subtract => {
+                for ch in 0..4 {
+                    out[i + ch] = (bg.data[i + ch] - fg.data[i + ch]).max(0.0);
+                }
+            }
+            StripBlend::Multiply => {
+                let out_a = fa + ba * (1.0 - fa);
+                for ch in 0..3 {
+                    let bg_s = if ba > 0.0 { bg.data[i + ch] / ba } else { 0.0 };
+                    let fg_s = if fa > 0.0 { fg.data[i + ch] / fa } else { 0.0 };
+                    out[i + ch] = bg_s * fg_s * out_a;
+                }
+                out[i + 3] = out_a;
+            }
+        }
+    }
+    Ok(crate::compositor::FloatImage {
+        width: bg.width,
+        height: bg.height,
+        data: out,
+    })
 }
 
 fn collect_active(strip: &Strip, axis_frame: f32, opacity_product: f32, out: &mut Vec<ResolvedStrip>) {
@@ -230,6 +425,10 @@ fn collect_active(strip: &Strip, axis_frame: f32, opacity_product: f32, out: &mu
         source_frame: strip.source_frame_at(axis_frame),
         opacity,
         blend: strip.blend,
+        start_frame: strip.start_frame,
+        end_frame: strip.end_frame,
+        compositor_dag: strip.compositor_dag.clone(),
+        strip_modifiers: strip.strip_modifiers.clone(),
     });
 }
 
@@ -310,5 +509,109 @@ mod tests {
         meta.mute = true;
         stack.add_strip(meta).unwrap();
         assert!(stack.strips_at(50).is_empty());
+    }
+
+    /// K-CMP9: Compositor effect strip brightens the stack below,
+    /// a Compositor strip modifier transforms its strip's image, and
+    /// StripInfo receives the strip context (errors without it).
+    #[test]
+    fn compositor_effect_strip_modifier_and_stripinfo_evaluate() {
+        use crate::compositor::dag::{CompositorDag, DagNode, DagNodeKind};
+        use crate::compositor::{AovChannel, DagEvalBackend, DagEvalContext, FloatImage};
+        use std::collections::BTreeMap;
+
+        fn bright_dag() -> CompositorDag {
+            CompositorDag {
+                nodes: vec![
+                    DagNode {
+                        id: "src".into(),
+                        kind: DagNodeKind::AovImageInput {
+                            channel: AovChannel::Combined,
+                        },
+                    },
+                    DagNode {
+                        id: "grade".into(),
+                        kind: DagNodeKind::BrightContrast {
+                            brightness: 0.25,
+                            contrast: 1.0,
+                        },
+                    },
+                    DagNode {
+                        id: "view".into(),
+                        kind: DagNodeKind::Viewer,
+                    },
+                ],
+                links: vec![
+                    crate::compositor::DagLink {
+                        from_node: "src".into(),
+                        from_socket: "image".into(),
+                        to_node: "grade".into(),
+                        to_socket: "image".into(),
+                    },
+                    crate::compositor::DagLink {
+                        from_node: "grade".into(),
+                        from_socket: "image".into(),
+                        to_node: "view".into(),
+                        to_socket: "image".into(),
+                    },
+                ],
+            }
+        }
+        fn solid(v: f32) -> FloatImage {
+            FloatImage {
+                width: 2,
+                height: 1,
+                data: vec![v, v, v, 1.0, v, v, v, 1.0],
+            }
+        }
+        let mut sources = BTreeMap::new();
+        sources.insert("base".to_string(), solid(0.5));
+
+        // Effect strip over the base image: 0.5 + 0.25 = 0.75.
+        let mut stack = StripStack::new();
+        stack
+            .add_strip(Strip::new("base", "Base", StripKind::Image, 1, 0, 10))
+            .unwrap();
+        let mut effect = Strip::new("fx", "Grade FX", StripKind::Compositor, 2, 0, 10);
+        effect.compositor_dag = Some(bright_dag());
+        stack.add_strip(effect).unwrap();
+        let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
+        assert!((out.data[0] - 0.75).abs() < 1e-6, "effect grade px: {}", out.data[0]);
+
+        // Strip modifier on the base strip alone: also 0.75.
+        let mut stack = StripStack::new();
+        let mut modulated = Strip::new("base", "Base", StripKind::Image, 1, 0, 10);
+        modulated.strip_modifiers = vec![StripModifier::Compositor { dag: bright_dag() }];
+        stack.add_strip(modulated).unwrap();
+        let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
+        assert!((out.data[0] - 0.75).abs() < 1e-6, "modifier grade px: {}", out.data[0]);
+
+        // StripInfo context: passthrough DAG with a standalone
+        // StripInfo node succeeds inside evaluate_frame (ctx present)
+        // and fails standalone without strip context.
+        let mut passthrough = bright_dag();
+        passthrough.nodes.push(DagNode {
+            id: "info".into(),
+            kind: DagNodeKind::StripInfo,
+        });
+        let mut stack = StripStack::new();
+        let mut modulated = Strip::new("base", "Base", StripKind::Image, 1, 0, 10);
+        modulated.strip_modifiers = vec![StripModifier::Compositor { dag: passthrough.clone() }];
+        stack.add_strip(modulated).unwrap();
+        let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
+        assert!((out.data[0] - 0.75).abs() < 1e-6, "stripinfo ctx passthrough: {}", out.data[0]);
+        let standalone = passthrough.evaluate_ctx(
+            &DagEvalContext {
+                frame: 0,
+                time_s: 0.0,
+                passes: BTreeMap::from([("Combined".to_string(), solid(0.5))]),
+                strip: None,
+            },
+            DagEvalBackend::Cpu,
+        );
+        assert!(
+            standalone.unwrap_err().contains("strip context"),
+            "standalone StripInfo must require context"
+        );
     }
 }
