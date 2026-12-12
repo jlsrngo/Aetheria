@@ -383,4 +383,85 @@ impl UnifiedScene {
         self.datablocks.invalidate_frames();
         Ok(max_disp)
     }
+
+    // --- K-SIM20 unified point caches ---
+
+    /// Registers (or replaces) a named point cache on the scene.
+    pub fn add_point_cache(&mut self, name: &str, cache: motion::PointCache) -> Result<(), String> {
+        if self.point_caches.get(name).is_some() {
+            self.point_caches.caches.insert(name.to_string(), cache);
+            return Ok(());
+        }
+        self.point_caches.add(name, cache)
+    }
+
+    pub fn point_cache(&self, name: &str) -> Option<&motion::PointCache> {
+        self.point_caches.get(name)
+    }
+
+    /// Drops cached frames >= `frame` in one cache (Blender invalidate).
+    pub fn invalidate_point_cache_from(&mut self, name: &str, frame: i32) -> Result<(), String> {
+        let cache = self
+            .point_caches
+            .get_mut(name)
+            .ok_or_else(|| format!("[CHECK] unknown point cache '{name}'"))?;
+        cache.invalidate_from_frame(frame);
+        self.datablocks.invalidate_frames();
+        Ok(())
+    }
+
+    /// Bakes an attached cloth entity into a named point cache (entity id)
+    /// at `fps`, recording positions each frame deterministically from rest
+    /// at `start_frame`. Returns frames baked.
+    pub fn bake_cloth_point_cache(
+        &mut self,
+        entity_id: &str,
+        start_frame: i32,
+        end_frame: i32,
+        fps: f32,
+    ) -> Result<usize, String> {
+        if !self.active_cloths.contains_key(entity_id) {
+            return Err(format!("[CHECK] bake_cloth_point_cache: entity '{entity_id}' has no attached cloth"));
+        }
+        if !fps.is_finite() || fps <= 0.0 {
+            return Err(format!("[CHECK] bake_cloth_point_cache fps {fps} invalid"));
+        }
+        let mut cache = motion::PointCache::new(start_frame, end_frame)?;
+        // Deterministic reset at the bake start time, then record per frame.
+        self.last_cloth_time_s = -1.0;
+        let dt = 1.0 / fps;
+        for frame in start_frame..=end_frame {
+            let t = frame as f32 * dt;
+            self.step_cloth(t, 1, dt)?;
+            let sb = self.active_cloths.get(entity_id).expect("cloth present");
+            let mut positions = Vec::with_capacity(sb.positions.len() * 3);
+            for p in &sb.positions {
+                positions.extend_from_slice(p);
+            }
+            cache.record(
+                motion::PointCacheFrame::new(frame, t)
+                    .with_series("cloth.positions", positions)
+                    .with_series("meta.fps", vec![fps]),
+            )?;
+        }
+        self.point_caches.caches.insert(entity_id.to_string(), cache);
+        Ok((end_frame - start_frame + 1).max(0) as usize)
+    }
+
+    /// Samples cached cloth positions for an entity at `time_s` (interpolated
+    /// between baked frames). `None` when no cache covers the time.
+    pub fn sample_cloth_cache(&self, entity_id: &str, time_s: f32) -> Option<Vec<[f32; 3]>> {
+        let cache = self.point_caches.get(entity_id)?;
+        let fps = cache
+            .frame(cache.start_frame)
+            .and_then(|f| f.series.get("meta.fps"))
+            .and_then(|v| v.first().copied())
+            .filter(|v| *v > 0.0)
+            .unwrap_or(30.0);
+        let flat = cache.sample_series("cloth.positions", time_s * fps)?;
+        if flat.len() % 3 != 0 {
+            return None;
+        }
+        Some(flat.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect())
+    }
 }

@@ -667,7 +667,15 @@ impl UnifiedScene {
             }
 
             let mut mesh_data = if let Some(sb) = self.active_cloths.get(&ent.id) {
-                let simulated = sb.to_forma_mesh(eval_poly);
+                // K-SIM20: baked point cache wins for deterministic scrubbing.
+                let cached = self.sample_cloth_cache(&ent.id, time_s).and_then(|positions| {
+                    (positions.len() == sb.positions.len()).then_some({
+                        let mut c = sb.clone();
+                        c.positions = positions;
+                        c
+                    })
+                });
+                let simulated = cached.as_ref().unwrap_or(sb).to_forma_mesh(eval_poly);
                 poly_mesh_to_mesh_data(&simulated)
             } else if let Some(ref rig) = working_rig {
                 if rig.bindings.contains_key(&ent.forma_part) {

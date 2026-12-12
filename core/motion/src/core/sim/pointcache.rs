@@ -180,6 +180,178 @@ impl PointCache {
     }
 }
 
+/// Out-of-range sampling mode for [`PointCache::sample_series_extrapolated`]
+/// (Blender standalone volume/clip extrapolation equivalents).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CacheExtrapolation {
+    /// Return `None` outside the baked range.
+    #[default]
+    Clip,
+    /// Hold the nearest baked frame's values.
+    Extend,
+    /// Mirror back and forth across the baked range.
+    PingPong,
+    /// Wrap around the baked range.
+    Repeat,
+}
+
+impl PointCache {
+    /// Samples with an out-of-range extrapolation mode over the baked frame
+    /// range `[start_frame, end_frame]` (frames actually recorded).
+    pub fn sample_series_extrapolated(
+        &self,
+        name: &str,
+        frame: f32,
+        mode: CacheExtrapolation,
+    ) -> Option<Vec<f32>> {
+        if !frame.is_finite() {
+            return None;
+        }
+        let (Some(lo), Some(hi)) = (self.frames.keys().next().copied(), self.frames.keys().next_back().copied()) else {
+            return None;
+        };
+        if frame >= lo as f32 && frame <= hi as f32 {
+            return self.sample_series(name, frame);
+        }
+        match mode {
+            CacheExtrapolation::Clip => None,
+            CacheExtrapolation::Extend => {
+                let f = if frame < lo as f32 { lo } else { hi };
+                self.frames.get(&f)?.series.get(name).cloned()
+            }
+            CacheExtrapolation::Repeat => {
+                let span = (hi - lo + 1) as f32;
+                if span <= 0.0 {
+                    return None;
+                }
+                let mut f = lo as f32 + (frame - lo as f32).rem_euclid(span);
+                if f > hi as f32 {
+                    f = hi as f32;
+                }
+                self.sample_series(name, f)
+            }
+            CacheExtrapolation::PingPong => {
+                let span = (hi - lo) as f32;
+                if span <= 0.0 {
+                    return self.sample_series(name, lo as f32);
+                }
+                let period = 2.0 * span;
+                let mut t = (frame - lo as f32).rem_euclid(period);
+                if t > span {
+                    t = period - t;
+                }
+                self.sample_series(name, lo as f32 + t)
+            }
+        }
+    }
+
+    /// Drops all frames >= `frame` (Blender invalidate-from-frame).
+    pub fn invalidate_from_frame(&mut self, frame: i32) {
+        self.frames.retain(|&f, _| f < frame);
+    }
+
+    /// Copies baked frames from `src` into this cache over `[from, to]`
+    /// (Blender Bake from Cache), replacing overlapping frames.
+    pub fn bake_from_cache(&mut self, src: &PointCache, from: i32, to: i32) -> Result<usize, String> {
+        if to < from {
+            return Err(format!("[CHECK] bake_from_cache range [{from}, {to}] is empty"));
+        }
+        let mut copied = Vec::new();
+        for f in from..=to {
+            if let Some(fr) = src.frames.get(&f) {
+                copied.push(fr.clone());
+            }
+        }
+        let mut count = 0usize;
+        for fr in copied {
+            self.record(fr)?;
+            count += 1;
+        }
+        Ok(count)
+    }
+}
+
+/// K-SIM20 unified cache manager: multiple named point caches per scene /
+/// object (Blender `PTCACHE_OT_add/remove` equivalents).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PointCacheSet {
+    pub caches: BTreeMap<String, PointCache>,
+}
+
+impl PointCacheSet {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn add(&mut self, name: impl Into<String>, cache: PointCache) -> Result<(), String> {
+        let name = name.into();
+        if name.trim().is_empty() {
+            return Err("[CHECK] point cache name is required".into());
+        }
+        if self.caches.insert(name.clone(), cache).is_some() {
+            return Err(format!("[CHECK] point cache '{name}' already exists"));
+        }
+        Ok(())
+    }
+
+    pub fn remove(&mut self, name: &str) -> Result<PointCache, String> {
+        self.caches
+            .remove(name)
+            .ok_or_else(|| format!("[CHECK] unknown point cache '{name}'"))
+    }
+
+    pub fn get(&self, name: &str) -> Option<&PointCache> {
+        self.caches.get(name)
+    }
+
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut PointCache> {
+        self.caches.get_mut(name)
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.caches.keys().cloned().collect()
+    }
+
+    /// Invalidates every cache from `frame` onward (`Free Bake` / invalidate).
+    pub fn invalidate_all_from_frame(&mut self, frame: i32) {
+        for c in self.caches.values_mut() {
+            c.invalidate_from_frame(frame);
+        }
+    }
+
+    pub fn clear_all(&mut self) {
+        for c in self.caches.values_mut() {
+            c.clear();
+        }
+    }
+}
+
+/// Builds a frame from named series (rigid transforms, volumes, ...).
+pub fn frame_from_named_series(
+    frame: i32,
+    time: f32,
+    series: BTreeMap<String, Vec<f32>>,
+) -> PointCacheFrame {
+    let mut f = PointCacheFrame::new(frame, time);
+    f.series = series;
+    f
+}
+
+/// Rigid-body transform snapshot series: per-body `[pos.xyz, quat.xyzw]`.
+pub fn series_from_rigid_transforms(
+    transforms: &BTreeMap<String, ([f32; 3], [f32; 4])>,
+) -> BTreeMap<String, Vec<f32>> {
+    let mut out = BTreeMap::new();
+    for (name, (pos, quat)) in transforms {
+        out.insert(
+            format!("rigid.{name}"),
+            vec![pos[0], pos[1], pos[2], quat[0], quat[1], quat[2], quat[3]],
+        );
+    }
+    out
+}
+
 /// Snapshots a `ClothSim` (positions + previous positions, pinned mask) into a cache frame.
 pub fn frame_from_cloth(frame: i32, time: f32, cloth: &ClothSim) -> PointCacheFrame {
     let flatten = |v: &[glam::Vec3]| -> Vec<f32> {
@@ -250,6 +422,51 @@ mod tests {
         std::fs::remove_file(&path).ok();
         assert_eq!(loaded, cache);
         assert_eq!(loaded.sample_series("pos", 2.5), Some(vec![2.5, 25.0]));
+    }
+
+    #[test]
+    fn kmot_sim20_set_extrapolation_and_bake_from_cache() {
+        let mut cache = PointCache::new(0, 4).unwrap();
+        for f in 0..=4 {
+            cache
+                .record(PointCacheFrame::new(f, f as f32).with_series("x", vec![f as f32 * 10.0]))
+                .unwrap();
+        }
+        // Repeat wraps 5 -> frame 0 value; PingPong mirrors 5 -> frame 3 (30), 6 -> 20.
+        assert_eq!(
+            cache.sample_series_extrapolated("x", 5.0, CacheExtrapolation::Repeat),
+            Some(vec![0.0])
+        );
+        assert_eq!(
+            cache.sample_series_extrapolated("x", 5.0, CacheExtrapolation::PingPong),
+            Some(vec![30.0])
+        );
+        assert_eq!(
+            cache.sample_series_extrapolated("x", 6.0, CacheExtrapolation::PingPong),
+            Some(vec![20.0])
+        );
+        assert_eq!(
+            cache.sample_series_extrapolated("x", 99.0, CacheExtrapolation::Extend),
+            Some(vec![40.0])
+        );
+        assert_eq!(cache.sample_series_extrapolated("x", 99.0, CacheExtrapolation::Clip), None);
+        // Invalidate + bake-from-cache.
+        let mut dst = PointCache::new(0, 4).unwrap();
+        let copied = dst.bake_from_cache(&cache, 1, 3).unwrap();
+        assert_eq!(copied, 3);
+        assert_eq!(dst.sample_series("x", 2.0), Some(vec![20.0]));
+        dst.invalidate_from_frame(2);
+        assert!(!dst.is_baked(2) && dst.is_baked(1));
+
+        let mut set = PointCacheSet::new();
+        set.add("cloth_a", cache).unwrap();
+        assert!(set.add("cloth_a", PointCache::new(0, 1).unwrap()).is_err_and(|e| e.contains("[CHECK]")));
+        set.add("rigid_a", PointCache::new(0, 2).unwrap()).unwrap();
+        assert_eq!(set.names(), vec!["cloth_a".to_string(), "rigid_a".to_string()]);
+        set.invalidate_all_from_frame(3);
+        assert!(!set.get("cloth_a").unwrap().is_baked(3));
+        assert!(set.remove("rigid_a").is_ok());
+        assert!(set.remove("rigid_a").is_err());
     }
 
     #[test]

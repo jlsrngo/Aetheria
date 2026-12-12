@@ -111,7 +111,8 @@ pub use core::sim::particle_hair::{
     HairEmitterSpec, HairStrand, HairSystem,
 };
 pub use core::sim::pointcache::{
-    frame_from_cloth, frame_from_particles, PointCache, PointCacheFrame,
+    frame_from_cloth, frame_from_named_series, frame_from_particles, series_from_rigid_transforms,
+    CacheExtrapolation, PointCache, PointCacheFrame, PointCacheSet,
 };
 pub use core::registry::{
     ChannelDomainMeta, ChannelEvaluatorFn, ChannelMeta, ChannelRegistry, ChannelValueType,

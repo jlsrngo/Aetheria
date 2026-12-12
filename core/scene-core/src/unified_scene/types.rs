@@ -164,6 +164,8 @@ pub struct UnifiedScene {
     pub cloth_bindings: BTreeMap<String, ClothBindingSpec>,
     /// Native pure-Rust XPBD soft-body instances synchronized with `UnifiedScene` entities.
     pub active_cloths: BTreeMap<String, XpbdSoftBody>,
+    /// K-SIM20 unified point caches by name (cloth cache named by entity id).
+    pub point_caches: motion::PointCacheSet,
     /// Last evaluated timestamp for deterministic cloth scrub resets.
     pub last_cloth_time_s: f32,
     /// Editable per-bone keyframe tracks layered on top of `SimulationWorld` (`MVC §2.7`).

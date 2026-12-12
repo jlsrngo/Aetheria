@@ -219,3 +219,22 @@ fn kmot_mat17_shader_param_animation_any_socket() {
     // Unknown entity / missing material are [CHECK] errors.
     assert!(scene.apply_shader_params_at("nope", 0.0).unwrap_err().contains("[CHECK]"));
 }
+
+#[test]
+fn kmot_sim20_cloth_point_cache_scrub_is_deterministic() {
+    let mut scene = UnifiedScene::from_forma_script("cache_test", Some("a = box(2, 2, 2)"))
+        .expect("scene from forma script");
+    scene.attach_cloth_entity("a", "head", 0.3).expect("attach cloth");
+    let baked = scene.bake_cloth_point_cache("a", 0, 29, 30.0).expect("bake cloth cache");
+    assert_eq!(baked, 30);
+    let fwd = scene.sample_cloth_cache("a", 0.5).expect("cache covers t=0.5");
+    assert!(!fwd.is_empty());
+    // Scrub backward then forward again: identical sample (cache, not re-sim).
+    let _ = scene.evaluate_at(0.1).unwrap();
+    let again = scene.sample_cloth_cache("a", 0.5).expect("cache still covers");
+    assert_eq!(fwd, again, "point cache scrub must be bit-identical");
+    // Invalidate from frame 15 (t=0.5) drops the tail.
+    scene.invalidate_point_cache_from("a", 15).unwrap();
+    assert!(scene.sample_cloth_cache("a", 0.9).is_none(), "invalidated tail must not sample");
+    assert!(scene.sample_cloth_cache("a", 0.1).is_some(), "head of cache remains");
+}
