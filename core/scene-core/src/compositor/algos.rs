@@ -2379,6 +2379,32 @@ pub(crate) fn separate_color_value(mode: CombineMode, rgba: [f32; 4]) -> Result<
     Ok([comps[0], comps[1], comps[2], rgba[3]])
 }
 
+/// Signed distance to the R=0.5 edge of a mask image (positive
+/// inside), via the shared jump-flood core on R-swapped alpha.
+pub(crate) fn signed_mask_distance(img: &FloatImage) -> Vec<f32> {
+    let mut swapped = img.clone();
+    for i in (0..swapped.data.len()).step_by(4) {
+        swapped.data[i + 3] = img.data[i];
+    }
+    signed_alpha_distance(&swapped)
+}
+
+/// Mask-to-SDF image (K-CMP5.1): R = signed distance in pixels
+/// (positive inside), G/B = 0, A = 1.
+pub(crate) fn mask_to_sdf_image(img: &FloatImage) -> FloatImage {
+    let signed = signed_mask_distance(img);
+    let mut data = vec![0.0f32; img.data.len()];
+    for (i, s) in signed.iter().enumerate() {
+        data[i * 4] = *s;
+        data[i * 4 + 3] = 1.0;
+    }
+    FloatImage {
+        width: img.width,
+        height: img.height,
+        data,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -40,6 +40,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP4.1 grade inti | Perluasan `ColorBalance` mode `LegacyLgg` (default, kompatibel) / `LiftGammaGain` / `AscCdl` / `Whitepoint` pin-exact Blender `065ab41f` (whitepoint: locus Planckian pendekatan Kim + adaptasi Bradford, identitas eksak saat in==out) dengan soket `factor`; node baru `ColorCorrection` (band berbobot level pin-exact incl. clamp gamut + fallback pow), `Exposure`, `Levels` (statistik Mean/Std/Min/Max — semantik node Blender sebenarnya), `Normalize`, `ToneMap` (RhSimple + Photoreceptor pin-exact). GPU hanya mode Legacy; sisanya CPU `[CHECK]` eksplisit | push ini |
 | K-CMP4.2 kurva warna | Node `HueCorrect` (kurva per-hue pin-exact: hue += eval−0.5, S/V ×eval×2, wrap+fract+clamp S; kurva kosong = identitas konstan 0.5), `Hsv` (shift/scale), `RgbCurves` (remap black/white → kurva kanal → master; evaluasi Catmull-Rom, deviasi dari handel Bezier Blender — knot tetap eksak). Helper bersama `rgb_to_hsv`/`hsv_to_rgb`/`eval_curve` di `algos.rs`. CPU saja | push ini |
 | K-CMP4.3 alpha/OCIO | Node `AlphaConvert` (straight↔premul), `AlphaOver` (Premultiplied eksak Porter-Duff; Disjoint/Conjoint semantik v1 terdokumentasi), `SetAlpha`, `Invert`, `RgbToBw`, `CombineColor`/`SeparateColor` (RGBA/HSVA/HSLA/YCCA BT709/YUVA BT601, soket skalar), `ConvertColorSpace` + `ConvertToDisplay` memakai ulang owner OCIO `render-cpu` (`OcioConfig::convert`/`apply_display_transform`, config YAML opsional), `Normal`. CPU saja. **K-CMP4 dinyatakan selesai** | push ini |
+| K-CMP5.1 masker geometris | Node `BoxMask`/`EllipseMask` (fraksi ukuran/posisi + rotasi, uji titik eksak), `DoubleEdgeMask` (band luar−dalam terclamp), `MaskToSdf` (signed distance Jump Flooding pada kanal-R, memakai ulang inti JFA Feather). CPU saja; deviasi: tanpa feather mask bawaan Blender (masker Bezier penuh di K-CMP8) | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -118,6 +119,10 @@ Verifikasi K-CMP4.3: `cargo test -p scene-core --lib compositor` → 35 passed
 combine-separate HSVA identitas, OCIO linear→srgb_texture = 0.5^(1/2.2),
 display Raw identitas, Normal packing).
 
+Verifikasi K-CMP5.1: `cargo test -p scene-core --lib compositor` → 36 passed
+(oracle baru `dag_masks_and_sdf_analytic_5`: box/ellipse pusat+tepi di dalam
+sudut di luar, band double-edge [1,0,1], SDF bertanda +1/−1 eksak).
+
 Deviasi tercatat: evaluasi CPU menyalin `FloatImage` pada setiap edge
 (buffer berbagi ala Blender ditunda; lihat doc-comment di `dag.rs`);
 `nodes.rs` lama (6 fitur terakumulasi) tidak direfaktor dalam commit ini
@@ -130,7 +135,7 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP5–K-CMP20** — antrean Fase B/C/D sesuai tabel kernel di dokumen
+1. **K-CMP5 (sisa 5.2–5.3)** — suite keying lalu Cryptomatte/IDMask; lalu K-CMP6–K-CMP20 sesuai tabel kernel di dokumen
    spesifikasi (19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,

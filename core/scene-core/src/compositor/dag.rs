@@ -677,6 +677,35 @@ pub enum DagNodeKind {
     },
     /// Normal vector to Color: (x, y, z) Floats -&gt; [x, y, z, 1] (K-CMP4.3).
     Normal,
+    /// Axis-aligned/rotated box mask (K-CMP5.1 CPU only): white inside
+    /// the fraction-sized box centered at (x, y) of the declared size.
+    BoxMask {
+        width: f32,
+        height: f32,
+        x: f32,
+        y: f32,
+        #[serde(default)]
+        rotation_deg: f32,
+        image_width: u32,
+        image_height: u32,
+    },
+    /// Ellipse mask (K-CMP5.1 CPU only), same fields as `BoxMask`.
+    EllipseMask {
+        width: f32,
+        height: f32,
+        x: f32,
+        y: f32,
+        #[serde(default)]
+        rotation_deg: f32,
+        image_width: u32,
+        image_height: u32,
+    },
+    /// Double-edge band: clamped `outer - inner` mask difference
+    /// (K-CMP5.1 CPU only; thickness feathering deferred).
+    DoubleEdgeMask,
+    /// Mask signed-distance field image (K-CMP5.1 CPU only):
+    /// R = signed distance of the `mask` R>0.5 edge in pixels.
+    MaskToSdf,
 }
 
 fn decls_to_sockets(decls: &[DagSocketDecl]) -> Vec<(String, SocketType)> {
@@ -827,6 +856,12 @@ impl DagNodeKind {
                 ("y".to_string(), SocketType::Float),
                 ("z".to_string(), SocketType::Float),
             ],
+            Self::BoxMask { .. } | Self::EllipseMask { .. } => Vec::new(),
+            Self::DoubleEdgeMask => vec![
+                ("inner_mask".to_string(), SocketType::Image),
+                ("outer_mask".to_string(), SocketType::Image),
+            ],
+            Self::MaskToSdf => vec![("mask".to_string(), SocketType::Image)],
             Self::Filter { .. } => vec![
                 ("image".to_string(), SocketType::Image),
                 ("factor".to_string(), SocketType::Float),
@@ -915,6 +950,10 @@ impl DagNodeKind {
                 ("minimum".to_string(), SocketType::Float),
                 ("maximum".to_string(), SocketType::Float),
             ],
+            Self::BoxMask { .. }
+            | Self::EllipseMask { .. }
+            | Self::DoubleEdgeMask
+            | Self::MaskToSdf => vec![("image".to_string(), SocketType::Image)],
             Self::GroupInstance { template } => decls_to_sockets(&template.outputs),
             Self::RepeatZone { body, .. } => decls_to_sockets(&body.outputs),
             Self::Blur { .. }
@@ -1135,6 +1174,71 @@ fn blend_rgb(base: &FloatImage, core: &FloatImage, f: f32) -> FloatImage {
         height: base.height,
         data,
     }
+}
+
+/// Binary geometric mask (K-CMP5.1): axis-aligned or rotated box /
+/// ellipse centered at fraction (x, y) of the declared image size
+/// (y measured from the top row, consistent with `ImageCoordinates`).
+/// White (1) inside, black (0) outside, alpha 1.
+#[allow(clippy::too_many_arguments)]
+fn geometric_mask(
+    node_id: &str,
+    ellipse: bool,
+    width: f32,
+    height: f32,
+    x: f32,
+    y: f32,
+    rotation_deg: f32,
+    image_width: u32,
+    image_height: u32,
+) -> Result<FloatImage, String> {
+    for (name, v) in [
+        ("width", width),
+        ("height", height),
+        ("x", x),
+        ("y", y),
+        ("rotation", rotation_deg),
+    ] {
+        if !v.is_finite() {
+            return Err(format!(
+                "[CHECK] Compositor DAG node '{node_id}' geometric mask {name} must be finite"
+            ));
+        }
+    }
+    if image_width == 0 || image_height == 0 {
+        return Err(format!(
+            "[CHECK] Compositor DAG node '{node_id}' geometric mask image dimensions must be non-zero"
+        ));
+    }
+    let (iw, ih) = (image_width as f32, image_height as f32);
+    let (cx, cy) = (x * (iw - 1.0).max(0.0), y * (ih - 1.0).max(0.0));
+    let hw = width * iw * 0.5;
+    let hh = height * ih * 0.5;
+    let rot = rotation_deg.to_radians();
+    let (cos_r, sin_r) = (rot.cos(), rot.sin());
+    let mut data = vec![0.0f32; (image_width as usize) * (image_height as usize) * 4];
+    for py in 0..image_height {
+        for px_ in 0..image_width {
+            let dx = px_ as f32 - cx;
+            let dy = py as f32 - cy;
+            let rx = dx * cos_r + dy * sin_r;
+            let ry = -dx * sin_r + dy * cos_r;
+            let inside = if hw <= 0.0 || hh <= 0.0 {
+                false
+            } else if ellipse {
+                (rx / hw).powi(2) + (ry / hh).powi(2) <= 1.0
+            } else {
+                rx.abs() <= hw && ry.abs() <= hh
+            };
+            let i = ((py * image_width + px_) * 4) as usize;
+            let v = if inside { 1.0 } else { 0.0 };
+            data[i] = v;
+            data[i + 1] = v;
+            data[i + 2] = v;
+            data[i + 3] = 1.0;
+        }
+    }
+    FloatImage::new(image_width, image_height, data)
 }
 
 /// Maximum group/repeat nesting depth accepted by the evaluator.
@@ -2806,6 +2910,105 @@ impl CompositorDag {
                         "color".to_string(),
                         DagValue::Color([xyz[0], xyz[1], xyz[2], 1.0]),
                     )]
+                }
+                DagNodeKind::BoxMask {
+                    width,
+                    height,
+                    x,
+                    y,
+                    rotation_deg,
+                    image_width,
+                    image_height,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' box mask not implemented on GPU backend (K-CMP5 CPU)",
+                            node.id
+                        ));
+                    }
+                    let out = geometric_mask(
+                        &node.id,
+                        false,
+                        *width,
+                        *height,
+                        *x,
+                        *y,
+                        *rotation_deg,
+                        *image_width,
+                        *image_height,
+                    )?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::EllipseMask {
+                    width,
+                    height,
+                    x,
+                    y,
+                    rotation_deg,
+                    image_width,
+                    image_height,
+                } => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' ellipse mask not implemented on GPU backend (K-CMP5 CPU)",
+                            node.id
+                        ));
+                    }
+                    let out = geometric_mask(
+                        &node.id,
+                        true,
+                        *width,
+                        *height,
+                        *x,
+                        *y,
+                        *rotation_deg,
+                        *image_width,
+                        *image_height,
+                    )?;
+                    vec![("image".to_string(), DagValue::Image(out))]
+                }
+                DagNodeKind::DoubleEdgeMask => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' double edge mask not implemented on GPU backend (K-CMP5 CPU)",
+                            node.id
+                        ));
+                    }
+                    let inner = resolve_image(&values, &node.id, "inner_mask")?;
+                    let outer = resolve_image(&values, &node.id, "outer_mask")?;
+                    if inner.width != outer.width || inner.height != outer.height {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' double edge mask dimensions differ ({}x{} vs {}x{})",
+                            node.id, inner.width, inner.height, outer.width, outer.height
+                        ));
+                    }
+                    let mut data = vec![0.0f32; inner.data.len()];
+                    for i in (0..data.len()).step_by(4) {
+                        let v = (outer.data[i] - inner.data[i]).clamp(0.0, 1.0);
+                        data[i] = v;
+                        data[i + 1] = v;
+                        data[i + 2] = v;
+                        data[i + 3] = 1.0;
+                    }
+                    vec![(
+                        "image".to_string(),
+                        DagValue::Image(FloatImage {
+                            width: inner.width,
+                            height: inner.height,
+                            data,
+                        }),
+                    )]
+                }
+                DagNodeKind::MaskToSdf => {
+                    if backend == DagEvalBackend::Gpu {
+                        return Err(format!(
+                            "[CHECK] Compositor DAG node '{}' mask to sdf not implemented on GPU backend (K-CMP5 CPU)",
+                            node.id
+                        ));
+                    }
+                    let mask = resolve_image(&values, &node.id, "mask")?;
+                    let out = super::algos::mask_to_sdf_image(&mask);
+                    vec![("image".to_string(), DagValue::Image(out))]
                 }
                 DagNodeKind::FileOutput { slots, exr_path } => {
                     let mut resolved: BTreeMap<String, FloatImage> = BTreeMap::new();
@@ -5514,5 +5717,131 @@ mod tests {
             all.get("nrm.color").unwrap(),
             &DagValue::Color([0.1, 0.2, 0.3, 1.0])
         );
+    }
+
+    /// K-CMP5.1 analytic oracles for geometric masks, the double-edge
+    /// band, and the jump-flood signed distance field.
+    #[test]
+    fn dag_masks_and_sdf_analytic_5() {
+        let mask_node = |kind: DagNodeKind| DagNode {
+            id: "m".into(),
+            kind,
+        };
+        let run1 = |node: DagNode, img: FloatImage| -> FloatImage {
+            let mut inputs = BTreeMap::new();
+            inputs.insert(AovChannel::Combined, img);
+            let dag = CompositorDag {
+                nodes: vec![aov_node("src", AovChannel::Combined), node.clone()],
+                links: vec![link("src", "image", &node.id, "image")],
+            };
+            dag.evaluate_output(&node.id, "image", &inputs)
+                .unwrap()
+                .as_image()
+                .unwrap()
+                .clone()
+        };
+        // BoxMask 5x5, fraction 0.4 centered: half-extent 1px.
+        let _ = mask_node(DagNodeKind::DoubleEdgeMask);
+        let dag = CompositorDag {
+            nodes: vec![DagNode {
+                id: "box".into(),
+                kind: DagNodeKind::BoxMask {
+                    width: 0.4,
+                    height: 0.4,
+                    x: 0.5,
+                    y: 0.5,
+                    rotation_deg: 0.0,
+                    image_width: 5,
+                    image_height: 5,
+                },
+            }],
+            links: vec![],
+        };
+        let inputs = BTreeMap::new();
+        let out = dag
+            .evaluate_output("box", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert_eq!(out.data[(2 * 5 + 2) * 4], 1.0, "box center inside");
+        assert_eq!(out.data[(1 * 5 + 2) * 4], 1.0, "box edge-mid inside");
+        assert_eq!(out.data[0], 0.0, "box corner outside");
+
+        // EllipseMask same geometry: center and edge-midpoint inside.
+        let dag = CompositorDag {
+            nodes: vec![DagNode {
+                id: "ell".into(),
+                kind: DagNodeKind::EllipseMask {
+                    width: 0.4,
+                    height: 0.4,
+                    x: 0.5,
+                    y: 0.5,
+                    rotation_deg: 0.0,
+                    image_width: 5,
+                    image_height: 5,
+                },
+            }],
+            links: vec![],
+        };
+        let out = dag
+            .evaluate_output("ell", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert_eq!(out.data[(2 * 5 + 2) * 4], 1.0, "ellipse center inside");
+        assert_eq!(out.data[(1 * 5 + 2) * 4], 1.0, "ellipse edge-mid inside");
+        assert_eq!(out.data[0], 0.0, "ellipse corner outside");
+
+        // DoubleEdgeMask band: outer - inner clamped.
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(3, 1, &[1.0, 1.0, 1.0]));
+        inputs.insert(AovChannel::Specular, gray(3, 1, &[0.0, 1.0, 0.0]));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("outer", AovChannel::Combined),
+                aov_node("inner", AovChannel::Specular),
+                DagNode {
+                    id: "de".into(),
+                    kind: DagNodeKind::DoubleEdgeMask,
+                },
+            ],
+            links: vec![
+                link("inner", "image", "de", "inner_mask"),
+                link("outer", "image", "de", "outer_mask"),
+            ],
+        };
+        let out = dag
+            .evaluate_output("de", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert_eq!(out.data[0], 1.0);
+        assert_eq!(out.data[4], 0.0);
+        assert_eq!(out.data[8], 1.0);
+
+        // MaskToSdf signed distances on [1,1,0,0,0].
+        let mut inputs = BTreeMap::new();
+        inputs.insert(AovChannel::Combined, gray(5, 1, &[1.0, 1.0, 0.0, 0.0, 0.0]));
+        let dag = CompositorDag {
+            nodes: vec![
+                aov_node("src", AovChannel::Combined),
+                DagNode {
+                    id: "sdf".into(),
+                    kind: DagNodeKind::MaskToSdf,
+                },
+            ],
+            links: vec![link("src", "image", "sdf", "mask")],
+        };
+        let out = dag
+            .evaluate_output("sdf", "image", &inputs)
+            .unwrap()
+            .as_image()
+            .unwrap()
+            .clone();
+        assert!((out.data[1 * 4] - 1.0).abs() < 1e-6, "sdf fg +1: {}", out.data[1 * 4]);
+        assert!((out.data[2 * 4] + 1.0).abs() < 1e-6, "sdf bg -1: {}", out.data[2 * 4]);
     }
 }
