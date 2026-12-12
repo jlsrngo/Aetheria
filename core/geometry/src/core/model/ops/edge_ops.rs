@@ -148,6 +148,79 @@ pub(super) fn beautify_angle_cost(p1: Vec3, p2: Vec3, p3: Vec3, p4: Vec3) -> Opt
     Some(angle_between(new_a, new_b) - angle_between(cur_a, cur_b))
 }
 
+/// Beautify diagonal-choice criterion (Blender `BM_mesh_beautify` methods,
+/// kernel parity K1): `Angle` = dihedral-angle delta, `Area` = the
+/// area/perimeter ratio criterion of `BLI_polyfill_edge_calc_rotate_beauty__area`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BeautifyMethod {
+    #[default]
+    Angle,
+    Area,
+}
+
+/// Blender area-method cost (`polyfill_2d_beautify.cc`, kernel parity K1):
+/// project the quad onto an orthonormal basis of its average normal plane
+/// (area-preserving, like `axis_dominant_v3_to_m3`), then
+/// `cost = fac(2-4) - fac(1-3)` with `fac = Σ 2·area(tri)/perimeter(tri)`;
+/// negative means flipping to diagonal 1-3 improves. Guards mirror
+/// Blender: unusable new state (area sign flip or ≤1e-12) → `None`
+/// (never flip); degenerate current state → −1e30 (always flip, the
+/// finite stand-in for Blender's −FLT_MAX; `lock_degenerate` off).
+pub(super) fn beautify_area_cost(p1: Vec3, p2: Vec3, p3: Vec3, p4: Vec3) -> Option<f64> {
+    let no_a = (p3 - p2).cross(p4 - p2);
+    let no_b = (p4 - p2).cross(p1 - p2);
+    let no = no_a + no_b;
+    if no.len_sq() < 1e-24 {
+        return None;
+    }
+    let n = no.normalized();
+    let helper = if n.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+    let u = helper.cross(n).normalized();
+    let v = n.cross(u);
+    let pr = |p: Vec3| (p.dot(u), p.dot(v));
+    let (mut a1, mut a2, mut a3, mut a4) = (pr(p1), pr(p2), pr(p3), pr(p4));
+    // Blender's formula assumes a CCW cycle; beautify_quad's cycle can be
+    // CW depending on edge direction. Normalize via the shoelace sign
+    // (reversing the cycle keeps the current diagonal 2-4 unchanged).
+    let shoe = (a1.0 * a2.1 - a2.0 * a1.1)
+        + (a2.0 * a3.1 - a3.0 * a2.1)
+        + (a3.0 * a4.1 - a4.0 * a3.1)
+        + (a4.0 * a1.1 - a1.0 * a4.1);
+    if shoe < 0.0 {
+        std::mem::swap(&mut a2, &mut a4);
+    }
+    let _ = &mut a1;
+    let _ = &mut a3;
+    let cross2 = |x: (f64, f64), y: (f64, f64), z: (f64, f64)| -> f64 {
+        (y.0 - x.0) * (z.1 - x.1) - (y.1 - x.1) * (z.0 - x.0)
+    };
+    let area_234 = cross2(a2, a3, a4);
+    let area_241 = cross2(a2, a4, a1);
+    let area_123 = cross2(a1, a2, a3);
+    let area_134 = cross2(a1, a3, a4);
+    const EPS: f64 = 1e-12;
+    // New state (1-3) unusable: sign flip or degenerate.
+    if (area_123 >= 0.0) != (area_134 >= 0.0) || area_123.abs() <= EPS || area_134.abs() <= EPS {
+        return None;
+    }
+    // Current state (2-4) degenerate: always rotate (lock_degenerate off).
+    if (area_234 >= 0.0) != (area_241 >= 0.0) || area_234.abs() <= EPS || area_241.abs() <= EPS {
+        return Some(-1e30);
+    }
+    let len = |x: (f64, f64), y: (f64, f64)| ((x.0 - y.0).powi(2) + (x.1 - y.1).powi(2)).sqrt();
+    let (l12, l23, l34, l41, l13, l24) = (
+        len(a1, a2),
+        len(a2, a3),
+        len(a3, a4),
+        len(a4, a1),
+        len(a1, a3),
+        len(a2, a4),
+    );
+    let fac_24 = area_234.abs() / (l23 + l34 + l24) + area_241.abs() / (l41 + l12 + l24);
+    let fac_13 = area_123.abs() / (l12 + l23 + l13) + area_134.abs() / (l34 + l41 + l13);
+    Some(fac_24 - fac_13)
+}
+
 fn beautify_sorted_pair(a: usize, b: usize) -> (usize, usize) {
     if a <= b {
         (a, b)
@@ -187,14 +260,19 @@ fn beautify_edge_cost(
     mesh: &PolyMesh,
     edge: (usize, usize),
     selected: &BTreeSet<usize>,
+    method: BeautifyMethod,
 ) -> Option<f64> {
     let quad = beautify_quad(mesh, edge, selected)?;
-    beautify_angle_cost(
+    let (p1, p2, p3, p4) = (
         mesh.verts[quad[0]],
         mesh.verts[quad[1]],
         mesh.verts[quad[2]],
         mesh.verts[quad[3]],
-    )
+    );
+    match method {
+        BeautifyMethod::Angle => beautify_angle_cost(p1, p2, p3, p4),
+        BeautifyMethod::Area => beautify_area_cost(p1, p2, p3, p4),
+    }
 }
 
 /// Flips selected interior edges when the flip improves triangle quality
@@ -203,6 +281,17 @@ fn beautify_edge_cost(
 /// so no already-visited diagonal configuration is ever revisited (Blender
 /// `EdRotState` anti-loop guard).
 pub fn beautify_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result<PolyMesh, String> {
+    beautify_faces_with_method(mesh, sel, BeautifyMethod::Angle, op_id)
+}
+
+/// Beautify with an explicit criterion method (kernel parity K1): `Angle`
+/// (historical default) or `Area` (Blender `BLI_polyfill...__area`).
+pub fn beautify_faces_with_method(
+    mesh: &PolyMesh,
+    sel: &FaceSelector,
+    method: BeautifyMethod,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     let selected: BTreeSet<usize> = sel.select(mesh).into_iter().collect();
     let mut out = mesh.clone();
 
@@ -228,7 +317,7 @@ pub fn beautify_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result
     let mut heap: BinaryHeap<std::cmp::Reverse<Candidate>> = BinaryHeap::new();
     let mut visited: HashSet<((usize, usize), (usize, usize))> = HashSet::new();
     for edge in crate::core::attributes::mesh_edge_list(&out) {
-        if let Some(cost) = beautify_edge_cost(&out, edge, &selected) {
+        if let Some(cost) = beautify_edge_cost(&out, edge, &selected, method) {
             if cost < 0.0 {
                 heap.push(std::cmp::Reverse(Candidate { cost, edge }));
             }
@@ -236,7 +325,7 @@ pub fn beautify_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result
     }
 
     while let Some(std::cmp::Reverse(cand)) = heap.pop() {
-        let Some(cur) = beautify_edge_cost(&out, cand.edge, &selected) else {
+        let Some(cur) = beautify_edge_cost(&out, cand.edge, &selected, method) else {
             continue;
         };
         if cur >= 0.0 {
@@ -272,7 +361,7 @@ pub fn beautify_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result
             (quad[0], quad[2]),
         ] {
             let e = beautify_sorted_pair(neighbor.0, neighbor.1);
-            if let Some(cost) = beautify_edge_cost(&out, e, &selected) {
+            if let Some(cost) = beautify_edge_cost(&out, e, &selected, method) {
                 if cost < 0.0 {
                     heap.push(std::cmp::Reverse(Candidate { cost, edge: e }));
                 }
@@ -438,6 +527,43 @@ mod tests {
         assert!(beautify_angle_cost(p1, p2, p3, p4).unwrap().abs() < 1e-12);
         // Degenerate replacement triangle -> None (never flip).
         assert!(beautify_angle_cost(Vec3::ZERO, Vec3::ZERO, Vec3::X, Vec3::Y).is_none());
+    }
+
+    #[test]
+    fn beautify_area_cost_matches_blender_kernel() {
+        // Kernel parity K1 area method (polyfill_2d_beautify.cc):
+        // planar CCW square — both diagonals equivalent, cost == 0.
+        let p1 = Vec3::new(0.0, 0.0, 0.0);
+        let p2 = Vec3::new(1.0, 0.0, 0.0);
+        let p3 = Vec3::new(1.0, 1.0, 0.0);
+        let p4 = Vec3::new(0.0, 1.0, 0.0);
+        assert!(beautify_area_cost(p1, p2, p3, p4).unwrap().abs() < 1e-12);
+        // Convex kite (cycle p1=b, p2=a, p3=d, p4=c): fac24 - fac13 =
+        // -0.14719302904170029 (computed independently from Blender's
+        // formula, no guard triggered) -> flip improves.
+        let b = Vec3::new(1.0, -0.2, 0.0);
+        let a = Vec3::new(0.0, 0.0, 0.0);
+        let d = Vec3::new(1.0, 1.0, 0.0);
+        let c = Vec3::new(2.0, 0.0, 0.0);
+        let cost = beautify_area_cost(b, a, d, c).unwrap();
+        assert!((cost - (-0.147_193_029_041_700_29)).abs() < 1e-9, "area cost oracle: {cost}");
+        // Degenerate replacement triangle -> None (never flip).
+        assert!(beautify_area_cost(Vec3::ZERO, Vec3::ZERO, Vec3::X, Vec3::Y).is_none());
+    }
+
+    #[test]
+    fn beautify_faces_area_method_flips_thin_quad() {
+        let mesh = two_tri_quad(
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, -0.2, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+        );
+        assert!(has_diagonal(&mesh, 0, 2));
+        let out = beautify_faces_with_method(&mesh, &FaceSelector::All, BeautifyMethod::Area, 1).unwrap();
+        assert!(has_diagonal(&out, 1, 3), "area method must flip to the short B-D diagonal");
+        assert!(!has_diagonal(&out, 0, 2));
+        assert_eq!(out.faces.len(), 2);
     }
 
     #[test]

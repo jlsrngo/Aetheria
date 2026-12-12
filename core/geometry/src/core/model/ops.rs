@@ -64,8 +64,8 @@ pub use convert::{
 };
 pub use create::{create_geometry, dupe_faces, fill_grid, hull_verts, primitive_mesh};
 pub use edge_ops::{
-    beautify_faces, edge_loop_from_edge, rotate_edges, split_edges, subdivide_edgering,
-    wireframe_faces,
+    beautify_faces, beautify_faces_with_method, edge_loop_from_edge, rotate_edges, split_edges,
+    subdivide_edgering, wireframe_faces, BeautifyMethod,
 };
 pub use knife::knife_cut;
 pub use placement::{

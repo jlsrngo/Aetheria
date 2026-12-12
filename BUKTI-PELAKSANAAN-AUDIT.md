@@ -259,3 +259,24 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
 - **Verifikasi:** `cargo test -p geometry --lib -- inset_edges inset_individual inset_region`
   → **4 passed** (rim loop box: watertight, face bertambah, inner top face
   pada offset 0.25; boundary/amount buruk ditolak).
+
+---
+
+## K1 — Beautify metode AREA (sebelumnya hanya Angle)
+
+- **Temuan:** `beautify_faces` hanya mengimplementasikan metode angle;
+  metode area Blender (`BLI_polyfill_edge_calc_rotate_beauty__area`)
+  tidak ada.
+- **Perubahan (`core/geometry/src/core/model/ops/edge_ops.rs` + ekspor `ops.rs`):**
+  - `BeautifyMethod::{Angle (default), Area}` dan
+    `beautify_faces_with_method` (fungsi lama mendelegasikan ke Angle).
+  - `beautify_area_cost`: proyeksi quad ke basis orthonormal bidang-normal
+    rata-rata (area-preserving seperti `axis_dominant_v3_to_m3`),
+    normalisasi orientasi cycle ke CCW (shoelace), lalu rumus Blender
+    `fac(2-4) − fac(1-3)` dengan guard yang sama: state baru tak terpakai
+    (sign flip / ≤1e-12) → `None`; state kini degeneratif → −1e30
+    (padanan −FLT_MAX Blender, `lock_degenerate` off).
+- **Verifikasi:** `cargo test -p geometry --lib -- beautify` → **4 passed**,
+  termasuk oracle numerik independen
+  (`-0.14719302904170029` untuk kite cembung, dihitung dari rumus Blender
+  di luar Rust) dan flip integrasi metode Area.
