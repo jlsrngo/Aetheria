@@ -640,6 +640,127 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
 
 ---
 
+## K11-Boundary sub-modes — Expand/Twist/Inflate/Grab/Smooth
+
+- **Temuan (sisa K11-Boundary):** brush Boundary hanya punya deformasi
+  Bend; sub-mode Blender (`BRUSH_BOUNDARY_DEFORM_*` di pin yang sama)
+  belum dipetakan ke API dab.
+- **Perubahan:** `SculptBoundaryDeform {Bend (default), Expand, Twist,
+  Inflate, Grab, Smooth}` di `SculptParams` (`sculpt.rs`), diteruskan
+  ke `deform_sculpt_inner`; lengan Boundary kini dispatch per sub-mode
+  memakai formula `calc_*_position` Blender (slide ke pivot, inflate
+  sepanjang normal, grab sepanjang stroke, twist soal centroid ring,
+  smooth ke rata-rata tetangga se-ring) di atas infrastruktur
+  BFS/ring/assignment yang sudah ada. Bend tidak berubah numeriknya.
+  Kwarg Pipe `boundary_deform=` ditambah; lookdev scene-core memakai
+  `..Default::default()`. **Batas jujur:** faktor per-vertex memakai
+  falloff dab (bukan kurva propagation-step + boundary-distance
+  Blender) dan ring pivot tetap diam di semua sub-mode.
+- **Verifikasi:** `cargo test -p geometry --lib -- boundary` →
+  **6 passed**, termasuk tes baru
+  `boundary_submodes_expand_interior_inflate_grab_twist_smooth`.
+
+---
+
+## K11 Kelvinlet — varian Bi/TriScale grab + Scale/Twist RK4
+
+- **Temuan (sisa K11-Kelvinlet):** hanya `BKE_kelvinlet_grab` yang ada;
+  `grab_biscale/grab_triscale/scale/twist` belum.
+- **Perubahan:** `SculptElasticDeform {Grab (default), GrabBiscale,
+  GrabTriscale, Scale, Twist}` di `SculptParams`; lengan
+  `ElasticDeform` kini mengimplementasikan fade biscale/triscale
+  formula 6 persis `kelvinlet.cc` (radius_scaled kumulatif 1,2,4;
+  bobot triscale analitik) dengan normalisasi K(0) yang sama, plus
+  Scale (formula 16) dan Twist (formula 15) terintegrasi RK4
+  (`sculpt_kelvinet_integrate`) dengan mu=1 ala Blender; `strength`
+  memetakan langsung ke force f (negatif membalik field). Kwarg Pipe
+  `elastic_deform=`. **Batas jujur:** tahap k4 RK4 memakai langkah
+  standar p+k3 — di Blender tahap itu mengurangi lokasi brush lagi
+  (kemungkinan quirk upstream, dicatat di kode).
+- **Verifikasi:** `cargo test -p geometry --lib -- elastic boundary`
+  → **9 passed**, termasuk tes baru
+  `elastic_deform_bi_triscale_scale_twist_match_kelvinlet_formulas`
+  (rasio fade analitik <1e-9, scale radial/self-inti-nol, twist
+  tangensial) dan tes Grab lama tetap hijau.
+
+---
+
+## K11 ClothFold — solver XPBD lokal (anchor + proyeksi jarak)
+
+- **Temuan (sisa K11):** ClothFold hanya gelombang sinusoid langsung
+  (edge teregang bebas); tidak ada constraint solve ala
+  `sculpt_cloth.cc`.
+- **Perubahan:** helper bersama `cloth_fold_solve` (`sculpt.rs`,
+  dipakai lengan stateless DAN `SculptSession`): field pleat sinusoid
+  lama menjadi anchor deformasi, lalu 16 iterasi Gauss-Seidel —
+  anchor ditarik dengan gain 0.25*w per iterasi (Blender memakai
+  strength deformasi 0.01–0.35) dan constraint jarak struktural
+  XPBD (rest length dari mesh input, inverse mass dari falloff,
+  vert di luar brush ter-pin) diproyeksikan per edge. **Batas
+  jujur:** gravitasi & collision object dari simulasi stroke
+  Blender tidak tersedia di API dab dan tidak disimulasikan;
+  bending constraint tidak ada (Blender sculpt cloth juga hanya
+  length+deformation+pin).
+- **Verifikasi:** `cargo test -p geometry --lib -- cloth` → **1 passed**
+  (tes baru: fold terbentuk, stretch solver < ½ stretch anchor
+  sinusoid murni, vert luar ter-pin eksak, paritas session vs
+  stateless <1e-7); `-- sculpt` penuh → **13 passed**.
+
+---
+
+## K6 solidify non-manifold (subset) — pra-split T-junction
+
+- **Temuan (sisa K6):** tidak ada penanganan T-junction; jalur 1-1
+  menolak fixture T-junction lewat guard self-intersection.
+- **Perubahan:** `solidify_mesh_nonmanifold` baru (`solidify.rs`):
+  deteksi T-junction (vert kolinear strictly-between pada edge face
+  lain, toleransi relatif 1e-7), split tiap face loop pada vert
+  tersebut (uv/color terinterpolasi), lalu delegasi ke
+  `solidify_mesh_ex`. **Batas jujur:** edge yang masih dipakai >2
+  face setelah split (non-manifold sejati, butuh edge-group shell
+  split ala `MOD_solidify_nonmanifold.cc` penuh) ditolak dengan
+  error eksplisit `[CHECK] ... non-manifold`, bukan diam-diam.
+- **Verifikasi:** `cargo test -p geometry --lib -- solidify` →
+  **4 passed**, termasuk tes baru (sheet T-junction → watertight,
+  volume = area×thickness; jalur langsung error self-intersecting;
+  edge 3-face ditolak eksplisit).
+
+---
+
+## K2 bevel CurveProfile kustom (general path)
+
+- **Temuan (sisa K2):** hanya profil superellipse parametrik
+  (`super_r`); `CurveProfile` bebas Blender tidak ada.
+- **Perubahan:** `bevel_edges_with_curve_profile` +
+  `bevel_profile_samples_curve` (`bevel/general.rs`): polyline
+  kurva `(s,c)` divalidasi (≥2 titik, finite), endpoint di-pin
+  `(1,0)`/`(0,1)`, diresample arc-length ke `segments` sampel —
+  menggantikan sampel superellipse di jalur general.
+  **Batas jujur:** jalur prism-exact (vertical/rim) mempertahankan
+  profil sirkularnya dan melaporkan warning bila kurva diberikan.
+- **Verifikasi:** termasuk dalam `-- bevel` → **16 passed** (batch
+  ini), termasuk tes resample/validasi dan tes strip kustom vs
+  sirkular yang watertight namun berbeda posisi.
+
+---
+
+## K2 bevel harden_normals (general path)
+
+- **Temuan (sisa K2):** tidak ada harden normals; corner normal
+  bevel selalu ter-blend mengikuti `smooth_angle_deg`.
+- **Perubahan:** opsi `harden_normals` di `BevelOptions` (serde-
+  default false) + kwarg Pipe `harden_normals=`; sesudah bevel
+  general, face strip/corner bertag `bevel`/`bevel_corner` ditag
+  `flat_shaded`, dan `compute_corner_normals` (`mesh.rs`) memakai
+  normal face eksak untuk face bertag itu. **Batas jujur:** hanya
+  jalur general (prism & vertex-only belum), efeknya lewat tag
+  face bukan storage custom normal per-corner.
+- **Verifikasi:** `-- bevel` → **17 passed**, termasuk tes baru
+  (mesh smooth 180°: strip hardened deviasi 0 dari face normal,
+  strip polos ter-blend >1e-3).
+
+---
+
 ## Status kejujuran roadmap (update lanjutan sesi audit)
 
 - **Kesimpulan:** tiga dokumen audit (`BUKTI-PELAKSANAAN-AUDIT.md`,
@@ -656,7 +777,10 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   K-SIM1–K-SIM23), `e258948b` (SPZ v4 NGSP Zstd reader), serta kernel
   K-SIM1–K-SIM23 (2143e78, a9bacae,
   b3fabc6, a9acf49, 1883d26, 8aa0081, 9b7f44e, 41bdc1f, 4bd8f29,
-  6513463, faad1d5, 8291b2e, 81d175f).
+  6513463, faad1d5, 8291b2e, 81d175f), `b61b0112` (Boundary
+  sub-modes), `d61a317f` (Kelvinlet variants), `a48e022a` (ClothFold
+  XPBD), `230b1350` (solidify non-manifold subset), `dbc08fab`
+  (bevel CurveProfile), `653e13ff` (bevel harden_normals).
 - **Verified:**
   - `cargo test -p geometry --lib -- smooth_laplacian` → **5 passed**
     (K8, cap 1500 dihapus, PCG sparse + jalur dense ≤1500 identik)
@@ -674,6 +798,14 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   - `cargo test -p scene-core --lib` → **37 passed** (B4 lookdev)
   - `cargo test -p studio-host --lib unified_studio_http_build...` →
     **1 passed** (Fase 1 retopo assertion)
+  - `cargo test -p geometry --lib` penuh (sesi Fase 2 ini) →
+    **357 passed, 0 failed, 1 ignored**
+  - `cargo test -p geometry --lib -- boundary` → **6 passed**;
+    `-- elastic boundary` → **9 passed**; `-- cloth` → **1 passed**
+    + `-- sculpt` → **13 passed**; `-- solidify` → **4 passed**;
+    `-- bevel` → **17 passed**
+  - `cargo check -p scene-core` → Finished (wiring lookdev sesi ini
+    terverifikasi compile; hanya warning lama)
 - **E2E:** not applicable per batch (binary Blender headless belum
   terpasang; skenario golden fixtures Fase 4 menunggu Blender).
 - **Not verified:** `npm run test:fast` pada tree beku (sesi paralel
@@ -684,10 +816,13 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   (field `rest` hilang di `motion::HairStrand` — pre-existing, batch
   tidak menyentuh file tes).
 - **Antrean berikutnya per fase:**
-  - Fase 2: ClothFold XPBD lokal, sub-mode Boundary (Expand/Twist/
-    Inflate/Grab/Smooth), varian Kelvinlet Bi/TriScale, solidify
-    non-manifold, boolean IMesh, bevel loop-slide/harden/CurveProfile/
-    weights/vmesh cubic, braid & deform-curves-on-surface.
+  - Fase 2: SEBAGIAN selesai sesi ini — Boundary sub-modes,
+    Kelvinlet Bi/TriScale+Scale/Twist, ClothFold XPBD lokal,
+    solidify non-manifold (subset T-junction), bevel CurveProfile +
+    harden_normals (general path) sudah ter-commit+push. Sisa
+    Fase 2: boolean IMesh (arrangement penuh), bevel loop-slide/
+    weights/vmesh cubic sejati + harden di jalur prism/vertex-only,
+    braid & deform-curves-on-surface.
   - Fase 3: sisa GeoNodes (DualMesh, DeformCurvesOnSurface, dll.), katalog
     compositor (6 dari ±87 node).
   - Fase 4: pasang binary Blender headless → golden fixtures
