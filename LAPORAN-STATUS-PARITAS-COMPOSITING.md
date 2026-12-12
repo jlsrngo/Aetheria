@@ -1,0 +1,68 @@
+# Laporan Status Paritas Blender — Compositing & VSE (Section 8)
+
+Tanggal mulai: 2026-12-12 · Pin Blender: `065ab41fcccc5451775000235a745af0d48f4cb2`
+Dokumen spesifikasi: `DOKUMENTASI-COMPOSITING-VIDEO-EDITING-SETARA-BLENDER.md`
+(Bagian II.7, kernel K-CMP1–K-CMP20). Indeks domain + aturan kerja:
+`LAPORAN-STATUS-PARITAS.md`.
+
+Owner utama: `core/scene-core` (`compositor/`, `sequencer/`,
+`video_export.rs`; nol dependensi `axum`/`llm-runtime`/`studio-host`) +
+`core/render-gpu` (jalur compute WGSL pure-leaf), `core/audio` (DSP/mixdown),
+`apps/` + `core/studio-host` (UI), `core/llm-runtime` (kontrak tool).
+Fase eksekusi per §8 dokumen spesifikasi: A (kabel `CompositorGraph` &
+`StripStack` → `UnifiedScene`/`video_export`/`studio-host`) → B
+(K-CMP1–K-CMP9 Compositor + Mask) → C (K-CMP10–K-CMP17 VSE/Audio/FFmpeg) →
+D (K-CMP18–K-CMP20 LLM + UI).
+
+Pola kerja (keputusan pemilik, 2026-12-12): satu kernel/sub-langkah =
+satu commit terverifikasi → push `origin/main`. K-CMP1 dipecah menjadi
+K-CMP1.1 (CPU DAG) → K-CMP1.2 (groups/zones/File Output) → K-CMP1.3 (GPU
+`wgpu`) → K-CMP1.4 (wiring Fase A). Gate per push = test fokus modul
+kernel; test crate penuh di akhir tiap fase; `test:fast` 1× di akhir
+kampanye. Kegagalan baseline yang memblokir gate diperbaiki minimal di
+ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
+
+## Sudah selesai (per kernel — satu commit terverifikasi per area)
+
+| Kernel | Isi | Commit |
+|---|---|---|
+| K-CMP1.1 fondasi DAG CPU | File baru `core/scene-core/src/compositor/dag.rs`: `CompositorDag` sejati bercabang bebas dengan soket bertipe `Float`/`Color`/`Vector`/`Image` (registry soket terpusat `input_sockets`/`output_sockets`), `validate()` `[CHECK]` (id duplikat, node/soket tak dikenal, mismatch tipe, driver ganda) + `topological_order()` deterministik (Kahn atas ready-set terurut) dengan penolakan siklus `[CHECK]`; evaluator CPU Float32 `evaluate`/`evaluate_output` mengeksekusi semua node dalam urutan topo dan memakai ulang kernel gambar lama (`nodes::apply_node`, kini `pub(crate)`) sebagai sumber numerik tunggal — `Blur`/`DilateErode`/`ColorBalance`/`BrightContrast` terdelegasi langsung, `Mix`/`MaskMultiply` terdelegasi via AOV scratch; sumber `AovImageInput` + konstanta `Value`/`Color`/`Vector` + sink passthrough `Viewer`. API linier lama (`CompositorGraph`/`CompNode`/`CompositorStack`) tidak berubah (tambahan murni; field serde baru `#[serde(default)]`) | push ini |
+
+Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
+(5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
+terhadap urutan deklarasi; soket Float menggerakkan faktor Mix → 0.5625,
+berbeda dari default 19/24; siklus/mismatch/duplikat = `[CHECK]`; input
+hilang = `[CHECK]`; round-trip serde + default `links` kosong; 4 test
+lama tetap hijau).
+
+Deviasi tercatat: evaluasi CPU menyalin `FloatImage` pada setiap edge
+(buffer berbagi ala Blender ditunda; lihat doc-comment di `dag.rs`);
+`nodes.rs` lama (6 fitur terakumulasi) tidak direfaktor dalam commit ini
+sesuai aturan perubahan bedah — pemisahan per file fitur menyusul bila
+file itu disentuh lagi. Baseline 2026-12-12: WIP agent lain di
+`core/geometry` (`io_formats.rs` SPZ v4/zstd) membawa 2 format string
+invalid yang tidak ter-commit di sini; scene-core terkompilasi setelah
+perbaikan lokal 2 baris pada working tree bersama (bukan bagian commit
+ini).
+
+## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
+
+1. **K-CMP1.2** — Node Groups bersarang, Repeat Zone, Closure/Bundle,
+   node `Split` A/B, `File Output` multi-slot PNG + EXR multi-layer
+   (dependensi EXR baru di `scene-core`, keputusan pemilik 2026-12-12;
+   crate `image` eksisting hanya png/jpeg).
+2. **K-CMP1.3** — GPU Real-Time Viewport Compositor (`wgpu`, pure-leaf di
+   `core/render-gpu`): `Disabled`/`Camera`/`Always`, oracle GPU-vs-CPU
+   `< 0.5%` delta (dicatat parsial bila adapter tidak tersedia).
+3. **K-CMP1.4 (tutup Fase A)** — kabel `CompositorDag` ke `UnifiedScene`,
+   `video_export.rs`, dan `core/studio-host`; K-CMP1 dinyatakan selesai
+   setelah langkah ini.
+4. **K-CMP2–K-CMP20** — antrean Fase B/C/D sesuai tabel kernel di dokumen
+   spesifikasi (input nodes, 19 algoritma filter, color grading/OCIO,
+   keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
+   unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,
+   proxy/cache/scopes, audio AV-sync, FFmpeg mastering, LLM contract,
+   Studio UI).
+5. **Gate akhir dokumen:** `cargo check --workspace --tests` + oracle
+   numerik per kernel (-fokus) + test crate penuh per fase; `test:fast`
+   1× di akhir kampanye pada tree beku.

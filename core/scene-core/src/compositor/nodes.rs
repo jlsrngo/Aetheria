@@ -104,7 +104,7 @@ impl CompositorGraph {
     }
 }
 
-fn apply_node(
+pub(crate) fn apply_node(
     image: &FloatImage,
     node: &CompNode,
     inputs: &BTreeMap<AovChannel, FloatImage>,
