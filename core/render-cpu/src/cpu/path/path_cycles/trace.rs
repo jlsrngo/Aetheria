@@ -178,7 +178,6 @@ pub(crate) fn trace_path_band(
     let mut bounce_counts = [0u32; 5];
     let vol_active = scene.volume.is_active();
     let vol_max_d = scene.volume.effective_max_distance();
-    let vol_g = scene.volume.clamped_anisotropy();
     let vol_albedo = scene.volume.clamped_color();
     for bounce in 0..=max_bounces {
         let mesh_hit = intersect_closest_alpha(scene, bvh, &ray, has_alpha_mask);
@@ -243,7 +242,7 @@ pub(crate) fn trace_path_band(
                                 sample_single_light(&scene.lights[li], &scene.textures, p_vol, u_l)
                             {
                                 let phase =
-                                    crate::ir::WorldVolume::eval_hg(ray.dir.dot(ls.wi), vol_g);
+                                    scene.volume.eval_phase(ray.dir.dot(ls.wi));
                                 let p_src = (ls.pdf * l_prob).max(1e-8);
                                 let unocc = v_thru * ls.radiance * (phase / p_src);
                                 if unocc.max_elem() > 1e-6 {
@@ -275,7 +274,7 @@ pub(crate) fn trace_path_band(
 
                         if mis_mode != MisMode::BsdfOnly && env.total_weight > 0.0 {
                             let (wi_e, env_rad, env_pdf) = env.sample(sampler.next_2d());
-                            let phase = crate::ir::WorldVolume::eval_hg(ray.dir.dot(wi_e), vol_g);
+                            let phase = scene.volume.eval_phase(ray.dir.dot(wi_e));
                             let unocc = v_thru * env_rad * (phase / env_pdf.max(1e-8));
                             if unocc.max_elem() > 1e-6 {
                                 let tr = trace_shadow_transmittance(
@@ -323,7 +322,7 @@ pub(crate) fn trace_path_band(
                     if let Some(ls) =
                         sample_single_light(&scene.lights[li], &scene.textures, p_vol, u_l)
                     {
-                        let phase = crate::ir::WorldVolume::eval_hg(ray.dir.dot(ls.wi), vol_g);
+                        let phase = scene.volume.eval_phase(ray.dir.dot(ls.wi));
                         let p_src = (ls.pdf * l_prob).max(1e-8);
                         let unocc = throughput * ls.radiance * (phase / p_src);
                         if unocc.max_elem() > 1e-6 {
@@ -361,7 +360,7 @@ pub(crate) fn trace_path_band(
                 // Volumetric NEE: environment 2D CDF
                 if mis_mode != MisMode::BsdfOnly && env.total_weight > 0.0 {
                     let (wi_e, env_rad, env_pdf) = env.sample(sampler.next_2d());
-                    let phase = crate::ir::WorldVolume::eval_hg(ray.dir.dot(wi_e), vol_g);
+                    let phase = scene.volume.eval_phase(ray.dir.dot(wi_e));
                     let unocc = throughput * env_rad * (phase / env_pdf.max(1e-8));
                     if unocc.max_elem() > 1e-6 {
                         let tr = trace_shadow_transmittance(
@@ -402,8 +401,8 @@ pub(crate) fn trace_path_band(
                     }
                 }
                 let old_d = ray.dir;
-                let wi_v = crate::ir::WorldVolume::sample_hg(old_d, vol_g, sampler.next_2d());
-                last_bsdf_pdf = crate::ir::WorldVolume::eval_hg(old_d.dot(wi_v), vol_g).max(1e-5);
+                let wi_v = scene.volume.sample_phase(old_d, sampler.next_2d());
+                last_bsdf_pdf = scene.volume.eval_phase(old_d.dot(wi_v)).max(1e-5);
                 last_was_delta = false;
                 if bounce >= 2 {
                     let p_survive = throughput.max_elem().clamp(0.05, 0.95);

@@ -246,6 +246,8 @@ pub fn vdb_grids_to_volume_grid_box(
         sigma_scale: 1.5,
         emission_scale: 1.5,
         anisotropy: 0.35,
+        step_rate: 1.0,
+        max_steps: 0,
     })
 }
 
@@ -718,6 +720,8 @@ mod tests {
             sigma_scale: 1.5,
             emission_scale: 1.5,
             anisotropy: 0.35,
+            step_rate: 1.0,
+            max_steps: 0,
         };
         let (dg, tg_opt) = VdbFloatGrid::from_volume_grid_box(&orig_box);
         let tg = tg_opt.expect("temperature grid present");

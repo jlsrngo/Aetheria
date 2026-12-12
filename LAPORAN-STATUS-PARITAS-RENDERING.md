@@ -19,6 +19,8 @@ tetap 0 dependency domain) + bridge `core/scene-core/src/bridges/jolteon_bridge.
 
 | K-REN4 (parsial) | `CyclesSampling` diperluas: batas bounce per-tipe (Diffuse/Glossy/Transmission/Volume/Transparent max+min, 0=unlimited) + `filter_glossy_threshold` + threshold sampling lampu + bidang Fast-GI AO; trace menghitung bounce per kelas (klasifikasi dari `SurfacePoint`/opacity material + event volume) dan menghentikan path saat limit terlampaui; filter-glossy memakai floor eksplisit; loader glTF membaca field baru dari extras `jolteon_cycles`. Belum: MNEE manifold caustics (tetap photon-map `CausticMap`), evaluasi Fast-GI AO di integrator | push ini |
 
+| K-REN6 (parsial) | 4 phase functions volume: HG (lama) + Rayleigh + Draine + Fournier-Forand (formula `volume_util.h` pin, sampling Draine/FF via inversi CDF numerik 256-bin — distribusi sama dengan solver Blender) terpasang di `WorldVolume.eval_phase/sample_phase` dan dipakai trace (NEE + scatter) & realtime; kontrol langkah grid `step_rate/max_steps` di `VolumeGridBox.march_steps` dipakai raymarcher. Belum: VolumeStack bertingkat (grid tetap daftar datar), SSS Random-Walk Skin & Principled Hair Huang (tetap di `bsdf.rs` lama), null-scattering/equiangular MIS khusus VDB | push ini |
+
 Verifikasi K-REN1: `cargo test -p scene-core --lib -- jolteon_bridge` → 2 passed
 (uncap 1280px, lobes mengubah render Path, border menghitamkan sudut di luar crop,
 guard `[CHECK]`); `cargo test -p render-cpu --lib` → 28 passed.

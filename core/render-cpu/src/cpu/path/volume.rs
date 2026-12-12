@@ -18,6 +18,28 @@ pub struct VolumeGridBox {
     pub sigma_scale: f32,
     pub emission_scale: f32,
     pub anisotropy: f32,
+    /// Raymarch step-rate multiplier (K-REN6; `1.0` = default 24 steps).
+    pub step_rate: f32,
+    /// Hard cap on march steps (`0` = uncapped beyond step-rate).
+    pub max_steps: u32,
+}
+
+impl VolumeGridBox {
+    /// March step count for a segment of length `span` (K-REN6 step controls).
+    pub fn march_steps(&self, span: f32) -> usize {
+        let rate = if self.step_rate.is_finite() && self.step_rate > 0.0 {
+            self.step_rate
+        } else {
+            1.0
+        };
+        let by_rate = (24.0 * rate).ceil() as u32;
+        let by_span = (span * 4.0).ceil() as u32;
+        let mut steps = by_rate.max(by_span).max(1);
+        if self.max_steps > 0 {
+            steps = steps.min(self.max_steps);
+        }
+        steps as usize
+    }
 }
 
 impl VolumeGridBox {
@@ -118,11 +140,11 @@ pub fn raymarch_volume_grids(
 ) -> (f32, Vec3) {
     let mut tr_total = 1.0f32;
     let mut rad_total = Vec3::ZERO;
-    let steps = 24usize;
     for grid in grids {
         let Some((t0, t1)) = grid.intersect_ray(ray_o, ray_d, max_t) else {
             continue;
         };
+        let steps = grid.march_steps(t1 - t0);
         let dt = (t1 - t0) / steps as f32;
         if dt <= 1e-5 {
             continue;
@@ -232,6 +254,8 @@ mod tests {
             sigma_scale: 1.5,
             emission_scale: 2.0,
             anisotropy: 0.3,
+            step_rate: 1.0,
+            max_steps: 0,
         });
         let cfg = RenderConfig {
             width: 32,

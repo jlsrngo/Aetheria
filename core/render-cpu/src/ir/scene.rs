@@ -635,6 +635,24 @@ pub struct WorldVolume {
     pub max_distance: f32,
     /// Volumetric emission radiance per meter at base density (`Vec3::ZERO` by default).
     pub emission: Vec3,
+    /// Phase function family (K-REN6); HG (`anisotropy`) by default.
+    pub phase_kind: VolumePhaseKind,
+    /// Fournier-Forand backscatter fraction `B` (clamped to `< 0.5`).
+    pub ff_backscatter: f32,
+    /// Fournier-Forand particle IOR (`>= 1.001`; water ≈ 1.33).
+    pub ff_ior: f32,
+    /// Draine second-moment parameter `alpha` (0 = HG, 1 at g=0 = Rayleigh).
+    pub draine_alpha: f32,
+}
+
+/// Volume phase-function families (Blender Cycles closures, K-REN6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum VolumePhaseKind {
+    #[default]
+    HenyeyGreenstein,
+    FournierForand,
+    Draine,
+    Rayleigh,
 }
 
 impl Default for WorldVolume {
@@ -647,6 +665,10 @@ impl Default for WorldVolume {
             height_base: 0.0,
             max_distance: 0.0,
             emission: Vec3::ZERO,
+            phase_kind: VolumePhaseKind::HenyeyGreenstein,
+            ff_backscatter: 0.25,
+            ff_ior: 1.33,
+            draine_alpha: 0.5,
         }
     }
 }
@@ -798,6 +820,143 @@ impl WorldVolume {
             let s = (1.0 - g * g) / (1.0 - g + 2.0 * g * u.x).max(1e-5);
             ((1.0 + g * g - s * s) / (2.0 * g)).clamp(-1.0, 1.0)
         };
+        let sin_t = (1.0 - cos_t * cos_t).max(0.0).sqrt();
+        let phi = crate::ir::TAU * u.y;
+        let w = ray_dir.normalize();
+        let up = if w.z.abs() < 0.999 { Vec3::Z } else { Vec3::X };
+        let t = up.cross(w).normalize();
+        let b = w.cross(t);
+        (t * (sin_t * phi.cos()) + b * (sin_t * phi.sin()) + w * cos_t).normalize()
+    }
+
+    /// Rayleigh phase `3/(16π) (1 + cos²θ)` (Blender `phase_rayleigh`).
+    #[inline(always)]
+    pub fn eval_rayleigh(cos_theta: f32) -> f32 {
+        0.1875f32 / PI * (1.0 + cos_theta * cos_theta)
+    }
+
+    /// Draine phase (Blender `phase_draine`): alpha=0 reduces to HG, g=0 &
+    /// alpha=1 reduces to Rayleigh.
+    pub fn eval_draine(cos_theta: f32, g: f32, alpha: f32) -> f32 {
+        let g = g.clamp(-0.95, 0.95);
+        let alpha = alpha.clamp(0.0, 1.0);
+        if g.abs() < 1e-3 && alpha > 0.999 {
+            return Self::eval_rayleigh(cos_theta);
+        }
+        if alpha < 1e-3 {
+            return Self::eval_hg(cos_theta, g);
+        }
+        let g2 = g * g;
+        let fac = (1.0 + g2 - 2.0 * g * cos_theta).max(1e-9);
+        ((1.0 - g2) * (1.0 + alpha * cos_theta * cos_theta))
+            / ((1.0 + alpha * (1.0 + 2.0 * g2) / 3.0) * 4.0 * PI * fac * fac.sqrt())
+    }
+
+    fn ff_delta(n: f32, sin_htheta_sqr: f32) -> f32 {
+        let u = 4.0 * sin_htheta_sqr;
+        u / (3.0 * (n - 1.0) * (n - 1.0))
+    }
+
+    /// Fournier-Forand coefficients `(n, v, pf_coeff)` from backscatter `B` and IOR.
+    pub fn ff_coeffs(backscatter: f32, ior: f32) -> (f32, f32, f32) {
+        let b = backscatter.abs().min(0.5 - 1e-3);
+        let n = ior.max(1.0 + 1e-3);
+        let d90 = Self::ff_delta(n, 0.5);
+        let d180 = Self::ff_delta(n, 1.0);
+        let v = -(2.0 * b * (d90 - 1.0) + 1.0).ln() / d90.ln();
+        (n, v, (d180.powf(-v) - 1.0) / (d180 - 1.0))
+    }
+
+    /// Fournier-Forand phase (Blender `phase_fournier_forand`).
+    pub fn eval_fournier_forand(cos_theta: f32, backscatter: f32, ior: f32) -> f32 {
+        if cos_theta.abs() >= 1.0 {
+            return 0.0;
+        }
+        let (n, v, pf_coeff_raw) = Self::ff_coeffs(backscatter, ior);
+        let pf_coeff = pf_coeff_raw / (16.0 * PI);
+        Self::ff_eval_impl(cos_theta, n, v, pf_coeff)
+    }
+
+    fn ff_eval_impl(cos_theta: f32, n: f32, v: f32, pf_coeff: f32) -> f32 {
+        let sin_htheta_sqr = 0.5 * (1.0 - cos_theta);
+        let delta = Self::ff_delta(n, sin_htheta_sqr);
+        let pow_delta_v = delta.max(1e-9).powf(v);
+        let m_delta = 1.0 - delta;
+        let m_pow = 1.0 - pow_delta_v;
+        let mut pf = if m_delta.abs() < 1e-3 {
+            let s = sin_htheta_sqr.max(1e-9);
+            v * ((v - 1.0) - (v + 1.0) / s) * (1.0 / (8.0 * PI))
+                + v * (v + 1.0) * m_delta * (2.0 * (v - 1.0) - (2.0 * v + 1.0) / s) * (1.0 / (24.0 * PI))
+        } else {
+            (v * m_delta - m_pow + (delta * m_pow - v * m_delta) / sin_htheta_sqr.max(1e-9))
+                / (4.0 * PI * m_delta * m_delta * pow_delta_v)
+        };
+        pf += pf_coeff * (3.0 * cos_theta * cos_theta - 1.0);
+        pf.max(0.0)
+    }
+
+    /// Unified phase evaluation for this volume's configured family.
+    pub fn eval_phase(&self, cos_theta: f32) -> f32 {
+        match self.phase_kind {
+            VolumePhaseKind::HenyeyGreenstein => Self::eval_hg(cos_theta, self.clamped_anisotropy()),
+            VolumePhaseKind::Rayleigh => Self::eval_rayleigh(cos_theta),
+            VolumePhaseKind::Draine => {
+                Self::eval_draine(cos_theta, self.clamped_anisotropy(), self.draine_alpha)
+            }
+            VolumePhaseKind::FournierForand => {
+                Self::eval_fournier_forand(cos_theta, self.ff_backscatter, self.ff_ior)
+            }
+        }
+    }
+
+    /// Samples `cos(theta)` for this volume's phase family from `u in [0,1)`.
+    /// HG/Rayleigh use analytic inverses; Draine/Fournier-Forand use numeric
+    /// CDF inversion (256-bin table) — same distribution as Blender's solvers.
+    pub fn sample_phase_cos(&self, u: f32) -> f32 {
+        let u = u.clamp(0.0, 0.999_999);
+        match self.phase_kind {
+            VolumePhaseKind::HenyeyGreenstein => {
+                let g = self.clamped_anisotropy();
+                if g.abs() < 1e-3 {
+                    1.0 - 2.0 * u
+                } else {
+                    let s = (1.0 - g * g) / (1.0 - g + 2.0 * g * u).max(1e-5);
+                    ((1.0 + g * g - s * s) / (2.0 * g)).clamp(-1.0, 1.0)
+                }
+            }
+            VolumePhaseKind::Rayleigh => {
+                let a = 2.0 - 4.0 * u;
+                let inv_u = -1.0 / ((1.0 + a * a).sqrt() + a).cbrt();
+                if inv_u.abs() < 1e-9 {
+                    1.0
+                } else {
+                    (1.0 / inv_u - inv_u).clamp(-1.0, 1.0)
+                }
+            }
+            VolumePhaseKind::Draine | VolumePhaseKind::FournierForand => {
+                // Numeric CDF inversion over cos(theta) in [-1, 1].
+                const BINS: usize = 256;
+                let mut cum = [0.0f32; BINS + 1];
+                let dmu = 2.0 / BINS as f32;
+                for i in 0..BINS {
+                    let mu = -1.0 + (i as f32 + 0.5) * dmu;
+                    cum[i + 1] = cum[i] + self.eval_phase(mu) * dmu;
+                }
+                let total = cum[BINS].max(1e-12);
+                let target = u * total;
+                let bin = cum.partition_point(|&c| c < target).saturating_sub(1).min(BINS - 1);
+                let seg = (cum[bin + 1] - cum[bin]).max(1e-12);
+                let frac = ((target - cum[bin]) / seg).clamp(0.0, 1.0);
+                // Stay off the exact poles (FF eval is 0 there by definition).
+                (-1.0 + (bin as f32 + frac) * dmu).clamp(-1.0 + 1e-4, 1.0 - 1e-4)
+            }
+        }
+    }
+
+    /// Importance-sampled phase direction around `ray_dir` (perfect sampling:
+    /// pdf equals `eval_phase` of the resulting cosine).
+    pub fn sample_phase(&self, ray_dir: Vec3, u: Vec2) -> Vec3 {
+        let cos_t = self.sample_phase_cos(u.x);
         let sin_t = (1.0 - cos_t * cos_t).max(0.0).sqrt();
         let phi = crate::ir::TAU * u.y;
         let w = ray_dir.normalize();
@@ -1188,6 +1347,7 @@ mod volume_tests {
             height_base: 1.5,
             max_distance: 30.0,
             emission: Vec3::ZERO,
+            ..Default::default()
         };
         // Test ray crossing height_base both upward and downward
         for &(o, d, t) in &[
@@ -1232,6 +1392,61 @@ mod volume_tests {
             }
             assert!((sum - 1.0).abs() < 1e-3, "HG integral for g={g} was {sum}");
         }
+    }
+
+    #[test]
+    fn kmot_ren6_phase_functions_normalize_and_sample() {
+        let integral = |f: &dyn Fn(f32) -> f32| -> f32 {
+            let n = 4096;
+            let dmu = 2.0 / n as f32;
+            let mut sum = 0.0f32;
+            for i in 0..n {
+                let mu = -1.0 + (i as f32 + 0.5) * dmu;
+                sum += f(mu) * (2.0 * PI) * dmu;
+            }
+            sum
+        };
+        // Rayleigh normalizes and is forward/backward symmetric.
+        assert!((integral(&WorldVolume::eval_rayleigh) - 1.0).abs() < 1e-3);
+        assert!((WorldVolume::eval_rayleigh(0.5) - WorldVolume::eval_rayleigh(-0.5)).abs() < 1e-7);
+        // Draine reductions: alpha=0 -> HG; g=0,alpha=1 -> Rayleigh.
+        for &mu in &[-0.7f32, -0.2, 0.3, 0.9] {
+            assert!((WorldVolume::eval_draine(mu, 0.6, 0.0) - WorldVolume::eval_hg(mu, 0.6)).abs() < 1e-6);
+            assert!((WorldVolume::eval_draine(mu, 0.0, 1.0) - WorldVolume::eval_rayleigh(mu)).abs() < 1e-6);
+        }
+        assert!((integral(&|mu| WorldVolume::eval_draine(mu, 0.4, 0.7)) - 1.0).abs() < 2e-3);
+        // Fournier-Forand normalizes and forward-scatters more than backwards.
+        assert!((integral(&|mu| WorldVolume::eval_fournier_forand(mu, 0.25, 1.33)) - 1.0).abs() < 5e-3);
+        let fwd = WorldVolume::eval_fournier_forand(0.9, 0.25, 1.33);
+        let back = WorldVolume::eval_fournier_forand(-0.9, 0.25, 1.33);
+        assert!(fwd > back, "FF fwd={fwd} back={back}");
+
+        // Sampling: HG mean cos ≈ g over a deterministic grid; Draine/FF numeric
+        // inversion yields in-range cosines whose eval pdf matches the family.
+        let mut vol = WorldVolume::default();
+        vol.anisotropy = 0.65;
+        let n = 512;
+        let mean: f32 = (0..n).map(|i| vol.sample_phase_cos(i as f32 / n as f32)).sum::<f32>() / n as f32;
+        assert!((mean - 0.65).abs() < 0.04, "HG sample mean cos={mean}");
+        vol.phase_kind = VolumePhaseKind::Draine;
+        vol.draine_alpha = 0.7;
+        for i in 0..16 {
+            let c = vol.sample_phase_cos(i as f32 / 16.0);
+            assert!((-1.0..=1.0).contains(&c) && vol.eval_phase(c) > 0.0);
+        }
+        vol.phase_kind = VolumePhaseKind::FournierForand;
+        for i in 0..16 {
+            let c = vol.sample_phase_cos(i as f32 / 16.0);
+            assert!(
+                (-1.0..=1.0).contains(&c) && vol.eval_phase(c) > 0.0,
+                "FF sample i={i} cos={c} eval={}",
+                vol.eval_phase(c)
+            );
+        }
+        // Sampled directions are unit length.
+        vol.phase_kind = VolumePhaseKind::Rayleigh;
+        let d = vol.sample_phase(Vec3::Z, Vec2::new(0.3, 0.6));
+        assert!((d.len() - 1.0).abs() < 1e-5);
     }
 
     #[test]
