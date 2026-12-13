@@ -942,14 +942,21 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   (lowercase alfanumerik) dan tabel alias manual untuk padanan
   field (`input_mesh_*` → field topologi, word-order kurva,
   `SdfGrid*`, `ForEachElement`, dll.).
-- **Hasil:** cocok fuzzy 197 file; sesudah koreksi alias semantik
-  ≈220 dari 293 file (≈75%; ≈79% dari 278 headless audit lama) —
-  angka pendekatan dengan metode dinyatakan di sini, BUKAN sensus
-  semantik per-node penuh (pemetaan manual 278 node belum dilakukan).
-- **Sisa ±70 file** didominasi: input konteks scene
-  (kamera/objek/collection/sound/id/named-attribute), gizmo/tool/
-  viewer (non-goal interaktif), node GP spesifik, bundle ops
-  lanjutan, dan utilitas non-node (`common`).
+- **Hasil semantik (riset paralel, per-node diverifikasi di kode):**
+  dari 293 file (292 node + 1 utilitas `common`): **202 matched /
+  42 partial / 48 missing**. Koreksi penting terhadap hitungan fuzzy
+  ~220: `SetMaterial` ternyata mengimplementasikan *Set Material Index*
+  (bukan Set Material), `ObjectInfo`/`SelfObject` passthrough
+  geometri saja, `BakeGeometry` hanya stempel hash — ketiganya
+  partial, bukan matched. Partial terbesar: setter tanpa getter
+  (`input_curve_handles`, `input_radius`, `input_tilt`, spline
+  resolution/cyclic sebagai field, GP color/opacity/softness, named
+  attribute), subset-output, dan padanan konstanta alih-alih field.
+- **Missing 48** didominasi: input konteks scene (bone/camera/
+  collection/font, 8), gizmo/tool/viewer UI non-goal interaktif (12),
+  sound (3), GP-spesifik (5), enumerasi bundle/grid (2), dan
+  lainnya (18: `delaunay_triangulation`, `image_texture`, tangent
+  inputs, `points` primitive, `set_mesh_normal`, dll.).
 - **Quick wins dari sensus:** wrap `SetCurveTilt` (sebelumnya hanya
   fungsi GeometrySet, bukan GeoNode) dan field `SplineCyclic`
   pembaca atribut cyclic yang sudah disimpan node Set — keduanya
