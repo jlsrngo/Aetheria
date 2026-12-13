@@ -2850,6 +2850,109 @@ pub fn gp_boolean_datablock_strokes(
         .collect()
 }
 
+/// K-GP5/K-GP18: flood-fills a region among datablock strokes and
+/// returns it as a new cyclic stroke (fill_id from `template`).
+pub fn gp_flood_fill_datablock_stroke(
+    strokes: &[GpStroke],
+    seed: [f32; 3],
+    leak_size: f32,
+    cell: f32,
+    template: &GpStroke,
+) -> Option<GpStroke> {
+    use geometry::core::math::Vec3 as GVec3;
+    let to_g = |c: [f32; 3]| GVec3::new(c[0] as f64, c[1] as f64, c[2] as f64);
+    let all: Vec<GVec3> = strokes
+        .iter()
+        .flat_map(|s| s.points.iter().map(|p| to_g(p.co)))
+        .collect();
+    if all.len() < 3 {
+        return None;
+    }
+    let mut normal = GVec3::ZERO;
+    for i in 0..all.len() {
+        normal = normal + all[i].cross(all[(i + 1) % all.len()]);
+    }
+    if normal.len_sq() < 1e-24 {
+        return None;
+    }
+    let normal = normal.normalized();
+    let origin = all[0];
+    let seed_g3 = to_g(seed);
+    let seed_axis = if normal.z.abs() < 0.9 {
+        GVec3::new(0.0, 0.0, 1.0)
+    } else {
+        GVec3::new(1.0, 0.0, 0.0)
+    };
+    let u = seed_axis.cross(normal).normalized();
+    let v = normal.cross(u);
+    let project = |p: GVec3| {
+        let rel = p - origin;
+        (rel.dot(u), rel.dot(v))
+    };
+    let lines2d: Vec<Vec<(f64, f64)>> = strokes
+        .iter()
+        .map(|s| s.points.iter().map(|p| project(to_g(p.co))).collect())
+        .collect();
+    let refs: Vec<&[(f64, f64)]> = lines2d.iter().map(|l| l.as_slice()).collect();
+    let loop2d = geometry::grease_pencil::gp_flood_fill_loop(
+        &refs,
+        project(seed_g3),
+        leak_size as f64,
+        cell as f64,
+    )?;
+    let mut out = template.clone();
+    out.points = loop2d
+        .iter()
+        .map(|&(x, y)| {
+            let p = origin + u * x + v * y;
+            let mut gp = GpPoint::new(p.x as f32, p.y as f32, p.z as f32);
+            gp.radius = template
+                .points
+                .first()
+                .map(|t| t.effective_radius())
+                .unwrap_or(0.01);
+            gp
+        })
+        .collect();
+    out.cyclic = true;
+    Some(out)
+}
+
+/// K-GP18: traces a scalar image (row-major luminance) into datablock
+/// strokes in the XY plane scaled by `pixel_size`.
+pub fn gp_trace_image_datablock_strokes(
+    pixels: &[Vec<f32>],
+    threshold: f32,
+    min_area_cells: f64,
+    pixel_size: f32,
+    template: &GpStroke,
+) -> Vec<GpStroke> {
+    geometry::grease_pencil::gp_trace_image_loops(pixels, threshold, min_area_cells)
+        .into_iter()
+        .map(|ring| {
+            let mut out = template.clone();
+            out.points = ring
+                .iter()
+                .map(|&(x, y)| {
+                    let mut gp = GpPoint::new(
+                        (x as f32) * pixel_size,
+                        (y as f32) * pixel_size,
+                        0.0,
+                    );
+                    gp.radius = template
+                        .points
+                        .first()
+                        .map(|t| t.effective_radius())
+                        .unwrap_or(0.01);
+                    gp
+                })
+                .collect();
+            out.cyclic = true;
+            out
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3453,6 +3556,45 @@ mod tests {
         assert!(layer.frames.contains_key(&4));
         assert_eq!(layer.delete_frames(&[11, 99]), 1);
         assert!(!layer.frames.contains_key(&11));
+    }
+
+    #[test]
+    fn gp_flood_and_trace_wrappers() {
+        let ring = {
+            let mut s = GpStroke::new(vec![
+                GpPoint::new(0.0, 0.0, 0.0),
+                GpPoint::new(2.0, 0.0, 0.0),
+                GpPoint::new(2.0, 2.0, 0.0),
+                GpPoint::new(0.0, 2.0, 0.0),
+            ]);
+            s.cyclic = true;
+            s
+        };
+        let filled = gp_flood_fill_datablock_stroke(
+            std::slice::from_ref(&ring),
+            [1.0, 1.0, 0.0],
+            0.05,
+            0.05,
+            &ring,
+        )
+        .expect("flood loop");
+        assert!(filled.cyclic && filled.points.len() >= 4);
+        // Traced blob becomes a datablock stroke in XY scaled by pixel_size.
+        let mut px = vec![vec![0.0f32; 9]; 9];
+        for y in 3..6 {
+            for x in 3..6 {
+                px[y][x] = 1.0;
+            }
+        }
+        let traced = gp_trace_image_datablock_strokes(&px, 0.5, 1.0, 0.1, &ring);
+        assert_eq!(traced.len(), 1);
+        assert!(traced[0].cyclic);
+        let max_x = traced[0]
+            .points
+            .iter()
+            .map(|p| p.co[0])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(max_x > 0.4 && max_x <= 0.65, "blob max_x={max_x}");
     }
 
     #[test]

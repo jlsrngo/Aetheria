@@ -15,8 +15,11 @@ pub mod canvas;
 pub mod curve_eval;
 pub mod erase;
 pub mod fill;
+pub mod flood;
 pub mod interpolate;
 pub mod sculpt;
+
+pub use flood::{gp_flood_fill_loop, gp_trace_image_loops};
 
 pub use erase::{gp_erase_stroke, GpEraseMode};
 pub use sculpt::{

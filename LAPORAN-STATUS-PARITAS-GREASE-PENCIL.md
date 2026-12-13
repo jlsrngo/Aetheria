@@ -59,6 +59,7 @@ sesuai konvensi indeks.
 | C5 trim/reorder/reproject (K-GP22 subset) | `gp_reproject_points` (ortogonal per bidang) + `gp_reproject_points_surface` (titik terdekat pada segitiga, Ericson) di geometry canvas; ops datablock `gp_stroke_trim` (potong di perpotongan diri pertama), `gp_stroke_reorder`, `gp_stroke_reverse`, `gp_stroke_set_start_point`, `gp_stroke_split`, `gp_stroke_clean_loose`, `gp_merge_strokes_by_distance`, `gp_stroke_reproject`. Deviasi: extrude/join_fills/separate_fills belum diporting |
 | K-GP21 boolean & carver (C6) | `core/geometry/src/grease_pencil/boolean.rs`: loop tertutup diproyeksikan ke bidang Newell, ring dipecah di semua perpotongan proper, sub-segmen diklasifikasi per midpoint (inside/outside) dan disaring per operasi (Union/Intersection/Difference/Xor, bagian dalam terbalik untuk lubang), lalu dijahit menjadi loop hasil. Carver = Difference. Wrapper datablock `gp_boolean_datablock_strokes`. Deviasi: loop diasumsikan sebidang; tepi kolinear tumpang-tindih tidak dipecah |
 | K-GP25 multi-frame ops (C7) | `GpFrame.frame_type` (`Keyframe`/`Extreme`/`Breakdown`/`Jitter`/`MoveHold`, serde default) + ops layer `duplicate_frames` (lewati slot terisi), `mirror_frames` (x→−x + handle), `snap_frames` (ke kelipatan step terdekat), `set_frames_type`, `delete_frames`. Deviasi: falloff temporal kustom untuk transform/sculpt multi-frame belum diporting (ops bersifat per-frame diskrit) |
+| C8 flood-fill & trace | `core/geometry/src/grease_pencil/flood.rs`: flood-fill raster dengan barrier `leak_size` (BFS + boundary stitching directed edges) dan marching-squares tracing (kasus saddle memakai nilai tengah sel, titik tepi ter-cache per edge). Wrapper datablock `gp_flood_fill_datablock_stroke` (bidang Newell grup, lift balik ke 3D) + `gp_trace_image_datablock_strokes`. Deviasi: flood-fill bekerja pada proyeksi bidang Newell grup (bukan raster kamera per-piksel upstream) |
 | K-GP28 perceptual supersample | Target akumulasi GP + reveal kini 2× resolusi output; composite menurunkannya dengan rata-rata 4 subpiksel di ruang perseptual (port `colorspace_scene_to_perceptual`/`_to_scene`: `log2(c+0.5)`/`exp2(c)-0.5`, alpha linier) — matematika sama dengan accumulation shader upstream. Deviasi: tahap SMAA luma 3-pass upstream (edge/weight/resolve + search/area textures) tidak diporting; tepi GP di-antialias oleh supersampling 2× ini di atas SSAA medoid scene yang sudah ada |
 
 ## Rencana fase (per §11 spesifikasi, dipecah per sub-langkah terverifikasi)
@@ -241,3 +242,7 @@ sesuai konvensi indeks.
   scene-core --lib grease_pencil` → 26 passed (wrapper union area 7).
 - K-GP25 (C7): `cargo test -p scene-core --lib grease_pencil` → 27 passed
   (duplicate/mirror/snap/type/delete multi-frame).
+- C8 flood/trace: `cargo test -p geometry --lib grease_pencil` → 34 passed
+  (2 oracle baru: area boundary flood-fill ≈4 raster, contour trace blob
+  3×3); `cargo test -p scene-core --lib grease_pencil` → 28 passed
+  (wrapper flood loop siklik + trace stroke ter-skala).
