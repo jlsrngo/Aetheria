@@ -224,6 +224,66 @@ impl GpStroke {
             ..Default::default()
         }
     }
+
+    /// Datablock curve kind mapped onto the geometry evaluator kind.
+    fn geometry_curve_kind(&self) -> geometry::grease_pencil::GpCurveKind {
+        use geometry::grease_pencil::GpCurveKind as Kind;
+        match self.curve_type {
+            GpCurveType::Poly => Kind::Poly,
+            GpCurveType::Bezier => Kind::Bezier,
+            GpCurveType::CatmullRom => Kind::CatmullRom,
+            GpCurveType::Nurbs => Kind::Nurbs,
+        }
+    }
+
+    /// Stroke sampled to a polyline per its curve type (kernel K-GP19):
+    /// each sample clones the attributes of the control point its
+    /// segment starts at and takes the evaluated position; the final
+    /// sample clones the last control point so endpoint attributes
+    /// stay exact. `Poly` strokes (and strokes with fewer than two
+    /// points) return a clone unchanged.
+    pub fn evaluated_points(&self, resolution: usize) -> Vec<GpPoint> {
+        if self.curve_type == GpCurveType::Poly || self.points.len() < 2 {
+            return self.points.clone();
+        }
+        let to_vec3 = |c: [f32; 3]| {
+            geometry::core::math::Vec3::new(c[0] as f64, c[1] as f64, c[2] as f64)
+        };
+        let pts: Vec<geometry::core::math::Vec3> =
+            self.points.iter().map(|p| to_vec3(p.co)).collect();
+        let handles =
+            |which: fn(&GpPoint) -> Option<[f32; 3]>| -> Vec<geometry::core::math::Vec3> {
+                self.points
+                    .iter()
+                    .map(|p| which(p).map(to_vec3).unwrap_or_else(|| to_vec3(p.co)))
+                    .collect()
+            };
+        let hl = handles(|p| p.handle_left);
+        let hr = handles(|p| p.handle_right);
+        let samples = geometry::grease_pencil::evaluate_curve_samples(
+            &pts,
+            &hl,
+            &hr,
+            self.geometry_curve_kind(),
+            self.cyclic,
+            resolution,
+        );
+        let last = samples.len().saturating_sub(1);
+        samples
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let template = if i == last {
+                    self.points[self.points.len() - 1]
+                } else {
+                    self.points[s.segment.min(self.points.len() - 1)]
+                };
+                let mut p = template;
+                p.co = [s.point.x as f32, s.point.y as f32, s.point.z as f32];
+                p
+            })
+            .collect()
+    }
 }
 
 /// All strokes keyframed at one frame number within a layer.
@@ -1562,6 +1622,33 @@ mod tests {
         assert!((mid.uv_rotation - 0.2).abs() < 1e-6);
         assert_eq!(mid.handle_left, Some([0.5, 0.0, 0.0]));
         assert_eq!(mid.handle_right, Some([1.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn evaluated_points_bezier_inherits_segment_attributes() {
+        // K-GP19 bridge: Bezier midpoint (1, 1.5, 0) analytic; samples
+        // inherit attributes of their segment-start control point.
+        let mut a = GpPoint::new(0.0, 0.0, 0.0);
+        a.radius = 0.2;
+        a.handle_right = Some([0.0, 2.0, 0.0]);
+        let mut b = GpPoint::new(2.0, 0.0, 0.0);
+        b.radius = 0.6;
+        b.handle_left = Some([2.0, 2.0, 0.0]);
+        let mut s = GpStroke::new(vec![a, b]);
+        s.curve_type = GpCurveType::Bezier;
+
+        let evaluated = s.evaluated_points(2);
+        assert_eq!(evaluated.len(), 3);
+        assert_eq!(evaluated[0].co, [0.0, 0.0, 0.0]);
+        assert!((evaluated[1].co[0] - 1.0).abs() < 1e-6, "{:?}", evaluated[1].co);
+        assert!((evaluated[1].co[1] - 1.5).abs() < 1e-6, "{:?}", evaluated[1].co);
+        assert_eq!(evaluated[1].radius, 0.2, "midpoint inherits segment-start radius");
+        assert_eq!(evaluated[2].co, [2.0, 0.0, 0.0]);
+        assert_eq!(evaluated[2].radius, 0.6);
+
+        // Poly strokes evaluate to an unchanged clone.
+        s.curve_type = GpCurveType::Poly;
+        assert_eq!(s.evaluated_points(8), s.points);
     }
 
     #[test]

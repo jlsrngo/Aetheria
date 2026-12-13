@@ -10,8 +10,10 @@
 
 use crate::core::math::Vec3;
 
+pub mod curve_eval;
 pub mod interpolate;
 
+pub use curve_eval::{evaluate_curve_samples, GpCurveKind, GpCurveSample};
 pub use interpolate::{
     compute_auto_flip, gp_ease, interpolate_sequence, interpolate_strokes_between_frames,
     sample_stroke_padded, GpEaseDir, GpEaseKind, GpEasingParams, GpFlipMode,

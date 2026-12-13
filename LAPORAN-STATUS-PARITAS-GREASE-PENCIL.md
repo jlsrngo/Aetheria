@@ -33,6 +33,7 @@ sesuai konvensi indeks.
 | (pra-kampanye) K-GP8 + K-GP18 | Inbetweening + interpolate sequence di `core/geometry/src/grease_pencil/interpolate.rs` (auto-flip, padded resampling, 11 famili easing); Simplify 4 mode (`Fixed`/`Adaptive`/`Sample`/`Merge`) di `geometry::grease_pencil::simplify_stroke_mode`; jembatan datablock `GpLayer::strokes_at_interpolated` di scene-core | lihat `LAPORAN-STATUS-PARITAS-GEOMETRY.md` |
 | K-GP20.1 atribut stroke | `GpStroke` di `scene-core/src/grease_pencil/mod.rs` diperluas (semua `#[serde(default)]`, JSON lama tetap terbaca): enum `GpCurveType` (Poly/Bezier/CatmullRom/Nurbs), `GpCornerType` (Round/Bevel/Sharp), `GpCapType` (Round/Flat); field `miter_angle_deg` (default 180 = tak pernah break; semantik presisi dikonsumsi K-GP1), `fill_id` (default −1), `fill_color`/`fill_opacity` (default putih/1.0), `softness`, `hide_stroke`, `is_fill_guide`, `init_time`/`delta_time`. `impl Default for GpStroke`; semua literal konstruksi (`strokes_at_interpolated`, simplify/dash/trim/subdivide/smooth) kini meneruskan atribut sumber via `..stroke.clone()`. Deviasi v1: `fill_id` level-stroke (Blender per-point); pengelompokan multi-kurva tak berubah karena stroke se-id tetap satu grup | push ini |
 | K-GP20.2 atribut point | `GpPoint` diperluas (semua `#[serde(default)]`): `handle_left`/`handle_right` (`Option<[f32;3]>`), `radius` (0 = unset; `effective_radius()` fallback ke `pressure` agar data lama identik), `aspect_ratio`/`u_scale` (default 1.0), `uv_rotation`; `impl Default for GpPoint`; interpolasi dash/subdivide/smooth/trim meneruskan field baru (`lerp_gp_opt3`); jembatan inbetweening kini memetakan handles geometry→datablock. Deviasi: handle tak lengkap (salah satu ujung `None`) → hasil interpolasi `None` | push ini |
+| K-GP19 evaluasi kurva | File baru `core/geometry/src/grease_pencil/curve_eval.rs`: `evaluate_curve_samples` (Bezier kubik per-segmen via handles, Catmull-Rom uniform, NURBS via evaluator clamped Cox-de Boor existing `eval_nurbs_3d`; `Poly` identitas; cyclic wrap untuk Bezier/CR) + `GpCurveKind`/`GpCurveSample{point,segment}`. Jembatan scene-core `GpStroke::evaluated_points(resolution)`: sampel mewarisi atribut titik-awal segmennya, sampel terakhir mewarisi titik kontrol terakhir. Deviasi: NURBS selalu open (cyclic wrap menyusul), tanpa weights/knots per-point (datablock belum membawanya), atribusi segmen NURBS proporsional | push ini |
 
 ## Rencana fase (per §11 spesifikasi, dipecah per sub-langkah terverifikasi)
 
@@ -74,3 +75,9 @@ sesuai konvensi indeks.
 - K-GP20.2: `cargo test -p scene-core --lib grease_pencil` → 12 passed
   (2 oracle baru: default point + `effective_radius` + JSON point lama;
   lerp radius/aspect/u_scale/uv_rotation/handles di subdivide).
+- K-GP19: `cargo test -p geometry --lib grease_pencil` → 16 passed
+  (5 oracle curve_eval baru: identitas Poly, midpoint Bezier analitis
+  (1, 1.5), wrap cyclic, midpoint Catmull-Rom (1.5, 1.125), endpoint
+  clamped NURBS + midpoint (2, 1.5)); `cargo test -p scene-core --lib
+  grease_pencil` → 13 passed (bridge `evaluated_points`: midpoint
+  analitis + pewarisan atribut segmen, endpoint eksak).
