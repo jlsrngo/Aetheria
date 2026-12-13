@@ -505,6 +505,25 @@ pub enum GeoNodeKind {
     /// rest-position frames, which this graph value model does not
     /// carry, so closest-point projection is the scoped analogue).
     DeformCurvesOnSurface { curve: String, surface: String },
+    /// Image datablock reference by properties (scoped analogue of a
+    /// Texture datablock socket source; pixel data is out of scope).
+    ImageSource {
+        name: String,
+        width: u32,
+        height: u32,
+        #[serde(default = "default_image_depth")]
+        depth: u32,
+        #[serde(default)]
+        has_alpha: bool,
+        #[serde(default)]
+        is_float: bool,
+        #[serde(default)]
+        is_hdr: bool,
+        #[serde(default)]
+        is_tiled: bool,
+    },
+    /// Image properties (Blender Image Info node).
+    ImageInfo { image: String },
     /// Converts one GP stroke (`stroke_index`, default first) into a curve
     /// polyline (Blender Grease Pencil to Curves, single-stroke boundary).
     GreasePencilToCurves {
@@ -1401,6 +1420,10 @@ fn default_uv_margin() -> f32 {
     0.001
 }
 
+fn default_image_depth() -> u32 {
+    4
+}
+
 fn default_spline_resolution() -> i64 {
     12
 }
@@ -2189,6 +2212,8 @@ impl GeometryNodeGraph {
             GeoNodeKind::IndexOfNearest { .. } => spatial::eval_index_of_nearest(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SampleNearestSurface { .. } => spatial::eval_sample_nearest_surface(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::DeformCurvesOnSurface { .. } => spatial::eval_deform_curves_on_surface(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::ImageSource { .. } => spatial::eval_image_source(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::ImageInfo { .. } => spatial::eval_image_info(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SampleUvSurface { .. } => spatial::eval_sample_uv_surface(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::AccumulateField { .. } => spatial::eval_accumulate_field(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::AttributeStatistic { .. } => spatial::eval_attribute_statistic(self, node_id, kind, external, visiting, cache),

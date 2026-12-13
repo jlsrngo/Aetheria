@@ -438,6 +438,59 @@ pub(super) fn eval_deform_curves_on_surface(
     }
 }
 
+pub(super) fn eval_image_source(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let _ = (graph, external, visiting, cache);
+    let GeoNodeKind::ImageSource { name, width, height, depth, has_alpha, is_float, is_hdr, is_tiled } = kind else { unreachable!() };
+    if *width == 0 || *height == 0 {
+        return Err(format!("[CHECK] ImageSource '{node_id}': dimensions must be non-zero"));
+    }
+    Ok(GeoValue::Image(ImageInfoData {
+        name: name.clone(),
+        width: *width,
+        height: *height,
+        depth: *depth,
+        has_alpha: *has_alpha,
+        is_float: *is_float,
+        is_hdr: *is_hdr,
+        is_tiled: *is_tiled,
+    }))
+}
+
+pub(super) fn eval_image_info(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::ImageInfo { image } = kind else { unreachable!() };
+    let data = match graph.eval_node(image, external, visiting, cache)? {
+        GeoValue::Image(d) => d,
+        _ => return Err(format!("[CHECK] ImageInfo '{node_id}' expected Image input")),
+    };
+    let mut entries = BTreeMap::new();
+    // Vector output: single-point Curve carries the (w, h, depth) vector,
+    // following the SampleNearestSurface point-output precedent.
+    entries.insert(
+        "size".into(),
+        GeoValue::Curve(vec![Vec3::new(data.width as f64, data.height as f64, data.depth as f64)]),
+    );
+    entries.insert("alpha".into(), GeoValue::Float(if data.has_alpha { 1.0 } else { 0.0 }));
+    entries.insert("is_float".into(), GeoValue::Float(if data.is_float { 1.0 } else { 0.0 }));
+    entries.insert("is_hdr".into(), GeoValue::Float(if data.is_hdr { 1.0 } else { 0.0 }));
+    entries.insert("is_tiled".into(), GeoValue::Float(if data.is_tiled { 1.0 } else { 0.0 }));
+    entries.insert("udim_tile".into(), GeoValue::Float(0.0));
+    Ok(GeoValue::Bundle(entries))
+}
+
 pub(super) fn eval_sample_uv_surface(
     graph: &GeometryNodeGraph,
     node_id: &str,

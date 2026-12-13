@@ -505,6 +505,52 @@ fn kmot_sim18_face_groups_and_edge_paths() {
 }
 
 #[test]
+fn kmot_sim18_image_info_outputs() {
+    // Image Info (Blender): size/alpha/is_float/is_hdr/is_tiled/udim_tile
+    // from the scoped Image metadata value produced by ImageSource.
+    let g = graph(
+        vec![
+            ("img", GeoNodeKind::ImageSource {
+                name: "tex".into(),
+                width: 64,
+                height: 32,
+                depth: 4,
+                has_alpha: true,
+                is_float: true,
+                is_hdr: false,
+                is_tiled: true,
+            }),
+            ("info", GeoNodeKind::ImageInfo { image: "img".into() }),
+        ],
+        "info",
+    );
+    match eval(&g, "info") {
+        GeoValue::Bundle(b) => {
+            match &b["size"] {
+                GeoValue::Curve(p) => assert_eq!(p, &vec![Vec3::new(64.0, 32.0, 4.0)]),
+                other => panic!("size {other:?}"),
+            }
+            for (key, want) in [("alpha", 1.0), ("is_float", 1.0), ("is_hdr", 0.0), ("is_tiled", 1.0), ("udim_tile", 0.0)] {
+                match &b[key] {
+                    GeoValue::Float(f) => assert_eq!(*f, want, "{key}"),
+                    other => panic!("{key} {other:?}"),
+                }
+            }
+        }
+        other => panic!("expected Bundle {other:?}"),
+    }
+    // Zero dimension source is an explicit error.
+    let g2 = graph(
+        vec![("bad", GeoNodeKind::ImageSource {
+            name: "x".into(), width: 0, height: 8, depth: 4,
+            has_alpha: false, is_float: false, is_hdr: false, is_tiled: false,
+        })],
+        "bad",
+    );
+    assert!(g2.eval_node("bad", &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new()).is_err());
+}
+
+#[test]
 fn kmot_sim18_mesh_wraps_bevel_dual_separate_edgesplit_uv() {
     // Fase 3A wraps: MeshBevel / DualMesh / SeparateComponents /
     // EdgeSplit / UvUnwrap / UvPackIslands over existing core ops.

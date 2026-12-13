@@ -58,7 +58,8 @@ pub use hair::{
 pub use rotation_field::RotationFieldExpr;
 pub use topology::MeshTopology;
 pub use value::{
-    attributed_curve_value, GeoGpStroke, GeoGreasePencil, GeoInstance, GeoValue, PointSample,
+    attributed_curve_value, GeoGpStroke, GeoGreasePencil, GeoInstance, GeoValue, ImageInfoData,
+    PointSample,
 };
 pub use vector_field::VectorFieldExpr;
 

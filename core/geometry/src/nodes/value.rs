@@ -74,6 +74,20 @@ pub struct GeoInstance {
     pub scale: Vec3,
 }
 
+/// Image datablock properties carried by [`GeoValue::Image`]
+/// (Blender Image Info inputs; pixels are intentionally not carried).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageInfoData {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+    pub has_alpha: bool,
+    pub is_float: bool,
+    pub is_hdr: bool,
+    pub is_tiled: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum GeoValue {
     Mesh(PolyMesh),
@@ -114,6 +128,9 @@ pub enum GeoValue {
     Bundle(std::collections::BTreeMap<String, GeoValue>),
     /// Ordered heterogeneous value list (Blender List / Combine List, §1C).
     List(Vec<GeoValue>),
+    /// Image datablock reference (metadata only; pixel data lives in the
+    /// material/compositor image types, not in graph values).
+    Image(ImageInfoData),
     /// Captured subgraph closure evaluated lazily via `EvaluateClosure` (§1C).
     Closure {
         input_param: String,
