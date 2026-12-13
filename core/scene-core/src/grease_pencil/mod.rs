@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub mod fx;
+pub mod io;
 pub use fx::{gp_apply_shader_fx, GpShaderFx, GpShaderFxEntry, GpShaderFxStack};
+pub use io::{gp_export_glb, gp_export_pdf, gp_export_svg, gp_import_svg};
 
 /// Default scene frame rate used to convert scene time to GP frame
 /// numbers during `UnifiedScene` evaluation (Blender's default 24 fps;
