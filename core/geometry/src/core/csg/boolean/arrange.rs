@@ -219,13 +219,27 @@ fn split_t_junctions(mesh: &mut PolyMesh, tol: f64) {
 /// the loop centroid, winding opposed to the directed boundary edges).
 /// Non-planar or non-simple loops are left untouched (validation then
 /// rejects the result explicitly).
+/// Fills planar boundary loops left by classification drops.
+/// Loop extraction pairs incoming/outgoing boundary edges at each
+/// vertex by turning angle around the vertex normal (handles
+/// figure-eight junctions at crossing points), then ear-clips the
+/// loop in its Newell plane. Non-planar loops are left untouched
+/// (validation then rejects the result explicitly).
 fn fill_planar_boundary_loops(out: &mut PolyMesh, op_id: u32) {
     let extent = out.aabb().size().len().max(1e-12);
     let tol = 1e-6 * extent;
+    // Vertex normals from incident faces (for loop pairing angles).
+    let mut vnorm = vec![Vec3::ZERO; out.verts.len()];
+    for fi in 0..out.faces.len() {
+        let n = out.face_normal(fi);
+        for &vi in &out.faces[fi].verts {
+            if vi < vnorm.len() {
+                vnorm[vi] += n;
+            }
+        }
+    }
     for _ in 0..32 {
-        // Directed boundary edges (as traversed by their sole face).
-        let mut counts: std::collections::BTreeMap<(usize, usize), usize> =
-            std::collections::BTreeMap::new();
+        let mut counts: std::collections::BTreeMap<(usize, usize), usize> = std::collections::BTreeMap::new();
         for f in &out.faces {
             for k in 0..f.verts.len() {
                 let a = f.verts[k];
@@ -241,7 +255,7 @@ fn fill_planar_boundary_loops(out: &mut PolyMesh, op_id: u32) {
                 let a = f.verts[k];
                 let b = f.verts[(k + 1) % f.verts.len()];
                 let key = if a < b { (a, b) } else { (b, a) };
-                if counts[&key] == 1 {
+                if a != b && counts[&key] == 1 {
                     boundary.push((a, b));
                 }
             }
@@ -255,20 +269,37 @@ fn fill_planar_boundary_loops(out: &mut PolyMesh, op_id: u32) {
             if used[si] {
                 continue;
             }
-            // Walk a directed loop starting at boundary[si].
             let start = boundary[si].0;
             let mut lp: Vec<usize> = vec![boundary[si].0, boundary[si].1];
             used[si] = true;
             let mut closed = boundary[si].1 == start;
             while !closed {
-                let cur = *lp.last().unwrap();
-                let nxt = boundary
-                    .iter()
-                    .enumerate()
-                    .find(|(bi, &(a, _))| a == cur && !used[*bi])
-                    .map(|(bi, &(_, b))| (bi, b));
-                match nxt {
-                    Some((bi, nb)) => {
+                let head = *lp.last().unwrap();
+                let prev = lp[lp.len() - 2];
+                let din = out.verts[head] - out.verts[prev];
+                let mut best: Option<(usize, f64, usize)> = None;
+                for (bi, &(a, b)) in boundary.iter().enumerate() {
+                    if a != head || used[bi] {
+                        continue;
+                    }
+                    let n = if head < vnorm.len() && vnorm[head].len_sq() > 1e-24 {
+                        vnorm[head].normalized()
+                    } else {
+                        Vec3::Z
+                    };
+                    let df = out.verts[b] - out.verts[head];
+                    let ref_dir = -din.normalized();
+                    let w_axis = n.cross(ref_dir);
+                    let mut ang = df.dot(w_axis).atan2(df.dot(ref_dir));
+                    if ang <= 1e-9 {
+                        ang += std::f64::consts::TAU;
+                    }
+                    if best.as_ref().map_or(true, |&(_, ba, _)| ang < ba) {
+                        best = Some((bi, ang, b));
+                    }
+                }
+                match best {
+                    Some((bi, _, nb)) => {
                         used[bi] = true;
                         if nb == start {
                             closed = true;
@@ -284,7 +315,6 @@ fn fill_planar_boundary_loops(out: &mut PolyMesh, op_id: u32) {
             if !closed || lp.len() < 3 {
                 continue;
             }
-            // Planarity via Newell normal of the loop.
             let mut n = Vec3::ZERO;
             for i in 0..lp.len() {
                 n += out.verts[lp[i]].cross(out.verts[lp[(i + 1) % lp.len()]]);
@@ -297,16 +327,26 @@ fn fill_planar_boundary_loops(out: &mut PolyMesh, op_id: u32) {
             if lp.iter().any(|&vi| (out.verts[vi] - p0).dot(n).abs() > tol) {
                 continue;
             }
-            let centroid = lp
+            let u_axis = (out.verts[lp[1]] - p0).cross(n);
+            if u_axis.len_sq() <= 1e-24 {
+                continue;
+            }
+            let u_axis = u_axis.normalized();
+            let v_axis = n.cross(u_axis).normalized();
+            let pts2d: Vec<Vec3> = lp
                 .iter()
-                .map(|&vi| out.verts[vi])
-                .fold(Vec3::ZERO, |acc, p| acc + p)
-                * (1.0 / lp.len() as f64);
-            let ci = out.add_vert(centroid);
-            for i in 0..lp.len() {
-                let a = lp[i];
-                let b = lp[(i + 1) % lp.len()];
-                out.add_face(smallvec![b, a, ci], op_id, None);
+                .map(|&vi| {
+                    let d = out.verts[vi] - p0;
+                    Vec3::new(d.dot(u_axis), d.dot(v_axis), 0.0)
+                })
+                .collect();
+            let tris = crate::grease_pencil::triangulate_fill(&pts2d);
+            if tris.is_empty() {
+                continue;
+            }
+            for t in tris {
+                // Fill tris wind opposite the directed boundary loop.
+                out.add_face(smallvec![lp[t[0]], lp[t[2]], lp[t[1]]], op_id, None);
             }
             filled_any = true;
         }
