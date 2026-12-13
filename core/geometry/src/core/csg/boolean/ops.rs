@@ -66,9 +66,12 @@ fn submesh_faces(mesh: &PolyMesh, face_ids: &[usize]) -> PolyMesh {
 
 /// Self-union of a multi-shell mesh (Blender Boolean `use_self`, scoped):
 /// split the mesh into connected shells and union them pairwise with
-/// [`boolean_op`]. A single connected shell that self-intersects is
-/// rejected explicitly — resolving it needs exact arrangement (IMesh)
-/// support this kernel does not have. Isolated vertices are dropped.
+/// [`boolean_op`]. A single connected self-intersecting shell is first
+/// attempted through the two-operand pipeline against itself, then
+/// through the arrangement-lite splitter (`arrange::arrange_self_union`);
+/// results are accepted only when verified clean solids without
+/// self-intersections, otherwise an explicit error is returned (exact
+/// IMesh arrangement remains future work). Isolated vertices are dropped.
 pub fn boolean_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
     if mesh.faces.is_empty() {
         return Err("[CHECK] boolean self-union: empty mesh".into());
@@ -81,6 +84,11 @@ pub fn boolean_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, Strin
             // resolve through subdivision + perturbation retries);
             // otherwise reject explicitly instead of returning garbage.
             if let Ok(res) = boolean_op(mesh, mesh, BoolOp::Union, None, op_id) {
+                if is_clean_solid(&res) && !has_self_intersections(&res) {
+                    return Ok(res);
+                }
+            }
+            if let Ok(res) = super::arrange::arrange_self_union(mesh, op_id) {
                 if is_clean_solid(&res) && !has_self_intersections(&res) {
                     return Ok(res);
                 }

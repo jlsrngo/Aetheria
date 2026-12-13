@@ -19,6 +19,7 @@
 //! 8. Deterministic perturbation retry (2 nudged `(shift, scale)` attempts) on grazing curved seams,
 //!    un-normalizing the final mesh back to world coordinates.
 
+mod arrange;
 mod assemble;
 mod bvh;
 mod classify;
