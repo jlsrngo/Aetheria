@@ -8,6 +8,16 @@ pub fn subsurf_catmull_clark(mesh: &PolyMesh, levels: usize, op_id: u32) -> Poly
     subsurf_catmull_clark_ex(mesh, levels, None, false, op_id)
 }
 
+/// Simple / linear midpoint subdivision (`levels` iterations): splits faces/edges while
+/// keeping original vertices unsmoothed (matches Blender `Subdivide Mesh` / Simple subsurf).
+pub fn subdivide_mesh_linear(mesh: &PolyMesh, levels: usize, op_id: u32) -> PolyMesh {
+    let mut curr = mesh.clone();
+    for _ in 0..levels.min(4) {
+        curr = catmull_clark_step(&curr, None, true, op_id);
+    }
+    curr
+}
+
 /// Crease-aware Catmull-Clark subdivision: when `crease_deg` is `Some(deg)` (e.g. `Some(55.0)`),
 /// edges with dihedral angle >= `deg` act as sharp Hoppe/DeRose semi-sharp creases (preventing
 /// rim/dimension shrinkage on bowls, housings, and mechanical solids).
@@ -33,7 +43,7 @@ pub fn subsurf_catmull_clark_ex(
     let mut curr = mesh.clone();
     let steps = levels.min(4);
     for _ in 0..steps {
-        curr = catmull_clark_step(&curr, cos_thresh, op_id);
+        curr = catmull_clark_step(&curr, cos_thresh, false, op_id);
     }
     if use_limit_surface && steps > 0 {
         apply_catmull_clark_limit_surface(&curr, cos_thresh)
@@ -42,8 +52,8 @@ pub fn subsurf_catmull_clark_ex(
     }
 }
 
-/// Zero-HashMap, sort-based Catmull-Clark subdivision step (with optional sharp-crease preservation).
-fn catmull_clark_step(mesh: &PolyMesh, crease_cos: Option<f64>, op_id: u32) -> PolyMesh {
+/// Zero-HashMap, sort-based Catmull-Clark (or linear simple) subdivision step.
+fn catmull_clark_step(mesh: &PolyMesh, crease_cos: Option<f64>, linear: bool, op_id: u32) -> PolyMesh {
     let n_verts = mesh.verts.len();
     let n_faces = mesh.faces.len();
 
@@ -113,7 +123,7 @@ fn catmull_clark_step(mesh: &PolyMesh, crease_cos: Option<f64>, op_id: u32) -> P
         } else {
             true
         };
-        let ep = if run == 2 && !is_sharp_crease {
+        let ep = if !linear && run == 2 && !is_sharp_crease {
             (mesh.verts[u] + mesh.verts[v] + face_pts[half_edges[i].1 as usize] + face_pts[half_edges[i + 1].1 as usize]) * 0.25
         } else {
             mid
@@ -146,8 +156,8 @@ fn catmull_clark_step(mesh: &PolyMesh, crease_cos: Option<f64>, op_id: u32) -> P
     // 3. Updated original vertices at indices 0..n_verts (DeRose crease/corner rules!)
     for vi in 0..n_verts {
         let p = mesh.verts[vi];
-        let np = if v_bnd_cnt[vi] >= 3 {
-            // Sharp corner (3+ crease edges meet): pin exact vertex position!
+        let np = if linear || v_bnd_cnt[vi] >= 3 {
+            // Linear subdivision or sharp corner (3+ crease edges): preserve original vertex!
             p
         } else if v_bnd_cnt[vi] == 2 {
             // Smooth crease curve: (6*P + v_prev + v_next)/8 = 0.5*P + 0.25*(mid0 + mid1)

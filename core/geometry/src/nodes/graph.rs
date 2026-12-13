@@ -54,6 +54,12 @@ pub enum GeoNodeKind {
         #[serde(default)]
         crease_sharp: bool,
     },
+    /// Linear/simple polygon subdivision without smoothing (Blender `Subdivide Mesh` node).
+    SubdivideMesh {
+        input: String,
+        #[serde(default = "default_subdivide_mesh_level")]
+        level: u8,
+    },
     Solidify {
         input: String,
         thickness: f64,
@@ -1483,6 +1489,9 @@ fn default_poisson_iters() -> usize {
 fn default_one_usize() -> usize {
     1
 }
+fn default_subdivide_mesh_level() -> u8 {
+    1
+}
 fn default_hair_guides() -> usize {
     16
 }
@@ -2174,6 +2183,7 @@ impl GeometryNodeGraph {
             GeoNodeKind::ExternalMesh { .. } => eval_mesh::eval_external_mesh(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::Transform { .. } => eval_mesh::eval_transform(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::Subdivide { .. } => eval_mesh::eval_subdivide(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SubdivideMesh { .. } => eval_mesh::eval_subdivide_mesh(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::Solidify { .. } => eval_mesh::eval_solidify(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::MeshBevel { .. } => eval_mesh::eval_mesh_bevel(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::EdgeSplit { .. } => eval_mesh::eval_edge_split(self, node_id, kind, external, visiting, cache),

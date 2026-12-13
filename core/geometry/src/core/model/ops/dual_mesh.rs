@@ -97,22 +97,11 @@ pub fn dual_mesh(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
         if !fan_valid {
             return Err(format!("[CHECK] dual mesh: vertex {vi} has a non-manifold fan"));
         }
-        let mut dual_loop: Vec<usize> = fan_faces.iter().map(|&fi| centroid_of_face[fi]).collect();
-        // Orient the dual face outward: its Newell normal must agree with
-        // the summed incident face normals at the primal vertex.
-        let mut newell = Vec3::ZERO;
-        let mut ref_n = Vec3::ZERO;
-        for w in 0..dual_loop.len() {
-            let p = out.verts[dual_loop[w]];
-            let q = out.verts[dual_loop[(w + 1) % dual_loop.len()]];
-            newell += p.cross(q);
-        }
-        for &fi in &fan_faces {
-            ref_n += mesh.face_normal(fi);
-        }
-        if newell.dot(ref_n) < 0.0 {
-            dual_loop.reverse();
-        }
+        // Orient the dual face consistently with the primal oriented manifold:
+        // walking `prev -> next` in primal face corners visits incident faces CW when
+        // viewed along the outward surface normal, so reversing gives the CCW dual loop.
+        fan_faces.reverse();
+        let dual_loop: Vec<usize> = fan_faces.iter().map(|&fi| centroid_of_face[fi]).collect();
         out.add_face(dual_loop, op_id, Some("dual"));
     }
     out.ensure_outward_winding();

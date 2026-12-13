@@ -81,6 +81,23 @@ pub(super) fn eval_subdivide(
             })
 }
 
+pub(super) fn eval_subdivide_mesh(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SubdivideMesh { input, level } = kind else { unreachable!() };
+    let mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(input, external, visiting, cache)?)?;
+    Ok(GeoValue::Mesh(crate::core::ops::subdivide_mesh_linear(
+        &mesh,
+        (*level).into(),
+        1,
+    )))
+}
+
 pub(super) fn eval_solidify(
     graph: &GeometryNodeGraph,
     _node_id: &str,

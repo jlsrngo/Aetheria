@@ -639,6 +639,60 @@ ng_e.links.new(ne_e.outputs["Mesh"], no_e.inputs[0])
 gn_e.node_group = ng_e
 result["geonode_extrude_individual"] = apply_and_dump(ogn)
 
+# --- 25. Audit Round 2: Bevel profiles & clamp, Mirror Cross, Cylinder Boolean Diff, Concave Tri, Remesh Voxel, GeoNode Pipeline ---
+for prof, clamp, w, k in [
+    (0.25, False, 0.2, "bevel_prof_025"),
+    (0.75, False, 0.2, "bevel_prof_075"),
+    (0.5, True, 2.0, "bevel_clamp"),
+]:
+    mb, ob, bmb = make_cube(k)
+    bmesh.ops.bevel(bmb, geom=list(bmb.edges), offset=w, segments=4, profile=prof, clamp_overlap=clamp, affect="EDGES")
+    bmb.to_mesh(mb); bmb.free()
+    result[k] = dump_mesh(mb)
+
+# 25b. Mirror bisect crossing X=0
+mm_m, om_o, bm_m = make_cube("MirrorCross", shift=(0.5, 0.0, 0.0))
+bm_m.to_mesh(mm_m); bm_m.free()
+mm_mod = om_o.modifiers.new(name="MirrorCross", type="MIRROR")
+mm_mod.use_axis = (True, False, False); mm_mod.use_bisect_axis = (True, False, False)
+result["mirror_cross"] = apply_and_dump(om_o)
+
+# 25c. Cylinder Boolean Difference (16-seg r=0.6 at x=0.2)
+bpy.ops.object.select_all(action="DESELECT")
+m_bc, o_bc, bm_bc = make_cube("BoolCylCube")
+bm_bc.to_mesh(m_bc); bm_bc.free()
+bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=0.6, depth=3.0, location=(0.2, 0.0, 0.0))
+o_cyl = bpy.context.active_object
+bool_mod = o_bc.modifiers.new(name="BoolCyl", type="BOOLEAN")
+bool_mod.operation = "DIFFERENCE"; bool_mod.solver = "EXACT"; bool_mod.object = o_cyl
+result["bool_box_minus_cyl"] = apply_and_dump(o_bc)
+
+# 25d. Remesh Voxel 0.5 on cube
+mr_m, or_o, bmr = make_cube("RemeshV05")
+bmr.to_mesh(mr_m); bmr.free()
+rm_mod = or_o.modifiers.new(name="RemeshV05", type="REMESH")
+rm_mod.mode = "VOXEL"; rm_mod.voxel_size = 0.5
+result["remesh_v05"] = apply_and_dump(or_o)
+
+# 25e. GeoNodes Pipeline: Cube -> Subdivide(1) -> Extrude(individual=True, scale=0.2) -> DualMesh
+mgp, ogp, bmgp = make_cube("GnPipe")
+bmgp.to_mesh(mgp); bmgp.free()
+gn_p = ogp.modifiers.new(name="GN_Pipe", type="NODES")
+ng_p = bpy.data.node_groups.new("PipeTree", "GeometryNodeTree")
+ng_p.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+ng_p.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+ni_p = ng_p.nodes.new("NodeGroupInput")
+ns_p = ng_p.nodes.new("GeometryNodeSubdivideMesh"); ns_p.inputs["Level"].default_value = 1
+ne_p = ng_p.nodes.new("GeometryNodeExtrudeMesh"); ne_p.mode = "FACES"; ne_p.inputs["Offset Scale"].default_value = 0.2; ne_p.inputs["Individual"].default_value = True
+nd_p = ng_p.nodes.new("GeometryNodeDualMesh")
+no_p = ng_p.nodes.new("NodeGroupOutput")
+ng_p.links.new(ni_p.outputs[0], ns_p.inputs["Mesh"])
+ng_p.links.new(ns_p.outputs["Mesh"], ne_p.inputs["Mesh"])
+ng_p.links.new(ne_p.outputs["Mesh"], nd_p.inputs["Mesh"])
+ng_p.links.new(nd_p.outputs["Dual Mesh"], no_p.inputs[0])
+gn_p.node_group = ng_p
+result["gn_sub_ext_dual"] = apply_and_dump(ogp)
+
 with open(OUT, "w", encoding="utf-8") as f:
     json.dump(result, f)
 

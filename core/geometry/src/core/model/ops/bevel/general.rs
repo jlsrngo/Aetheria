@@ -294,12 +294,12 @@ pub(crate) fn bevel_general_polyhedron(
                 continue;
             }
             let frac_left = if affected_verts.contains(&w_left) {
-                0.45
+                0.4995
             } else {
                 0.85
             };
             let frac_right = if affected_verts.contains(&w_right) {
-                0.45
+                0.4995
             } else {
                 0.85
             };
@@ -464,11 +464,11 @@ pub(crate) fn bevel_general_polyhedron(
                 // Bounding selected edges (only when moving toward them, e.g. 3-edge corners)
                 let p_in = dir_scale.dot(u_in);
                 if p_in > 1e-6 {
-                    max_w = max_w.min(0.45 * l_in / p_in);
+                    max_w = max_w.min(0.4995 * l_in / p_in);
                 }
                 let p_out = dir_scale.dot(u_out);
                 if p_out > 1e-6 {
-                    max_w = max_w.min(0.45 * l_out / p_out);
+                    max_w = max_w.min(0.4995 * l_out / p_out);
                 }
                 // Interior unselected spoke edges of the sector
                 for &idx in &sec_indices[..sec_indices.len().saturating_sub(1)] {
@@ -480,7 +480,7 @@ pub(crate) fn bevel_general_polyhedron(
                         let pk = dir_scale.dot(uk);
                         if pk > 1e-6 {
                             let frac = if affected_verts.contains(&wk) {
-                                0.45
+                                0.4995
                             } else {
                                 0.85
                             };
@@ -515,7 +515,7 @@ pub(crate) fn bevel_general_polyhedron(
                     let turn2 = u_mid.cross(u_out).dot(n_s);
                     let sin1 = u_in.cross(u_mid).len();
                     let sin2 = u_mid.cross(u_out).len();
-                    let frac = if affected_verts.contains(&w_mid) { 0.45 } else { 0.85 };
+                    let frac = if affected_verts.contains(&w_mid) { 0.4995 } else { 0.85 };
                     if sin1 > 1e-3 && sin2 > 1e-3 && turn1 * turn2 > 0.0 {
                         let (wi, wo) = if edge_weights.is_some() {
                             (width * w_of(vi, w_in), width * w_of(vi, w_out))
@@ -597,20 +597,20 @@ pub(crate) fn bevel_general_polyhedron(
                 };
                 disp = meet.unwrap_or(dir_scale * max_w * 0.5 * (ew_in + ew_out));
                 let mut scale = 1.0f64;
-                let mut clamp_to = |u: Vec3, l: f64, frac: f64, scale: &mut f64| {
+                let clamp_to = |u: Vec3, l: f64, frac: f64, scale: &mut f64| {
                     let pk = disp.dot(u);
                     if pk > 1e-6 {
                         *scale = scale.min(frac * l / pk);
                     }
                 };
-                clamp_to(u_in, l_in, 0.45, &mut scale);
-                clamp_to(u_out, l_out, 0.45, &mut scale);
+                clamp_to(u_in, l_in, 0.4995, &mut scale);
+                clamp_to(u_out, l_out, 0.4995, &mut scale);
                 for &idx in &sec_indices[..sec_indices.len().saturating_sub(1)] {
                     let wk = fan[idx].2;
                     let vk = mesh.verts[wk] - p;
                     let lk = vk.len();
                     if lk > 1e-12 {
-                        let frac = if affected_verts.contains(&wk) { 0.45 } else { 0.85 };
+                        let frac = if affected_verts.contains(&wk) { 0.4995 } else { 0.85 };
                         clamp_to(vk / lk, lk, frac, &mut scale);
                     }
                 }
@@ -663,7 +663,7 @@ pub(crate) fn bevel_general_polyhedron(
             if orig_2a <= 1e-12 {
                 continue;
             }
-            let min_2a = 0.05 * orig_2a;
+            let min_2a = 1e-6 * orig_2a;
             for &ma in mas {
                 for &mb in mbs {
                     for &mc in mcs {
@@ -780,15 +780,28 @@ pub(crate) fn bevel_general_polyhedron(
             // verts at oriented endpoint `a`, b0/b1 at endpoint `b`.
             let (ea, eb) = (mesh.verts[a], mesh.verts[b]);
             let (au, bu, av, bv) = (out.verts[a0], out.verts[a1], out.verts[b0], out.verts[b1]);
+            let e_len = (eb - ea).len();
+            let e_dir = if e_len > 1e-12 { (eb - ea) * (1.0 / e_len) } else { Vec3::Z };
+            let (da, db_a) = (au - ea, bu - ea);
+            let da_ax = e_dir * da.dot(e_dir);
+            let db_a_ax = e_dir * db_a.dot(e_dir);
+            let (da_rad, db_a_rad) = (da - da_ax, db_a - db_a_ax);
+            let (dv, db_b) = (av - eb, bv - eb);
+            let dv_ax = e_dir * dv.dot(e_dir);
+            let db_b_ax = e_dir * db_b.dot(e_dir);
+            let (dv_rad, db_b_rad) = (dv - dv_ax, db_b - db_b_ax);
             let mut rings: Vec<(usize, usize)> = vec![(a0, b0)];
             let mut ring_a: Vec<usize> = vec![a0];
             let mut ring_b: Vec<usize> = vec![b0];
-            for &(scoef, ccoef) in profile_samples.iter().skip(1).take(profile_samples.len() - 2) {
-                // Arc about the offset-corner center (ea + dA + dB): endpoints
-                // reproduce A/B exactly; r=2 bulges toward the sharp edge,
-                // r=1 is the straight chamfer, r>2 hugs the corner (K2).
-                let pu = out.add_vert(ea + (au - ea) * (1.0 - ccoef) + (bu - ea) * (1.0 - scoef));
-                let pv = out.add_vert(eb + (av - eb) * (1.0 - ccoef) + (bv - eb) * (1.0 - scoef));
+            let n_samples = (profile_samples.len() - 1).max(1) as f64;
+            for (step_j, &(scoef, ccoef)) in profile_samples.iter().enumerate().skip(1).take(profile_samples.len() - 2) {
+                // Arc strictly in the edge-normal plane about the corner's axial point
+                // so inward corner slides never leak normal bulge out of plane.
+                let frac = step_j as f64 / n_samples;
+                let u_ax = da_ax + (db_a_ax - da_ax) * frac;
+                let v_ax = dv_ax + (db_b_ax - dv_ax) * frac;
+                let pu = out.add_vert(ea + u_ax + da_rad * (1.0 - ccoef) + db_a_rad * (1.0 - scoef));
+                let pv = out.add_vert(eb + v_ax + dv_rad * (1.0 - ccoef) + db_b_rad * (1.0 - scoef));
                 rings.push((pu, pv));
                 ring_a.push(pu);
                 ring_b.push(pv);
@@ -888,21 +901,10 @@ pub(crate) fn bevel_general_polyhedron(
             if !complete {
                 continue;
             }
-            let bound_center = bound_pos
-                .iter()
-                .fold(Vec3::ZERO, |acc, &bp| acc + bp)
-                * (1.0 / n as f64);
-            let orig_vpos = mesh.verts[*vi];
-            let fullness = super::vertex_only::vertex_bevel_fullness(segments, opts.super_r);
-            let center_pos = bound_center + (orig_vpos - bound_center) * fullness;
-            let center_idx = out.add_vert(center_pos);
-            let patch_faces = super::vertex_only::build_sector_patch(
+            let patch_faces = super::vertex_only::build_sector_patch_chains(
                 &mut out,
                 &bound_pos,
                 &sector_chains,
-                orig_vpos,
-                center_pos,
-                center_idx,
                 segments,
                 opts.super_r,
             );

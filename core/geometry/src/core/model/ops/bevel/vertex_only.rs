@@ -407,6 +407,236 @@ pub(super) fn build_sector_patch(
     if grid.seg != segments {
         grid = interp_vmesh(&grid, segments, bound_pos, orig_p, super_r);
     }
+    emit_sector_grid_faces(out, &grid, sector_chains, center_idx)
+}
+
+/// Edge-bevel corner patch (`M_ADJ`) using the actual resolved lateral
+/// boundary curves `sector_chains` (from incident edge bevel strips) instead
+/// of re-projecting boundaries toward `orig_p` as vertex-only bevel does.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_sector_patch_chains(
+    out: &mut PolyMesh,
+    bound_pos: &[Vec3],
+    sector_chains: &[SmallVec<[usize; 8]>],
+    segments: usize,
+    super_r: f64,
+) -> Vec<SmallVec<[usize; 4]>> {
+    let n = bound_pos.len();
+    let chain_pts: Vec<Vec<Vec3>> = (0..n)
+        .map(|i| {
+            let ch = &sector_chains[(i + 1) % n];
+            ch.iter().map(|&vi| out.verts[vi]).collect()
+        })
+        .collect();
+    let sample_chain = |i: usize, t: f64| -> Vec3 {
+        let pts = &chain_pts[i];
+        if pts.is_empty() {
+            return bound_pos[i];
+        }
+        if pts.len() == 1 {
+            return pts[0];
+        }
+        let u = t.clamp(0.0, 1.0) * (pts.len() - 1) as f64;
+        let idx = (u.floor() as usize).min(pts.len() - 2);
+        let f = u - idx as f64;
+        pts[idx] + (pts[idx + 1] - pts[idx]) * f
+    };
+    let bound_center = bound_pos.iter().fold(Vec3::ZERO, |a, &p| a + p) * (1.0 / n as f64);
+    let bulge_avg = (0..n).fold(Vec3::ZERO, |acc, i| {
+        let chord_mid = (bound_pos[i] + bound_pos[(i + 1) % n]) * 0.5;
+        let arc_mid = sample_chain(i, 0.5);
+        acc + (arc_mid - chord_mid)
+    }) * (1.0 / n as f64);
+    // Fit exact trihedral superellipsoid frame `(O, a_0, a_1, a_2)` when `n == 3` and
+    // boundary arcs satisfy `arc_mid - O = 2 * 2^(-1/super_r) * (chord_mid - O)`.
+    let tri_frame: Option<(Vec3, [Vec3; 3])> = if n == 3 && (super_r - 1.0).abs() > 1e-3 {
+        let s = 2.0 * (2.0_f64.powf(-1.0 / super_r));
+        if (s - 1.0).abs() > 1e-4 {
+            let mut origins: SmallVec<[Vec3; 3]> = SmallVec::new();
+            for i in 0..3 {
+                let chord_mid = (bound_pos[i] + bound_pos[(i + 1) % 3]) * 0.5;
+                let arc_mid = sample_chain(i, 0.5);
+                let chord_len = (bound_pos[(i + 1) % 3] - bound_pos[i]).len();
+                if (arc_mid - chord_mid).len() > 1e-6 * chord_len.max(1e-9) {
+                    origins.push((chord_mid * s - arc_mid) * (1.0 / (s - 1.0)));
+                }
+            }
+            if origins.len() == 3 {
+                let o = (origins[0] + origins[1] + origins[2]) * (1.0 / 3.0);
+                let axes = [bound_pos[0] - o, bound_pos[1] - o, bound_pos[2] - o];
+                let scale = axes[0].len().max(axes[1].len()).max(axes[2].len()).max(1e-9);
+                let max_spread = origins.iter().map(|&p| (p - o).len()).fold(0.0_f64, f64::max);
+                let det = axes[0].dot(axes[1].cross(axes[2])).abs();
+                let prod_len = axes[0].len() * axes[1].len() * axes[2].len();
+                if max_spread <= 0.15 * scale && prod_len > 1e-12 && det > 1e-4 * prod_len {
+                    Some((o, axes))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    // For cube corner (n=3) of radius w: bulge_avg = w*(sqrt(2)-1)/3; sphere center
+    // sits at (1/sqrt(3) - 1/3)*w above bound_center along (1,1,1), ratio ~1.7673.
+    let center_seed = if let Some((o, axes)) = tri_frame {
+        let k = 3.0_f64.powf(-1.0 / super_r.max(0.05));
+        o + (axes[0] + axes[1] + axes[2]) * k
+    } else {
+        bound_center + bulge_avg * 1.76733
+    };
+    let center_idx = out.add_vert(center_seed);
+
+    let mut grid = SectorGrid::new(n, 2);
+    for i in 0..n {
+        grid.set(i, 0, 0, bound_pos[i]);
+        grid.set(i, 0, 1, sample_chain(i, 0.5));
+    }
+    grid.set(0, 1, 1, center_seed);
+    grid.copy_equiv();
+
+    while grid.seg < segments {
+        let ns = grid.seg;
+        let ns2 = ns / 2;
+        let ns_out = 2 * ns;
+        let mut outg = SectorGrid::new(n, ns_out);
+        for i in 0..n {
+            outg.set(i, 0, 0, grid.get(i, 0, 0));
+            for k in 1..ns {
+                let co = grid.get(i, 0, k);
+                let acc = grid.get(i, 0, k - 1) + grid.get(i, 0, k + 1) - co * 2.0;
+                outg.set(i, 0, 2 * k, co - acc * (1.0 / 6.0));
+            }
+        }
+        for i in 0..n {
+            let mut k = 1usize;
+            while k < ns_out {
+                let mut co = sample_chain(i, k as f64 / ns_out as f64);
+                let acc = outg.get_canon(i, 0, k - 1) + outg.get_canon(i, 0, k + 1) - co * 2.0;
+                co = co - acc * (1.0 / 6.0);
+                outg.set_canon(i, 0, k, co);
+                k += 2;
+            }
+        }
+        outg.copy_equiv();
+        for i in 0..n {
+            for k in 0..ns {
+                let p = outg.get_canon(i, 0, 2 * k);
+                grid.set(i, 0, k, p);
+            }
+        }
+        grid.copy_equiv();
+        for i in 0..n {
+            for j in 0..ns2 {
+                for k in 0..ns2 {
+                    let p = sg_avg4(grid.get(i, j, k), grid.get(i, j, k + 1), grid.get(i, j + 1, k), grid.get(i, j + 1, k + 1));
+                    outg.set(i, 2 * j + 1, 2 * k + 1, p);
+                }
+            }
+        }
+        for i in 0..n {
+            for j in 0..ns2 {
+                for k in 1..=ns2 {
+                    let p = sg_avg4(grid.get(i, j, k), grid.get(i, j + 1, k), outg.get_canon(i, 2 * j + 1, 2 * k - 1), outg.get_canon(i, 2 * j + 1, 2 * k + 1));
+                    outg.set(i, 2 * j + 1, 2 * k, p);
+                }
+            }
+        }
+        for i in 0..n {
+            for j in 1..ns2 {
+                for k in 0..ns2 {
+                    let p = sg_avg4(grid.get(i, j, k), grid.get(i, j, k + 1), outg.get_canon(i, 2 * j - 1, 2 * k + 1), outg.get_canon(i, 2 * j + 1, 2 * k + 1));
+                    outg.set(i, 2 * j, 2 * k + 1, p);
+                }
+            }
+        }
+        for i in 0..n {
+            for j in 1..ns2 {
+                for k in 1..=ns2 {
+                    let co1 = sg_avg4(outg.get_canon(i, 2 * j, 2 * k - 1), outg.get_canon(i, 2 * j, 2 * k + 1), outg.get_canon(i, 2 * j - 1, 2 * k), outg.get_canon(i, 2 * j + 1, 2 * k));
+                    let co2 = sg_avg4(outg.get_canon(i, 2 * j - 1, 2 * k - 1), outg.get_canon(i, 2 * j + 1, 2 * k - 1), outg.get_canon(i, 2 * j - 1, 2 * k + 1), outg.get_canon(i, 2 * j + 1, 2 * k + 1));
+                    let p = co1 - co2 * 0.25 + grid.get(i, j, k) * 0.25;
+                    outg.set(i, 2 * j, 2 * k, p);
+                }
+            }
+        }
+        outg.copy_equiv();
+        let gamma = sabin_gamma(n);
+        let mut co1 = Vec3::ZERO;
+        let mut co2 = Vec3::ZERO;
+        for i in 0..n {
+            co1 += outg.get(i, ns, ns - 1);
+            co2 += outg.get(i, ns - 1, ns - 1);
+            co2 += outg.get(i, ns - 1, ns + 1);
+        }
+        let center_co = co1 * (1.0 / n as f64) - co2 * (gamma / (2.0 * n as f64)) + grid.get(0, ns2, ns2) * gamma;
+        for i in 0..n {
+            outg.set(i, ns, ns, center_co);
+        }
+        for i in 0..n {
+            for k in 0..=ns_out {
+                let p = sample_chain(i, k as f64 / ns_out as f64);
+                outg.set(i, 0, k, p);
+                if k >= ns && k < ns_out {
+                    outg.set((i + 1) % n, ns_out - k, 0, p);
+                }
+            }
+        }
+        outg.copy_equiv();
+        grid = outg;
+    }
+    if grid.seg != segments {
+        grid = interp_vmesh(&grid, segments, bound_pos, center_seed, super_r);
+    }
+    if let Some((o, axes)) = tri_frame {
+        // Project interior grid vertices radially onto `u0^r + u1^r + u2^r = 1` in the
+        // affine `[a_0, a_1, a_2]` basis so Catmull-Clark does not sag inward on curved profiles.
+        let c0 = axes[1].cross(axes[2]);
+        let c1 = axes[2].cross(axes[0]);
+        let c2 = axes[0].cross(axes[1]);
+        let det = axes[0].dot(c0);
+        if det.abs() > 1e-18 {
+            let inv_det = 1.0 / det;
+            let seg = grid.seg;
+            for i in 0..n {
+                for j in 1..=seg / 2 {
+                    for k in 1..=(seg / 2 + (seg % 2)) {
+                        let d = grid.get(i, j, k) - o;
+                        let u0 = d.dot(c0) * inv_det;
+                        let u1 = d.dot(c1) * inv_det;
+                        let u2 = d.dot(c2) * inv_det;
+                        if u0 >= -1e-6 && u1 >= -1e-6 && u2 >= -1e-6 {
+                            let (a0, a1, a2) = (u0.max(0.0), u1.max(0.0), u2.max(0.0));
+                            let sum_r = a0.powf(super_r) + a1.powf(super_r) + a2.powf(super_r);
+                            let norm_r = sum_r.powf(1.0 / super_r);
+                            if norm_r > 1e-12 {
+                                let inv_n = 1.0 / norm_r;
+                                let p = o + axes[0] * (a0 * inv_n) + axes[1] * (a1 * inv_n) + axes[2] * (a2 * inv_n);
+                                grid.set(i, j, k, p);
+                            }
+                        }
+                    }
+                }
+            }
+            grid.copy_equiv();
+        }
+    }
+    emit_sector_grid_faces(out, &grid, sector_chains, center_idx)
+}
+
+fn emit_sector_grid_faces(
+    out: &mut PolyMesh,
+    grid: &SectorGrid,
+    sector_chains: &[SmallVec<[usize; 8]>],
+    center_idx: usize,
+) -> Vec<SmallVec<[usize; 4]>> {
+    let n = grid.n;
     let seg = grid.seg;
     let ns2 = seg / 2;
     if seg % 2 == 0 {

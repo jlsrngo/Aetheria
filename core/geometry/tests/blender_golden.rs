@@ -1262,3 +1262,121 @@ fn blender_golden_audit_round1_modifiers_and_geonodes_match() {
     assert_eq!(gn_out.faces.len(), golden_v["geonode_extrude_individual"]["faces"].as_array().unwrap().len(), "gn_extrude_ind faces");
     assert_aabb_match("geonode_extrude_individual", &gn_out, "geonode_extrude_individual", 1e-5);
 }
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_audit_round2_hard_surface_and_pipeline_match() {
+    use geometry::core::boolean::{boolean_op, BoolOp};
+    use geometry::core::math::Vec3;
+    let golden_v = golden();
+    let cube = make_box(2.0, 2.0, 2.0, 1);
+
+    let golden_vol = |section: &str| -> f64 {
+        let mut gm = PolyMesh::new();
+        for p in golden_v[section]["verts"].as_array().unwrap() {
+            let a = p.as_array().unwrap();
+            gm.add_vert(Vec3::new(a[0].as_f64().unwrap(), a[1].as_f64().unwrap(), a[2].as_f64().unwrap()));
+        }
+        for f in golden_v[section]["faces"].as_array().unwrap() {
+            let fv: smallvec::SmallVec<[usize; 4]> = f.as_array().unwrap().iter().map(|i| i.as_u64().unwrap() as usize).collect();
+            gm.add_face(fv, 1, None);
+        }
+        gm.signed_volume()
+    };
+
+    // 1. Bevel profile 0.25 (super_r=1.0), profile 0.75 (super_r=4.818842), & clamp_overlap=true (width=2.0).
+    let prof_to_super_r = |p: f64| -> f64 { -2.0f64.ln() / p.sqrt().ln() };
+    for (super_r, clamp, width, key) in [
+        (prof_to_super_r(0.25), false, 0.2, "bevel_prof_025"),
+        (prof_to_super_r(0.75), false, 0.2, "bevel_prof_075"),
+        (2.0, true, 2.0, "bevel_clamp"),
+    ] {
+        let mut opts = BevelOptions::default();
+        opts.width = width;
+        opts.segments = 4;
+        opts.super_r = super_r;
+        opts.clamp_overlap = clamp;
+        let (out, _) = bevel_edges_ex(&cube, &EdgeSelector::All, opts, 1).expect(key);
+        let inv = geometry::invariants::MeshInvariants::compute(&out);
+        assert!(inv.watertight && inv.non_manifold_edges == 0, "{key}: {inv:?}");
+        let b_v = golden_v[key]["verts"].as_array().unwrap().len();
+        let b_vol = golden_vol(key);
+        let o_vol = out.signed_volume();
+        assert_eq!(out.verts.len(), b_v, "{key} vert count");
+        assert!((o_vol - b_vol).abs() < 0.02, "{key} vol ours={o_vol} vs blender={b_vol}");
+    }
+
+    // 2. Mirror cross X=0 (`make_box` shifted +0.5 on X -> [-1.5, 1.5], vol=12.0).
+    let mut shifted = make_box(2.0, 2.0, 2.0, 1);
+    shifted.translate(Vec3::new(0.5, 0.0, 0.0));
+    let mir_out = geometry::ops::mirror_mesh(&shifted, 'x', true, 1).expect("mirror_cross");
+    let minv = geometry::invariants::MeshInvariants::compute(&mir_out);
+    assert!(minv.watertight && minv.non_manifold_edges == 0, "mirror_cross watertight: {minv:?}");
+    let mb = mir_out.aabb();
+    assert!((mb.min.x - (-1.5)).abs() < 1e-6 && (mb.max.x - 1.5).abs() < 1e-6, "mirror_cross bounds {mb:?}");
+    let b_mir_vol = golden_vol("mirror_cross");
+    assert!((mir_out.signed_volume() - b_mir_vol).abs() < 1e-5, "mirror_cross vol ours={} blender={b_mir_vol}", mir_out.signed_volume());
+
+    // 3. Hard-surface Cylinder Boolean Difference (16-seg r=0.6 centered at x=0.2).
+    let mut cyl = geometry::core::primitives::make_cylinder(0.6, 3.0, 16, 1);
+    cyl.translate(Vec3::new(0.2, 0.0, 0.0));
+    let bool_out = boolean_op(&cube, &cyl, BoolOp::Difference, None, 1).expect("bool_box_minus_cyl");
+    let binv = geometry::invariants::MeshInvariants::compute(&bool_out);
+    assert!(binv.watertight && binv.non_manifold_edges == 0, "bool_box_minus_cyl watertight: {binv:?}");
+    let b_bool_vol = golden_vol("bool_box_minus_cyl");
+    eprintln!("bool_box_minus_cyl: vol ours={:.6} blender={:.6}", bool_out.signed_volume(), b_bool_vol);
+    assert!((bool_out.signed_volume() - b_bool_vol).abs() < 1e-4, "boolean cylinder vol ours={} vs blender={b_bool_vol}", bool_out.signed_volume());
+
+    // 4. Concave L-polygon triangulation (`tri_lshape`).
+    let mut lmesh = PolyMesh::new();
+    for p in [(0.0,0.0),(2.0,0.0),(2.0,1.0),(1.0,1.0),(1.0,2.0),(0.0,2.0)] {
+        lmesh.add_vert(Vec3::new(p.0, p.1, 0.0));
+    }
+    lmesh.add_face(smallvec::smallvec![0,1,2,3,4,5], 1, None);
+    let ltris = lmesh.triangulate_face(0);
+    assert_eq!(ltris.len(), 4);
+    let area: f64 = ltris.iter().map(|t| {
+        let (a, b, c) = (lmesh.verts[t[0]], lmesh.verts[t[1]], lmesh.verts[t[2]]);
+        0.5 * (b - a).cross(c - a).z
+    }).sum();
+    assert!((area - 3.0).abs() < 1e-9, "concave L-polygon ear-clipping positive signed area={area}");
+
+    // 5. Remesh Voxel 0.5 on cube -> watertight & close volume.
+    let rem_out = geometry::core::remesh::remesh_voxel(&cube, 0.5, 1).expect("remesh_v05");
+    let rinv = geometry::invariants::MeshInvariants::compute(&rem_out);
+    assert!(rinv.watertight && rinv.non_manifold_edges == 0, "remesh_v05 watertight: {rinv:?}");
+    let b_rem_vol = golden_vol("remesh_v05");
+    eprintln!("remesh_v05: verts ours={} faces ours={} vol ours={:.4} blender={:.4}", rem_out.verts.len(), rem_out.faces.len(), rem_out.signed_volume(), b_rem_vol);
+    assert!((rem_out.signed_volume() - b_rem_vol).abs() < 0.25, "remesh_v05 volume reasonable");
+
+    // 6. Multi-node GeoNodes Pipeline: Cube -> SubdivideMesh(1) -> ExtrudeMeshMode(FACES, individual=True, 0.2) -> DualMesh.
+    let mut nodes = std::collections::BTreeMap::new();
+    nodes.insert("cube".into(), geometry::nodes::GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 });
+    nodes.insert("sub".into(), geometry::nodes::GeoNodeKind::SubdivideMesh { input: "cube".into(), level: 1 });
+    nodes.insert(
+        "ext".into(),
+        geometry::nodes::GeoNodeKind::ExtrudeMeshMode {
+            input: "sub".into(),
+            offset: None,
+            offset_scale: 0.2,
+            mode: "faces".into(),
+            individual: true,
+            selection_field: None,
+        },
+    );
+    nodes.insert("dual".into(), geometry::nodes::GeoNodeKind::DualMesh { input: "ext".into() });
+    let g_pipe = geometry::nodes::GeometryNodeGraph { nodes, output_node: "dual".into() };
+    let gp_out = g_pipe.evaluate_mesh(&std::collections::BTreeMap::new()).expect("gn_sub_ext_dual");
+    let gpinv = geometry::invariants::MeshInvariants::compute(&gp_out);
+    assert!(gpinv.watertight && gpinv.non_manifold_edges == 0, "gn_sub_ext_dual watertight: {gpinv:?}");
+    let b_gp_v = golden_v["gn_sub_ext_dual"]["verts"].as_array().unwrap().len();
+    let b_gp_f = golden_v["gn_sub_ext_dual"]["faces"].as_array().unwrap().len();
+    let b_gp_vol = golden_vol("gn_sub_ext_dual");
+    eprintln!(
+        "gn_sub_ext_dual: verts ours={} blender={b_gp_v} faces ours={} blender={b_gp_f} vol ours={:.6} blender={:.6}",
+        gp_out.verts.len(), gp_out.faces.len(), gp_out.signed_volume(), b_gp_vol
+    );
+    assert_eq!(gp_out.verts.len(), b_gp_v, "gn_sub_ext_dual vert count");
+    assert_eq!(gp_out.faces.len(), b_gp_f, "gn_sub_ext_dual face count");
+    assert!((gp_out.signed_volume() - b_gp_vol).abs() < 1e-4, "gn_sub_ext_dual vol ours={} blender={b_gp_vol}", gp_out.signed_volume());
+}
