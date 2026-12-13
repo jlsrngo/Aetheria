@@ -141,6 +141,8 @@ pub(crate) struct GbufferTargets {
     #[allow(dead_code)]
     pub(crate) reveal_tex: wgpu::Texture,
     pub(crate) reveal_view: wgpu::TextureView,
+    /// K-GP28 GP accumulation supersample scale (1 or 2).
+    pub(crate) gp_scale: u32,
 }
 
 /// CPU-side EEVEE render passes read back after a frame (K-REN20), at output

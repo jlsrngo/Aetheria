@@ -761,6 +761,21 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// CPU oracle of `colorspace_scene_to_perceptual` (K-GP28 accumulation).
+pub fn gp_scene_to_perceptual(c: [f32; 4]) -> [f32; 4] {
+    [
+        (c[0].max(0.0) + 0.5).log2(),
+        (c[1].max(0.0) + 0.5).log2(),
+        (c[2].max(0.0) + 0.5).log2(),
+        c[3],
+    ]
+}
+
+/// CPU oracle of `colorspace_perceptual_to_scene`.
+pub fn gp_perceptual_to_scene(c: [f32; 4]) -> [f32; 4] {
+    [c[0].exp2() - 0.5, c[1].exp2() - 0.5, c[2].exp2() - 0.5, c[3]]
+}
+
 pub const GP_STROKE_WGSL: &str = r#"
 struct Seg {
     p0: vec4<f32>,
@@ -1128,11 +1143,21 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 "#;
 
 /// K-GP7 composite: premultiplied GP accumulation modulated by
-/// `(1 - reveal)` over the resolved frame.
+/// `(1 - reveal)` over the resolved frame. K-GP28: when the GP
+/// accumulation target is supersampled, the 2x2 subpixels are averaged
+/// in perceptual space (upstream accumulation shader math).
 pub const GP_COMPOSITE_WGSL: &str = r#"
 @group(0) @binding(0) var gp_tx: texture_2d<f32>;
 @group(0) @binding(1) var reveal_tx: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
+@group(0) @binding(3) var<uniform> comp_u: vec4<f32>;
+
+fn scene_to_perceptual(c: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(log2(max(c.rgb, vec3<f32>(0.0)) + 0.5), c.a);
+}
+fn perceptual_to_scene(c: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(exp2(c.rgb) - 0.5, c.a);
+}
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -1153,9 +1178,29 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let gp = textureSample(gp_tx, samp, in.uv);
-    let rev = textureSample(reveal_tx, samp, in.uv).a;
-    let f = 1.0 - rev;
+    let scale = u32(comp_u.z + 0.5);
+    var gp: vec4<f32>;
+    var rev_a: f32;
+    if (scale >= 2u) {
+        let out_dims = vec2<f32>(comp_u.x, comp_u.y);
+        let base = floor(in.uv * out_dims) * 2.0;
+        var acc = vec4<f32>(0.0);
+        var racc = 0.0;
+        for (var dy = 0.0; dy < 2.0; dy += 1.0) {
+            for (var dx = 0.0; dx < 2.0; dx += 1.0) {
+                let suv = (base + vec2<f32>(dx, dy) + 0.5) / (out_dims * 2.0);
+                acc += scene_to_perceptual(textureSample(gp_tx, samp, suv));
+                racc += textureSample(reveal_tx, samp, suv).a;
+            }
+        }
+        gp = perceptual_to_scene(acc * 0.25);
+        gp.a = acc.a * 0.25;
+        rev_a = racc * 0.25;
+    } else {
+        gp = textureSample(gp_tx, samp, in.uv);
+        rev_a = textureSample(reveal_tx, samp, in.uv).a;
+    }
+    let f = 1.0 - rev_a;
     return vec4<f32>(gp.rgb * f, gp.a * f);
 }
 "#;
@@ -1305,14 +1350,16 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         {
             return;
         }
+        let gp_w = width * targets.gp_scale;
+        let gp_h = height * targets.gp_scale;
         let make_uniform = |holdout_mode: f32| GpStrokeUniform {
             view_proj: view_proj.to_cols_array_2d(),
             model: glam::Mat4::IDENTITY.to_cols_array_2d(),
             viewport_res: [
-                width as f32,
-                height as f32,
-                1.0 / width as f32,
-                1.0 / height as f32,
+                gp_w as f32,
+                gp_h as f32,
+                1.0 / gp_w as f32,
+                1.0 / gp_h as f32,
             ],
             params: [winmat_11, 1.0, 0.0, holdout_mode],
             cam_right: [cam_right.x, cam_right.y, cam_right.z, 0.0],
@@ -1335,7 +1382,7 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         );
         let make_fill_uniform = |holdout_mode: f32| GpFillUniform {
             view_proj: view_proj.to_cols_array_2d(),
-            params: [holdout_mode, width as f32, height as f32, 0.0],
+            params: [holdout_mode, gp_w as f32, gp_h as f32, 0.0],
         };
         queue.write_buffer(
             &self.gp_fill_uniform_buf,
@@ -1508,6 +1555,16 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             "nprv3-gp-reveal-pass",
         );
 
+        queue.write_buffer(
+            &self.gp_composite_uniform_buf,
+            0,
+            bytemuck::bytes_of(&[
+                width as f32,
+                height as f32,
+                targets.gp_scale as f32,
+                0.0,
+            ]),
+        );
         let composite_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("nprv3-gp-composite-bg"),
             layout: &self.gp_composite_bgl,
@@ -1523,6 +1580,10 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&self.gp_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: self.gp_composite_uniform_buf.as_entire_binding(),
                 },
             ],
         });
@@ -1729,6 +1790,19 @@ mod tests {
         assert_eq!(padded[0].color_type[3], GP_LIGHT_AMBIENT as f32);
         assert_eq!(padded[2].color_type[0], -1.0, "sentinel terminates the pool");
         assert_eq!(std::mem::size_of::<GpLight>(), 80);
+    }
+
+    #[test]
+    fn gp_perceptual_roundtrip_and_known_values() {
+        for c in [[0.0, 0.0, 0.0, 1.0], [1.0, 0.5, 0.25, 0.75], [3.0, 0.1, 2.0, 0.0]] {
+            let back = gp_perceptual_to_scene(gp_scene_to_perceptual(c));
+            for i in 0..4 {
+                assert!((back[i] - c[i]).abs() < 1e-5, "roundtrip {c:?} -> {back:?}");
+            }
+        }
+        // log2(0.5 + 0.5) = 0 and exp2(0) - 0.5 = 0.5.
+        assert!((gp_scene_to_perceptual([0.5, 0.0, 0.0, 1.0])[0]).abs() < 1e-6);
+        assert!((gp_perceptual_to_scene([0.0, 0.0, 0.0, 1.0])[0] - 0.5).abs() < 1e-6);
     }
 
     #[test]

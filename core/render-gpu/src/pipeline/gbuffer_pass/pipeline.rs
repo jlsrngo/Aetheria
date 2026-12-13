@@ -40,6 +40,7 @@ pub(crate) struct GbufferPipeline {
     pub(crate) gp_holdout_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
     pub(crate) gp_composite_pipeline: wgpu::RenderPipeline,
     pub(crate) gp_composite_bgl: wgpu::BindGroupLayout,
+    pub(crate) gp_composite_uniform_buf: wgpu::Buffer,
     pub(crate) gp_sampler: wgpu::Sampler,
     // K-GP4 nearest sampler for the scene depth texture.
     pub(crate) gp_depth_sampler: wgpu::Sampler,
@@ -1107,6 +1108,17 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                // K-GP28 composite params (out size + supersample scale).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let gp_composite_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1121,6 +1133,12 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 bind_group_layouts: &[&gp_composite_bgl],
                 push_constant_ranges: &[],
             });
+        let gp_composite_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("nprv3-gp-composite-uniform"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let gp_composite_pipeline =
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("nprv3-gp-composite-pipeline"),
@@ -1298,6 +1316,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             gp_holdout_sets: std::collections::HashMap::new(),
             gp_composite_pipeline,
             gp_composite_bgl,
+            gp_composite_uniform_buf,
             gp_sampler,
             gp_depth_sampler,
             gp_light_buf,

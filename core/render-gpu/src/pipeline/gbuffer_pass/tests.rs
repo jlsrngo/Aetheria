@@ -1078,6 +1078,63 @@
     }
 
     #[test]
+    fn kgp28_gp_supersample_covers_thin_diagonal() {
+        use crate::pipeline::gp_strokes::{gp_stroke_segments, GpPointInput};
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(102, &uv_sphere(0.5, 24, 32));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.1, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 102,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.45, 0.7, 1.0],
+            shadow_color: [0.15, 0.2, 0.35, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.08, 0.09, 0.12, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+        let base = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+
+        // ~2px diameter diagonal stroke: 2x accumulation must still
+        // cover most sample points along the screen diagonal through
+        // the projected centre (~(64, 66) for this camera).
+        let mk = |x: f32, y: f32| {
+            let mut p = GpPointInput::new([x, y, 0.62], 0.01, [0.1, 1.0, 0.2, 1.0]);
+            p.packed = (255 << 18) | (255 << 9) | 255;
+            p
+        };
+        let segs = gp_stroke_segments(&[mk(-0.45, -0.45), mk(0.45, 0.45)], false, 0);
+        renderer.upload_gp_strokes(71, &segs).unwrap();
+        let with_gp = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item])
+            .unwrap();
+        let mut covered = 0u32;
+        for k in [-32i32, -16, 0, 16, 32] {
+            let row = (66 - k).clamp(0, 127) as usize;
+            let col = (64 + k).clamp(0, 127) as usize;
+            let idx = (row * 128 + col) * 4;
+            let gain = (with_gp[idx + 1] as i32 - with_gp[idx] as i32)
+                - (base[idx + 1] as i32 - base[idx] as i32);
+            if gain > 8 {
+                covered += 1;
+            }
+        }
+        assert!(
+            covered >= 4,
+            "supersampled thin diagonal must cover >=4/5 probes (covered={covered})"
+        );
+    }
+
+    #[test]
     fn kmot_ren14_sphere_probes_tint_sides_warm_and_cool() {
         use crate::schema::NprV3Settings;
         use crate::{IrradianceProbeSh, SphereProbeDesc};
