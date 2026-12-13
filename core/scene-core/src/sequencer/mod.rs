@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 pub mod cache;
 pub mod proxy;
+pub mod scopes;
 pub mod sound;
 pub mod strips;
 
