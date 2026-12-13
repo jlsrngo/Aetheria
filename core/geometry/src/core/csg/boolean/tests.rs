@@ -3,7 +3,7 @@ use super::prelude::*;
 use super::*;
 
 #[test]
-fn boolean_self_union_resolves_overlapping_shells_and_rejects_single_component_crossing() {
+fn boolean_self_union_resolves_overlapping_shells_and_folded_loft() {
     // Blender Boolean `use_self` (scoped kernel analogue): a two-shell
     // soup of overlapping cubes resolves to their clean union; a single
     // self-crossing component is rejected explicitly (needs IMesh).
@@ -53,8 +53,13 @@ fn boolean_self_union_resolves_overlapping_shells_and_rejects_single_component_c
             v.z = -0.5;
         }
     }
-    let err = boolean_self_union(&pinched, 1).unwrap_err();
-    assert!(err.contains("self-intersects") && err.contains("IMesh"), "expected explicit arrangement rejection: {err}");
+    // Arrangement-lite now resolves the folded loft to a clean solid
+    // (winding-rule pocket between the folded cap and the z=0 plane).
+    let resolved = boolean_self_union(&pinched, 1).expect("arrangement should resolve the folded loft");
+    let rinv = crate::invariants::MeshInvariants::compute(&resolved);
+    assert!(rinv.watertight && rinv.non_manifold_edges == 0, "resolved solid must be watertight: {rinv:?}");
+    assert!(!has_self_intersections(&resolved), "resolved solid must not self-intersect");
+    assert!(rinv.volume.abs() > 0.5 && rinv.volume.abs() < 8.0, "resolved volume sane: {}", rinv.volume);
 }
 
 #[test]
@@ -72,9 +77,8 @@ fn boolean_hole_tolerant_union_and_self_crossing_rejection() {
     let inv = crate::invariants::MeshInvariants::compute(&out);
     assert!(inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0, "hole-tolerant union must close: {inv:?}");
     assert!((inv.volume.abs() - 12.0).abs() < 1e-6, "union volume 12: {}", inv.volume);
-    // Single-component self-crossing: the self-union attempt is validated;
-    // the folded loft cannot produce a clean solid through the pipeline
-    // (verified: garbage result), so it is rejected explicitly.
+    // Single-component self-crossing (folded loft) resolves through the
+    // arrangement-lite path to a clean winding-rule solid.
     let sq = vec![(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
     let mut pinched = crate::primitives::make_loft(&[(0.0, sq.clone()), (1.0, sq.clone()), (2.0, sq)], 4, 2)
         .expect("loft builds 3-ring box");
@@ -83,8 +87,9 @@ fn boolean_hole_tolerant_union_and_self_crossing_rejection() {
             v.z = -0.5;
         }
     }
-    let err = boolean_self_union(&pinched, 1).unwrap_err();
-    assert!(err.contains("IMesh"), "expected explicit arrangement rejection: {err}");
+    let resolved = boolean_self_union(&pinched, 1).expect("arrangement resolves folded loft");
+    let rinv = crate::invariants::MeshInvariants::compute(&resolved);
+    assert!(rinv.watertight && rinv.non_manifold_edges == 0 && !has_self_intersections(&resolved), "resolved: {rinv:?}");
 }
 
 #[test]

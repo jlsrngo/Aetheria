@@ -94,6 +94,124 @@ fn split_frags_by_plane(frags: Vec<Frag>, n: Vec3, w: f64) -> Vec<Frag> {
     out
 }
 
+/// Inserts vertices lying on face edges into those faces' loops
+/// (T-junction elimination after arrangement stitching): neighboring
+/// fragments split an edge at different points, which weld alone
+/// cannot reconcile. Iterated until no T-junction remains.
+fn split_t_junctions(mesh: &mut PolyMesh, tol: f64) {
+    for _ in 0..4 {
+        let nv = mesh.verts.len();
+        let mut splits: std::collections::BTreeMap<(usize, usize), Vec<(f64, usize)>> =
+            std::collections::BTreeMap::new();
+        let mut edge_set: std::collections::BTreeSet<(usize, usize)> = std::collections::BTreeSet::new();
+        for f in &mesh.faces {
+            for k in 0..f.verts.len() {
+                let a = f.verts[k];
+                let b = f.verts[(k + 1) % f.verts.len()];
+                if a != b && a < nv && b < nv {
+                    edge_set.insert(if a < b { (a, b) } else { (b, a) });
+                }
+            }
+        }
+        for &(a, b) in &edge_set {
+            let pa = mesh.verts[a];
+            let ab = mesh.verts[b] - pa;
+            let len = ab.len();
+            if len <= 1e-12 {
+                continue;
+            }
+            for v in 0..nv {
+                if v == a || v == b {
+                    continue;
+                }
+                let av = mesh.verts[v] - pa;
+                let t = av.dot(ab) / (len * len);
+                if !(t > 1e-9 && t < 1.0 - 1e-9) {
+                    continue;
+                }
+                if (av - ab * t).len() < tol {
+                    splits.entry((a, b)).or_default().push((t, v));
+                }
+            }
+        }
+        if splits.is_empty() {
+            return;
+        }
+        for list in splits.values_mut() {
+            list.sort_by(|x, y| x.0.total_cmp(&y.0));
+            list.dedup_by_key(|e| e.1);
+        }
+        for face in &mut mesh.faces {
+            let m = face.verts.len();
+            if m < 3 {
+                continue;
+            }
+            let has_uvs = face.uvs.len() == m;
+            let has_colors = face.colors.len() == m;
+            let mut new_verts: Vec<usize> = Vec::with_capacity(m + 4);
+            let mut new_uvs: Vec<[f32; 2]> = Vec::new();
+            let mut new_colors: Vec<[f32; 4]> = Vec::new();
+            for k in 0..m {
+                let a = face.verts[k];
+                let b = face.verts[(k + 1) % m];
+                new_verts.push(a);
+                if has_uvs {
+                    new_uvs.push(face.uvs[k]);
+                }
+                if has_colors {
+                    new_colors.push(face.colors[k]);
+                }
+                let key = if a < b { (a, b) } else { (b, a) };
+                if let Some(list) = splits.get(&key) {
+                    let ordered: Vec<(f64, usize)> = if a == key.0 {
+                        list.clone()
+                    } else {
+                        list.iter().rev().map(|&(t, v)| (1.0 - t, v)).collect()
+                    };
+                    for (tab, v) in ordered {
+                        if new_verts.last() == Some(&v) {
+                            continue;
+                        }
+                        new_verts.push(v);
+                        if has_uvs {
+                            let (ua, ub) = (face.uvs[k], face.uvs[(k + 1) % m]);
+                            new_uvs.push([
+                                (ua[0] as f64 + (ub[0] as f64 - ua[0] as f64) * tab) as f32,
+                                (ua[1] as f64 + (ub[1] as f64 - ua[1] as f64) * tab) as f32,
+                            ]);
+                        }
+                        if has_colors {
+                            let (ca, cb) = (face.colors[k], face.colors[(k + 1) % m]);
+                            new_colors.push([
+                                (ca[0] as f64 + (cb[0] as f64 - ca[0] as f64) * tab) as f32,
+                                (ca[1] as f64 + (cb[1] as f64 - ca[1] as f64) * tab) as f32,
+                                (ca[2] as f64 + (cb[2] as f64 - ca[2] as f64) * tab) as f32,
+                                (ca[3] as f64 + (cb[3] as f64 - ca[3] as f64) * tab) as f32,
+                            ]);
+                        }
+                    }
+                }
+            }
+            if new_verts.len() > 1 && new_verts.first() == new_verts.last() {
+                new_verts.pop();
+                if has_uvs && !new_uvs.is_empty() {
+                    new_uvs.pop();
+                }
+                if has_colors && !new_colors.is_empty() {
+                    new_colors.pop();
+                }
+            }
+            face.verts = new_verts.into_iter().collect();
+            if has_uvs {
+                face.uvs = new_uvs;
+            }
+            if has_colors {
+                face.colors = new_colors;
+            }
+        }
+    }
+}
+
 /// Fills planar boundary loops left by classification drops (fan from
 /// the loop centroid, winding opposed to the directed boundary edges).
 /// Non-planar or non-simple loops are left untouched (validation then
@@ -291,6 +409,7 @@ pub(crate) fn arrange_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh
     }
     let weld_eps = (extent * 1e-6).clamp(1e-9, 1e-4);
     out.weld_and_clean(weld_eps);
+    split_t_junctions(&mut out, weld_eps);
     fill_planar_boundary_loops(&mut out, op_id);
     out.ensure_outward_winding();
     let inv = crate::invariants::MeshInvariants::compute(&out);
