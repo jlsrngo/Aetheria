@@ -693,6 +693,168 @@ pub(super) fn eval_extrude_mesh(
             })
 }
 
+pub(super) fn eval_extrude_mesh_mode(
+    graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::ExtrudeMeshMode {
+        input,
+        offset,
+        offset_scale,
+        mode,
+        individual,
+        selection_field,
+    } = kind else {
+        unreachable!()
+    };
+    let mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(input, external, visiting, cache)?)?;
+    let off = Vec3::new(offset[0], offset[1], offset[2]) * *offset_scale;
+    let mode_lc = mode.trim().to_ascii_lowercase();
+    let count = if mode_lc == "vertices" || mode_lc == "verts" || mode_lc == "point" {
+        mesh.verts.len()
+    } else {
+        mesh.faces.len().max(1)
+    };
+    let mut out = PolyMesh::new();
+    out.materials = mesh.materials.clone();
+    out.verts = mesh.verts.clone();
+
+    let vnorms = vertex_normals(&mesh);
+    if mode_lc == "vertices" || mode_lc == "verts" || mode_lc == "point" {
+        out.faces = mesh.faces.clone();
+        for (vi, &p) in mesh.verts.iter().enumerate() {
+            let selected = selection_field.as_ref().is_none_or(|fld| {
+                let ctx = crate::nodes::spatial::field_ctx(vi, count, p, vnorms[vi]);
+                fld.eval(&ctx) > 0.5
+            });
+            if selected {
+                let nv = out.add_vert(p + off);
+                out.add_face(smallvec![vi, nv], 1, Some("extrude_vert"));
+            }
+        }
+        return Ok(GeoValue::Mesh(out));
+    }
+
+    if mode_lc == "edges" || mode_lc == "edge" {
+        out.faces = mesh.faces.clone();
+        let mut seen = BTreeSet::new();
+        let v_sel: Vec<bool> = (0..mesh.verts.len())
+            .map(|vi| {
+                selection_field.as_ref().is_none_or(|fld| {
+                    let ctx = crate::nodes::spatial::field_ctx(
+                        vi,
+                        mesh.verts.len(),
+                        mesh.verts[vi],
+                        vnorms[vi],
+                    );
+                    fld.eval(&ctx) > 0.5
+                })
+            })
+            .collect();
+        let mut new_vert: BTreeMap<usize, usize> = BTreeMap::new();
+        for face in &mesh.faces {
+            let m = face.verts.len();
+            for k in 0..m {
+                let a = face.verts[k];
+                let b = face.verts[(k + 1) % m];
+                let key = if a < b { (a, b) } else { (b, a) };
+                if !seen.insert(key) {
+                    continue;
+                }
+                if v_sel[a] && v_sel[b] {
+                    let na = *new_vert.entry(a).or_insert_with(|| out.add_vert(mesh.verts[a] + off));
+                    let nb = *new_vert.entry(b).or_insert_with(|| out.add_vert(mesh.verts[b] + off));
+                    let fi = out.add_face(smallvec![a, b, nb, na], face.op_id, Some("extrude_edge"));
+                    out.faces[fi].mat_id = face.mat_id;
+                }
+            }
+        }
+        return Ok(GeoValue::Mesh(out));
+    }
+
+    // Default: "faces" mode (supports `individual` per-face vs connected region extrusion).
+    let face_sel: Vec<bool> = (0..mesh.faces.len())
+        .map(|fi| {
+            let f = &mesh.faces[fi];
+            let centroid = f.verts.iter().fold(Vec3::ZERO, |acc, &v| acc + mesh.verts[v])
+                * (1.0 / f.verts.len().max(1) as f64);
+            selection_field.as_ref().is_none_or(|fld| {
+                let ctx = crate::nodes::spatial::field_ctx(fi, mesh.faces.len(), centroid, mesh.face_normal(fi));
+                fld.eval(&ctx) > 0.5
+            })
+        })
+        .collect();
+
+    if *individual {
+        for (fi, face) in mesh.faces.iter().enumerate() {
+            if !face_sel[fi] {
+                out.faces.push(face.clone());
+                continue;
+            }
+            let m = face.verts.len();
+            let mut top = smallvec::SmallVec::<[usize; 4]>::with_capacity(m);
+            for &vi in &face.verts {
+                top.push(out.add_vert(mesh.verts[vi] + off));
+            }
+            let mut cap = face.clone();
+            cap.verts = top.clone();
+            cap.add_tag("extrude_top");
+            out.faces.push(cap);
+            for k in 0..m {
+                let kn = (k + 1) % m;
+                let side_fi = out.add_face(
+                    smallvec![face.verts[k], face.verts[kn], top[kn], top[k]],
+                    face.op_id,
+                    Some("extrude_side"),
+                );
+                out.faces[side_fi].mat_id = face.mat_id;
+            }
+        }
+    } else {
+        let mut dir_edge_faces: BTreeMap<(usize, usize), Vec<(usize, usize, usize)>> = BTreeMap::new();
+        let mut vert_shifted: BTreeMap<usize, usize> = BTreeMap::new();
+        for (fi, face) in mesh.faces.iter().enumerate() {
+            if !face_sel[fi] {
+                out.faces.push(face.clone());
+                continue;
+            }
+            let m = face.verts.len();
+            let mut top = smallvec::SmallVec::<[usize; 4]>::with_capacity(m);
+            for &vi in &face.verts {
+                let nv = *vert_shifted
+                    .entry(vi)
+                    .or_insert_with(|| out.add_vert(mesh.verts[vi] + off));
+                top.push(nv);
+            }
+            let mut cap = face.clone();
+            cap.verts = top;
+            cap.add_tag("extrude_top");
+            out.faces.push(cap);
+            for k in 0..m {
+                let a = face.verts[k];
+                let b = face.verts[(k + 1) % m];
+                let key = if a < b { (a, b) } else { (b, a) };
+                dir_edge_faces.entry(key).or_default().push((a, b, fi));
+            }
+        }
+        // Boundary of selected region (edges touched by exactly one selected face).
+        for (_, entries) in dir_edge_faces {
+            if entries.len() == 1 {
+                let (a, b, sfi) = entries[0];
+                let na = vert_shifted[&a];
+                let nb = vert_shifted[&b];
+                let side_fi = out.add_face(smallvec![a, b, nb, na], mesh.faces[sfi].op_id, Some("extrude_side"));
+                out.faces[side_fi].mat_id = mesh.faces[sfi].mat_id;
+            }
+        }
+    }
+    Ok(GeoValue::Mesh(out))
+}
+
 pub(super) fn eval_mesh_to_curve(
     graph: &GeometryNodeGraph,
     _node_id: &str,

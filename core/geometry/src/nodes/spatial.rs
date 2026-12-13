@@ -438,6 +438,180 @@ pub(super) fn eval_deform_curves_on_surface(
     }
 }
 
+fn tri_orthonormal_frame(a: Vec3, b: Vec3, c: Vec3) -> (Vec3, Vec3, Vec3) {
+    let ab = b - a;
+    let ac = c - a;
+    let t = if ab.len_sq() > 1e-18 {
+        ab.normalized()
+    } else if ac.len_sq() > 1e-18 {
+        ac.normalized()
+    } else {
+        Vec3::X
+    };
+    let n_raw = ab.cross(ac);
+    let n = if n_raw.len_sq() > 1e-18 {
+        n_raw.normalized()
+    } else {
+        let up = if t.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+        t.cross(up).normalized()
+    };
+    let bit = n.cross(t).normalized();
+    (t, bit, n)
+}
+
+fn bary_on_tri(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> [f64; 3] {
+    let v0 = b - a;
+    let v1 = c - a;
+    let v2 = p - a;
+    let d00 = v0.dot(v0);
+    let d01 = v0.dot(v1);
+    let d11 = v1.dot(v1);
+    let d20 = v2.dot(v0);
+    let d21 = v2.dot(v1);
+    let denom = d00 * d11 - d01 * d01;
+    if denom.abs() < 1e-18 {
+        return [1.0, 0.0, 0.0];
+    }
+    let v = (d11 * d20 - d01 * d21) / denom;
+    let w = (d00 * d21 - d01 * d20) / denom;
+    let u = 1.0 - v - w;
+    [u.clamp(0.0, 1.0), v.clamp(0.0, 1.0), w.clamp(0.0, 1.0)]
+}
+
+/// Deforms curve control points rigidly from the closest surface triangle's
+/// local orthonormal frame on `rest_surface` onto `deformed_surface`.
+pub fn deform_curve_on_surface_rest_frame(
+    points: &[Vec3],
+    rest_surface: &PolyMesh,
+    deformed_surface: &PolyMesh,
+) -> Result<Vec<Vec3>, String> {
+    if points.is_empty() {
+        return Ok(Vec::new());
+    }
+    if rest_surface.faces.len() != deformed_surface.faces.len() {
+        return Err(format!(
+            "[CHECK] DeformCurvesOnSurfaceRest: rest faces ({}) != deformed faces ({})",
+            rest_surface.faces.len(),
+            deformed_surface.faces.len()
+        ));
+    }
+    let (rest_root, fi) = crate::nodes::closest_point_on_mesh(rest_surface, points[0])?;
+    let rf = &rest_surface.faces[fi];
+    let df = &deformed_surface.faces[fi];
+    if rf.verts.len() < 3 || df.verts.len() != rf.verts.len() {
+        return Err("[CHECK] DeformCurvesOnSurfaceRest: mismatched face vertex count".into());
+    }
+    let (mut best_tri, mut best_d2) = ([rf.verts[0], rf.verts[1], rf.verts[2]], f64::INFINITY);
+    let mut best_tri_d = [df.verts[0], df.verts[1], df.verts[2]];
+    for k in 1..rf.verts.len() - 1 {
+        let rt = [rf.verts[0], rf.verts[k], rf.verts[k + 1]];
+        let dt = [df.verts[0], df.verts[k], df.verts[k + 1]];
+        let b = bary_on_tri(
+            rest_root,
+            rest_surface.verts[rt[0]],
+            rest_surface.verts[rt[1]],
+            rest_surface.verts[rt[2]],
+        );
+        let q = rest_surface.verts[rt[0]] * b[0]
+            + rest_surface.verts[rt[1]] * b[1]
+            + rest_surface.verts[rt[2]] * b[2];
+        let d2 = (q - rest_root).len_sq();
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best_tri = rt;
+            best_tri_d = dt;
+        }
+    }
+    let b = bary_on_tri(
+        rest_root,
+        rest_surface.verts[best_tri[0]],
+        rest_surface.verts[best_tri[1]],
+        rest_surface.verts[best_tri[2]],
+    );
+    let bsum = (b[0] + b[1] + b[2]).max(1e-18);
+    let b = [b[0] / bsum, b[1] / bsum, b[2] / bsum];
+    let (t0, b0, n0) = tri_orthonormal_frame(
+        rest_surface.verts[best_tri[0]],
+        rest_surface.verts[best_tri[1]],
+        rest_surface.verts[best_tri[2]],
+    );
+    let (t1, b1, n1) = tri_orthonormal_frame(
+        deformed_surface.verts[best_tri_d[0]],
+        deformed_surface.verts[best_tri_d[1]],
+        deformed_surface.verts[best_tri_d[2]],
+    );
+    let def_root = deformed_surface.verts[best_tri_d[0]] * b[0]
+        + deformed_surface.verts[best_tri_d[1]] * b[1]
+        + deformed_surface.verts[best_tri_d[2]] * b[2];
+    Ok(points
+        .iter()
+        .map(|&p| {
+            let rel = p - rest_root;
+            def_root + t1 * rel.dot(t0) + b1 * rel.dot(b0) + n1 * rel.dot(n0)
+        })
+        .collect())
+}
+
+pub(super) fn eval_deform_curves_on_surface_rest(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::DeformCurvesOnSurfaceRest {
+        curve,
+        rest_surface,
+        deformed_surface,
+    } = kind else {
+        unreachable!()
+    };
+    let rest = mesh_input(graph, rest_surface, node_id, "DeformCurvesOnSurfaceRest", external, visiting, cache)?;
+    let defm = mesh_input(graph, deformed_surface, node_id, "DeformCurvesOnSurfaceRest", external, visiting, cache)?;
+    match graph.eval_node(curve, external, visiting, cache)? {
+        GeoValue::Curve(points) => {
+            let out = deform_curve_on_surface_rest_frame(&points, &rest, &defm)?;
+            Ok(GeoValue::Curve(out))
+        }
+        GeoValue::AttributedCurve {
+            points,
+            handles_left,
+            handles_right,
+            spline_type,
+            attributes,
+        } => {
+            if points.is_empty() {
+                return Ok(GeoValue::AttributedCurve {
+                    points,
+                    handles_left,
+                    handles_right,
+                    spline_type,
+                    attributes,
+                });
+            }
+            // Concatenate points + handles so every handle shares the root frame rigidly.
+            let n = points.len();
+            let mut combined = Vec::with_capacity(n + handles_left.len() + handles_right.len());
+            combined.extend_from_slice(&points);
+            combined.extend_from_slice(&handles_left);
+            combined.extend_from_slice(&handles_right);
+            let mapped = deform_curve_on_surface_rest_frame(&combined, &rest, &defm)?;
+            let nl = handles_left.len();
+            Ok(GeoValue::AttributedCurve {
+                points: mapped[..n].to_vec(),
+                handles_left: mapped[n..n + nl].to_vec(),
+                handles_right: mapped[n + nl..].to_vec(),
+                spline_type,
+                attributes,
+            })
+        }
+        _ => Err(format!(
+            "[CHECK] DeformCurvesOnSurfaceRest '{node_id}' expected Curve input"
+        )),
+    }
+}
+
 pub(super) fn eval_image_source(
     graph: &GeometryNodeGraph,
     node_id: &str,
@@ -835,12 +1009,29 @@ pub(super) fn eval_convex_hull(
 /// constrained-inputs and Triangle Indices field outputs are not
 /// carried). Co-circular configurations resolve by insertion order.
 pub fn delaunay_2d_mesh(points_in: &[Vec3]) -> Result<PolyMesh, String> {
+    delaunay_2d_constrained(points_in, &[]).map(|(m, _, _)| m)
+}
+
+/// Constrained 2D Delaunay triangulation (Bowyer-Watson + cavity ear-clipping
+/// CDT edge insertion) over XY projections. Returns `(mesh, orig_vert_indices, tri_orig_indices)`.
+pub fn delaunay_2d_constrained(
+    points_in: &[Vec3],
+    edges_in: &[(usize, usize)],
+) -> Result<(PolyMesh, Vec<usize>, Vec<[usize; 3]>), String> {
     let mut pts: Vec<Vec3> = Vec::new();
-    let mut seen: HashSet<(u64, u64)> = HashSet::new();
-    for p in points_in {
+    let mut orig_vert_idx: Vec<usize> = Vec::new();
+    let mut in_to_dedup: Vec<usize> = vec![0; points_in.len()];
+    let mut seen: HashMap<(u64, u64), usize> = HashMap::new();
+    for (orig_i, p) in points_in.iter().enumerate() {
         let key = (p.x.to_bits(), p.y.to_bits());
-        if seen.insert(key) {
+        if let Some(&di) = seen.get(&key) {
+            in_to_dedup[orig_i] = di;
+        } else {
+            let di = pts.len();
+            seen.insert(key, di);
             pts.push(*p);
+            orig_vert_idx.push(orig_i);
+            in_to_dedup[orig_i] = di;
         }
     }
     if pts.len() < 3 {
@@ -902,21 +1093,198 @@ pub fn delaunay_2d_mesh(points_in: &[Vec3]) -> Result<PolyMesh, String> {
             }
         }
     }
-    let mut out = PolyMesh::new();
-    for p in &pts { out.add_vert(*p); }
+
+    // Filter out super-triangle faces before enforcing constrained interior edges.
+    let mut fin_tris: Vec<[usize; 3]> = Vec::new();
     for t in tris {
-        if t.iter().any(|&i| i >= n) { continue; }
+        if t.iter().any(|&i| i >= n) {
+            continue;
+        }
         let o = orient(t[0], t[1], t[2], &all);
         if o > 0.0 {
-            out.add_face(smallvec::smallvec![t[0], t[1], t[2]], 1, None);
+            fin_tris.push([t[0], t[1], t[2]]);
         } else if o < 0.0 {
-            out.add_face(smallvec::smallvec![t[0], t[2], t[1]], 1, None);
+            fin_tris.push([t[0], t[2], t[1]]);
         }
     }
-    if out.faces.is_empty() {
+    if fin_tris.is_empty() {
         return Err("[CHECK] Delaunay2D: points are collinear".into());
     }
-    Ok(out)
+
+    // Enforce constrained segments via cavity extraction + CCW ear clipping.
+    let seg_cross = |a: usize, b: usize, c: usize, d: usize| -> bool {
+        if a == c || a == d || b == c || b == d {
+            return false;
+        }
+        let o1 = orient(a, b, c, &all);
+        let o2 = orient(a, b, d, &all);
+        let o3 = orient(c, d, a, &all);
+        let o4 = orient(c, d, b, &all);
+        o1 * o2 < 0.0 && o3 * o4 < 0.0
+    };
+    let ear_clip_ccw = |mut poly: Vec<usize>, out: &mut Vec<[usize; 3]>| {
+        let mut guard = poly.len() * poly.len() + 8;
+        while poly.len() >= 3 && guard > 0 {
+            guard -= 1;
+            if poly.len() == 3 {
+                let o = orient(poly[0], poly[1], poly[2], &all);
+                if o > 0.0 {
+                    out.push([poly[0], poly[1], poly[2]]);
+                } else if o < 0.0 {
+                    out.push([poly[0], poly[2], poly[1]]);
+                }
+                break;
+            }
+            let m = poly.len();
+            let mut clipped = false;
+            for i in 0..m {
+                let prev = poly[(i + m - 1) % m];
+                let cur = poly[i];
+                let next = poly[(i + 1) % m];
+                if orient(prev, cur, next, &all) <= 0.0 {
+                    continue;
+                }
+                let pt_in_tri = |p: usize| -> bool {
+                    orient(prev, cur, p, &all) >= 0.0
+                        && orient(cur, next, p, &all) >= 0.0
+                        && orient(next, prev, p, &all) >= 0.0
+                };
+                let empty = (0..m)
+                    .filter(|&k| k != i && k != (i + m - 1) % m && k != (i + 1) % m)
+                    .all(|k| !pt_in_tri(poly[k]));
+                if empty {
+                    out.push([prev, cur, next]);
+                    poly.remove(i);
+                    clipped = true;
+                    break;
+                }
+            }
+            if !clipped {
+                // Degenerate collinear remainder fallback fan.
+                for i in 1..poly.len() - 1 {
+                    let o = orient(poly[0], poly[i], poly[i + 1], &all);
+                    if o > 0.0 {
+                        out.push([poly[0], poly[i], poly[i + 1]]);
+                    }
+                }
+                break;
+            }
+        }
+    };
+
+    let mut constraint_queue: Vec<(usize, usize)> = edges_in
+        .iter()
+        .filter_map(|&(a, b)| {
+            let da = *in_to_dedup.get(a)?;
+            let db = *in_to_dedup.get(b)?;
+            if da != db { Some((da, db)) } else { None }
+        })
+        .collect();
+    while let Some((u, v)) = constraint_queue.pop() {
+        let already = fin_tris.iter().any(|t| {
+            [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]
+                .iter()
+                .any(|&(a, b)| (a == u && b == v) || (a == v && b == u))
+        });
+        if already {
+            continue;
+        }
+        // Check if segment (u, v) passes through an intermediate point w cleanly.
+        let split_w = (0..n).find(|&w| {
+            w != u
+                && w != v
+                && orient(u, v, w, &all).abs() <= 1e-10
+                && {
+                    let (ux, uy) = all[u];
+                    let (vx, vy) = all[v];
+                    let (wx, wy) = all[w];
+                    let t = (wx - ux) * (vx - ux) + (wy - uy) * (vy - uy);
+                    let len2 = (vx - ux) * (vx - ux) + (vy - uy) * (vy - uy);
+                    t > 1e-12 && t < len2 - 1e-12
+                }
+        });
+        if let Some(w) = split_w {
+            constraint_queue.push((w, v));
+            constraint_queue.push((u, w));
+            continue;
+        }
+        let mut cross_tris = Vec::new();
+        for (ti, t) in fin_tris.iter().enumerate() {
+            let edges = [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])];
+            if edges.iter().any(|&(a, b)| seg_cross(u, v, a, b)) {
+                cross_tris.push(ti);
+            }
+        }
+        if cross_tris.is_empty() {
+            continue;
+        }
+        let mut dir_counts: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+        let mut keep = vec![true; fin_tris.len()];
+        for &ti in &cross_tris {
+            keep[ti] = false;
+            let t = fin_tris[ti];
+            for &(a, b) in &[(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                if dir_counts.remove(&(b, a)).is_none() {
+                    *dir_counts.entry((a, b)).or_default() += 1;
+                }
+            }
+        }
+        fin_tris = fin_tris
+            .into_iter()
+            .zip(keep)
+            .filter(|(_, k)| *k)
+            .map(|(t, _)| t)
+            .collect();
+        let mut next_edge: BTreeMap<usize, usize> = BTreeMap::new();
+        for ((a, b), cnt) in dir_counts {
+            if cnt > 0 {
+                next_edge.insert(a, b);
+            }
+        }
+        if next_edge.contains_key(&u) && next_edge.contains_key(&v) {
+            let mut chain_low = vec![u];
+            let mut cur = u;
+            while cur != v {
+                if let Some(&nx) = next_edge.get(&cur) {
+                    chain_low.push(nx);
+                    cur = nx;
+                    if chain_low.len() > n + 2 {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            let mut chain_high = vec![v];
+            let mut cur = v;
+            while cur != u {
+                if let Some(&nx) = next_edge.get(&cur) {
+                    chain_high.push(nx);
+                    cur = nx;
+                    if chain_high.len() > n + 2 {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            if chain_low.last() == Some(&v) && chain_high.last() == Some(&u) {
+                ear_clip_ccw(chain_low, &mut fin_tris);
+                ear_clip_ccw(chain_high, &mut fin_tris);
+            }
+        }
+    }
+
+    let mut out = PolyMesh::new();
+    for p in &pts {
+        out.add_vert(*p);
+    }
+    let mut tri_orig: Vec<[usize; 3]> = Vec::with_capacity(fin_tris.len());
+    for t in &fin_tris {
+        out.add_face(smallvec::smallvec![t[0], t[1], t[2]], 1, None);
+        tri_orig.push([orig_vert_idx[t[0]], orig_vert_idx[t[1]], orig_vert_idx[t[2]]]);
+    }
+    Ok((out, orig_vert_idx, tri_orig))
 }
 
 pub(super) fn eval_delaunay_2d(
@@ -929,7 +1297,20 @@ pub(super) fn eval_delaunay_2d(
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::Delaunay2D { mesh } = kind else { unreachable!() };
     let m = mesh_input(graph, mesh, node_id, "Delaunay2D", external, visiting, cache)?;
-    Ok(GeoValue::Mesh(delaunay_2d_mesh(&m.verts)?))
+    let mut edges: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for face in &m.faces {
+        let len = face.verts.len();
+        for i in 0..len {
+            let a = face.verts[i];
+            let b = face.verts[(i + 1) % len];
+            if a != b {
+                edges.insert(if a < b { (a, b) } else { (b, a) });
+            }
+        }
+    }
+    let edge_vec: Vec<(usize, usize)> = edges.into_iter().collect();
+    let (out, _, _) = delaunay_2d_constrained(&m.verts, &edge_vec)?;
+    Ok(GeoValue::Mesh(out))
 }
 
 pub(super) fn eval_triangulate(

@@ -275,6 +275,20 @@ pub enum GeoNodeKind {
         input: String,
         offset: [f64; 3],
     },
+    /// Full-mode Extrude Mesh (`faces` | `edges` | `vertices`, `individual`, `selection_field`,
+    /// `offset_scale`; Blender Extrude Mesh parity).
+    ExtrudeMeshMode {
+        input: String,
+        offset: [f64; 3],
+        #[serde(default = "default_one_f64")]
+        offset_scale: f64,
+        #[serde(default)]
+        mode: String,
+        #[serde(default)]
+        individual: bool,
+        #[serde(default)]
+        selection_field: Option<Box<FieldExpr>>,
+    },
     /// Deletes vertices by point selection field (Blender Delete Geometry, point domain).
     DeletePoints {
         input: String,
@@ -522,6 +536,14 @@ pub enum GeoNodeKind {
     /// rest-position frames, which this graph value model does not
     /// carry, so closest-point projection is the scoped analogue).
     DeformCurvesOnSurface { curve: String, surface: String },
+    /// Deforms curves rigidly in the closest surface triangle's orthonormal frame
+    /// from `rest_surface` onto `deformed_surface` (Blender Deform Curves on Surface
+    /// rest-frame follicle attachment parity).
+    DeformCurvesOnSurfaceRest {
+        curve: String,
+        rest_surface: String,
+        deformed_surface: String,
+    },
     /// Image datablock reference by properties (scoped analogue of a
     /// Texture datablock socket source; pixel data is out of scope).
     ImageSource {
@@ -2188,6 +2210,7 @@ impl GeometryNodeGraph {
             GeoNodeKind::SetShadeSmooth { .. } => eval_mesh::eval_set_shade_smooth(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::PointsToVertices { .. } => eval_curve::eval_points_to_vertices(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::ExtrudeMesh { .. } => eval_mesh::eval_extrude_mesh(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::ExtrudeMeshMode { .. } => eval_mesh::eval_extrude_mesh_mode(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::DeletePoints { .. } => eval_attribute::eval_delete_points(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::MeshPrimitiveCone { .. } => eval_primitives::eval_mesh_primitive_cone(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::MeshPrimitiveCylinder { .. } => eval_primitives::eval_mesh_primitive_cylinder(self, node_id, kind, external, visiting, cache),
@@ -2299,6 +2322,7 @@ impl GeometryNodeGraph {
             GeoNodeKind::IndexOfNearest { .. } => spatial::eval_index_of_nearest(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SampleNearestSurface { .. } => spatial::eval_sample_nearest_surface(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::DeformCurvesOnSurface { .. } => spatial::eval_deform_curves_on_surface(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::DeformCurvesOnSurfaceRest { .. } => spatial::eval_deform_curves_on_surface_rest(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::ImageSource { .. } => spatial::eval_image_source(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::ImageInfo { .. } => spatial::eval_image_info(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SampleUvSurface { .. } => spatial::eval_sample_uv_surface(self, node_id, kind, external, visiting, cache),

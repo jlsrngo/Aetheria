@@ -284,11 +284,31 @@ pub(crate) fn curve_is_cyclic(attributes: &GeometryAttributes) -> bool {
     }
 }
 
+pub(crate) fn curve_resolution(attributes: &GeometryAttributes) -> usize {
+    match attributes.attributes.get("resolution") {
+        Some(attr) => match &attr.storage {
+            AttributeStorage::Int(v) => v
+                .first()
+                .copied()
+                .unwrap_or(CURVE_BEZIER_RESOLUTION as i64)
+                .clamp(1, 256) as usize,
+            AttributeStorage::Float(v) => v
+                .first()
+                .copied()
+                .unwrap_or(CURVE_BEZIER_RESOLUTION as f64)
+                .round()
+                .clamp(1.0, 256.0) as usize,
+            _ => CURVE_BEZIER_RESOLUTION,
+        },
+        None => CURVE_BEZIER_RESOLUTION,
+    }
+}
+
 /// Samples an attributed curve to a polyline, respecting spline type,
-/// cyclic flag, and Bezier handle types (kernel parity §7):
+/// cyclic flag, spline resolution, and Bezier handle types (kernel parity §7):
 /// - `Bezier`: resolves handles (`resolve_curve_handles_cyclic`) and samples
-///   `CURVE_BEZIER_RESOLUTION` segments per span (plus closing span if cyclic).
-/// - `Nurbs`: evaluates uniform B-spline (`evaluate_nurbs_bspline`).
+///   `curve_resolution` segments per span (plus closing span if cyclic).
+/// - `Nurbs`: evaluates uniform B-spline (`evaluate_nurbs_bspline`) using `curve_resolution`.
 /// - `Poly`: returns control points (closing loop if cyclic).
 pub fn sample_attributed_curve(
     points: &[Vec3],
@@ -301,6 +321,7 @@ pub fn sample_attributed_curve(
         return points.to_vec();
     }
     let cyclic = curve_is_cyclic(attributes);
+    let res = curve_resolution(attributes);
     match spline_type {
         CurveSplineType::Poly => {
             let mut out = points.to_vec();
@@ -309,7 +330,7 @@ pub fn sample_attributed_curve(
             }
             out
         }
-        CurveSplineType::Nurbs => evaluate_nurbs_bspline(points, cyclic, CURVE_BEZIER_RESOLUTION),
+        CurveSplineType::Nurbs => evaluate_nurbs_bspline(points, cyclic, res),
         CurveSplineType::Bezier => {
             let left_codes = curve_int_attribute(attributes, "handle_type_left", points.len(), 0);
             let right_codes = curve_int_attribute(attributes, "handle_type_right", points.len(), 0);
@@ -326,12 +347,11 @@ pub fn sample_attributed_curve(
             } else {
                 points.len() - 1
             };
-            let mut out: Vec<Vec3> =
-                Vec::with_capacity(1 + span_count * CURVE_BEZIER_RESOLUTION);
+            let mut out: Vec<Vec3> = Vec::with_capacity(1 + span_count * res);
             for i in 0..span_count {
                 let next = (i + 1) % points.len();
                 let ctrl = [points[i], eff_right[i], eff_left[next], points[next]];
-                match crate::core::curves::eval_bezier_3d(&ctrl, CURVE_BEZIER_RESOLUTION) {
+                match crate::core::curves::eval_bezier_3d(&ctrl, res) {
                     Ok(sampled) => {
                         if i == 0 {
                             out.extend_from_slice(&sampled);

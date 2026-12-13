@@ -809,3 +809,96 @@ fn kmot_sim18_curves_and_merge() {
     assert_eq!(merged.verts.len(), 8, "cube corners stay distinct at d=0.1 (spacing 2)");
     assert_eq!(merged.faces.len(), 6);
 }
+
+#[test]
+fn kmot_batch_m4_geonodes_resolution_extrude_deform_rest_and_cdt() {
+    // 1. SetSplineResolution actually changes tessellated point count on Bezier/NURBS curves.
+    let g_res = graph(
+        vec![
+            ("line", GeoNodeKind::LineCurve { points: vec![[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0]] }),
+            ("bez", GeoNodeKind::SetCurveSplineType { curve: "line".into(), spline_type: "bezier".into(), selection_field: None }),
+            ("r4", GeoNodeKind::SetSplineResolution { curve: "bez".into(), resolution: Box::new(FieldExpr::Const { value: 4.0 }) }),
+            ("r20", GeoNodeKind::SetSplineResolution { curve: "bez".into(), resolution: Box::new(FieldExpr::Const { value: 20.0 }) }),
+            ("m4", GeoNodeKind::CurveToMesh { curve: "r4".into(), radius: 0.002, tip_scale: 1.0, radial_segs: 4, profile_curve: None, taper_curve: None }),
+            ("m20", GeoNodeKind::CurveToMesh { curve: "r20".into(), radius: 0.002, tip_scale: 1.0, radial_segs: 4, profile_curve: None, taper_curve: None }),
+        ],
+        "m20",
+    );
+    let low = mesh_of(eval(&g_res, "m4"));
+    let high = mesh_of(eval(&g_res, "m20"));
+    assert!(high.verts.len() > low.verts.len() * 3, "resolution=20 ({}) must exceed resolution=4 ({})", high.verts.len(), low.verts.len());
+
+    // 2. ExtrudeMeshMode supports faces (individual & region), edges, and vertices.
+    let mut sheet = PolyMesh::new();
+    for y in 0..=2 {
+        for x in 0..=2 {
+            sheet.add_vert(Vec3::new(x as f64, y as f64, 0.0));
+        }
+    }
+    for y in 0..2 {
+        for x in 0..2 {
+            let b = y * 3 + x;
+            sheet.add_face(smallvec::smallvec![b, b + 1, b + 4, b + 3], 1, None);
+        }
+    }
+    let mut ext_sheet = BTreeMap::new();
+    ext_sheet.insert("sheet".to_string(), sheet);
+    let g_ext = graph(
+        vec![
+            ("grid", GeoNodeKind::ObjectInfo { object_key: "sheet".into() }),
+            ("faces_ind", GeoNodeKind::ExtrudeMeshMode { input: "grid".into(), offset: [0.0, 0.0, 1.0], offset_scale: 0.5, mode: "faces".into(), individual: true, selection_field: None }),
+            ("faces_reg", GeoNodeKind::ExtrudeMeshMode { input: "grid".into(), offset: [0.0, 0.0, 1.0], offset_scale: 0.5, mode: "faces".into(), individual: false, selection_field: None }),
+            ("edges", GeoNodeKind::ExtrudeMeshMode { input: "grid".into(), offset: [0.0, 0.0, 0.5], offset_scale: 1.0, mode: "edges".into(), individual: false, selection_field: None }),
+            ("verts", GeoNodeKind::ExtrudeMeshMode { input: "grid".into(), offset: [0.0, 0.0, 0.5], offset_scale: 1.0, mode: "vertices".into(), individual: false, selection_field: None }),
+        ],
+        "faces_ind",
+    );
+    let eval_ext = |id: &str| {
+        g_ext
+            .eval_node(id, &ext_sheet, &mut BTreeSet::new(), &mut BTreeMap::new())
+            .unwrap()
+    };
+    let m_ind = mesh_of(eval_ext("faces_ind"));
+    // 4 quads extruded individually -> 4 caps + 16 side walls = 20 faces.
+    assert_eq!(m_ind.faces.len(), 20, "individual face extrusion emits 4 caps + 16 side walls");
+    let m_reg = mesh_of(eval_ext("faces_reg"));
+    // Connected region of all 4 quads -> 4 caps + 8 outer perimeter side walls = 12 faces.
+    assert_eq!(m_reg.faces.len(), 12, "region extrusion emits 4 caps + 8 perimeter walls");
+    let m_edges = mesh_of(eval_ext("edges"));
+    assert_eq!(m_edges.faces.len(), 4 + 12, "3x3 grid has 4 base quads + 12 edge walls");
+    let m_verts = mesh_of(eval_ext("verts"));
+    assert_eq!(m_verts.faces.len(), 4 + 9, "3x3 grid has 4 base quads + 9 vertex struts");
+
+    // 3. DeformCurvesOnSurfaceRest preserves curve shape in tangent-normal frame of deforming triangle.
+    let mut rest_surf = PolyMesh::new();
+    let a = rest_surf.add_vert(Vec3::new(0.0, 0.0, 0.0));
+    let b = rest_surf.add_vert(Vec3::new(2.0, 0.0, 0.0));
+    let c = rest_surf.add_vert(Vec3::new(0.0, 2.0, 0.0));
+    rest_surf.add_face(smallvec::smallvec![a, b, c], 1, None);
+    let mut def_surf = rest_surf.clone();
+    // Tilt/translate deformed surface up to z=1 and rotate 90 deg around X so normal flips from +Z to -Y.
+    def_surf.verts[a] = Vec3::new(0.0, 0.0, 1.0);
+    def_surf.verts[b] = Vec3::new(2.0, 0.0, 1.0);
+    def_surf.verts[c] = Vec3::new(0.0, 0.0, 3.0);
+    let strand = vec![Vec3::new(0.5, 0.5, 0.0), Vec3::new(0.5, 0.5, 1.0)];
+    let deformed_strand = spatial::deform_curve_on_surface_rest_frame(&strand, &rest_surf, &def_surf).unwrap();
+    // Strand rooted at rest z=0 pointing +Z by 1.0 now points -Y by 1.0 from deformed plane y=0!
+    assert!((deformed_strand[1] - deformed_strand[0] - Vec3::new(0.0, -1.0, 0.0)).len() < 1e-9, "got {deformed_strand:?}");
+
+    // 4. Constrained Delaunay2D enforces an unaligned long constraint diagonal inside a square.
+    let cdt_pts = vec![
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(2.0, 0.0, 0.0),
+        Vec3::new(2.0, 1.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+    ];
+    let (cdt, orig_map, tri_orig) = spatial::delaunay_2d_constrained(&cdt_pts, &[(0, 2)]).unwrap();
+    assert_eq!(orig_map.len(), 4);
+    assert_eq!(tri_orig.len(), 2);
+    let has_02 = cdt.faces.iter().any(|f| {
+        [(f.verts[0], f.verts[1]), (f.verts[1], f.verts[2]), (f.verts[2], f.verts[0])]
+            .iter()
+            .any(|&(u, v)| (u == 0 && v == 2) || (u == 2 && v == 0))
+    });
+    assert!(has_02, "constrained diagonal (0,2) must appear in CDT output");
+}
