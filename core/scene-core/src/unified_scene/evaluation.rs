@@ -374,14 +374,23 @@ impl UnifiedScene {
                 // K-GP24: layer properties (translation/rotation/scale/
                 // opacity) evaluated at the same GP frame.
                 let layer_props = layer.layer_props_at(frame);
+                // K-GP24: layer material override wins over the
+                // stroke `material_index` lookup.
+                let layer_material = layer.material.clone();
                 for stroke in layer.strokes_at_interpolated(frame, &params) {
                     let mut evaluated = stroke.clone();
                     evaluated.points = stroke.evaluated_points(4);
+                    let material = if let Some(m) = &layer_material {
+                        Some(m.clone())
+                    } else {
+                        datablock.materials.get(stroke.material_index).cloned()
+                    };
                     out.push(EvaluatedGpStroke {
                         datablock: name.clone(),
                         layer_index,
                         stroke: evaluated,
                         props: layer_props,
+                        material,
                     });
                 }
             }

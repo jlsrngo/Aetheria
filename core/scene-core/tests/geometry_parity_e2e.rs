@@ -375,6 +375,8 @@ fn grease_pencil_registers_and_evaluates_through_unified_scene() {
             opacity: 0.0,
         },
     );
+    // K-GP24: layer material override wins over stroke material_index.
+    ink.material = Some("ink2".to_string());
 
     let mut line = GpLayer::new("line");
     let mut bezier_p0 = GpPoint::new(0.0, 0.0, 0.0);
@@ -422,12 +424,22 @@ fn grease_pencil_registers_and_evaluates_through_unified_scene() {
         "ink props opacity = {}, want 0.5 (t=0.5)",
         ink_at.props.opacity
     );
+    assert_eq!(
+        ink_at.material.as_deref(),
+        Some("ink2"),
+        "ink layer material override wins"
+    );
     let line_at = frame
         .gp_strokes
         .iter()
         .find(|g| g.layer_index == 1)
         .expect("bezier layer stroke");
     assert_eq!(line_at.stroke.points.len(), 5, "Bezier sampled at resolution 4");
+    assert_eq!(
+        line_at.material.as_deref(),
+        Some("pencil"),
+        "no layer material override -> datablock.materials[stroke.material_index]"
+    );
     assert!(
         (line_at.stroke.points[2].co[0] - 1.0).abs() < 1e-6
             && (line_at.stroke.points[2].co[1] - 1.5).abs() < 1e-6,

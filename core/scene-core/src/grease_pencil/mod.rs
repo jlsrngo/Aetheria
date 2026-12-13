@@ -333,6 +333,10 @@ pub struct GpLayer {
     pub frames: BTreeMap<i32, GpFrame>,
     pub opacity: f32,
     pub hide: bool,
+    /// K-GP24 layer material override (takes precedence over the
+    /// stroke `material_index` lookup in `datablock.materials`).
+    #[serde(default)]
+    pub material: Option<String>,
 }
 
 impl GpLayer {
@@ -342,6 +346,7 @@ impl GpLayer {
             frames: BTreeMap::new(),
             opacity: 1.0,
             hide: false,
+            material: None,
         }
     }
 

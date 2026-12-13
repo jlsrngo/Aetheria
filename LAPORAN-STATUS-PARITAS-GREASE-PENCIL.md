@@ -36,6 +36,7 @@ sesuai konvensi indeks.
 | K-GP19 evaluasi kurva | File baru `core/geometry/src/grease_pencil/curve_eval.rs`: `evaluate_curve_samples` (Bezier kubik per-segmen via handles, Catmull-Rom uniform, NURBS via evaluator clamped Cox-de Boor existing `eval_nurbs_3d`; `Poly` identitas; cyclic wrap untuk Bezier/CR) + `GpCurveKind`/`GpCurveSample{point,segment}`. Jembatan scene-core `GpStroke::evaluated_points(resolution)`: sampel mewarisi atribut titik-awal segmennya, sampel terakhir mewarisi titik kontrol terakhir. Deviasi: NURBS selalu open (cyclic wrap menyusul), tanpa weights/knots per-point (datablock belum membawanya), atribusi segmen NURBS proporsional | push ini |
 | K-GP-A3 wiring `UnifiedScene` | `UnifiedScene` memegang `grease_pencil_datablocks: BTreeMap<String, GreasePencilDatablock>`; API `register_grease_pencil` / `grease_pencil_datablock` / `remove_grease_pencil` (registrasi menandai pose revision dirty); `EvaluatedSceneFrame` memegang `gp_strokes: Vec<EvaluatedGpStroke>` (`EvaluatedGpStroke{datablock, layer_index, stroke}`); frame waktu → GP frame `round(time_s * GP_DEFAULT_FPS=24)`; `evaluate_grease_pencil_at_frame` interpolasi keyframe → sampling kurva (`evaluated_points(4)`) per layer/stroke; layer `hide` dan view-layer tanpa render mengurangi/menyisakan GP. Deviasi: fps hard-coded 24 (scene belum punya fps field) |
 | K-GP24 layer properties (A4a) | `GpLayerProps` (translation `[f32;3]`, rotation_deg, scale `[f32;3]`, opacity) + `GpFrame.props` (`#[serde(default)]`, JSON lama tetap terbaca); `GpLayer::set_layer_props(frame, props)`; `GpLayer::layer_props_at(frame)`: exact keyframe, lerp linear antara frame beruntun, hold dari keyframe terdekat; `EvaluatedGpStroke` kini memegang `props` terisi dari layer di `evaluate_grease_pencil_at_frame`. Deviasi: `layer.opacity` hanya dipakai bila layer belum punya keyframe props |
+| K-GP24 material override (A4b) | `GpLayer.material: Option<String>` (`#[serde(default)]`); `EvaluatedGpStroke.material: Option<String>` — layer override menang, tanpa override material di-resolve dari `datablock.materials[stroke.material_index]`. Deviasi: blend dua material per point/frame belum diimplementasikan (v1 override tunggal) |
 
 ## Rencana fase (per §11 spesifikasi, dipecah per sub-langkah terverifikasi)
 
@@ -89,6 +90,10 @@ sesuai konvensi indeks.
   6 → y=1.0, Bezier sampled resolution 4 → 5 sample dengan midpoint
   (1, 1.5, 0), layer `hide` menyumbang tidak ada, frame tanpa
   registrasi → `gp_strokes` kosong).
+- K-GP24 (A4b): e2e `grease_pencil_registers_and_evaluates_through_unified_scene`
+  → 1 passed (layer material override "ink2" menang untuk ink; layer tanpa
+  override → material dari `datablock.materials[stroke.material_index]`
+  ("pencil" untuk line)).
 - K-GP24 (A4a): `cargo test -p scene-core --lib grease_pencil` → 14
   passed (1 oracle baru: `layer_props_keyframe_interpolation` —
   lerp translation y, scale, rotation dan opacity antara frame 1↔11
