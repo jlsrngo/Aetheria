@@ -27,6 +27,13 @@ kampanye. Deviasi dicatat jujur per kernel (parsial dinyatakan parsial).
 
 | K-WF3 link/append/packed/master-local | Perluasan owner `linked_datablocks.rs`: `append_subtree` (transitif via field payload `"dependencies"`, deteksi siklus `[CHECK]` lewat tumpukan visiting, dedup per `(file,name)`, Append Reuse opsional), `insert_local` bersama (append lama kini menolak overwrite senyap), `relocate_source`/`remap_block` (pindah folder tanpa putus link), `link_relative` + `resolve_with_base` (path `//` relatif, semantik `USER_RELPATHS`), `make_local`/`make_local_all` (append + unlink), dan `PackedFile`: `pack_files`/`unpack_files` format `AETHPAK1` (LE count, path+size+FNV-1a64+data per berkas, verifikasi hash saat unpack) + `pack_linked_sources` (dedup file sumber store). Payload tetap JSON generik | push ini |
 
+| K-WF4 library overrides hierarkis | File baru `core/scene-core/src/lib_override.rs`: `LibraryOverride{target_id, properties, auto_resync}` atas payload JSON linked datablocks dengan property-path dot-separated (hierarki collection→rig→pose→material sebagai path dalam), 8 op (`Noop/Replace/Add/Subtract/Multiply/InsertAfter/InsertBefore/Custom` — Custom dirutekan ke handler fungsi, tanpa handler = `[CHECK]`), 4 flag (`mandatory` path hilang `[CHECK]`, `locked` dilewati apply dan dipertahankan saat resync, `idpointer_match_reference`, `idpointer_item_use_id` insert berdasarkan field `"id"` elemen), aritmetika integer-preserving i64, `resync_override` (replay atas referensi baru, locked dari lokal dipertahankan, `auto_resync=false` = lokal utuh), `reset()`, dan `diff_override` (Replace per daun berbeda). Menggantikan peran `shallow_merge` untuk jalur override fitur | push ini |
+
+Verifikasi K-WF4: `cargo test -p scene-core --lib lib_override` → 3 passed
+(kedelapan op analitis `((10+5)-3)*2=24`, insert array, custom handler
+101, mandatory/locked/idpointer, resync locked-preserved + diff
+round-trip).
+
 Verifikasi K-WF3: `cargo test -p scene-core --lib linked_datablocks` → 4 passed
 (2 lama + subtree 3 blok unik dengan dedup Base, reuse, konflik/no-reuse
 `[CHECK]`, siklus LoopA↔LoopB `[CHECK]`, relocate 2 blok + remap,
@@ -44,8 +51,8 @@ siklus parent/instance + duplikat link `[CHECK]`, export/import round-trip
 
 ## Belum dikerjakan (antrean sesuai dokumen spesifikasi)
 
-1. **K-WF4–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
-   (library overrides,
+1. **K-WF5–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
+   (asset catalog,
    asset catalog, depsgraph DAG, previs swap, markers/kamera, fase animasi,
    lip-sync/bake, lookdev AOV, crash-safe sequence, stamp, assembly,
    CLI headless, interchange, persistence/undo, outliner, orchestrator LLM,
