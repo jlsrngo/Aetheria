@@ -1053,7 +1053,8 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     hair, terverifikasi tidak ada node-nya di pin). Sisa Fase 2:
     boolean IMesh arrangement penuh (port multi-ribu baris di atas
     predikat eksak yang sudah ada — arrangement-lite f64 sudah masuk
-    sebagai attempt tervalidasi, loft terlipat tetap ditolak eksplisit),
+    sebagai attempt tervalidasi; loft terlipat ter-resolve, bowtie
+    koplanar tetap ditolak eksplisit),
     bevel vmesh cubic sejati (fan kernel vs `cubic_subdiv` Blender;
     terukur diferensial: volume seg4 beda ~2e-4, representasi vertex
     44 vs 26 — gap topologi, bukan geometri).
