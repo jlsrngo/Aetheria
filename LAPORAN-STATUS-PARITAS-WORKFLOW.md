@@ -156,8 +156,18 @@ siklus parent/instance + duplikat link `[CHECK]`, export/import round-trip
 
 ## Belum dikerjakan (antrean sesuai dokumen spesifikasi)
 
-1. **Workflow selesai (K-WF1–K-WF20).** Tersisa gate akhir kampanye:
-   `cargo check --workspace --tests` + `npm run test:fast` 1× di tree beku.
+1. **Workflow selesai (K-WF1–K-WF20).** Gate akhir kampanye:
+   `cargo check --workspace --tests` **lulus** pada tree bersih
+   (setelah commit `fa53d4cd` + commit geometry agent lain
+   `dc4e5e65`/`dd690806`, 9m22s). `npm run test:fast` dijalankan
+   sesuai pola (termasuk satu kali `--allow-dirty`) tetapi **gagal
+   selesai di kompilasi `geometry`** karena agent geometry lain
+   sedang aktif mengubah tree yang sama secara bersamaan
+   (refactor GeoNodes/bevel/deform; error hanya di
+   `core/geometry`, tidak ada error di crate hasil kernel ini) —
+   gate penuh harus diulang sekali di tree yang benar-benar beku
+   setelah pekerjaan geometry selesai. Semua test fokus per-kernel
+   kernel ini hijau pada commit masing-masing.
    asset catalog, depsgraph DAG, previs swap, markers/kamera, fase animasi,
    lip-sync/bake, lookdev AOV, crash-safe sequence, stamp, assembly,
    CLI headless, interchange, persistence/undo, outliner, orchestrator LLM,
