@@ -69,6 +69,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP17.1 mastering settings | Di `video_export.rs` (owner FFmpeg): `MasteringSettings{container: Mp4/Mkv/Mov/Webm, codec: H264/H265/Av1/Vp9/ProRes422/ProRes4444/DNxHR/FFV1, bit_depth: Eight/Ten, crf, preset, two_pass, color_space}` dengan `validate()` `[CHECK]` (CRF ≤63, preset dikenal, kombinasi vp9→webm / prores·dnxhr→mov·mkv / av1≠mov, color bt709/bt2020/p3display, two-pass butuh CRF), `encoder_name`/`pix_fmt`/`extension`, dan `ffmpeg_video_args(pass, passlog)` (argumen eksak per codec incl. `-b:v 0` VP9-CRF, profile ProRes/DNxHR, level FFV1, primaries/trc/colorspace, `-pass/-passlogfile`). Wiring: field `UnifiedVideoRenderRequest.mastering` (default = perilaku historis H.264/CRF18/medium; probe encoder HW dipertahankan khusus default), validasi awal ekspor (ekstensi output harus cocok container; two-pass ditolak di jalur pipe `[CHECK]` — didukung arg-builder untuk input berkas), audio `aac` kecuali WebM `libopus`, `+faststart` khusus MP4. Literal hilir (`scene_registry`, test studio-host) diperbarui `MasteringSettings::default()`. Image sequence menyusul 17.2 | push ini |
 | K-CMP17.2 image sequence (K-CMP17 selesai) | Di `video_export.rs`: `export_image_sequence(frames, format, directory, first_number)` menulis `"{number:06}.{ext}"` per frame — PNG16 (`image` crate, RGBA u16), EXR (crate `exr`, layer `beauty` RGBA FAST_LOSSLESS, API sama dengan File Output K-CMP1.2b), DPX v2.0 minimal big-endian (header 2176 byte: magic `SDPX`, versi, ukuran, datetime, info gambar 640+768 + film-info nol; satu elemen RGB 8-bit packed — subset v1 terdokumentasi, tanpa seksi film/user). Validasi: frame kosong / dimensi nol = `[CHECK]`, direktori dibuat otomatis. **K-CMP17 dinyatakan selesai** | push ini |
 | K-CMP18 kontrak LLM | Tool baru `compositor_director` (`core/llm-runtime/src/tool/compositor_director.rs`, terdaftar di katalog + dispatcher `tool/mod.rs`): aksi `validate` (DAG `validate()` + `StripStack::validate()` baru publik di strips.rs + `MasteringSettings::validate()`, ringkasan nodes/links/strips/mastering) dan `attach_dag` (validasi lalu tempel ke `UnifiedScene.compositor_dag` via `with_unified_scene_mut`). `render_video` diperluas: parameter `compositor_dag` + `mastering` (parse ketat + validasi sebelum render, diteruskan lewat `RegisteredVideoExportParams.mastering` baru di scene_registry → `UnifiedVideoRenderRequest`) termasuk jalur `rig_studio unified_render_video`. Deviasi: `StripStack` divalidasi/diringkas oleh kontrak ini; render file dari VSE-stack penuh adalah jalur in-process (`evaluate_frame`), bukan ekspor pipe | push ini |
+| K-CMP19 UI compositor | Mengikuti pola panel studio yang ada (`*Math.ts` murni + test vitest + presenter `memo`): file baru `apps/src/components/studio/panels/compositorPanelMath.ts` (`NODE_PALETTE` per kategori dengan tag serde `DagNodeKind` backend, `layoutDagNodes` Kahn terlapis longest-path dengan node siklus deterministik, `validateDagLinks` dangling/duplicate/self-link, `flattenCubicBezier` + hit-test/bounds mask, `pickPixel`/`pickCryptomatteId` eyedropper, `hsvToRgb` untuk color wheels ASC-CDL) dan `CompositorPanel.tsx` (palette klik-tambah via callback, kanvas graf SVG dengan chip node terpilih, daftar error link live, overlay spline mask). Panel presentational murni — kepemilikan state DAG di parent via bridge/`compositor_director`; tidak ada jalur backend baru | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -235,6 +236,13 @@ kontinu sumber 18→20, split lunak diskontinu 10, blade tersaring channel =
 `[CHECK]`), swap inputs/posisi, snap, connect/disconnect mutual, meta
 make→toggle→separate dengan opacity terlipat 0.5).
 
+Verifikasi K-CMP19: `npx vitest run compositorPanelMath.test.ts` (di `apps/`) → 7 passed
+(layar rantai 0→3, siklus deterministik, validasi link, Bézier titik
+tengah y=7.5, hit-test/bounds mask, eyedropper, HSV; bug layer-0 Kahn
+tertangkap test dan diperbaiki); `npx tsc --noEmit -p tsconfig.app.json`
+tanpa error di file baru (88 error pre-existing di file lain, lihat
+out-of-scope laporan kampanye).
+
 Verifikasi K-CMP18: `cargo test -p llm-runtime --lib compositor_director` → 1 passed
 (`director_validate_and_attach_errors`: validate stack+mastering
 prores4444 ringkasan mov/prores_ks, kombinasi vp9-mp4 `[CHECK]`,
@@ -319,8 +327,8 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP19–K-CMP20** — antrean Fase D: UI Compositor Node Editor +
-   Mask Editor (19) dan UI VSE Preview/Scopes/Timeline (20)
+1. **K-CMP20** — UI VSE: Preview + Scopes + Timeline NLE (terakhir
+   Compositing), lalu Workflow K-WF1–K-WF20
    spesifikasi (19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,
