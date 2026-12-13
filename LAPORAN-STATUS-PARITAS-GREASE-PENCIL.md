@@ -53,6 +53,7 @@ sesuai konvensi indeks.
 | K-GP15 multi-bone + parenting (B3) | `deform_points_lbs` baru di owner rigging (`bind/cor.rs`, dipakai ulang oleh `deform_lbs`); datablock menyimpan top-4 `bone_indices`/`bone_weights` per point + tabel `bone_names`, helper `with_bone_weights`; `gp_armature_stroke_multibone` mendeform titik + handle Bezier. `GreasePencilDatablock.armature_entity` mengaktifkan deformasi dari pose rig scene saat evaluasi; `GpLayer.parent_bone`/`parent_inv` menempelkan layer ke tulang. Deviasi: parenting memakai `skin_mat(bone)*parent_inv` (aproksimasi keep-transform v1); bobot tidak terbawa jembatan inbetweening geometry |
 | B4 jembatan Rig2D | `bridges/rig2d_bridge.rs`: `Rig2dPlacement` (Rig2D + FK root/joint values + `Rig2dTransform3D` SRT/billboard + warna) di `UnifiedScene.rig2d_placements`; evaluasi per render memakai FK + deformasi skinned mesh owner rigging lalu digambar sebagai mesh pipeline standar (lighting/depth gratis). Deviasi: pose dievaluasi saat export (belum masuk `EvaluatedSceneFrame`); cloth 2D XPBD & IK solvers belum terhubung |
 | K-GP17 onion skinning (C1) | `GpOnionSettings` per datablock (mode Absolute/Relative/Selected, jumlah/step, fade, warna kustom, set frame terpilih); `evaluate_onion_skin_at_frame` menghasilkan ghost dengan fade per langkah per sisi (`0.5^rank`) dan arah before/after; bridge menerapkan fade alpha + tint; export mengupload grup ghost di bawah frame kini dengan blend Normal. Ghost hanya masuk frame bila `UnifiedScene.gp_onion_preview` (default mati — export final bersih). Deviasi: tint memakai mix `(1-fade)*0.7` (aproksimasi v1) |
+| K-GP9 canvas placement + primitif (C2) | `core/geometry/src/grease_pencil/canvas.rs`: proyeksi ray pointer ke bidang `View`/`Front`/`Side`/`Top`/`Cursor` (mode Origin/Cursor), raycast permukaan brute-force segitiga (+offset normal), mode Stroke (jarak ray-segmen dalam toleransi); generator primitif Line/Arc/Circle/Box + pen Bezier via evaluator K-GP19. Wrapper scene-core `gp_canvas_point_for_camera` dari `Camera3D` + NDC. Deviasi: raycast permukaan O(n) tanpa BVH; guides/stabilizer pena (K-GP27) menyusul |
 | K-GP28 perceptual supersample | Target akumulasi GP + reveal kini 2× resolusi output; composite menurunkannya dengan rata-rata 4 subpiksel di ruang perseptual (port `colorspace_scene_to_perceptual`/`_to_scene`: `log2(c+0.5)`/`exp2(c)-0.5`, alpha linier) — matematika sama dengan accumulation shader upstream. Deviasi: tahap SMAA luma 3-pass upstream (edge/weight/resolve + search/area textures) tidak diporting; tepi GP di-antialias oleh supersampling 2× ini di atas SSAA medoid scene yang sudah ada |
 
 ## Rencana fase (per §11 spesifikasi, dipecah per sub-langkah terverifikasi)
@@ -212,3 +213,8 @@ sesuai konvensi indeks.
   gp_onion_skin_evaluates_ghost_frames_with_fade` → 1 passed (frame 4:
   before frame2 fade .5, frame0 fade .25, after fade .5; nonaktif →
   kosong); lib grease_pencil 22 passed; paint-through tetap hijau.
+- K-GP9 (C2): `cargo test -p geometry --lib grease_pencil` → 23 passed
+  (3 oracle baru canvas: proyeksi bidang Top/Cursor + miss paralel,
+  permukaan+offset & stroke toleransi, primitif arc/circle/box/pen
+  midpoint analitis); scene-core lib grease_pencil 22 passed (wrapper
+  kamera terkompilasi).

@@ -1242,6 +1242,71 @@ pub fn evaluated_gp_segments(
     out
 }
 
+/// K-GP9: pointer ray through NDC `[x, y]` in `[-1, 1]` for a camera.
+pub fn gp_pointer_ray(
+    camera: &render_gpu::Camera3D,
+    aspect: f32,
+    ndc: [f32; 2],
+) -> (geometry::core::math::Vec3, geometry::core::math::Vec3) {
+    let inv = camera.view_proj(aspect).inverse();
+    let unproject = |z: f32| {
+        let v = inv * glam::Vec4::new(ndc[0], ndc[1], z, 1.0);
+        glam::Vec3::new(v.x / v.w, v.y / v.w, v.z / v.w)
+    };
+    let p0 = unproject(0.0);
+    let p1 = unproject(1.0);
+    let to_g = |v: glam::Vec3| geometry::core::math::Vec3::new(v.x as f64, v.y as f64, v.z as f64);
+    (to_g(camera.eye), to_g(p1 - p0))
+}
+
+/// K-GP9 scene bridge: projects an NDC pointer position onto the
+/// canvas (datablock Z-up coordinates in/out).
+#[allow(clippy::too_many_arguments)]
+pub fn gp_canvas_point_for_camera(
+    camera: &render_gpu::Camera3D,
+    aspect: f32,
+    ndc: [f32; 2],
+    mode: geometry::grease_pencil::GpCanvasMode,
+    plane: geometry::grease_pencil::GpCanvasPlane,
+    cursor: [f32; 3],
+    triangles: &[[f32; 3]],
+    stroke_points: &[Vec<[f32; 3]>],
+    tolerance: f64,
+    surface_offset: f64,
+) -> Option<([f32; 3], [f32; 3])> {
+    use geometry::core::math::Vec3 as GVec3;
+    let (origin, dir) = gp_pointer_ray(camera, aspect, ndc);
+    let forward = GVec3::new(
+        (camera.target.x - camera.eye.x) as f64,
+        (camera.target.y - camera.eye.y) as f64,
+        (camera.target.z - camera.eye.z) as f64,
+    );
+    let to_g = |c: [f32; 3]| GVec3::new(c[0] as f64, c[1] as f64, c[2] as f64);
+    let tris: Vec<GVec3> = triangles.iter().map(|c| to_g(*c)).collect();
+    let lines: Vec<Vec<GVec3>> = stroke_points
+        .iter()
+        .map(|l| l.iter().map(|c| to_g(*c)).collect())
+        .collect();
+    geometry::grease_pencil::gp_canvas_project(
+        mode,
+        plane,
+        origin,
+        dir,
+        forward,
+        to_g(cursor),
+        &tris,
+        &lines,
+        tolerance,
+        surface_offset,
+    )
+    .map(|(p, n)| {
+        (
+            [p.x as f32, p.y as f32, p.z as f32],
+            [n.x as f32, n.y as f32, n.z as f32],
+        )
+    })
+}
+
 /// GP modifier: simplifies a stroke with Ramer–Douglas–Peucker, preserving per-point
 /// pressure/vertex-group data of surviving points (Blender Simplify modifier equivalent).
 pub fn gp_simplify_stroke(stroke: &GpStroke, tolerance: f32) -> GpStroke {

@@ -10,9 +10,15 @@
 
 use crate::core::math::Vec3;
 
+pub mod canvas;
 pub mod curve_eval;
 pub mod fill;
 pub mod interpolate;
+
+pub use canvas::{
+    gp_canvas_project, gp_pen_bezier_stroke, gp_primitive_arc, gp_primitive_box,
+    gp_primitive_circle, gp_primitive_line, GpCanvasMode, GpCanvasPlane,
+};
 
 pub use curve_eval::{evaluate_curve_samples, GpCurveKind, GpCurveSample};
 pub use fill::{triangulate_fill_groups, GpFillCurveInput, GpFillMesh};
