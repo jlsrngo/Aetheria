@@ -49,6 +49,13 @@ kampanye. Deviasi dicatat jujur per kernel (parsial dinyatakan parsial).
 
 | K-WF14 assembly pipeline | File baru `core/scene-core/src/assembly.rs` (+ `compositor::dag::load_image_file` kini `pub(crate)` untuk loader EXR bersama): `list_sequence_frames` (parse nomor frame dari nama berkas, urut, kosong `[CHECK]`), `load_sequence_frame` (PNG via crate `image` → RGBA32F, EXR via DAG loader), `build_vse_stack` (run berkelompokkan strip Image per rentang berurutan, ternormalisasi mulai 0), dan `assemble_master_video` — baca sequence dari disk → DAG opsional per frame (`evaluate_final_image` CPU) → pipe rawvideo ke FFmpeg dengan `MasteringSettings` (ekstensi wajib cocok container, audio AAC/Opus seperti exporter 3D) **tanpa cap 120 detik** (jumlah frame dari sequence). Tanpa re-render 3D | push ini |
 
+| K-WF15 headless CLI render batch | File baru `core/scene-core/src/cli_render.rs`: parser penuh semantik flag Blender (`-b/-S/-s/-e/-j/-f/-a/-o/-E/-F/-x/-t`, `--no-overwrite`, `--placeholders`, `--disable-liboverride-auto-resync`, bentuk `--flag=value`, flag tak dikenal `[CHECK]`), validasi kombinasi (jump > 0, range tak terbalik, `-f`⊥`-a`, engine WGPU/EEVEE/CYCLES), `frame_list` stepped, `output_path_for` ekspansi `######` + ekstensi format, JSONL plan/frame/finished + kode keluar 0/1/2, dan `execute_plan_with_provider` generik. Binary `aetheria-engine` (`core/studio-host/src/main.rs`): mode `-b/--background` mengumpulkan flag render, memvalidasi plan (gagal = exit 2) dan mencetak baris JSONL plan sebelum server headless berjalan — rendering frame berjalan lewat API render HTTP/proses yang sama. Deviasi: tidak ada pemuat berkas-scene langsung di binary (registry scene dibangun via API Studio); provider idle di library untuk embedder | push ini |
+
+Verifikasi K-WF15: `cargo test -p scene-core --lib cli_render` → 3 passed
+(parse lengkap 20 frame step 5 + ekspansi path `frame_000007.png16`,
+8 kelas error validasi, executor JSONL + exit codes);
+`cargo check -p studio-host --bin aetheria-engine` bersih.
+
 Verifikasi K-WF14: `cargo test -p scene-core --lib assembly` → 3 passed
 (listing 5 frame + 2 run VSE 0..2/4..5; assembly end-to-end nyata:
 3 PNG16 → master.mp4 libx264 >1000 byte, mismatch ekstensi `[CHECK]`).
@@ -116,8 +123,8 @@ siklus parent/instance + duplikat link `[CHECK]`, export/import round-trip
 
 ## Belum dikerjakan (antrean sesuai dokumen spesifikasi)
 
-1. **K-WF15–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
-   (CLI headless,
+1. **K-WF16–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
+   (interchange I/O,
    asset catalog, depsgraph DAG, previs swap, markers/kamera, fase animasi,
    lip-sync/bake, lookdev AOV, crash-safe sequence, stamp, assembly,
    CLI headless, interchange, persistence/undo, outliner, orchestrator LLM,

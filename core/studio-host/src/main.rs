@@ -35,6 +35,8 @@ fn main() {
     let mut mcp_stdio = false;
     let mut mcp_workspace: Option<String> = None;
     let mut mcp_scope = mcp::McpScope::StudioAuthor;
+    // K-WF15: collected Blender-style render flags for batch mode.
+    let mut batch_raw: Vec<String> = Vec::new();
 
     let mut i = 1;
     while i < args.len() {
@@ -73,8 +75,62 @@ fn main() {
                 println!("aetheria-engine {}", ENGINE_VERSION);
                 return;
             }
+            "-b" | "--background" => {
+                headless = true;
+                batch_raw.push(args[i].clone());
+                i += 1;
+            }
+            "-a" | "--render-anim" | "-x" | "--use-extension" | "--no-overwrite" | "--placeholders"
+            | "--disable-liboverride-auto-resync" => {
+                batch_raw.push(args[i].clone());
+                i += 1;
+            }
+            "-S" | "--scene" | "-s" | "--frame-start" | "-e" | "--frame-end" | "-j"
+            | "--frame-jump" | "-f" | "--render-frame" | "-o" | "--render-output" | "-E"
+            | "--engine" | "-F" | "--render-format" | "-t" | "--threads" if i + 1 < args.len() => {
+                batch_raw.push(args[i].clone());
+                batch_raw.push(args[i + 1].clone());
+                i += 2;
+            }
+            other if other.contains('=') && other.starts_with('-') => {
+                const RENDER_EQ_FLAGS: [&str; 10] = [
+                    "--scene",
+                    "--frame-start",
+                    "--frame-end",
+                    "--frame-jump",
+                    "--render-frame",
+                    "--render-output",
+                    "--engine",
+                    "--render-format",
+                    "--threads",
+                    "--background",
+                ];
+                let flag = other.split('=').next().unwrap_or("");
+                if RENDER_EQ_FLAGS.contains(&flag) || flag == "-b" {
+                    if flag == "--background" {
+                        headless = true;
+                    }
+                    batch_raw.push(args[i].clone());
+                }
+                i += 1;
+            }
             _ => {
                 i += 1;
+            }
+        }
+    }
+
+    // K-WF15: validate/print the headless batch plan (JSONL) before
+    // serving; frame rendering itself runs through the HTTP render
+    // APIs / scene-core sequence job in this process.
+    if !batch_raw.is_empty() {
+        match scene_core::cli_render::parse_render_cli(&batch_raw) {
+            Ok(plan) => {
+                println!("{}", plan.to_jsonl_plan());
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(2);
             }
         }
     }

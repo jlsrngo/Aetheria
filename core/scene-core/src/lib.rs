@@ -9,6 +9,7 @@ pub mod assembly;
 pub mod asset_library;
 pub mod bridges;
 pub mod character_style;
+pub mod cli_render;
 pub mod collection;
 pub mod compositional_kernel;
 pub mod compositor;
