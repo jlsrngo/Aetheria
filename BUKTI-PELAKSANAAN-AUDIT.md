@@ -934,6 +934,29 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
 
 ---
 
+## Sensus GeoNodes ulang (metode name-normalized + alias manual)
+
+- **Metode:** daftar 293 file `node_geo_*.cc` Blender @pin
+  `065ab41f` dicocokkan ke varian `GeoNodeKind` (228) + `FieldExpr`
+  (63) + `VectorFieldExpr` (12) kernel ini dengan normalisasi nama
+  (lowercase alfanumerik) dan tabel alias manual untuk padanan
+  field (`input_mesh_*` → field topologi, word-order kurva,
+  `SdfGrid*`, `ForEachElement`, dll.).
+- **Hasil:** cocok fuzzy 197 file; sesudah koreksi alias semantik
+  ≈220 dari 293 file (≈75%; ≈79% dari 278 headless audit lama) —
+  angka pendekatan dengan metode dinyatakan di sini, BUKAN sensus
+  semantik per-node penuh (pemetaan manual 278 node belum dilakukan).
+- **Sisa ±70 file** didominasi: input konteks scene
+  (kamera/objek/collection/sound/id/named-attribute), gizmo/tool/
+  viewer (non-goal interaktif), node GP spesifik, bundle ops
+  lanjutan, dan utilitas non-node (`common`).
+- **Quick wins dari sensus:** wrap `SetCurveTilt` (sebelumnya hanya
+  fungsi GeometrySet, bukan GeoNode) dan field `SplineCyclic`
+  pembaca atribut cyclic yang sudah disimpan node Set — keduanya
+  masuk batch ini.
+
+---
+
 ## Status kejujuran roadmap (update lanjutan sesi audit)
 
 - **Kesimpulan:** tiga dokumen audit (`BUKTI-PELAKSANAAN-AUDIT.md`,
@@ -988,7 +1011,7 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   - `cargo check -p scene-core` → Finished (wiring lookdev sesi ini
     terverifikasi compile; hanya warning lama)
   - `cargo test -p geometry --lib` penuh (lanjutan sesi ini) →
-    **371 passed, 0 failed, 1 ignored**
+    **373 passed, 0 failed, 1 ignored**
   - `cargo test -p geometry --lib -- bevel` → **23 passed**
   - `cargo test -p geometry --lib -- boolean` → **12 passed**
     (self-union multi-shell + penolakan eksplisit IMesh)
