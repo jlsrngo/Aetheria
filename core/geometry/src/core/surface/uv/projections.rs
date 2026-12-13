@@ -221,10 +221,14 @@ fn uv_islands(mesh: &PolyMesh) -> Vec<Vec<usize>> {
     islands
 }
 
-/// Shelf-packs UV islands into the unit square (deterministic; no rotation).
+/// Packs UV islands into `[0, 1]^2` via multi-heuristic MaxRects with 90°
+/// rotation and binary-searched tightest square bin (UV Addendum §2.3).
 fn shelf_pack(mesh: &mut PolyMesh, margin: f32) -> UvStats {
     let islands = uv_islands(mesh);
     let n = islands.len();
+    if n == 0 {
+        return compute_stats(mesh, 0);
+    }
     let mut boxes: Vec<([f64; 2], [f64; 2])> = Vec::with_capacity(n);
     for island in &islands {
         let mut mn = [f64::INFINITY; 2];
@@ -243,61 +247,52 @@ fn shelf_pack(mesh: &mut PolyMesh, margin: f32) -> UvStats {
         }
         boxes.push((mn, mx));
     }
-    let margin = margin.clamp(0.0, 0.25) as f64;
-    let try_shelf = |side: f64| -> Option<Vec<(f64, f64)>> {
-        let pad = margin * side;
-        let mut order: Vec<usize> = (0..n).collect();
-        order.sort_by(|&a, &b| {
-            let ha = boxes[a].1[1] - boxes[a].0[1];
-            let hb = boxes[b].1[1] - boxes[b].0[1];
-            hb.total_cmp(&ha).then_with(|| a.cmp(&b))
-        });
-        let mut placed = vec![(0.0f64, 0.0f64); n];
-        let (mut x, mut y, mut row_h) = (0.0f64, 0.0f64, 0.0f64);
-        for &i in &order {
-            let w = (boxes[i].1[0] - boxes[i].0[0]) + 2.0 * pad;
-            let h = (boxes[i].1[1] - boxes[i].0[1]) + 2.0 * pad;
-            if w > side || h > side {
-                return None;
-            }
-            if x + w > side {
-                x = 0.0;
-                y += row_h;
-                row_h = 0.0;
-            }
-            if y + h > side {
-                return None;
-            }
-            placed[i] = (x + pad, y + pad);
-            x += w;
-            row_h = row_h.max(h);
-        }
-        Some(placed)
-    };
-    let total_area: f64 = boxes.iter().map(|(mn, mx)| (mx[0] - mn[0]) * (mx[1] - mn[1])).sum();
-    let max_dim = boxes
+    let sizes: Vec<(f64, f64)> = boxes
         .iter()
-        .map(|(mn, mx)| (mx[0] - mn[0]).max(mx[1] - mn[1]))
-        .fold(0.0f64, f64::max);
-    let mut side = (total_area.sqrt() * 1.05).max(max_dim).max(1e-6);
-    let mut placed = None;
-    for _ in 0..64 {
-        if let Some(p) = try_shelf(side) {
-            placed = Some(p);
-            break;
-        }
-        side *= 1.3;
+        .map(|(mn, mx)| ((mx[0] - mn[0]).max(1e-6), (mx[1] - mn[1]).max(1e-6)))
+        .collect();
+    let margin = margin.clamp(0.0, 0.25) as f64;
+    let total_area: f64 = sizes.iter().map(|(w, h)| w * h).sum();
+    let max_dim = sizes.iter().map(|(w, h)| w.max(*h)).fold(1e-6f64, f64::max);
+    let policy = crate::uv_policy::UvPolicy::baseline();
+    let try_bin = |side: f64| -> Option<Vec<(f64, f64, bool)>> {
+        let pad = margin * side;
+        super::pack::try_pack_maxrects(&sizes, side, pad, &policy)
+    };
+    let mut lo = total_area.sqrt().max(max_dim).max(1e-6);
+    let mut hi = (lo * 2.0 + margin * lo * (n as f64)).max(max_dim * 1.5);
+    let mut guard = 0usize;
+    while try_bin(hi).is_none() && guard < 32 {
+        hi *= 1.5;
+        guard += 1;
     }
-    let placed = placed.unwrap_or_else(|| vec![(0.0, 0.0); n]);
-    let inv = 1.0 / side;
+    let mut best_side = hi;
+    let mut best_pack = try_bin(hi).unwrap_or_else(|| vec![(0.0, 0.0, false); n]);
+    for _ in 0..16 {
+        let mid = 0.5 * (lo + hi);
+        if let Some(p) = try_bin(mid) {
+            best_side = mid;
+            best_pack = p;
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    let inv = 1.0 / best_side.max(1e-9);
     for (ii, island) in islands.iter().enumerate() {
-        let (mn, _) = boxes[ii];
-        let (ox, oy) = placed[ii];
+        let (mn, mx) = boxes[ii];
+        let isl_w = mx[0] - mn[0];
+        let (px, py, rot) = best_pack[ii];
         for &fi in island {
             let uvs: Vec<[f64; 2]> = mesh.faces[fi]
                 .uvs
                 .iter()
-                .map(|&[u, v]| [(ox + (u as f64 - mn[0])) * inv, (oy + (v as f64 - mn[1])) * inv])
+                .map(|&[u, v]| {
+                    let lx = u as f64 - mn[0];
+                    let ly = v as f64 - mn[1];
+                    let (rx, ry) = if rot { (ly, isl_w - lx) } else { (lx, ly) };
+                    [((px + rx) * inv).clamp(0.0, 1.0), ((py + ry) * inv).clamp(0.0, 1.0)]
+                })
                 .collect();
             set_face_uvs(mesh, fi, &uvs);
         }
@@ -551,9 +546,11 @@ pub fn smart_uv_project(
     let limit_cos = limit.cos();
     let mut tagged = vec![false; nf];
     let mut project_normals: Vec<Vec3> = Vec::new();
-    let mut current = norms[order[0]];
+    let mut seed_fi = order[0];
+    let mut current = norms[seed_fi];
     loop {
-        let mut group: Vec<usize> = Vec::new();
+        let mut group: Vec<usize> = vec![seed_fi];
+        tagged[seed_fi] = true;
         for &fi in order.iter().rev() {
             if !tagged[fi] && norms[fi].dot(current) > half_cos {
                 group.push(fi);
@@ -590,10 +587,8 @@ pub fn smart_uv_project(
         }
         match best {
             Some((angle_best, fi_best)) if angle_best < limit_cos => {
+                seed_fi = fi_best;
                 current = norms[fi_best];
-                tagged[fi_best] = true;
-                // Group starts with this face already tagged (Blender marks
-                // it, then the half-angle sweep collects its neighbours).
             }
             _ => break,
         }

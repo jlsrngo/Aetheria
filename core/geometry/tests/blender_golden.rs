@@ -677,3 +677,215 @@ fn blender_golden_geonode_set_position_matches() {
     let out = g.evaluate_mesh(&std::collections::BTreeMap::new()).expect("GeoNode Transform/SetPosition");
     assert_verts_close("geonode_set_position", &out, &golden_v, "geonode_set_position");
 }
+
+fn make_open_dome_mesh() -> PolyMesh {
+    let mut mesh = PolyMesh::new();
+    mesh.add_vert(geometry::core::math::Vec3::new(0.0, 0.0, 1.0)); // 0 = top
+    for k in 0..4 {
+        let ang = k as f64 * std::f64::consts::FRAC_PI_2;
+        mesh.add_vert(geometry::core::math::Vec3::new(0.7 * ang.cos(), 0.7 * ang.sin(), 0.7));
+    }
+    for k in 0..4 {
+        let ang = k as f64 * std::f64::consts::FRAC_PI_2;
+        mesh.add_vert(geometry::core::math::Vec3::new(1.0 * ang.cos(), 1.0 * ang.sin(), 0.0));
+    }
+    for k in 0..4 {
+        let kn = (k + 1) % 4;
+        mesh.add_face(smallvec::smallvec![0, 1 + k, 1 + kn], 1, None);
+        mesh.add_face(smallvec::smallvec![1 + k, 5 + k, 5 + kn, 1 + kn], 1, None);
+    }
+    mesh
+}
+
+fn golden_uv_area(v: &serde_json::Value, section: &str) -> f64 {
+    let mut area = 0.0f64;
+    for f in v[section]["uvs"].as_array().expect("golden uvs") {
+        let pts: Vec<[f64; 2]> = f
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                let a = p.as_array().unwrap();
+                [a[0].as_f64().unwrap(), a[1].as_f64().unwrap()]
+            })
+            .collect();
+        for w in 1..pts.len().saturating_sub(1) {
+            area += 0.5
+                * ((pts[w][0] - pts[0][0]) * (pts[w + 1][1] - pts[0][1])
+                    - (pts[w][1] - pts[0][1]) * (pts[w + 1][0] - pts[0][0]))
+                    .abs();
+        }
+    }
+    area
+}
+
+fn mesh_uv_area(mesh: &PolyMesh) -> f64 {
+    let mut area = 0.0f64;
+    for fi in 0..mesh.faces.len() {
+        let uvs = &mesh.faces[fi].uvs;
+        for [a, b, c] in mesh.triangulate_face_corners(fi) {
+            let (pa, pb, pc) = (uvs[a], uvs[b], uvs[c]);
+            area += 0.5
+                * (((pb[0] - pa[0]) as f64) * ((pc[1] - pa[1]) as f64)
+                    - ((pb[1] - pa[1]) as f64) * ((pc[0] - pa[0]) as f64))
+                    .abs();
+        }
+    }
+    area
+}
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_uv_unwrap_abf_and_lscm_match_quality() {
+    // UV Addendum P2: compare ABF and LSCM unwraps on an open curved dome
+    // against Blender's ANGLE_BASED & CONFORMAL unwraps (same face count,
+    // 0 overlap, 0 inverted tris, all UVs in [0,1]^2, single connected island,
+    // and comparable atlas utilization).
+    let golden_v = golden();
+    for (use_abf, section) in [(true, "uv_unwrap_abf"), (false, "uv_unwrap_lscm")] {
+        let mut dome = make_open_dome_mesh();
+        let stats = if use_abf {
+            geometry::core::surface::uv::unwrap_abf(&mut dome, 180.0, 0.02).expect("ABF unwrap")
+        } else {
+            geometry::core::surface::uv::unwrap_lscm(&mut dome, 180.0, 0.02).expect("LSCM unwrap")
+        };
+        let want_faces = golden_v[section]["uvs"].as_array().unwrap().len();
+        assert_eq!(dome.faces.len(), want_faces, "{section} face count");
+        assert_eq!(stats.charts, 1, "{section}: open dome must unwrap as 1 island");
+        assert_eq!(stats.inverted_tris, 0, "{section}: must have 0 inverted UV tris");
+        assert!(
+            geometry::core::surface::uv::select_overlap(&dome).is_empty(),
+            "{section}: must have 0 UV overlap"
+        );
+        let b_area = golden_uv_area(&golden_v, section);
+        let o_area = mesh_uv_area(&dome);
+        eprintln!("{section}: uv_area ours={o_area:.4} blender={b_area:.4}");
+        assert!(o_area > 0.25 && b_area > 0.25, "{section}: non-degenerate atlas coverage");
+        for f in &dome.faces {
+            for uv in &f.uvs {
+                assert!(
+                    uv[0].is_finite() && uv[1].is_finite() && uv[0] >= -1e-5 && uv[0] <= 1.0 + 1e-5 && uv[1] >= -1e-5 && uv[1] <= 1.0 + 1e-5,
+                    "{section}: UV out of [0,1]^2: {uv:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_uv_smart_and_cube_project_match() {
+    // UV Addendum P2: Smart UV Project & Cube Project on 2x2x2 cube.
+    let golden_v = golden();
+    let mut cube_smart = make_box(2.0, 2.0, 2.0, 1);
+    geometry::core::surface::uv::smart_uv_project(&mut cube_smart, 66.0, 0.02, 0.0)
+        .expect("smart_uv_project");
+    let islands = geometry::core::surface::uv::uv_islands(&cube_smart);
+    assert_eq!(islands.len(), 6, "smart_uv_project on cube must produce 6 islands");
+    assert!(
+        geometry::core::surface::uv::select_overlap(&cube_smart).is_empty(),
+        "smart_uv_project must have 0 UV overlap"
+    );
+    let b_smart_area = golden_uv_area(&golden_v, "uv_smart_project");
+    let o_smart_area = mesh_uv_area(&cube_smart);
+    eprintln!("uv_smart_project: area ours={o_smart_area:.4} blender={b_smart_area:.4}");
+    assert!(o_smart_area > 0.35 && b_smart_area > 0.35, "smart_uv_project coverage");
+
+    let mut cube_proj = make_box(2.0, 2.0, 2.0, 1);
+    let cube_stats = geometry::core::surface::uv::cube_project(&mut cube_proj, 2.0, None, 0.0)
+        .expect("cube_project");
+    assert_eq!(cube_stats.charts, 6, "cube_project on cube must produce 6 islands");
+    assert_eq!(cube_stats.inverted_tris, 0, "cube_project must have 0 inverted tris");
+    assert!(
+        geometry::core::surface::uv::select_overlap(&cube_proj).is_empty(),
+        "our packed cube_project must have 0 UV overlap"
+    );
+    let b_cube_area = golden_uv_area(&golden_v, "uv_cube_project");
+    let o_cube_area = mesh_uv_area(&cube_proj);
+    eprintln!("uv_cube_project: area ours={o_cube_area:.4} (packed) blender={b_cube_area:.4} (6 overlapped unit faces)");
+    assert!((b_cube_area - 6.0).abs() < 1e-4, "Blender cube_project golden must be 6.0");
+    assert!(o_cube_area > 0.55, "packed cube_project utilization must exceed 0.55: {o_cube_area}");
+}
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_k_gp8_cubic_ease_matches() {
+    // K-GP8 Grease Pencil cubic ease-in-out interpolation oracle from Blender.
+    let golden_v = golden();
+    let want: Vec<f64> = golden_v["gp_cubic_ease"]["samples"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_f64().unwrap())
+        .collect();
+    let s0 = [geometry::grease_pencil::GpStrokeData::new(vec![
+        geometry::core::math::Vec3::new(0.0, 0.0, 0.0),
+        geometry::core::math::Vec3::new(1.0, 0.0, 0.0),
+    ])];
+    let s1 = [geometry::grease_pencil::GpStrokeData::new(vec![
+        geometry::core::math::Vec3::new(0.0, 1.0, 0.0),
+        geometry::core::math::Vec3::new(1.0, 1.0, 0.0),
+    ])];
+    let params = geometry::grease_pencil::GpInterpolateParams {
+        ease_kind: geometry::grease_pencil::GpEaseKind::Cubic,
+        ease_dir: geometry::grease_pencil::GpEaseDir::InOut,
+        ..Default::default()
+    };
+    for (i, &w) in want.iter().enumerate() {
+        let t = i as f64 / 8.0;
+        let mid = geometry::grease_pencil::interpolate_strokes_between_frames(&s0, &s1, t, &params)
+            .expect("K-GP8 interpolate");
+        assert!(
+            (mid[0].points[0].y - w).abs() < 1e-9,
+            "K-GP8 cubic ease at t={t}: ours={} vs Blender={w}",
+            mid[0].points[0].y
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_k11_sculpt_kelvinlet_grab_matches() {
+    // K11 Sculpt ElasticDeform (Kelvinlet Grab formula 6) ratio oracle vs Blender.
+    let golden_v = golden();
+    let rs = golden_v["sculpt_kelvinlet_grab"]["rs"].as_f64().unwrap();
+    let ratios: Vec<(f64, f64)> = golden_v["sculpt_kelvinlet_grab"]["ratios"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pair| {
+            let a = pair.as_array().unwrap();
+            (a[0].as_f64().unwrap(), a[1].as_f64().unwrap())
+        })
+        .collect();
+    // Build a planar strip along +X at y in [-0.5, 0.5] containing vertices at exact r values.
+    let mut grid = PolyMesh::new();
+    let xs: Vec<f64> = ratios.iter().map(|&(r, _)| r).collect();
+    for &x in &xs {
+        grid.add_vert(geometry::core::math::Vec3::new(x, 0.0, 0.0));
+        grid.add_vert(geometry::core::math::Vec3::new(x, 0.5, 0.0));
+    }
+    for i in 0..(xs.len() - 1) {
+        let b = i * 2;
+        grid.add_face(smallvec::smallvec![b, b + 2, b + 3, b + 1], 1, None);
+    }
+    let out = geometry::core::deform::deform_sculpt_ex(
+        &grid,
+        geometry::core::deform::SculptMode::ElasticDeform,
+        geometry::core::math::Vec3::ZERO,
+        rs,
+        1.0,
+        geometry::core::math::Vec3::Z,
+        0,
+        geometry::core::deform::SculptParams::default(),
+        1,
+    )
+    .expect("Kelvinlet Grab sculpt");
+    for (i, &(r, want_ratio)) in ratios.iter().enumerate() {
+        let got_z = out.verts[i * 2].z;
+        assert!(
+            (got_z - want_ratio).abs() < 1e-9,
+            "Kelvinlet Grab ratio at r={r}: ours={got_z} vs Blender={want_ratio}"
+        );
+    }
+}

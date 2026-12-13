@@ -119,11 +119,16 @@ fn unwrap_lscm_inner(
         opts.as_ref().map(|o| &o.seams).unwrap_or(&no_seams);
     let pins_ref: &std::collections::BTreeSet<usize> =
         opts.as_ref().map(|o| &o.pinned_verts).unwrap_or(&no_pins);
+    let seed_dot_min = if angle_deg >= 179.0 {
+        -1.0
+    } else {
+        policy.seed_dot_min
+    };
     let chart_face_lists = segment_charts(
         mesh,
         prep,
         angle_deg,
-        policy.seed_dot_min,
+        seed_dot_min,
         policy.absorb_small,
         seams_ref,
     );

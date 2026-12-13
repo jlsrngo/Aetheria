@@ -338,52 +338,48 @@ pub fn uv_arrange_islands(mesh: &mut PolyMesh, margin: f64) -> Result<usize, Str
         }
         boxes.push((mn, mx));
     }
-    // Shelf-pack bboxes; row width target = sqrt(total area) grown to fit.
-    let total: f64 = boxes.iter().map(|(mn, mx)| (mx[0] - mn[0]) * (mx[1] - mn[1])).sum();
-    let max_dim = boxes.iter().map(|(mn, mx)| (mx[0] - mn[0]).max(mx[1] - mn[1])).fold(0.0f64, f64::max);
-    let mut width = total.sqrt().max(max_dim).max(1e-6);
-    let place = |width: f64| -> Option<Vec<(f64, f64)>> {
-        let mut out = vec![(0.0, 0.0); boxes.len()];
-        let (mut x, mut y, mut row_h) = (margin, margin, 0.0f64);
-        let mut order: Vec<usize> = (0..boxes.len()).collect();
-        order.sort_by(|&a, &b| {
-            let ha = boxes[a].1[1] - boxes[a].0[1];
-            let hb = boxes[b].1[1] - boxes[b].0[1];
-            hb.total_cmp(&ha).then_with(|| a.cmp(&b))
-        });
-        for i in order {
-            let (mn, mx) = boxes[i];
-            let (w, h) = (mx[0] - mn[0], mx[1] - mn[1]);
-            if x + w + margin > width + margin {
-                x = margin;
-                y += row_h + margin;
-                row_h = 0.0;
-            }
-            if x + w > width + 1e-9 {
-                return None;
-            }
-            out[i] = (x - mn[0], y - mn[1]);
-            x += w + margin;
-            row_h = row_h.max(h);
-        }
-        Some(out)
-    };
-    let mut offsets = None;
-    for _ in 0..64 {
-        if let Some(p) = place(width) {
-            offsets = Some(p);
-            break;
-        }
-        width *= 1.25;
+    let sizes: Vec<(f64, f64)> = boxes
+        .iter()
+        .map(|(mn, mx)| ((mx[0] - mn[0]).max(1e-6), (mx[1] - mn[1]).max(1e-6)))
+        .collect();
+    // Multi-heuristic MaxRects packer with 90-degree island rotation (UV Addendum P1.1),
+    // binary-searched to the tightest non-overlapping square bin.
+    let total: f64 = sizes.iter().map(|(w, h)| w * h).sum();
+    let max_dim = sizes.iter().map(|(w, h)| w.max(*h)).fold(1e-6f64, f64::max);
+    let mut lo = total.sqrt().max(max_dim + margin);
+    let mut hi = (lo * 2.0 + margin * (sizes.len() as f64)).max(max_dim + margin);
+    let policy = crate::uv_policy::UvPolicy::baseline();
+    let mut guard = 0usize;
+    while super::pack::try_pack_maxrects(&sizes, hi, margin, &policy).is_none() && guard < 32 {
+        hi *= 1.5;
+        guard += 1;
     }
-    let Some(offsets) = offsets else {
+    let mut best_bin = hi;
+    let Some(mut best_pack) = super::pack::try_pack_maxrects(&sizes, hi, margin, &policy) else {
         return Err("[CHECK] uv_arrange_islands: could not pack islands".into());
     };
-    for (island, (dx, dy)) in islands.iter().zip(offsets.iter()) {
+    for _ in 0..12 {
+        let mid = 0.5 * (lo + hi);
+        if let Some(p) = super::pack::try_pack_maxrects(&sizes, mid, margin, &policy) {
+            best_bin = mid;
+            best_pack = p;
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    let inv_bin = 1.0 / best_bin.max(1e-9);
+    for (idx, island) in islands.iter().enumerate() {
+        let (mn, mx) = boxes[idx];
+        let isl_w = mx[0] - mn[0];
+        let (px, py, rot) = best_pack[idx];
         for &fi in island {
             for uv in mesh.faces[fi].uvs.iter_mut() {
-                uv[0] = (uv[0] as f64 + dx) as f32;
-                uv[1] = (uv[1] as f64 + dy) as f32;
+                let lx = uv[0] as f64 - mn[0];
+                let ly = uv[1] as f64 - mn[1];
+                let (rx, ry) = if rot { (ly, isl_w - lx) } else { (lx, ly) };
+                uv[0] = (((px + rx) * inv_bin).clamp(0.0, 1.0)) as f32;
+                uv[1] = (((py + ry) * inv_bin).clamp(0.0, 1.0)) as f32;
             }
         }
     }
@@ -685,8 +681,10 @@ pub fn uv_sculpt_pinch(
     Ok(moved)
 }
 
-/// K-MAT5 UV Sculpt Relax: Laplacian smoothing of corners within radius
-/// toward same-vertex neighbors' mean UV.
+/// K-MAT5 UV Sculpt Relax: island-isolated 1-ring Laplacian smoothing of
+/// interior UV vertices within `radius_uv` (UV Addendum P1.4). Seam and
+/// island-boundary vertices are locked so separate islands sharing a 3D mesh
+/// vertex are never pulled toward each other across a UV seam.
 pub fn uv_sculpt_relax(
     mesh: &mut PolyMesh,
     faces: &[usize],
@@ -698,37 +696,100 @@ pub fn uv_sculpt_relax(
     if !radius_uv.is_finite() || radius_uv <= 0.0 || !strength.is_finite() {
         return Err("[CHECK] uv_sculpt_relax params invalid".into());
     }
-    // Neighbor means from pre-sculpt snapshot.
-    let orig: Vec<Vec<[f32; 2]>> = faces.iter().map(|&fi| mesh.faces[fi].uvs.clone()).collect();
-    let mut by_vert: HashMap<usize, Vec<[f64; 2]>> = HashMap::new();
-    for (idx, &fi) in faces.iter().enumerate() {
-        for (ci, &gv) in mesh.faces[fi].verts.iter().enumerate() {
-            by_vert.entry(gv).or_default().push(orig[idx][ci].map(|x| x as f64));
+    // Map each face to its UV island so vertices across a seam never interact.
+    let all_islands = uv_islands(mesh);
+    let mut face_island = vec![usize::MAX; mesh.faces.len()];
+    for (iid, isl) in all_islands.iter().enumerate() {
+        for &fi in isl {
+            face_island[fi] = iid;
         }
     }
+    // Group coincident UV corners within the same island into welded UV nodes:
+    // key = (island_id, mesh_vertex, quantized_u, quantized_v).
+    let qkey = |iid: usize, gv: usize, uv: [f32; 2]| -> (usize, usize, i64, i64) {
+        (
+            iid,
+            gv,
+            ((uv[0] as f64) * 1e5).round() as i64,
+            ((uv[1] as f64) * 1e5).round() as i64,
+        )
+    };
+    let mut key_to_node: HashMap<(usize, usize, i64, i64), usize> = HashMap::new();
+    let mut node_pos: Vec<[f64; 2]> = Vec::new();
+    let mut node_corners: Vec<Vec<(usize, usize)>> = Vec::new();
+    let mut face_nodes: Vec<Vec<usize>> = Vec::with_capacity(faces.len());
+    for &fi in faces {
+        let iid = face_island[fi];
+        let k = mesh.faces[fi].verts.len();
+        let mut fnodes = Vec::with_capacity(k);
+        for ci in 0..k {
+            let gv = mesh.faces[fi].verts[ci];
+            let uv = mesh.faces[fi].uvs[ci];
+            let key = qkey(iid, gv, uv);
+            let nid = *key_to_node.entry(key).or_insert_with(|| {
+                let id = node_pos.len();
+                node_pos.push([uv[0] as f64, uv[1] as f64]);
+                node_corners.push(Vec::new());
+                id
+            });
+            node_corners[nid].push((fi, ci));
+            fnodes.push(nid);
+        }
+        face_nodes.push(fnodes);
+    }
+    // Build directed UV edge counts within the selected faces to detect
+    // boundary/seam edges (any undirected UV edge with count == 1 is boundary).
+    let mut edge_count: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut nbrs: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); node_pos.len()];
+    for fnodes in &face_nodes {
+        let k = fnodes.len();
+        for i in 0..k {
+            let a = fnodes[i];
+            let b = fnodes[(i + 1) % k];
+            if a == b {
+                continue;
+            }
+            let ek = if a < b { (a, b) } else { (b, a) };
+            *edge_count.entry(ek).or_insert(0) += 1;
+            nbrs[a].insert(b);
+            nbrs[b].insert(a);
+        }
+    }
+    let mut is_boundary = vec![false; node_pos.len()];
+    for (&(a, b), &cnt) in &edge_count {
+        if cnt < 2 {
+            is_boundary[a] = true;
+            is_boundary[b] = true;
+        }
+    }
+
     let mut moved = 0usize;
-    for (idx, &fi) in faces.iter().enumerate() {
-        let fverts: Vec<usize> = mesh.faces[fi].verts.iter().copied().collect();
-        for (ci, &gv) in fverts.iter().enumerate() {
-            let p = orig[idx][ci].map(|x| x as f64);
-            let d = (p[0] - center[0]).hypot(p[1] - center[1]);
-            if d >= radius_uv {
-                continue;
-            }
-            let Some(set) = by_vert.get(&gv) else { continue };
-            if set.len() < 2 {
-                continue;
-            }
-            let mean = [
-                set.iter().map(|q| q[0]).sum::<f64>() / set.len() as f64,
-                set.iter().map(|q| q[1]).sum::<f64>() / set.len() as f64,
-            ];
-            let t = d / radius_uv;
-            let w = (1.0 - t * t * (3.0 - 2.0 * t)) * strength.clamp(0.0, 1.0);
-            mesh.faces[fi].uvs[ci] = [
-                (p[0] + (mean[0] - p[0]) * w) as f32,
-                (p[1] + (mean[1] - p[1]) * w) as f32,
-            ];
+    let s_clamp = strength.clamp(0.0, 1.0);
+    for nid in 0..node_pos.len() {
+        if is_boundary[nid] || nbrs[nid].is_empty() {
+            continue;
+        }
+        let p = node_pos[nid];
+        let d = (p[0] - center[0]).hypot(p[1] - center[1]);
+        if d >= radius_uv {
+            continue;
+        }
+        let mut mean = [0.0f64; 2];
+        for &nb in &nbrs[nid] {
+            mean[0] += node_pos[nb][0];
+            mean[1] += node_pos[nb][1];
+        }
+        let inv = 1.0 / (nbrs[nid].len() as f64);
+        mean[0] *= inv;
+        mean[1] *= inv;
+        let t = d / radius_uv;
+        let w = (1.0 - t * t * (3.0 - 2.0 * t)) * s_clamp;
+        let new_uv = [
+            (p[0] + (mean[0] - p[0]) * w) as f32,
+            (p[1] + (mean[1] - p[1]) * w) as f32,
+        ];
+        for &(fi, ci) in &node_corners[nid] {
+            mesh.faces[fi].uvs[ci] = new_uv;
             moved += 1;
         }
     }
@@ -876,11 +937,26 @@ pub fn select_overlap(mesh: &PolyMesh) -> Vec<usize> {
             [b.0[1] - b.2[1], b.2[0] - b.0[0]],
         ];
         for ax in axes {
-            let pa: Vec<f64> = [a.0, a.1, a.2].iter().map(|p| p[0] * ax[0] + p[1] * ax[1]).collect();
-            let pb: Vec<f64> = [b.0, b.1, b.2].iter().map(|p| p[0] * ax[0] + p[1] * ax[1]).collect();
-            let (amin, amax) = (pa.iter().cloned().fold(f64::INFINITY, f64::min), pa.iter().cloned().fold(f64::NEG_INFINITY, f64::max));
-            let (bmin, bmax) = (pb.iter().cloned().fold(f64::INFINITY, f64::min), pb.iter().cloned().fold(f64::NEG_INFINITY, f64::max));
-            if amax < bmin || bmax < amin {
+            let ax_len = ax[0].hypot(ax[1]);
+            if ax_len <= 1e-12 {
+                continue;
+            }
+            let pa = [
+                a.0[0] * ax[0] + a.0[1] * ax[1],
+                a.1[0] * ax[0] + a.1[1] * ax[1],
+                a.2[0] * ax[0] + a.2[1] * ax[1],
+            ];
+            let pb = [
+                b.0[0] * ax[0] + b.0[1] * ax[1],
+                b.1[0] * ax[0] + b.1[1] * ax[1],
+                b.2[0] * ax[0] + b.2[1] * ax[1],
+            ];
+            let amin = pa[0].min(pa[1]).min(pa[2]);
+            let amax = pa[0].max(pa[1]).max(pa[2]);
+            let bmin = pb[0].min(pb[1]).min(pb[2]);
+            let bmax = pb[0].max(pb[1]).max(pb[2]);
+            let eps = 1e-5 * ax_len;
+            if amax <= bmin + eps || bmax <= amin + eps {
                 return false;
             }
         }
@@ -1235,5 +1311,111 @@ mod tests {
         assert!(path.contains(&0), "shortest path includes the shared face");
         let overlap = select_overlap(&mesh);
         assert!(overlap.iter().all(|&fi| fi < mesh.faces.len()));
+    }
+
+    #[test]
+    fn uv_arrange_islands_maxrects_packs_in_unit_square_without_overlap() {
+        // UV Addendum P1.2: 4 elongated rectangular islands (aspect 4:1)
+        // overlapping initially; MaxRects + 90-deg rotation must pack them into
+        // [0, 1]^2 with zero overlap.
+        let mut mesh = PolyMesh::new();
+        for k in 0..4 {
+            let b = k * 4;
+            let z = k as f64;
+            mesh.add_vert(crate::core::math::Vec3::new(0.0, 0.0, z));
+            mesh.add_vert(crate::core::math::Vec3::new(4.0, 0.0, z));
+            mesh.add_vert(crate::core::math::Vec3::new(4.0, 1.0, z));
+            mesh.add_vert(crate::core::math::Vec3::new(0.0, 1.0, z));
+            let mut f = crate::mesh::Face::new(smallvec::smallvec![b, b + 1, b + 2, b + 3], 1, 1);
+            f.uvs = vec![[0.0, 0.0], [0.8, 0.0], [0.8, 0.2], [0.0, 0.2]];
+            mesh.faces.push(f);
+        }
+        assert!(!select_overlap(&mesh).is_empty(), "islands start stacked/overlapping");
+        let n = uv_arrange_islands(&mut mesh, 0.02).expect("arrange islands");
+        assert_eq!(n, 4);
+        assert!(select_overlap(&mesh).is_empty(), "arranged islands must have 0 overlap");
+        for f in &mesh.faces {
+            for uv in &f.uvs {
+                assert!(uv[0] >= -1e-6 && uv[0] <= 1.0 + 1e-6 && uv[1] >= -1e-6 && uv[1] <= 1.0 + 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn uv_weld_respects_seam_distance_and_stitch_handles_mismatched_islands() {
+        // UV Addendum P1.3: two quads sharing a 3D edge [1, 4], placed on
+        // separate UV islands 0.4 apart. Weld with tolerance 0.05 must NOT
+        // collapse the seam; stitch must join them into 1 island.
+        let mut mesh = PolyMesh::new();
+        for &(x, y) in &[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.0, 1.0), (1.0, 1.0), (2.0, 1.0)] {
+            mesh.add_vert(crate::core::math::Vec3::new(x, y, 0.0));
+        }
+        let mut f0 = crate::mesh::Face::new(smallvec::smallvec![0, 1, 4, 3], 1, 1);
+        f0.uvs = vec![[0.0, 0.0], [0.2, 0.0], [0.2, 0.2], [0.0, 0.2]];
+        let mut f1 = crate::mesh::Face::new(smallvec::smallvec![1, 2, 5, 4], 1, 1);
+        f1.uvs = vec![[0.6, 0.0], [0.8, 0.0], [0.8, 0.2], [0.6, 0.2]];
+        mesh.faces.push(f0);
+        mesh.faces.push(f1);
+        assert_eq!(uv_islands(&mesh).len(), 2);
+        let merged_tight = uv_weld(&mut mesh, &[0, 1], 0.05).unwrap();
+        assert_eq!(merged_tight, 0, "tight weld must not bridge distant UV seam");
+        assert_eq!(uv_islands(&mesh).len(), 2);
+        let stitched = uv_stitch_islands(&mut mesh, &[0], &[1]).unwrap();
+        assert_eq!(stitched, 2);
+        assert_eq!(uv_islands(&mesh).len(), 1, "stitch must unite the seam into 1 island");
+    }
+
+    #[test]
+    fn uv_sculpt_relax_relaxes_interior_without_pulling_across_seams() {
+        // UV Addendum P1.4: a 2x2 quad grid island (9 verts, center v4 perturbed
+        // to [0.32, 0.32] instead of [0.25, 0.25]) PLUS a separate second island
+        // sharing 3D boundary vertex v2 on a far-away UV region [0.7..0.9].
+        // Relax must move interior v4 toward [0.25, 0.25] while leaving seam
+        // corners on both islands untouched.
+        let mut mesh = PolyMesh::new();
+        for iy in 0..3 {
+            for ix in 0..3 {
+                mesh.add_vert(crate::core::math::Vec3::new(ix as f64, iy as f64, 0.0));
+            }
+        }
+        // 3 extra verts for a second island sharing 3D vertex 2.
+        mesh.add_vert(crate::core::math::Vec3::new(3.0, 0.0, 0.0)); // 9
+        mesh.add_vert(crate::core::math::Vec3::new(3.0, 1.0, 0.0)); // 10
+        mesh.add_vert(crate::core::math::Vec3::new(2.0, 1.0, 0.0)); // 11
+        let uv_for = |vi: usize| -> [f32; 2] {
+            if vi == 4 {
+                [0.32, 0.32] // perturbed interior UV vertex
+            } else {
+                [(vi % 3) as f32 * 0.25, (vi / 3) as f32 * 0.25]
+            }
+        };
+        for &(a, b, c, d) in &[(0, 1, 4, 3), (1, 2, 5, 4), (3, 4, 7, 6), (4, 5, 8, 7)] {
+            let mut f = crate::mesh::Face::new(smallvec::smallvec![a, b, c, d], 1, 1);
+            f.uvs = vec![uv_for(a), uv_for(b), uv_for(c), uv_for(d)];
+            mesh.faces.push(f);
+        }
+        // Second island sharing 3D vertex 2 at distant UV [0.75, 0.0].
+        let mut f_sep = crate::mesh::Face::new(smallvec::smallvec![2, 9, 10, 11], 1, 1);
+        f_sep.uvs = vec![[0.75, 0.0], [0.95, 0.0], [0.95, 0.20], [0.75, 0.20]];
+        mesh.faces.push(f_sep);
+
+        let seam_uv_isl1_before = mesh.faces[1].uvs[1];
+        let seam_uv_isl2_before = mesh.faces[4].uvs[0];
+        let all: Vec<usize> = (0..mesh.faces.len()).collect();
+        let moved = uv_sculpt_relax(&mut mesh, &all, [0.32, 0.32], 1.0, 1.0).unwrap();
+        assert_eq!(moved, 4, "all 4 incident corners of interior vertex 4 must relax together");
+        let relaxed = mesh.faces[0].uvs[2];
+        assert!(
+            (relaxed[0] - 0.25).abs() < 1e-4 && (relaxed[1] - 0.25).abs() < 1e-4,
+            "interior vertex must relax to 1-ring centroid [0.25, 0.25], got {relaxed:?}"
+        );
+        assert_eq!(
+            mesh.faces[1].uvs[1], seam_uv_isl1_before,
+            "island 1 seam corner must not be pulled toward island 2"
+        );
+        assert_eq!(
+            mesh.faces[4].uvs[0], seam_uv_isl2_before,
+            "island 2 seam corner must not be pulled toward island 1"
+        );
     }
 }

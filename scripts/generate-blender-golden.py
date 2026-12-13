@@ -326,6 +326,108 @@ ng2.links.new(n_set.outputs["Geometry"], n_out2.inputs[0])
 gn_mod2.node_group = ng2
 result["geonode_set_position"] = apply_and_dump(obj)
 
+# --- 21. UV Addendum P2: Cube Project, Smart UV Project, LSCM/Conformal & ABF Unwrap ---
+def dump_uvs(mesh):
+    uv_layer = mesh.uv_layers.active
+    face_uvs = []
+    for p in mesh.polygons:
+        face_uvs.append([[uv_layer.data[li].uv.x, uv_layer.data[li].uv.y] for li in p.loop_indices])
+    return {
+        "verts": [list(v.co) for v in mesh.vertices],
+        "faces": [list(p.vertices) for p in mesh.polygons],
+        "uvs": face_uvs,
+    }
+
+# 21a. UV Unwrap (ANGLE_BASED = ABF and CONFORMAL = LSCM) on an open hemisphere dome
+def make_open_dome(name):
+    mesh = bpy.data.meshes.new(name)
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    bpy.context.view_layer.objects.active = obj
+    obj.select_set(True)
+    bm = bmesh.new()
+    # 2-ring open dome (9 verts, 8 faces: 4 center tris + 4 outer quads -> clean open disk topology)
+    v_top = bm.verts.new((0.0, 0.0, 1.0))
+    r1 = []
+    r2 = []
+    for k in range(4):
+        ang = k * (math.pi * 0.5)
+        r1.append(bm.verts.new((0.7 * math.cos(ang), 0.7 * math.sin(ang), 0.7)))
+        r2.append(bm.verts.new((1.0 * math.cos(ang), 1.0 * math.sin(ang), 0.0)))
+    for k in range(4):
+        kn = (k + 1) % 4
+        bm.faces.new([v_top, r1[k], r1[kn]])
+        bm.faces.new([r1[k], r2[k], r2[kn], r1[kn]])
+    bm.to_mesh(mesh)
+    bm.free()
+    mesh.uv_layers.new(name="UVMap")
+    return mesh, obj
+
+for method, key in [("ANGLE_BASED", "uv_unwrap_abf"), ("CONFORMAL", "uv_unwrap_lscm")]:
+    bpy.ops.object.select_all(action="DESELECT")
+    m_d, o_d = make_open_dome(key)
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.uv.unwrap(method=method, margin=0.02)
+    bpy.ops.object.mode_set(mode="OBJECT")
+    result[key] = dump_uvs(m_d)
+
+# 21b. UV Smart Project on 2x2x2 cube
+bpy.ops.object.select_all(action="DESELECT")
+mc, oc, bmc = make_cube("UvSmartCube")
+bmc.to_mesh(mc)
+bmc.free()
+mc.uv_layers.new(name="UVMap")
+oc.select_set(True)
+bpy.context.view_layer.objects.active = oc
+bpy.ops.object.mode_set(mode="EDIT")
+bpy.ops.mesh.select_all(action="SELECT")
+bpy.ops.uv.smart_project(angle_limit=math.radians(66.0), island_margin=0.02)
+bpy.ops.object.mode_set(mode="OBJECT")
+result["uv_smart_project"] = dump_uvs(mc)
+
+# 21c. UV Cube Project on 2x2x2 cube
+bpy.ops.object.select_all(action="DESELECT")
+mc2, oc2, bmc2 = make_cube("UvCubeProj")
+bmc2.to_mesh(mc2)
+bmc2.free()
+mc2.uv_layers.new(name="UVMap")
+oc2.select_set(True)
+bpy.context.view_layer.objects.active = oc2
+bpy.ops.object.mode_set(mode="EDIT")
+bpy.ops.mesh.select_all(action="SELECT")
+bpy.ops.uv.cube_project(cube_size=2.0)
+bpy.ops.object.mode_set(mode="OBJECT")
+result["uv_cube_project"] = dump_uvs(mc2)
+
+# --- 22. K-GP8 Grease Pencil cubic ease-in-out + Kelvinlet grab formula 6 oracle ---
+# Evaluated inside Blender Python using exact Blender easing_cubic_in_out and
+# BKE_kelvinlet_grab formula 6 constants (nu=0.4).
+def blender_cubic_in_out(t):
+    t2 = t * 2.0
+    if t2 < 1.0:
+        return 0.5 * t2 * t2 * t2
+    t2 -= 2.0
+    return 0.5 * (t2 * t2 * t2 + 2.0)
+
+result["gp_cubic_ease"] = {
+    "samples": [blender_cubic_in_out(i / 8.0) for i in range(9)],
+}
+
+nu = 0.4
+a = 1.0 / (4.0 * math.pi)
+b = a / (4.0 * (1.0 - nu))
+rs = 2.0
+def k_grab(r):
+    re = math.sqrt(r * r + rs * rs)
+    return (a - b) / re + (b * r * r) / (re * re * re) + a * rs * rs / (2.0 * re * re * re)
+
+k0 = k_grab(0.0)
+result["sculpt_kelvinlet_grab"] = {
+    "rs": rs,
+    "ratios": [[r, k_grab(r) / k0] for r in [0.0, 0.5, 1.0, 2.0, 4.0, 8.0]],
+}
+
 with open(OUT, "w", encoding="utf-8") as f:
     json.dump(result, f)
 

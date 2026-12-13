@@ -3,6 +3,7 @@
 //!
 //! Zero external crates; populates `Face::uvs` directly for non-overlapping `[0, 1]^2`
 //! game-engine / baking-ready `TEXCOORD_0` export in glTF 2.0.
+pub mod abf;
 mod api;
 mod charts;
 mod cuts;
@@ -15,6 +16,7 @@ pub mod projections;
 mod relax;
 mod types;
 
+pub use abf::unwrap_abf;
 pub use api::{
     collect_split_oracle_groups, unwrap_lscm, unwrap_lscm_with_policy, unwrap_with_options,
 };
