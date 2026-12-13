@@ -47,6 +47,7 @@ sesuai konvensi indeks.
 | K-GP3 GP lighting | Port `gpencil_lighting()` + pool upstream: storage buffer 16 light (sentinel `-1`), spot ellipse/blend + cone mask, decay `1/d²` non-sun, Lambert dengan normal stroke `cross(cross(T,cam_back),T)` (dot = billboard right), faktor daya upstream (`1/π` sun, `1/4π²` point/spot, `1/4π` area). Builder CPU `GpLight::{ambient,sun,point,spot}` + `gp_lights_from_settings` (IBL ambient + sun + extra lights; area→spot 90°). Flag segment `GP_STROKE_USE_LIGHTS` (datablock `GpStroke.use_lights`); tanpa flag = shadeless. Deviasi: pool dibatasi 16 (upstream 128); tidak ada light linking per objek |
 | K-GP5 fill grouping (A6a, geometry) | File baru `core/geometry/src/grease_pencil/fill.rs`: `triangulate_fill_groups` mengelompokkan kurva per `fill_id` (negatif = singleton), memproyeksikan ke bidang Newell grup, menentukan pulau/lubang dari kedalaman kontainment, dan mentriangulasi dengan `triangulate_polygon_with_holes_2d` existing (orientasi ulang CCW/CW). Deviasi: pemotongan titik-temu self-intersecting dan flood-fill `leak_size` (alat paint) belum diporting |
 | K-GP5 fill render (A6b) | Pipeline fill di render-gpu (`GP_FILL_WGSL`: soup segitiga, lighting pool sama, depth test opsional per-fill, holdout→reveal) digambar di bawah stroke ke target akumulasi; bridge `evaluated_gp_fill_vertices` (stroke cyclic + `fill_opacity>0`, guide ikut membentuk grup tapi tak digambar sebagai stroke; warna dari stroke pertama grup). Deviasi: warna/flags fill diambil dari stroke pertama per grup |
+| B1 `GpMaterialStyle` | Struct style per nama material di datablock (`material_styles`, serde default): `show_stroke`/`show_fill`, `stroke_color`, `fill_color`, `fill_opacity`, `vertex_color_mix`. Bridge mencampur warna material di bawah warna per-point (`mix = point_alpha * vertex_color_mix`, alpha material × point × layer) dan menghormati show flags untuk stroke & fill. Deviasi: mode tekstur/gradient material belum ada (solid saja); style gabungan antar-datablock memakai yang pertama |
 | K-GP28 perceptual supersample | Target akumulasi GP + reveal kini 2× resolusi output; composite menurunkannya dengan rata-rata 4 subpiksel di ruang perseptual (port `colorspace_scene_to_perceptual`/`_to_scene`: `log2(c+0.5)`/`exp2(c)-0.5`, alpha linier) — matematika sama dengan accumulation shader upstream. Deviasi: tahap SMAA luma 3-pass upstream (edge/weight/resolve + search/area textures) tidak diporting; tepi GP di-antialias oleh supersampling 2× ini di atas SSAA medoid scene yang sudah ada |
 
 ## Rencana fase (per §11 spesifikasi, dipecah per sub-langkah terverifikasi)
@@ -57,10 +58,10 @@ sesuai konvensi indeks.
   (datablock → depsgraph/evaluasi) → K-GP24 F-Curve properti layer →
   K-GP1 stroke expansion GPU → K-GP2 dots/squares → K-GP5 render fill +
   K-GP7 holdout → K-GP4 depth merge → K-GP3 lighting → K-GP28 SMAA.
-- **Fase B — Material, Layer & Rigged 2D:** `GpMaterialStyle` →
-  triangulasi fill multi-kurva berlubang (K-GP5 algoritma) → layer
-  blend/mask (K-GP6) → vertex-group multi-bone + armature (K-GP15) →
-  layer parenting → jembatan `Rig2D` → `UnifiedScene`.
+  **Selesai** (A1a–A5c, A4a–c, K-GP1–5, K-GP7, K-GP28 ter-commit di branch).
+- **Fase B — Material, Layer & Rigged 2D:** `GpMaterialStyle` → triangulasi
+  fill (selesai A6a) → layer blend/mask (K-GP6) → vertex-group multi-bone +
+  armature (K-GP15) → layer parenting → jembatan `Rig2D` → `UnifiedScene`.
 - **Fase C — Frame-by-Frame, Edit & Interaksi 3D:** onion skinning
   (K-GP17) → multi-frame ops (K-GP25 edit) → canvas placement (K-GP9) →
   pen/primitif (K-GP19-alat/K-GP22) → erase → boolean/carver (K-GP21) →
@@ -171,3 +172,7 @@ sesuai konvensi indeks.
   → 7 passed (semua kernel GP GPU Fase A tetap hijau di target 2×);
   `cargo test -p render-gpu --lib gp_strokes` → 10 passed (oracle
   perseptual roundtrip).
+- B1: `cargo test -p scene-core --lib grease_pencil` → 21 passed (1 oracle
+  baru `gp_material_style_blends_and_hides`: mix warna (0.5,0,0.5),
+  alpha 0.25, show_stroke=false mengosongkan segmen, JSON lama tanpa
+  `materialStyles` tetap terbaca).

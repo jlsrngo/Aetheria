@@ -550,11 +550,23 @@ impl UnifiedScene {
         // K-GP1 bridge: upload evaluated Grease Pencil strokes (empty
         // upload clears any previous set so frames never go stale).
         const GP_STROKE_SET_KEY: u64 = 999_910;
-        let gp_segments = crate::grease_pencil::evaluated_gp_segments(&frame.gp_strokes);
+        // B1: merged material styles across GP datablocks (first wins).
+        let mut gp_styles: std::collections::BTreeMap<
+            String,
+            crate::grease_pencil::GpMaterialStyle,
+        > = std::collections::BTreeMap::new();
+        for datablock in self.grease_pencil_datablocks.values() {
+            for (name, style) in &datablock.material_styles {
+                gp_styles.entry(name.clone()).or_insert(*style);
+            }
+        }
+        let gp_segments =
+            crate::grease_pencil::evaluated_gp_segments(&frame.gp_strokes, &gp_styles);
         renderer.upload_gp_strokes(GP_STROKE_SET_KEY, &gp_segments)?;
         // K-GP5 bridge: triangulated fills drawn under the strokes.
         const GP_FILL_SET_KEY: u64 = 999_915;
-        let gp_fills = crate::grease_pencil::evaluated_gp_fill_vertices(&frame.gp_strokes);
+        let gp_fills =
+            crate::grease_pencil::evaluated_gp_fill_vertices(&frame.gp_strokes, &gp_styles);
         renderer.upload_gp_fills(GP_FILL_SET_KEY, &gp_fills)?;
         // K-GP3 bridge: GP light pool from sun + lookdev settings.
         let gp_lights = render_gpu::gp_strokes::gp_lights_from_settings(

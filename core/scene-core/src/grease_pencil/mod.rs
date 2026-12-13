@@ -153,6 +153,9 @@ fn default_gp_fill_color() -> [f32; 4] {
 fn default_gp_fill_opacity() -> f32 {
     1.0
 }
+fn default_gp_true() -> bool {
+    true
+}
 fn default_gp_miter_angle_deg() -> f32 {
     180.0
 }
@@ -574,6 +577,41 @@ fn lerp_layer_props(a: &GpLayerProps, b: &GpLayerProps, t: f64) -> GpLayerProps 
     }
 }
 
+/// Per-material GP style (kernel B1): stroke/fill visibility and base
+/// colors blended with per-point vertex colors at the render bridge.
+/// Texture/gradient fill modes are not carried yet (solid only).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpMaterialStyle {
+    #[serde(default = "default_gp_true")]
+    pub show_stroke: bool,
+    #[serde(default = "default_gp_true")]
+    pub show_fill: bool,
+    #[serde(default = "default_gp_color")]
+    pub stroke_color: [f32; 4],
+    #[serde(default = "default_gp_color")]
+    pub fill_color: [f32; 4],
+    #[serde(default = "default_gp_fill_opacity")]
+    pub fill_opacity: f32,
+    /// Vertex-color mix factor (upstream `gp_vertex_color_opacity`):
+    /// 0 = pure material stroke color, 1 = full per-point color.
+    #[serde(default = "default_gp_one")]
+    pub vertex_color_mix: f32,
+}
+
+impl Default for GpMaterialStyle {
+    fn default() -> Self {
+        Self {
+            show_stroke: true,
+            show_fill: true,
+            stroke_color: default_gp_color(),
+            fill_color: default_gp_color(),
+            fill_opacity: 1.0,
+            vertex_color_mix: 1.0,
+        }
+    }
+}
+
 /// A Grease Pencil datablock: named layers of keyframed strokes (2D hand-drawn animation).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -582,6 +620,9 @@ pub struct GreasePencilDatablock {
     pub layers: Vec<GpLayer>,
     /// Material names indexed by `GpStroke::material_index`.
     pub materials: Vec<String>,
+    /// Per-material styles keyed by material name (kernel B1).
+    #[serde(default)]
+    pub material_styles: BTreeMap<String, GpMaterialStyle>,
 }
 
 impl GreasePencilDatablock {
@@ -590,6 +631,7 @@ impl GreasePencilDatablock {
             name: name.into(),
             layers: Vec::new(),
             materials: vec!["pencil".to_string()],
+            material_styles: BTreeMap::new(),
         }
     }
 
@@ -698,6 +740,7 @@ fn gp_stroke_miter_angle_rad(stroke: &GpStroke) -> f32 {
 pub fn gp_stroke_to_render_points(
     stroke: &GpStroke,
     props: &GpLayerProps,
+    style: Option<&GpMaterialStyle>,
 ) -> Vec<render_gpu::gp_strokes::GpPointInput> {
     use render_gpu::gp_strokes::GpPointInput;
     let n = stroke.points.len();
@@ -738,15 +781,28 @@ pub fn gp_stroke_to_render_points(
             ];
             let yup = [zup[0], zup[2], -zup[1]];
             let diameter = 2.0 * p.effective_radius().max(0.0) * thick_scale;
-            GpPointInput {
-                co: yup,
-                thickness: end_sign * diameter,
-                color: [
+            // B1: material style blends under the per-point vertex color.
+            let color = match style {
+                Some(s) => {
+                    let mixf = (p.color[3] * s.vertex_color_mix).clamp(0.0, 1.0);
+                    [
+                        s.stroke_color[0] * (1.0 - mixf) + p.color[0] * mixf,
+                        s.stroke_color[1] * (1.0 - mixf) + p.color[1] * mixf,
+                        s.stroke_color[2] * (1.0 - mixf) + p.color[2] * mixf,
+                        s.stroke_color[3] * p.color[3] * props.opacity.clamp(0.0, 1.0),
+                    ]
+                }
+                None => [
                     p.color[0],
                     p.color[1],
                     p.color[2],
                     p.color[3] * props.opacity.clamp(0.0, 1.0),
                 ],
+            };
+            GpPointInput {
+                co: yup,
+                thickness: end_sign * diameter,
+                color,
                 strength: start_sign,
                 packed: gp_pack_point_data(
                     p.uv_rotation,
@@ -760,9 +816,17 @@ pub fn gp_stroke_to_render_points(
         .collect()
 }
 
-/// Converts evaluated frame strokes into GPU segment instances for
-/// `RigRenderer::upload_gp_strokes` (kernel K-GP1 bridge). Hidden
-/// strokes contribute nothing.
+/// Material style resolved for an evaluated stroke (kernel B1).
+fn gp_style_of<'a>(
+    styles: &'a BTreeMap<String, GpMaterialStyle>,
+    evaluated: &'a crate::unified_scene::EvaluatedGpStroke,
+) -> Option<&'a GpMaterialStyle> {
+    evaluated
+        .material
+        .as_ref()
+        .and_then(|name| styles.get(name))
+}
+
 /// Converts evaluated frame strokes into GPU fill vertices
 /// (kernel K-GP5 bridge): cyclic strokes with positive fill opacity
 /// (including fill guides) group by `fill_id` and triangulate via
@@ -771,6 +835,7 @@ pub fn gp_stroke_to_render_points(
 /// from the first stroke contributing to each group.
 pub fn evaluated_gp_fill_vertices(
     strokes: &[crate::unified_scene::EvaluatedGpStroke],
+    styles: &BTreeMap<String, GpMaterialStyle>,
 ) -> Vec<render_gpu::gp_strokes::GpFillVertex> {
     use render_gpu::gp_strokes::{
         gp_fill_vertex_soup, GpFillVertex, GP_FILL_HOLDOUT, GP_FILL_ORDER3D, GP_FILL_USE_LIGHTS,
@@ -783,7 +848,11 @@ pub fn evaluated_gp_fill_vertices(
         if stroke.hide_stroke || !stroke.cyclic || stroke.fill_opacity <= 0.0 {
             continue;
         }
-        let render_points = gp_stroke_to_render_points(stroke, &evaluated.props);
+        let style = gp_style_of(styles, evaluated);
+        if style.is_some_and(|s| !s.show_fill) {
+            continue;
+        }
+        let render_points = gp_stroke_to_render_points(stroke, &evaluated.props, style);
         let points: Vec<geometry::core::math::Vec3> = render_points
             .iter()
             .map(|p| {
@@ -823,15 +892,27 @@ pub fn evaluated_gp_fill_vertices(
         if stroke.holdout {
             flags |= GP_FILL_HOLDOUT;
         }
-        let color = [
-            stroke.fill_color[0],
-            stroke.fill_color[1],
-            stroke.fill_color[2],
-            (stroke.fill_color[3]
-                * stroke.fill_opacity
-                * evaluated.props.opacity.clamp(0.0, 1.0))
-                .clamp(0.0, 1.0),
-        ];
+        let color = match gp_style_of(styles, evaluated) {
+            Some(s) => [
+                s.fill_color[0],
+                s.fill_color[1],
+                s.fill_color[2],
+                (s.fill_color[3]
+                    * s.fill_opacity
+                    * stroke.fill_opacity
+                    * evaluated.props.opacity.clamp(0.0, 1.0))
+                    .clamp(0.0, 1.0),
+            ],
+            None => [
+                stroke.fill_color[0],
+                stroke.fill_color[1],
+                stroke.fill_color[2],
+                (stroke.fill_color[3]
+                    * stroke.fill_opacity
+                    * evaluated.props.opacity.clamp(0.0, 1.0))
+                    .clamp(0.0, 1.0),
+            ],
+        };
         let soup_vertices: Vec<[f32; 3]> = mesh
             .vertices
             .iter()
@@ -847,15 +928,23 @@ pub fn evaluated_gp_fill_vertices(
     out
 }
 
+/// Converts evaluated frame strokes into GPU segment instances for
+/// `RigRenderer::upload_gp_strokes` (kernel K-GP1 bridge). Hidden
+/// strokes contribute nothing.
 pub fn evaluated_gp_segments(
     strokes: &[crate::unified_scene::EvaluatedGpStroke],
+    styles: &BTreeMap<String, GpMaterialStyle>,
 ) -> Vec<render_gpu::gp_strokes::GpStrokeSegmentData> {
     let mut out = Vec::new();
     for evaluated in strokes {
         if evaluated.stroke.hide_stroke || evaluated.stroke.is_fill_guide {
             continue;
         }
-        let points = gp_stroke_to_render_points(&evaluated.stroke, &evaluated.props);
+        let style = gp_style_of(styles, evaluated);
+        if style.is_some_and(|s| !s.show_stroke) {
+            continue;
+        }
+        let points = gp_stroke_to_render_points(&evaluated.stroke, &evaluated.props, style);
         let stroke = &evaluated.stroke;
         // K-GP2: dot/square alignment modes emit one instance per point;
         // single-point line strokes render as fixed dots (upstream).
@@ -1956,7 +2045,7 @@ mod tests {
             scale: [1.0, 1.0, 1.0],
             opacity: 0.5,
         };
-        let pts = gp_stroke_to_render_points(&stroke, &props);
+        let pts = gp_stroke_to_render_points(&stroke, &props, None);
         assert_eq!(pts.len(), 2);
         // Datablock (0,1,0) + layer translation y=2 -> Z-up (0,3,0) -> Y-up (0,0,-3).
         assert_eq!(pts[0].co, [0.0, 0.0, -3.0]);
@@ -1989,7 +2078,7 @@ mod tests {
             props: GpLayerProps::default(),
             material: None,
         };
-        let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated));
+        let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new());
         assert_eq!(segs.len(), 2, "one dot instance per point");
         assert_eq!(segs[0].flags & GP_STROKE_DOTS, GP_STROKE_DOTS);
         assert_eq!(segs[0].flags & 0x3, GP_STROKE_ALIGNMENT_FIXED);
@@ -2002,7 +2091,7 @@ mod tests {
             props: GpLayerProps::default(),
             material: None,
         };
-        let segs1 = evaluated_gp_segments(std::slice::from_ref(&evaluated_single));
+        let segs1 = evaluated_gp_segments(std::slice::from_ref(&evaluated_single), &BTreeMap::new());
         assert_eq!(segs1.len(), 1);
         assert_eq!(segs1[0].flags & GP_STROKE_DOTS, GP_STROKE_DOTS);
     }
@@ -2021,7 +2110,7 @@ mod tests {
             props: GpLayerProps::default(),
             material: None,
         };
-        let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated));
+        let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new());
         assert_eq!(segs.len(), 1);
         assert_ne!(segs[0].flags & GP_STROKE_HOLDOUT, 0);
     }
@@ -2040,7 +2129,7 @@ mod tests {
             props: GpLayerProps::default(),
             material: None,
         };
-        let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated));
+        let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new());
         assert_eq!(segs.len(), 1);
         assert_ne!(segs[0].flags & GP_STROKE_ORDER3D, 0);
     }
@@ -2065,7 +2154,7 @@ mod tests {
             props: GpLayerProps::default(),
             material: None,
         };
-        let verts = evaluated_gp_fill_vertices(std::slice::from_ref(&evaluated));
+        let verts = evaluated_gp_fill_vertices(std::slice::from_ref(&evaluated), &BTreeMap::new());
         assert_eq!(verts.len(), 6, "square = 2 triangles = 6 soup vertices");
         assert!(verts.iter().all(|v| (v.color[3] - 0.4).abs() < 1e-6));
         // Datablock (1,1,0) maps to Y-up (1,0,-1).
@@ -2073,7 +2162,61 @@ mod tests {
         // Open stroke never fills.
         let mut open = evaluated.clone();
         open.stroke.cyclic = false;
-        assert!(evaluated_gp_fill_vertices(&[open]).is_empty());
+        assert!(evaluated_gp_fill_vertices(&[open], &BTreeMap::new()).is_empty());
+    }
+
+    #[test]
+    fn gp_material_style_blends_and_hides() {
+        let mut p0 = GpPoint::new(0.0, 0.0, 0.0);
+        p0.radius = 0.05;
+        p0.color = [1.0, 0.0, 0.0, 0.5];
+        let mut p1 = GpPoint::new(1.0, 0.0, 0.0);
+        p1.radius = 0.05;
+        p1.color = [1.0, 0.0, 0.0, 0.5];
+        let stroke = GpStroke::new(vec![p0, p1]);
+        let style = GpMaterialStyle {
+            stroke_color: [0.0, 0.0, 1.0, 1.0],
+            ..Default::default()
+        };
+        let props = GpLayerProps {
+            opacity: 0.5,
+            ..Default::default()
+        };
+        let pts = gp_stroke_to_render_points(&stroke, &props, Some(&style));
+        // mixf = 0.5 * 1 = 0.5 -> (0.5, 0, 0.5); alpha = 1 * 0.5 * 0.5.
+        assert!((pts[0].color[0] - 0.5).abs() < 1e-6, "{:?}", pts[0].color);
+        assert!((pts[0].color[2] - 0.5).abs() < 1e-6);
+        assert!((pts[0].color[3] - 0.25).abs() < 1e-6);
+
+        // show_stroke=false suppresses segments entirely.
+        let mut styles = BTreeMap::new();
+        styles.insert(
+            "ink".to_string(),
+            GpMaterialStyle {
+                show_stroke: false,
+                ..Default::default()
+            },
+        );
+        let evaluated = crate::unified_scene::EvaluatedGpStroke {
+            datablock: "hero".to_string(),
+            layer_index: 0,
+            stroke: stroke.clone(),
+            props: GpLayerProps::default(),
+            material: Some("ink".to_string()),
+        };
+        assert!(evaluated_gp_segments(std::slice::from_ref(&evaluated), &styles).is_empty());
+        assert_eq!(
+            evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new()).len(),
+            1
+        );
+
+        // Legacy JSON without materialStyles deserializes with defaults.
+        let json = r#"{"name":"hero","layers":[],"materials":["pencil"]}"#;
+        let db: GreasePencilDatablock = serde_json::from_str(json).unwrap();
+        assert!(db.material_styles.is_empty());
+        let style_json = r#"{"showStroke":false}"#;
+        let parsed: GpMaterialStyle = serde_json::from_str(style_json).unwrap();
+        assert!(!parsed.show_stroke && parsed.show_fill && parsed.vertex_color_mix == 1.0);
     }
 
     #[test]
