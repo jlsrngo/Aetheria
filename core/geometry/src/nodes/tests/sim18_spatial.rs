@@ -578,6 +578,39 @@ fn kmot_sim18_curve_tilt_and_spline_cyclic_field() {
 }
 
 #[test]
+fn kmot_sim18_curve_radius_tilt_resolution_input_fields() {
+    // Input Radius / Input Tilt / Input Spline Resolution fields read
+    // back the stored curve attributes (defaults 1.0 / 0.0 when unset).
+    let g = graph(
+        vec![
+            ("line", GeoNodeKind::LineCurve { points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 1.0, 0.0]] }),
+            ("radset", GeoNodeKind::SetCurveRadius { curve: "line".into(), field: Box::new(FieldExpr::Const { value: 2.5 }) }),
+            ("tiltset", GeoNodeKind::SetCurveTilt { curve: "radset".into(), tilt_field: Box::new(FieldExpr::CurveRadius) }),
+            ("resset", GeoNodeKind::SetSplineResolution { curve: "tiltset".into(), resolution: 7 }),
+            ("rad2", GeoNodeKind::SetPointRadius { curve: "resset".into(), radius_field: Box::new(FieldExpr::CurveTilt) }),
+            ("rad3", GeoNodeKind::SetCurveRadius { curve: "rad2".into(), field: Box::new(FieldExpr::SplineResolution) }),
+            ("defrad", GeoNodeKind::SetCurveRadius { curve: "line".into(), field: Box::new(FieldExpr::CurveRadius) }),
+            ("deftilt", GeoNodeKind::SetCurveTilt { curve: "line".into(), tilt_field: Box::new(FieldExpr::CurveTilt) }),
+        ],
+        "rad3",
+    );
+    let float_attr = |id: &str, name: &str| -> Vec<f64> {
+        match eval(&g, id) {
+            GeoValue::AttributedCurve { attributes, .. } => match &attributes.get(name).unwrap().storage {
+                AttributeStorage::Float(v) => v.clone(),
+                other => panic!("{name} storage {other:?}"),
+            },
+            other => panic!("expected AttributedCurve {other:?}"),
+        }
+    };
+    assert_eq!(float_attr("tiltset", "tilt"), vec![2.5, 2.5, 2.5], "Input Radius reads stored radius");
+    assert_eq!(float_attr("rad2", "radius"), vec![2.5, 2.5, 2.5], "Input Tilt reads stored tilt");
+    assert_eq!(float_attr("rad3", "radius"), vec![7.0, 7.0, 7.0], "Input Spline Resolution reads stored resolution");
+    assert_eq!(float_attr("defrad", "radius"), vec![1.0, 1.0, 1.0], "radius default 1.0");
+    assert_eq!(float_attr("deftilt", "tilt"), vec![0.0, 0.0, 0.0], "tilt default 0.0");
+}
+
+#[test]
 fn kmot_sim18_mesh_wraps_bevel_dual_separate_edgesplit_uv() {
     // Fase 3A wraps: MeshBevel / DualMesh / SeparateComponents /
     // EdgeSplit / UvUnwrap / UvPackIslands over existing core ops.

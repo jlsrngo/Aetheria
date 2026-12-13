@@ -1248,6 +1248,15 @@ fn nurbs_ctx(ctx: &mut FieldContext, attributes: &GeometryAttributes, i: usize, 
     if let Some(c) = curve_attr_f64(attributes, "cyclic", 0) {
         ctx.spline_cyclic = c;
     }
+    if let Some(r) = curve_attr_f64(attributes, "radius", i) {
+        ctx.curve_radius = r;
+    }
+    if let Some(t) = curve_attr_f64(attributes, "tilt", i) {
+        ctx.curve_tilt = t;
+    }
+    if let Some(res) = curve_attr_f64(attributes, "resolution", 0) {
+        ctx.spline_resolution = res;
+    }
 }
 
 pub(super) fn eval_set_curve_radius(

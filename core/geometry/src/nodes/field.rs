@@ -64,6 +64,14 @@ pub struct FieldContext {
     pub nurbs_weight: f64,
     /// Spline cyclic flag of the current spline (curve domains).
     pub spline_cyclic: f64,
+    /// Point radius of the current curve point (curve point domain;
+    /// Blender default 1.0 when no radius attribute is stored).
+    pub curve_radius: f64,
+    /// Point tilt of the current curve point (curve point domain).
+    pub curve_tilt: f64,
+    /// Spline resolution_per_segment (curve domains; 0 = unset, the
+    /// `SplineResolution` field falls back to Blender spline defaults).
+    pub spline_resolution: f64,
 }
 
 thread_local! {
@@ -112,6 +120,9 @@ impl Default for FieldContext {
             nurbs_order: 0.0,
             nurbs_weight: 1.0,
             spline_cyclic: 0.0,
+            curve_radius: 1.0,
+            curve_tilt: 0.0,
+            spline_resolution: 0.0,
         }
     }
 }
@@ -158,6 +169,13 @@ pub enum FieldExpr {
     NurbsWeight,
     /// Whether the current spline is cyclic (Blender Input Spline Cyclic).
     SplineCyclic,
+    /// Radius of the current curve point (Blender Input Radius field).
+    CurveRadius,
+    /// Tilt of the current curve point (Blender Input Tilt field).
+    CurveTilt,
+    /// Resolution per segment of the current spline (Blender Input
+    /// Spline Resolution field).
+    SplineResolution,
     HashNoise {
         #[serde(default = "default_one_f64")]
         scale: f64,
@@ -672,6 +690,17 @@ impl FieldExpr {
             }
             Self::NurbsWeight => ctx.nurbs_weight,
             Self::SplineCyclic => ctx.spline_cyclic,
+            Self::CurveRadius => ctx.curve_radius,
+            Self::CurveTilt => ctx.curve_tilt,
+            Self::SplineResolution => {
+                if ctx.spline_resolution > 0.0 {
+                    ctx.spline_resolution
+                } else if ctx.spline_type_code == 1 || ctx.spline_type_code == 2 {
+                    12.0 // Blender default resolution_u for bezier/nurbs splines
+                } else {
+                    1.0 // poly splines are not subdivided
+                }
+            }
             Self::BooleanMath { a, b, operation } => {
                 let av = a.eval(ctx) > 0.5;
                 let bv = b.as_ref().map(|x| x.eval(ctx) > 0.5).unwrap_or(false);
