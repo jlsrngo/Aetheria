@@ -37,6 +37,13 @@ kampanye. Deviasi dicatat jujur per kernel (parsial dinyatakan parsial).
 
 | K-WF8 markers + kamera + switching | File baru `core/scene-core/src/timeline_markers.rs`: `TimelineMarkers` membungkus `motion::TimelineMarker` dengan 12 operasi (add dengan cek duplikat `(time,name)`, add-at-frame via fps, delete, delete-by-name, duplicate `" copy"`, move, rename, select-nearest setengah frame, bind-camera, link-to-scene via `MarkerEntry.scene_id`, listing terurut waktu, ekspor `to_motion_markers`) + `SceneCamera{id,name,focal_length_mm,sensor_width_mm,focus_distance_m,f_stop}` tervalidasi dengan `horizontal_fov_deg`, dan `active_camera_at` (`scene_camera_switch_update` deterministik: cut terakhir ≤ waktu, kamera tak dikenal `[CHECK]`) | push ini |
 
+| K-WF9 fase animasi 3-tahap | File baru `core/scene-core/src/anim_phases.rs`: `AnimationPhase{Blocking,Splining,Polishing}` + gate transisi maju-saja `[CHECK]`, track skalar `ScalarKey{time_s,value,interp}` dengan `sample_track` (Constant tahan, Linear, Bezier=smoothstep hermite auto-clamped v1), konversi batch Constant↔Bezier, `phase_of_track` heuristik v1, keying sets bawaan (`Loc/Rot/Scale/LocRotScale/Available/WholeCharacter` dengan pemetaan kanal terdokumentasi) + aturan auto-keying, pose-slide ops atas `BoneKeyframe` (breakdowner terinterpolasi antar tetangga, push delta eksak, relax ke rata-rata tetangga, blend-to-neighbor, blend-to-rest, propagate), world-space copy/paste pose (Replace/Add), motion-path report + audit segmen rapat, dan `PoseBackupStack` LIFO. Evaluasi bone tetap milik rigging/motion | push ini |
+
+Verifikasi K-WF9: `cargo test -p scene-core --lib anim_phases` → 3 passed
+(sampling constant/linear/bezier titik-tengah eksak + konversi fase,
+breakdown/push/relax/blend/propagate nilai eksak, clipboard
+replace/add, motion path total 7.0 + segmen rapat, backup stack).
+
 Verifikasi K-WF8: `cargo test -p scene-core --lib timeline_markers` → 2 passed
 (12 operasi marker + switching camA@1s/camB@2s deterministik, FOV
 35mm≈54.43°, kamera hantu `[CHECK]`).
@@ -77,8 +84,8 @@ siklus parent/instance + duplikat link `[CHECK]`, export/import round-trip
 
 ## Belum dikerjakan (antrean sesuai dokumen spesifikasi)
 
-1. **K-WF9–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
-   (fase animasi,
+1. **K-WF10–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
+   (lip-sync/bake,
    asset catalog, depsgraph DAG, previs swap, markers/kamera, fase animasi,
    lip-sync/bake, lookdev AOV, crash-safe sequence, stamp, assembly,
    CLI headless, interchange, persistence/undo, outliner, orchestrator LLM,
