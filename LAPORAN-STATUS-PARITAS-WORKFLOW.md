@@ -33,6 +33,12 @@ kampanye. Deviasi dicatat jujur per kernel (parsial dinyatakan parsial).
 
 | K-WF6 true depsgraph DAG + CoW | Perluasan owner `depsgraph.rs` (counter revisi lama tetap): `DepsGraph{nodes, relations}` dengan `DepsNode{id, component: Id/Time/Transform/Geometry/RigPose/Shading/Parameters/Sequencer/Compositor/Volume, entity_id}`, `evaluation_order` Kahn deterministik (rank komponen lalu id; siklus = `[CHECK]` bernama, bukan hang), `parallel_batches` per level topologi, `dependents_of` propagasi kotor hilir, builder `DepsGraph::build` untuk pipeline AllObjects/Collection (node grup collection menggating shading)/ViewLayer (filter include)/Compositor/Render (global sequencer→compositor), `filter_visible_entities` (sync visibilitas), dan `CowSnapshot<S>` copy-on-write (begin/read/peek_committed/commit writeback/rollback). `SceneDepsgraph` skalar lama tidak berubah | push ini |
 
+| K-WF7 previs → hero swap | File baru `core/scene-core/src/previs.rs`: `mark_proxy_collection` (menulis `Collection.proxy_for_asset_id` dari K-WF1), `find_previs_proxies`, `plan_swap` (inspeksi tanpa mutasi), `execute_swap` — transform root proxy (`instance_offset`) pindah ke collection hero, objek proxy bermigrasi (dedup dalam hero), marker yang menyebut/memikat collection proxy (`name` mengandung id / `camera_id` sama) diarahkan ulang ke hero dan dihitung, penanda proxy dibersihkan; error `[CHECK]` untuk bukan-proxy/hero hilang. Kamera framing & timing dipertahankan karena marker+offset ikut berpindah | push ini |
+
+Verifikasi K-WF7: `cargo test -p scene-core --lib previs` → 2 passed
+(swap penuh: offset [1,2,3] + 2 objek + 2 marker berpindah, proxy
+kosong/tak bertanda, swap kedua `[CHECK]`; jalur error).
+
 Verifikasi K-WF6: `cargo test -p scene-core --lib depsgraph` → 4 passed
 (2 lama + urutan Kahn/batch `[[a,d],[b],[c]]`/propagasi, siklus
 `[CHECK]`, builder Render/ViewLayer/Collection dengan posisi
@@ -65,8 +71,8 @@ siklus parent/instance + duplikat link `[CHECK]`, export/import round-trip
 
 ## Belum dikerjakan (antrean sesuai dokumen spesifikasi)
 
-1. **K-WF7–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
-   (previs swap,
+1. **K-WF8–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
+   (markers/cameras,
    asset catalog, depsgraph DAG, previs swap, markers/kamera, fase animasi,
    lip-sync/bake, lookdev AOV, crash-safe sequence, stamp, assembly,
    CLI headless, interchange, persistence/undo, outliner, orchestrator LLM,

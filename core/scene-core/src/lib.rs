@@ -20,6 +20,7 @@ pub mod lib_override;
 pub mod linked_datablocks;
 pub mod masks;
 pub mod material_painter;
+pub mod previs;
 pub mod scene_registry;
 pub mod sequencer;
 pub mod style_pack;
