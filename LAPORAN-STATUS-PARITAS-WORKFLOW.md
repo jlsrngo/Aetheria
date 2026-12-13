@@ -25,6 +25,14 @@ kampanye. Deviasi dicatat jujur per kernel (parsial dinyatakan parsial).
 
 | K-WF2 view layers + light linking | File baru `core/scene-core/src/viewlayer.rs`: `ViewLayer{name, layer_collections, material_override, cryptomatte, use_for_rendering}` dengan `LayerCollection{collection_id | entities, exclude, holdout, indirect_only, hide_viewport}`, migrasi `from_legacy_spec` dari `ViewLayerSpec` eksisting (holdout/indirect → layer collections, material override diteruskan), `CryptomatteFlags{object, material, asset, accurate}` (default object+material), `entity_primary_visible` (tree visibility ∧ bukan exclude/holdout/indirect; hide_viewport hanya mode Viewport), `LightLinkingSet{receivers, blockers}` dengan `light_affects` (blocker-Include menang, receiver kosong = semua terlit), helper scene `visible_entities`/`lit_entities`, field `UnifiedScene.light_linking`. Deviasi: indirect-only diperlakukan tak terlihat primer (pembedaan kontribusi indirect di jalur GPU menyusul seperti catatan ViewLayerSpec) | push ini |
 
+| K-WF3 link/append/packed/master-local | Perluasan owner `linked_datablocks.rs`: `append_subtree` (transitif via field payload `"dependencies"`, deteksi siklus `[CHECK]` lewat tumpukan visiting, dedup per `(file,name)`, Append Reuse opsional), `insert_local` bersama (append lama kini menolak overwrite senyap), `relocate_source`/`remap_block` (pindah folder tanpa putus link), `link_relative` + `resolve_with_base` (path `//` relatif, semantik `USER_RELPATHS`), `make_local`/`make_local_all` (append + unlink), dan `PackedFile`: `pack_files`/`unpack_files` format `AETHPAK1` (LE count, path+size+FNV-1a64+data per berkas, verifikasi hash saat unpack) + `pack_linked_sources` (dedup file sumber store). Payload tetap JSON generik | push ini |
+
+Verifikasi K-WF3: `cargo test -p scene-core --lib linked_datablocks` → 4 passed
+(2 lama + subtree 3 blok unik dengan dedup Base, reuse, konflik/no-reuse
+`[CHECK]`, siklus LoopA↔LoopB `[CHECK]`, relocate 2 blok + remap,
+make-local/all; path `//` join basis, bundle round-trip + korup
+hash `[CHECK]`, pack_linked_sources dedup).
+
 Verifikasi K-WF2: `cargo test -p scene-core --lib viewlayer` → 3 passed
 (exclude collection + holdout entitas, hide_viewport hanya Viewport,
 migrasi legacy spec, receiver/blocker/exclude light linking).
@@ -36,8 +44,8 @@ siklus parent/instance + duplikat link `[CHECK]`, export/import round-trip
 
 ## Belum dikerjakan (antrean sesuai dokumen spesifikasi)
 
-1. **K-WF3–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
-   (link/append/packed files, library overrides,
+1. **K-WF4–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
+   (library overrides,
    asset catalog, depsgraph DAG, previs swap, markers/kamera, fase animasi,
    lip-sync/bake, lookdev AOV, crash-safe sequence, stamp, assembly,
    CLI headless, interchange, persistence/undo, outliner, orchestrator LLM,
