@@ -1135,6 +1135,91 @@
     }
 
     #[test]
+    fn kgp6_gp_layer_blend_modes_composite_per_layer() {
+        use crate::pipeline::gp_strokes::{
+            gp_stroke_segments, GpBlendMode, GpPointInput,
+        };
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(103, &uv_sphere(0.5, 24, 32));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.1, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 103,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.45, 0.7, 1.0],
+            shadow_color: [0.15, 0.2, 0.35, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.08, 0.09, 0.12, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+        let base = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        let centre = (64 * 128 + 64) * 4;
+        let mk = |x: f32, color: [f32; 4]| {
+            let mut p = GpPointInput::new([x, 0.0, 0.62], 0.12, color);
+            p.packed = (255 << 18) | (255 << 9) | 255;
+            p
+        };
+        let green = gp_stroke_segments(
+            &[mk(-0.45, [0.1, 1.0, 0.2, 1.0]), mk(0.45, [0.1, 1.0, 0.2, 1.0])],
+            false,
+            0,
+        );
+
+        // Normal: green overdraws (red stays, green jumps).
+        renderer.upload_gp_layer(81, &green, &[], GpBlendMode::Normal).unwrap();
+        let normal = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        let normal_gain = normal[centre + 1] as i32 - base[centre + 1] as i32;
+        assert!(normal_gain > 20, "normal blend paints green (gain={normal_gain})");
+
+        // Multiply by (0.1, 1, 0.2): red channel collapses toward 0.
+        renderer.upload_gp_layer(81, &green, &[], GpBlendMode::Multiply).unwrap();
+        let multiplied = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert!(
+            multiplied[centre] as i32 + 20 < base[centre] as i32,
+            "multiply must darken red ({} vs base {})",
+            multiplied[centre],
+            base[centre]
+        );
+
+        // Subtract premultiplied green: green channel drops below base.
+        renderer.upload_gp_layer(81, &green, &[], GpBlendMode::Subtract).unwrap();
+        let subtracted = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert!(
+            subtracted[centre + 1] as i32 + 10 < base[centre + 1] as i32,
+            "subtract must darken green ({} vs base {})",
+            subtracted[centre + 1],
+            base[centre + 1]
+        );
+
+        // Divide by (0.1, 1, 0.2): red channel blows out toward 255.
+        renderer.upload_gp_layer(81, &green, &[], GpBlendMode::Divide).unwrap();
+        let divided = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert!(
+            divided[centre] as i32 > base[centre] as i32 + 30,
+            "divide must blow out red ({} vs base {})",
+            divided[centre],
+            base[centre]
+        );
+    }
+
+    #[test]
     fn kmot_ren14_sphere_probes_tint_sides_warm_and_cool() {
         use crate::schema::NprV3Settings;
         use crate::{IrradianceProbeSh, SphereProbeDesc};

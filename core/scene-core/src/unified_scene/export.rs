@@ -547,9 +547,8 @@ impl UnifiedScene {
         if self.npr_v3_settings.is_some() {
             renderer.set_npr_v3_settings(self.npr_v3_settings.clone());
         }
-        // K-GP1 bridge: upload evaluated Grease Pencil strokes (empty
-        // upload clears any previous set so frames never go stale).
-        const GP_STROKE_SET_KEY: u64 = 999_910;
+        // K-GP1/K-GP6 bridge: upload evaluated GP grouped per
+        // (datablock, layer) with the layer blend; stale slots cleared.
         // B1: merged material styles across GP datablocks (first wins).
         let mut gp_styles: std::collections::BTreeMap<
             String,
@@ -560,14 +559,32 @@ impl UnifiedScene {
                 gp_styles.entry(name.clone()).or_insert(*style);
             }
         }
-        let gp_segments =
-            crate::grease_pencil::evaluated_gp_segments(&frame.gp_strokes, &gp_styles);
-        renderer.upload_gp_strokes(GP_STROKE_SET_KEY, &gp_segments)?;
-        // K-GP5 bridge: triangulated fills drawn under the strokes.
-        const GP_FILL_SET_KEY: u64 = 999_915;
-        let gp_fills =
-            crate::grease_pencil::evaluated_gp_fill_vertices(&frame.gp_strokes, &gp_styles);
-        renderer.upload_gp_fills(GP_FILL_SET_KEY, &gp_fills)?;
+        const GP_LAYER_KEY_BASE: u64 = 999_920;
+        let mut layer_idx = 0u64;
+        let mut start = 0usize;
+        while start < frame.gp_strokes.len() {
+            let key0 = (
+                frame.gp_strokes[start].datablock.clone(),
+                frame.gp_strokes[start].layer_index,
+            );
+            let mut end = start + 1;
+            while end < frame.gp_strokes.len()
+                && frame.gp_strokes[end].datablock == key0.0
+                && frame.gp_strokes[end].layer_index == key0.1
+            {
+                end += 1;
+            }
+            let group = &frame.gp_strokes[start..end];
+            let segs = crate::grease_pencil::evaluated_gp_segments(group, &gp_styles);
+            let fills = crate::grease_pencil::evaluated_gp_fill_vertices(group, &gp_styles);
+            let blend = group[0].blend_mode.to_render();
+            renderer.upload_gp_layer(GP_LAYER_KEY_BASE + layer_idx * 4, &segs, &fills, blend)?;
+            layer_idx += 1;
+            start = end;
+        }
+        for stale in layer_idx..64 {
+            renderer.remove_gp_layer(GP_LAYER_KEY_BASE + stale * 4);
+        }
         // K-GP3 bridge: GP light pool from sun + lookdev settings.
         let gp_lights = render_gpu::gp_strokes::gp_lights_from_settings(
             light_dir,

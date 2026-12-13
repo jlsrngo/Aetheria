@@ -127,6 +127,23 @@ impl RigRenderer {
         self.gbuffer.gp_fill_count(key)
     }
 
+    /// K-GP6: uploads one GP layer (segments + fills + blend mode);
+    /// layers composite in key order.
+    pub fn upload_gp_layer(
+        &mut self,
+        key: u64,
+        segments: &[crate::pipeline::gp_strokes::GpStrokeSegmentData],
+        fills: &[crate::pipeline::gp_strokes::GpFillVertex],
+        blend: crate::pipeline::gp_strokes::GpBlendMode,
+    ) -> Result<(), String> {
+        self.gbuffer.upload_gp_layer(&self.device, key, segments, fills, blend)
+    }
+
+    /// K-GP6: removes one GP layer set.
+    pub fn remove_gp_layer(&mut self, key: u64) {
+        self.gbuffer.remove_gp_layer(key);
+    }
+
     /// K-REN19: uploads a point cloud via the splat pass (tiny sigma billboards).
     pub fn upload_point_cloud(
         &mut self,

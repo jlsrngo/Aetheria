@@ -391,6 +391,7 @@ impl UnifiedScene {
                         stroke: evaluated,
                         props: layer_props,
                         material,
+                        blend_mode: layer.blend_mode,
                     });
                 }
             }

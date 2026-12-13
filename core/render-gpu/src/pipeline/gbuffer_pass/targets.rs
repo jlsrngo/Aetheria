@@ -139,6 +139,17 @@ impl GbufferPipeline {
         let planar_refl_view = planar_refl_tex.create_view(&Default::default());
         let planar_refl_depth_view = planar_refl_depth_tex.create_view(&Default::default());
         let final_view = final_tex.create_view(&Default::default());
+        let final_copy_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("nprv3-final-copy"),
+            size: out_size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let final_copy_view = final_copy_tex.create_view(&Default::default());
         // K-GP7: GP accumulation + revealage targets. K-GP28: rendered
         // at 2x output resolution and perceptually downsampled.
         let gp_scale: u32 = if out_w * 2 <= self.max_tex_dim && out_h * 2 <= self.max_tex_dim {
@@ -257,6 +268,8 @@ impl GbufferPipeline {
             planar_refl_depth_view,
             final_tex,
             final_view,
+            final_copy_tex,
+            final_copy_view,
             outline_bg,
             outline_ubuf,
             resolve_ubuf,

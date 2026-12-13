@@ -118,6 +118,10 @@ pub(crate) struct GbufferTargets {
     pub(crate) planar_refl_depth_view: wgpu::TextureView,
     pub(crate) final_tex: wgpu::Texture,
     pub(crate) final_view: wgpu::TextureView,
+    // K-GP6: copy of the destination frame sampled by the GP composite.
+    #[allow(dead_code)]
+    pub(crate) final_copy_tex: wgpu::Texture,
+    pub(crate) final_copy_view: wgpu::TextureView,
     pub(crate) outline_bg: wgpu::BindGroup,
     pub(crate) outline_ubuf: wgpu::Buffer,
     pub(crate) resolve_ubuf: wgpu::Buffer,

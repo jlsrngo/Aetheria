@@ -135,6 +135,8 @@ pub struct EvaluatedGpStroke {
     pub props: crate::grease_pencil::GpLayerProps,
     /// K-GP24 layer/stroke material name (None when unresolved).
     pub material: Option<String>,
+    /// K-GP6 layer blend mode for this stroke's layer.
+    pub blend_mode: crate::grease_pencil::GpBlendMode,
 }
 
 /// Complete causal frame evaluation result across Motion -> Rig -> Forma Skinning.

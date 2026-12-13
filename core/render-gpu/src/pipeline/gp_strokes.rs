@@ -1142,15 +1142,46 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// Per-layer GP blend mode (kernel K-GP6), applied when compositing a
+/// layer's premultiplied accumulation over the frame (`None`/`Add` map
+/// to normal-over / additive variants in the composite shader).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GpBlendMode {
+    #[default]
+    Normal,
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    HardLight,
+}
+
+impl GpBlendMode {
+    pub fn code(self) -> f32 {
+        match self {
+            GpBlendMode::Normal => 0.0,
+            GpBlendMode::Add => 1.0,
+            GpBlendMode::Subtract => 2.0,
+            GpBlendMode::Multiply => 3.0,
+            GpBlendMode::Divide => 4.0,
+            GpBlendMode::HardLight => 5.0,
+        }
+    }
+}
+
 /// K-GP7 composite: premultiplied GP accumulation modulated by
 /// `(1 - reveal)` over the resolved frame. K-GP28: when the GP
 /// accumulation target is supersampled, the 2x2 subpixels are averaged
-/// in perceptual space (upstream accumulation shader math).
+/// in perceptual space (upstream accumulation shader math). K-GP6:
+/// `comp_u.w` selects the layer blend operation against a copy of the
+/// destination frame (replace blending; the copy breaks the feedback
+/// loop of sampling the attachment being written).
 pub const GP_COMPOSITE_WGSL: &str = r#"
 @group(0) @binding(0) var gp_tx: texture_2d<f32>;
 @group(0) @binding(1) var reveal_tx: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
 @group(0) @binding(3) var<uniform> comp_u: vec4<f32>;
+@group(0) @binding(4) var dst_tx: texture_2d<f32>;
 
 fn scene_to_perceptual(c: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(log2(max(c.rgb, vec3<f32>(0.0)) + 0.5), c.a);
@@ -1201,7 +1232,41 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         rev_a = textureSample(reveal_tx, samp, in.uv).a;
     }
     let f = 1.0 - rev_a;
-    return vec4<f32>(gp.rgb * f, gp.a * f);
+    let s = vec4<f32>(gp.rgb * f, gp.a * f);
+    let dst = textureSample(dst_tx, samp, in.uv);
+    let da = dst.a;
+    let dp = dst.rgb * da;
+    let src_straight = select(vec3<f32>(1.0), s.rgb / max(s.a, 1e-4), s.a > 1e-4);
+    let mode = u32(comp_u.w + 0.5);
+    var out_p: vec3<f32>;
+    var out_a: f32;
+    if (mode == 1u) {
+        out_p = dp + s.rgb;
+        out_a = clamp(da + s.a, 0.0, 1.0);
+    } else if (mode == 2u) {
+        out_p = max(dp - s.rgb, vec3<f32>(0.0));
+        out_a = da;
+    } else if (mode == 3u) {
+        out_p = mix(dp, dst.rgb * src_straight * da, s.a);
+        out_a = da;
+    } else if (mode == 4u) {
+        let blended = dst.rgb / max(src_straight, vec3<f32>(1e-4));
+        out_p = mix(dp, blended * da, s.a);
+        out_a = da;
+    } else if (mode == 5u) {
+        let hl = select(
+            1.0 - 2.0 * (1.0 - dst.rgb) * (1.0 - src_straight),
+            2.0 * dst.rgb * src_straight,
+            src_straight < vec3<f32>(0.5),
+        );
+        out_p = mix(dp, hl * da, s.a);
+        out_a = da;
+    } else {
+        out_p = s.rgb + dp * (1.0 - s.a);
+        out_a = s.a + da * (1.0 - s.a);
+    }
+    let out_rgb = out_p / max(out_a, 1e-4);
+    return vec4<f32>(clamp(out_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(out_a, 0.0, 1.0));
 }
 "#;
 
@@ -1316,6 +1381,28 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         self.gp_fill_holdout_sets.remove(&key);
     }
 
+    /// K-GP6: uploads one layer's segments + fills under `key` with a
+    /// blend mode (drawn in key order, composited per layer).
+    pub(crate) fn upload_gp_layer(
+        &mut self,
+        device: &wgpu::Device,
+        key: u64,
+        segments: &[GpStrokeSegmentData],
+        fills: &[GpFillVertex],
+        blend: GpBlendMode,
+    ) -> Result<(), String> {
+        self.upload_gp_strokes(device, key, segments)?;
+        self.upload_gp_fills(device, key, fills)?;
+        self.gp_layer_blends.insert(key, blend);
+        Ok(())
+    }
+
+    pub(crate) fn remove_gp_layer(&mut self, key: u64) {
+        self.remove_gp_strokes(key);
+        self.remove_gp_fills(key);
+        self.gp_layer_blends.remove(&key);
+    }
+
     pub(crate) fn gp_fill_count(&self, key: u64) -> u32 {
         self.gp_fill_sets.get(&key).map(|(_, n)| *n).unwrap_or(0)
             + self.gp_fill_holdout_sets.get(&key).map(|(_, n)| *n).unwrap_or(0)
@@ -1395,15 +1482,52 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             bytemuck::bytes_of(&make_fill_uniform(1.0)),
         );
 
+        // K-GP6: layer keys in draw order (union of all set maps).
+        let mut layer_keys: Vec<u64> = Vec::new();
+        for k in self
+            .gp_stroke_sets
+            .keys()
+            .chain(self.gp_holdout_sets.keys())
+            .chain(self.gp_fill_sets.keys())
+            .chain(self.gp_fill_holdout_sets.keys())
+            .chain(self.gp_layer_blends.keys())
+        {
+            if !layer_keys.contains(k) {
+                layer_keys.push(*k);
+            }
+        }
+        layer_keys.sort_unstable();
+        // One composite uniform slot (16 B) per layer at 256-byte stride.
+        {
+            let mut slots = [[0.0f32; 4]; 64 * 16];
+            for (i, key) in layer_keys.iter().take(64).enumerate() {
+                let blend = self
+                    .gp_layer_blends
+                    .get(key)
+                    .copied()
+                    .unwrap_or_default();
+                slots[i * 16] = [
+                    width as f32,
+                    height as f32,
+                    targets.gp_scale as f32,
+                    blend.code(),
+                ];
+            }
+            queue.write_buffer(
+                &self.gp_composite_uniform_buf,
+                0,
+                bytemuck::cast_slice(&slots),
+            );
+        }
+
         let draw_sets = |encoder: &mut wgpu::CommandEncoder,
                          pipeline: &wgpu::RenderPipeline,
                          uniform_buf: &wgpu::Buffer,
                          sets: &std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
+                         keys: &[u64],
                          view: &wgpu::TextureView,
                          clear: bool,
                          label: &str| {
-            let mut keys: Vec<u64> = sets.keys().copied().collect();
-            keys.sort_unstable();
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(label),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1424,7 +1548,9 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             });
             rpass.set_pipeline(pipeline);
             for key in keys {
-                let (buffer, count) = &sets[&key];
+                let Some((buffer, count)) = sets.get(key) else {
+                    continue;
+                };
                 if *count == 0 {
                     continue;
                 }
@@ -1459,16 +1585,15 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             }
         };
 
-        // K-GP5 fills first (upstream draws fill under stroke), clearing
-        // both GP targets; stroke passes then accumulate on top.
+        // K-GP5 fills first within each layer (upstream draws fill under
+        // stroke), clearing both GP targets; strokes accumulate on top.
         let draw_fill_sets = |encoder: &mut wgpu::CommandEncoder,
                               pipeline: &wgpu::RenderPipeline,
                               uniform_buf: &wgpu::Buffer,
                               sets: &std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
+                              keys: &[u64],
                               view: &wgpu::TextureView,
                               label: &str| {
-            let mut keys: Vec<u64> = sets.keys().copied().collect();
-            keys.sort_unstable();
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(label),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1485,7 +1610,9 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             });
             rpass.set_pipeline(pipeline);
             for key in keys {
-                let (buffer, count) = &sets[&key];
+                let Some((buffer, count)) = sets.get(key) else {
+                    continue;
+                };
                 if *count == 0 {
                     continue;
                 }
@@ -1519,91 +1646,120 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                 rpass.draw(0..*count, 0..1);
             }
         };
-        draw_fill_sets(
-            encoder,
-            &self.gp_fill_pipeline,
-            &self.gp_fill_uniform_buf,
-            &self.gp_fill_sets,
-            &targets.gp_view,
-            "nprv3-gp-fill-pass",
-        );
+
+        // K-GP7: holdout revealage is global across layers (upstream
+        // single-pass semantics): render every holdout set first, then
+        // each layer's composite modulates by the combined reveal.
         draw_fill_sets(
             encoder,
             &self.gp_fill_holdout_pipeline,
             &self.gp_fill_holdout_uniform_buf,
             &self.gp_fill_holdout_sets,
+            &layer_keys,
             &targets.reveal_view,
             "nprv3-gp-fill-reveal-pass",
-        );
-
-        draw_sets(
-            encoder,
-            &self.gp_stroke_pipeline,
-            &self.gp_stroke_uniform_buf,
-            &self.gp_stroke_sets,
-            &targets.gp_view,
-            false,
-            "nprv3-gp-accum-pass",
         );
         draw_sets(
             encoder,
             &self.gp_holdout_pipeline,
             &self.gp_holdout_uniform_buf,
             &self.gp_holdout_sets,
+            &layer_keys,
             &targets.reveal_view,
             false,
             "nprv3-gp-reveal-pass",
         );
 
-        queue.write_buffer(
-            &self.gp_composite_uniform_buf,
-            0,
-            bytemuck::bytes_of(&[
-                width as f32,
-                height as f32,
-                targets.gp_scale as f32,
-                0.0,
-            ]),
-        );
-        let composite_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("nprv3-gp-composite-bg"),
-            layout: &self.gp_composite_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&targets.gp_view),
+        for (layer_idx, key) in layer_keys.iter().take(64).enumerate() {
+            let one = [*key];
+            draw_fill_sets(
+                encoder,
+                &self.gp_fill_pipeline,
+                &self.gp_fill_uniform_buf,
+                &self.gp_fill_sets,
+                &one,
+                &targets.gp_view,
+                "nprv3-gp-fill-pass",
+            );
+            draw_sets(
+                encoder,
+                &self.gp_stroke_pipeline,
+                &self.gp_stroke_uniform_buf,
+                &self.gp_stroke_sets,
+                &one,
+                &targets.gp_view,
+                false,
+                "nprv3-gp-accum-pass",
+            );
+
+            // K-GP6: snapshot destination, then composite this layer.
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &targets.final_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
                 },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&targets.reveal_view),
+                wgpu::TexelCopyTextureInfo {
+                    texture: &targets.final_copy_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
                 },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::Sampler(&self.gp_sampler),
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
                 },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: self.gp_composite_uniform_buf.as_entire_binding(),
-                },
-            ],
-        });
-        let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("nprv3-gp-composite-pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &targets.final_view,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            occlusion_query_set: None,
-            timestamp_writes: None,
-        });
-        rpass.set_pipeline(&self.gp_composite_pipeline);
-        rpass.set_bind_group(0, &composite_bg, &[]);
-        rpass.draw(0..3, 0..1);
+            );
+            let composite_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("nprv3-gp-composite-bg"),
+                layout: &self.gp_composite_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&targets.gp_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&targets.reveal_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&self.gp_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &self.gp_composite_uniform_buf,
+                            offset: (layer_idx * 256) as u64,
+                            size: std::num::NonZeroU64::new(16),
+                        }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&targets.final_copy_view),
+                    },
+                ],
+            });
+            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("nprv3-gp-composite-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.final_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+            });
+            rpass.set_pipeline(&self.gp_composite_pipeline);
+            rpass.set_bind_group(0, &composite_bg, &[]);
+            rpass.draw(0..3, 0..1);
+        }
     }
 }
 

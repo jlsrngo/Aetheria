@@ -136,7 +136,7 @@ pub enum GpCapType {
     Flat,
 }
 
-/// Dot/square alignment mode (kernel K-GP2; `Line` = continuous stroke).
+/// Datablock dot/square alignment mode (kernel K-GP2; `Line` = continuous stroke).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GpStrokeAlignment {
@@ -360,6 +360,34 @@ pub struct GpFrame {
     pub props: GpLayerProps,
 }
 
+/// Layer blend mode (kernel K-GP6); `None` composites alpha-over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpBlendMode {
+    #[default]
+    None,
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    HardLight,
+}
+
+impl GpBlendMode {
+    /// Maps onto the render-gpu blend mode (`None` = normal over).
+    pub fn to_render(self) -> render_gpu::gp_strokes::GpBlendMode {
+        use render_gpu::gp_strokes::GpBlendMode as R;
+        match self {
+            GpBlendMode::None => R::Normal,
+            GpBlendMode::Add => R::Add,
+            GpBlendMode::Subtract => R::Subtract,
+            GpBlendMode::Multiply => R::Multiply,
+            GpBlendMode::Divide => R::Divide,
+            GpBlendMode::HardLight => R::HardLight,
+        }
+    }
+}
+
 /// One animation layer: keyframed frames held until the next keyframe (Blender GP default).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -373,6 +401,9 @@ pub struct GpLayer {
     /// stroke `material_index` lookup in `datablock.materials`).
     #[serde(default)]
     pub material: Option<String>,
+    /// Layer blend mode (kernel K-GP6).
+    #[serde(default)]
+    pub blend_mode: GpBlendMode,
 }
 
 impl GpLayer {
@@ -383,6 +414,7 @@ impl GpLayer {
             opacity: 1.0,
             hide: false,
             material: None,
+            blend_mode: GpBlendMode::None,
         }
     }
 
@@ -2077,6 +2109,7 @@ mod tests {
             stroke: stroke.clone(),
             props: GpLayerProps::default(),
             material: None,
+            blend_mode: Default::default(),
         };
         let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new());
         assert_eq!(segs.len(), 2, "one dot instance per point");
@@ -2090,6 +2123,7 @@ mod tests {
             stroke: single,
             props: GpLayerProps::default(),
             material: None,
+            blend_mode: Default::default(),
         };
         let segs1 = evaluated_gp_segments(std::slice::from_ref(&evaluated_single), &BTreeMap::new());
         assert_eq!(segs1.len(), 1);
@@ -2109,6 +2143,7 @@ mod tests {
             stroke,
             props: GpLayerProps::default(),
             material: None,
+            blend_mode: Default::default(),
         };
         let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new());
         assert_eq!(segs.len(), 1);
@@ -2128,6 +2163,7 @@ mod tests {
             stroke,
             props: GpLayerProps::default(),
             material: None,
+            blend_mode: Default::default(),
         };
         let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new());
         assert_eq!(segs.len(), 1);
@@ -2153,6 +2189,7 @@ mod tests {
             stroke,
             props: GpLayerProps::default(),
             material: None,
+            blend_mode: Default::default(),
         };
         let verts = evaluated_gp_fill_vertices(std::slice::from_ref(&evaluated), &BTreeMap::new());
         assert_eq!(verts.len(), 6, "square = 2 triangles = 6 soup vertices");
@@ -2203,6 +2240,7 @@ mod tests {
             stroke: stroke.clone(),
             props: GpLayerProps::default(),
             material: Some("ink".to_string()),
+            blend_mode: Default::default(),
         };
         assert!(evaluated_gp_segments(std::slice::from_ref(&evaluated), &styles).is_empty());
         assert_eq!(
