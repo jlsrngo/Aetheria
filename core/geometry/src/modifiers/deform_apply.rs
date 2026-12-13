@@ -48,7 +48,8 @@ pub(crate) fn apply_screw(
             if m < 2 {
                 continue;
             }
-            for i in 0..m {
+            let edge_count = if m == 2 { 1 } else { m };
+            for i in 0..edge_count {
                 let a = face.verts[i];
                 let b = face.verts[(i + 1) % m];
                 let mut wall = face.clone();

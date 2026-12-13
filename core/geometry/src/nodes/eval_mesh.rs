@@ -712,7 +712,7 @@ pub(super) fn eval_extrude_mesh_mode(
         unreachable!()
     };
     let mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(input, external, visiting, cache)?)?;
-    let off = Vec3::new(offset[0], offset[1], offset[2]) * *offset_scale;
+    let fixed_off = offset.map(|o| Vec3::new(o[0], o[1], o[2]) * *offset_scale);
     let mode_lc = mode.trim().to_ascii_lowercase();
     let count = if mode_lc == "vertices" || mode_lc == "verts" || mode_lc == "point" {
         mesh.verts.len()
@@ -724,6 +724,10 @@ pub(super) fn eval_extrude_mesh_mode(
     out.verts = mesh.verts.clone();
 
     let vnorms = vertex_normals(&mesh);
+    let vert_off = |vi: usize| -> Vec3 { fixed_off.unwrap_or_else(|| vnorms[vi] * *offset_scale) };
+    let face_off = |fi: usize| -> Vec3 {
+        fixed_off.unwrap_or_else(|| mesh.face_normal(fi) * *offset_scale)
+    };
     if mode_lc == "vertices" || mode_lc == "verts" || mode_lc == "point" {
         out.faces = mesh.faces.clone();
         for (vi, &p) in mesh.verts.iter().enumerate() {
@@ -732,7 +736,7 @@ pub(super) fn eval_extrude_mesh_mode(
                 fld.eval(&ctx) > 0.5
             });
             if selected {
-                let nv = out.add_vert(p + off);
+                let nv = out.add_vert(p + vert_off(vi));
                 out.add_face(smallvec![vi, nv], 1, Some("extrude_vert"));
             }
         }
@@ -766,8 +770,8 @@ pub(super) fn eval_extrude_mesh_mode(
                     continue;
                 }
                 if v_sel[a] && v_sel[b] {
-                    let na = *new_vert.entry(a).or_insert_with(|| out.add_vert(mesh.verts[a] + off));
-                    let nb = *new_vert.entry(b).or_insert_with(|| out.add_vert(mesh.verts[b] + off));
+                    let na = *new_vert.entry(a).or_insert_with(|| out.add_vert(mesh.verts[a] + vert_off(a)));
+                    let nb = *new_vert.entry(b).or_insert_with(|| out.add_vert(mesh.verts[b] + vert_off(b)));
                     let fi = out.add_face(smallvec![a, b, nb, na], face.op_id, Some("extrude_edge"));
                     out.faces[fi].mat_id = face.mat_id;
                 }
@@ -795,10 +799,11 @@ pub(super) fn eval_extrude_mesh_mode(
                 out.faces.push(face.clone());
                 continue;
             }
+            let f_off = face_off(fi);
             let m = face.verts.len();
             let mut top = smallvec::SmallVec::<[usize; 4]>::with_capacity(m);
             for &vi in &face.verts {
-                top.push(out.add_vert(mesh.verts[vi] + off));
+                top.push(out.add_vert(mesh.verts[vi] + f_off));
             }
             let mut cap = face.clone();
             cap.verts = top.clone();
@@ -816,20 +821,30 @@ pub(super) fn eval_extrude_mesh_mode(
         }
     } else {
         let mut dir_edge_faces: BTreeMap<(usize, usize), Vec<(usize, usize, usize)>> = BTreeMap::new();
+        let mut accum_off: BTreeMap<usize, (Vec3, usize)> = BTreeMap::new();
+        for (fi, face) in mesh.faces.iter().enumerate() {
+            if face_sel[fi] {
+                let f_off = face_off(fi);
+                for &vi in &face.verts {
+                    let e = accum_off.entry(vi).or_insert((Vec3::ZERO, 0));
+                    e.0 += f_off;
+                    e.1 += 1;
+                }
+            }
+        }
         let mut vert_shifted: BTreeMap<usize, usize> = BTreeMap::new();
+        for (vi, (sum_off, cnt)) in accum_off {
+            let avg_off = sum_off * (1.0 / cnt.max(1) as f64);
+            vert_shifted.insert(vi, out.add_vert(mesh.verts[vi] + avg_off));
+        }
         for (fi, face) in mesh.faces.iter().enumerate() {
             if !face_sel[fi] {
                 out.faces.push(face.clone());
                 continue;
             }
             let m = face.verts.len();
-            let mut top = smallvec::SmallVec::<[usize; 4]>::with_capacity(m);
-            for &vi in &face.verts {
-                let nv = *vert_shifted
-                    .entry(vi)
-                    .or_insert_with(|| out.add_vert(mesh.verts[vi] + off));
-                top.push(nv);
-            }
+            let top: smallvec::SmallVec<[usize; 4]> =
+                face.verts.iter().map(|vi| vert_shifted[vi]).collect();
             let mut cap = face.clone();
             cap.verts = top;
             cap.add_tag("extrude_top");

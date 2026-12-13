@@ -846,10 +846,10 @@ fn kmot_batch_m4_geonodes_resolution_extrude_deform_rest_and_cdt() {
     let g_ext = graph(
         vec![
             ("grid", GeoNodeKind::ObjectInfo { object_key: "sheet".into() }),
-            ("faces_ind", GeoNodeKind::ExtrudeMeshMode { input: "grid".into(), offset: [0.0, 0.0, 1.0], offset_scale: 0.5, mode: "faces".into(), individual: true, selection_field: None }),
-            ("faces_reg", GeoNodeKind::ExtrudeMeshMode { input: "grid".into(), offset: [0.0, 0.0, 1.0], offset_scale: 0.5, mode: "faces".into(), individual: false, selection_field: None }),
-            ("edges", GeoNodeKind::ExtrudeMeshMode { input: "grid".into(), offset: [0.0, 0.0, 0.5], offset_scale: 1.0, mode: "edges".into(), individual: false, selection_field: None }),
-            ("verts", GeoNodeKind::ExtrudeMeshMode { input: "grid".into(), offset: [0.0, 0.0, 0.5], offset_scale: 1.0, mode: "vertices".into(), individual: false, selection_field: None }),
+            ("faces_ind", GeoNodeKind::ExtrudeMeshMode { input: "grid".into(), offset: Some([0.0, 0.0, 1.0]), offset_scale: 0.5, mode: "faces".into(), individual: true, selection_field: None }),
+            ("faces_reg", GeoNodeKind::ExtrudeMeshMode { input: "grid".into(), offset: Some([0.0, 0.0, 1.0]), offset_scale: 0.5, mode: "faces".into(), individual: false, selection_field: None }),
+            ("edges", GeoNodeKind::ExtrudeMeshMode { input: "grid".into(), offset: Some([0.0, 0.0, 0.5]), offset_scale: 1.0, mode: "edges".into(), individual: false, selection_field: None }),
+            ("verts", GeoNodeKind::ExtrudeMeshMode { input: "grid".into(), offset: Some([0.0, 0.0, 0.5]), offset_scale: 1.0, mode: "vertices".into(), individual: false, selection_field: None }),
         ],
         "faces_ind",
     );

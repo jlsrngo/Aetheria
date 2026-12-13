@@ -147,13 +147,15 @@ pub fn deform_simple(
             }
         }
         "taper" => {
-            let k = factor.clamp(-0.95, 4.0);
+            // Blender `MOD_simpledeform`: normalized symmetric coordinate u in [-0.5, 0.5]
+            // centered on the bounding box center (`sc = 1.0 + factor * u`).
+            let k = factor.clamp(-1.95, 8.0);
             for v in &mut out.verts {
                 let rel = *v - c;
                 let u = match axis {
-                    'x' | 'X' => (v.x - min_t) / span_t,
-                    'y' | 'Y' => (v.y - min_t) / span_t,
-                    _ => (v.z - min_t) / span_t,
+                    'x' | 'X' => (v.x - min_t) / span_t - 0.5,
+                    'y' | 'Y' => (v.y - min_t) / span_t - 0.5,
+                    _ => (v.z - min_t) / span_t - 0.5,
                 };
                 let sc = (1.0 + k * u).max(0.05);
                 *v = match axis {
@@ -164,33 +166,37 @@ pub fn deform_simple(
             }
         }
         "bend" => {
+            // Blender `MOD_simpledeform` `simpleDeform_bend`:
+            // - Z axis stays fixed; bends along X in XY plane toward +Y
+            // - X axis stays fixed; bends along Z in ZY plane toward +Y
+            // - Y axis stays fixed; bends along Z in ZX plane toward +X
             let total_rad = angle_deg.to_radians();
             if total_rad.abs() > 1e-5 {
-                // Arc radius R = L / theta so arc length along neutral center axis is preserved!
-                let radius = span_t / total_rad;
+                let bend_span = match axis {
+                    'z' | 'Z' => sz.x.max(1e-6),
+                    _ => sz.z.max(1e-6),
+                };
+                let radius = bend_span / total_rad;
                 for v in &mut out.verts {
                     let rel = *v - c;
                     match axis {
-                        // Bend along X (curving toward +Z)
                         'x' | 'X' => {
-                            let theta = rel.x / radius;
-                            let r = radius - rel.z;
+                            let theta = rel.z / radius;
+                            let r = radius - rel.y;
                             let (s, cs) = theta.sin_cos();
-                            *v = Vec3::new(c.x + r * s, v.y, c.z + radius - r * cs);
+                            *v = Vec3::new(v.x, c.y + radius - r * cs, c.z + r * s);
                         }
-                        // Bend along Y (curving toward +Z)
                         'y' | 'Y' => {
-                            let theta = rel.y / radius;
-                            let r = radius - rel.z;
-                            let (s, cs) = theta.sin_cos();
-                            *v = Vec3::new(v.x, c.y + r * s, c.z + radius - r * cs);
-                        }
-                        // Bend along Z (curving toward +X)
-                        _ => {
                             let theta = rel.z / radius;
                             let r = radius - rel.x;
                             let (s, cs) = theta.sin_cos();
                             *v = Vec3::new(c.x + radius - r * cs, v.y, c.z + r * s);
+                        }
+                        _ => {
+                            let theta = rel.x / radius;
+                            let r = radius - rel.y;
+                            let (s, cs) = theta.sin_cos();
+                            *v = Vec3::new(c.x + r * s, c.y + radius - r * cs, v.z);
                         }
                     }
                 }

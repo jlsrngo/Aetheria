@@ -54,38 +54,36 @@ pub(crate) fn apply_edge_split(mesh: &PolyMesh, split_angle_deg: f64) -> PolyMes
             parent[rb] = ra;
         }
     }
-    // Map undirected edge -> corners at its endpoints.
-    let mut edge_corners: std::collections::BTreeMap<(usize, usize), Vec<(usize, usize)>> =
+    // Map undirected edge `(min_v, max_v)` -> `(fi, corner_at_min_v, corner_at_max_v)`.
+    let mut edge_corners: std::collections::BTreeMap<(usize, usize), Vec<(usize, usize, usize)>> =
         std::collections::BTreeMap::new();
     for (fi, face) in mesh.faces.iter().enumerate() {
         let m = face.verts.len();
         for ci in 0..m {
             let a = face.verts[ci];
             let b = face.verts[(ci + 1) % m];
-            let key = if a < b { (a, b) } else { (b, a) };
-            edge_corners
-                .entry(key)
-                .or_default()
-                .push((fi, corner_offset[fi] + ci));
+            let c_a = corner_offset[fi] + ci;
+            let c_b = corner_offset[fi] + (ci + 1) % m;
+            let (key, ca, cb) = if a < b {
+                ((a, b), c_a, c_b)
+            } else {
+                ((b, a), c_b, c_a)
+            };
+            edge_corners.entry(key).or_default().push((fi, ca, cb));
         }
     }
     let threshold = split_angle_deg.to_radians().cos();
-    for ((a, b), corners) in &edge_corners {
+    for ((_a, _b), corners) in &edge_corners {
         if corners.len() != 2 {
             continue;
         }
-        let (f1, c1) = corners[0];
-        let (f2, c2) = corners[1];
+        let (f1, c1a, c1b) = corners[0];
+        let (f2, c2a, c2b) = corners[1];
         let dot = face_normal(f1).dot(face_normal(f2)).clamp(-1.0, 1.0);
         if dot >= threshold {
-            // Smooth enough: weld the corner pairs at both endpoints.
-            let next1 =
-                corner_offset[f1] + (c1 - corner_offset[f1] + 1) % mesh.faces[f1].verts.len();
-            let next2 =
-                corner_offset[f2] + (c2 - corner_offset[f2] + 1) % mesh.faces[f2].verts.len();
-            let _ = (a, b);
-            union(&mut parent, c1, c2);
-            union(&mut parent, next1, next2);
+            // Smooth enough: weld matching endpoints (`_a` with `_a`, `_b` with `_b`).
+            union(&mut parent, c1a, c2a);
+            union(&mut parent, c1b, c2b);
         }
     }
     let mut remap: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
@@ -981,6 +979,126 @@ pub(crate) fn apply_wireframe(
     if !(thickness > 0.0 && thickness.is_finite()) || !offset.is_finite() {
         return Err("[CHECK] wireframe thickness must be positive/finite and offset finite".into());
     }
+    if mesh.verts.is_empty() || mesh.faces.is_empty() {
+        return Ok(PolyMesh::new());
+    }
+    use std::collections::{BTreeMap, HashMap};
+    let mut edge_halfs: BTreeMap<(usize, usize), Vec<(usize, usize, usize, usize, usize)>> =
+        BTreeMap::new();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let m = face.verts.len();
+        if m < 3 {
+            continue;
+        }
+        for k in 0..m {
+            let a = face.verts[k];
+            let b = face.verts[(k + 1) % m];
+            if a == b || a >= mesh.verts.len() || b >= mesh.verts.len() {
+                continue;
+            }
+            let key = if a < b { (a, b) } else { (b, a) };
+            edge_halfs
+                .entry(key)
+                .or_default()
+                .push((fi, a, b, k, (k + 1) % m));
+        }
+    }
+    let is_closed_manifold = !edge_halfs.is_empty()
+        && edge_halfs.values().all(|h| h.len() == 2)
+        && mesh.faces.iter().all(|f| f.verts.len() >= 3);
+
+    if is_closed_manifold {
+        let mut out = PolyMesh::new();
+        out.materials = mesh.materials.clone();
+        let normals = local_vertex_normals(mesh);
+        let d_out = (1.0 + offset) * thickness * 0.5;
+        let d_in = (1.0 - offset) * thickness * 0.5;
+        let d_face = thickness * 0.5;
+        let mut v_out = Vec::with_capacity(mesh.verts.len());
+        let mut v_in = Vec::with_capacity(mesh.verts.len());
+        for (vi, &p) in mesh.verts.iter().enumerate() {
+            v_out.push(out.add_vert(p + normals[vi] * d_out));
+        }
+        for (vi, &p) in mesh.verts.iter().enumerate() {
+            v_in.push(out.add_vert(p - normals[vi] * d_in));
+        }
+        let mut face_corner_verts: Vec<Vec<usize>> = Vec::with_capacity(mesh.faces.len());
+        let mut face_centers: Vec<Vec3> = Vec::with_capacity(mesh.faces.len());
+        for face in &mesh.faces {
+            let m = face.verts.len();
+            let fn_raw = (0..m).fold(Vec3::ZERO, |acc, k| {
+                let p0 = mesh.verts[face.verts[k]];
+                let p1 = mesh.verts[face.verts[(k + 1) % m]];
+                acc + p0.cross(p1)
+            });
+            let fn_i = if fn_raw.len_sq() > 1e-18 {
+                fn_raw.normalized()
+            } else {
+                Vec3::Z
+            };
+            let f_cen = face.verts.iter().fold(Vec3::ZERO, |acc, &v| acc + mesh.verts[v])
+                * (1.0 / m as f64);
+            face_centers.push(f_cen);
+            let mut f_corners = Vec::with_capacity(m);
+            for k in 0..m {
+                let vp = mesh.verts[face.verts[(k + m - 1) % m]];
+                let vc = mesh.verts[face.verts[k]];
+                let vn = mesh.verts[face.verts[(k + 1) % m]];
+                let e1 = (vn - vc).normalized();
+                let e2 = (vp - vc).normalized();
+                let n1 = fn_i.cross(e1).normalized();
+                let n2 = e2.cross(fn_i).normalized();
+                let denom = (1.0 + n1.dot(n2)).max(0.25);
+                let inset = (n1 + n2) * (d_face / denom);
+                let pt = vc + inset + fn_i * (offset * thickness * 0.5);
+                f_corners.push(out.add_vert(pt));
+            }
+            face_corner_verts.push(f_corners);
+        }
+
+        let mut push_oriented_quad = |quad: [usize; 4], ref_in: Vec3, mat_id: u16| {
+            let p0 = out.verts[quad[0]];
+            let p1 = out.verts[quad[1]];
+            let p2 = out.verts[quad[2]];
+            let n = (p1 - p0).cross(p2 - p0);
+            let qcen = (p0 + p1 + p2 + out.verts[quad[3]]) * 0.25;
+            let verts = if n.dot(qcen - ref_in) >= 0.0 {
+                smallvec::smallvec![quad[0], quad[1], quad[2], quad[3]]
+            } else {
+                smallvec::smallvec![quad[0], quad[3], quad[2], quad[1]]
+            };
+            let fi = out.add_face(verts, op_id, Some("wireframe"));
+            out.faces[fi].mat_id = mat_id;
+        };
+
+        for (&(u, v), halfs) in &edge_halfs {
+            // Find half-edge (u -> v) in face L and (v -> u) in face R.
+            let (l, r) = if halfs[0].1 == u && halfs[0].2 == v {
+                (halfs[0], halfs[1])
+            } else {
+                (halfs[1], halfs[0])
+            };
+            let (fl, _, _, cla, clb) = l;
+            let (fr, _, _, cr0, cr1) = r;
+            let (cra, crb) = if r.1 == u { (cr0, cr1) } else { (cr1, cr0) };
+            let fla = face_corner_verts[fl][cla];
+            let flb = face_corner_verts[fl][clb];
+            let fra = face_corner_verts[fr][cra];
+            let frb = face_corner_verts[fr][crb];
+            let emid = (mesh.verts[u] + mesh.verts[v]) * 0.5;
+            let mat = mesh.faces[fl].mat_id;
+            // 4 diamond cross-section tube walls meeting flush at corner vertices & face insets.
+            push_oriented_quad([v_out[u], v_out[v], flb, fla], emid, mat);
+            push_oriented_quad([fla, flb, v_in[v], v_in[u]], emid, mat);
+            push_oriented_quad([v_in[u], v_in[v], frb, fra], emid, mat);
+            push_oriented_quad([fra, frb, v_out[v], v_out[u]], emid, mat);
+        }
+        let _ = HashMap::<usize, usize>::new();
+        out.ensure_outward_winding();
+        return Ok(out);
+    }
+
+    // Fallback beam struts for open boundary / non-manifold wire meshes.
     use crate::core::model::primitives::make_box;
     let mut out = PolyMesh::new();
     out.materials = mesh.materials.clone();
@@ -1007,112 +1125,352 @@ pub(crate) fn apply_wireframe(
     Ok(out)
 }
 
+#[derive(Clone, Copy, Default)]
+struct QemMat([f64; 10]);
+
+impl QemMat {
+    fn from_plane(a: f64, b: f64, c: f64, d: f64, weight: f64) -> Self {
+        Self([
+            a * a * weight,
+            a * b * weight,
+            a * c * weight,
+            a * d * weight,
+            b * b * weight,
+            b * c * weight,
+            b * d * weight,
+            c * c * weight,
+            c * d * weight,
+            d * d * weight,
+        ])
+    }
+    fn add(&self, o: &Self) -> Self {
+        let mut r = [0.0; 10];
+        for i in 0..10 {
+            r[i] = self.0[i] + o.0[i];
+        }
+        Self(r)
+    }
+    fn eval(&self, p: Vec3) -> f64 {
+        let q = &self.0;
+        (q[0] * p.x * p.x
+            + 2.0 * q[1] * p.x * p.y
+            + 2.0 * q[2] * p.x * p.z
+            + 2.0 * q[3] * p.x
+            + q[4] * p.y * p.y
+            + 2.0 * q[5] * p.y * p.z
+            + 2.0 * q[6] * p.y
+            + q[7] * p.z * p.z
+            + 2.0 * q[8] * p.z
+            + q[9])
+            .max(0.0)
+    }
+    fn best_target(&self, p1: Vec3, p2: Vec3) -> (Vec3, f64) {
+        let q = &self.0;
+        // Try solving symmetric 3x3 system [q0 q1 q2; q1 q4 q5; q2 q5 q7] x = -[q3; q6; q8].
+        let a00 = q[0];
+        let a01 = q[1];
+        let a02 = q[2];
+        let a11 = q[4];
+        let a12 = q[5];
+        let a22 = q[7];
+        let det = a00 * (a11 * a22 - a12 * a12)
+            - a01 * (a01 * a22 - a12 * a02)
+            + a02 * (a01 * a12 - a11 * a02);
+        if det.abs() > 1e-12 {
+            let b0 = -q[3];
+            let b1 = -q[6];
+            let b2 = -q[8];
+            let inv = 1.0 / det;
+            let c00 = a11 * a22 - a12 * a12;
+            let c01 = a02 * a12 - a01 * a22;
+            let c02 = a01 * a12 - a02 * a11;
+            let c11 = a00 * a22 - a02 * a02;
+            let c12 = a01 * a02 - a00 * a12;
+            let c22 = a00 * a11 - a01 * a01;
+            let cand = Vec3::new(
+                (c00 * b0 + c01 * b1 + c02 * b2) * inv,
+                (c01 * b0 + c11 * b1 + c12 * b2) * inv,
+                (c02 * b0 + c12 * b1 + c22 * b2) * inv,
+            );
+            let span2 = (p2 - p1).len_sq().max(1e-12);
+            if cand.is_finite() && (cand - (p1 + p2) * 0.5).len_sq() <= span2 * 4.0 {
+                return (cand, self.eval(cand));
+            }
+        }
+        let mid = (p1 + p2) * 0.5;
+        let mut best = (mid, self.eval(mid));
+        for p in [p1, p2] {
+            let e = self.eval(p);
+            if e < best.1 {
+                best = (p, e);
+            }
+        }
+        best
+    }
+}
+
 pub(crate) fn apply_decimate(mesh: &PolyMesh, ratio: f64, op_id: u32) -> PolyMesh {
-    if mesh.verts.is_empty() || !(ratio > 0.0) {
+    if mesh.verts.is_empty() || mesh.faces.is_empty() || !(ratio > 0.0) {
         return mesh.clone();
     }
     let ratio = ratio.clamp(0.0, 1.0);
     if ratio >= 1.0 {
         return mesh.clone();
     }
-    let (min, max) = {
-        let mut mn = mesh.verts[0];
-        let mut mx = mesh.verts[0];
-        for v in &mesh.verts {
-            mn.x = mn.x.min(v.x);
-            mn.y = mn.y.min(v.y);
-            mn.z = mn.z.min(v.z);
-            mx.x = mx.x.max(v.x);
-            mx.y = mx.y.max(v.y);
-            mx.z = mx.z.max(v.z);
+    use std::cmp::Ordering;
+    use std::collections::{BTreeMap, BinaryHeap, HashSet};
+
+    // Triangulate polygons into flat indexed triangle list for exact QEM collapse.
+    let mut verts = mesh.verts.clone();
+    let nv = verts.len();
+    let mut tris: Vec<[usize; 3]> = Vec::new();
+    let mut tri_mat: Vec<u16> = Vec::new();
+    for fi in 0..mesh.faces.len() {
+        let m_id = mesh.faces[fi].mat_id;
+        for t in mesh.triangulate_face(fi) {
+            if t[0] != t[1] && t[1] != t[2] && t[2] != t[0] {
+                tris.push(t);
+                tri_mat.push(m_id);
+            }
         }
-        (mn, mx)
-    };
-    let span = (max - min).len().max(1e-9);
-    let target = ((mesh.verts.len() as f64 * ratio).floor() as usize).max(4);
-    let cell = span / (target as f64).cbrt();
-    let mut cells: std::collections::BTreeMap<(i64, i64, i64), Vec<Vec3>> =
-        std::collections::BTreeMap::new();
-    let mut cluster_of: Vec<usize> = Vec::with_capacity(mesh.verts.len());
-    let mut cluster_index: std::collections::BTreeMap<(i64, i64, i64), usize> =
-        std::collections::BTreeMap::new();
-    for v in &mesh.verts {
-        let key = (
-            ((v.x - min.x) / cell).floor() as i64,
-            ((v.y - min.y) / cell).floor() as i64,
-            ((v.z - min.z) / cell).floor() as i64,
-        );
-        let idx = *cluster_index.entry(key).or_insert_with(|| {
-            cells.insert(key, Vec::new());
-            // Compute index from map size would drift; use entry insertion order via len before insert.
-            cells.len() - 1
+    }
+    if tris.len() <= 4 {
+        return mesh.clone();
+    }
+    let target_tris = ((tris.len() as f64 * ratio).round() as usize).clamp(4, tris.len());
+    if target_tris >= tris.len() {
+        return mesh.clone();
+    }
+
+    let mut quadrics = vec![QemMat::default(); nv];
+    let mut edge_tri_cnt: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    for t in &tris {
+        let (p0, p1, p2) = (verts[t[0]], verts[t[1]], verts[t[2]]);
+        let cr = (p1 - p0).cross(p2 - p0);
+        let len = cr.len();
+        if len > 1e-14 {
+            let n = cr * (1.0 / len);
+            let d = -n.dot(p0);
+            let q = QemMat::from_plane(n.x, n.y, n.z, d, 0.5 * len);
+            for &vi in t {
+                quadrics[vi] = quadrics[vi].add(&q);
+            }
+        }
+        for &(a, b) in &[(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            let key = if a < b { (a, b) } else { (b, a) };
+            *edge_tri_cnt.entry(key).or_default() += 1;
+        }
+    }
+    // Weight boundary edges strongly to prevent open-rim tearing.
+    for (&(a, b), &cnt) in &edge_tri_cnt {
+        if cnt == 1 {
+            let d = (verts[b] - verts[a]).normalized();
+            let q = QemMat::from_plane(d.x, d.y, d.z, -d.dot(verts[a]), 0.1);
+            quadrics[a] = quadrics[a].add(&q);
+            quadrics[b] = quadrics[b].add(&q);
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct HeapEdge {
+        cost: f64,
+        u: usize,
+        v: usize,
+        gen_u: u32,
+        gen_v: u32,
+        target: Vec3,
+    }
+    impl PartialEq for HeapEdge {
+        fn eq(&self, other: &Self) -> bool {
+            self.cost == other.cost && self.u == other.u && self.v == other.v
+        }
+    }
+    impl Eq for HeapEdge {}
+    impl PartialOrd for HeapEdge {
+        fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+    impl Ord for HeapEdge {
+        fn cmp(&self, other: &Self) -> Ordering {
+            other
+                .cost
+                .total_cmp(&self.cost)
+                .then_with(|| self.u.cmp(&other.u))
+                .then_with(|| self.v.cmp(&other.v))
+        }
+    }
+
+    let mut vert_alive = vec![true; nv];
+    let mut vert_gen = vec![0u32; nv];
+    let mut vert_tris: Vec<HashSet<usize>> = vec![HashSet::new(); nv];
+    let mut tri_alive = vec![true; tris.len()];
+    for (ti, t) in tris.iter().enumerate() {
+        for &vi in t {
+            vert_tris[vi].insert(ti);
+        }
+    }
+    let mut active_tris = tris.len();
+
+    let mut heap = BinaryHeap::with_capacity(edge_tri_cnt.len() * 2);
+    let push_edge = |heap: &mut BinaryHeap<HeapEdge>,
+                     u0: usize,
+                     v0: usize,
+                     quadrics: &[QemMat],
+                     verts: &[Vec3],
+                     vert_gen: &[u32]| {
+        if u0 == v0 {
+            return;
+        }
+        let (u, v) = if u0 < v0 { (u0, v0) } else { (v0, u0) };
+        let q = quadrics[u].add(&quadrics[v]);
+        let (target, cost) = q.best_target(verts[u], verts[v]);
+        heap.push(HeapEdge {
+            cost,
+            u,
+            v,
+            gen_u: vert_gen[u],
+            gen_v: vert_gen[v],
+            target,
         });
-        // BTreeMap entry API gives no order index; cluster ids come from insertion sequence:
-        // (recomputed below by storing per-key vector; ids assigned in first-seen order here)
-        cluster_of.push(idx);
-        cells.get_mut(&key).unwrap().push(*v);
+    };
+    for &(a, b) in edge_tri_cnt.keys() {
+        push_edge(&mut heap, a, b, &quadrics, &verts, &vert_gen);
     }
-    // NOTE: cluster ids from BTreeMap entry order are not first-seen sequential in all cases;
-    // rebuild deterministically: remap keys sorted (BTreeMap iteration order) to sequential ids.
-    let sorted_keys: Vec<(i64, i64, i64)> = cells.keys().copied().collect();
-    let mut remap_key: std::collections::BTreeMap<(i64, i64, i64), usize> =
-        std::collections::BTreeMap::new();
-    let mut verts: Vec<Vec3> = Vec::new();
-    for (new_id, key) in sorted_keys.iter().enumerate() {
-        remap_key.insert(*key, new_id);
-        let members = &cells[key];
-        let mut avg = Vec3::ZERO;
-        for m in members {
-            avg = avg + *m;
+
+    while active_tris > target_tris {
+        let Some(cand) = heap.pop() else {
+            break;
+        };
+        if !vert_alive[cand.u]
+            || !vert_alive[cand.v]
+            || cand.gen_u != vert_gen[cand.u]
+            || cand.gen_v != vert_gen[cand.v]
+        {
+            continue;
         }
-        verts.push(avg * (1.0 / members.len() as f64));
+        let (u, v) = (cand.u, cand.v);
+        // Link condition: avoid non-manifold pinches when shared 1-ring neighbors exceed 2.
+        let mut nbs_u: HashSet<usize> = HashSet::new();
+        for &ti in &vert_tris[u] {
+            for &w in &tris[ti] {
+                if w != u {
+                    nbs_u.insert(w);
+                }
+            }
+        }
+        let mut nbs_v: HashSet<usize> = HashSet::new();
+        for &ti in &vert_tris[v] {
+            for &w in &tris[ti] {
+                if w != v {
+                    nbs_v.insert(w);
+                }
+            }
+        }
+        let shared = nbs_u.intersection(&nbs_v).count();
+        if shared > 2 {
+            continue;
+        }
+
+        // Flip guard: reject collapse if any kept incident triangle normal flips sharply.
+        let mut flipped = false;
+        for &ti in vert_tris[u].iter().chain(vert_tris[v].iter()) {
+            let t = tris[ti];
+            if t.contains(&u) && t.contains(&v) {
+                continue;
+            }
+            let p_old = [verts[t[0]], verts[t[1]], verts[t[2]]];
+            let p_new = [
+                if t[0] == u || t[0] == v { cand.target } else { verts[t[0]] },
+                if t[1] == u || t[1] == v { cand.target } else { verts[t[1]] },
+                if t[2] == u || t[2] == v { cand.target } else { verts[t[2]] },
+            ];
+            let n_old = (p_old[1] - p_old[0]).cross(p_old[2] - p_old[0]);
+            let n_new = (p_new[1] - p_new[0]).cross(p_new[2] - p_new[0]);
+            if n_old.len_sq() > 1e-18 && n_new.len_sq() > 1e-18 {
+                if n_old.normalized().dot(n_new.normalized()) < 0.05 {
+                    flipped = true;
+                    break;
+                }
+            }
+        }
+        if flipped {
+            continue;
+        }
+
+        // Collapse v -> u cleanly.
+        verts[u] = cand.target;
+        quadrics[u] = quadrics[u].add(&quadrics[v]);
+        vert_gen[u] += 1;
+        vert_alive[v] = false;
+        let v_list: Vec<usize> = vert_tris[v].drain().collect();
+        for ti in v_list {
+            if !tri_alive[ti] {
+                continue;
+            }
+            let mut t = tris[ti];
+            for vi in &mut t {
+                if *vi == v {
+                    *vi = u;
+                }
+            }
+            if t[0] == t[1] || t[1] == t[2] || t[2] == t[0] {
+                tri_alive[ti] = false;
+                active_tris -= 1;
+                for &w in &tris[ti] {
+                    if w != v {
+                        vert_tris[w].remove(&ti);
+                    }
+                }
+            } else {
+                tris[ti] = t;
+                vert_tris[u].insert(ti);
+            }
+        }
+        // Check any tris already referencing both u and v (removed in above loop, just guard).
+        let u_check: Vec<usize> = vert_tris[u].iter().copied().collect();
+        for ti in u_check {
+            if tri_alive[ti] {
+                let t = tris[ti];
+                if t[0] == t[1] || t[1] == t[2] || t[2] == t[0] {
+                    tri_alive[ti] = false;
+                    active_tris -= 1;
+                    vert_tris[u].remove(&ti);
+                }
+            }
+        }
+        // Push updated incident edges around `u`.
+        let mut ring = HashSet::new();
+        for &ti in &vert_tris[u] {
+            if tri_alive[ti] {
+                for &w in &tris[ti] {
+                    if w != u && vert_alive[w] {
+                        ring.insert(w);
+                    }
+                }
+            }
+        }
+        for w in ring {
+            push_edge(&mut heap, u, w, &quadrics, &verts, &vert_gen);
+        }
     }
-    // Recompute per-vertex cluster via the sorted remap.
-    let cluster_of: Vec<usize> = mesh
-        .verts
-        .iter()
-        .map(|v| {
-            let key = (
-                ((v.x - min.x) / cell).floor() as i64,
-                ((v.y - min.y) / cell).floor() as i64,
-                ((v.z - min.z) / cell).floor() as i64,
-            );
-            remap_key[&key]
-        })
-        .collect();
-    let _ = cluster_of.len();
 
     let mut out = PolyMesh::new();
     out.materials = mesh.materials.clone();
-    out.verts = verts;
-    let mut seen_faces: std::collections::BTreeSet<Vec<usize>> = std::collections::BTreeSet::new();
-    for face in &mesh.faces {
-        let mut mapped: Vec<usize> = Vec::new();
-        for &vi in &face.verts {
-            let ci = cluster_of[vi];
-            if mapped.last() != Some(&ci) {
-                mapped.push(ci);
-            }
-        }
-        if mapped.len() >= 3 {
-            // Drop degenerate wrap duplicates.
-            if mapped.first() == mapped.last() {
-                mapped.pop();
-            }
-        }
-        if mapped.len() < 3 {
+    let mut v_remap = vec![usize::MAX; nv];
+    for (ti, t) in tris.iter().enumerate() {
+        if !tri_alive[ti] {
             continue;
         }
-        let mut signature = mapped.clone();
-        signature.sort_unstable();
-        signature.dedup();
-        if signature.len() < 3 || !seen_faces.insert(mapped.clone()) {
-            continue;
+        let mut nt = smallvec::SmallVec::<[usize; 4]>::with_capacity(3);
+        for &vi in t {
+            if v_remap[vi] == usize::MAX {
+                v_remap[vi] = out.add_vert(verts[vi]);
+            }
+            nt.push(v_remap[vi]);
         }
-        let mut nf = face.clone();
-        nf.verts = mapped.into_iter().collect();
-        nf.op_id = op_id;
-        out.faces.push(nf);
+        let fi = out.add_face(nt, op_id, Some("decimate"));
+        out.faces[fi].mat_id = tri_mat[ti];
     }
     out
 }

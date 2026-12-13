@@ -279,7 +279,8 @@ pub enum GeoNodeKind {
     /// `offset_scale`; Blender Extrude Mesh parity).
     ExtrudeMeshMode {
         input: String,
-        offset: [f64; 3],
+        #[serde(default)]
+        offset: Option<[f64; 3]>,
         #[serde(default = "default_one_f64")]
         offset_scale: f64,
         #[serde(default)]

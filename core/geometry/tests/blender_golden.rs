@@ -1080,3 +1080,185 @@ fn blender_golden_uv_projections_and_abf_options_match() {
     eprintln!("uv_sphere_project: area ours={o_sph_area:.4} blender={b_sph_area:.4}");
     assert!(o_sph_area > 0.4 && b_sph_area > 0.4, "sphere UV coverage");
 }
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_audit_round1_modifiers_and_geonodes_match() {
+    use geometry::core::math::Vec3;
+    let golden_v = golden();
+
+    let aabb_of = |verts: &[[f64; 3]]| -> ([f64; 3], [f64; 3]) {
+        let mut mn = [f64::INFINITY; 3];
+        let mut mx = [f64::NEG_INFINITY; 3];
+        for v in verts {
+            for i in 0..3 {
+                mn[i] = mn[i].min(v[i]);
+                mx[i] = mx[i].max(v[i]);
+            }
+        }
+        (mn, mx)
+    };
+    let assert_aabb_match = |name: &str, ours: &PolyMesh, section: &str, tol: f64| {
+        let want_v = sorted_verts(&golden_v, section);
+        let got_v = sorted_mesh_verts(ours);
+        let (bmin, bmax) = aabb_of(&want_v);
+        let (omin, omax) = aabb_of(&got_v);
+        for i in 0..3 {
+            assert!(
+                (omin[i] - bmin[i]).abs() < tol && (omax[i] - bmax[i]).abs() < tol,
+                "{name}: axis {i} AABB ours=[{:.6}, {:.6}] vs blender=[{:.6}, {:.6}]",
+                omin[i], omax[i], bmin[i], bmax[i]
+            );
+        }
+    };
+
+    // 1. Wireframe (thickness=0.2, offset=0.0 on 2x2x2 cube) -> exact 40v / 48f closed manifold.
+    let cube = make_box(2.0, 2.0, 2.0, 1);
+    let mut wire_stack = geometry::modifiers::ModifierStack::new();
+    wire_stack.push(
+        "wire",
+        geometry::modifiers::ModifierKind::Wireframe {
+            thickness: 0.2,
+            offset: 0.0,
+        },
+    );
+    let wire_out = wire_stack.evaluate(&cube, 1).expect("wireframe");
+    assert_verts_close("wireframe_cube", &wire_out, &golden_v, "wireframe_cube");
+
+    // 2. SimpleDeform Taper Z (0.5) & Bend Z/X (90 deg).
+    let taper_out = geometry::core::deform::deform_simple(&cube, "taper", 'z', 0.0, 0.5, 4, 1)
+        .expect("taper_z");
+    assert_aabb_match("simple_deform_taper_z", &taper_out, "simple_deform_taper_z", 1e-5);
+    let bend_z_out = geometry::core::deform::deform_simple(&cube, "bend", 'z', 90.0, 0.0, 8, 1)
+        .expect("bend_z");
+    assert_aabb_match("simple_deform_bend_z", &bend_z_out, "simple_deform_bend_z", 1e-4);
+    let bend_x_out = geometry::core::deform::deform_simple(&cube, "bend", 'x', 90.0, 0.0, 8, 1)
+        .expect("bend_x");
+    assert_aabb_match("simple_deform_bend_x", &bend_x_out, "simple_deform_bend_x", 1e-4);
+
+    // 3. SmoothBlender factor=0.5, iterations=3 vs `smooth_3`.
+    let mut sm3 = geometry::modifiers::ModifierStack::new();
+    sm3.push(
+        "sm3",
+        geometry::modifiers::ModifierKind::SmoothBlender {
+            factor: 0.5,
+            iterations: 3,
+        },
+    );
+    let sm3_out = sm3.evaluate(&cube, 1).expect("smooth_3");
+    assert_verts_close("smooth_3", &sm3_out, &golden_v, "smooth_3");
+
+    // 4. EdgeSplit 30 deg on 12x6 sphere.
+    let sph12 = geometry::core::primitives::make_sphere(1.0, 12, 6, 1);
+    let mut es_stack = geometry::modifiers::ModifierStack::new();
+    es_stack.push(
+        "es",
+        geometry::modifiers::ModifierKind::EdgeSplit {
+            split_angle_deg: 30.0,
+        },
+    );
+    let es_out = es_stack.evaluate(&sph12, 1).expect("edgesplit_sphere");
+    let b_es_verts = golden_v["edgesplit_sphere"]["verts"].as_array().unwrap().len();
+    let b_es_faces = golden_v["edgesplit_sphere"]["faces"].as_array().unwrap().len();
+    assert_eq!(es_out.faces.len(), b_es_faces, "edgesplit face count");
+    let es_diff = (es_out.verts.len() as isize - b_es_verts as isize).abs();
+    eprintln!("edgesplit_sphere: verts ours={} blender={}", es_out.verts.len(), b_es_verts);
+    assert!(es_diff <= 16, "edgesplit vertex count close to Blender: ours={} vs {}", es_out.verts.len(), b_es_verts);
+
+    // 5. Decimate QEM 0.5 on 16x8 sphere.
+    let sph16 = geometry::core::primitives::make_sphere(1.0, 16, 8, 1);
+    let mut dec_stack = geometry::modifiers::ModifierStack::new();
+    dec_stack.push("dec", geometry::modifiers::ModifierKind::Decimate { ratio: 0.5 });
+    let dec_out = dec_stack.evaluate(&sph16, 1).expect("decimate");
+    let b_dec_f = golden_v["decimate_sphere_05"]["faces"].as_array().unwrap().len();
+    eprintln!("decimate_05: faces ours={} blender={} vol={:.4}", dec_out.faces.len(), b_dec_f, dec_out.signed_volume());
+    assert!((dec_out.faces.len() as f64 - b_dec_f as f64).abs() <= 25.0, "QEM decimate face budget near Blender");
+    let d_bb = dec_out.aabb();
+    assert!(d_bb.size().x > 1.8 && d_bb.size().y > 1.8 && d_bb.size().z > 1.8, "QEM preserves unit sphere extents");
+
+    // 6. Screw helix (1,0,0)->(2,0,1), 360 deg, 8 steps, offset=1.0.
+    let mut seg_mesh = PolyMesh::new();
+    let v0 = seg_mesh.add_vert(Vec3::new(1.0, 0.0, 0.0));
+    let v1 = seg_mesh.add_vert(Vec3::new(2.0, 0.0, 1.0));
+    seg_mesh.add_face(smallvec::smallvec![v0, v1], 1, None);
+    let mut sc_stack = geometry::modifiers::ModifierStack::new();
+    sc_stack.push(
+        "sc",
+        geometry::modifiers::ModifierKind::Screw {
+            axis: 'z',
+            angle_deg: 360.0,
+            steps: 8,
+            screw_offset: 1.0,
+            merge_vertices: false,
+        },
+    );
+    let sc_out = sc_stack.evaluate(&seg_mesh, 1).expect("screw");
+    let want_sc = sorted_verts(&golden_v, "screw_helix");
+    let got_sc = sorted_mesh_verts(&sc_out);
+    assert_eq!(got_sc.len(), want_sc.len(), "screw vert count");
+    assert_aabb_match("screw_helix", &sc_out, "screw_helix", 1e-5);
+
+    // 7. Array FIT_LENGTH=5.5 relative_scale=(1,0,0).
+    let mut ar_stack = geometry::modifiers::ModifierStack::new();
+    ar_stack.push(
+        "ar",
+        geometry::modifiers::ModifierKind::Array {
+            count: 1,
+            step: [0.0, 0.0, 0.0],
+            union_all: false,
+            fit_length: Some(5.5),
+            curve_points: Vec::new(),
+            curve_closed: false,
+            relative_scale: Some([1.0, 0.0, 0.0]),
+        },
+    );
+    let ar_out = ar_stack.evaluate(&cube, 1).expect("array_fit_length");
+    assert_eq!(ar_out.verts.len(), golden_v["array_fit_length"]["verts"].as_array().unwrap().len(), "array_fit_length vert count");
+    assert_aabb_match("array_fit_length", &ar_out, "array_fit_length", 1e-5);
+
+    // 8. Stacked SubsurfLimit(1) + Solidify(0.1, offset=-1.0) on cube.
+    let mut stk = geometry::modifiers::ModifierStack::new();
+    stk.push(
+        "sub",
+        geometry::modifiers::ModifierKind::SubsurfLimit {
+            levels: 1,
+            crease_sharp: false,
+            use_limit_surface: true,
+        },
+    );
+    stk.push(
+        "sol",
+        geometry::modifiers::ModifierKind::Solidify {
+            thickness: 0.1,
+            offset: -1.0,
+            open_top: false,
+            even_thickness: true,
+            rim_crease: false,
+        },
+    );
+    let stk_out = stk.evaluate(&cube, 1).expect("subsurf_solidify_stack");
+    assert_verts_close("subsurf_solidify_stack", &stk_out, &golden_v, "subsurf_solidify_stack");
+
+    // 9. GeoNodes ExtrudeMeshMode (faces, individual=true, normal*0.5) vs `geonode_extrude_individual`.
+    let mut nodes = std::collections::BTreeMap::new();
+    nodes.insert("cube".into(), geometry::nodes::GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 });
+    nodes.insert(
+        "ext".into(),
+        geometry::nodes::GeoNodeKind::ExtrudeMeshMode {
+            input: "cube".into(),
+            offset: None,
+            offset_scale: 0.5,
+            mode: "faces".into(),
+            individual: true,
+            selection_field: None,
+        },
+    );
+    let g_ext = geometry::nodes::GeometryNodeGraph {
+        nodes,
+        output_node: "ext".into(),
+    };
+    let gn_out = g_ext.evaluate_mesh(&std::collections::BTreeMap::new()).expect("gn_extrude");
+    assert_eq!(gn_out.verts.len(), golden_v["geonode_extrude_individual"]["verts"].as_array().unwrap().len(), "gn_extrude_ind verts");
+    assert_eq!(gn_out.faces.len(), golden_v["geonode_extrude_individual"]["faces"].as_array().unwrap().len(), "gn_extrude_ind faces");
+    assert_aabb_match("geonode_extrude_individual", &gn_out, "geonode_extrude_individual", 1e-5);
+}

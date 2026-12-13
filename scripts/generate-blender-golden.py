@@ -543,6 +543,102 @@ bpy.ops.uv.sphere_project(direction="ALIGN_TO_OBJECT", align="POLAR_ZY", clip_to
 bpy.ops.object.mode_set(mode="OBJECT")
 result["uv_sphere_project"] = dump_uvs(o_sph.data)
 
+# --- 24. Audit Round 1 Differential Oracles ---
+# 24a. Wireframe closed manifold (thickness=0.2, offset=0.0 on 2x2x2 cube)
+mw_m, ow_o, bmw = make_cube("WireframeCube")
+bmw.to_mesh(mw_m); bmw.free()
+m_wire = ow_o.modifiers.new(name="Wire", type="WIREFRAME")
+m_wire.thickness = 0.2
+m_wire.offset = 0.0
+result["wireframe_cube"] = apply_and_dump(ow_o)
+
+# 24b. SimpleDeform Taper (factor=0.5 along Z) & Bend (90 deg around Z and X) on subdivided cube
+for mode, ax, val, key in [
+    ("TAPER", "Z", 0.5, "simple_deform_taper_z"),
+    ("BEND", "Z", math.radians(90.0), "simple_deform_bend_z"),
+    ("BEND", "X", math.radians(90.0), "simple_deform_bend_x"),
+]:
+    msd, osd, bmsd = make_cube(key)
+    bmsd.to_mesh(msd); bmsd.free()
+    sub = osd.modifiers.new(name="Sub", type="SUBSURF")
+    sub.levels = 2; sub.render_levels = 2; sub.subdivision_type = "SIMPLE"
+    sd = osd.modifiers.new(name="Deform", type="SIMPLE_DEFORM")
+    sd.deform_method = mode; sd.deform_axis = ax
+    if mode == "BEND":
+        sd.angle = val
+    else:
+        sd.factor = val
+    result[key] = apply_and_dump(osd)
+
+# 24c. Smooth (factor=0.5, iterations=3) on cube
+msm, osm, bmsm = make_cube("SmoothCube3")
+bmsm.to_mesh(msm); bmsm.free()
+ms3 = osm.modifiers.new(name="Sm3", type="SMOOTH")
+ms3.factor = 0.5; ms3.iterations = 3
+result["smooth_3"] = apply_and_dump(osm)
+
+# 24d. EdgeSplit (split_angle=30 deg) on 12x6 UV sphere
+bpy.ops.object.select_all(action="DESELECT")
+bpy.ops.mesh.primitive_uv_sphere_add(segments=12, ring_count=6, radius=1.0)
+oes = bpy.context.active_object
+es_mod = oes.modifiers.new(name="EdgeSplit", type="EDGE_SPLIT")
+es_mod.split_angle = math.radians(30.0)
+result["edgesplit_sphere"] = apply_and_dump(oes)
+
+# 24e. Screw (angle=360 deg, steps=8, screw_offset=1.0) on slanted segment (1,0,0)->(2,0,1)
+msc = bpy.data.meshes.new("ScrewSeg"); osc = bpy.data.objects.new("ScrewSeg", msc)
+bpy.context.collection.objects.link(osc); bpy.context.view_layer.objects.active = osc
+bmsc = bmesh.new()
+sv0 = bmsc.verts.new((1.0, 0.0, 0.0)); sv1 = bmsc.verts.new((2.0, 0.0, 1.0))
+bmsc.edges.new([sv0, sv1])
+bmsc.to_mesh(msc); bmsc.free()
+sc_mod = osc.modifiers.new(name="Screw", type="SCREW")
+sc_mod.angle = math.radians(360.0); sc_mod.steps = 8; sc_mod.screw_offset = 1.0
+result["screw_helix"] = apply_and_dump(osc)
+
+# 24f. Decimate Collapse (ratio=0.5) on 16x8 UV sphere
+bpy.ops.object.select_all(action="DESELECT")
+bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=8, radius=1.0)
+odec = bpy.context.active_object
+dec_mod = odec.modifiers.new(name="Dec", type="DECIMATE")
+dec_mod.decimate_type = "COLLAPSE"; dec_mod.ratio = 0.5
+result["decimate_sphere_05"] = apply_and_dump(odec)
+
+# 24g. Array FIT_LENGTH (5.5 with relative_offset=(1,0,0) on 2x2x2 cube)
+mar, oar, bmar = make_cube("ArrayFit")
+bmar.to_mesh(mar); bmar.free()
+ar_mod = oar.modifiers.new(name="ArrFit", type="ARRAY")
+ar_mod.fit_type = "FIT_LENGTH"; ar_mod.fit_length = 5.5
+ar_mod.use_relative_offset = True; ar_mod.relative_offset_displace = (1.0, 0.0, 0.0)
+result["array_fit_length"] = apply_and_dump(oar)
+
+# 24h. Stacked Subsurf(L1, limit_surface) + Solidify(thickness=0.1, offset=-1.0) on cube
+mstk, ostk, bmstk = make_cube("SubSol")
+bmstk.to_mesh(mstk); bmstk.free()
+s_mod = ostk.modifiers.new(name="Sub", type="SUBSURF")
+s_mod.levels = 1; s_mod.render_levels = 1; s_mod.use_limit_surface = True
+sol_mod = ostk.modifiers.new(name="Sol", type="SOLIDIFY")
+sol_mod.thickness = 0.1; sol_mod.offset = -1.0; sol_mod.use_even_offset = True
+result["subsurf_solidify_stack"] = apply_and_dump(ostk)
+
+# 24i. GeoNodes ExtrudeMesh (FACES, individual=True, offset_scale=0.5 along normal) on cube
+mgn, ogn, bmgn = make_cube("GnExtrudeInd")
+bmgn.to_mesh(mgn); bmgn.free()
+gn_e = ogn.modifiers.new(name="GN_Ext", type="NODES")
+ng_e = bpy.data.node_groups.new("ExtIndTree", "GeometryNodeTree")
+ng_e.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+ng_e.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+ni_e = ng_e.nodes.new("NodeGroupInput")
+ne_e = ng_e.nodes.new("GeometryNodeExtrudeMesh")
+no_e = ng_e.nodes.new("NodeGroupOutput")
+ne_e.mode = "FACES"
+ne_e.inputs["Offset Scale"].default_value = 0.5
+ne_e.inputs["Individual"].default_value = True
+ng_e.links.new(ni_e.outputs[0], ne_e.inputs["Mesh"])
+ng_e.links.new(ne_e.outputs["Mesh"], no_e.inputs[0])
+gn_e.node_group = ng_e
+result["geonode_extrude_individual"] = apply_and_dump(ogn)
+
 with open(OUT, "w", encoding="utf-8") as f:
     json.dump(result, f)
 
