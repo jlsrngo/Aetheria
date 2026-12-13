@@ -248,6 +248,262 @@ fn shrinkwrap_newton_closest(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, [f64;
     (pt, [1.0 - uv.0 - uv.1, uv.0, uv.1])
 }
 
+/// True 3x3 smooth-normal Newton solver for Blender `TargetProject`
+/// (`shrinkwrap.cc:800` `BLI_newton3d_solve(target_project_tri_deviation)`, K14):
+/// solves `F(u, v, d) = P(u, v) + d * n_smooth(u, v) - p = 0`, where
+/// `P(u, v) = (1-u-v)*a + u*b + v*c` and
+/// `n_smooth(u, v) = normalize((1-u-v)*na + u*nb + v*nc)`.
+/// Returns `Some((surface_point, bary, smooth_normal))` when the iterate converges
+/// inside the triangle (`residual < 1e-8`).
+fn shrinkwrap_target_project_smooth_newton(
+    p: Vec3,
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+    na: Vec3,
+    nb: Vec3,
+    nc: Vec3,
+) -> Option<(Vec3, [f64; 3], Vec3)> {
+    let e1 = b - a;
+    let e2 = c - a;
+    let dn1 = nb - na;
+    let dn2 = nc - na;
+    // Start from planar closest point barycentrics.
+    let (cp0, b0) = shrinkwrap_newton_closest(p, a, b, c);
+    let mut u = b0[1];
+    let mut v = b0[2];
+    let n0_raw = na * (1.0 - u - v) + nb * u + nc * v;
+    let n0_len = n0_raw.len();
+    if n0_len < 1e-12 {
+        return None;
+    }
+    let mut d = (p - cp0).dot(n0_raw / n0_len);
+
+    for _ in 0..12 {
+        let s = a + e1 * u + e2 * v;
+        let nr = na + dn1 * u + dn2 * v;
+        let nl = nr.len();
+        if nl < 1e-12 {
+            return None;
+        }
+        let inv_nl = 1.0 / nl;
+        let n = nr * inv_nl;
+        let f = s + n * d - p;
+        if f.len_sq() < 1e-20 {
+            break;
+        }
+        // Derivative of unit vector n = nr / |nr|: dn/dt = (dnr/dt - n * (n . dnr/dt)) / |nr|.
+        let dndu = (dn1 - n * n.dot(dn1)) * inv_nl;
+        let dndv = (dn2 - n * n.dot(dn2)) * inv_nl;
+        let c0 = e1 + dndu * d;
+        let c1 = e2 + dndv * d;
+        let c2 = n;
+        // Solve 3x3 system [c0, c1, c2] * [du, dv, dd] = -f via Cramer's rule.
+        let det = c0.dot(c1.cross(c2));
+        if det.abs() < 1e-18 || !det.is_finite() {
+            return None;
+        }
+        let rhs = f * -1.0;
+        let du = rhs.dot(c1.cross(c2)) / det;
+        let dv = c0.dot(rhs.cross(c2)) / det;
+        let dd = c0.dot(c1.cross(rhs)) / det;
+        u += du;
+        v += dv;
+        d += dd;
+        if du * du + dv * dv + dd * dd < 1e-22 {
+            break;
+        }
+    }
+    if !(u.is_finite() && v.is_finite() && d.is_finite()) {
+        return None;
+    }
+    if u < -1e-6 || v < -1e-6 || u + v > 1.0 + 1e-6 {
+        return None;
+    }
+    let u = u.clamp(0.0, 1.0);
+    let v = v.clamp(0.0, 1.0 - u);
+    let s = a + e1 * u + e2 * v;
+    let nr = na + dn1 * u + dn2 * v;
+    let nl = nr.len();
+    if nl < 1e-12 {
+        return None;
+    }
+    let n = nr / nl;
+    let residual = (s + n * d - p).len();
+    if residual > 1e-6 * (1.0 + (p - s).len()) {
+        return None;
+    }
+    Some((s, [1.0 - u - v, u, v], n))
+}
+
+struct SwTri {
+    tri: [usize; 3],
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+    fnrm: Vec3,
+    bmin: Vec3,
+    bmax: Vec3,
+    center: Vec3,
+}
+
+struct SwBvhNode {
+    bmin: Vec3,
+    bmax: Vec3,
+    left: usize,
+    right: usize,
+    start: usize,
+    count: usize,
+}
+
+/// Lightweight flat binary AABB BVH over target triangles for O(log F)
+/// shrinkwrap nearest-surface and ray-projection queries (K14).
+struct ShrinkwrapBvh {
+    tris: Vec<SwTri>,
+    nodes: Vec<SwBvhNode>,
+}
+
+impl ShrinkwrapBvh {
+    fn build(target: &PolyMesh) -> Self {
+        let mut tris = Vec::with_capacity(target.faces.len() * 2);
+        for face in &target.faces {
+            let m = face.verts.len();
+            if m < 3 {
+                continue;
+            }
+            for i in 1..m - 1 {
+                let tri = [face.verts[0], face.verts[i], face.verts[i + 1]];
+                let (a, b, c) = (target.verts[tri[0]], target.verts[tri[1]], target.verts[tri[2]]);
+                let fnrm = (b - a).cross(c - a).normalized();
+                if fnrm.len_sq() < 1e-24 {
+                    continue;
+                }
+                let bmin = a.min(b).min(c);
+                let bmax = a.max(b).max(c);
+                let center = (bmin + bmax) * 0.5;
+                tris.push(SwTri { tri, a, b, c, fnrm, bmin, bmax, center });
+            }
+        }
+        let mut nodes = Vec::new();
+        if !tris.is_empty() {
+            let len = tris.len();
+            Self::build_node(&mut tris, &mut nodes, 0, len);
+        }
+        Self { tris, nodes }
+    }
+
+    fn build_node(tris: &mut [SwTri], nodes: &mut Vec<SwBvhNode>, start: usize, count: usize) -> usize {
+        let mut bmin = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        let mut bmax = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for t in &tris[start..start + count] {
+            bmin = bmin.min(t.bmin);
+            bmax = bmax.max(t.bmax);
+        }
+        let node_idx = nodes.len();
+        nodes.push(SwBvhNode { bmin, bmax, left: 0, right: 0, start, count });
+        if count <= 8 {
+            return node_idx;
+        }
+        let ext = bmax - bmin;
+        let axis = if ext.x >= ext.y && ext.x >= ext.z {
+            0
+        } else if ext.y >= ext.z {
+            1
+        } else {
+            2
+        };
+        let slice = &mut tris[start..start + count];
+        slice.sort_by(|u, v| match axis {
+            0 => u.center.x.total_cmp(&v.center.x),
+            1 => u.center.y.total_cmp(&v.center.y),
+            _ => u.center.z.total_cmp(&v.center.z),
+        });
+        let mid = count / 2;
+        let left = Self::build_node(tris, nodes, start, mid);
+        let right = Self::build_node(tris, nodes, start + mid, count - mid);
+        nodes[node_idx].left = left;
+        nodes[node_idx].right = right;
+        nodes[node_idx].count = 0;
+        node_idx
+    }
+
+    #[inline]
+    fn aabb_dist_sq(p: Vec3, bmin: Vec3, bmax: Vec3) -> f64 {
+        let dx = if p.x < bmin.x { bmin.x - p.x } else if p.x > bmax.x { p.x - bmax.x } else { 0.0 };
+        let dy = if p.y < bmin.y { bmin.y - p.y } else if p.y > bmax.y { p.y - bmax.y } else { 0.0 };
+        let dz = if p.z < bmin.z { bmin.z - p.z } else if p.z > bmax.z { p.z - bmax.z } else { 0.0 };
+        dx * dx + dy * dy + dz * dz
+    }
+
+    fn nearest_hit(&self, point: Vec3, vnormals: &[Vec3], target_project: bool) -> Option<ShrinkHit> {
+        if self.nodes.is_empty() {
+            return None;
+        }
+        let mut best_d2 = f64::INFINITY;
+        let mut best_idx: Option<(usize, Vec3)> = None;
+        let mut stack = [0usize; 64];
+        let mut sp = 1usize;
+        stack[0] = 0;
+        while sp > 0 {
+            sp -= 1;
+            let n = &self.nodes[stack[sp]];
+            if Self::aabb_dist_sq(point, n.bmin, n.bmax) >= best_d2 {
+                continue;
+            }
+            if n.count > 0 {
+                for ti in n.start..n.start + n.count {
+                    let t = &self.tris[ti];
+                    if Self::aabb_dist_sq(point, t.bmin, t.bmax) >= best_d2 {
+                        continue;
+                    }
+                    let cp = closest_point_on_triangle(point, t.a, t.b, t.c);
+                    let d2 = (point - cp).len_sq();
+                    if d2 < best_d2 {
+                        best_d2 = d2;
+                        best_idx = Some((ti, cp));
+                    }
+                }
+            } else {
+                let dl = Self::aabb_dist_sq(point, self.nodes[n.left].bmin, self.nodes[n.left].bmax);
+                let dr = Self::aabb_dist_sq(point, self.nodes[n.right].bmin, self.nodes[n.right].bmax);
+                if dl < dr {
+                    if dr < best_d2 && sp < 64 { stack[sp] = n.right; sp += 1; }
+                    if dl < best_d2 && sp < 64 { stack[sp] = n.left; sp += 1; }
+                } else {
+                    if dl < best_d2 && sp < 64 { stack[sp] = n.left; sp += 1; }
+                    if dr < best_d2 && sp < 64 { stack[sp] = n.right; sp += 1; }
+                }
+            }
+        }
+        let (ti, cp) = best_idx?;
+        let t = &self.tris[ti];
+        let bary = shrinkwrap_barycentric(cp, t.a, t.b, t.c);
+        let mut hit = ShrinkHit {
+            point: cp,
+            face_normal: t.fnrm,
+            smooth_normal: shrinkwrap_smooth_normal(t.tri, bary, vnormals, t.fnrm),
+        };
+        if target_project {
+            let na = vnormals.get(t.tri[0]).copied().unwrap_or(t.fnrm);
+            let nb = vnormals.get(t.tri[1]).copied().unwrap_or(t.fnrm);
+            let nc = vnormals.get(t.tri[2]).copied().unwrap_or(t.fnrm);
+            if let Some((spt, _sbary, snrm)) =
+                shrinkwrap_target_project_smooth_newton(point, t.a, t.b, t.c, na, nb, nc)
+            {
+                hit.point = spt;
+                hit.smooth_normal = snrm;
+            } else {
+                let (npt, nbary) = shrinkwrap_newton_closest(point, t.a, t.b, t.c);
+                if (point - npt).len_sq() <= best_d2 + 1e-9 * (1.0 + best_d2) {
+                    hit.point = npt;
+                    hit.smooth_normal = shrinkwrap_smooth_normal(t.tri, nbary, vnormals, hit.face_normal);
+                }
+            }
+        }
+        Some(hit)
+    }
+}
+
 fn shrinkwrap_smooth_normal(
     tri: [usize; 3],
     bary: [f64; 3],
@@ -266,61 +522,6 @@ fn shrinkwrap_smooth_normal(
     } else {
         face_normal
     }
-}
-
-fn shrinkwrap_nearest_surface_hit(
-    target: &PolyMesh,
-    point: Vec3,
-    vnormals: &[Vec3],
-    newton: bool,
-) -> Option<ShrinkHit> {
-    let mut best: Option<(f64, ShrinkHit, [usize; 3], Vec3, Vec3, Vec3)> = None;
-    for face in &target.faces {
-        let m = face.verts.len();
-        if m < 3 {
-            continue;
-        }
-        for i in 1..m - 1 {
-            let tri = [face.verts[0], face.verts[i], face.verts[i + 1]];
-            let (a, b, c) = (target.verts[tri[0]], target.verts[tri[1]], target.verts[tri[2]]);
-            let cp = closest_point_on_triangle(point, a, b, c);
-            let d2 = (point - cp).len_sq();
-            if best.as_ref().is_some_and(|(bd, ..)| d2 >= *bd) {
-                continue;
-            }
-            let fnrm = (b - a).cross(c - a).normalized();
-            if fnrm.len_sq() < 1e-24 {
-                continue;
-            }
-            let bary = shrinkwrap_barycentric(cp, a, b, c);
-            let smooth = shrinkwrap_smooth_normal(tri, bary, vnormals, fnrm);
-            best = Some((
-                d2,
-                ShrinkHit {
-                    point: cp,
-                    face_normal: fnrm,
-                    smooth_normal: smooth,
-                },
-                tri,
-                a,
-                b,
-                c,
-            ));
-        }
-    }
-    let (bd, mut hit, tri, a, b, c) = best?;
-    if newton {
-        // K14: refine the winning triangle by Newton iteration (Blender
-        // target_project). The exact closest point remains the guard: the
-        // Newton result is accepted only when it is not farther away, so
-        // this path can never regress below the exact search.
-        let (npt, nbary) = shrinkwrap_newton_closest(point, a, b, c);
-        if (point - npt).len_sq() <= bd + 1e-9 * (1.0 + bd) {
-            hit.point = npt;
-            hit.smooth_normal = shrinkwrap_smooth_normal(tri, nbary, vnormals, hit.face_normal);
-        }
-    }
-    Some(hit)
 }
 
 fn shrinkwrap_ray_hit(
@@ -489,6 +690,7 @@ pub(crate) fn apply_shrinkwrap_ex(
         return Ok(out);
     }
     let vnormals = shrinkwrap_vertex_normals(target);
+    let bvh = ShrinkwrapBvh::build(target);
     let mesh_vnormals = if opts.method == ShrinkwrapMethod::Project && project_axis.is_none() {
         shrinkwrap_vertex_normals(mesh)
     } else {
@@ -548,13 +750,13 @@ pub(crate) fn apply_shrinkwrap_ex(
                 }
             }
             ShrinkwrapMethod::NearestSurface => {
-                match shrinkwrap_nearest_surface_hit(target, p, &vnormals, false) {
+                match bvh.nearest_hit(p, &vnormals, false) {
                     Some(hit) => shrinkwrap_snap(opts.snap_mode, p, &hit, offset),
                     None => p,
                 }
             }
             ShrinkwrapMethod::TargetProject => {
-                match shrinkwrap_nearest_surface_hit(target, p, &vnormals, true) {
+                match bvh.nearest_hit(p, &vnormals, true) {
                     Some(near_hit) => {
                         let axis = near_hit.smooth_normal;
                         let mut best: Option<(f64, ShrinkHit)> = None;
@@ -962,5 +1164,33 @@ mod tests {
         // Below the a-c edge (u < 0): optimum on that edge segment.
         let (pt, _) = shrinkwrap_newton_closest(Vec3::new(-0.5, 0.4, 1.0), a, b, c);
         assert!((pt - Vec3::new(0.0, 0.4, 0.0)).len() < 1e-12, "pt={pt:?}");
+    }
+
+    #[test]
+    fn target_project_smooth_normal_newton_converges_on_curved_normals() {
+        // Flat XY triangle with tilted vertex normals simulating a curved surface:
+        // na = (-0.3, 0, 1), nb = (0.3, 0, 1), nc = (0, 0.3, 1) (normalized).
+        let (a, b, c) = (
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(0.0, 2.0, 0.0),
+        );
+        let na = Vec3::new(-0.3, 0.0, 1.0).normalized();
+        let nb = Vec3::new(0.3, 0.0, 1.0).normalized();
+        let nc = Vec3::new(0.0, 0.3, 1.0).normalized();
+        // Construct a point p = S(0.4, 0.2) + 1.5 * n_smooth(0.4, 0.2):
+        // planar projection would land at (p.x, p.y, 0), NOT at S(0.4, 0.2)!
+        let u_true = 0.4;
+        let v_true = 0.2;
+        let s_true = a + (b - a) * u_true + (c - a) * v_true;
+        let n_true = (na * (1.0 - u_true - v_true) + nb * u_true + nc * v_true).normalized();
+        let p = s_true + n_true * 1.5;
+        let (spt, sbary, snrm) = shrinkwrap_target_project_smooth_newton(p, a, b, c, na, nb, nc)
+            .expect("smooth-normal Newton must converge");
+        assert!((spt - s_true).len() < 1e-9, "must recover smooth-normal surface point: got {spt:?} vs {s_true:?}");
+        assert!((sbary[1] - u_true).abs() < 1e-9 && (sbary[2] - v_true).abs() < 1e-9, "bary={sbary:?}");
+        assert!((snrm - n_true).len() < 1e-9, "normal={snrm:?} vs {n_true:?}");
+        // Verify this genuinely differs from planar projection!
+        assert!((spt - Vec3::new(p.x, p.y, 0.0)).len() > 0.05, "fixture must discriminate smooth vs planar");
     }
 }

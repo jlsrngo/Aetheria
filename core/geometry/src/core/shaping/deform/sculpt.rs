@@ -171,6 +171,17 @@ pub enum SculptElasticDeform {
     Twist,
 }
 
+/// Pose-brush deformation mode (`SculptMode::Pose`, Blender `sculpt_pose.cc`):
+/// `RotateTwist` (default, rotational IK/FK chain), `ScaleTranslate` (uniform
+/// scale/translate along limb), or `SquashStretch` (volume-preserving squash).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SculptPoseMode {
+    #[default]
+    RotateTwist,
+    ScaleTranslate,
+    SquashStretch,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct SculptParams<'a> {
     pub falloff: SculptFalloff,
@@ -193,6 +204,13 @@ pub struct SculptParams<'a> {
     /// Elastic-deform Kelvinlet family (`SculptMode::ElasticDeform`
     /// only; default `Grab`, Blender's default).
     pub elastic_deform: SculptElasticDeform,
+    /// Pose-brush deformation family (`SculptMode::Pose` only; default
+    /// `RotateTwist`).
+    pub pose_mode: SculptPoseMode,
+    /// Optional 3D target point for target-driven CCD IKChain posing
+    /// (`SculptMode::Pose`, Blender `sculpt_pose.cc`); when `None`, falls
+    /// back to forward angle distribution driven by `strength`.
+    pub pose_target: Option<Vec3>,
 }
 
 /// Vertex adjacency (neighbors via shared face edges, with duplicates) for sculpt modes.
@@ -429,6 +447,8 @@ pub fn deform_sculpt_ex(
         params.falloff,
         params.boundary_deform,
         params.elastic_deform,
+        params.pose_mode,
+        params.pose_target,
         op_id,
     )?;
     if params.mask.is_some() || params.restrict_seed.is_some() || params.cavity_automask > 0.0 {
@@ -692,6 +712,8 @@ fn deform_sculpt_inner(
     falloff: SculptFalloff,
     boundary_deform: SculptBoundaryDeform,
     elastic_deform: SculptElasticDeform,
+    pose_mode: SculptPoseMode,
+    pose_target: Option<Vec3>,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
@@ -1092,22 +1114,160 @@ fn deform_sculpt_inner(
                 let (s, c) = ang.sin_cos();
                 piv + rel * c + ax.cross(rel) * s + ax * (rel.dot(ax) * (1.0 - c))
             };
-            let seg_share = 1.0 / nseg as f64;
-            for (i, v) in out.verts.iter_mut().enumerate() {
-                if !in_affected[i] {
-                    continue;
-                }
-                let d = (*v - center).len();
-                if d < radius {
-                    let w = falloff.evaluate(d, radius);
-                    let ang = max_angle * w;
-                    let g = g_of(i, *v);
-                    let tier = ((g / seg_len) as usize).min(nseg - 1);
-                    let mut pos = *v;
-                    for k in 0..=tier {
-                        pos = rotate_about(pos, pivots[k], axis, ang * seg_share);
+            match pose_mode {
+                SculptPoseMode::RotateTwist => {
+                    if let Some(target) = pose_target {
+                        // Target-driven CCD IKChain solve over geodesic pivots (Blender `sculpt_pose.cc`):
+                        // accumulate per-segment unit quaternions [w, x, y, z] and apply from tip to root
+                        // so every pivot stays in its rest frame when its rotation is applied.
+                        let q_mul = |a: [f64; 4], b: [f64; 4]| -> [f64; 4] {
+                            [
+                                a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+                                a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+                                a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+                                a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+                            ]
+                        };
+                        let q_axis_angle = |ax: Vec3, ang: f64| -> [f64; 4] {
+                            let (s, c) = (ang * 0.5).sin_cos();
+                            [c, ax.x * s, ax.y * s, ax.z * s]
+                        };
+                        let q_rotate = |q: [f64; 4], v: Vec3| -> Vec3 {
+                            let u = Vec3::new(q[1], q[2], q[3]);
+                            let t = u.cross(v) * 2.0;
+                            v + t * q[0] + u.cross(t)
+                        };
+                        let q_pow = |q: [f64; 4], w: f64| -> [f64; 4] {
+                            let sin_h = (q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+                            if sin_h < 1e-12 {
+                                return [1.0, 0.0, 0.0, 0.0];
+                            }
+                            let half = sin_h.atan2(q[0]);
+                            let ax = Vec3::new(q[1] / sin_h, q[2] / sin_h, q[3] / sin_h);
+                            q_axis_angle(ax, 2.0 * half * w)
+                        };
+                        let mut seg_q: Vec<[f64; 4]> = vec![[1.0, 0.0, 0.0, 0.0]; nseg];
+                        let tip_rest = out
+                            .verts
+                            .iter()
+                            .enumerate()
+                            .filter(|&(i, v)| in_affected[i] && (*v - center).len() < radius)
+                            .max_by(|&(ia, va), &(ib, vb)| {
+                                g_of(ia, *va).total_cmp(&g_of(ib, *vb))
+                            })
+                            .map(|(_, &v)| v)
+                            .unwrap_or(*pivots.last().unwrap_or(&center));
+                        let eval_fk = |p_rest: Vec3, tier: usize, sq: &[[f64; 4]]| -> Vec3 {
+                            let mut p = p_rest;
+                            for k in (0..=tier).rev() {
+                                p = pivots[k] + q_rotate(sq[k], p - pivots[k]);
+                            }
+                            p
+                        };
+                        for _iter in 0..8 {
+                            for k in (0..nseg).rev() {
+                                let piv_cur = if k == 0 {
+                                    pivots[0]
+                                } else {
+                                    eval_fk(pivots[k], k - 1, &seg_q)
+                                };
+                                let tip_cur = eval_fk(tip_rest, nseg - 1, &seg_q);
+                                let to_tip = tip_cur - piv_cur;
+                                let to_tgt = target - piv_cur;
+                                let lt = to_tip.len();
+                                let lg = to_tgt.len();
+                                if lt < 1e-9 || lg < 1e-9 {
+                                    continue;
+                                }
+                                let u = to_tip * (1.0 / lt);
+                                let v = to_tgt * (1.0 / lg);
+                                let c = u.cross(v);
+                                let cl = c.len();
+                                if cl < 1e-12 {
+                                    continue;
+                                }
+                                let rot_ax = c * (1.0 / cl);
+                                let ang = u.dot(v).clamp(-1.0, 1.0).acos().min(0.6);
+                                // Express step in joint k's parent frame.
+                                let mut parent_q = [1.0, 0.0, 0.0, 0.0];
+                                for p_idx in 0..k {
+                                    parent_q = q_mul(parent_q, seg_q[p_idx]);
+                                }
+                                let parent_inv = [parent_q[0], -parent_q[1], -parent_q[2], -parent_q[3]];
+                                let local_ax = q_rotate(parent_inv, rot_ax);
+                                seg_q[k] = q_mul(q_axis_angle(local_ax, ang), seg_q[k]);
+                            }
+                        }
+                        for (i, v) in out.verts.iter_mut().enumerate() {
+                            if !in_affected[i] {
+                                continue;
+                            }
+                            let d = (*v - center).len();
+                            if d < radius {
+                                let w = falloff.evaluate(d, radius);
+                                let g = g_of(i, *v);
+                                let tier = ((g / seg_len) as usize).min(nseg - 1);
+                                let mut pos = *v;
+                                for k in (0..=tier).rev() {
+                                    let qk = q_pow(seg_q[k], w);
+                                    pos = pivots[k] + q_rotate(qk, pos - pivots[k]);
+                                }
+                                *v = pos;
+                            }
+                        }
+                    } else {
+                        let seg_share = 1.0 / nseg as f64;
+                        for (i, v) in out.verts.iter_mut().enumerate() {
+                            if !in_affected[i] {
+                                continue;
+                            }
+                            let d = (*v - center).len();
+                            if d < radius {
+                                let w = falloff.evaluate(d, radius);
+                                let ang = max_angle * w;
+                                let g = g_of(i, *v);
+                                let tier = ((g / seg_len) as usize).min(nseg - 1);
+                                let mut pos = *v;
+                                for k in 0..=tier {
+                                    pos = rotate_about(pos, pivots[k], axis, ang * seg_share);
+                                }
+                                *v = pos;
+                            }
+                        }
                     }
-                    *v = pos;
+                }
+                SculptPoseMode::ScaleTranslate => {
+                    let s_fac = 1.0 + max_angle * 0.5;
+                    for (i, v) in out.verts.iter_mut().enumerate() {
+                        if !in_affected[i] {
+                            continue;
+                        }
+                        let d = (*v - center).len();
+                        if d < radius {
+                            let w = falloff.evaluate(d, radius);
+                            let rel = *v - center;
+                            *v = center + rel * (1.0 + (s_fac - 1.0) * w) + limb * (max_angle * radius * 0.25 * w);
+                        }
+                    }
+                }
+                SculptPoseMode::SquashStretch => {
+                    let stretch = (1.0 + max_angle * 0.5).max(0.2);
+                    let squash = 1.0 / stretch.sqrt();
+                    for (i, v) in out.verts.iter_mut().enumerate() {
+                        if !in_affected[i] {
+                            continue;
+                        }
+                        let d = (*v - center).len();
+                        if d < radius {
+                            let w = falloff.evaluate(d, radius);
+                            let rel = *v - center;
+                            let along = limb * rel.dot(limb);
+                            let perp = rel - along;
+                            let s_a = 1.0 + (stretch - 1.0) * w;
+                            let s_p = 1.0 + (squash - 1.0) * w;
+                            *v = center + along * s_a + perp * s_p;
+                        }
+                    }
                 }
             }
         }
@@ -2178,5 +2338,67 @@ mod tests {
             inv_valley > inv_ridge + 0.5,
             "inverted cavity_automask must target valley: ridge={inv_ridge}, valley={inv_valley}"
         );
+    }
+
+    #[test]
+    fn pose_target_driven_ik_and_modes_deform_limb_cleanly() {
+        // Build a 6-segment strip along +X (x in [0, 3], y in [-0.2, 0.2], z = 0).
+        let mut strip = PolyMesh::new();
+        for ix in 0..=6 {
+            let x = ix as f64 * 0.5;
+            strip.add_vert(Vec3::new(x, -0.2, 0.0));
+            strip.add_vert(Vec3::new(x, 0.2, 0.0));
+        }
+        for ix in 0..6 {
+            let b = ix * 2;
+            strip.add_face(smallvec::smallvec![b, b + 2, b + 3, b + 1], 1, None);
+        }
+        let target = Vec3::new(2.0, 0.0, 2.0);
+        let posed = deform_sculpt_ex(
+            &strip,
+            SculptMode::Pose,
+            Vec3::new(0.0, 0.0, 0.0),
+            3.5,
+            0.5,
+            Vec3::X,
+            0,
+            SculptParams {
+                falloff: SculptFalloff::Constant,
+                pose_mode: SculptPoseMode::RotateTwist,
+                pose_target: Some(target),
+                ..Default::default()
+            },
+            2,
+        )
+        .unwrap();
+        // Tip vertices (indices 12, 13 originally at x=3, z=0) must swing sharply toward +Z target!
+        let tip_before = strip.verts[12];
+        let tip_after = posed.verts[12];
+        assert!(tip_after.z > 0.5, "IK pose must swing tip toward +Z target: {tip_after:?}");
+        assert!(
+            (tip_after - target).len() < (tip_before - target).len(),
+            "IK pose must move tip closer to target: before={} after={}",
+            (tip_before - target).len(),
+            (tip_after - target).len()
+        );
+        // SquashStretch preserves approximate cross-section vs axial stretch.
+        let stretched = deform_sculpt_ex(
+            &strip,
+            SculptMode::Pose,
+            Vec3::ZERO,
+            3.5,
+            0.8,
+            Vec3::X,
+            0,
+            SculptParams {
+                falloff: SculptFalloff::Constant,
+                pose_mode: SculptPoseMode::SquashStretch,
+                ..Default::default()
+            },
+            3,
+        )
+        .unwrap();
+        assert!(stretched.verts[12].x > strip.verts[12].x + 0.5, "stretch along limb");
+        assert!(stretched.verts[12].y.abs() < strip.verts[12].y.abs(), "squash perpendicular to limb");
     }
 }

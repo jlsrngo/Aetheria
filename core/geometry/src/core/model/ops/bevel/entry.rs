@@ -314,34 +314,47 @@ pub(crate) fn bevel_edges_unchecked_opts(
     if edges.is_empty() {
         return Err("bevel: edge selector matched 0 edges".into());
     }
-    // Kernel parity K2 amount resolution (audit): Percent resolves per
-    // selected edge (len * pct/100, Blender `BEVEL_AMT_PERCENT`); the
-    // uniform-width constructions support it only when every selected
-    // edge resolves to the same width (prism/box selections do).
-    // Absolute resolves to the amount itself. Both are leg-slide modes in
-    // Blender — exact here only on the prism paths (90° corners); the
-    // general path below rejects them explicitly.
+    // Kernel parity K2 amount resolution:
+    // - Offset: uniform perpendicular width.
+    // - Percent: `len(edge) * pct / 100.0` per selected edge. Uniform-length
+    //   prism selections take the fast prism-exact path; mixed-length or
+    //   general selections automatically derive per-edge weights and delegate
+    //   to `bevel_general_polyhedron`.
+    // - Absolute: leg-slide distance; exact on 90° prism paths, and resolved
+    //   through the weighted general path for arbitrary polyhedra.
+    let mut derived_weights: Option<std::collections::HashMap<(usize, usize), f64>> = None;
+    let mut mixed_percent = false;
     let width = match opts.amount_type {
         BevelAmountType::Offset | BevelAmountType::Absolute => width,
         BevelAmountType::Percent => {
-            let mut resolved: Option<f64> = None;
+            let mut per_edge: Vec<((usize, usize), f64)> = Vec::with_capacity(edges.len());
+            let mut first_w: Option<f64> = None;
+            let mut max_w = 0.0f64;
             for &(a, b) in &edges {
                 let w = (mesh.verts[a] - mesh.verts[b]).len() * width / 100.0;
-                match resolved {
-                    None => resolved = Some(w),
-                    Some(first) => {
-                        if (w - first).abs() > 1e-9 * (1.0 + first.abs()) {
-                            return Err(format!(
-                                "[CHECK] bevel Percent amount {width}% resolves to differing widths \
-                                 ({first:.6} vs {w:.6}) across selected edges; the uniform-width \
-                                 kernel supports Percent only for uniform-length selections \
-                                 (use per-edge Offset bevels for mixed lengths)"
-                            ));
-                        }
+                if let Some(fw) = first_w {
+                    if (w - fw).abs() > 1e-9 * (1.0 + fw.abs()) {
+                        mixed_percent = true;
                     }
+                } else {
+                    first_w = Some(w);
                 }
+                max_w = max_w.max(w);
+                per_edge.push((edge_key(a, b), w));
             }
-            resolved.unwrap_or(width)
+            if mixed_percent && max_w > 1e-12 {
+                let mut map: std::collections::HashMap<(usize, usize), f64> = edge_weights
+                    .cloned()
+                    .unwrap_or_default();
+                for (ek, we) in per_edge {
+                    let base_mult = map.get(&ek).copied().unwrap_or(1.0);
+                    map.insert(ek, (base_mult * (we / max_w)).max(0.0));
+                }
+                derived_weights = Some(map);
+                max_w
+            } else {
+                first_w.unwrap_or(width)
+            }
         }
     };
     if width <= 1e-7 {
@@ -357,7 +370,7 @@ pub(crate) fn bevel_edges_unchecked_opts(
     };
 
     // Specialized exact path 1: Vertical edges of a Z-prism/box (with or without holes)
-    if matches!(sel, EdgeSelector::Vertical) {
+    if !mixed_percent && matches!(sel, EdgeSelector::Vertical) {
         if let Some((mut filleted, clamped_w)) = try_bevel_vertical_prism(mesh, width, segments, op_id)
         {
             if let Some(w_used) = clamped_w {
@@ -379,10 +392,12 @@ pub(crate) fn bevel_edges_unchecked_opts(
     }
 
     // Specialized exact path 2: TopRim / BottomRim / OuterRim on a Z-prism/box/cylinder
-    if matches!(
-        sel,
-        EdgeSelector::TopRim | EdgeSelector::BottomRim | EdgeSelector::OuterRim
-    ) {
+    if !mixed_percent
+        && matches!(
+            sel,
+            EdgeSelector::TopRim | EdgeSelector::BottomRim | EdgeSelector::OuterRim
+        )
+    {
         let do_top = matches!(sel, EdgeSelector::TopRim | EdgeSelector::OuterRim);
         let do_bot = matches!(sel, EdgeSelector::BottomRim | EdgeSelector::OuterRim);
         if let Some((mut beveled, clamped_w)) =
@@ -420,29 +435,21 @@ pub(crate) fn bevel_edges_unchecked_opts(
         }
     }
 
-    // Leg-slide amount modes are exact only on the prism paths taken above
-    // (90° corners); the general perpendicular-width construction would
-    // misrepresent them, so reject explicitly instead of approximating.
-    if opts.amount_type != BevelAmountType::Offset {
-        return Err(format!(
-            "[CHECK] bevel {:?} amount is only supported on prism-exact selections \
-             (vertical/rim on box/prism/cylinder) in this kernel; the general path \
-             requires Offset amount",
-            opts.amount_type
-        ));
-    }
-
     // General path: multi-segment superellipse-profile bevel of arbitrary
     // selected edges via vertex-split & corner bridging (kernel parity K2).
+    // Supports Offset, Percent (including mixed edge lengths via per-edge
+    // weights), and Absolute amount modes.
+    let effective_weights = derived_weights.as_ref().or(edge_weights);
     let (out, clamped_w) = bevel_general_polyhedron(
         mesh,
         &edges,
         BevelOptions {
+            width,
             segments,
             ..opts
         },
         profile_curve,
-        edge_weights,
+        effective_weights,
         op_id,
     )?;
     if let Some(w_used) = clamped_w {
@@ -539,18 +546,29 @@ mod tests {
     }
 
     #[test]
-    fn bevel_percent_mixed_lengths_and_general_path_rejected() {
-        // Box 2x3x4: TopRim edges have lengths 2 and 3 -> Percent resolves
-        // to differing widths -> explicit error (uniform-width kernel).
+    fn bevel_percent_mixed_lengths_and_general_path_work() {
+        // Box 2x3x4: TopRim edges have mixed lengths 2 and 3 -> Percent(10%)
+        // resolves per-edge widths 0.2 and 0.3 via weighted general bevel!
         let mesh = make_box(2.0, 3.0, 4.0, 1);
-        let err = bevel_edges_ex(&mesh, &EdgeSelector::TopRim, opts(10.0, BevelAmountType::Percent), 1).unwrap_err();
-        assert!(err.contains("differing widths"), "mixed Percent must be rejected: {err}");
-        // Uniform Percent on the general path (All selector): leg-slide is
-        // prism-exact only, so the general path rejects explicitly.
+        let (mixed, _) = bevel_edges_ex(&mesh, &EdgeSelector::TopRim, opts(10.0, BevelAmountType::Percent), 1)
+            .expect("mixed-length Percent must resolve via weighted general bevel");
+        let minv = crate::invariants::MeshInvariants::compute(&mixed);
+        assert!(minv.watertight && minv.non_manifold_edges == 0, "mixed Percent watertight: {minv:?}");
+        assert!(minv.volume.abs() < 24.0 && minv.volume.abs() > 20.0, "volume reduced cleanly: {}", minv.volume);
+
+        // General path (All selector) on uniform 2x2x2 cube:
+        // Percent(10%) == Offset(0.2) and Absolute(0.2) == Offset(0.2).
         let cube = make_box(2.0, 2.0, 2.0, 1);
-        let err = bevel_edges_ex(&cube, &EdgeSelector::All, opts(10.0, BevelAmountType::Percent), 1).unwrap_err();
-        assert!(err.contains("prism-exact"), "general Percent must be rejected: {err}");
-        let err = bevel_edges_ex(&cube, &EdgeSelector::All, opts(0.2, BevelAmountType::Absolute), 1).unwrap_err();
-        assert!(err.contains("prism-exact"), "general Absolute must be rejected: {err}");
+        let (ref_off, _) = bevel_edges_ex(&cube, &EdgeSelector::All, opts(0.2, BevelAmountType::Offset), 1).unwrap();
+        let (gen_pct, _) = bevel_edges_ex(&cube, &EdgeSelector::All, opts(10.0, BevelAmountType::Percent), 1).unwrap();
+        let (gen_abs, _) = bevel_edges_ex(&cube, &EdgeSelector::All, opts(0.2, BevelAmountType::Absolute), 1).unwrap();
+        assert_eq!(gen_pct.verts.len(), ref_off.verts.len());
+        assert_eq!(gen_abs.verts.len(), ref_off.verts.len());
+        for (a, b) in gen_pct.verts.iter().zip(&ref_off.verts) {
+            assert!((*a - *b).len() < 1e-12, "general Percent(10) on len-2 cube must equal Offset(0.2)");
+        }
+        for (a, b) in gen_abs.verts.iter().zip(&ref_off.verts) {
+            assert!((*a - *b).len() < 1e-12, "general Absolute(0.2) on cube must equal Offset(0.2)");
+        }
     }
 }

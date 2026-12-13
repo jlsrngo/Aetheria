@@ -824,14 +824,88 @@ pub fn solidify_mesh_nonmanifold(
             *recount.entry(key).or_insert(0) += 1;
         }
     }
-    for (&(a, b), &count) in &recount {
-        if count > 2 {
-            return Err(format!(
-                "[CHECK] solidify non-manifold: edge ({a}, {b}) shared by {count} faces after T-junction split; full edge-group shell splitting is not supported"
-            ));
+    let has_nm_edges = recount.values().any(|&c| c > 2);
+    if !has_nm_edges {
+        return solidify_mesh_ex(&work, thickness, offset, false, even_thickness, false, op_id);
+    }
+
+    // True non-manifold edges (count > 2, e.g. T-wall / 3-way fin):
+    // partition faces into manifold sheet components by BFS across ONLY
+    // manifold edges (count <= 2), solidify each manifold sheet into a
+    // clean closed slab, and union the slabs via exact IMesh boolean!
+    let mut manifold_edge_faces: std::collections::BTreeMap<(usize, usize), Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for (fi, face) in work.faces.iter().enumerate() {
+        let m = face.verts.len();
+        for k in 0..m {
+            let a = face.verts[k];
+            let b = face.verts[(k + 1) % m];
+            if a == b {
+                continue;
+            }
+            let key = if a < b { (a, b) } else { (b, a) };
+            if recount.get(&key).copied().unwrap_or(0) <= 2 {
+                manifold_edge_faces.entry(key).or_default().push(fi);
+            }
         }
     }
-    solidify_mesh_ex(&work, thickness, offset, false, even_thickness, false, op_id)
+    let nf = work.faces.len();
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); nf];
+    for flist in manifold_edge_faces.values() {
+        if flist.len() == 2 {
+            adj[flist[0]].push(flist[1]);
+            adj[flist[1]].push(flist[0]);
+        }
+    }
+    let mut visited = vec![false; nf];
+    let mut sheets: Vec<PolyMesh> = Vec::new();
+    for start in 0..nf {
+        if visited[start] {
+            continue;
+        }
+        let mut comp = Vec::new();
+        let mut q = std::collections::VecDeque::new();
+        visited[start] = true;
+        q.push_back(start);
+        while let Some(u) = q.pop_front() {
+            comp.push(u);
+            for &w in &adj[u] {
+                if !visited[w] {
+                    visited[w] = true;
+                    q.push_back(w);
+                }
+            }
+        }
+        let mut vmap: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
+        let mut sheet = PolyMesh::new();
+        sheet.materials = work.materials.clone();
+        sheet.surfaces = work.surfaces.clone();
+        sheet.smooth_angle_deg = work.smooth_angle_deg;
+        sheet.weighted_normals = work.weighted_normals;
+        for &fi in &comp {
+            let mut f = work.faces[fi].clone();
+            f.verts = f
+                .verts
+                .iter()
+                .map(|&vi| {
+                    let next = sheet.verts.len();
+                    *vmap.entry(vi).or_insert_with(|| {
+                        sheet.verts.push(work.verts[vi]);
+                        next
+                    })
+                })
+                .collect();
+            sheet.faces.push(f);
+        }
+        let slab = solidify_mesh_ex(&sheet, thickness, offset, false, even_thickness, false, op_id)?;
+        sheets.push(slab);
+    }
+    let mut acc = sheets.remove(0);
+    for slab in sheets {
+        acc = crate::boolean::imesh_boolean_op(&acc, &slab, crate::boolean::BoolOp::Union, op_id)
+            .or_else(|_| crate::boolean::boolean_op(&acc, &slab, crate::boolean::BoolOp::Union, None, op_id))?;
+    }
+    Ok(acc)
 }
 
 /// Planar-trimmed cavity fallback for `solidify_mesh` on solids with flat Z bottom/top caps
@@ -1237,9 +1311,10 @@ mod tests {
         // exactly the gap the non-manifold entry closes.
         let direct_err = solidify_mesh_ex(&mesh, 0.2, 0.0, false, false, false, 1).unwrap_err();
         assert!(direct_err.contains("self-intersecting"), "direct path guard: {direct_err}");
-        // True non-manifold edge (three sheets on one edge) is rejected
-        // explicitly instead of silently producing garbage.
-        let mut bad = PolyMesh::new();
+        // True non-manifold edge (three sheets meeting at a shared spine edge,
+        // T-wall / 3-way fin): decomposes into manifold sheets, solidifies each,
+        // and unions via exact IMesh boolean into a watertight closed solid!
+        let mut nm_fin = PolyMesh::new();
         for &(x, y, z) in &[
             (0.0, 0.0, 0.0),
             (1.0, 0.0, 0.0),
@@ -1250,13 +1325,25 @@ mod tests {
             (1.0, 0.0, 1.0),
             (0.0, 0.0, 1.0),
         ] {
-            bad.add_vert(Vec3::new(x, y, z));
+            nm_fin.add_vert(Vec3::new(x, y, z));
         }
-        bad.faces.push(Face::new(smallvec![0, 1, 2, 3], 1, 1));
-        bad.faces.push(Face::new(smallvec![0, 1, 4, 5], 1, 1));
-        bad.faces.push(Face::new(smallvec![0, 1, 6, 7], 1, 1));
-        let err = solidify_mesh_nonmanifold(&bad, 0.2, 0.0, false, 1).unwrap_err();
-        assert!(err.contains("non-manifold"), "expected explicit rejection: {err}");
+        nm_fin.faces.push(Face::new(smallvec![0, 1, 2, 3], 1, 1));
+        nm_fin.faces.push(Face::new(smallvec![0, 1, 4, 5], 1, 1));
+        nm_fin.faces.push(Face::new(smallvec![0, 1, 6, 7], 1, 1));
+        let fin_solid = solidify_mesh_nonmanifold(&nm_fin, 0.2, 0.0, false, 1)
+            .expect("true non-manifold 3-way fin must solidify cleanly");
+        let fin_inv = crate::invariants::MeshInvariants::compute(&fin_solid);
+        assert!(
+            fin_inv.watertight && fin_inv.non_manifold_edges == 0,
+            "non-manifold 3-way fin solid must be watertight: {fin_inv:?}"
+        );
+        // Horizontal sheet [-1,1]x[0,1]x[-0.1,0.1] (vol 0.4) + vertical fin [0,1]x[-0.1,0.1]x[0,1]
+        // minus overlap [0,1]x[-0.1,0.1]x[0,0.1] (vol 0.02) = 0.4 + 0.2 - 0.02 = 0.58.
+        assert!(
+            (fin_inv.volume.abs() - 0.58).abs() < 1e-4,
+            "3-way fin solid exact volume 0.58, got {}",
+            fin_inv.volume
+        );
     }
 
     #[test]

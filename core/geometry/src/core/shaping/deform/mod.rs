@@ -14,7 +14,7 @@ pub use face_sets::{
 };
 pub use sculpt::{
     deform_sculpt, deform_sculpt_ex, deform_sculpt_stroke, SculptBoundaryDeform,
-    SculptElasticDeform, SculptFalloff, SculptMode, SculptParams,
+    SculptElasticDeform, SculptFalloff, SculptMode, SculptParams, SculptPoseMode,
 };
 pub use sculpt_session::SculptSession;
 
