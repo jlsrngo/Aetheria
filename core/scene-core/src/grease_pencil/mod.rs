@@ -390,6 +390,18 @@ impl Default for GpLayerProps {
     }
 }
 
+/// Keyframe type tag (kernel K-GP25 edit; metadata for onion filter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpKeyframeType {
+    #[default]
+    Keyframe,
+    Extreme,
+    Breakdown,
+    Jitter,
+    MoveHold,
+}
+
 /// All strokes keyframed at one frame number within a layer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -399,6 +411,9 @@ pub struct GpFrame {
     /// K-GP24 layer property overrides at this keyframe frame.
     #[serde(default)]
     pub props: GpLayerProps,
+    /// Keyframe type tag (kernel K-GP25).
+    #[serde(default)]
+    pub frame_type: GpKeyframeType,
 }
 
 /// Layer blend mode (kernel K-GP6); `None` composites alpha-over.
@@ -493,6 +508,7 @@ impl GpLayer {
                 frame_number,
                 strokes: Vec::new(),
                 props: GpLayerProps::default(),
+                frame_type: GpKeyframeType::Keyframe,
             })
             .strokes
             .push(stroke);
@@ -507,6 +523,7 @@ impl GpLayer {
                 frame_number,
                 strokes: Vec::new(),
                 props: GpLayerProps::default(),
+                frame_type: GpKeyframeType::Keyframe,
             })
             .props = props;
     }
@@ -654,6 +671,96 @@ impl GpLayer {
             (Some(a), Some(b)) => Some((a, b)),
             _ => None,
         }
+    }
+
+    /// K-GP25: copies selected frames to `frame + offset` (existing
+    /// target frames are kept). Returns copied count.
+    pub fn duplicate_frames(&mut self, frames: &[i32], offset: i32) -> usize {
+        let mut copied = 0usize;
+        for &f in frames {
+            let Some(src) = self.frames.get(&f).cloned() else {
+                continue;
+            };
+            let target = f + offset;
+            if self.frames.contains_key(&target) {
+                continue;
+            }
+            let mut copy = src;
+            copy.frame_number = target;
+            self.frames.insert(target, copy);
+            copied += 1;
+        }
+        copied
+    }
+
+    /// K-GP25: mirrors points (x -> -x, incl. handles) of selected
+    /// frames in place. Returns affected frame count.
+    pub fn mirror_frames(&mut self, frames: &[i32]) -> usize {
+        let mut count = 0usize;
+        for &f in frames {
+            if let Some(frame) = self.frames.get_mut(&f) {
+                for stroke in &mut frame.strokes {
+                    for p in &mut stroke.points {
+                        p.co[0] = -p.co[0];
+                        if let Some(h) = &mut p.handle_left {
+                            h[0] = -h[0];
+                        }
+                        if let Some(h) = &mut p.handle_right {
+                            h[0] = -h[0];
+                        }
+                    }
+                }
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// K-GP25: snaps selected frames to the nearest multiple of
+    /// `step` (frames colliding with an occupied slot stay put).
+    /// Returns moved count.
+    pub fn snap_frames(&mut self, frames: &[i32], step: i32) -> usize {
+        if step <= 0 {
+            return 0;
+        }
+        let mut moved = 0usize;
+        for &f in frames {
+            let Some(mut frame) = self.frames.remove(&f) else {
+                continue;
+            };
+            let target = ((f as f64 / step as f64).round() * step as f64) as i32;
+            if target == f || self.frames.contains_key(&target) {
+                self.frames.insert(f, frame);
+                continue;
+            }
+            frame.frame_number = target;
+            self.frames.insert(target, frame);
+            moved += 1;
+        }
+        moved
+    }
+
+    /// K-GP25: sets the keyframe type tag of selected frames.
+    pub fn set_frames_type(&mut self, frames: &[i32], frame_type: GpKeyframeType) -> usize {
+        let mut count = 0usize;
+        for &f in frames {
+            if let Some(frame) = self.frames.get_mut(&f) {
+                frame.frame_type = frame_type;
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// K-GP25: deletes selected frames. Returns deleted count.
+    pub fn delete_frames(&mut self, frames: &[i32]) -> usize {
+        let mut count = 0usize;
+        for &f in frames {
+            if self.frames.remove(&f).is_some() {
+                count += 1;
+            }
+        }
+        count
     }
 }
 
@@ -1481,6 +1588,7 @@ pub fn gp_time_offset(layer: &mut GpLayer, frame_shift: i32) {
                     frame_number: f + frame_shift,
                     strokes: frame.strokes.clone(),
                     props: frame.props,
+                    frame_type: frame.frame_type,
                 },
             )
         })
@@ -3321,6 +3429,30 @@ mod tests {
         let total: f32 = union.iter().map(area).sum();
         assert!((total - 7.0).abs() < 1e-4, "union area={total}");
         assert!(union.iter().all(|s| s.cyclic));
+    }
+
+    #[test]
+    fn gp_multi_frame_ops_duplicate_mirror_snap_type_delete() {
+        let mut layer = GpLayer::new("ink");
+        layer.add_stroke(
+            1,
+            GpStroke::new(vec![GpPoint::new(1.0, 0.0, 0.0), GpPoint::new(2.0, 0.0, 0.0)]),
+        );
+        layer.add_stroke(
+            3,
+            GpStroke::new(vec![GpPoint::new(5.0, 0.0, 0.0), GpPoint::new(6.0, 0.0, 0.0)]),
+        );
+        assert_eq!(layer.duplicate_frames(&[1], 10), 1);
+        assert!(layer.frames.contains_key(&11));
+        assert_eq!(layer.duplicate_frames(&[1], 10), 0, "occupied target kept");
+        assert_eq!(layer.mirror_frames(&[11]), 1);
+        assert_eq!(layer.frames[&11].strokes[0].points[0].co[0], -1.0);
+        assert_eq!(layer.set_frames_type(&[3], GpKeyframeType::Breakdown), 1);
+        assert_eq!(layer.frames[&3].frame_type, GpKeyframeType::Breakdown);
+        assert_eq!(layer.snap_frames(&[3], 4), 1, "3 snaps to 4");
+        assert!(layer.frames.contains_key(&4));
+        assert_eq!(layer.delete_frames(&[11, 99]), 1);
+        assert!(!layer.frames.contains_key(&11));
     }
 
     #[test]
