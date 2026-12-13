@@ -118,6 +118,29 @@ pub(super) fn eval_switch(
             })
 }
 
+/// Curve points plus a first-point field context populated from the
+/// curve's stored attributes (for once-per-spline field inputs of
+/// Trim/Fillet/Subdivide-style nodes).
+fn curve_pts_and_ctx(
+    graph: &GeometryNodeGraph,
+    curve_id: &str,
+    node_id: &str,
+    op: &str,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<(Vec<Vec3>, FieldContext), String> {
+    let (pts, spline_type, attributes) = match graph.eval_node(curve_id, external, visiting, cache)? {
+        GeoValue::Curve(pts) => (pts, CurveSplineType::default(), GeometryAttributes::new()),
+        GeoValue::AttributedCurve { points, spline_type, attributes, .. } => (points, spline_type, attributes),
+        _ => return Err(format!("[CHECK] {op} '{node_id}' expected Curve input")),
+    };
+    let mut ctx = field_ctx(0, pts.len(), pts.first().copied().unwrap_or(Vec3::ZERO), Vec3::Z);
+    nurbs_ctx(&mut ctx, &attributes, 0, spline_type);
+    ctx.named_float_attributes = Some(named_float_attribute_map(&attributes));
+    Ok((pts, ctx))
+}
+
 pub(super) fn eval_fillet_curve(
     graph: &GeometryNodeGraph,
     node_id: &str,
@@ -128,9 +151,12 @@ pub(super) fn eval_fillet_curve(
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::FilletCurve { curve, radius } = kind else { unreachable!() };
     Ok(    {
-                let pts = GeometryNodeGraph::curve_points_of(graph.eval_node(curve, external, visiting, cache)?)
-                    .map_err(|_| format!("[CHECK] FilletCurve '{node_id}' expected Curve input"))?;
-                GeoValue::Curve(fillet_polyline(&pts, *radius))
+                let (pts, ctx) = curve_pts_and_ctx(graph, curve, node_id, "FilletCurve", external, visiting, cache)?;
+                let r = radius.eval(&ctx);
+                if !r.is_finite() {
+                    return Err(format!("[CHECK] FilletCurve '{node_id}': radius must be finite (got {r})"));
+                }
+                GeoValue::Curve(fillet_polyline(&pts, r))
             })
 }
 
@@ -146,9 +172,12 @@ pub(super) fn eval_trim_curve(
                 start_u,
                 end_u, } = kind else { unreachable!() };
     Ok(    {
-                let pts = GeometryNodeGraph::curve_points_of(graph.eval_node(curve, external, visiting, cache)?)
-                    .map_err(|_| format!("[CHECK] TrimCurve '{node_id}' expected Curve input"))?;
-                let trimmed = trim_polyline(&pts, *start_u, *end_u);
+                let (pts, ctx) = curve_pts_and_ctx(graph, curve, node_id, "TrimCurve", external, visiting, cache)?;
+                let (su, eu) = (start_u.eval(&ctx), end_u.eval(&ctx));
+                if !su.is_finite() || !eu.is_finite() {
+                    return Err(format!("[CHECK] TrimCurve '{node_id}': start/end must be finite (got {su}, {eu})"));
+                }
+                let trimmed = trim_polyline(&pts, su, eu);
                 if trimmed.len() < 2 {
                     return Err("[CHECK] TrimCurve range produced fewer than 2 points".into());
                 }

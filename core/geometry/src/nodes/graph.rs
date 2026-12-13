@@ -227,13 +227,19 @@ pub enum GeoNodeKind {
     },
     /// Filled mesh from a closed curve outline (Blender Fill Curve).
     FillCurve { curve: String },
-    /// Rounds polyline corners (Blender Fillet Curve).
-    FilletCurve { curve: String, radius: f64 },
-    /// Keeps the arc-length fraction `[start_u, end_u]` of a curve (Blender Trim Curve).
+    /// Rounds polyline corners (Blender Fillet Curve; radius is a
+    /// float field evaluated once per spline).
+    FilletCurve {
+        curve: String,
+        radius: Box<FieldExpr>,
+    },
+    /// Keeps the arc-length fraction `[start_u, end_u]` of a curve
+    /// (Blender Trim Curve; start/end are float fields evaluated
+    /// once per spline).
     TrimCurve {
         curve: String,
-        start_u: f64,
-        end_u: f64,
+        start_u: Box<FieldExpr>,
+        end_u: Box<FieldExpr>,
     },
     /// Reverses curve point order (Blender Reverse Curve).
     ReverseCurve { curve: String },

@@ -91,14 +91,14 @@
         );
         cnodes.insert(
             "filleted".into(),
-            GeoNodeKind::FilletCurve { curve: "corner".into(), radius: 0.3 },
+            GeoNodeKind::FilletCurve { curve: "corner".into(), radius: Box::new(FieldExpr::Const { value: 0.3 }) },
         );
         cnodes.insert(
             "trimmed".into(),
             GeoNodeKind::TrimCurve {
                 curve: "corner".into(),
-                start_u: 0.25,
-                end_u: 0.75,
+                start_u: Box::new(FieldExpr::Const { value: 0.25 }),
+                end_u: Box::new(FieldExpr::Add { a: Box::new(FieldExpr::Const { value: 0.5 }), b: Box::new(FieldExpr::Const { value: 0.25 }) }),
             },
         );
         cnodes.insert(
