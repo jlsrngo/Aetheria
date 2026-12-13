@@ -156,6 +156,8 @@ pub struct RegisteredVideoExportParams {
     pub compositor: Option<crate::compositor::CompositorStack>,
     /// Branching compositor DAG forwarded to the video request (K-CMP1.4).
     pub compositor_dag: Option<crate::compositor::CompositorDag>,
+    /// Production mastering settings (K-CMP17.1/K-CMP18); `None` = default.
+    pub mastering: Option<crate::video_export::MasteringSettings>,
     pub lipsync_rms_track: Option<Vec<(f32, f32)>>,
     // K-REN23 production render controls (JolteonCpu backend).
     pub denoise: Option<String>,
@@ -270,7 +272,7 @@ pub fn render_registered_scene_video_on_disk(
         compositor_dag: params.compositor_dag,
         lipsync_rms_track: params.lipsync_rms_track,
         output_path: params.output_path,
-        mastering: crate::video_export::MasteringSettings::default(),
+        mastering: params.mastering.unwrap_or_default(),
         offline_options,
     };
 

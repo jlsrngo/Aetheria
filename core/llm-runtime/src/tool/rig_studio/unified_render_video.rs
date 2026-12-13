@@ -57,6 +57,12 @@ pub(crate) fn execute_unified_render_video_action(workspace_dir: &str, args: &Va
         compositor: args
             .get("compositor")
             .and_then(|v| serde_json::from_value(v.clone()).ok()),
+        compositor_dag: args
+            .get("compositorDag")
+            .and_then(|v| serde_json::from_value(v.clone()).ok()),
+        mastering: args
+            .get("mastering")
+            .and_then(|v| serde_json::from_value(v.clone()).ok()),
         lipsync_rms_track: args
             .get("lipsyncRmsTrack")
             .and_then(|v| serde_json::from_value(v.clone()).ok()),

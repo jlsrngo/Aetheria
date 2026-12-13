@@ -68,6 +68,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP16.2 WAV + loudness (K-CMP16 selesai) | Di `sequencer/audio_mix.rs`: `encode_wav_pcm16`/`write_wav_pcm16` (RIFF PCM16 stereo manual, clamp ±1) untuk Audio Mixdown, dan `loudness_gain_to_lufs` (aproksimasi `LUFS ≈ 20·log10(RMS)` full-scale; K-weighting ditunda terdokumentasi; senyap = `[CHECK]`). **K-CMP16 dinyatakan selesai** dengan deviasi: tanpa backend playback real-time `cpal`, tanpa K-weighting penuh, dan integrasi TTS `core/audio` sebatas kontrak `.words.json` → Text strips (pemanggilan engine TTS adalah milik Studio/Workflow) | push ini |
 | K-CMP17.1 mastering settings | Di `video_export.rs` (owner FFmpeg): `MasteringSettings{container: Mp4/Mkv/Mov/Webm, codec: H264/H265/Av1/Vp9/ProRes422/ProRes4444/DNxHR/FFV1, bit_depth: Eight/Ten, crf, preset, two_pass, color_space}` dengan `validate()` `[CHECK]` (CRF ≤63, preset dikenal, kombinasi vp9→webm / prores·dnxhr→mov·mkv / av1≠mov, color bt709/bt2020/p3display, two-pass butuh CRF), `encoder_name`/`pix_fmt`/`extension`, dan `ffmpeg_video_args(pass, passlog)` (argumen eksak per codec incl. `-b:v 0` VP9-CRF, profile ProRes/DNxHR, level FFV1, primaries/trc/colorspace, `-pass/-passlogfile`). Wiring: field `UnifiedVideoRenderRequest.mastering` (default = perilaku historis H.264/CRF18/medium; probe encoder HW dipertahankan khusus default), validasi awal ekspor (ekstensi output harus cocok container; two-pass ditolak di jalur pipe `[CHECK]` — didukung arg-builder untuk input berkas), audio `aac` kecuali WebM `libopus`, `+faststart` khusus MP4. Literal hilir (`scene_registry`, test studio-host) diperbarui `MasteringSettings::default()`. Image sequence menyusul 17.2 | push ini |
 | K-CMP17.2 image sequence (K-CMP17 selesai) | Di `video_export.rs`: `export_image_sequence(frames, format, directory, first_number)` menulis `"{number:06}.{ext}"` per frame — PNG16 (`image` crate, RGBA u16), EXR (crate `exr`, layer `beauty` RGBA FAST_LOSSLESS, API sama dengan File Output K-CMP1.2b), DPX v2.0 minimal big-endian (header 2176 byte: magic `SDPX`, versi, ukuran, datetime, info gambar 640+768 + film-info nol; satu elemen RGB 8-bit packed — subset v1 terdokumentasi, tanpa seksi film/user). Validasi: frame kosong / dimensi nol = `[CHECK]`, direktori dibuat otomatis. **K-CMP17 dinyatakan selesai** | push ini |
+| K-CMP18 kontrak LLM | Tool baru `compositor_director` (`core/llm-runtime/src/tool/compositor_director.rs`, terdaftar di katalog + dispatcher `tool/mod.rs`): aksi `validate` (DAG `validate()` + `StripStack::validate()` baru publik di strips.rs + `MasteringSettings::validate()`, ringkasan nodes/links/strips/mastering) dan `attach_dag` (validasi lalu tempel ke `UnifiedScene.compositor_dag` via `with_unified_scene_mut`). `render_video` diperluas: parameter `compositor_dag` + `mastering` (parse ketat + validasi sebelum render, diteruskan lewat `RegisteredVideoExportParams.mastering` baru di scene_registry → `UnifiedVideoRenderRequest`) termasuk jalur `rig_studio unified_render_video`. Deviasi: `StripStack` divalidasi/diringkas oleh kontrak ini; render file dari VSE-stack penuh adalah jalur in-process (`evaluate_frame`), bukan ekspor pipe | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -234,6 +235,12 @@ kontinu sumber 18→20, split lunak diskontinu 10, blade tersaring channel =
 `[CHECK]`), swap inputs/posisi, snap, connect/disconnect mutual, meta
 make→toggle→separate dengan opacity terlipat 0.5).
 
+Verifikasi K-CMP18: `cargo test -p llm-runtime --lib compositor_director` → 1 passed
+(`director_validate_and_attach_errors`: validate stack+mastering
+prores4444 ringkasan mov/prores_ks, kombinasi vp9-mp4 `[CHECK]`,
+attach ke scene tak terdaftar error bernama, aksi tak dikenal +
+sceneId hilang `[CHECK]`).
+
 Verifikasi K-CMP17.2: `cargo test -p scene-core --lib video_export` → 2 passed
 (oracle baru `image_sequence_formats_write_valid_headers`: PNG signature
 + IHDR bit-depth 16/color-type 6, EXR magic `762f3101`, DPX magic +
@@ -312,8 +319,8 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP18–K-CMP20** — antrean Fase D sesuai tabel kernel di dokumen
-   spesifikasi (kontrak LLM, UI Compositor, UI VSE)
+1. **K-CMP19–K-CMP20** — antrean Fase D: UI Compositor Node Editor +
+   Mask Editor (19) dan UI VSE Preview/Scopes/Timeline (20)
    spesifikasi (19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,

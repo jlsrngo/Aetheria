@@ -55,6 +55,12 @@ pub struct UnifiedRenderVideoRequest {
     pub sequencer: Option<scene_core::sequencer::ShotSequencer>,
     #[serde(default)]
     pub compositor: Option<scene_core::compositor::CompositorStack>,
+    /// Branching compositor DAG applied per frame (K-CMP18).
+    #[serde(default)]
+    pub compositor_dag: Option<scene_core::compositor::CompositorDag>,
+    /// Production mastering settings (K-CMP17.1/K-CMP18).
+    #[serde(default)]
+    pub mastering: Option<scene_core::video_export::MasteringSettings>,
     #[serde(default)]
     pub lipsync_rms_track: Option<Vec<(f32, f32)>>,
     // K-REN23 production render controls.
@@ -168,7 +174,8 @@ pub fn render_registered_scene_video_sync(
             audio_tracks,
             sequencer: req.sequencer,
             compositor: req.compositor,
-            compositor_dag: None,
+            compositor_dag: req.compositor_dag,
+            mastering: req.mastering,
             lipsync_rms_track: req.lipsync_rms_track,
         },
     )
@@ -237,6 +244,14 @@ pub fn render_video_tool_definition() -> Value {
                     "compositor": {
                         "type": "object",
                         "description": "Optional CompositorStack (`{ enabled, passes }`) for bloom, color grade, and vignette."
+                    },
+                    "compositor_dag": {
+                        "type": "object",
+                        "description": "Optional branching CompositorDag (K-CMP18): `{ nodes: [{id, kind, ...}], links: [{fromNode, fromSocket, toNode, toSocket}] }` applied per frame after the 3D render (validated before rendering)."
+                    },
+                    "mastering": {
+                        "type": "object",
+                        "description": "Optional production mastering settings (K-CMP17.1/K-CMP18): `{ container: mp4|mkv|mov|webm, codec: h264|h265|av1|vp9|pro_res422|pro_res4444|dnx_hr|ffv1, bitDepth: eight|ten, crf, preset, twoPass, colorSpace: bt709|bt2020|p3display }`. Output extension must match the container."
                     }
                 },
                 "required": ["scene_id"]
@@ -383,6 +398,38 @@ pub async fn execute_render_video_with_progress(
         .get("compositor")
         .and_then(|v| serde_json::from_value(v.clone()).ok());
 
+    // K-CMP18: branching DAG + mastering (strict parse + validate).
+    let compositor_dag: Option<scene_core::compositor::CompositorDag> =
+        match arguments.get("compositor_dag").or_else(|| arguments.get("compositorDag")) {
+            Some(v) => match serde_json::from_value::<scene_core::compositor::CompositorDag>(v.clone()) {
+                Ok(dag) => {
+                    if let Err(e) = dag.validate() {
+                        return json!({ "error": format!("CompositorDag validation failed: {e}") });
+                    }
+                    Some(dag)
+                }
+                Err(e) => {
+                    return json!({ "error": format!("[CHECK] 'compositor_dag' parse failed: {e}") })
+                }
+            },
+            None => None,
+        };
+    let mastering: Option<scene_core::video_export::MasteringSettings> =
+        match arguments.get("mastering") {
+            Some(v) => match serde_json::from_value::<scene_core::video_export::MasteringSettings>(v.clone()) {
+                Ok(m) => {
+                    if let Err(e) = m.validate() {
+                        return json!({ "error": format!("Mastering validation failed: {e}") });
+                    }
+                    Some(m)
+                }
+                Err(e) => {
+                    return json!({ "error": format!("[CHECK] 'mastering' parse failed: {e}") })
+                }
+            },
+            None => None,
+        };
+
     let req = UnifiedRenderVideoRequest {
         scene_id: scene_id.to_string(),
         output_path: rel_out,
@@ -411,6 +458,8 @@ pub async fn execute_render_video_with_progress(
         audio_tracks,
         sequencer,
         compositor,
+        compositor_dag,
+        mastering,
         lipsync_rms_track: None,
     };
 

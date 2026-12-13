@@ -6,6 +6,7 @@ pub mod bash;
 pub mod capability;
 pub mod catalog;
 pub mod codemode;
+pub mod compositor_director;
 pub mod edit;
 pub mod edit_matchers;
 pub mod film_audio;
@@ -241,6 +242,7 @@ async fn execute_tool_call_inner(
             )
             .await
         }
+        "compositor_director" => compositor_director::execute_compositor_director(arguments),
         "rig_studio" | "rig_preview" | "rig_qa" | "rig_render" => {
             rig_studio::execute_rig_studio(workspace_dir, arguments).await
         }

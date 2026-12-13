@@ -931,6 +931,12 @@ impl StripStack {
         Self::default()
     }
 
+    /// Validates the whole strip tree (K-CMP18 contract surface):
+    /// ids unique, ranges sane, retiming keys well-formed.
+    pub fn validate(&self) -> Result<(), String> {
+        self.validate_tree()
+    }
+
     /// Adds a strip after validating the whole tree (ids unique, ranges sane).
     pub fn add_strip(&mut self, strip: Strip) -> Result<(), String> {
         let mut seen = Vec::new();
