@@ -1,0 +1,332 @@
+"""Fase 4 differential oracle fixture generator for headless Blender 5.1.x.
+
+Run with:
+    blender -b --factory-startup --python scripts/generate-blender-golden.py
+
+Writes the JSON path specified by AETHERIA_BLENDER_GOLDEN_JSON (or
+%TEMP%/opencode/blender_golden.json by default).
+"""
+
+import json
+import math
+import os
+import tempfile
+import bpy
+import bmesh
+
+DEFAULT_OUT = os.path.join(tempfile.gettempdir(), "opencode", "blender_golden.json")
+OUT = os.environ.get("AETHERIA_BLENDER_GOLDEN_JSON", DEFAULT_OUT)
+os.makedirs(os.path.dirname(OUT), exist_ok=True)
+
+result = {
+    "_meta": {
+        "blender_version": list(bpy.app.version),
+        "blender_version_string": bpy.app.version_string,
+        "blender_build_hash": bpy.app.build_hash.decode("utf-8", errors="replace"),
+    }
+}
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+
+
+def make_cube(name="Cube", size=2.0, shift=(0.0, 0.0, 0.0)):
+    mesh = bpy.data.meshes.new(name)
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    bpy.context.view_layer.objects.active = obj
+    bm = bmesh.new()
+    bmesh.ops.create_cube(bm, size=size)
+    if shift != (0.0, 0.0, 0.0):
+        for v in bm.verts:
+            v.co.x += shift[0]
+            v.co.y += shift[1]
+            v.co.z += shift[2]
+    return mesh, obj, bm
+
+
+def dump_mesh(mesh):
+    return {
+        "verts": [list(v.co) for v in mesh.vertices],
+        "faces": [list(p.vertices) for p in mesh.polygons],
+    }
+
+
+def apply_and_dump(obj):
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    eval_obj = obj.evaluated_get(depsgraph)
+    eval_mesh = eval_obj.to_mesh()
+    data = dump_mesh(eval_mesh)
+    eval_obj.to_mesh_clear()
+    return data
+
+
+# --- 1. Bevel (general: all edges, width 0.1, segments 1) ---
+mesh, obj, bm = make_cube("BevelAll")
+bmesh.ops.bevel(
+    bm,
+    geom=list(bm.verts) + list(bm.edges) + list(bm.faces),
+    offset=0.1,
+    segments=1,
+    profile=0.5,
+)
+bm.to_mesh(mesh)
+bm.free()
+result["bevel"] = dump_mesh(mesh)
+
+# --- 2. Bevel (vertical prism edges) ---
+mesh, obj, bm = make_cube("BevelVert")
+vert_edges = [e for e in bm.edges if abs(e.verts[0].co.z - e.verts[1].co.z) > 1.9]
+bmesh.ops.bevel(bm, geom=vert_edges, offset=0.1, segments=1, profile=0.5)
+bm.to_mesh(mesh)
+bm.free()
+result["bevel_vertical"] = dump_mesh(mesh)
+
+# --- 3. Poke (K4) ---
+mesh, obj, bm = make_cube("Poke")
+bmesh.ops.poke(bm, faces=list(bm.faces))
+bm.to_mesh(mesh)
+bm.free()
+result["poke"] = dump_mesh(mesh)
+
+# --- 4. Triangulate (asymmetric trapezoid prism, unique beauty diagonals) ---
+mesh = bpy.data.meshes.new("Prism")
+obj = bpy.data.objects.new("Prism", mesh)
+bpy.context.collection.objects.link(obj)
+bm = bmesh.new()
+pv = [(0, 0, 0), (3, 0, 0), (2, 2, 0), (0, 2, 0), (0, 0, 1), (3, 0, 1), (2, 2, 1), (0, 2, 1)]
+vs = [bm.verts.new(p) for p in pv]
+for f in [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)]:
+    bm.faces.new([vs[i] for i in f])
+bmesh.ops.triangulate(bm, faces=list(bm.faces))
+bm.to_mesh(mesh)
+bm.free()
+result["triangulate"] = dump_mesh(mesh)
+
+# --- 5. Vertex bevel (K2/K16 vmesh cubic: seg 1/3/4/6) ---
+for seg, key in [
+    (1, "vertex_bevel_seg1"),
+    (3, "vertex_bevel_seg3"),
+    (4, "vertex_bevel_seg4"),
+    (6, "vertex_bevel_seg6"),
+]:
+    mesh, obj, bm = make_cube(key)
+    cv = [
+        v
+        for v in bm.verts
+        if abs(v.co.x - 1.0) < 1e-9 and abs(v.co.y - 1.0) < 1e-9 and abs(v.co.z - 1.0) < 1e-9
+    ][0]
+    bmesh.ops.bevel(bm, geom=[cv], offset=0.6, segments=seg, profile=0.5, affect="VERTICES")
+    bm.to_mesh(mesh)
+    bm.free()
+    result[key] = dump_mesh(mesh)
+
+# --- 6. Inset region (K3) ---
+mesh, obj, bm = make_cube("Inset")
+top_faces = [f for f in bm.faces if f.normal.z > 0.9]
+bmesh.ops.inset_region(bm, faces=top_faces, thickness=0.25, depth=0.0, use_even_offset=True)
+bm.to_mesh(mesh)
+bm.free()
+result["inset"] = dump_mesh(mesh)
+
+# --- 7. Extrude face region (K3) ---
+mesh, obj, bm = make_cube("Extrude")
+top_face = [f for f in bm.faces if f.normal.z > 0.9][0]
+ret = bmesh.ops.extrude_face_region(bm, geom=[top_face])
+for g in ret["geom"]:
+    if isinstance(g, bmesh.types.BMVert):
+        g.co.z += 0.5
+bm.to_mesh(mesh)
+bm.free()
+result["extrude"] = dump_mesh(mesh)
+
+# --- 8. Solidify (K6) ---
+mesh2 = bpy.data.meshes.new("Quad")
+obj2 = bpy.data.objects.new("Quad", mesh2)
+bpy.context.collection.objects.link(obj2)
+bpy.context.view_layer.objects.active = obj2
+bm2 = bmesh.new()
+vs = [bm2.verts.new((x, y, 0.0)) for x, y in [(0, 0), (2, 0), (2, 1), (0, 1)]]
+bm2.faces.new(vs)
+bm2.to_mesh(mesh2)
+bm2.free()
+mod = obj2.modifiers.new(name="Solidify", type="SOLIDIFY")
+mod.thickness = 0.2
+mod.offset = 0.0
+result["solidify"] = apply_and_dump(obj2)
+
+# --- 9. K1 Beautify AREA on a convex kite with suboptimal diagonal ---
+mesh = bpy.data.meshes.new("KiteBeautify")
+obj = bpy.data.objects.new("KiteBeautify", mesh)
+bpy.context.collection.objects.link(obj)
+bm = bmesh.new()
+# Convex kite in XY: (0,0), (2,-0.5), (3,0), (2,0.5) split along long diagonal (0)-(2).
+kv = [bm.verts.new(p) for p in [(0.0, 0.0, 0.0), (2.0, -0.5, 0.0), (3.0, 0.0, 0.0), (2.0, 0.5, 0.0)]]
+bm.faces.new([kv[0], kv[1], kv[2]])
+bm.faces.new([kv[0], kv[2], kv[3]])
+bm.edges.ensure_lookup_table()
+bmesh.ops.beautify_fill(bm, faces=list(bm.faces), edges=list(bm.edges), method="AREA")
+bm.to_mesh(mesh)
+bm.free()
+result["beautify_area"] = dump_mesh(mesh)
+
+# --- 10. K4 Subsurf Catmull-Clark L1 & L2 (control cage + OpenSubdiv limit surface) ---
+for lvl, key in [(1, "subsurf_l1"), (2, "subsurf_l2")]:
+    mesh, obj, bm = make_cube(key)
+    bm.to_mesh(mesh)
+    bm.free()
+    mod = obj.modifiers.new(name="Subsurf", type="SUBSURF")
+    mod.levels = lvl
+    mod.render_levels = lvl
+    mod.use_limit_surface = True
+    result[key] = apply_and_dump(obj)
+
+    mesh_c, obj_c, bm_c = make_cube(f"{key}_cage")
+    bm_c.to_mesh(mesh_c)
+    bm_c.free()
+    mod_c = obj_c.modifiers.new(name="SubsurfCage", type="SUBSURF")
+    mod_c.levels = lvl
+    mod_c.render_levels = lvl
+    mod_c.use_limit_surface = False
+    result[f"{key}_cage"] = apply_and_dump(obj_c)
+
+# --- 11. K7 Boolean EXACT (Union / Difference / Intersect on coplanar overlapping boxes) ---
+for op_name, key in [("UNION", "boolean_union"), ("DIFFERENCE", "boolean_diff"), ("INTERSECT", "boolean_intersect")]:
+    ma, oa, bma = make_cube(f"{key}_A", size=2.0, shift=(0.0, 0.0, 0.0))
+    bma.to_mesh(ma)
+    bma.free()
+    mb, ob, bmb = make_cube(f"{key}_B", size=2.0, shift=(1.0, 0.0, 0.0))
+    bmb.to_mesh(mb)
+    bmb.free()
+    mod = oa.modifiers.new(name="Bool", type="BOOLEAN")
+    mod.operation = op_name
+    mod.solver = "EXACT"
+    mod.object = ob
+    result[key] = apply_and_dump(oa)
+
+# --- 12. K8 Smooth modifier (factor 0.5, iterations 1 on cube) ---
+mesh, obj, bm = make_cube("SmoothCube")
+bm.to_mesh(mesh)
+bm.free()
+mod = obj.modifiers.new(name="Smooth", type="SMOOTH")
+mod.factor = 0.5
+mod.iterations = 1
+result["smooth_1"] = apply_and_dump(obj)
+
+# --- 13. K10 SimpleDeform Twist (90 deg around Z on cube) ---
+mesh, obj, bm = make_cube("TwistCube")
+bm.to_mesh(mesh)
+bm.free()
+mod = obj.modifiers.new(name="Twist", type="SIMPLE_DEFORM")
+mod.deform_method = "TWIST"
+mod.deform_axis = "Z"
+mod.angle = math.radians(90.0)
+result["simple_deform_twist"] = apply_and_dump(obj)
+
+# --- 14. K13 Convex Hull ---
+mesh = bpy.data.meshes.new("Hull")
+obj = bpy.data.objects.new("Hull", mesh)
+bpy.context.collection.objects.link(obj)
+bm = bmesh.new()
+hull_pts = [
+    (1.0, 0.0, 0.0),
+    (-1.0, 0.0, 0.0),
+    (0.0, 1.0, 0.0),
+    (0.0, -1.0, 0.0),
+    (0.0, 0.0, 1.0),
+    (0.0, 0.0, -1.0),
+    (0.1, 0.2, 0.1),   # interior
+    (-0.2, -0.1, 0.15), # interior
+]
+bvs = [bm.verts.new(p) for p in hull_pts]
+ret = bmesh.ops.convex_hull(bm, input=bvs)
+# Remove interior unused vertices
+geom_used = set(ret["geom"])
+for v in list(bm.verts):
+    if v not in geom_used:
+        bm.verts.remove(v)
+bm.to_mesh(mesh)
+bm.free()
+result["convex_hull"] = dump_mesh(mesh)
+
+# --- 15. K13 / GeoNode Dual Mesh on cube ---
+mesh, obj, bm = make_cube("DualCube")
+bm.to_mesh(mesh)
+bm.free()
+gn_mod = obj.modifiers.new(name="GN_Dual", type="NODES")
+ng = bpy.data.node_groups.new("DualTree", "GeometryNodeTree")
+ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+n_in = ng.nodes.new("NodeGroupInput")
+n_dual = ng.nodes.new("GeometryNodeDualMesh")
+n_out = ng.nodes.new("NodeGroupOutput")
+ng.links.new(n_in.outputs[0], n_dual.inputs[0])
+ng.links.new(n_dual.outputs[0], n_out.inputs[0])
+gn_mod.node_group = ng
+result["dual_mesh"] = apply_and_dump(obj)
+
+# --- 16. K14 Shrinkwrap NearestSurface (1x1x1 cube projected onto 2x2x2 cube) ---
+mt, ot, bmt = make_cube("ShrinkTarget", size=2.0)
+bmt.to_mesh(mt)
+bmt.free()
+ms, os_, bms = make_cube("ShrinkSrc", size=1.0)
+bms.to_mesh(ms)
+bms.free()
+mod = os_.modifiers.new(name="Shrinkwrap", type="SHRINKWRAP")
+mod.wrap_method = "NEAREST_SURFACEPOINT"
+mod.target = ot
+mod.offset = 0.0
+result["shrinkwrap_nearest"] = apply_and_dump(os_)
+
+# --- 17. K15 Mirror X (cube shifted +2 on X) ---
+mesh, obj, bm = make_cube("MirrorCube", size=2.0, shift=(2.0, 0.0, 0.0))
+bm.to_mesh(mesh)
+bm.free()
+mod = obj.modifiers.new(name="Mirror", type="MIRROR")
+mod.use_axis = (True, False, False)
+mod.use_bisect_axis = (False, False, False)
+result["mirror_x"] = apply_and_dump(obj)
+
+# --- 18. K17 Array Linear (count=3, constant offset (3, 0, 0)) ---
+mesh, obj, bm = make_cube("ArrayCube", size=2.0)
+bm.to_mesh(mesh)
+bm.free()
+mod = obj.modifiers.new(name="Array", type="ARRAY")
+mod.count = 3
+mod.use_relative_offset = False
+mod.use_constant_offset = True
+mod.constant_offset_displace = (3.0, 0.0, 0.0)
+result["array_linear"] = apply_and_dump(obj)
+
+# --- 19. K18 Bisect Plane (cube sliced at z = 0.25) ---
+mesh, obj, bm = make_cube("BisectCube", size=2.0)
+bmesh.ops.bisect_plane(
+    bm,
+    geom=list(bm.verts) + list(bm.edges) + list(bm.faces),
+    plane_co=(0.0, 0.0, 0.25),
+    plane_no=(0.0, 0.0, 1.0),
+)
+bm.to_mesh(mesh)
+bm.free()
+result["bisect_plane"] = dump_mesh(mesh)
+
+# --- 20. GeoNode SetPosition (offset along vertex normal +0.25 on cube) ---
+mesh, obj, bm = make_cube("GnSetPos")
+bm.to_mesh(mesh)
+bm.free()
+gn_mod2 = obj.modifiers.new(name="GN_SetPos", type="NODES")
+ng2 = bpy.data.node_groups.new("SetPosTree", "GeometryNodeTree")
+ng2.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+ng2.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+n_in2 = ng2.nodes.new("NodeGroupInput")
+n_set = ng2.nodes.new("GeometryNodeSetPosition")
+n_out2 = ng2.nodes.new("NodeGroupOutput")
+n_set.inputs["Offset"].default_value = (0.25, -0.5, 1.0)
+ng2.links.new(n_in2.outputs[0], n_set.inputs["Geometry"])
+ng2.links.new(n_set.outputs["Geometry"], n_out2.inputs[0])
+gn_mod2.node_group = ng2
+result["geonode_set_position"] = apply_and_dump(obj)
+
+with open(OUT, "w", encoding="utf-8") as f:
+    json.dump(result, f)
+
+print("GOLDEN_WRITTEN", OUT, "sections=", len(result) - 1, "blender=", bpy.app.version_string)

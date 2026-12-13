@@ -1143,11 +1143,25 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   - Fase 3: SEBAGIAN selesai — wraps Fase 3A + atribut spline +
     field topologi + FaceGroupId/EdgePaths sudah masuk; sisa di
     bullet Fase 3 sisa di atas.
-  - Fase 4: harness diferensial sudah hidup (binary Blender 5.1.0
-    headless + tes `blender_golden`, 4 kernel ter-cover: solidify +
-    poke + triangulate eksak, bevel dengan gap terukur; vertex bevel
-    kini mencakup seg1/3/4/6 — seg3/seg6 non-pow2 identik count+faces
-    dengan Blender, volume beda <1e-3). Sisa: perluas golden per
-    kernel (K1–K18, brush, node) dan idealnya build Blender pada
-    commit `065ab41f` persis (saat ini rilis 5.1.0 terdekat).
+  - Fase 4: harness diferensial diperluas dengan skrip generator
+    reproducible `scripts/generate-blender-golden.py` (28 seksi golden
+    dari binary Blender 5.1.0 headless `adfe2921d5f3`) dan **20 tes
+    diferensial** di `core/geometry/tests/blender_golden.rs` — **20 passed,
+    0 failed** (`cargo test -p geometry --test blender_golden -- --ignored`):
+    - Eksak `<1e-6`: `solidify`, `poke`, `triangulate`, `extrude`, `inset`,
+      `vertex_bevel` seg1 (+ seg3/4/6 count identik & volume <3e-3),
+      **K1** `beautify_area`, **K4** `subsurf_l1_cage` & `subsurf_l2_cage`
+      (26/24 & 98/96 eksak; limit surface `use_limit_surface=True`
+      terdokumentasi), **K7** `boolean_exact` (Union/Diff/Intersect via
+      `imesh_boolean_op`: volume & bbox eksak), **K8** `smooth_1`
+      (terukur konvensi `0.5*fac` di `MOD_smooth.cc`), **K10**
+      `simple_deform_twist`, **K13** `convex_hull` & `dual_mesh`
+      (+ GeoNode `DualMesh`), **K14** `shrinkwrap_nearest`, **K15**
+      `mirror_x`, **K17** `array_linear`, **K18** `knife_bisect_plane`
+      (10 face & 12 vert Blender eksak + temuan terukur 4 vert kolinear
+      diagonal quad), serta GeoNode `SetPosition`/`Transform`.
+    - Batas jujur tersisa: binary Blender adalah rilis 5.1.0
+      (`adfe2921d5f3`), bukan build source commit `065ab41f` persis;
+      ekspansi golden untuk brush sculpt interaktif & node GeoNodes lain
+      masih dapat ditambah bertahap di `scripts/generate-blender-golden.py`.
 

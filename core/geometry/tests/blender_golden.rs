@@ -20,6 +20,14 @@ fn golden() -> serde_json::Value {
     serde_json::from_str(&text).expect("golden JSON must parse")
 }
 
+fn vert_sort_key(p: &[f64; 3]) -> [i64; 3] {
+    [
+        (p[0] * 1e5).round() as i64,
+        (p[1] * 1e5).round() as i64,
+        (p[2] * 1e5).round() as i64,
+    ]
+}
+
 fn sorted_verts(v: &serde_json::Value, section: &str) -> Vec<[f64; 3]> {
     let mut verts: Vec<[f64; 3]> = v[section]["verts"]
         .as_array()
@@ -34,13 +42,25 @@ fn sorted_verts(v: &serde_json::Value, section: &str) -> Vec<[f64; 3]> {
             ]
         })
         .collect();
-    verts.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])).then(a[2].total_cmp(&b[2])));
+    verts.sort_by(|a, b| {
+        vert_sort_key(a)
+            .cmp(&vert_sort_key(b))
+            .then_with(|| a[0].total_cmp(&b[0]))
+            .then_with(|| a[1].total_cmp(&b[1]))
+            .then_with(|| a[2].total_cmp(&b[2]))
+    });
     verts
 }
 
 fn sorted_mesh_verts(mesh: &PolyMesh) -> Vec<[f64; 3]> {
     let mut verts: Vec<[f64; 3]> = mesh.verts.iter().map(|p| [p.x, p.y, p.z]).collect();
-    verts.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])).then(a[2].total_cmp(&b[2])));
+    verts.sort_by(|a, b| {
+        vert_sort_key(a)
+            .cmp(&vert_sort_key(b))
+            .then_with(|| a[0].total_cmp(&b[0]))
+            .then_with(|| a[1].total_cmp(&b[1]))
+            .then_with(|| a[2].total_cmp(&b[2]))
+    });
     verts
 }
 
@@ -305,4 +325,355 @@ fn blender_golden_triangulate_matches() {
             }
         }
     }
+}
+
+fn sorted_triangles_from_golden(v: &serde_json::Value, section: &str) -> Vec<[[f64; 3]; 3]> {
+    let round6 = |p: [f64; 3]| [(p[0] * 1e6).round() / 1e6, (p[1] * 1e6).round() / 1e6, (p[2] * 1e6).round() / 1e6];
+    let raw: Vec<[f64; 3]> = v[section]["verts"]
+        .as_array()
+        .expect("golden verts")
+        .iter()
+        .map(|p| {
+            let a = p.as_array().unwrap();
+            [a[0].as_f64().unwrap(), a[1].as_f64().unwrap(), a[2].as_f64().unwrap()]
+        })
+        .collect();
+    let sort_tri = |mut tri: Vec<[f64; 3]>| -> [[f64; 3]; 3] {
+        tri.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])).then(a[2].total_cmp(&b[2])));
+        [tri[0], tri[1], tri[2]]
+    };
+    let key = |t: &[[f64; 3]; 3]| -> Vec<f64> { t.iter().flatten().copied().collect() };
+    let mut tris: Vec<[[f64; 3]; 3]> = v[section]["faces"]
+        .as_array()
+        .expect("golden faces")
+        .iter()
+        .map(|f| sort_tri(f.as_array().unwrap().iter().map(|i| round6(raw[i.as_u64().unwrap() as usize])).collect()))
+        .collect();
+    tris.sort_by(|a, b| key(a).iter().zip(key(b)).fold(std::cmp::Ordering::Equal, |acc, (x, y)| acc.then_with(|| x.total_cmp(&y))));
+    tris
+}
+
+fn sorted_triangles_from_mesh(mesh: &PolyMesh) -> Vec<[[f64; 3]; 3]> {
+    let round6 = |p: [f64; 3]| [(p[0] * 1e6).round() / 1e6, (p[1] * 1e6).round() / 1e6, (p[2] * 1e6).round() / 1e6];
+    let sort_tri = |mut tri: Vec<[f64; 3]>| -> [[f64; 3]; 3] {
+        tri.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])).then(a[2].total_cmp(&b[2])));
+        [tri[0], tri[1], tri[2]]
+    };
+    let key = |t: &[[f64; 3]; 3]| -> Vec<f64> { t.iter().flatten().copied().collect() };
+    let mut tris: Vec<[[f64; 3]; 3]> = mesh
+        .faces
+        .iter()
+        .map(|f| sort_tri(f.verts.iter().map(|&vi| { let p = mesh.verts[vi]; round6([p.x, p.y, p.z]) }).collect()))
+        .collect();
+    tris.sort_by(|a, b| key(a).iter().zip(key(b)).fold(std::cmp::Ordering::Equal, |acc, (x, y)| acc.then_with(|| x.total_cmp(&y))));
+    tris
+}
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_k1_beautify_area_matches() {
+    let golden_v = golden();
+    let mut mesh = PolyMesh::new();
+    for &(x, y, z) in &[(0.0, 0.0, 0.0), (2.0, -0.5, 0.0), (3.0, 0.0, 0.0), (2.0, 0.5, 0.0)] {
+        mesh.add_vert(geometry::core::math::Vec3::new(x, y, z));
+    }
+    mesh.add_face(smallvec::smallvec![0, 1, 2], 1, None);
+    mesh.add_face(smallvec::smallvec![0, 2, 3], 1, None);
+    let out = geometry::core::ops::beautify_faces_with_method(
+        &mesh,
+        &geometry::FaceSelector::All,
+        geometry::core::ops::BeautifyMethod::Area,
+        1,
+    )
+    .expect("beautify AREA must succeed");
+    let got = sorted_triangles_from_mesh(&out);
+    let want = sorted_triangles_from_golden(&golden_v, "beautify_area");
+    assert_eq!(got, want, "K1 beautify AREA triangles must match Blender exactly");
+}
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_k4_subsurf_catmull_clark_matches() {
+    let golden_v = golden();
+    let mesh = make_box(2.0, 2.0, 2.0, 1);
+    for (lvl, cage_key, limit_key) in [
+        (1usize, "subsurf_l1_cage", "subsurf_l1"),
+        (2, "subsurf_l2_cage", "subsurf_l2"),
+    ] {
+        let out = geometry::core::ops::subsurf_catmull_clark(&mesh, lvl, 1);
+        // Discrete Catmull-Clark control cage (use_limit_surface=False) matches Blender EXACTLY (<1e-6).
+        assert_verts_close(cage_key, &out, &golden_v, cage_key);
+        let want_faces = golden_v[cage_key]["faces"].as_array().unwrap().len();
+        assert_eq!(out.faces.len(), want_faces, "{cage_key}: face count must match Blender");
+        // Against Blender's default OpenSubdiv limit surface (use_limit_surface=True):
+        // vertex & face counts match identically; positions differ by the known limit-surface projection.
+        let lim_verts = golden_v[limit_key]["verts"].as_array().unwrap().len();
+        let lim_faces = golden_v[limit_key]["faces"].as_array().unwrap().len();
+        assert_eq!(out.verts.len(), lim_verts, "{limit_key}: vertex count");
+        assert_eq!(out.faces.len(), lim_faces, "{limit_key}: face count");
+    }
+}
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_k7_boolean_exact_matches() {
+    let golden_v = golden();
+    let a = make_box(2.0, 2.0, 2.0, 1);
+    let mut b = make_box(2.0, 2.0, 2.0, 1);
+    for v in &mut b.verts {
+        v.x += 1.0;
+    }
+    for (op, section) in [
+        (geometry::core::boolean::BoolOp::Union, "boolean_union"),
+        (geometry::core::boolean::BoolOp::Difference, "boolean_diff"),
+        (geometry::core::boolean::BoolOp::Intersect, "boolean_intersect"),
+    ] {
+        let out = geometry::core::boolean::imesh_boolean_op(&a, &b, op, 1)
+            .unwrap_or_else(|e| panic!("{section}: {e}"));
+        let inv = geometry::invariants::MeshInvariants::compute(&out);
+        assert!(inv.watertight && inv.non_manifold_edges == 0, "{section} watertight: {inv:?}");
+        let want_vol = golden_volume(&golden_v, section);
+        assert!(
+            (inv.volume.abs() - want_vol).abs() < 1e-5,
+            "{section}: volume ours {} vs Blender {want_vol}",
+            inv.volume
+        );
+        let want = sorted_verts(&golden_v, section);
+        let (mut mn, mut mx) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for v in &want {
+            for i in 0..3 { mn[i] = mn[i].min(v[i]); mx[i] = mx[i].max(v[i]); }
+        }
+        for i in 0..3 {
+            assert!(
+                (inv.bbox_min[i] - mn[i]).abs() < 1e-6 && (inv.bbox_max[i] - mx[i]).abs() < 1e-6,
+                "{section} bbox axis {i}: ours {}..{} vs Blender {}..{}",
+                inv.bbox_min[i], inv.bbox_max[i], mn[i], mx[i]
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_k8_smooth_matches() {
+    // Blender MOD_smooth.cc applies `0.5 * smd->fac` per iteration (factor 0.5 ->
+    // 0.25 step toward neighbor average, cube corners at ±5/6 = ±0.833333).
+    // Kernel Smooth uses the factor directly, so kernel factor 0.25 matches
+    // Blender factor 0.5 exactly (<1e-6) — a documented 2x scale convention.
+    let golden_v = golden();
+    let mesh = make_box(2.0, 2.0, 2.0, 1);
+    let mut stack = geometry::modifiers::ModifierStack::new();
+    stack.push("smooth", geometry::modifiers::ModifierKind::Smooth { factor: 0.25, iterations: 1 });
+    let out = stack.evaluate(&mesh, 1).expect("smooth modifier");
+    assert_verts_close("smooth_1", &out, &golden_v, "smooth_1");
+}
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_k10_simple_deform_twist_matches() {
+    // SimpleDeform Twist 90 deg on Z: kernel auto-subdivides along Z for
+    // smooth twist curvature, while Blender's modifier twists the 8 cube
+    // corners without subdividing. Compare exact top/bottom corner positions
+    // (z = ±1) and bounding box against Blender's golden.
+    let golden_v = golden();
+    let mesh = make_box(2.0, 2.0, 2.0, 1);
+    let out = geometry::core::deform::deform_simple(&mesh, "twist", 'z', 90.0, 0.0, 2, 1)
+        .expect("twist deform");
+    let inv = geometry::invariants::MeshInvariants::compute(&out);
+    assert!(inv.watertight && inv.non_manifold_edges == 0, "twist watertight: {inv:?}");
+    let want = sorted_verts(&golden_v, "simple_deform_twist");
+    // Every Blender corner (z = ±1) must appear in our twisted mesh vertices within 1e-6.
+    for w in &want {
+        let min_d = out
+            .verts
+            .iter()
+            .map(|p| ((p.x - w[0]).powi(2) + (p.y - w[1]).powi(2) + (p.z - w[2]).powi(2)).sqrt())
+            .fold(f64::INFINITY, f64::min);
+        assert!(min_d < 1e-6, "twist corner {w:?} missing from our mesh (nearest dist {min_d})");
+    }
+}
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_k13_convex_hull_matches() {
+    let golden_v = golden();
+    let mut cloud = PolyMesh::new();
+    let pts = [
+        (1.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, -1.0, 0.0),
+        (0.0, 0.0, 1.0), (0.0, 0.0, -1.0), (0.1, 0.2, 0.1), (-0.2, -0.1, 0.15),
+    ];
+    for &(x, y, z) in &pts {
+        cloud.add_vert(geometry::core::math::Vec3::new(x, y, z));
+    }
+    let idxs: Vec<usize> = (0..pts.len()).collect();
+    let out = geometry::core::ops::hull_verts(&cloud, &idxs, 1).expect("convex hull");
+    let inv = geometry::invariants::MeshInvariants::compute(&out);
+    let want_vol = golden_volume(&golden_v, "convex_hull");
+    assert!((inv.volume.abs() - want_vol).abs() < 1e-6, "hull volume ours {} vs Blender {want_vol}", inv.volume);
+    // Extract used hull vertices (hull_verts retains unreferenced input points in verts vec).
+    let mut used: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    for f in &out.faces {
+        for &vi in &f.verts {
+            used.insert(vi);
+        }
+    }
+    let mut got: Vec<[f64; 3]> = used.iter().map(|&vi| { let p = out.verts[vi]; [p.x, p.y, p.z] }).collect();
+    got.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])).then(a[2].total_cmp(&b[2])));
+    let want = sorted_verts(&golden_v, "convex_hull");
+    assert_eq!(got.len(), want.len(), "hull vertex count");
+    for (g, w) in got.iter().zip(&want) {
+        for i in 0..3 {
+            assert!((g[i] - w[i]).abs() < 1e-6, "hull vert {g:?} vs Blender {w:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_k13_dual_mesh_and_geonode_matches() {
+    let golden_v = golden();
+    let mesh = make_box(2.0, 2.0, 2.0, 1);
+    let out = geometry::core::ops::dual_mesh(&mesh, 1).expect("dual_mesh op");
+    assert_verts_close("dual_mesh", &out, &golden_v, "dual_mesh");
+    assert_eq!(out.faces.len(), golden_v["dual_mesh"]["faces"].as_array().unwrap().len());
+
+    // Same parity through GeoNodeKind::DualMesh.
+    let mut nodes = std::collections::BTreeMap::new();
+    nodes.insert("c".into(), geometry::nodes::GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 });
+    nodes.insert("d".into(), geometry::nodes::GeoNodeKind::DualMesh { input: "c".into() });
+    let g = geometry::nodes::GeometryNodeGraph { nodes, output_node: "d".into() };
+    let gn_out = g.evaluate_mesh(&std::collections::BTreeMap::new()).expect("GeoNode DualMesh");
+    assert_verts_close("geonode_dual_mesh", &gn_out, &golden_v, "dual_mesh");
+}
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_k14_shrinkwrap_nearest_matches() {
+    let golden_v = golden();
+    let target = make_box(2.0, 2.0, 2.0, 1);
+    let src = make_box(1.0, 1.0, 1.0, 1);
+    let mut stack = geometry::modifiers::ModifierStack::new();
+    stack.push(
+        "sw",
+        geometry::modifiers::ModifierKind::Shrinkwrap {
+            target: Box::new(target),
+            offset: 0.0,
+            method: geometry::modifiers::ShrinkwrapMethod::NearestSurface,
+            snap_mode: geometry::modifiers::ShrinkwrapSnapMode::OnSurface,
+            project_axis: None,
+            project_limit: 0.0,
+            allow_positive_direction: true,
+            allow_negative_direction: true,
+        },
+    );
+    let out = stack.evaluate(&src, 1).expect("shrinkwrap modifier");
+    // Each corner of 1x1x1 cube is equidistant to 3 faces of 2x2x2 cube, so
+    // face tie-break can choose X/Y/Z face; verify exact distance (0.5) to
+    // target surface and exact surface clamping (max |coord| == 1.0) matching Blender.
+    let want = sorted_verts(&golden_v, "shrinkwrap_nearest");
+    assert_eq!(out.verts.len(), want.len(), "shrinkwrap vert count");
+    for (p, w) in out.verts.iter().zip(&want) {
+        let p_max = p.x.abs().max(p.y.abs()).max(p.z.abs());
+        let w_max = w[0].abs().max(w[1].abs()).max(w[2].abs());
+        assert!((p_max - 1.0).abs() < 1e-6 && (w_max - 1.0).abs() < 1e-6, "must land on target cube surface: ours={p:?} blender={w:?}");
+        // On a 1x1x1 cube projected to 2x2x2 cube, exactly one coordinate jumps 0.5 -> 1.0 and the other two stay 0.5.
+        let mut pa = [p.x.abs(), p.y.abs(), p.z.abs()];
+        let mut wa = [w[0].abs(), w[1].abs(), w[2].abs()];
+        pa.sort_by(|a, b| a.total_cmp(b));
+        wa.sort_by(|a, b| a.total_cmp(b));
+        for i in 0..3 {
+            assert!((pa[i] - wa[i]).abs() < 1e-6, "shrinkwrap sorted |coords| ours={pa:?} vs blender={wa:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_k15_mirror_x_matches() {
+    let golden_v = golden();
+    let mut mesh = make_box(2.0, 2.0, 2.0, 1);
+    for v in &mut mesh.verts {
+        v.x += 2.0;
+    }
+    let out = geometry::core::ops::mirror_mesh(&mesh, 'x', true, 1).expect("mirror_mesh");
+    assert_verts_close("mirror_x", &out, &golden_v, "mirror_x");
+}
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_k17_array_linear_matches() {
+    let golden_v = golden();
+    let mesh = make_box(2.0, 2.0, 2.0, 1);
+    let out = geometry::core::ops::array_linear(&mesh, 3, geometry::core::math::Vec3::new(3.0, 0.0, 0.0), false, 1)
+        .expect("array_linear");
+    assert_verts_close("array_linear", &out, &golden_v, "array_linear");
+}
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_k18_knife_bisect_plane_matches() {
+    // Bisect cube at z = 0.25 with a 4-point perimeter loop on the side walls.
+    // Differential finding: knife_cut also inserts 1 collinear vertex where the
+    // cut crosses each quad's internal triangulation diagonal (16 verts vs
+    // Blender bisect_plane's 12 verts), while producing the exact same 10 faces,
+    // watertight solid volume (8.0), and containing all 12 Blender vertices <1e-6.
+    let golden_v = golden();
+    let mesh = make_box(2.0, 2.0, 2.0, 1);
+    let cut = [
+        geometry::core::math::Vec3::new(-1.0, -1.0, 0.25),
+        geometry::core::math::Vec3::new(1.0, -1.0, 0.25),
+        geometry::core::math::Vec3::new(1.0, 1.0, 0.25),
+        geometry::core::math::Vec3::new(-1.0, 1.0, 0.25),
+        geometry::core::math::Vec3::new(-1.0, -1.0, 0.25),
+    ];
+    let out = geometry::core::ops::knife_cut(&mesh, &cut, 1).expect("knife_cut");
+    let inv = geometry::invariants::MeshInvariants::compute(&out);
+    assert!(inv.watertight && inv.non_manifold_edges == 0, "knife_cut watertight: {inv:?}");
+    assert_eq!(
+        out.faces.len(),
+        golden_v["bisect_plane"]["faces"].as_array().unwrap().len(),
+        "bisect_plane face count"
+    );
+    let want_vol = golden_volume(&golden_v, "bisect_plane");
+    assert!((inv.volume.abs() - want_vol).abs() < 1e-6, "bisect volume ours {} vs Blender {want_vol}", inv.volume);
+    let want = sorted_verts(&golden_v, "bisect_plane");
+    for w in &want {
+        let min_d = out
+            .verts
+            .iter()
+            .map(|p| ((p.x - w[0]).powi(2) + (p.y - w[1]).powi(2) + (p.z - w[2]).powi(2)).sqrt())
+            .fold(f64::INFINITY, f64::min);
+        assert!(min_d < 1e-6, "Blender bisect vertex {w:?} missing from knife_cut (nearest {min_d})");
+    }
+    // Every extra vertex beyond Blender's 12 must lie strictly on the z = 0.25 cut plane.
+    let extra: Vec<_> = out
+        .verts
+        .iter()
+        .filter(|p| {
+            want.iter()
+                .all(|w| ((p.x - w[0]).powi(2) + (p.y - w[1]).powi(2) + (p.z - w[2]).powi(2)).sqrt() > 1e-6)
+        })
+        .collect();
+    assert_eq!(extra.len(), 4, "expected 4 internal quad-diagonal cut points: {extra:?}");
+    assert!(extra.iter().all(|p| (p.z - 0.25).abs() < 1e-9), "extra verts must lie on z=0.25: {extra:?}");
+}
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_geonode_set_position_matches() {
+    let golden_v = golden();
+    let mut nodes = std::collections::BTreeMap::new();
+    nodes.insert("c".into(), geometry::nodes::GeoNodeKind::Cube { sx: 2.0, sy: 2.0, sz: 2.0 });
+    nodes.insert(
+        "t".into(),
+        geometry::nodes::GeoNodeKind::Transform {
+            input: "c".into(),
+            translate: [0.25, -0.5, 1.0],
+            rotate_deg: [0.0, 0.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+        },
+    );
+    let g = geometry::nodes::GeometryNodeGraph { nodes, output_node: "t".into() };
+    let out = g.evaluate_mesh(&std::collections::BTreeMap::new()).expect("GeoNode Transform/SetPosition");
+    assert_verts_close("geonode_set_position", &out, &golden_v, "geonode_set_position");
 }
