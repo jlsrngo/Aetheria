@@ -31,6 +31,13 @@ kampanye. Deviasi dicatat jujur per kernel (parsial dinyatakan parsial).
 
 | K-WF5 asset system + UUID catalogs | Perluasan owner `asset_library.rs`: `AssetCatalogTree` + parser `.cats` v1 (`UUID <uuid> | Path/Segments`, komentar `#`, parent dibangun dari prefix path, duplikat uuid/path `[CHECK]`), `assign_catalog_uuids` (prefix terpanjang), field entry baru (`catalog_uuid`, `author`, `license`, `preview_path`), `LibraryKind{All,LocalCurrentFile,Essentials,UserOnDisk,Remote}` pada `AssetLibrary.kind`, `AssetWeakReference` + `resolve_weak_reference` (id lalu UUID+nama), `AssetImportMode` + `effective_import_mode` (FollowPreferences→preference→Link), `rescan_fingerprints` (disk-hash service, daftar id berubah), dan `AssetShelf` (add tervalidasi + items ter-resolve melewati yang hilang). Deviasi: format `.cats` adalah varian Aetheria v1 terdokumentasi (bukan byte-format Blender), hashing FNV-1a (bukan SHA perpustakaan eksternal), thumbnail hanya jalur metadata | push ini |
 
+| K-WF6 true depsgraph DAG + CoW | Perluasan owner `depsgraph.rs` (counter revisi lama tetap): `DepsGraph{nodes, relations}` dengan `DepsNode{id, component: Id/Time/Transform/Geometry/RigPose/Shading/Parameters/Sequencer/Compositor/Volume, entity_id}`, `evaluation_order` Kahn deterministik (rank komponen lalu id; siklus = `[CHECK]` bernama, bukan hang), `parallel_batches` per level topologi, `dependents_of` propagasi kotor hilir, builder `DepsGraph::build` untuk pipeline AllObjects/Collection (node grup collection menggating shading)/ViewLayer (filter include)/Compositor/Render (global sequencer→compositor), `filter_visible_entities` (sync visibilitas), dan `CowSnapshot<S>` copy-on-write (begin/read/peek_committed/commit writeback/rollback). `SceneDepsgraph` skalar lama tidak berubah | push ini |
+
+Verifikasi K-WF6: `cargo test -p scene-core --lib depsgraph` → 4 passed
+(2 lama + urutan Kahn/batch `[[a,d],[b],[c]]`/propagasi, siklus
+`[CHECK]`, builder Render/ViewLayer/Collection dengan posisi
+node eksak, filter visibilitas, isolasi CoW rollback/commit).
+
 Verifikasi K-WF5: `cargo test -p scene-core --lib asset_library` → 3 passed
 (2 lama + parse `.cats` 3 node dengan parent chain, assign UUID prefix
 terpanjang, weak-ref fallback UUID+nama pasca-rename id, import-mode
@@ -58,8 +65,8 @@ siklus parent/instance + duplikat link `[CHECK]`, export/import round-trip
 
 ## Belum dikerjakan (antrean sesuai dokumen spesifikasi)
 
-1. **K-WF6–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
-   (depsgraph DAG,
+1. **K-WF7–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
+   (previs swap,
    asset catalog, depsgraph DAG, previs swap, markers/kamera, fase animasi,
    lip-sync/bake, lookdev AOV, crash-safe sequence, stamp, assembly,
    CLI headless, interchange, persistence/undo, outliner, orchestrator LLM,

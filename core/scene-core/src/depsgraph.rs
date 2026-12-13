@@ -343,6 +343,399 @@ impl DeterministicHasher {
     }
 }
 
+// ---------------------------------------------------------------------------
+// K-WF6: true dependency DAG (nodes/components, builder pipelines,
+// cycle detection, dirty propagation, parallel batches, CoW).
+// ---------------------------------------------------------------------------
+
+/// Depsgraph component kinds (K-WF6, Blender DEG components subset).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DepsComponent {
+    Id,
+    Time,
+    Transform,
+    Geometry,
+    RigPose,
+    Shading,
+    Parameters,
+    Sequencer,
+    Compositor,
+    Volume,
+}
+
+impl DepsComponent {
+    /// Deterministic tie-break rank for ready-set ordering.
+    pub fn rank(&self) -> u8 {
+        match self {
+            DepsComponent::Id => 0,
+            DepsComponent::Time => 1,
+            DepsComponent::Transform => 2,
+            DepsComponent::RigPose => 3,
+            DepsComponent::Geometry => 4,
+            DepsComponent::Parameters => 5,
+            DepsComponent::Shading => 6,
+            DepsComponent::Volume => 7,
+            DepsComponent::Sequencer => 8,
+            DepsComponent::Compositor => 9,
+        }
+    }
+}
+
+/// One depsgraph node (K-WF6).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DepsNode {
+    pub id: String,
+    pub component: DepsComponent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entity_id: Option<String>,
+}
+
+impl DepsNode {
+    pub fn new(id: impl Into<String>, component: DepsComponent) -> Self {
+        Self {
+            id: id.into(),
+            component,
+            entity_id: None,
+        }
+    }
+
+    pub fn entity(id: impl Into<String>, component: DepsComponent, entity_id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            component,
+            entity_id: Some(entity_id.into()),
+        }
+    }
+}
+
+/// Directed relation `from` must evaluate before `to` (K-WF6).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DepsRelation {
+    pub from: String,
+    pub to: String,
+}
+
+/// Builder pipeline selector (K-WF6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildPipeline {
+    AllObjects,
+    Collection,
+    ViewLayer,
+    Compositor,
+    Render,
+}
+
+/// True dependency DAG over scene components (K-WF6).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DepsGraph {
+    pub nodes: BTreeMap<String, DepsNode>,
+    pub relations: Vec<DepsRelation>,
+}
+
+impl DepsGraph {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn add_node(&mut self, node: DepsNode) -> Result<(), String> {
+        if node.id.trim().is_empty() {
+            return Err("[CHECK] depsgraph node id must not be empty".into());
+        }
+        if self.nodes.contains_key(&node.id) {
+            return Err(format!("[CHECK] duplicate depsgraph node '{}'", node.id));
+        }
+        self.nodes.insert(node.id.clone(), node);
+        Ok(())
+    }
+
+    pub fn add_relation(&mut self, from: &str, to: &str) -> Result<(), String> {
+        if from == to {
+            return Err(format!("[CHECK] depsgraph self relation on '{from}'"));
+        }
+        if !self.nodes.contains_key(from) || !self.nodes.contains_key(to) {
+            return Err(format!("[CHECK] depsgraph relation '{from}'->'{to}' references unknown node"));
+        }
+        if self.relations.iter().any(|r| r.from == from && r.to == to) {
+            return Ok(());
+        }
+        self.relations.push(DepsRelation {
+            from: from.to_string(),
+            to: to.to_string(),
+        });
+        Ok(())
+    }
+
+    fn successors(&self) -> BTreeMap<String, Vec<String>> {
+        let mut out: BTreeMap<String, Vec<String>> = self.nodes.keys().map(|k| (k.clone(), Vec::new())).collect();
+        for r in &self.relations {
+            if let Some(v) = out.get_mut(&r.from) {
+                v.push(r.to.clone());
+            }
+        }
+        out
+    }
+
+    fn predecessors(&self) -> BTreeMap<String, Vec<String>> {
+        let mut out: BTreeMap<String, Vec<String>> = self.nodes.keys().map(|k| (k.clone(), Vec::new())).collect();
+        for r in &self.relations {
+            if let Some(v) = out.get_mut(&r.to) {
+                v.push(r.from.clone());
+            }
+        }
+        out
+    }
+
+    /// Kahn topological order (deterministic: ready set ordered by
+    /// component rank then id). Cycles are `[CHECK]` errors naming
+    /// the stuck nodes — never a hang.
+    pub fn evaluation_order(&self) -> Result<Vec<String>, String> {
+        let succ = self.successors();
+        let pred = self.predecessors();
+        let mut indeg: BTreeMap<String, usize> =
+            pred.iter().map(|(k, v)| (k.clone(), v.len())).collect();
+        let ready: std::collections::BTreeSet<(u8, String)> = self
+            .nodes
+            .values()
+            .filter(|n| indeg[&n.id] == 0)
+            .map(|n| (n.component.rank(), n.id.clone()))
+            .collect();
+        let mut ready: std::collections::BTreeSet<(u8, String)> = ready;
+        let mut order = Vec::new();
+        while let Some((_, id)) = ready.iter().next().cloned() {
+            ready.remove(&(self.nodes[&id].component.rank(), id.clone()));
+            order.push(id.clone());
+            for s in &succ[&id] {
+                let d = indeg.get_mut(s).expect("node present");
+                *d -= 1;
+                if *d == 0 {
+                    ready.insert((self.nodes[s].component.rank(), s.clone()));
+                }
+            }
+        }
+        if order.len() != self.nodes.len() {
+            let mut stuck: Vec<&String> = indeg
+                .iter()
+                .filter(|(_, d)| **d > 0)
+                .map(|(k, _)| k)
+                .collect();
+            stuck.sort();
+            return Err(format!(
+                "[CHECK] depsgraph cycle involving {} node(s): {}",
+                stuck.len(),
+                stuck.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+            ));
+        }
+        Ok(order)
+    }
+
+    /// Parallel evaluation batches by topological level (K-WF6
+    /// scheduler): nodes in one batch are mutually independent.
+    pub fn parallel_batches(&self) -> Result<Vec<Vec<String>>, String> {
+        let order = self.evaluation_order()?;
+        let pred = self.predecessors();
+        let mut level: BTreeMap<String, usize> = BTreeMap::new();
+        for id in &order {
+            let l = pred[id]
+                .iter()
+                .map(|p| level.get(p).copied().unwrap_or(0) + 1)
+                .max()
+                .unwrap_or(0);
+            level.insert(id.clone(), l);
+        }
+        let max_level = level.values().copied().max().unwrap_or(0);
+        let mut batches: Vec<Vec<String>> = vec![Vec::new(); max_level + 1];
+        for (id, l) in &level {
+            batches[*l].push(id.clone());
+        }
+        for b in &mut batches {
+            b.sort();
+        }
+        Ok(batches)
+    }
+
+    /// Downstream dirty propagation (K-WF6): changed nodes plus
+    /// every transitive dependent.
+    pub fn dependents_of(&self, changed: &[String]) -> Result<std::collections::BTreeSet<String>, String> {
+        self.evaluation_order()?;
+        let succ = self.successors();
+        let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+        let mut stack: Vec<String> = Vec::new();
+        for c in changed {
+            if !self.nodes.contains_key(c) {
+                return Err(format!("[CHECK] depsgraph unknown node '{c}'"));
+            }
+            if seen.insert(c.clone()) {
+                stack.push(c.clone());
+            }
+        }
+        while let Some(id) = stack.pop() {
+            for s in &succ[&id] {
+                if seen.insert(s.clone()) {
+                    stack.push(s.clone());
+                }
+            }
+        }
+        Ok(seen)
+    }
+
+    /// Returns a graph retaining only nodes for visible entities
+    /// (K-WF6 visibility sync) plus global (entity-less) nodes.
+    pub fn filter_visible_entities(&self, visible: &std::collections::HashSet<String>) -> DepsGraph {
+        let nodes: BTreeMap<String, DepsNode> = self
+            .nodes
+            .iter()
+            .filter(|(_, n)| match &n.entity_id {
+                None => true,
+                Some(e) => visible.contains(e),
+            })
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let relations = self
+            .relations
+            .iter()
+            .filter(|r| nodes.contains_key(&r.from) && nodes.contains_key(&r.to))
+            .cloned()
+            .collect();
+        DepsGraph { nodes, relations }
+    }
+
+    fn entity_node(entity: &str, component: DepsComponent) -> String {
+        let suffix = match component {
+            DepsComponent::Time => "time",
+            DepsComponent::Transform => "transform",
+            DepsComponent::RigPose => "rig",
+            DepsComponent::Geometry => "geometry",
+            DepsComponent::Shading => "shading",
+            DepsComponent::Parameters => "params",
+            DepsComponent::Volume => "volume",
+            _ => "node",
+        };
+        format!("{entity}:{suffix}")
+    }
+
+    /// Builds the standard per-entity pipeline (K-WF6 builder):
+    /// time → transform → rig → geometry → shading, parameters →
+    /// shading; collection/view-layer variants add group nodes;
+    /// compositor/render add global sequencer → compositor nodes.
+    /// `include` filters entities (ViewLayer); `collection_of`
+    /// maps entity → collection id (Collection/ViewLayer).
+    pub fn build(
+        pipeline: BuildPipeline,
+        entity_ids: &[String],
+        include: &dyn Fn(&str) -> bool,
+        collection_of: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Self, String> {
+        let mut g = DepsGraph::new();
+        let mut included: Vec<String> = Vec::new();
+        for e in entity_ids {
+            if !include(e) {
+                continue;
+            }
+            included.push(e.clone());
+            for comp in [
+                DepsComponent::Time,
+                DepsComponent::Transform,
+                DepsComponent::RigPose,
+                DepsComponent::Geometry,
+                DepsComponent::Parameters,
+                DepsComponent::Shading,
+            ] {
+                g.add_node(DepsNode::entity(Self::entity_node(e, comp), comp, e.clone()))?;
+            }
+            let n = |c: DepsComponent| Self::entity_node(e, c);
+            g.add_relation(&n(DepsComponent::Time), &n(DepsComponent::Transform))?;
+            g.add_relation(&n(DepsComponent::Transform), &n(DepsComponent::RigPose))?;
+            g.add_relation(&n(DepsComponent::RigPose), &n(DepsComponent::Geometry))?;
+            g.add_relation(&n(DepsComponent::Geometry), &n(DepsComponent::Shading))?;
+            g.add_relation(&n(DepsComponent::Parameters), &n(DepsComponent::Shading))?;
+        }
+        if matches!(pipeline, BuildPipeline::Collection | BuildPipeline::ViewLayer) {
+            let mut by_collection: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for e in &included {
+                if let Some(c) = collection_of(e) {
+                    by_collection.entry(c).or_default().push(e.clone());
+                }
+            }
+            for (cid, members) in &by_collection {
+                let cnode = format!("collection:{cid}");
+                g.add_node(DepsNode::new(cnode.clone(), DepsComponent::Id))?;
+                for e in members {
+                    g.add_relation(&Self::entity_node(e, DepsComponent::Transform), &cnode)?;
+                    g.add_relation(&cnode, &Self::entity_node(e, DepsComponent::Shading))?;
+                }
+            }
+        }
+        if matches!(pipeline, BuildPipeline::Compositor | BuildPipeline::Render) {
+            g.add_node(DepsNode::new("sequencer", DepsComponent::Sequencer))?;
+            g.add_node(DepsNode::new("compositor", DepsComponent::Compositor))?;
+            g.add_relation("sequencer", "compositor")?;
+            for e in &included {
+                g.add_relation(&Self::entity_node(e, DepsComponent::Shading), "compositor")?;
+                g.add_relation("sequencer", &Self::entity_node(e, DepsComponent::Time))?;
+            }
+        }
+        g.evaluation_order()?;
+        Ok(g)
+    }
+}
+
+/// Copy-on-write evaluation snapshot (K-WF6): evaluations mutate a
+/// working clone so authoring data is never disturbed; `commit`
+/// writes back, `rollback` discards.
+#[derive(Debug, Clone)]
+pub struct CowSnapshot<S: Clone> {
+    committed: S,
+    working: Option<S>,
+}
+
+impl<S: Clone> CowSnapshot<S> {
+    pub fn new(committed: S) -> Self {
+        Self {
+            committed,
+            working: None,
+        }
+    }
+
+    /// Starts (or returns) the isolated working copy.
+    pub fn begin(&mut self) -> &mut S {
+        if self.working.is_none() {
+            self.working = Some(self.committed.clone());
+        }
+        self.working.as_mut().expect("working just set")
+    }
+
+    /// Effective state: working copy when begun, else committed.
+    pub fn read(&self) -> &S {
+        self.working.as_ref().unwrap_or(&self.committed)
+    }
+
+    /// Untouched authoring state (proof of isolation).
+    pub fn peek_committed(&self) -> &S {
+        &self.committed
+    }
+
+    pub fn is_isolated(&self) -> bool {
+        self.working.is_some()
+    }
+
+    /// Writeback sync: working copy becomes committed.
+    pub fn commit(&mut self) -> Option<S> {
+        self.working.take().map(|w| {
+            self.committed = w.clone();
+            w
+        })
+    }
+
+    /// Discards the working copy; committed state is untouched.
+    pub fn rollback(&mut self) {
+        self.working = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,5 +794,83 @@ mod tests {
         assert!(dg.needs_material_bake("body", 42));
         assert!(!dg.needs_uv_unwrap("body", 42));
         assert!(!dg.entity_flags("body").unwrap().rig_dirty);
+    }
+
+    /// K-WF6: DAG ordering, cycle detection, propagation, batches.
+    #[test]
+    fn dag_order_cycle_dependents_batches() {
+        let mut g = DepsGraph::new();
+        for (id, c) in [
+            ("a", DepsComponent::Transform),
+            ("b", DepsComponent::Geometry),
+            ("c", DepsComponent::Shading),
+            ("d", DepsComponent::Parameters),
+        ] {
+            g.add_node(DepsNode::new(id, c)).unwrap();
+        }
+        g.add_relation("a", "b").unwrap();
+        g.add_relation("b", "c").unwrap();
+        g.add_relation("d", "c").unwrap();
+        assert!(g.add_relation("a", "a").is_err(), "self loop rejected");
+        assert!(g.add_relation("a", "ghost").is_err(), "unknown node rejected");
+        let order = g.evaluation_order().unwrap();
+        let pos = |id: &str| order.iter().position(|x| x == id).unwrap();
+        assert!(pos("a") < pos("b") && pos("b") < pos("c") && pos("d") < pos("c"));
+        let deps = g.dependents_of(&["a".to_string()]).unwrap();
+        assert!(deps.contains("a") && deps.contains("b") && deps.contains("c") && !deps.contains("d"));
+        let batches = g.parallel_batches().unwrap();
+        assert_eq!(batches[0], vec!["a".to_string(), "d".to_string()]);
+        assert_eq!(batches[1], vec!["b".to_string()]);
+        assert_eq!(batches[2], vec!["c".to_string()]);
+        g.add_relation("c", "a").unwrap();
+        let err = g.evaluation_order().unwrap_err();
+        assert!(err.contains("cycle"), "{err}");
+    }
+
+    /// K-WF6: builder pipelines + visibility filter + CoW isolation.
+    #[test]
+    fn dag_builders_visibility_cow() {
+        let entities = vec!["e1".to_string(), "e2".to_string()];
+        let include_all = |_e: &str| true;
+        let no_collection = |_e: &str| None;
+        let g = DepsGraph::build(BuildPipeline::Render, &entities, &include_all, &no_collection).unwrap();
+        let order = g.evaluation_order().unwrap();
+        let pos = |id: &str| order.iter().position(|x| x == id).unwrap();
+        assert!(pos("e1:time") < pos("e1:transform"));
+        assert!(pos("e1:transform") < pos("e1:rig"));
+        assert!(pos("e1:rig") < pos("e1:geometry"));
+        assert!(pos("e1:geometry") < pos("e1:shading"));
+        assert!(pos("e2:shading") < pos("compositor"), "compositor after all shading");
+        assert!(pos("sequencer") < pos("compositor"));
+
+        let only_e1 = |e: &str| e == "e1";
+        let gv = DepsGraph::build(BuildPipeline::ViewLayer, &entities, &only_e1, &no_collection).unwrap();
+        assert!(gv.nodes.keys().any(|k| k.starts_with("e1:")));
+        assert!(!gv.nodes.keys().any(|k| k.starts_with("e2:")));
+
+        let with_col = |e: &str| Some(if e == "e1" { "chars".to_string() } else { "env".to_string() });
+        let gc = DepsGraph::build(BuildPipeline::Collection, &entities, &include_all, &with_col).unwrap();
+        assert!(gc.nodes.contains_key("collection:chars"));
+        let order = gc.evaluation_order().unwrap();
+        let pos = |id: &str| order.iter().position(|x| x == id).unwrap();
+        assert!(pos("e1:transform") < pos("collection:chars") && pos("collection:chars") < pos("e1:shading"));
+
+        let visible: std::collections::HashSet<String> = ["e1".to_string()].into_iter().collect();
+        let filtered = g.filter_visible_entities(&visible);
+        assert!(!filtered.nodes.keys().any(|k| k.starts_with("e2:")));
+        assert!(filtered.nodes.contains_key("compositor"));
+        assert!(filtered.evaluation_order().is_ok());
+
+        let mut cow = CowSnapshot::new(g.clone());
+        cow.begin().relations.push(DepsRelation { from: "x".into(), to: "y".into() });
+        assert!(cow.is_isolated());
+        assert!(!cow.peek_committed().relations.iter().any(|r| r.from == "x"));
+        cow.rollback();
+        assert!(!cow.is_isolated());
+        assert!(!cow.read().relations.iter().any(|r| r.from == "x"));
+        cow.begin().relations.push(DepsRelation { from: "x".into(), to: "y".into() });
+        let written = cow.commit().unwrap();
+        assert!(written.relations.iter().any(|r| r.from == "x"));
+        assert!(cow.peek_committed().relations.iter().any(|r| r.from == "x"));
     }
 }
