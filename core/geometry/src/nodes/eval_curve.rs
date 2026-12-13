@@ -408,7 +408,9 @@ pub(super) fn eval_set_curve_handles(
                     ..Default::default()
                 };
                 for gi in 0..points.len() {
-                    let ctx = topo.point_context(gi, &parent);
+                    let mut ctx = topo.point_context(gi, &parent);
+                    ctx.curve_handle_left = handles_left.get(gi).copied().unwrap_or(ctx.pos);
+                    ctx.curve_handle_right = handles_right.get(gi).copied().unwrap_or(ctx.pos);
                     let selected = match selection_field {
                         Some(sel) => sel.eval(&ctx) > 0.5,
                         None => true,

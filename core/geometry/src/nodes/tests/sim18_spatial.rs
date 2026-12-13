@@ -611,6 +611,44 @@ fn kmot_sim18_curve_radius_tilt_resolution_input_fields() {
 }
 
 #[test]
+fn kmot_sim18_curve_handles_input_fields() {
+    // Input Curve Handles fields read the current bezier handle
+    // positions inside SetCurveHandles: copy left->right, then change
+    // left and copy again, proving reads see current values.
+    let set_handles = |curve: &str, mode: &str, field: VectorFieldExpr| GeoNodeKind::SetCurveHandles {
+        curve: curve.into(),
+        mode: mode.into(),
+        position_field: Box::new(field),
+        offset_field: None,
+        selection_field: None,
+    };
+    let g = graph(
+        vec![
+            ("bez", GeoNodeKind::CurvePrimitiveBezierSegment {
+                start: [0.0, 0.0, 0.0], start_handle: [0.0, 1.0, 0.0],
+                end_handle: [1.0, 1.0, 0.0], end: [1.0, 0.0, 0.0], resolution: 8,
+            }),
+            ("l1", set_handles("bez", "left", VectorFieldExpr::ConstVec { value: [9.0, 0.0, 0.0] })),
+            ("r1", set_handles("l1", "right", VectorFieldExpr::CurveHandleLeft)),
+            ("l2", set_handles("r1", "left", VectorFieldExpr::ConstVec { value: [0.0, 9.0, 0.0] })),
+            ("r2", set_handles("l2", "right", VectorFieldExpr::CurveHandleLeft)),
+        ],
+        "r2",
+    );
+    let handles_of = |id: &str| match eval(&g, id) {
+        GeoValue::AttributedCurve { handles_left, handles_right, points, .. } => (handles_left, handles_right, points),
+        other => panic!("expected AttributedCurve {other:?}"),
+    };
+    let (hl1, hr1, pts) = handles_of("r1");
+    assert!(!pts.is_empty());
+    assert!(hl1.iter().all(|h| *h == Vec3::new(9.0, 0.0, 0.0)), "left set to const: {hl1:?}");
+    assert!(hr1.iter().all(|h| *h == Vec3::new(9.0, 0.0, 0.0)), "right copied from CurveHandleLeft: {hr1:?}");
+    let (hl2, hr2, _) = handles_of("r2");
+    assert!(hl2.iter().all(|h| *h == Vec3::new(0.0, 9.0, 0.0)), "left changed: {hl2:?}");
+    assert!(hr2.iter().all(|h| *h == Vec3::new(0.0, 9.0, 0.0)), "right re-copied current left: {hr2:?}");
+}
+
+#[test]
 fn kmot_sim18_mesh_wraps_bevel_dual_separate_edgesplit_uv() {
     // Fase 3A wraps: MeshBevel / DualMesh / SeparateComponents /
     // EdgeSplit / UvUnwrap / UvPackIslands over existing core ops.

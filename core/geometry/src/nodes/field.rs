@@ -72,6 +72,11 @@ pub struct FieldContext {
     /// Spline resolution_per_segment (curve domains; 0 = unset, the
     /// `SplineResolution` field falls back to Blender spline defaults).
     pub spline_resolution: f64,
+    /// Bezier handle positions of the current curve point (zero
+    /// outside evaluation sites that carry handles, e.g.
+    /// SetCurveHandles; see `VectorFieldExpr::CurveHandleLeft`).
+    pub curve_handle_left: Vec3,
+    pub curve_handle_right: Vec3,
 }
 
 thread_local! {
@@ -123,6 +128,8 @@ impl Default for FieldContext {
             curve_radius: 1.0,
             curve_tilt: 0.0,
             spline_resolution: 0.0,
+            curve_handle_left: Vec3::ZERO,
+            curve_handle_right: Vec3::ZERO,
         }
     }
 }

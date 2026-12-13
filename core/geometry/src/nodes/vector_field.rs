@@ -22,6 +22,12 @@ pub enum VectorFieldExpr {
     EdgeVertexPosition2,
     /// Current element normal.
     Normal,
+    /// Left bezier handle position of the current curve point
+    /// (Blender Input Curve Handles, left).
+    CurveHandleLeft,
+    /// Right bezier handle position of the current curve point
+    /// (Blender Input Curve Handles, right).
+    CurveHandleRight,
     /// Vector from three scalar fields (Blender Combine XYZ / Combine Vector).
     CombineXYZ {
         x: Box<FieldExpr>,
@@ -81,6 +87,8 @@ impl VectorFieldExpr {
             Self::EdgeVertexPosition1 => edge_vertex_position(ctx, false),
             Self::EdgeVertexPosition2 => edge_vertex_position(ctx, true),
             Self::Normal => ctx.normal,
+            Self::CurveHandleLeft => ctx.curve_handle_left,
+            Self::CurveHandleRight => ctx.curve_handle_right,
             Self::CombineXYZ { x, y, z } => Vec3::new(x.eval(ctx), y.eval(ctx), z.eval(ctx)),
             Self::AddVec { a, b } => a.eval_vec(ctx) + b.eval_vec(ctx),
             Self::SubVec { a, b } => a.eval_vec(ctx) - b.eval_vec(ctx),
