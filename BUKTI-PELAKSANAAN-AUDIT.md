@@ -923,14 +923,14 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   repair menutup lubang bowtie dengan permukaan salah, volume 2 → 1/6 —
   kini ditolak). Bowtie prism (persilangan koplanar di cap) tetap
   ditolak eksplisit; loft terlipat ter-resolve bersih.
-- **Hasil terukur jujur:** loft terlipat (pinched) tetap DITOLAK —
-  pipeline dua-operand menghasilkan sampah terverifikasi (tidak
-  watertight, 12 non-manifold), arrangement-lite menghasilkan 18
-  boundary edges di bidang cap (klasifikasi winding pada mesh
-  terlipat memang degenerat di sekitar cap). Keduanya berakhir di
-  error eksplisit IMesh, bukan output diam-diam salah. Arrangement
-  eksak Blender (GMP) tetap antrean; arrangement-lite menutup kasus
-  self-crossing ringan yang pipeline-nya sudah bersih.
+- **Hasil terukur:** loft terlipat (pinched) kini TER-RESOLVE bersih
+  (split T-junction pasca-stitch + hole-fill planar menutup 18
+  boundary edges semula; pipeline dua-operand mentahnya tetap sampah
+  terverifikasi dan tidak pernah diterima). Bowtie prism (persilangan
+  koplanar di cap) masih ditolak eksplisit — stitch-nya menghasilkan
+  volume winding-rule yang benar (2.0) tetapi T-junction di bidang
+  cap tidak tertutup oleh repair tanpa merusak volume. Arrangement
+  eksak Blender (GMP) tetap antrean untuk kasus degenerat itu.
 - **Vmesh cubic:** dinilai ulang — porting setia berarti
   restrukturisasi patch vertex menjadi grid vmesh ala Levin
   (`cubic_subdiv` Blender bekerja di atas sektor per-bound-vert
