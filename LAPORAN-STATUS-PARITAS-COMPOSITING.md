@@ -70,6 +70,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP17.2 image sequence (K-CMP17 selesai) | Di `video_export.rs`: `export_image_sequence(frames, format, directory, first_number)` menulis `"{number:06}.{ext}"` per frame — PNG16 (`image` crate, RGBA u16), EXR (crate `exr`, layer `beauty` RGBA FAST_LOSSLESS, API sama dengan File Output K-CMP1.2b), DPX v2.0 minimal big-endian (header 2176 byte: magic `SDPX`, versi, ukuran, datetime, info gambar 640+768 + film-info nol; satu elemen RGB 8-bit packed — subset v1 terdokumentasi, tanpa seksi film/user). Validasi: frame kosong / dimensi nol = `[CHECK]`, direktori dibuat otomatis. **K-CMP17 dinyatakan selesai** | push ini |
 | K-CMP18 kontrak LLM | Tool baru `compositor_director` (`core/llm-runtime/src/tool/compositor_director.rs`, terdaftar di katalog + dispatcher `tool/mod.rs`): aksi `validate` (DAG `validate()` + `StripStack::validate()` baru publik di strips.rs + `MasteringSettings::validate()`, ringkasan nodes/links/strips/mastering) dan `attach_dag` (validasi lalu tempel ke `UnifiedScene.compositor_dag` via `with_unified_scene_mut`). `render_video` diperluas: parameter `compositor_dag` + `mastering` (parse ketat + validasi sebelum render, diteruskan lewat `RegisteredVideoExportParams.mastering` baru di scene_registry → `UnifiedVideoRenderRequest`) termasuk jalur `rig_studio unified_render_video`. Deviasi: `StripStack` divalidasi/diringkas oleh kontrak ini; render file dari VSE-stack penuh adalah jalur in-process (`evaluate_frame`), bukan ekspor pipe | push ini |
 | K-CMP19 UI compositor | Mengikuti pola panel studio yang ada (`*Math.ts` murni + test vitest + presenter `memo`): file baru `apps/src/components/studio/panels/compositorPanelMath.ts` (`NODE_PALETTE` per kategori dengan tag serde `DagNodeKind` backend, `layoutDagNodes` Kahn terlapis longest-path dengan node siklus deterministik, `validateDagLinks` dangling/duplicate/self-link, `flattenCubicBezier` + hit-test/bounds mask, `pickPixel`/`pickCryptomatteId` eyedropper, `hsvToRgb` untuk color wheels ASC-CDL) dan `CompositorPanel.tsx` (palette klik-tambah via callback, kanvas graf SVG dengan chip node terpilih, daftar error link live, overlay spline mask). Panel presentational murni — kepemilikan state DAG di parent via bridge/`compositor_director`; tidak ada jalur backend baru | push ini |
+| K-CMP20 UI VSE (Compositing selesai) | File baru `vsePanelMath.ts` (konversi frame↔piksel, `fitPxPerFrame`, lane channel menurun, `layoutStripRects`, snap ke tepi/playhead, `clampPlayhead`, `formatTimecode` cermin backend FreeRun non-drop, `waveformBuckets`, label channel, `visibleStripsAtFrame` inklusif-end tanpa mute) + `VsePanel.tsx` (ruler timecode per detik, lane per channel dengan chip strip terseleksi/mute/locked, playhead absolut, klik-seek, kanvas waveform peaks + RGB parade dari data K-CMP15). **K-CMP20 dinyatakan selesai — seluruh kernel Compositing K-CMP1–K-CMP20 selesai** (deviasi per kernel terdokumentasi di barisnya masing-masing; panel presentational dengan callback, state di parent) | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -236,6 +237,12 @@ kontinu sumber 18→20, split lunak diskontinu 10, blade tersaring channel =
 `[CHECK]`), swap inputs/posisi, snap, connect/disconnect mutual, meta
 make→toggle→separate dengan opacity terlipat 0.5).
 
+Verifikasi K-CMP20: `npx vitest run vsePanelMath.test.ts` (di `apps/`) →
+6 passed (konversi frame/piksel + fit, lane menurun [3,2,1] + rect
+eksak, snap tepi/playhead, timecode cermin backend 3723@25, peaks
+eksak, visible inklusif-end tanpa mute); `tsc --noEmit` tanpa error
+di file baru.
+
 Verifikasi K-CMP19: `npx vitest run compositorPanelMath.test.ts` (di `apps/`) → 7 passed
 (layar rantai 0→3, siklus deterministik, validasi link, Bézier titik
 tengah y=7.5, hit-test/bounds mask, eyedropper, HSV; bug layer-0 Kahn
@@ -327,8 +334,8 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP20** — UI VSE: Preview + Scopes + Timeline NLE (terakhir
-   Compositing), lalu Workflow K-WF1–K-WF20
+1. **Compositing selesai (K-CMP1–K-CMP20).** Berikutnya: Workflow
+   K-WF1–K-WF20 dengan laporan paritasnya sendiri.
    spesifikasi (19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,
