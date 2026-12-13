@@ -2953,6 +2953,88 @@ pub fn gp_trace_image_datablock_strokes(
         .collect()
 }
 
+/// K-GP23: bakes a per-frame matrix animation into the layer: each
+/// `(frame, cols)` entry becomes a keyframe whose strokes are the
+/// base strokes transformed by the column-major matrix. Existing
+/// frames at those numbers are replaced. Returns baked frame count.
+pub fn gp_bake_transform_animation(
+    layer: &mut GpLayer,
+    base_strokes: &[GpStroke],
+    matrices: &[(i32, [f32; 16])],
+) -> usize {
+    let mut count = 0usize;
+    for (frame_number, cols) in matrices {
+        let m = glam::Mat4::from_cols_array(cols);
+        let strokes: Vec<GpStroke> = base_strokes
+            .iter()
+            .map(|s| {
+                let mut out = s.clone();
+                for p in &mut out.points {
+                    p.co = m.transform_point3(glam::Vec3::from_array(p.co)).to_array();
+                    if let Some(h) = &mut p.handle_left {
+                        *h = m.transform_point3(glam::Vec3::from_array(*h)).to_array();
+                    }
+                    if let Some(h) = &mut p.handle_right {
+                        *h = m.transform_point3(glam::Vec3::from_array(*h)).to_array();
+                    }
+                }
+                out
+            })
+            .collect();
+        layer.frames.insert(
+            *frame_number,
+            GpFrame {
+                frame_number: *frame_number,
+                strokes,
+                props: GpLayerProps::default(),
+                frame_type: GpKeyframeType::Keyframe,
+            },
+        );
+        count += 1;
+    }
+    count
+}
+
+/// K-GP23: converts raw curve points into a datablock stroke.
+pub fn gp_convert_points_to_stroke(
+    points: &[[f32; 3]],
+    cyclic: bool,
+    template: &GpStroke,
+) -> GpStroke {
+    let mut out = template.clone();
+    out.points = points
+        .iter()
+        .map(|c| {
+            let mut gp = GpPoint::new(c[0], c[1], c[2]);
+            if let Some(t) = template.points.first() {
+                gp.color = t.color;
+                gp.radius = t.effective_radius();
+                gp.pressure = t.pressure;
+            }
+            gp
+        })
+        .collect();
+    out.cyclic = cyclic;
+    out
+}
+
+/// K-GP23: converts a mesh's boundary loops into cyclic GP strokes.
+pub fn gp_convert_mesh_to_strokes(
+    mesh: &geometry::core::PolyMesh,
+    template: &GpStroke,
+) -> Vec<GpStroke> {
+    geometry::grease_pencil::gp_mesh_boundary_loops(mesh)
+        .iter()
+        .map(|loop_pts| {
+            let pts: Vec<[f32; 3]> = loop_pts
+                .iter()
+                .map(|p| [p.x as f32, p.y as f32, p.z as f32])
+                .collect();
+            gp_convert_points_to_stroke(&pts, true, template)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3595,6 +3677,43 @@ mod tests {
             .map(|p| p.co[0])
             .fold(f32::NEG_INFINITY, f32::max);
         assert!(max_x > 0.4 && max_x <= 0.65, "blob max_x={max_x}");
+    }
+
+    #[test]
+    fn gp_bake_and_convert_mesh_boundary() {
+        let mut layer = GpLayer::new("ink");
+        let base = vec![GpStroke::new(vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(1.0, 0.0, 0.0),
+        ])];
+        let m1 = glam::Mat4::from_translation(glam::Vec3::new(1.0, 0.0, 0.0));
+        let m2 = glam::Mat4::from_translation(glam::Vec3::new(2.0, 0.0, 0.0));
+        let baked = gp_bake_transform_animation(
+            &mut layer,
+            &base,
+            &[(1, m1.to_cols_array()), (5, m2.to_cols_array())],
+        );
+        assert_eq!(baked, 2);
+        assert_eq!(layer.frames[&1].strokes[0].points[0].co, [1.0, 0.0, 0.0]);
+        assert_eq!(layer.frames[&5].strokes[0].points[0].co, [2.0, 0.0, 0.0]);
+
+        // Open quad mesh -> one cyclic stroke of 4 points.
+        let mut mesh = geometry::core::PolyMesh::new();
+        mesh.verts = vec![
+            geometry::core::math::Vec3::new(0.0, 0.0, 0.0),
+            geometry::core::math::Vec3::new(1.0, 0.0, 0.0),
+            geometry::core::math::Vec3::new(1.0, 1.0, 0.0),
+            geometry::core::math::Vec3::new(0.0, 1.0, 0.0),
+        ];
+        mesh.faces.push(geometry::core::model::mesh::Face::new(
+            [0, 1, 2, 3],
+            0,
+            0,
+        ));
+        let strokes = gp_convert_mesh_to_strokes(&mesh, &base[0]);
+        assert_eq!(strokes.len(), 1);
+        assert!(strokes[0].cyclic);
+        assert_eq!(strokes[0].points.len(), 4);
     }
 
     #[test]

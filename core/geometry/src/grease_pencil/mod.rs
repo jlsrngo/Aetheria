@@ -10,6 +10,7 @@
 
 use crate::core::math::Vec3;
 
+pub mod bake;
 pub mod boolean;
 pub mod canvas;
 pub mod curve_eval;
@@ -26,6 +27,7 @@ pub use sculpt::{
     gp_sculpt_stroke, gp_vertex_paint_stroke, GpSculptMode, GpSculptParams, GpVertexPaintMode,
 };
 
+pub use bake::gp_mesh_boundary_loops;
 pub use boolean::{gp_boolean_loops, gp_carver, GpBooleanOp};
 pub use canvas::{
     gp_canvas_project, gp_pen_bezier_stroke, gp_primitive_arc, gp_primitive_box,
