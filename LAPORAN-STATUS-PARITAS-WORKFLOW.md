@@ -39,6 +39,13 @@ kampanye. Deviasi dicatat jujur per kernel (parsial dinyatakan parsial).
 
 | K-WF9 fase animasi 3-tahap | File baru `core/scene-core/src/anim_phases.rs`: `AnimationPhase{Blocking,Splining,Polishing}` + gate transisi maju-saja `[CHECK]`, track skalar `ScalarKey{time_s,value,interp}` dengan `sample_track` (Constant tahan, Linear, Bezier=smoothstep hermite auto-clamped v1), konversi batch Constant↔Bezier, `phase_of_track` heuristik v1, keying sets bawaan (`Loc/Rot/Scale/LocRotScale/Available/WholeCharacter` dengan pemetaan kanal terdokumentasi) + aturan auto-keying, pose-slide ops atas `BoneKeyframe` (breakdowner terinterpolasi antar tetangga, push delta eksak, relax ke rata-rata tetangga, blend-to-neighbor, blend-to-rest, propagate), world-space copy/paste pose (Replace/Add), motion-path report + audit segmen rapat, dan `PoseBackupStack` LIFO. Evaluasi bone tetap milik rigging/motion | push ini |
 
+| K-WF10 lip-sync otomatis + bake lock | File baru `core/scene-core/src/lipsync_bake.rs`: `parse_words_json` (array / `{words:[...]}` dengan validasi timing), `viseme_for_word` (phoneme eksplisit CMU-ish dipetakan ke `A|E|I|O|U|M|F`, fallback heuristik v1: onset bilabial→M, labiodental→F, vokal pertama→viseme, tanpa vokal→rest), `visemes_from_words` (entri per kata intensitas 1, `rest` untuk gap ≥0.25s, closure M 0.04s sebelum kata bilabial, antisipasi koartikulasi di tengah gap dengan intensitas parameter), blink deterministik seeded splitmix64 (interval 2.2–4.8s) + interval 0.12s, saccades mikro seeded, dan `BakeLock` (hash FNV-1a per frame, bundle `AETHBAKE1` terverifikasi hash saat unpack, `verify_frame` bukti determinisme lompat-frame, `missing_frames` daftar resume). Deviasi: viseme heuristik draf-pertama (bukan Rhubarb/phoneme penuh), bake menyimpan payload apa adanya dari provider (mesin sim tetap owner motion) | push ini |
+
+Verifikasi K-WF10: `cargo test -p scene-core --lib lipsync_bake` → 3 passed
+(pemetaan viseme + track hello/moon/fish dengan rest 0.4,
+koartikulasi 0.7@0.5, closure 0.96; blink deterministik per-seed;
+bake round-trip byte + korup hash `[CHECK]` + resume [1,3]).
+
 Verifikasi K-WF9: `cargo test -p scene-core --lib anim_phases` → 3 passed
 (sampling constant/linear/bezier titik-tengah eksak + konversi fase,
 breakdown/push/relax/blend/propagate nilai eksak, clipboard
@@ -84,8 +91,8 @@ siklus parent/instance + duplikat link `[CHECK]`, export/import round-trip
 
 ## Belum dikerjakan (antrean sesuai dokumen spesifikasi)
 
-1. **K-WF10–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
-   (lip-sync/bake,
+1. **K-WF11–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
+   (lookdev/AOV,
    asset catalog, depsgraph DAG, previs swap, markers/kamera, fase animasi,
    lip-sync/bake, lookdev AOV, crash-safe sequence, stamp, assembly,
    CLI headless, interchange, persistence/undo, outliner, orchestrator LLM,
