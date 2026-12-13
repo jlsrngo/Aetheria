@@ -67,6 +67,7 @@ sesuai konvensi indeks.
 | K-GP14 LineArt (D5) | `gp_lineart_strokes`: klasifikasi edge per kategori (contour siluet menghadap kamera, crease sudut antar-normal > ambang, material border, tag face `lineart`), oklusi raycast dari mata kamera melawan mesh sendiri, lalu penjahitan segmen menjadi polyline stroke. Deviasi: edge Mesh Intersection tidak dihitung; oklusi brute-force per segitiga (tanpa BVH) |
 | D6 GP GeoNodes lengkap (14/14) | Field getter baru DrawTime/FillId/StrokeVisibility/MaterialIndex (konteks + expr); node setter Visibility/FillId/DrawTime; `NamedLayerSelection` (filter per `stroke.layer`), `MergeLayers`, `GreasePencilMaterialInfo` (output `material:<index>` — graph GP tanpa tabel material); `GreasePencilToCurves.all_strokes`. `GeoGpStroke` kini membawa fill_id/draw_times/visible/layer. Deviasi: MaterialInfo hanya membawa indeks (nama datablock tidak ada di ruang graph) |
 | D3 alignment Envelope/Smooth/Dash/Simplify/Shrinkwrap/Weight | Simplify memakai `simplify_stroke_mode` geometry (Fixed/Sample/Merge/Adaptive, atribusi via kecocokan/lerp busur); Envelope v2 (flag deform/segments; fills mengikuti titik terdeformasi); Smooth v2 (Laplacian per kanal posisi/radius/warna + keep_shape/smooth_ends); Dash cyclic walker mandiri (pola berlanjut mengelilingi loop, dash wrap tergabung siklik); Shrinkwrap mode NearestSurface/NearestVertex (target entitas scene, dievaluasi di evaluation); WeightAngle/WeightProximity menulis kanal bobot tulang (bukan pressure) dengan invert/multiply. Deviasi: flag `fills` Envelope disimpan tapi deformasi fill mengikuti titik (tidak ada skala fill terpisah) |
+| D7 Shader FX 9 efek (K-GP16) | Modul baru `core/scene-core/src/grease_pencil/fx.rs`: stack per-datablock (`shader_fx`) Blur/Colorize/Flip/Glow/Pixelize/Rim/Shadow/Swirl/Wave sebagai transformasi stroke-space di jembatan evaluasi (Glow/Shadow menghasilkan underlay sebelum stroke sumber). Deviasi: upstream menerapkan FX di ruang gambar atas buffer akumulasi; blur/glow adalah aproksimasi geometris |
 | D4 mode Time | `GpModifier::TimeOffset` kini membawa mode `Regular`/`Fixed`/`Scale`/`CustomMap`/`Chain` + `mapped_frame(frame)` yang menerapkan entri berurutan; evaluasi memakai frame hasil mapping untuk sampling stroke & props |
 | K-GP28 perceptual supersample | Target akumulasi GP + reveal kini 2× resolusi output; composite menurunkannya dengan rata-rata 4 subpiksel di ruang perseptual (port `colorspace_scene_to_perceptual`/`_to_scene`: `log2(c+0.5)`/`exp2(c)-0.5`, alpha linier) — matematika sama dengan accumulation shader upstream. Deviasi: tahap SMAA luma 3-pass upstream (edge/weight/resolve + search/area textures) tidak diporting; tepi GP di-antialias oleh supersampling 2× ini di atas SSAA medoid scene yang sudah ada |
 
@@ -274,6 +275,9 @@ sesuai konvensi indeks.
   position-only, dash cyclic wrap tergabung, weight-angle ke kanal).
 - D4 mode Time: `cargo test -p scene-core --lib grease_pencil` → 34 passed
   (1 oracle baru: Scale 3→6, Fixed →7, CustomMap lookup + clamp).
+- D7 Shader FX: `cargo test -p scene-core --lib grease_pencil` → 36 passed
+  (1 oracle baru fx: wave sin(π/2)·0.5, flip X, pixelize snap 0.6,
+  shadow underlay offset+alpha, glow underlay warna).
 - K-GP14 (D5): `cargo test -p scene-core --lib grease_pencil` → 35 passed
   (1 oracle baru: box menghasilkan stroke pada permukaan; dua quad
   beda material hanya menghasilkan edge bersama x=1).

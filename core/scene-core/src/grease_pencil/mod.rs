@@ -10,6 +10,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub mod fx;
+pub use fx::{gp_apply_shader_fx, GpShaderFx, GpShaderFxEntry, GpShaderFxStack};
+
 /// Default scene frame rate used to convert scene time to GP frame
 /// numbers during `UnifiedScene` evaluation (Blender's default 24 fps;
 /// the scene carries no fps field yet).
@@ -903,6 +906,9 @@ pub struct GreasePencilDatablock {
     /// Ordered modifier stack (kernel D1).
     #[serde(default)]
     pub modifier_stack: GpModifierStack,
+    /// Shader FX stack (kernel K-GP16; applied at evaluation).
+    #[serde(default)]
+    pub shader_fx: fx::GpShaderFxStack,
     /// Bone name table indexed by `GpPoint::bone_indices` (K-GP15).
     #[serde(default)]
     pub bone_names: Vec<String>,
@@ -922,6 +928,7 @@ impl GreasePencilDatablock {
             bone_names: Vec::new(),
             onion: GpOnionSettings::default(),
             modifier_stack: GpModifierStack::default(),
+            shader_fx: fx::GpShaderFxStack::default(),
         }
     }
 

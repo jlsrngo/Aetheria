@@ -466,6 +466,16 @@ impl UnifiedScene {
                         &layer_ref.name,
                         &mut bone_names_local,
                     );
+                    // D7: shader FX (stroke-space) after modifiers.
+                    let pieces: Vec<_> = pieces
+                        .into_iter()
+                        .flat_map(|p| {
+                            crate::grease_pencil::gp_apply_shader_fx(
+                                vec![p],
+                                &datablock.shader_fx,
+                            )
+                        })
+                        .collect();
                     for piece in pieces {
                     let mut evaluated = piece;
                     // D3: shrinkwrap entries resolve against scene meshes.
