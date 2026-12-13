@@ -1102,7 +1102,10 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     untuk output mesh; constrained inputs dan output field
     Triangle Indices tidak dibawa. `image_texture` tetap missing
     karena substrat Image graph memang tanpa piksel (terdokumentasi
-    di `ImageInfoData`).
+    di `ImageInfoData`). `SetSplineResolution` kini menerima field
+    int (sebelumnya konstanta i64; default const 12 dipertahankan
+    untuk graph lama tanpa field) — satu partial
+    konstanta-alih-field dari sensus tertutup.
   - Fase 3: SEBAGIAN selesai — wraps Fase 3A + atribut spline +
     field topologi + FaceGroupId/EdgePaths sudah masuk; sisa di
     bullet Fase 3 sisa di atas.
