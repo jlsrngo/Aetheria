@@ -1104,8 +1104,13 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     karena substrat Image graph memang tanpa piksel (terdokumentasi
     di `ImageInfoData`). `SetSplineResolution` kini menerima field
     int (sebelumnya konstanta i64; default const 12 dipertahankan
-    untuk graph lama tanpa field) — satu partial
-    konstanta-alih-field dari sensus tertutup.
+    untuk graph lama tanpa field). Pola yang sama kemudian diterapkan
+    ke `SetSplineCyclic` (field bool), `SubdivideCurve` (field int
+    cuts), `SetMaterial` (field int per-face material index), dan
+    `SetShadeSmooth` (field bool per-face; tag `flat_shaded`
+    mengikuti per-face dan sudut smooth global hanya berlaku bila
+    hasilnya seragam) — batch-batch partial konstanta-alih-field
+    dari sensus tertutup untuk node-node ini.
   - Fase 3: SEBAGIAN selesai — wraps Fase 3A + atribut spline +
     field topologi + FaceGroupId/EdgePaths sudah masuk; sisa di
     bullet Fase 3 sisa di atas.
