@@ -103,6 +103,11 @@ impl RigRenderer {
         self.gbuffer.gp_stroke_count(key)
     }
 
+    /// K-GP3: replaces the GP light pool used by lit strokes.
+    pub fn set_gp_lights(&mut self, lights: &[crate::pipeline::gp_strokes::GpLight]) {
+        self.gbuffer.set_gp_lights(lights);
+    }
+
     /// K-REN19: uploads a point cloud via the splat pass (tiny sigma billboards).
     pub fn upload_point_cloud(
         &mut self,

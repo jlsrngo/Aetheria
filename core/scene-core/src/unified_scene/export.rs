@@ -552,6 +552,12 @@ impl UnifiedScene {
         const GP_STROKE_SET_KEY: u64 = 999_910;
         let gp_segments = crate::grease_pencil::evaluated_gp_segments(&frame.gp_strokes);
         renderer.upload_gp_strokes(GP_STROKE_SET_KEY, &gp_segments)?;
+        // K-GP3 bridge: GP light pool from sun + lookdev settings.
+        let gp_lights = render_gpu::gp_strokes::gp_lights_from_settings(
+            light_dir,
+            self.npr_v3_settings.as_ref(),
+        );
+        renderer.set_gp_lights(&gp_lights);
         let rgba =
             renderer.render_frame_rgba(width, height, clear_color, light_dir, camera, &items)?;
         Ok((frame, rgba))

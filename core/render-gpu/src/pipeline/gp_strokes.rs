@@ -29,6 +29,200 @@ pub const GP_STROKE_DOTS: u32 = 1 << 6;
 pub const GP_STROKE_HOLDOUT: u32 = 1 << 7;
 /// Segment participates in 3D scene-depth occlusion (kernel K-GP4).
 pub const GP_STROKE_ORDER3D: u32 = 1 << 10;
+/// Stroke is lit by the GP light pool (kernel K-GP3).
+pub const GP_STROKE_USE_LIGHTS: u32 = 1 << 9;
+
+/// GP light kinds (Blender `gpLightType` order).
+pub const GP_LIGHT_POINT: u32 = 0;
+pub const GP_LIGHT_SPOT: u32 = 1;
+pub const GP_LIGHT_SUN: u32 = 2;
+pub const GP_LIGHT_AMBIENT: u32 = 3;
+/// Max GP pool lights carried by the pass (upstream allows 128).
+pub const GP_LIGHT_MAX: usize = 16;
+
+/// One GP pool light (80 bytes, WGSL-host-shareable): color.rgb + kind,
+/// position + spot size cosine, forward (toward light) + spot blend,
+/// spot basis right/up.
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+#[repr(C)]
+pub struct GpLight {
+    pub color_type: [f32; 4],
+    pub position_spot: [f32; 4],
+    pub forward_blend: [f32; 4],
+    pub right: [f32; 4],
+    pub up: [f32; 4],
+}
+
+fn norm3(v: [f32; 3]) -> [f32; 3] {
+    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if l > 1e-8 {
+        [v[0] / l, v[1] / l, v[2] / l]
+    } else {
+        [0.0; 3]
+    }
+}
+
+fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// Upstream `light_power_get` energy-to-radiance factors.
+fn gp_light_power(kind: u32) -> f32 {
+    match kind {
+        GP_LIGHT_POINT | GP_LIGHT_SPOT => 1.0 / (4.0 * std::f32::consts::PI * std::f32::consts::PI),
+        GP_LIGHT_SUN => 1.0 / std::f32::consts::PI,
+        _ => 1.0,
+    }
+}
+
+impl GpLight {
+    fn blank(kind: u32, color: [f32; 3]) -> Self {
+        Self {
+            color_type: [color[0], color[1], color[2], kind as f32],
+            position_spot: [0.0; 4],
+            forward_blend: [0.0; 4],
+            right: [0.0; 4],
+            up: [0.0; 4],
+        }
+    }
+
+    pub fn ambient(color: [f32; 3]) -> Self {
+        Self::blank(GP_LIGHT_AMBIENT, color)
+    }
+
+    /// `to_light` is the direction toward the sun (Blender sun forward).
+    pub fn sun(to_light: [f32; 3], color: [f32; 3], intensity: f32) -> Self {
+        let f = gp_light_power(GP_LIGHT_SUN) * intensity;
+        let mut l = Self::blank(
+            GP_LIGHT_SUN,
+            [color[0] * f, color[1] * f, color[2] * f],
+        );
+        let d = norm3(to_light);
+        l.forward_blend = [d[0], d[1], d[2], 0.0];
+        l
+    }
+
+    pub fn point(position: [f32; 3], color: [f32; 3], intensity: f32) -> Self {
+        let f = gp_light_power(GP_LIGHT_POINT) * intensity;
+        let mut l = Self::blank(
+            GP_LIGHT_POINT,
+            [color[0] * f, color[1] * f, color[2] * f],
+        );
+        l.position_spot = [position[0], position[1], position[2], 0.0];
+        l
+    }
+
+    /// Spot light. `direction` is the emission direction (toward the
+    /// scene); stored basis forward points back toward the light so the
+    /// upstream shader math (`local_L.z > 0` inside the cone) holds.
+    pub fn spot(
+        position: [f32; 3],
+        direction: [f32; 3],
+        up_hint: [f32; 3],
+        color: [f32; 3],
+        intensity: f32,
+        spot_size_cos: f32,
+        spot_blend: f32,
+    ) -> Self {
+        let f = gp_light_power(GP_LIGHT_SPOT) * intensity;
+        let mut l = Self::blank(
+            GP_LIGHT_SPOT,
+            [color[0] * f, color[1] * f, color[2] * f],
+        );
+        let emit = norm3(direction);
+        let to_light = [-emit[0], -emit[1], -emit[2]];
+        let mut right = cross3(norm3(up_hint), to_light);
+        if (right[0] * right[0] + right[1] * right[1] + right[2] * right[2]) < 1e-8 {
+            right = cross3([1.0, 0.0, 0.0], to_light);
+        }
+        right = norm3(right);
+        let up = norm3(cross3(to_light, right));
+        l.position_spot = [position[0], position[1], position[2], spot_size_cos];
+        l.forward_blend = [to_light[0], to_light[1], to_light[2], spot_blend];
+        l.right = [right[0], right[1], right[2], 0.0];
+        l.up = [up[0], up[1], up[2], 0.0];
+        l
+    }
+}
+
+/// Pads a light list to the fixed pool size with the `-1` sentinel
+/// (upstream pool terminates its list the same way).
+pub fn gp_light_array(lights: &[GpLight]) -> [GpLight; GP_LIGHT_MAX] {
+    let mut out = [GpLight {
+        color_type: [-1.0, 0.0, 0.0, 0.0],
+        position_spot: [0.0; 4],
+        forward_blend: [0.0; 4],
+        right: [0.0; 4],
+        up: [0.0; 4],
+    }; GP_LIGHT_MAX];
+    for (i, l) in lights.iter().take(GP_LIGHT_MAX).enumerate() {
+        out[i] = *l;
+    }
+    out
+}
+
+/// Builds the GP light pool from renderer lookdev inputs: IBL ambient,
+/// the sun direction, and extra point/spot/area lights (areas become
+/// 90-degree spots per upstream). Up to `GP_LIGHT_MAX` lights.
+pub fn gp_lights_from_settings(
+    to_sun: glam::Vec3,
+    settings: Option<&crate::schema::NprV3Settings>,
+) -> Vec<GpLight> {
+    use crate::schema::GpuLightKind;
+    let mut out = Vec::new();
+    let ambient = match settings {
+        Some(s) => [
+            s.ibl_sky_tint[0] * s.ibl_intensity,
+            s.ibl_sky_tint[1] * s.ibl_intensity,
+            s.ibl_sky_tint[2] * s.ibl_intensity,
+        ],
+        None => [0.0; 3],
+    };
+    let extra: &[crate::schema::GpuExtraLight] = match settings {
+        Some(s) => &s.extra_lights,
+        None => &[],
+    };
+    if ambient.iter().any(|v| *v > 0.0) {
+        out.push(GpLight::ambient(ambient));
+    }
+    out.push(GpLight::sun(to_sun.to_array(), [1.0, 1.0, 1.0], 1.0));
+    for l in extra.iter() {
+        if out.len() >= GP_LIGHT_MAX {
+            break;
+        }
+        match l.kind {
+            GpuLightKind::Point => out.push(GpLight::point(l.position, l.color, l.intensity)),
+            GpuLightKind::Spot => out.push(GpLight::spot(
+                l.position,
+                l.direction,
+                l.up,
+                l.color,
+                l.intensity,
+                l.spot_outer_cos,
+                (l.spot_inner_cos - l.spot_outer_cos).max(0.01),
+            )),
+            GpuLightKind::AreaRect | GpuLightKind::AreaDisk => {
+                // Upstream simulates area lights as 90-degree spots
+                // (spot_size = cos(pi/2) = 0, blend = 1); the area power
+                // factor 1/(4pi) is pi times the spot factor 1/(4pi^2).
+                out.push(GpLight::spot(
+                    l.position,
+                    l.direction,
+                    l.up,
+                    l.color,
+                    l.intensity * std::f32::consts::PI,
+                    0.0,
+                    1.0,
+                ));
+            }
+        }
+    }
+    out
+}
 /// Segment has no previous adjacency point (stroke start).
 pub const GP_SEGMENT_START: u32 = 1 << 16;
 /// Segment has no next adjacency point (stroke end).
@@ -441,17 +635,28 @@ struct GpUniform {
     model: mat4x4<f32>,
     viewport_res: vec4<f32>,
     params: vec4<f32>,
+    cam_right: vec4<f32>,
+    cam_back: vec4<f32>,
+};
+struct GpLight {
+    color_type: vec4<f32>,
+    position_spot: vec4<f32>,
+    forward_blend: vec4<f32>,
+    right_: vec4<f32>,
+    up_: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: GpUniform;
 @group(0) @binding(1) var<storage, read> segs: array<Seg>;
 @group(0) @binding(2) var gp_scene_depth_tx: texture_depth_2d;
 @group(0) @binding(3) var gp_depth_samp: sampler;
+@group(0) @binding(4) var<storage, read> gp_lights: array<GpLight, 16>;
 
 const GP_MITER_ROUND: f32 = -2.0;
 const GP_MITER_BEVEL: f32 = -1.0;
 const GP_SEGMENT_START: u32 = 65536u;
 const GP_SEGMENT_END: u32 = 131072u;
 const GP_STROKE_ORDER3D: u32 = 1024u;
+const GP_STROKE_USE_LIGHTS: u32 = 512u;
 
 fn saturate(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
 fn orthogonal(v: vec2<f32>) -> vec2<f32> { return vec2<f32>(-v.y, v.x); }
@@ -568,6 +773,8 @@ struct VsOut {
     @location(4) @interpolate(linear) hardness: f32,
     @location(5) uv: vec2<f32>,
     @location(6) @interpolate(flat) flags: u32,
+    @location(7) wpos: vec3<f32>,
+    @location(8) normal: vec3<f32>,
 };
 
 @vertex
@@ -689,7 +896,59 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
     let str = abs(select(s.strength.y, s.strength.x, use_curr));
     out.color = vec4<f32>(col.rgb * col.a * str, col.a * str);
     out.pos = out_ndc;
+
+    // K-GP3: stroke world position + camera-facing normal (upstream:
+    // N = normalize(cross(cross(T, cam_z), T)); dots shade as billboards).
+    var T: vec3<f32>;
+    if (is_dot) {
+        T = u.cam_right.xyz;
+    } else if (use_curr && !seg_start) {
+        T = wpos1 - wpos0;
+    } else {
+        T = wpos2 - wpos1;
+    }
+    let Tl = length(T);
+    if (Tl > 1e-8) { T /= Tl; } else { T = u.cam_right.xyz; }
+    var N = cross(cross(T, u.cam_back.xyz), T);
+    let Nl = length(N);
+    if (Nl > 1e-8) { N /= Nl; } else { N = u.cam_back.xyz; }
+    out.wpos = select(wpos2, wpos1, use_curr);
+    out.normal = N;
     return out;
+}
+
+fn gp_lighting(wpos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    var light_accum = vec3<f32>(0.0);
+    for (var i = 0u; i < 16u; i++) {
+        let gl = gp_lights[i];
+        if (gl.color_type.x == -1.0) {
+            break;
+        }
+        var L = gl.position_spot.xyz - wpos;
+        var vis = 1.0;
+        let ltype = u32(gl.color_type.w + 0.5);
+        if (ltype == 1u) {
+            let rot_scale = mat3x3<f32>(gl.right_.xyz, gl.up_.xyz, gl.forward_blend.xyz);
+            var local_L = rot_scale * L;
+            let lz = select(1e-6, local_L.z, abs(local_L.z) >= 1e-6);
+            local_L /= abs(lz);
+            let ellipse = inverseSqrt(dot(local_L, local_L));
+            vis *= smoothstep(0.0, 1.0, (ellipse - gl.position_spot.w) / gl.forward_blend.w);
+            vis *= step(0.0, local_L.z);
+        }
+        let L2 = dot(L, L);
+        if (ltype < 2u) {
+            vis /= L2;
+        } else {
+            L = gl.forward_blend.xyz;
+        }
+        if (ltype != 3u) {
+            L /= sqrt(dot(L, L));
+            vis *= clamp(dot(normal, L), 0.0, 1.0);
+        }
+        light_accum += vis * gl.color_type.xyz;
+    }
+    return clamp(light_accum, vec3<f32>(0.0), vec3<f32>(1e10));
 }
 
 @fragment
@@ -714,7 +973,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (u.params.w > 0.5) {
         return vec4<f32>(0.0, 0.0, 0.0, a);
     }
-    return vec4<f32>(in.color.rgb * mask * aa, a);
+    var rgb = in.color.rgb * mask * aa;
+    if ((in.flags & GP_STROKE_USE_LIGHTS) != 0u) {
+        rgb *= gp_lighting(in.wpos, normalize(in.normal));
+    }
+    return vec4<f32>(rgb, a);
 }
 "#;
 
@@ -761,6 +1024,9 @@ pub struct GpStrokeUniform {
     pub model: [[f32; 4]; 4],
     pub viewport_res: [f32; 4],
     pub params: [f32; 4],
+    /// Camera right/backward axes (inverse-view columns) for normals.
+    pub cam_right: [f32; 4],
+    pub cam_back: [f32; 4],
 }
 
 impl crate::pipeline::gbuffer_pass::GbufferPipeline {
@@ -810,6 +1076,11 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             + self.gp_holdout_sets.get(&key).map(|(_, n)| *n).unwrap_or(0)
     }
 
+    /// K-GP3: replaces the GP light pool used by lit strokes.
+    pub(crate) fn set_gp_lights(&mut self, lights: &[GpLight]) {
+        self.gp_lights = lights.to_vec();
+    }
+
     /// Draws all GP stroke sets (sorted by key): normal strokes into
     /// the GP accumulation target, holdout strokes into the reveal
     /// target (K-GP7), then composites premultiplied GP modulated by
@@ -825,6 +1096,8 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         targets: &crate::pipeline::gbuffer_pass::GbufferTargets,
         view_proj: glam::Mat4,
         winmat_11: f32,
+        cam_right: glam::Vec3,
+        cam_back: glam::Vec3,
         width: u32,
         height: u32,
     ) {
@@ -844,6 +1117,8 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                 1.0 / height as f32,
             ],
             params: [winmat_11, 1.0, 0.0, holdout_mode],
+            cam_right: [cam_right.x, cam_right.y, cam_right.z, 0.0],
+            cam_back: [cam_back.x, cam_back.y, cam_back.z, 0.0],
         };
         queue.write_buffer(
             &self.gp_stroke_uniform_buf,
@@ -854,6 +1129,11 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             &self.gp_holdout_uniform_buf,
             0,
             bytemuck::bytes_of(&make_uniform(1.0)),
+        );
+        queue.write_buffer(
+            &self.gp_light_buf,
+            0,
+            bytemuck::cast_slice(&gp_light_array(&self.gp_lights)),
         );
 
         let draw_sets = |encoder: &mut wgpu::CommandEncoder,
@@ -908,6 +1188,10 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                         wgpu::BindGroupEntry {
                             binding: 3,
                             resource: wgpu::BindingResource::Sampler(&self.gp_depth_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: self.gp_light_buf.as_entire_binding(),
                         },
                     ],
                 });
@@ -1110,6 +1394,52 @@ mod tests {
         assert_eq!(single.len(), 1);
         assert_eq!(single[0].p0, single[0].p1);
         assert!(gp_dot_segments(&[], false, 0, false).is_empty());
+    }
+
+    #[test]
+    fn gp_light_builders_and_pool_padding() {
+        use crate::schema::{GpuExtraLight, GpuLightKind, NprV3Settings};
+        let mut settings = NprV3Settings::default();
+        settings.ibl_sky_tint = [0.2, 0.3, 0.4];
+        settings.ibl_intensity = 0.5;
+        settings.extra_lights = vec![
+            GpuExtraLight {
+                kind: GpuLightKind::Point,
+                position: [0.0, 0.0, 2.0],
+                color: [1.0, 0.5, 0.25],
+                intensity: 4.0,
+                ..Default::default()
+            },
+            GpuExtraLight {
+                kind: GpuLightKind::AreaRect,
+                position: [0.0, 1.0, 2.0],
+                direction: [0.0, 0.0, -1.0],
+                color: [1.0; 3],
+                intensity: 2.0,
+                ..Default::default()
+            },
+        ];
+        let lights = gp_lights_from_settings(glam::Vec3::new(0.0, 3.0, 4.0), Some(&settings));
+        // ambient, sun, point, area->spot
+        assert_eq!(lights.len(), 4);
+        assert_eq!(lights[0].color_type[3], GP_LIGHT_AMBIENT as f32);
+        assert!((lights[0].color_type[0] - 0.1).abs() < 1e-6);
+        assert_eq!(lights[1].color_type[3], GP_LIGHT_SUN as f32);
+        // Sun forward normalized (0, 3, 4) -> len 5.
+        assert!((lights[1].forward_blend[1] - 0.6).abs() < 1e-6);
+        assert!((lights[1].forward_blend[2] - 0.8).abs() < 1e-6);
+        assert_eq!(lights[2].color_type[3], GP_LIGHT_POINT as f32);
+        assert_eq!(lights[2].position_spot[2], 2.0);
+        assert_eq!(lights[3].color_type[3], GP_LIGHT_SPOT as f32);
+        assert_eq!(lights[3].position_spot[3], 0.0, "area spot_size = cos(pi/2)");
+        assert_eq!(lights[3].forward_blend[3], 1.0, "area spot_blend = 1");
+        // Spot forward stored toward the light (+z here).
+        assert!((lights[3].forward_blend[2] - 1.0).abs() < 1e-6);
+
+        let padded = gp_light_array(&lights[..2]);
+        assert_eq!(padded[0].color_type[3], GP_LIGHT_AMBIENT as f32);
+        assert_eq!(padded[2].color_type[0], -1.0, "sentinel terminates the pool");
+        assert_eq!(std::mem::size_of::<GpLight>(), 80);
     }
 
     #[test]

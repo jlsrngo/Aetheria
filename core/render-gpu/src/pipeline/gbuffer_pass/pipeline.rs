@@ -43,6 +43,9 @@ pub(crate) struct GbufferPipeline {
     pub(crate) gp_sampler: wgpu::Sampler,
     // K-GP4 nearest sampler for the scene depth texture.
     pub(crate) gp_depth_sampler: wgpu::Sampler,
+    // K-GP3 GP light pool (storage buffer + CPU-side list).
+    pub(crate) gp_light_buf: wgpu::Buffer,
+    pub(crate) gp_lights: Vec<crate::pipeline::gp_strokes::GpLight>,
     // K-REN2 GPU wavefront compute pipelines.
     pub(crate) wavefront_pipeline: wgpu::ComputePipeline,
     pub(crate) wavefront_bgl: wgpu::BindGroupLayout,
@@ -796,6 +799,17 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
                     count: None,
                 },
+                // K-GP3: GP light pool storage (fragment only).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let gp_depth_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -803,6 +817,14 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             mag_filter: wgpu::FilterMode::Nearest,
             min_filter: wgpu::FilterMode::Nearest,
             ..Default::default()
+        });
+        let gp_light_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("nprv3-gp-light-pool"),
+            size: (crate::pipeline::gp_strokes::GP_LIGHT_MAX
+                * std::mem::size_of::<crate::pipeline::gp_strokes::GpLight>())
+                as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
         let gp_stroke_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("gp-strokes-shader"),
@@ -1139,6 +1161,8 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             gp_composite_bgl,
             gp_sampler,
             gp_depth_sampler,
+            gp_light_buf,
+            gp_lights: Vec::new(),
             wavefront_pipeline,
             wavefront_bgl,
             wavefront_convert_pipeline,

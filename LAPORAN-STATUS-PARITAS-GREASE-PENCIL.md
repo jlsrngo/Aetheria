@@ -44,6 +44,7 @@ sesuai konvensi indeks.
 | K-GP2 dots & squares | Builder `gp_dot_segments` (satu instance per point, adjacency tetangga untuk sumbu STROKE; flags alignment+dot/square) di render-gpu; datablock `GpStroke.alignment` (`Line`/`Stroke`/`Object`/`Fixed`) + `dots: bool` (serde default); bridge memilih dot builder untuk mode non-Line dan untuk stroke 1-point (FIXED dot, sesuai upstream). Deviasi: penempatan 1 quad per control point (perilaku GPv3); mode sampling legacy Count/Density sepanjang kurva (`uneven_capsule_intersection` dkk. dari shader GPencil lama) tidak ditemukan di source Blender 5.1.0 dan tidak diporting |
 | K-GP7 holdout & revealage | Stroke normal kini dirender ke target akumulasi GP dan holdout ke target reveal terpisah (`GbufferTargets.gp_tex/reveal_tex` output-res), lalu pass composite premultiplied `(1-reveal)` di atas frame resolved — arsitektur sama dengan upstream. Segment berflag `GP_STROKE_HOLDOUT` dipisah saat upload; shader cabang `params.w` menulis alpha reveal. Datablock `GpStroke.holdout` (serde default). Deviasi: compositing terjadi di dalam frame yang sama (upstream memakai revealage di compositor untuk film/transparansi akhir) |
 | K-GP4 depth merge | Mode 3D-location per segmen (flag `GP_STROKE_ORDER3D`, datablock `GpStroke.depth_order_3d`): fragment menguji manual `frag_depth > texture(gp_scene_depth_tx)` lalu discard (port `gpencil_frag.glsl`); depth_tex kini TEXTURE_BINDING + sampler nearest khusus. Mode 2D (default) menggambar atas scene. Deviasi: di mode 2D urutan overlap dalam satu stroke ditentukan urutan gambar (upstream menulis depth eksplisit per stroke/point ke buffer GP) |
+| K-GP3 GP lighting | Port `gpencil_lighting()` + pool upstream: storage buffer 16 light (sentinel `-1`), spot ellipse/blend + cone mask, decay `1/d²` non-sun, Lambert dengan normal stroke `cross(cross(T,cam_back),T)` (dot = billboard right), faktor daya upstream (`1/π` sun, `1/4π²` point/spot, `1/4π` area). Builder CPU `GpLight::{ambient,sun,point,spot}` + `gp_lights_from_settings` (IBL ambient + sun + extra lights; area→spot 90°). Flag segment `GP_STROKE_USE_LIGHTS` (datablock `GpStroke.use_lights`); tanpa flag = shadeless. Deviasi: pool dibatasi 16 (upstream 128); tidak ada light linking per objek |
 
 ## Rencana fase (per §11 spesifikasi, dipecah per sub-langkah terverifikasi)
 
@@ -146,3 +147,9 @@ sesuai konvensi indeks.
   belakang sphere: mode 2D mengecat, mode 3D terokulasi persis ke
   baseline; stroke di depan tetap mengecat); `cargo test -p scene-core
   --lib grease_pencil` → 19 passed (flag bridge `depth_order_3d`).
+- K-GP3: `cargo test -p render-gpu --lib
+  kgp3_gp_lighting_front_point_brightens_lit_stroke` → 1 passed (stroke
+  tak-lit identik dengan/tanpa pool; lit dengan point light depan jauh
+  lebih terang daripada belakang-lit); `cargo test -p render-gpu --lib
+  gp_strokes` → 9 passed (oracle builder pool + sentinel + validasi
+  Naga WGSL lighting).

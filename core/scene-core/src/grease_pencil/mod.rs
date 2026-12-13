@@ -222,6 +222,9 @@ pub struct GpStroke {
     /// depth; `false` = 2D layer order (always draws over).
     #[serde(default)]
     pub depth_order_3d: bool,
+    /// Lit by the GP light pool (kernel K-GP3); `false` = shadeless.
+    #[serde(default)]
+    pub use_lights: bool,
 }
 
 impl Default for GpStroke {
@@ -247,6 +250,7 @@ impl Default for GpStroke {
             dots: false,
             holdout: false,
             depth_order_3d: false,
+            use_lights: false,
         }
     }
 }
@@ -799,6 +803,11 @@ pub fn evaluated_gp_segments(
                     seg.flags |= render_gpu::gp_strokes::GP_STROKE_ORDER3D;
                 }
             }
+            if stroke.use_lights {
+                for seg in &mut part {
+                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_USE_LIGHTS;
+                }
+            }
             out.extend(part);
         } else {
             let mut part = render_gpu::gp_strokes::gp_stroke_segments(
@@ -814,6 +823,11 @@ pub fn evaluated_gp_segments(
             if stroke.depth_order_3d {
                 for seg in &mut part {
                     seg.flags |= render_gpu::gp_strokes::GP_STROKE_ORDER3D;
+                }
+            }
+            if stroke.use_lights {
+                for seg in &mut part {
+                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_USE_LIGHTS;
                 }
             }
             out.extend(part);

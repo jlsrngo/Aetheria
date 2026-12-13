@@ -931,6 +931,86 @@
     }
 
     #[test]
+    fn kgp3_gp_lighting_front_point_brightens_lit_stroke() {
+        use crate::pipeline::gp_strokes::{
+            gp_stroke_segments, GpLight, GpPointInput, GP_STROKE_USE_LIGHTS,
+        };
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(100, &uv_sphere(0.5, 24, 32));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.1, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 100,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.45, 0.7, 1.0],
+            shadow_color: [0.15, 0.2, 0.35, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.08, 0.09, 0.12, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+        let base = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        let centre = (64 * 128 + 64) * 4;
+        let luma = |rgba: &[u8]| {
+            rgba[centre + 1] as i32
+        };
+        let mk = |x: f32| {
+            let mut p = GpPointInput::new([x, 0.0, 0.62], 0.09, [0.2, 0.9, 0.3, 1.0]);
+            p.packed = (255 << 18) | (255 << 9) | 255;
+            p
+        };
+        let pts = vec![mk(-0.45), mk(0.45)];
+
+        // Unlit stroke: identical with and without a light pool.
+        renderer
+            .upload_gp_strokes(51, &gp_stroke_segments(&pts, false, 0))
+            .unwrap();
+        let unlit_no_pool = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        renderer.set_gp_lights(&[GpLight::point([0.0, 0.0, 2.0], [1.0; 3], 400.0)]);
+        let unlit_with_pool = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert_eq!(unlit_with_pool, unlit_no_pool, "unlit strokes ignore the pool");
+
+        // Lit stroke: ambient 0.25 + front point light (bright) vs back
+        // point light behind the stroke normal (ambient only, dimmer).
+        renderer
+            .upload_gp_strokes(51, &gp_stroke_segments(&pts, false, GP_STROKE_USE_LIGHTS))
+            .unwrap();
+        renderer.set_gp_lights(&[
+            GpLight::ambient([0.25, 0.25, 0.25]),
+            GpLight::point([0.0, 0.0, 2.0], [1.0; 3], 400.0),
+        ]);
+        let front = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        renderer.set_gp_lights(&[
+            GpLight::ambient([0.25, 0.25, 0.25]),
+            GpLight::point([0.0, 0.0, -2.0], [1.0; 3], 400.0),
+        ]);
+        let back = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert!(
+            luma(&front) > luma(&back) + 20,
+            "front-lit stroke must beat back-lit (front={} back={})",
+            luma(&front),
+            luma(&back)
+        );
+        assert!(luma(&front) > luma(&base), "lit stroke paints the centre");
+    }
+
+    #[test]
     fn kmot_ren14_sphere_probes_tint_sides_warm_and_cool() {
         use crate::schema::NprV3Settings;
         use crate::{IrradianceProbeSh, SphereProbeDesc};

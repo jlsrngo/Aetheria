@@ -1075,6 +1075,8 @@ impl GbufferPipeline {
                 t,
                 cur_vp,
                 camera.proj_11(aspect),
+                glam::Vec3::new(inv_view_mat.x_axis.x, inv_view_mat.x_axis.y, inv_view_mat.x_axis.z),
+                glam::Vec3::new(inv_view_mat.z_axis.x, inv_view_mat.z_axis.y, inv_view_mat.z_axis.z),
                 width,
                 height,
             );
