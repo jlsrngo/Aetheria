@@ -1091,6 +1091,12 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     Named Attribute Blender, dengan fallback) membaca atribut
     kurva tersimpan berdasarkan nama di situs eval Set* — tetap
     partial untuk atribut vektor/string dan domain non-kurva.
+    Field input GP (`GreasePencilColor`/`FillColor` sebagai field
+    warna, `GreasePencilOpacity`/`FillOpacity`/`Softness` sebagai
+    field skalar) juga sudah masuk dan membaca nilai stroke
+    tersimpan di situs eval Set GP; situs stroke-domain
+    mem-broadcast point pertama untuk slot point-domain (kernel
+    belum punya lapisan interpolasi domain).
   - Fase 3: SEBAGIAN selesai — wraps Fase 3A + atribut spline +
     field topologi + FaceGroupId/EdgePaths sudah masuk; sisa di
     bullet Fase 3 sisa di atas.
