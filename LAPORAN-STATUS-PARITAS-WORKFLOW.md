@@ -45,6 +45,12 @@ kampanye. Deviasi dicatat jujur per kernel (parsial dinyatakan parsial).
 
 | K-WF12 crash-safe sequence job | File baru `core/scene-core/src/sequence_job.rs` + ekstraksi `video_export::write_image_file` publik: `RenderJobManifest{job_id, frame_start..=end@step, camera, engine, format, frames: status}` (Pending/Placeholder/Rendering/Done/Failed, `remaining_frames` = resume list), `run_sequence_job` generik atas provider closure: `no_overwrite` melewati berkas valid (ukuran > 0 + cek header PNG/EXR/DPX), `placeholders` menyentuh file kunci kosong (`R_TOUCH`, tak pernah truncate) lalu menulis `.tmp` (`.tmp` disisip sebelum ekstensi agar writer sniffing tetap benar) dan rename atomik, kegagalan provider menandai Failed + membersihkan placeholder kosong sendiri + lanjut, manifest `render_job.json` ditulis atomik ulang setelah SETIAP frame (crash-safe, `load_manifest` untuk resume) | push ini |
 
+| K-WF13 burn-in/metadata stamp | File baru `core/scene-core/src/stamp.rs`: 17 flag `StampFlag` (urutan kanonis Blender) dengan meta-flag `All` + `HideLabels`, `StampSettings`/`StampContext`, `build_stamp_lines` (15 baris nilai berlabel atau telanjang saat HideLabels; NOTE hanya bila tak kosong; nilai kosong dilewati), CRC32 PNG standar, `embed_png_text` (sisip chunk `tEXt` sebelum IEND dengan validasi struktur chunk `[CHECK]`) dan `stamp_png_file` in-place. Deviasi: jalur metadata chunk (sesuai "dan/atau" pada spesifikasi) — overlay piksel burn-in belum digambar | push ini |
+
+Verifikasi K-WF13: `cargo test -p scene-core --lib stamp` → 2 passed
+(vektor CRC32 `123456789`, 15 baris All eksak urut, HideLabels,
+embed tEXt pada PNG16 nyata terbaca balik oleh crate `image`).
+
 Verifikasi K-WF12: `cargo test -p scene-core --lib sequence_job` → 3 passed
 (manifest range/step/resume, job penuh: frame1 valid di-skip tanpa
 provider, frame2 gagal→placeholder bersih→pass kedua selesai,
@@ -104,8 +110,8 @@ siklus parent/instance + duplikat link `[CHECK]`, export/import round-trip
 
 ## Belum dikerjakan (antrean sesuai dokumen spesifikasi)
 
-1. **K-WF13–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
-   (burn-in stamp,
+1. **K-WF14–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
+   (assembly pipeline,
    asset catalog, depsgraph DAG, previs swap, markers/kamera, fase animasi,
    lip-sync/bake, lookdev AOV, crash-safe sequence, stamp, assembly,
    CLI headless, interchange, persistence/undo, outliner, orchestrator LLM,
