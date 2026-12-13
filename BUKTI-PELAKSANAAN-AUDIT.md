@@ -1072,10 +1072,19 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     pada fixture cube-corner identik dengan Blender 5.1.0:
     14/19/26/34/44/55/68; volume seg4 beda ~2e-4 — sisa deviasi
     hanya center final yang di-pin fullness vs gerak Sabin Blender).
-  - Fase 3 sisa: ImageInfo (butuh substrat nilai Image di graph —
-    belum ada), sisa katalog GeoNodes di luar batch sesi ini (perlu
-    sensus ulang dari baseline audit; katalog compositor DAG sudah
-    maju besar oleh sesi paralel K-CMP1/K-CMP2, di luar batch ini).
+  - Fase 3 sisa: sisa katalog GeoNodes di luar batch sesi ini
+    (perlu sensus ulang dari baseline audit; katalog compositor DAG
+    sudah maju besar oleh sesi paralel K-CMP1/K-CMP2, di luar batch
+    ini). ImageInfo sudah SELESAI (substrat `GeoValue::Image` +
+    node `ImageSource`/`ImageInfo`) — baris antrean lama yang
+    menyebutnya belum ada sudah usang. Field getter kurva
+    `CurveRadius`/`CurveTilt`/`SplineResolution` (Input Radius /
+    Input Tilt / Input Spline Resolution dari census partial) juga
+    sudah masuk: membaca atribut radius/tilt/resolution tersimpan
+    lewat slot `FieldContext` yang diisi `nurbs_ctx` di situs eval
+    Set*, dengan default Blender (radius 1.0, tilt 0.0, resolution
+    12 untuk bezier/nurbs dan 1 untuk poly). input_curve_handles
+    tetap partial (belum ada slot handles di konteks field).
   - Fase 3: SEBAGIAN selesai — wraps Fase 3A + atribut spline +
     field topologi + FaceGroupId/EdgePaths sudah masuk; sisa di
     bullet Fase 3 sisa di atas.
