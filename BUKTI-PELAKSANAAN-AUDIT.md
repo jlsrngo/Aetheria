@@ -907,6 +907,32 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
 
 ---
 
+## Lanjutan — arrangement-lite self-union (attempt + validasi ketat)
+
+- **Perubahan:** modul baru `boolean/arrange.rs`: pecah setiap segitiga
+  oleh bidang partner beririsan (bidang partner + tiga bidang
+  ekstrusi edge-nya), klasifikasi fragmen dari transisi winding
+  number 0↔non-nol (kedua sisi disampel), stitch + weld + repair.
+  `boolean_self_union` kini mencoba berurutan: pipeline dua-operand
+  terhadap mesh sendiri, lalu arrangement-lite — hasil hanya diterima
+  bila solid bersih tanpa self-intersection.
+- **Hasil terukur jujur:** loft terlipat (pinched) tetap DITOLAK —
+  pipeline dua-operand menghasilkan sampah terverifikasi (tidak
+  watertight, 12 non-manifold), arrangement-lite menghasilkan 18
+  boundary edges di bidang cap (klasifikasi winding pada mesh
+  terlipat memang degenerat di sekitar cap). Keduanya berakhir di
+  error eksplisit IMesh, bukan output diam-diam salah. Arrangement
+  eksak Blender (GMP) tetap antrean; arrangement-lite menutup kasus
+  self-crossing ringan yang pipeline-nya sudah bersih.
+- **Vmesh cubic:** dinilai ulang — porting setia berarti
+  restrukturisasi patch vertex menjadi grid vmesh ala Levin
+  (`cubic_subdiv` Blender bekerja di atas sektor per-bound-vert
+  dengan resolusi ganda), bukan subdivisi patch ring kernel;
+  junction dengan strip bevel akan rusak bila dipaksakan parsial.
+  Deviasi fan-vs-CC tetap terdokumentasi di header `vertex_only.rs`.
+
+---
+
 ## Status kejujuran roadmap (update lanjutan sesi audit)
 
 - **Kesimpulan:** tiga dokumen audit (`BUKTI-PELAKSANAAN-AUDIT.md`,
