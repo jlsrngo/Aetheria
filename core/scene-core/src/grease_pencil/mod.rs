@@ -2262,6 +2262,149 @@ pub fn gp_armature_stroke_multibone(
     out
 }
 
+/// Eraser mode at the datablock level (kernel C3); mirrors the
+/// geometry erase modes, with `KeepCaps` forcing round caps on pieces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GpDatablockEraseMode {
+    #[default]
+    Hard,
+    Soft,
+    Stroke,
+    KeepCaps,
+}
+
+impl GpDatablockEraseMode {
+    fn to_geometry(self) -> geometry::grease_pencil::GpEraseMode {
+        use geometry::grease_pencil::GpEraseMode as G;
+        match self {
+            GpDatablockEraseMode::Hard => G::Hard,
+            GpDatablockEraseMode::Soft => G::Soft,
+            GpDatablockEraseMode::Stroke => G::Stroke,
+            GpDatablockEraseMode::KeepCaps => G::KeepCaps,
+        }
+    }
+}
+
+fn gp_stroke_to_geometry_data(stroke: &GpStroke) -> geometry::grease_pencil::GpStrokeData {
+    use geometry::core::math::Vec3 as GVec3;
+    let points: Vec<GVec3> = stroke
+        .points
+        .iter()
+        .map(|p| GVec3::new(p.co[0] as f64, p.co[1] as f64, p.co[2] as f64))
+        .collect();
+    let mut data = geometry::grease_pencil::GpStrokeData::with_radii_colors_cyclic(
+        points.clone(),
+        stroke
+            .points
+            .iter()
+            .map(|p| p.effective_radius() as f64)
+            .collect(),
+        stroke
+            .points
+            .iter()
+            .map(|p| {
+                [
+                    p.color[0] as f64,
+                    p.color[1] as f64,
+                    p.color[2] as f64,
+                    p.color[3] as f64,
+                ]
+            })
+            .collect(),
+        stroke.cyclic,
+    );
+    for (i, p) in stroke.points.iter().enumerate() {
+        let to_g = |c: [f32; 3]| GVec3::new(c[0] as f64, c[1] as f64, c[2] as f64);
+        data.handles_left[i] = p.handle_left.map(to_g).unwrap_or(points[i]);
+        data.handles_right[i] = p.handle_right.map(to_g).unwrap_or(points[i]);
+    }
+    data
+}
+
+fn gp_geometry_data_to_stroke(
+    template: &GpStroke,
+    data: &geometry::grease_pencil::GpStrokeData,
+    keep_caps: bool,
+) -> GpStroke {
+    let has_handles = template.curve_type != GpCurveType::Poly;
+    let points: Vec<GpPoint> = data
+        .points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let mut gp = GpPoint::new(p.x as f32, p.y as f32, p.z as f32);
+            gp.pressure = data.radii.get(i).copied().unwrap_or(1.0) as f32;
+            gp.radius = gp.pressure;
+            if let Some(c) = data.colors.get(i) {
+                gp.color = [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32];
+            }
+            if has_handles {
+                let hl = data.handles_left.get(i).copied().unwrap_or(*p);
+                let hr = data.handles_right.get(i).copied().unwrap_or(*p);
+                gp.handle_left = Some([hl.x as f32, hl.y as f32, hl.z as f32]);
+                gp.handle_right = Some([hr.x as f32, hr.y as f32, hr.z as f32]);
+            }
+            gp
+        })
+        .collect();
+    let mut out = template.clone();
+    out.points = points;
+    out.cyclic = data.cyclic;
+    if keep_caps {
+        out.start_cap = GpCapType::Round;
+        out.end_cap = GpCapType::Round;
+    }
+    out
+}
+
+/// Erases one datablock stroke (kernel C3); returns resulting pieces.
+/// Skin weights are not carried onto erased pieces (v1).
+pub fn gp_erase_datablock_stroke(
+    stroke: &GpStroke,
+    center: [f32; 3],
+    radius: f32,
+    mode: GpDatablockEraseMode,
+) -> Vec<GpStroke> {
+    let data = gp_stroke_to_geometry_data(stroke);
+    let keep_caps = mode == GpDatablockEraseMode::KeepCaps;
+    geometry::grease_pencil::gp_erase_stroke(
+        &data,
+        geometry::core::math::Vec3::new(
+            center[0] as f64,
+            center[1] as f64,
+            center[2] as f64,
+        ),
+        radius as f64,
+        mode.to_geometry(),
+    )
+    .iter()
+    .map(|d| gp_geometry_data_to_stroke(stroke, d, keep_caps))
+    .collect()
+}
+
+impl GpLayer {
+    /// Applies the eraser to every stroke of one keyframe; returns the
+    /// resulting stroke count for that frame (0 when frame missing).
+    pub fn erase_at(
+        &mut self,
+        frame_number: i32,
+        center: [f32; 3],
+        radius: f32,
+        mode: GpDatablockEraseMode,
+    ) -> usize {
+        let Some(frame) = self.frames.get_mut(&frame_number) else {
+            return 0;
+        };
+        let mut out: Vec<GpStroke> = Vec::new();
+        for stroke in &frame.strokes {
+            out.extend(gp_erase_datablock_stroke(stroke, center, radius, mode));
+        }
+        let count = out.len();
+        frame.strokes = out;
+        count
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2685,6 +2828,37 @@ mod tests {
         assert!((out.points[1].co[0] - 4.0).abs() < 1e-6, "blend 0.5*(2+1)+0.5*(2+3)=4");
         assert!((out.points[2].co[0] - 7.0).abs() < 1e-6);
         assert_eq!(out.points[3].co, [9.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn gp_erase_layer_splits_and_keep_caps_rounds() {
+        let mut layer = GpLayer::new("ink");
+        let mut s = GpStroke::new(vec![
+            GpPoint::new(-2.0, 0.0, 0.0),
+            GpPoint::new(2.0, 0.0, 0.0),
+        ]);
+        s.end_cap = GpCapType::Flat;
+        layer.add_stroke(0, s);
+        let count = layer.erase_at(
+            0,
+            [0.0, 0.0, 0.0],
+            1.0,
+            GpDatablockEraseMode::KeepCaps,
+        );
+        assert_eq!(count, 2);
+        let strokes = &layer.frames[&0].strokes;
+        assert_eq!(strokes[0].points.len(), 2);
+        assert!((strokes[0].points[1].co[0] + 1.0).abs() < 1e-6);
+        assert_eq!(strokes[0].end_cap, GpCapType::Round, "KeepCaps rounds split ends");
+        assert_eq!(strokes[1].start_cap, GpCapType::Round);
+        // Stroke mode removes the rest entirely when touched.
+        let gone = layer.erase_at(
+            0,
+            [0.0, 0.0, 0.0],
+            3.0,
+            GpDatablockEraseMode::Stroke,
+        );
+        assert_eq!(gone, 0);
     }
 
     #[test]

@@ -12,8 +12,11 @@ use crate::core::math::Vec3;
 
 pub mod canvas;
 pub mod curve_eval;
+pub mod erase;
 pub mod fill;
 pub mod interpolate;
+
+pub use erase::{gp_erase_stroke, GpEraseMode};
 
 pub use canvas::{
     gp_canvas_project, gp_pen_bezier_stroke, gp_primitive_arc, gp_primitive_box,
