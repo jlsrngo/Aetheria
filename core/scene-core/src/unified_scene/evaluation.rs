@@ -404,6 +404,12 @@ impl UnifiedScene {
             })
             .collect();
         for (name, datablock) in &self.grease_pencil_datablocks {
+            // D3: local bone-name table extended by weight-channel writes.
+            let mut bone_names_local = datablock.bone_names.clone();
+            let mut shrinkwrap_cache: std::collections::HashMap<
+                String,
+                Option<std::sync::Arc<geometry::core::PolyMesh>>,
+            > = std::collections::HashMap::new();
             // K-GP6: layers referenced as masks (and whether any mask
             // hides its source layer from the final composite).
             let mut mask_referenced: std::collections::HashSet<&str> =
@@ -458,15 +464,47 @@ impl UnifiedScene {
                         &evaluated,
                         sample_frame,
                         &layer_ref.name,
-                        &datablock.bone_names,
+                        &mut bone_names_local,
                     );
                     for piece in pieces {
                     let mut evaluated = piece;
+                    // D3: shrinkwrap entries resolve against scene meshes.
+                    for entry in &datablock.modifier_stack.modifiers {
+                        let crate::grease_pencil::GpModifier::Shrinkwrap {
+                            target_entity,
+                            mode,
+                        } = &entry.modifier
+                        else {
+                            continue;
+                        };
+                        if !entry
+                            .influence
+                            .passes(&evaluated, &layer_ref.name, &bone_names_local)
+                        {
+                            continue;
+                        }
+                        let mesh = shrinkwrap_cache
+                            .entry(target_entity.clone())
+                            .or_insert_with(|| {
+                                self.effective_poly_part(target_entity).ok()
+                            })
+                            .clone();
+                        if let Some(mesh) = mesh {
+                            let wrapped = crate::grease_pencil::gp_shrinkwrap_mode(
+                                &evaluated, &mesh, *mode,
+                            );
+                            evaluated = crate::grease_pencil::gp_blend_stroke_pair_public(
+                                &evaluated,
+                                &wrapped,
+                                entry.influence.influence,
+                            );
+                        }
+                    }
                     // K-GP15: multi-bone armature deform, then layer parenting.
                     if datablock.armature_entity.is_some() && !poses.is_empty() {
                         evaluated = crate::grease_pencil::gp_armature_stroke_multibone(
                             &evaluated,
-                            &datablock.bone_names,
+                            &bone_names_local,
                             &skin_mats,
                             &bone_order,
                         );
