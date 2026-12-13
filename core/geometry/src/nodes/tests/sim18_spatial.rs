@@ -649,6 +649,39 @@ fn kmot_sim18_curve_handles_input_fields() {
 }
 
 #[test]
+fn kmot_sim18_named_float_attribute_field() {
+    // NamedFloatAttribute reads stored curve attributes by name at
+    // Set* evaluation sites (float subset), fallback when absent.
+    let named = |name: &str, fb: f64| FieldExpr::NamedFloatAttribute {
+        name: name.into(),
+        fallback: Box::new(FieldExpr::Const { value: fb }),
+    };
+    let g = graph(
+        vec![
+            ("line", GeoNodeKind::LineCurve { points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 1.0, 0.0]] }),
+            ("radset", GeoNodeKind::SetCurveRadius { curve: "line".into(), field: Box::new(FieldExpr::Const { value: 2.5 }) }),
+            ("tiltgot", GeoNodeKind::SetCurveTilt { curve: "radset".into(), tilt_field: Box::new(named("radius", 9.0)) }),
+            ("tiltmiss", GeoNodeKind::SetCurveTilt { curve: "radset".into(), tilt_field: Box::new(named("nope", 9.0)) }),
+            ("resset", GeoNodeKind::SetSplineResolution { curve: "tiltgot".into(), resolution: 7 }),
+            ("radres", GeoNodeKind::SetPointRadius { curve: "resset".into(), radius_field: Box::new(named("resolution", 9.0)) }),
+        ],
+        "radres",
+    );
+    let float_attr = |id: &str, name: &str| -> Vec<f64> {
+        match eval(&g, id) {
+            GeoValue::AttributedCurve { attributes, .. } => match &attributes.get(name).unwrap().storage {
+                AttributeStorage::Float(v) => v.clone(),
+                other => panic!("{name} storage {other:?}"),
+            },
+            other => panic!("expected AttributedCurve {other:?}"),
+        }
+    };
+    assert_eq!(float_attr("tiltgot", "tilt"), vec![2.5, 2.5, 2.5], "stored radius by name");
+    assert_eq!(float_attr("tiltmiss", "tilt"), vec![9.0, 9.0, 9.0], "missing name -> fallback");
+    assert_eq!(float_attr("radres", "radius"), vec![7.0, 7.0, 7.0], "stored resolution (Int) coerced");
+}
+
+#[test]
 fn kmot_sim18_mesh_wraps_bevel_dual_separate_edgesplit_uv() {
     // Fase 3A wraps: MeshBevel / DualMesh / SeparateComponents /
     // EdgeSplit / UvUnwrap / UvPackIslands over existing core ops.

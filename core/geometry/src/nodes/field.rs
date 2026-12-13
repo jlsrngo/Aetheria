@@ -77,6 +77,10 @@ pub struct FieldContext {
     /// SetCurveHandles; see `VectorFieldExpr::CurveHandleLeft`).
     pub curve_handle_left: Vec3,
     pub curve_handle_right: Vec3,
+    /// Float-coerced named attributes of the input geometry (curve
+    /// evaluation sites), shared across points; `None` outside those
+    /// sites, where `NamedFloatAttribute` yields its fallback.
+    pub named_float_attributes: Option<std::sync::Arc<std::collections::BTreeMap<String, Vec<f64>>>>,
 }
 
 thread_local! {
@@ -130,6 +134,7 @@ impl Default for FieldContext {
             spline_resolution: 0.0,
             curve_handle_left: Vec3::ZERO,
             curve_handle_right: Vec3::ZERO,
+            named_float_attributes: None,
         }
     }
 }
@@ -183,6 +188,13 @@ pub enum FieldExpr {
     /// Resolution per segment of the current spline (Blender Input
     /// Spline Resolution field).
     SplineResolution,
+    /// Named float attribute by name with fallback (Blender Named
+    /// Attribute field, float subset; vector/string attributes and
+    /// non-curve domains are not covered).
+    NamedFloatAttribute {
+        name: String,
+        fallback: Box<FieldExpr>,
+    },
     HashNoise {
         #[serde(default = "default_one_f64")]
         scale: f64,
@@ -699,6 +711,19 @@ impl FieldExpr {
             Self::SplineCyclic => ctx.spline_cyclic,
             Self::CurveRadius => ctx.curve_radius,
             Self::CurveTilt => ctx.curve_tilt,
+            Self::NamedFloatAttribute { name, fallback } => {
+                match &ctx.named_float_attributes {
+                    Some(map) => match map.get(name) {
+                        Some(values) => values
+                            .get(ctx.index)
+                            .or_else(|| values.first())
+                            .copied()
+                            .unwrap_or_else(|| fallback.eval(ctx)),
+                        None => fallback.eval(ctx),
+                    },
+                    None => fallback.eval(ctx),
+                }
+            }
             Self::SplineResolution => {
                 if ctx.spline_resolution > 0.0 {
                     ctx.spline_resolution

@@ -1186,6 +1186,29 @@ pub(super) fn eval_curve_length(
     Ok(GeoValue::Float(pts.windows(2).map(|w| (w[1] - w[0]).len()).sum()))
 }
 
+/// Float-coerced snapshot of a curve's named attributes, shared into
+/// field contexts at Set* evaluation sites (`NamedFloatAttribute`).
+fn named_float_attribute_map(
+    attrs: &GeometryAttributes,
+) -> std::sync::Arc<std::collections::BTreeMap<String, Vec<f64>>> {
+    fn coerce(storage: &AttributeStorage) -> Option<Vec<f64>> {
+        match storage {
+            AttributeStorage::Float(v) => Some(v.clone()),
+            AttributeStorage::Int(v) => Some(v.iter().map(|&x| x as f64).collect()),
+            AttributeStorage::Bool(v) => Some(v.iter().map(|&b| if b { 1.0 } else { 0.0 }).collect()),
+            AttributeStorage::Single(inner) => coerce(inner),
+            _ => None,
+        }
+    }
+    let mut map = std::collections::BTreeMap::new();
+    for (name, attr) in &attrs.attributes {
+        if let Some(values) = coerce(&attr.storage) {
+            map.insert(name.clone(), values);
+        }
+    }
+    std::sync::Arc::new(map)
+}
+
 /// Reads a numeric curve attribute at index `i` (Single/first broadcast),
 /// for populating NURBS field contexts from stored attributes.
 fn curve_attr_f64(attrs: &GeometryAttributes, name: &str, i: usize) -> Option<f64> {
@@ -1283,12 +1306,14 @@ pub(super) fn eval_set_curve_radius(
             }
             _ => return Err(format!("[CHECK] SetCurveRadius '{node_id}' expected Curve input")),
         };
+    let named_map = named_float_attribute_map(&attributes);
     let radii: Vec<f64> = points
         .iter()
         .enumerate()
         .map(|(i, p)| {
             let mut ctx = field_ctx(i, points.len(), *p, Vec3::Z);
             nurbs_ctx(&mut ctx, &attributes, i, spline_type);
+            ctx.named_float_attributes = Some(named_map.clone());
             field.eval(&ctx)
         })
         .collect();
@@ -1310,10 +1335,12 @@ pub(super) fn eval_set_curve_tilt(
     let GeoNodeKind::SetCurveTilt { curve, tilt_field } = kind else { unreachable!() };
     let (points, handles_left, handles_right, spline_type, mut attributes) =
         curve_parts(graph, curve, node_id, "SetCurveTilt", external, visiting, cache)?;
+    let named_map = named_float_attribute_map(&attributes);
     let mut tilts: Vec<f64> = Vec::with_capacity(points.len());
     for (i, p) in points.iter().enumerate() {
         let mut ctx = field_ctx(i, points.len(), *p, Vec3::Z);
         nurbs_ctx(&mut ctx, &attributes, i, spline_type);
+        ctx.named_float_attributes = Some(named_map.clone());
         let v = tilt_field.eval(&ctx);
         if !v.is_finite() {
             return Err(format!("[CHECK] SetCurveTilt '{node_id}': tilt at point {i} must be finite (got {v})"));
@@ -1343,6 +1370,7 @@ pub(super) fn eval_set_nurbs_order(
     }
     let mut ctx = field_ctx(0, points.len(), points[0], Vec3::Z);
     nurbs_ctx(&mut ctx, &attributes, 0, spline_type);
+    ctx.named_float_attributes = Some(named_float_attribute_map(&attributes));
     let v = order_field.eval(&ctx);
     if !v.is_finite() {
         return Err(format!("[CHECK] SetNurbsOrder '{node_id}': order must be finite (got {v})"));
@@ -1366,10 +1394,12 @@ pub(super) fn eval_set_nurbs_weight(
     let GeoNodeKind::SetNurbsWeight { curve, weight_field } = kind else { unreachable!() };
     let (points, handles_left, handles_right, spline_type, mut attributes) =
         curve_parts(graph, curve, node_id, "SetNurbsWeight", external, visiting, cache)?;
+    let named_map = named_float_attribute_map(&attributes);
     let mut weights: Vec<f64> = Vec::with_capacity(points.len());
     for (i, p) in points.iter().enumerate() {
         let mut ctx = field_ctx(i, points.len(), *p, Vec3::Z);
         nurbs_ctx(&mut ctx, &attributes, i, spline_type);
+        ctx.named_float_attributes = Some(named_map.clone());
         let v = weight_field.eval(&ctx);
         if !v.is_finite() {
             return Err(format!("[CHECK] SetNurbsWeight '{node_id}': weight at point {i} must be finite (got {v})"));
