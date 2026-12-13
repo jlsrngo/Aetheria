@@ -31,7 +31,9 @@ pub const GP_DEFAULT_FPS: f32 = 24.0;
 #[serde(rename_all = "camelCase")]
 pub struct GpPoint {
     pub co: [f32; 3],
+    #[serde(default = "default_gp_one")]
     pub pressure: f32,
+    #[serde(default)]
     pub vertex_group_weight: f32,
     /// Multi-bone skin weights (kernel K-GP15): top-4 indices into
     /// the datablock's `bone_names` table + matching weights.

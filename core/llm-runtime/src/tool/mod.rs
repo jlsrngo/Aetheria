@@ -12,6 +12,7 @@ pub mod edit_matchers;
 pub mod film_audio;
 pub mod generate_image;
 pub mod glob;
+pub mod grease_pencil;
 pub mod grep;
 pub mod json_repair;
 pub mod json_syntax_helpers;
@@ -250,6 +251,7 @@ async fn execute_tool_call_inner(
         "rig_studio" | "rig_preview" | "rig_qa" | "rig_render" => {
             rig_studio::execute_rig_studio(workspace_dir, arguments).await
         }
+        "grease_pencil" => grease_pencil::execute_grease_pencil(workspace_dir, arguments),
         "universal_motion" => {
             universal_motion_tool::execute_universal_motion(workspace_dir, arguments)
         }
