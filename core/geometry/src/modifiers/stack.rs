@@ -6,7 +6,7 @@ use crate::core::deform::{
 use crate::core::math::Vec3;
 use crate::core::ops::{
     array_fit_curve, array_fit_length, array_linear, bevel_edges_ex, bevel_vertices, mirror_mesh,
-    subsurf_catmull_clark_creased, BevelOptions,
+    subsurf_catmull_clark_creased, subsurf_catmull_clark_ex, BevelOptions,
 };
 use crate::core::repair::repair_topology;
 use crate::core::selector::EdgeSelector;
@@ -99,6 +99,17 @@ impl ModifierStack {
                     &cur,
                     (*levels).clamp(1, 3) as usize,
                     crease_sharp.then_some(55.0),
+                    op_id,
+                ),
+                ModifierKind::SubsurfLimit {
+                    levels,
+                    crease_sharp,
+                    use_limit_surface,
+                } => subsurf_catmull_clark_ex(
+                    &cur,
+                    (*levels).clamp(1, 3) as usize,
+                    crease_sharp.then_some(55.0),
+                    *use_limit_surface,
                     op_id,
                 ),
                 ModifierKind::Bevel {
@@ -236,6 +247,9 @@ impl ModifierStack {
                 } => apply_cast(&cur, *factor, *radius, *use_x, *use_y, *use_z),
                 ModifierKind::Smooth { factor, iterations } => {
                     apply_smooth(&cur, *factor, *iterations)
+                }
+                ModifierKind::SmoothBlender { factor, iterations } => {
+                    apply_smooth(&cur, *factor * 0.5, *iterations)
                 }
                 ModifierKind::CorrectiveSmooth {
                     factor,
@@ -407,7 +421,9 @@ impl ModifierStack {
             }
             let preserves_layers = matches!(
                 entry.kind,
-                ModifierKind::Multires { .. } | ModifierKind::Subsurf { .. }
+                ModifierKind::Multires { .. }
+                    | ModifierKind::Subsurf { .. }
+                    | ModifierKind::SubsurfLimit { .. }
             );
             if !preserves_layers && cur.verts.len() != verts_before {
                 multires_layers.clear();

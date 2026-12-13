@@ -3,16 +3,28 @@ use crate::math::Vec3;
 use crate::mesh::{edge_key, PolyMesh};
 use std::collections::{HashMap, HashSet};
 
-use super::charts::count_bad_uv_tris;
+use super::charts::{collect_inner_hole_fill_tris, count_bad_uv_tris};
 use super::relax::{chart_uv_distortion, relax_chart_arap};
 use super::types::Chart;
 
 /// Project a single chart via planar orthonormal basis (exact 0-distortion for flat charts)
 /// OR Least Squares Conformal Maps (LSCM) via pure-Rust sparse Conjugate Gradient for curved charts!
+#[allow(dead_code)]
 pub(crate) fn solve_chart_lscm(
     mesh: &PolyMesh,
     faces: &[usize],
     user_pins: &std::collections::BTreeSet<usize>,
+) -> Chart {
+    solve_chart_lscm_ex(mesh, faces, user_pins, false)
+}
+
+/// LSCM chart solver with optional Blender `fill_holes` temporary hole-loop
+/// triangulation during the conformal solve.
+pub(crate) fn solve_chart_lscm_ex(
+    mesh: &PolyMesh,
+    faces: &[usize],
+    user_pins: &std::collections::BTreeSet<usize>,
+    fill_holes: bool,
 ) -> Chart {
     let mut g2l: HashMap<usize, usize> = HashMap::new();
     let mut local_to_global: Vec<usize> = Vec::new();
@@ -80,6 +92,21 @@ pub(crate) fn solve_chart_lscm(
                 tris.push([lv[ca], lv[cb], lv[cc]]);
             }
         }
+        let (hole_tris, hole_pos) = if fill_holes {
+            collect_inner_hole_fill_tris(n_verts, &tris, &|v| mesh.verts[local_to_global[v]])
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let n_solve = n_verts + hole_pos.len();
+        let mut solve_tris = tris.clone();
+        solve_tris.extend(hole_tris);
+        let vert_3d = |v: usize| -> Vec3 {
+            if v < n_verts { mesh.verts[local_to_global[v]] } else { hole_pos[v - n_verts] }
+        };
+        let mut solve_init_uv = uvs.clone();
+        for &hp in &hole_pos {
+            solve_init_uv.push([hp.dot(t1), hp.dot(t2)]);
+        }
 
         // Find boundary vertices of this chart and pin the 2 farthest apart (classic LSCM pinning!)
         let mut ec: HashMap<(usize, usize), usize> = HashMap::new();
@@ -125,9 +152,9 @@ pub(crate) fn solve_chart_lscm(
         }
 
         // Assemble sparse normal equations A^T A x = A^T b for free vertices (u_i, v_i)
-        let mut free_map = vec![usize::MAX; n_verts];
-        let mut free_verts = Vec::with_capacity(n_verts.saturating_sub(2));
-        for (vi, slot) in free_map.iter_mut().enumerate().take(n_verts) {
+        let mut free_map = vec![usize::MAX; n_solve];
+        let mut free_verts = Vec::with_capacity(n_solve.saturating_sub(2));
+        for (vi, slot) in free_map.iter_mut().enumerate().take(n_solve) {
             if vi != pin0 && vi != pin1 {
                 *slot = free_verts.len();
                 free_verts.push(vi);
@@ -139,20 +166,20 @@ pub(crate) fn solve_chart_lscm(
             let d3 = best_d2.sqrt();
             let p0_uv = [0.0f64, 0.0f64];
             let p1_uv = [d3, 0.0f64];
-            let mut pin_vals = vec![[0.0f64; 2]; n_verts];
+            let mut pin_vals = vec![[0.0f64; 2]; n_solve];
             pin_vals[pin0] = p0_uv;
             pin_vals[pin1] = p1_uv;
 
             // Similarity-align planar initial guess to the canonical pin frame
-            let mut init_uv = uvs.clone();
-            let du = uvs[pin1][0] - uvs[pin0][0];
-            let dv = uvs[pin1][1] - uvs[pin0][1];
+            let mut init_uv = solve_init_uv;
+            let du = init_uv[pin1][0] - init_uv[pin0][0];
+            let dv = init_uv[pin1][1] - init_uv[pin0][1];
             let plen2 = du * du + dv * dv;
             if plen2 > 1e-18 {
                 let inv_p = d3 / plen2;
                 let cu = du * inv_p;
                 let cv = dv * inv_p;
-                let o0 = uvs[pin0];
+                let o0 = init_uv[pin0];
                 for p in &mut init_uv {
                     let rx = p[0] - o0[0];
                     let ry = p[1] - o0[1];
@@ -166,10 +193,10 @@ pub(crate) fn solve_chart_lscm(
             let mut ata: Vec<HashMap<usize, f64>> = vec![HashMap::new(); nf_dof];
             let mut atb = vec![0.0f64; nf_dof];
 
-            for &[i0, i1, i2] in &tris {
-                let p0 = mesh.verts[local_to_global[i0]];
-                let p1 = mesh.verts[local_to_global[i1]];
-                let p2 = mesh.verts[local_to_global[i2]];
+            for &[i0, i1, i2] in &solve_tris {
+                let p0 = vert_3d(i0);
+                let p1 = vert_3d(i1);
+                let p2 = vert_3d(i2);
                 let e1 = p1 - p0;
                 let e2 = p2 - p0;
                 let l1_sq = e1.len_sq();
@@ -323,6 +350,7 @@ pub(crate) fn solve_chart_lscm(
                         uv[0] = -uv[0];
                     }
                 }
+                solved_uvs.truncate(n_verts);
                 if uv_area.abs() > 1e-12 {
                     let (lscm_bad, _) =
                         count_bad_uv_tris(mesh, faces, &face_local_verts, &solved_uvs, area_3d);

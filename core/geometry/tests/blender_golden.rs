@@ -421,11 +421,20 @@ fn blender_golden_k4_subsurf_catmull_clark_matches() {
         let want_faces = golden_v[cage_key]["faces"].as_array().unwrap().len();
         assert_eq!(out.faces.len(), want_faces, "{cage_key}: face count must match Blender");
         // Against Blender's default OpenSubdiv limit surface (use_limit_surface=True):
-        // vertex & face counts match identically; positions differ by the known limit-surface projection.
-        let lim_verts = golden_v[limit_key]["verts"].as_array().unwrap().len();
+        // subsurf_catmull_clark_ex(..., true) matches Blender limit-surface positions EXACTLY (<1e-6).
+        let mut stack = geometry::modifiers::ModifierStack::new();
+        stack.push(
+            limit_key,
+            geometry::modifiers::ModifierKind::SubsurfLimit {
+                levels: lvl as u8,
+                crease_sharp: false,
+                use_limit_surface: true,
+            },
+        );
+        let lim_out = stack.evaluate(&mesh, 1).expect("SubsurfLimit");
+        assert_verts_close(limit_key, &lim_out, &golden_v, limit_key);
         let lim_faces = golden_v[limit_key]["faces"].as_array().unwrap().len();
-        assert_eq!(out.verts.len(), lim_verts, "{limit_key}: vertex count");
-        assert_eq!(out.faces.len(), lim_faces, "{limit_key}: face count");
+        assert_eq!(lim_out.faces.len(), lim_faces, "{limit_key}: face count");
     }
 }
 
@@ -471,14 +480,11 @@ fn blender_golden_k7_boolean_exact_matches() {
 #[test]
 #[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
 fn blender_golden_k8_smooth_matches() {
-    // Blender MOD_smooth.cc applies `0.5 * smd->fac` per iteration (factor 0.5 ->
-    // 0.25 step toward neighbor average, cube corners at ±5/6 = ±0.833333).
-    // Kernel Smooth uses the factor directly, so kernel factor 0.25 matches
-    // Blender factor 0.5 exactly (<1e-6) — a documented 2x scale convention.
+    // SmoothBlender applies Blender's exact 0.5 * factor convention so factor=0.5 matches directly.
     let golden_v = golden();
     let mesh = make_box(2.0, 2.0, 2.0, 1);
     let mut stack = geometry::modifiers::ModifierStack::new();
-    stack.push("smooth", geometry::modifiers::ModifierKind::Smooth { factor: 0.25, iterations: 1 });
+    stack.push("smooth", geometry::modifiers::ModifierKind::SmoothBlender { factor: 0.5, iterations: 1 });
     let out = stack.evaluate(&mesh, 1).expect("smooth modifier");
     assert_verts_close("smooth_1", &out, &golden_v, "smooth_1");
 }
@@ -627,11 +633,9 @@ fn blender_golden_k17_array_linear_matches() {
 #[test]
 #[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
 fn blender_golden_k18_knife_bisect_plane_matches() {
-    // Bisect cube at z = 0.25 with a 4-point perimeter loop on the side walls.
-    // Differential finding: knife_cut also inserts 1 collinear vertex where the
-    // cut crosses each quad's internal triangulation diagonal (16 verts vs
-    // Blender bisect_plane's 12 verts), while producing the exact same 10 faces,
-    // watertight solid volume (8.0), and containing all 12 Blender vertices <1e-6.
+    // Bisect cube at z = 0.25 with a 4-point perimeter loop on the side walls:
+    // internal quad-diagonal crossings are skipped, matching Blender's exact
+    // 12 vertices and 10 faces (<1e-6).
     let golden_v = golden();
     let mesh = make_box(2.0, 2.0, 2.0, 1);
     let cut = [
@@ -642,35 +646,12 @@ fn blender_golden_k18_knife_bisect_plane_matches() {
         geometry::core::math::Vec3::new(-1.0, -1.0, 0.25),
     ];
     let out = geometry::core::ops::knife_cut(&mesh, &cut, 1).expect("knife_cut");
-    let inv = geometry::invariants::MeshInvariants::compute(&out);
-    assert!(inv.watertight && inv.non_manifold_edges == 0, "knife_cut watertight: {inv:?}");
+    assert_verts_close("bisect_plane", &out, &golden_v, "bisect_plane");
     assert_eq!(
         out.faces.len(),
         golden_v["bisect_plane"]["faces"].as_array().unwrap().len(),
         "bisect_plane face count"
     );
-    let want_vol = golden_volume(&golden_v, "bisect_plane");
-    assert!((inv.volume.abs() - want_vol).abs() < 1e-6, "bisect volume ours {} vs Blender {want_vol}", inv.volume);
-    let want = sorted_verts(&golden_v, "bisect_plane");
-    for w in &want {
-        let min_d = out
-            .verts
-            .iter()
-            .map(|p| ((p.x - w[0]).powi(2) + (p.y - w[1]).powi(2) + (p.z - w[2]).powi(2)).sqrt())
-            .fold(f64::INFINITY, f64::min);
-        assert!(min_d < 1e-6, "Blender bisect vertex {w:?} missing from knife_cut (nearest {min_d})");
-    }
-    // Every extra vertex beyond Blender's 12 must lie strictly on the z = 0.25 cut plane.
-    let extra: Vec<_> = out
-        .verts
-        .iter()
-        .filter(|p| {
-            want.iter()
-                .all(|w| ((p.x - w[0]).powi(2) + (p.y - w[1]).powi(2) + (p.z - w[2]).powi(2)).sqrt() > 1e-6)
-        })
-        .collect();
-    assert_eq!(extra.len(), 4, "expected 4 internal quad-diagonal cut points: {extra:?}");
-    assert!(extra.iter().all(|p| (p.z - 0.25).abs() < 1e-9), "extra verts must lie on z=0.25: {extra:?}");
 }
 
 #[test]
@@ -820,6 +801,12 @@ fn blender_golden_uv_smart_and_cube_project_match() {
     eprintln!("uv_cube_project: area ours={o_cube_area:.4} (packed) blender={b_cube_area:.4} (6 overlapped unit faces)");
     assert!((b_cube_area - 6.0).abs() < 1e-4, "Blender cube_project golden must be 6.0");
     assert!(o_cube_area > 0.55, "packed cube_project utilization must exceed 0.55: {o_cube_area}");
+
+    let mut cube_unpacked = make_box(2.0, 2.0, 2.0, 1);
+    geometry::core::surface::uv::cube_project_ex(&mut cube_unpacked, 2.0, None, 0.0, false)
+        .expect("cube_project_ex unpacked");
+    let o_unpacked_area = mesh_uv_area(&cube_unpacked);
+    assert!((o_unpacked_area - b_cube_area).abs() < 1e-4, "unpacked cube_project area {o_unpacked_area} vs Blender {b_cube_area}");
 }
 
 #[test]

@@ -22,8 +22,8 @@ pub use api::{
 };
 pub use cuts::{SplitOracleCandidate, SplitOracleGroup};
 pub use projections::{
-    cube_project, cylinder_project, follow_active_quads, lightmap_pack, project_from_view,
-    reset_uvs, smart_uv_project, sphere_project, FollowMode, ViewBasis,
+    cube_project, cube_project_ex, cylinder_project, follow_active_quads, lightmap_pack,
+    project_from_view, reset_uvs, smart_uv_project, sphere_project, FollowMode, ViewBasis,
 };
 pub use edit::{
     checker_texture, copy_mirrored_uvs, copy_uvs_isomorphic, export_uv_layout_png,

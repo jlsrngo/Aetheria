@@ -5,7 +5,7 @@ use super::bevel::*;
 
 /// Exact Catmull-Clark subdivision (`levels` iterations) on closed manifold polyhedral meshes.
 pub fn subsurf_catmull_clark(mesh: &PolyMesh, levels: usize, op_id: u32) -> PolyMesh {
-    subsurf_catmull_clark_creased(mesh, levels, None, op_id)
+    subsurf_catmull_clark_ex(mesh, levels, None, false, op_id)
 }
 
 /// Crease-aware Catmull-Clark subdivision: when `crease_deg` is `Some(deg)` (e.g. `Some(55.0)`),
@@ -17,12 +17,29 @@ pub fn subsurf_catmull_clark_creased(
     crease_deg: Option<f64>,
     op_id: u32,
 ) -> PolyMesh {
+    subsurf_catmull_clark_ex(mesh, levels, crease_deg, false, op_id)
+}
+
+/// Catmull-Clark subdivision with explicit control over OpenSubdiv limit-surface evaluation
+/// (`use_limit_surface = true` matches Blender UI default; `false` returns the discrete control cage).
+pub fn subsurf_catmull_clark_ex(
+    mesh: &PolyMesh,
+    levels: usize,
+    crease_deg: Option<f64>,
+    use_limit_surface: bool,
+    op_id: u32,
+) -> PolyMesh {
     let cos_thresh = crease_deg.map(|d| d.to_radians().cos());
     let mut curr = mesh.clone();
-    for _ in 0..levels.min(4) {
+    let steps = levels.min(4);
+    for _ in 0..steps {
         curr = catmull_clark_step(&curr, cos_thresh, op_id);
     }
-    curr
+    if use_limit_surface && steps > 0 {
+        apply_catmull_clark_limit_surface(&curr, cos_thresh)
+    } else {
+        curr
+    }
 }
 
 /// Zero-HashMap, sort-based Catmull-Clark subdivision step (with optional sharp-crease preservation).
@@ -186,6 +203,108 @@ fn catmull_clark_step(mesh: &PolyMesh, crease_cos: Option<f64>, op_id: u32) -> P
             nf.mat_id = f.mat_id;
             out.faces.push(nf);
         }
+    }
+    out
+}
+
+/// Project vertices of a subdivided quad cage onto their exact OpenSubdiv/Halstead
+/// Catmull-Clark Limit Surface positions:
+/// - Smooth interior vertex (`valence = n`): `(n^2 * v + 4 * sum(edge_nbrs) + sum(opp_diags)) / (n*(n+5))`
+/// - Boundary / crease curve (`2` sharp edges): `(n0 + 4*v + n1) / 6`
+/// - Sharp corner (`>= 3` sharp edges): pinned exact vertex.
+fn apply_catmull_clark_limit_surface(mesh: &PolyMesh, crease_cos: Option<f64>) -> PolyMesh {
+    let nv = mesh.verts.len();
+    let nf = mesh.faces.len();
+    if nv == 0 || nf == 0 {
+        return mesh.clone();
+    }
+    let face_normals: Vec<Vec3> = if crease_cos.is_some() {
+        (0..nf).map(|fi| mesh.face_normal(fi)).collect()
+    } else {
+        Vec::new()
+    };
+    let mut half_edges: Vec<(u64, u32)> = Vec::with_capacity(nf * 4);
+    let mut v_diag_sum = vec![Vec3::ZERO; nv];
+    let mut v_diag_cnt = vec![0u32; nv];
+    let mut all_quads = vec![true; nv];
+
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        let k = f.verts.len();
+        for ci in 0..k {
+            let vi = f.verts[ci];
+            let vj = f.verts[(ci + 1) % k];
+            if k == 4 {
+                let d_opp = f.verts[(ci + 2) % 4];
+                v_diag_sum[vi] += mesh.verts[d_opp];
+                v_diag_cnt[vi] += 1;
+            } else {
+                all_quads[vi] = false;
+            }
+            if vi != vj {
+                let (u, v) = if vi < vj { (vi, vj) } else { (vj, vi) };
+                half_edges.push((((u as u64) << 32) | (v as u64), fi as u32));
+            }
+        }
+    }
+    half_edges.sort_unstable_by_key(|&(k, _)| k);
+
+    let mut v_nbr_sum = vec![Vec3::ZERO; nv];
+    let mut v_edge_cnt = vec![0u32; nv];
+    let mut v_sharp_sum = vec![Vec3::ZERO; nv];
+    let mut v_sharp_cnt = vec![0u32; nv];
+
+    let mut i = 0;
+    let m = half_edges.len();
+    while i < m {
+        let key = half_edges[i].0;
+        let u = (key >> 32) as usize;
+        let v = (key & 0xFFFF_FFFF) as usize;
+        let mut j = i + 1;
+        while j < m && half_edges[j].0 == key {
+            j += 1;
+        }
+        let run = j - i;
+        let is_sharp = if run == 2 {
+            if let Some(ct) = crease_cos {
+                let f0 = half_edges[i].1 as usize;
+                let f1 = half_edges[i + 1].1 as usize;
+                face_normals[f0].dot(face_normals[f1]) < ct
+            } else {
+                false
+            }
+        } else {
+            true
+        };
+        v_nbr_sum[u] += mesh.verts[v];
+        v_edge_cnt[u] += 1;
+        v_nbr_sum[v] += mesh.verts[u];
+        v_edge_cnt[v] += 1;
+        if is_sharp {
+            v_sharp_sum[u] += mesh.verts[v];
+            v_sharp_cnt[u] += 1;
+            v_sharp_sum[v] += mesh.verts[u];
+            v_sharp_cnt[v] += 1;
+        }
+        i = j;
+    }
+
+    let mut out = mesh.clone();
+    for vi in 0..nv {
+        let p = mesh.verts[vi];
+        out.verts[vi] = if v_sharp_cnt[vi] >= 3 {
+            p
+        } else if v_sharp_cnt[vi] == 2 {
+            (p * 4.0 + v_sharp_sum[vi]) * (1.0 / 6.0)
+        } else if v_sharp_cnt[vi] == 0
+            && all_quads[vi]
+            && v_diag_cnt[vi] >= 3
+            && v_edge_cnt[vi] == v_diag_cnt[vi]
+        {
+            let n = v_diag_cnt[vi] as f64;
+            (p * (n * n) + v_nbr_sum[vi] * 4.0 + v_diag_sum[vi]) / (n * (n + 5.0))
+        } else {
+            p
+        };
     }
     out
 }

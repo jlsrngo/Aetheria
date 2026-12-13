@@ -77,6 +77,15 @@ pub enum ModifierKind {
         #[serde(default)]
         crease_sharp: bool,
     },
+    /// Catmull-Clark subdivision with explicit OpenSubdiv limit-surface evaluation
+    /// (`use_limit_surface = true` matches Blender's UI default).
+    SubsurfLimit {
+        levels: u8,
+        #[serde(default)]
+        crease_sharp: bool,
+        #[serde(default = "default_enabled")]
+        use_limit_surface: bool,
+    },
     Bevel {
         width: f64,
         #[serde(default = "default_bevel_segs")]
@@ -178,6 +187,13 @@ pub enum ModifierKind {
     },
     /// Laplacian smoothing (Blender Smooth).
     Smooth {
+        #[serde(default = "default_half_f64")]
+        factor: f64,
+        #[serde(default = "default_smooth_iters")]
+        iterations: usize,
+    },
+    /// Laplacian smoothing using Blender's `MOD_smooth.cc` `0.5 * factor` convention.
+    SmoothBlender {
         #[serde(default = "default_half_f64")]
         factor: f64,
         #[serde(default = "default_smooth_iters")]

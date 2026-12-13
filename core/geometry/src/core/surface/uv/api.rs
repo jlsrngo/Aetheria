@@ -4,11 +4,13 @@ use crate::mesh::PolyMesh;
 use crate::uv_policy::{predict_policy_arm_cached, UvPolicy, UV_POLICY_ARMS};
 use std::collections::VecDeque;
 
-use super::charts::{segment_charts, split_connected_components};
+use super::charts::{
+    recompute_uv_stats, segment_charts, split_connected_components, subsurf_contour_positions,
+};
 use super::cuts::{
     generate_cut_candidates, partition_chart_by_cut, SplitOracleCandidate, SplitOracleGroup,
 };
-use super::lscm::solve_chart_lscm;
+use super::lscm::solve_chart_lscm_ex;
 use super::minimize::minimize_stretch_chart;
 use super::pack::try_pack_maxrects;
 use super::types::{Chart, UnwrapOptions, UvMeshPrep, UvStats};
@@ -43,6 +45,17 @@ pub fn unwrap_with_options(
         return Err("unwrap: empty mesh".into());
     }
     options.validate(mesh.verts.len())?;
+    if options.use_subsurf_data {
+        let orig_verts = mesh.verts.clone();
+        mesh.verts = subsurf_contour_positions(mesh);
+        let sub_opts = UnwrapOptions {
+            use_subsurf_data: false,
+            ..options.clone()
+        };
+        let res = unwrap_with_options(mesh, &sub_opts);
+        mesh.verts = orig_verts;
+        return res.map(|st| recompute_uv_stats(mesh, st.charts));
+    }
     let prep = UvMeshPrep::new(mesh);
     let arm = predict_policy_arm_cached(
         mesh,
@@ -119,6 +132,7 @@ fn unwrap_lscm_inner(
         opts.as_ref().map(|o| &o.seams).unwrap_or(&no_seams);
     let pins_ref: &std::collections::BTreeSet<usize> =
         opts.as_ref().map(|o| &o.pinned_verts).unwrap_or(&no_pins);
+    let fill_holes = opts.as_ref().is_some_and(|o| o.fill_holes);
     let seed_dot_min = if angle_deg >= 179.0 {
         -1.0
     } else {
@@ -147,7 +161,7 @@ fn unwrap_lscm_inner(
     let min_child_faces: usize = if split_min_faces <= 4 { 1 } else { 2 };
     let inv_max_depth: usize = 10;
     while let Some((fl, depth)) = pending.pop_front() {
-        let ch = solve_chart_lscm(mesh, &fl, pins_ref);
+        let ch = solve_chart_lscm_ex(mesh, &fl, pins_ref, fill_holes);
 
         // Priority 1: eliminate any inverted or collapsed UV triangles by splitting offending charts
         if ch.bad_tris > 0 && fl.len() >= 2 && depth < inv_max_depth {
@@ -274,7 +288,7 @@ fn unwrap_lscm_inner(
                 let mut any_bad = false;
                 for half in [a_faces, b_faces] {
                     for comp in split_connected_components(&half, face_nbrs) {
-                        let sub = solve_chart_lscm(mesh, &comp, pins_ref);
+                        let sub = solve_chart_lscm_ex(mesh, &comp, pins_ref, fill_holes);
                         if sub.bad_tris > 0 {
                             any_bad = true;
                             break;
@@ -359,7 +373,7 @@ fn unwrap_lscm_inner(
                 let mut ok = true;
                 for half in [a_faces, b_faces] {
                     for comp in split_connected_components(&half, face_nbrs) {
-                        let sub = solve_chart_lscm(mesh, &comp, pins_ref);
+                        let sub = solve_chart_lscm_ex(mesh, &comp, pins_ref, fill_holes);
                         if sub.bad_tris > ch.bad_tris {
                             ok = false;
                             break;

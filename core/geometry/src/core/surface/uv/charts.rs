@@ -1,9 +1,9 @@
 //! Chart segmentation (dihedral seams, concave split, boundary checks).
 use crate::math::Vec3;
 use crate::mesh::{edge_key, PolyMesh};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
-use super::types::UvMeshPrep;
+use super::types::{UvMeshPrep, UvStats};
 
 /// Split a face list into face-edge-connected components so no UV chart ever has disconnected islands.
 pub(crate) fn split_connected_components(
@@ -311,4 +311,151 @@ pub(crate) fn count_bad_uv_tris(
         }
     }
     (bad, uv_area_abs)
+}
+
+/// Blender `p_chart_fill_holes` analogue: detect internal boundary loops (all
+/// boundary cycles strictly shorter than the longest outer boundary loop) and
+/// synthesize a temporary centroid vertex + reverse-wound fan triangles so
+/// LSCM/ABF++ solve across enclosed holes without inward pinching.
+pub(crate) fn collect_inner_hole_fill_tris(
+    n_verts: usize,
+    tris: &[[usize; 3]],
+    pos_of: &dyn Fn(usize) -> Vec3,
+) -> (Vec<[usize; 3]>, Vec<Vec3>) {
+    let mut directed: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for &[a, b, c] in tris {
+        directed.insert((a, b));
+        directed.insert((b, c));
+        directed.insert((c, a));
+    }
+    let mut next_map: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for &(a, b) in &directed {
+        if !directed.contains(&(b, a)) {
+            next_map.entry(a).or_default().push(b);
+        }
+    }
+    let mut cycles: Vec<(Vec<usize>, f64)> = Vec::new();
+    while let Some((&start, _)) = next_map.iter().find(|(_, vs)| !vs.is_empty()) {
+        let mut cyc = Vec::new();
+        let mut cur = start;
+        let mut perim = 0.0f64;
+        for _ in 0..(n_verts + 4) {
+            cyc.push(cur);
+            let next = match next_map.get_mut(&cur) {
+                Some(vs) if !vs.is_empty() => vs.remove(0),
+                _ => break,
+            };
+            perim += (pos_of(next) - pos_of(cur)).len();
+            cur = next;
+            if cur == start {
+                break;
+            }
+        }
+        if cur == start && cyc.len() >= 3 {
+            cycles.push((cyc, perim));
+        }
+    }
+    if cycles.len() <= 1 {
+        return (Vec::new(), Vec::new());
+    }
+    let outer_idx = (0..cycles.len())
+        .max_by(|&a, &b| cycles[a].1.total_cmp(&cycles[b].1))
+        .unwrap_or(0);
+    let mut extra_tris = Vec::new();
+    let mut extra_verts = Vec::new();
+    for (ci, (cyc, _)) in cycles.into_iter().enumerate() {
+        if ci == outer_idx {
+            continue;
+        }
+        let m = cyc.len();
+        let mut cen = Vec3::ZERO;
+        for &v in &cyc {
+            cen += pos_of(v);
+        }
+        cen = cen * (1.0 / (m as f64));
+        let cv = n_verts + extra_verts.len();
+        extra_verts.push(cen);
+        for k in 0..m {
+            let a = cyc[k];
+            let b = cyc[(k + 1) % m];
+            extra_tris.push([b, a, cv]);
+        }
+    }
+    (extra_tris, extra_verts)
+}
+
+/// Compute Level-1 OpenSubdiv limit-surface vertex positions (`0..mesh.verts.len()`)
+/// matching Blender `UnwrapOptions::use_subsurf_data`: callers unwrap on the
+/// smoothed subsurf contours and restore `mesh.verts` afterward while keeping the
+/// exact original face/corner topology.
+pub(crate) fn subsurf_contour_positions(mesh: &PolyMesh) -> Vec<Vec3> {
+    let sub = crate::core::model::ops::subsurf_catmull_clark_ex(mesh, 1, None, true, 1);
+    sub.verts[..mesh.verts.len()].to_vec()
+}
+
+/// Recompute UV stats for `mesh` after restoring original vertex positions from
+/// a `use_subsurf_data` proxy unwrap.
+pub(crate) fn recompute_uv_stats(mesh: &PolyMesh, charts: usize) -> UvStats {
+    let mut total_uv_area = 0.0f64;
+    let mut stretch_sum = 0.0f64;
+    let mut max_stretch = 1.0f64;
+    let mut tri_cnt = 0usize;
+    let mut inverted = 0usize;
+    let mut density_sum = 0.0f64;
+    let mut density_sq_sum = 0.0f64;
+    let mut density_w_sum = 0.0f64;
+    for fi in 0..mesh.faces.len() {
+        let f_uvs = &mesh.faces[fi].uvs;
+        if f_uvs.len() != mesh.faces[fi].verts.len() {
+            continue;
+        }
+        for [ca, cb, cc] in mesh.triangulate_face_corners(fi) {
+            let (ua, ub, uc) = (f_uvs[ca], f_uvs[cb], f_uvs[cc]);
+            let sa = 0.5
+                * (((ub[0] - ua[0]) as f64) * ((uc[1] - ua[1]) as f64)
+                    - ((uc[0] - ua[0]) as f64) * ((ub[1] - ua[1]) as f64));
+            if sa < -1e-10 {
+                inverted += 1;
+            }
+            let uv_a = sa.abs();
+            total_uv_area += uv_a;
+            let va = mesh.verts[mesh.faces[fi].verts[ca]];
+            let vb = mesh.verts[mesh.faces[fi].verts[cb]];
+            let vc = mesh.verts[mesh.faces[fi].verts[cc]];
+            let a3 = 0.5 * (vb - va).cross(vc - va).len();
+            if a3 > 1e-12 && uv_a > 1e-12 {
+                let rho = (uv_a / a3).sqrt();
+                density_sum += a3 * rho;
+                density_sq_sum += a3 * rho * rho;
+                density_w_sum += a3;
+                let e1_3 = (vb - va).len_sq();
+                let e2_3 = (vc - va).len_sq();
+                let e3_3 = (vc - vb).len_sq();
+                let e1_2 = ((ub[0] - ua[0]) as f64).powi(2) + ((ub[1] - ua[1]) as f64).powi(2);
+                let e2_2 = ((uc[0] - ua[0]) as f64).powi(2) + ((uc[1] - ua[1]) as f64).powi(2);
+                let e3_2 = ((uc[0] - ub[0]) as f64).powi(2) + ((uc[1] - ub[1]) as f64).powi(2);
+                let q3 = (e1_3 + e2_3 + e3_3) / (4.0 * 3.0f64.sqrt() * a3);
+                let q2 = (e1_2 + e2_2 + e3_2) / (4.0 * 3.0f64.sqrt() * uv_a);
+                let ratio = (q2 / q3.max(1e-9)).max(q3 / q2.max(1e-9)).clamp(1.0, 20.0);
+                stretch_sum += ratio;
+                max_stretch = max_stretch.max(ratio);
+                tri_cnt += 1;
+            }
+        }
+    }
+    let texel_cv = if density_w_sum > 1e-12 && density_sum > 1e-12 {
+        let mean_rho = density_sum / density_w_sum;
+        let var_rho = (density_sq_sum / density_w_sum - mean_rho * mean_rho).max(0.0);
+        var_rho.sqrt() / mean_rho
+    } else {
+        0.0
+    };
+    UvStats {
+        charts,
+        utilization: total_uv_area.clamp(0.0, 1.0),
+        mean_stretch: if tri_cnt > 0 { stretch_sum / tri_cnt as f64 } else { 1.0 },
+        max_stretch,
+        inverted_tris: inverted,
+        texel_cv,
+    }
 }

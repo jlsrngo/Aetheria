@@ -4,16 +4,12 @@ use crate::mesh::{EdgeAdjacency, PolyMesh};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
-/// Explicit unwrap controls (kernel K-MAT1, Blender `UnwrapOptions` subset):
+/// Explicit unwrap controls (kernel K-MAT1, Blender `UnwrapOptions`):
 /// manual edge seams (never crossed during chart segmentation), vertex pins
-/// (2 anchors drive the LSCM solve; all pins are held fixed through ARAP
-/// relaxation and minimize-stretch), non-square image aspect correction, and
-/// the Blender minimize-stretch polish iterations.
-///
-/// Deviations (documented in `LAPORAN-STATUS-PARITAS-SHADING.md`):
-/// `fill_holes` and `use_subsurf_data` are validated/stored but not yet
-/// applied — our charts already cover every face, and subdivision-contour
-/// unwrapping needs the Subdiv modifier evaluation path.
+/// (2 anchors drive the LSCM/ABF++ solve; all pins are held fixed through ARAP
+/// relaxation and minimize-stretch), internal hole filling (`fill_holes`),
+/// Level-1 Catmull-Clark proxy unwrapping (`use_subsurf_data`), non-square
+/// image aspect correction, and minimize-stretch polish iterations.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UnwrapOptions {
     pub angle_deg: f64,

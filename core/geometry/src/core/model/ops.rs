@@ -44,7 +44,9 @@ pub use smooth_repair::{
     bridge_edge_loops, bridge_face_loops, bridge_face_loops_ex, repair_mesh,
     taubin_smooth_in_place, BridgeOptions,
 };
-pub use subsurf::{shell_solid, subsurf_catmull_clark, subsurf_catmull_clark_creased};
+pub use subsurf::{
+    shell_solid, subsurf_catmull_clark, subsurf_catmull_clark_creased, subsurf_catmull_clark_ex,
+};
 pub use vcolor::{op_vcolor, VColorParams};
 pub mod cleanup;
 pub mod connect;

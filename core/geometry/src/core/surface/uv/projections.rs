@@ -361,6 +361,19 @@ pub fn cube_project(
     center: Option<Vec3>,
     margin: f32,
 ) -> Result<UvStats, String> {
+    cube_project_ex(mesh, cube_size, center, margin, true)
+}
+
+/// [`cube_project`] with explicit island-packing toggle: `pack_islands = false`
+/// leaves each face in its canonical `[0, 1]^2` cube projection matching
+/// Blender `UV_OT_cube_project`'s default overlapping output (`uv_area = 6.0` on unit cube).
+pub fn cube_project_ex(
+    mesh: &mut PolyMesh,
+    cube_size: f64,
+    center: Option<Vec3>,
+    margin: f32,
+    pack_islands: bool,
+) -> Result<UvStats, String> {
     validate_mesh(mesh)?;
     let cube_size = if cube_size == 0.0 { 1.0 } else { cube_size };
     if !cube_size.is_finite() || cube_size < 0.0 {
@@ -381,7 +394,11 @@ pub fn cube_project(
         set_face_uvs(mesh, fi, &uvs);
     }
     fix_face_winding(mesh);
-    Ok(shelf_pack(mesh, margin))
+    if pack_islands {
+        Ok(shelf_pack(mesh, margin))
+    } else {
+        Ok(compute_stats(mesh, mesh.faces.len()))
+    }
 }
 
 /// Orthonormal basis with `axis` normalized as the third vector.

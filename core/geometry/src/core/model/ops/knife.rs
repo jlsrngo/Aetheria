@@ -141,29 +141,42 @@ pub fn knife_cut(
                     face: &Face,
                     tri: [usize; 3],
                     bary: [f64; 3],
+                    t_seg: f64,
                     point: Vec3|
-     -> HitKind {
+     -> Option<HitKind> {
         let eps = 1e-9;
         let argmax = (0..3).max_by(|&x, &y| bary[x].total_cmp(&bary[y])).unwrap_or(0);
         if bary[argmax] > 1.0 - eps {
-            return HitKind::Vert(tri[argmax]);
+            return Some(HitKind::Vert(tri[argmax]));
         }
+        let m_poly = face.verts.len();
+        let is_face_edge = |a: usize, b: usize| -> bool {
+            (0..m_poly).any(|idx| {
+                let u = face.verts[idx];
+                let v = face.verts[(idx + 1) % m_poly];
+                (u == a && v == b) || (u == b && v == a)
+            })
+        };
         for i in 0..3 {
             if bary[i].abs() < eps {
-                // On the edge opposite corner i.
                 let (x, y) = (tri[(i + 1) % 3], tri[(i + 2) % 3]);
-                let (lo, hi) = if x < y { (x, y) } else { (y, x) };
-                // Parameter from the lo endpoint: bary of hi vertex.
-                let t_hi = if hi == x { bary[(i + 1) % 3] } else { bary[(i + 2) % 3] };
-                let t_from_lo = t_hi.clamp(0.0, 1.0);
-                let list = edge_inserts.entry((lo, hi)).or_default();
-                if let Some(&(_, idx)) = list.iter().find(|&&(t, _)| (t - t_from_lo).abs() < 1e-9) {
-                    return HitKind::Insert(idx);
+                if is_face_edge(x, y) {
+                    let (lo, hi) = if x < y { (x, y) } else { (y, x) };
+                    let t_hi = if hi == x { bary[(i + 1) % 3] } else { bary[(i + 2) % 3] };
+                    let t_from_lo = t_hi.clamp(0.0, 1.0);
+                    let list = edge_inserts.entry((lo, hi)).or_default();
+                    if let Some(&(_, idx)) = list.iter().find(|&&(t, _)| (t - t_from_lo).abs() < 1e-9) {
+                        return Some(HitKind::Insert(idx));
+                    }
+                    let idx = out_verts.len();
+                    out_verts.push(point);
+                    list.push((t_from_lo, idx));
+                    return Some(HitKind::Insert(idx));
+                } else if t_seg > 1e-9 && t_seg < 1.0 - 1e-9 {
+                    // Internal triangulation diagonal crossed strictly in the middle of a
+                    // straight cut segment: skip adding a redundant collinear vertex.
+                    return None;
                 }
-                let idx = out_verts.len();
-                out_verts.push(point);
-                list.push((t_from_lo, idx));
-                return HitKind::Insert(idx);
             }
         }
         let key = (
@@ -172,7 +185,7 @@ pub fn knife_cut(
             (point.z * 1e7).round() as i64,
         );
         if let Some(&idx) = interior_inserts.get(&key) {
-            return HitKind::Insert(idx);
+            return Some(HitKind::Insert(idx));
         }
         let idx = out_verts.len();
         out_verts.push(point);
@@ -191,7 +204,7 @@ pub fn knife_cut(
                 );
             }
         }
-        HitKind::Insert(idx)
+        Some(HitKind::Insert(idx))
     };
 
     let mut hits: Vec<KnifeHit> = Vec::new();
@@ -217,7 +230,7 @@ pub fn knife_cut(
                 );
                 for (t, bary) in seg_tri_hits(o, d, a, b, c) {
                     let point = o + d * t;
-                    let kind = classify(
+                    if let Some(kind) = classify(
                         &mut out_verts,
                         &mut edge_inserts,
                         &mut interior_inserts,
@@ -225,13 +238,15 @@ pub fn knife_cut(
                         face,
                         tri,
                         bary,
+                        t,
                         point,
-                    );
-                    hits.push(KnifeHit {
-                        s: cum[seg] + t * seg_len,
-                        face: fi,
-                        kind,
-                    });
+                    ) {
+                        hits.push(KnifeHit {
+                            s: cum[seg] + t * seg_len,
+                            face: fi,
+                            kind,
+                        });
+                    }
                 }
             }
         }
@@ -379,6 +394,7 @@ pub fn knife_cut(
             .iter()
             .position(|(src, ring)| loop_ok(*src, ring, 2))
             .or_else(|| loops.iter().position(|(src, ring)| loop_ok(*src, ring, 1)))
+            .or_else(|| loops.iter().position(|(src, ring)| loop_ok(*src, ring, 0)))
             .or_else(|| {
                 loops.iter().position(|(_, ring)| {
                     let in_ring = chain.pts.iter().filter(|pt| ring.contains(pt)).count();

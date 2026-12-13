@@ -19,7 +19,10 @@ use crate::uv_policy::UvPolicy;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::f64::consts::PI;
 
-use super::charts::{segment_charts, split_connected_components};
+use super::charts::{
+    collect_inner_hole_fill_tris, recompute_uv_stats, segment_charts, split_connected_components,
+    subsurf_contour_positions,
+};
 use super::minimize::minimize_stretch_chart;
 use super::pack::try_pack_maxrects;
 use super::types::{UnwrapOptions, UvMeshPrep, UvStats};
@@ -680,6 +683,17 @@ pub fn unwrap_abf_with_options(
         return Err("[CHECK] unwrap_abf: empty mesh".into());
     }
     options.validate(mesh.verts.len())?;
+    if options.use_subsurf_data {
+        let orig_verts = mesh.verts.clone();
+        mesh.verts = subsurf_contour_positions(mesh);
+        let sub_opts = UnwrapOptions {
+            use_subsurf_data: false,
+            ..options.clone()
+        };
+        let res = unwrap_abf_with_options(mesh, &sub_opts);
+        mesh.verts = orig_verts;
+        return res.map(|st| recompute_uv_stats(mesh, st.charts));
+    }
     unwrap_abf_inner(mesh, options, true)
 }
 
@@ -763,8 +777,21 @@ fn unwrap_abf_inner(
                 betas.push(tri_3d_angles(verts_3d[t[0]], verts_3d[t[1]], verts_3d[t[2]]));
             }
         }
+        let (hole_tris, hole_pos) = if apply_options && options.fill_holes {
+            collect_inner_hole_fill_tris(verts_3d.len(), &tris, &|v| verts_3d[v])
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let mut solve_verts = verts_3d.clone();
+        solve_verts.extend(hole_pos);
+        let mut solve_tris = tris.clone();
+        let mut solve_betas = betas.clone();
+        for t in &hole_tris {
+            solve_tris.push(*t);
+            solve_betas.push(tri_3d_angles(solve_verts[t[0]], solve_verts[t[1]], solve_verts[t[2]]));
+        }
         // ABF++ requires a topological disk (Euler characteristic V - E + F == 1).
-        if !chart_is_disk(verts_3d.len(), &tris) && faces.len() >= 2 && depth < 8 {
+        if !chart_is_disk(solve_verts.len(), &solve_tris) && faces.len() >= 2 && depth < 8 {
             let (left, right) = bisect_faces_3d(mesh, &faces);
             for half in [left, right] {
                 for sub in split_connected_components(&half, &prep.face_nbrs) {
@@ -782,8 +809,9 @@ fn unwrap_abf_inner(
         } else {
             Vec::new()
         };
-        let alpha = solve_abf_angles(verts_3d.len(), &tris, &betas);
-        let mut uvs = reconstruct_uvs_from_angles(verts_3d.len(), &tris, &alpha, &verts_3d, &local_pins);
+        let alpha = solve_abf_angles(solve_verts.len(), &solve_tris, &solve_betas);
+        let mut uvs = reconstruct_uvs_from_angles(solve_verts.len(), &solve_tris, &alpha, &solve_verts, &local_pins);
+        uvs.truncate(verts_3d.len());
         if chart_has_inversion_or_overlap(&tris, &uvs) && faces.len() >= 2 && depth < 8 {
             let (left, right) = bisect_faces_3d(mesh, &faces);
             for half in [left, right] {

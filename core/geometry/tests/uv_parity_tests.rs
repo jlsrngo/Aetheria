@@ -3,9 +3,9 @@
 
 use geometry::core::primitives::{make_box, make_sphere};
 use geometry::core::uv::{
-    cube_project, cylinder_project, follow_active_quads, lightmap_pack, project_from_view,
-    reset_uvs, smart_uv_project, sphere_project, unwrap_lscm, unwrap_with_options, FollowMode,
-    UnwrapOptions, ViewBasis,
+    cube_project, cube_project_ex, cylinder_project, follow_active_quads, lightmap_pack,
+    project_from_view, reset_uvs, smart_uv_project, sphere_project, unwrap_abf_with_options,
+    unwrap_lscm, unwrap_with_options, FollowMode, UnwrapOptions, ViewBasis,
 };
 use std::collections::BTreeSet;
 
@@ -321,4 +321,71 @@ fn kmot_mat2_follow_active_quads_straightens_bent_strip() {
         d(0, 1).max(d(1, 2))
     };
     assert!(last_w > 1.4, "Length mode must widen the 2x quad, got across={last_w}");
+}
+
+#[test]
+fn kmot_mat1_fill_holes_and_subsurf_data_options() {
+    use geometry::math::Vec3;
+    use geometry::mesh::PolyMesh;
+    // Slightly curved open square annulus (inner square hole + outer square rim)
+    // so the LSCM + ABF++ hole-filling path runs (planarity disabled by z bump).
+    let mut ring = PolyMesh::new();
+    let outer = [(-2.0, -2.0, 0.0), (2.0, -2.0, 0.15), (2.0, 2.0, 0.0), (-2.0, 2.0, 0.15)];
+    let inner = [(-0.7, -0.7, 0.4), (0.7, -0.7, 0.4), (0.7, 0.7, 0.4), (-0.7, 0.7, 0.4)];
+    for &(x, y, z) in &outer {
+        ring.add_vert(Vec3::new(x, y, z));
+    }
+    for &(x, y, z) in &inner {
+        ring.add_vert(Vec3::new(x, y, z));
+    }
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        ring.add_face([i, j, 4 + j, 4 + i], 1, None);
+    }
+    let opts = UnwrapOptions {
+        angle_deg: 179.0,
+        margin: 0.02,
+        fill_holes: true,
+        ..Default::default()
+    };
+    let mut ring_lscm = ring.clone();
+    let st_l = unwrap_with_options(&mut ring_lscm, &opts).expect("LSCM fill_holes");
+    assert_eq!(st_l.inverted_tris, 0);
+    assert!(geometry::core::uv::select_overlap(&ring_lscm).is_empty());
+
+    let mut ring_abf = ring;
+    let st_a = unwrap_abf_with_options(&mut ring_abf, &opts).expect("ABF++ fill_holes");
+    assert_eq!(st_a.inverted_tris, 0);
+    assert!(geometry::core::uv::select_overlap(&ring_abf).is_empty());
+
+    // use_subsurf_data unwraps via Level-1 Catmull-Clark proxy cleanly on both LSCM and ABF++.
+    let sub_opts = UnwrapOptions {
+        angle_deg: 66.0,
+        margin: 0.02,
+        use_subsurf_data: true,
+        ..Default::default()
+    };
+    let mut bx1 = make_box(2.0, 2.0, 2.0, 1);
+    let sb1 = unwrap_with_options(&mut bx1, &sub_opts).expect("LSCM subsurf_data");
+    assert_eq!(sb1.inverted_tris, 0);
+    assert!(bx1.faces.iter().all(|f| f.uvs.len() == f.verts.len()));
+
+    let mut bx2 = make_box(2.0, 2.0, 2.0, 1);
+    let sb2 = unwrap_abf_with_options(&mut bx2, &sub_opts).expect("ABF subsurf_data");
+    assert_eq!(sb2.inverted_tris, 0);
+    assert!(bx2.faces.iter().all(|f| f.uvs.len() == f.verts.len()));
+
+    // cube_project_ex(..., false) matches Blender overlapped 6.0 area.
+    let mut bx3 = make_box(2.0, 2.0, 2.0, 1);
+    cube_project_ex(&mut bx3, 2.0, None, 0.0, false).expect("cube_project_ex unpacked");
+    let tot_uv_area: f32 = bx3
+        .faces
+        .iter()
+        .map(|f| {
+            let u = &f.uvs;
+            0.5 * ((u[1][0] - u[0][0]) * (u[2][1] - u[0][1]) - (u[2][0] - u[0][0]) * (u[1][1] - u[0][1])).abs()
+                + 0.5 * ((u[2][0] - u[0][0]) * (u[3][1] - u[0][1]) - (u[3][0] - u[0][0]) * (u[2][1] - u[0][1])).abs()
+        })
+        .sum();
+    assert!((tot_uv_area - 6.0).abs() < 1e-4, "unpacked cube area 6.0, got {tot_uv_area}");
 }
