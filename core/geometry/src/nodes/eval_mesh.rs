@@ -602,7 +602,7 @@ pub(super) fn eval_set_material(
 
 pub(super) fn eval_set_shade_smooth(
     graph: &GeometryNodeGraph,
-    _node_id: &str,
+    node_id: &str,
     kind: &GeoNodeKind,
     external: &BTreeMap<String, PolyMesh>,
     visiting: &mut BTreeSet<String>,
@@ -614,7 +614,36 @@ pub(super) fn eval_set_shade_smooth(
                     GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
                     other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
                 };
-                mesh.smooth_angle_deg = if *smooth { Some(180.0) } else { None };
+                let mut all_smooth = !mesh.faces.is_empty();
+                let mut all_flat = !mesh.faces.is_empty();
+                for fi in 0..mesh.faces.len() {
+                    let (centroid, normal) = face_centroid_normal(&mesh, fi);
+                    let ctx = FieldContext {
+                        index: fi,
+                        count: mesh.faces.len(),
+                        pos: centroid,
+                        normal,
+                        face_area: super::geometry_set_ops::face_area_of(&mesh, fi),
+                        material_index: mesh.faces[fi].mat_id as i64,
+                        ..Default::default()
+                    };
+                    let v = smooth.eval(&ctx);
+                    if !v.is_finite() {
+                        return Err(format!("[CHECK] SetShadeSmooth '{node_id}': smooth at face {fi} must be finite (got {v})"));
+                    }
+                    if v > 0.5 {
+                        mesh.faces[fi].tags.retain(|t| t != "flat_shaded");
+                        all_flat = false;
+                    } else {
+                        mesh.faces[fi].add_tag("flat_shaded");
+                        all_smooth = false;
+                    }
+                }
+                if all_smooth {
+                    mesh.smooth_angle_deg = Some(180.0);
+                } else if all_flat {
+                    mesh.smooth_angle_deg = None;
+                }
                 if attributes.is_empty() {
                     GeoValue::Mesh(mesh)
                 } else {

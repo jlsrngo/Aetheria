@@ -255,8 +255,13 @@ pub enum GeoNodeKind {
         input: String,
         id_field: Box<FieldExpr>,
     },
-    /// Sets smooth/flat shading via the mesh smooth-angle (Blender Set Shade Smooth).
-    SetShadeSmooth { input: String, smooth: bool },
+    /// Sets smooth/flat shading from a bool field evaluated per face
+    /// (Blender Set Shade Smooth; mesh-global smooth angle applies
+    /// only when the field is uniform over all faces).
+    SetShadeSmooth {
+        input: String,
+        smooth: Box<FieldExpr>,
+    },
     /// Converts point samples into a verts-only mesh (Blender Points to Vertices).
     PointsToVertices { points: String },
     /// Extrudes boundary edges along an offset vector (Blender Extrude Mesh, simplified).

@@ -11,7 +11,7 @@
         );
         nodes.insert(
             "shade".into(),
-            GeoNodeKind::SetShadeSmooth { input: "mat".into(), smooth: true },
+            GeoNodeKind::SetShadeSmooth { input: "mat".into(), smooth: Box::new(FieldExpr::MaterialIndex) },
         );
         nodes.insert(
             "idattr".into(),
