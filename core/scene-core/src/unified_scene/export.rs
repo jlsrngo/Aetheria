@@ -547,6 +547,11 @@ impl UnifiedScene {
         if self.npr_v3_settings.is_some() {
             renderer.set_npr_v3_settings(self.npr_v3_settings.clone());
         }
+        // K-GP1 bridge: upload evaluated Grease Pencil strokes (empty
+        // upload clears any previous set so frames never go stale).
+        const GP_STROKE_SET_KEY: u64 = 999_910;
+        let gp_segments = crate::grease_pencil::evaluated_gp_segments(&frame.gp_strokes);
+        renderer.upload_gp_strokes(GP_STROKE_SET_KEY, &gp_segments)?;
         let rgba =
             renderer.render_frame_rgba(width, height, clear_color, light_dir, camera, &items)?;
         Ok((frame, rgba))

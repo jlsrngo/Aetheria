@@ -609,6 +609,145 @@ impl GreasePencilDatablock {
     }
 }
 
+fn gp_unit_uchar(x: f32) -> i32 {
+    (x.clamp(0.0, 1.0) * 255.0).round() as i32
+}
+
+/// Packs rotation/aspect/hardness/miter into one point record (port of
+/// Blender `pack_rotation_aspect_hardness_miter`): aspect 9 bits,
+/// rotation cosine 9 bits + sign, hardness 8 bits, miter 6 bits
+/// (`0` = round, `63` = bevel, else quantized angle in radians).
+pub fn gp_pack_point_data(
+    rot_rad: f32,
+    aspect: f32,
+    softness: f32,
+    miter_angle_rad: f32,
+) -> i32 {
+    let mut packed: i32 = 0;
+    let mut asp_normalized = if aspect > 1.0 { 1.0 / aspect } else { aspect };
+    if asp_normalized <= 0.0 {
+        asp_normalized = 1.0;
+    }
+    packed |= gp_unit_uchar(asp_normalized);
+    if aspect > 1.0 {
+        packed |= 1 << 8;
+    }
+    packed |= gp_unit_uchar(rot_rad.cos()) << 9;
+    if rot_rad < 0.0 {
+        packed |= 1 << 17;
+    }
+    packed |= gp_unit_uchar(1.0 - softness) << 18;
+    if miter_angle_rad <= 0.0 {
+        // GP_CORNER_TYPE_ROUND_BITS (0)
+    } else if miter_angle_rad >= std::f32::consts::PI {
+        packed |= 63 << 26;
+    } else {
+        let bits = ((miter_angle_rad / std::f32::consts::PI) * 62.0) as i32;
+        packed |= bits.clamp(1, 62) << 26;
+    }
+    packed
+}
+
+fn gp_stroke_miter_angle_rad(stroke: &GpStroke) -> f32 {
+    match stroke.corner_type {
+        GpCornerType::Round => 0.0,
+        GpCornerType::Bevel => std::f32::consts::PI,
+        GpCornerType::Sharp => stroke.miter_angle_deg.to_radians(),
+    }
+}
+
+/// Converts one evaluated datablock stroke into renderer points
+/// (kernel K-GP1 bridge): layer transform (scale -> Z rotation ->
+/// translation) in datablock space, then Z-up -> Y-up `(x, z, -y)`;
+/// thickness diameter `2 * effective_radius` signed by the end cap,
+/// strength signed by the start cap (Blender conventions), packed
+/// point data per `gp_pack_point_data`.
+pub fn gp_stroke_to_render_points(
+    stroke: &GpStroke,
+    props: &GpLayerProps,
+) -> Vec<render_gpu::gp_strokes::GpPointInput> {
+    use render_gpu::gp_strokes::GpPointInput;
+    let n = stroke.points.len();
+    // Normalized arc-length U along the stroke.
+    let mut us = vec![0.0f32; n];
+    let mut total = 0.0f32;
+    for i in 1..n {
+        let d = glam::Vec3::from_array(stroke.points[i].co)
+            .distance(glam::Vec3::from_array(stroke.points[i - 1].co));
+        total += d;
+        us[i] = total;
+    }
+    if total > 0.0 {
+        for u in &mut us {
+            *u /= total;
+        }
+    }
+    let miter_rad = gp_stroke_miter_angle_rad(stroke);
+    let rot = props.rotation_deg.to_radians();
+    let (sin_r, cos_r) = rot.sin_cos();
+    let thick_scale = ((props.scale[0].abs() + props.scale[1].abs()) * 0.5).max(0.0);
+    let end_sign = if stroke.end_cap == GpCapType::Round { 1.0 } else { -1.0 };
+    let start_sign = if stroke.start_cap == GpCapType::Round { 1.0 } else { -1.0 };
+    stroke
+        .points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let sx = p.co[0] * props.scale[0];
+            let sy = p.co[1] * props.scale[1];
+            let sz = p.co[2] * props.scale[2];
+            let rx = sx * cos_r - sy * sin_r;
+            let ry = sx * sin_r + sy * cos_r;
+            let zup = [
+                rx + props.translation[0],
+                ry + props.translation[1],
+                sz + props.translation[2],
+            ];
+            let yup = [zup[0], zup[2], -zup[1]];
+            let diameter = 2.0 * p.effective_radius().max(0.0) * thick_scale;
+            GpPointInput {
+                co: yup,
+                thickness: end_sign * diameter,
+                color: [
+                    p.color[0],
+                    p.color[1],
+                    p.color[2],
+                    p.color[3] * props.opacity.clamp(0.0, 1.0),
+                ],
+                strength: start_sign,
+                packed: gp_pack_point_data(
+                    p.uv_rotation,
+                    p.aspect_ratio,
+                    stroke.softness,
+                    miter_rad,
+                ),
+                uv_u: us[i],
+            }
+        })
+        .collect()
+}
+
+/// Converts evaluated frame strokes into GPU segment instances for
+/// `RigRenderer::upload_gp_strokes` (kernel K-GP1 bridge). Hidden
+/// strokes contribute nothing.
+pub fn evaluated_gp_segments(
+    strokes: &[crate::unified_scene::EvaluatedGpStroke],
+) -> Vec<render_gpu::gp_strokes::GpStrokeSegmentData> {
+    let mut out = Vec::new();
+    for evaluated in strokes {
+        if evaluated.stroke.hide_stroke {
+            continue;
+        }
+        let points = gp_stroke_to_render_points(&evaluated.stroke, &evaluated.props);
+        out.extend(render_gpu::gp_strokes::gp_stroke_segments(
+            &points,
+            evaluated.stroke.cyclic,
+            0,
+        ));
+    }
+    out
+}
+
 /// GP modifier: simplifies a stroke with Ramer–Douglas–Peucker, preserving per-point
 /// pressure/vertex-group data of surviving points (Blender Simplify modifier equivalent).
 pub fn gp_simplify_stroke(stroke: &GpStroke, tolerance: f32) -> GpStroke {
@@ -1598,6 +1737,67 @@ mod tests {
         let mut bare = GpLayer::new("bare");
         bare.opacity = 0.5;
         assert!((bare.layer_props_at(5).opacity - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn gp_pack_point_data_matches_blender_layout() {
+        use render_gpu::gp_strokes::{
+            gp_decode_aspect, gp_decode_hardness, gp_decode_miter_limit, gp_decode_uvrot,
+            GP_MITER_BEVEL, GP_MITER_ROUND,
+        };
+        // Defaults: rot 0, aspect 1, softness 0, round miter.
+        let packed = gp_pack_point_data(0.0, 1.0, 0.0, 0.0);
+        assert_eq!(gp_decode_aspect(packed), [1.0, 1.0]);
+        assert!((gp_decode_uvrot(packed) - 1.0).abs() < 1e-5);
+        assert!((gp_decode_hardness(packed) - 1.0).abs() < 1e-6);
+        assert_eq!(gp_decode_miter_limit(packed), GP_MITER_ROUND);
+        // Sharp 90 degrees: bits = int(0.5 * 62) = 31 -> cos(pi/2) ~ 0.
+        let sharp = gp_pack_point_data(0.0, 1.0, 0.0, std::f32::consts::FRAC_PI_2);
+        assert_eq!((sharp as u32) >> 26, 31);
+        assert!(gp_decode_miter_limit(sharp).abs() < 1e-6);
+        // Bevel sentinel.
+        let bevel = gp_pack_point_data(0.0, 1.0, 0.0, std::f32::consts::PI);
+        assert_eq!(gp_decode_miter_limit(bevel), GP_MITER_BEVEL);
+        // Aspect 2 -> normalized 0.5 + inverted bit -> decode (1, ~0.502).
+        let asp2 = gp_pack_point_data(0.0, 2.0, 0.0, 0.0);
+        let pair = gp_decode_aspect(asp2);
+        assert_eq!(pair[0], 1.0);
+        assert!((pair[1] - 0.5).abs() < 0.01, "pair={pair:?}");
+        // Negative rotation sets the sign bit.
+        let neg = gp_pack_point_data(-0.5, 1.0, 0.0, 0.0);
+        assert!(gp_decode_uvrot(neg) < 0.0);
+    }
+
+    #[test]
+    fn gp_bridge_converts_datablock_point_to_render_point() {
+        let mut p0 = GpPoint::new(0.0, 1.0, 0.0);
+        p0.radius = 0.05;
+        p0.color = [0.1, 1.0, 0.2, 0.8];
+        let mut p1 = GpPoint::new(2.0, 1.0, 0.0);
+        p1.radius = 0.05;
+        let mut stroke = GpStroke::new(vec![p0, p1]);
+        stroke.start_cap = GpCapType::Flat;
+        stroke.end_cap = GpCapType::Flat;
+        let props = GpLayerProps {
+            translation: [0.0, 2.0, 0.0],
+            rotation_deg: 0.0,
+            scale: [1.0, 1.0, 1.0],
+            opacity: 0.5,
+        };
+        let pts = gp_stroke_to_render_points(&stroke, &props);
+        assert_eq!(pts.len(), 2);
+        // Datablock (0,1,0) + layer translation y=2 -> Z-up (0,3,0) -> Y-up (0,0,-3).
+        assert_eq!(pts[0].co, [0.0, 0.0, -3.0]);
+        assert_eq!(pts[1].co, [2.0, 0.0, -3.0]);
+        // Diameter = 2*radius = 0.1, negative for flat end cap.
+        assert!((pts[0].thickness + 0.1).abs() < 1e-6, "t={}", pts[0].thickness);
+        // Flat start cap -> negative strength.
+        assert_eq!(pts[0].strength, -1.0);
+        // Layer opacity multiplies point alpha.
+        assert!((pts[0].color[3] - 0.4).abs() < 1e-6);
+        // Arc-length U runs 0..1.
+        assert_eq!(pts[0].uv_u, 0.0);
+        assert!((pts[1].uv_u - 1.0).abs() < 1e-6);
     }
 
     #[test]

@@ -487,3 +487,61 @@ fn gp_parameter_overrides_resolve_per_frame() {
         value
     );
 }
+
+#[test]
+fn gp_strokes_paint_through_unified_scene_render() {
+    // K-GP1 bridge: evaluated datablock strokes upload to the GPU
+    // renderer inside `UnifiedScene::render_frame_rgba` and paint.
+    let mut scene =
+        UnifiedScene::from_forma_script("gp_render_test", Some("a = box(2, 2, 2)"))
+            .expect("scene from forma script");
+
+    let mut renderer = render_gpu::renderer::RigRenderer::new().expect("wgpu renderer");
+    renderer.set_render_profile(render_gpu::renderer::RenderProfile::NprV3);
+    let cam = render_gpu::Camera3D {
+        eye: glam::Vec3::new(0.0, 0.1, 2.6),
+        target: glam::Vec3::ZERO,
+        up: glam::Vec3::Y,
+        fov_deg: 38.0,
+        ..Default::default()
+    };
+    let bg = [0.08, 0.09, 0.12, 1.0];
+    let sun = glam::Vec3::new(0.3, 0.8, 0.4);
+
+    let (_, base) = scene
+        .render_frame_rgba(&mut renderer, 128, 128, &cam, 0.0, bg, sun)
+        .expect("baseline render");
+
+    // Datablock Z-up (x, -1.5, 0) -> renderer Y-up (x, 0, 1.5): in front
+    // of the box, crossing the centre horizontally.
+    let mut ink = GpLayer::new("ink");
+    let mk = |x: f32| {
+        let mut p = GpPoint::new(x, -1.5, 0.0);
+        p.radius = 0.045;
+        p.color = [0.1, 1.0, 0.2, 1.0];
+        p
+    };
+    ink.add_stroke(0, GpStroke::new(vec![mk(-0.45), mk(0.0), mk(0.45)]));
+    let mut datablock = GreasePencilDatablock::new("hero");
+    datablock.add_layer(ink);
+    scene.register_grease_pencil(datablock);
+
+    let (_, with_gp) = scene
+        .render_frame_rgba(&mut renderer, 128, 128, &cam, 0.0, bg, sun)
+        .expect("gp render");
+    assert_ne!(with_gp, base, "GP bridge must alter the render");
+    let centre = (64 * 128 + 64) * 4;
+    let green_gain = (with_gp[centre + 1] as i32 - with_gp[centre] as i32)
+        - (base[centre + 1] as i32 - base[centre] as i32);
+    assert!(
+        green_gain > 15,
+        "GP stroke must green the centre pixel (gain={green_gain})"
+    );
+
+    // Deregistering clears the uploaded set on the next render.
+    assert!(scene.remove_grease_pencil("hero"));
+    let (_, restored) = scene
+        .render_frame_rgba(&mut renderer, 128, 128, &cam, 0.0, bg, sun)
+        .expect("restored render");
+    assert_eq!(restored, base, "removing the datablock must restore the baseline");
+}
