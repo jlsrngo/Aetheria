@@ -15,8 +15,12 @@ pub mod curve_eval;
 pub mod erase;
 pub mod fill;
 pub mod interpolate;
+pub mod sculpt;
 
 pub use erase::{gp_erase_stroke, GpEraseMode};
+pub use sculpt::{
+    gp_sculpt_stroke, gp_vertex_paint_stroke, GpSculptMode, GpSculptParams, GpVertexPaintMode,
+};
 
 pub use canvas::{
     gp_canvas_project, gp_pen_bezier_stroke, gp_primitive_arc, gp_primitive_box,

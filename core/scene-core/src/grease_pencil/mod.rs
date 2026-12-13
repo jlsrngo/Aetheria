@@ -2382,7 +2382,78 @@ pub fn gp_erase_datablock_stroke(
     .collect()
 }
 
+/// Sculpt wrapper (kernel C4): applies a geometry sculpt brush to a
+/// datablock stroke (skin weights not carried, as with erase).
+pub fn gp_sculpt_datablock_stroke(
+    stroke: &GpStroke,
+    params: &geometry::grease_pencil::GpSculptParams,
+) -> GpStroke {
+    let data = gp_stroke_to_geometry_data(stroke);
+    let out = geometry::grease_pencil::gp_sculpt_stroke(&data, params);
+    gp_geometry_data_to_stroke(stroke, &out, false)
+}
+
+/// Vertex paint wrapper (kernel C4).
+#[allow(clippy::too_many_arguments)]
+pub fn gp_vertex_paint_datablock_stroke(
+    stroke: &GpStroke,
+    mode: geometry::grease_pencil::GpVertexPaintMode,
+    center: [f32; 3],
+    radius: f32,
+    color: [f32; 4],
+    strength: f32,
+) -> GpStroke {
+    let data = gp_stroke_to_geometry_data(stroke);
+    let out = geometry::grease_pencil::gp_vertex_paint_stroke(
+        &data,
+        mode,
+        geometry::core::math::Vec3::new(
+            center[0] as f64,
+            center[1] as f64,
+            center[2] as f64,
+        ),
+        radius as f64,
+        [
+            color[0] as f64,
+            color[1] as f64,
+            color[2] as f64,
+            color[3] as f64,
+        ],
+        strength as f64,
+    );
+    gp_geometry_data_to_stroke(stroke, &out, false)
+}
+
 impl GpLayer {
+    /// Applies a sculpt brush to every stroke of one keyframe.
+    /// `Clone` appends offset copies instead of replacing strokes.
+    /// Returns the frame's stroke count afterwards (0 if missing).
+    pub fn sculpt_at(
+        &mut self,
+        frame_number: i32,
+        mode: geometry::grease_pencil::GpSculptMode,
+        params: &geometry::grease_pencil::GpSculptParams,
+    ) -> usize {
+        let Some(frame) = self.frames.get_mut(&frame_number) else {
+            return 0;
+        };
+        if mode == geometry::grease_pencil::GpSculptMode::Clone {
+            let clones: Vec<GpStroke> = frame
+                .strokes
+                .iter()
+                .map(|s| gp_sculpt_datablock_stroke(s, params))
+                .collect();
+            frame.strokes.extend(clones);
+        } else {
+            frame.strokes = frame
+                .strokes
+                .iter()
+                .map(|s| gp_sculpt_datablock_stroke(s, params))
+                .collect();
+        }
+        frame.strokes.len()
+    }
+
     /// Applies the eraser to every stroke of one keyframe; returns the
     /// resulting stroke count for that frame (0 when frame missing).
     pub fn erase_at(
@@ -2859,6 +2930,39 @@ mod tests {
             GpDatablockEraseMode::Stroke,
         );
         assert_eq!(gone, 0);
+    }
+
+    #[test]
+    fn gp_sculpt_layer_grab_and_clone() {
+        use geometry::core::math::Vec3 as GVec3;
+        let mut layer = GpLayer::new("ink");
+        layer.add_stroke(
+            0,
+            GpStroke::new(vec![
+                GpPoint::new(0.0, 0.0, 0.0),
+                GpPoint::new(1.0, 0.0, 0.0),
+            ]),
+        );
+        let grab = geometry::grease_pencil::GpSculptParams {
+            mode: geometry::grease_pencil::GpSculptMode::Grab,
+            center: GVec3::new(0.0, 0.0, 0.0),
+            radius: 0.5,
+            strength: 1.0,
+            delta: GVec3::new(0.0, 3.0, 0.0),
+            ..Default::default()
+        };
+        assert_eq!(layer.sculpt_at(0, geometry::grease_pencil::GpSculptMode::Grab, &grab), 1);
+        let pts = &layer.frames[&0].strokes[0].points;
+        assert!((pts[0].co[1] - 3.0).abs() < 1e-6, "grabbed point {:?}", pts[0].co);
+        assert_eq!(pts[1].co[1], 0.0, "outside brush unchanged");
+
+        let clone = geometry::grease_pencil::GpSculptParams {
+            mode: geometry::grease_pencil::GpSculptMode::Clone,
+            delta: GVec3::new(0.0, 0.0, 5.0),
+            ..Default::default()
+        };
+        assert_eq!(layer.sculpt_at(0, geometry::grease_pencil::GpSculptMode::Clone, &clone), 2);
+        assert_eq!(layer.frames[&0].strokes[1].points[0].co[2], 5.0);
     }
 
     #[test]
