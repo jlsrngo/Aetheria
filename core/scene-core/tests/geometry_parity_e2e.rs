@@ -219,8 +219,8 @@ fn grease_pencil_layer_interpolates_between_keyframes() {
     let mut layer = GpLayer::new("ink");
     let make_stroke = |y: f32, pressure: f32, color: [f32; 4]| GpStroke {
         points: vec![
-            GpPoint { co: [0.0, y, 0.0], pressure, vertex_group_weight: 0.0, color },
-            GpPoint { co: [1.0, y, 0.0], pressure, vertex_group_weight: 0.0, color },
+            GpPoint { co: [0.0, y, 0.0], pressure, vertex_group_weight: 0.0, color, ..Default::default() },
+            GpPoint { co: [1.0, y, 0.0], pressure, vertex_group_weight: 0.0, color, ..Default::default() },
         ],
         material_index: 0,
         cyclic: false,

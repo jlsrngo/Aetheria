@@ -12,6 +12,11 @@ use std::collections::BTreeMap;
 
 /// One stroke control point: 3D position (GP strokes live in object space), pressure
 /// in `[0, 1]`, and an optional vertex-group weight for GP vertex-group deformation.
+///
+/// Point attributes follow Blender GPv3 point attributes (kernel K-GP20):
+/// Bezier handles, world-space `radius`, `aspect_ratio`, texture `u_scale`
+/// and `uv_rotation`. All new fields are `#[serde(default)]` so old JSON
+/// keeps deserializing with the defaults below.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpPoint {
@@ -21,10 +26,50 @@ pub struct GpPoint {
     /// Per-point RGBA color (Blender GP vertex color; default opaque white).
     #[serde(default = "default_gp_color")]
     pub color: [f32; 4],
+    /// Left Bezier handle (`None` for Poly points without handles).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle_left: Option<[f32; 3]>,
+    /// Right Bezier handle (`None` for Poly points without handles).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle_right: Option<[f32; 3]>,
+    /// World-space stroke radius in meters (GPv3); `0.0` = unset, see
+    /// [`GpPoint::effective_radius`].
+    #[serde(default)]
+    pub radius: f32,
+    /// Ellipticity of the stroke cross-section (`1.0` = round).
+    #[serde(default = "default_gp_one")]
+    pub aspect_ratio: f32,
+    /// Texture repeat scale along the stroke (`1.0` = native).
+    #[serde(default = "default_gp_one")]
+    pub u_scale: f32,
+    /// Texture rotation at this point in radians.
+    #[serde(default)]
+    pub uv_rotation: f32,
 }
 
 fn default_gp_color() -> [f32; 4] {
     [1.0, 1.0, 1.0, 1.0]
+}
+
+fn default_gp_one() -> f32 {
+    1.0
+}
+
+fn lerp_gp_opt3(a: Option<[f32; 3]>, b: Option<[f32; 3]>, t: f32) -> Option<[f32; 3]> {
+    match (a, b) {
+        (Some([ax, ay, az]), Some([bx, by, bz])) => Some([
+            ax + (bx - ax) * t,
+            ay + (by - ay) * t,
+            az + (bz - az) * t,
+        ]),
+        _ => None,
+    }
+}
+
+impl Default for GpPoint {
+    fn default() -> Self {
+        Self::new(0.0, 0.0, 0.0)
+    }
 }
 
 impl GpPoint {
@@ -34,6 +79,24 @@ impl GpPoint {
             pressure: 1.0,
             vertex_group_weight: 0.0,
             color: [1.0, 1.0, 1.0, 1.0],
+            handle_left: None,
+            handle_right: None,
+            radius: 0.0,
+            aspect_ratio: 1.0,
+            u_scale: 1.0,
+            uv_rotation: 0.0,
+        }
+    }
+
+    /// GPv3 world-space radius: explicit `radius` when set, otherwise the
+    /// legacy `pressure` (which pre-K-GP20 data used as its thickness, and
+    /// which the inbetweening bridge maps to/from radii). This keeps old
+    /// datablocks rendering identically.
+    pub fn effective_radius(&self) -> f32 {
+        if self.radius > 0.0 {
+            self.radius
+        } else {
+            self.pressure
         }
     }
 }
@@ -282,6 +345,18 @@ impl GpLayer {
                                         pressure,
                                         vertex_group_weight: 0.0,
                                         color: [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32],
+                                        handle_left: gs
+                                            .handles_left
+                                            .get(pi)
+                                            .map(|h| [h.x as f32, h.y as f32, h.z as f32]),
+                                        handle_right: gs
+                                            .handles_right
+                                            .get(pi)
+                                            .map(|h| [h.x as f32, h.y as f32, h.z as f32]),
+                                        radius: 0.0,
+                                        aspect_ratio: 1.0,
+                                        u_scale: 1.0,
+                                        uv_rotation: 0.0,
                                     }
                                 })
                                 .collect();
@@ -468,6 +543,12 @@ pub fn gp_dash_stroke(stroke: &GpStroke, dash_length: f32, gap_length: f32) -> V
         pressure: a.pressure + (b.pressure - a.pressure) * t,
         vertex_group_weight: a.vertex_group_weight + (b.vertex_group_weight - a.vertex_group_weight) * t,
         color: [a.color[0] + (b.color[0] - a.color[0]) * t, a.color[1] + (b.color[1] - a.color[1]) * t, a.color[2] + (b.color[2] - a.color[2]) * t, a.color[3] + (b.color[3] - a.color[3]) * t],
+        handle_left: lerp_gp_opt3(a.handle_left, b.handle_left, t),
+        handle_right: lerp_gp_opt3(a.handle_right, b.handle_right, t),
+        radius: a.radius + (b.radius - a.radius) * t,
+        aspect_ratio: a.aspect_ratio + (b.aspect_ratio - a.aspect_ratio) * t,
+        u_scale: a.u_scale + (b.u_scale - a.u_scale) * t,
+        uv_rotation: a.uv_rotation + (b.uv_rotation - a.uv_rotation) * t,
     };
     let mut dashes: Vec<GpStroke> = Vec::new();
     let mut current: Vec<GpPoint> = Vec::new();
@@ -580,6 +661,12 @@ pub fn gp_length_trim(stroke: &GpStroke, max_length: f32) -> GpStroke {
                     a.color[2] + (b.color[2] - a.color[2]) * t,
                     a.color[3] + (b.color[3] - a.color[3]) * t,
                 ],
+                handle_left: lerp_gp_opt3(a.handle_left, b.handle_left, t),
+                handle_right: lerp_gp_opt3(a.handle_right, b.handle_right, t),
+                radius: a.radius + (b.radius - a.radius) * t,
+                aspect_ratio: a.aspect_ratio + (b.aspect_ratio - a.aspect_ratio) * t,
+                u_scale: a.u_scale + (b.u_scale - a.u_scale) * t,
+                uv_rotation: a.uv_rotation + (b.uv_rotation - a.uv_rotation) * t,
             });
             break;
         }
@@ -609,6 +696,12 @@ pub fn gp_subdivide_stroke(stroke: &GpStroke, spacing: f32) -> GpStroke {
         pressure: a.pressure + (b.pressure - a.pressure) * t,
         vertex_group_weight: a.vertex_group_weight + (b.vertex_group_weight - a.vertex_group_weight) * t,
         color: [a.color[0] + (b.color[0] - a.color[0]) * t, a.color[1] + (b.color[1] - a.color[1]) * t, a.color[2] + (b.color[2] - a.color[2]) * t, a.color[3] + (b.color[3] - a.color[3]) * t],
+        handle_left: lerp_gp_opt3(a.handle_left, b.handle_left, t),
+        handle_right: lerp_gp_opt3(a.handle_right, b.handle_right, t),
+        radius: a.radius + (b.radius - a.radius) * t,
+        aspect_ratio: a.aspect_ratio + (b.aspect_ratio - a.aspect_ratio) * t,
+        u_scale: a.u_scale + (b.u_scale - a.u_scale) * t,
+        uv_rotation: a.uv_rotation + (b.uv_rotation - a.uv_rotation) * t,
     };
     let mut out: Vec<GpPoint> = vec![stroke.points[0]];
     let mut next_at = spacing;
@@ -655,6 +748,12 @@ pub fn gp_smooth_stroke(stroke: &GpStroke, iterations: usize) -> GpStroke {
         pressure: a.pressure + (b.pressure - a.pressure) * t,
         vertex_group_weight: a.vertex_group_weight + (b.vertex_group_weight - a.vertex_group_weight) * t,
         color: [a.color[0] + (b.color[0] - a.color[0]) * t, a.color[1] + (b.color[1] - a.color[1]) * t, a.color[2] + (b.color[2] - a.color[2]) * t, a.color[3] + (b.color[3] - a.color[3]) * t],
+        handle_left: lerp_gp_opt3(a.handle_left, b.handle_left, t),
+        handle_right: lerp_gp_opt3(a.handle_right, b.handle_right, t),
+        radius: a.radius + (b.radius - a.radius) * t,
+        aspect_ratio: a.aspect_ratio + (b.aspect_ratio - a.aspect_ratio) * t,
+        u_scale: a.u_scale + (b.u_scale - a.u_scale) * t,
+        uv_rotation: a.uv_rotation + (b.uv_rotation - a.uv_rotation) * t,
     };
     let mut current: Vec<GpPoint> = stroke.points.clone();
     for _ in 0..iterations {
@@ -1409,6 +1508,60 @@ mod tests {
         assert_eq!(s.fill_opacity, 1.0);
         assert_eq!(s.miter_angle_deg, 180.0);
         assert!(!s.hide_stroke && !s.is_fill_guide);
+    }
+
+    #[test]
+    fn point_attributes_defaults_radius_and_legacy_json() {
+        // K-GP20.2: constructor defaults.
+        let mut p = GpPoint::new(0.0, 0.0, 0.0);
+        assert_eq!(p.aspect_ratio, 1.0);
+        assert_eq!(p.u_scale, 1.0);
+        assert_eq!(p.uv_rotation, 0.0);
+        assert!(p.handle_left.is_none() && p.handle_right.is_none());
+        assert_eq!(p.radius, 0.0);
+        // Unset radius falls back to legacy pressure (old data unchanged).
+        p.pressure = 0.4;
+        assert_eq!(p.effective_radius(), 0.4);
+        p.radius = 0.25;
+        assert_eq!(p.effective_radius(), 0.25, "explicit GPv3 radius wins");
+
+        // Pre-K-GP20 point JSON deserializes with defaults.
+        let legacy = r#"{"co":[1,2,3],"pressure":0.5,"vertexGroupWeight":0,"color":[1,1,1,1]}"#;
+        let old: GpPoint = serde_json::from_str(legacy).unwrap();
+        assert_eq!(old.co, [1.0, 2.0, 3.0]);
+        assert_eq!(old.aspect_ratio, 1.0);
+        assert_eq!(old.u_scale, 1.0);
+        assert!(old.handle_left.is_none());
+        assert_eq!(old.effective_radius(), 0.5);
+    }
+
+    #[test]
+    fn point_attributes_lerp_in_subdivide() {
+        let mut a = GpPoint::new(0.0, 0.0, 0.0);
+        a.radius = 0.2;
+        a.aspect_ratio = 1.0;
+        a.u_scale = 2.0;
+        a.handle_left = Some([0.0, 0.0, 0.0]);
+        a.handle_right = Some([0.5, 0.0, 0.0]);
+        let mut b = GpPoint::new(2.0, 0.0, 0.0);
+        b.radius = 0.6;
+        b.aspect_ratio = 2.0;
+        b.u_scale = 4.0;
+        b.uv_rotation = 0.4;
+        b.handle_left = Some([1.0, 0.0, 0.0]);
+        b.handle_right = Some([1.5, 0.0, 0.0]);
+        let s = GpStroke::new(vec![a, b]);
+
+        let subdivided = gp_subdivide_stroke(&s, 1.0);
+        assert_eq!(subdivided.points.len(), 3, "endpoints + midpoint at spacing 1");
+        let mid = &subdivided.points[1];
+        assert_eq!(mid.co[0], 1.0);
+        assert!((mid.radius - 0.4).abs() < 1e-6, "radius lerps: {}", mid.radius);
+        assert!((mid.aspect_ratio - 1.5).abs() < 1e-6);
+        assert!((mid.u_scale - 3.0).abs() < 1e-6);
+        assert!((mid.uv_rotation - 0.2).abs() < 1e-6);
+        assert_eq!(mid.handle_left, Some([0.5, 0.0, 0.0]));
+        assert_eq!(mid.handle_right, Some([1.0, 0.0, 0.0]));
     }
 
     #[test]
