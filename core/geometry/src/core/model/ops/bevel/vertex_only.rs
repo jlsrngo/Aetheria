@@ -15,12 +15,13 @@
 //!   grid; the fan matches its `seg == 2` topology (center vert joined to every
 //!   boundary/profile vert) and keeps the same boundary arcs and center.
 //!   Measured differentially vs Blender 5.1 (golden harness): seg4 surface
-//!   volume matches within ~1.4e-4 (7.99210 vs 7.99223 on the cube-corner
+//!   volume matches within ~1e-4 (7.99214 vs 7.99223 on the cube-corner
 //!   fixture, after one interior smoothing step) despite the topology
-//!   difference (44 vs 26 verts). Interior rings get one Catmull-Clark-like
-//!   smoothing step (boundary loop and center pinned; no resolution
-//!   doubling, no topology change) as a scoped analogue of the interior
-//!   `cubic_subdiv` smoothing.
+//!   difference (44 vs 26 verts). Interior rings are placed by linear
+//!   radial blend (Levin bilinear parameterisation, measured closer than
+//!   cubic-ease) and get one Catmull-Clark-like smoothing step (boundary
+//!   loop and center pinned; no resolution doubling, no topology change)
+//!   as a scoped analogue of the interior `cubic_subdiv` smoothing.
 //! - `find_profile_fullness` is clamped to `[0, 1]`; Blender's square-profile
 //!   cases bypass `adj_vmesh` via special paths, while the bare regression
 //!   extrapolates the center past the original vertex.
@@ -435,7 +436,8 @@ fn bevel_vertices_unchecked(
                 let l = loop_pts.len();
                 if l >= 3 {
                     let cpos = out.verts[*center];
-                    // Build all rings first (cubic ease radial blend), then
+                    // Build all rings first (linear radial blend, the
+                    // Levin pre-subdivision bilinear parameterisation), then
                     // apply one Catmull-Clark-like smoothing step to the
                     // interior rings (boundary loop and center pinned): a
                     // scoped analogue of Blender's `cubic_subdiv` interior
@@ -444,8 +446,7 @@ fn bevel_vertices_unchecked(
                     let mut ring_idx: Vec<Vec<usize>> = vec![loop_pts.clone()];
                     let mut ring_pos: Vec<Vec<Vec3>> = vec![loop_pts.iter().map(|&vi| out.verts[vi]).collect()];
                     for r in 1..=*rings {
-                        let u = r as f64 / (*rings as f64 + 1.0);
-                        let t = 3.0 * u * u - 2.0 * u * u * u;
+                        let t = r as f64 / (*rings as f64 + 1.0);
                         let mut idxs = Vec::with_capacity(l);
                         let mut poss = Vec::with_capacity(l);
                         for &outer_vi in loop_pts {
