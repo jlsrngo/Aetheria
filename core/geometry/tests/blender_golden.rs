@@ -197,6 +197,28 @@ fn blender_golden_vertex_bevel_matches() {
 }
 #[test]
 #[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_inset_matches() {
+    // bmesh inset_region on the cube top face (thickness 0.25, depth 0)
+    // vs kernel region inset: vertex positions must match exactly.
+    let golden_v = golden();
+    let mesh = make_box(2.0, 2.0, 2.0, 1);
+    let out = geometry::core::ops::inset_faces_with_options(
+        &mesh,
+        &geometry::FaceSelector::Top,
+        geometry::core::ops::InsetOptions {
+            amount: 0.25,
+            depth: 0.0,
+            individual: false,
+            even_offset: true,
+            relative_offset: false,
+        },
+        1,
+    )
+    .expect("inset must succeed");
+    assert_verts_close("inset", &out, &golden_v, "inset");
+}
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
 fn blender_golden_poke_matches() {
     // BMesh poke on cube faces: median centers coincide with face
     // centroids on planar quads, so vertex positions must match exactly.
