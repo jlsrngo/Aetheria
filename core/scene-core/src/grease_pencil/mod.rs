@@ -38,7 +38,58 @@ impl GpPoint {
     }
 }
 
+/// Stroke spline type (kernel K-GP19 consumes; datablock field since K-GP20.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpCurveType {
+    #[default]
+    Poly,
+    Bezier,
+    CatmullRom,
+    Nurbs,
+}
+
+/// Corner join style at stroke vertices (kernel K-GP1 consumes; data since K-GP20.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpCornerType {
+    #[default]
+    Round,
+    Bevel,
+    Sharp,
+}
+
+/// Stroke end-cap style (kernel K-GP1 consumes; data since K-GP20.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpCapType {
+    #[default]
+    Round,
+    Flat,
+}
+
+fn default_gp_fill_color() -> [f32; 4] {
+    [1.0, 1.0, 1.0, 1.0]
+}
+fn default_gp_fill_opacity() -> f32 {
+    1.0
+}
+fn default_gp_miter_angle_deg() -> f32 {
+    180.0
+}
+fn default_gp_fill_id() -> i32 {
+    -1
+}
+
 /// A single polyline stroke belonging to one keyframed GP frame.
+///
+/// Stroke-level attributes follow Blender GPv3 curve attributes (kernel
+/// K-GP20): curve/corner/cap style, fill identity and color, softness,
+/// visibility flags, and draw-time offsets. All new fields are
+/// `#[serde(default)]` so pre-K-GP20 JSON keeps deserializing with the
+/// defaults below. Deviasi v1: `fill_id` is stroke-level (Blender stores
+/// it per point); grouping semantics are unchanged for multi-curve fills
+/// because strokes sharing an id still form one fill group.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpStroke {
@@ -47,14 +98,67 @@ pub struct GpStroke {
     pub material_index: usize,
     /// Whether the stroke is a closed outline (fill outline).
     pub cyclic: bool,
+    #[serde(default)]
+    pub curve_type: GpCurveType,
+    #[serde(default)]
+    pub corner_type: GpCornerType,
+    /// Corner angle (degrees) above which a miter corner breaks to bevel;
+    /// consumed by the K-GP1 stroke expansion (v1 default 180 = never break).
+    #[serde(default = "default_gp_miter_angle_deg")]
+    pub miter_angle_deg: f32,
+    #[serde(default)]
+    pub start_cap: GpCapType,
+    #[serde(default)]
+    pub end_cap: GpCapType,
+    /// Fill group identity shared with sibling strokes; `-1` = no fill group.
+    #[serde(default = "default_gp_fill_id")]
+    pub fill_id: i32,
+    #[serde(default = "default_gp_fill_color")]
+    pub fill_color: [f32; 4],
+    #[serde(default = "default_gp_fill_opacity")]
+    pub fill_opacity: f32,
+    /// Per-stroke softness in `[0, 1]` (feathered edge amount; geometry
+    /// graph strokes carry it per point, the datablock carries it here).
+    #[serde(default)]
+    pub softness: f32,
+    #[serde(default)]
+    pub hide_stroke: bool,
+    #[serde(default)]
+    pub is_fill_guide: bool,
+    #[serde(default)]
+    pub init_time: i32,
+    #[serde(default)]
+    pub delta_time: i32,
+}
+
+impl Default for GpStroke {
+    fn default() -> Self {
+        Self {
+            points: Vec::new(),
+            material_index: 0,
+            cyclic: false,
+            curve_type: GpCurveType::Poly,
+            corner_type: GpCornerType::Round,
+            miter_angle_deg: default_gp_miter_angle_deg(),
+            start_cap: GpCapType::Round,
+            end_cap: GpCapType::Round,
+            fill_id: default_gp_fill_id(),
+            fill_color: default_gp_fill_color(),
+            fill_opacity: default_gp_fill_opacity(),
+            softness: 0.0,
+            hide_stroke: false,
+            is_fill_guide: false,
+            init_time: 0,
+            delta_time: 0,
+        }
+    }
 }
 
 impl GpStroke {
     pub fn new(points: Vec<GpPoint>) -> Self {
         Self {
             points,
-            material_index: 0,
-            cyclic: false,
+            ..Default::default()
         }
     }
 }
@@ -185,6 +289,7 @@ impl GpLayer {
                                 points,
                                 material_index,
                                 cyclic: gs.cyclic,
+                                ..pf_frame.strokes[si].clone()
                             }
                         })
                         .collect();
@@ -330,6 +435,7 @@ pub fn gp_simplify_stroke(stroke: &GpStroke, tolerance: f32) -> GpStroke {
             .collect(),
         material_index: stroke.material_index,
         cyclic: stroke.cyclic,
+        ..stroke.clone()
     }
 }
 
@@ -394,6 +500,7 @@ pub fn gp_dash_stroke(stroke: &GpStroke, dash_length: f32, gap_length: f32) -> V
                         points: std::mem::take(&mut current),
                         material_index: stroke.material_index,
                         cyclic: false,
+                        ..stroke.clone()
                     });
                 } else {
                     current.clear();
@@ -412,6 +519,7 @@ pub fn gp_dash_stroke(stroke: &GpStroke, dash_length: f32, gap_length: f32) -> V
             points: current,
             material_index: stroke.material_index,
             cyclic: false,
+            ..stroke.clone()
         });
     }
     if dashes.is_empty() {
@@ -482,6 +590,7 @@ pub fn gp_length_trim(stroke: &GpStroke, max_length: f32) -> GpStroke {
         points: out,
         material_index: stroke.material_index,
         cyclic: stroke.cyclic,
+        ..stroke.clone()
     }
 }
 
@@ -528,6 +637,7 @@ pub fn gp_subdivide_stroke(stroke: &GpStroke, spacing: f32) -> GpStroke {
         points: out,
         material_index: stroke.material_index,
         cyclic: stroke.cyclic,
+        ..stroke.clone()
     }
 }
 
@@ -561,6 +671,7 @@ pub fn gp_smooth_stroke(stroke: &GpStroke, iterations: usize) -> GpStroke {
         points: current,
         material_index: stroke.material_index,
         cyclic: stroke.cyclic,
+        ..stroke.clone()
     }
 }
 
@@ -1228,6 +1339,76 @@ mod tests {
         assert_eq!(back, datablock);
         assert_eq!(back.strokes_at(-3).len(), 1);
         assert!(back.strokes_at(-4).is_empty());
+    }
+
+    #[test]
+    fn stroke_attributes_defaults_and_modifier_preservation() {
+        // K-GP20.1: constructor defaults.
+        let mut s = stroke(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]]);
+        assert_eq!(s.curve_type, GpCurveType::Poly);
+        assert_eq!(s.corner_type, GpCornerType::Round);
+        assert_eq!(s.start_cap, GpCapType::Round);
+        assert_eq!(s.end_cap, GpCapType::Round);
+        assert_eq!(s.fill_id, -1);
+        assert_eq!(s.fill_color, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(s.fill_opacity, 1.0);
+        assert_eq!(s.softness, 0.0);
+        assert!(!s.hide_stroke && !s.is_fill_guide);
+        assert_eq!((s.init_time, s.delta_time), (0, 0));
+
+        // Modifiers that rebuild the stroke must preserve its attributes.
+        s.curve_type = GpCurveType::Bezier;
+        s.corner_type = GpCornerType::Bevel;
+        s.miter_angle_deg = 120.0;
+        s.end_cap = GpCapType::Flat;
+        s.fill_id = 7;
+        s.fill_color = [0.25, 0.5, 0.75, 1.0];
+        s.fill_opacity = 0.6;
+        s.softness = 0.35;
+        s.init_time = 3;
+        s.delta_time = -2;
+
+        let simplified = gp_simplify_stroke(&s, 0.01);
+        assert_eq!(simplified.curve_type, GpCurveType::Bezier);
+        assert_eq!(simplified.corner_type, GpCornerType::Bevel);
+        assert_eq!(simplified.miter_angle_deg, 120.0);
+        assert_eq!(simplified.end_cap, GpCapType::Flat);
+        assert_eq!(simplified.fill_id, 7);
+        assert_eq!(simplified.fill_color, [0.25, 0.5, 0.75, 1.0]);
+        assert_eq!(simplified.fill_opacity, 0.6);
+        assert_eq!(simplified.softness, 0.35);
+        assert_eq!((simplified.init_time, simplified.delta_time), (3, -2));
+
+        let dashes = gp_dash_stroke(&s, 0.8, 0.4);
+        assert!(!dashes.is_empty());
+        assert!(dashes.iter().all(|d| d.curve_type == GpCurveType::Bezier && d.fill_id == 7));
+
+        // Full datablock round-trip keeps the new stroke attributes.
+        let mut datablock = GreasePencilDatablock::new("hero");
+        let mut layer = GpLayer::new("ink");
+        layer.add_stroke(1, s);
+        datablock.add_layer(layer);
+        let json = serde_json::to_string(&datablock).unwrap();
+        let back: GreasePencilDatablock = serde_json::from_str(&json).unwrap();
+        let restored = &back.strokes_at(1)[0].1;
+        assert_eq!(restored.curve_type, GpCurveType::Bezier);
+        assert_eq!(restored.corner_type, GpCornerType::Bevel);
+        assert_eq!(restored.fill_id, 7);
+        assert_eq!(restored.init_time, 3);
+    }
+
+    #[test]
+    fn stroke_attributes_legacy_json_gets_defaults() {
+        // Pre-K-GP20 JSON (no attribute fields) must deserialize with defaults.
+        let legacy = r#"{"points":[{"co":[0,0,0],"pressure":1,"vertexGroupWeight":0,"color":[1,1,1,1]}],"materialIndex":0,"cyclic":true}"#;
+        let s: GpStroke = serde_json::from_str(legacy).unwrap();
+        assert!(s.cyclic);
+        assert_eq!(s.curve_type, GpCurveType::Poly);
+        assert_eq!(s.corner_type, GpCornerType::Round);
+        assert_eq!(s.fill_id, -1);
+        assert_eq!(s.fill_opacity, 1.0);
+        assert_eq!(s.miter_angle_deg, 180.0);
+        assert!(!s.hide_stroke && !s.is_fill_guide);
     }
 
     #[test]

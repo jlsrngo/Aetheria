@@ -1,0 +1,72 @@
+# Laporan Status Paritas Blender — Grease Pencil (Section 2)
+
+Tanggal mulai: 2026-12-13 · Pin Blender: `065ab41fcccc5451775000235a745af0d48f4cb2`
+Dokumen spesifikasi: `DOKUMENTASI-GREASE-PENCIL-2D-3D-SETARA-BLENDER.md`
+(Bagian II.1, kernel K-GP1–K-GP28). Indeks domain + aturan kerja:
+`LAPORAN-STATUS-PARITAS.md`.
+
+Owner utama: `core/scene-core/src/grease_pencil/` (datablock) +
+`core/geometry/src/grease_pencil/` (algoritma stroke) + `core/render-gpu`
+(shader/pass GP pure-leaf) + `core/rigging` (Rig2D) + `core/motion`
+(F-Curve properti) + `core/llm-runtime` (tool) + `apps/` (panel Studio).
+Fase eksekusi per §11 dokumen spesifikasi: A (fondasi hidup di 3D) → B
+(material, layer & rigged 2D) → C (frame-by-frame, edit & interaksi 3D) →
+D (katalog penuh, LineArt, FX, compositor & LLM).
+
+Pola kerja (keputusan pemilik, sama seperti Compositing): satu
+kernel/sub-langkah = satu commit terverifikasi → push `origin/main`.
+Gate per push = test fokus modul kernel; test crate penuh di akhir tiap
+fase; `test:fast` 1× di akhir kampanye. Kegagalan baseline yang
+memblokir gate diperbaiki minimal di ownernya (tanpa melemahkan test)
+dan dicatat di laporan ini.
+
+Sebelum kampanye ini, Section 2 hanya dicatat menumpang di
+`LAPORAN-STATUS-PARITAS-GEOMETRY.md` (K-GP8 inbetweening + K-GP18
+simplify modes + `GpLayer::strokes_at_interpolated` selesai di sisi
+geometri/datablock). Laporan ini memisahkannya menjadi domain sendiri
+sesuai konvensi indeks.
+
+## Sudah selesai (per kernel — satu commit terverifikasi per area)
+
+| Kernel | Isi | Commit |
+|---|---|---|
+| (pra-kampanye) K-GP8 + K-GP18 | Inbetweening + interpolate sequence di `core/geometry/src/grease_pencil/interpolate.rs` (auto-flip, padded resampling, 11 famili easing); Simplify 4 mode (`Fixed`/`Adaptive`/`Sample`/`Merge`) di `geometry::grease_pencil::simplify_stroke_mode`; jembatan datablock `GpLayer::strokes_at_interpolated` di scene-core | lihat `LAPORAN-STATUS-PARITAS-GEOMETRY.md` |
+| K-GP20.1 atribut stroke | `GpStroke` di `scene-core/src/grease_pencil/mod.rs` diperluas (semua `#[serde(default)]`, JSON lama tetap terbaca): enum `GpCurveType` (Poly/Bezier/CatmullRom/Nurbs), `GpCornerType` (Round/Bevel/Sharp), `GpCapType` (Round/Flat); field `miter_angle_deg` (default 180 = tak pernah break; semantik presisi dikonsumsi K-GP1), `fill_id` (default −1), `fill_color`/`fill_opacity` (default putih/1.0), `softness`, `hide_stroke`, `is_fill_guide`, `init_time`/`delta_time`. `impl Default for GpStroke`; semua literal konstruksi (`strokes_at_interpolated`, simplify/dash/trim/subdivide/smooth) kini meneruskan atribut sumber via `..stroke.clone()`. Deviasi v1: `fill_id` level-stroke (Blender per-point); pengelompokan multi-kurva tak berubah karena stroke se-id tetap satu grup | push ini |
+
+## Rencana fase (per §11 spesifikasi, dipecah per sub-langkah terverifikasi)
+
+- **Fase A — Fondasi Hidup di 3D:** K-GP20.1 atribut stroke (selesai di
+  atas) → K-GP20.2 atribut point (handles, aspect/u_scale/uv_rotation,
+  radius) → K-GP19 evaluasi tipe kurva → wiring `UnifiedScene`
+  (datablock → depsgraph/evaluasi) → K-GP24 F-Curve properti layer →
+  K-GP1 stroke expansion GPU → K-GP2 dots/squares → K-GP5 render fill +
+  K-GP7 holdout → K-GP4 depth merge → K-GP3 lighting → K-GP28 SMAA.
+- **Fase B — Material, Layer & Rigged 2D:** `GpMaterialStyle` →
+  triangulasi fill multi-kurva berlubang (K-GP5 algoritma) → layer
+  blend/mask (K-GP6) → vertex-group multi-bone + armature (K-GP15) →
+  layer parenting → jembatan `Rig2D` → `UnifiedScene`.
+- **Fase C — Frame-by-Frame, Edit & Interaksi 3D:** onion skinning
+  (K-GP17) → multi-frame ops (K-GP25 edit) → canvas placement (K-GP9) →
+  pen/primitif (K-GP19-alat/K-GP22) → erase → boolean/carver (K-GP21) →
+  trim/reorder/reproject (K-GP22) → sculpt/paint (K-GP10) →
+  flood-fill/trace (K-GP5/K-GP18) → bake 3D→GP (K-GP23) → guides/flags
+  (K-GP27) → wiring viewport Studio.
+- **Fase D — Katalog Penuh:** `GpModifierStack` + Influence → alignment
+  Noise (K-GP11)/Outline (K-GP12)/Build·Time·Envelope·Smooth·Dash·Weight
+  (K-GP13) → LineArt (K-GP14) → 14 GP GeoNodes → 9 Shader FX (K-GP16) →
+  `AovChannel::GreasePencil` + motion blur (K-GP25 render) → tool LLM →
+  IO SVG/PDF/GLB (K-GP26).
+
+## Deviasi yang disengaja & terdokumentasi di kode
+
+- K-GP20.1: `fill_id` disimpan di level stroke, bukan per-point seperti
+  `CurvesGeometry` Blender; `miter_angle_deg` default 180° (tak pernah
+  break) sampai K-GP1 menetapkan semantik threshold-nya.
+
+## Verifikasi
+
+- K-GP20.1: `cargo test -p scene-core --lib grease_pencil` → 10 passed
+  (2 oracle baru: default atribut + pelestarian oleh simplify/dash +
+  round-trip datablock; JSON lama pre-K-GP20 → default). Build dingin
+  pertama di worktree `gp-campaign` (isolasi dari build agent lain di
+  tree utama).

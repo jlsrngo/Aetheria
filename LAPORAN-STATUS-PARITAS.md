@@ -23,9 +23,9 @@ antrean lintas domain, dan aturan kerja global.
 
 Konvensi penamaan laporan domain: `LAPORAN-STATUS-PARITAS-<DOMAIN>.md`
 (domain kapital, mis. `GEOMETRY`, `RIGGING`, `ANIMATION`). Grease Pencil
-(Section 2) dicatat di laporan GEOMETRY karena owner kodenya
-`core/geometry/src/grease_pencil/`; bila kelak dipisah, pindahkan ke
-`LAPORAN-STATUS-PARITAS-GREASE-PENCIL.md`.
+(Section 2) kini memiliki laporan sendiri:
+`LAPORAN-STATUS-PARITAS-GREASE-PENCIL.md` (kampanye K-GP dimulai
+2026-12-13; sebelumnya dicatat menumpang di laporan GEOMETRY).
 
 ## Antrean lanjut (lintas domain)
 

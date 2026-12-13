@@ -224,6 +224,7 @@ fn grease_pencil_layer_interpolates_between_keyframes() {
         ],
         material_index: 0,
         cyclic: false,
+        ..Default::default()
     };
     layer.add_stroke(1, make_stroke(0.0, 0.2, [1.0, 0.0, 0.0, 1.0]));
     layer.add_stroke(11, make_stroke(2.0, 0.8, [0.0, 0.0, 1.0, 1.0]));
