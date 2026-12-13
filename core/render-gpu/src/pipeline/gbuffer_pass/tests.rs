@@ -855,6 +855,82 @@
     }
 
     #[test]
+    fn kgp4_gp_depth_merge_occludes_behind_sphere() {
+        use crate::pipeline::gp_strokes::{
+            gp_stroke_segments, GpPointInput, GP_STROKE_ORDER3D,
+        };
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(99, &uv_sphere(0.5, 24, 32));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.1, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 99,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.45, 0.7, 1.0],
+            shadow_color: [0.15, 0.2, 0.35, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.08, 0.09, 0.12, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+        let base = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        let centre = (64 * 128 + 64) * 4;
+        let green_gain = |rgba: &[u8]| {
+            (rgba[centre + 1] as i32 - rgba[centre] as i32)
+                - (base[centre + 1] as i32 - base[centre] as i32)
+        };
+        let mk = |z: f32| {
+            let mut p = GpPointInput::new([0.0, 0.0, z], 0.09, [0.1, 1.0, 0.2, 1.0]);
+            p.packed = (255 << 18) | (255 << 9) | 255;
+            p
+        };
+        let horizontal = |z: f32, flags: u32| {
+            let mut a = mk(z);
+            a.co[0] = -0.45;
+            let mut b = mk(z);
+            b.co[0] = 0.45;
+            gp_stroke_segments(&[a, b], false, flags)
+        };
+
+        // Behind the sphere (z=-0.62) in 2D mode: draws over everything.
+        renderer.upload_gp_strokes(41, &horizontal(-0.62, 0)).unwrap();
+        let over = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert!(green_gain(&over) > 15, "2D mode paints over the sphere");
+
+        // Behind the sphere in 3D mode: scene depth occludes it.
+        renderer
+            .upload_gp_strokes(41, &horizontal(-0.62, GP_STROKE_ORDER3D))
+            .unwrap();
+        let occluded = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert_eq!(
+            occluded[centre..centre + 4],
+            base[centre..centre + 4],
+            "3D mode behind the sphere must be occluded to baseline"
+        );
+
+        // In front of the sphere (z=+0.62) in 3D mode: still paints.
+        renderer
+            .upload_gp_strokes(41, &horizontal(0.62, GP_STROKE_ORDER3D))
+            .unwrap();
+        let front = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert!(green_gain(&front) > 15, "3D mode in front paints");
+    }
+
+    #[test]
     fn kmot_ren14_sphere_probes_tint_sides_warm_and_cool() {
         use crate::schema::NprV3Settings;
         use crate::{IrradianceProbeSh, SphereProbeDesc};

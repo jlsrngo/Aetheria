@@ -27,6 +27,8 @@ pub const GP_STROKE_ALIGNMENT_FIXED: u32 = 3;
 pub const GP_STROKE_ALIGNMENT: u32 = 0x3;
 pub const GP_STROKE_DOTS: u32 = 1 << 6;
 pub const GP_STROKE_HOLDOUT: u32 = 1 << 7;
+/// Segment participates in 3D scene-depth occlusion (kernel K-GP4).
+pub const GP_STROKE_ORDER3D: u32 = 1 << 10;
 /// Segment has no previous adjacency point (stroke start).
 pub const GP_SEGMENT_START: u32 = 1 << 16;
 /// Segment has no next adjacency point (stroke end).
@@ -442,11 +444,14 @@ struct GpUniform {
 };
 @group(0) @binding(0) var<uniform> u: GpUniform;
 @group(0) @binding(1) var<storage, read> segs: array<Seg>;
+@group(0) @binding(2) var gp_scene_depth_tx: texture_depth_2d;
+@group(0) @binding(3) var gp_depth_samp: sampler;
 
 const GP_MITER_ROUND: f32 = -2.0;
 const GP_MITER_BEVEL: f32 = -1.0;
 const GP_SEGMENT_START: u32 = 65536u;
 const GP_SEGMENT_END: u32 = 131072u;
+const GP_STROKE_ORDER3D: u32 = 1024u;
 
 fn saturate(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
 fn orthogonal(v: vec2<f32>) -> vec2<f32> { return vec2<f32>(-v.y, v.x); }
@@ -690,6 +695,14 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let frag_gl = vec2<f32>(in.pos.x, u.viewport_res.y - in.pos.y);
+    // K-GP4: 3D-location mode occludes against scene depth (manual test).
+    if ((in.flags & GP_STROKE_ORDER3D) != 0u) {
+        let uv = in.pos.xy / u.viewport_res.xy;
+        let scene_depth = textureSampleLevel(gp_scene_depth_tx, gp_depth_samp, uv, 0);
+        if (in.pos.z > scene_depth) {
+            discard;
+        }
+    }
     let mask = stroke_mask(in.sspos.xy, in.sspos.zw, in.sspos_adj.xy, in.sspos_adj.zw,
                            in.uv, in.flags, in.thickness.x, in.hardness,
                            in.thickness.zw, frag_gl);
@@ -887,6 +900,14 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                         wgpu::BindGroupEntry {
                             binding: 1,
                             resource: buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&targets.depth_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::Sampler(&self.gp_depth_sampler),
                         },
                     ],
                 });

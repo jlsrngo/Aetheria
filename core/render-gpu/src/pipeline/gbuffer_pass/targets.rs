@@ -80,7 +80,8 @@ impl GbufferPipeline {
         let depth_tex = mk_ssaa(
             "nprv3-depth",
             wgpu::TextureFormat::Depth32Float,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
+            // K-GP4: GP fragment manual scene-depth test samples this.
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
         let outlined_tex = mk_ssaa(
             "nprv3-outlined",

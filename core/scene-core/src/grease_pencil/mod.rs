@@ -218,6 +218,10 @@ pub struct GpStroke {
     /// via the revealage buffer instead of painting over it.
     #[serde(default)]
     pub holdout: bool,
+    /// 3D-location depth mode (kernel K-GP4): occlude against scene
+    /// depth; `false` = 2D layer order (always draws over).
+    #[serde(default)]
+    pub depth_order_3d: bool,
 }
 
 impl Default for GpStroke {
@@ -242,6 +246,7 @@ impl Default for GpStroke {
             alignment: GpStrokeAlignment::Line,
             dots: false,
             holdout: false,
+            depth_order_3d: false,
         }
     }
 }
@@ -789,6 +794,11 @@ pub fn evaluated_gp_segments(
                     seg.flags |= render_gpu::gp_strokes::GP_STROKE_HOLDOUT;
                 }
             }
+            if stroke.depth_order_3d {
+                for seg in &mut part {
+                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_ORDER3D;
+                }
+            }
             out.extend(part);
         } else {
             let mut part = render_gpu::gp_strokes::gp_stroke_segments(
@@ -799,6 +809,11 @@ pub fn evaluated_gp_segments(
             if stroke.holdout {
                 for seg in &mut part {
                     seg.flags |= render_gpu::gp_strokes::GP_STROKE_HOLDOUT;
+                }
+            }
+            if stroke.depth_order_3d {
+                for seg in &mut part {
+                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_ORDER3D;
                 }
             }
             out.extend(part);
@@ -1911,6 +1926,25 @@ mod tests {
         let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated));
         assert_eq!(segs.len(), 1);
         assert_ne!(segs[0].flags & GP_STROKE_HOLDOUT, 0);
+    }
+
+    #[test]
+    fn gp_bridge_depth_order_3d_flag_reaches_segments() {
+        use render_gpu::gp_strokes::GP_STROKE_ORDER3D;
+        let mut p0 = GpPoint::new(0.0, 0.0, 0.0);
+        p0.radius = 0.05;
+        let mut stroke = GpStroke::new(vec![p0, GpPoint::new(1.0, 0.0, 0.0)]);
+        stroke.depth_order_3d = true;
+        let evaluated = crate::unified_scene::EvaluatedGpStroke {
+            datablock: "hero".to_string(),
+            layer_index: 0,
+            stroke,
+            props: GpLayerProps::default(),
+            material: None,
+        };
+        let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated));
+        assert_eq!(segs.len(), 1);
+        assert_ne!(segs[0].flags & GP_STROKE_ORDER3D, 0);
     }
 
     #[test]

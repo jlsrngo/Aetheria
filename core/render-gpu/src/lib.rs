@@ -24,7 +24,7 @@ pub use curves::{polyline_segments, CurveSegmentData};
 pub use gp_strokes::{
     gp_decode_aspect, gp_decode_hardness, gp_decode_miter_limit, gp_decode_uvrot,
     gp_hardness_mask, gp_segment_mask, gp_dot_segments, gp_stroke_segments, gp_thickness_modulate,
-    GpPointInput, GpStrokeSegmentData, GP_STROKE_WGSL,
+    GpPointInput, GpStrokeSegmentData, GP_STROKE_WGSL, GP_STROKE_ORDER3D, GP_STROKE_HOLDOUT,
 };
 pub use scene::{camera, mesh};
 

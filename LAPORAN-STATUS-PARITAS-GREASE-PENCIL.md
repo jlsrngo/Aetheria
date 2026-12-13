@@ -43,6 +43,7 @@ sesuai konvensi indeks.
 | K-GP1 bridge scene-core (A5c) | `gp_pack_point_data` (port persis `pack_rotation_aspect_hardness_miter` Blender: aspect 9b, rot cos 9b+sign, hardness `1-softness` 8b, miter 6b dgn sentinel ROUND=0/BEVEL=π) + `gp_stroke_to_render_points` (transform layer scale→rotZ→translasi di ruang datablock, lalu Z-up→Y-up `(x,z,-y)`; diameter `2*effective_radius` bertanda end-cap, strength bertanda start-cap, alpha × opacity layer) + `evaluated_gp_segments`; `UnifiedScene::render_frame_rgba` meng-upload ke `RigRenderer` (key tetap, upload kosong membersihkan). Deviasi: strength per-point selalu magnitud 1 (atribut opacity point belum ada di datablock); skala thickness memakai rata-rata scale x/y layer |
 | K-GP2 dots & squares | Builder `gp_dot_segments` (satu instance per point, adjacency tetangga untuk sumbu STROKE; flags alignment+dot/square) di render-gpu; datablock `GpStroke.alignment` (`Line`/`Stroke`/`Object`/`Fixed`) + `dots: bool` (serde default); bridge memilih dot builder untuk mode non-Line dan untuk stroke 1-point (FIXED dot, sesuai upstream). Deviasi: penempatan 1 quad per control point (perilaku GPv3); mode sampling legacy Count/Density sepanjang kurva (`uneven_capsule_intersection` dkk. dari shader GPencil lama) tidak ditemukan di source Blender 5.1.0 dan tidak diporting |
 | K-GP7 holdout & revealage | Stroke normal kini dirender ke target akumulasi GP dan holdout ke target reveal terpisah (`GbufferTargets.gp_tex/reveal_tex` output-res), lalu pass composite premultiplied `(1-reveal)` di atas frame resolved — arsitektur sama dengan upstream. Segment berflag `GP_STROKE_HOLDOUT` dipisah saat upload; shader cabang `params.w` menulis alpha reveal. Datablock `GpStroke.holdout` (serde default). Deviasi: compositing terjadi di dalam frame yang sama (upstream memakai revealage di compositor untuk film/transparansi akhir) |
+| K-GP4 depth merge | Mode 3D-location per segmen (flag `GP_STROKE_ORDER3D`, datablock `GpStroke.depth_order_3d`): fragment menguji manual `frag_depth > texture(gp_scene_depth_tx)` lalu discard (port `gpencil_frag.glsl`); depth_tex kini TEXTURE_BINDING + sampler nearest khusus. Mode 2D (default) menggambar atas scene. Deviasi: di mode 2D urutan overlap dalam satu stroke ditentukan urutan gambar (upstream menulis depth eksplisit per stroke/point ke buffer GP) |
 
 ## Rencana fase (per §11 spesifikasi, dipecah per sub-langkah terverifikasi)
 
@@ -140,3 +141,8 @@ sesuai konvensi indeks.
   grease_pencil` → 18 passed (flag bridge holdout); `cargo test -p
   render-gpu --lib gp_strokes` → 8 passed (WGSL composite tervalidasi
   Naga; test K-GP1 tetap hijau di arsitektur accumulation baru).
+- K-GP4: `cargo test -p render-gpu --lib
+  kgp4_gp_depth_merge_occludes_behind_sphere` → 1 passed (stroke di
+  belakang sphere: mode 2D mengecat, mode 3D terokulasi persis ke
+  baseline; stroke di depan tetap mengecat); `cargo test -p scene-core
+  --lib grease_pencil` → 19 passed (flag bridge `depth_order_3d`).

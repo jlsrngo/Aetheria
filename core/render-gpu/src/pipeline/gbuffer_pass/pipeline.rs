@@ -41,6 +41,8 @@ pub(crate) struct GbufferPipeline {
     pub(crate) gp_composite_pipeline: wgpu::RenderPipeline,
     pub(crate) gp_composite_bgl: wgpu::BindGroupLayout,
     pub(crate) gp_sampler: wgpu::Sampler,
+    // K-GP4 nearest sampler for the scene depth texture.
+    pub(crate) gp_depth_sampler: wgpu::Sampler,
     // K-REN2 GPU wavefront compute pipelines.
     pub(crate) wavefront_pipeline: wgpu::ComputePipeline,
     pub(crate) wavefront_bgl: wgpu::BindGroupLayout,
@@ -777,7 +779,30 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     },
                     count: None,
                 },
+                // K-GP4: scene depth texture + sampler (fragment manual test).
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                    count: None,
+                },
             ],
+        });
+        let gp_depth_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("nprv3-gp-depth-sampler"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
         });
         let gp_stroke_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("gp-strokes-shader"),
@@ -1113,6 +1138,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             gp_composite_pipeline,
             gp_composite_bgl,
             gp_sampler,
+            gp_depth_sampler,
             wavefront_pipeline,
             wavefront_bgl,
             wavefront_convert_pipeline,
