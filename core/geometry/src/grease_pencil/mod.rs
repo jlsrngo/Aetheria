@@ -24,7 +24,8 @@ pub use sculpt::{
 
 pub use canvas::{
     gp_canvas_project, gp_pen_bezier_stroke, gp_primitive_arc, gp_primitive_box,
-    gp_primitive_circle, gp_primitive_line, GpCanvasMode, GpCanvasPlane,
+    gp_primitive_circle, gp_primitive_line, gp_reproject_points, gp_reproject_points_surface,
+    GpCanvasMode, GpCanvasPlane,
 };
 
 pub use curve_eval::{evaluate_curve_samples, GpCurveKind, GpCurveSample};

@@ -2476,6 +2476,236 @@ impl GpLayer {
     }
 }
 
+/// K-GP22: cuts a stroke at its first self-intersection (segment
+/// pairs at distance >= 2 apart in 3D, closest approach < 1e-6 with
+/// the hit strictly inside both segments). Returns the stroke
+/// unchanged when no qualifying crossing exists.
+pub fn gp_stroke_trim(stroke: &GpStroke) -> GpStroke {
+    let n = stroke.points.len();
+    if n < 4 {
+        return stroke.clone();
+    }
+    let seg_closest = |a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]| -> Option<(f32, f32, f32)> {
+        let u = glam::Vec3::from_array(b) - glam::Vec3::from_array(a);
+        let v = glam::Vec3::from_array(d) - glam::Vec3::from_array(c);
+        let w0 = glam::Vec3::from_array(a) - glam::Vec3::from_array(c);
+        let aa = u.dot(u);
+        let bb = u.dot(v);
+        let cc = v.dot(v);
+        let dd = u.dot(w0);
+        let ee = v.dot(w0);
+        let denom = aa * cc - bb * bb;
+        if denom.abs() < 1e-12 || aa < 1e-12 || cc < 1e-12 {
+            return None;
+        }
+        let s = (bb * ee - cc * dd) / denom;
+        let t = (aa * ee - bb * dd) / denom;
+        if !(0.0..=1.0).contains(&s) || !(0.0..=1.0).contains(&t) {
+            return None;
+        }
+        let pa = glam::Vec3::from_array(a) + u * s;
+        let pc = glam::Vec3::from_array(c) + v * t;
+        let dist = pa.distance(pc);
+        if dist < 1e-5 {
+            Some((s, t, pa.x)) // pa.x unused marker; point recomputed by caller
+        } else {
+            None
+        }
+    };
+    for i in 0..n - 1 {
+        for j in (i + 2)..n - 1 {
+            if stroke.cyclic && i == 0 && j == n - 2 {
+                continue; // adjacent through the cyclic wrap
+            }
+            if let Some((s, _t, _)) = seg_closest(
+                stroke.points[i].co,
+                stroke.points[i + 1].co,
+                stroke.points[j].co,
+                stroke.points[j + 1].co,
+            ) {
+                if s <= 1e-9 {
+                    continue;
+                }
+                let hit = gp_lerp_gp_point(&stroke.points[i], &stroke.points[i + 1], s);
+                let mut points: Vec<GpPoint> = stroke.points[..=i].to_vec();
+                points.push(hit);
+                let mut out = stroke.clone();
+                out.points = points;
+                out.cyclic = false;
+                return out;
+            }
+        }
+    }
+    stroke.clone()
+}
+
+fn gp_lerp_gp_point(a: &GpPoint, b: &GpPoint, t: f32) -> GpPoint {
+    let mut p = a.clone();
+    p.co = [
+        a.co[0] + (b.co[0] - a.co[0]) * t,
+        a.co[1] + (b.co[1] - a.co[1]) * t,
+        a.co[2] + (b.co[2] - a.co[2]) * t,
+    ];
+    p.pressure = a.pressure + (b.pressure - a.pressure) * t;
+    p.radius = a.radius + (b.radius - a.radius) * t;
+    p.color = [
+        a.color[0] + (b.color[0] - a.color[0]) * t,
+        a.color[1] + (b.color[1] - a.color[1]) * t,
+        a.color[2] + (b.color[2] - a.color[2]) * t,
+        a.color[3] + (b.color[3] - a.color[3]) * t,
+    ];
+    p.handle_left = lerp_gp_opt3(a.handle_left, b.handle_left, t);
+    p.handle_right = lerp_gp_opt3(a.handle_right, b.handle_right, t);
+    p
+}
+
+/// K-GP22: moves one stroke within a layer frame's stroke list.
+pub fn gp_stroke_reorder(strokes: &mut Vec<GpStroke>, from: usize, to: usize) -> bool {
+    if from >= strokes.len() || to >= strokes.len() {
+        return false;
+    }
+    let item = strokes.remove(from);
+    strokes.insert(to, item);
+    true
+}
+
+/// K-GP22: reverses stroke point order (`switch_direction`).
+pub fn gp_stroke_reverse(stroke: &GpStroke) -> GpStroke {
+    let mut out = stroke.clone();
+    out.points.reverse();
+    out
+}
+
+/// K-GP22: rotates the start point of a (cyclic) stroke to `index`.
+pub fn gp_stroke_set_start_point(stroke: &GpStroke, index: usize) -> GpStroke {
+    let mut out = stroke.clone();
+    if !out.points.is_empty() {
+        let i = index % out.points.len();
+        out.points.rotate_left(i);
+    }
+    out
+}
+
+/// K-GP22: splits a stroke at a point index into two strokes.
+pub fn gp_stroke_split(stroke: &GpStroke, at: usize) -> (Vec<GpStroke>, Vec<GpStroke>) {
+    if at == 0 || at >= stroke.points.len() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut a = stroke.clone();
+    let mut b = stroke.clone();
+    a.points = stroke.points[..=at].to_vec();
+    b.points = stroke.points[at..].to_vec();
+    a.cyclic = false;
+    b.cyclic = false;
+    (vec![a], vec![b])
+}
+
+/// K-GP22: removes points closer than `tolerance` to their predecessor
+/// (endpoints always kept).
+pub fn gp_stroke_clean_loose(stroke: &GpStroke, tolerance: f32) -> GpStroke {
+    let mut out = stroke.clone();
+    if stroke.points.len() < 3 || !(tolerance > 0.0) {
+        return out;
+    }
+    let mut kept: Vec<GpPoint> = vec![stroke.points[0].clone()];
+    for p in &stroke.points[1..stroke.points.len() - 1] {
+        let last = kept.last().unwrap();
+        let d = glam::Vec3::from_array(p.co).distance(glam::Vec3::from_array(last.co));
+        if d >= tolerance {
+            kept.push(p.clone());
+        }
+    }
+    kept.push(stroke.points[stroke.points.len() - 1].clone());
+    out.points = kept;
+    out
+}
+
+/// K-GP22: greedily joins strokes whose endpoints are within
+/// `tolerance` (end-to-start, either orientation).
+pub fn gp_merge_strokes_by_distance(strokes: &[GpStroke], tolerance: f32) -> Vec<GpStroke> {
+    fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
+        glam::Vec3::from_array(a).distance(glam::Vec3::from_array(b))
+    }
+    let mut pool: Vec<GpStroke> = strokes.to_vec();
+    let mut merged: Vec<GpStroke> = Vec::new();
+    while let Some(mut cur) = pool.first().cloned() {
+        pool.remove(0);
+        loop {
+            let mut joined = false;
+            for idx in 0..pool.len() {
+                let cand = &pool[idx];
+                if cand.points.is_empty() || cur.points.is_empty() {
+                    continue;
+                }
+                let (cur_end, cand_start, cand_end) = (
+                    cur.points[cur.points.len() - 1].co,
+                    cand.points[0].co,
+                    cand.points[cand.points.len() - 1].co,
+                );
+                if dist(cur_end, cand_start) <= tolerance {
+                    cur.points.extend(cand.points.iter().skip(1).cloned());
+                    pool.remove(idx);
+                    joined = true;
+                    break;
+                }
+                if dist(cur_end, cand_end) <= tolerance {
+                    let mut rev: Vec<GpPoint> = cand.points.iter().rev().cloned().collect();
+                    cur.points.extend(rev.drain(1..));
+                    pool.remove(idx);
+                    joined = true;
+                    break;
+                }
+            }
+            if !joined {
+                break;
+            }
+        }
+        merged.push(cur);
+    }
+    merged
+}
+
+/// K-GP22: reprojects a datablock stroke onto a drawing plane or surface.
+pub fn gp_stroke_reproject(
+    stroke: &GpStroke,
+    plane: geometry::grease_pencil::GpCanvasPlane,
+    camera_forward: [f32; 3],
+    cursor: [f32; 3],
+    triangles: &[[f32; 3]],
+) -> GpStroke {
+    let pts: Vec<geometry::core::math::Vec3> = stroke
+        .points
+        .iter()
+        .map(|p| {
+            geometry::core::math::Vec3::new(p.co[0] as f64, p.co[1] as f64, p.co[2] as f64)
+        })
+        .collect();
+    let fwd = geometry::core::math::Vec3::new(
+        camera_forward[0] as f64,
+        camera_forward[1] as f64,
+        camera_forward[2] as f64,
+    );
+    let cur = geometry::core::math::Vec3::new(
+        cursor[0] as f64,
+        cursor[1] as f64,
+        cursor[2] as f64,
+    );
+    let tris: Vec<geometry::core::math::Vec3> = triangles
+        .iter()
+        .map(|c| geometry::core::math::Vec3::new(c[0] as f64, c[1] as f64, c[2] as f64))
+        .collect();
+    let projected = if tris.is_empty() {
+        geometry::grease_pencil::gp_reproject_points(&pts, plane, fwd, cur)
+    } else {
+        geometry::grease_pencil::gp_reproject_points_surface(&pts, &tris)
+    };
+    let mut out = stroke.clone();
+    for (p, q) in out.points.iter_mut().zip(projected.iter()) {
+        p.co = [q.x as f32, q.y as f32, q.z as f32];
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2963,6 +3193,67 @@ mod tests {
         };
         assert_eq!(layer.sculpt_at(0, geometry::grease_pencil::GpSculptMode::Clone, &clone), 2);
         assert_eq!(layer.frames[&0].strokes[1].points[0].co[2], 5.0);
+    }
+
+    #[test]
+    fn gp_edit_ops_trim_reorder_split_merge_clean_reproject() {
+        // Trim: bowtie crosses at origin on segment 2 (points 2->3 crosses 0->1).
+        let bowtie = GpStroke::new(vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(2.0, 2.0, 0.0),
+            GpPoint::new(2.0, 0.0, 0.0),
+            GpPoint::new(0.0, 2.0, 0.0),
+        ]);
+        let trimmed = gp_stroke_trim(&bowtie);
+        assert_eq!(trimmed.points.len(), 2, "cut at crossing keeps prefix + hit: {:?}", trimmed.points.iter().map(|p| p.co).collect::<Vec<_>>());
+        assert!((trimmed.points[1].co[0] - 1.0).abs() < 1e-4 && (trimmed.points[1].co[1] - 1.0).abs() < 1e-4, "hit at (1,1): {:?}", trimmed.points[1].co);
+        // No crossing -> unchanged.
+        let plain = GpStroke::new(vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(1.0, 0.0, 0.0),
+            GpPoint::new(1.0, 1.0, 0.0),
+        ]);
+        assert_eq!(gp_stroke_trim(&plain).points.len(), 3);
+
+        // Reorder + split + reverse + set_start.
+        let mk = |x: f32| GpStroke::new(vec![GpPoint::new(x, 0.0, 0.0)]);
+        let mut strokes = vec![mk(0.0), mk(1.0), mk(2.0)];
+        assert!(gp_stroke_reorder(&mut strokes, 0, 2));
+        assert_eq!(strokes[2].points[0].co[0], 0.0);
+        assert!(!gp_stroke_reorder(&mut strokes, 9, 0));
+        let (a, b) = gp_stroke_split(&bowtie, 1);
+        assert_eq!(a[0].points.len(), 2);
+        assert_eq!(b[0].points.len(), 3);
+        let rev = gp_stroke_reverse(&plain);
+        assert_eq!(rev.points[0].co, [1.0, 1.0, 0.0]);
+        let rotated = gp_stroke_set_start_point(&bowtie, 2);
+        assert_eq!(rotated.points[0].co, [2.0, 0.0, 0.0]);
+
+        // Clean loose removes near-duplicate interior points.
+        let dup = GpStroke::new(vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(0.001, 0.0, 0.0),
+            GpPoint::new(2.0, 0.0, 0.0),
+        ]);
+        assert_eq!(gp_stroke_clean_loose(&dup, 0.01).points.len(), 2);
+
+        // Merge by distance joins end-to-start chains.
+        let s1 = GpStroke::new(vec![GpPoint::new(0.0, 0.0, 0.0), GpPoint::new(1.0, 0.0, 0.0)]);
+        let s2 = GpStroke::new(vec![GpPoint::new(1.05, 0.0, 0.0), GpPoint::new(2.0, 0.0, 0.0)]);
+        let merged = gp_merge_strokes_by_distance(&[s1, s2], 0.1);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].points.len(), 3);
+
+        // Reproject onto Top plane flattens z.
+        let tilted = GpStroke::new(vec![GpPoint::new(1.0, 2.0, 3.0), GpPoint::new(4.0, 5.0, 6.0)]);
+        let flat = gp_stroke_reproject(
+            &tilted,
+            geometry::grease_pencil::GpCanvasPlane::Top,
+            [0.0, 0.0, -1.0],
+            [0.0; 3],
+            &[],
+        );
+        assert_eq!(flat.points[0].co, [1.0, 2.0, 0.0]);
     }
 
     #[test]

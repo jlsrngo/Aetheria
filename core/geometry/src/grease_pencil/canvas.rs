@@ -169,7 +169,91 @@ pub fn gp_canvas_project(
     }
 }
 
-/// Straight 2-point primitive.
+/// Closest point on a triangle (Ericson) for surface reprojection.
+fn closest_point_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = p - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3).max(1e-30);
+        return a + ab * v;
+    }
+    let cp = p - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6).max(1e-30);
+        return a + ac * w;
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6)).max(1e-30);
+        return b + (c - b) * w;
+    }
+    let denom = 1.0 / (va + vb + vc).max(1e-30);
+    let v = vb * denom;
+    let w = vc * denom;
+    a + ab * v + ac * w
+}
+
+/// Reprojects points orthogonally onto a drawing plane:
+/// `View`/`Cursor` use the camera-forward normal (anchor at the
+/// cursor for `Cursor`, at the origin otherwise); `Front`/`Side`/`Top`
+/// use their axis planes through the origin.
+pub fn gp_reproject_points(
+    points: &[Vec3],
+    plane: GpCanvasPlane,
+    camera_forward: Vec3,
+    cursor: Vec3,
+) -> Vec<Vec3> {
+    let normal = plane_normal(plane, camera_forward);
+    let anchor = if plane == GpCanvasPlane::Cursor {
+        cursor
+    } else {
+        Vec3::ZERO
+    };
+    points
+        .iter()
+        .map(|p| {
+            let t = (*p - anchor).dot(normal);
+            *p - normal * t
+        })
+        .collect()
+}
+
+/// Surface reprojection: nearest point on the triangle soup.
+pub fn gp_reproject_points_surface(points: &[Vec3], triangles: &[Vec3]) -> Vec<Vec3> {
+    points
+        .iter()
+        .map(|p| {
+            let mut best: Option<(f64, Vec3)> = None;
+            for tri in triangles.chunks_exact(3) {
+                let q = closest_point_triangle(*p, tri[0], tri[1], tri[2]);
+                let d = (*p - q).len_sq();
+                if best.as_ref().is_none_or(|(bd, _)| d < *bd) {
+                    best = Some((d, q));
+                }
+            }
+            best.map(|(_, q)| q).unwrap_or(*p)
+        })
+        .collect()
+}
 pub fn gp_primitive_line(a: Vec3, b: Vec3) -> Vec<Vec3> {
     vec![a, b]
 }
@@ -353,6 +437,28 @@ mod tests {
             0.0,
         );
         assert!(miss.is_none(), "outside tolerance");
+    }
+
+    #[test]
+    fn reproject_planes_and_surface() {
+        let pts = vec![Vec3::new(1.0, 2.0, 3.0), Vec3::new(4.0, 5.0, 6.0)];
+        // Top (z=0 plane): z flattened.
+        let top = gp_reproject_points(&pts, GpCanvasPlane::Top, Vec3::ZERO, Vec3::ZERO);
+        assert_eq!(top[0], Vec3::new(1.0, 2.0, 0.0));
+        // Front (y=0 plane).
+        let front = gp_reproject_points(&pts, GpCanvasPlane::Front, Vec3::ZERO, Vec3::ZERO);
+        assert_eq!(front[0], Vec3::new(1.0, 0.0, 3.0));
+        // Surface: nearest point on z=0 quad triangles.
+        let tris = vec![
+            Vec3::new(-10.0, -10.0, 0.0),
+            Vec3::new(10.0, -10.0, 0.0),
+            Vec3::new(10.0, 10.0, 0.0),
+            Vec3::new(-10.0, -10.0, 0.0),
+            Vec3::new(10.0, 10.0, 0.0),
+            Vec3::new(-10.0, 10.0, 0.0),
+        ];
+        let surf = gp_reproject_points_surface(&pts, &tris);
+        assert!((surf[0].z).abs() < 1e-9 && (surf[0].x - 1.0).abs() < 1e-9, "{:?}", surf[0]);
     }
 
     #[test]
