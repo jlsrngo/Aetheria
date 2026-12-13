@@ -228,6 +228,10 @@ pub struct UnifiedScene {
     /// K-REN22 view layers + active layer name (`None` = all entities render).
     pub view_layers: Vec<ViewLayerSpec>,
     pub active_view_layer: Option<String>,
+    /// Full K-WF2 view layers (layer collections, cryptomatte flags);
+    /// when non-empty they take precedence over legacy specs in
+    /// outliner/lookdev consumers.
+    pub view_layers_full: Vec<crate::viewlayer::ViewLayer>,
     /// Optional multi-shot camera & transition timeline (`scene_core::sequencer::ShotSequencer`).
     pub sequencer: Option<crate::sequencer::ShotSequencer>,
     /// Optional post-render lookdev pass chain (`scene_core::compositor::CompositorStack`).

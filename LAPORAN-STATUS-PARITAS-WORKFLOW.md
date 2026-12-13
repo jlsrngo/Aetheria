@@ -55,6 +55,13 @@ kampanye. Deviasi dicatat jujur per kernel (parsial dinyatakan parsial).
 
 | K-WF17 persistence + migrator + autosave + undo | File baru `core/scene-core/src/persistence.rs`: `CURRENT_SCHEMA_VERSION = 3` + `migrate_document` deterministik (versi hilang = v1; v1→v2 menambah `entityParents`, v2→v3 menambah `stripStack` default; versi masa depan `[CHECK]`), autosave berotasi (`<ws>/autosave/<slug>.json` + `.bakN`, atomik tmp+rename, slug tervalidasi anti-traversal) dengan `load_autosave` crash-recovery (current → backup terbaru, ter-migrasi saat muat), path relatif `//` (`to_relative_path`/`from_relative_path`, escape `[CHECK]`), dan `UndoStack<T>` generik (push mengosongkan redo, eviksi kapasitas, undo/redo simetris) | push ini |
 
+| K-WF18 outliner model 7-mode | File baru `core/scene-core/src/outliner.rs` (+ field `UnifiedScene.view_layers_full` untuk layer K-WF2 penuh, accessor `LinkedBlockStore.blocks()`): `build_outliner(mode, scene, library, linked, overrides, strip_stack, referenced)` menghasilkan pohon `OutlinerNode{id,label,kind,badges,children}` untuk mode ViewLayer (layer collections K-WF2/legacy spec dengan badge exclude/holdout/indirect/hide-viewport + grup Lights receiver dari light linking), Scenes (hutan parent entity), DataApi (asset per tipe), Libraries (library + sumber linked dengan badge relative/override), OrphanedData (+ `purge_unused` Purge Unused), LibraryOverrides (target→properti dengan badge op/locked/mandatory), VideoSequencer (lane channel menurun + badge strip). `flatten_visible` memproyeksikan baris ter-collapse untuk UI K-WF20 | push ini |
+
+Verifikasi K-WF18: `cargo test -p scene-core --lib outliner` → 2 passed
+(pohon Scenes/ViewLayer dengan badge holdout+receiver, orphan purge
+hanya tak-terreferensi, pohon override locked, lane sequencer
+[CH3,CH1], flatten+collapse).
+
 Verifikasi K-WF17: `cargo test -p scene-core --lib persistence` → 3 passed
 (rantai migrasi v1→v3 + penolakan v99, rotasi autosave 3 simpan +
 recovery saat current hilang + migrasi saat muat, path `//`
@@ -136,8 +143,8 @@ siklus parent/instance + duplikat link `[CHECK]`, export/import round-trip
 
 ## Belum dikerjakan (antrean sesuai dokumen spesifikasi)
 
-1. **K-WF18–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
-   (outliner,
+1. **K-WF19–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
+   (orchestrator LLM,
    asset catalog, depsgraph DAG, previs swap, markers/kamera, fase animasi,
    lip-sync/bake, lookdev AOV, crash-safe sequence, stamp, assembly,
    CLI headless, interchange, persistence/undo, outliner, orchestrator LLM,

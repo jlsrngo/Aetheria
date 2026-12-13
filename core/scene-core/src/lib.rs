@@ -26,6 +26,7 @@ pub mod lookdev;
 pub mod lipsync_bake;
 pub mod masks;
 pub mod material_painter;
+pub mod outliner;
 pub mod persistence;
 pub mod previs;
 pub mod scene_registry;

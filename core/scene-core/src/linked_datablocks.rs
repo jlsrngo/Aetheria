@@ -332,6 +332,15 @@ impl LinkedBlockStore {
     pub fn local_ids(&self) -> Vec<&str> {
         self.local.keys().map(|s| s.as_str()).collect()
     }
+
+    /// All registered linked blocks, sorted by id (K-WF18 outliner).
+    pub fn blocks(&self) -> Vec<&LinkedBlock> {
+        self.linked.values().collect()
+    }
+
+    pub fn linked_ids(&self) -> Vec<&str> {
+        self.linked.keys().map(|s| s.as_str()).collect()
+    }
 }
 
 /// Resolves a stored source path against a base directory
