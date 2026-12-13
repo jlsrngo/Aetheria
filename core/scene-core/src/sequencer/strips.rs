@@ -11,6 +11,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::proxy::ProxyScale;
+
 /// Strip kind (Blender `StripType` taxonomy, verified in `DNA_sequence_types.h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -428,6 +430,10 @@ pub struct Strip {
     /// resampling (chipmunk/robot artifacts at extreme speeds).
     #[serde(default)]
     pub pitch_correction: bool,
+    /// Use the stack proxy scale for this strip's source during preview
+    /// evaluation (K-CMP14.1; project-level `StripStack.proxy_scale`).
+    #[serde(default)]
+    pub use_proxy: bool,
 }
 
 fn default_strip_alpha() -> f32 {
@@ -497,6 +503,7 @@ impl Strip {
             fade_out_frames: 0,
             retiming_keys: Vec::new(),
             pitch_correction: false,
+            use_proxy: false,
         }
     }
 
@@ -780,6 +787,9 @@ pub struct ResolvedStrip {
     pub fade_in_frames: u32,
     #[serde(default)]
     pub fade_out_frames: u32,
+    /// Proxy usage flag carried from the leaf strip (K-CMP14.1).
+    #[serde(default)]
+    pub use_proxy: bool,
 }
 
 /// VSE channel header (K-CMP12.1): name/mute/lock per channel index.
@@ -813,6 +823,8 @@ pub struct StripStack {
     pub strips: Vec<Strip>,
     /// Channel headers (K-CMP12.1); missing entries default to unmuted.
     pub channels: Vec<VseChannel>,
+    /// Preview proxy scale for strips with `use_proxy` (K-CMP14.1).
+    pub proxy_scale: ProxyScale,
 }
 
 impl StripStack {
@@ -1041,7 +1053,21 @@ impl StripStack {
                     };
                     match sources.get(&key).or_else(|| sources.get(&r.id)) {
                         Some(src) => {
-                            let mut cur = src.clone();
+                            // K-CMP14.1: proxy preview — downscale the
+                            // source, then restore to the accumulator
+                            // canvas when a stack exists below.
+                            let mut cur =
+                                if r.use_proxy && self.proxy_scale != ProxyScale::Full {
+                                    let small = super::proxy::downscale_box(src, self.proxy_scale);
+                                    match &acc {
+                                        Some(a) => {
+                                            super::proxy::upscale_bilinear(&small, a.width, a.height)
+                                        }
+                                        None => small,
+                                    }
+                                } else {
+                                    src.clone()
+                                };
                             for modifier in &r.strip_modifiers {
                                 let ctx = dag_ctx(cur.clone());
                                 cur = apply_strip_modifier(cur, modifier, &ctx, backend)?;
@@ -2336,6 +2362,7 @@ fn collect_active(
         strip_filter: strip.strip_filter,
         fade_in_frames: strip.fade_in_frames,
         fade_out_frames: strip.fade_out_frames,
+        use_proxy: strip.use_proxy,
     });
 }
 
@@ -3241,5 +3268,53 @@ mod tests {
         let corrected = stack.get_strip("vo").unwrap().retime_audio_samples(&samples, sr).unwrap();
         assert!((corrected.len() as f32 - 16000.0).abs() <= 32.0, "corrected len {}", corrected.len());
         assert!((est(&corrected) - 440.0).abs() < 25.0, "corrected pitch {}", est(&corrected));
+    }
+
+    /// K-CMP14.1: proxy-enabled strips evaluate at proxy size alone,
+    /// and restore to the accumulator canvas over a stack below.
+    #[test]
+    fn proxy_preview_evaluation() {
+        use crate::compositor::{DagEvalBackend, FloatImage};
+        use std::collections::BTreeMap;
+        let src = FloatImage {
+            width: 4,
+            height: 1,
+            data: vec![
+                0.0, 0.0, 0.0, 1.0, 0.25, 0.0, 0.0, 1.0, 0.5, 0.0, 0.0, 1.0, 0.75, 0.0, 0.0, 1.0,
+            ],
+        };
+        let mut sources = BTreeMap::new();
+        sources.insert("s".to_string(), src.clone());
+        // Proxy strip alone: output is the 50% proxy (2x1 pair means).
+        let mut stack = StripStack::new();
+        stack.proxy_scale = ProxyScale::P50;
+        let mut s = Strip::new("s", "S", StripKind::Image, 1, 0, 9);
+        s.use_proxy = true;
+        stack.add_strip(s).unwrap();
+        let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
+        assert_eq!((out.width, out.height), (2, 1));
+        assert!((out.data[0] - 0.125).abs() < 1e-6 && (out.data[4] - 0.625).abs() < 1e-6,
+            "proxy pair means: {:?}", out.data);
+        // Without use_proxy the full source evaluates.
+        let mut stack = StripStack::new();
+        stack.proxy_scale = ProxyScale::P50;
+        stack.add_strip(Strip::new("s", "S", StripKind::Image, 1, 0, 9)).unwrap();
+        let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
+        assert_eq!(out.width, 4);
+        // Over a 4x1 accumulator the proxy restores to canvas size.
+        sources.insert(
+            "bg".to_string(),
+            FloatImage { width: 4, height: 1, data: vec![0.0, 0.0, 0.0, 1.0].repeat(4) },
+        );
+        let mut stack = StripStack::new();
+        stack.proxy_scale = ProxyScale::P50;
+        stack.add_strip(Strip::new("bg", "BG", StripKind::Image, 1, 0, 9)).unwrap();
+        let mut s = Strip::new("s", "S", StripKind::Image, 2, 0, 9);
+        s.use_proxy = true;
+        stack.add_strip(s).unwrap();
+        let out = stack.evaluate_frame(5, &sources, DagEvalBackend::Cpu).unwrap();
+        assert_eq!((out.width, out.height), (4, 1), "restored to canvas");
+        // Left edge samples the restored proxy's left region (~0.125).
+        assert!(out.data[0] > 0.05 && out.data[0] < 0.3, "restored px0: {}", out.data[0]);
     }
 }

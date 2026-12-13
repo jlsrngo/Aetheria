@@ -8,8 +8,11 @@ use render_gpu::camera::Camera3D;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub mod proxy;
 pub mod sound;
 pub mod strips;
+
+pub use proxy::{ProxyScale, Timecode, TimecodeMode};
 
 pub use strips::{
     ResolvedStrip, RetimingKey, Strip, StripBlend, StripFilterType, StripKind, StripModifier,
