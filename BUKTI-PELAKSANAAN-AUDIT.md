@@ -1096,7 +1096,13 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     field skalar) juga sudah masuk dan membaca nilai stroke
     tersimpan di situs eval Set GP; situs stroke-domain
     mem-broadcast point pertama untuk slot point-domain (kernel
-    belum punya lapisan interpolasi domain).
+    belum punya lapisan interpolasi domain). Node `Delaunay2D`
+    (Bowyer-Watson atas proyeksi XY, duplikat XY di-dedupe) kini
+    mengisi `delaunay_triangulation` dari daftar missing sensus
+    untuk output mesh; constrained inputs dan output field
+    Triangle Indices tidak dibawa. `image_texture` tetap missing
+    karena substrat Image graph memang tanpa piksel (terdokumentasi
+    di `ImageInfoData`).
   - Fase 3: SEBAGIAN selesai — wraps Fase 3A + atribut spline +
     field topologi + FaceGroupId/EdgePaths sudah masuk; sisa di
     bullet Fase 3 sisa di atas.
