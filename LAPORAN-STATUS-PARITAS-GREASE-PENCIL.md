@@ -38,6 +38,7 @@ sesuai konvensi indeks.
 | K-GP24 layer properties (A4a) | `GpLayerProps` (translation `[f32;3]`, rotation_deg, scale `[f32;3]`, opacity) + `GpFrame.props` (`#[serde(default)]`, JSON lama tetap terbaca); `GpLayer::set_layer_props(frame, props)`; `GpLayer::layer_props_at(frame)`: exact keyframe, lerp linear antara frame beruntun, hold dari keyframe terdekat; `EvaluatedGpStroke` kini memegang `props` terisi dari layer di `evaluate_grease_pencil_at_frame`. Deviasi: `layer.opacity` hanya dipakai bila layer belum punya keyframe props |
 | K-GP24 material override (A4b) | `GpLayer.material: Option<String>` (`#[serde(default)]`); `EvaluatedGpStroke.material: Option<String>` — layer override menang, tanpa override material di-resolve dari `datablock.materials[stroke.material_index]`. Deviasi: blend dua material per point/frame belum diimplementasikan (v1 override tunggal) |
 | K-GP24 parameter overrides (A4c) | `UnifiedScene.gp_parameter_overrides: BTreeMap<String, (Vec<ScalarKeyframe>, FcurveSpec)>` + API `set_gp_parameter(path, keyframes)`; `EvaluatedSceneFrame.gp_parameters: BTreeMap<String, f64>` di-resolve per `time_s` via `motion::interpolate_keyframes_scalar_ex`. Deviasi: path abstrak (contoh `modifier:...` / `fx:...` belum diklasifikasi ke struktur modifier/FX khusus) |
+| K-GP1 stroke expansion (A5a, inti) | Modul baru `core/render-gpu/src/pipeline/gp_strokes.rs` (port Blender 5.1.0 `draw_grease_pencil_lib.glsl`): decode packed point-data (`gp_decode_aspect/uvrot/hardness/miter_limit`, bit layout sama), oracle CPU `gp_hardness_mask` + `gp_segment_mask` (round/bevel/miter dari 4 titik adjasensi) + `gp_thickness_modulate`; builder segmen `gp_stroke_segments` (144 B/instance, adjacency open/cyclic, single-point degenerate untuk dot); WGSL `GP_STROKE_WGSL` (vertex expansion quad per segmen incl. jalur dot/square alignment, fragment mask analitik + AA tipis `smoothstep(thickness.y)`). Deviasi: material flag terpotong ke subset stroke (tanpa tekstur/lighting — K-GP3/K-GP5 menyusul); pipeline draw belum dihubungkan (A5b) |
 
 ## Rencana fase (per §11 spesifikasi, dipecah per sub-langkah terverifikasi)
 
@@ -105,3 +106,7 @@ sesuai konvensi indeks.
 - K-GP24 (A4c): `cargo test -p scene-core --test geometry_parity_e2e
   gp_parameter_overrides_resolve_per_frame` → 1 passed (parameter `build`
   keyframe 1.0→0.0 pada t=0..10, frame t=5 → 0.5).
+- K-GP1 (A5a inti): `cargo test -p render-gpu --lib gp_strokes` → 6 passed
+  (decode packed bit-exact, hardness mask hard/soft, segment mask round +
+  miter-vs-bevel di sudut siku, thickness modulate identity/scale,
+  builder open/cyclic/single 144 B, WGSL lolos validasi Naga).

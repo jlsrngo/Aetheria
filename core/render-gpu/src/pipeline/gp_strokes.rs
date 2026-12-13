@@ -1,0 +1,771 @@
+//! Grease Pencil stroke rasterization (kernels K-GP1/K-GP2): screen-space
+//! segment expansion with miter/bevel/round corners, caps, hardness
+//! falloff, and dot/square alignment masks. Pure-leaf port of Blender
+//! 5.1.0 `draw_grease_pencil_lib.glsl` (`gpencil_vertex`,
+//! `gpencil_stroke_segment_mask`, `gpencil_stroke_hardess_mask`,
+//! `gpencil_decode_miter_limit`) adapted to WGSL: the vertex shader
+//! expands one quad per segment instance, the fragment shader evaluates
+//! the analytic segment mask from screen-space endpoints.
+//!
+//! Input points are renderer world-space with Blender packed point data
+//! (aspect/uv-rotation/hardness/miter in one `i32`, see the `gp_decode_*`
+//! functions). The scene bridge owns the Z-up -> Y-up conversion and the
+//! datablock radius -> thickness-diameter mapping.
+
+use bytemuck::{Pod, Zeroable};
+
+/// Blender miter sentinel: round corner (`MITER_LIMIT_TYPE_ROUND`).
+pub const GP_MITER_ROUND: f32 = -2.0;
+/// Blender miter sentinel: bevel corner (`MITER_LIMIT_TYPE_BEVEL`).
+pub const GP_MITER_BEVEL: f32 = -1.0;
+
+/// Material flag bits (subset of Blender `gpMaterialFlag` used by the
+/// stroke mask): alignment mode lives in the low two bits.
+pub const GP_STROKE_ALIGNMENT_STROKE: u32 = 1;
+pub const GP_STROKE_ALIGNMENT_OBJECT: u32 = 2;
+pub const GP_STROKE_ALIGNMENT_FIXED: u32 = 3;
+pub const GP_STROKE_ALIGNMENT: u32 = 0x3;
+pub const GP_STROKE_DOTS: u32 = 1 << 6;
+pub const GP_STROKE_HOLDOUT: u32 = 1 << 7;
+/// Segment has no previous adjacency point (stroke start).
+pub const GP_SEGMENT_START: u32 = 1 << 16;
+/// Segment has no next adjacency point (stroke end).
+pub const GP_SEGMENT_END: u32 = 1 << 17;
+
+/// Decodes the aspect pair packed in bits 0..9 (`gpencil_decode_aspect`).
+pub fn gp_decode_aspect(packed: i32) -> [f32; 2] {
+    let asp = ((packed as u32) & 0x1FF) as f32 * (1.0 / 255.0);
+    if asp > 1.0 {
+        [1.0, asp - 1.0]
+    } else {
+        [asp, 1.0]
+    }
+}
+
+/// Decodes the signed UV rotation cosine packed at bit 9 (`gpencil_decode_uvrot`).
+pub fn gp_decode_uvrot(packed: i32) -> f32 {
+    let udata = packed as u32;
+    let uvrot = 1e-8 + ((udata & 0x1FE00) >> 9) as f32 * (1.0 / 255.0);
+    if (udata & 0x20000) != 0 {
+        -uvrot
+    } else {
+        uvrot
+    }
+}
+
+/// Decodes hardness packed at bit 18 (`gpencil_decode_hardness`).
+pub fn gp_decode_hardness(packed: i32) -> f32 {
+    (((packed as u32) & 0x3FC0000) >> 18) as f32 * (1.0 / 255.0)
+}
+
+/// Decodes the miter limit packed at bit 26 (`gpencil_decode_miter_limit`):
+/// `0` = round sentinel, `63` = bevel sentinel, otherwise `cos(angle)`.
+pub fn gp_decode_miter_limit(packed: i32) -> f32 {
+    let miter_data = ((packed as u32) & 0xFC000000) >> 26;
+    if miter_data == 0 {
+        GP_MITER_ROUND
+    } else if miter_data == 63 {
+        GP_MITER_BEVEL
+    } else {
+        let miter_angle = miter_data as f32 * (std::f32::consts::PI / 62.0);
+        miter_angle.cos()
+    }
+}
+
+fn smoothstep_cpu(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// CPU oracle of `gpencil_stroke_hardess_mask` (note upstream spelling).
+pub fn gp_hardness_mask(dist: f32, hardfac: f32) -> f32 {
+    let dist = (1.0 - dist).clamp(0.0, 1.0);
+    if hardfac > 0.999 {
+        if dist > 1e-8 {
+            1.0
+        } else {
+            0.0
+        }
+    } else {
+        let hardness = 1.0 - hardfac;
+        let shaped = dist.powf((10.0f32).mul_add(hardness, 0.0));
+        smoothstep_cpu(0.0, 1.0, shaped)
+    }
+}
+
+fn sub2(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn dot2(a: [f32; 2], b: [f32; 2]) -> f32 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+fn len_sq2(a: [f32; 2]) -> f32 {
+    dot2(a, a)
+}
+
+fn orth2(a: [f32; 2]) -> [f32; 2] {
+    [-a[1], a[0]]
+}
+
+/// CPU oracle of `gpencil_stroke_segment_mask`. `frag` is the fragment
+/// position in bottom-left screen space (GL `gl_FragCoord.xy`); the WGSL
+/// fragment entry converts `@builtin(position)` accordingly.
+pub fn gp_segment_mask(
+    frag: [f32; 2],
+    p1: [f32; 2],
+    p2: [f32; 2],
+    p0: [f32; 2],
+    p3: [f32; 2],
+    thickness: f32,
+    hardfac: f32,
+    miter_limit: [f32; 2],
+) -> f32 {
+    let both_round = miter_limit[0] == GP_MITER_ROUND && miter_limit[1] == GP_MITER_ROUND;
+    let is_start = len_sq2(sub2(p0, p1)) < 1e-6;
+    let is_end = len_sq2(sub2(p2, p3)) < 1e-6;
+    let both_ends = is_start && is_end;
+
+    let radius = thickness * 0.5;
+    let pos1 = sub2(frag, p1);
+    let line1 = sub2(p2, p1);
+    let len_sq1 = len_sq2(line1);
+    if len_sq1 <= 1e-12 || radius <= 0.0 {
+        // Degenerate segment guard (upstream divides by len_sq1 too).
+        let d0 = len_sq2(pos1).sqrt();
+        return gp_hardness_mask(d0 / radius.max(1e-8), hardfac);
+    }
+    let t1 = dot2(pos1, line1) / len_sq1;
+    let clamped = [pos1[0] - t1.clamp(0.0, 1.0) * line1[0], pos1[1] - t1.clamp(0.0, 1.0) * line1[1]];
+    let mut dist = len_sq2(clamped);
+
+    if both_round || both_ends {
+        return gp_hardness_mask(dist.sqrt() / radius, hardfac);
+    }
+
+    let line0 = sub2(p1, p0);
+    let tan0 = orth2(line0);
+    let len_sq0 = len_sq2(line0);
+    let pos2 = sub2(frag, p2);
+    let line2 = sub2(p3, p2);
+    let tan2 = orth2(line2);
+    let len_sq2_seg = len_sq2(line2);
+
+    let t0 = dot2(pos1, line0);
+    let t2 = dot2(pos2, line2);
+
+    let inv_len0 = if len_sq0 > 1e-12 { 1.0 / len_sq0.sqrt() } else { 0.0 };
+    let inv_len1 = 1.0 / len_sq1.sqrt();
+    let inv_len2 = if len_sq2_seg > 1e-12 { 1.0 / len_sq2_seg.sqrt() } else { 0.0 };
+    let tan_norm0 = [tan0[0] * inv_len0, tan0[1] * inv_len0];
+    let tan_norm1 = orth2(line1);
+    let tan_norm1 = [tan_norm1[0] * inv_len1, tan_norm1[1] * inv_len1];
+    let tan_norm2 = [tan2[0] * inv_len2, tan2[1] * inv_len2];
+    let _ = tan_norm2;
+
+    let dist_sq_1 = len_sq2([pos1[0] - t1 * line1[0], pos1[1] - t1 * line1[1]]);
+
+    if t1 <= 0.0 && t0 >= 0.0 && !is_start && miter_limit[0] != GP_MITER_ROUND {
+        if miter_limit[0] == GP_MITER_BEVEL {
+            let bevel_tan = orth2([tan_norm0[0] - tan_norm1[0], tan_norm0[1] - tan_norm1[1]]);
+            let denom = dot2(tan_norm1, bevel_tan);
+            let d = if denom.abs() > 1e-12 { dot2(pos1, bevel_tan) / denom } else { 0.0 };
+            dist = d * d;
+        } else {
+            dist = dist_sq_1;
+        }
+    }
+
+    if t1 >= 1.0 && t2 <= 0.0 && !is_end && miter_limit[1] != GP_MITER_ROUND {
+        if miter_limit[1] == GP_MITER_BEVEL {
+            let bevel_tan = orth2([tan_norm2[0] - tan_norm1[0], tan_norm2[1] - tan_norm1[1]]);
+            let denom = dot2(tan_norm1, bevel_tan);
+            let d = if denom.abs() > 1e-12 { dot2(pos2, bevel_tan) / denom } else { 0.0 };
+            dist = d * d;
+        } else {
+            dist = dist_sq_1;
+        }
+    }
+
+    gp_hardness_mask(dist.sqrt() / radius, hardfac)
+}
+
+/// CPU oracle of `gpencil_stroke_thickness_modulate`.
+pub fn gp_thickness_modulate(
+    thickness: f32,
+    model_linear: glam::Mat3,
+    winmat_11: f32,
+    viewport_h: f32,
+) -> f32 {
+    let scaled = model_linear * glam::Vec3::splat(thickness * 0.577_350_269f32);
+    scaled.length() * winmat_11 * viewport_h
+}
+
+/// One decoded GP stroke point (renderer-side input contract).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GpPointInput {
+    pub co: [f32; 3],
+    /// Stroke thickness diameter in world units (Blender `pos.w`); the
+    /// sign is preserved for the flat-cap test in the vertex shader.
+    pub thickness: f32,
+    pub color: [f32; 4],
+    /// Stroke strength; the sign encodes cap behaviour upstream.
+    pub strength: f32,
+    /// Blender packed point data (aspect/uv-rot/hardness/miter).
+    pub packed: i32,
+    /// Stroke U coordinate (`uv.z` upstream).
+    pub uv_u: f32,
+}
+
+impl GpPointInput {
+    pub fn new(co: [f32; 3], thickness: f32, color: [f32; 4]) -> Self {
+        Self {
+            co,
+            thickness,
+            color,
+            strength: 1.0,
+            packed: 0,
+            uv_u: 0.0,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.co.iter().any(|v| !v.is_finite()) || !self.thickness.is_finite() {
+            return Err("[CHECK] gp point contains NaN/Inf".into());
+        }
+        Ok(())
+    }
+}
+
+/// One GPU segment instance (144 bytes, WGSL-host-shareable layout):
+/// adjacency points `p0..p3` (xyz + thickness), endpoint colors, the two
+/// packed point records, strengths, U coordinates, and material flags.
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+#[repr(C)]
+pub struct GpStrokeSegmentData {
+    pub p0: [f32; 4],
+    pub p1: [f32; 4],
+    pub p2: [f32; 4],
+    pub p3: [f32; 4],
+    pub col1: [f32; 4],
+    pub col2: [f32; 4],
+    pub packed1: i32,
+    pub packed2: i32,
+    pub strength: [f32; 2],
+    pub uv_u: [f32; 2],
+    pub flags: u32,
+    pub _pad: [u32; 5],
+}
+
+impl GpStrokeSegmentData {
+    pub fn validate(&self) -> Result<(), String> {
+        for (label, v) in [
+            ("p0", self.p0),
+            ("p1", self.p1),
+            ("p2", self.p2),
+            ("p3", self.p3),
+            ("col1", self.col1),
+            ("col2", self.col2),
+        ] {
+            if v.iter().any(|x| !x.is_finite()) {
+                return Err(format!("[CHECK] gp segment {label} contains NaN/Inf"));
+            }
+        }
+        if self.strength.iter().any(|x| !x.is_finite())
+            || self.uv_u.iter().any(|x| !x.is_finite())
+        {
+            return Err("[CHECK] gp segment strength/uv_u contains NaN/Inf".into());
+        }
+        Ok(())
+    }
+}
+
+fn seg_point(p: &GpPointInput) -> [f32; 4] {
+    [p.co[0], p.co[1], p.co[2], p.thickness]
+}
+
+/// Builds segment instances from one stroke. Open strokes duplicate the
+/// endpoint points as missing adjacency (and set `GP_SEGMENT_START` /
+/// `GP_SEGMENT_END`); cyclic strokes wrap around. A single point emits
+/// one degenerate segment so the dot path can render it.
+pub fn gp_stroke_segments(
+    points: &[GpPointInput],
+    cyclic: bool,
+    flags: u32,
+) -> Vec<GpStrokeSegmentData> {
+    for p in points {
+        debug_assert!(p.validate().is_ok());
+    }
+    if points.is_empty() {
+        return Vec::new();
+    }
+    if points.len() == 1 {
+        let p = points[0];
+        let v = seg_point(&p);
+        return vec![GpStrokeSegmentData {
+            p0: v,
+            p1: v,
+            p2: v,
+            p3: v,
+            col1: p.color,
+            col2: p.color,
+            packed1: p.packed,
+            packed2: p.packed,
+            strength: [p.strength, p.strength],
+            uv_u: [p.uv_u, p.uv_u],
+            flags: flags | GP_SEGMENT_START | GP_SEGMENT_END,
+            _pad: [0; 5],
+        }];
+    }
+    let n = points.len();
+    let spans = if cyclic { n } else { n - 1 };
+    let idx = |i: isize| -> usize {
+        if cyclic {
+            i.rem_euclid(n as isize) as usize
+        } else {
+            i.clamp(0, n as isize - 1) as usize
+        }
+    };
+    let mut out = Vec::with_capacity(spans);
+    for s in 0..spans {
+        let i1 = idx(s as isize);
+        let i2 = idx(s as isize + 1);
+        let i0 = idx(s as isize - 1);
+        let i3 = idx(s as isize + 2);
+        let (a, b) = (&points[i1], &points[i2]);
+        let mut seg_flags = flags;
+        if !cyclic {
+            if s == 0 {
+                seg_flags |= GP_SEGMENT_START;
+            }
+            if s + 1 == spans {
+                seg_flags |= GP_SEGMENT_END;
+            }
+        }
+        out.push(GpStrokeSegmentData {
+            p0: seg_point(&points[i0]),
+            p1: seg_point(a),
+            p2: seg_point(b),
+            p3: seg_point(&points[i3]),
+            col1: a.color,
+            col2: b.color,
+            packed1: a.packed,
+            packed2: b.packed,
+            strength: [a.strength, b.strength],
+            uv_u: [a.uv_u, b.uv_u],
+            flags: seg_flags,
+            _pad: [0; 5],
+        });
+    }
+    out
+}
+
+pub const GP_STROKE_WGSL: &str = r#"
+struct Seg {
+    p0: vec4<f32>,
+    p1: vec4<f32>,
+    p2: vec4<f32>,
+    p3: vec4<f32>,
+    col1: vec4<f32>,
+    col2: vec4<f32>,
+    packed1: i32,
+    packed2: i32,
+    strength: vec2<f32>,
+    uv_u: vec2<f32>,
+    flags: u32,
+    _pad: array<u32, 5>,
+};
+struct GpUniform {
+    view_proj: mat4x4<f32>,
+    model: mat4x4<f32>,
+    viewport_res: vec4<f32>,
+    params: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u: GpUniform;
+@group(0) @binding(1) var<storage, read> segs: array<Seg>;
+
+const GP_MITER_ROUND: f32 = -2.0;
+const GP_MITER_BEVEL: f32 = -1.0;
+const GP_SEGMENT_START: u32 = 65536u;
+const GP_SEGMENT_END: u32 = 131072u;
+
+fn saturate(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
+fn orthogonal(v: vec2<f32>) -> vec2<f32> { return vec2<f32>(-v.y, v.x); }
+fn safe_normalize(v: vec2<f32>) -> vec2<f32> {
+    let l = length(v);
+    if (l > 1e-8) { return v / l; }
+    return vec2<f32>(0.0);
+}
+fn decode_aspect(packed: i32) -> vec2<f32> {
+    let asp = f32(bitcast<u32>(packed) & 0x1FFu) * (1.0 / 255.0);
+    if (asp > 1.0) { return vec2<f32>(1.0, asp - 1.0); }
+    return vec2<f32>(asp, 1.0);
+}
+fn decode_uvrot(packed: i32) -> f32 {
+    let udata = bitcast<u32>(packed);
+    var uvrot = 1e-8 + f32((udata & 0x1FE00u) >> 9u) * (1.0 / 255.0);
+    if ((udata & 0x20000u) != 0u) { uvrot = -uvrot; }
+    return uvrot;
+}
+fn decode_miter_limit(packed: i32) -> f32 {
+    let miter_data = (bitcast<u32>(packed) & 0xFC000000u) >> 26u;
+    if (miter_data == 0u) { return GP_MITER_ROUND; }
+    if (miter_data == 63u) { return GP_MITER_BEVEL; }
+    let angle = f32(miter_data) * (3.14159265 / 62.0);
+    return cos(angle);
+}
+fn hardness_mask(dist_in: f32, hardfac: f32) -> f32 {
+    var dist = clamp(1.0 - dist_in, 0.0, 1.0);
+    if (hardfac > 0.999) {
+        return select(0.0, 1.0, dist > 1e-8);
+    }
+    let hardness = 1.0 - hardfac;
+    dist = pow(dist, mix(0.0, 10.0, hardness));
+    return smoothstep(0.0, 1.0, dist);
+}
+fn segment_mask(frag: vec2<f32>, p1: vec2<f32>, p2: vec2<f32>, p0: vec2<f32>, p3: vec2<f32>,
+                thickness: f32, hardfac: f32, miter_limit: vec2<f32>) -> f32 {
+    let both_round = (miter_limit.x == GP_MITER_ROUND) && (miter_limit.y == GP_MITER_ROUND);
+    let is_start = dot(p0 - p1, p0 - p1) < 1e-6;
+    let is_end = dot(p2 - p3, p2 - p3) < 1e-6;
+    let both_ends = is_start && is_end;
+    let radius = thickness * 0.5;
+    let pos1 = frag - p1;
+    let line1 = p2 - p1;
+    let tan1 = orthogonal(line1);
+    let len_sq1 = dot(line1, line1);
+    let t1 = dot(pos1, line1) / len_sq1;
+    var dist = dot(pos1 - saturate(t1) * line1, pos1 - saturate(t1) * line1);
+    if (both_round || both_ends) {
+        return hardness_mask(sqrt(dist) / radius, hardfac);
+    }
+    let line0 = p1 - p0;
+    let tan0 = orthogonal(line0);
+    let len_sq0 = dot(line0, line0);
+    let pos2 = frag - p2;
+    let line2 = p3 - p2;
+    let tan2 = orthogonal(line2);
+    let len_sq2 = dot(line2, line2);
+    let t0 = dot(pos1, line0);
+    let t2 = dot(pos2, line2);
+    let tan_norm0 = tan0 / sqrt(len_sq0);
+    let tan_norm1 = tan1 / sqrt(len_sq1);
+    let tan_norm2 = tan2 / sqrt(len_sq2);
+    let dist_sq_1 = dot(pos1 - t1 * line1, pos1 - t1 * line1);
+    if (t1 <= 0.0 && t0 >= 0.0 && !is_start && miter_limit.x != GP_MITER_ROUND) {
+        if (miter_limit.x == GP_MITER_BEVEL) {
+            let bevel_tan = orthogonal(tan_norm0 - tan_norm1);
+            dist = dot(pos1, bevel_tan) / dot(tan_norm1, bevel_tan);
+            dist = dist * dist;
+        } else {
+            dist = dist_sq_1;
+        }
+    }
+    if (t1 >= 1.0 && t2 <= 0.0 && !is_end && miter_limit.y != GP_MITER_ROUND) {
+        if (miter_limit.y == GP_MITER_BEVEL) {
+            let bevel_tan = orthogonal(tan_norm2 - tan_norm1);
+            dist = dot(pos2, bevel_tan) / dot(tan_norm1, bevel_tan);
+            dist = dist * dist;
+        } else {
+            dist = dist_sq_1;
+        }
+    }
+    return hardness_mask(sqrt(dist) / radius, hardfac);
+}
+fn stroke_mask(p1: vec2<f32>, p2: vec2<f32>, p0: vec2<f32>, p3: vec2<f32>, uv: vec2<f32>,
+               flags: u32, thickness: f32, hardfac: f32, miter_limit: vec2<f32>,
+               frag: vec2<f32>) -> f32 {
+    if ((flags & 3u) != 0u) {
+        var u2 = uv * 2.0 - 1.0;
+        if ((flags & 64u) != 0u) {
+            return hardness_mask(length(u2), hardfac);
+        }
+        u2 = abs(u2);
+        return hardness_mask(max(u2.x, u2.y), hardfac);
+    }
+    return segment_mask(frag, p1, p2, p0, p3, thickness, hardfac, miter_limit);
+}
+fn project_ss(v: vec4<f32>) -> vec2<f32> {
+    return ((v.xy / v.w) * 0.5 + 0.5) * u.viewport_res.xy;
+}
+fn thickness_modulate(thickness: f32) -> f32 {
+    let m3 = mat3x3<f32>(u.model[0].xyz, u.model[1].xyz, u.model[2].xyz);
+    var t = length(m3 * vec3<f32>(thickness * 0.577350269));
+    t *= u.params.x * u.viewport_res.y;
+    return t;
+}
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+    @location(1) sspos: vec4<f32>,
+    @location(2) sspos_adj: vec4<f32>,
+    @location(3) @interpolate(linear) thickness: vec4<f32>,
+    @location(4) @interpolate(linear) hardness: f32,
+    @location(5) uv: vec2<f32>,
+    @location(6) @interpolate(flat) flags: u32,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+    var corners = array<vec4<f32>, 6>(
+        vec4<f32>(-1.0, -1.0, 1.0, 0.0), vec4<f32>(-1.0, 1.0, 1.0, 0.0),
+        vec4<f32>(1.0, 1.0, 0.0, 0.0), vec4<f32>(-1.0, -1.0, 1.0, 0.0),
+        vec4<f32>(1.0, 1.0, 0.0, 0.0), vec4<f32>(1.0, -1.0, 0.0, 0.0),
+    );
+    let c = corners[vid % 6u];
+    let x = c.x;
+    let y = c.y;
+    let s = segs[iid];
+    let is_dot = ((s.flags & 3u) != 0u);
+    let is_squares = ((s.flags & 64u) == 0u);
+    let seg_start = ((s.flags & GP_SEGMENT_START) != 0u);
+    let seg_end = ((s.flags & GP_SEGMENT_END) != 0u);
+    let use_curr = is_dot || (c.z > 0.5);
+
+    let wpos0 = (u.model * vec4<f32>(s.p0.xyz, 1.0)).xyz;
+    let wpos1 = (u.model * vec4<f32>(s.p1.xyz, 1.0)).xyz;
+    let wpos2 = (u.model * vec4<f32>(s.p2.xyz, 1.0)).xyz;
+    let wpos3 = (u.model * vec4<f32>(s.p3.xyz, 1.0)).xyz;
+    let ndc0 = u.view_proj * vec4<f32>(wpos0, 1.0);
+    let ndc1 = u.view_proj * vec4<f32>(wpos1, 1.0);
+    let ndc2 = u.view_proj * vec4<f32>(wpos2, 1.0);
+    let ndc3 = u.view_proj * vec4<f32>(wpos3, 1.0);
+
+    let ss0 = project_ss(ndc0);
+    let ss1 = project_ss(ndc1);
+    let ss2 = project_ss(ndc2);
+    let ss3 = project_ss(ndc3);
+
+    let line = safe_normalize(ss2 - ss1);
+    let line1 = safe_normalize(ss1 - ss0);
+    let line2 = safe_normalize(ss3 - ss2);
+    let line_adj = select(line2, line1, use_curr);
+
+    let thick_raw = select(s.p2.w, s.p1.w, use_curr);
+    let thickness = thickness_modulate(abs(thick_raw));
+    let clamped_thickness = max(thickness, 0.0);
+
+    var out: VsOut;
+    var out_ndc = select(ndc2, ndc1, use_curr);
+    out.uv = vec2<f32>(x, y) * 0.5 + 0.5;
+    out.hardness = select(
+        f32((bitcast<u32>(s.packed2) & 0x3FC0000u) >> 18u) * (1.0 / 255.0),
+        f32((bitcast<u32>(s.packed1) & 0x3FC0000u) >> 18u) * (1.0 / 255.0),
+        use_curr);
+    out.sspos = vec4<f32>(ss1, ss2);
+    out.sspos_adj = vec4<f32>(select(ss1, ss0, !seg_start), select(ss2, ss3, !seg_end));
+    out.flags = s.flags;
+
+    if (is_dot) {
+        let alignment_mode = s.flags & 3u;
+        var x_axis: vec2<f32>;
+        if (alignment_mode == 1u) {
+            x_axis = select(line_adj, line, !seg_end);
+        } else if (alignment_mode == 3u) {
+            x_axis = vec2<f32>(1.0, 0.0);
+        } else {
+            let wx = wpos1 + u.model[0].xyz;
+            let ndc_x = u.view_proj * vec4<f32>(wx, 1.0);
+            let ss_x = project_ss(ndc_x);
+            x_axis = safe_normalize(ss_x - ss1);
+        }
+        let uv_rot = decode_uvrot(s.packed1);
+        let rot_sin = sqrt(max(0.0, 1.0 - uv_rot * uv_rot)) * sign(uv_rot);
+        let rot_cos = abs(uv_rot);
+        let rot_m = mat2x2<f32>(vec2<f32>(rot_cos, -rot_sin), vec2<f32>(rot_sin, rot_cos));
+        x_axis = rot_m * x_axis;
+        let align_m = mat2x2<f32>(vec2<f32>(u.params.y, -u.params.z), vec2<f32>(u.params.z, u.params.y));
+        x_axis = align_m * x_axis;
+        let y_axis = vec2<f32>(-x_axis.y, x_axis.x);
+        let aspect = decode_aspect(s.packed1);
+        let ax = x * aspect.x;
+        let ay = y * aspect.y;
+        out_ndc = vec4<f32>(out_ndc.xy + (ax * x_axis + ay * y_axis) * u.viewport_res.zw * clamped_thickness, out_ndc.zw);
+        let big = 1e18;
+        out.thickness = vec4<f32>(
+            select(big, clamped_thickness / out_ndc.w, !is_squares),
+            select(1e20, thickness / out_ndc.w, !is_squares),
+            GP_MITER_ROUND, GP_MITER_ROUND);
+    } else {
+        let is_stroke_start = seg_start && (x < 0.0);
+        let is_stroke_end = seg_end && (x > 0.0);
+        let miter_limit1 = decode_miter_limit(s.packed1);
+        let miter_limit2 = decode_miter_limit(s.packed2);
+        let cos_angle1 = -dot(line, line1);
+        let cos_angle2 = -dot(line, line2);
+        var out_z = miter_limit1;
+        var out_w = miter_limit2;
+        if (cos_angle1 > miter_limit1 && miter_limit1 != GP_MITER_ROUND) { out_z = GP_MITER_BEVEL; }
+        if (cos_angle2 > miter_limit2 && miter_limit2 != GP_MITER_ROUND) { out_w = GP_MITER_BEVEL; }
+        var miter_limit = select(miter_limit2, miter_limit1, use_curr);
+        if (miter_limit == GP_MITER_BEVEL || miter_limit == GP_MITER_ROUND) { miter_limit = 0.5; }
+        miter_limit = max(miter_limit, 0.5);
+        var miter_tan = safe_normalize(line_adj + line);
+        let miter_dot = dot(miter_tan, line_adj);
+        let cos_angle_adj = select(cos_angle2, cos_angle1, use_curr);
+        let miter_break = cos_angle_adj > miter_limit;
+        if (miter_break || is_stroke_start || is_stroke_end || abs(miter_dot) < 1e-6) {
+            miter_tan = line;
+        } else {
+            miter_tan = miter_tan / miter_dot;
+        }
+        let miter = vec2<f32>(-miter_tan.y, miter_tan.x);
+        var screen_ofs = miter * y;
+        if ((is_stroke_start && s.strength.x > 0.0) || (is_stroke_end && s.p1.w > 0.0) ||
+            (miter_break && !is_stroke_start && !is_stroke_end)) {
+            screen_ofs += line * x;
+        }
+        out_ndc = vec4<f32>(out_ndc.xy + screen_ofs * u.viewport_res.zw * clamped_thickness, out_ndc.zw);
+        out.thickness = vec4<f32>(clamped_thickness / out_ndc.w, thickness / out_ndc.w, out_z, out_w);
+        out.uv = vec2<f32>(select(s.uv_u.y, s.uv_u.x, use_curr), out.uv.y);
+    }
+
+    let col = select(s.col2, s.col1, use_curr);
+    let str = abs(select(s.strength.y, s.strength.x, use_curr));
+    out.color = vec4<f32>(col.rgb * col.a * str, col.a * str);
+    out.pos = out_ndc;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let frag_gl = vec2<f32>(in.pos.x, u.viewport_res.y - in.pos.y);
+    let mask = stroke_mask(in.sspos.xy, in.sspos.zw, in.sspos_adj.xy, in.sspos_adj.zw,
+                           in.uv, in.flags, in.thickness.x, in.hardness,
+                           in.thickness.zw, frag_gl);
+    let aa = smoothstep(0.0, 1.0, in.thickness.y);
+    let a = in.color.a * mask * aa;
+    if (a < 0.001) {
+        discard;
+    }
+    return vec4<f32>(in.color.rgb * mask * aa, a);
+}
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pt(x: f32, y: f32, thickness: f32) -> GpPointInput {
+        GpPointInput::new([x, y, 0.0], thickness, [0.0, 0.0, 0.0, 1.0])
+    }
+
+    #[test]
+    fn gp_packed_decode_matches_blender_bit_layout() {
+        // miter bits 31 (cos(pi/2) ~ 0), hardness raw 255, uvrot raw 128, aspect raw 255.
+        let packed = ((31u32 << 26) | (255u32 << 18) | (128u32 << 9) | 255u32) as i32;
+        assert_eq!(gp_decode_aspect(packed), [1.0, 1.0]);
+        assert!((gp_decode_uvrot(packed) - (128.0 / 255.0)).abs() < 1e-6);
+        assert!((gp_decode_hardness(packed) - 1.0).abs() < 1e-6);
+        assert!(gp_decode_miter_limit(packed).abs() < 1e-6, "cos(pi/2)");
+        assert_eq!(gp_decode_miter_limit(0), GP_MITER_ROUND);
+        let bevel = (63u32 << 26) as i32;
+        assert_eq!(gp_decode_miter_limit(bevel), GP_MITER_BEVEL);
+        let negative_uvrot = ((1u32 << 17) | (64u32 << 9)) as i32;
+        assert!(gp_decode_uvrot(negative_uvrot) < 0.0);
+        assert!((gp_decode_uvrot(negative_uvrot).abs() - (1e-8 + 64.0 / 255.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn gp_hardness_mask_hard_step_and_soft_falloff() {
+        assert_eq!(gp_hardness_mask(0.0, 1.0), 1.0);
+        assert_eq!(gp_hardness_mask(0.5, 1.0), 1.0);
+        assert_eq!(gp_hardness_mask(1.0, 1.0), 0.0);
+        assert_eq!(gp_hardness_mask(1.5, 1.0), 0.0);
+        assert_eq!(gp_hardness_mask(0.0, 0.0), 1.0);
+        let soft = gp_hardness_mask(0.5, 0.0);
+        assert!(soft > 0.0 && soft < 0.001, "soft={soft}");
+    }
+
+    #[test]
+    fn gp_segment_mask_round_caps_and_miter_bevel_difference() {
+        // Round caps (both ends): centre covered, beyond radius empty.
+        let m = gp_segment_mask(
+            [5.0, 0.0],
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [0.0, 0.0],
+            [10.0, 0.0],
+            10.0,
+            1.0,
+            [GP_MITER_ROUND, GP_MITER_ROUND],
+        );
+        assert_eq!(m, 1.0);
+        let outside = gp_segment_mask(
+            [5.0, 6.0],
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [0.0, 0.0],
+            [10.0, 0.0],
+            10.0,
+            1.0,
+            [GP_MITER_ROUND, GP_MITER_ROUND],
+        );
+        assert_eq!(outside, 0.0);
+
+        // Right-angle corner at p1=(0,0): at (4,-1) a miter join stays
+        // covered (dist 4/5) while a bevel join is cut (dist 5/5).
+        let args = |frag: [f32; 2], miter1: f32| {
+            gp_segment_mask(
+                frag,
+                [0.0, 0.0],
+                [0.0, 10.0],
+                [-10.0, 0.0],
+                [0.0, 20.0],
+                10.0,
+                1.0,
+                [miter1, GP_MITER_ROUND],
+            )
+        };
+        assert_eq!(args([4.0, -1.0], 0.5), 1.0, "miter keeps the corner");
+        assert_eq!(args([4.0, -1.0], GP_MITER_BEVEL), 0.0, "bevel cuts the corner");
+    }
+
+    #[test]
+    fn gp_thickness_modulate_scales_by_model_and_projection() {
+        let identity = gp_thickness_modulate(0.02, glam::Mat3::IDENTITY, 2.0, 1000.0);
+        assert!((identity - 40.0).abs() < 1e-3, "identity={identity}");
+        let scaled = gp_thickness_modulate(0.02, glam::Mat3::from_diagonal(glam::Vec3::splat(2.0)), 2.0, 1000.0);
+        assert!((scaled - 80.0).abs() < 1e-3, "scaled={scaled}");
+    }
+
+    #[test]
+    fn gp_stroke_segments_open_cyclic_and_single() {
+        let pts = vec![pt(0.0, 0.0, 0.1), pt(1.0, 0.0, 0.1), pt(1.0, 1.0, 0.1)];
+        let open = gp_stroke_segments(&pts, false, 0);
+        assert_eq!(open.len(), 2);
+        assert_eq!(open[0].p0, open[0].p1, "first segment duplicates start adjacency");
+        assert_ne!(open[0].flags & GP_SEGMENT_START, 0);
+        assert_eq!(open[1].p3, open[1].p2, "last segment duplicates end adjacency");
+        assert_ne!(open[1].flags & GP_SEGMENT_END, 0);
+        assert_eq!(open[0].p2, open[1].p1, "shared middle point");
+
+        let cyclic = gp_stroke_segments(&pts, true, 0);
+        assert_eq!(cyclic.len(), 3);
+        assert_eq!(cyclic[2].p2, cyclic[0].p1, "cyclic closes on first point");
+        assert_eq!(cyclic[0].flags & (GP_SEGMENT_START | GP_SEGMENT_END), 0);
+
+        let single = gp_stroke_segments(&pts[..1], false, GP_STROKE_DOTS);
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].p1, single[0].p2);
+
+        assert!(gp_stroke_segments(&[], false, 0).is_empty());
+        assert!(open.iter().all(|s| s.validate().is_ok()));
+        assert_eq!(std::mem::size_of::<GpStrokeSegmentData>(), 144);
+    }
+
+    #[test]
+    fn gp_stroke_wgsl_validates_with_naga() {
+        let module = naga::front::wgsl::parse_str(GP_STROKE_WGSL)
+            .expect("gp_stroke WGSL must parse cleanly");
+        let mut validator = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        );
+        validator
+            .validate(&module)
+            .expect("gp_stroke WGSL must pass Naga validation");
+    }
+}
