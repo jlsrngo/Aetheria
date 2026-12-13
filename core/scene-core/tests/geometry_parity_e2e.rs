@@ -592,6 +592,87 @@ fn gp_armature_evaluation_deforms_by_bone_poses() {
 }
 
 #[test]
+fn rig2d_placement_paints_through_unified_scene_render() {
+    // B4: a Rig2D skinned quad placed in front of the box paints red
+    // at the frame centre through the standard mesh pipeline.
+    use rigging::core::{
+        DeformMode2D, Mesh2D, Rig2D, SkinnedMesh2D, Transform2D, Vec2 as RVec2,
+    };
+    use std::sync::Arc;
+    let mut scene =
+        UnifiedScene::from_forma_script("rig2d_test", Some("a = box(2, 2, 2)"))
+            .expect("scene from forma script");
+
+    let mut rig = Rig2D::new("quad");
+    let root = rig.add_bone_world(
+        "root",
+        None,
+        RVec2::new(0.0, 0.0),
+        RVec2::new(1.0, 0.0),
+        0,
+        None,
+    );
+    let mesh = Arc::new(Mesh2D::from_parts(
+        "quad",
+        vec![
+            RVec2::new(-0.5, -0.5),
+            RVec2::new(0.5, -0.5),
+            RVec2::new(0.5, 0.5),
+            RVec2::new(-0.5, 0.5),
+        ],
+        vec![[0, 1, 2], [0, 2, 3]],
+        vec![],
+    ));
+    rig.skinned_meshes.push(SkinnedMesh2D {
+        name: "quad".to_string(),
+        mesh,
+        rest_world: Transform2D::IDENTITY,
+        joint_links: vec![root],
+        inverse_bind_transforms: vec![Transform2D::IDENTITY],
+        joints: vec![[0, 0, 0, 0]; 4],
+        weights: vec![[1.0, 0.0, 0.0, 0.0]; 4],
+        cor_centers: None,
+        z_order: 0,
+        deform_mode: DeformMode2D::Lbs,
+    });
+    let mut placement =
+        scene_core::bridges::rig2d_bridge::Rig2dPlacement::new("hero2d", rig);
+    placement.color = [1.0, 0.1, 0.1, 1.0];
+    placement.transform.translation = [0.0, 0.0, 1.5];
+    assert_eq!(scene.add_rig2d_placement(placement), "hero2d");
+
+    let mut renderer = render_gpu::renderer::RigRenderer::new().expect("wgpu renderer");
+    renderer.set_render_profile(render_gpu::renderer::RenderProfile::NprV3);
+    let cam = render_gpu::Camera3D {
+        eye: glam::Vec3::new(0.0, 0.1, 2.6),
+        target: glam::Vec3::ZERO,
+        up: glam::Vec3::Y,
+        fov_deg: 38.0,
+        ..Default::default()
+    };
+    let bg = [0.08, 0.09, 0.12, 1.0];
+    let sun = glam::Vec3::new(0.3, 0.8, 0.4);
+    let (_, with_rig) = scene
+        .render_frame_rgba(&mut renderer, 128, 128, &cam, 0.0, bg, sun)
+        .expect("rig2d render");
+
+    assert!(scene.remove_rig2d_placement("hero2d"));
+    let (_, without) = scene
+        .render_frame_rgba(&mut renderer, 128, 128, &cam, 0.0, bg, sun)
+        .expect("baseline render");
+
+    let centre = (64 * 128 + 64) * 4;
+    let red_gain = (with_rig[centre] as i32 - with_rig[centre + 2] as i32)
+        - (without[centre] as i32 - without[centre + 2] as i32);
+    assert!(
+        red_gain > 20,
+        "Rig2D quad must paint red at centre (gain={red_gain} with={:?} without={:?})",
+        &with_rig[centre..centre + 4],
+        &without[centre..centre + 4]
+    );
+}
+
+#[test]
 fn gp_strokes_paint_through_unified_scene_render() {
     // K-GP1 bridge: evaluated datablock strokes upload to the GPU
     // renderer inside `UnifiedScene::render_frame_rgba` and paint.

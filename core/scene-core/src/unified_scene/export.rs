@@ -621,6 +621,38 @@ impl UnifiedScene {
             renderer.remove_gp_layer(GP_LAYER_KEY_BASE + stale as u64 * 4);
             renderer.remove_gp_mask_source(GP_LAYER_KEY_BASE + stale as u64 * 4);
         }
+        // B4 bridge: Rig2D placements deform + upload as mesh items.
+        for (pi, placement) in self.rig2d_placements.iter().enumerate() {
+            let meshes = crate::bridges::rig2d_bridge::rig2d_placement_meshes(placement);
+            for (mi, (_mesh_name, mesh, model, color)) in meshes.into_iter().enumerate() {
+                let mesh_key = 999_980u64 + (pi as u64) * 16 + mi as u64;
+                renderer.upload_mesh(mesh_key, &mesh);
+                let model = if placement.transform.billboard {
+                    crate::bridges::rig2d_bridge::rig2d_billboard_model(
+                        camera.eye,
+                        glam::Vec3::from_array(placement.transform.translation),
+                        glam::Vec3::from_array(placement.transform.scale),
+                    )
+                } else {
+                    model
+                };
+                let st_tint = self.visual_style.shadow_tint;
+                items.push(DrawItem {
+                    mesh_key,
+                    model,
+                    base_color: color,
+                    shadow_color: [
+                        color[0] * st_tint[0],
+                        color[1] * st_tint[1],
+                        color[2] * st_tint[2],
+                        1.0,
+                    ],
+                    outline_color: self.visual_style.outline_color,
+                    kind: DrawKind::ToonNoOutline,
+                    ..DrawItem::default()
+                });
+            }
+        }
         // K-GP3 bridge: GP light pool from sun + lookdev settings.
         let gp_lights = render_gpu::gp_strokes::gp_lights_from_settings(
             light_dir,

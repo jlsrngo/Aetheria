@@ -289,6 +289,8 @@ pub struct UnifiedScene {
     /// K-GP-A3 Grease Pencil datablocks by name (first-class 2D-in-3D
     /// objects evaluated into `EvaluatedSceneFrame::gp_strokes`).
     pub grease_pencil_datablocks: BTreeMap<String, crate::grease_pencil::GreasePencilDatablock>,
+    /// B4 Rig2D entities placed in the 3D scene (evaluated at export).
+    pub rig2d_placements: Vec<crate::bridges::rig2d_bridge::Rig2dPlacement>,
     /// K-GP24 GP parameter overrides by path (e.g. `modifier:...`,
     /// `fx:...`), each an F-Curve set resolved per frame.
     pub gp_parameter_overrides: BTreeMap<String, (Vec<motion::ScalarKeyframe>, motion::FcurveSpec)>,

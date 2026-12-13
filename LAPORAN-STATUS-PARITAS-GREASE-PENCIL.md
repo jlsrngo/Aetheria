@@ -51,6 +51,7 @@ sesuai konvensi indeks.
 | K-GP6 blend mode (B2a) | `GpLayer.blend_mode` (`None`/`Add`/`Subtract`/`Multiply`/`Divide`/`HardLight`) terbawa ke `EvaluatedGpStroke` dan di-upload per-layer (`RigRenderer::upload_gp_layer`); render-gpu kini mengomposit per layer (akumulasi → salin dst → operasi blend di shader terhadap salinan frame, replace blending). Reveal holdout tetap global lintas layer (pre-pass). Deviasi: mask layer menyusul di B2b; slot blend maks 64 layer |
 | K-GP6 layer mask (B2b) | `GpLayer.masks` (`GpLayerMask{layer_name,invert,hide}`); evaluasi mempertahankan layer tersembunyi yang direferensikan sebagai sumber mask (`layer_visible=false`, mask `hide` juga menandai tak terlihat); render-gpu me-render sumber mask ke target mask per layer terpakai dan composite mengalikan alpha akumulasi dengan alpha mask (atau inversnya). Deviasi: hanya mask pertama per layer yang dievaluasi; sumber mask di-render ulang per layer pemakai |
 | K-GP15 multi-bone + parenting (B3) | `deform_points_lbs` baru di owner rigging (`bind/cor.rs`, dipakai ulang oleh `deform_lbs`); datablock menyimpan top-4 `bone_indices`/`bone_weights` per point + tabel `bone_names`, helper `with_bone_weights`; `gp_armature_stroke_multibone` mendeform titik + handle Bezier. `GreasePencilDatablock.armature_entity` mengaktifkan deformasi dari pose rig scene saat evaluasi; `GpLayer.parent_bone`/`parent_inv` menempelkan layer ke tulang. Deviasi: parenting memakai `skin_mat(bone)*parent_inv` (aproksimasi keep-transform v1); bobot tidak terbawa jembatan inbetweening geometry |
+| B4 jembatan Rig2D | `bridges/rig2d_bridge.rs`: `Rig2dPlacement` (Rig2D + FK root/joint values + `Rig2dTransform3D` SRT/billboard + warna) di `UnifiedScene.rig2d_placements`; evaluasi per render memakai FK + deformasi skinned mesh owner rigging lalu digambar sebagai mesh pipeline standar (lighting/depth gratis). Deviasi: pose dievaluasi saat export (belum masuk `EvaluatedSceneFrame`); cloth 2D XPBD & IK solvers belum terhubung |
 | K-GP28 perceptual supersample | Target akumulasi GP + reveal kini 2× resolusi output; composite menurunkannya dengan rata-rata 4 subpiksel di ruang perseptual (port `colorspace_scene_to_perceptual`/`_to_scene`: `log2(c+0.5)`/`exp2(c)-0.5`, alpha linier) — matematika sama dengan accumulation shader upstream. Deviasi: tahap SMAA luma 3-pass upstream (edge/weight/resolve + search/area textures) tidak diporting; tepi GP di-antialias oleh supersampling 2× ini di atas SSAA medoid scene yang sudah ada |
 
 ## Rencana fase (per §11 spesifikasi, dipecah per sub-langkah terverifikasi)
@@ -65,6 +66,7 @@ sesuai konvensi indeks.
 - **Fase B — Material, Layer & Rigged 2D:** `GpMaterialStyle` → triangulasi
   fill (selesai A6a) → layer blend/mask (K-GP6) → vertex-group multi-bone +
   armature (K-GP15) → layer parenting → jembatan `Rig2D` → `UnifiedScene`.
+  **Selesai** (B1, B2a/b, B3, B4 ter-commit di branch).
 - **Fase C — Frame-by-Frame, Edit & Interaksi 3D:** onion skinning
   (K-GP17) → multi-frame ops (K-GP25 edit) → canvas placement (K-GP9) →
   pen/primitif (K-GP19-alat/K-GP22) → erase → boolean/carver (K-GP21) →
@@ -200,3 +202,8 @@ sesuai konvensi indeks.
   `cargo test -p scene-core --test geometry_parity_e2e
   gp_armature_evaluation_deforms_by_bone_poses` → 1 passed (titik
   terbobot dan layer terparenting sama-sama bergeser +2x oleh pose).
+- B4 (Rig2D bridge): `cargo test -p scene-core --lib rig2d_bridge` → 2
+  passed (deformasi FK + transform, basis billboard menghadap kamera);
+  `cargo test -p scene-core --test geometry_parity_e2e
+  rig2d_placement_paints_through_unified_scene_render` → 1 passed (quad
+  Rig2D merah mengecat tengah frame lewat `render_frame_rgba`).
