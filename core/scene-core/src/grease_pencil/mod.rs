@@ -713,6 +713,70 @@ impl Default for GpMaterialStyle {
     }
 }
 
+/// Onion skinning frame selection mode (kernel K-GP17).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpOnionMode {
+    /// Fixed step offsets around the current frame.
+    #[default]
+    Absolute,
+    /// Previous/next keyframes around the current frame.
+    Relative,
+    /// Only explicitly selected frames.
+    Selected,
+}
+
+/// Onion skinning settings on a GP datablock (kernel K-GP17).
+/// Ghost strokes evaluate only in preview (`gp_onion_preview`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpOnionSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub mode: GpOnionMode,
+    #[serde(default = "default_gp_onion_count")]
+    pub num_before: i32,
+    #[serde(default = "default_gp_onion_count")]
+    pub num_after: i32,
+    /// Frame step for Absolute mode.
+    #[serde(default = "default_gp_one_i32")]
+    pub frame_step: i32,
+    #[serde(default = "default_gp_true")]
+    pub use_fade: bool,
+    #[serde(default = "default_gp_true")]
+    pub use_custom_colors: bool,
+    pub color_before: [f32; 4],
+    pub color_after: [f32; 4],
+    /// Frames used by the Selected mode.
+    #[serde(default)]
+    pub selected_frames: Vec<i32>,
+}
+
+fn default_gp_onion_count() -> i32 {
+    1
+}
+fn default_gp_one_i32() -> i32 {
+    1
+}
+
+impl Default for GpOnionSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: GpOnionMode::Absolute,
+            num_before: 1,
+            num_after: 1,
+            frame_step: 1,
+            use_fade: true,
+            use_custom_colors: true,
+            color_before: [0.2, 0.8, 0.2, 1.0],
+            color_after: [0.8, 0.2, 0.2, 1.0],
+            selected_frames: Vec::new(),
+        }
+    }
+}
+
 /// A Grease Pencil datablock: named layers of keyframed strokes (2D hand-drawn animation).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -732,6 +796,9 @@ pub struct GreasePencilDatablock {
     /// Bone name table indexed by `GpPoint::bone_indices` (K-GP15).
     #[serde(default)]
     pub bone_names: Vec<String>,
+    /// Onion skinning settings (kernel K-GP17).
+    #[serde(default)]
+    pub onion: GpOnionSettings,
 }
 
 impl GreasePencilDatablock {
@@ -743,6 +810,7 @@ impl GreasePencilDatablock {
             material_styles: BTreeMap::new(),
             armature_entity: None,
             bone_names: Vec::new(),
+            onion: GpOnionSettings::default(),
         }
     }
 
@@ -947,6 +1015,7 @@ fn gp_style_of<'a>(
 pub fn evaluated_gp_fill_vertices(
     strokes: &[crate::unified_scene::EvaluatedGpStroke],
     styles: &BTreeMap<String, GpMaterialStyle>,
+    onion_settings: &BTreeMap<String, GpOnionSettings>,
 ) -> Vec<render_gpu::gp_strokes::GpFillVertex> {
     use render_gpu::gp_strokes::{
         gp_fill_vertex_soup, GpFillVertex, GP_FILL_HOLDOUT, GP_FILL_ORDER3D, GP_FILL_USE_LIGHTS,
@@ -1003,7 +1072,7 @@ pub fn evaluated_gp_fill_vertices(
         if stroke.holdout {
             flags |= GP_FILL_HOLDOUT;
         }
-        let color = match gp_style_of(styles, evaluated) {
+        let mut color = match gp_style_of(styles, evaluated) {
             Some(s) => [
                 s.fill_color[0],
                 s.fill_color[1],
@@ -1024,6 +1093,23 @@ pub fn evaluated_gp_fill_vertices(
                     .clamp(0.0, 1.0),
             ],
         };
+        // K-GP17: ghost fade (+ optional tint) from the source stroke.
+        if let Some(fade) = evaluated.onion_fade {
+            color[3] = (color[3] * fade).clamp(0.0, 1.0);
+            if let Some(o) = onion_settings.get(&evaluated.datablock) {
+                if o.use_custom_colors {
+                    let tint = if evaluated.onion_before {
+                        o.color_before
+                    } else {
+                        o.color_after
+                    };
+                    let m = (1.0 - fade) * 0.7;
+                    for c in 0..3 {
+                        color[c] = color[c] * (1.0 - m) + tint[c] * m;
+                    }
+                }
+            }
+        }
         let soup_vertices: Vec<[f32; 3]> = mesh
             .vertices
             .iter()
@@ -1039,12 +1125,46 @@ pub fn evaluated_gp_fill_vertices(
     out
 }
 
+/// K-GP17: applies onion fade (alpha scale) and optional before/after
+/// tint to a stroke's GPU segments.
+fn gp_apply_onion_tint(
+    part: &mut [render_gpu::gp_strokes::GpStrokeSegmentData],
+    evaluated: &crate::unified_scene::EvaluatedGpStroke,
+    onion_settings: &BTreeMap<String, GpOnionSettings>,
+) {
+    let Some(fade) = evaluated.onion_fade else {
+        return;
+    };
+    let tint = onion_settings
+        .get(&evaluated.datablock)
+        .filter(|o| o.use_custom_colors)
+        .map(|o| {
+            if evaluated.onion_before {
+                o.color_before
+            } else {
+                o.color_after
+            }
+        });
+    for seg in part.iter_mut() {
+        for col in [&mut seg.col1, &mut seg.col2] {
+            col[3] = (col[3] * fade).clamp(0.0, 1.0);
+            if let Some(t) = tint {
+                let m = (1.0 - fade) * 0.7;
+                for c in 0..3 {
+                    col[c] = col[c] * (1.0 - m) + t[c] * m;
+                }
+            }
+        }
+    }
+}
+
 /// Converts evaluated frame strokes into GPU segment instances for
 /// `RigRenderer::upload_gp_strokes` (kernel K-GP1 bridge). Hidden
 /// strokes contribute nothing.
 pub fn evaluated_gp_segments(
     strokes: &[crate::unified_scene::EvaluatedGpStroke],
     styles: &BTreeMap<String, GpMaterialStyle>,
+    onion_settings: &BTreeMap<String, GpOnionSettings>,
 ) -> Vec<render_gpu::gp_strokes::GpStrokeSegmentData> {
     let mut out = Vec::new();
     for evaluated in strokes {
@@ -1092,6 +1212,7 @@ pub fn evaluated_gp_segments(
                     seg.flags |= render_gpu::gp_strokes::GP_STROKE_USE_LIGHTS;
                 }
             }
+            gp_apply_onion_tint(&mut part, evaluated, onion_settings);
             out.extend(part);
         } else {
             let mut part = render_gpu::gp_strokes::gp_stroke_segments(
@@ -1114,6 +1235,7 @@ pub fn evaluated_gp_segments(
                     seg.flags |= render_gpu::gp_strokes::GP_STROKE_USE_LIGHTS;
                 }
             }
+            gp_apply_onion_tint(&mut part, evaluated, onion_settings);
             out.extend(part);
         }
     }
@@ -2287,8 +2409,10 @@ mod tests {
             mask_layer: None,
             mask_invert: false,
             layer_visible: true,
+            onion_fade: None,
+            onion_before: false,
         };
-        let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new());
+        let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new(), &BTreeMap::new());
         assert_eq!(segs.len(), 2, "one dot instance per point");
         assert_eq!(segs[0].flags & GP_STROKE_DOTS, GP_STROKE_DOTS);
         assert_eq!(segs[0].flags & 0x3, GP_STROKE_ALIGNMENT_FIXED);
@@ -2305,8 +2429,10 @@ mod tests {
             mask_layer: None,
             mask_invert: false,
             layer_visible: true,
+            onion_fade: None,
+            onion_before: false,
         };
-        let segs1 = evaluated_gp_segments(std::slice::from_ref(&evaluated_single), &BTreeMap::new());
+        let segs1 = evaluated_gp_segments(std::slice::from_ref(&evaluated_single), &BTreeMap::new(), &BTreeMap::new());
         assert_eq!(segs1.len(), 1);
         assert_eq!(segs1[0].flags & GP_STROKE_DOTS, GP_STROKE_DOTS);
     }
@@ -2329,8 +2455,10 @@ mod tests {
             mask_layer: None,
             mask_invert: false,
             layer_visible: true,
+            onion_fade: None,
+            onion_before: false,
         };
-        let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new());
+        let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new(), &BTreeMap::new());
         assert_eq!(segs.len(), 1);
         assert_ne!(segs[0].flags & GP_STROKE_HOLDOUT, 0);
     }
@@ -2353,8 +2481,10 @@ mod tests {
             mask_layer: None,
             mask_invert: false,
             layer_visible: true,
+            onion_fade: None,
+            onion_before: false,
         };
-        let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new());
+        let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new(), &BTreeMap::new());
         assert_eq!(segs.len(), 1);
         assert_ne!(segs[0].flags & GP_STROKE_ORDER3D, 0);
     }
@@ -2383,8 +2513,10 @@ mod tests {
             mask_layer: None,
             mask_invert: false,
             layer_visible: true,
+            onion_fade: None,
+            onion_before: false,
         };
-        let verts = evaluated_gp_fill_vertices(std::slice::from_ref(&evaluated), &BTreeMap::new());
+        let verts = evaluated_gp_fill_vertices(std::slice::from_ref(&evaluated), &BTreeMap::new(), &BTreeMap::new());
         assert_eq!(verts.len(), 6, "square = 2 triangles = 6 soup vertices");
         assert!(verts.iter().all(|v| (v.color[3] - 0.4).abs() < 1e-6));
         // Datablock (1,1,0) maps to Y-up (1,0,-1).
@@ -2392,7 +2524,7 @@ mod tests {
         // Open stroke never fills.
         let mut open = evaluated.clone();
         open.stroke.cyclic = false;
-        assert!(evaluated_gp_fill_vertices(&[open], &BTreeMap::new()).is_empty());
+        assert!(evaluated_gp_fill_vertices(&[open], &BTreeMap::new(), &BTreeMap::new()).is_empty());
     }
 
     #[test]
@@ -2438,10 +2570,12 @@ mod tests {
             mask_layer: None,
             mask_invert: false,
             layer_visible: true,
+            onion_fade: None,
+            onion_before: false,
         };
-        assert!(evaluated_gp_segments(std::slice::from_ref(&evaluated), &styles).is_empty());
+        assert!(evaluated_gp_segments(std::slice::from_ref(&evaluated), &styles, &BTreeMap::new()).is_empty());
         assert_eq!(
-            evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new()).len(),
+            evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new(), &BTreeMap::new()).len(),
             1
         );
 

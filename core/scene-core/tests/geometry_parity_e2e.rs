@@ -673,6 +673,66 @@ fn rig2d_placement_paints_through_unified_scene_render() {
 }
 
 #[test]
+fn gp_onion_skin_evaluates_ghost_frames_with_fade() {
+    // K-GP17: enabled datablock produces faded ghosts around the
+    // current frame in Absolute mode; disabled datablocks none.
+    use scene_core::grease_pencil::GpOnionSettings;
+    let mut scene =
+        UnifiedScene::from_forma_script("gp_onion_test", Some("a = box(2, 2, 2)"))
+            .expect("scene from forma script");
+    let mut ink = GpLayer::new("ink");
+    ink.add_stroke(
+        0,
+        GpStroke::new(vec![GpPoint::new(0.0, 0.0, 0.0), GpPoint::new(1.0, 0.0, 0.0)]),
+    );
+    ink.add_stroke(
+        2,
+        GpStroke::new(vec![GpPoint::new(0.0, 2.0, 0.0), GpPoint::new(1.0, 2.0, 0.0)]),
+    );
+    ink.add_stroke(
+        4,
+        GpStroke::new(vec![GpPoint::new(0.0, 4.0, 0.0), GpPoint::new(1.0, 4.0, 0.0)]),
+    );
+    let mut datablock = GreasePencilDatablock::new("hero");
+    datablock.onion = GpOnionSettings {
+        enabled: true,
+        num_before: 2,
+        num_after: 1,
+        frame_step: 2,
+        ..Default::default()
+    };
+    datablock.add_layer(ink);
+    scene.register_grease_pencil(datablock);
+
+    // Current frame 4: before ghosts at frames 2 (fade .5) and 0 (.25),
+    // after ghost at frame 6 (hold of frame 4 strokes, fade .5).
+    let ghosts = scene.evaluate_onion_skin_at_frame(4, &Default::default());
+    assert_eq!(ghosts.len(), 3, "2 before + 1 after ghost strokes");
+    let before2 = ghosts
+        .iter()
+        .find(|g| g.onion_before && (g.onion_fade.unwrap() - 0.5).abs() < 1e-6)
+        .expect("nearest before ghost");
+    assert!((before2.stroke.points[0].co[1] - 2.0).abs() < 1e-6, "frame2 y=2");
+    let before0 = ghosts
+        .iter()
+        .find(|g| g.onion_before && (g.onion_fade.unwrap() - 0.25).abs() < 1e-6)
+        .expect("far before ghost");
+    assert!((before0.stroke.points[0].co[1] - 0.0).abs() < 1e-6, "frame0 y=0");
+    let after = ghosts.iter().find(|g| !g.onion_before).expect("after ghost");
+    assert!((after.onion_fade.unwrap() - 0.5).abs() < 1e-6);
+
+    // Preview flag gates inclusion in evaluated frames.
+    datablock_onion_disable(&mut scene);
+    assert!(scene.evaluate_onion_skin_at_frame(4, &Default::default()).is_empty());
+}
+
+fn datablock_onion_disable(scene: &mut UnifiedScene) {
+    if let Some(db) = scene.grease_pencil_datablocks.get_mut("hero") {
+        db.onion.enabled = false;
+    }
+}
+
+#[test]
 fn gp_strokes_paint_through_unified_scene_render() {
     // K-GP1 bridge: evaluated datablock strokes upload to the GPU
     // renderer inside `UnifiedScene::render_frame_rgba` and paint.

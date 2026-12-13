@@ -144,6 +144,10 @@ pub struct EvaluatedGpStroke {
     /// False when the layer is hidden or consumed purely as a mask
     /// source (evaluated strokes are kept for the mask pass).
     pub layer_visible: bool,
+    /// K-GP17 onion ghost fade factor (`None` = current frame stroke).
+    pub onion_fade: Option<f32>,
+    /// K-GP17 ghost direction (before = tinted with `color_before`).
+    pub onion_before: bool,
 }
 
 /// Complete causal frame evaluation result across Motion -> Rig -> Forma Skinning.
@@ -294,6 +298,9 @@ pub struct UnifiedScene {
     /// K-GP24 GP parameter overrides by path (e.g. `modifier:...`,
     /// `fx:...`), each an F-Curve set resolved per frame.
     pub gp_parameter_overrides: BTreeMap<String, (Vec<motion::ScalarKeyframe>, motion::FcurveSpec)>,
+    /// K-GP17: include onion ghost strokes in evaluated frames
+    /// (viewport preview only; final render/export keeps it off).
+    pub gp_onion_preview: bool,
 }
 
 /// K-SIM8 rigid-body component kind (Blender Active/Passive/Animated).

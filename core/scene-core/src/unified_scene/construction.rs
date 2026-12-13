@@ -104,6 +104,7 @@ impl UnifiedScene {
             grease_pencil_datablocks: BTreeMap::new(),
             gp_parameter_overrides: BTreeMap::new(),
             rig2d_placements: Vec::new(),
+            gp_onion_preview: false,
         };
         let mod_ids: Vec<String> = scene.modifier_stacks.keys().cloned().collect();
         for id in mod_ids {
@@ -205,6 +206,7 @@ impl UnifiedScene {
             grease_pencil_datablocks: BTreeMap::new(),
             gp_parameter_overrides: BTreeMap::new(),
             rig2d_placements: Vec::new(),
+            gp_onion_preview: false,
         })
     }
 

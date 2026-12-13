@@ -495,8 +495,119 @@ impl UnifiedScene {
                         mask_layer: mask_layer.clone(),
                         mask_invert,
                         layer_visible: visible,
+                        onion_fade: None,
+                        onion_before: false,
                     });
                 }
+            }
+        }
+        out
+    }
+
+    /// K-GP17: onion ghost strokes around `frame` from datablocks with
+    /// onion skinning enabled. Ghosts carry `onion_fade` (alpha scale,
+    /// halving per step when fading) and before/after direction;
+    /// invisible (mask-source) layers are excluded.
+    pub fn evaluate_onion_skin_at_frame(
+        &self,
+        frame: i32,
+        poses: &BTreeMap<String, BoneWorldPose>,
+    ) -> Vec<EvaluatedGpStroke> {
+        use crate::grease_pencil::GpOnionMode;
+        let mut ghost_frames: Vec<i32> = Vec::new();
+        let mut fade_by_frame: std::collections::BTreeMap<i32, f32> =
+            std::collections::BTreeMap::new();
+        let mut before_by_frame: std::collections::BTreeMap<i32, bool> =
+            std::collections::BTreeMap::new();
+        for datablock in self.grease_pencil_datablocks.values() {
+            let o = &datablock.onion;
+            if !o.enabled {
+                continue;
+            }
+            let frames: Vec<(i32, bool)> = match o.mode {
+                GpOnionMode::Absolute => {
+                    let step = o.frame_step.max(1);
+                    (1..=o.num_before.max(0))
+                        .map(|i| (frame - i * step, true))
+                        .chain((1..=o.num_after.max(0)).map(|i| (frame + i * step, false)))
+                        .collect()
+                }
+                GpOnionMode::Relative => {
+                    let mut keys: Vec<i32> = datablock
+                        .layers
+                        .iter()
+                        .flat_map(|l| l.frames.keys().copied())
+                        .collect();
+                    keys.sort_unstable();
+                    keys.dedup();
+                    let before: Vec<i32> = keys
+                        .iter()
+                        .copied()
+                        .filter(|f| *f < frame)
+                        .rev()
+                        .take(o.num_before.max(0) as usize)
+                        .collect();
+                    let after: Vec<i32> = keys
+                        .iter()
+                        .copied()
+                        .filter(|f| *f > frame)
+                        .take(o.num_after.max(0) as usize)
+                        .collect();
+                    before
+                        .into_iter()
+                        .map(|f| (f, true))
+                        .chain(after.into_iter().map(|f| (f, false)))
+                        .collect()
+                }
+                GpOnionMode::Selected => o
+                    .selected_frames
+                    .iter()
+                    .filter(|f| **f != frame)
+                    .map(|f| (*f, *f < frame))
+                    .collect(),
+            };
+            // Fade ranks by step within each side (nearest = rank 0).
+            let mut before_rank = 0usize;
+            let mut after_rank = 0usize;
+            for (f, before) in frames {
+                let rank = if before {
+                    let r = before_rank;
+                    before_rank += 1;
+                    r
+                } else {
+                    let r = after_rank;
+                    after_rank += 1;
+                    r
+                };
+                let fade = if o.use_fade {
+                    0.5f32.powi(rank as i32 + 1)
+                } else {
+                    1.0
+                };
+                fade_by_frame.insert(f, fade);
+                before_by_frame.insert(f, before);
+                if !ghost_frames.contains(&f) {
+                    ghost_frames.push(f);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for f in ghost_frames {
+            let Some(&fade) = fade_by_frame.get(&f) else {
+                continue;
+            };
+            let before = before_by_frame.get(&f).copied().unwrap_or(true);
+            for mut evaluated in self.evaluate_grease_pencil_at_frame_with_poses(f, poses) {
+                let enabled = self
+                    .grease_pencil_datablocks
+                    .get(&evaluated.datablock)
+                    .is_some_and(|d| d.onion.enabled);
+                if !enabled || !evaluated.layer_visible {
+                    continue;
+                }
+                evaluated.onion_fade = Some(fade);
+                evaluated.onion_before = before;
+                out.push(evaluated);
             }
         }
         out
@@ -995,7 +1106,11 @@ impl UnifiedScene {
         // K-GP-A3: Grease Pencil strokes at this scene time
         // (GP frame = round(time_s * GP_DEFAULT_FPS)).
         let gp_frame = (time_s.max(0.0) * crate::grease_pencil::GP_DEFAULT_FPS).round() as i32;
-        let gp_strokes = self.evaluate_grease_pencil_at_frame_with_poses(gp_frame, &poses);
+        let mut gp_strokes = self.evaluate_grease_pencil_at_frame_with_poses(gp_frame, &poses);
+        // K-GP17: onion ghosts only in preview mode (never in exports).
+        if self.gp_onion_preview {
+            gp_strokes.extend(self.evaluate_onion_skin_at_frame(gp_frame, &poses));
+        }
 
         // K-GP24: resolved GP parameter overrides at this scene time.
         let gp_parameters = self.evaluate_gp_parameters(time_s);
