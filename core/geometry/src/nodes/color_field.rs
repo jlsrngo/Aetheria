@@ -40,6 +40,11 @@ pub enum ColorFieldExpr {
         color1: [f64; 4],
         color2: [f64; 4],
     },
+    /// Stored Grease Pencil stroke point color (Blender Grease
+    /// Pencil Color input field, stroke domain).
+    GreasePencilColor,
+    /// Stored Grease Pencil fill color (fill domain).
+    GreasePencilFillColor,
     /// White noise color (K-SIM19): per-index deterministic hash RGB, alpha 1.
     WhiteNoise {
         #[serde(default)]
@@ -55,6 +60,8 @@ impl ColorFieldExpr {
     pub fn eval_color(&self, ctx: &FieldContext) -> [f64; 4] {
         match self {
             Self::ConstColor { value } => *value,
+            Self::GreasePencilColor => ctx.gp_color,
+            Self::GreasePencilFillColor => ctx.gp_fill_color,
             Self::CombineColor { r, g, b, a } => {
                 [r.eval(ctx), g.eval(ctx), b.eval(ctx), a.eval(ctx)]
             }

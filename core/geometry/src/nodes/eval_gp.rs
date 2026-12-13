@@ -7,6 +7,30 @@ use crate::core::math::Vec3;
 use crate::core::PolyMesh;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Populates the Grease Pencil input-field slots from a stroke's
+/// current values. Stroke-domain contexts (`point: None`) broadcast
+/// the first point for point-domain slots — this kernel has no
+/// domain-interpolation layer between GP field domains.
+fn gp_fill_ctx(ctx: &mut FieldContext, stroke: &GeoGpStroke, point: Option<usize>) {
+    let c4 = |c: [f32; 4]| [c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64];
+    let idx = point.unwrap_or(0);
+    ctx.gp_color = stroke
+        .colors
+        .get(idx)
+        .or_else(|| stroke.colors.first())
+        .map(|&c| c4(c))
+        .unwrap_or([1.0; 4]);
+    ctx.gp_softness = stroke
+        .softness
+        .get(idx)
+        .or_else(|| stroke.softness.first())
+        .map(|&v| v as f64)
+        .unwrap_or(0.0);
+    ctx.gp_fill_color = c4(stroke.fill_color);
+    ctx.gp_opacity = stroke.opacity as f64;
+    ctx.gp_fill_opacity = stroke.fill_opacity as f64;
+}
+
 
 pub(super) fn eval_curves_to_grease_pencil(
     graph: &GeometryNodeGraph,
@@ -90,7 +114,8 @@ pub(super) fn eval_set_grease_pencil_color(
                     let mut global = 0usize;
                     for stroke in &mut gp.strokes {
                         for pi in 0..stroke.points.len() {
-                            let ctx = topo.point_context(global, &parent);
+                            let mut ctx = topo.point_context(global, &parent);
+                            gp_fill_ctx(&mut ctx, stroke, Some(pi));
                             global += 1;
                             let selected = match selection_field {
                                 Some(sel) => sel.eval(&ctx) > 0.5,
@@ -108,7 +133,8 @@ pub(super) fn eval_set_grease_pencil_color(
                     }
                 } else {
                     for (si, stroke) in gp.strokes.iter_mut().enumerate() {
-                        let ctx = topo.curve_context(si, &parent);
+                        let mut ctx = topo.curve_context(si, &parent);
+                        gp_fill_ctx(&mut ctx, stroke, None);
                         let selected = match selection_field {
                             Some(sel) => sel.eval(&ctx) > 0.5,
                             None => true,
@@ -159,7 +185,8 @@ pub(super) fn eval_set_grease_pencil_opacity(
                     ..Default::default()
                 };
                 for (si, stroke) in gp.strokes.iter_mut().enumerate() {
-                    let ctx = topo.curve_context(si, &parent);
+                    let mut ctx = topo.curve_context(si, &parent);
+                    gp_fill_ctx(&mut ctx, stroke, None);
                     let selected = match selection_field {
                         Some(sel) => sel.eval(&ctx) > 0.5,
                         None => true,
@@ -202,7 +229,8 @@ pub(super) fn eval_set_grease_pencil_softness(
                 let mut global = 0usize;
                 for stroke in &mut gp.strokes {
                     for pi in 0..stroke.points.len() {
-                        let ctx = topo.point_context(global, &parent);
+                        let mut ctx = topo.point_context(global, &parent);
+                        gp_fill_ctx(&mut ctx, stroke, Some(pi));
                         global += 1;
                         let selected = match selection_field {
                             Some(sel) => sel.eval(&ctx) > 0.5,

@@ -81,6 +81,17 @@ pub struct FieldContext {
     /// evaluation sites), shared across points; `None` outside those
     /// sites, where `NamedFloatAttribute` yields its fallback.
     pub named_float_attributes: Option<std::sync::Arc<std::collections::BTreeMap<String, Vec<f64>>>>,
+    /// Grease Pencil stroke point color of the current GP point
+    /// (white outside GP evaluation sites).
+    pub gp_color: [f64; 4],
+    /// Grease Pencil fill color of the current GP stroke.
+    pub gp_fill_color: [f64; 4],
+    /// Grease Pencil stroke opacity (stroke domain).
+    pub gp_opacity: f64,
+    /// Grease Pencil fill opacity (stroke domain).
+    pub gp_fill_opacity: f64,
+    /// Grease Pencil point softness of the current GP point.
+    pub gp_softness: f64,
 }
 
 thread_local! {
@@ -135,6 +146,11 @@ impl Default for FieldContext {
             curve_handle_left: Vec3::ZERO,
             curve_handle_right: Vec3::ZERO,
             named_float_attributes: None,
+            gp_color: [1.0; 4],
+            gp_fill_color: [1.0; 4],
+            gp_opacity: 1.0,
+            gp_fill_opacity: 1.0,
+            gp_softness: 0.0,
         }
     }
 }
@@ -185,6 +201,14 @@ pub enum FieldExpr {
     CurveRadius,
     /// Tilt of the current curve point (Blender Input Tilt field).
     CurveTilt,
+    /// Opacity of the current Grease Pencil stroke (Blender Grease
+    /// Pencil Opacity input field).
+    GreasePencilOpacity,
+    /// Fill opacity of the current Grease Pencil stroke.
+    GreasePencilFillOpacity,
+    /// Softness of the current Grease Pencil point (Blender Grease
+    /// Pencil Softness input field).
+    GreasePencilSoftness,
     /// Resolution per segment of the current spline (Blender Input
     /// Spline Resolution field).
     SplineResolution,
@@ -711,6 +735,9 @@ impl FieldExpr {
             Self::SplineCyclic => ctx.spline_cyclic,
             Self::CurveRadius => ctx.curve_radius,
             Self::CurveTilt => ctx.curve_tilt,
+            Self::GreasePencilOpacity => ctx.gp_opacity,
+            Self::GreasePencilFillOpacity => ctx.gp_fill_opacity,
+            Self::GreasePencilSoftness => ctx.gp_softness,
             Self::NamedFloatAttribute { name, fallback } => {
                 match &ctx.named_float_attributes {
                     Some(map) => match map.get(name) {

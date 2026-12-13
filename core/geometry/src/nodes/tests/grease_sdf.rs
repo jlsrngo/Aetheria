@@ -169,3 +169,60 @@
         let box_mesh = box_graph.evaluate_mesh(&BTreeMap::new()).unwrap();
         assert!(!box_mesh.faces.is_empty());
     }
+
+    #[test]
+    fn grease_pencil_input_fields_read_stored_values() {
+        // GP input fields (color/opacity/softness/fill) read back
+        // stored stroke values inside Set GP nodes: set distinct
+        // values, then re-set each attribute from its getter field.
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        let ins = |nodes: &mut BTreeMap<String, GeoNodeKind>, id: &str, k: GeoNodeKind| {
+            nodes.insert(id.into(), k);
+        };
+        ins(&mut nodes, "line", GeoNodeKind::LineCurve {
+            points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+        });
+        ins(&mut nodes, "gp", GeoNodeKind::CurvesToGreasePencil { curve: "line".into() });
+        ins(&mut nodes, "colored", GeoNodeKind::SetGreasePencilColor {
+            grease_pencil: "gp".into(), mode: "stroke".into(),
+            color_field: Box::new(ColorFieldExpr::ConstColor { value: [1.0, 0.0, 0.0, 0.3] }),
+            opacity_field: Some(Box::new(FieldExpr::Const { value: 0.3 })), selection_field: None,
+        });
+        ins(&mut nodes, "op", GeoNodeKind::SetGreasePencilOpacity {
+            grease_pencil: "colored".into(),
+            opacity_field: Box::new(FieldExpr::Const { value: 0.4 }), selection_field: None,
+        });
+        ins(&mut nodes, "softfromop", GeoNodeKind::SetGreasePencilSoftness {
+            grease_pencil: "op".into(),
+            softness_field: Box::new(FieldExpr::GreasePencilOpacity), selection_field: None,
+        });
+        ins(&mut nodes, "colorcopy", GeoNodeKind::SetGreasePencilColor {
+            grease_pencil: "softfromop".into(), mode: "stroke".into(),
+            color_field: Box::new(ColorFieldExpr::GreasePencilColor),
+            opacity_field: None, selection_field: None,
+        });
+        ins(&mut nodes, "fillset", GeoNodeKind::SetGreasePencilColor {
+            grease_pencil: "colorcopy".into(), mode: "fill".into(),
+            color_field: Box::new(ColorFieldExpr::ConstColor { value: [0.0, 1.0, 0.0, 1.0] }),
+            opacity_field: Some(Box::new(FieldExpr::Const { value: 0.25 })), selection_field: None,
+        });
+        ins(&mut nodes, "final", GeoNodeKind::SetGreasePencilColor {
+            grease_pencil: "fillset".into(), mode: "fill".into(),
+            color_field: Box::new(ColorFieldExpr::GreasePencilFillColor),
+            opacity_field: Some(Box::new(FieldExpr::GreasePencilFillOpacity)), selection_field: None,
+        });
+        let graph = GeometryNodeGraph { nodes, output_node: "final".into() };
+        let gp: GeoGreasePencil = match graph
+            .eval_node("final", &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+            .unwrap()
+        {
+            GeoValue::GreasePencil(gp) => gp,
+            other => panic!("expected GreasePencil {other:?}"),
+        };
+        let s = &gp.strokes[0];
+        assert!(s.colors.iter().all(|c| *c == [1.0, 0.0, 0.0, 0.3]), "stroke color round-trip: {:?}", s.colors);
+        assert_eq!(s.opacity, 0.4, "stroke opacity set");
+        assert!(s.softness.iter().all(|v| *v == 0.4), "softness read from GP opacity: {:?}", s.softness);
+        assert_eq!(s.fill_color, [0.0, 1.0, 0.0, 1.0], "fill color round-trip");
+        assert_eq!(s.fill_opacity, 0.25, "fill opacity round-trip");
+    }
