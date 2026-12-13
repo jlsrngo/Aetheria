@@ -960,6 +960,141 @@ fn extract_wav_pcm16_rms(path: &Path, start_s: f32, fps: f32) -> Vec<(f32, f32)>
         .collect()
 }
 
+/// Image-sequence file format for mastering stills (K-CMP17.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageSequenceFormat {
+    /// 16-bit RGBA PNG.
+    Png16,
+    /// Multi-layer-capable OpenEXR (single `beauty` RGBA layer here).
+    Exr,
+    /// Minimal DPX v2.0, 8-bit RGB (documented v1 subset).
+    Dpx,
+}
+
+impl ImageSequenceFormat {
+    pub fn extension(&self) -> &'static str {
+        match self {
+            ImageSequenceFormat::Png16 => "png",
+            ImageSequenceFormat::Exr => "exr",
+            ImageSequenceFormat::Dpx => "dpx",
+        }
+    }
+}
+
+/// Writes a minimal DPX v2.0 file (K-CMP17.2): 2176-byte header
+/// (file-info 640 + image-info 768 + film-info 768, big-endian),
+/// single RGB element, 8-bit components, packed RGB pixel rows.
+/// Reserved/user sections are zeroed (documented v1 subset).
+fn encode_dpx_minimal(img: &crate::compositor::FloatImage) -> Vec<u8> {
+    let data_len = (img.width as usize) * (img.height as usize) * 3;
+    let total = 2176 + data_len;
+    let mut out = vec![0u8; total];
+    out[0..4].copy_from_slice(b"SDPX");
+    out[4..12].copy_from_slice(b"V2.0\0\0\0\0");
+    out[12..16].copy_from_slice(&(total as u32).to_be_bytes());
+    let dt = b"2026:01:01:00:00:00:LZ";
+    out[316..316 + dt.len()].copy_from_slice(dt);
+    // Image information header at 640.
+    out[642..644].copy_from_slice(&1u16.to_be_bytes()); // one element
+    out[644..648].copy_from_slice(&img.width.to_be_bytes());
+    out[648..652].copy_from_slice(&img.height.to_be_bytes());
+    // Element 0 descriptor at 680.
+    out[680..682].copy_from_slice(&1u16.to_be_bytes()); // RGB descriptor
+    out[683] = 1; // colorimetric: ITU-R BT.601
+    out[684] = 8; // bit depth
+    out[685] = 0; // packing: packed
+    // scale=1/min=0 float fields for R,G,B,A start at 689.
+    for off in [689usize, 697, 705, 713] {
+        out[off..off + 4].copy_from_slice(&1.0f32.to_be_bytes());
+    }
+    let mut p = 2176usize;
+    for px in img.data.chunks_exact(4) {
+        for &c in &px[..3] {
+            out[p] = (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+            p += 1;
+        }
+    }
+    out
+}
+
+/// Exports frames as a numbered image sequence (K-CMP17.2):
+/// `directory/{number:06}.{ext}` starting at `first_number`.
+/// Returns the written paths in frame order.
+pub fn export_image_sequence(
+    frames: &[crate::compositor::FloatImage],
+    format: ImageSequenceFormat,
+    directory: &Path,
+    first_number: i64,
+) -> Result<Vec<PathBuf>, String> {
+    if frames.is_empty() {
+        return Err("[CHECK] image sequence export requires at least one frame".into());
+    }
+    std::fs::create_dir_all(directory)
+        .map_err(|e| format!("[CHECK] cannot create sequence directory {}: {e}", directory.display()))?;
+    let mut paths = Vec::with_capacity(frames.len());
+    for (i, frame) in frames.iter().enumerate() {
+        if frame.width == 0 || frame.height == 0 {
+            return Err(format!(
+                "[CHECK] sequence frame {i} has zero dimensions {}x{}",
+                frame.width, frame.height
+            ));
+        }
+        let n = first_number + i as i64;
+        let path = directory.join(format!("{:06}.{}", n, format.extension()));
+        match format {
+            ImageSequenceFormat::Png16 => {
+                let data16: Vec<u16> = frame
+                    .data
+                    .iter()
+                    .map(|&v| (v.clamp(0.0, 1.0) * 65535.0).round() as u16)
+                    .collect();
+                let buf = image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_vec(
+                    frame.width,
+                    frame.height,
+                    data16,
+                )
+                .ok_or_else(|| {
+                    format!("[CHECK] PNG16 frame {i} data {} does not match {}x{}", frame.data.len(), frame.width, frame.height)
+                })?;
+                buf.save(&path).map_err(|e| {
+                    format!("[CHECK] PNG16 write to {} failed: {e}", path.display())
+                })?;
+            }
+            ImageSequenceFormat::Exr => {
+                use exr::prelude::*;
+                let size = Vec2(frame.width as usize, frame.height as usize);
+                let data = frame.data.clone();
+                let lw = frame.width as usize;
+                let layer = Layer::new(
+                    size,
+                    LayerAttributes::named("beauty"),
+                    Encoding::FAST_LOSSLESS,
+                    SpecificChannels::rgba(move |pos: Vec2<usize>| {
+                        let idx = (pos.1 * lw + pos.0) * 4;
+                        (data[idx], data[idx + 1], data[idx + 2], data[idx + 3])
+                    }),
+                );
+                let image = Image::from_layers(
+                    ImageAttributes::new(IntegerBounds::from_dimensions(size)),
+                    vec![layer],
+                );
+                image.write().to_file(&path).map_err(|e| {
+                    format!("[CHECK] EXR write to {} failed: {e}", path.display())
+                })?;
+            }
+            ImageSequenceFormat::Dpx => {
+                let bytes = encode_dpx_minimal(frame);
+                std::fs::write(&path, bytes).map_err(|e| {
+                    format!("[CHECK] DPX write to {} failed: {e}", path.display())
+                })?;
+            }
+        }
+        paths.push(path);
+    }
+    Ok(paths)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1031,5 +1166,49 @@ mod tests {
             MasteringSettings { container: MasteringContainer::Mkv, ..Default::default() }.extension(),
             "mkv"
         );
+    }
+
+    /// K-CMP17.2: image sequence writers produce valid headers.
+    #[test]
+    fn image_sequence_formats_write_valid_headers() {
+        use crate::compositor::FloatImage;
+        let frame = |r: f32| FloatImage {
+            width: 2,
+            height: 1,
+            data: vec![r, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0],
+        };
+        let frames = vec![frame(0.25), frame(0.75)];
+        let dir = std::env::temp_dir().join("aetheria_imgseq_test");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // PNG16: signature + IHDR bit depth 16 / color type 6.
+        let paths = export_image_sequence(&frames, ImageSequenceFormat::Png16, &dir, 1).unwrap();
+        assert_eq!(paths.len(), 2);
+        assert!(paths[0].ends_with("000001.png"), "name {:?}", paths[0]);
+        let png = std::fs::read(&paths[0]).unwrap();
+        assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(png[24], 16, "PNG bit depth");
+        assert_eq!(png[25], 6, "PNG color type RGBA");
+
+        // EXR: magic 0x762f3101.
+        let paths = export_image_sequence(&frames, ImageSequenceFormat::Exr, &dir, 1).unwrap();
+        let exr = std::fs::read(&paths[0]).unwrap();
+        assert_eq!(&exr[0..4], &[0x76, 0x2f, 0x31, 0x01]);
+
+        // DPX: magic SDPX, size field == file len, width field, data.
+        let paths = export_image_sequence(&frames, ImageSequenceFormat::Dpx, &dir, 1).unwrap();
+        let dpx = std::fs::read(&paths[0]).unwrap();
+        assert_eq!(&dpx[0..4], b"SDPX");
+        assert_eq!(u32::from_be_bytes(dpx[12..16].try_into().unwrap()) as usize, dpx.len());
+        assert_eq!(u32::from_be_bytes(dpx[644..648].try_into().unwrap()), 2);
+        assert_eq!(u32::from_be_bytes(dpx[648..652].try_into().unwrap()), 1);
+        assert_eq!(dpx[2176], 64, "first red byte round(0.25*255)");
+        assert_eq!(dpx.len(), 2176 + 2 * 3);
+
+        // Validation: no frames / zero-dimension frame.
+        assert!(export_image_sequence(&[], ImageSequenceFormat::Png16, &dir, 1).is_err());
+        let empty = FloatImage { width: 0, height: 0, data: vec![] };
+        assert!(export_image_sequence(&[empty], ImageSequenceFormat::Dpx, &dir, 1).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
