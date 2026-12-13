@@ -398,6 +398,33 @@ impl UnifiedScene {
         out
     }
 
+    /// K-GP24: registers a GP parameter override by path (e.g.
+    /// `modifier:...`, `fx:...`) with an F-Curve keyframe set.
+    pub fn set_gp_parameter(
+        &mut self,
+        path: &str,
+        keyframes: Vec<motion::ScalarKeyframe>,
+    ) {
+        self.gp_parameter_overrides
+            .insert(path.to_string(), (keyframes, motion::FcurveSpec::default()));
+    }
+
+    /// K-GP24: resolves all registered GP parameter overrides at
+    /// `time_s` via the Motion scalar keyframe evaluator.
+    fn evaluate_gp_parameters(&self, time_s: f32) -> BTreeMap<String, f64> {
+        let mut out = BTreeMap::new();
+        for (path, (keys, spec)) in &self.gp_parameter_overrides {
+            let value = motion::interpolate_keyframes_scalar_ex(
+                keys,
+                time_s.max(0.0),
+                0.0,
+                spec,
+            ) as f64;
+            out.insert(path.clone(), value);
+        }
+        out
+    }
+
     pub(crate) fn evaluate_at_uncached(&self, time_s: f32) -> Result<EvaluatedSceneFrame, String> {
         let mut motion_applied_bones = Vec::new();
         let mut working_rig = self.rig.clone();
@@ -653,6 +680,7 @@ impl UnifiedScene {
                 light_params,
                 // K-GP-A3: non-rendered view layer suppresses GP too.
                 gp_strokes: Vec::new(),
+                gp_parameters: BTreeMap::new(),
             });
         }
         for id in &self.build_order {
@@ -865,6 +893,9 @@ impl UnifiedScene {
         let gp_frame = (time_s.max(0.0) * crate::grease_pencil::GP_DEFAULT_FPS).round() as i32;
         let gp_strokes = self.evaluate_grease_pencil_at_frame(gp_frame);
 
+        // K-GP24: resolved GP parameter overrides at this scene time.
+        let gp_parameters = self.evaluate_gp_parameters(time_s);
+
         Ok(EvaluatedSceneFrame {
             time_s,
             poses,
@@ -873,6 +904,7 @@ impl UnifiedScene {
             camera_params,
             light_params,
             gp_strokes,
+            gp_parameters,
         })
     }
 }

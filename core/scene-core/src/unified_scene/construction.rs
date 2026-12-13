@@ -102,6 +102,7 @@ impl UnifiedScene {
             collections: crate::collection::CollectionTree::default(),
             light_linking: crate::viewlayer::LightLinkingSet::default(),
             grease_pencil_datablocks: BTreeMap::new(),
+            gp_parameter_overrides: BTreeMap::new(),
         };
         let mod_ids: Vec<String> = scene.modifier_stacks.keys().cloned().collect();
         for id in mod_ids {
@@ -201,6 +202,7 @@ impl UnifiedScene {
             collections: crate::collection::CollectionTree::default(),
             light_linking: crate::viewlayer::LightLinkingSet::default(),
             grease_pencil_datablocks: BTreeMap::new(),
+            gp_parameter_overrides: BTreeMap::new(),
         })
     }
 

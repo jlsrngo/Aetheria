@@ -37,6 +37,7 @@ sesuai konvensi indeks.
 | K-GP-A3 wiring `UnifiedScene` | `UnifiedScene` memegang `grease_pencil_datablocks: BTreeMap<String, GreasePencilDatablock>`; API `register_grease_pencil` / `grease_pencil_datablock` / `remove_grease_pencil` (registrasi menandai pose revision dirty); `EvaluatedSceneFrame` memegang `gp_strokes: Vec<EvaluatedGpStroke>` (`EvaluatedGpStroke{datablock, layer_index, stroke}`); frame waktu → GP frame `round(time_s * GP_DEFAULT_FPS=24)`; `evaluate_grease_pencil_at_frame` interpolasi keyframe → sampling kurva (`evaluated_points(4)`) per layer/stroke; layer `hide` dan view-layer tanpa render mengurangi/menyisakan GP. Deviasi: fps hard-coded 24 (scene belum punya fps field) |
 | K-GP24 layer properties (A4a) | `GpLayerProps` (translation `[f32;3]`, rotation_deg, scale `[f32;3]`, opacity) + `GpFrame.props` (`#[serde(default)]`, JSON lama tetap terbaca); `GpLayer::set_layer_props(frame, props)`; `GpLayer::layer_props_at(frame)`: exact keyframe, lerp linear antara frame beruntun, hold dari keyframe terdekat; `EvaluatedGpStroke` kini memegang `props` terisi dari layer di `evaluate_grease_pencil_at_frame`. Deviasi: `layer.opacity` hanya dipakai bila layer belum punya keyframe props |
 | K-GP24 material override (A4b) | `GpLayer.material: Option<String>` (`#[serde(default)]`); `EvaluatedGpStroke.material: Option<String>` — layer override menang, tanpa override material di-resolve dari `datablock.materials[stroke.material_index]`. Deviasi: blend dua material per point/frame belum diimplementasikan (v1 override tunggal) |
+| K-GP24 parameter overrides (A4c) | `UnifiedScene.gp_parameter_overrides: BTreeMap<String, (Vec<ScalarKeyframe>, FcurveSpec)>` + API `set_gp_parameter(path, keyframes)`; `EvaluatedSceneFrame.gp_parameters: BTreeMap<String, f64>` di-resolve per `time_s` via `motion::interpolate_keyframes_scalar_ex`. Deviasi: path abstrak (contoh `modifier:...` / `fx:...` belum diklasifikasi ke struktur modifier/FX khusus) |
 
 ## Rencana fase (per §11 spesifikasi, dipecah per sub-langkah terverifikasi)
 
@@ -101,3 +102,6 @@ sesuai konvensi indeks.
   --test geometry_parity_e2e grease_pencil_registers_and_evaluates_through_unified_scene`
   → 1 passed (ink layer props interpolated t=0.5 → translation y=2.0,
   opacity=0.5).
+- K-GP24 (A4c): `cargo test -p scene-core --test geometry_parity_e2e
+  gp_parameter_overrides_resolve_per_frame` → 1 passed (parameter `build`
+  keyframe 1.0→0.0 pada t=0..10, frame t=5 → 0.5).

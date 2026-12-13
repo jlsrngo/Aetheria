@@ -13,6 +13,7 @@ use scene_core::grease_pencil::{
 };
 use scene_core::unified_scene::UnifiedScene;
 use std::collections::BTreeSet;
+use motion::ScalarKeyframe;
 
 fn gvec(v: FVec3) -> glam::Vec3 {
     glam::Vec3::new(v.x as f32, v.y as f32, v.z as f32)
@@ -456,5 +457,33 @@ fn grease_pencil_registers_and_evaluates_through_unified_scene() {
             .gp_strokes
             .is_empty(),
         "removed datablock no longer evaluates"
+    );
+}
+
+#[test]
+fn gp_parameter_overrides_resolve_per_frame() {
+    // K-GP24 (A4c): a registered GP parameter (e.g. a modifier or
+    // shader-FX parameter) is an F-Curve set resolved per frame.
+    let mut scene =
+        UnifiedScene::from_forma_script("gp_param_test", Some("a = box(2, 2, 2)"))
+            .expect("scene from forma script");
+    scene.set_gp_parameter(
+        "build",
+        vec![
+            ScalarKeyframe::new(0.0, 1.0),
+            ScalarKeyframe::new(10.0, 0.0),
+        ],
+    );
+    // t = 5s -> halfway between keyframes -> 0.5.
+    let frame = scene.evaluate_at(5.0).expect("evaluated frame");
+    let value = frame
+        .gp_parameters
+        .get("build")
+        .copied()
+        .expect("gp parameter resolved");
+    assert!(
+        (value - 0.5).abs() < 1e-6,
+        "gp parameter build at t=5 = {}, want 0.5",
+        value
     );
 }

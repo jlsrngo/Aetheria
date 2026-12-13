@@ -153,6 +153,9 @@ pub struct EvaluatedSceneFrame {
     /// when no GP datablock is registered or the active view layer is
     /// not rendered).
     pub gp_strokes: Vec<EvaluatedGpStroke>,
+    /// K-GP24 resolved GP parameter overrides (modifier and
+    /// shader-FX parameters by path) for this frame.
+    pub gp_parameters: BTreeMap<String, f64>,
 }
 
 /// Unified multi-kernel scene graph linking Construction, Forma, Rig, Motion, Material Core, and Render.
@@ -277,6 +280,9 @@ pub struct UnifiedScene {
     /// K-GP-A3 Grease Pencil datablocks by name (first-class 2D-in-3D
     /// objects evaluated into `EvaluatedSceneFrame::gp_strokes`).
     pub grease_pencil_datablocks: BTreeMap<String, crate::grease_pencil::GreasePencilDatablock>,
+    /// K-GP24 GP parameter overrides by path (e.g. `modifier:...`,
+    /// `fx:...`), each an F-Curve set resolved per frame.
+    pub gp_parameter_overrides: BTreeMap<String, (Vec<motion::ScalarKeyframe>, motion::FcurveSpec)>,
 }
 
 /// K-SIM8 rigid-body component kind (Blender Active/Passive/Animated).
