@@ -51,6 +51,12 @@ kampanye. Deviasi dicatat jujur per kernel (parsial dinyatakan parsial).
 
 | K-WF15 headless CLI render batch | File baru `core/scene-core/src/cli_render.rs`: parser penuh semantik flag Blender (`-b/-S/-s/-e/-j/-f/-a/-o/-E/-F/-x/-t`, `--no-overwrite`, `--placeholders`, `--disable-liboverride-auto-resync`, bentuk `--flag=value`, flag tak dikenal `[CHECK]`), validasi kombinasi (jump > 0, range tak terbalik, `-f`⊥`-a`, engine WGPU/EEVEE/CYCLES), `frame_list` stepped, `output_path_for` ekspansi `######` + ekstensi format, JSONL plan/frame/finished + kode keluar 0/1/2, dan `execute_plan_with_provider` generik. Binary `aetheria-engine` (`core/studio-host/src/main.rs`): mode `-b/--background` mengumpulkan flag render, memvalidasi plan (gagal = exit 2) dan mencetak baris JSONL plan sebelum server headless berjalan — rendering frame berjalan lewat API render HTTP/proses yang sama. Deviasi: tidak ada pemuat berkas-scene langsung di binary (registry scene dibangun via API Studio); provider idle di library untuk embedder | push ini |
 
+| K-WF16 interchange I/O + round-trip | File baru `core/scene-core/src/interchange.rs`: OTIO subset (`export_strip_stack_to_otio` Timeline.1/Track.1/Clip.2 dengan source_range detik + metadata aetheria stripId/kind/channel; `import_otio_to_strip_stack` toleran wrapper Stack dan frame-exact), skeleton glTF 2.0 level-scene (`export_scene_gltf_json` node hierarki dari parent entity + translation pusat bounds; `parse_scene_gltf_json` validasi versi), dan `SceneInterchange` bundle round-trip (collections K-WF1 + entity parents + StripStack dalam satu JSON). Deviasi terdokumentasi: USD/Hydra + FBX ditunda (tak ada dependensi runtime di workspace; Alembic/PLY/SPZ/OBJ/STL tetap owner geometry, glTF mesh tetap `bridges/glb_reader` + export geometry), GP IO via payload JSON generik K-WF3, CollectionImport/Export sudah K-WF1 | push ini |
+
+Verifikasi K-WF16: `cargo test -p scene-core --lib interchange` → 2 passed
+(OTIO round-trip frame-exact 0..24/12..36 + channel, glTF roots/children/
+translation + versi 1.0 `[CHECK]`, bundle scene round-trip utuh).
+
 Verifikasi K-WF15: `cargo test -p scene-core --lib cli_render` → 3 passed
 (parse lengkap 20 frame step 5 + ekspansi path `frame_000007.png16`,
 8 kelas error validasi, executor JSONL + exit codes);
@@ -123,8 +129,8 @@ siklus parent/instance + duplikat link `[CHECK]`, export/import round-trip
 
 ## Belum dikerjakan (antrean sesuai dokumen spesifikasi)
 
-1. **K-WF16–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
-   (interchange I/O,
+1. **K-WF17–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
+   (persistence/undo,
    asset catalog, depsgraph DAG, previs swap, markers/kamera, fase animasi,
    lip-sync/bake, lookdev AOV, crash-safe sequence, stamp, assembly,
    CLI headless, interchange, persistence/undo, outliner, orchestrator LLM,
