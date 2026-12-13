@@ -1018,6 +1018,64 @@ fn encode_dpx_minimal(img: &crate::compositor::FloatImage) -> Vec<u8> {
     out
 }
 
+/// Writes one frame image to an exact path in the given format
+/// (K-WF12 shared by the crash-safe sequence job).
+pub fn write_image_file(
+    path: &Path,
+    format: ImageSequenceFormat,
+    frame: &crate::compositor::FloatImage,
+) -> Result<(), String> {
+    match format {
+        ImageSequenceFormat::Png16 => {
+            let data16: Vec<u16> = frame
+                .data
+                .iter()
+                .map(|&v| (v.clamp(0.0, 1.0) * 65535.0).round() as u16)
+                .collect();
+            let buf = image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_vec(
+                frame.width,
+                frame.height,
+                data16,
+            )
+            .ok_or_else(|| {
+                format!("[CHECK] PNG16 data {} does not match {}x{}", frame.data.len(), frame.width, frame.height)
+            })?;
+            buf.save(path).map_err(|e| {
+                format!("[CHECK] PNG16 write to {} failed: {e}", path.display())
+            })?;
+        }
+        ImageSequenceFormat::Exr => {
+            use exr::prelude::*;
+            let size = Vec2(frame.width as usize, frame.height as usize);
+            let data = frame.data.clone();
+            let lw = frame.width as usize;
+            let layer = Layer::new(
+                size,
+                LayerAttributes::named("beauty"),
+                Encoding::FAST_LOSSLESS,
+                SpecificChannels::rgba(move |pos: Vec2<usize>| {
+                    let idx = (pos.1 * lw + pos.0) * 4;
+                    (data[idx], data[idx + 1], data[idx + 2], data[idx + 3])
+                }),
+            );
+            let image = Image::from_layers(
+                ImageAttributes::new(IntegerBounds::from_dimensions(size)),
+                vec![layer],
+            );
+            image.write().to_file(path).map_err(|e| {
+                format!("[CHECK] EXR write to {} failed: {e}", path.display())
+            })?;
+        }
+        ImageSequenceFormat::Dpx => {
+            let bytes = encode_dpx_minimal(frame);
+            std::fs::write(path, bytes).map_err(|e| {
+                format!("[CHECK] DPX write to {} failed: {e}", path.display())
+            })?;
+        }
+    }
+    Ok(())
+}
+
 /// Exports frames as a numbered image sequence (K-CMP17.2):
 /// `directory/{number:06}.{ext}` starting at `first_number`.
 /// Returns the written paths in frame order.
@@ -1042,54 +1100,7 @@ pub fn export_image_sequence(
         }
         let n = first_number + i as i64;
         let path = directory.join(format!("{:06}.{}", n, format.extension()));
-        match format {
-            ImageSequenceFormat::Png16 => {
-                let data16: Vec<u16> = frame
-                    .data
-                    .iter()
-                    .map(|&v| (v.clamp(0.0, 1.0) * 65535.0).round() as u16)
-                    .collect();
-                let buf = image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_vec(
-                    frame.width,
-                    frame.height,
-                    data16,
-                )
-                .ok_or_else(|| {
-                    format!("[CHECK] PNG16 frame {i} data {} does not match {}x{}", frame.data.len(), frame.width, frame.height)
-                })?;
-                buf.save(&path).map_err(|e| {
-                    format!("[CHECK] PNG16 write to {} failed: {e}", path.display())
-                })?;
-            }
-            ImageSequenceFormat::Exr => {
-                use exr::prelude::*;
-                let size = Vec2(frame.width as usize, frame.height as usize);
-                let data = frame.data.clone();
-                let lw = frame.width as usize;
-                let layer = Layer::new(
-                    size,
-                    LayerAttributes::named("beauty"),
-                    Encoding::FAST_LOSSLESS,
-                    SpecificChannels::rgba(move |pos: Vec2<usize>| {
-                        let idx = (pos.1 * lw + pos.0) * 4;
-                        (data[idx], data[idx + 1], data[idx + 2], data[idx + 3])
-                    }),
-                );
-                let image = Image::from_layers(
-                    ImageAttributes::new(IntegerBounds::from_dimensions(size)),
-                    vec![layer],
-                );
-                image.write().to_file(&path).map_err(|e| {
-                    format!("[CHECK] EXR write to {} failed: {e}", path.display())
-                })?;
-            }
-            ImageSequenceFormat::Dpx => {
-                let bytes = encode_dpx_minimal(frame);
-                std::fs::write(&path, bytes).map_err(|e| {
-                    format!("[CHECK] DPX write to {} failed: {e}", path.display())
-                })?;
-            }
-        }
+        write_image_file(&path, format, frame)?;
         paths.push(path);
     }
     Ok(paths)

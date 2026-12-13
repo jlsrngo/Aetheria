@@ -43,6 +43,13 @@ kampanye. Deviasi dicatat jujur per kernel (parsial dinyatakan parsial).
 
 | K-WF11 lookdev + AOV matrix | File baru `core/scene-core/src/lookdev.rs`: rig 3-point standar (`standard_three_point`: Key 1.0 hangat, Fill 0.4, Rim 0.8), spesifikasi bola kalibrasi chrome (metallic 1/roughness .05) + diffuse (0/.9), `per_shot_linking` (receiver Key+Rim dibatasi collection shot, Fill tak tertaut), `world_override_for_layer`, dan matriks AOV: `required_aovs_for_kinds`/`from_dag` (beauty selalu; defocus→depth, vector→vector, bokeh, cryptomatte, lens/movie distortion→distortion, displace→displacement), `check_aovs`, serta gate `validate_aov_gate` `[CHECK]` menyebut pass yang hilang sebelum submit | push ini |
 
+| K-WF12 crash-safe sequence job | File baru `core/scene-core/src/sequence_job.rs` + ekstraksi `video_export::write_image_file` publik: `RenderJobManifest{job_id, frame_start..=end@step, camera, engine, format, frames: status}` (Pending/Placeholder/Rendering/Done/Failed, `remaining_frames` = resume list), `run_sequence_job` generik atas provider closure: `no_overwrite` melewati berkas valid (ukuran > 0 + cek header PNG/EXR/DPX), `placeholders` menyentuh file kunci kosong (`R_TOUCH`, tak pernah truncate) lalu menulis `.tmp` (`.tmp` disisip sebelum ekstensi agar writer sniffing tetap benar) dan rename atomik, kegagalan provider menandai Failed + membersihkan placeholder kosong sendiri + lanjut, manifest `render_job.json` ditulis atomik ulang setelah SETIAP frame (crash-safe, `load_manifest` untuk resume) | push ini |
+
+Verifikasi K-WF12: `cargo test -p scene-core --lib sequence_job` → 3 passed
+(manifest range/step/resume, job penuh: frame1 valid di-skip tanpa
+provider, frame2 gagal→placeholder bersih→pass kedua selesai,
+frame3 ter-render; header-check PNG/EXR/DPX + touch tak-truncate).
+
 Verifikasi K-WF11: `cargo test -p scene-core --lib lookdev` → 3 passed
 (rig/sphere nilai eksak, linking per-shot 2 receiver, mapping AOV +
 gate beauty).
@@ -97,8 +104,8 @@ siklus parent/instance + duplikat link `[CHECK]`, export/import round-trip
 
 ## Belum dikerjakan (antrean sesuai dokumen spesifikasi)
 
-1. **K-WF12–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
-   (crash-safe sequence job,
+1. **K-WF13–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
+   (burn-in stamp,
    asset catalog, depsgraph DAG, previs swap, markers/kamera, fase animasi,
    lip-sync/bake, lookdev AOV, crash-safe sequence, stamp, assembly,
    CLI headless, interchange, persistence/undo, outliner, orchestrator LLM,

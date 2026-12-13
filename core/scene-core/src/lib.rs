@@ -25,6 +25,7 @@ pub mod masks;
 pub mod material_painter;
 pub mod previs;
 pub mod scene_registry;
+pub mod sequence_job;
 pub mod sequencer;
 pub mod style_pack;
 pub mod timeline_markers;
