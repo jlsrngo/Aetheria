@@ -14,6 +14,9 @@
 //!   boundary loop. Blender instead builds a Catmull-Clark `cubic_subdiv`
 //!   grid; the fan matches its `seg == 2` topology (center vert joined to every
 //!   boundary/profile vert) and keeps the same boundary arcs and center.
+//!   Measured differentially vs Blender 5.1 (golden harness): seg4 surface
+//!   volume matches within ~2e-4 (7.99241 vs 7.99223 on the cube-corner
+//!   fixture) despite the topology difference (44 vs 26 verts).
 //! - `find_profile_fullness` is clamped to `[0, 1]`; Blender's square-profile
 //!   cases bypass `adj_vmesh` via special paths, while the bare regression
 //!   extrapolates the center past the original vertex.

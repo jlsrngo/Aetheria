@@ -172,6 +172,31 @@ fn blender_golden_solidify_matches() {
 }
 #[test]
 #[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_vertex_bevel_matches() {
+    // Vertex bevel (affect=VERTICES) on cube corner (1,1,1), width 0.6:
+    // seg1 is a flat chamfer (exact), seg4 interior differs (fan vs
+    // cubic_subdiv) — volume/counts reported against the golden.
+    let golden_v = golden();
+    let mesh = make_box(2.0, 2.0, 2.0, 1);
+    let corner = mesh
+        .verts
+        .iter()
+        .position(|p| (p.x - 1.0).abs() < 1e-12 && (p.y - 1.0).abs() < 1e-12 && (p.z - 1.0).abs() < 1e-12)
+        .expect("corner exists");
+    let seg1 = geometry::core::ops::bevel_vertices(&mesh, &[corner], 0.6, 1, 2.0, 1).expect("seg1 vertex bevel");
+    assert_verts_close("vertex_bevel_seg1", &seg1, &golden_v, "vertex_bevel_seg1");
+    let seg4 = geometry::core::ops::bevel_vertices(&mesh, &[corner], 0.6, 4, 2.0, 1).expect("seg4 vertex bevel");
+    let inv = geometry::invariants::MeshInvariants::compute(&seg4);
+    assert!(inv.watertight && inv.non_manifold_edges == 0, "seg4 watertight: {inv:?}");
+    // Interior topology differs (kernel rings+fan vs Blender
+    // cubic_subdiv grid: 44 vs 26 verts on this fixture) but the
+    // surface volume matches to ~2e-4 (measured differentially).
+    let want_vol = golden_volume(&golden_v, "vertex_bevel_seg4");
+    eprintln!("vertex seg4: ours verts={} faces={} vol={} blender vol={want_vol}", seg4.verts.len(), seg4.faces.len(), inv.volume);
+    assert!((inv.volume.abs() - want_vol).abs() < 1e-3, "seg4 volume ours {} vs Blender {want_vol}", inv.volume);
+}
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
 fn blender_golden_poke_matches() {
     // BMesh poke on cube faces: median centers coincide with face
     // centroids on planar quads, so vertex positions must match exactly.

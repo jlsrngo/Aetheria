@@ -997,8 +997,8 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     face groups + edge paths)
   - `cargo test -p geometry --test blender_golden -- --ignored`
     (dengan `AETHERIA_BLENDER_GOLDEN_JSON` dari Blender 5.1.0
-    headless) → **5 passed** (bevel, bevel vertikal, solidify,
-    poke, triangulate)
+    headless) → **6 passed** (bevel, bevel vertikal, solidify,
+    poke, triangulate, vertex bevel seg1 eksak + seg4 volume)
 - **E2E:** not applicable per batch (binary Blender headless belum
   terpasang; skenario golden fixtures Fase 4 menunggu Blender).
 - **Not verified:** `npm run test:fast` pada tree beku (sesi paralel
@@ -1015,8 +1015,11 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     loop-slide + weights, deform-curves-on-surface, braid (kernel
     hair, terverifikasi tidak ada node-nya di pin). Sisa Fase 2:
     boolean IMesh arrangement penuh (port multi-ribu baris di atas
-    predikat eksak yang sudah ada — belum dikerjakan, bukan diklaim),
-    bevel vmesh cubic sejati (fan kernel vs `cubic_subdiv` Blender).
+    predikat eksak yang sudah ada — arrangement-lite f64 sudah masuk
+    sebagai attempt tervalidasi, loft terlipat tetap ditolak eksplisit),
+    bevel vmesh cubic sejati (fan kernel vs `cubic_subdiv` Blender;
+    terukur diferensial: volume seg4 beda ~2e-4, representasi vertex
+    44 vs 26 — gap topologi, bukan geometri).
   - Fase 3 sisa: ImageInfo (butuh substrat nilai Image di graph —
     belum ada), sisa katalog GeoNodes di luar batch sesi ini (perlu
     sensus ulang dari baseline audit; katalog compositor DAG sudah
