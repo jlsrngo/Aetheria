@@ -17,6 +17,7 @@ pub mod json_repair;
 pub mod json_syntax_helpers;
 pub mod lsp;
 pub mod path_guard;
+pub mod production_pipeline;
 pub mod profiles;
 pub mod project_context;
 pub mod question;
@@ -243,6 +244,9 @@ async fn execute_tool_call_inner(
             .await
         }
         "compositor_director" => compositor_director::execute_compositor_director(arguments),
+        "production_orchestrator" => {
+            production_pipeline::execute_production_orchestrator(arguments)
+        }
         "rig_studio" | "rig_preview" | "rig_qa" | "rig_render" => {
             rig_studio::execute_rig_studio(workspace_dir, arguments).await
         }

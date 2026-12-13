@@ -57,6 +57,13 @@ kampanye. Deviasi dicatat jujur per kernel (parsial dinyatakan parsial).
 
 | K-WF18 outliner model 7-mode | File baru `core/scene-core/src/outliner.rs` (+ field `UnifiedScene.view_layers_full` untuk layer K-WF2 penuh, accessor `LinkedBlockStore.blocks()`): `build_outliner(mode, scene, library, linked, overrides, strip_stack, referenced)` menghasilkan pohon `OutlinerNode{id,label,kind,badges,children}` untuk mode ViewLayer (layer collections K-WF2/legacy spec dengan badge exclude/holdout/indirect/hide-viewport + grup Lights receiver dari light linking), Scenes (hutan parent entity), DataApi (asset per tipe), Libraries (library + sumber linked dengan badge relative/override), OrphanedData (+ `purge_unused` Purge Unused), LibraryOverrides (target→properti dengan badge op/locked/mandatory), VideoSequencer (lane channel menurun + badge strip). `flatten_visible` memproyeksikan baris ter-collapse untuk UI K-WF20 | push ini |
 
+| K-WF19 orchestrator LLM 9-tahap | File baru `core/llm-runtime/src/tool/production_pipeline.rs` (terdaftar di katalog + dispatcher `production_orchestrator`): state machine `ProductionPipeline` atas `ProductionStage::{PrevisBlocking, Construction, Rigging, AnimationBlocking, LayoutHeroSwap, AnimationPolish, LookdevLighting, SequenceRender, AssemblyExport}` dengan status Pending/InProgress/GatePassed/Locked, transisi berurutan ketat (di luar urutan `[CHECK]`), dan `[CHECK]` stage-gates fail-closed atas `StageGateContext` eksplisit (previs → UV+material → rig-lint+zero-orphan → anim blocking → hero swap → polishing+words+bake → AOV → sequence 100% → assembly), serialisasi penuh untuk resumable turns (`resumable` di balikan tool), aksi `status|complete_stage|reset` | push ini |
+
+Verifikasi K-WF19: `cargo test -p llm-runtime --lib production_pipeline` → 3 passed
+(semua gate gagal-tutup tanpa bukti, jalan lengkap 9 tahap dengan
+evidence bertahap, locked ditolak, parse `s3`/nama, tool
+status→complete→resume dari state terserialisasi).
+
 Verifikasi K-WF18: `cargo test -p scene-core --lib outliner` → 2 passed
 (pohon Scenes/ViewLayer dengan badge holdout+receiver, orphan purge
 hanya tak-terreferensi, pohon override locked, lane sequencer
@@ -143,8 +150,8 @@ siklus parent/instance + duplikat link `[CHECK]`, export/import round-trip
 
 ## Belum dikerjakan (antrean sesuai dokumen spesifikasi)
 
-1. **K-WF19–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
-   (orchestrator LLM,
+1. **K-WF20** — UI Studio: Outliner, jendela Previs→Hero Swap, monitor
+   Render Queue (terakhir Workflow)
    asset catalog, depsgraph DAG, previs swap, markers/kamera, fase animasi,
    lip-sync/bake, lookdev AOV, crash-safe sequence, stamp, assembly,
    CLI headless, interchange, persistence/undo, outliner, orchestrator LLM,
