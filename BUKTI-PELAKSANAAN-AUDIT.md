@@ -1083,8 +1083,11 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     sudah masuk: membaca atribut radius/tilt/resolution tersimpan
     lewat slot `FieldContext` yang diisi `nurbs_ctx` di situs eval
     Set*, dengan default Blender (radius 1.0, tilt 0.0, resolution
-    12 untuk bezier/nurbs dan 1 untuk poly). input_curve_handles
-    tetap partial (belum ada slot handles di konteks field).
+    12 untuk bezier/nurbs dan 1 untuk poly). Field vektor
+    `CurveHandleLeft`/`CurveHandleRight` (Input Curve Handles)
+    juga sudah masuk, diisi dari posisi handle berjalan pada eval
+    `SetCurveHandles`; mode Auto Blender tidak diekspos sebagai
+    varian terpisah.
   - Fase 3: SEBAGIAN selesai — wraps Fase 3A + atribut spline +
     field topologi + FaceGroupId/EdgePaths sudah masuk; sisa di
     bullet Fase 3 sisa di atas.
