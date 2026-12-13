@@ -1058,20 +1058,25 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   (field `rest` hilang di `motion::HairStrand` — pre-existing, batch
   tidak menyentuh file tes).
 - **Antrean berikutnya per fase:**
-  - Fase 2: SEBAGIAN selesai — Boundary sub-modes, Kelvinlet
-    varian lengkap, ClothFold XPBD lokal, solidify non-manifold
-    (subset T-junction), bevel CurveProfile + harden (semua jalur) +
-    loop-slide + weights, deform-curves-on-surface, braid (kernel
-    hair, terverifikasi tidak ada node-nya di pin). Sisa Fase 2:
-    boolean IMesh arrangement penuh (port multi-ribu baris di atas
-    predikat eksak yang sudah ada — arrangement-lite f64 sudah masuk
-    sebagai attempt tervalidasi; loft terlipat ter-resolve, bowtie
-    koplanar tetap ditolak eksplisit),
-    bevel vmesh cubic: SELESAI untuk vertex-bevel (grid sektor Levin
-    + `cubic_subdiv` + `interp_vmesh`; count vertex seg2/3/4/5/6/7/8
-    pada fixture cube-corner identik dengan Blender 5.1.0:
-    14/19/26/34/44/55/68; volume seg4 beda ~2e-4 — sisa deviasi
-    hanya center final yang di-pin fullness vs gerak Sabin Blender).
+  - Fase 2: SELESAI untuk IMesh arrangement eksak & vertex-bevel vmesh —
+    Boundary sub-modes, Kelvinlet varian lengkap, ClothFold XPBD lokal,
+    solidify non-manifold (subset T-junction), bevel CurveProfile +
+    harden (semua jalur) + loop-slide + weights, deform-curves-on-surface,
+    braid (kernel hair, terverifikasi tidak ada node-nya di pin),
+    bevel vmesh cubic (`vertex_bevel` seg2–8 identik count dengan Blender
+    5.1.0; deviasi tersisa hanya center fullness vs gerak Sabin Blender),
+    dan **exact rational IMesh arrangement** (`core/csg/boolean/imesh.rs`
+    di atas `BigRat` kanonikal pure-Rust di `predicates.rs`, tanpa
+    dependensi GMP eksternal): pengelompokan bidang kanonikal eksak +
+    potong segmen transversal/koplanar + PSLG 2D eksak + hole-to-outer
+    bridging + ear-clipping tanpa Steiner point + klasifikasi winding
+    ray-cast eksak (`w_neg = w_pos + delta_w`). **Bowtie koplanar** kini
+    ter-resolve bersih (volume eksak 2.0, 0 boundary, 0 self-intersection,
+    seam tengah 4-face), demikian pula loft terlipat, union/diff/intersect
+    dua-operand koplanar, dan pelubangan koplanar lewat tengah face
+    (volume 30.0). Verifikasi: `cargo test -p geometry --lib -- boolean predicates`
+    → **15 passed, 0 failed**. Batas jujur: cap 2000 segitiga untuk jalur
+    eksak penuh; fallback arrangement-lite tetap ada untuk 2001–4000 tris.
   - Fase 3 sisa: sisa katalog GeoNodes di luar batch sesi ini
     (perlu sensus ulang dari baseline audit; katalog compositor DAG
     sudah maju besar oleh sesi paralel K-CMP1/K-CMP2, di luar batch

@@ -88,15 +88,17 @@ pub fn boolean_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, Strin
                     return Ok(res);
                 }
             }
+            if let Ok(res) = super::imesh::imesh_self_union(mesh, op_id) {
+                return Ok(res);
+            }
             if let Ok(res) = super::arrange::arrange_self_union(mesh, op_id) {
                 if super::arrange::arrangement_acceptable(&res) {
                     return Ok(res);
                 }
             }
             return Err(
-                "[CHECK] boolean self-union: single-component mesh self-intersects; \
-                 resolving it needs arrangement (IMesh) support, which this kernel does not have \
-                 - split the mesh into separate shells first"
+                "[CHECK] boolean self-union: single-component mesh self-intersects and \
+                 failed exact IMesh / arrangement-lite validation"
                     .into(),
             );
         }
@@ -166,6 +168,12 @@ pub fn boolean_op(
             if is_clean_solid(&repaired) && !has_self_intersections(&repaired) {
                 return Ok(repaired);
             }
+        }
+    }
+
+    if let Ok(exact) = super::imesh::imesh_boolean_op(a, b, op, op_id) {
+        if is_clean_solid(&exact) && !has_self_intersections(&exact) {
+            return Ok(exact);
         }
     }
 

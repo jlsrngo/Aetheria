@@ -93,11 +93,12 @@ fn boolean_hole_tolerant_union_and_self_crossing_rejection() {
 }
 
 #[test]
-fn boolean_self_union_rejects_bowtie_prism_explicitly() {
+fn boolean_self_union_resolves_bowtie_prism_via_exact_imesh() {
     // Bowtie cross-section prism: the winding-rule solid is two
     // triangular prisms (cross-section area 1 each) touching at the
-    // center vertical edge — volume 2, that seam legitimately has
-    // 4 incident faces (arrangement acceptance allows touch edges).
+    // center vertical edge (1,1,0)-(1,1,1) — exact volume 2.0, zero
+    // boundary edges, zero self-intersections, and the touching seam
+    // legitimately has 4 incident faces.
     let mut m = PolyMesh::new();
     for &(x, y, z) in &[(0.0,0.0,0.0),(2.0,2.0,0.0),(2.0,0.0,0.0),(0.0,2.0,0.0),(0.0,0.0,1.0),(2.0,2.0,1.0),(2.0,0.0,1.0),(0.0,2.0,1.0)] {
         m.add_vert(Vec3::new(x, y, z));
@@ -105,13 +106,60 @@ fn boolean_self_union_rejects_bowtie_prism_explicitly() {
     for f in [[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7],[0,3,2,1],[4,5,6,7]] {
         m.add_face(smallvec::smallvec![f[0], f[1], f[2], f[3]], 1, None);
     }
-    // Arrangement-lite stitches the bowtie lobes correctly (signed
-    // volume 2, 0 boundary before repair) but cap-seam T-junctions
-    // leave holes that repair would close with wrong surface
-    // (measured volume collapse to 1/6), so it is rejected explicitly
-    // until exact IMesh stitching exists. Never a silent wrong result.
-    let err = boolean_self_union(&m, 1).unwrap_err();
-    assert!(err.contains("IMesh"), "expected explicit IMesh rejection: {err}");
+    let resolved = boolean_self_union(&m, 1).expect("exact IMesh arrangement must resolve coplanar bowtie prism");
+    let inv = crate::invariants::MeshInvariants::compute(&resolved);
+    assert_eq!(inv.boundary_edges, 0, "bowtie resolved must have 0 boundary edges: {inv:?}");
+    assert!(!has_self_intersections(&resolved), "bowtie resolved must not self-intersect");
+    assert!(
+        (inv.volume.abs() - 2.0).abs() < 1e-9,
+        "bowtie resolved exact volume must be 2.0, got {}",
+        inv.volume
+    );
+    // Every edge must have degree 2 (manifold) or 4 (center touching seam).
+    let mut counts: std::collections::BTreeMap<(usize, usize), usize> = std::collections::BTreeMap::new();
+    for f in &resolved.faces {
+        for k in 0..f.verts.len() {
+            let a = f.verts[k];
+            let b = f.verts[(k + 1) % f.verts.len()];
+            *counts.entry(if a < b { (a, b) } else { (b, a) }).or_insert(0) += 1;
+        }
+    }
+    assert!(counts.values().all(|&c| c == 2 || c == 4), "unexpected edge degrees: {counts:?}");
+    assert!(counts.values().any(|&c| c == 4), "expected 4-face center seam edge");
+}
+
+#[test]
+fn imesh_exact_coplanar_two_operand_and_face_hole_boolean() {
+    // 1. Two coplanar boxes sharing z = [-1, 1] and y = [-1, 1], overlapping on x in [0, 1].
+    let a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    let mut b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    for v in &mut b.verts {
+        v.x += 1.0;
+    }
+    let u = imesh_boolean_op(&a, &b, BoolOp::Union, 1).expect("exact coplanar union");
+    let uinv = crate::invariants::MeshInvariants::compute(&u);
+    assert!(uinv.watertight && uinv.non_manifold_edges == 0 && !has_self_intersections(&u), "union: {uinv:?}");
+    assert!((uinv.volume - 12.0).abs() < 1e-9, "union volume 12, got {}", uinv.volume);
+
+    let d = imesh_boolean_op(&a, &b, BoolOp::Difference, 1).expect("exact coplanar difference");
+    let dinv = crate::invariants::MeshInvariants::compute(&d);
+    assert!(dinv.watertight && dinv.non_manifold_edges == 0 && !has_self_intersections(&d), "diff: {dinv:?}");
+    assert!((dinv.volume - 4.0).abs() < 1e-9, "diff volume 4, got {}", dinv.volume);
+
+    let i = imesh_boolean_op(&a, &b, BoolOp::Intersect, 1).expect("exact coplanar intersect");
+    let iinv = crate::invariants::MeshInvariants::compute(&i);
+    assert!(iinv.watertight && iinv.non_manifold_edges == 0 && !has_self_intersections(&i), "intersect: {iinv:?}");
+    assert!((iinv.volume - 4.0).abs() < 1e-9, "intersect volume 4, got {}", iinv.volume);
+
+    // 2. Square tube punched cleanly through the center of a coplanar plate
+    //    (exercises 2D planar hole-to-outer bridging on both z = ±1 caps).
+    let plate = crate::primitives::make_box(4.0, 4.0, 2.0, 1);
+    let punch = crate::primitives::make_box(1.0, 1.0, 2.0, 1);
+    let holed = imesh_boolean_op(&plate, &punch, BoolOp::Difference, 1).expect("exact coplanar through-hole difference");
+    let hinv = crate::invariants::MeshInvariants::compute(&holed);
+    assert!(hinv.watertight && hinv.non_manifold_edges == 0 && !has_self_intersections(&holed), "holed: {hinv:?}");
+    // Volume = (4*4 - 1*1) * 2 = 30.0.
+    assert!((hinv.volume - 30.0).abs() < 1e-9, "holed plate volume 30, got {}", hinv.volume);
 }
 
 #[test]

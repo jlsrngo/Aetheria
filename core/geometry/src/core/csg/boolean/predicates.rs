@@ -174,18 +174,30 @@ fn scaled_int(x: f64, emin: i32) -> BigInt {
 
 /// Minimal signed arbitrary-precision integer: magnitude in little-endian
 /// u32 limbs (trimmed), separate sign flag; zero is empty magnitude.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct BigInt {
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct BigInt {
     neg: bool,
     mag: Vec<u32>,
 }
 
 impl BigInt {
-    fn zero() -> Self {
+    pub(crate) fn zero() -> Self {
         Self { neg: false, mag: Vec::new() }
     }
 
-    fn from_i64(v: i64) -> Self {
+    pub(crate) fn one() -> Self {
+        Self { neg: false, mag: vec![1] }
+    }
+
+    pub(crate) fn is_zero(&self) -> bool {
+        self.mag.is_empty()
+    }
+
+    pub(crate) fn is_one(&self) -> bool {
+        !self.neg && self.mag.len() == 1 && self.mag[0] == 1
+    }
+
+    pub(crate) fn from_i64(v: i64) -> Self {
         if v == 0 {
             return Self::zero();
         }
@@ -197,7 +209,11 @@ impl BigInt {
         Self { neg: v < 0, mag }
     }
 
-    fn sign(&self) -> i32 {
+    pub(crate) fn abs(&self) -> Self {
+        Self { neg: false, mag: self.mag.clone() }
+    }
+
+    pub(crate) fn sign(&self) -> i32 {
         if self.mag.is_empty() {
             0
         } else if self.neg {
@@ -207,7 +223,23 @@ impl BigInt {
         }
     }
 
-    fn shl_bits(&self, bits: usize) -> Self {
+    pub(crate) fn bit_len(&self) -> usize {
+        match self.mag.last() {
+            None => 0,
+            Some(&top) => (self.mag.len() - 1) * 32 + (32 - top.leading_zeros() as usize),
+        }
+    }
+
+    pub(crate) fn trailing_zeros(&self) -> usize {
+        for (i, &limb) in self.mag.iter().enumerate() {
+            if limb != 0 {
+                return i * 32 + limb.trailing_zeros() as usize;
+            }
+        }
+        0
+    }
+
+    pub(crate) fn shl_bits(&self, bits: usize) -> Self {
         if self.mag.is_empty() || bits == 0 {
             return self.clone();
         }
@@ -229,7 +261,32 @@ impl BigInt {
         Self { neg: self.neg, mag }
     }
 
-    fn negated(&self) -> Self {
+    pub(crate) fn shr_bits(&self, bits: usize) -> Self {
+        if self.mag.is_empty() || bits == 0 {
+            return self.clone();
+        }
+        let word_shift = bits / 32;
+        if word_shift >= self.mag.len() {
+            return Self::zero();
+        }
+        let bit_shift = bits % 32;
+        let mut mag = Vec::with_capacity(self.mag.len() - word_shift);
+        if bit_shift == 0 {
+            mag.extend_from_slice(&self.mag[word_shift..]);
+        } else {
+            let mut prev = self.mag[word_shift] >> bit_shift;
+            for &limb in &self.mag[(word_shift + 1)..] {
+                mag.push(prev | (limb << (32 - bit_shift)));
+                prev = limb >> bit_shift;
+            }
+            mag.push(prev);
+        }
+        let mut out = Self { neg: self.neg, mag };
+        out.trim();
+        out
+    }
+
+    pub(crate) fn negated(&self) -> Self {
         if self.mag.is_empty() {
             Self::zero()
         } else {
@@ -237,7 +294,17 @@ impl BigInt {
         }
     }
 
-    fn add(&self, other: &Self) -> Self {
+    pub(crate) fn cmp_signed(&self, other: &Self) -> Ordering {
+        match (self.sign(), other.sign()) {
+            (a, b) if a != b => a.cmp(&b),
+            (0, 0) => Ordering::Equal,
+            (1, 1) => cmp_mag(&self.mag, &other.mag),
+            (-1, -1) => cmp_mag(&other.mag, &self.mag),
+            _ => unreachable!(),
+        }
+    }
+
+    pub(crate) fn add(&self, other: &Self) -> Self {
         if self.sign() == 0 {
             return other.clone();
         }
@@ -265,11 +332,11 @@ impl BigInt {
         }
     }
 
-    fn sub(&self, other: &Self) -> Self {
+    pub(crate) fn sub(&self, other: &Self) -> Self {
         self.add(&other.negated())
     }
 
-    fn mul(&self, other: &Self) -> Self {
+    pub(crate) fn mul(&self, other: &Self) -> Self {
         if self.sign() == 0 || other.sign() == 0 {
             return Self::zero();
         }
@@ -292,6 +359,73 @@ impl BigInt {
         let mut out = Self { neg: self.neg != other.neg, mag };
         out.trim();
         out
+    }
+
+    /// Binary GCD (Stein's algorithm) on magnitudes; returns non-negative BigInt.
+    pub(crate) fn gcd_mag(&self, other: &Self) -> Self {
+        if self.is_zero() {
+            return other.abs();
+        }
+        if other.is_zero() {
+            return self.abs();
+        }
+        let mut u = self.abs();
+        let mut v = other.abs();
+        let shift = u.trailing_zeros().min(v.trailing_zeros());
+        u = u.shr_bits(u.trailing_zeros());
+        loop {
+            v = v.shr_bits(v.trailing_zeros());
+            if cmp_mag(&u.mag, &v.mag) == Ordering::Greater {
+                std::mem::swap(&mut u, &mut v);
+            }
+            v = v.sub(&u);
+            if v.is_zero() {
+                return u.shl_bits(shift);
+            }
+        }
+    }
+
+    /// Unsigned quotient `|self| / |rhs|` (requires `rhs != 0`).
+    pub(crate) fn div_mag(&self, rhs: &Self) -> Self {
+        assert!(!rhs.is_zero(), "BigInt division by zero");
+        if self.is_zero() || cmp_mag(&self.mag, &rhs.mag) == Ordering::Less {
+            return Self::zero();
+        }
+        if rhs.is_one() {
+            return self.abs();
+        }
+        let shift = self.bit_len().saturating_sub(rhs.bit_len());
+        let mut rem = self.abs();
+        let mut d = rhs.abs().shl_bits(shift);
+        let mut q_mag = vec![0u32; (shift / 32) + 1];
+        for bit in (0..=shift).rev() {
+            if cmp_mag(&rem.mag, &d.mag) != Ordering::Less {
+                rem.mag = sub_mag(&rem.mag, &d.mag);
+                rem.trim();
+                q_mag[bit / 32] |= 1u32 << (bit % 32);
+            }
+            if bit > 0 {
+                d = d.shr_bits(1);
+            }
+        }
+        let mut out = Self { neg: false, mag: q_mag };
+        out.trim();
+        out
+    }
+
+    /// Convert magnitude to `(top_53_bits_as_f64, extra_shift)` so ratios never overflow f64.
+    fn top_mantissa_and_exp(&self) -> (f64, i32) {
+        if self.is_zero() {
+            return (0.0, 0);
+        }
+        let bl = self.bit_len();
+        let take = bl.min(60);
+        let shift = bl - take;
+        let top = self.shr_bits(shift);
+        let lo = *top.mag.first().unwrap_or(&0) as u64;
+        let hi = *top.mag.get(1).unwrap_or(&0) as u64;
+        let val = (hi << 32) | lo;
+        (val as f64, shift as i32)
     }
 
     fn trim(&mut self) {
@@ -348,79 +482,174 @@ fn sub_mag(a: &[u32], b: &[u32]) -> Vec<u32> {
     out
 }
 
-/// Exact arbitrary-precision signed rational `num / den` (`den > 0`, §2 Fase D).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Exact arbitrary-precision canonical signed rational `num / den`
+/// (invariant: `den > 0`, `gcd(|num|, den) == 1`, zero is `0 / 1`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BigRat {
     num: BigInt,
     den: BigInt,
 }
 
+impl Ord for BigRat {
+    fn cmp(&self, other: &Self) -> Ordering {
+        if self == other {
+            return Ordering::Equal;
+        }
+        let s1 = self.sign();
+        let s2 = other.sign();
+        if s1 != s2 {
+            return s1.cmp(&s2);
+        }
+        if self.den == other.den {
+            return self.num.cmp_signed(&other.num);
+        }
+        self.num.mul(&other.den).cmp_signed(&other.num.mul(&self.den))
+    }
+}
+
+impl PartialOrd for BigRat {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 impl BigRat {
+    pub fn zero() -> Self {
+        Self { num: BigInt::zero(), den: BigInt::one() }
+    }
+
+    pub fn one() -> Self {
+        Self { num: BigInt::one(), den: BigInt::one() }
+    }
+
+    pub fn from_i64(v: i64) -> Self {
+        Self { num: BigInt::from_i64(v), den: BigInt::one() }
+    }
+
+    pub fn is_zero(&self) -> bool {
+        self.num.is_zero()
+    }
+
+    fn normalized(mut num: BigInt, mut den: BigInt) -> Self {
+        if num.is_zero() {
+            return Self::zero();
+        }
+        let ds = den.sign();
+        assert_ne!(ds, 0, "BigRat denominator cannot be zero");
+        if ds < 0 {
+            num = num.negated();
+            den = den.negated();
+        }
+        if den.is_one() {
+            return Self { num, den };
+        }
+        let tz = num.trailing_zeros().min(den.trailing_zeros());
+        if tz > 0 {
+            num = num.shr_bits(tz);
+            den = den.shr_bits(tz);
+        }
+        if den.is_one() {
+            return Self { num, den };
+        }
+        let g = num.gcd_mag(&den);
+        if !g.is_one() {
+            let neg = num.sign() < 0;
+            num = num.div_mag(&g);
+            if neg {
+                num = num.negated();
+            }
+            den = den.div_mag(&g);
+        }
+        Self { num, den }
+    }
+
     pub fn from_f64(x: f64) -> Self {
         let (m, e) = decompose(x);
         if m == 0 {
-            return Self {
-                num: BigInt::zero(),
-                den: BigInt::from_i64(1),
-            };
+            return Self::zero();
         }
         if e >= 0 {
             Self {
                 num: BigInt::from_i64(m).shl_bits(e as usize),
-                den: BigInt::from_i64(1),
+                den: BigInt::one(),
             }
         } else {
-            Self {
-                num: BigInt::from_i64(m),
-                den: BigInt::from_i64(1).shl_bits((-e) as usize),
+            let tz = (m.unsigned_abs().trailing_zeros() as i32).min(-e);
+            let m_red = m >> tz;
+            let e_red = e + tz;
+            if e_red >= 0 {
+                Self {
+                    num: BigInt::from_i64(m_red).shl_bits(e_red as usize),
+                    den: BigInt::one(),
+                }
+            } else {
+                Self {
+                    num: BigInt::from_i64(m_red),
+                    den: BigInt::one().shl_bits((-e_red) as usize),
+                }
             }
         }
     }
 
+    pub fn neg(&self) -> Self {
+        Self { num: self.num.negated(), den: self.den.clone() }
+    }
+
+    pub fn abs(&self) -> Self {
+        Self { num: self.num.abs(), den: self.den.clone() }
+    }
+
     pub fn add(&self, other: &Self) -> Self {
+        if self.is_zero() {
+            return other.clone();
+        }
+        if other.is_zero() {
+            return self.clone();
+        }
         if self.den == other.den {
-            Self {
-                num: self.num.add(&other.num),
-                den: self.den.clone(),
-            }
+            Self::normalized(self.num.add(&other.num), self.den.clone())
         } else {
-            Self {
-                num: self.num.mul(&other.den).add(&other.num.mul(&self.den)),
-                den: self.den.mul(&other.den),
-            }
+            Self::normalized(
+                self.num.mul(&other.den).add(&other.num.mul(&self.den)),
+                self.den.mul(&other.den),
+            )
         }
     }
 
     pub fn sub(&self, other: &Self) -> Self {
-        self.add(&Self {
-            num: other.num.negated(),
-            den: other.den.clone(),
-        })
+        if other.is_zero() {
+            return self.clone();
+        }
+        self.add(&other.neg())
     }
 
     pub fn mul(&self, other: &Self) -> Self {
-        Self {
-            num: self.num.mul(&other.num),
-            den: self.den.mul(&other.den),
+        if self.is_zero() || other.is_zero() {
+            return Self::zero();
         }
+        Self::normalized(self.num.mul(&other.num), self.den.mul(&other.den))
     }
 
     pub fn div(&self, other: &Self) -> Self {
-        let os = other.num.sign();
-        assert_ne!(os, 0, "BigRat division by zero");
-        let num = self.num.mul(&other.den);
-        let num = if os < 0 { num.negated() } else { num };
-        Self {
-            num,
-            den: BigInt {
-                neg: false,
-                mag: self.den.mul(&other.num).mag,
-            },
+        assert!(!other.is_zero(), "BigRat division by zero");
+        if self.is_zero() {
+            return Self::zero();
         }
+        Self::normalized(self.num.mul(&other.den), self.den.mul(&other.num))
     }
 
     pub fn sign(&self) -> i32 {
         self.num.sign()
+    }
+
+    pub fn to_f64(&self) -> f64 {
+        if self.is_zero() {
+            return 0.0;
+        }
+        let (nm, ne) = self.num.top_mantissa_and_exp();
+        let (dm, de) = self.den.top_mantissa_and_exp();
+        let val = (nm / dm) * (2.0f64).powi(ne - de);
+        if self.num.sign() < 0 { -val } else { val }
     }
 }
 

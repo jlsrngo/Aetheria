@@ -25,6 +25,7 @@ mod bvh;
 mod classify;
 mod clip;
 mod diagnostics;
+mod imesh;
 mod ops;
 mod overlap;
 mod predicates;
@@ -36,6 +37,7 @@ mod types;
 mod tests;
 
 pub use diagnostics::{diagnose_bad_edges, diagnose_boolean_pair};
+pub use imesh::{imesh_boolean_op, imesh_self_union};
 pub use ops::{boolean_batch, boolean_op, boolean_self_union};
 pub use overlap::{
     check_overlapping_components, check_self_intersections, check_self_intersections_with_witness,
