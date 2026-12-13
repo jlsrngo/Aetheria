@@ -1528,9 +1528,13 @@ pub(super) fn eval_set_spline_cyclic(
     let GeoNodeKind::SetSplineCyclic { curve, cyclic } = kind else { unreachable!() };
     let (points, handles_left, handles_right, spline_type, mut attributes) =
         curve_parts(graph, curve, node_id, "SetSplineCyclic", external, visiting, cache)?;
+    let mut ctx = field_ctx(0, points.len(), points.first().copied().unwrap_or(Vec3::ZERO), Vec3::Z);
+    nurbs_ctx(&mut ctx, &attributes, 0, spline_type);
+    ctx.named_float_attributes = Some(named_float_attribute_map(&attributes));
+    let is_cyclic = cyclic.eval(&ctx) > 0.5;
     attributes.attributes.insert(
         "cyclic".into(),
-        NamedAttribute::new("cyclic", AttributeDomain::Curve, AttributeStorage::Bool(vec![*cyclic])),
+        NamedAttribute::new("cyclic", AttributeDomain::Curve, AttributeStorage::Bool(vec![is_cyclic])),
     );
     Ok(GeoValue::AttributedCurve { points, handles_left, handles_right, spline_type, attributes })
 }

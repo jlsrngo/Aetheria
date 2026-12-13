@@ -1174,12 +1174,13 @@ pub enum GeoNodeKind {
         curve: String,
         weight_field: Box<FieldExpr>,
     },
-    /// Sets the spline cyclic flag attribute `cyclic` (Blender Set Spline
-    /// Cyclic; stored, not yet consumed by curve evaluation).
+    /// Sets the spline cyclic flag attribute `cyclic` from a bool
+    /// field evaluated once per spline (Blender Set Spline Cyclic;
+    /// stored, not yet consumed by curve evaluation).
     SetSplineCyclic {
         curve: String,
-        #[serde(default)]
-        cyclic: bool,
+        #[serde(default = "default_cyclic_field")]
+        cyclic: Box<FieldExpr>,
     },
     /// Sets the spline resolution attribute `resolution` from an
     /// int field evaluated once per spline (Blender Set Spline
@@ -1435,6 +1436,10 @@ fn default_uv_margin() -> f32 {
 
 fn default_image_depth() -> u32 {
     4
+}
+
+fn default_cyclic_field() -> Box<FieldExpr> {
+    Box::new(FieldExpr::Const { value: 0.0 })
 }
 
 fn default_spline_resolution() -> Box<FieldExpr> {

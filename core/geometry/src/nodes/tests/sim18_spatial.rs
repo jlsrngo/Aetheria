@@ -355,7 +355,7 @@ fn kmot_sim18_curve_spline_attrs_and_scene_time() {
             ("nurbs", GeoNodeKind::SetCurveSplineType { curve: "line".into(), spline_type: "nurbs".into(), selection_field: None }),
             ("ord", GeoNodeKind::SetNurbsOrder { curve: "nurbs".into(), order_field: Box::new(FieldExpr::Const { value: 3.0 }) }),
             ("wgt", GeoNodeKind::SetNurbsWeight { curve: "ord".into(), weight_field: Box::new(FieldExpr::Const { value: 2.5 }) }),
-            ("cyc", GeoNodeKind::SetSplineCyclic { curve: "wgt".into(), cyclic: true }),
+            ("cyc", GeoNodeKind::SetSplineCyclic { curve: "wgt".into(), cyclic: Box::new(FieldExpr::Const { value: 1.0 }) }),
             ("res", GeoNodeKind::SetSplineResolution { curve: "cyc".into(), resolution: Box::new(FieldExpr::Const { value: 24.0 }) }),
             ("rad", GeoNodeKind::SetCurveRadius { curve: "res".into(), field: Box::new(FieldExpr::NurbsWeight) }),
             ("ordrad", GeoNodeKind::SetPointRadius { curve: "ord".into(), radius_field: Box::new(FieldExpr::NurbsOrder) }),
@@ -558,7 +558,7 @@ fn kmot_sim18_curve_tilt_and_spline_cyclic_field() {
         vec![
             ("line", GeoNodeKind::LineCurve { points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 1.0, 0.0]] }),
             ("tilt", GeoNodeKind::SetCurveTilt { curve: "line".into(), tilt_field: Box::new(FieldExpr::Const { value: 0.5 }) }),
-            ("cyc", GeoNodeKind::SetSplineCyclic { curve: "tilt".into(), cyclic: true }),
+            ("cyc", GeoNodeKind::SetSplineCyclic { curve: "tilt".into(), cyclic: Box::new(FieldExpr::Mul { a: Box::new(FieldExpr::CurveTilt), b: Box::new(FieldExpr::Const { value: 3.0 }) }) }),
             ("rad", GeoNodeKind::SetCurveRadius { curve: "cyc".into(), field: Box::new(FieldExpr::SplineCyclic) }),
         ],
         "rad",
