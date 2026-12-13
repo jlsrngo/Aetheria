@@ -89,7 +89,7 @@ pub fn boolean_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, Strin
                 }
             }
             if let Ok(res) = super::arrange::arrange_self_union(mesh, op_id) {
-                if is_clean_solid(&res) && !has_self_intersections(&res) {
+                if super::arrange::arrangement_acceptable(&res) {
                     return Ok(res);
                 }
             }

@@ -93,6 +93,28 @@ fn boolean_hole_tolerant_union_and_self_crossing_rejection() {
 }
 
 #[test]
+fn boolean_self_union_rejects_bowtie_prism_explicitly() {
+    // Bowtie cross-section prism: the winding-rule solid is two
+    // triangular prisms (cross-section area 1 each) touching at the
+    // center vertical edge — volume 2, that seam legitimately has
+    // 4 incident faces (arrangement acceptance allows touch edges).
+    let mut m = PolyMesh::new();
+    for &(x, y, z) in &[(0.0,0.0,0.0),(2.0,2.0,0.0),(2.0,0.0,0.0),(0.0,2.0,0.0),(0.0,0.0,1.0),(2.0,2.0,1.0),(2.0,0.0,1.0),(0.0,2.0,1.0)] {
+        m.add_vert(Vec3::new(x, y, z));
+    }
+    for f in [[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7],[0,3,2,1],[4,5,6,7]] {
+        m.add_face(smallvec::smallvec![f[0], f[1], f[2], f[3]], 1, None);
+    }
+    // Arrangement-lite stitches the bowtie lobes correctly (signed
+    // volume 2, 0 boundary before repair) but cap-seam T-junctions
+    // leave holes that repair would close with wrong surface
+    // (measured volume collapse to 1/6), so it is rejected explicitly
+    // until exact IMesh stitching exists. Never a silent wrong result.
+    let err = boolean_self_union(&m, 1).unwrap_err();
+    assert!(err.contains("IMesh"), "expected explicit IMesh rejection: {err}");
+}
+
+#[test]
 fn point_in_tri_tolerance_is_a_distance_even_past_a_short_edge() {
     // A long sliver whose short edge, 1e-4 long, closes it at x = 1.
     let t = Tri::from_verts(

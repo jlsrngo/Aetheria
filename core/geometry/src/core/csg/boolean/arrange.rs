@@ -16,6 +16,9 @@ use smallvec::smallvec;
 struct Frag {
     poly: PolyVerts,
     normal: Vec3,
+    /// Reverse the polygon at emission so its normal points out of
+    /// the winding solid (set by two-sided winding classification).
+    flip: bool,
 }
 
 fn dedupe_consecutive(poly: &mut PolyVerts) {
@@ -88,7 +91,7 @@ fn split_frags_by_plane(frags: Vec<Frag>, n: Vec3, w: f64) -> Vec<Frag> {
         let mut pieces: Vec<PolyVerts> = Vec::new();
         split_by_plane(frag.poly, n, w, &mut pieces);
         for poly in pieces {
-            out.push(Frag { poly, normal });
+            out.push(Frag { poly, normal, flip: false });
         }
     }
     out
@@ -313,6 +316,28 @@ fn fill_planar_boundary_loops(out: &mut PolyMesh, op_id: u32) {
     }
 }
 
+/// Acceptance for arrangement results: closed (no boundary),
+/// non-degenerate volume, no self-intersections. Non-manifold edges
+/// are allowed only with exactly 4 incident faces (two shells
+/// touching at that edge, as in a bowtie prism's center seam).
+pub(crate) fn arrangement_acceptable(m: &PolyMesh) -> bool {
+    let inv = crate::invariants::MeshInvariants::compute(m);
+    if inv.boundary_edges > 0 || inv.volume.abs() <= 1e-12 || has_self_intersections(m) {
+        return false;
+    }
+    let mut counts: std::collections::BTreeMap<(usize, usize), usize> = std::collections::BTreeMap::new();
+    for f in &m.faces {
+        for k in 0..f.verts.len() {
+            let a = f.verts[k];
+            let b = f.verts[(k + 1) % f.verts.len()];
+            if a != b {
+                *counts.entry(if a < b { (a, b) } else { (b, a) }).or_insert(0) += 1;
+            }
+        }
+    }
+    counts.values().all(|&c| c == 2 || c == 4)
+}
+
 /// Arrangement-lite self-union: see module docs. Returns an explicit
 /// error when the stitched result does not validate as a clean solid
 /// without self-intersections (never a silently broken mesh).
@@ -345,6 +370,7 @@ pub(crate) fn arrange_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh
         let mut frags: Vec<Frag> = vec![Frag {
             poly: ti.v.iter().copied().collect(),
             normal: ti.normal,
+            flip: false,
         }];
         hits.clear();
         bvh.query_aabb(&ti.aabb, 1e-6, &mut hits);
@@ -385,10 +411,12 @@ pub(crate) fn arrange_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh
             // Union boundary = fragments where winding transitions
             // between 0 and nonzero (sample both sides; internal walls
             // between winding-1 and winding-2 regions are dropped).
-            let eps = 1e-5 * extent;
+            let eps = 1e-9 * extent;
             let w_in = winding_number(&tris, c - frag.normal * eps);
             let w_out = winding_number(&tris, c + frag.normal * eps);
             if (w_in.abs() > 0.5) != (w_out.abs() > 0.5) {
+                let mut frag = frag;
+                frag.flip = w_in.abs() <= 0.5;
                 kept.push(frag);
             }
         }
@@ -401,8 +429,25 @@ pub(crate) fn arrange_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh
     out.surfaces = mesh.surfaces.clone();
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
+    #[cfg(test)]
+    {
+        let (mut vf, mut vn) = (0.0f64, 0.0f64);
+        for frag in &kept {
+            let mut s = 0.0f64;
+            let p = &frag.poly;
+            for w in 1..p.len().saturating_sub(1) {
+                s += p[0].dot(p[w].cross(p[w + 1])) / 6.0;
+            }
+            if frag.flip { vf += s; } else { vn += s; }
+        }
+        eprintln!("FLIPDBG vol_if_flipped={vf} vol_if_not={vn} kept={}", kept.len());
+    }
     for frag in &kept {
-        let idx: Vec<usize> = frag.poly.iter().map(|&p| out.add_vert(p)).collect();
+        let mut poly = frag.poly.clone();
+        if frag.flip {
+            poly.reverse();
+        }
+        let idx: Vec<usize> = poly.iter().map(|&p| out.add_vert(p)).collect();
         for w2 in 1..idx.len().saturating_sub(1) {
             out.add_face(smallvec![idx[0], idx[w2], idx[w2 + 1]], op_id, None);
         }
@@ -413,11 +458,23 @@ pub(crate) fn arrange_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh
     fill_planar_boundary_loops(&mut out, op_id);
     out.ensure_outward_winding();
     let inv = crate::invariants::MeshInvariants::compute(&out);
-    if !(inv.watertight && inv.non_manifold_edges == 0 && !has_self_intersections(&out)) {
+    #[cfg(test)]
+    {
+        eprintln!("INITDBG wt={} nm={} bnd={} vol={} selfx={} acceptable={}", inv.watertight, inv.non_manifold_edges, inv.boundary_edges, inv.volume, has_self_intersections(&out), arrangement_acceptable(&out));
+        let mut ec: std::collections::BTreeMap<(usize, usize), usize> = std::collections::BTreeMap::new();
+        for f in &out.faces { for k in 0..f.verts.len() { let a = f.verts[k]; let b = f.verts[(k + 1) % f.verts.len()]; if a != b { *ec.entry(if a < b { (a, b) } else { (b, a) }).or_insert(0) += 1; } } }
+        for (&(a, b), &c) in ec.iter().filter(|(_, &c)| c == 1) { eprintln!("BNDDBG {:?} -> {:?}", out.verts[a], out.verts[b]); }
+    }
+    if !arrangement_acceptable(&out) {
+        // Repair candidates must preserve the stitched volume closely;
+        // hole-filling across lobes can close the mesh with wrong
+        // surface (measured: bowtie volume 2 -> 1/6 through repair).
+        let ref_vol = inv.volume.abs();
         for tol in [weld_eps, weld_eps * 10.0, weld_eps * 100.0] {
             let (repaired, _) = crate::repair::repair_topology(&out, tol, 0.0, true, op_id);
             let rinv = crate::invariants::MeshInvariants::compute(&repaired);
-            if rinv.watertight && rinv.non_manifold_edges == 0 && !has_self_intersections(&repaired) {
+            let vol_ok = ref_vol <= 1e-12 || (rinv.volume.abs() - ref_vol).abs() <= 0.01 * ref_vol;
+            if vol_ok && arrangement_acceptable(&repaired) {
                 return Ok(repaired);
             }
         }
