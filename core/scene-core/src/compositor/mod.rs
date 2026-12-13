@@ -37,6 +37,8 @@ pub enum AovChannel {
     Normal,
     ObjectMask,
     Specular,
+    /// Grease Pencil accumulation pass (kernel K-GP25 render, D8).
+    GreasePencil,
 }
 
 /// Single post-render compositor pass executed on RGBA8 image buffers.

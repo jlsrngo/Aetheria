@@ -338,6 +338,124 @@ impl UnifiedScene {
         }
     }
 
+    /// Uploads evaluated GP strokes/fills/lights to the renderer
+    /// (shared by full-frame and GP-AOV renders, kernel D8).
+    fn upload_evaluated_gp(
+        &self,
+        renderer: &mut RigRenderer,
+        frame: &EvaluatedSceneFrame,
+        light_dir: Vec3,
+    ) -> Result<(), String> {
+        // K-GP1/K-GP6 bridge: upload evaluated GP grouped per
+        // (datablock, layer) with the layer blend; stale slots cleared.
+        // B1: merged material styles across GP datablocks (first wins).
+        let mut gp_styles: std::collections::BTreeMap<
+            String,
+            crate::grease_pencil::GpMaterialStyle,
+        > = std::collections::BTreeMap::new();
+        for datablock in self.grease_pencil_datablocks.values() {
+            for (name, style) in &datablock.material_styles {
+                gp_styles.entry(name.clone()).or_insert(*style);
+            }
+        }
+        const GP_LAYER_KEY_BASE: u64 = 999_920;
+        // Group consecutive evaluated strokes per (datablock, layer).
+        struct GpGroup {
+            datablock: String,
+            layer_name: String,
+            range: (usize, usize),
+        }
+        let mut groups: Vec<GpGroup> = Vec::new();
+        {
+            let mut start = 0usize;
+            while start < frame.gp_strokes.len() {
+                let db = frame.gp_strokes[start].datablock.clone();
+                let li = frame.gp_strokes[start].layer_index;
+                let mut end = start + 1;
+                while end < frame.gp_strokes.len()
+                    && frame.gp_strokes[end].datablock == db
+                    && frame.gp_strokes[end].layer_index == li
+                {
+                    end += 1;
+                }
+                let layer_name = self
+                    .grease_pencil_datablocks
+                    .get(&db)
+                    .and_then(|d| d.layers.get(li))
+                    .map(|l| l.name.clone())
+                    .unwrap_or_default();
+                groups.push(GpGroup {
+                    datablock: db,
+                    layer_name,
+                    range: (start, end),
+                });
+                start = end;
+            }
+        }
+        // K-GP17: onion settings by datablock for ghost tinting.
+        let mut gp_onion: std::collections::BTreeMap<
+            String,
+            crate::grease_pencil::GpOnionSettings,
+        > = std::collections::BTreeMap::new();
+        for datablock in self.grease_pencil_datablocks.values() {
+            gp_onion.insert(datablock.name.clone(), datablock.onion.clone());
+        }
+        // Upload order: onion ghost groups first (under current frame),
+        // then normal groups in evaluation order.
+        let mut upload_order: Vec<usize> = (0..groups.len()).collect();
+        upload_order.sort_by_key(|&gi| {
+            let first = &frame.gp_strokes[groups[gi].range.0];
+            if first.onion_fade.is_some() { 0 } else { 1 }
+        });
+        let mut key_of_group: std::collections::HashMap<(String, String), u64> =
+            std::collections::HashMap::new();
+        for (slot, &gi) in upload_order.iter().enumerate() {
+            key_of_group.insert(
+                (groups[gi].datablock.clone(), groups[gi].layer_name.clone()),
+                GP_LAYER_KEY_BASE + slot as u64 * 4,
+            );
+        }
+        for (slot, &gi) in upload_order.iter().enumerate() {
+            let group = &groups[gi];
+            let key = GP_LAYER_KEY_BASE + slot as u64 * 4;
+            let strokes = &frame.gp_strokes[group.range.0..group.range.1];
+            let segs =
+                crate::grease_pencil::evaluated_gp_segments(strokes, &gp_styles, &gp_onion);
+            let fills = crate::grease_pencil::evaluated_gp_fill_vertices(
+                strokes,
+                &gp_styles,
+                &gp_onion,
+            );
+            if !strokes[0].layer_visible {
+                renderer.upload_gp_mask_source(key, &segs, &fills)?;
+                continue;
+            }
+            let mask = match (&strokes[0].mask_datablock, &strokes[0].mask_layer) {
+                (Some(mdb), Some(mlayer)) => key_of_group
+                    .get(&(mdb.clone(), mlayer.clone()))
+                    .map(|&mk| (mk, strokes[0].mask_invert)),
+                _ => None,
+            };
+            let blend = if strokes[0].onion_fade.is_some() {
+                render_gpu::gp_strokes::GpBlendMode::Normal
+            } else {
+                strokes[0].blend_mode.to_render()
+            };
+            renderer.upload_gp_layer_masked(key, &segs, &fills, blend, mask)?;
+        }
+        for stale in groups.len()..64 {
+            renderer.remove_gp_layer(GP_LAYER_KEY_BASE + stale as u64 * 4);
+            renderer.remove_gp_mask_source(GP_LAYER_KEY_BASE + stale as u64 * 4);
+        }
+        // K-GP3 bridge: GP light pool from sun + lookdev settings.
+        let gp_lights = render_gpu::gp_strokes::gp_lights_from_settings(
+            light_dir,
+            self.npr_v3_settings.as_ref(),
+        );
+        renderer.set_gp_lights(&gp_lights);
+        Ok(())
+    }
+
     /// Evaluates at `time_s`, uploads deformed `MeshData` + baked Material Core textures to `RigRenderer`,
     /// and renders an RGBA8 frame (`width * height * 4`).
     pub fn render_frame_rgba(
@@ -547,107 +665,7 @@ impl UnifiedScene {
         if self.npr_v3_settings.is_some() {
             renderer.set_npr_v3_settings(self.npr_v3_settings.clone());
         }
-        // K-GP1/K-GP6 bridge: upload evaluated GP grouped per
-        // (datablock, layer) with the layer blend; stale slots cleared.
-        // B1: merged material styles across GP datablocks (first wins).
-        let mut gp_styles: std::collections::BTreeMap<
-            String,
-            crate::grease_pencil::GpMaterialStyle,
-        > = std::collections::BTreeMap::new();
-        for datablock in self.grease_pencil_datablocks.values() {
-            for (name, style) in &datablock.material_styles {
-                gp_styles.entry(name.clone()).or_insert(*style);
-            }
-        }
-        const GP_LAYER_KEY_BASE: u64 = 999_920;
-        // Group consecutive evaluated strokes per (datablock, layer).
-        struct GpGroup {
-            datablock: String,
-            layer_name: String,
-            range: (usize, usize),
-        }
-        let mut groups: Vec<GpGroup> = Vec::new();
-        {
-            let mut start = 0usize;
-            while start < frame.gp_strokes.len() {
-                let db = frame.gp_strokes[start].datablock.clone();
-                let li = frame.gp_strokes[start].layer_index;
-                let mut end = start + 1;
-                while end < frame.gp_strokes.len()
-                    && frame.gp_strokes[end].datablock == db
-                    && frame.gp_strokes[end].layer_index == li
-                {
-                    end += 1;
-                }
-                let layer_name = self
-                    .grease_pencil_datablocks
-                    .get(&db)
-                    .and_then(|d| d.layers.get(li))
-                    .map(|l| l.name.clone())
-                    .unwrap_or_default();
-                groups.push(GpGroup {
-                    datablock: db,
-                    layer_name,
-                    range: (start, end),
-                });
-                start = end;
-            }
-        }
-        // K-GP17: onion settings by datablock for ghost tinting.
-        let mut gp_onion: std::collections::BTreeMap<
-            String,
-            crate::grease_pencil::GpOnionSettings,
-        > = std::collections::BTreeMap::new();
-        for datablock in self.grease_pencil_datablocks.values() {
-            gp_onion.insert(datablock.name.clone(), datablock.onion.clone());
-        }
-        // Upload order: onion ghost groups first (under current frame),
-        // then normal groups in evaluation order.
-        let mut upload_order: Vec<usize> = (0..groups.len()).collect();
-        upload_order.sort_by_key(|&gi| {
-            let first = &frame.gp_strokes[groups[gi].range.0];
-            if first.onion_fade.is_some() { 0 } else { 1 }
-        });
-        let mut key_of_group: std::collections::HashMap<(String, String), u64> =
-            std::collections::HashMap::new();
-        for (slot, &gi) in upload_order.iter().enumerate() {
-            key_of_group.insert(
-                (groups[gi].datablock.clone(), groups[gi].layer_name.clone()),
-                GP_LAYER_KEY_BASE + slot as u64 * 4,
-            );
-        }
-        for (slot, &gi) in upload_order.iter().enumerate() {
-            let group = &groups[gi];
-            let key = GP_LAYER_KEY_BASE + slot as u64 * 4;
-            let strokes = &frame.gp_strokes[group.range.0..group.range.1];
-            let segs =
-                crate::grease_pencil::evaluated_gp_segments(strokes, &gp_styles, &gp_onion);
-            let fills = crate::grease_pencil::evaluated_gp_fill_vertices(
-                strokes,
-                &gp_styles,
-                &gp_onion,
-            );
-            if !strokes[0].layer_visible {
-                renderer.upload_gp_mask_source(key, &segs, &fills)?;
-                continue;
-            }
-            let mask = match (&strokes[0].mask_datablock, &strokes[0].mask_layer) {
-                (Some(mdb), Some(mlayer)) => key_of_group
-                    .get(&(mdb.clone(), mlayer.clone()))
-                    .map(|&mk| (mk, strokes[0].mask_invert)),
-                _ => None,
-            };
-            let blend = if strokes[0].onion_fade.is_some() {
-                render_gpu::gp_strokes::GpBlendMode::Normal
-            } else {
-                strokes[0].blend_mode.to_render()
-            };
-            renderer.upload_gp_layer_masked(key, &segs, &fills, blend, mask)?;
-        }
-        for stale in groups.len()..64 {
-            renderer.remove_gp_layer(GP_LAYER_KEY_BASE + stale as u64 * 4);
-            renderer.remove_gp_mask_source(GP_LAYER_KEY_BASE + stale as u64 * 4);
-        }
+        self.upload_evaluated_gp(renderer, &frame, light_dir)?;
         // B4 bridge: Rig2D placements deform + upload as mesh items.
         for (pi, placement) in self.rig2d_placements.iter().enumerate() {
             let meshes = crate::bridges::rig2d_bridge::rig2d_placement_meshes(placement);
@@ -680,14 +698,39 @@ impl UnifiedScene {
                 });
             }
         }
-        // K-GP3 bridge: GP light pool from sun + lookdev settings.
-        let gp_lights = render_gpu::gp_strokes::gp_lights_from_settings(
-            light_dir,
-            self.npr_v3_settings.as_ref(),
-        );
-        renderer.set_gp_lights(&gp_lights);
         let rgba =
             renderer.render_frame_rgba(width, height, clear_color, light_dir, camera, &items)?;
+        Ok((frame, rgba))
+    }
+
+    /// K-GP25 render (D8): renders only the Grease Pencil accumulation
+    /// pass (`AovChannel::GreasePencil`) over transparent black —
+    /// premultiplied GP color/alpha with no scene meshes.
+    pub fn render_gp_aov_rgba(
+        &self,
+        renderer: &mut RigRenderer,
+        width: u32,
+        height: u32,
+        camera: &Camera3D,
+        time_s: f32,
+        light_dir: Vec3,
+    ) -> Result<(EvaluatedSceneFrame, Vec<u8>), String> {
+        let frame = self.evaluate_at(time_s)?;
+        self.upload_evaluated_gp(renderer, &frame, light_dir)?;
+        if let Some(rp) = self.render_profile {
+            renderer.set_render_profile(rp);
+        }
+        if self.npr_v3_settings.is_some() {
+            renderer.set_npr_v3_settings(self.npr_v3_settings.clone());
+        }
+        let rgba = renderer.render_frame_rgba(
+            width,
+            height,
+            [0.0, 0.0, 0.0, 0.0],
+            light_dir,
+            camera,
+            &[],
+        )?;
         Ok((frame, rgba))
     }
 

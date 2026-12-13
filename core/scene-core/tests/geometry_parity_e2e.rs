@@ -733,6 +733,76 @@ fn datablock_onion_disable(scene: &mut UnifiedScene) {
 }
 
 #[test]
+fn gp_aov_and_motion_blur_evaluate() {
+    // D8: GP-only AOV render contains premultiplied GP over transparent
+    // black; motion blur shutter-samples evaluated strokes.
+    use scene_core::grease_pencil::GpMotionBlurSettings;
+    let mut scene =
+        UnifiedScene::from_forma_script("gp_aov_test", Some("a = box(2, 2, 2)"))
+            .expect("scene from forma script");
+    let mut ink = GpLayer::new("ink");
+    let mk = |y: f32| {
+        let mut p0 = GpPoint::new(-0.45, -1.5, y);
+        p0.radius = 0.045;
+        p0.color = [0.1, 1.0, 0.2, 1.0];
+        let mut p1 = GpPoint::new(0.45, -1.5, y);
+        p1.radius = 0.045;
+        p1.color = [0.1, 1.0, 0.2, 1.0];
+        GpStroke::new(vec![p0, p1])
+    };
+    ink.add_stroke(0, mk(0.0));
+    ink.add_stroke(2, mk(0.4));
+    let mut datablock = GreasePencilDatablock::new("hero");
+    datablock.add_layer(ink);
+    scene.register_grease_pencil(datablock);
+
+    let mut renderer = render_gpu::renderer::RigRenderer::new().expect("wgpu renderer");
+    renderer.set_render_profile(render_gpu::renderer::RenderProfile::NprV3);
+    let cam = render_gpu::Camera3D {
+        eye: glam::Vec3::new(0.0, 0.1, 2.6),
+        target: glam::Vec3::ZERO,
+        up: glam::Vec3::Y,
+        fov_deg: 38.0,
+        ..Default::default()
+    };
+    let sun = glam::Vec3::new(0.3, 0.8, 0.4);
+    let (_, aov) = scene
+        .render_gp_aov_rgba(&mut renderer, 128, 128, &cam, 0.0, sun)
+        .expect("gp aov render");
+    let centre = (64 * 128 + 64) * 4;
+    assert_eq!(aov[centre + 3], 255, "GP AOV opaque at stroke centre: {aov:?}", aov = &aov[centre..centre+4]);
+    assert!(aov[centre + 1] > 200, "GP AOV green at centre: {:?}", &aov[centre..centre + 4]);
+    let corner = 0usize;
+    assert_eq!(aov[corner + 3], 0, "GP AOV transparent at corner");
+
+    // Motion blur: enable on the datablock; evaluated frame at t=1/24
+    // (GP frame 1) shutter-samples frames 0 and 2 with alpha 0.5 each.
+    if let Some(db) = scene.grease_pencil_datablocks.get_mut("hero") {
+        db.motion_blur = GpMotionBlurSettings {
+            enabled: true,
+            shutter_frames: 2.0,
+            steps: 2,
+        };
+    }
+    let frame = scene.evaluate_at(1.0 / 24.0).expect("mb frame");
+    assert!(
+        frame.gp_strokes.len() >= 2,
+        "shutter samples present: {}",
+        frame.gp_strokes.len()
+    );
+    assert!(
+        frame.gp_strokes.iter().all(|s| (s.alpha_scale - 0.5).abs() < 1e-6),
+        "equal shutter weights"
+    );
+    let ys: Vec<f32> = frame
+        .gp_strokes
+        .iter()
+        .map(|s| s.stroke.points[0].co[2])
+        .collect();
+    assert!(ys.iter().any(|y| y.abs() < 0.01) && ys.iter().any(|y| (*y - 0.4).abs() < 0.01), "both shutter positions: {ys:?}");
+}
+
+#[test]
 fn gp_strokes_paint_through_unified_scene_render() {
     // K-GP1 bridge: evaluated datablock strokes upload to the GPU
     // renderer inside `UnifiedScene::render_frame_rgba` and paint.

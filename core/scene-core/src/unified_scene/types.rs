@@ -148,6 +148,8 @@ pub struct EvaluatedGpStroke {
     pub onion_fade: Option<f32>,
     /// K-GP17 ghost direction (before = tinted with `color_before`).
     pub onion_before: bool,
+    /// K-GP25 render motion-blur accumulation weight (1 = opaque).
+    pub alpha_scale: f32,
 }
 
 /// Complete causal frame evaluation result across Motion -> Rig -> Forma Skinning.

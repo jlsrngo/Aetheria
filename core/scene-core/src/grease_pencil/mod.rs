@@ -823,6 +823,34 @@ impl Default for GpMaterialStyle {
     }
 }
 
+/// GP motion blur settings (kernel K-GP25 render, D8): shutter
+/// samples across `shutter_frames` GP frames, accumulated with
+/// equal weights (alpha-scaled strokes in the evaluated frame).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpMotionBlurSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_gp_one")]
+    pub shutter_frames: f32,
+    #[serde(default = "default_gp_mb_steps")]
+    pub steps: u32,
+}
+
+fn default_gp_mb_steps() -> u32 {
+    3
+}
+
+impl Default for GpMotionBlurSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            shutter_frames: 1.0,
+            steps: 3,
+        }
+    }
+}
+
 /// Onion skinning frame selection mode (kernel K-GP17).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -915,6 +943,9 @@ pub struct GreasePencilDatablock {
     /// Onion skinning settings (kernel K-GP17).
     #[serde(default)]
     pub onion: GpOnionSettings,
+    /// Motion blur settings (kernel K-GP25 render, D8).
+    #[serde(default)]
+    pub motion_blur: GpMotionBlurSettings,
 }
 
 impl GreasePencilDatablock {
@@ -927,6 +958,7 @@ impl GreasePencilDatablock {
             armature_entity: None,
             bone_names: Vec::new(),
             onion: GpOnionSettings::default(),
+            motion_blur: GpMotionBlurSettings::default(),
             modifier_stack: GpModifierStack::default(),
             shader_fx: fx::GpShaderFxStack::default(),
         }
@@ -1212,8 +1244,9 @@ pub fn evaluated_gp_fill_vertices(
             ],
         };
         // K-GP17: ghost fade (+ optional tint) from the source stroke.
-        if let Some(fade) = evaluated.onion_fade {
-            color[3] = (color[3] * fade).clamp(0.0, 1.0);
+        if evaluated.onion_fade.is_some() || evaluated.alpha_scale < 1.0 {
+            let fade = evaluated.onion_fade.unwrap_or(1.0);
+            color[3] = (color[3] * fade * evaluated.alpha_scale).clamp(0.0, 1.0);
             if let Some(o) = onion_settings.get(&evaluated.datablock) {
                 if o.use_custom_colors {
                     let tint = if evaluated.onion_before {
@@ -1250,9 +1283,7 @@ fn gp_apply_onion_tint(
     evaluated: &crate::unified_scene::EvaluatedGpStroke,
     onion_settings: &BTreeMap<String, GpOnionSettings>,
 ) {
-    let Some(fade) = evaluated.onion_fade else {
-        return;
-    };
+    let fade = evaluated.onion_fade.unwrap_or(1.0) * evaluated.alpha_scale;
     let tint = onion_settings
         .get(&evaluated.datablock)
         .filter(|o| o.use_custom_colors)
@@ -4619,6 +4650,7 @@ mod tests {
             layer_visible: true,
             onion_fade: None,
             onion_before: false,
+            alpha_scale: 1.0,
         };
         let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new(), &BTreeMap::new());
         assert_eq!(segs.len(), 2, "one dot instance per point");
@@ -4639,6 +4671,7 @@ mod tests {
             layer_visible: true,
             onion_fade: None,
             onion_before: false,
+            alpha_scale: 1.0,
         };
         let segs1 = evaluated_gp_segments(std::slice::from_ref(&evaluated_single), &BTreeMap::new(), &BTreeMap::new());
         assert_eq!(segs1.len(), 1);
@@ -4665,6 +4698,7 @@ mod tests {
             layer_visible: true,
             onion_fade: None,
             onion_before: false,
+            alpha_scale: 1.0,
         };
         let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new(), &BTreeMap::new());
         assert_eq!(segs.len(), 1);
@@ -4691,6 +4725,7 @@ mod tests {
             layer_visible: true,
             onion_fade: None,
             onion_before: false,
+            alpha_scale: 1.0,
         };
         let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new(), &BTreeMap::new());
         assert_eq!(segs.len(), 1);
@@ -4723,6 +4758,7 @@ mod tests {
             layer_visible: true,
             onion_fade: None,
             onion_before: false,
+            alpha_scale: 1.0,
         };
         let verts = evaluated_gp_fill_vertices(std::slice::from_ref(&evaluated), &BTreeMap::new(), &BTreeMap::new());
         assert_eq!(verts.len(), 6, "square = 2 triangles = 6 soup vertices");
@@ -4780,6 +4816,7 @@ mod tests {
             layer_visible: true,
             onion_fade: None,
             onion_before: false,
+            alpha_scale: 1.0,
         };
         assert!(evaluated_gp_segments(std::slice::from_ref(&evaluated), &styles, &BTreeMap::new()).is_empty());
         assert_eq!(

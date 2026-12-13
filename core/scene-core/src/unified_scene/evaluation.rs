@@ -555,6 +555,7 @@ impl UnifiedScene {
                         layer_visible: visible,
                         onion_fade: None,
                         onion_before: false,
+                        alpha_scale: 1.0,
                     });
                     }
                 }
@@ -1166,6 +1167,55 @@ impl UnifiedScene {
         // (GP frame = round(time_s * GP_DEFAULT_FPS)).
         let gp_frame = (time_s.max(0.0) * crate::grease_pencil::GP_DEFAULT_FPS).round() as i32;
         let mut gp_strokes = self.evaluate_grease_pencil_at_frame_with_poses(gp_frame, &poses);
+        // K-GP25 render: GP motion blur by shutter accumulation. When
+        // any datablock enables it, the whole GP evaluation is sampled
+        // over the shutter window and alpha-weighted equally.
+        let mb_active = self
+            .grease_pencil_datablocks
+            .values()
+            .any(|d| d.motion_blur.enabled && d.motion_blur.steps > 1);
+        if mb_active {
+            let settings: Vec<_> = self
+                .grease_pencil_datablocks
+                .values()
+                .filter(|d| d.motion_blur.enabled)
+                .map(|d| (d.name.clone(), d.motion_blur.shutter_frames.max(0.0), d.motion_blur.steps.max(2)))
+                .collect();
+            let mut sampled: Vec<EvaluatedGpStroke> = Vec::new();
+            for (db_name, shutter, steps) in &settings {
+                let mut frames: Vec<i32> = Vec::new();
+                for k in 0..*steps {
+                    let frac = if *steps > 1 {
+                        k as f32 / (*steps - 1) as f32 - 0.5
+                    } else {
+                        0.0
+                    };
+                    let f = (gp_frame as f32 + frac * *shutter).round() as i32;
+                    if !frames.contains(&f) {
+                        frames.push(f);
+                    }
+                }
+                let weight = 1.0 / frames.len().max(1) as f32;
+                for f in frames {
+                    for mut s in
+                        self.evaluate_grease_pencil_at_frame_with_poses(f, &poses)
+                    {
+                        if s.datablock == *db_name {
+                            s.alpha_scale *= weight;
+                            sampled.push(s);
+                        }
+                    }
+                }
+            }
+            // Non-MB datablocks keep full weight.
+            gp_strokes.retain(|s| {
+                !self
+                    .grease_pencil_datablocks
+                    .get(&s.datablock)
+                    .is_some_and(|d| d.motion_blur.enabled && d.motion_blur.steps > 1)
+            });
+            gp_strokes.extend(sampled);
+        }
         // K-GP17: onion ghosts only in preview mode (never in exports).
         if self.gp_onion_preview {
             gp_strokes.extend(self.evaluate_onion_skin_at_frame(gp_frame, &poses));
