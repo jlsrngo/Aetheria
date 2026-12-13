@@ -849,10 +849,11 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   `bmesh.calc_volume()`). Representasi face (ngon merge Blender vs
   quad/tri eksplisit kernel) dilaporkan, tidak disamakan.
 - **Verifikasi:** `cargo test -p geometry --test blender_golden
-  -- --ignored` (dengan golden) → **3 passed**.
+  -- --ignored` (dengan golden) → **7 passed** (bevel, bevel
+  vertikal, solidify, poke, triangulate, vertex bevel, inset).
 - **Batas jujur:** versi binary adalah rilis 5.1.0, bukan build
-  commit `065ab41f` persis; cakupan golden baru 2 kernel (bevel,
-  solidify) — ekspansi per kernel adalah antrean Fase 4 berikutnya.
+  commit `065ab41f` persis; cakupan golden kini 4 kernel + vertex
+  bevel — ekspansi per kernel sisanya adalah antrean Fase 4 berikutnya.
 
 ---
 
@@ -997,8 +998,8 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     face groups + edge paths)
   - `cargo test -p geometry --test blender_golden -- --ignored`
     (dengan `AETHERIA_BLENDER_GOLDEN_JSON` dari Blender 5.1.0
-    headless) → **6 passed** (bevel, bevel vertikal, solidify,
-    poke, triangulate, vertex bevel seg1 eksak + seg4 volume)
+    headless) → **7 passed** (bevel, bevel vertikal, solidify,
+    poke, triangulate, vertex bevel seg1 eksak + seg4 volume, inset)
 - **E2E:** not applicable per batch (binary Blender headless belum
   terpasang; skenario golden fixtures Fase 4 menunggu Blender).
 - **Not verified:** `npm run test:fast` pada tree beku (sesi paralel
