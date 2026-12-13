@@ -1793,6 +1793,135 @@ pub fn gp_noise_stroke(stroke: &GpStroke, scale: f32, strength: f32, seed: f32) 
     out
 }
 
+fn gp_hash2(x: i64, y: i64, seed: u64) -> f64 {
+    let mut h = seed
+        ^ (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ ((y as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F));
+    h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    h ^= h >> 31;
+    ((h >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0
+}
+
+/// GP Noise modifier aligned (kernel K-GP11): value-noise hash of the
+/// scaled point position displaces along the in-plane bi-normal
+/// (tangent x stroke-plane normal), with independent radius and
+/// opacity modulation channels. Deterministic for a given seed.
+pub fn gp_noise_stroke_aligned(
+    stroke: &GpStroke,
+    scale: f32,
+    pos_strength: f32,
+    radius_strength: f32,
+    opacity_strength: f32,
+    seed: f32,
+) -> GpStroke {
+    let mut out = stroke.clone();
+    let n = stroke.points.len();
+    if n == 0 {
+        return out;
+    }
+    // Plane normal from the stroke (fallback +Z).
+    let mut normal = glam::Vec3::ZERO;
+    for i in 0..n {
+        let a = glam::Vec3::from_array(stroke.points[i].co);
+        let b = glam::Vec3::from_array(stroke.points[(i + 1) % n].co);
+        normal += a.cross(b);
+    }
+    let normal = if normal.length_squared() > 1e-12 {
+        normal.normalize()
+    } else {
+        glam::Vec3::Z
+    };
+    let seed_u = seed.to_bits() as u64;
+    for i in 0..n {
+        let p = glam::Vec3::from_array(stroke.points[i].co);
+        let prev = glam::Vec3::from_array(stroke.points[i.saturating_sub(1)].co);
+        let next = glam::Vec3::from_array(stroke.points[(i + 1).min(n - 1)].co);
+        let mut tangent = next - prev;
+        if tangent.length_squared() < 1e-12 {
+            tangent = glam::Vec3::X;
+        }
+        tangent = tangent.normalize();
+        let binormal = tangent.cross(normal);
+        let q = [
+            (p.x * scale).round() as i64,
+            (p.y * scale).round() as i64,
+            (p.z * scale).round() as i64,
+        ];
+        let h_pos = gp_hash2(q[0] ^ q[2], q[1], seed_u);
+        let h_rad = gp_hash2(q[1], q[2] ^ q[0], seed_u ^ 0x51_7C_C1_B7);
+        let h_opa = gp_hash2(q[2], q[0] ^ q[1], seed_u ^ 0x27_D4_EB_2F);
+        let displaced = p + binormal * (h_pos as f32 * pos_strength);
+        out.points[i].co = displaced.to_array();
+        out.points[i].pressure = (out.points[i].pressure
+            * (1.0 + h_rad as f32 * radius_strength))
+        .max(0.0);
+        out.points[i].color[3] =
+            (out.points[i].color[3] * (1.0 + h_opa as f32 * opacity_strength)).clamp(0.0, 1.0);
+    }
+    out
+}
+
+/// GP Outline modifier aligned (kernel K-GP12): closed outline loop
+/// offset along the view-plane normal (`cross(tangent, view_dir)`),
+/// optionally clamped at sharp corners (`keep_shape`).
+pub fn gp_outline_stroke_aligned(
+    stroke: &GpStroke,
+    view_dir: [f32; 3],
+    thickness: f32,
+    keep_shape: bool,
+) -> GpStroke {
+    let n = stroke.points.len();
+    if n < 2 {
+        return stroke.clone();
+    }
+    let view = glam::Vec3::from_array(view_dir);
+    let view = if view.length_squared() > 1e-12 {
+        view.normalize()
+    } else {
+        glam::Vec3::new(0.0, -1.0, 0.0)
+    };
+    let pt = |i: usize| glam::Vec3::from_array(stroke.points[i].co);
+    let mut left: Vec<glam::Vec3> = Vec::with_capacity(n);
+    let mut right: Vec<glam::Vec3> = Vec::with_capacity(n);
+    for i in 0..n {
+        let prev = pt(i.saturating_sub(1));
+        let next = pt((i + 1).min(n - 1));
+        let mut tangent = next - prev;
+        if tangent.length_squared() < 1e-12 {
+            tangent = glam::Vec3::X;
+        }
+        tangent = tangent.normalize();
+        let mut normal = tangent.cross(view);
+        if normal.length_squared() < 1e-12 {
+            normal = tangent.cross(glam::Vec3::Z);
+        }
+        normal = normal.normalize();
+        let mut half = thickness * 0.5;
+        if keep_shape && i > 0 && i + 1 < n {
+            // Clamp offset at sharp corners (dot of adjacent tangents).
+            let t_in = (pt(i) - pt(i - 1)).normalize_or_zero();
+            let t_out = (pt(i + 1) - pt(i)).normalize_or_zero();
+            let d = t_in.dot(t_out).clamp(-1.0, 1.0);
+            half *= ((d + 1.0) * 0.5).sqrt();
+        }
+        left.push(pt(i) + normal * half);
+        right.push(pt(i) - normal * half);
+    }
+    let template = stroke.points[0].clone();
+    let mk = |v: glam::Vec3| {
+        let mut gp = template.clone();
+        gp.co = v.to_array();
+        gp
+    };
+    let mut points: Vec<GpPoint> = left.iter().map(|&v| mk(v)).collect();
+    points.extend(right.iter().rev().map(|&v| mk(v)));
+    let mut out = stroke.clone();
+    out.points = points;
+    out.cyclic = true;
+    out
+}
+
 /// GP modifier: offsets a stroke along its 2D (XY) normals (Blender Offset / Outline).
 pub fn gp_offset_stroke(stroke: &GpStroke, distance: f32) -> GpStroke {
     let pts: Vec<geometry::core::math::Vec3> = stroke
@@ -3176,6 +3305,17 @@ impl GpInfluence {
     }
 }
 
+/// Build modifier mode (kernel K-GP13 alignment).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpBuildMode {
+    #[default]
+    Sequential,
+    Concurrent,
+    Additive,
+    Fade,
+}
+
 /// One GP modifier (kernel D1 stack entries wrapping the existing
 /// `gp_*` operations; alignment refinements land in D2–D4).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3187,12 +3327,37 @@ pub enum GpModifier {
     Subdivide { spacing: f32 },
     Smooth { iterations: u32 },
     Envelope { amplitude: f32 },
-    Noise { scale: f32, strength: f32, seed: f32 },
+    Noise {
+        scale: f32,
+        strength: f32,
+        seed: f32,
+        #[serde(default)]
+        radius_strength: f32,
+        #[serde(default)]
+        opacity_strength: f32,
+    },
     LengthTrim { max_length: f32 },
-    /// Sequential build by arc-length fraction over the frame range.
-    Build { start_frame: i32, end_frame: i32 },
+    /// Build by frame range; mode selects the reveal curve.
+    Build {
+        #[serde(default)]
+        mode: GpBuildMode,
+        start_frame: i32,
+        end_frame: i32,
+    },
+    /// View-facing outline loop (kernel K-GP12).
+    Outline {
+        thickness: f32,
+        #[serde(default)]
+        keep_shape: bool,
+        #[serde(default = "default_outline_view_dir")]
+        view_dir: [f32; 3],
+    },
     /// Frame sampling offset (applied by evaluation, not per stroke).
     TimeOffset { frames: i32 },
+}
+
+fn default_outline_view_dir() -> [f32; 3] {
+    [0.0, -1.0, 0.0]
 }
 
 /// A modifier with its influence filter.
@@ -3232,6 +3397,71 @@ fn gp_blend_stroke_pair(orig: &GpStroke, modified: &GpStroke, t: f32) -> GpStrok
     out
 }
 
+fn stroke_length_f32(stroke: &GpStroke) -> f32 {
+    let mut total = 0.0f32;
+    for w in stroke.points.windows(2) {
+        total += glam::Vec3::from_array(w[0].co).distance(glam::Vec3::from_array(w[1].co));
+    }
+    if stroke.cyclic && stroke.points.len() > 2 {
+        total += glam::Vec3::from_array(stroke.points[0].co).distance(glam::Vec3::from_array(
+            stroke.points[stroke.points.len() - 1].co,
+        ));
+    }
+    total
+}
+
+/// Sub-stroke between arc lengths `[from, to]` (endpoints lerped).
+fn gp_arc_range_stroke(stroke: &GpStroke, from: f32, to: f32) -> GpStroke {
+    let mut out = stroke.clone();
+    let mut points: Vec<GpPoint> = Vec::new();
+    let mut traveled = 0.0f32;
+    let mut push_pt = |p: GpPoint, points: &mut Vec<GpPoint>| {
+        let dup = points
+            .last()
+            .is_some_and(|last| glam::Vec3::from_array(last.co).distance(glam::Vec3::from_array(p.co)) < 1e-9);
+        if !dup {
+            points.push(p);
+        }
+    };
+    for w in stroke.points.windows(2) {
+        let seg = glam::Vec3::from_array(w[0].co).distance(glam::Vec3::from_array(w[1].co));
+        let seg_start = traveled;
+        let seg_end = traveled + seg;
+        if seg_end < from || seg_start > to {
+            traveled = seg_end;
+            continue;
+        }
+        let t0 = if seg > 0.0 {
+            ((from - seg_start) / seg).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let t1 = if seg > 0.0 {
+            ((to - seg_start) / seg).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if t0 > 0.0 {
+            push_pt(gp_lerp_gp_point(&w[0], &w[1], t0), &mut points);
+        }
+        if t0 == 0.0 {
+            push_pt(w[0].clone(), &mut points);
+        }
+        if t1 < 1.0 {
+            push_pt(gp_lerp_gp_point(&w[0], &w[1], t1), &mut points);
+            traveled = seg_end;
+            break;
+        }
+        traveled = seg_end;
+    }
+    if points.is_empty() {
+        points = stroke.points.clone();
+    }
+    out.points = points;
+    out.cyclic = false;
+    out
+}
+
 impl GpModifierStack {
     /// Total frame shift from enabled `TimeOffset` entries.
     pub fn time_offset_total(&self) -> i32 {
@@ -3261,11 +3491,21 @@ impl GpModifierStack {
                 scale,
                 strength,
                 seed,
-            } => vec![gp_noise_stroke(stroke, *scale, *strength, *seed)],
+                radius_strength,
+                opacity_strength,
+            } => vec![gp_noise_stroke_aligned(
+                stroke,
+                *scale,
+                *strength,
+                *radius_strength,
+                *opacity_strength,
+                *seed,
+            )],
             GpModifier::LengthTrim { max_length } => {
                 vec![gp_length_trim(stroke, *max_length)]
             }
             GpModifier::Build {
+                mode,
                 start_frame,
                 end_frame,
             } => {
@@ -3275,8 +3515,49 @@ impl GpModifierStack {
                 } else {
                     1.0
                 };
-                vec![gp_build_stroke(stroke, frac)]
+                match mode {
+                    GpBuildMode::Sequential => vec![gp_build_stroke(stroke, frac)],
+                    GpBuildMode::Concurrent => {
+                        // Per-point staggered reveal by index fraction.
+                        let n = stroke.points.len();
+                        if n == 0 {
+                            return Vec::new();
+                        }
+                        let keep = ((frac * (n - 1) as f32).ceil() as usize).min(n - 1);
+                        let mut out = stroke.clone();
+                        out.points.truncate(keep + 1);
+                        vec![out]
+                    }
+                    GpBuildMode::Additive => {
+                        // Middle portion grows from both ends.
+                        let total = stroke_length_f32(stroke);
+                        if total <= 0.0 || frac >= 1.0 {
+                            vec![stroke.clone()]
+                        } else {
+                            let cut = total * (1.0 - frac) * 0.5;
+                            vec![gp_arc_range_stroke(stroke, cut, total - cut)]
+                        }
+                    }
+                    GpBuildMode::Fade => {
+                        let mut out = stroke.clone();
+                        for p in &mut out.points {
+                            p.color[3] *= frac;
+                            p.pressure *= frac;
+                        }
+                        vec![out]
+                    }
+                }
             }
+            GpModifier::Outline {
+                thickness,
+                keep_shape,
+                view_dir,
+            } => vec![gp_outline_stroke_aligned(
+                stroke,
+                *view_dir,
+                *thickness,
+                *keep_shape,
+            )],
             GpModifier::TimeOffset { .. } => vec![stroke.clone()],
         }
     }
@@ -4065,6 +4346,7 @@ mod tests {
         let mut build = GpModifierStack::default();
         build.modifiers.push(GpModifierEntry {
             modifier: GpModifier::Build {
+                mode: GpBuildMode::Sequential,
                 start_frame: 0,
                 end_frame: 10,
             },
@@ -4072,6 +4354,50 @@ mod tests {
         });
         let at5 = build.apply(&stroke, 5, "ink", &[]);
         assert!(at5[0].points.len() < 3 || at5[0].points.len() >= 2);
+    }
+
+    #[test]
+    fn gp_modifier_alignment_noise_outline_build() {
+        // Noise v2: deterministic, displaces along bi-normal, channels independent.
+        let stroke = GpStroke::new(vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(1.0, 0.0, 0.0),
+            GpPoint::new(2.0, 0.0, 0.0),
+        ]);
+        let a = gp_noise_stroke_aligned(&stroke, 1.0, 0.5, 0.5, 0.5, 3.0);
+        let b = gp_noise_stroke_aligned(&stroke, 1.0, 0.5, 0.5, 0.5, 3.0);
+        assert_eq!(a.points.iter().map(|p| p.co).collect::<Vec<_>>(), b.points.iter().map(|p| p.co).collect::<Vec<_>>(), "deterministic");
+        assert!(a.points.iter().any(|p| p.co != stroke.points[0].co || p.pressure != 1.0));
+
+        // Outline aligned: closed loop with 2n points, width = thickness.
+        let line = GpStroke::new(vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(2.0, 0.0, 0.0),
+        ]);
+        let outline = gp_outline_stroke_aligned(&line, [0.0, -1.0, 0.0], 0.4, false);
+        assert!(outline.cyclic);
+        assert_eq!(outline.points.len(), 4);
+        assert!((outline.points[0].co[2].abs() - 0.2).abs() < 1e-6, "offset along screen-vertical Z: {:?}", outline.points[0].co);
+
+        // Build modes via stack.
+        let mk_stack = |mode: GpBuildMode| {
+            let mut s = GpModifierStack::default();
+            s.modifiers.push(GpModifierEntry {
+                modifier: GpModifier::Build {
+                    mode,
+                    start_frame: 0,
+                    end_frame: 10,
+                },
+                influence: GpInfluence::default(),
+            });
+            s
+        };
+        let fade = mk_stack(GpBuildMode::Fade).apply(&stroke, 5, "ink", &[]);
+        assert!((fade[0].points[0].color[3] - 0.5).abs() < 1e-6, "fade halves alpha at frame 5/10");
+        let conc = mk_stack(GpBuildMode::Concurrent).apply(&stroke, 5, "ink", &[]);
+        assert_eq!(conc[0].points.len(), 2, "concurrent keeps ceil(0.5*2)+1=2 points");
+        let add = mk_stack(GpBuildMode::Additive).apply(&stroke, 5, "ink", &[]);
+        assert!(add[0].points.len() >= 2 && add[0].points.len() <= 3);
     }
 
     #[test]

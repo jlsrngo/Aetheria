@@ -63,6 +63,7 @@ sesuai konvensi indeks.
 | K-GP23 bake & convert (C9) | `gp_bake_transform_animation` (matriks per frame kolom-mayor → keyframe baru, titik+handle), `gp_convert_points_to_stroke`, dan `gp_convert_mesh_to_strokes` via `gp_mesh_boundary_loops` geometry (directed edges tanpa rantai balik, dijahit jadi loop). Deviasi: konversi teks tidak ada (tidak ada substrat geometri teks); bake kamera/empty mengikuti jalur matriks yang sama |
 | K-GP27 guides (C10) | `core/geometry/src/grease_pencil/guides.rs`: snap 2D Circular/Grid/Iso/Parallel/Radial; settings datablock `GpGuidesSettings` + `snap_point` (bidang XY, z dipertahankan). Deviasi: wiring viewport Studio (panel TS) belum dikerjakan — fungsi murni tersedia untuk konsum UI |
 | D1 `GpModifierStack` + Influence | Stack terurut per datablock membungkus operasi `gp_*` existing (Simplify/Thickness/Dash/Subdivide/Smooth/Envelope/Noise/LengthTrim/Build sekuensial/TimeOffset frame-shift) dengan `GpInfluence` (enabled, faktor blend, filter layer/material/vertex-group + invert). Evaluasi menerapkan stack di ruang objek sebelum armature; hasil di-blend ke stroke asal menurut influence bila jumlah titik sama. Deviasi: alignment algoritma modifier kunci menyusul di D2–D4 |
+| D2 alignment Noise/Outline/Build | Noise v2: hash nilai 2D deterministik per posisi terkuantisasi, displace sepanjang bi-normal bidang stroke, kanal radius/opacity independen (`radius_strength`/`opacity_strength`). Outline aligned: loop tertutup offset sepanjang normal bidang layar `cross(tangent, view_dir)` dengan clamp sudut tajam saat keep_shape. Build: mode Sequential (arc-length)/Concurrent (per-indeks)/Additive (tumbuh dari kedua ujung)/Fade (alpha+pressure). Deviasi: arah view outline dari field modifier (default front), bukan kamera evaluasi |
 | K-GP28 perceptual supersample | Target akumulasi GP + reveal kini 2× resolusi output; composite menurunkannya dengan rata-rata 4 subpiksel di ruang perseptual (port `colorspace_scene_to_perceptual`/`_to_scene`: `log2(c+0.5)`/`exp2(c)-0.5`, alpha linier) — matematika sama dengan accumulation shader upstream. Deviasi: tahap SMAA luma 3-pass upstream (edge/weight/resolve + search/area textures) tidak diporting; tepi GP di-antialias oleh supersampling 2× ini di atas SSAA medoid scene yang sudah ada |
 
 ## Rencana fase (per §11 spesifikasi, dipecah per sub-langkah terverifikasi)
@@ -261,3 +262,6 @@ sesuai konvensi indeks.
 - D1 modifier stack: `cargo test -p scene-core --lib grease_pencil` →
   31 passed (1 oracle baru: filter layer ink vs sketch, blend influence
   0.5 = pressure 0.625, TimeOffset hanya yang enabled, Build per frame).
+- D2 alignment: `cargo test -p scene-core --lib grease_pencil` → 32 passed
+  (1 oracle baru: noise deterministik dua kanal, outline loop 2n titik
+  offset ±0.2, Build Fade alpha 0.5 / Concurrent 2 titik / Additive).
