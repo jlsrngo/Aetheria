@@ -705,6 +705,78 @@
     }
 
     #[test]
+    fn kgp2_gp_dots_and_squares_masks_paint_centre() {
+        use crate::pipeline::gp_strokes::{
+            gp_dot_segments, GpPointInput, GP_STROKE_ALIGNMENT_FIXED,
+        };
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(97, &uv_sphere(0.5, 24, 32));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.1, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 97,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.45, 0.7, 1.0],
+            shadow_color: [0.15, 0.2, 0.35, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.08, 0.09, 0.12, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+        let base = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+
+        let mut p = GpPointInput::new([0.0, 0.0, 0.62], 0.18, [0.1, 1.0, 0.2, 1.0]);
+        p.packed = (255 << 18) | (255 << 9) | 255;
+        let centre = (64 * 128 + 64) * 4;
+        let diag = (76 * 128 + 76) * 4;
+        let green_gain = |rgba: &[u8], idx: usize| {
+            (rgba[idx + 1] as i32 - rgba[idx] as i32)
+                - (base[idx + 1] as i32 - base[idx] as i32)
+        };
+
+        // Round dot: centre painted, diagonal (outside the circle) untouched.
+        let dots = gp_dot_segments(&[p], false, GP_STROKE_ALIGNMENT_FIXED, false);
+        renderer.upload_gp_strokes(22, &dots).unwrap();
+        let with_dot = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert!(green_gain(&with_dot, centre) > 15, "dot must paint the centre");
+        let far_diag = (88 * 128 + 88) * 4;
+        assert_eq!(
+            with_dot[far_diag..far_diag + 4],
+            base[far_diag..far_diag + 4],
+            "dot circle must not reach the far diagonal"
+        );
+
+        // Square: diagonal inside the quad is painted too.
+        let squares = gp_dot_segments(&[p], false, GP_STROKE_ALIGNMENT_FIXED, true);
+        renderer.upload_gp_strokes(22, &squares).unwrap();
+        let with_square = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert!(green_gain(&with_square, centre) > 15, "square must paint the centre");
+        assert!(
+            green_gain(&with_square, diag) > 15,
+            "square must paint the diagonal (gain={})",
+            green_gain(&with_square, diag)
+        );
+
+        renderer.remove_gp_strokes(22);
+        let restored = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item])
+            .unwrap();
+        assert_eq!(restored, base, "removing GP dots must restore the baseline");
+    }
+
+    #[test]
     fn kmot_ren14_sphere_probes_tint_sides_warm_and_cool() {
         use crate::schema::NprV3Settings;
         use crate::{IrradianceProbeSh, SphereProbeDesc};

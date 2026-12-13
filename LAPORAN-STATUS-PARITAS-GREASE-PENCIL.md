@@ -41,6 +41,7 @@ sesuai konvensi indeks.
 | K-GP1 stroke expansion (A5a, inti) | Modul baru `core/render-gpu/src/pipeline/gp_strokes.rs` (port Blender 5.1.0 `draw_grease_pencil_lib.glsl`): decode packed point-data (`gp_decode_aspect/uvrot/hardness/miter_limit`, bit layout sama), oracle CPU `gp_hardness_mask` + `gp_segment_mask` (round/bevel/miter dari 4 titik adjasensi) + `gp_thickness_modulate`; builder segmen `gp_stroke_segments` (144 B/instance, adjacency open/cyclic, single-point degenerate untuk dot); WGSL `GP_STROKE_WGSL` (vertex expansion quad per segmen incl. jalur dot/square alignment, fragment mask analitik + AA tipis `smoothstep(thickness.y)`). Deviasi: material flag terpotong ke subset stroke (tanpa tekstur/lighting — K-GP3/K-GP5 menyusul); pipeline draw belum dihubungkan (A5b) |
 | K-GP1 stroke expansion (A5b, pipeline) | Pass GP terintegrasi di `GbufferPipeline` mengikuti pola curves K-REN19: field `gp_stroke_pipeline/bgl/uniform_buf/sets`, pembuatan pipeline premultiplied-alpha di `gbuffer_pass/pipeline.rs`, draw setelah curves di `render.rs` (uniform `view_proj` sesi + `Camera3D::proj_11` sebagai `winmat[1][1]`, model identity — transform per-set dibake bridge), API `RigRenderer::{upload,remove}_gp_strokes` + `gp_stroke_count`. Deviasi: belum ada depth test scene (K-GP4 menyusul); model per-set identity |
 | K-GP1 bridge scene-core (A5c) | `gp_pack_point_data` (port persis `pack_rotation_aspect_hardness_miter` Blender: aspect 9b, rot cos 9b+sign, hardness `1-softness` 8b, miter 6b dgn sentinel ROUND=0/BEVEL=π) + `gp_stroke_to_render_points` (transform layer scale→rotZ→translasi di ruang datablock, lalu Z-up→Y-up `(x,z,-y)`; diameter `2*effective_radius` bertanda end-cap, strength bertanda start-cap, alpha × opacity layer) + `evaluated_gp_segments`; `UnifiedScene::render_frame_rgba` meng-upload ke `RigRenderer` (key tetap, upload kosong membersihkan). Deviasi: strength per-point selalu magnitud 1 (atribut opacity point belum ada di datablock); skala thickness memakai rata-rata scale x/y layer |
+| K-GP2 dots & squares | Builder `gp_dot_segments` (satu instance per point, adjacency tetangga untuk sumbu STROKE; flags alignment+dot/square) di render-gpu; datablock `GpStroke.alignment` (`Line`/`Stroke`/`Object`/`Fixed`) + `dots: bool` (serde default); bridge memilih dot builder untuk mode non-Line dan untuk stroke 1-point (FIXED dot, sesuai upstream). Deviasi: penempatan 1 quad per control point (perilaku GPv3); mode sampling legacy Count/Density sepanjang kurva (`uneven_capsule_intersection` dkk. dari shader GPencil lama) tidak ditemukan di source Blender 5.1.0 dan tidak diporting |
 
 ## Rencana fase (per §11 spesifikasi, dipecah per sub-langkah terverifikasi)
 
@@ -123,3 +124,11 @@ sesuai konvensi indeks.
   gp_strokes_paint_through_unified_scene_render` → 1 passed (datablock
   ter-registrasi mengecat tengah frame lewat `render_frame_rgba`;
   deregistrasi memulihkan baseline persis).
+- K-GP2: `cargo test -p render-gpu --lib gp_strokes` → 8 passed (1 oracle
+  builder baru `gp_dot_segments_per_point_flags_and_adjacency`);
+  `cargo test -p render-gpu --lib
+  kgp2_gp_dots_and_squares_masks_paint_centre` → 1 passed (dot bulat
+  mengecat tengah, tidak mencapai diagonal jauh; square mengecat
+  diagonal; removal memulihkan baseline); `cargo test -p scene-core
+  --lib grease_pencil` → 17 passed (bridge dots per-point + fallback
+  single-point).

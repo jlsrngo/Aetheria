@@ -136,6 +136,17 @@ pub enum GpCapType {
     Flat,
 }
 
+/// Dot/square alignment mode (kernel K-GP2; `Line` = continuous stroke).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpStrokeAlignment {
+    #[default]
+    Line,
+    Stroke,
+    Object,
+    Fixed,
+}
+
 fn default_gp_fill_color() -> [f32; 4] {
     [1.0, 1.0, 1.0, 1.0]
 }
@@ -197,6 +208,12 @@ pub struct GpStroke {
     pub init_time: i32,
     #[serde(default)]
     pub delta_time: i32,
+    /// Dot/square alignment (kernel K-GP2); `Line` renders a continuous stroke.
+    #[serde(default)]
+    pub alignment: GpStrokeAlignment,
+    /// When alignment is not `Line`: `true` = round dots, `false` = squares.
+    #[serde(default)]
+    pub dots: bool,
 }
 
 impl Default for GpStroke {
@@ -218,6 +235,8 @@ impl Default for GpStroke {
             is_fill_guide: false,
             init_time: 0,
             delta_time: 0,
+            alignment: GpStrokeAlignment::Line,
+            dots: false,
         }
     }
 }
@@ -739,11 +758,34 @@ pub fn evaluated_gp_segments(
             continue;
         }
         let points = gp_stroke_to_render_points(&evaluated.stroke, &evaluated.props);
-        out.extend(render_gpu::gp_strokes::gp_stroke_segments(
-            &points,
-            evaluated.stroke.cyclic,
-            0,
-        ));
+        let stroke = &evaluated.stroke;
+        // K-GP2: dot/square alignment modes emit one instance per point;
+        // single-point line strokes render as fixed dots (upstream).
+        let alignment_bits = match stroke.alignment {
+            GpStrokeAlignment::Line => 0,
+            GpStrokeAlignment::Stroke => render_gpu::gp_strokes::GP_STROKE_ALIGNMENT_STROKE,
+            GpStrokeAlignment::Object => render_gpu::gp_strokes::GP_STROKE_ALIGNMENT_OBJECT,
+            GpStrokeAlignment::Fixed => render_gpu::gp_strokes::GP_STROKE_ALIGNMENT_FIXED,
+        };
+        if alignment_bits != 0 || points.len() == 1 {
+            let (align, square) = if alignment_bits != 0 {
+                (alignment_bits, !stroke.dots)
+            } else {
+                (render_gpu::gp_strokes::GP_STROKE_ALIGNMENT_FIXED, false)
+            };
+            out.extend(render_gpu::gp_strokes::gp_dot_segments(
+                &points,
+                stroke.cyclic,
+                align,
+                square,
+            ));
+        } else {
+            out.extend(render_gpu::gp_strokes::gp_stroke_segments(
+                &points,
+                stroke.cyclic,
+                0,
+            ));
+        }
     }
     out
 }
@@ -1798,6 +1840,41 @@ mod tests {
         // Arc-length U runs 0..1.
         assert_eq!(pts[0].uv_u, 0.0);
         assert!((pts[1].uv_u - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn gp_bridge_dots_alignment_emits_per_point_instances() {
+        use render_gpu::gp_strokes::{GP_STROKE_ALIGNMENT_FIXED, GP_STROKE_DOTS};
+        let mut p0 = GpPoint::new(0.0, 0.0, 0.0);
+        p0.radius = 0.05;
+        let mut p1 = GpPoint::new(1.0, 0.0, 0.0);
+        p1.radius = 0.05;
+        let mut stroke = GpStroke::new(vec![p0, p1]);
+        stroke.alignment = GpStrokeAlignment::Fixed;
+        stroke.dots = true;
+        let evaluated = crate::unified_scene::EvaluatedGpStroke {
+            datablock: "hero".to_string(),
+            layer_index: 0,
+            stroke: stroke.clone(),
+            props: GpLayerProps::default(),
+            material: None,
+        };
+        let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated));
+        assert_eq!(segs.len(), 2, "one dot instance per point");
+        assert_eq!(segs[0].flags & GP_STROKE_DOTS, GP_STROKE_DOTS);
+        assert_eq!(segs[0].flags & 0x3, GP_STROKE_ALIGNMENT_FIXED);
+        // Single-point line stroke falls back to a fixed dot.
+        let single = GpStroke::new(vec![p1]);
+        let evaluated_single = crate::unified_scene::EvaluatedGpStroke {
+            datablock: "hero".to_string(),
+            layer_index: 0,
+            stroke: single,
+            props: GpLayerProps::default(),
+            material: None,
+        };
+        let segs1 = evaluated_gp_segments(std::slice::from_ref(&evaluated_single));
+        assert_eq!(segs1.len(), 1);
+        assert_eq!(segs1[0].flags & GP_STROKE_DOTS, GP_STROKE_DOTS);
     }
 
     #[test]

@@ -361,6 +361,64 @@ pub fn gp_stroke_segments(
     out
 }
 
+/// Builds one dot/square instance per stroke point (kernel K-GP2).
+/// Each instance carries the point as `p1` with its neighbours as
+/// adjacency (`p0`/`p2`/`p3`) so the vertex shader can derive the
+/// STROKE-alignment axis; `alignment` is one of the
+/// `GP_STROKE_ALIGNMENT_*` bit patterns, `square` selects squares over
+/// round dots. Placement is one quad per control point (Blender GPv3
+/// dot-material behaviour); legacy count/density spacing along the
+/// curve is not ported (no such sampler exists in upstream 5.1).
+pub fn gp_dot_segments(
+    points: &[GpPointInput],
+    cyclic: bool,
+    alignment: u32,
+    square: bool,
+) -> Vec<GpStrokeSegmentData> {
+    if points.is_empty() {
+        return Vec::new();
+    }
+    let n = points.len();
+    let idx = |i: isize| -> usize {
+        if cyclic && n > 1 {
+            i.rem_euclid(n as isize) as usize
+        } else {
+            i.clamp(0, n as isize - 1) as usize
+        }
+    };
+    let base_flags = (alignment & GP_STROKE_ALIGNMENT)
+        | if square { 0 } else { GP_STROKE_DOTS };
+    points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let mut flags = base_flags;
+            if !cyclic && n > 1 {
+                if i == 0 {
+                    flags |= GP_SEGMENT_START;
+                }
+                if i + 1 == n {
+                    flags |= GP_SEGMENT_END;
+                }
+            }
+            GpStrokeSegmentData {
+                p0: seg_point(&points[idx(i as isize - 1)]),
+                p1: seg_point(p),
+                p2: seg_point(&points[idx(i as isize + 1)]),
+                p3: seg_point(&points[idx(i as isize + 2)]),
+                col1: p.color,
+                col2: p.color,
+                packed1: p.packed,
+                packed2: p.packed,
+                strength: [p.strength, p.strength],
+                uv_u: [p.uv_u, p.uv_u],
+                flags,
+                _pad: [0; 5],
+            }
+        })
+        .collect()
+}
+
 pub const GP_STROKE_WGSL: &str = r#"
 struct Seg {
     p0: vec4<f32>,
@@ -877,6 +935,33 @@ mod tests {
         assert!(gp_stroke_segments(&[], false, 0).is_empty());
         assert!(open.iter().all(|s| s.validate().is_ok()));
         assert_eq!(std::mem::size_of::<GpStrokeSegmentData>(), 144);
+    }
+
+    #[test]
+    fn gp_dot_segments_per_point_flags_and_adjacency() {
+        let pts = vec![pt(0.0, 0.0, 0.1), pt(1.0, 0.0, 0.1), pt(2.0, 0.0, 0.1)];
+        let dots = gp_dot_segments(&pts, false, GP_STROKE_ALIGNMENT_FIXED, false);
+        assert_eq!(dots.len(), 3);
+        assert_eq!(dots[1].p1[0], 1.0);
+        assert_eq!(dots[1].p2[0], 2.0);
+        assert_eq!(dots[1].p0[0], 0.0);
+        assert_ne!(dots[0].flags & GP_STROKE_DOTS, 0);
+        assert_eq!(dots[0].flags & GP_STROKE_ALIGNMENT, GP_STROKE_ALIGNMENT_FIXED);
+        assert_ne!(dots[0].flags & GP_SEGMENT_START, 0);
+        assert_ne!(dots[2].flags & GP_SEGMENT_END, 0);
+
+        let squares = gp_dot_segments(&pts, false, GP_STROKE_ALIGNMENT_STROKE, true);
+        assert_eq!(squares[0].flags & GP_STROKE_DOTS, 0, "square mode clears DOTS");
+        assert_eq!(squares[0].flags & GP_STROKE_ALIGNMENT, GP_STROKE_ALIGNMENT_STROKE);
+
+        let cyclic = gp_dot_segments(&pts, true, GP_STROKE_ALIGNMENT_FIXED, false);
+        assert_eq!(cyclic[0].p0[0], 2.0, "cyclic previous wraps to last point");
+        assert_eq!(cyclic[0].flags & (GP_SEGMENT_START | GP_SEGMENT_END), 0);
+
+        let single = gp_dot_segments(&pts[..1], false, GP_STROKE_ALIGNMENT_FIXED, false);
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].p0, single[0].p1);
+        assert!(gp_dot_segments(&[], false, 0, false).is_empty());
     }
 
     #[test]
