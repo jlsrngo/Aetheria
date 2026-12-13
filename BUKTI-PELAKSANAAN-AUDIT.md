@@ -1090,7 +1090,9 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     bullet Fase 3 sisa di atas.
   - Fase 4: harness diferensial sudah hidup (binary Blender 5.1.0
     headless + tes `blender_golden`, 4 kernel ter-cover: solidify +
-    poke + triangulate eksak, bevel dengan gap terukur). Sisa: perluas golden per
+    poke + triangulate eksak, bevel dengan gap terukur; vertex bevel
+    kini mencakup seg1/3/4/6 — seg3/seg6 non-pow2 identik count+faces
+    dengan Blender, volume beda <1e-3). Sisa: perluas golden per
     kernel (K1–K18, brush, node) dan idealnya build Blender pada
     commit `065ab41f` persis (saat ini rilis 5.1.0 terdekat).
 
