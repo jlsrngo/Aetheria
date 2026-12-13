@@ -489,6 +489,53 @@ fn gp_parameter_overrides_resolve_per_frame() {
 }
 
 #[test]
+fn gp_layer_mask_evaluates_hidden_source_and_ref() {
+    // K-GP6: a hidden layer referenced as a mask still evaluates
+    // (flagged invisible) and the visible layer carries the mask ref.
+    use scene_core::grease_pencil::GpLayerMask;
+    let mut scene =
+        UnifiedScene::from_forma_script("gp_mask_test", Some("a = box(2, 2, 2)"))
+            .expect("scene from forma script");
+
+    let mut ink = GpLayer::new("ink");
+    ink.masks.push(GpLayerMask {
+        layer_name: "pupil".to_string(),
+        invert: true,
+        hide: false,
+    });
+    ink.add_stroke(
+        0,
+        GpStroke::new(vec![GpPoint::new(0.0, 0.0, 0.0), GpPoint::new(1.0, 0.0, 0.0)]),
+    );
+    let mut pupil = GpLayer::new("pupil");
+    pupil.hide = true;
+    pupil.add_stroke(
+        0,
+        GpStroke::new(vec![GpPoint::new(0.0, 1.0, 0.0), GpPoint::new(1.0, 1.0, 0.0)]),
+    );
+    let mut datablock = GreasePencilDatablock::new("hero");
+    datablock.add_layer(ink);
+    datablock.add_layer(pupil);
+    scene.register_grease_pencil(datablock);
+
+    let evaluated = scene.evaluate_grease_pencil_at_frame(0);
+    assert_eq!(evaluated.len(), 2, "hidden mask source still evaluates");
+    let ink_at = evaluated
+        .iter()
+        .find(|g| g.layer_index == 0)
+        .expect("ink stroke");
+    assert!(ink_at.layer_visible);
+    assert_eq!(ink_at.mask_layer.as_deref(), Some("pupil"));
+    assert!(ink_at.mask_invert);
+    let pupil_at = evaluated
+        .iter()
+        .find(|g| g.layer_index == 1)
+        .expect("pupil stroke");
+    assert!(!pupil_at.layer_visible, "hidden layer is mask-source only");
+    assert_eq!(pupil_at.mask_layer, None);
+}
+
+#[test]
 fn gp_strokes_paint_through_unified_scene_render() {
     // K-GP1 bridge: evaluated datablock strokes upload to the GPU
     // renderer inside `UnifiedScene::render_frame_rgba` and paint.

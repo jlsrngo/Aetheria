@@ -145,6 +145,10 @@ pub(crate) struct GbufferTargets {
     #[allow(dead_code)]
     pub(crate) reveal_tex: wgpu::Texture,
     pub(crate) reveal_view: wgpu::TextureView,
+    // K-GP6 layer-mask target (GP supersample size).
+    #[allow(dead_code)]
+    pub(crate) mask_tex: wgpu::Texture,
+    pub(crate) mask_view: wgpu::TextureView,
     /// K-GP28 GP accumulation supersample scale (1 or 2).
     pub(crate) gp_scale: u32,
 }

@@ -137,6 +137,13 @@ pub struct EvaluatedGpStroke {
     pub material: Option<String>,
     /// K-GP6 layer blend mode for this stroke's layer.
     pub blend_mode: crate::grease_pencil::GpBlendMode,
+    /// K-GP6 resolving mask (datablock + layer name), if any.
+    pub mask_datablock: Option<String>,
+    pub mask_layer: Option<String>,
+    pub mask_invert: bool,
+    /// False when the layer is hidden or consumed purely as a mask
+    /// source (evaluated strokes are kept for the mask pass).
+    pub layer_visible: bool,
 }
 
 /// Complete causal frame evaluation result across Motion -> Rig -> Forma Skinning.

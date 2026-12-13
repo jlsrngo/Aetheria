@@ -1182,6 +1182,8 @@ pub const GP_COMPOSITE_WGSL: &str = r#"
 @group(0) @binding(2) var samp: sampler;
 @group(0) @binding(3) var<uniform> comp_u: vec4<f32>;
 @group(0) @binding(4) var dst_tx: texture_2d<f32>;
+@group(0) @binding(5) var mask_tx: texture_2d<f32>;
+@group(0) @binding(6) var<uniform> mask_u: vec4<f32>;
 
 fn scene_to_perceptual(c: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(log2(max(c.rgb, vec3<f32>(0.0)) + 0.5), c.a);
@@ -1232,7 +1234,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         rev_a = textureSample(reveal_tx, samp, in.uv).a;
     }
     let f = 1.0 - rev_a;
-    let s = vec4<f32>(gp.rgb * f, gp.a * f);
+    var s = vec4<f32>(gp.rgb * f, gp.a * f);
+    // K-GP6: layer mask alpha (mask_u.x = has mask, .y = invert flag).
+    if (mask_u.x > 0.5) {
+        let ma = textureSample(mask_tx, samp, in.uv).a;
+        let mf = mix(ma, 1.0 - ma, mask_u.y);
+        s = vec4<f32>(s.rgb * mf, s.a * mf);
+    }
     let dst = textureSample(dst_tx, samp, in.uv);
     let da = dst.a;
     let dp = dst.rgb * da;
@@ -1401,6 +1409,68 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         self.remove_gp_strokes(key);
         self.remove_gp_fills(key);
         self.gp_layer_blends.remove(&key);
+        self.gp_layer_masks.remove(&key);
+    }
+
+    /// K-GP6: uploads a mask source set (segments + fills) rendered
+    /// into the mask target on demand; never composited directly.
+    pub(crate) fn upload_gp_mask_source(
+        &mut self,
+        device: &wgpu::Device,
+        key: u64,
+        segments: &[GpStrokeSegmentData],
+        fills: &[GpFillVertex],
+    ) -> Result<(), String> {
+        use wgpu::util::DeviceExt;
+        let mk = |label: &str, bytes: &[u8]| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytes,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            })
+        };
+        if segments.is_empty() {
+            self.gp_mask_stroke_sets.remove(&key);
+        } else {
+            let b = mk("nprv3-gp-mask-strokes", bytemuck::cast_slice(segments));
+            self.gp_mask_stroke_sets
+                .insert(key, (b, segments.len() as u32));
+        }
+        if fills.is_empty() {
+            self.gp_mask_fill_sets.remove(&key);
+        } else {
+            let b = mk("nprv3-gp-mask-fills", bytemuck::cast_slice(fills));
+            self.gp_mask_fill_sets
+                .insert(key, (b, fills.len() as u32));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn remove_gp_mask_source(&mut self, key: u64) {
+        self.gp_mask_stroke_sets.remove(&key);
+        self.gp_mask_fill_sets.remove(&key);
+    }
+
+    /// K-GP6: uploads a layer with a mask reference `(source_key, invert)`.
+    pub(crate) fn upload_gp_layer_masked(
+        &mut self,
+        device: &wgpu::Device,
+        key: u64,
+        segments: &[GpStrokeSegmentData],
+        fills: &[GpFillVertex],
+        blend: GpBlendMode,
+        mask: Option<(u64, bool)>,
+    ) -> Result<(), String> {
+        self.upload_gp_layer(device, key, segments, fills, blend)?;
+        match mask {
+            Some(m) => {
+                self.gp_layer_masks.insert(key, m);
+            }
+            None => {
+                self.gp_layer_masks.remove(&key);
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn gp_fill_count(&self, key: u64) -> u32 {
@@ -1517,6 +1587,17 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                 &self.gp_composite_uniform_buf,
                 0,
                 bytemuck::cast_slice(&slots),
+            );
+            let mut mslots = [[0.0f32; 4]; 64 * 16];
+            for (i, key) in layer_keys.iter().take(64).enumerate() {
+                if let Some(&(_mk, invert)) = self.gp_layer_masks.get(key) {
+                    mslots[i * 16] = [1.0, if invert { 1.0 } else { 0.0 }, 0.0, 0.0];
+                }
+            }
+            queue.write_buffer(
+                &self.gp_mask_uniform_buf,
+                0,
+                bytemuck::cast_slice(&mslots),
             );
         }
 
@@ -1692,6 +1773,30 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                 "nprv3-gp-accum-pass",
             );
 
+            // K-GP6: render this layer's mask source into the mask target.
+            if let Some(&(mask_key, _invert)) = self.gp_layer_masks.get(key) {
+                let mone = [mask_key];
+                draw_fill_sets(
+                    encoder,
+                    &self.gp_fill_pipeline,
+                    &self.gp_fill_uniform_buf,
+                    &self.gp_mask_fill_sets,
+                    &mone,
+                    &targets.mask_view,
+                    "nprv3-gp-mask-fill-pass",
+                );
+                draw_sets(
+                    encoder,
+                    &self.gp_stroke_pipeline,
+                    &self.gp_stroke_uniform_buf,
+                    &self.gp_mask_stroke_sets,
+                    &mone,
+                    &targets.mask_view,
+                    false,
+                    "nprv3-gp-mask-stroke-pass",
+                );
+            }
+
             // K-GP6: snapshot destination, then composite this layer.
             encoder.copy_texture_to_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -1739,6 +1844,18 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                     wgpu::BindGroupEntry {
                         binding: 4,
                         resource: wgpu::BindingResource::TextureView(&targets.final_copy_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(&targets.mask_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &self.gp_mask_uniform_buf,
+                            offset: (layer_idx * 256) as u64,
+                            size: std::num::NonZeroU64::new(16),
+                        }),
                     },
                 ],
             });

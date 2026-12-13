@@ -179,6 +179,9 @@ impl GbufferPipeline {
         let gp_view = gp_tex.create_view(&Default::default());
         let reveal_tex = mk_gp_target("nprv3-gp-reveal");
         let reveal_view = reveal_tex.create_view(&Default::default());
+        // K-GP6 mask target at the GP supersample size.
+        let mask_tex = mk_gp_target("nprv3-gp-mask");
+        let mask_view = mask_tex.create_view(&Default::default());
 
         let outline_ubuf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("nprv3-outline-ubuf"),
@@ -287,6 +290,8 @@ impl GbufferPipeline {
             gp_view,
             reveal_tex,
             reveal_view,
+            mask_tex,
+            mask_view,
             gp_scale,
         });
     }

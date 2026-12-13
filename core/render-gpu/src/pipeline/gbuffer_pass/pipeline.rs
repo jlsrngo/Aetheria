@@ -57,6 +57,11 @@ pub(crate) struct GbufferPipeline {
     pub(crate) gp_fill_holdout_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
     // K-GP6 per-layer blend modes by set key.
     pub(crate) gp_layer_blends: std::collections::HashMap<u64, crate::pipeline::gp_strokes::GpBlendMode>,
+    // K-GP6 mask sources + per-layer mask refs (slot uniform buffer).
+    pub(crate) gp_mask_stroke_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
+    pub(crate) gp_mask_fill_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
+    pub(crate) gp_layer_masks: std::collections::HashMap<u64, (u64, bool)>,
+    pub(crate) gp_mask_uniform_buf: wgpu::Buffer,
     // K-REN2 GPU wavefront compute pipelines.
     pub(crate) wavefront_pipeline: wgpu::ComputePipeline,
     pub(crate) wavefront_bgl: wgpu::BindGroupLayout,
@@ -1132,6 +1137,27 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     },
                     count: None,
                 },
+                // K-GP6: layer mask texture + per-layer mask params.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let gp_composite_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1149,6 +1175,12 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         let gp_composite_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("nprv3-gp-composite-uniform"),
             // K-GP6: one 16-byte slot per layer (256-byte aligned offsets).
+            size: 64 * 256,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let gp_mask_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("nprv3-gp-mask-uniform"),
             size: 64 * 256,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -1345,6 +1377,10 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             gp_fill_sets: std::collections::HashMap::new(),
             gp_fill_holdout_sets: std::collections::HashMap::new(),
             gp_layer_blends: std::collections::HashMap::new(),
+            gp_mask_stroke_sets: std::collections::HashMap::new(),
+            gp_mask_fill_sets: std::collections::HashMap::new(),
+            gp_layer_masks: std::collections::HashMap::new(),
+            gp_mask_uniform_buf,
             wavefront_pipeline,
             wavefront_bgl,
             wavefront_convert_pipeline,

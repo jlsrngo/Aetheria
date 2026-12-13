@@ -388,6 +388,19 @@ impl GpBlendMode {
     }
 }
 
+/// Layer mask reference (kernel K-GP6): this layer is clipped by the
+/// named sibling layer's alpha (inverted when `invert`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpLayerMask {
+    pub layer_name: String,
+    #[serde(default)]
+    pub invert: bool,
+    /// Mask layer itself is not composited (only used as a mask).
+    #[serde(default)]
+    pub hide: bool,
+}
+
 /// One animation layer: keyframed frames held until the next keyframe (Blender GP default).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -404,6 +417,9 @@ pub struct GpLayer {
     /// Layer blend mode (kernel K-GP6).
     #[serde(default)]
     pub blend_mode: GpBlendMode,
+    /// Layer masks (kernel K-GP6; v1 evaluates the first mask only).
+    #[serde(default)]
+    pub masks: Vec<GpLayerMask>,
 }
 
 impl GpLayer {
@@ -415,6 +431,7 @@ impl GpLayer {
             hide: false,
             material: None,
             blend_mode: GpBlendMode::None,
+            masks: Vec::new(),
         }
     }
 
@@ -2110,6 +2127,10 @@ mod tests {
             props: GpLayerProps::default(),
             material: None,
             blend_mode: Default::default(),
+            mask_datablock: None,
+            mask_layer: None,
+            mask_invert: false,
+            layer_visible: true,
         };
         let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new());
         assert_eq!(segs.len(), 2, "one dot instance per point");
@@ -2124,6 +2145,10 @@ mod tests {
             props: GpLayerProps::default(),
             material: None,
             blend_mode: Default::default(),
+            mask_datablock: None,
+            mask_layer: None,
+            mask_invert: false,
+            layer_visible: true,
         };
         let segs1 = evaluated_gp_segments(std::slice::from_ref(&evaluated_single), &BTreeMap::new());
         assert_eq!(segs1.len(), 1);
@@ -2144,6 +2169,10 @@ mod tests {
             props: GpLayerProps::default(),
             material: None,
             blend_mode: Default::default(),
+            mask_datablock: None,
+            mask_layer: None,
+            mask_invert: false,
+            layer_visible: true,
         };
         let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new());
         assert_eq!(segs.len(), 1);
@@ -2164,6 +2193,10 @@ mod tests {
             props: GpLayerProps::default(),
             material: None,
             blend_mode: Default::default(),
+            mask_datablock: None,
+            mask_layer: None,
+            mask_invert: false,
+            layer_visible: true,
         };
         let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new());
         assert_eq!(segs.len(), 1);
@@ -2190,6 +2223,10 @@ mod tests {
             props: GpLayerProps::default(),
             material: None,
             blend_mode: Default::default(),
+            mask_datablock: None,
+            mask_layer: None,
+            mask_invert: false,
+            layer_visible: true,
         };
         let verts = evaluated_gp_fill_vertices(std::slice::from_ref(&evaluated), &BTreeMap::new());
         assert_eq!(verts.len(), 6, "square = 2 triangles = 6 soup vertices");
@@ -2241,6 +2278,10 @@ mod tests {
             props: GpLayerProps::default(),
             material: Some("ink".to_string()),
             blend_mode: Default::default(),
+            mask_datablock: None,
+            mask_layer: None,
+            mask_invert: false,
+            layer_visible: true,
         };
         assert!(evaluated_gp_segments(std::slice::from_ref(&evaluated), &styles).is_empty());
         assert_eq!(

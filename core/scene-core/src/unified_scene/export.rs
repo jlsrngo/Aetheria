@@ -560,30 +560,66 @@ impl UnifiedScene {
             }
         }
         const GP_LAYER_KEY_BASE: u64 = 999_920;
-        let mut layer_idx = 0u64;
-        let mut start = 0usize;
-        while start < frame.gp_strokes.len() {
-            let key0 = (
-                frame.gp_strokes[start].datablock.clone(),
-                frame.gp_strokes[start].layer_index,
-            );
-            let mut end = start + 1;
-            while end < frame.gp_strokes.len()
-                && frame.gp_strokes[end].datablock == key0.0
-                && frame.gp_strokes[end].layer_index == key0.1
-            {
-                end += 1;
-            }
-            let group = &frame.gp_strokes[start..end];
-            let segs = crate::grease_pencil::evaluated_gp_segments(group, &gp_styles);
-            let fills = crate::grease_pencil::evaluated_gp_fill_vertices(group, &gp_styles);
-            let blend = group[0].blend_mode.to_render();
-            renderer.upload_gp_layer(GP_LAYER_KEY_BASE + layer_idx * 4, &segs, &fills, blend)?;
-            layer_idx += 1;
-            start = end;
+        // Group consecutive evaluated strokes per (datablock, layer).
+        struct GpGroup {
+            datablock: String,
+            layer_name: String,
+            range: (usize, usize),
         }
-        for stale in layer_idx..64 {
-            renderer.remove_gp_layer(GP_LAYER_KEY_BASE + stale * 4);
+        let mut groups: Vec<GpGroup> = Vec::new();
+        {
+            let mut start = 0usize;
+            while start < frame.gp_strokes.len() {
+                let db = frame.gp_strokes[start].datablock.clone();
+                let li = frame.gp_strokes[start].layer_index;
+                let mut end = start + 1;
+                while end < frame.gp_strokes.len()
+                    && frame.gp_strokes[end].datablock == db
+                    && frame.gp_strokes[end].layer_index == li
+                {
+                    end += 1;
+                }
+                let layer_name = self
+                    .grease_pencil_datablocks
+                    .get(&db)
+                    .and_then(|d| d.layers.get(li))
+                    .map(|l| l.name.clone())
+                    .unwrap_or_default();
+                groups.push(GpGroup {
+                    datablock: db,
+                    layer_name,
+                    range: (start, end),
+                });
+                start = end;
+            }
+        }
+        for (gi, group) in groups.iter().enumerate() {
+            let key = GP_LAYER_KEY_BASE + gi as u64 * 4;
+            let strokes = &frame.gp_strokes[group.range.0..group.range.1];
+            let segs = crate::grease_pencil::evaluated_gp_segments(strokes, &gp_styles);
+            let fills = crate::grease_pencil::evaluated_gp_fill_vertices(strokes, &gp_styles);
+            if !strokes[0].layer_visible {
+                renderer.upload_gp_mask_source(key, &segs, &fills)?;
+                continue;
+            }
+            let mask = match (&strokes[0].mask_datablock, &strokes[0].mask_layer) {
+                (Some(mdb), Some(mlayer)) => groups
+                    .iter()
+                    .position(|g| g.datablock == *mdb && g.layer_name == *mlayer)
+                    .map(|mi| (GP_LAYER_KEY_BASE + mi as u64 * 4, strokes[0].mask_invert)),
+                _ => None,
+            };
+            renderer.upload_gp_layer_masked(
+                key,
+                &segs,
+                &fills,
+                strokes[0].blend_mode.to_render(),
+                mask,
+            )?;
+        }
+        for stale in groups.len()..64 {
+            renderer.remove_gp_layer(GP_LAYER_KEY_BASE + stale as u64 * 4);
+            renderer.remove_gp_mask_source(GP_LAYER_KEY_BASE + stale as u64 * 4);
         }
         // K-GP3 bridge: GP light pool from sun + lookdev settings.
         let gp_lights = render_gpu::gp_strokes::gp_lights_from_settings(

@@ -144,6 +144,34 @@ impl RigRenderer {
         self.gbuffer.remove_gp_layer(key);
     }
 
+    /// K-GP6: uploads a mask-source set (rendered only as a mask).
+    pub fn upload_gp_mask_source(
+        &mut self,
+        key: u64,
+        segments: &[crate::pipeline::gp_strokes::GpStrokeSegmentData],
+        fills: &[crate::pipeline::gp_strokes::GpFillVertex],
+    ) -> Result<(), String> {
+        self.gbuffer.upload_gp_mask_source(&self.device, key, segments, fills)
+    }
+
+    /// K-GP6: removes a mask-source set.
+    pub fn remove_gp_mask_source(&mut self, key: u64) {
+        self.gbuffer.remove_gp_mask_source(key);
+    }
+
+    /// K-GP6: uploads a layer with an optional mask `(source_key, invert)`.
+    pub fn upload_gp_layer_masked(
+        &mut self,
+        key: u64,
+        segments: &[crate::pipeline::gp_strokes::GpStrokeSegmentData],
+        fills: &[crate::pipeline::gp_strokes::GpFillVertex],
+        blend: crate::pipeline::gp_strokes::GpBlendMode,
+        mask: Option<(u64, bool)>,
+    ) -> Result<(), String> {
+        self.gbuffer
+            .upload_gp_layer_masked(&self.device, key, segments, fills, blend, mask)
+    }
+
     /// K-REN19: uploads a point cloud via the splat pass (tiny sigma billboards).
     pub fn upload_point_cloud(
         &mut self,

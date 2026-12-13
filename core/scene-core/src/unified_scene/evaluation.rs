@@ -359,7 +359,8 @@ impl UnifiedScene {
     /// K-GP-A3: evaluated Grease Pencil strokes at GP `frame` across
     /// all registered datablocks (datablock name order, then layer
     /// order): keyframe interpolation first, then curve-type sampling
-    /// at resolution 4 per segment. Hidden layers contribute nothing.
+    /// at resolution 4 per segment. Hidden layers contribute only as
+    /// mask sources (K-GP6, flagged `layer_visible = false`).
     pub fn evaluate_grease_pencil_at_frame(
         &self,
         frame: i32,
@@ -370,14 +371,52 @@ impl UnifiedScene {
         }
         let params = geometry::grease_pencil::GpInterpolateParams::default();
         for (name, datablock) in &self.grease_pencil_datablocks {
+            // K-GP6: layers referenced as masks (and whether any mask
+            // hides its source layer from the final composite).
+            let mut mask_referenced: std::collections::HashSet<&str> =
+                std::collections::HashSet::new();
+            let mut hidden_by_mask: std::collections::HashSet<&str> =
+                std::collections::HashSet::new();
+            for layer in &datablock.layers {
+                for mask in &layer.masks {
+                    mask_referenced.insert(mask.layer_name.as_str());
+                    if mask.hide {
+                        hidden_by_mask.insert(mask.layer_name.as_str());
+                    }
+                }
+            }
             for (layer_index, layer) in datablock.layers.iter().enumerate() {
+                let is_mask_source = mask_referenced.contains(layer.name.as_str());
+                if layer.hide && !is_mask_source {
+                    continue;
+                }
+                let visible =
+                    !layer.hide && !hidden_by_mask.contains(layer.name.as_str());
+                // Bypass the hide check for mask-source evaluation.
+                let mut unhidden_owner;
+                let layer_ref = if layer.hide {
+                    unhidden_owner = layer.clone();
+                    unhidden_owner.hide = false;
+                    &unhidden_owner
+                } else {
+                    layer
+                };
                 // K-GP24: layer properties (translation/rotation/scale/
                 // opacity) evaluated at the same GP frame.
-                let layer_props = layer.layer_props_at(frame);
+                let layer_props = layer_ref.layer_props_at(frame);
                 // K-GP24: layer material override wins over the
                 // stroke `material_index` lookup.
-                let layer_material = layer.material.clone();
-                for stroke in layer.strokes_at_interpolated(frame, &params) {
+                let layer_material = layer_ref.material.clone();
+                // K-GP6: first mask wins (v1).
+                let (mask_datablock, mask_layer, mask_invert) = match layer_ref.masks.first() {
+                    Some(m) => (
+                        Some(name.clone()),
+                        Some(m.layer_name.clone()),
+                        m.invert,
+                    ),
+                    None => (None, None, false),
+                };
+                for stroke in layer_ref.strokes_at_interpolated(frame, &params) {
                     let mut evaluated = stroke.clone();
                     evaluated.points = stroke.evaluated_points(4);
                     let material = if let Some(m) = &layer_material {
@@ -391,7 +430,11 @@ impl UnifiedScene {
                         stroke: evaluated,
                         props: layer_props,
                         material,
-                        blend_mode: layer.blend_mode,
+                        blend_mode: layer_ref.blend_mode,
+                        mask_datablock: mask_datablock.clone(),
+                        mask_layer: mask_layer.clone(),
+                        mask_invert,
+                        layer_visible: visible,
                     });
                 }
             }

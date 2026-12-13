@@ -49,6 +49,7 @@ sesuai konvensi indeks.
 | K-GP5 fill render (A6b) | Pipeline fill di render-gpu (`GP_FILL_WGSL`: soup segitiga, lighting pool sama, depth test opsional per-fill, holdout→reveal) digambar di bawah stroke ke target akumulasi; bridge `evaluated_gp_fill_vertices` (stroke cyclic + `fill_opacity>0`, guide ikut membentuk grup tapi tak digambar sebagai stroke; warna dari stroke pertama grup). Deviasi: warna/flags fill diambil dari stroke pertama per grup |
 | B1 `GpMaterialStyle` | Struct style per nama material di datablock (`material_styles`, serde default): `show_stroke`/`show_fill`, `stroke_color`, `fill_color`, `fill_opacity`, `vertex_color_mix`. Bridge mencampur warna material di bawah warna per-point (`mix = point_alpha * vertex_color_mix`, alpha material × point × layer) dan menghormati show flags untuk stroke & fill. Deviasi: mode tekstur/gradient material belum ada (solid saja); style gabungan antar-datablock memakai yang pertama |
 | K-GP6 blend mode (B2a) | `GpLayer.blend_mode` (`None`/`Add`/`Subtract`/`Multiply`/`Divide`/`HardLight`) terbawa ke `EvaluatedGpStroke` dan di-upload per-layer (`RigRenderer::upload_gp_layer`); render-gpu kini mengomposit per layer (akumulasi → salin dst → operasi blend di shader terhadap salinan frame, replace blending). Reveal holdout tetap global lintas layer (pre-pass). Deviasi: mask layer menyusul di B2b; slot blend maks 64 layer |
+| K-GP6 layer mask (B2b) | `GpLayer.masks` (`GpLayerMask{layer_name,invert,hide}`); evaluasi mempertahankan layer tersembunyi yang direferensikan sebagai sumber mask (`layer_visible=false`, mask `hide` juga menandai tak terlihat); render-gpu me-render sumber mask ke target mask per layer terpakai dan composite mengalikan alpha akumulasi dengan alpha mask (atau inversnya). Deviasi: hanya mask pertama per layer yang dievaluasi; sumber mask di-render ulang per layer pemakai |
 | K-GP28 perceptual supersample | Target akumulasi GP + reveal kini 2× resolusi output; composite menurunkannya dengan rata-rata 4 subpiksel di ruang perseptual (port `colorspace_scene_to_perceptual`/`_to_scene`: `log2(c+0.5)`/`exp2(c)-0.5`, alpha linier) — matematika sama dengan accumulation shader upstream. Deviasi: tahap SMAA luma 3-pass upstream (edge/weight/resolve + search/area textures) tidak diporting; tepi GP di-antialias oleh supersampling 2× ini di atas SSAA medoid scene yang sudah ada |
 
 ## Rencana fase (per §11 spesifikasi, dipecah per sub-langkah terverifikasi)
@@ -184,3 +185,10 @@ sesuai konvensi indeks.
   render-gpu --lib kgp` → 8 passed (semua kernel GP tetap hijau,
   termasuk holdout global); `cargo test -p scene-core --lib
   grease_pencil` → 21 passed; e2e paint-through tetap 1 passed.
+- K-GP6 (B2b mask): `cargo test -p render-gpu --lib
+  kgp6_gp_layer_mask_clips_to_mask_alpha` → 1 passed (layer hijau
+  terlihat di dalam pita mask horizontal, terpotong persis ke baseline
+  di luar pita); `cargo test -p scene-core --test geometry_parity_e2e
+  gp_layer_mask_evaluates_hidden_source_and_ref` → 1 passed (layer
+  pupil tersembunyi tetap terevaluasi sebagai sumber mask tak-terlihat,
+  ref mask + invert terbawa ke stroke ink).
