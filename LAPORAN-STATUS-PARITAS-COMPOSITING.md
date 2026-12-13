@@ -64,6 +64,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP14.1 proxy + timecode | File baru `sequencer/proxy.rs`: `ProxyScale::{P25,P50,P75,Full}` (fraction/label Blender), `downscale_box` (rata-rata box, dimensi `round(dim×frac)` min 1), `upscale_bilinear` (pemetaan pixel-center, clamp tepi) untuk restorasi preview ke kanvas akumulasi; `TimecodeMode::{RecordRun,FreeRun}` + `frame_to_timecode` non-drop (fps dibulatkan, wajib 1..=1000, frame sebelum referensi = `[CHECK]`), `Timecode::to_display` HH:MM:SS:FF. Wiring: `Strip.use_proxy` + `StripStack.proxy_scale` (serde-default) + `ResolvedStrip.use_proxy`; evaluasi preview menurunkan sumber strip proxy lalu mengembalikan ke ukuran akumulasi bila ada tumpukan di bawahnya (tanpa akumulasi, output = ukuran proxy — deviasi v1: belum ada berkas proxy di disk). Cache 5-tier + prefetch menyusul 14.2 | push ini |
 | K-CMP14.2 cache + prefetch (K-CMP14 selesai) | File baru `sequencer/cache.rs`: `PreviewCache` LRU 5-tier (default `[16,32,64,128,256]`, kapasitas eksplisit tervalidasi `[CHECK]`; put→tier1, overflow demote berjenjang, tier5 overflow evict; get mempromosikan ke tier1; statistik hits/misses) generik atas `CacheKey{scope, frame, variant}`; `evaluate_frame_cached` (hit/miss→compute→store, kunci stack memakai persen proxy) dan `spawn_prefetch` (thread latar mengevaluasi daftar frame ke `SharedCache` `Arc<Mutex<…>>`, handle dapat di-join deterministik). **K-CMP14 dinyatakan selesai** dengan deviasi: cache CPU-memory saja (residensi GPU ditunda), belum ada berkas proxy di disk dan prefetch terjadwal-timer (pemanggil memberi daftar frame) | push ini |
 | K-CMP15 video scopes | File baru `sequencer/scopes.rs`: `analyze_scopes` (waveform luma BT.709 per-kolom 256 bin, RGB parade 3×256, vectorscope 64×64 Cb/Cr BT.601, statistik min/max/mean per kanal + luma, zebra overexposed ≥0.99 / underexposed ≤0.01), `safe_area_rects` (action 90 % / title 80 %), dan render `render_waveform` / `render_parade` (tinted) / `render_vectorscope` sebagai `FloatImage` untuk UI. Fungsi murni atas frame preview (tampilan Studio menyusul K-CMP19/20) | push ini |
+| K-CMP16.1 audio mixdown + AV-sync | Field strip baru (`volume` + keyframes `volume_keys`/`pan_keys`/`pitch_keys` `[frame,nilai]` terurut tervalidasi `[CHECK]`, `sound_3d` + `sound_position`) dengan evaluator `volume_at`/`pan_at`/`pitch_semitones_at` + `mapped_source_frame` publik. File baru `sequencer/audio_mix.rs`: `mixdown_stereo` (penempatan per-frame lewat `strips_at` sehingga meta-retime/mute/channel-mute berlaku; gain fcurve + pan equal-power; 3D via gain/pan spasial; strip pitch-correction ditaruh sekuensial dari buffer WSOLA; urutan preparasi source→stretch→pitch-fcurve→modifier chain), `sync_decision` (SyncToAudio hold/drop, FrameDropping, PlayEveryFrame), `waveform_peaks` (min/max per bucket), `spatial_gain_pan` (referensi jarak + proyeksi sumbu kanan), `text_strips_from_words` (jembatan `core/audio` `.words.json` → cue Text, grup jeda ≥0.8s). Playback `cpal` real-time menyusul sebagai engine; cpal belum ada di workspace — mixdown offline adalah kontraknya | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -230,6 +231,13 @@ kontinu sumber 18→20, split lunak diskontinu 10, blade tersaring channel =
 `[CHECK]`), swap inputs/posisi, snap, connect/disconnect mutual, meta
 make→toggle→separate dengan opacity terlipat 0.5).
 
+Verifikasi K-CMP16.1: `cargo test -p scene-core --lib sequencer` → 33 passed
+(oracle baru di `audio_mix.rs`: tabel keputusan sync (present/hold/drop
+per mode), peaks eksak + spasial tengah/kanan/kiri eksak, mixdown
+konstan 0.35355 tengah + ramp volume keyframe 0→penuh + channel-mute
+hening, mixdown pitch-corrected 16000 sampel @ ~440 Hz, words JSON →
+2 cue `hello world` 0..19 / `again` 50..59 + validasi).
+
 Verifikasi K-CMP15: `cargo test -p scene-core --lib sequencer` → 28 passed
 (oracle baru di `scopes.rs`: parade merah/biru bin eksak + statistik,
 waveform bin luma 54/18, vectorscope merah di (22,0) dengan total =
@@ -283,8 +291,8 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP16–K-CMP20** — antrean Fase C/D sesuai tabel kernel di dokumen
-   spesifikasi (audio AV-sync, FFmpeg mastering, LLM contract, UI)
+1. **K-CMP16.2** — WAV mixdown export + loudness; lalu K-CMP17–K-CMP20
+   sesuai tabel kernel di dokumen spesifikasi
    spesifikasi (19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,

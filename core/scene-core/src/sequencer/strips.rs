@@ -434,6 +434,49 @@ pub struct Strip {
     /// evaluation (K-CMP14.1; project-level `StripStack.proxy_scale`).
     #[serde(default)]
     pub use_proxy: bool,
+    /// Base playback volume (K-CMP16.1; `volume_keys` override per frame).
+    #[serde(default = "default_seq_one")]
+    pub volume: f32,
+    /// Volume keyframes `[frame, gain]` (K-CMP16.1, linear interp).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volume_keys: Vec<[f32; 2]>,
+    /// Pan keyframes `[frame, pan]` with pan in -1..=1 (K-CMP16.1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pan_keys: Vec<[f32; 2]>,
+    /// Pitch keyframes `[frame, semitones]` (K-CMP16.1; average applied
+    /// as whole-buffer shift in mixdown v1).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pitch_keys: Vec<[f32; 2]>,
+    /// 3D spatialization switch (K-CMP16.1): distance gain + stereo pan
+    /// from `sound_position` relative to the listener in mixdown.
+    #[serde(default)]
+    pub sound_3d: bool,
+    #[serde(default)]
+    pub sound_position: [f32; 3],
+}
+
+/// Evaluates a `[frame, value]` keyframe curve at `frame` (K-CMP16.1):
+/// linear interpolation between keys, clamped at the ends; empty
+/// curve yields `default_value`. Assumes keys sorted by frame.
+fn eval_key_fcurve(keys: &[[f32; 2]], frame: f32, default_value: f32) -> f32 {
+    if keys.is_empty() {
+        return default_value;
+    }
+    if frame <= keys[0][0] {
+        return keys[0][1];
+    }
+    for w in keys.windows(2) {
+        let (f0, v0) = (w[0][0], w[0][1]);
+        let (f1, v1) = (w[1][0], w[1][1]);
+        if frame <= f1 {
+            if f1 <= f0 {
+                return v1;
+            }
+            let t = (frame - f0) / (f1 - f0);
+            return v0 + (v1 - v0) * t;
+        }
+    }
+    keys[keys.len() - 1][1]
 }
 
 fn default_strip_alpha() -> f32 {
@@ -504,6 +547,12 @@ impl Strip {
             retiming_keys: Vec::new(),
             pitch_correction: false,
             use_proxy: false,
+            volume: 1.0,
+            volume_keys: Vec::new(),
+            pan_keys: Vec::new(),
+            pitch_keys: Vec::new(),
+            sound_3d: false,
+            sound_position: [0.0; 3],
         }
     }
 
@@ -547,6 +596,34 @@ impl Strip {
                 "[CHECK] Strip '{}' has invalid transform scale/translation/rotation",
                 self.id
             ));
+        }
+        if !self.volume.is_finite() || self.volume < 0.0 {
+            return Err(format!(
+                "[CHECK] Strip '{}' has invalid volume {}",
+                self.id, self.volume
+            ));
+        }
+        for (name, keys) in [
+            ("volume", &self.volume_keys),
+            ("pan", &self.pan_keys),
+            ("pitch", &self.pitch_keys),
+        ] {
+            let mut prev: Option<f32> = None;
+            for k in keys {
+                if !k[0].is_finite() || !k[1].is_finite() {
+                    return Err(format!(
+                        "[CHECK] Strip '{}' has a non-finite {name} keyframe",
+                        self.id
+                    ));
+                }
+                if prev.is_some_and(|p| k[0] < p) {
+                    return Err(format!(
+                        "[CHECK] Strip '{}' {name} keyframes must be sorted by frame",
+                        self.id
+                    ));
+                }
+                prev = Some(k[0]);
+            }
         }
         // Retiming keys (K-CMP13.1): strictly increasing frames inside
         // the strip range, finite non-negative speed factors (0 = freeze).
@@ -716,6 +793,28 @@ impl Strip {
             let semitones = 12.0 * avg_speed.log2();
             crate::sequencer::sound::apply_pitch(samples, semitones, 0.0)
         }
+    }
+
+    /// Public source-frame mapping (K-CMP16.1 audio placement):
+    /// timeline-axis frame -> source frame through retiming + offset.
+    pub fn mapped_source_frame(&self, axis_frame: f32) -> i32 {
+        self.source_frame_at(axis_frame)
+    }
+
+    /// Volume at a timeline frame (K-CMP16.1): volume keys override
+    /// the base `volume`; result clamped to >= 0.
+    pub fn volume_at(&self, frame: f32) -> f32 {
+        eval_key_fcurve(&self.volume_keys, frame, self.volume).max(0.0)
+    }
+
+    /// Stereo pan at a timeline frame (K-CMP16.1), -1 (left) ..= 1 (right).
+    pub fn pan_at(&self, frame: f32) -> f32 {
+        eval_key_fcurve(&self.pan_keys, frame, 0.0).clamp(-1.0, 1.0)
+    }
+
+    /// Pitch offset in semitones at a timeline frame (K-CMP16.1).
+    pub fn pitch_semitones_at(&self, frame: f32) -> f32 {
+        eval_key_fcurve(&self.pitch_keys, frame, 0.0)
     }
 }
 
