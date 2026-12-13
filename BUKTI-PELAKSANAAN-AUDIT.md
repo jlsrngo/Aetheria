@@ -917,6 +917,12 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   `boolean_self_union` kini mencoba berurutan: pipeline dua-operand
   terhadap mesh sendiri, lalu arrangement-lite — hasil hanya diterima
   bila solid bersih tanpa self-intersection.
+- **Orientasi per-fragmen:** fragmen yang winding-nya bertransisi
+  dibalik bila normalnya mengarah ke dalam solid (dua sisi disampel);
+  kandidat repair wajib menjaga volume stitch dalam 1% (pernah terukur
+  repair menutup lubang bowtie dengan permukaan salah, volume 2 → 1/6 —
+  kini ditolak). Bowtie prism (persilangan koplanar di cap) tetap
+  ditolak eksplisit; loft terlipat ter-resolve bersih.
 - **Hasil terukur jujur:** loft terlipat (pinched) tetap DITOLAK —
   pipeline dua-operand menghasilkan sampah terverifikasi (tidak
   watertight, 12 non-manifold), arrangement-lite menghasilkan 18
