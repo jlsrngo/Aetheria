@@ -1108,6 +1108,10 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     ke `SetSplineCyclic` (field bool), `SubdivideCurve` (field int
     cuts), `SetMaterial` (field int per-face material index), dan
     `SetShadeSmooth` (field bool per-face; tag `flat_shaded`
+    mengikuti), `EndpointSelection` (field int untuk ukuran),
+    serta `TrimCurve`/`FilletCurve` (field float start/end/radius,
+    terverifikasi socket field di pin Blender) — lihat juga
+    `SetShadeSmooth` (field bool per-face; tag `flat_shaded`
     mengikuti per-face dan sudut smooth global hanya berlaku bila
     hasilnya seragam) — batch-batch partial konstanta-alih-field
     dari sensus tertutup untuk node-node ini.
