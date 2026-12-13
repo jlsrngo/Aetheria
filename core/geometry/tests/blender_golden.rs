@@ -194,6 +194,21 @@ fn blender_golden_vertex_bevel_matches() {
     let want_vol = golden_volume(&golden_v, "vertex_bevel_seg4");
     eprintln!("vertex seg4: ours verts={} faces={} vol={} blender vol={want_vol}", seg4.verts.len(), seg4.faces.len(), inv.volume);
     assert!((inv.volume.abs() - want_vol).abs() < 1e-3, "seg4 volume ours {} vs Blender {want_vol}", inv.volume);
+    // Non-pow2 segments (interp_vmesh path): vertex counts must match
+    // Blender exactly (seg3: 19, seg6: 44 on this fixture); volume
+    // within 3e-3 (center pinned to fullness vs Blender Sabin move).
+    for (seg, section) in [(3usize, "vertex_bevel_seg3"), (6, "vertex_bevel_seg6")] {
+        let ours = geometry::core::ops::bevel_vertices(&mesh, &[corner], 0.6, seg, 2.0, 1)
+            .unwrap_or_else(|e| panic!("seg{seg} vertex bevel: {e}"));
+        let oinv = geometry::invariants::MeshInvariants::compute(&ours);
+        assert!(oinv.watertight && oinv.non_manifold_edges == 0, "seg{seg} watertight: {oinv:?}");
+        let want_verts = golden_v[section]["verts"].as_array().expect("golden verts").len();
+        let want_faces = golden_v[section]["faces"].as_array().expect("golden faces").len();
+        let bvol = golden_volume(&golden_v, section);
+        eprintln!("{section}: ours verts={} faces={} vol={} blender verts={want_verts} faces={want_faces} vol={bvol}", ours.verts.len(), ours.faces.len(), oinv.volume);
+        assert_eq!(ours.verts.len(), want_verts, "seg{seg} vertex count vs Blender");
+        assert!((oinv.volume.abs() - bvol).abs() < 3e-3, "seg{seg} volume ours {} vs Blender {bvol}", oinv.volume);
+    }
 }
 #[test]
 #[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
