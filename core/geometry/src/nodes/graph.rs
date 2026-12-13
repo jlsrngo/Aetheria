@@ -1375,6 +1375,50 @@ pub enum GeoNodeKind {
         subgraph: Box<GeometryNodeGraph>,
         input: String,
     },
+    /// Points primitive (Blender `node_geo_points.cc`): generates `count`
+    /// points with evaluated `position_field` (default origin) and
+    /// `radius_field` (default 0.1).
+    Points {
+        count: usize,
+        #[serde(default)]
+        position_field: Option<Box<VectorFieldExpr>>,
+        #[serde(default)]
+        radius_field: Option<Box<FieldExpr>>,
+    },
+    /// Set Mesh Normal (Blender `node_geo_set_mesh_normal.cc`): writes
+    /// normalized custom normals on `"point"`, `"face"`, or `"corner"` domain
+    /// into the `custom_normal` attribute (honored by subsequent field sites).
+    SetMeshNormal {
+        input: String,
+        normal_field: Box<VectorFieldExpr>,
+        #[serde(default)]
+        selection_field: Option<Box<FieldExpr>>,
+        #[serde(default = "default_corner_domain")]
+        domain: String,
+    },
+    /// Store Named Vector Attribute (Float3) across Point/Edge/Face/FaceCorner.
+    StoreNamedVectorAttribute {
+        input: String,
+        name: String,
+        domain: String,
+        value_field: Box<VectorFieldExpr>,
+    },
+    /// Store Named Color Attribute (RGBA) across Point/Edge/Face/FaceCorner.
+    StoreNamedColorAttribute {
+        input: String,
+        name: String,
+        domain: String,
+        value_field: Box<ColorFieldExpr>,
+    },
+    /// Edge Vertices multi-output bundle (`vertex_index_1`, `vertex_index_2`,
+    /// `edge_length`, `edge_count`).
+    EdgeVertices {
+        mesh: String,
+    },
+}
+
+fn default_corner_domain() -> String {
+    "corner".to_string()
 }
 
 fn default_self_object_input() -> String {
@@ -2342,6 +2386,21 @@ impl GeometryNodeGraph {
             GeoNodeKind::SelfObject { input } => self.eval_node(input, external, visiting, cache),
             GeoNodeKind::NodeGroup { subgraph, input } => {
                 eval_node_group(subgraph, input, self, external, visiting, cache)
+            }
+            GeoNodeKind::Points { .. } => {
+                points_primitive::eval_points_primitive(self, node_id, kind, external, visiting, cache)
+            }
+            GeoNodeKind::SetMeshNormal { .. } => {
+                set_mesh_normal::eval_set_mesh_normal(self, node_id, kind, external, visiting, cache)
+            }
+            GeoNodeKind::StoreNamedVectorAttribute { .. } => {
+                set_mesh_normal::eval_store_named_vector_attribute(self, node_id, kind, external, visiting, cache)
+            }
+            GeoNodeKind::StoreNamedColorAttribute { .. } => {
+                set_mesh_normal::eval_store_named_color_attribute(self, node_id, kind, external, visiting, cache)
+            }
+            GeoNodeKind::EdgeVertices { .. } => {
+                set_mesh_normal::eval_edge_vertices(self, node_id, kind, external, visiting, cache)
             }
         };
         let result = result?;

@@ -25,7 +25,19 @@ pub(super) fn eval_set_position(
                     GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
                     other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
                 };
-                let normals = vertex_normals(&mesh);
+                let geom_normals = vertex_normals(&mesh);
+                let normals = super::set_mesh_normal::resolved_mesh_normals(
+                    &mesh,
+                    &attributes,
+                    AttributeDomain::Point,
+                    &geom_normals,
+                );
+                let tangents = super::set_mesh_normal::mesh_vertex_tangents(&mesh, &normals);
+                let maps = super::set_mesh_normal::mesh_named_attribute_maps(
+                    &mesh,
+                    &attributes,
+                    AttributeDomain::Point,
+                );
                 let islands = compute_island_ids(&mesh);
                 let neighbors = compute_neighbor_info(&mesh);
                 let topology = std::sync::Arc::new(MeshTopology::from_mesh(&mesh));
@@ -36,12 +48,16 @@ pub(super) fn eval_set_position(
                         count,
                         pos: mesh.verts[i],
                         normal: normals[i],
+                        tangent: tangents[i],
                         seed: 0,
                         id: i as i64,
                         island_id: islands[i] as i64,
                         neighbor_count: neighbors.vert_counts[i] as f64,
                         is_boundary: neighbors.vert_boundary[i],
                         topology: Some(topology.clone()),
+                        named_float_attributes: Some(maps.floats.clone()),
+                        named_vec_attributes: Some(maps.vecs.clone()),
+                        named_color_attributes: Some(maps.colors.clone()),
                     ..Default::default() };
                     let selected = selection_field
                         .as_ref()
@@ -140,11 +156,19 @@ pub(super) fn eval_store_named_attribute(
                     }
                 };
                 let topology = std::sync::Arc::new(MeshTopology::from_mesh(&mesh));
+                let maps = super::set_mesh_normal::mesh_named_attribute_maps(&mesh, &attributes, dom);
                 let values: Vec<f64> = match dom {
                     AttributeDomain::Point => {
-                        let normals = vertex_normals(&mesh);
+                        let geom_n = vertex_normals(&mesh);
+                        let normals = super::set_mesh_normal::resolved_mesh_normals(
+                            &mesh,
+                            &attributes,
+                            AttributeDomain::Point,
+                            &geom_n,
+                        );
+                        let tangents = super::set_mesh_normal::mesh_vertex_tangents(&mesh, &normals);
                         let islands = compute_island_ids(&mesh);
-                let neighbors = compute_neighbor_info(&mesh);
+                        let neighbors = compute_neighbor_info(&mesh);
                         mesh.verts
                             .iter()
                             .enumerate()
@@ -154,53 +178,73 @@ pub(super) fn eval_store_named_attribute(
                                     count: mesh.verts.len(),
                                     pos: *pos,
                                     normal: normals[i],
+                                    tangent: tangents[i],
                                     seed: 0,
                                     id: i as i64,
                                     island_id: islands[i] as i64,
-                        neighbor_count: neighbors.vert_counts[i] as f64,
-                        is_boundary: neighbors.vert_boundary[i],
+                                    neighbor_count: neighbors.vert_counts[i] as f64,
+                                    is_boundary: neighbors.vert_boundary[i],
                                     topology: Some(topology.clone()),
+                                    named_float_attributes: Some(maps.floats.clone()),
+                                    named_vec_attributes: Some(maps.vecs.clone()),
+                                    named_color_attributes: Some(maps.colors.clone()),
                                 ..Default::default() })
                             })
                             .collect()
                     }
-                    AttributeDomain::Face => (0..mesh.faces.len())
-                        .map(|fi| {
-                            let (centroid, normal) = face_centroid_normal(&mesh, fi);
-                            value_field.eval(&FieldContext {
-                                index: fi,
-                                count: mesh.faces.len(),
-                                pos: centroid,
-                                normal,
-                                seed: 0,
-                                face_area: geometry_set_ops::face_area_of(&mesh, fi),
-                                is_planar: geometry_set_ops::face_is_planar(&mesh, fi, centroid, normal),
-                                material_index: mesh.faces[fi].mat_id as i64,
-                                id: fi as i64,
-                                topology: Some(topology.clone()),
-                            ..Default::default() })
-                        })
-                        .collect(),
+                    AttributeDomain::Face => {
+                        let ftangents = super::set_mesh_normal::mesh_face_tangents(&mesh);
+                        (0..mesh.faces.len())
+                            .map(|fi| {
+                                let (centroid, normal) = face_centroid_normal(&mesh, fi);
+                                value_field.eval(&FieldContext {
+                                    index: fi,
+                                    count: mesh.faces.len(),
+                                    pos: centroid,
+                                    normal,
+                                    tangent: ftangents[fi],
+                                    seed: 0,
+                                    face_area: geometry_set_ops::face_area_of(&mesh, fi),
+                                    is_planar: geometry_set_ops::face_is_planar(&mesh, fi, centroid, normal),
+                                    material_index: mesh.faces[fi].mat_id as i64,
+                                    id: fi as i64,
+                                    topology: Some(topology.clone()),
+                                    named_float_attributes: Some(maps.floats.clone()),
+                                    named_vec_attributes: Some(maps.vecs.clone()),
+                                    named_color_attributes: Some(maps.colors.clone()),
+                                ..Default::default() })
+                            })
+                            .collect()
+                    }
                     AttributeDomain::Edge => {
                         let normals = vertex_normals(&mesh);
-                        crate::core::attributes::mesh_edge_list(&mesh)
+                        let edges = crate::core::attributes::mesh_edge_list(&mesh);
+                        let ecount = edges.len();
+                        edges
                             .iter()
                             .enumerate()
                             .map(|(ei, &(a, b))| {
+                                let dir = mesh.verts[b] - mesh.verts[a];
+                                let tangent = if dir.len_sq() > 1e-24 { dir.normalized() } else { Vec3::X };
                                 value_field.eval(&FieldContext {
                                     index: ei,
-                                    count: crate::core::attributes::mesh_edge_list(&mesh).len(),
+                                    count: ecount,
                                     pos: (mesh.verts[a] + mesh.verts[b]) * 0.5,
                                     normal: (normals[a] + normals[b]) * 0.5,
+                                    tangent,
                                     seed: 0,
                                     id: ei as i64,
                                     topology: Some(topology.clone()),
+                                    named_float_attributes: Some(maps.floats.clone()),
+                                    named_vec_attributes: Some(maps.vecs.clone()),
+                                    named_color_attributes: Some(maps.colors.clone()),
                                 ..Default::default() })
                             })
                             .collect()
                     }
                     AttributeDomain::FaceCorner => {
                         let normals = vertex_normals(&mesh);
+                        let ftangents = super::set_mesh_normal::mesh_face_tangents(&mesh);
                         let total: usize = mesh.faces.iter().map(|f| f.verts.len()).sum();
                         let mut corner_values = Vec::with_capacity(total);
                         let mut corner = 0usize;
@@ -216,6 +260,7 @@ pub(super) fn eval_store_named_attribute(
                                     count: total,
                                     pos: mesh.verts[vi],
                                     normal: normals[vi],
+                                    tangent: ftangents[fi],
                                     seed: 0,
                                     face_area: area,
                                     is_planar: planar,
@@ -224,6 +269,9 @@ pub(super) fn eval_store_named_attribute(
                                     uv: [uv_c[0] as f64, uv_c[1] as f64],
                                     corner_index: corner as i64,
                                     topology: Some(topology.clone()),
+                                    named_float_attributes: Some(maps.floats.clone()),
+                                    named_vec_attributes: Some(maps.vecs.clone()),
+                                    named_color_attributes: Some(maps.colors.clone()),
                                 ..Default::default() }));
                                 corner += 1;
                             }

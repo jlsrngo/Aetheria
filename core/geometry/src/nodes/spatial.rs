@@ -1363,6 +1363,16 @@ fn curve_parts(
     }
 }
 
+fn curve_point_tangent(points: &[Vec3], i: usize) -> Vec3 {
+    if points.len() < 2 {
+        return Vec3::X;
+    }
+    let prev = points[i.saturating_sub(1)];
+    let next = points[(i + 1).min(points.len() - 1)];
+    let d = next - prev;
+    if d.len_sq() > 1e-24 { d.normalized() } else { Vec3::X }
+}
+
 /// Populates the NURBS context fields from stored curve attributes.
 pub(super) fn nurbs_ctx(ctx: &mut FieldContext, attributes: &GeometryAttributes, i: usize, spline_type: CurveSplineType) {
     ctx.spline_type_code = spline_type.code() as i64;
@@ -1416,6 +1426,7 @@ pub(super) fn eval_set_curve_radius(
         .enumerate()
         .map(|(i, p)| {
             let mut ctx = field_ctx(i, points.len(), *p, Vec3::Z);
+            ctx.tangent = curve_point_tangent(&points, i);
             nurbs_ctx(&mut ctx, &attributes, i, spline_type);
             ctx.named_float_attributes = Some(named_map.clone());
             field.eval(&ctx)
@@ -1443,6 +1454,7 @@ pub(super) fn eval_set_curve_tilt(
     let mut tilts: Vec<f64> = Vec::with_capacity(points.len());
     for (i, p) in points.iter().enumerate() {
         let mut ctx = field_ctx(i, points.len(), *p, Vec3::Z);
+        ctx.tangent = curve_point_tangent(&points, i);
         nurbs_ctx(&mut ctx, &attributes, i, spline_type);
         ctx.named_float_attributes = Some(named_map.clone());
         let v = tilt_field.eval(&ctx);
@@ -1502,6 +1514,7 @@ pub(super) fn eval_set_nurbs_weight(
     let mut weights: Vec<f64> = Vec::with_capacity(points.len());
     for (i, p) in points.iter().enumerate() {
         let mut ctx = field_ctx(i, points.len(), *p, Vec3::Z);
+        ctx.tangent = curve_point_tangent(&points, i);
         nurbs_ctx(&mut ctx, &attributes, i, spline_type);
         ctx.named_float_attributes = Some(named_map.clone());
         let v = weight_field.eval(&ctx);

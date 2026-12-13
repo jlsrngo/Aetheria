@@ -1119,6 +1119,27 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     terverifikasi socket field di pin Blender) — batch-batch
     partial konstanta-alih-field
     dari sensus tertutup untuk node-node ini.
+    **Lanjutan Fase 3 (batch ini):** item substrat & partial utama
+    kini ikut tertutup:
+    - `Points` primitive (`nodes/points_primitive.rs`: count +
+      `position_field` + validasi `radius_field`),
+    - `SetMeshNormal` (`nodes/set_mesh_normal.rs`: domain point/face/corner
+      menyimpan `custom_normal` Float3 yang dihormati oleh situs eval
+      `SetPosition`/`StoreNamed*`),
+    - Input tangent kurva & mesh (`FieldContext.tangent`,
+      `VectorFieldExpr::Tangent`, `FieldExpr::TangentX/Y/Z`: finite-difference
+      spline tangent pada kurva & UV/Gram-Schmidt surface tangent pada mesh),
+    - `NamedAttribute` lintas domain mesh (`Point`/`Edge`/`Face`/`FaceCorner`
+      dengan interpolasi domain otomatis) + tipe Vector/Color + socket
+      `Exists` (`VectorFieldExpr::NamedVectorAttribute`,
+      `ColorFieldExpr::NamedColorAttribute`, `FieldExpr::NamedAttributeExists`,
+      `StoreNamedVectorAttribute`, `StoreNamedColorAttribute`),
+    - `EdgeVertices` multi-output bundle + `FieldExpr::EdgeLength`.
+    Verifikasi: `cargo test -p geometry --lib -- points_primitive set_mesh_normal curve_tangent kmot_sim18 fields_attributes`
+    → **25 passed, 0 failed**. Sisa missing katalog kini benar-benar
+    terkonsentrasi pada non-goal interaktif (gizmo/tool/viewer UI),
+    sound, konteks scene eksternal, dan `image_texture` (substrat
+    Image tanpa piksel).
   - Fase 3: SEBAGIAN selesai — wraps Fase 3A + atribut spline +
     field topologi + FaceGroupId/EdgePaths sudah masuk; sisa di
     bullet Fase 3 sisa di atas.

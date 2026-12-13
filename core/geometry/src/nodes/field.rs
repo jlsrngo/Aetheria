@@ -77,10 +77,19 @@ pub struct FieldContext {
     /// SetCurveHandles; see `VectorFieldExpr::CurveHandleLeft`).
     pub curve_handle_left: Vec3,
     pub curve_handle_right: Vec3,
-    /// Float-coerced named attributes of the input geometry (curve
-    /// evaluation sites), shared across points; `None` outside those
-    /// sites, where `NamedFloatAttribute` yields its fallback.
+    /// Float-coerced named attributes of the input geometry (curve &
+    /// mesh evaluation sites), shared across elements; `None` outside
+    /// those sites, where `NamedFloatAttribute` yields its fallback.
     pub named_float_attributes: Option<std::sync::Arc<std::collections::BTreeMap<String, Vec<f64>>>>,
+    /// Vector-coerced named attributes (Float3 / Color RGB) across
+    /// mesh & curve evaluation sites (`VectorFieldExpr::NamedVectorAttribute`).
+    pub named_vec_attributes: Option<std::sync::Arc<std::collections::BTreeMap<String, Vec<Vec3>>>>,
+    /// Color-coerced named attributes (Color / Float3+alpha=1) across
+    /// mesh & curve evaluation sites (`ColorFieldExpr::NamedColorAttribute`).
+    pub named_color_attributes: Option<std::sync::Arc<std::collections::BTreeMap<String, Vec<[f64; 4]>>>>,
+    /// Unit tangent vector at the current element (curve spline tangent
+    /// or mesh UV/surface tangent; Blender Curve Tangent / Input Tangent).
+    pub tangent: Vec3,
     /// Grease Pencil stroke point color of the current GP point
     /// (white outside GP evaluation sites).
     pub gp_color: [f64; 4],
@@ -146,6 +155,9 @@ impl Default for FieldContext {
             curve_handle_left: Vec3::ZERO,
             curve_handle_right: Vec3::ZERO,
             named_float_attributes: None,
+            named_vec_attributes: None,
+            named_color_attributes: None,
+            tangent: Vec3::X,
             gp_color: [1.0; 4],
             gp_fill_color: [1.0; 4],
             gp_opacity: 1.0,
@@ -213,12 +225,23 @@ pub enum FieldExpr {
     /// Spline Resolution field).
     SplineResolution,
     /// Named float attribute by name with fallback (Blender Named
-    /// Attribute field, float subset; vector/string attributes and
-    /// non-curve domains are not covered).
+    /// Attribute field across curve & mesh domains).
     NamedFloatAttribute {
         name: String,
         fallback: Box<FieldExpr>,
     },
+    /// Whether a named attribute exists on the current geometry
+    /// (`1.0` if present in float/vector/color maps, else `0.0`;
+    /// Blender Named Attribute `Exists` output socket).
+    NamedAttributeExists {
+        name: String,
+    },
+    /// Length of the current edge in edge-domain evaluation (`0.0` outside edge domain).
+    EdgeLength,
+    /// Components of the current element's unit tangent (`ctx.tangent`).
+    TangentX,
+    TangentY,
+    TangentZ,
     HashNoise {
         #[serde(default = "default_one_f64")]
         scale: f64,
@@ -751,6 +774,22 @@ impl FieldExpr {
                     None => fallback.eval(ctx),
                 }
             }
+            Self::NamedAttributeExists { name } => {
+                let in_f = ctx.named_float_attributes.as_ref().is_some_and(|m| m.contains_key(name));
+                let in_v = ctx.named_vec_attributes.as_ref().is_some_and(|m| m.contains_key(name));
+                let in_c = ctx.named_color_attributes.as_ref().is_some_and(|m| m.contains_key(name));
+                if in_f || in_v || in_c { 1.0 } else { 0.0 }
+            }
+            Self::EdgeLength => match &ctx.topology {
+                Some(topo) => match topo.edges.get(ctx.index) {
+                    Some(&(a, b)) => (topo.vert_pos(b) - topo.vert_pos(a)).len(),
+                    None => 0.0,
+                },
+                None => 0.0,
+            },
+            Self::TangentX => ctx.tangent.x,
+            Self::TangentY => ctx.tangent.y,
+            Self::TangentZ => ctx.tangent.z,
             Self::SplineResolution => {
                 if ctx.spline_resolution > 0.0 {
                     ctx.spline_resolution

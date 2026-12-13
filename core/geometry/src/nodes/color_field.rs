@@ -45,6 +45,12 @@ pub enum ColorFieldExpr {
     GreasePencilColor,
     /// Stored Grease Pencil fill color (fill domain).
     GreasePencilFillColor,
+    /// Named color attribute by name with fallback across mesh & curve
+    /// domains (Blender Named Attribute, Color data type).
+    NamedColorAttribute {
+        name: String,
+        fallback: Box<ColorFieldExpr>,
+    },
     /// White noise color (K-SIM19): per-index deterministic hash RGB, alpha 1.
     WhiteNoise {
         #[serde(default)]
@@ -62,6 +68,17 @@ impl ColorFieldExpr {
             Self::ConstColor { value } => *value,
             Self::GreasePencilColor => ctx.gp_color,
             Self::GreasePencilFillColor => ctx.gp_fill_color,
+            Self::NamedColorAttribute { name, fallback } => match &ctx.named_color_attributes {
+                Some(map) => match map.get(name) {
+                    Some(values) => values
+                        .get(ctx.index)
+                        .or_else(|| values.first())
+                        .copied()
+                        .unwrap_or_else(|| fallback.eval_color(ctx)),
+                    None => fallback.eval_color(ctx),
+                },
+                None => fallback.eval_color(ctx),
+            },
             Self::CombineColor { r, g, b, a } => {
                 [r.eval(ctx), g.eval(ctx), b.eval(ctx), a.eval(ctx)]
             }

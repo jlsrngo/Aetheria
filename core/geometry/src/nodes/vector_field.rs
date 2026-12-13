@@ -22,6 +22,15 @@ pub enum VectorFieldExpr {
     EdgeVertexPosition2,
     /// Current element normal.
     Normal,
+    /// Unit tangent vector of the current element (curve spline tangent
+    /// or mesh UV/surface tangent; Blender Curve Tangent / Input Tangent).
+    Tangent,
+    /// Named vector attribute by name with fallback across mesh & curve
+    /// domains (Blender Named Attribute, Vector data type).
+    NamedVectorAttribute {
+        name: String,
+        fallback: Box<VectorFieldExpr>,
+    },
     /// Left bezier handle position of the current curve point
     /// (Blender Input Curve Handles, left).
     CurveHandleLeft,
@@ -87,6 +96,18 @@ impl VectorFieldExpr {
             Self::EdgeVertexPosition1 => edge_vertex_position(ctx, false),
             Self::EdgeVertexPosition2 => edge_vertex_position(ctx, true),
             Self::Normal => ctx.normal,
+            Self::Tangent => ctx.tangent,
+            Self::NamedVectorAttribute { name, fallback } => match &ctx.named_vec_attributes {
+                Some(map) => match map.get(name) {
+                    Some(values) => values
+                        .get(ctx.index)
+                        .or_else(|| values.first())
+                        .copied()
+                        .unwrap_or_else(|| fallback.eval_vec(ctx)),
+                    None => fallback.eval_vec(ctx),
+                },
+                None => fallback.eval_vec(ctx),
+            },
             Self::CurveHandleLeft => ctx.curve_handle_left,
             Self::CurveHandleRight => ctx.curve_handle_right,
             Self::CombineXYZ { x, y, z } => Vec3::new(x.eval(ctx), y.eval(ctx), z.eval(ctx)),
