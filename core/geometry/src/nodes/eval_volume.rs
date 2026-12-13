@@ -320,9 +320,119 @@ pub(super) fn eval_grid_advect(
             "[CHECK] GridAdvect '{node_id}': velocity and dt must be finite"
         ));
     }
-    let g = require_volume(graph, volume, node_id, "GridAdvect", external, visiting, cache)?;
     let vel = Vec3::new(velocity[0], velocity[1], velocity[2]);
-    Ok(GeoValue::Volume(advect_maccormack(&g, vel, *dt)?))
+    match graph.eval_node(volume, external, visiting, cache)? {
+        GeoValue::SparseVolume(sg) => Ok(GeoValue::SparseVolume(advect_sparse_maccormack(&sg, vel, *dt)?)),
+        GeoValue::Volume(g) => Ok(GeoValue::Volume(advect_maccormack(&g, vel, *dt)?)),
+        _ => Err(format!("[CHECK] GridAdvect '{node_id}' expected Volume or SparseVolume input")),
+    }
+}
+
+fn sparse_voxel_pos(sg: &SparseVolumeGrid, ix: i32, iy: i32, iz: i32) -> Vec3 {
+    Vec3::new(
+        sg.origin.x + (ix as f64 + 0.5) * sg.voxel_size,
+        sg.origin.y + (iy as f64 + 0.5) * sg.voxel_size,
+        sg.origin.z + (iz as f64 + 0.5) * sg.voxel_size,
+    )
+}
+
+fn sparse_donor_range(sg: &SparseVolumeGrid, p: Vec3) -> (f32, f32) {
+    let gx = (p.x - sg.origin.x) / sg.voxel_size - 0.5;
+    let gy = (p.y - sg.origin.y) / sg.voxel_size - 0.5;
+    let gz = (p.z - sg.origin.z) / sg.voxel_size - 0.5;
+    let x0 = gx.floor() as i32;
+    let y0 = gy.floor() as i32;
+    let z0 = gz.floor() as i32;
+    let mut lo = f32::INFINITY;
+    let mut hi = f32::NEG_INFINITY;
+    for dz in 0..=1 {
+        for dy in 0..=1 {
+            for dx in 0..=1 {
+                let v = sg.get_voxel(x0 + dx, y0 + dy, z0 + dz);
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+        }
+    }
+    (lo, hi)
+}
+
+/// Sparse-native MacCormack advection directly over active 8x8x8 bricks
+/// without ever densifying the grid (`to_dense()`).
+fn advect_sparse_maccormack(sg: &SparseVolumeGrid, vel: Vec3, dt: f64) -> Result<SparseVolumeGrid, String> {
+    let shift = vel * dt;
+    let brick_world = 8.0 * sg.voxel_size;
+    let sbx = shift.x / brick_world;
+    let sby = shift.y / brick_world;
+    let sbz = shift.z / brick_world;
+    let (dx0, dx1) = (sbx.floor() as i32 - 1, sbx.ceil() as i32 + 1);
+    let (dy0, dy1) = (sby.floor() as i32 - 1, sby.ceil() as i32 + 1);
+    let (dz0, dz1) = (sbz.floor() as i32 - 1, sbz.ceil() as i32 + 1);
+
+    let mut target_bricks: BTreeSet<(i32, i32, i32)> = BTreeSet::new();
+    for &(bx, by, bz) in sg.bricks.keys() {
+        for dz in dz0..=dz1 {
+            for dy in dy0..=dy1 {
+                for dx in dx0..=dx1 {
+                    target_bricks.insert((bx + dx, by + dy, bz + dz));
+                }
+            }
+        }
+    }
+
+    let mut fwd_sg = SparseVolumeGrid::new(sg.origin, sg.voxel_size, sg.background)?;
+    let mut bounds: BTreeMap<(i32, i32, i32), Vec<(f32, f32)>> = BTreeMap::new();
+    for &(bx, by, bz) in &target_bricks {
+        let mut b_vals = vec![sg.background; SparseVolumeGrid::BRICK_CELLS];
+        let mut b_rng = vec![(sg.background, sg.background); SparseVolumeGrid::BRICK_CELLS];
+        let mut active = false;
+        for lz in 0..8 {
+            for ly in 0..8 {
+                for lx in 0..8 {
+                    let ix = bx * 8 + lx;
+                    let iy = by * 8 + ly;
+                    let iz = bz * 8 + lz;
+                    let p = sparse_voxel_pos(sg, ix, iy, iz) - shift;
+                    let v = sg.sample(p);
+                    let rng = sparse_donor_range(sg, p);
+                    let idx = (lx + 8 * (ly + 8 * lz)) as usize;
+                    b_vals[idx] = v;
+                    b_rng[idx] = rng;
+                    if (v - sg.background).abs() > 1e-6 || (sg.get_voxel(ix, iy, iz) - sg.background).abs() > 1e-6 {
+                        active = true;
+                    }
+                }
+            }
+        }
+        if active {
+            fwd_sg.bricks.insert((bx, by, bz), b_vals);
+            bounds.insert((bx, by, bz), b_rng);
+        }
+    }
+
+    let mut out_sg = SparseVolumeGrid::new(sg.origin, sg.voxel_size, sg.background)?;
+    for (&bkey, fwd_brick) in &fwd_sg.bricks {
+        let (bx, by, bz) = bkey;
+        let rng_brick = &bounds[&bkey];
+        let mut out_brick = vec![sg.background; SparseVolumeGrid::BRICK_CELLS];
+        for lz in 0..8 {
+            for ly in 0..8 {
+                for lx in 0..8 {
+                    let ix = bx * 8 + lx;
+                    let iy = by * 8 + ly;
+                    let iz = bz * 8 + lz;
+                    let idx = (lx + 8 * (ly + 8 * lz)) as usize;
+                    let back = fwd_sg.sample(sparse_voxel_pos(sg, ix, iy, iz) + shift);
+                    let corrected = fwd_brick[idx] + 0.5 * (sg.get_voxel(ix, iy, iz) - back);
+                    let (lo, hi) = rng_brick[idx];
+                    out_brick[idx] = corrected.clamp(lo, hi);
+                }
+            }
+        }
+        out_sg.bricks.insert(bkey, out_brick);
+    }
+    out_sg.prune(1e-6);
+    Ok(out_sg)
 }
 
 /// MacCormack (predictor-corrector) semi-Lagrangian advection by constant
@@ -659,18 +769,26 @@ pub(super) fn eval_grid_prune(
             "[CHECK] GridPrune '{node_id}': threshold must be finite and >= 0"
         ));
     }
-    let g = require_volume(graph, volume, node_id, "GridPrune", external, visiting, cache)?;
-    let out: Vec<f32> = g
-        .density
-        .iter()
-        .map(|&v| if v.abs() < *threshold { 0.0 } else { v })
-        .collect();
-    Ok(GeoValue::Volume(VolumeGrid::new(
-        g.origin,
-        g.voxel_size,
-        g.dims,
-        out,
-    )?))
+    match graph.eval_node(volume, external, visiting, cache)? {
+        GeoValue::SparseVolume(mut sg) => {
+            sg.prune(*threshold);
+            Ok(GeoValue::SparseVolume(sg))
+        }
+        GeoValue::Volume(g) => {
+            let out: Vec<f32> = g
+                .density
+                .iter()
+                .map(|&v| if v.abs() < *threshold { 0.0 } else { v })
+                .collect();
+            Ok(GeoValue::Volume(VolumeGrid::new(
+                g.origin,
+                g.voxel_size,
+                g.dims,
+                out,
+            )?))
+        }
+        _ => Err(format!("[CHECK] GridPrune '{node_id}' expected Volume or SparseVolume input")),
+    }
 }
 
 pub(super) fn eval_grid_dilate(
@@ -774,10 +892,12 @@ pub(super) fn eval_grid_sample(
     if position.iter().any(|v| !v.is_finite()) {
         return Err(format!("[CHECK] GridSample '{node_id}': position must be finite"));
     }
-    let g = require_volume(graph, volume, node_id, "GridSample", external, visiting, cache)?;
-    Ok(GeoValue::Float(
-        g.sample(Vec3::new(position[0], position[1], position[2])) as f64,
-    ))
+    let p = Vec3::new(position[0], position[1], position[2]);
+    match graph.eval_node(volume, external, visiting, cache)? {
+        GeoValue::SparseVolume(sg) => Ok(GeoValue::Float(sg.sample(p) as f64)),
+        GeoValue::Volume(g) => Ok(GeoValue::Float(g.sample(p) as f64)),
+        _ => Err(format!("[CHECK] GridSample '{node_id}' expected Volume or SparseVolume input")),
+    }
 }
 
 pub(super) fn eval_grid_voxel_info(
@@ -791,9 +911,14 @@ pub(super) fn eval_grid_voxel_info(
     let GeoNodeKind::GridVoxelInfo { volume } = kind else {
         unreachable!()
     };
-    let g = require_volume(graph, volume, node_id, "GridVoxelInfo", external, visiting, cache)?;
-    let active = g.density.iter().filter(|&&v| v.abs() > 1e-6).count();
-    Ok(GeoValue::Float(active as f64))
+    match graph.eval_node(volume, external, visiting, cache)? {
+        GeoValue::SparseVolume(sg) => Ok(GeoValue::Float(sg.active_voxel_count() as f64)),
+        GeoValue::Volume(g) => {
+            let active = g.density.iter().filter(|&&v| v.abs() > 1e-6).count();
+            Ok(GeoValue::Float(active as f64))
+        }
+        _ => Err(format!("[CHECK] GridVoxelInfo '{node_id}' expected Volume or SparseVolume input")),
+    }
 }
 
 pub(super) fn eval_grid_resample(
@@ -979,10 +1104,26 @@ pub(super) fn eval_grid_deactivate(
     cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::GridDeactivate { volume, threshold } = kind else { unreachable!() };
-    let g = require_volume(graph, volume, node_id, "GridDeactivate", external, visiting, cache)?;
     let thr = *threshold;
-    let out: Vec<f32> = g.density.iter().map(|v| if v.abs() <= thr { 0.0 } else { *v }).collect();
-    volume_out(&g, out)
+    match graph.eval_node(volume, external, visiting, cache)? {
+        GeoValue::SparseVolume(mut sg) => {
+            let bg = sg.background;
+            for brick in sg.bricks.values_mut() {
+                for v in brick.iter_mut() {
+                    if v.abs() <= thr {
+                        *v = bg;
+                    }
+                }
+            }
+            sg.prune(1e-12);
+            Ok(GeoValue::SparseVolume(sg))
+        }
+        GeoValue::Volume(g) => {
+            let out: Vec<f32> = g.density.iter().map(|v| if v.abs() <= thr { 0.0 } else { *v }).collect();
+            volume_out(&g, out)
+        }
+        _ => Err(format!("[CHECK] GridDeactivate '{node_id}' expected Volume or SparseVolume input")),
+    }
 }
 
 pub(super) fn eval_grid_to_points(
@@ -994,23 +1135,47 @@ pub(super) fn eval_grid_to_points(
     cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::GridToPoints { volume, threshold } = kind else { unreachable!() };
-    let g = require_volume(graph, volume, node_id, "GridToPoints", external, visiting, cache)?;
     let thr = *threshold;
-    let mut pts = Vec::new();
-    for z in 0..g.dims[2] {
-        for y in 0..g.dims[1] {
-            for x in 0..g.dims[0] {
-                if g.density[grid_idx(g.dims, x, y, z)] > thr {
-                    pts.push(PointSample {
-                        pos: voxel_pos(&g, x, y, z),
-                        normal: Vec3::Z,
-                        yaw_rad: 0.0,
-                    });
+    match graph.eval_node(volume, external, visiting, cache)? {
+        GeoValue::SparseVolume(sg) => {
+            let mut pts = Vec::new();
+            for (&(bx, by, bz), brick) in &sg.bricks {
+                for lz in 0..8 {
+                    for ly in 0..8 {
+                        for lx in 0..8 {
+                            let v = brick[(lx + 8 * (ly + 8 * lz)) as usize];
+                            if v > thr {
+                                pts.push(PointSample {
+                                    pos: sparse_voxel_pos(&sg, bx * 8 + lx, by * 8 + ly, bz * 8 + lz),
+                                    normal: Vec3::Z,
+                                    yaw_rad: 0.0,
+                                });
+                            }
+                        }
+                    }
                 }
             }
+            Ok(GeoValue::Points(pts))
         }
+        GeoValue::Volume(g) => {
+            let mut pts = Vec::new();
+            for z in 0..g.dims[2] {
+                for y in 0..g.dims[1] {
+                    for x in 0..g.dims[0] {
+                        if g.density[grid_idx(g.dims, x, y, z)] > thr {
+                            pts.push(PointSample {
+                                pos: voxel_pos(&g, x, y, z),
+                                normal: Vec3::Z,
+                                yaw_rad: 0.0,
+                            });
+                        }
+                    }
+                }
+            }
+            Ok(GeoValue::Points(pts))
+        }
+        _ => Err(format!("[CHECK] GridToPoints '{node_id}' expected Volume or SparseVolume input")),
     }
-    Ok(GeoValue::Points(pts))
 }
 
 pub(super) fn eval_volume_cube(
@@ -1043,8 +1208,45 @@ pub(super) fn eval_sdf_grid_boolean(
     cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::SdfGridBoolean { a, b, op } = kind else { unreachable!() };
-    let ga = require_volume(graph, a, node_id, "SdfGridBoolean", external, visiting, cache)?;
-    let gb = require_volume(graph, b, node_id, "SdfGridBoolean", external, visiting, cache)?;
+    let va = graph.eval_node(a, external, visiting, cache)?;
+    let vb = graph.eval_node(b, external, visiting, cache)?;
+    let combine = |x: f32, y: f32| match op.as_str() {
+        "union" | "min" => x.min(y),
+        "intersect" | "intersection" | "max" => x.max(y),
+        "difference" | "sub" => x.max(-y),
+        _ => x.min(y),
+    };
+    if let (GeoValue::SparseVolume(sa), GeoValue::SparseVolume(sb)) = (&va, &vb) {
+        if (sa.voxel_size - sb.voxel_size).abs() <= 1e-9 && (sa.origin - sb.origin).len() <= 1e-9 {
+            let bg = combine(sa.background, sb.background);
+            let mut out = SparseVolumeGrid::new(sa.origin, sa.voxel_size, bg)?;
+            let mut keys: BTreeSet<(i32, i32, i32)> = sa.bricks.keys().copied().collect();
+            keys.extend(sb.bricks.keys().copied());
+            for key in keys {
+                let mut brick = vec![bg; SparseVolumeGrid::BRICK_CELLS];
+                let ba = sa.bricks.get(&key);
+                let bb = sb.bricks.get(&key);
+                for idx in 0..SparseVolumeGrid::BRICK_CELLS {
+                    let x = ba.map(|v| v[idx]).unwrap_or(sa.background);
+                    let y = bb.map(|v| v[idx]).unwrap_or(sb.background);
+                    brick[idx] = combine(x, y);
+                }
+                out.bricks.insert(key, brick);
+            }
+            out.prune(1e-6);
+            return Ok(GeoValue::SparseVolume(out));
+        }
+    }
+    let ga = match va {
+        GeoValue::Volume(g) => g,
+        GeoValue::SparseVolume(sg) => sg.to_dense()?,
+        _ => return Err(format!("[CHECK] SdfGridBoolean '{node_id}' expected Volume input")),
+    };
+    let gb = match vb {
+        GeoValue::Volume(g) => g,
+        GeoValue::SparseVolume(sg) => sg.to_dense()?,
+        _ => return Err(format!("[CHECK] SdfGridBoolean '{node_id}' expected Volume input")),
+    };
     if ga.dims != gb.dims {
         return Err(format!(
             "[CHECK] SdfGridBoolean '{node_id}': grid dims mismatch {:?} vs {:?}",
@@ -1055,12 +1257,7 @@ pub(super) fn eval_sdf_grid_boolean(
         .density
         .iter()
         .zip(gb.density.iter())
-        .map(|(&x, &y)| match op.as_str() {
-            "union" | "min" => x.min(y),
-            "intersect" | "intersection" | "max" => x.max(y),
-            "difference" | "sub" => x.max(-y),
-            _ => x.min(y),
-        })
+        .map(|(&x, &y)| combine(x, y))
         .collect();
     volume_out(&ga, out)
 }
@@ -1074,9 +1271,23 @@ pub(super) fn eval_sdf_offset(
     cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::SdfOffset { volume, offset } = kind else { unreachable!() };
-    let g = require_volume(graph, volume, node_id, "SdfOffset", external, visiting, cache)?;
-    let out: Vec<f32> = g.density.iter().map(|v| v + *offset as f32).collect();
-    volume_out(&g, out)
+    let off = *offset as f32;
+    match graph.eval_node(volume, external, visiting, cache)? {
+        GeoValue::SparseVolume(mut sg) => {
+            sg.background += off;
+            for brick in sg.bricks.values_mut() {
+                for v in brick.iter_mut() {
+                    *v += off;
+                }
+            }
+            Ok(GeoValue::SparseVolume(sg))
+        }
+        GeoValue::Volume(g) => {
+            let out: Vec<f32> = g.density.iter().map(|v| v + off).collect();
+            volume_out(&g, out)
+        }
+        _ => Err(format!("[CHECK] SdfOffset '{node_id}' expected Volume or SparseVolume input")),
+    }
 }
 
 pub(super) fn eval_sdf_fillet(
@@ -1303,15 +1514,22 @@ pub(super) fn eval_grid_sample_index(
     cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::GridSampleIndex { volume, index } = kind else { unreachable!() };
-    let g = require_volume(graph, volume, node_id, "GridSampleIndex", external, visiting, cache)?;
-    let (x, y, z) = (index[0], index[1], index[2]);
-    if x < 0 || y < 0 || z < 0 || x >= g.dims[0] as i64 || y >= g.dims[1] as i64 || z >= g.dims[2] as i64 {
-        return Err(format!(
-            "[CHECK] GridSampleIndex '{node_id}': index {index:?} out of range {:?}",
-            g.dims
-        ));
+    match graph.eval_node(volume, external, visiting, cache)? {
+        GeoValue::SparseVolume(sg) => {
+            Ok(GeoValue::Float(sg.get_voxel(index[0] as i32, index[1] as i32, index[2] as i32) as f64))
+        }
+        GeoValue::Volume(g) => {
+            let (x, y, z) = (index[0], index[1], index[2]);
+            if x < 0 || y < 0 || z < 0 || x >= g.dims[0] as i64 || y >= g.dims[1] as i64 || z >= g.dims[2] as i64 {
+                return Err(format!(
+                    "[CHECK] GridSampleIndex '{node_id}': index {index:?} out of range {:?}",
+                    g.dims
+                ));
+            }
+            Ok(GeoValue::Float(g.density[grid_idx(g.dims, x as usize, y as usize, z as usize)] as f64))
+        }
+        _ => Err(format!("[CHECK] GridSampleIndex '{node_id}' expected Volume or SparseVolume input")),
     }
-    Ok(GeoValue::Float(g.density[grid_idx(g.dims, x as usize, y as usize, z as usize)] as f64))
 }
 
 pub(super) fn eval_grid_set_background(
@@ -1323,9 +1541,25 @@ pub(super) fn eval_grid_set_background(
     cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::GridSetBackground { volume, background } = kind else { unreachable!() };
-    let g = require_volume(graph, volume, node_id, "GridSetBackground", external, visiting, cache)?;
-    let out: Vec<f32> = g.density.iter().map(|v| if *v == 0.0 { *background } else { *v }).collect();
-    volume_out(&g, out)
+    match graph.eval_node(volume, external, visiting, cache)? {
+        GeoValue::SparseVolume(mut sg) => {
+            let old_bg = sg.background;
+            sg.background = *background;
+            for brick in sg.bricks.values_mut() {
+                for v in brick.iter_mut() {
+                    if (*v - old_bg).abs() <= 1e-12 {
+                        *v = *background;
+                    }
+                }
+            }
+            Ok(GeoValue::SparseVolume(sg))
+        }
+        GeoValue::Volume(g) => {
+            let out: Vec<f32> = g.density.iter().map(|v| if *v == 0.0 { *background } else { *v }).collect();
+            volume_out(&g, out)
+        }
+        _ => Err(format!("[CHECK] GridSetBackground '{node_id}' expected Volume or SparseVolume input")),
+    }
 }
 
 pub(super) fn eval_grid_set_transform(
@@ -1337,9 +1571,18 @@ pub(super) fn eval_grid_set_transform(
     cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::GridSetTransform { volume, translate } = kind else { unreachable!() };
-    let mut g = require_volume(graph, volume, node_id, "GridSetTransform", external, visiting, cache)?;
-    g.origin = g.origin + Vec3::new(translate[0], translate[1], translate[2]);
-    Ok(GeoValue::Volume(g))
+    let shift = Vec3::new(translate[0], translate[1], translate[2]);
+    match graph.eval_node(volume, external, visiting, cache)? {
+        GeoValue::SparseVolume(mut sg) => {
+            sg.origin = sg.origin + shift;
+            Ok(GeoValue::SparseVolume(sg))
+        }
+        GeoValue::Volume(mut g) => {
+            g.origin = g.origin + shift;
+            Ok(GeoValue::Volume(g))
+        }
+        _ => Err(format!("[CHECK] GridSetTransform '{node_id}' expected Volume or SparseVolume input")),
+    }
 }
 
 pub(super) fn eval_rasterize_points(
@@ -1455,5 +1698,26 @@ mod tests {
         assert!(peak_mc > 0.55, "MacCormack peak retention: {peak_mc}");
         // No overshoot beyond the original maximum (limiter contract).
         assert!(g.density.iter().all(|v| *v <= peak0 + 1e-6), "no new maxima");
+    }
+
+    #[test]
+    fn sparse_grid_advect_maccormack_runs_without_densification_at_large_coords() {
+        // Place a bump at voxel x=5000 (far outside dense 128^3 cap) and advect +4 voxels along +X.
+        let mut sg = SparseVolumeGrid::new(Vec3::ZERO, 1.0, 0.0).unwrap();
+        for dz in -1..=1 {
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let r2 = (dx * dx + dy * dy + dz * dz) as f32;
+                    let v = (-0.5 * r2).exp();
+                    sg.set_voxel(5000 + dx, 100 + dy, -200 + dz, v).unwrap();
+                }
+            }
+        }
+        // Dense conversion would fail (span or offset exceeds dense grid semantics); sparse advection succeeds directly.
+        let adv = advect_sparse_maccormack(&sg, Vec3::new(4.0, 0.0, 0.0), 1.0).unwrap();
+        assert!(adv.brick_count() <= 8, "stays sparse: {} bricks", adv.brick_count());
+        let peak = adv.get_voxel(5004, 100, -200);
+        assert!((peak - 1.0).abs() < 1e-5, "exact integer shift must preserve peak=1.0, got {peak}");
+        assert!(adv.get_voxel(5000, 100, -200).abs() < 1e-5, "old center cleared");
     }
 }

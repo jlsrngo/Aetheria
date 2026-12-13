@@ -4,9 +4,7 @@
 //! `StoreNamedColorAttribute`, and `EdgeVertices` multi-output bundle
 //! (Fase 3 census closures).
 
-use super::color_field::ColorFieldExpr;
 use super::graph::GeometryNodeGraph;
-use super::vector_field::VectorFieldExpr;
 use super::*;
 use crate::core::attributes::{
     mesh_edge_list, AttributeDomain, AttributeStorage, GeometryAttributes, NamedAttribute,

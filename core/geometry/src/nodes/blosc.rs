@@ -3,9 +3,9 @@
 //!
 //! OpenVDB writes Blosc frames with the LZ4 block codec and byte shuffle
 //! (`openvdb/io/Compression.cc` in the OpenVDB source tree). This decoder
-//! supports those payloads, plus ZLIB block payloads, bitshuffle-filtered
-//! frames, and memcpy frames. BLOSCLZ, Snappy, and Zstd block payloads are
-//! rejected with an explicit error instead of being silently misdecoded.
+//! supports LZ4, ZLIB, and Zstd block payloads, byte/bitshuffle filters,
+//! and memcpy frames. BLOSCLZ and Snappy block payloads are rejected with
+//! an explicit error instead of being silently misdecoded.
 //!
 //! Every size read from the frame header or block table is validated
 //! against the input slice length before any allocation based on it, so a
@@ -65,14 +65,13 @@ pub fn blosc_decompress(src: &[u8]) -> Result<Vec<u8>, String> {
     }
     let compformat = (flags >> 5) & 0x07;
     match compformat {
-        1 | 3 => {
+        1 | 3 | 4 => {
             if compversion != 1 {
                 return Err(err(&format!("unsupported codec format version {compversion}")));
             }
         }
         0 => return Err(err("BLOSCLZ block payloads are not supported")),
         2 => return Err(err("Snappy block payloads are not supported")),
-        4 => return Err(err("Zstd block payloads are not supported")),
         other => return Err(err(&format!("unknown codec format {other}"))),
     }
     if blocksize > nbytes {
@@ -172,6 +171,14 @@ fn decode_split(compformat: u8, data: &[u8], expected: usize) -> Result<Vec<u8>,
                 .map_err(|e| err(&format!("zlib block decode failed: {e}")))?;
             if out.len() != expected {
                 return Err(err("zlib block size mismatch"));
+            }
+            Ok(out)
+        }
+        4 => {
+            let out = zstd::decode_all(data)
+                .map_err(|e| err(&format!("zstd block decode failed: {e}")))?;
+            if out.len() != expected {
+                return Err(err("zstd block size mismatch"));
             }
             Ok(out)
         }
@@ -449,9 +456,18 @@ mod tests {
     }
 
     #[test]
+    fn blosc_zstd_roundtrip() {
+        let orig: Vec<u8> = (0..256u32).map(|i| ((i / 4) % 16) as u8).collect();
+        let compressed = zstd::encode_all(orig.as_slice(), 1).expect("zstd encode");
+        assert!(compressed.len() < orig.len());
+        let frame = single_block_frame(&compressed, 4, (4 << 5) | DONT_SPLIT, orig.len());
+        assert_eq!(blosc_decompress(&frame).unwrap(), orig);
+    }
+
+    #[test]
     fn blosc_rejects_unsupported_and_corrupt() {
-        // Zstd payload (compformat 4) must be rejected explicitly.
-        let frame = single_block_frame(&[1, 2, 3, 4], 1, (4 << 5) | DONT_SPLIT, 4);
+        // Snappy payload (compformat 2) must be rejected explicitly.
+        let frame = single_block_frame(&[1, 2, 3, 4], 1, (2 << 5) | DONT_SPLIT, 4);
         let err = blosc_decompress(&frame).unwrap_err();
         assert!(err.contains("not supported"), "{err}");
         // Truncated header.

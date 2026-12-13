@@ -493,7 +493,15 @@ b_edge = s1 | add(s2) | bridge(edges_a="top", edges_b="bottom", segs=2)
         eval_script(&mut s, Dialect::Pipe, script).expect("bridge edge/vert loops");
         let combined = s.get_part("combined").expect("combined");
         let b_edge = s.get_part("b_edge").expect("b_edge");
-        assert!(combined.faces.len() > 12, "bridged mesh must add connecting quads");
-        assert!(b_edge.faces.len() > 12, "edge selector bridge must add quads");
+        // Two 6-face boxes (12 faces) bridged by a 4-edge loop with segs=2 adds 4 * 2 = 8 quads -> 20 faces.
+        assert_eq!(combined.faces.len(), 20, "bridged mesh must add 8 connecting quads (12 + 8)");
+        assert_eq!(b_edge.faces.len(), 20, "edge selector bridge must add 8 quads (12 + 8)");
+        for (label, m) in [("combined", &combined), ("b_edge", &b_edge)] {
+            let inv = crate::invariants::MeshInvariants::compute(m);
+            assert_eq!(inv.boundary_edges, 0, "{label} must stay closed (0 boundary): {inv:?}");
+            assert_eq!(inv.nan_verts, 0, "{label} must have finite vertices");
+            let span_x = inv.bbox_max[0] - inv.bbox_min[0];
+            assert!((span_x - 3.0).abs() < 1e-6, "{label} must span both boxes (x span 3.0, got {span_x})");
+        }
     }
 }
