@@ -98,6 +98,7 @@ impl UnifiedScene {
             compositor_viewport_mode: Default::default(),
             sculpt_sessions: BTreeMap::new(),
             paint_sessions: BTreeMap::new(),
+            collections: crate::collection::CollectionTree::default(),
         };
         let mod_ids: Vec<String> = scene.modifier_stacks.keys().cloned().collect();
         for id in mod_ids {
@@ -193,6 +194,7 @@ impl UnifiedScene {
             compositor_viewport_mode: Default::default(),
             sculpt_sessions: BTreeMap::new(),
             paint_sessions: BTreeMap::new(),
+            collections: crate::collection::CollectionTree::default(),
         })
     }
 

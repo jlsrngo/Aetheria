@@ -245,6 +245,9 @@ pub struct UnifiedScene {
     /// K-MAT6 per-entity texture-paint sessions (canvas + mesh revision +
     /// dirty flag for incremental GPU texture upload).
     pub paint_sessions: BTreeMap<String, PaintSession>,
+    /// Hierarchical collection tree (K-WF1; empty root by default —
+    /// entities not placed in collections are unaffected).
+    pub collections: crate::collection::CollectionTree,
 }
 
 /// K-SIM8 rigid-body component kind (Blender Active/Passive/Animated).

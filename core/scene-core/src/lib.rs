@@ -7,6 +7,7 @@
 pub mod asset_library;
 pub mod bridges;
 pub mod character_style;
+pub mod collection;
 pub mod compositional_kernel;
 pub mod compositor;
 pub mod construction;
