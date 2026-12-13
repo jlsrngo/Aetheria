@@ -257,6 +257,10 @@ pub enum ModifierKind {
         other: Box<PolyMesh>,
         #[serde(default = "default_bool_op")]
         op: String,
+        /// Self-union mode (Blender `use_self`): resolve the base mesh's
+        /// own overlapping shells; `other` is ignored.
+        #[serde(default)]
+        use_self: bool,
     },
     /// Projects vertices onto a target mesh surface (Blender Shrinkwrap;
     /// kernel parity K14: method + snap-mode aware, see `ShrinkwrapMethod` /
@@ -665,8 +669,8 @@ impl PartialEq for ModifierKind {
             ) => a == d && b == e && c == f,
             (EdgeSplit { split_angle_deg: a }, EdgeSplit { split_angle_deg: b }) => a == b,
             // Mesh payloads compare by topology size only (PolyMesh has no PartialEq).
-            (Boolean { other: a, op: b }, Boolean { other: c, op: d }) => {
-                b == d && a.verts.len() == c.verts.len() && a.faces.len() == c.faces.len()
+            (Boolean { other: a, op: b, use_self: e }, Boolean { other: c, op: d, use_self: f }) => {
+                b == d && e == f && a.verts.len() == c.verts.len() && a.faces.len() == c.faces.len()
             }
             (
                 Shrinkwrap {

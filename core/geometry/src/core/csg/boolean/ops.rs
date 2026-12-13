@@ -36,6 +36,66 @@ pub(crate) fn boolean_op_base(
     Ok(res)
 }
 
+fn submesh_faces(mesh: &PolyMesh, face_ids: &[usize]) -> PolyMesh {
+    let mut used: Vec<usize> = Vec::new();
+    for &fi in face_ids {
+        for &vi in &mesh.faces[fi].verts {
+            if !used.contains(&vi) {
+                used.push(vi);
+            }
+        }
+    }
+    used.sort_unstable();
+    let remap: std::collections::BTreeMap<usize, usize> =
+        used.iter().enumerate().map(|(i, &v)| (v, i)).collect();
+    let mut sub = PolyMesh::new();
+    sub.materials = mesh.materials.clone();
+    sub.surfaces = mesh.surfaces.clone();
+    sub.smooth_angle_deg = mesh.smooth_angle_deg;
+    sub.weighted_normals = mesh.weighted_normals;
+    for &vi in &used {
+        sub.add_vert(mesh.verts[vi]);
+    }
+    for &fi in face_ids {
+        let mut f = mesh.faces[fi].clone();
+        f.verts = f.verts.iter().map(|&vi| remap[&vi]).collect();
+        sub.faces.push(f);
+    }
+    sub
+}
+
+/// Self-union of a multi-shell mesh (Blender Boolean `use_self`, scoped):
+/// split the mesh into connected shells and union them pairwise with
+/// [`boolean_op`]. A single connected shell that self-intersects is
+/// rejected explicitly — resolving it needs exact arrangement (IMesh)
+/// support this kernel does not have. Isolated vertices are dropped.
+pub fn boolean_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
+    if mesh.faces.is_empty() {
+        return Err("[CHECK] boolean self-union: empty mesh".into());
+    }
+    let groups = connected_face_groups(mesh);
+    if groups.len() <= 1 {
+        if has_self_intersections(mesh) {
+            return Err(
+                "[CHECK] boolean self-union: single-component mesh self-intersects; \
+                 resolving it needs arrangement (IMesh) support, which this kernel does not have \
+                 - split the mesh into separate shells first"
+                    .into(),
+            );
+        }
+        return Ok(mesh.clone());
+    }
+    let mut acc: Option<PolyMesh> = None;
+    for group in &groups {
+        let sub = submesh_faces(mesh, group);
+        acc = Some(match acc {
+            None => sub,
+            Some(a) => boolean_op(&a, &sub, BoolOp::Union, None, op_id)?,
+        });
+    }
+    Ok(acc.unwrap_or_else(|| mesh.clone()))
+}
+
 /// Runs `boolean_op` with deterministic coplanar SoS micro-perturbation fallback when
 /// the direct boolean result has topological defects.
 pub fn boolean_op(

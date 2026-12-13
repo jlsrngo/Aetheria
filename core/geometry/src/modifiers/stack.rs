@@ -289,13 +289,17 @@ impl ModifierStack {
                 ModifierKind::EdgeSplit { split_angle_deg } => {
                     apply_edge_split(&cur, *split_angle_deg)
                 }
-                ModifierKind::Boolean { other, op } => {
+                ModifierKind::Boolean { other, op, use_self } => {
+                    if *use_self {
+                        crate::boolean::boolean_self_union(&cur, op_id)?
+                    } else {
                     let kind = match op.trim().to_ascii_lowercase().as_str() {
                         "difference" | "diff" | "sub" => BoolOp::Difference,
                         "intersect" => BoolOp::Intersect,
                         _ => BoolOp::Union,
                     };
                     boolean_op(&cur, other, kind, Some("boolean"), op_id)?
+                    }
                 }
                 ModifierKind::Shrinkwrap {
                     target,

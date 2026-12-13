@@ -35,7 +35,7 @@ mod types;
 mod tests;
 
 pub use diagnostics::{diagnose_bad_edges, diagnose_boolean_pair};
-pub use ops::{boolean_batch, boolean_op};
+pub use ops::{boolean_batch, boolean_op, boolean_self_union};
 pub use overlap::{
     check_overlapping_components, check_self_intersections, check_self_intersections_with_witness,
     has_overlapping_components, has_self_intersections, OverlapCheck, SELF_INTERSECTION_BUDGET,

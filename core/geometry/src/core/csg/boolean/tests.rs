@@ -3,6 +3,61 @@ use super::prelude::*;
 use super::*;
 
 #[test]
+fn boolean_self_union_resolves_overlapping_shells_and_rejects_single_component_crossing() {
+    // Blender Boolean `use_self` (scoped kernel analogue): a two-shell
+    // soup of overlapping cubes resolves to their clean union; a single
+    // self-crossing component is rejected explicitly (needs IMesh).
+    fn two_cube_soup() -> PolyMesh {
+        let a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let mut b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+        for v in &mut b.verts {
+            v.x += 1.0;
+        }
+        let mut m = a;
+        let off = m.verts.len();
+        m.verts.extend(b.verts.iter().copied());
+        for f in &b.faces {
+            let mut nf = f.clone();
+            for vi in &mut nf.verts {
+                *vi += off;
+            }
+            m.faces.push(nf);
+        }
+        m
+    }
+    let soup = two_cube_soup();
+    let out = boolean_self_union(&soup, 1).unwrap();
+    let inv = crate::invariants::MeshInvariants::compute(&out);
+    assert!(inv.watertight && inv.non_manifold_edges == 0, "self-union must be watertight: {inv:?}");
+    // Union volume: 8 + 8 - overlap (1 x 2 x 2) = 12.
+    assert!((inv.volume.abs() - 12.0).abs() < 1e-4, "union volume 12: {}", inv.volume);
+    // Modifier wiring: use_self ignores the operand mesh.
+    let mut stack = crate::modifiers::ModifierStack::new();
+    stack.push(
+        "selfbool",
+        crate::modifiers::ModifierKind::Boolean {
+            other: Box::new(crate::primitives::make_box(0.5, 0.5, 0.5, 1)),
+            op: "union".into(),
+            use_self: true,
+        },
+    );
+    let stacked = stack.evaluate(&soup, 1).unwrap();
+    let sinv = crate::invariants::MeshInvariants::compute(&stacked);
+    assert!(sinv.watertight && (sinv.volume.abs() - 12.0).abs() < 1e-4, "stack self-union: {sinv:?}");
+    // Single-component self-crossing (folded loft) is rejected explicitly.
+    let sq = vec![(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    let mut pinched = crate::primitives::make_loft(&[(0.0, sq.clone()), (1.0, sq.clone()), (2.0, sq)], 4, 2)
+        .expect("loft builds 3-ring box");
+    for v in &mut pinched.verts {
+        if v.z > 1.5 {
+            v.z = -0.5;
+        }
+    }
+    let err = boolean_self_union(&pinched, 1).unwrap_err();
+    assert!(err.contains("self-intersects") && err.contains("IMesh"), "expected explicit arrangement rejection: {err}");
+}
+
+#[test]
 fn point_in_tri_tolerance_is_a_distance_even_past_a_short_edge() {
     // A long sliver whose short edge, 1e-4 long, closes it at x = 1.
     let t = Tri::from_verts(

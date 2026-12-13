@@ -347,6 +347,7 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
         ModifierKind::Boolean {
             other: Box::new(b.clone()),
             op: "union".into(),
+            use_self: false,
         },
     );
     let united = bool_stack.evaluate(&a, 10).unwrap();
