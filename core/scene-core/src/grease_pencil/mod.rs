@@ -214,6 +214,10 @@ pub struct GpStroke {
     /// When alignment is not `Line`: `true` = round dots, `false` = squares.
     #[serde(default)]
     pub dots: bool,
+    /// Holdout material (kernel K-GP7): erases GP behind this stroke
+    /// via the revealage buffer instead of painting over it.
+    #[serde(default)]
+    pub holdout: bool,
 }
 
 impl Default for GpStroke {
@@ -237,6 +241,7 @@ impl Default for GpStroke {
             delta_time: 0,
             alignment: GpStrokeAlignment::Line,
             dots: false,
+            holdout: false,
         }
     }
 }
@@ -773,18 +778,30 @@ pub fn evaluated_gp_segments(
             } else {
                 (render_gpu::gp_strokes::GP_STROKE_ALIGNMENT_FIXED, false)
             };
-            out.extend(render_gpu::gp_strokes::gp_dot_segments(
+            let mut part = render_gpu::gp_strokes::gp_dot_segments(
                 &points,
                 stroke.cyclic,
                 align,
                 square,
-            ));
+            );
+            if stroke.holdout {
+                for seg in &mut part {
+                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_HOLDOUT;
+                }
+            }
+            out.extend(part);
         } else {
-            out.extend(render_gpu::gp_strokes::gp_stroke_segments(
+            let mut part = render_gpu::gp_strokes::gp_stroke_segments(
                 &points,
                 stroke.cyclic,
                 0,
-            ));
+            );
+            if stroke.holdout {
+                for seg in &mut part {
+                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_HOLDOUT;
+                }
+            }
+            out.extend(part);
         }
     }
     out
@@ -1875,6 +1892,25 @@ mod tests {
         let segs1 = evaluated_gp_segments(std::slice::from_ref(&evaluated_single));
         assert_eq!(segs1.len(), 1);
         assert_eq!(segs1[0].flags & GP_STROKE_DOTS, GP_STROKE_DOTS);
+    }
+
+    #[test]
+    fn gp_bridge_holdout_flag_reaches_segments() {
+        use render_gpu::gp_strokes::GP_STROKE_HOLDOUT;
+        let mut p0 = GpPoint::new(0.0, 0.0, 0.0);
+        p0.radius = 0.05;
+        let mut stroke = GpStroke::new(vec![p0, GpPoint::new(1.0, 0.0, 0.0)]);
+        stroke.holdout = true;
+        let evaluated = crate::unified_scene::EvaluatedGpStroke {
+            datablock: "hero".to_string(),
+            layer_index: 0,
+            stroke,
+            props: GpLayerProps::default(),
+            material: None,
+        };
+        let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated));
+        assert_eq!(segs.len(), 1);
+        assert_ne!(segs[0].flags & GP_STROKE_HOLDOUT, 0);
     }
 
     #[test]

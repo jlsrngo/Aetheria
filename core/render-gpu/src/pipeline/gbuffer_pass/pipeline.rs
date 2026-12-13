@@ -34,6 +34,13 @@ pub(crate) struct GbufferPipeline {
     pub(crate) gp_stroke_bgl: wgpu::BindGroupLayout,
     pub(crate) gp_stroke_uniform_buf: wgpu::Buffer,
     pub(crate) gp_stroke_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
+    // K-GP7 holdout revealage + composite state.
+    pub(crate) gp_holdout_pipeline: wgpu::RenderPipeline,
+    pub(crate) gp_holdout_uniform_buf: wgpu::Buffer,
+    pub(crate) gp_holdout_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
+    pub(crate) gp_composite_pipeline: wgpu::RenderPipeline,
+    pub(crate) gp_composite_bgl: wgpu::BindGroupLayout,
+    pub(crate) gp_sampler: wgpu::Sampler,
     // K-REN2 GPU wavefront compute pipelines.
     pub(crate) wavefront_pipeline: wgpu::ComputePipeline,
     pub(crate) wavefront_bgl: wgpu::BindGroupLayout,
@@ -828,6 +835,148 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             mapped_at_creation: false,
         });
 
+        // K-GP7 holdout pipeline: same GP shader in reveal mode
+        // (uniform params.w = 1), additive alpha into the reveal target.
+        let gp_holdout_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("nprv3-gp-holdout-pipeline"),
+            layout: Some(&gp_stroke_pl_layout),
+            vertex: wgpu::VertexState {
+                module: &gp_stroke_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &gp_stroke_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::Zero,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        let gp_holdout_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("nprv3-gp-holdout-uniform"),
+            size: std::mem::size_of::<crate::pipeline::gp_strokes::GpStrokeUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // K-GP7 composite: premultiplied GP accumulation modulated by
+        // (1 - reveal) over the resolved final frame.
+        let gp_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("nprv3-gp-sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let gp_composite_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("nprv3-gp-composite-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let gp_composite_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("gp-composite-shader"),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::pipeline::gp_strokes::GP_COMPOSITE_WGSL.into(),
+            ),
+        });
+        let gp_composite_pl_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("nprv3-gp-composite-layout"),
+                bind_group_layouts: &[&gp_composite_bgl],
+                push_constant_ranges: &[],
+            });
+        let gp_composite_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("nprv3-gp-composite-pipeline"),
+                layout: Some(&gp_composite_pl_layout),
+                vertex: wgpu::VertexState {
+                    module: &gp_composite_shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &gp_composite_shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            alpha: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            });
+
         // K-REN2 GPU wavefront compute pipelines (trace + convert).
         let wavefront_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("wavefront-bgl"),
@@ -958,6 +1107,12 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             gp_stroke_bgl,
             gp_stroke_uniform_buf,
             gp_stroke_sets: std::collections::HashMap::new(),
+            gp_holdout_pipeline,
+            gp_holdout_uniform_buf,
+            gp_holdout_sets: std::collections::HashMap::new(),
+            gp_composite_pipeline,
+            gp_composite_bgl,
+            gp_sampler,
             wavefront_pipeline,
             wavefront_bgl,
             wavefront_convert_pipeline,

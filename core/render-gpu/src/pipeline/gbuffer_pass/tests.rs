@@ -777,6 +777,84 @@
     }
 
     #[test]
+    fn kgp7_gp_holdout_erases_gp_behind_it() {
+        use crate::pipeline::gp_strokes::{
+            gp_stroke_segments, GpPointInput, GP_STROKE_HOLDOUT,
+        };
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(98, &uv_sphere(0.5, 24, 32));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.1, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 98,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.45, 0.7, 1.0],
+            shadow_color: [0.15, 0.2, 0.35, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.08, 0.09, 0.12, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+        let base = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        let centre = (64 * 128 + 64) * 4;
+        let green_gain = |rgba: &[u8]| {
+            (rgba[centre + 1] as i32 - rgba[centre] as i32)
+                - (base[centre + 1] as i32 - base[centre] as i32)
+        };
+
+        let mk = |x: f32, y: f32, t: f32| {
+            let mut p = GpPointInput::new([x, y, 0.62], t, [0.1, 1.0, 0.2, 1.0]);
+            p.packed = (255 << 18) | (255 << 9) | 255;
+            p
+        };
+        // Normal green horizontal stroke across the centre.
+        let normal = gp_stroke_segments(
+            &[mk(-0.45, 0.0, 0.09), mk(0.0, 0.0, 0.09), mk(0.45, 0.0, 0.09)],
+            false,
+            0,
+        );
+        renderer.upload_gp_strokes(31, &normal).unwrap();
+        let with_gp = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert!(green_gain(&with_gp) > 15, "normal stroke paints centre");
+
+        // Fat vertical holdout stroke over the centre: GP behind is erased,
+        // so the centre returns to the exact scene baseline.
+        let holdout = gp_stroke_segments(
+            &[mk(0.0, -0.45, 0.3), mk(0.0, 0.45, 0.3)],
+            false,
+            GP_STROKE_HOLDOUT,
+        );
+        renderer.upload_gp_strokes(32, &holdout).unwrap();
+        assert_eq!(renderer.gp_stroke_count(32), 1);
+        let held = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert_eq!(
+            held[centre..centre + 4],
+            base[centre..centre + 4],
+            "holdout must erase GP at the centre back to baseline"
+        );
+        assert_ne!(held, with_gp, "holdout must change the GP-painted frame");
+
+        // Holdout alone (no normal GP) leaves the scene untouched.
+        renderer.remove_gp_strokes(31);
+        let holdout_only = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item])
+            .unwrap();
+        assert_eq!(holdout_only, base, "holdout alone must not paint over the scene");
+    }
+
+    #[test]
     fn kmot_ren14_sphere_probes_tint_sides_warm_and_cool() {
         use crate::schema::NprV3Settings;
         use crate::{IrradianceProbeSh, SphereProbeDesc};

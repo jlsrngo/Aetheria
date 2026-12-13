@@ -42,6 +42,7 @@ sesuai konvensi indeks.
 | K-GP1 stroke expansion (A5b, pipeline) | Pass GP terintegrasi di `GbufferPipeline` mengikuti pola curves K-REN19: field `gp_stroke_pipeline/bgl/uniform_buf/sets`, pembuatan pipeline premultiplied-alpha di `gbuffer_pass/pipeline.rs`, draw setelah curves di `render.rs` (uniform `view_proj` sesi + `Camera3D::proj_11` sebagai `winmat[1][1]`, model identity — transform per-set dibake bridge), API `RigRenderer::{upload,remove}_gp_strokes` + `gp_stroke_count`. Deviasi: belum ada depth test scene (K-GP4 menyusul); model per-set identity |
 | K-GP1 bridge scene-core (A5c) | `gp_pack_point_data` (port persis `pack_rotation_aspect_hardness_miter` Blender: aspect 9b, rot cos 9b+sign, hardness `1-softness` 8b, miter 6b dgn sentinel ROUND=0/BEVEL=π) + `gp_stroke_to_render_points` (transform layer scale→rotZ→translasi di ruang datablock, lalu Z-up→Y-up `(x,z,-y)`; diameter `2*effective_radius` bertanda end-cap, strength bertanda start-cap, alpha × opacity layer) + `evaluated_gp_segments`; `UnifiedScene::render_frame_rgba` meng-upload ke `RigRenderer` (key tetap, upload kosong membersihkan). Deviasi: strength per-point selalu magnitud 1 (atribut opacity point belum ada di datablock); skala thickness memakai rata-rata scale x/y layer |
 | K-GP2 dots & squares | Builder `gp_dot_segments` (satu instance per point, adjacency tetangga untuk sumbu STROKE; flags alignment+dot/square) di render-gpu; datablock `GpStroke.alignment` (`Line`/`Stroke`/`Object`/`Fixed`) + `dots: bool` (serde default); bridge memilih dot builder untuk mode non-Line dan untuk stroke 1-point (FIXED dot, sesuai upstream). Deviasi: penempatan 1 quad per control point (perilaku GPv3); mode sampling legacy Count/Density sepanjang kurva (`uneven_capsule_intersection` dkk. dari shader GPencil lama) tidak ditemukan di source Blender 5.1.0 dan tidak diporting |
+| K-GP7 holdout & revealage | Stroke normal kini dirender ke target akumulasi GP dan holdout ke target reveal terpisah (`GbufferTargets.gp_tex/reveal_tex` output-res), lalu pass composite premultiplied `(1-reveal)` di atas frame resolved — arsitektur sama dengan upstream. Segment berflag `GP_STROKE_HOLDOUT` dipisah saat upload; shader cabang `params.w` menulis alpha reveal. Datablock `GpStroke.holdout` (serde default). Deviasi: compositing terjadi di dalam frame yang sama (upstream memakai revealage di compositor untuk film/transparansi akhir) |
 
 ## Rencana fase (per §11 spesifikasi, dipecah per sub-langkah terverifikasi)
 
@@ -132,3 +133,10 @@ sesuai konvensi indeks.
   diagonal; removal memulihkan baseline); `cargo test -p scene-core
   --lib grease_pencil` → 17 passed (bridge dots per-point + fallback
   single-point).
+- K-GP7: `cargo test -p render-gpu --lib
+  kgp7_gp_holdout_erases_gp_behind_it` → 1 passed (holdout vertikal
+  menghapus stroke normal di tengah kembali ke baseline persis;
+  holdout saja tidak mengubah scene); `cargo test -p scene-core --lib
+  grease_pencil` → 18 passed (flag bridge holdout); `cargo test -p
+  render-gpu --lib gp_strokes` → 8 passed (WGSL composite tervalidasi
+  Naga; test K-GP1 tetap hijau di arsitektur accumulation baru).

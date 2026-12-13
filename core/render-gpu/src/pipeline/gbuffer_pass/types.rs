@@ -133,6 +133,14 @@ pub(crate) struct GbufferTargets {
     pub(crate) history_tex: wgpu::Texture,
     pub(crate) history_view: wgpu::TextureView,
     pub(crate) frame_index: u32,
+    // K-GP7 GP accumulation + holdout revealage targets (output-res).
+    // Texture handles are kept alive for their views.
+    #[allow(dead_code)]
+    pub(crate) gp_tex: wgpu::Texture,
+    pub(crate) gp_view: wgpu::TextureView,
+    #[allow(dead_code)]
+    pub(crate) reveal_tex: wgpu::Texture,
+    pub(crate) reveal_view: wgpu::TextureView,
 }
 
 /// CPU-side EEVEE render passes read back after a frame (K-REN20), at output
