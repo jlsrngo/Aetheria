@@ -937,6 +937,18 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   dengan resolusi ganda), bukan subdivisi patch ring kernel;
   junction dengan strip bevel akan rusak bila dipaksakan parsial.
   Deviasi fan-vs-CC tetap terdokumentasi di header `vertex_only.rs`.
+  **Lanjutan (batch ini):** penilaian di atas sudah teratasi untuk
+  vertex-bevel — grid sektor Levin + port `cubic_subdiv` kini
+  mencakup segmen non-pow2 (3/5/6/7) lewat port `interp_vmesh`
+  (resampling bilinear atas fraksi busur profil), menggantikan jalur
+  ring konsentris lama; `canon()` diselaraskan persis dengan
+  `mesh_vert_canon` Blender (seg ganjil: blok j<=ns2,k<=ns2 kanonikal
+  per-sektor, termasuk center ring). Differential vs binary Blender
+  5.1.0 pada fixture cube-corner: total vertex seg3/5/6/7 =
+  19/34/44/55 — identik persis; volume dalam 1e-2 dari Blender
+  (7.9915–7.9929). Sisa deviasi terukur: center final di-pin ke titik
+  fullness (Blender menggerakkannya dengan aturan Sabin terakhir,
+  selisih orde gamma).
 
 ---
 
@@ -1055,9 +1067,11 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     predikat eksak yang sudah ada — arrangement-lite f64 sudah masuk
     sebagai attempt tervalidasi; loft terlipat ter-resolve, bowtie
     koplanar tetap ditolak eksplisit),
-    bevel vmesh cubic sejati (fan kernel vs `cubic_subdiv` Blender;
-    terukur diferensial: volume seg4 beda ~2e-4, representasi vertex
-    44 vs 26 — gap topologi, bukan geometri).
+    bevel vmesh cubic: SELESAI untuk vertex-bevel (grid sektor Levin
+    + `cubic_subdiv` + `interp_vmesh`; count vertex seg2/3/4/5/6/7/8
+    pada fixture cube-corner identik dengan Blender 5.1.0:
+    14/19/26/34/44/55/68; volume seg4 beda ~2e-4 — sisa deviasi
+    hanya center final yang di-pin fullness vs gerak Sabin Blender).
   - Fase 3 sisa: ImageInfo (butuh substrat nilai Image di graph —
     belum ada), sisa katalog GeoNodes di luar batch sesi ini (perlu
     sensus ulang dari baseline audit; katalog compositor DAG sudah
