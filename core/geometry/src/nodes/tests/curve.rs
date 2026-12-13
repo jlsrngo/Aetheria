@@ -107,7 +107,7 @@
         );
         cnodes.insert(
             "subdiv".into(),
-            GeoNodeKind::SubdivideCurve { curve: "corner".into(), cuts: 4 },
+            GeoNodeKind::SubdivideCurve { curve: "corner".into(), cuts: Box::new(FieldExpr::Add { a: Box::new(FieldExpr::Const { value: 2.0 }), b: Box::new(FieldExpr::Const { value: 2.0 }) }) },
         );
         cnodes.insert(
             "filled".into(),

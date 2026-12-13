@@ -238,7 +238,12 @@ pub enum GeoNodeKind {
     /// Reverses curve point order (Blender Reverse Curve).
     ReverseCurve { curve: String },
     /// Subdivides each curve segment into `cuts` pieces (Blender Subdivide Curve).
-    SubdivideCurve { curve: String, cuts: usize },
+    /// Subdivides each curve segment into `cuts` parts from an int
+    /// field evaluated once per spline (Blender Subdivide Curve).
+    SubdivideCurve {
+        curve: String,
+        cuts: Box<FieldExpr>,
+    },
     /// Assigns a material index to all faces (Blender Set Material Index).
     SetMaterial {
         input: String,

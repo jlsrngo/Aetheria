@@ -67,7 +67,7 @@ fn face_normal(mesh: &PolyMesh, fi: usize) -> Vec3 {
     (p(1) - p(0)).cross(p(2) - p(0)).normalized()
 }
 
-fn field_ctx(index: usize, count: usize, pos: Vec3, normal: Vec3) -> FieldContext {
+pub(super) fn field_ctx(index: usize, count: usize, pos: Vec3, normal: Vec3) -> FieldContext {
     FieldContext {
         index,
         count,
@@ -1292,7 +1292,7 @@ pub(super) fn eval_curve_length(
 
 /// Float-coerced snapshot of a curve's named attributes, shared into
 /// field contexts at Set* evaluation sites (`NamedFloatAttribute`).
-fn named_float_attribute_map(
+pub(super) fn named_float_attribute_map(
     attrs: &GeometryAttributes,
 ) -> std::sync::Arc<std::collections::BTreeMap<String, Vec<f64>>> {
     fn coerce(storage: &AttributeStorage) -> Option<Vec<f64>> {
@@ -1364,7 +1364,7 @@ fn curve_parts(
 }
 
 /// Populates the NURBS context fields from stored curve attributes.
-fn nurbs_ctx(ctx: &mut FieldContext, attributes: &GeometryAttributes, i: usize, spline_type: CurveSplineType) {
+pub(super) fn nurbs_ctx(ctx: &mut FieldContext, attributes: &GeometryAttributes, i: usize, spline_type: CurveSplineType) {
     ctx.spline_type_code = spline_type.code() as i64;
     if let Some(w) = curve_attr_f64(attributes, "nurbs_weight", i) {
         ctx.nurbs_weight = w;

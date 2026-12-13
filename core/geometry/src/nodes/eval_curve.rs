@@ -3,7 +3,8 @@
 
 use super::graph::GeometryNodeGraph;
 use super::*;
-use crate::core::attributes::{AttributeDomain, AttributeStorage, NamedAttribute};
+use crate::core::attributes::{AttributeDomain, AttributeStorage, GeometryAttributes, NamedAttribute};
+use super::spatial::{field_ctx, named_float_attribute_map, nurbs_ctx};
 use crate::core::math::Vec3;
 use crate::core::PolyMesh;
 use std::collections::{BTreeMap, BTreeSet};
@@ -182,9 +183,20 @@ pub(super) fn eval_subdivide_curve(
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::SubdivideCurve { curve, cuts } = kind else { unreachable!() };
     Ok(    {
-                let pts = GeometryNodeGraph::curve_points_of(graph.eval_node(curve, external, visiting, cache)?)
-                    .map_err(|_| format!("[CHECK] SubdivideCurve '{node_id}' expected Curve input"))?;
-                GeoValue::Curve(subdivide_polyline(&pts, (*cuts).clamp(1, 64)))
+                let (pts, spline_type, attributes) = match graph.eval_node(curve, external, visiting, cache)? {
+                    GeoValue::Curve(pts) => (pts, CurveSplineType::default(), GeometryAttributes::new()),
+                    GeoValue::AttributedCurve { points, spline_type, attributes, .. } => (points, spline_type, attributes),
+                    _ => return Err(format!("[CHECK] SubdivideCurve '{node_id}' expected Curve input")),
+                };
+                let mut ctx = field_ctx(0, pts.len(), pts.first().copied().unwrap_or(Vec3::ZERO), Vec3::Z);
+                nurbs_ctx(&mut ctx, &attributes, 0, spline_type);
+                ctx.named_float_attributes = Some(named_float_attribute_map(&attributes));
+                let cuts_f = cuts.eval(&ctx);
+                if !cuts_f.is_finite() {
+                    return Err(format!("[CHECK] SubdivideCurve '{node_id}': cuts must be finite (got {cuts_f})"));
+                }
+                let cuts_n = cuts_f.round().clamp(1.0, 64.0) as usize;
+                GeoValue::Curve(subdivide_polyline(&pts, cuts_n))
             })
 }
 
