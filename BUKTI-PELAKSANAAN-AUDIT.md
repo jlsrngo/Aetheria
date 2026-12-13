@@ -856,6 +856,28 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
 
 ---
 
+## Boolean use_self (scoped) — self-union multi-shell
+
+- **Temuan (sisa K7/IMesh):** tidak ada jalur self-boolean; soup
+  multi-shell yang overlap tidak ter-resolve.
+- **Perubahan:** `boolean_self_union` di `boolean/ops.rs` — pecah
+  mesh menjadi connected shells (`connected_face_groups` yang sudah
+  ada), union berpasangan via `boolean_op`. Satu komponen yang
+  self-intersecting DITOLAK eksplisit (`[CHECK] ... needs arrangement
+  (IMesh) support`) alih-alih output sampah. Modifier `Boolean`
+  mendapat `use_self: bool` (serde-default false, operand diabaikan
+  saat aktif) sesuai semantik Blender.
+- **Verifikasi:** `cargo test -p geometry --lib -- boolean` →
+  **12 passed**, termasuk tes baru (dua kubus overlap dalam satu
+  mesh → watertight volume 12; wiring stack `use_self`; loft
+  pinched satu-komponen ditolak eksplisit).
+- **Batas jujur:** ini BUKAN IMesh — arrangement eksak
+  (`mesh_boolean.cc`: face splitting eksak GMP + klasifikasi
+  winding + toleransi hole) belum diporting; self-intersection
+  dalam satu komponen dan hole-tolerant boolean tetap antrean.
+
+---
+
 ## Status kejujuran roadmap (update lanjutan sesi audit)
 
 - **Kesimpulan:** tiga dokumen audit (`BUKTI-PELAKSANAAN-AUDIT.md`,
@@ -880,7 +902,8 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   (DeformCurvesOnSurface), `ab114602` (Fase 3A wraps + dual_mesh),
   `07a94917` (spline attrs + scene time), `372008c0` (topology
   fields), `2449af87` (FaceGroupId + EdgePaths), `980a94a3` (bevel
-  weights), `80d6aea6` (Fase 4 golden harness).
+  weights), `80d6aea6` (Fase 4 golden harness), `a361fa90` (boolean
+  self-union/use_self scoped).
 - **Verified:**
   - `cargo test -p geometry --lib -- smooth_laplacian` → **5 passed**
     (K8, cap 1500 dihapus, PCG sparse + jalur dense ≤1500 identik)
@@ -909,6 +932,8 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   - `cargo test -p geometry --lib` penuh (lanjutan sesi ini) →
     **369 passed, 0 failed, 1 ignored**
   - `cargo test -p geometry --lib -- bevel` → **23 passed**
+  - `cargo test -p geometry --lib -- boolean` → **12 passed**
+    (self-union multi-shell + penolakan eksplisit IMesh)
     (loop-slide + weights + harden prism/vertex)
   - `cargo test -p geometry --lib -- kmot_sim18` → **9 passed**
     (deform curves, wraps 3A, spline attrs, topology fields,
@@ -938,8 +963,9 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     belum ada), sisa katalog GeoNodes di luar batch sesi ini (perlu
     sensus ulang dari baseline audit; katalog compositor DAG sudah
     maju besar oleh sesi paralel K-CMP1/K-CMP2, di luar batch ini).
-  - Fase 3: sisa GeoNodes (DualMesh, DeformCurvesOnSurface, dll.), katalog
-    compositor (6 dari ±87 node).
+  - Fase 3: SEBAGIAN selesai — wraps Fase 3A + atribut spline +
+    field topologi + FaceGroupId/EdgePaths sudah masuk; sisa di
+    bullet Fase 3 sisa di atas.
   - Fase 4: harness diferensial sudah hidup (binary Blender 5.1.0
     headless + tes `blender_golden`, 2 kernel ter-cover: solidify
     eksak, bevel dengan gap terukur). Sisa: perluas golden per
