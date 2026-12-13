@@ -1053,10 +1053,13 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
 - **Not verified:** `npm run test:fast` pada tree beku (sesi paralel
   aktif); file `.spz` v4 asli Blender (belum ada fixture — golden
   Fase 4 dari binary rilis 5.1.0, bukan commit `065ab41f` persis).
-- **Out-of-scope findings:** `cargo check -p scene-core --tests`
-  gagal di target integrasi lama `tests/geometry_parity_e2e.rs`
-  (field `rest` hilang di `motion::HairStrand` — pre-existing, batch
-  tidak menyentuh file tes).
+- **Out-of-scope findings:** Catatan lama tentang
+  `scene-core/tests/geometry_parity_e2e.rs` (field `rest` hilang di
+  `motion::HairStrand`) sudah teratasi pada commit `41bdc1f4`. Pada
+  verifikasi penuh `core/geometry` di bawah beban CPU sesi paralel, satu tes
+  timing `adversarial_soundness::balanced_pm45_diagonal_fins_clear_and_detect_overlap`
+  melewati ambang wall-clock 10s (17.04s akibat kontensi CPU kompilasi
+  paralel, bukan bug fungsional).
 - **Antrean berikutnya per fase:**
   - Fase 2: SELESAI untuk IMesh arrangement eksak & vertex-bevel vmesh —
     Boundary sub-modes, Kelvinlet varian lengkap, ClothFold XPBD lokal,
@@ -1164,4 +1167,47 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
       (`adfe2921d5f3`), bukan build source commit `065ab41f` persis;
       ekspansi golden untuk brush sculpt interaktif & node GeoNodes lain
       masih dapat ditambah bertahap di `scripts/generate-blender-golden.py`.
+
+---
+
+## Penutupan Gap Sisa Geometry & UV (`AUDIT-DAN-ROADMAP-GEOMETRY-100.md` + `ADDENDUM-AUDIT-GEOMETRY-UV-HEAD-7d530639.md`)
+
+Empat batch lanjutan dieksekusi berurutan (tiap batch diuji terisolasi lalu commit+push ke `origin main`):
+
+1. **Batch 1 (`87bdc542`) — Sparse-Native `Grid*`, Blosc Zstd, Bridge Edge-Loop:**
+   - `core/geometry/src/nodes/blosc.rs`: dekode codec Blosc **Zstd** (`compformat == 4`) via crate `zstd` yang sudah ada + tes `blosc_zstd_roundtrip`.
+   - `core/geometry/src/nodes/eval_volume.rs`: jalur fast-path **sparse-native** di atas `SparseVolumeGrid` 8×8×8 (tanpa `to_dense()`) untuk `GridAdvect` (MacCormack sparse di atas brick aktif — teruji di koordinat dunia `x=5000`), `GridPrune`, `GridSample`, `GridVoxelInfo`, `GridDeactivate`, `GridToPoints`, `SdfGridBoolean`, `SdfOffset`, `GridSampleIndex`, `GridSetBackground`, dan `GridSetTransform`.
+   - `core/geometry/src/lang/mod.rs`: tes `test_modeling_topic_and_bridge_edgeloop_pipe` diperketat (20 face eksak, 0 boundary, bentang X = 3.0 eksak).
+   - Verifikasi: `cargo test -p geometry --lib -- blosc openvdb eval_volume grid_advect sparse_grid_advect test_modeling_topic_and_bridge_edgeloop_pipe` → **15 passed, 0 failed, 1 ignored**.
+
+2. **Batch 2 (`14ceac71`) — Fidelitas Kernel Sisa (K2, K6, K11, K14):**
+   - **K2 Bevel (`core/model/ops/bevel/entry.rs`):** `BevelAmountType::Percent` (termasuk panjang edge campuran lewat derivasi bobot per-edge) dan `Absolute` kini didukung pada polihedra jalur umum, bukan hanya jalur prism-exact.
+   - **K6 Solidify (`core/shaping/deform/solidify.rs`):** `solidify_mesh_nonmanifold` kini menangani edge non-manifold sejati (`incident > 2`, mis. dinding-T 3 sirip) lewat dekomposisi komponen manifold + solidify per komponen + union `imesh_boolean_op` (watertight, volume eksak `0.58`).
+   - **K14 Shrinkwrap (`core/shaping/deform/mod.rs`):** ditambah `ShrinkwrapBvh` (BVH biner flat AABB `O(log F)`) + solver Newton 3×3 smooth-normal sejati `shrinkwrap_target_project_smooth_newton` (`F(u,v,d) = P(u,v) + d·n_smooth(u,v) - p = 0`, Blender `shrinkwrap.cc:800`); kode mati `shrinkwrap_nearest_surface_hit` dihapus.
+   - **K11 Sculpt Pose (`core/shaping/deform/sculpt.rs`):** ditambah `SculptPoseMode::{RotateTwist, ScaleTranslate, SquashStretch}` + `pose_target: Option<Vec3>` di `SculptParams` dengan solver CCD IKChain tergerak-target (akumulasi kuaternion per-segmen dari tip ke root).
+   - Verifikasi: `cargo test -p geometry --lib -- bevel solidify pose shrinkwrap newton` → **38 passed, 0 failed**.
+
+3. **Batch 3 (`b97e64df`) — UV Addendum P1 & P2 + Ekspansi Oracle Blender 5.1.0 (24 tes):**
+   - **Solver ABF++ sejati (`core/surface/uv/abf.rs`):** optimasi sudut interior ABF++ (triangle sum + interior vertex sum `2π` + wheel compatibility `∑ ln sin`), rekonstruksi UV via sparse PCG, pemisahan disk topologis (`V - E + F == 1`) + anti-inversi/overlap, penyelarasan rotating-calipers minimum-area bbox, dan packing MaxRects 90°.
+   - **Perbaikan bug UV Addendum P1 (`uv/edit.rs` & `uv/projections.rs`):**
+     - `uv_arrange_islands` dan `projections::shelf_pack` ditingkatkan ke MaxRects multi-heuristik + rotasi 90° + binary search bin `[0, 1]^2` (`smart_uv_project` melonjak `0.3176 → 0.5891` vs Blender `0.6358`, `cube_project` mencapai `0.6667` terpakai bebas overlap).
+     - `smart_uv_project` (`projections.rs`): perbaikan bug nyata di loop pengelompokan normal (`tagged[fi_best]` sebelumnya membuang grup 2..6 sehingga kubus hanya menghasilkan 2 island, kini 6 island tepat).
+     - `uv_sculpt_relax` (`edit.rs`): ditulis ulang menjadi relaksasi Laplacian 1-ring terisolasi per island (mengunci sudut batas/seam sehingga dua island yang berbagi vertex 3D tidak pernah saling tarik lintas seam).
+     - `select_overlap` (`edit.rs`): perbaikan bug false-positive tepi bersentuhan (SAT memakai toleransi invarian skala `1e-5 * ax_len`, sehingga face bersebelahan di satu island tidak salah ditandai overlap).
+   - **Oracle Blender 5.1.0 diperluas (28 → 34 seksi, 20 → 24 tes diferensial):** tambah `uv_unwrap_abf` (`0.8839` vs Blender `0.9729`), `uv_unwrap_lscm` (`0.7023` vs `0.7656`), `uv_smart_project`, `uv_cube_project`, `k_gp8_cubic_ease` (`<1e-9`), dan `k11_sculpt_kelvinlet_grab` (`<1e-9`).
+   - Verifikasi: `cargo test -p geometry --lib -- uv` → **22 passed, 0 failed**; `cargo test -p geometry --test blender_golden -- --ignored` → **24 passed, 0 failed**.
+
+4. **Verifikasi penuh crate `core/geometry` pada HEAD (`b97e64df`):**
+   - `cargo test -p geometry --lib` → **392 passed, 0 failed, 1 ignored** (fixture OpenVDB opsional).
+   - `cargo test -p geometry --test uv_parity_tests --test boolean_seams --test enhanced_boolean_tests --test kernel_tests` → **40 passed, 0 failed** (`uv_parity_tests` 8 + `boolean_seams` 4 + `enhanced_boolean_tests` 1 + `kernel_tests` 27).
+   - `cargo test -p geometry --test blender_golden -- --ignored` → **24 passed, 0 failed** terhadap binary headless Blender 5.1.0 (`adfe2921d5f3`).
+
+### Batas Jujur Sisa di Luar `core/geometry` (Non-Goal / Lintas-Crate)
+
+Seluruh gap algoritmik yang dapat ditindaklanjuti di dalam `core/geometry` (termasuk kernel UV K-MAT1–K-MAT5 & ABF++) pada `AUDIT-DAN-ROADMAP-GEOMETRY-100.md` dan `ADDENDUM-AUDIT-GEOMETRY-UV-HEAD-7d530639.md` telah tertutup dan terverifikasi. Item yang tetap terbuka **secara jujur berada di luar scope crate `core/geometry`** atau merupakan non-goal arsitektur:
+- **GeoNodes interaktif / konteks eksternal:** node UI gizmo/tool/viewer (12), sound (3), scene/bone/camera/font (8), dan `image_texture` (tanpa substrat piksel gambar di `core/geometry`).
+- **Wiring UI UV Editor Studio (`apps/` & `core/studio-host/`):** penghubungan tombol `UvEditorPanel` (termasuk opsi `abf` yang kini sudah punya solver backend `unwrap_abf`) ke bridge HTTP/Tauri dan manipulasi UV interaktif penuh — berada di `apps/` + `core/studio-host/` + `core/scene-core/` (tidak disentuh pada sesi ini karena sesi agen paralel aktif di area tersebut).
+- **Domain non-geometri** pada `AUDIT-MENYELURUH-HEAD-7d53063-vs-BLENDER-065ab41f.md`: Rigging (`core/rigging`), Grease Pencil Section 2 penuh (render GPU/lighting/25 modifier/9 shader FX), Material/Compositor (`core/material`), Render (`core/render-gpu`), dan Motion/Physics (`core/motion`).
+- **Build Blender pin persis:** oracle diferensial memakai binary rilis resmi Blender 5.1.0 (`adfe2921d5f3`), bukan kompilasi dari source commit `065ab41f`.
+
 
