@@ -2706,6 +2706,42 @@ pub fn gp_stroke_reproject(
     out
 }
 
+/// K-GP21: boolean over two datablock strokes (closed loops assumed
+/// coplanar). Result strokes inherit attributes from `a`'s first point.
+pub fn gp_boolean_datablock_strokes(
+    a: &GpStroke,
+    b: &GpStroke,
+    op: geometry::grease_pencil::GpBooleanOp,
+) -> Vec<GpStroke> {
+    let to_g = |s: &GpStroke| -> Vec<geometry::core::math::Vec3> {
+        s.points
+            .iter()
+            .map(|p| {
+                geometry::core::math::Vec3::new(p.co[0] as f64, p.co[1] as f64, p.co[2] as f64)
+            })
+            .collect()
+    };
+    let loops = geometry::grease_pencil::gp_boolean_loops(&to_g(a), &to_g(b), op);
+    let template_point = a.points.first().cloned().unwrap_or_default();
+    loops
+        .into_iter()
+        .filter(|l| l.len() >= 3)
+        .map(|l| {
+            let mut out = a.clone();
+            out.points = l
+                .iter()
+                .map(|p| {
+                    let mut gp = template_point.clone();
+                    gp.co = [p.x as f32, p.y as f32, p.z as f32];
+                    gp
+                })
+                .collect();
+            out.cyclic = true;
+            out
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3254,6 +3290,37 @@ mod tests {
             &[],
         );
         assert_eq!(flat.points[0].co, [1.0, 2.0, 0.0]);
+    }
+
+    #[test]
+    fn gp_boolean_wrapper_overlapping_squares() {
+        let sq = |cx: f32, cy: f32, h: f32| {
+            let mut s = GpStroke::new(vec![
+                GpPoint::new(cx - h, cy - h, 0.0),
+                GpPoint::new(cx + h, cy - h, 0.0),
+                GpPoint::new(cx + h, cy + h, 0.0),
+                GpPoint::new(cx - h, cy + h, 0.0),
+            ]);
+            s.cyclic = true;
+            s
+        };
+        let area = |s: &GpStroke| -> f32 {
+            let mut a = 0.0f32;
+            for i in 0..s.points.len() {
+                let p = s.points[i].co;
+                let q = s.points[(i + 1) % s.points.len()].co;
+                a += p[0] * q[1] - q[0] * p[1];
+            }
+            (a * 0.5).abs()
+        };
+        let union = gp_boolean_datablock_strokes(
+            &sq(0.0, 0.0, 1.0),
+            &sq(1.0, 1.0, 1.0),
+            geometry::grease_pencil::GpBooleanOp::Union,
+        );
+        let total: f32 = union.iter().map(area).sum();
+        assert!((total - 7.0).abs() < 1e-4, "union area={total}");
+        assert!(union.iter().all(|s| s.cyclic));
     }
 
     #[test]

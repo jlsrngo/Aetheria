@@ -57,6 +57,7 @@ sesuai konvensi indeks.
 | C3 erase 4 mode | `core/geometry/src/grease_pencil/erase.rs`: Hard/KeepCaps memotong segmen pada batas bola penghapus (interval kuadratik, atribusi terlerp di titik potong, stroke terbelah), Soft memudarkan radius+alpha per titik (smoothstep setengah radius), Stroke menghapus stroke tersentuh. Wrapper datablock `gp_erase_datablock_stroke` + `GpLayer::erase_at` (KeepCaps memaksa cap Round di ujung belahan). Deviasi: bobot tulang tidak terbawa ke potongan hasil erase |
 | C4 sculpt & vertex paint | `core/geometry/src/grease_pencil/sculpt.rs`: 9 brush modes (Smooth/Thickness/Strength/Randomize ber-hash deterministik/Grab/Push/Pinch/Twist sumbu/Clone offset) dengan falloff radial smoothstep + 4 mode vertex paint (Average/Blur/Replace/Smear). Wrapper datablock `gp_sculpt_datablock_stroke`/`gp_vertex_paint_datablock_stroke` + `GpLayer::sculpt_at` (Clone menambahkan stroke baru). Deviasi: falloff kurva kustom Blender tidak diteruskan (smoothstep saja) |
 | C5 trim/reorder/reproject (K-GP22 subset) | `gp_reproject_points` (ortogonal per bidang) + `gp_reproject_points_surface` (titik terdekat pada segitiga, Ericson) di geometry canvas; ops datablock `gp_stroke_trim` (potong di perpotongan diri pertama), `gp_stroke_reorder`, `gp_stroke_reverse`, `gp_stroke_set_start_point`, `gp_stroke_split`, `gp_stroke_clean_loose`, `gp_merge_strokes_by_distance`, `gp_stroke_reproject`. Deviasi: extrude/join_fills/separate_fills belum diporting |
+| K-GP21 boolean & carver (C6) | `core/geometry/src/grease_pencil/boolean.rs`: loop tertutup diproyeksikan ke bidang Newell, ring dipecah di semua perpotongan proper, sub-segmen diklasifikasi per midpoint (inside/outside) dan disaring per operasi (Union/Intersection/Difference/Xor, bagian dalam terbalik untuk lubang), lalu dijahit menjadi loop hasil. Carver = Difference. Wrapper datablock `gp_boolean_datablock_strokes`. Deviasi: loop diasumsikan sebidang; tepi kolinear tumpang-tindih tidak dipecah |
 | K-GP28 perceptual supersample | Target akumulasi GP + reveal kini 2× resolusi output; composite menurunkannya dengan rata-rata 4 subpiksel di ruang perseptual (port `colorspace_scene_to_perceptual`/`_to_scene`: `log2(c+0.5)`/`exp2(c)-0.5`, alpha linier) — matematika sama dengan accumulation shader upstream. Deviasi: tahap SMAA luma 3-pass upstream (edge/weight/resolve + search/area textures) tidak diporting; tepi GP di-antialias oleh supersampling 2× ini di atas SSAA medoid scene yang sudah ada |
 
 ## Rencana fase (per §11 spesifikasi, dipecah per sub-langkah terverifikasi)
@@ -233,3 +234,7 @@ sesuai konvensi indeks.
   passed (reproject bidang Top/Front + permukaan); `cargo test -p
   scene-core --lib grease_pencil` → 25 passed (trim bowtie di (1,1),
   reorder/split/reverse/set-start/clean/merge/reproject).
+- K-GP21 (C6): `cargo test -p geometry --lib grease_pencil` → 32 passed
+  (2 oracle baru boolean: persegi tumpang-tindih union 7 / interseksi 1 /
+  diff 3 / xor 6 / carver, disjoint + contained hole); `cargo test -p
+  scene-core --lib grease_pencil` → 26 passed (wrapper union area 7).
