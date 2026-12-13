@@ -15,8 +15,12 @@
 //!   grid; the fan matches its `seg == 2` topology (center vert joined to every
 //!   boundary/profile vert) and keeps the same boundary arcs and center.
 //!   Measured differentially vs Blender 5.1 (golden harness): seg4 surface
-//!   volume matches within ~2e-4 (7.99241 vs 7.99223 on the cube-corner
-//!   fixture) despite the topology difference (44 vs 26 verts).
+//!   volume matches within ~1.4e-4 (7.99210 vs 7.99223 on the cube-corner
+//!   fixture, after one interior smoothing step) despite the topology
+//!   difference (44 vs 26 verts). Interior rings get one Catmull-Clark-like
+//!   smoothing step (boundary loop and center pinned; no resolution
+//!   doubling, no topology change) as a scoped analogue of the interior
+//!   `cubic_subdiv` smoothing.
 //! - `find_profile_fullness` is clamped to `[0, 1]`; Blender's square-profile
 //!   cases bypass `adj_vmesh` via special paths, while the bare regression
 //!   extrapolates the center past the original vertex.
@@ -431,17 +435,41 @@ fn bevel_vertices_unchecked(
                 let l = loop_pts.len();
                 if l >= 3 {
                     let cpos = out.verts[*center];
-                    let mut prev_ring = loop_pts.clone();
+                    // Build all rings first (cubic ease radial blend), then
+                    // apply one Catmull-Clark-like smoothing step to the
+                    // interior rings (boundary loop and center pinned): a
+                    // scoped analogue of Blender's `cubic_subdiv` interior
+                    // smoothing without its resolution doubling (topology
+                    // and strip junctions unchanged).
+                    let mut ring_idx: Vec<Vec<usize>> = vec![loop_pts.clone()];
+                    let mut ring_pos: Vec<Vec<Vec3>> = vec![loop_pts.iter().map(|&vi| out.verts[vi]).collect()];
                     for r in 1..=*rings {
-                        // Cubic ease-in-out blend along radial direction (smooth tangent at cap).
                         let u = r as f64 / (*rings as f64 + 1.0);
                         let t = 3.0 * u * u - 2.0 * u * u * u;
-                        let mut next_ring = Vec::with_capacity(l);
+                        let mut idxs = Vec::with_capacity(l);
+                        let mut poss = Vec::with_capacity(l);
                         for &outer_vi in loop_pts {
                             let op = out.verts[outer_vi];
                             let rp = op + (cpos - op) * t;
-                            next_ring.push(out.add_vert(rp));
+                            idxs.push(out.add_vert(rp));
+                            poss.push(rp);
                         }
+                        ring_idx.push(idxs);
+                        ring_pos.push(poss);
+                    }
+                    for ri in 1..ring_idx.len() {
+                        for i in 0..l {
+                            let own = ring_pos[ri][i];
+                            let prev = ring_pos[ri][(i + l - 1) % l];
+                            let next = ring_pos[ri][(i + 1) % l];
+                            let inner = ring_pos[ri - 1][i];
+                            let outer = if ri + 1 < ring_pos.len() { ring_pos[ri + 1][i] } else { cpos };
+                            let avg = (prev + next + inner + outer) * 0.25;
+                            out.verts[ring_idx[ri][i]] = own * 0.5 + avg * 0.5;
+                        }
+                    }
+                    for w in ring_idx.windows(2) {
+                        let (prev_ring, next_ring) = (&w[0], &w[1]);
                         for i in 0..l {
                             let j = (i + 1) % l;
                             let q = [prev_ring[i], prev_ring[j], next_ring[j], next_ring[i]];
@@ -449,10 +477,10 @@ fn bevel_vertices_unchecked(
                                 out.add_face(smallvec![q[0], q[1], q[2], q[3]], op_id, Some("bevel_vertex"));
                             }
                         }
-                        prev_ring = next_ring;
                     }
+                    let last_ring = ring_idx.last().unwrap();
                     for i in 0..l {
-                        let (a, b) = (prev_ring[i], prev_ring[(i + 1) % l]);
+                        let (a, b) = (last_ring[i], last_ring[(i + 1) % l]);
                         if a != *center && b != *center && a != b {
                             out.add_face(smallvec![*center, a, b], op_id, Some("bevel_vertex"));
                         }
