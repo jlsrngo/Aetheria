@@ -8,7 +8,9 @@ use geometry::nodes::{
     interpolate_hair_curves, smooth_hair, HairCurveSet, HairInterpolateParams, HairStrand,
 };
 use scene_core::bridges::hullyeah_bridge::hullyeah_quadrify_with_landmarks_forma;
-use scene_core::grease_pencil::{GpCurveType, GpLayer, GpPoint, GpStroke, GreasePencilDatablock};
+use scene_core::grease_pencil::{
+    GpCurveType, GpLayer, GpLayerProps, GpPoint, GpStroke, GreasePencilDatablock,
+};
 use scene_core::unified_scene::UnifiedScene;
 use std::collections::BTreeSet;
 
@@ -354,6 +356,25 @@ fn grease_pencil_registers_and_evaluates_through_unified_scene() {
         11,
         GpStroke::new(vec![GpPoint::new(0.0, 2.0, 0.0), GpPoint::new(2.0, 2.0, 0.0)]),
     );
+    // K-GP24: layer property keyframes (translation y, opacity).
+    ink.set_layer_props(
+        1,
+        GpLayerProps {
+            translation: [0.0, 0.0, 0.0],
+            rotation_deg: 0.0,
+            scale: [1.0, 1.0, 1.0],
+            opacity: 1.0,
+        },
+    );
+    ink.set_layer_props(
+        11,
+        GpLayerProps {
+            translation: [0.0, 4.0, 0.0],
+            rotation_deg: 180.0,
+            scale: [2.0, 2.0, 2.0],
+            opacity: 0.0,
+        },
+    );
 
     let mut line = GpLayer::new("line");
     let mut bezier_p0 = GpPoint::new(0.0, 0.0, 0.0);
@@ -390,6 +411,16 @@ fn grease_pencil_registers_and_evaluates_through_unified_scene() {
         (ink_at.stroke.points[0].co[1] - 1.0).abs() < 1e-6,
         "frame 6 ink y = {}, want 1.0 (inbetween)",
         ink_at.stroke.points[0].co[1]
+    );
+    assert!(
+        (ink_at.props.translation[1] - 2.0).abs() < 1e-6,
+        "ink props translation y = {}, want 2.0 (t=0.5)",
+        ink_at.props.translation[1]
+    );
+    assert!(
+        (ink_at.props.opacity - 0.5).abs() < 1e-6,
+        "ink props opacity = {}, want 0.5 (t=0.5)",
+        ink_at.props.opacity
     );
     let line_at = frame
         .gp_strokes

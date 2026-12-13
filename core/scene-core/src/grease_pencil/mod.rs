@@ -291,12 +291,37 @@ impl GpStroke {
     }
 }
 
+/// Layer property overrides (kernel K-GP24): translation, rotation,
+/// scale and opacity evaluated between keyframe frames.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpLayerProps {
+    pub translation: [f32; 3],
+    pub rotation_deg: f32,
+    pub scale: [f32; 3],
+    pub opacity: f32,
+}
+
+impl Default for GpLayerProps {
+    fn default() -> Self {
+        Self {
+            translation: [0.0; 3],
+            rotation_deg: 0.0,
+            scale: [1.0; 3],
+            opacity: 1.0,
+        }
+    }
+}
+
 /// All strokes keyframed at one frame number within a layer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpFrame {
     pub frame_number: i32,
     pub strokes: Vec<GpStroke>,
+    /// K-GP24 layer property overrides at this keyframe frame.
+    #[serde(default)]
+    pub props: GpLayerProps,
 }
 
 /// One animation layer: keyframed frames held until the next keyframe (Blender GP default).
@@ -327,9 +352,49 @@ impl GpLayer {
             .or_insert_with(|| GpFrame {
                 frame_number,
                 strokes: Vec::new(),
+                props: GpLayerProps::default(),
             })
             .strokes
             .push(stroke);
+    }
+
+    /// Sets the layer property overrides of one keyframe frame
+    /// (creates the frame if needed).
+    pub fn set_layer_props(&mut self, frame_number: i32, props: GpLayerProps) {
+        self.frames
+            .entry(frame_number)
+            .or_insert_with(|| GpFrame {
+                frame_number,
+                strokes: Vec::new(),
+                props: GpLayerProps::default(),
+            })
+            .props = props;
+    }
+
+    /// Evaluates layer properties at `frame`: exact keyframe
+    /// overrides, linearly interpolated between surrounding
+    /// keyframes, otherwise held from the nearest keyframe.
+    pub fn layer_props_at(&self, frame: i32) -> GpLayerProps {
+        if self.frames.is_empty() {
+            return GpLayerProps {
+                opacity: self.opacity,
+                ..Default::default()
+            };
+        }
+        if let Some(exact) = self.frames.get(&frame) {
+            return exact.props;
+        }
+        let prev = self.frames.range(..frame).next_back();
+        let next = self.frames.range((frame + 1)..).next();
+        match (prev, next) {
+            (Some((&pf, pf_frame)), Some((&nf, nf_frame))) => {
+                let t = (frame - pf) as f64 / (nf - pf) as f64;
+                lerp_layer_props(&pf_frame.props, &nf_frame.props, t)
+            }
+            (Some((_pf, pf_frame)), None) => pf_frame.props,
+            (None, Some((_nf, nf_frame))) => nf_frame.props,
+            (None, None) => GpLayerProps::default(),
+        }
     }
 
     /// Strokes visible at `frame`: the most recent keyframe at or before it (hold).
@@ -447,6 +512,27 @@ impl GpLayer {
             (Some(a), Some(b)) => Some((a, b)),
             _ => None,
         }
+    }
+}
+
+fn lerp_component(a: f32, b: f32, t: f64) -> f32 {
+    a + (b - a) * t as f32
+}
+
+fn lerp_vec3(a: &[f32; 3], b: &[f32; 3], t: f64) -> [f32; 3] {
+    let mut out = [0.0; 3];
+    for i in 0..3 {
+        out[i] = lerp_component(a[i], b[i], t);
+    }
+    out
+}
+
+fn lerp_layer_props(a: &GpLayerProps, b: &GpLayerProps, t: f64) -> GpLayerProps {
+    GpLayerProps {
+        translation: lerp_vec3(&a.translation, &b.translation, t),
+        rotation_deg: lerp_component(a.rotation_deg, b.rotation_deg, t),
+        scale: lerp_vec3(&a.scale, &b.scale, t),
+        opacity: lerp_component(a.opacity, b.opacity, t),
     }
 }
 
@@ -689,6 +775,7 @@ pub fn gp_time_offset(layer: &mut GpLayer, frame_shift: i32) {
                 GpFrame {
                     frame_number: f + frame_shift,
                     strokes: frame.strokes.clone(),
+                    props: frame.props,
                 },
             )
         })
@@ -1467,6 +1554,45 @@ mod tests {
         assert_eq!(datablock.strokes_at(99)[0].1.points.len(), 3);
         assert_eq!(datablock.frame_range(), Some((1, 10)));
         assert_eq!(datablock.total_strokes(), 2);
+    }
+
+    #[test]
+    fn layer_props_keyframe_interpolation() {
+        let mut layer = GpLayer::new("ink");
+        layer.set_layer_props(
+            1,
+            GpLayerProps {
+                translation: [0.0, 0.0, 0.0],
+                rotation_deg: 0.0,
+                scale: [1.0, 1.0, 1.0],
+                opacity: 1.0,
+            },
+        );
+        layer.set_layer_props(
+            11,
+            GpLayerProps {
+                translation: [0.0, 2.0, 0.0],
+                rotation_deg: 90.0,
+                scale: [2.0, 2.0, 2.0],
+                opacity: 0.0,
+            },
+        );
+        // frame 6 sits at t=0.5 between frames 1 and 11.
+        let p = layer.layer_props_at(6);
+        assert!((p.translation[1] - 1.0).abs() < 1e-6, "y={}", p.translation[1]);
+        assert!((p.opacity - 0.5).abs() < 1e-6, "opacity={}", p.opacity);
+        assert!((p.scale[0] - 1.5).abs() < 1e-6, "sx={}", p.scale[0]);
+        assert!((p.rotation_deg - 45.0).abs() < 1e-6, "rot={}", p.rotation_deg);
+        // Exact keyframe frames win.
+        let exact = layer.layer_props_at(11);
+        assert_eq!(exact.opacity, 0.0);
+        assert_eq!(exact.translation[1], 2.0);
+        // Frames after the last keyframe hold it.
+        assert_eq!(layer.layer_props_at(20).opacity, 0.0);
+        // No keyframes: layer base opacity is used.
+        let mut bare = GpLayer::new("bare");
+        bare.opacity = 0.5;
+        assert!((bare.layer_props_at(5).opacity - 0.5).abs() < 1e-6);
     }
 
     #[test]

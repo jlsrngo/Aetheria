@@ -123,13 +123,15 @@ pub struct EvaluatedPartGeometry {
 }
 
 /// One evaluated Grease Pencil stroke for a frame (kernel K-GP-A3):
-/// datablock name, layer position in datablock order, and the stroke
-/// after keyframe interpolation + curve-type sampling.
+/// datablock name, layer position in datablock order, the stroke
+/// after keyframe interpolation + curve-type sampling, and the
+/// layer properties (K-GP24) evaluated at the same frame.
 #[derive(Debug, Clone)]
 pub struct EvaluatedGpStroke {
     pub datablock: String,
     pub layer_index: usize,
     pub stroke: crate::grease_pencil::GpStroke,
+    pub props: crate::grease_pencil::GpLayerProps,
 }
 
 /// Complete causal frame evaluation result across Motion -> Rig -> Forma Skinning.

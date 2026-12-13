@@ -371,6 +371,9 @@ impl UnifiedScene {
         let params = geometry::grease_pencil::GpInterpolateParams::default();
         for (name, datablock) in &self.grease_pencil_datablocks {
             for (layer_index, layer) in datablock.layers.iter().enumerate() {
+                // K-GP24: layer properties (translation/rotation/scale/
+                // opacity) evaluated at the same GP frame.
+                let layer_props = layer.layer_props_at(frame);
                 for stroke in layer.strokes_at_interpolated(frame, &params) {
                     let mut evaluated = stroke.clone();
                     evaluated.points = stroke.evaluated_points(4);
@@ -378,6 +381,7 @@ impl UnifiedScene {
                         datablock: name.clone(),
                         layer_index,
                         stroke: evaluated,
+                        props: layer_props,
                     });
                 }
             }
