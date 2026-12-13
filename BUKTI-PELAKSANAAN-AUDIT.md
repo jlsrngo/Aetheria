@@ -1197,10 +1197,29 @@ Empat batch lanjutan dieksekusi berurutan (tiap batch diuji terisolasi lalu comm
    - **Oracle Blender 5.1.0 diperluas (28 → 34 seksi, 20 → 24 tes diferensial):** tambah `uv_unwrap_abf` (`0.8839` vs Blender `0.9729`), `uv_unwrap_lscm` (`0.7023` vs `0.7656`), `uv_smart_project`, `uv_cube_project`, `k_gp8_cubic_ease` (`<1e-9`), dan `k11_sculpt_kelvinlet_grab` (`<1e-9`).
    - Verifikasi: `cargo test -p geometry --lib -- uv` → **22 passed, 0 failed**; `cargo test -p geometry --test blender_golden -- --ignored` → **24 passed, 0 failed**.
 
-4. **Verifikasi penuh crate `core/geometry` pada HEAD (`b97e64df`):**
-   - `cargo test -p geometry --lib` → **392 passed, 0 failed, 1 ignored** (fixture OpenVDB opsional).
-   - `cargo test -p geometry --test uv_parity_tests --test boolean_seams --test enhanced_boolean_tests --test kernel_tests` → **40 passed, 0 failed** (`uv_parity_tests` 8 + `boolean_seams` 4 + `enhanced_boolean_tests` 1 + `kernel_tests` 27).
-   - `cargo test -p geometry --test blender_golden -- --ignored` → **24 passed, 0 failed** terhadap binary headless Blender 5.1.0 (`adfe2921d5f3`).
+4. **Batch 4 (`d4091fe6`) — Bevel Depth/Width/Levin Grid, Cleanup & Golden Bevel Oracle:**
+   - **K2 Bevel (`core/model/ops/bevel/{entry, general, vertex_only}.rs` & `lang/pipeline/pipe.rs`):** ditambah `BevelAmountType::{Depth, Width}` dengan formula persis `bmesh_bevel.cc` `edge_face_angle` (`w / |2 sin(theta/2)|`, `d / |cos(theta/2)|`) dan dukungan `weights`; corner bevel multi-segmen jalur umum diganti ke grid `cubic_subdiv` + `interp_vmesh` Levin bicubic (tanpa `dome`/triangle-fan maupun `quad.reverse()`, berbagi `vertex_bevel_fullness` & `build_sector_patch`).
+   - **Kebersihan (`arrange.rs` & `openvdb.rs`):** dihapus sisa `eprintln!` `INITDBG`/`BNDDBG`; diperbarui docstring `openvdb.rs` agar selaras dengan dukungan Blosc LZ4/ZLIB/Zstd.
+   - **Perbaikan oracle Bevel (`scripts/generate-blender-golden.py` & `tests/blender_golden.rs`):** skrip golden diperbaiki agar memakai `affect="EDGES"` (sebelumnya menyeleksi vertex juga sehingga Blender menjalankan vertex-bevel) + ditambah `bevel_seg4`, `bevel_width`, `bevel_depth`. Teruji: `bevel_all`, `bevel_width`, `bevel_depth` eksak `<1e-6`, `bevel_seg4` **152/152 vert** & selisih volume `<6e-4`.
+
+5. **Batch 5 (`a7aae8c9`) — Penghapusan Total `to_dense()` di `eval_volume.rs` (19 Operator `Grid*` / `Sdf*`):**
+   - `core/geometry/src/nodes/eval_volume.rs`: dihapus `require_volume`; dibangun helper sparse-native bersama (`sparse_brick_halo`, `sparse_map_voxels`, `sparse_stencil_bricks`, `sparse_convolve_3x3x3`, `sparse_morph_6nbr`, `eval_vol_or_sparse`, `coerce_sparse_ref`, `sparse_binary_in_a_space`) dan seluruh **19 operator volume/SDF tersisa** (`VolumeToMesh` via klaster brick 26-terhubung, `GridClip`, `GridCurl`, `GridDivergence`, `GridGradient`, `GridLaplacian`, `GridMean`, `GridMedian`, `GridPoisson`, `GridDilate`, `GridErode`, `GridTopologyBoolean`, `GridResample`, `GridMath`, `SdfGridBoolean` termasuk grid berbeda origin/voxel, `SdfFillet`, `SdfMeanCurvature`, `SdfMean`, `SdfMedian`, `SdfLaplacian`) kini berjalan native di atas `SparseVolumeGrid` tanpa `to_dense()`. Teruji melewati koordinat `x=4000.5` tanpa clamp grid padat (`sparse_native_volume_and_sdf_nodes_avoid_dense_clamp_everywhere`).
+
+6. **Batch 6 (`c670e2c4`) — ABF++ KKT Newton, `SphereProject` Deterministik, `TargetProject` BVH, 27 Oracle Blender 5.1.0:**
+   - **ABF++ sejati (`core/surface/uv/abf.rs` & `uv/mod.rs`):** solver KKT Schur-complement Newton (`ABF_MAX_ITER = 20`, bobot `w = 2 / beta^2` persis `uv_parametrizer.cc` + CG SPD bersama) serta API publik `unwrap_abf_with_options(mesh, &UnwrapOptions)` (seams, pins, koreksi aspek, dan `minimize_stretch_iterations`).
+   - **Perbaikan bug `projections.rs` (`cylinder_project` & `sphere_project`):** `face_adjacency` diurutkan deterministik + `uv_map_mirror` Blender (`seams.is_empty()`) dan penahanan titik kutub (`!regular`) pada kolom `u = 0.5` menghilangkan fluktuasi spread kutub non-deterministik (`0.6667 → 0.0`) dan menyamakan luas UV `uv_sphere_project` (**0.8750 vs 0.8750** eksak) dan `uv_cylinder_project` (**1.0000 vs 1.0000** eksak).
+   - **K14 `TargetProject` multi-segitiga (`modifiers/{topology_apply, types}.rs`):** ditambah `ShrinkwrapBvh::target_project_hit` yang mencari hit Newton smooth-normal 3×3 melintasi segitiga tetangga dalam radius jarak terdekat, menurunkan deviasi maksimum vs Blender 5.1.0 `TargetProject` dari `0.6792` menjadi **`0.000160`** (`<5e-4`).
+   - **Ekspansi Golden (`scripts/generate-blender-golden.py` 42 seksi → `blender_golden.rs` 27 tes):** ditambah `shrinkwrap_target_project`, `solidify_nonmanifold` (**0.295000 vs 0.295000** eksak), dan `uv_follow_active_quads`/`uv_cylinder_project`/`uv_sphere_project` + `unwrap_abf_with_options`.
+
+7. **Batch 7 (`f89deab9`) — IMesh Sweep-Binning (Cap 12k), Sculpt Target/VDM/Multires, XPBD Dihedral Bend & Collider:**
+   - **IMesh exact arrangement (`core/csg/boolean/{imesh, tests}.rs`):** sweep-binning 128 bucket di sumbu AABB terlebar + stamp per-bidang (`O(N + overlaps)`) dan kenaikan batas `2000 → 12000` segitiga (`imesh_boolean_op_handles_dense_meshes_beyond_2000_tris` pada 2.172 tris).
+   - **K11 Sculpt (`core/shaping/deform/sculpt.rs`):** `SculptParams` ditambah `project_target`, `vector_displacement`, dan `base_positions`; `SceneProject` melakukan raycast mesh nyata, `DrawVectorDisplacement` membaca medan VDM lokal basis tangen, dan `MultiresDisplacement{Eraser,Smear}` beroperasi atas residual cage dasar nyata (dengan fallback kompatibel saat `None`).
+   - **K-SIM16 `XpbdSolver` (`nodes/{graph, eval_sim}.rs` & tes):** ditambah solver **dihedral-angle bending** Müller/Bridson sejati lintas edge manifold (segitiga & quad, men-skip dinding rim tipis `< 0.05·e²` dengan kompliansi ternormalisasi ukuran edge) serta input opsional `collider: Option<String>` untuk tumbukan mesh + friksi tangensial.
+
+8. **Verifikasi penuh crate `core/geometry` pada HEAD (`f89deab9`):**
+   - `cargo test -p geometry --lib` → **396 passed, 0 failed, 1 ignored** (397 unit test; fixture OpenVDB opsional terabaikan).
+   - `cargo test -p geometry --test uv_parity_tests --test boolean_seams --test enhanced_boolean_tests --test kernel_tests` → **40 passed, 0 failed** (`boolean_seams` 4 + `enhanced_boolean_tests` 1 + `kernel_tests` 27 + `uv_parity_tests` 8).
+   - `cargo test -p geometry --test blender_golden -- --ignored` → **27 passed, 0 failed** terhadap binary headless Blender 5.1.0 (`adfe2921d5f3`, 42 seksi golden).
 
 ### Batas Jujur Sisa di Luar `core/geometry` (Non-Goal / Lintas-Crate)
 
