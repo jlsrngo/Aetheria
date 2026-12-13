@@ -519,8 +519,20 @@ pub(super) fn eval_endpoint_selection(
         .eval_curve_attributed(curve, external, visiting, cache)
         .map_err(|e| format!("[CHECK] EndpointSelection '{node_id}': {e}"))?;
     let n = points.len();
+    let mut ctx = field_ctx(0, n, points.first().copied().unwrap_or(Vec3::ZERO), Vec3::Z);
+    nurbs_ctx(&mut ctx, &attributes, 0, spline_type);
+    ctx.named_float_attributes = Some(named_float_attribute_map(&attributes));
+    let eval_count = |f: &FieldExpr, what: &str| -> Result<usize, String> {
+        let v = f.eval(&ctx);
+        if !v.is_finite() {
+            return Err(format!("[CHECK] EndpointSelection '{node_id}': {what} must be finite (got {v})"));
+        }
+        Ok(v.round().max(0.0) as usize)
+    };
+    let start_n = eval_count(start_size, "start_size")?;
+    let end_n = eval_count(end_size, "end_size")?;
     let sel: Vec<bool> = (0..n)
-        .map(|i| i < *start_size || i >= n.saturating_sub(*end_size))
+        .map(|i| i < start_n || i >= n.saturating_sub(end_n))
         .collect();
     attributes.attributes.insert(
         "endpoint_selection".to_string(),

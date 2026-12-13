@@ -442,8 +442,8 @@
             "ep".into(),
             GeoNodeKind::EndpointSelection {
                 curve: "backbone".into(),
-                start_size: 1,
-                end_size: 1,
+                start_size: Box::new(FieldExpr::Const { value: 1.0 }),
+                end_size: Box::new(FieldExpr::Add { a: Box::new(FieldExpr::Const { value: 0.0 }), b: Box::new(FieldExpr::Const { value: 1.0 }) }),
             },
         );
         nodes.insert(

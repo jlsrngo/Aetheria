@@ -642,13 +642,14 @@ pub enum GeoNodeKind {
         padding: f64,
     },
     /// Selects start/end control points of a curve as bool attribute `"endpoint_selection"`
-    /// (Blender Endpoint Selection node, §7 curve editing).
+    /// (Blender Endpoint Selection node, §7 curve editing; sizes are
+    /// int fields evaluated once per spline).
     EndpointSelection {
         curve: String,
-        #[serde(default = "default_one_usize")]
-        start_size: usize,
-        #[serde(default = "default_one_usize")]
-        end_size: usize,
+        #[serde(default = "default_count_field")]
+        start_size: Box<FieldExpr>,
+        #[serde(default = "default_count_field")]
+        end_size: Box<FieldExpr>,
     },
     /// Declarative procedural hair grooming on a scalp mesh (§5 hair parity):
     /// distributes guide roots, interpolates child curls, applies optional
@@ -1447,6 +1448,10 @@ fn default_uv_margin() -> f32 {
 
 fn default_image_depth() -> u32 {
     4
+}
+
+fn default_count_field() -> Box<FieldExpr> {
+    Box::new(FieldExpr::Const { value: 1.0 })
 }
 
 fn default_cyclic_field() -> Box<FieldExpr> {
