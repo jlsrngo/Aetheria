@@ -79,6 +79,221 @@ pub struct AssetCatalogEntry {
     pub tags: Vec<String>,
     /// FNV-1a content fingerprint (remote-change detection like Blender's disk hash).
     pub fingerprint: u64,
+    /// UUID of the catalog node this entry sits under (K-WF5 `.cats` tree).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_uuid: Option<String>,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub license: String,
+    /// Preview thumbnail path (file may not exist yet; carried for UI).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_path: Option<String>,
+}
+
+/// The five asset library kinds (K-WF5, Blender asset libraries).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LibraryKind {
+    All,
+    LocalCurrentFile,
+    Essentials,
+    #[default]
+    UserOnDisk,
+    Remote,
+}
+
+/// How an asset drag/import materializes (K-WF5 `AssetImportSettings`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssetImportMode {
+    #[default]
+    FollowPreferences,
+    Link,
+    Append,
+    AppendReuse,
+}
+
+/// Resolves the effective import mode (K-WF5): FollowPreferences
+/// defers to the preference, a nested FollowPreferences means Link.
+pub fn effective_import_mode(mode: AssetImportMode, preference: AssetImportMode) -> AssetImportMode {
+    match mode {
+        AssetImportMode::FollowPreferences => match preference {
+            AssetImportMode::FollowPreferences => AssetImportMode::Link,
+            other => other,
+        },
+        other => other,
+    }
+}
+
+/// One node of the UUID catalog tree (K-WF5 `.cats`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogNode {
+    pub uuid: String,
+    pub path: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_uuid: Option<String>,
+}
+
+/// UUID catalog tree parsed from an Aetheria `.cats` file (K-WF5).
+/// Format v1: optional `#` comments, lines
+/// `UUID <uuid> | Seg/Sub/Path` (segments `/`-separated).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AssetCatalogTree {
+    pub nodes: Vec<CatalogNode>,
+}
+
+impl AssetCatalogTree {
+    pub fn parse_cats(text: &str) -> Result<Self, String> {
+        let mut tree = AssetCatalogTree::default();
+        for (i, raw) in text.lines().enumerate() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some(rest) = line.strip_prefix("UUID ") else {
+                return Err(format!("[CHECK] .cats line {} must start with 'UUID '", i + 1));
+            };
+            let Some((uuid, path)) = rest.split_once('|') else {
+                return Err(format!("[CHECK] .cats line {} missing '|' separator", i + 1));
+            };
+            let uuid = uuid.trim();
+            let path: Vec<String> = path.trim().split('/').filter(|s| !s.trim().is_empty()).map(|s| s.trim().to_string()).collect();
+            if uuid.is_empty() || path.is_empty() {
+                return Err(format!("[CHECK] .cats line {} has empty uuid or path", i + 1));
+            }
+            tree.register_path(&path, uuid)?;
+        }
+        Ok(tree)
+    }
+
+    /// Registers (or re-registers identically) a catalog path.
+    pub fn register_path(&mut self, path: &[String], uuid: &str) -> Result<(), String> {
+        if uuid.trim().is_empty() || path.is_empty() {
+            return Err("[CHECK] catalog path and UUID must be non-empty".into());
+        }
+        if let Some(existing) = self.nodes.iter().find(|n| n.uuid == uuid) {
+            if existing.path == path {
+                return Ok(());
+            }
+            return Err(format!("[CHECK] catalog UUID '{uuid}' already bound to {:?}", existing.path));
+        }
+        if self.nodes.iter().any(|n| n.path == path) {
+            return Err(format!("[CHECK] catalog path {path:?} already registered"));
+        }
+        self.nodes.push(CatalogNode {
+            uuid: uuid.to_string(),
+            path: path.to_vec(),
+            parent_uuid: None,
+        });
+        self.rebuild_parents();
+        Ok(())
+    }
+
+    fn rebuild_parents(&mut self) {
+        let by_path: BTreeMap<Vec<String>, String> = self
+            .nodes
+            .iter()
+            .map(|n| (n.path.clone(), n.uuid.clone()))
+            .collect();
+        for node in &mut self.nodes {
+            node.parent_uuid = if node.path.len() > 1 {
+                by_path.get(&node.path[..node.path.len() - 1]).cloned()
+            } else {
+                None
+            };
+        }
+    }
+
+    pub fn uuid_for_path(&self, path: &[String]) -> Option<&str> {
+        self.nodes.iter().find(|n| n.path == path).map(|n| n.uuid.as_str())
+    }
+
+    pub fn path_for_uuid(&self, uuid: &str) -> Option<&[String]> {
+        self.nodes.iter().find(|n| n.uuid == uuid).map(|n| n.path.as_slice())
+    }
+
+    /// Longest registered prefix of `path` (for entry assignment).
+    pub fn longest_prefix_uuid(&self, path: &[String]) -> Option<&str> {
+        let mut best: Option<&CatalogNode> = None;
+        for n in &self.nodes {
+            if path.len() >= n.path.len() && path[..n.path.len()] == n.path[..] {
+                if best.is_none_or(|b| n.path.len() > b.path.len()) {
+                    best = Some(n);
+                }
+            }
+        }
+        best.map(|n| n.uuid.as_str())
+    }
+}
+
+/// Weak (UUID-tolerant) reference to an asset (K-WF5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AssetWeakReference {
+    pub library_name: String,
+    pub asset_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_uuid: Option<String>,
+    #[serde(default)]
+    pub asset_name: String,
+}
+
+/// Resolves a weak reference in a library (K-WF5): exact id first,
+/// then catalog UUID + asset name (survives id churn after moves).
+pub fn resolve_weak_reference<'a>(
+    lib: &'a AssetLibrary,
+    weak: &AssetWeakReference,
+) -> Result<&'a AssetCatalogEntry, String> {
+    if let Some(e) = lib.get(&weak.asset_id) {
+        return Ok(e);
+    }
+    if let Some(uuid) = &weak.catalog_uuid {
+        if let Some(e) = lib
+            .entries
+            .values()
+            .find(|e| e.catalog_uuid.as_deref() == Some(uuid.as_str()) && e.name == weak.asset_name)
+        {
+            return Ok(e);
+        }
+    }
+    Err(format!(
+        "[CHECK] weak reference '{}' not resolvable in library '{}'",
+        weak.asset_id, weak.library_name
+    ))
+}
+
+/// Quick asset shelf: curated weak references (K-WF5).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AssetShelf {
+    pub items: Vec<AssetWeakReference>,
+}
+
+impl AssetShelf {
+    /// Adds an asset to the shelf (must exist in the library).
+    pub fn add(&mut self, lib: &AssetLibrary, asset_id: &str) -> Result<(), String> {
+        let entry = lib
+            .get(asset_id)
+            .ok_or_else(|| format!("[CHECK] shelf asset '{asset_id}' not in library"))?;
+        self.items.push(AssetWeakReference {
+            library_name: lib.name.clone(),
+            asset_id: entry.id.clone(),
+            catalog_uuid: entry.catalog_uuid.clone(),
+            asset_name: entry.name.clone(),
+        });
+        Ok(())
+    }
+
+    /// Resolved shelf entries in order (unresolvable refs skipped).
+    pub fn items_resolved<'a>(&self, lib: &'a AssetLibrary) -> Vec<&'a AssetCatalogEntry> {
+        self.items
+            .iter()
+            .filter_map(|w| resolve_weak_reference(lib, w).ok())
+            .collect()
+    }
 }
 
 /// FNV-1a 64-bit fingerprint used for asset identity/change detection.
@@ -96,6 +311,8 @@ pub fn asset_fingerprint(bytes: &[u8]) -> u64 {
 #[serde(rename_all = "camelCase", default)]
 pub struct AssetLibrary {
     pub name: String,
+    #[serde(default)]
+    pub kind: LibraryKind,
     entries: BTreeMap<String, AssetCatalogEntry>,
 }
 
@@ -103,8 +320,46 @@ impl AssetLibrary {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
+            kind: LibraryKind::UserOnDisk,
             entries: BTreeMap::new(),
         }
+    }
+
+    /// Assigns catalog UUIDs from a `.cats` tree (K-WF5): each
+    /// entry gets the longest registered catalog prefix UUID.
+    /// Returns how many entries were assigned.
+    pub fn assign_catalog_uuids(&mut self, tree: &AssetCatalogTree) -> usize {
+        let mut assigned = 0;
+        for entry in self.entries.values_mut() {
+            if let Some(uuid) = tree.longest_prefix_uuid(&entry.catalog_path) {
+                entry.catalog_uuid = Some(uuid.to_string());
+                assigned += 1;
+            }
+        }
+        assigned
+    }
+
+    /// Disk-hash service (K-WF5): recomputes fingerprints via
+    /// `read(source_path)` and returns ids whose content changed.
+    pub fn rescan_fingerprints<F>(&mut self, read: &F) -> Vec<String>
+    where
+        F: Fn(&str) -> Result<Vec<u8>, String>,
+    {
+        let mut changed = Vec::new();
+        for entry in self.entries.values_mut() {
+            if entry.source_path.is_empty() {
+                continue;
+            }
+            if let Ok(bytes) = read(&entry.source_path) {
+                let fp = asset_fingerprint(&bytes);
+                if fp != entry.fingerprint {
+                    entry.fingerprint = fp;
+                    changed.push(entry.id.clone());
+                }
+            }
+        }
+        changed.sort();
+        changed
     }
 
     /// Registers an entry; duplicate ids and empty names/ids are `[CHECK]` errors.
@@ -262,6 +517,10 @@ impl AssetLibrary {
                 catalog_path: catalog,
                 tags: Vec::new(),
                 fingerprint: asset_fingerprint(&bytes),
+                catalog_uuid: None,
+                author: String::new(),
+                license: String::new(),
+                preview_path: None,
             };
             self.register(entry)?;
             registered.push(rel);
@@ -284,6 +543,10 @@ mod tests {
             catalog_path: catalog.iter().map(|s| s.to_string()).collect(),
             tags: vec!["hero".into()],
             fingerprint: asset_fingerprint(name.as_bytes()),
+            catalog_uuid: None,
+            author: "aetheria".into(),
+            license: "CC0".into(),
+            preview_path: None,
         }
     }
 
@@ -332,5 +595,74 @@ mod tests {
 
         std::fs::remove_dir_all(&root).ok();
         assert!(lib.scan_directory(&root.join("does-not-exist")).is_err());
+    }
+
+    /// K-WF5: .cats tree, weak refs, rescan, import modes, shelf.
+    #[test]
+    fn catalog_tree_weak_refs_and_rescan() {
+        let text = "# comment\nUUID u-chars | Characters\nUUID u-hero | Characters/Hero\nUUID u-actions | Characters/Hero/Actions\n";
+        let tree = AssetCatalogTree::parse_cats(text).unwrap();
+        assert_eq!(tree.nodes.len(), 3);
+        assert_eq!(tree.uuid_for_path(&["Characters".into()]), Some("u-chars"));
+        let hero = tree.nodes.iter().find(|n| n.uuid == "u-hero").unwrap();
+        assert_eq!(hero.parent_uuid.as_deref(), Some("u-chars"));
+        assert_eq!(tree.path_for_uuid("u-actions").unwrap(), ["Characters", "Hero", "Actions"].as_slice());
+        assert!(AssetCatalogTree::parse_cats("garbage line").is_err());
+        assert!(AssetCatalogTree::parse_cats("UUID u-x | A\nUUID u-x | B").is_err());
+
+        let mut lib = AssetLibrary::new("studio");
+        assert_eq!(lib.kind, LibraryKind::UserOnDisk);
+        let mut e = entry("a1", "Run Cycle", &["Characters", "Hero", "Actions"]);
+        e.source_path = "assets/run.json".into();
+        e.fingerprint = asset_fingerprint(b"v1");
+        lib.register(e).unwrap();
+        lib.register(entry("a2", "Idle", &["Characters", "Hero"])).unwrap();
+        assert_eq!(lib.assign_catalog_uuids(&tree), 2);
+        assert_eq!(lib.get("a1").unwrap().catalog_uuid.as_deref(), Some("u-actions"));
+        assert_eq!(lib.get("a2").unwrap().catalog_uuid.as_deref(), Some("u-hero"));
+
+        // Weak ref resolves by id, and by catalog+name after id churn.
+        let weak = AssetWeakReference {
+            library_name: "studio".into(),
+            asset_id: "a1".into(),
+            catalog_uuid: Some("u-actions".into()),
+            asset_name: "Run Cycle".into(),
+        };
+        assert_eq!(resolve_weak_reference(&lib, &weak).unwrap().id, "a1");
+        let mut lib2 = AssetLibrary::new("studio");
+        let mut moved = entry("renamed-id", "Run Cycle", &["Characters", "Hero", "Actions"]);
+        moved.catalog_uuid = Some("u-actions".into());
+        lib2.register(moved).unwrap();
+        assert_eq!(resolve_weak_reference(&lib2, &weak).unwrap().id, "renamed-id");
+        let lost = AssetWeakReference { asset_id: "nope".into(), catalog_uuid: None, ..weak.clone() };
+        assert!(resolve_weak_reference(&lib2, &lost).is_err());
+
+        // Import mode resolution.
+        assert_eq!(effective_import_mode(AssetImportMode::Link, AssetImportMode::Append), AssetImportMode::Link);
+        assert_eq!(effective_import_mode(AssetImportMode::FollowPreferences, AssetImportMode::AppendReuse), AssetImportMode::AppendReuse);
+        assert_eq!(effective_import_mode(AssetImportMode::FollowPreferences, AssetImportMode::FollowPreferences), AssetImportMode::Link);
+
+        // Shelf add + resolved order, missing skipped.
+        let mut shelf = AssetShelf::default();
+        shelf.add(&lib, "a2").unwrap();
+        assert!(shelf.add(&lib, "ghost").is_err());
+        shelf.items.push(AssetWeakReference {
+            library_name: "studio".into(),
+            asset_id: "ghost".into(),
+            catalog_uuid: None,
+            asset_name: String::new(),
+        });
+        assert_eq!(shelf.items_resolved(&lib).len(), 1);
+
+        // Rescan detects changed content only for tracked paths.
+        let reader = |path: &str| -> Result<Vec<u8>, String> {
+            match path {
+                "assets/run.json" => Ok(b"v2".to_vec()),
+                _ => Err("missing".into()),
+            }
+        };
+        let changed = lib.rescan_fingerprints(&reader);
+        assert_eq!(changed, vec!["a1".to_string()]);
+        assert_eq!(lib.rescan_fingerprints(&reader), Vec::<String>::new());
     }
 }

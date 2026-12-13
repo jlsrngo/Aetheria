@@ -29,6 +29,13 @@ kampanye. Deviasi dicatat jujur per kernel (parsial dinyatakan parsial).
 
 | K-WF4 library overrides hierarkis | File baru `core/scene-core/src/lib_override.rs`: `LibraryOverride{target_id, properties, auto_resync}` atas payload JSON linked datablocks dengan property-path dot-separated (hierarki collection→rig→pose→material sebagai path dalam), 8 op (`Noop/Replace/Add/Subtract/Multiply/InsertAfter/InsertBefore/Custom` — Custom dirutekan ke handler fungsi, tanpa handler = `[CHECK]`), 4 flag (`mandatory` path hilang `[CHECK]`, `locked` dilewati apply dan dipertahankan saat resync, `idpointer_match_reference`, `idpointer_item_use_id` insert berdasarkan field `"id"` elemen), aritmetika integer-preserving i64, `resync_override` (replay atas referensi baru, locked dari lokal dipertahankan, `auto_resync=false` = lokal utuh), `reset()`, dan `diff_override` (Replace per daun berbeda). Menggantikan peran `shallow_merge` untuk jalur override fitur | push ini |
 
+| K-WF5 asset system + UUID catalogs | Perluasan owner `asset_library.rs`: `AssetCatalogTree` + parser `.cats` v1 (`UUID <uuid> | Path/Segments`, komentar `#`, parent dibangun dari prefix path, duplikat uuid/path `[CHECK]`), `assign_catalog_uuids` (prefix terpanjang), field entry baru (`catalog_uuid`, `author`, `license`, `preview_path`), `LibraryKind{All,LocalCurrentFile,Essentials,UserOnDisk,Remote}` pada `AssetLibrary.kind`, `AssetWeakReference` + `resolve_weak_reference` (id lalu UUID+nama), `AssetImportMode` + `effective_import_mode` (FollowPreferences→preference→Link), `rescan_fingerprints` (disk-hash service, daftar id berubah), dan `AssetShelf` (add tervalidasi + items ter-resolve melewati yang hilang). Deviasi: format `.cats` adalah varian Aetheria v1 terdokumentasi (bukan byte-format Blender), hashing FNV-1a (bukan SHA perpustakaan eksternal), thumbnail hanya jalur metadata | push ini |
+
+Verifikasi K-WF5: `cargo test -p scene-core --lib asset_library` → 3 passed
+(2 lama + parse `.cats` 3 node dengan parent chain, assign UUID prefix
+terpanjang, weak-ref fallback UUID+nama pasca-rename id, import-mode
+resolution, shelf skip-missing, rescan mendeteksi perubahan konten).
+
 Verifikasi K-WF4: `cargo test -p scene-core --lib lib_override` → 3 passed
 (kedelapan op analitis `((10+5)-3)*2=24`, insert array, custom handler
 101, mandatory/locked/idpointer, resync locked-preserved + diff
@@ -51,8 +58,8 @@ siklus parent/instance + duplikat link `[CHECK]`, export/import round-trip
 
 ## Belum dikerjakan (antrean sesuai dokumen spesifikasi)
 
-1. **K-WF5–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
-   (asset catalog,
+1. **K-WF6–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
+   (depsgraph DAG,
    asset catalog, depsgraph DAG, previs swap, markers/kamera, fase animasi,
    lip-sync/bake, lookdev AOV, crash-safe sequence, stamp, assembly,
    CLI headless, interchange, persistence/undo, outliner, orchestrator LLM,
