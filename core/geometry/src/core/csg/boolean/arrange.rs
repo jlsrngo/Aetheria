@@ -94,6 +94,107 @@ fn split_frags_by_plane(frags: Vec<Frag>, n: Vec3, w: f64) -> Vec<Frag> {
     out
 }
 
+/// Fills planar boundary loops left by classification drops (fan from
+/// the loop centroid, winding opposed to the directed boundary edges).
+/// Non-planar or non-simple loops are left untouched (validation then
+/// rejects the result explicitly).
+fn fill_planar_boundary_loops(out: &mut PolyMesh, op_id: u32) {
+    let extent = out.aabb().size().len().max(1e-12);
+    let tol = 1e-6 * extent;
+    for _ in 0..32 {
+        // Directed boundary edges (as traversed by their sole face).
+        let mut counts: std::collections::BTreeMap<(usize, usize), usize> =
+            std::collections::BTreeMap::new();
+        for f in &out.faces {
+            for k in 0..f.verts.len() {
+                let a = f.verts[k];
+                let b = f.verts[(k + 1) % f.verts.len()];
+                if a != b {
+                    *counts.entry(if a < b { (a, b) } else { (b, a) }).or_insert(0) += 1;
+                }
+            }
+        }
+        let mut boundary: Vec<(usize, usize)> = Vec::new();
+        for f in &out.faces {
+            for k in 0..f.verts.len() {
+                let a = f.verts[k];
+                let b = f.verts[(k + 1) % f.verts.len()];
+                let key = if a < b { (a, b) } else { (b, a) };
+                if counts[&key] == 1 {
+                    boundary.push((a, b));
+                }
+            }
+        }
+        if boundary.is_empty() {
+            return;
+        }
+        let mut used = vec![false; boundary.len()];
+        let mut filled_any = false;
+        for si in 0..boundary.len() {
+            if used[si] {
+                continue;
+            }
+            // Walk a directed loop starting at boundary[si].
+            let start = boundary[si].0;
+            let mut lp: Vec<usize> = vec![boundary[si].0, boundary[si].1];
+            used[si] = true;
+            let mut closed = boundary[si].1 == start;
+            while !closed {
+                let cur = *lp.last().unwrap();
+                let nxt = boundary
+                    .iter()
+                    .enumerate()
+                    .find(|(bi, &(a, _))| a == cur && !used[*bi])
+                    .map(|(bi, &(_, b))| (bi, b));
+                match nxt {
+                    Some((bi, nb)) => {
+                        used[bi] = true;
+                        if nb == start {
+                            closed = true;
+                        } else if lp.contains(&nb) {
+                            break;
+                        } else {
+                            lp.push(nb);
+                        }
+                    }
+                    None => break,
+                }
+            }
+            if !closed || lp.len() < 3 {
+                continue;
+            }
+            // Planarity via Newell normal of the loop.
+            let mut n = Vec3::ZERO;
+            for i in 0..lp.len() {
+                n += out.verts[lp[i]].cross(out.verts[lp[(i + 1) % lp.len()]]);
+            }
+            if n.len_sq() <= 1e-24 {
+                continue;
+            }
+            let n = n.normalized();
+            let p0 = out.verts[lp[0]];
+            if lp.iter().any(|&vi| (out.verts[vi] - p0).dot(n).abs() > tol) {
+                continue;
+            }
+            let centroid = lp
+                .iter()
+                .map(|&vi| out.verts[vi])
+                .fold(Vec3::ZERO, |acc, p| acc + p)
+                * (1.0 / lp.len() as f64);
+            let ci = out.add_vert(centroid);
+            for i in 0..lp.len() {
+                let a = lp[i];
+                let b = lp[(i + 1) % lp.len()];
+                out.add_face(smallvec![b, a, ci], op_id, None);
+            }
+            filled_any = true;
+        }
+        if !filled_any {
+            return;
+        }
+    }
+}
+
 /// Arrangement-lite self-union: see module docs. Returns an explicit
 /// error when the stitched result does not validate as a clean solid
 /// without self-intersections (never a silently broken mesh).
@@ -190,6 +291,7 @@ pub(crate) fn arrange_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh
     }
     let weld_eps = (extent * 1e-6).clamp(1e-9, 1e-4);
     out.weld_and_clean(weld_eps);
+    fill_planar_boundary_loops(&mut out, op_id);
     out.ensure_outward_winding();
     let inv = crate::invariants::MeshInvariants::compute(&out);
     if !(inv.watertight && inv.non_manifold_edges == 0 && !has_self_intersections(&out)) {
