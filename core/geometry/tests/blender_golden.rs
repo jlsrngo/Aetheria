@@ -197,6 +197,16 @@ fn blender_golden_vertex_bevel_matches() {
 }
 #[test]
 #[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_extrude_matches() {
+    // bmesh extrude_face_region on the cube top face (+0.5 Z) vs kernel
+    // extrude_faces along the average normal: positions must match.
+    let golden_v = golden();
+    let mesh = make_box(2.0, 2.0, 2.0, 1);
+    let out = geometry::core::ops::extrude_faces(&mesh, &geometry::FaceSelector::Top, 0.5, None, 1).expect("extrude must succeed");
+    assert_verts_close("extrude", &out, &golden_v, "extrude");
+}
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
 fn blender_golden_inset_matches() {
     // bmesh inset_region on the cube top face (thickness 0.25, depth 0)
     // vs kernel region inset: vertex positions must match exactly.
