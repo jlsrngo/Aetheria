@@ -222,6 +222,25 @@ pub struct SculptParams<'a> {
     /// evaluated mesh vertices (`MultiresDisplacementEraser` /
     /// `MultiresDisplacementSmear`).
     pub base_positions: Option<&'a [Vec3]>,
+    /// Topological automask (Blender `automasking_topology`): restrict sculpting
+    /// inside the brush sphere to the topological connected component containing
+    /// the vertex nearest `center` (protects nearby separate islands/sheets).
+    pub topology_automask: bool,
+    /// Optional view normal (`+Z` camera look vector in object space) used by
+    /// `view_normal_automask` (Blender `automasking_view_normal`).
+    pub view_normal: Option<Vec3>,
+    /// View-normal automask strength in `[0, 1]`: suppresses sculpting on
+    /// vertices facing away from `view_normal`.
+    pub view_normal_automask: f64,
+    /// Custom bevel angle in degrees for `SculptMode::MultiplaneScrape`
+    /// (`<= 0` uses default ~26.7° / `0.45` sine tilt).
+    pub scrape_angle_deg: f64,
+    /// Optional persistent stroke-base vertex positions for `Layer` / `Clay`
+    /// height clamping across consecutive dabs (auto-populated by `SculptSession`
+    /// and `deform_sculpt_stroke`).
+    pub rest_verts: Option<&'a [Vec3]>,
+    /// Optional persistent stroke-base vertex normals aligned with `rest_verts`.
+    pub rest_normals: Option<&'a [Vec3]>,
 }
 
 /// Vertex adjacency (neighbors via shared face edges, with duplicates) for sculpt modes.
@@ -271,6 +290,63 @@ pub(super) fn compute_cavity_weight(
     let f_raw = 0.5 - 0.5 * (concavity * 2.0).clamp(-1.0, 1.0);
     let f = if invert { 1.0 - f_raw } else { f_raw };
     1.0 - strength * (1.0 - f)
+}
+
+#[inline]
+pub(super) fn compute_view_normal_weight(
+    vert_normal: Vec3,
+    view_normal: Option<Vec3>,
+    strength: f64,
+) -> f64 {
+    let s = strength.clamp(0.0, 1.0);
+    if s <= 0.0 {
+        return 1.0;
+    }
+    let Some(vn) = view_normal else {
+        return 1.0;
+    };
+    if vn.len_sq() <= 1e-12 {
+        return 1.0;
+    }
+    let dot = vert_normal.dot(vn.normalized());
+    let f = (dot * 2.0 + 0.5).clamp(0.0, 1.0);
+    1.0 - s * (1.0 - f)
+}
+
+pub(super) fn compute_topology_automask_set(
+    verts: &[Vec3],
+    adjacency: &[Vec<usize>],
+    affected: &[usize],
+    center: Vec3,
+) -> Vec<bool> {
+    let mut allowed = vec![false; verts.len()];
+    if affected.is_empty() {
+        return allowed;
+    }
+    let mut in_aff = vec![false; verts.len()];
+    let mut seed = affected[0];
+    let mut best_d2 = f64::INFINITY;
+    for &vi in affected {
+        in_aff[vi] = true;
+        let d2 = (verts[vi] - center).len_sq();
+        if d2 < best_d2 {
+            best_d2 = d2;
+            seed = vi;
+        }
+    }
+    let mut stack = vec![seed];
+    allowed[seed] = true;
+    while let Some(u) = stack.pop() {
+        if u < adjacency.len() {
+            for &nb in &adjacency[u] {
+                if nb < in_aff.len() && in_aff[nb] && !allowed[nb] {
+                    allowed[nb] = true;
+                    stack.push(nb);
+                }
+            }
+        }
+    }
+    allowed
 }
 
 /// Uniform-grid lookup of vertices affected by a sculpt brush (kernel parity
@@ -432,8 +508,26 @@ pub fn deform_sculpt_ex(
     } else {
         mesh.clone()
     };
-    if !params.cavity_automask.is_finite() {
-        return Err("[CHECK] sculpt cavity_automask must be finite".into());
+    if !params.cavity_automask.is_finite() || !params.view_normal_automask.is_finite() {
+        return Err("[CHECK] sculpt automask factor must be finite".into());
+    }
+    if let Some(rv) = params.rest_verts {
+        if rv.len() != base.verts.len() {
+            return Err(format!(
+                "[CHECK] sculpt rest_verts has {} entries but mesh has {} vertices",
+                rv.len(),
+                base.verts.len()
+            ));
+        }
+    }
+    if let Some(rn) = params.rest_normals {
+        if rn.len() != base.verts.len() {
+            return Err(format!(
+                "[CHECK] sculpt rest_normals has {} entries but mesh has {} vertices",
+                rn.len(),
+                base.verts.len()
+            ));
+        }
     }
     if let Some(mask) = params.mask {
         if mask.len() != base.verts.len() {
@@ -458,26 +552,72 @@ pub fn deform_sculpt_ex(
         &params,
         op_id,
     )?;
-    if params.mask.is_some() || params.restrict_seed.is_some() || params.cavity_automask > 0.0 {
+    if params.mask.is_some()
+        || params.restrict_seed.is_some()
+        || params.cavity_automask > 0.0
+        || params.topology_automask
+        || (params.view_normal.is_some() && params.view_normal_automask > 0.0)
+    {
         let mut weights = vec![1.0f64; base.verts.len()];
         if let Some(mask) = params.mask {
             for (i, &m) in mask.iter().enumerate() {
                 weights[i] *= 1.0 - (m as f64).clamp(0.0, 1.0);
             }
         }
-        if params.cavity_automask > 0.0 {
-            let normals = compute_area_weighted_vertex_normals(&base);
-            let adjacency = sculpt_adjacency(&base);
-            for (i, w) in weights.iter_mut().enumerate() {
-                if (result.verts[i] - base.verts[i]).len_sq() > 0.0 {
-                    *w *= compute_cavity_weight(
-                        &base.verts,
-                        &normals,
-                        &adjacency,
-                        i,
-                        params.cavity_automask,
-                        params.cavity_invert,
-                    );
+        let needs_normals = params.cavity_automask > 0.0
+            || (params.view_normal.is_some() && params.view_normal_automask > 0.0);
+        let normals_opt = if needs_normals {
+            Some(compute_area_weighted_vertex_normals(&base))
+        } else {
+            None
+        };
+        let adj_opt = if params.cavity_automask > 0.0 || params.topology_automask {
+            Some(sculpt_adjacency(&base))
+        } else {
+            None
+        };
+        if let (Some(normals), Some(adjacency)) = (&normals_opt, &adj_opt) {
+            if params.cavity_automask > 0.0 {
+                for (i, w) in weights.iter_mut().enumerate() {
+                    if (result.verts[i] - base.verts[i]).len_sq() > 0.0 {
+                        *w *= compute_cavity_weight(
+                            &base.verts,
+                            normals,
+                            adjacency,
+                            i,
+                            params.cavity_automask,
+                            params.cavity_invert,
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(normals) = &normals_opt {
+            if params.view_normal.is_some() && params.view_normal_automask > 0.0 {
+                for (i, w) in weights.iter_mut().enumerate() {
+                    if (result.verts[i] - base.verts[i]).len_sq() > 0.0 {
+                        *w *= compute_view_normal_weight(
+                            normals[i],
+                            params.view_normal,
+                            params.view_normal_automask,
+                        );
+                    }
+                }
+            }
+        }
+        if params.topology_automask {
+            if let Some(adjacency) = &adj_opt {
+                let query_r = if mode == SculptMode::SnakeHook {
+                    radius * 1.5
+                } else {
+                    radius
+                };
+                let affected = sculpt_affected_indices(&base.verts, center, query_r);
+                let allowed = compute_topology_automask_set(&base.verts, adjacency, &affected, center);
+                for (i, w) in weights.iter_mut().enumerate() {
+                    if !allowed[i] {
+                        *w = 0.0;
+                    }
                 }
             }
         }
@@ -603,8 +743,25 @@ pub fn deform_sculpt_stroke(
     } else {
         mesh.clone()
     };
+    let rest_pos = if params.rest_verts.is_none() && matches!(mode, SculptMode::Layer | SculptMode::Clay) {
+        Some(cur.verts.clone())
+    } else {
+        None
+    };
+    let rest_nrm = if params.rest_normals.is_none() && matches!(mode, SculptMode::Layer | SculptMode::Clay) {
+        Some(compute_area_weighted_vertex_normals(&cur))
+    } else {
+        None
+    };
+    let mut stroke_params = params;
+    if let Some(ref rv) = rest_pos {
+        stroke_params.rest_verts = Some(rv.as_slice());
+    }
+    if let Some(ref rn) = rest_nrm {
+        stroke_params.rest_normals = Some(rn.as_slice());
+    }
     for c in centers {
-        cur = deform_sculpt_ex(&cur, mode, c, radius, strength, dir, 0, params, op_id)?;
+        cur = deform_sculpt_ex(&cur, mode, c, radius, strength, dir, 0, stroke_params, op_id)?;
     }
     Ok(cur)
 }
@@ -931,17 +1088,29 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Layer => {
-            // Clamped height-step plateau relative to rest normal
-            let max_h = strength;
+            // Clamped height-step plateau relative to persistent base when available.
+            let max_h = strength.abs();
             for (i, v) in out.verts.iter_mut().enumerate() {
                 if !in_affected[i] {
                     continue;
                 }
-                let d = (*v - center).len();
+                let ref_p = params.rest_verts.map(|rv| rv[i]).unwrap_or(*v);
+                let d = (ref_p - center).len();
                 if d < radius {
                     let w = falloff.evaluate(d, radius);
-                    let disp = (strength * w).clamp(-max_h.abs(), max_h.abs());
-                    *v = *v + normals[i] * disp;
+                    let target_h = (strength * w).clamp(-max_h, max_h);
+                    let n_use = params.rest_normals.map(|rn| rn[i]).unwrap_or(normals[i]);
+                    if let Some(rv) = params.rest_verts {
+                        let cur_h = (*v - rv[i]).dot(n_use);
+                        let next_h = if strength >= 0.0 {
+                            cur_h.max(target_h)
+                        } else {
+                            cur_h.min(target_h)
+                        };
+                        *v = rv[i] + n_use * next_h;
+                    } else {
+                        *v = *v + n_use * target_h;
+                    }
                 }
             }
         }
@@ -985,7 +1154,11 @@ fn deform_sculpt_inner(
             };
             let side_dir = base_n.cross(axis).normalized();
             let s = strength.abs().clamp(0.0, 1.0);
-            let tilt = 0.45f64;
+            let tilt = if params.scrape_angle_deg > 0.0 {
+                params.scrape_angle_deg.clamp(1.0, 85.0).to_radians().sin()
+            } else {
+                0.45
+            };
             for (i, v) in out.verts.iter_mut().enumerate() {
                 if !in_affected[i] {
                     continue;
@@ -1852,7 +2025,8 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Clay => {
-            // Smooth incremental build-up along vertex normals, squared falloff (Clay).
+            // Smooth incremental build-up along vertex normals, squared falloff (Clay),
+            // clamped against persistent base when provided so overlapping dabs stay smooth.
             for (i, v) in out.verts.iter_mut().enumerate() {
                 if !in_affected[i] {
                     continue;
@@ -1860,7 +2034,20 @@ fn deform_sculpt_inner(
                 let d = (*v - center).len();
                 if d < radius {
                     let w = falloff.evaluate(d, radius);
-                    *v = *v + normals[i] * (strength * w * w);
+                    let inc = strength * w * w;
+                    if let Some(rv) = params.rest_verts {
+                        let n_use = params.rest_normals.map(|rn| rn[i]).unwrap_or(normals[i]);
+                        let cur_h = (*v - rv[i]).dot(n_use);
+                        let cap = strength.abs() * 1.5;
+                        let target = if strength >= 0.0 {
+                            (cur_h + inc).min(cap)
+                        } else {
+                            (cur_h + inc).max(-cap)
+                        };
+                        *v = rv[i] + n_use * target;
+                    } else {
+                        *v = *v + normals[i] * inc;
+                    }
                 }
             }
         }

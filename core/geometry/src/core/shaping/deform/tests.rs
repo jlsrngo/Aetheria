@@ -1041,3 +1041,140 @@ fn surface_smooth_masks_by_facing_angle() {
     }
     assert!(moved_any(&base, &out), "front-facing region still smooths");
 }
+
+#[test]
+fn sculpt_topology_and_view_normal_automask_plus_layer_persistent_base() {
+    use crate::core::model::primitives::make_box;
+    // Two separate sheets only 0.2 apart along Z inside a radius=2.0 Grab brush:
+    // topology_automask must sculpt only the connected sheet nearest `center`.
+    let a = make_box(2.0, 2.0, 0.2, 1);
+    let mut b = make_box(2.0, 2.0, 0.2, 1);
+    let mut combined = a;
+    let off_b = combined.verts.len();
+    for v in &mut b.verts {
+        v.z += 0.5;
+        combined.verts.push(*v);
+    }
+    for f in &b.faces {
+        let mut nf = f.clone();
+        for vi in &mut nf.verts {
+            *vi += off_b;
+        }
+        combined.faces.push(nf);
+    }
+    let topo_out = deform_sculpt_ex(
+        &combined,
+        SculptMode::Grab,
+        Vec3::new(0.0, 0.0, 0.0),
+        3.0,
+        1.0,
+        Vec3::X,
+        0,
+        SculptParams {
+            falloff: SculptFalloff::Constant,
+            topology_automask: true,
+            ..Default::default()
+        },
+        2,
+    )
+    .unwrap();
+    assert!(topo_out.verts[0].x > combined.verts[0].x + 0.5, "primary sheet must move");
+    assert_eq!(topo_out.verts[off_b], combined.verts[off_b], "separate topological island must stay protected");
+
+    // view_normal_automask protects vertices facing away from camera +Y.
+    let sphere = make_sphere(1.0, 16, 10, 1);
+    let view_out = deform_sculpt_ex(
+        &sphere,
+        SculptMode::Grab,
+        Vec3::ZERO,
+        5.0,
+        1.0,
+        Vec3::Z,
+        0,
+        SculptParams {
+            falloff: SculptFalloff::Constant,
+            view_normal: Some(Vec3::Y),
+            view_normal_automask: 1.0,
+            ..Default::default()
+        },
+        3,
+    )
+    .unwrap();
+    let front_move = sphere
+        .verts
+        .iter()
+        .zip(&view_out.verts)
+        .filter(|(p, _)| p.y > 0.7)
+        .map(|(a, b)| (*b - *a).len())
+        .fold(0.0f64, f64::max);
+    let back_move = sphere
+        .verts
+        .iter()
+        .zip(&view_out.verts)
+        .filter(|(p, _)| p.y < -0.7)
+        .map(|(a, b)| (*b - *a).len())
+        .fold(0.0f64, f64::max);
+    assert!(front_move > 0.5 && back_move < 1e-9, "front={front_move} back={back_move}");
+
+    // MultiplaneScrape respects custom scrape_angle_deg.
+    let s1 = deform_sculpt_ex(
+        &sphere,
+        SculptMode::MultiplaneScrape,
+        Vec3::new(0.0, 0.0, 1.0),
+        0.9,
+        1.0,
+        Vec3::X,
+        0,
+        SculptParams {
+            scrape_angle_deg: 10.0,
+            ..Default::default()
+        },
+        4,
+    )
+    .unwrap();
+    let s2 = deform_sculpt_ex(
+        &sphere,
+        SculptMode::MultiplaneScrape,
+        Vec3::new(0.0, 0.0, 1.0),
+        0.9,
+        1.0,
+        Vec3::X,
+        0,
+        SculptParams {
+            scrape_angle_deg: 60.0,
+            ..Default::default()
+        },
+        5,
+    )
+    .unwrap();
+    let max_diff = s1
+        .verts
+        .iter()
+        .zip(&s2.verts)
+        .map(|(u, v)| (*u - *v).len())
+        .fold(0.0f64, f64::max);
+    assert!(max_diff > 1e-3, "different scrape_angle_deg should differ: {max_diff}");
+
+    // Persistent Layer height cap over overlapping stroke dabs in SculptSession.
+    let mut sess = SculptSession::new(sphere.clone(), 0.5);
+    for _ in 0..4 {
+        sess.apply_dab(
+            SculptMode::Layer,
+            Vec3::new(0.0, 0.0, 1.0),
+            0.8,
+            0.25,
+            Vec3::Z,
+            SculptParams::default(),
+            6,
+        )
+        .unwrap();
+    }
+    let layer_out = sess.into_mesh();
+    let max_disp = layer_out
+        .verts
+        .iter()
+        .zip(&sphere.verts)
+        .map(|(a, b)| (*a - *b).len())
+        .fold(0.0f64, f64::max);
+    assert!(max_disp <= 0.25 + 1e-6, "persistent Layer plateau must cap at 0.25, got {max_disp}");
+}

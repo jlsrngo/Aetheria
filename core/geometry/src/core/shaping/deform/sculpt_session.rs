@@ -9,8 +9,8 @@
 //! signed-volume scan on every dab.
 
 use super::sculpt::{
-    cloth_fold_solve, compute_cavity_weight, deform_sculpt_ex, sculpt_adjacency, SculptMode,
-    SculptParams,
+    cloth_fold_solve, compute_cavity_weight, compute_topology_automask_set,
+    compute_view_normal_weight, deform_sculpt_ex, sculpt_adjacency, SculptMode, SculptParams,
 };
 #[cfg(test)]
 use super::sculpt::compute_area_weighted_vertex_normals;
@@ -47,6 +47,8 @@ pub struct SculptSession {
     inv_cell: f64,
     grid: HashMap<(i32, i32, i32), Vec<usize>>,
     vert_cell: Vec<(i32, i32, i32)>,
+    rest_verts: Vec<Vec3>,
+    rest_normals: Vec<Vec3>,
 }
 
 /// Localized-path predicate shared by `apply_dab`/`apply_dab_delta` (audit B4):
@@ -121,7 +123,9 @@ impl SculptSession {
                 }
             }
         }
-        let normals = raw_normals.into_iter().map(|n| n.normalized()).collect();
+        let normals: Vec<Vec3> = raw_normals.into_iter().map(|n| n.normalized()).collect();
+        let rest_verts = mesh.verts.clone();
+        let rest_normals = normals.clone();
 
         let mut grid: HashMap<(i32, i32, i32), Vec<usize>> = HashMap::new();
         let mut vert_cell = Vec::with_capacity(nv);
@@ -145,7 +149,16 @@ impl SculptSession {
             inv_cell,
             grid,
             vert_cell,
+            rest_verts,
+            rest_normals,
         }
+    }
+
+    /// Snapshots the current mesh & normals as the persistent rest base used by
+    /// `Layer` and `Clay` height clamping on subsequent dabs/strokes.
+    pub fn reset_rest_base(&mut self) {
+        self.rest_verts = self.mesh.verts.clone();
+        self.rest_normals = self.normals.clone();
     }
 
     pub fn mesh(&self) -> &PolyMesh {
@@ -375,8 +388,8 @@ impl SculptSession {
                 "[CHECK] sculpt session: strength must be finite (got {strength})"
             ));
         }
-        if !params.cavity_automask.is_finite() {
-            return Err("[CHECK] sculpt cavity_automask must be finite".into());
+        if !params.cavity_automask.is_finite() || !params.view_normal_automask.is_finite() {
+            return Err("[CHECK] sculpt automask factor must be finite".into());
         }
         if let Some(mask) = params.mask {
             if mask.len() != self.mesh.verts.len() {
@@ -423,6 +436,7 @@ impl SculptSession {
         }
 
         let needs_adj = params.cavity_automask > 0.0
+            || params.topology_automask
             || matches!(
                 mode,
                 SculptMode::SlideRelax
@@ -514,12 +528,24 @@ impl SculptSession {
             }
             SculptMode::Layer => {
                 let max_h = strength.abs();
+                let rv = params.rest_verts.unwrap_or(&self.rest_verts);
+                let rn = params.rest_normals.unwrap_or(&self.rest_normals);
                 for &i in &affected {
                     let v = self.mesh.verts[i];
-                    let d = (v - center).len();
+                    let ref_p = rv[i];
+                    let d = (ref_p - center).len();
                     if d < radius {
-                        let disp = (strength * falloff.evaluate(d, radius)).clamp(-max_h, max_h);
-                        updates.push((i, self.normals[i] * disp));
+                        let w = falloff.evaluate(d, radius);
+                        let target_h = (strength * w).clamp(-max_h, max_h);
+                        let n_use = rn[i];
+                        let cur_h = (v - ref_p).dot(n_use);
+                        let next_h = if strength >= 0.0 {
+                            cur_h.max(target_h)
+                        } else {
+                            cur_h.min(target_h)
+                        };
+                        let target = ref_p + n_use * next_h;
+                        updates.push((i, target - v));
                     }
                 }
             }
@@ -550,13 +576,18 @@ impl SculptSession {
                 };
                 let side_dir = base_n.cross(axis).normalized();
                 let s = strength.abs().clamp(0.0, 1.0);
+                let tilt = if params.scrape_angle_deg > 0.0 {
+                    params.scrape_angle_deg.clamp(1.0, 85.0).to_radians().sin()
+                } else {
+                    0.45
+                };
                 for &i in &affected {
                     let v = self.mesh.verts[i];
                     let d = (v - center).len();
                     if d < radius {
                         let w = falloff.evaluate(d, radius);
                         let rel = v - center;
-                        let plane_n = (base_n + side_dir * (0.45 * rel.dot(side_dir).signum())).normalized();
+                        let plane_n = (base_n + side_dir * (tilt * rel.dot(side_dir).signum())).normalized();
                         let signed = rel.dot(plane_n);
                         if signed > 0.0 {
                             updates.push((i, -plane_n * (signed * s * w)));
@@ -659,12 +690,23 @@ impl SculptSession {
                 }
             }
             SculptMode::Clay => {
+                let rv = params.rest_verts.unwrap_or(&self.rest_verts);
+                let rn = params.rest_normals.unwrap_or(&self.rest_normals);
+                let cap = strength.abs() * 1.5;
                 for &i in &affected {
                     let v = self.mesh.verts[i];
                     let d = (v - center).len();
                     if d < radius {
                         let w = falloff.evaluate(d, radius);
-                        updates.push((i, self.normals[i] * (strength * w * w)));
+                        let inc = strength * w * w;
+                        let cur_h = (v - rv[i]).dot(rn[i]);
+                        let next_h = if strength >= 0.0 {
+                            (cur_h + inc).min(cap)
+                        } else {
+                            (cur_h + inc).max(-cap)
+                        };
+                        let target = rv[i] + rn[i] * next_h;
+                        updates.push((i, target - v));
                     }
                 }
             }
@@ -799,10 +841,22 @@ impl SculptSession {
             _ => unreachable!(),
         }
 
-        // Apply mask and cavity automask weights cleanly before committing.
+        // Apply mask, cavity, view-normal, and topology automask weights cleanly before committing.
         let mut moved: Vec<(usize, Vec3)> = Vec::with_capacity(updates.len());
         let adj_opt = self.adjacency.as_deref();
+        let topo_allowed = if params.topology_automask {
+            adj_opt.map(|adj| {
+                compute_topology_automask_set(&self.mesh.verts, adj, &affected, center)
+            })
+        } else {
+            None
+        };
         for (i, mut disp) in updates {
+            if let Some(ref allowed) = topo_allowed {
+                if !allowed[i] {
+                    continue;
+                }
+            }
             if let Some(mask) = params.mask {
                 disp = disp * (1.0 - (mask[i] as f64).clamp(0.0, 1.0));
             }
@@ -818,6 +872,14 @@ impl SculptSession {
                     );
                     disp = disp * cw;
                 }
+            }
+            if params.view_normal.is_some() && params.view_normal_automask > 0.0 {
+                disp = disp
+                    * compute_view_normal_weight(
+                        self.normals[i],
+                        params.view_normal,
+                        params.view_normal_automask,
+                    );
             }
             if disp.len_sq() > 1e-24 {
                 moved.push((i, self.mesh.verts[i] + disp));

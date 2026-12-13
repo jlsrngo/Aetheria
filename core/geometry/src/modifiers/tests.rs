@@ -1540,3 +1540,132 @@ fn shrinkwrap_target_project_casts_along_target_normal() {
     let min_z = projected.verts.iter().map(|v| v.z).fold(f64::INFINITY, f64::min);
     assert!((min_z - 0.25).abs() < 0.01, "expected min_z near 0.25, got {min_z}");
 }
+
+#[test]
+fn meshcache_mdd_and_pc2_binary_formats_work() {
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let np = base.verts.len();
+    let dir = std::env::temp_dir();
+
+    // 1. Write binary .mdd (big-endian: frames=2, points=np, 2 timestamps, 2 frames).
+    let mdd_path = dir.join(format!("aetheria_test_{}.mdd", std::process::id()));
+    let mut mdd_bytes = Vec::new();
+    mdd_bytes.extend_from_slice(&2i32.to_be_bytes());
+    mdd_bytes.extend_from_slice(&(np as i32).to_be_bytes());
+    mdd_bytes.extend_from_slice(&0.0f32.to_be_bytes());
+    mdd_bytes.extend_from_slice(&(1.0f32 / 24.0).to_be_bytes());
+    for f in 0..2 {
+        let scale = if f == 0 { 1.0f32 } else { 3.0f32 };
+        for v in &base.verts {
+            mdd_bytes.extend_from_slice(&(v.x as f32 * scale).to_be_bytes());
+            mdd_bytes.extend_from_slice(&(v.y as f32).to_be_bytes());
+            mdd_bytes.extend_from_slice(&(v.z as f32).to_be_bytes());
+        }
+    }
+    std::fs::write(&mdd_path, &mdd_bytes).unwrap();
+    let mut mdd_stack = ModifierStack::new();
+    mdd_stack.push(
+        "mdd",
+        ModifierKind::MeshCache {
+            path: mdd_path.to_string_lossy().into_owned(),
+            frame: 1,
+        },
+    );
+    let mdd_out = mdd_stack.evaluate(&base, 12).unwrap();
+    let _ = std::fs::remove_file(&mdd_path);
+    let span_mdd = mdd_out.verts.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max)
+        - mdd_out.verts.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
+    assert!((span_mdd - 6.0).abs() < 1e-5, ".mdd frame 1 X span={span_mdd}");
+
+    // 2. Write binary .pc2 (POINTCACHE2\0 little-endian, 2 samples).
+    let pc2_path = dir.join(format!("aetheria_test_{}.pc2", std::process::id()));
+    let mut pc2_bytes = Vec::new();
+    pc2_bytes.extend_from_slice(b"POINTCACHE2\0");
+    pc2_bytes.extend_from_slice(&1i32.to_le_bytes());
+    pc2_bytes.extend_from_slice(&(np as i32).to_le_bytes());
+    pc2_bytes.extend_from_slice(&0.0f32.to_le_bytes());
+    pc2_bytes.extend_from_slice(&1.0f32.to_le_bytes());
+    pc2_bytes.extend_from_slice(&2i32.to_le_bytes());
+    for f in 0..2 {
+        let dz = if f == 0 { 0.0f32 } else { 5.0f32 };
+        for v in &base.verts {
+            pc2_bytes.extend_from_slice(&(v.x as f32).to_le_bytes());
+            pc2_bytes.extend_from_slice(&(v.y as f32).to_le_bytes());
+            pc2_bytes.extend_from_slice(&(v.z as f32 + dz).to_le_bytes());
+        }
+    }
+    std::fs::write(&pc2_path, &pc2_bytes).unwrap();
+    let mut pc2_stack = ModifierStack::new();
+    pc2_stack.push(
+        "pc2",
+        ModifierKind::MeshCache {
+            path: pc2_path.to_string_lossy().into_owned(),
+            frame: 1,
+        },
+    );
+    let pc2_out = pc2_stack.evaluate(&base, 13).unwrap();
+    let _ = std::fs::remove_file(&pc2_path);
+    assert!((pc2_out.verts[0].z - (base.verts[0].z + 5.0)).abs() < 1e-5);
+}
+
+#[test]
+fn datatransfer_interpolates_uvs_colors_layers_and_weights() {
+    use crate::core::model::mesh::{Face, PolyMesh};
+    let mut source = PolyMesh::new();
+    let a = source.add_vert(Vec3::new(0.0, 0.0, 0.0));
+    let b = source.add_vert(Vec3::new(2.0, 0.0, 0.0));
+    let c = source.add_vert(Vec3::new(2.0, 2.0, 0.0));
+    let d = source.add_vert(Vec3::new(0.0, 2.0, 0.0));
+    let mut f = Face::new(smallvec::smallvec![a, b, c, d], 1, 1);
+    f.uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    f.colors = vec![
+        [1.0, 0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0, 1.0],
+        [1.0, 1.0, 0.0, 1.0],
+    ];
+    f.mat_id = 3;
+    source.faces.push(f);
+    source.uv_layers.insert(
+        "detail".into(),
+        vec![vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]],
+    );
+
+    // Target midpoint quad sitting at z=0.25 over source interior.
+    let mut target = PolyMesh::new();
+    let t0 = target.add_vert(Vec3::new(0.5, 0.5, 0.25));
+    let t1 = target.add_vert(Vec3::new(1.5, 0.5, 0.25));
+    let t2 = target.add_vert(Vec3::new(1.5, 1.5, 0.25));
+    let t3 = target.add_vert(Vec3::new(0.5, 1.5, 0.25));
+    target.add_face(smallvec::smallvec![t0, t1, t2, t3], 1, None);
+
+    let out = crate::modifiers::transfer_apply::apply_data_transfer(&target, &source);
+    assert_eq!(out.faces[0].mat_id, 3);
+    assert!((out.faces[0].uvs[0][0] - 0.25).abs() < 1e-4 && (out.faces[0].uvs[0][1] - 0.25).abs() < 1e-4);
+    assert!((out.faces[0].uvs[2][0] - 0.75).abs() < 1e-4 && (out.faces[0].uvs[2][1] - 0.75).abs() < 1e-4);
+    assert!((out.uv_layers["detail"][0][2][0] - 1.5).abs() < 1e-4);
+
+    let w = crate::modifiers::transfer_apply::apply_data_transfer_weights(
+        &target.verts,
+        &source,
+        &[0.0, 2.0, 2.0, 0.0],
+    );
+    assert!((w[0] - 0.5).abs() < 1e-6 && (w[1] - 1.5).abs() < 1e-6);
+}
+
+#[test]
+fn skin_builds_stitched_manifold_limbs_and_branch_hubs() {
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let mut stack = ModifierStack::new();
+    stack.push("skin", ModifierKind::Skin { radius: 0.2 });
+    let skinned = stack.evaluate(&base, 14).unwrap();
+    assert!(skinned.faces.iter().any(|f| f.has_tag("skin_limb")));
+    assert!(skinned.faces.iter().any(|f| f.has_tag("skin_joint")));
+    // Closed outward manifold hull around cube skeleton: positive signed volume.
+    assert!(skinned.signed_volume() > 0.5, "vol={}", skinned.signed_volume());
+    let adj = skinned.build_adjacency();
+    let boundary_edges = adj.edge_faces.values().filter(|fs| fs.len() != 2).count();
+    assert_eq!(boundary_edges, 0, "stitched skin hull must be closed watertight manifold");
+}

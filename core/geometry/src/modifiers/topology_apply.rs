@@ -1160,16 +1160,202 @@ pub(crate) fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<Pol
     if !(radius > 0.0 && radius.is_finite()) {
         return Err("[CHECK] skin radius must be positive and finite".into());
     }
-    use crate::core::model::primitives::make_sphere;
-    let beams = apply_wireframe(mesh, radius * 2.0, 0.0, op_id)?;
-    let mut out = beams;
-    for v in &mesh.verts {
-        let mut joint = make_sphere(radius, 12, 8, op_id);
-        for vert in joint.verts.iter_mut() {
-            *vert = *vert + *v;
-        }
-        out.append_mesh(&joint);
+    if mesh.verts.is_empty() {
+        return Ok(PolyMesh::new());
     }
+    use std::collections::BTreeSet;
+    let mut edge_set: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for face in &mesh.faces {
+        let m = face.verts.len();
+        for k in 0..m {
+            let a = face.verts[k];
+            let b = face.verts[(k + 1) % m];
+            if a != b && a < mesh.verts.len() && b < mesh.verts.len() {
+                if (mesh.verts[b] - mesh.verts[a]).len() > 1e-9 {
+                    edge_set.insert(if a < b { (a, b) } else { (b, a) });
+                }
+            }
+        }
+    }
+    let edges: Vec<(usize, usize)> = edge_set.into_iter().collect();
+    if edges.is_empty() {
+        let mut out = PolyMesh::new();
+        for &v in &mesh.verts {
+            let mut s = crate::core::model::primitives::make_sphere(radius, 8, 6, op_id);
+            for p in &mut s.verts {
+                *p = *p + v;
+            }
+            out.append_mesh(&s);
+        }
+        return Ok(out);
+    }
+
+    let mut inc: Vec<Vec<(usize, usize)>> = vec![Vec::new(); mesh.verts.len()];
+    let mut min_len = vec![f64::INFINITY; mesh.verts.len()];
+    for (ei, &(a, b)) in edges.iter().enumerate() {
+        let elen = (mesh.verts[b] - mesh.verts[a]).len();
+        inc[a].push((ei, b));
+        inc[b].push((ei, a));
+        min_len[a] = min_len[a].min(elen);
+        min_len[b] = min_len[b].min(elen);
+    }
+
+    let mut out = PolyMesh::new();
+    // Per (vertex, edge_index) store its 4-vertex collar ring in `out` in CCW order around outgoing dir.
+    let mut rings: Vec<Vec<([usize; 4], [Vec3; 4], Vec3)>> = vec![Vec::new(); mesh.verts.len()];
+
+    let ortho_frame = |dir: Vec3| -> (Vec3, Vec3) {
+        let up = if dir.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+        let u = up.cross(dir).normalized();
+        let w = dir.cross(u).normalized();
+        (u, w)
+    };
+
+    // Pre-build 4-gon collar rings per directed edge stub `(v -> neighbor)`.
+    for &(a, b) in &edges {
+        let pa = mesh.verts[a];
+        let pb = mesh.verts[b];
+        let dir = (pb - pa).normalized();
+        let (u, w) = ortho_frame(dir);
+        let ra = radius.min(0.45 * min_len[a]);
+        let rb = radius.min(0.45 * min_len[b]);
+        let off_a = (ra * 1.45).min(0.42 * min_len[a]);
+        let off_b = (rb * 1.45).min(0.42 * min_len[b]);
+        let corners = [u + w, -u + w, -u - w, u - w];
+        let mut idx_a = [0usize; 4];
+        let mut pos_a = [Vec3::ZERO; 4];
+        let mut idx_b = [0usize; 4];
+        let mut pos_b = [Vec3::ZERO; 4];
+        let mid = (pa + pb) * 0.5;
+        for k in 0..4 {
+            let va = pa + dir * off_a + corners[k] * ra;
+            let vb = pb - dir * off_b + corners[k] * rb;
+            pos_a[k] = va;
+            pos_b[k] = vb;
+            idx_a[k] = out.add_vert(va);
+            idx_b[k] = out.add_vert(vb);
+        }
+        // Stitch 4 manifold quad faces along limb `a -> b`.
+        for k in 0..4 {
+            let kn = (k + 1) % 4;
+            let nrm = (pos_a[kn] - pos_a[k]).cross(pos_b[k] - pos_a[k]);
+            let outward = pos_a[k] - mid;
+            if nrm.dot(outward) >= 0.0 {
+                out.add_face(smallvec::smallvec![idx_a[k], idx_a[kn], idx_b[kn], idx_b[k]], op_id, Some("skin_limb"));
+            } else {
+                out.add_face(smallvec::smallvec![idx_a[k], idx_b[k], idx_b[kn], idx_a[kn]], op_id, Some("skin_limb"));
+            }
+        }
+        rings[a].push((idx_a, pos_a, dir));
+        // Store reverse ring order for outgoing `-dir` at `b` so CCW-around-outgoing is consistent.
+        rings[b].push((
+            [idx_b[0], idx_b[3], idx_b[2], idx_b[1]],
+            [pos_b[0], pos_b[3], pos_b[2], pos_b[1]],
+            -dir,
+        ));
+    }
+
+    // Stitch joint hubs at every vertex so branches meet as closed stitched manifold geometry.
+    for (vi, stubs) in rings.iter().enumerate() {
+        let vp = mesh.verts[vi];
+        match stubs.len() {
+            0 => {
+                let mut s = crate::core::model::primitives::make_sphere(radius, 8, 6, op_id);
+                for p in &mut s.verts {
+                    *p = *p + vp;
+                }
+                out.append_mesh(&s);
+            }
+            1 => {
+                // Domed endcap closing the single stub ring.
+                let (idx, pos, dir) = &stubs[0];
+                let rv = radius.min(0.45 * min_len[vi]);
+                let apex = out.add_vert(vp - *dir * (rv * 0.85));
+                let apex_p = out.verts[apex];
+                for k in 0..4 {
+                    let kn = (k + 1) % 4;
+                    let nrm = (pos[kn] - pos[k]).cross(apex_p - pos[k]);
+                    if nrm.dot(-*dir) >= 0.0 {
+                        out.add_face(smallvec::smallvec![idx[k], idx[kn], apex], op_id, Some("skin_cap"));
+                    } else {
+                        out.add_face(smallvec::smallvec![idx[kn], idx[k], apex], op_id, Some("skin_cap"));
+                    }
+                }
+            }
+            2 => {
+                // Minimal-twist elbow quad bridge between the two incident rings.
+                let (ia, pa, da) = &stubs[0];
+                let (ib, pb, _) = &stubs[1];
+                let mut best_rot = 0usize;
+                let mut best_d2 = f64::INFINITY;
+                for rot in 0..4 {
+                    let d2: f64 = (0..4)
+                        .map(|k| (pa[k] - pb[(rot + 4 - k) % 4]).len_sq())
+                        .sum();
+                    if d2 < best_d2 {
+                        best_d2 = d2;
+                        best_rot = rot;
+                    }
+                }
+                let center = vp + (*da + stubs[1].2) * 0.0;
+                for k in 0..4 {
+                    let kn = (k + 1) % 4;
+                    let jb = (best_rot + 4 - k) % 4;
+                    let jbn = (best_rot + 4 - kn) % 4;
+                    let nrm = (pa[kn] - pa[k]).cross(pb[jb] - pa[k]);
+                    if nrm.dot(pa[k] - center) >= 0.0 {
+                        out.add_face(smallvec::smallvec![ia[k], ia[kn], ib[jbn], ib[jb]], op_id, Some("skin_elbow"));
+                    } else {
+                        out.add_face(smallvec::smallvec![ia[k], ib[jb], ib[jbn], ia[kn]], op_id, Some("skin_elbow"));
+                    }
+                }
+            }
+            _ => {
+                // Valence >= 3 branching junction: convex hull of all 4*k collar corners
+                // minus the k planar port squares stitches every port ring into one closed hub.
+                let mut hub_pts: Vec<Vec3> = Vec::with_capacity(stubs.len() * 4);
+                let mut hub_glob: Vec<usize> = Vec::with_capacity(stubs.len() * 4);
+                for (idx, pos, _) in stubs {
+                    for k in 0..4 {
+                        hub_glob.push(idx[k]);
+                        hub_pts.push(pos[k]);
+                    }
+                }
+                let tol = (radius * 1e-4).max(1e-8);
+                let tol2 = tol * tol;
+                if let Ok(hull) = crate::nodes::spatial::convex_hull_mesh(&hub_pts) {
+                    let mut hull_to_out: Vec<usize> = Vec::with_capacity(hull.verts.len());
+                    for &hv in &hull.verts {
+                        let mapped = hub_pts
+                            .iter()
+                            .enumerate()
+                            .find(|(_, &p)| (p - hv).len_sq() <= tol2)
+                            .map(|(idx, _)| hub_glob[idx])
+                            .unwrap_or_else(|| out.add_vert(hv));
+                        hull_to_out.push(mapped);
+                    }
+                    for hface in &hull.faces {
+                        let tri: Vec<usize> = hface.verts.iter().map(|&v| hull_to_out[v]).collect();
+                        // Drop triangles completely inside one of the k port squares.
+                        let is_port_cap = stubs.iter().any(|(p_idx, _, _)| {
+                            tri.iter().all(|gv| p_idx.contains(gv))
+                        });
+                        if !is_port_cap && tri.len() >= 3 {
+                            out.add_face(tri.into_iter().collect::<smallvec::SmallVec<[usize; 4]>>(), op_id, Some("skin_joint"));
+                        }
+                    }
+                } else {
+                    // Fallback spherical joint only when hub corners are completely degenerate.
+                    let mut s = crate::core::model::primitives::make_sphere(radius, 8, 6, op_id);
+                    for p in &mut s.verts {
+                        *p = *p + vp;
+                    }
+                    out.append_mesh(&s);
+                }
+            }
+        }
+    }
+    out.ensure_outward_winding();
     Ok(out)
 }
 

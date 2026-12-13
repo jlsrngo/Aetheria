@@ -11,6 +11,7 @@ pub mod sculpt_session;
 
 pub use face_sets::{
     connected_face_component, extract_face_sets, face_set_ids, face_set_sculpt_mask,
+    grow_face_set, relax_face_set_boundary,
 };
 pub use sculpt::{
     deform_sculpt, deform_sculpt_ex, deform_sculpt_stroke, SculptBoundaryDeform,

@@ -172,6 +172,100 @@ pub fn face_set_sculpt_mask(
         .collect())
 }
 
+/// Expands `target_set` outward by one topological edge/vertex ring (Blender
+/// `DrawFaceSets` / `Face Sets: Grow`). Returns a new per-face assignment vector.
+pub fn grow_face_set(
+    mesh: &PolyMesh,
+    assignment: &[u32],
+    target_set: u32,
+) -> Result<Vec<u32>, String> {
+    if assignment.len() != mesh.faces.len() {
+        return Err(format!(
+            "[CHECK] grow_face_set: assignment has {} entries but mesh has {} faces",
+            assignment.len(),
+            mesh.faces.len()
+        ));
+    }
+    let mut in_verts = vec![false; mesh.verts.len()];
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        if assignment[fi] == target_set {
+            for &vi in &face.verts {
+                if vi < in_verts.len() {
+                    in_verts[vi] = true;
+                }
+            }
+        }
+    }
+    let mut out = assignment.to_vec();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        if assignment[fi] != target_set
+            && face.verts.iter().any(|&vi| vi < in_verts.len() && in_verts[vi])
+        {
+            out[fi] = target_set;
+        }
+    }
+    Ok(out)
+}
+
+/// Smooths face-set borders by reassigning border faces that have a strict
+/// majority among edge-adjacent neighbor faces (Blender `Face Sets: Relax`).
+pub fn relax_face_set_boundary(
+    mesh: &PolyMesh,
+    assignment: &[u32],
+    iterations: usize,
+) -> Result<Vec<u32>, String> {
+    if assignment.len() != mesh.faces.len() {
+        return Err(format!(
+            "[CHECK] relax_face_set_boundary: assignment has {} entries but mesh has {} faces",
+            assignment.len(),
+            mesh.faces.len()
+        ));
+    }
+    let mut edge_faces: std::collections::BTreeMap<(usize, usize), Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let m = face.verts.len();
+        for i in 0..m {
+            let a = face.verts[i];
+            let b = face.verts[(i + 1) % m];
+            let key = if a < b { (a, b) } else { (b, a) };
+            edge_faces.entry(key).or_default().push(fi);
+        }
+    }
+    let mut cur = assignment.to_vec();
+    for _ in 0..iterations.max(1) {
+        let mut next = cur.clone();
+        for (fi, face) in mesh.faces.iter().enumerate() {
+            let mut counts: std::collections::BTreeMap<u32, usize> =
+                std::collections::BTreeMap::new();
+            let mut total = 0usize;
+            let m = face.verts.len();
+            for i in 0..m {
+                let a = face.verts[i];
+                let b = face.verts[(i + 1) % m];
+                let key = if a < b { (a, b) } else { (b, a) };
+                if let Some(nbs) = edge_faces.get(&key) {
+                    for &nb in nbs {
+                        if nb != fi {
+                            *counts.entry(cur[nb]).or_default() += 1;
+                            total += 1;
+                        }
+                    }
+                }
+            }
+            if total > 0 {
+                if let Some((&best_id, &cnt)) = counts.iter().max_by_key(|&(_, c)| *c) {
+                    if cnt * 2 > total {
+                        next[fi] = best_id;
+                    }
+                }
+            }
+        }
+        cur = next;
+    }
+    Ok(cur)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,5 +363,28 @@ mod tests {
             out.verts[8..].iter().zip(&base.verts[8..]).any(|(a, b)| a != b),
             "sculptable box must deform"
         );
+    }
+
+    #[test]
+    fn grow_and_relax_face_sets() {
+        let mut grid = PolyMesh::new();
+        for y in 0..=3 {
+            for x in 0..=3 {
+                grid.add_vert(Vec3::new(x as f64, y as f64, 0.0));
+            }
+        }
+        for y in 0..3 {
+            for x in 0..3 {
+                let b = y * 4 + x;
+                grid.add_face(smallvec::smallvec![b, b + 1, b + 5, b + 4], 1, None);
+            }
+        }
+        let mut assign = vec![0u32; 9];
+        assign[4] = 1; // center cell only
+        let grown = grow_face_set(&grid, &assign, 1).unwrap();
+        assert_eq!(grown.iter().filter(|&&id| id == 1).count(), 9, "grow expands 1-ring around center quad");
+        // Isolated speckle surrounded by set 0 gets cleaned up by relax.
+        let relaxed = relax_face_set_boundary(&grid, &assign, 1).unwrap();
+        assert_eq!(relaxed[4], 0, "isolated speckle relaxed to surrounding majority set 0");
     }
 }
