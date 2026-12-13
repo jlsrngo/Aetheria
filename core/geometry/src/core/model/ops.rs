@@ -1275,9 +1275,9 @@ pub(super) fn op_face_normal(mesh: &PolyMesh, face: &Face) -> Vec3 {
 /// quad methods, kernel parity K9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum QuadTriangulateMethod {
-    /// Angle-beauty diagonal (Blender default): concave quads use the inside
-    /// diagonal (`is_quad_flip_v3`), convex quads the diagonal whose flip
-    /// would increase the dihedral angle across it (`BM_verts_calc_rotate_beauty`).
+    /// Beauty diagonal (Blender triangulate default): concave quads use
+    /// the inside diagonal (`is_quad_flip_v3`), convex quads the
+    /// `beautify_fill` 2D area criterion on the rotated quad.
     #[default]
     Beauty,
     /// Always the first diagonal (verts 0-2).
@@ -1342,9 +1342,13 @@ pub(super) fn op_quad_diagonal(pos: [Vec3; 4], method: QuadTriangulateMethod) ->
             } else if flip & (1 << 1) != 0 {
                 (1, 3)
             } else {
-                // `Some(cost) > 0` keeps diagonal (0,2); `None` is Blender's
-                // FLT_MAX degenerate cost, which also keeps (0,2).
-                match edge_ops::beautify_angle_cost(p1, p2, p3, p4) {
+                // Triangulate's beauty pass is `beautify_fill`, whose
+                // criterion is the 2D area cost (not the dihedral angle
+                // cost used by the Beautify modifier): flip to the
+                // alternate diagonal iff `fac(2-4) - fac(1-3) <= 0` in
+                // the rotated frame; `None` (degenerate new state)
+                // keeps diagonal (0,2), mirroring Blender's FLT_MAX.
+                match edge_ops::beautify_area_cost(p1, p2, p3, p4) {
                     Some(cost) if cost <= 0.0 => (1, 3),
                     _ => (0, 2),
                 }

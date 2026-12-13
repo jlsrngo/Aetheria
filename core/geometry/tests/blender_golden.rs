@@ -170,3 +170,67 @@ fn blender_golden_solidify_matches() {
     let out = solidify_mesh(&quad, 0.2, 0.0, false, 1).expect("solidify must succeed");
     assert_verts_close("solidify", &out, &golden_v, "solidify");
 }
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_poke_matches() {
+    // BMesh poke on cube faces: median centers coincide with face
+    // centroids on planar quads, so vertex positions must match exactly.
+    let golden_v = golden();
+    let mesh = make_box(2.0, 2.0, 2.0, 1);
+    let out = geometry::core::ops::poke_faces(&mesh, &geometry::FaceSelector::All, 1).expect("poke must succeed");
+    assert_verts_close("poke", &out, &golden_v, "poke");
+}
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_triangulate_matches() {
+    // BMesh triangulate on cube quads: compare the exact triangle sets
+    // (sorted position triples), which pins the diagonal choices.
+    let golden_v = golden();
+    // Asymmetric trapezoid prism (same fixture as the golden script):
+    // every quad has a unique beauty diagonal, unlike square faces.
+    let mut mesh = PolyMesh::new();
+    for &(x, y, z) in &[(0.0,0.0,0.0),(3.0,0.0,0.0),(2.0,2.0,0.0),(0.0,2.0,0.0),(0.0,0.0,1.0),(3.0,0.0,1.0),(2.0,2.0,1.0),(0.0,2.0,1.0)] {
+        mesh.add_vert(geometry::core::math::Vec3::new(x, y, z));
+    }
+    for f in [[0,3,2,1],[4,5,6,7],[0,1,5,4],[1,2,6,5],[2,3,7,6],[3,0,4,7]] {
+        mesh.add_face(smallvec::smallvec![f[0], f[1], f[2], f[3]], 1, None);
+    }
+    let out = geometry::core::ops::triangulate_faces(&mesh, &geometry::FaceSelector::All, 1).expect("triangulate must succeed");
+    let round3 = |p: [f64; 3]| [(p[0] * 1e6).round() / 1e6, (p[1] * 1e6).round() / 1e6, (p[2] * 1e6).round() / 1e6];
+    let raw: Vec<[f64; 3]> = golden_v["triangulate"]["verts"]
+        .as_array()
+        .expect("golden verts")
+        .iter()
+        .map(|p| { let a = p.as_array().unwrap(); [a[0].as_f64().unwrap(), a[1].as_f64().unwrap(), a[2].as_f64().unwrap()] })
+        .collect();
+    let sort_tri = |mut tri: Vec<[f64; 3]>| -> [[f64; 3]; 3] {
+        tri.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])).then(a[2].total_cmp(&b[2])));
+        [tri[0], tri[1], tri[2]]
+    };
+    let key = |t: &[[f64; 3]; 3]| -> Vec<f64> { t.iter().flatten().copied().collect() };
+    let by_key = |a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]| {
+        key(a).iter().zip(key(b)).fold(std::cmp::Ordering::Equal, |acc, (x, y)| acc.then_with(|| x.total_cmp(&y)))
+    };
+    let mut want: Vec<[[f64; 3]; 3]> = golden_v["triangulate"]["faces"]
+        .as_array()
+        .expect("golden faces")
+        .iter()
+        .map(|f| sort_tri(f.as_array().unwrap().iter().map(|i| round3(raw[i.as_u64().unwrap() as usize])).collect()))
+        .collect();
+    want.sort_by(&by_key);
+    let mut got: Vec<[[f64; 3]; 3]> = out
+        .faces
+        .iter()
+        .map(|f| sort_tri(f.verts.iter().map(|&vi| { let p = out.verts[vi]; round3([p.x, p.y, p.z]) }).collect()))
+        .collect();
+    got.sort_by(&by_key);
+    assert_eq!(got.len(), want.len(), "triangulate: triangle count");
+    for (g, w) in got.iter().zip(&want) {
+        for (gp, wp) in g.iter().zip(w.iter()) {
+            for i in 0..3 {
+                assert!((gp[i] - wp[i]).abs() < 1e-9, "triangulate: triangle {g:?} vs Blender {w:?}");
+            }
+        }
+    }
+}
