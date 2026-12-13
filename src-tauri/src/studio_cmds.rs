@@ -86,6 +86,12 @@ pub async fn render_nexus_video(
         audio_tracks: Vec::new(),
         sequencer: None,
         compositor: None,
+        compositor_dag: parsed_props
+            .get("compositorDag")
+            .and_then(|v| serde_json::from_value(v.clone()).ok()),
+        mastering: parsed_props
+            .get("mastering")
+            .and_then(|v| serde_json::from_value(v.clone()).ok()),
         lipsync_rms_track: None,
         engine: parsed_props.get("engine").and_then(serde_json::Value::as_str).map(str::to_string),
         denoise: parsed_props.get("denoise").and_then(serde_json::Value::as_str).map(str::to_string),

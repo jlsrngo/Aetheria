@@ -962,6 +962,8 @@ fn unified_3d_scene_renders_animated_mp4_with_audio_without_html_or_cdp() {
         audio_tracks: vec![],
         sequencer: None,
         compositor: None,
+        compositor_dag: None,
+        mastering: None,
         lipsync_rms_track: None,
         engine: None,
         denoise: None,
