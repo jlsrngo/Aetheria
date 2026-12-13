@@ -46,6 +46,14 @@ pub(crate) struct GbufferPipeline {
     // K-GP3 GP light pool (storage buffer + CPU-side list).
     pub(crate) gp_light_buf: wgpu::Buffer,
     pub(crate) gp_lights: Vec<crate::pipeline::gp_strokes::GpLight>,
+    // K-GP5 fill pipelines + sets.
+    pub(crate) gp_fill_pipeline: wgpu::RenderPipeline,
+    pub(crate) gp_fill_holdout_pipeline: wgpu::RenderPipeline,
+    pub(crate) gp_fill_bgl: wgpu::BindGroupLayout,
+    pub(crate) gp_fill_uniform_buf: wgpu::Buffer,
+    pub(crate) gp_fill_holdout_uniform_buf: wgpu::Buffer,
+    pub(crate) gp_fill_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
+    pub(crate) gp_fill_holdout_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
     // K-REN2 GPU wavefront compute pipelines.
     pub(crate) wavefront_pipeline: wgpu::ComputePipeline,
     pub(crate) wavefront_bgl: wgpu::BindGroupLayout,
@@ -826,6 +834,137 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+
+        // K-GP5 fill pipelines (normal premultiplied + holdout reveal).
+        let gp_fill_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("nprv3-gp-fill-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                    count: None,
+                },
+            ],
+        });
+        let gp_fill_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("gp-fill-shader"),
+            source: wgpu::ShaderSource::Wgsl(crate::pipeline::gp_strokes::GP_FILL_WGSL.into()),
+        });
+        let gp_fill_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("nprv3-gp-fill-layout"),
+            bind_group_layouts: &[&gp_fill_bgl],
+            push_constant_ranges: &[],
+        });
+        let mk_fill_pipeline = |label: &'static str,
+                                color: wgpu::BlendComponent,
+                                alpha: wgpu::BlendComponent| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&gp_fill_pl_layout),
+                vertex: wgpu::VertexState {
+                    module: &gp_fill_shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &gp_fill_shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: Some(wgpu::BlendState { color, alpha }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let gp_fill_pipeline = mk_fill_pipeline(
+            "nprv3-gp-fill-pipeline",
+            wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+            wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+        );
+        let gp_fill_holdout_pipeline = mk_fill_pipeline(
+            "nprv3-gp-fill-holdout-pipeline",
+            wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::Zero,
+                operation: wgpu::BlendOperation::Add,
+            },
+            wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        );
+        let mk_fill_uniform = |label: &'static str| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: std::mem::size_of::<crate::pipeline::gp_strokes::GpFillUniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let gp_fill_uniform_buf = mk_fill_uniform("nprv3-gp-fill-uniform");
+        let gp_fill_holdout_uniform_buf = mk_fill_uniform("nprv3-gp-fill-holdout-uniform");
         let gp_stroke_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("gp-strokes-shader"),
             source: wgpu::ShaderSource::Wgsl(crate::pipeline::gp_strokes::GP_STROKE_WGSL.into()),
@@ -1163,6 +1302,13 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             gp_depth_sampler,
             gp_light_buf,
             gp_lights: Vec::new(),
+            gp_fill_pipeline,
+            gp_fill_holdout_pipeline,
+            gp_fill_bgl,
+            gp_fill_uniform_buf,
+            gp_fill_holdout_uniform_buf,
+            gp_fill_sets: std::collections::HashMap::new(),
+            gp_fill_holdout_sets: std::collections::HashMap::new(),
             wavefront_pipeline,
             wavefront_bgl,
             wavefront_convert_pipeline,

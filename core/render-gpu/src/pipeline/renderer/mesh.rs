@@ -108,6 +108,25 @@ impl RigRenderer {
         self.gbuffer.set_gp_lights(lights);
     }
 
+    /// K-GP5: uploads GP fill vertices drawn under the strokes.
+    pub fn upload_gp_fills(
+        &mut self,
+        key: u64,
+        verts: &[crate::pipeline::gp_strokes::GpFillVertex],
+    ) -> Result<(), String> {
+        self.gbuffer.upload_gp_fills(&self.device, key, verts)
+    }
+
+    /// K-GP5: removes a GP fill set.
+    pub fn remove_gp_fills(&mut self, key: u64) {
+        self.gbuffer.remove_gp_fills(key);
+    }
+
+    /// K-GP5: GP fill vertex count for `key` (0 when absent).
+    pub fn gp_fill_count(&self, key: u64) -> u32 {
+        self.gbuffer.gp_fill_count(key)
+    }
+
     /// K-REN19: uploads a point cloud via the splat pass (tiny sigma billboards).
     pub fn upload_point_cloud(
         &mut self,

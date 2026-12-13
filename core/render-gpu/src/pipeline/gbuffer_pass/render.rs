@@ -1067,7 +1067,11 @@ impl GbufferPipeline {
         }
 
         // K-GP1/K-GP7: Grease Pencil strokes over the resolved frame.
-        if !self.gp_stroke_sets.is_empty() || !self.gp_holdout_sets.is_empty() {
+        if !self.gp_stroke_sets.is_empty()
+            || !self.gp_holdout_sets.is_empty()
+            || !self.gp_fill_sets.is_empty()
+            || !self.gp_fill_holdout_sets.is_empty()
+        {
             self.draw_gp_strokes(
                 device,
                 &mut encoder,

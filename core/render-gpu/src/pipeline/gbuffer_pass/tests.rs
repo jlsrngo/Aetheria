@@ -1011,6 +1011,73 @@
     }
 
     #[test]
+    fn kgp5_gp_fill_annulus_paints_ring_not_centre() {
+        use crate::pipeline::gp_strokes::gp_fill_vertex_soup;
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(101, &uv_sphere(0.5, 24, 32));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.1, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 101,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.45, 0.7, 1.0],
+            shadow_color: [0.15, 0.2, 0.35, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.08, 0.09, 0.12, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+        let base = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+
+        // Annulus in plane z=0.62: outer +-0.3, hole +-0.15, 8 triangles.
+        let o = 0.3f32;
+        let i = 0.15f32;
+        let z = 0.62f32;
+        let verts: Vec<[f32; 3]> = vec![
+            [-o, -o, z], [o, -o, z], [o, o, z], [-o, o, z],
+            [-i, -i, z], [i, -i, z], [i, i, z], [-i, i, z],
+        ];
+        let tris: Vec<[u32; 3]> = vec![
+            [0, 1, 5], [0, 5, 4],
+            [1, 2, 6], [1, 6, 5],
+            [2, 3, 7], [2, 7, 6],
+            [3, 0, 4], [3, 4, 7],
+        ];
+        let soup = gp_fill_vertex_soup(&verts, &tris, [1.0, 0.1, 0.1, 1.0], 0);
+        assert_eq!(soup.len(), 24);
+        renderer.upload_gp_fills(61, &soup).unwrap();
+        assert_eq!(renderer.gp_fill_count(61), 24);
+        let filled = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        let centre = (64 * 128 + 64) * 4;
+        assert_eq!(
+            filled[centre..centre + 4],
+            base[centre..centre + 4],
+            "hole centre must stay at baseline"
+        );
+        // Ring pixel at x=+0.22 (between hole 0.15 and outer 0.3).
+        let ring = (64 * 128 + 85) * 4;
+        let red_gain = (filled[ring] as i32 - filled[ring + 2] as i32)
+            - (base[ring] as i32 - base[ring + 2] as i32);
+        assert!(red_gain > 15, "annulus ring must paint red (gain={red_gain})");
+
+        renderer.remove_gp_fills(61);
+        let restored = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item])
+            .unwrap();
+        assert_eq!(restored, base, "removing fills must restore the baseline");
+    }
+
+    #[test]
     fn kmot_ren14_sphere_probes_tint_sides_warm_and_cool() {
         use crate::schema::NprV3Settings;
         use crate::{IrradianceProbeSh, SphereProbeDesc};

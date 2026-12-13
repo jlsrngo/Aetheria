@@ -552,6 +552,10 @@ impl UnifiedScene {
         const GP_STROKE_SET_KEY: u64 = 999_910;
         let gp_segments = crate::grease_pencil::evaluated_gp_segments(&frame.gp_strokes);
         renderer.upload_gp_strokes(GP_STROKE_SET_KEY, &gp_segments)?;
+        // K-GP5 bridge: triangulated fills drawn under the strokes.
+        const GP_FILL_SET_KEY: u64 = 999_915;
+        let gp_fills = crate::grease_pencil::evaluated_gp_fill_vertices(&frame.gp_strokes);
+        renderer.upload_gp_fills(GP_FILL_SET_KEY, &gp_fills)?;
         // K-GP3 bridge: GP light pool from sun + lookdev settings.
         let gp_lights = render_gpu::gp_strokes::gp_lights_from_settings(
             light_dir,

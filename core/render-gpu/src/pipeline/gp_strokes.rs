@@ -615,6 +615,152 @@ pub fn gp_dot_segments(
         .collect()
 }
 
+/// One fill vertex (48 bytes): position (+w=1), RGBA premultiplied at
+/// draw time, normal xyz + flags packed in w (bit0 use-lights, bit1
+/// order-3d depth, bit2 holdout).
+#[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
+#[repr(C)]
+pub struct GpFillVertex {
+    pub pos: [f32; 4],
+    pub color: [f32; 4],
+    pub normal_flags: [f32; 4],
+}
+
+/// Fill vertex flag bits (packed into `normal_flags.w`).
+pub const GP_FILL_USE_LIGHTS: u32 = 1;
+pub const GP_FILL_ORDER3D: u32 = 2;
+pub const GP_FILL_HOLDOUT: u32 = 4;
+
+/// Expands indexed triangles into a non-indexed fill vertex soup with
+/// flat face normals.
+pub fn gp_fill_vertex_soup(
+    vertices: &[[f32; 3]],
+    triangles: &[[u32; 3]],
+    color: [f32; 4],
+    flags: u32,
+) -> Vec<GpFillVertex> {
+    let mut out = Vec::with_capacity(triangles.len() * 3);
+    for t in triangles {
+        let (a, b, c) = (
+            vertices[t[0] as usize],
+            vertices[t[1] as usize],
+            vertices[t[2] as usize],
+        );
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let n = norm3(cross3(u, w));
+        for p in [a, b, c] {
+            out.push(GpFillVertex {
+                pos: [p[0], p[1], p[2], 1.0],
+                color,
+                normal_flags: [n[0], n[1], n[2], flags as f32],
+            });
+        }
+    }
+    out
+}
+
+pub const GP_FILL_WGSL: &str = r#"
+struct FillUniform {
+    view_proj: mat4x4<f32>,
+    params: vec4<f32>,
+};
+struct FillVert {
+    pos: vec4<f32>,
+    color: vec4<f32>,
+    normal_flags: vec4<f32>,
+};
+struct GpLight {
+    color_type: vec4<f32>,
+    position_spot: vec4<f32>,
+    forward_blend: vec4<f32>,
+    right_: vec4<f32>,
+    up_: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u: FillUniform;
+@group(0) @binding(1) var<storage, read> verts: array<FillVert>;
+@group(0) @binding(2) var<storage, read> gp_lights: array<GpLight, 16>;
+@group(0) @binding(3) var gp_scene_depth_tx: texture_depth_2d;
+@group(0) @binding(4) var gp_depth_samp: sampler;
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) color: vec4<f32>,
+    @location(1) wpos: vec3<f32>,
+    @location(2) normal: vec3<f32>,
+    @location(3) @interpolate(flat) flags: u32,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
+    let v = verts[vid];
+    var out: VsOut;
+    out.pos = u.view_proj * v.pos;
+    out.color = v.color;
+    out.wpos = v.pos.xyz;
+    out.normal = v.normal_flags.xyz;
+    out.flags = u32(v.normal_flags.w + 0.5);
+    return out;
+}
+
+fn gp_lighting(wpos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    var light_accum = vec3<f32>(0.0);
+    for (var i = 0u; i < 16u; i++) {
+        let gl = gp_lights[i];
+        if (gl.color_type.x == -1.0) {
+            break;
+        }
+        var L = gl.position_spot.xyz - wpos;
+        var vis = 1.0;
+        let ltype = u32(gl.color_type.w + 0.5);
+        if (ltype == 1u) {
+            let rot_scale = mat3x3<f32>(gl.right_.xyz, gl.up_.xyz, gl.forward_blend.xyz);
+            var local_L = rot_scale * L;
+            let lz = select(1e-6, local_L.z, abs(local_L.z) >= 1e-6);
+            local_L /= abs(lz);
+            let ellipse = inverseSqrt(dot(local_L, local_L));
+            vis *= smoothstep(0.0, 1.0, (ellipse - gl.position_spot.w) / gl.forward_blend.w);
+            vis *= step(0.0, local_L.z);
+        }
+        let L2 = dot(L, L);
+        if (ltype < 2u) {
+            vis /= L2;
+        } else {
+            L = gl.forward_blend.xyz;
+        }
+        if (ltype != 3u) {
+            L /= sqrt(dot(L, L));
+            vis *= clamp(dot(normal, L), 0.0, 1.0);
+        }
+        light_accum += vis * gl.color_type.xyz;
+    }
+    return clamp(light_accum, vec3<f32>(0.0), vec3<f32>(1e10));
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    if ((in.flags & 2u) != 0u) {
+        let uv = in.pos.xy / u.params.yz;
+        let scene_depth = textureSampleLevel(gp_scene_depth_tx, gp_depth_samp, uv, 0);
+        if (in.pos.z > scene_depth) {
+            discard;
+        }
+    }
+    let a = in.color.a;
+    if (a < 0.001) {
+        discard;
+    }
+    if (u.params.x > 0.5) {
+        return vec4<f32>(0.0, 0.0, 0.0, a);
+    }
+    var rgb = in.color.rgb;
+    if ((in.flags & 1u) != 0u) {
+        rgb *= gp_lighting(in.wpos, normalize(in.normal));
+    }
+    return vec4<f32>(rgb * a, a);
+}
+"#;
+
 pub const GP_STROKE_WGSL: &str = r#"
 struct Seg {
     p0: vec4<f32>,
@@ -1029,6 +1175,15 @@ pub struct GpStrokeUniform {
     pub cam_back: [f32; 4],
 }
 
+/// Fill pass uniform (80 bytes): view-projection + params
+/// (`x` = holdout mode, `yz` = viewport size for depth sampling).
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct GpFillUniform {
+    pub view_proj: [[f32; 4]; 4],
+    pub params: [f32; 4],
+}
+
 impl crate::pipeline::gbuffer_pass::GbufferPipeline {
     /// Uploads (or replaces) a GP stroke segment set under `key`
     /// (K-GP1). Segments flagged `GP_STROKE_HOLDOUT` go to the reveal
@@ -1081,6 +1236,46 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         self.gp_lights = lights.to_vec();
     }
 
+    /// K-GP5: uploads (or replaces) a GP fill vertex set under `key`.
+    /// Vertices flagged `GP_FILL_HOLDOUT` go to the reveal set.
+    pub(crate) fn upload_gp_fills(
+        &mut self,
+        device: &wgpu::Device,
+        key: u64,
+        verts: &[GpFillVertex],
+    ) -> Result<(), String> {
+        use wgpu::util::DeviceExt;
+        let upload = |map: &mut std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
+                          part: Vec<GpFillVertex>| {
+            if part.is_empty() {
+                map.remove(&key);
+                return;
+            }
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("nprv3-gp-fills"),
+                contents: bytemuck::cast_slice(&part),
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            });
+            map.insert(key, (buffer, part.len() as u32));
+        };
+        let (normal, holdout): (Vec<_>, Vec<_>) = verts.iter().copied().partition(|v| {
+            (v.normal_flags[3] as u32 & GP_FILL_HOLDOUT) == 0
+        });
+        upload(&mut self.gp_fill_sets, normal);
+        upload(&mut self.gp_fill_holdout_sets, holdout);
+        Ok(())
+    }
+
+    pub(crate) fn remove_gp_fills(&mut self, key: u64) {
+        self.gp_fill_sets.remove(&key);
+        self.gp_fill_holdout_sets.remove(&key);
+    }
+
+    pub(crate) fn gp_fill_count(&self, key: u64) -> u32 {
+        self.gp_fill_sets.get(&key).map(|(_, n)| *n).unwrap_or(0)
+            + self.gp_fill_holdout_sets.get(&key).map(|(_, n)| *n).unwrap_or(0)
+    }
+
     /// Draws all GP stroke sets (sorted by key): normal strokes into
     /// the GP accumulation target, holdout strokes into the reveal
     /// target (K-GP7), then composites premultiplied GP modulated by
@@ -1101,7 +1296,10 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         width: u32,
         height: u32,
     ) {
-        if (self.gp_stroke_sets.is_empty() && self.gp_holdout_sets.is_empty())
+        if (self.gp_stroke_sets.is_empty()
+            && self.gp_holdout_sets.is_empty()
+            && self.gp_fill_sets.is_empty()
+            && self.gp_fill_holdout_sets.is_empty())
             || width == 0
             || height == 0
         {
@@ -1134,6 +1332,20 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             &self.gp_light_buf,
             0,
             bytemuck::cast_slice(&gp_light_array(&self.gp_lights)),
+        );
+        let make_fill_uniform = |holdout_mode: f32| GpFillUniform {
+            view_proj: view_proj.to_cols_array_2d(),
+            params: [holdout_mode, width as f32, height as f32, 0.0],
+        };
+        queue.write_buffer(
+            &self.gp_fill_uniform_buf,
+            0,
+            bytemuck::bytes_of(&make_fill_uniform(0.0)),
+        );
+        queue.write_buffer(
+            &self.gp_fill_holdout_uniform_buf,
+            0,
+            bytemuck::bytes_of(&make_fill_uniform(1.0)),
         );
 
         let draw_sets = |encoder: &mut wgpu::CommandEncoder,
@@ -1200,13 +1412,90 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             }
         };
 
+        // K-GP5 fills first (upstream draws fill under stroke), clearing
+        // both GP targets; stroke passes then accumulate on top.
+        let draw_fill_sets = |encoder: &mut wgpu::CommandEncoder,
+                              pipeline: &wgpu::RenderPipeline,
+                              uniform_buf: &wgpu::Buffer,
+                              sets: &std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
+                              view: &wgpu::TextureView,
+                              label: &str| {
+            let mut keys: Vec<u64> = sets.keys().copied().collect();
+            keys.sort_unstable();
+            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(label),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+            });
+            rpass.set_pipeline(pipeline);
+            for key in keys {
+                let (buffer, count) = &sets[&key];
+                if *count == 0 {
+                    continue;
+                }
+                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("nprv3-gp-fill-bg"),
+                    layout: &self.gp_fill_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: uniform_buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: self.gp_light_buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(&targets.depth_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::Sampler(&self.gp_depth_sampler),
+                        },
+                    ],
+                });
+                rpass.set_bind_group(0, &bg, &[]);
+                rpass.draw(0..*count, 0..1);
+            }
+        };
+        draw_fill_sets(
+            encoder,
+            &self.gp_fill_pipeline,
+            &self.gp_fill_uniform_buf,
+            &self.gp_fill_sets,
+            &targets.gp_view,
+            "nprv3-gp-fill-pass",
+        );
+        draw_fill_sets(
+            encoder,
+            &self.gp_fill_holdout_pipeline,
+            &self.gp_fill_holdout_uniform_buf,
+            &self.gp_fill_holdout_sets,
+            &targets.reveal_view,
+            "nprv3-gp-fill-reveal-pass",
+        );
+
         draw_sets(
             encoder,
             &self.gp_stroke_pipeline,
             &self.gp_stroke_uniform_buf,
             &self.gp_stroke_sets,
             &targets.gp_view,
-            true,
+            false,
             "nprv3-gp-accum-pass",
         );
         draw_sets(
@@ -1215,7 +1504,7 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             &self.gp_holdout_uniform_buf,
             &self.gp_holdout_sets,
             &targets.reveal_view,
-            true,
+            false,
             "nprv3-gp-reveal-pass",
         );
 
@@ -1458,5 +1747,10 @@ mod tests {
         validator
             .validate(&composite)
             .expect("gp composite WGSL must pass Naga validation");
+        let fill = naga::front::wgsl::parse_str(GP_FILL_WGSL)
+            .expect("gp fill WGSL must parse cleanly");
+        validator
+            .validate(&fill)
+            .expect("gp fill WGSL must pass Naga validation");
     }
 }

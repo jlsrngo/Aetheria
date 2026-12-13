@@ -46,6 +46,7 @@ sesuai konvensi indeks.
 | K-GP4 depth merge | Mode 3D-location per segmen (flag `GP_STROKE_ORDER3D`, datablock `GpStroke.depth_order_3d`): fragment menguji manual `frag_depth > texture(gp_scene_depth_tx)` lalu discard (port `gpencil_frag.glsl`); depth_tex kini TEXTURE_BINDING + sampler nearest khusus. Mode 2D (default) menggambar atas scene. Deviasi: di mode 2D urutan overlap dalam satu stroke ditentukan urutan gambar (upstream menulis depth eksplisit per stroke/point ke buffer GP) |
 | K-GP3 GP lighting | Port `gpencil_lighting()` + pool upstream: storage buffer 16 light (sentinel `-1`), spot ellipse/blend + cone mask, decay `1/d²` non-sun, Lambert dengan normal stroke `cross(cross(T,cam_back),T)` (dot = billboard right), faktor daya upstream (`1/π` sun, `1/4π²` point/spot, `1/4π` area). Builder CPU `GpLight::{ambient,sun,point,spot}` + `gp_lights_from_settings` (IBL ambient + sun + extra lights; area→spot 90°). Flag segment `GP_STROKE_USE_LIGHTS` (datablock `GpStroke.use_lights`); tanpa flag = shadeless. Deviasi: pool dibatasi 16 (upstream 128); tidak ada light linking per objek |
 | K-GP5 fill grouping (A6a, geometry) | File baru `core/geometry/src/grease_pencil/fill.rs`: `triangulate_fill_groups` mengelompokkan kurva per `fill_id` (negatif = singleton), memproyeksikan ke bidang Newell grup, menentukan pulau/lubang dari kedalaman kontainment, dan mentriangulasi dengan `triangulate_polygon_with_holes_2d` existing (orientasi ulang CCW/CW). Deviasi: pemotongan titik-temu self-intersecting dan flood-fill `leak_size` (alat paint) belum diporting |
+| K-GP5 fill render (A6b) | Pipeline fill di render-gpu (`GP_FILL_WGSL`: soup segitiga, lighting pool sama, depth test opsional per-fill, holdout→reveal) digambar di bawah stroke ke target akumulasi; bridge `evaluated_gp_fill_vertices` (stroke cyclic + `fill_opacity>0`, guide ikut membentuk grup tapi tak digambar sebagai stroke; warna dari stroke pertama grup). Deviasi: warna/flags fill diambil dari stroke pertama per grup |
 
 ## Rencana fase (per §11 spesifikasi, dipecah per sub-langkah terverifikasi)
 
@@ -157,3 +158,9 @@ sesuai konvensi indeks.
 - K-GP5 (A6a geometry): `cargo test -p geometry --lib grease_pencil` →
   20 passed (4 oracle baru fill: annulus area 16−4=12, grouping
   per-id/singleton, bidang miring Newell area √2, input degenerate).
+- K-GP5 (A6b render+bridge): `cargo test -p render-gpu --lib
+  kgp5_gp_fill_annulus_paints_ring_not_centre` → 1 passed (ring annulus
+  terpaint merah, tengah lubang persis baseline, removal pulihkan
+  baseline); `cargo test -p scene-core --lib grease_pencil` → 20 passed
+  (bridge fill vertices: 6 soup verts persegi, alpha 0.4, mapping Y-up);
+  e2e GP lama tetap hijau (2 passed + paint-through 1 passed).

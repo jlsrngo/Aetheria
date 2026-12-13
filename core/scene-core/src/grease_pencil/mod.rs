@@ -763,12 +763,96 @@ pub fn gp_stroke_to_render_points(
 /// Converts evaluated frame strokes into GPU segment instances for
 /// `RigRenderer::upload_gp_strokes` (kernel K-GP1 bridge). Hidden
 /// strokes contribute nothing.
+/// Converts evaluated frame strokes into GPU fill vertices
+/// (kernel K-GP5 bridge): cyclic strokes with positive fill opacity
+/// (including fill guides) group by `fill_id` and triangulate via
+/// `geometry::grease_pencil::triangulate_fill_groups` in layer-
+/// transformed Y-up space. Fill color/opacity/lighting flags come
+/// from the first stroke contributing to each group.
+pub fn evaluated_gp_fill_vertices(
+    strokes: &[crate::unified_scene::EvaluatedGpStroke],
+) -> Vec<render_gpu::gp_strokes::GpFillVertex> {
+    use render_gpu::gp_strokes::{
+        gp_fill_vertex_soup, GpFillVertex, GP_FILL_HOLDOUT, GP_FILL_ORDER3D, GP_FILL_USE_LIGHTS,
+    };
+    let mut inputs: Vec<geometry::grease_pencil::GpFillCurveInput> = Vec::new();
+    let mut first_by_fill_id: std::collections::BTreeMap<i32, usize> =
+        std::collections::BTreeMap::new();
+    for (si, evaluated) in strokes.iter().enumerate() {
+        let stroke = &evaluated.stroke;
+        if stroke.hide_stroke || !stroke.cyclic || stroke.fill_opacity <= 0.0 {
+            continue;
+        }
+        let render_points = gp_stroke_to_render_points(stroke, &evaluated.props);
+        let points: Vec<geometry::core::math::Vec3> = render_points
+            .iter()
+            .map(|p| {
+                geometry::core::math::Vec3::new(
+                    p.co[0] as f64,
+                    p.co[1] as f64,
+                    p.co[2] as f64,
+                )
+            })
+            .collect();
+        if points.len() < 3 {
+            continue;
+        }
+        first_by_fill_id
+            .entry(stroke.fill_id)
+            .or_insert(si);
+        inputs.push(geometry::grease_pencil::GpFillCurveInput {
+            points,
+            fill_id: stroke.fill_id,
+        });
+    }
+    let meshes = geometry::grease_pencil::triangulate_fill_groups(&inputs);
+    let mut out: Vec<GpFillVertex> = Vec::new();
+    for mesh in &meshes {
+        let Some(&si) = first_by_fill_id.get(&mesh.fill_id) else {
+            continue;
+        };
+        let evaluated = &strokes[si];
+        let stroke = &evaluated.stroke;
+        let mut flags = 0u32;
+        if stroke.use_lights {
+            flags |= GP_FILL_USE_LIGHTS;
+        }
+        if stroke.depth_order_3d {
+            flags |= GP_FILL_ORDER3D;
+        }
+        if stroke.holdout {
+            flags |= GP_FILL_HOLDOUT;
+        }
+        let color = [
+            stroke.fill_color[0],
+            stroke.fill_color[1],
+            stroke.fill_color[2],
+            (stroke.fill_color[3]
+                * stroke.fill_opacity
+                * evaluated.props.opacity.clamp(0.0, 1.0))
+                .clamp(0.0, 1.0),
+        ];
+        let soup_vertices: Vec<[f32; 3]> = mesh
+            .vertices
+            .iter()
+            .map(|v| [v.x as f32, v.y as f32, v.z as f32])
+            .collect();
+        out.extend(gp_fill_vertex_soup(
+            &soup_vertices,
+            &mesh.triangles,
+            color,
+            flags,
+        ));
+    }
+    out
+}
+
 pub fn evaluated_gp_segments(
     strokes: &[crate::unified_scene::EvaluatedGpStroke],
 ) -> Vec<render_gpu::gp_strokes::GpStrokeSegmentData> {
     let mut out = Vec::new();
     for evaluated in strokes {
-        if evaluated.stroke.hide_stroke {
+        if evaluated.stroke.hide_stroke || evaluated.stroke.is_fill_guide {
             continue;
         }
         let points = gp_stroke_to_render_points(&evaluated.stroke, &evaluated.props);
@@ -1959,6 +2043,37 @@ mod tests {
         let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated));
         assert_eq!(segs.len(), 1);
         assert_ne!(segs[0].flags & GP_STROKE_ORDER3D, 0);
+    }
+
+    #[test]
+    fn gp_bridge_fill_vertices_from_cyclic_square() {
+        let square = vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(1.0, 0.0, 0.0),
+            GpPoint::new(1.0, 1.0, 0.0),
+            GpPoint::new(0.0, 1.0, 0.0),
+        ];
+        let mut stroke = GpStroke::new(square);
+        stroke.cyclic = true;
+        stroke.fill_id = 4;
+        stroke.fill_color = [1.0, 0.0, 0.0, 0.8];
+        stroke.fill_opacity = 0.5;
+        let evaluated = crate::unified_scene::EvaluatedGpStroke {
+            datablock: "hero".to_string(),
+            layer_index: 0,
+            stroke,
+            props: GpLayerProps::default(),
+            material: None,
+        };
+        let verts = evaluated_gp_fill_vertices(std::slice::from_ref(&evaluated));
+        assert_eq!(verts.len(), 6, "square = 2 triangles = 6 soup vertices");
+        assert!(verts.iter().all(|v| (v.color[3] - 0.4).abs() < 1e-6));
+        // Datablock (1,1,0) maps to Y-up (1,0,-1).
+        assert!(verts.iter().any(|v| v.pos == [1.0, 0.0, -1.0, 1.0]));
+        // Open stroke never fills.
+        let mut open = evaluated.clone();
+        open.stroke.cyclic = false;
+        assert!(evaluated_gp_fill_vertices(&[open]).is_empty());
     }
 
     #[test]
