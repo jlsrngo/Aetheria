@@ -562,7 +562,7 @@ pub(super) fn eval_fill_curve(
 
 pub(super) fn eval_set_material(
     graph: &GeometryNodeGraph,
-    _node_id: &str,
+    node_id: &str,
     kind: &GeoNodeKind,
     external: &BTreeMap<String, PolyMesh>,
     visiting: &mut BTreeSet<String>,
@@ -575,9 +575,22 @@ pub(super) fn eval_set_material(
                     GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
                     other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
                 };
-                let idx = (*material_index).min(u16::MAX as usize) as u16;
-                for face in &mut mesh.faces {
-                    face.mat_id = idx;
+                for fi in 0..mesh.faces.len() {
+                    let (centroid, normal) = face_centroid_normal(&mesh, fi);
+                    let ctx = FieldContext {
+                        index: fi,
+                        count: mesh.faces.len(),
+                        pos: centroid,
+                        normal,
+                        face_area: super::geometry_set_ops::face_area_of(&mesh, fi),
+                        material_index: mesh.faces[fi].mat_id as i64,
+                        ..Default::default()
+                    };
+                    let v = material_index.eval(&ctx);
+                    if !v.is_finite() {
+                        return Err(format!("[CHECK] SetMaterial '{node_id}': material index at face {fi} must be finite (got {v})"));
+                    }
+                    mesh.faces[fi].mat_id = v.round().clamp(0.0, u16::MAX as f64) as u16;
                 }
                 if attributes.is_empty() {
                     GeoValue::Mesh(mesh)

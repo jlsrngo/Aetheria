@@ -244,10 +244,11 @@ pub enum GeoNodeKind {
         curve: String,
         cuts: Box<FieldExpr>,
     },
-    /// Assigns a material index to all faces (Blender Set Material Index).
+    /// Assigns a material index from an int field evaluated per face
+    /// (Blender Set Material Index).
     SetMaterial {
         input: String,
-        material_index: usize,
+        material_index: Box<FieldExpr>,
     },
     /// Stores a field as the point-domain `id` attribute (Blender Set ID).
     SetId {

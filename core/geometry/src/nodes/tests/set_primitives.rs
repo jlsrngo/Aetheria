@@ -7,7 +7,7 @@
         nodes.insert("cube".into(), GeoNodeKind::Cube { sx: 1.0, sy: 1.0, sz: 1.0 });
         nodes.insert(
             "mat".into(),
-            GeoNodeKind::SetMaterial { input: "cube".into(), material_index: 3 },
+            GeoNodeKind::SetMaterial { input: "cube".into(), material_index: Box::new(FieldExpr::Add { a: Box::new(FieldExpr::MaterialIndex), b: Box::new(FieldExpr::Const { value: 3.0 }) }) },
         );
         nodes.insert(
             "shade".into(),
