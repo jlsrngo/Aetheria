@@ -1144,6 +1144,12 @@ pub enum GeoNodeKind {
         curve: String,
         field: Box<FieldExpr>,
     },
+    /// Sets the point-domain `tilt` attribute from a field (Blender
+    /// Set Curve Tilt).
+    SetCurveTilt {
+        curve: String,
+        tilt_field: Box<FieldExpr>,
+    },
     /// Sets the point-domain `radius` attribute (Blender Set Point Radius;
     /// same storage/eval as Set Curve Radius in this graph model).
     SetPointRadius {
@@ -2240,6 +2246,7 @@ impl GeometryNodeGraph {
             GeoNodeKind::SampleCurve { .. } => spatial::eval_sample_curve(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::CurveLength { .. } => spatial::eval_curve_length(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SetCurveRadius { .. } => spatial::eval_set_curve_radius(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SetCurveTilt { .. } => spatial::eval_set_curve_tilt(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SetPointRadius { .. } => spatial::eval_set_curve_radius(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SetNurbsOrder { .. } => spatial::eval_set_nurbs_order(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SetNurbsWeight { .. } => spatial::eval_set_nurbs_weight(self, node_id, kind, external, visiting, cache),

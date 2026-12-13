@@ -1198,6 +1198,11 @@ fn curve_attr_f64(attrs: &GeometryAttributes, name: &str, i: usize) -> Option<f6
             .map(|x| x as f64)
     };
     match &a.storage {
+        AttributeStorage::Bool(v) => v
+            .get(i)
+            .copied()
+            .or_else(|| v.first().copied())
+            .map(|b| if b { 1.0 } else { 0.0 }),
         AttributeStorage::Float(v) => pick(v),
         AttributeStorage::Int(v) => pick_i(v),
         AttributeStorage::Single(inner) => match &**inner {
@@ -1240,6 +1245,9 @@ fn nurbs_ctx(ctx: &mut FieldContext, attributes: &GeometryAttributes, i: usize, 
     if let Some(o) = curve_attr_f64(attributes, "nurbs_order", 0) {
         ctx.nurbs_order = o;
     }
+    if let Some(c) = curve_attr_f64(attributes, "cyclic", 0) {
+        ctx.spline_cyclic = c;
+    }
 }
 
 pub(super) fn eval_set_curve_radius(
@@ -1278,6 +1286,34 @@ pub(super) fn eval_set_curve_radius(
     attributes.attributes.insert(
         "radius".into(),
         NamedAttribute::new("radius", AttributeDomain::Point, AttributeStorage::Float(radii)),
+    );
+    Ok(GeoValue::AttributedCurve { points, handles_left, handles_right, spline_type, attributes })
+}
+
+pub(super) fn eval_set_curve_tilt(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SetCurveTilt { curve, tilt_field } = kind else { unreachable!() };
+    let (points, handles_left, handles_right, spline_type, mut attributes) =
+        curve_parts(graph, curve, node_id, "SetCurveTilt", external, visiting, cache)?;
+    let mut tilts: Vec<f64> = Vec::with_capacity(points.len());
+    for (i, p) in points.iter().enumerate() {
+        let mut ctx = field_ctx(i, points.len(), *p, Vec3::Z);
+        nurbs_ctx(&mut ctx, &attributes, i, spline_type);
+        let v = tilt_field.eval(&ctx);
+        if !v.is_finite() {
+            return Err(format!("[CHECK] SetCurveTilt '{node_id}': tilt at point {i} must be finite (got {v})"));
+        }
+        tilts.push(v);
+    }
+    attributes.attributes.insert(
+        "tilt".into(),
+        NamedAttribute::new("tilt", AttributeDomain::Point, AttributeStorage::Float(tilts)),
     );
     Ok(GeoValue::AttributedCurve { points, handles_left, handles_right, spline_type, attributes })
 }

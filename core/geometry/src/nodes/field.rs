@@ -62,6 +62,8 @@ pub struct FieldContext {
     pub nurbs_order: f64,
     /// NURBS weight of the current point (curve point domain).
     pub nurbs_weight: f64,
+    /// Spline cyclic flag of the current spline (curve domains).
+    pub spline_cyclic: f64,
 }
 
 thread_local! {
@@ -109,6 +111,7 @@ impl Default for FieldContext {
             scene_time_s: 0.0,
             nurbs_order: 0.0,
             nurbs_weight: 1.0,
+            spline_cyclic: 0.0,
         }
     }
 }
@@ -153,6 +156,8 @@ pub enum FieldExpr {
     NurbsOrder,
     /// Weight of the current control point (Blender NURBS Weight field).
     NurbsWeight,
+    /// Whether the current spline is cyclic (Blender Input Spline Cyclic).
+    SplineCyclic,
     HashNoise {
         #[serde(default = "default_one_f64")]
         scale: f64,
@@ -666,6 +671,7 @@ impl FieldExpr {
                 }
             }
             Self::NurbsWeight => ctx.nurbs_weight,
+            Self::SplineCyclic => ctx.spline_cyclic,
             Self::BooleanMath { a, b, operation } => {
                 let av = a.eval(ctx) > 0.5;
                 let bv = b.as_ref().map(|x| x.eval(ctx) > 0.5).unwrap_or(false);

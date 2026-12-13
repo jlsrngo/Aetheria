@@ -551,6 +551,33 @@ fn kmot_sim18_image_info_outputs() {
 }
 
 #[test]
+fn kmot_sim18_curve_tilt_and_spline_cyclic_field() {
+    // Set Curve Tilt writes the point `tilt` attribute; the SplineCyclic
+    // field reads back the stored cyclic flag (Input Spline Cyclic).
+    let g = graph(
+        vec![
+            ("line", GeoNodeKind::LineCurve { points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 1.0, 0.0]] }),
+            ("tilt", GeoNodeKind::SetCurveTilt { curve: "line".into(), tilt_field: Box::new(FieldExpr::Const { value: 0.5 }) }),
+            ("cyc", GeoNodeKind::SetSplineCyclic { curve: "tilt".into(), cyclic: true }),
+            ("rad", GeoNodeKind::SetCurveRadius { curve: "cyc".into(), field: Box::new(FieldExpr::SplineCyclic) }),
+        ],
+        "rad",
+    );
+    let attrs = match eval(&g, "rad") {
+        GeoValue::AttributedCurve { attributes, .. } => attributes,
+        other => panic!("expected AttributedCurve {other:?}"),
+    };
+    match &attrs.get("tilt").unwrap().storage {
+        AttributeStorage::Float(v) => assert_eq!(v, &vec![0.5, 0.5, 0.5]),
+        other => panic!("tilt storage {other:?}"),
+    }
+    match &attrs.get("radius").unwrap().storage {
+        AttributeStorage::Float(v) => assert!(v.iter().all(|x| *x == 1.0), "cyclic radius: {v:?}"),
+        other => panic!("radius storage {other:?}"),
+    }
+}
+
+#[test]
 fn kmot_sim18_mesh_wraps_bevel_dual_separate_edgesplit_uv() {
     // Fase 3A wraps: MeshBevel / DualMesh / SeparateComponents /
     // EdgeSplit / UvUnwrap / UvPackIslands over existing core ops.
