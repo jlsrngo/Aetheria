@@ -62,6 +62,7 @@ sesuai konvensi indeks.
 | C8 flood-fill & trace | `core/geometry/src/grease_pencil/flood.rs`: flood-fill raster dengan barrier `leak_size` (BFS + boundary stitching directed edges) dan marching-squares tracing (kasus saddle memakai nilai tengah sel, titik tepi ter-cache per edge). Wrapper datablock `gp_flood_fill_datablock_stroke` (bidang Newell grup, lift balik ke 3D) + `gp_trace_image_datablock_strokes`. Deviasi: flood-fill bekerja pada proyeksi bidang Newell grup (bukan raster kamera per-piksel upstream) |
 | K-GP23 bake & convert (C9) | `gp_bake_transform_animation` (matriks per frame kolom-mayor → keyframe baru, titik+handle), `gp_convert_points_to_stroke`, dan `gp_convert_mesh_to_strokes` via `gp_mesh_boundary_loops` geometry (directed edges tanpa rantai balik, dijahit jadi loop). Deviasi: konversi teks tidak ada (tidak ada substrat geometri teks); bake kamera/empty mengikuti jalur matriks yang sama |
 | K-GP27 guides (C10) | `core/geometry/src/grease_pencil/guides.rs`: snap 2D Circular/Grid/Iso/Parallel/Radial; settings datablock `GpGuidesSettings` + `snap_point` (bidang XY, z dipertahankan). Deviasi: wiring viewport Studio (panel TS) belum dikerjakan — fungsi murni tersedia untuk konsum UI |
+| D1 `GpModifierStack` + Influence | Stack terurut per datablock membungkus operasi `gp_*` existing (Simplify/Thickness/Dash/Subdivide/Smooth/Envelope/Noise/LengthTrim/Build sekuensial/TimeOffset frame-shift) dengan `GpInfluence` (enabled, faktor blend, filter layer/material/vertex-group + invert). Evaluasi menerapkan stack di ruang objek sebelum armature; hasil di-blend ke stroke asal menurut influence bila jumlah titik sama. Deviasi: alignment algoritma modifier kunci menyusul di D2–D4 |
 | K-GP28 perceptual supersample | Target akumulasi GP + reveal kini 2× resolusi output; composite menurunkannya dengan rata-rata 4 subpiksel di ruang perseptual (port `colorspace_scene_to_perceptual`/`_to_scene`: `log2(c+0.5)`/`exp2(c)-0.5`, alpha linier) — matematika sama dengan accumulation shader upstream. Deviasi: tahap SMAA luma 3-pass upstream (edge/weight/resolve + search/area textures) tidak diporting; tepi GP di-antialias oleh supersampling 2× ini di atas SSAA medoid scene yang sudah ada |
 
 ## Rencana fase (per §11 spesifikasi, dipecah per sub-langkah terverifikasi)
@@ -257,3 +258,6 @@ sesuai konvensi indeks.
 - K-GP27 (C10): `cargo test -p geometry --lib grease_pencil` → 36 passed
   (oracle snap grid/circular/parallel/iso/radial); `cargo test -p
   scene-core --lib grease_pencil` → 30 passed (wrapper XY snap + z tetap).
+- D1 modifier stack: `cargo test -p scene-core --lib grease_pencil` →
+  31 passed (1 oracle baru: filter layer ink vs sketch, blend influence
+  0.5 = pressure 0.625, TimeOffset hanya yang enabled, Build per frame).

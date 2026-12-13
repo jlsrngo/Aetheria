@@ -419,8 +419,7 @@ impl UnifiedScene {
                 }
             }
             for (layer_index, layer) in datablock.layers.iter().enumerate() {
-                let is_mask_source = mask_referenced.contains(layer.name.as_str());
-                if layer.hide && !is_mask_source {
+                let is_mask_source = mask_referenced.contains(layer.name.as_str());                if layer.hide && !is_mask_source {
                     continue;
                 }
                 let visible =
@@ -436,7 +435,9 @@ impl UnifiedScene {
                 };
                 // K-GP24: layer properties (translation/rotation/scale/
                 // opacity) evaluated at the same GP frame.
-                let layer_props = layer_ref.layer_props_at(frame);
+                // D1: TimeOffset stack entries shift the sampling frame.
+                let sample_frame = frame + datablock.modifier_stack.time_offset_total();
+                let layer_props = layer_ref.layer_props_at(sample_frame);
                 // K-GP24: layer material override wins over the
                 // stroke `material_index` lookup.
                 let layer_material = layer_ref.material.clone();
@@ -449,9 +450,18 @@ impl UnifiedScene {
                     ),
                     None => (None, None, false),
                 };
-                for stroke in layer_ref.strokes_at_interpolated(frame, &params) {
+                for stroke in layer_ref.strokes_at_interpolated(sample_frame, &params) {
                     let mut evaluated = stroke.clone();
                     evaluated.points = stroke.evaluated_points(4);
+                    // D1: modifier stack (object space, before armature).
+                    let pieces = datablock.modifier_stack.apply(
+                        &evaluated,
+                        sample_frame,
+                        &layer_ref.name,
+                        &datablock.bone_names,
+                    );
+                    for piece in pieces {
+                    let mut evaluated = piece;
                     // K-GP15: multi-bone armature deform, then layer parenting.
                     if datablock.armature_entity.is_some() && !poses.is_empty() {
                         evaluated = crate::grease_pencil::gp_armature_stroke_multibone(
@@ -498,6 +508,7 @@ impl UnifiedScene {
                         onion_fade: None,
                         onion_before: false,
                     });
+                    }
                 }
             }
         }

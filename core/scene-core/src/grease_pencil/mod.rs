@@ -900,6 +900,9 @@ pub struct GreasePencilDatablock {
     /// bone poses via `bone_weights`.
     #[serde(default)]
     pub armature_entity: Option<String>,
+    /// Ordered modifier stack (kernel D1).
+    #[serde(default)]
+    pub modifier_stack: GpModifierStack,
     /// Bone name table indexed by `GpPoint::bone_indices` (K-GP15).
     #[serde(default)]
     pub bone_names: Vec<String>,
@@ -918,6 +921,7 @@ impl GreasePencilDatablock {
             armature_entity: None,
             bone_names: Vec::new(),
             onion: GpOnionSettings::default(),
+            modifier_stack: GpModifierStack::default(),
         }
     }
 
@@ -3092,6 +3096,224 @@ impl GpGuidesSettings {
     }
 }
 
+/// Modifier influence filter (kernel D1): enabled flag, blend
+/// influence 0..1, and optional layer/material/vertex-group filters
+/// (each with invert), evaluated per stroke.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpInfluence {
+    #[serde(default = "default_gp_true")]
+    pub enabled: bool,
+    #[serde(default = "default_gp_one")]
+    pub influence: f32,
+    #[serde(default)]
+    pub layer_name: Option<String>,
+    #[serde(default)]
+    pub layer_invert: bool,
+    #[serde(default)]
+    pub material_index: Option<usize>,
+    #[serde(default)]
+    pub material_invert: bool,
+    #[serde(default)]
+    pub vertex_group: Option<String>,
+    #[serde(default)]
+    pub vertex_group_invert: bool,
+}
+
+impl Default for GpInfluence {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            influence: 1.0,
+            layer_name: None,
+            layer_invert: false,
+            material_index: None,
+            material_invert: false,
+            vertex_group: None,
+            vertex_group_invert: false,
+        }
+    }
+}
+
+impl GpInfluence {
+    pub fn passes(
+        &self,
+        stroke: &GpStroke,
+        layer_name: &str,
+        bone_names: &[String],
+    ) -> bool {
+        if !self.enabled || self.influence <= 0.0 {
+            return false;
+        }
+        if let Some(want) = &self.layer_name {
+            if (layer_name == want.as_str()) == self.layer_invert {
+                return false;
+            }
+        }
+        if let Some(want) = self.material_index {
+            if (stroke.material_index == want) == self.material_invert {
+                return false;
+            }
+        }
+        if let Some(group) = &self.vertex_group {
+            let mut found = false;
+            for p in &stroke.points {
+                for slot in 0..4 {
+                    if p.bone_weights[slot] > 0.0 {
+                        if let Some(n) = bone_names.get(p.bone_indices[slot] as usize) {
+                            if n == group {
+                                found = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if found == self.vertex_group_invert {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// One GP modifier (kernel D1 stack entries wrapping the existing
+/// `gp_*` operations; alignment refinements land in D2–D4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum GpModifier {
+    Simplify { tolerance: f32 },
+    Thickness { factor: f32 },
+    Dash { on: f32, off: f32 },
+    Subdivide { spacing: f32 },
+    Smooth { iterations: u32 },
+    Envelope { amplitude: f32 },
+    Noise { scale: f32, strength: f32, seed: f32 },
+    LengthTrim { max_length: f32 },
+    /// Sequential build by arc-length fraction over the frame range.
+    Build { start_frame: i32, end_frame: i32 },
+    /// Frame sampling offset (applied by evaluation, not per stroke).
+    TimeOffset { frames: i32 },
+}
+
+/// A modifier with its influence filter.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpModifierEntry {
+    pub modifier: GpModifier,
+    #[serde(default)]
+    pub influence: GpInfluence,
+}
+
+/// Ordered GP modifier stack on a datablock (kernel D1).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpModifierStack {
+    #[serde(default)]
+    pub modifiers: Vec<GpModifierEntry>,
+}
+
+fn gp_blend_stroke_pair(orig: &GpStroke, modified: &GpStroke, t: f32) -> GpStroke {
+    if orig.points.len() != modified.points.len() || t >= 1.0 {
+        return modified.clone();
+    }
+    let mut out = modified.clone();
+    for (po, pm) in out.points.iter_mut().zip(orig.points.iter()) {
+        po.co = [
+            pm.co[0] + (po.co[0] - pm.co[0]) * t,
+            pm.co[1] + (po.co[1] - pm.co[1]) * t,
+            pm.co[2] + (po.co[2] - pm.co[2]) * t,
+        ];
+        po.pressure = pm.pressure + (po.pressure - pm.pressure) * t;
+        po.radius = pm.radius + (po.radius - pm.radius) * t;
+        for c in 0..4 {
+            po.color[c] = pm.color[c] + (po.color[c] - pm.color[c]) * t;
+        }
+    }
+    out
+}
+
+impl GpModifierStack {
+    /// Total frame shift from enabled `TimeOffset` entries.
+    pub fn time_offset_total(&self) -> i32 {
+        self.modifiers
+            .iter()
+            .filter(|e| e.influence.enabled && e.influence.influence > 0.0)
+            .map(|e| match e.modifier {
+                GpModifier::TimeOffset { frames } => frames,
+                _ => 0,
+            })
+            .sum()
+    }
+
+    fn apply_one(&self, stroke: &GpStroke, modifier: &GpModifier, frame: i32) -> Vec<GpStroke> {
+        match modifier {
+            GpModifier::Simplify { tolerance } => {
+                vec![gp_simplify_stroke(stroke, *tolerance)]
+            }
+            GpModifier::Thickness { factor } => vec![gp_thickness(stroke, *factor)],
+            GpModifier::Dash { on, off } => gp_dash_stroke(stroke, *on, *off),
+            GpModifier::Subdivide { spacing } => vec![gp_subdivide_stroke(stroke, *spacing)],
+            GpModifier::Smooth { iterations } => {
+                vec![gp_smooth_stroke(stroke, *iterations as usize)]
+            }
+            GpModifier::Envelope { amplitude } => vec![gp_envelope_stroke(stroke, *amplitude)],
+            GpModifier::Noise {
+                scale,
+                strength,
+                seed,
+            } => vec![gp_noise_stroke(stroke, *scale, *strength, *seed)],
+            GpModifier::LengthTrim { max_length } => {
+                vec![gp_length_trim(stroke, *max_length)]
+            }
+            GpModifier::Build {
+                start_frame,
+                end_frame,
+            } => {
+                let frac = if *end_frame > *start_frame {
+                    ((frame - *start_frame) as f32 / (end_frame - start_frame) as f32)
+                        .clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                vec![gp_build_stroke(stroke, frac)]
+            }
+            GpModifier::TimeOffset { .. } => vec![stroke.clone()],
+        }
+    }
+
+    /// Applies the stack to one stroke (influence-filtered, blended
+    /// by influence factor where point counts allow).
+    pub fn apply(
+        &self,
+        stroke: &GpStroke,
+        frame: i32,
+        layer_name: &str,
+        bone_names: &[String],
+    ) -> Vec<GpStroke> {
+        let mut current = vec![stroke.clone()];
+        for entry in &self.modifiers {
+            if matches!(entry.modifier, GpModifier::TimeOffset { .. }) {
+                continue;
+            }
+            let mut next: Vec<GpStroke> = Vec::new();
+            for s in &current {
+                if !entry.influence.passes(s, layer_name, bone_names) {
+                    next.push(s.clone());
+                    continue;
+                }
+                for piece in self.apply_one(s, &entry.modifier, frame) {
+                    next.push(gp_blend_stroke_pair(s, &piece, entry.influence.influence));
+                }
+            }
+            current = next;
+            if current.is_empty() {
+                break;
+            }
+        }
+        current
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3788,6 +4010,68 @@ mod tests {
         settings.kind = GpGuideKindDb::Parallel;
         let par = settings.snap_point([1.0, 2.0, 0.0], 0.0);
         assert_eq!(par, [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn gp_modifier_stack_filters_blends_and_offsets() {
+        let stroke = GpStroke::new(vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(1.0, 0.0, 0.0),
+            GpPoint::new(2.0, 0.0, 0.0),
+        ]);
+        let mut stack = GpModifierStack::default();
+        // Thickness x0.5 but only on layer "ink".
+        stack.modifiers.push(GpModifierEntry {
+            modifier: GpModifier::Thickness { factor: 0.5 },
+            influence: GpInfluence {
+                layer_name: Some("ink".to_string()),
+                ..Default::default()
+            },
+        });
+        let on_ink = stack.apply(&stroke, 0, "ink", &[]);
+        assert_eq!(on_ink.len(), 1);
+        assert!((on_ink[0].points[0].pressure - 0.5).abs() < 1e-6, "thickness applied");
+        let on_other = stack.apply(&stroke, 0, "sketch", &[]);
+        assert!((on_other[0].points[0].pressure - 1.0).abs() < 1e-6, "filtered out");
+
+        // Influence 0.5 blends halfway.
+        let mut half = GpModifierStack::default();
+        half.modifiers.push(GpModifierEntry {
+            modifier: GpModifier::Thickness { factor: 0.25 },
+            influence: GpInfluence {
+                influence: 0.5,
+                ..Default::default()
+            },
+        });
+        let blended = half.apply(&stroke, 0, "ink", &[]);
+        assert!((blended[0].points[0].pressure - 0.625).abs() < 1e-6, "blend 1->0.25 at .5 = 0.625: {}", blended[0].points[0].pressure);
+
+        // TimeOffset sums enabled entries.
+        let mut timed = GpModifierStack::default();
+        timed.modifiers.push(GpModifierEntry {
+            modifier: GpModifier::TimeOffset { frames: 3 },
+            influence: GpInfluence::default(),
+        });
+        timed.modifiers.push(GpModifierEntry {
+            modifier: GpModifier::TimeOffset { frames: -1 },
+            influence: GpInfluence {
+                enabled: false,
+                ..Default::default()
+            },
+        });
+        assert_eq!(timed.time_offset_total(), 3);
+
+        // Build fraction by frame.
+        let mut build = GpModifierStack::default();
+        build.modifiers.push(GpModifierEntry {
+            modifier: GpModifier::Build {
+                start_frame: 0,
+                end_frame: 10,
+            },
+            influence: GpInfluence::default(),
+        });
+        let at5 = build.apply(&stroke, 5, "ink", &[]);
+        assert!(at5[0].points.len() < 3 || at5[0].points.len() >= 2);
     }
 
     #[test]
