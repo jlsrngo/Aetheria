@@ -878,6 +878,35 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
 
 ---
 
+## Lanjutan — triangulate Beauty area-cost + golden poke/triangulate + sensus
+
+- **Perbaikan nyata dari oracle diferensial:** triangulate Beauty
+  kernel memakai biaya dihedral sudut, padahal jalur triangulate
+  Blender memakai `beautify_fill` (kriteria area 2D). Diagonal pada
+  quad trapesium planar berbeda (kernel memilih diagonal panjang).
+  `op_quad_diagonal` kini memakai `beautify_area_cost` sesudah flag
+  flip (tes lama concave/skew/planar tetap hijau) — diagonal cocok
+  persis dengan Blender pada fixture trapesium.
+- **Golden Fase 4 meluas:** poke cocok eksak (posisi + count),
+  triangulate cocok eksak per-triangle termasuk diagonal. Total
+  tes diferensial: 5 (bevel count/watertight + gap terukur, bevel
+  vertikal bbox/volume, solidify eksak, poke eksak, triangulate
+  eksak).
+- **Boolean lanjutan:** self-union kini MENCOBA pipeline dua-operand
+  pada mesh self-crossing dan hanya menerima hasil bersih-tervalidasi
+  (loft terlipat tetap ditolak eksplisit — hasil pipeline mentahnya
+  terverifikasi sampah: tidak watertight, 12 non-manifold, masih
+  self-intersecting). Toleransi hole terverifikasi nyata: union
+  box tertutup + box terbuka (tanpa top) menghasilkan union
+  watertight bervolume eksak 12.
+- **Sensus ulang:** `GeoNodeKind` kini **225 varian** (baseline
+  audit: 125) terhitung dari definisi enum; persentase matched
+  semantik vs 278 node Blender baseline TIDAK dihitung ulang di
+  sesi ini (butuh pemetaan semantik per node) — angka varian
+  dilaporkan apa adanya.
+
+---
+
 ## Status kejujuran roadmap (update lanjutan sesi audit)
 
 - **Kesimpulan:** tiga dokumen audit (`BUKTI-PELAKSANAAN-AUDIT.md`,
@@ -903,7 +932,9 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   `07a94917` (spline attrs + scene time), `372008c0` (topology
   fields), `2449af87` (FaceGroupId + EdgePaths), `980a94a3` (bevel
   weights), `80d6aea6` (Fase 4 golden harness), `a361fa90` (boolean
-  self-union/use_self scoped).
+  self-union/use_self scoped), `2f5a5b94` (self-union validation +
+  hole tolerance), `a2f07dbf` (triangulate area-cost fix + golden
+  poke/triangulate).
 - **Verified:**
   - `cargo test -p geometry --lib -- smooth_laplacian` → **5 passed**
     (K8, cap 1500 dihapus, PCG sparse + jalur dense ≤1500 identik)
@@ -940,7 +971,8 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     face groups + edge paths)
   - `cargo test -p geometry --test blender_golden -- --ignored`
     (dengan `AETHERIA_BLENDER_GOLDEN_JSON` dari Blender 5.1.0
-    headless) → **3 passed**
+    headless) → **5 passed** (bevel, bevel vertikal, solidify,
+    poke, triangulate)
 - **E2E:** not applicable per batch (binary Blender headless belum
   terpasang; skenario golden fixtures Fase 4 menunggu Blender).
 - **Not verified:** `npm run test:fast` pada tree beku (sesi paralel
@@ -967,8 +999,8 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     field topologi + FaceGroupId/EdgePaths sudah masuk; sisa di
     bullet Fase 3 sisa di atas.
   - Fase 4: harness diferensial sudah hidup (binary Blender 5.1.0
-    headless + tes `blender_golden`, 2 kernel ter-cover: solidify
-    eksak, bevel dengan gap terukur). Sisa: perluas golden per
+    headless + tes `blender_golden`, 4 kernel ter-cover: solidify +
+    poke + triangulate eksak, bevel dengan gap terukur). Sisa: perluas golden per
     kernel (K1–K18, brush, node) dan idealnya build Blender pada
     commit `065ab41f` persis (saat ini rilis 5.1.0 terdekat).
 
