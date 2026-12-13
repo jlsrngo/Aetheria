@@ -648,6 +648,63 @@
     }
 
     #[test]
+    fn kgp1_gp_strokes_paint_over_frame_and_remove_cleanly() {
+        use crate::pipeline::gp_strokes::{gp_stroke_segments, GpPointInput};
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(96, &uv_sphere(0.5, 24, 32));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.1, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 96,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.45, 0.7, 1.0],
+            shadow_color: [0.15, 0.2, 0.35, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.08, 0.09, 0.12, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+        let base = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+
+        // Fat green GP stroke crossing the sphere centre horizontally.
+        // Hardness packed raw 255 -> hardfac 1 (hard edge).
+        let packed_hard = (255i32) << 18;
+        let mk = |x: f32| {
+            let mut p = GpPointInput::new([x, 0.0, 0.62], 0.09, [0.1, 1.0, 0.2, 1.0]);
+            p.packed = packed_hard;
+            p
+        };
+        let pts = vec![mk(-0.45), mk(0.0), mk(0.45)];
+        let segs = gp_stroke_segments(&pts, false, 0);
+        assert_eq!(segs.len(), 2);
+        renderer.upload_gp_strokes(21, &segs).unwrap();
+        assert_eq!(renderer.gp_stroke_count(21), 2);
+        let with_gp = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert_ne!(with_gp, base, "GP stroke pass must alter the frame");
+        let centre = (64 * 128 + 64) * 4;
+        let green_gain = (with_gp[centre + 1] as i32 - with_gp[centre] as i32)
+            - (base[centre + 1] as i32 - base[centre] as i32);
+        assert!(green_gain > 15, "GP stroke must green the centre (gain={green_gain})");
+
+        renderer.remove_gp_strokes(21);
+        assert_eq!(renderer.gp_stroke_count(21), 0);
+        let restored = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item])
+            .unwrap();
+        assert_eq!(restored, base, "removing GP strokes must restore the baseline frame");
+    }
+
+    #[test]
     fn kmot_ren14_sphere_probes_tint_sides_warm_and_cool() {
         use crate::schema::NprV3Settings;
         use crate::{IrradianceProbeSh, SphereProbeDesc};

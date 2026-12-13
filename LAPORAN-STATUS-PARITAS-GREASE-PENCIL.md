@@ -39,6 +39,7 @@ sesuai konvensi indeks.
 | K-GP24 material override (A4b) | `GpLayer.material: Option<String>` (`#[serde(default)]`); `EvaluatedGpStroke.material: Option<String>` — layer override menang, tanpa override material di-resolve dari `datablock.materials[stroke.material_index]`. Deviasi: blend dua material per point/frame belum diimplementasikan (v1 override tunggal) |
 | K-GP24 parameter overrides (A4c) | `UnifiedScene.gp_parameter_overrides: BTreeMap<String, (Vec<ScalarKeyframe>, FcurveSpec)>` + API `set_gp_parameter(path, keyframes)`; `EvaluatedSceneFrame.gp_parameters: BTreeMap<String, f64>` di-resolve per `time_s` via `motion::interpolate_keyframes_scalar_ex`. Deviasi: path abstrak (contoh `modifier:...` / `fx:...` belum diklasifikasi ke struktur modifier/FX khusus) |
 | K-GP1 stroke expansion (A5a, inti) | Modul baru `core/render-gpu/src/pipeline/gp_strokes.rs` (port Blender 5.1.0 `draw_grease_pencil_lib.glsl`): decode packed point-data (`gp_decode_aspect/uvrot/hardness/miter_limit`, bit layout sama), oracle CPU `gp_hardness_mask` + `gp_segment_mask` (round/bevel/miter dari 4 titik adjasensi) + `gp_thickness_modulate`; builder segmen `gp_stroke_segments` (144 B/instance, adjacency open/cyclic, single-point degenerate untuk dot); WGSL `GP_STROKE_WGSL` (vertex expansion quad per segmen incl. jalur dot/square alignment, fragment mask analitik + AA tipis `smoothstep(thickness.y)`). Deviasi: material flag terpotong ke subset stroke (tanpa tekstur/lighting — K-GP3/K-GP5 menyusul); pipeline draw belum dihubungkan (A5b) |
+| K-GP1 stroke expansion (A5b, pipeline) | Pass GP terintegrasi di `GbufferPipeline` mengikuti pola curves K-REN19: field `gp_stroke_pipeline/bgl/uniform_buf/sets`, pembuatan pipeline premultiplied-alpha di `gbuffer_pass/pipeline.rs`, draw setelah curves di `render.rs` (uniform `view_proj` sesi + `Camera3D::proj_11` sebagai `winmat[1][1]`, model identity — transform per-set dibake bridge), API `RigRenderer::{upload,remove}_gp_strokes` + `gp_stroke_count`. Deviasi: belum ada depth test scene (K-GP4 menyusul); model per-set identity |
 
 ## Rencana fase (per §11 spesifikasi, dipecah per sub-langkah terverifikasi)
 
@@ -110,3 +111,7 @@ sesuai konvensi indeks.
   (decode packed bit-exact, hardness mask hard/soft, segment mask round +
   miter-vs-bevel di sudut siku, thickness modulate identity/scale,
   builder open/cyclic/single 144 B, WGSL lolos validasi Naga).
+- K-GP1 (A5b pipeline): `cargo test -p render-gpu --lib
+  kgp1_gp_strokes_paint_over_frame_and_remove_cleanly` → 1 passed (stroke
+  hijau mengecat piksel tengah sphere; removal memulihkan frame baseline
+  persis).

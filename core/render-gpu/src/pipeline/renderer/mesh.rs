@@ -84,6 +84,25 @@ impl RigRenderer {
         self.gbuffer.curve_count(key)
     }
 
+    /// K-GP1: uploads Grease Pencil stroke segments drawn over the frame.
+    pub fn upload_gp_strokes(
+        &mut self,
+        key: u64,
+        segments: &[crate::pipeline::gp_strokes::GpStrokeSegmentData],
+    ) -> Result<(), String> {
+        self.gbuffer.upload_gp_strokes(&self.device, key, segments)
+    }
+
+    /// K-GP1: removes a GP stroke set.
+    pub fn remove_gp_strokes(&mut self, key: u64) {
+        self.gbuffer.remove_gp_strokes(key);
+    }
+
+    /// K-GP1: GP stroke segment count for `key` (0 when absent).
+    pub fn gp_stroke_count(&self, key: u64) -> u32 {
+        self.gbuffer.gp_stroke_count(key)
+    }
+
     /// K-REN19: uploads a point cloud via the splat pass (tiny sigma billboards).
     pub fn upload_point_cloud(
         &mut self,

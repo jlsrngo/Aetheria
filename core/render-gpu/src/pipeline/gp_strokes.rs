@@ -644,6 +644,129 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// GP pass uniform (160 bytes): view-projection, model matrix,
+/// viewport resolution (+ reciprocal), and params
+/// (`x` = projection `[1][1]`, `yz` = alignment rotation cos/sin).
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+pub struct GpStrokeUniform {
+    pub view_proj: [[f32; 4]; 4],
+    pub model: [[f32; 4]; 4],
+    pub viewport_res: [f32; 4],
+    pub params: [f32; 4],
+}
+
+impl crate::pipeline::gbuffer_pass::GbufferPipeline {
+    /// Uploads (or replaces) a GP stroke segment set under `key` (K-GP1).
+    pub(crate) fn upload_gp_strokes(
+        &mut self,
+        device: &wgpu::Device,
+        key: u64,
+        segments: &[GpStrokeSegmentData],
+    ) -> Result<(), String> {
+        for s in segments {
+            s.validate()?;
+        }
+        if segments.is_empty() {
+            self.gp_stroke_sets.remove(&key);
+            return Ok(());
+        }
+        use wgpu::util::DeviceExt;
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("nprv3-gp-strokes"),
+            contents: bytemuck::cast_slice(segments),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        });
+        self.gp_stroke_sets
+            .insert(key, (buffer, segments.len() as u32));
+        Ok(())
+    }
+
+    pub(crate) fn remove_gp_strokes(&mut self, key: u64) {
+        self.gp_stroke_sets.remove(&key);
+    }
+
+    pub(crate) fn gp_stroke_count(&self, key: u64) -> u32 {
+        self.gp_stroke_sets.get(&key).map(|(_, n)| *n).unwrap_or(0)
+    }
+
+    /// Draws all GP stroke sets (sorted by key) over the resolved frame
+    /// with premultiplied-alpha blending. Points are renderer
+    /// world-space; the model matrix is identity (per-set transforms are
+    /// baked into the uploaded points by the bridge).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw_gp_strokes(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        targets: &crate::pipeline::gbuffer_pass::GbufferTargets,
+        view_proj: glam::Mat4,
+        winmat_11: f32,
+        width: u32,
+        height: u32,
+    ) {
+        if self.gp_stroke_sets.is_empty() || width == 0 || height == 0 {
+            return;
+        }
+        let uniform = GpStrokeUniform {
+            view_proj: view_proj.to_cols_array_2d(),
+            model: glam::Mat4::IDENTITY.to_cols_array_2d(),
+            viewport_res: [
+                width as f32,
+                height as f32,
+                1.0 / width as f32,
+                1.0 / height as f32,
+            ],
+            params: [winmat_11, 1.0, 0.0, 0.0],
+        };
+        queue.write_buffer(
+            &self.gp_stroke_uniform_buf,
+            0,
+            bytemuck::bytes_of(&uniform),
+        );
+        let mut keys: Vec<u64> = self.gp_stroke_sets.keys().copied().collect();
+        keys.sort_unstable();
+        let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("nprv3-gp-strokes-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &targets.final_view,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+        });
+        rpass.set_pipeline(&self.gp_stroke_pipeline);
+        for key in keys {
+            let (buffer, count) = &self.gp_stroke_sets[&key];
+            if *count == 0 {
+                continue;
+            }
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("nprv3-gp-stroke-bg"),
+                layout: &self.gp_stroke_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.gp_stroke_uniform_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: buffer.as_entire_binding(),
+                    },
+                ],
+            });
+            rpass.set_bind_group(0, &bg, &[]);
+            rpass.draw(0..6, 0..*count);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

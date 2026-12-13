@@ -29,6 +29,11 @@ pub(crate) struct GbufferPipeline {
     pub(crate) curve_bgl: wgpu::BindGroupLayout,
     pub(crate) curve_uniform_buf: wgpu::Buffer,
     pub(crate) curve_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
+    // K-GP1 Grease Pencil stroke pass state.
+    pub(crate) gp_stroke_pipeline: wgpu::RenderPipeline,
+    pub(crate) gp_stroke_bgl: wgpu::BindGroupLayout,
+    pub(crate) gp_stroke_uniform_buf: wgpu::Buffer,
+    pub(crate) gp_stroke_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
     // K-REN2 GPU wavefront compute pipelines.
     pub(crate) wavefront_pipeline: wgpu::ComputePipeline,
     pub(crate) wavefront_bgl: wgpu::BindGroupLayout,
@@ -741,6 +746,88 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             mapped_at_creation: false,
         });
 
+        // K-GP1 Grease Pencil stroke pipeline (screen-space expansion).
+        let gp_stroke_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("nprv3-gp-stroke-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let gp_stroke_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("gp-strokes-shader"),
+            source: wgpu::ShaderSource::Wgsl(crate::pipeline::gp_strokes::GP_STROKE_WGSL.into()),
+        });
+        let gp_stroke_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("nprv3-gp-stroke-layout"),
+            bind_group_layouts: &[&gp_stroke_bgl],
+            push_constant_ranges: &[],
+        });
+        let gp_stroke_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("nprv3-gp-strokes-pipeline"),
+            layout: Some(&gp_stroke_pl_layout),
+            vertex: wgpu::VertexState {
+                module: &gp_stroke_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &gp_stroke_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::One,
+                            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        let gp_stroke_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("nprv3-gp-stroke-uniform"),
+            size: std::mem::size_of::<crate::pipeline::gp_strokes::GpStrokeUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         // K-REN2 GPU wavefront compute pipelines (trace + convert).
         let wavefront_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("wavefront-bgl"),
@@ -867,6 +954,10 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             curve_bgl,
             curve_uniform_buf,
             curve_sets: std::collections::HashMap::new(),
+            gp_stroke_pipeline,
+            gp_stroke_bgl,
+            gp_stroke_uniform_buf,
+            gp_stroke_sets: std::collections::HashMap::new(),
             wavefront_pipeline,
             wavefront_bgl,
             wavefront_convert_pipeline,

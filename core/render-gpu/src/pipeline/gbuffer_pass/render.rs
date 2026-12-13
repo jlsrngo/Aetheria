@@ -1066,6 +1066,20 @@ impl GbufferPipeline {
             );
         }
 
+        // K-GP1: Grease Pencil strokes over the resolved frame.
+        if !self.gp_stroke_sets.is_empty() {
+            self.draw_gp_strokes(
+                device,
+                &mut encoder,
+                queue,
+                t,
+                cur_vp,
+                camera.proj_11(aspect),
+                width,
+                height,
+            );
+        }
+
         // K-REN17: snapshot this frame into the TAA history for the next frame.
         encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
