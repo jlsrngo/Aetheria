@@ -1087,7 +1087,10 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
     `CurveHandleLeft`/`CurveHandleRight` (Input Curve Handles)
     juga sudah masuk, diisi dari posisi handle berjalan pada eval
     `SetCurveHandles`; mode Auto Blender tidak diekspos sebagai
-    varian terpisah.
+    varian terpisah. Field `NamedFloatAttribute` (subset float dari
+    Named Attribute Blender, dengan fallback) membaca atribut
+    kurva tersimpan berdasarkan nama di situs eval Set* — tetap
+    partial untuk atribut vektor/string dan domain non-kurva.
   - Fase 3: SEBAGIAN selesai — wraps Fase 3A + atribut spline +
     field topologi + FaceGroupId/EdgePaths sudah masuk; sisa di
     bullet Fase 3 sisa di atas.
