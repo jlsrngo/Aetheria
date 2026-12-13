@@ -62,6 +62,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP13.1 retiming keys | Di `sequencer/strips.rs`: `RetimingKey{frame, speed_factor, transition_frames}` + field `Strip.retiming_keys` (serde-default, validasi `[CHECK]`: frame terurut ketat di dalam strip, faktor finite ≥ 0 — 0 = freeze). `source_frame_at` kini mengintegrasikan kecepatan segmen secara analitis (sebelum key pertama = `Strip.speed`; key menggantikan `speed` sesudahnya; `transition_frames` menginterpolasi kecepatan linear sepanjang span yang *berakhir* di key — ramp integral kuadratik eksak). Operasi `StripStack`: `add_retiming_key` (upsert), `delete_retiming_key`, `reset_retiming` (hapus key, `speed` utuh), `set_segment_speed` (key resume otomatis dari kecepatan efektif), `freeze_frame` (speed 0 satu frame lalu resume), `Strip::effective_speed_at`. Pitch correction menyusul 13.2 | push ini |
 | K-CMP13.2 pitch correction (K-CMP13 selesai) | Di `sequencer/sound.rs`: `pitch_correct_time_stretch` WSOLA (jendela Hann ≤1024, hop sintesis window/4, pencarian korelasi ±window/2 terhadap kelanjutan alami frame sebelumnya, overlap-add ternormalisasi bobot; durasi ×1/speed dengan pitch tetap; speed 1 = salinan bit-exact; input <16 sampel → fallback resampling linear terdokumentasi; speed ≤0/non-finite atau sr 0 = `[CHECK]`). Di `strips.rs`: field `Strip.pitch_correction` (`SEQ_AUDIO_PITCH_CORRECTION`) + `Strip::retime_audio_samples` (kecepatan rata-rata dari integral retiming; tanpa flag = resampling playback-rate `apply_pitch`, dengan flag = WSOLA; span beku-penuh = `[CHECK]`) + `StripStack::set_pitch_correction`. Deviasi: kecepatan variabel diringkas ke rata-rata untuk peregangan domain-sampel (audio engine per-frame menyusul K-CMP16). **K-CMP13 dinyatakan selesai** | push ini |
 | K-CMP14.1 proxy + timecode | File baru `sequencer/proxy.rs`: `ProxyScale::{P25,P50,P75,Full}` (fraction/label Blender), `downscale_box` (rata-rata box, dimensi `round(dim×frac)` min 1), `upscale_bilinear` (pemetaan pixel-center, clamp tepi) untuk restorasi preview ke kanvas akumulasi; `TimecodeMode::{RecordRun,FreeRun}` + `frame_to_timecode` non-drop (fps dibulatkan, wajib 1..=1000, frame sebelum referensi = `[CHECK]`), `Timecode::to_display` HH:MM:SS:FF. Wiring: `Strip.use_proxy` + `StripStack.proxy_scale` (serde-default) + `ResolvedStrip.use_proxy`; evaluasi preview menurunkan sumber strip proxy lalu mengembalikan ke ukuran akumulasi bila ada tumpukan di bawahnya (tanpa akumulasi, output = ukuran proxy — deviasi v1: belum ada berkas proxy di disk). Cache 5-tier + prefetch menyusul 14.2 | push ini |
+| K-CMP14.2 cache + prefetch (K-CMP14 selesai) | File baru `sequencer/cache.rs`: `PreviewCache` LRU 5-tier (default `[16,32,64,128,256]`, kapasitas eksplisit tervalidasi `[CHECK]`; put→tier1, overflow demote berjenjang, tier5 overflow evict; get mempromosikan ke tier1; statistik hits/misses) generik atas `CacheKey{scope, frame, variant}`; `evaluate_frame_cached` (hit/miss→compute→store, kunci stack memakai persen proxy) dan `spawn_prefetch` (thread latar mengevaluasi daftar frame ke `SharedCache` `Arc<Mutex<…>>`, handle dapat di-join deterministik). **K-CMP14 dinyatakan selesai** dengan deviasi: cache CPU-memory saja (residensi GPU ditunda), belum ada berkas proxy di disk dan prefetch terjadwal-timer (pemanggil memberi daftar frame) | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -228,6 +229,12 @@ kontinu sumber 18→20, split lunak diskontinu 10, blade tersaring channel =
 `[CHECK]`), swap inputs/posisi, snap, connect/disconnect mutual, meta
 make→toggle→separate dengan opacity terlipat 0.5).
 
+Verifikasi K-CMP14.2: `cargo test -p scene-core --lib sequencer` → 25 passed
+(oracle baru di `cache.rs`: kaskade tier `[2,1,0,0,0]`, promosi hit,
+replace stabil, eviksi total kapasitas 10, kapasitas 0 `[CHECK]`;
+`evaluate_frame_cached` miss→hit statistik (1,1) dan thread prefetch
+3 frame ter-join terisi cache).
+
 Verifikasi K-CMP14.1: `cargo test -p scene-core --lib sequencer` → 23 passed
 (oracle baru di `proxy.rs`: downscale 50% = rata-rata pasangan eksak
 0.125/0.625, 25% konstan 4×4→1×1, upscale bilinear `[0,.25,.75,1]`,
@@ -268,8 +275,8 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP14.2** — cache 5-tier + background prefetch; lalu K-CMP15–K-CMP20
-   sesuai tabel kernel di dokumen spesifikasi
+1. **K-CMP15–K-CMP20** — antrean Fase C/D sesuai tabel kernel di dokumen
+   spesifikasi (scopes, audio AV-sync, FFmpeg mastering, LLM contract, UI)
    spesifikasi (19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,

@@ -8,6 +8,7 @@ use render_gpu::camera::Camera3D;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub mod cache;
 pub mod proxy;
 pub mod sound;
 pub mod strips;
