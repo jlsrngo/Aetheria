@@ -66,6 +66,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP15 video scopes | File baru `sequencer/scopes.rs`: `analyze_scopes` (waveform luma BT.709 per-kolom 256 bin, RGB parade 3×256, vectorscope 64×64 Cb/Cr BT.601, statistik min/max/mean per kanal + luma, zebra overexposed ≥0.99 / underexposed ≤0.01), `safe_area_rects` (action 90 % / title 80 %), dan render `render_waveform` / `render_parade` (tinted) / `render_vectorscope` sebagai `FloatImage` untuk UI. Fungsi murni atas frame preview (tampilan Studio menyusul K-CMP19/20) | push ini |
 | K-CMP16.1 audio mixdown + AV-sync | Field strip baru (`volume` + keyframes `volume_keys`/`pan_keys`/`pitch_keys` `[frame,nilai]` terurut tervalidasi `[CHECK]`, `sound_3d` + `sound_position`) dengan evaluator `volume_at`/`pan_at`/`pitch_semitones_at` + `mapped_source_frame` publik. File baru `sequencer/audio_mix.rs`: `mixdown_stereo` (penempatan per-frame lewat `strips_at` sehingga meta-retime/mute/channel-mute berlaku; gain fcurve + pan equal-power; 3D via gain/pan spasial; strip pitch-correction ditaruh sekuensial dari buffer WSOLA; urutan preparasi source→stretch→pitch-fcurve→modifier chain), `sync_decision` (SyncToAudio hold/drop, FrameDropping, PlayEveryFrame), `waveform_peaks` (min/max per bucket), `spatial_gain_pan` (referensi jarak + proyeksi sumbu kanan), `text_strips_from_words` (jembatan `core/audio` `.words.json` → cue Text, grup jeda ≥0.8s). Playback `cpal` real-time menyusul sebagai engine; cpal belum ada di workspace — mixdown offline adalah kontraknya | push ini |
 | K-CMP16.2 WAV + loudness (K-CMP16 selesai) | Di `sequencer/audio_mix.rs`: `encode_wav_pcm16`/`write_wav_pcm16` (RIFF PCM16 stereo manual, clamp ±1) untuk Audio Mixdown, dan `loudness_gain_to_lufs` (aproksimasi `LUFS ≈ 20·log10(RMS)` full-scale; K-weighting ditunda terdokumentasi; senyap = `[CHECK]`). **K-CMP16 dinyatakan selesai** dengan deviasi: tanpa backend playback real-time `cpal`, tanpa K-weighting penuh, dan integrasi TTS `core/audio` sebatas kontrak `.words.json` → Text strips (pemanggilan engine TTS adalah milik Studio/Workflow) | push ini |
+| K-CMP17.1 mastering settings | Di `video_export.rs` (owner FFmpeg): `MasteringSettings{container: Mp4/Mkv/Mov/Webm, codec: H264/H265/Av1/Vp9/ProRes422/ProRes4444/DNxHR/FFV1, bit_depth: Eight/Ten, crf, preset, two_pass, color_space}` dengan `validate()` `[CHECK]` (CRF ≤63, preset dikenal, kombinasi vp9→webm / prores·dnxhr→mov·mkv / av1≠mov, color bt709/bt2020/p3display, two-pass butuh CRF), `encoder_name`/`pix_fmt`/`extension`, dan `ffmpeg_video_args(pass, passlog)` (argumen eksak per codec incl. `-b:v 0` VP9-CRF, profile ProRes/DNxHR, level FFV1, primaries/trc/colorspace, `-pass/-passlogfile`). Wiring: field `UnifiedVideoRenderRequest.mastering` (default = perilaku historis H.264/CRF18/medium; probe encoder HW dipertahankan khusus default), validasi awal ekspor (ekstensi output harus cocok container; two-pass ditolak di jalur pipe `[CHECK]` — didukung arg-builder untuk input berkas), audio `aac` kecuali WebM `libopus`, `+faststart` khusus MP4. Literal hilir (`scene_registry`, test studio-host) diperbarui `MasteringSettings::default()`. Image sequence menyusul 17.2 | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -232,6 +233,13 @@ kontinu sumber 18→20, split lunak diskontinu 10, blade tersaring channel =
 `[CHECK]`), swap inputs/posisi, snap, connect/disconnect mutual, meta
 make→toggle→separate dengan opacity terlipat 0.5).
 
+Verifikasi K-CMP17.1: `cargo test -p scene-core --lib video_export` → 1 passed
+(`mastering_args_and_validation`: argumen default eksak
+`libx264/medium/crf18/yuv420p`, ProRes4444-10bit `yuva444p10le` +
+profile 4 + bt2020nc, vp9-di-mp4 `[CHECK]` vs vp9-webm + `-b:v 0`,
+preset/CRF/color tak dikenal `[CHECK]`, two-pass passlog eksak);
+`cargo check --workspace --tests` bersih.
+
 Verifikasi K-CMP16.2: `cargo test -p scene-core --lib sequencer` → 34 passed
 (oracle baru `wav_encoding_and_loudness`: header RIFF/sr/data-12B eksak,
 konversi 0.5→16384 dan clamp ±32767, tulis berkas 56 byte; gain
@@ -297,8 +305,7 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP17–K-CMP20** — antrean Fase C/D sesuai tabel kernel di dokumen
-   spesifikasi (FFmpeg mastering, LLM contract, UI)
+1. **K-CMP17.2** — ekspor image sequence (PNG16/EXR/DPX); lalu K-CMP18–K-CMP20
    spesifikasi (19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,

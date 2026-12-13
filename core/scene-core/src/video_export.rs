@@ -60,6 +60,9 @@ pub struct UnifiedVideoRenderRequest {
     pub lipsync_rms_track: Option<Vec<(f32, f32)>>,
     /// Absolute, workspace-isolated destination `.mp4` path.
     pub output_path: PathBuf,
+    /// Production mastering settings (K-CMP17.1; default = H.264 MP4
+    /// 8-bit CRF 18 "medium", the historical exporter behavior).
+    pub mastering: MasteringSettings,
     /// K-REN23 production offline options for the JolteonCpu backend
     /// (denoise/seed/adaptive/bounces/border/time-limit/tonemap).
     pub offline_options: crate::bridges::jolteon_bridge::OfflineRenderOptions,
@@ -80,6 +83,249 @@ pub struct UnifiedVideoRenderResult {
     pub backend: String,
     pub encoder: String,
     pub render_ms: u64,
+}
+
+/// Output container for mastering export (K-CMP17.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MasteringContainer {
+    #[default]
+    Mp4,
+    Mkv,
+    Mov,
+    Webm,
+}
+
+/// Video codec for mastering export (K-CMP17.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MasteringCodec {
+    #[default]
+    H264,
+    H265,
+    Av1,
+    Vp9,
+    ProRes422,
+    ProRes4444,
+    DnxHr,
+    Ffv1,
+}
+
+/// Pixel bit depth for mastering export (K-CMP17.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BitDepth {
+    #[default]
+    Eight,
+    Ten,
+}
+
+fn default_mastering_preset() -> String {
+    "medium".to_string()
+}
+
+fn default_mastering_crf() -> Option<u32> {
+    Some(18)
+}
+
+/// Production mastering settings (K-CMP17.1): container × codec ×
+/// bit-depth × CRF/preset × color space, validated as one unit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MasteringSettings {
+    #[serde(default)]
+    pub container: MasteringContainer,
+    #[serde(default)]
+    pub codec: MasteringCodec,
+    #[serde(default)]
+    pub bit_depth: BitDepth,
+    /// CRF for lossy codecs (ignored by ProRes/DNxHR/FFV1).
+    #[serde(default = "default_mastering_crf")]
+    pub crf: Option<u32>,
+    #[serde(default = "default_mastering_preset")]
+    pub preset: String,
+    /// Two-pass encoding (requires a CRF; the raw-pipe exporter is
+    /// single-pass and rejects it — see `render_unified_scene_to_mp4`).
+    #[serde(default)]
+    pub two_pass: bool,
+    /// Color space tag: `"bt709"`, `"bt2020"` or `"p3display"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_space: Option<String>,
+}
+
+impl Default for MasteringSettings {
+    fn default() -> Self {
+        Self {
+            container: MasteringContainer::Mp4,
+            codec: MasteringCodec::H264,
+            bit_depth: BitDepth::Eight,
+            crf: Some(18),
+            preset: default_mastering_preset(),
+            two_pass: false,
+            color_space: None,
+        }
+    }
+}
+
+const MASTERING_PRESETS: [&str; 8] = [
+    "ultrafast", "superfast", "veryfast", "fast", "medium", "slow", "slower", "veryslow",
+];
+
+impl MasteringSettings {
+    /// File extension (no dot) implied by the container.
+    pub fn extension(&self) -> &'static str {
+        match self.container {
+            MasteringContainer::Mp4 => "mp4",
+            MasteringContainer::Mkv => "mkv",
+            MasteringContainer::Mov => "mov",
+            MasteringContainer::Webm => "webm",
+        }
+    }
+
+    /// FFmpeg video encoder name for the codec.
+    pub fn encoder_name(&self) -> &'static str {
+        match self.codec {
+            MasteringCodec::H264 => "libx264",
+            MasteringCodec::H265 => "libx265",
+            MasteringCodec::Av1 => "libaom-av1",
+            MasteringCodec::Vp9 => "libvpx-vp9",
+            MasteringCodec::ProRes422 | MasteringCodec::ProRes4444 => "prores_ks",
+            MasteringCodec::DnxHr => "dnxhd",
+            MasteringCodec::Ffv1 => "ffv1",
+        }
+    }
+
+    /// Pixel format implied by codec × bit-depth.
+    pub fn pix_fmt(&self) -> &'static str {
+        let ten = self.bit_depth == BitDepth::Ten;
+        match self.codec {
+            MasteringCodec::ProRes4444 => {
+                if ten { "yuva444p10le" } else { "yuva444p" }
+            }
+            MasteringCodec::ProRes422 | MasteringCodec::DnxHr => {
+                if ten { "yuv422p10le" } else { "yuv422p" }
+            }
+            _ => {
+                if ten { "yuv420p10le" } else { "yuv420p" }
+            }
+        }
+    }
+
+    /// Validates the whole combination (`[CHECK]` on any problem).
+    pub fn validate(&self) -> Result<(), String> {
+        if self.crf.is_some_and(|c| c > 63) {
+            return Err(format!("[CHECK] mastering CRF must be <= 63 (got {:?})", self.crf));
+        }
+        if !MASTERING_PRESETS.contains(&self.preset.as_str()) {
+            return Err(format!(
+                "[CHECK] mastering preset '{}' not one of {:?}",
+                self.preset, MASTERING_PRESETS
+            ));
+        }
+        if let Some(cs) = &self.color_space {
+            if !matches!(cs.as_str(), "bt709" | "bt2020" | "p3display") {
+                return Err(format!(
+                    "[CHECK] mastering color space '{cs}' not one of bt709/bt2020/p3display"
+                ));
+            }
+        }
+        if self.two_pass && self.crf.is_none() {
+            return Err("[CHECK] two-pass mastering requires a CRF".into());
+        }
+        let bad = format!(
+            "[CHECK] codec {:?} is not valid in container {:?}",
+            self.codec, self.container
+        );
+        match self.codec {
+            MasteringCodec::Vp9 if self.container != MasteringContainer::Webm => Err(bad),
+            MasteringCodec::ProRes422 | MasteringCodec::ProRes4444 | MasteringCodec::DnxHr
+                if !matches!(self.container, MasteringContainer::Mov | MasteringContainer::Mkv) =>
+            {
+                Err(bad)
+            }
+            MasteringCodec::Av1 if self.container == MasteringContainer::Mov => Err(bad),
+            _ => Ok(()),
+        }
+    }
+
+    /// Builds the FFmpeg video argument tail for single-pass export,
+    /// or one pass of a two-pass encode when `pass` is `Some(1|2)`
+    /// (requires `passlog_prefix` and a CRF).
+    pub fn ffmpeg_video_args(
+        &self,
+        pass: Option<u32>,
+        passlog_prefix: Option<&Path>,
+    ) -> Result<Vec<String>, String> {
+        self.validate()?;
+        if pass.is_some() {
+            if !matches!(pass, Some(1) | Some(2)) {
+                return Err(format!("[CHECK] mastering pass must be 1 or 2 (got {pass:?})"));
+            }
+            if passlog_prefix.is_none() {
+                return Err("[CHECK] two-pass mastering requires a passlog prefix".into());
+            }
+            if self.crf.is_none() {
+                return Err("[CHECK] two-pass mastering requires a CRF".into());
+            }
+        }
+        let mut args: Vec<String> = vec!["-c:v".into(), self.encoder_name().to_string()];
+        match self.codec {
+            MasteringCodec::H264 | MasteringCodec::H265 | MasteringCodec::Av1 => {
+                args.push("-preset".into());
+                args.push(self.preset.clone());
+                if let Some(crf) = self.crf {
+                    args.push("-crf".into());
+                    args.push(crf.to_string());
+                }
+            }
+            MasteringCodec::Vp9 => {
+                if let Some(crf) = self.crf {
+                    args.push("-crf".into());
+                    args.push(crf.to_string());
+                    args.push("-b:v".into());
+                    args.push("0".into());
+                }
+            }
+            MasteringCodec::ProRes422 => {
+                args.push("-profile:v".into());
+                args.push("2".into());
+            }
+            MasteringCodec::ProRes4444 => {
+                args.push("-profile:v".into());
+                args.push("4".into());
+            }
+            MasteringCodec::DnxHr => {
+                args.push("-profile:v".into());
+                args.push("dnxhr_hq".into());
+            }
+            MasteringCodec::Ffv1 => {
+                args.push("-level".into());
+                args.push("3".into());
+            }
+        }
+        args.push("-pix_fmt".into());
+        args.push(self.pix_fmt().to_string());
+        if let Some(cs) = &self.color_space {
+            let (prim, trc, space) = match cs.as_str() {
+                "bt2020" => ("bt2020", "bt2020_10", "bt2020nc"),
+                "p3display" => ("smpte432", "smpte432", "smpte432"),
+                _ => ("bt709", "bt709", "bt709"),
+            };
+            args.push("-color_primaries".into());
+            args.push(prim.into());
+            args.push("-color_trc".into());
+            args.push(trc.into());
+            args.push("-colorspace".into());
+            args.push(space.into());
+        }
+        if let (Some(p), Some(prefix)) = (pass, passlog_prefix) {
+            args.push("-pass".into());
+            args.push(p.to_string());
+            args.push("-passlogfile".into());
+            args.push(prefix.to_string_lossy().into_owned());
+        }
+        Ok(args)
+    }
 }
 
 fn lerp_camera(a: &Camera3D, b: &Camera3D, u: f32) -> Camera3D {
@@ -227,12 +473,42 @@ pub fn render_unified_scene_to_mp4(
         }
     }
 
+    // K-CMP17.1 mastering validation: settings must be coherent, the
+    // output extension must match the container, and two-pass is
+    // rejected here (single-pass pipe; use file-based passes).
+    req.mastering.validate()?;
+    if req.mastering.two_pass {
+        return Err("[CHECK] two-pass mastering is not supported by the raw-pipe exporter (single-pass); use MasteringSettings::ffmpeg_video_args with file inputs".into());
+    }
+    match req.output_path.extension().and_then(|e| e.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case(req.mastering.extension()) => {}
+        Some(ext) => {
+            return Err(format!(
+                "[CHECK] output extension '.{ext}' does not match mastering container '{}'",
+                req.mastering.extension()
+            ))
+        }
+        None => {
+            return Err(format!(
+                "[CHECK] output path {} has no extension for container '{}'",
+                req.output_path.display(),
+                req.mastering.extension()
+            ))
+        }
+    }
+
     if let Some(parent) = req.output_path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create output directory: {e}"))?;
     }
 
-    let encoder = select_h264_encoder(&ffmpeg_bin);
+    // K-CMP17.1: default settings keep the probed hardware-encoder
+    // selection; explicit mastering picks its codec encoder directly.
+    let encoder: String = if req.mastering == MasteringSettings::default() {
+        select_h264_encoder(&ffmpeg_bin).to_string()
+    } else {
+        req.mastering.encoder_name().to_string()
+    };
     let mut cmd = Command::new(&ffmpeg_bin);
     crate::ffmpeg_util::configure_hidden_std_command(&mut cmd);
 
@@ -290,17 +566,25 @@ pub fn render_unified_scene_to_mp4(
             cmd.args(["-filter_complex", &filter_complex]);
             cmd.args(["-map", "0:v:0", "-map", "[aout]"]);
         }
-        cmd.args(["-c:a", "aac", "-b:a", "192k", "-shortest"]);
+        let audio_codec = match req.mastering.container {
+            MasteringContainer::Webm => "libopus",
+            _ => "aac",
+        };
+        cmd.args(["-c:a", audio_codec, "-b:a", "192k", "-shortest"]);
     } else {
         cmd.args(["-map", "0:v:0", "-an"]);
     }
 
-    // Video encoder settings
-    cmd.args(["-c:v", encoder]);
-    if encoder == "libx264" {
-        cmd.args(["-preset", "medium", "-crf", "18"]);
+    // Video encoder settings (K-CMP17.1 mastering; the default-settings
+    // hardware-encoder probe path keeps legacy preset/crf behavior).
+    if req.mastering == MasteringSettings::default() && encoder != "libx264" {
+        cmd.args(["-c:v", &encoder, "-pix_fmt", req.mastering.pix_fmt()]);
+    } else {
+        cmd.args(&req.mastering.ffmpeg_video_args(None, None)?);
     }
-    cmd.args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"]);
+    if req.mastering.container == MasteringContainer::Mp4 {
+        cmd.args(["-movflags", "+faststart"]);
+    }
     cmd.arg(&req.output_path);
 
     cmd.stdin(Stdio::piped())
@@ -674,4 +958,78 @@ fn extract_wav_pcm16_rms(path: &Path, start_s: f32, fps: f32) -> Vec<(f32, f32)>
         .into_iter()
         .map(|(t, r)| (t, ((r - 0.008) / peak).clamp(0.0, 1.0)))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// K-CMP17.1: mastering settings validate and build exact args.
+    #[test]
+    fn mastering_args_and_validation() {
+        let def = MasteringSettings::default();
+        assert_eq!(def.extension(), "mp4");
+        assert_eq!(def.encoder_name(), "libx264");
+        assert_eq!(def.pix_fmt(), "yuv420p");
+        let args = def.ffmpeg_video_args(None, None).unwrap();
+        assert_eq!(
+            args,
+            vec!["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]
+        );
+        // 10-bit ProRes 4444 in MOV.
+        let pr = MasteringSettings {
+            container: MasteringContainer::Mov,
+            codec: MasteringCodec::ProRes4444,
+            bit_depth: BitDepth::Ten,
+            crf: None,
+            color_space: Some("bt2020".into()),
+            ..Default::default()
+        };
+        assert_eq!(pr.pix_fmt(), "yuva444p10le");
+        let args = pr.ffmpeg_video_args(None, None).unwrap();
+        assert!(args.windows(2).any(|w| w == ["-profile:v", "4"]), "args {args:?}");
+        assert!(args.windows(2).any(|w| w == ["-color_primaries", "bt2020"]), "args {args:?}");
+        assert!(args.windows(2).any(|w| w == ["-colorspace", "bt2020nc"]), "args {args:?}");
+        // Incompatible combos rejected.
+        let vp9_mp4 = MasteringSettings {
+            container: MasteringContainer::Mp4,
+            codec: MasteringCodec::Vp9,
+            ..Default::default()
+        };
+        assert!(vp9_mp4.validate().unwrap_err().contains("not valid in container"));
+        let vp9_webm = MasteringSettings {
+            container: MasteringContainer::Webm,
+            codec: MasteringCodec::Vp9,
+            ..Default::default()
+        };
+        assert!(vp9_webm.validate().is_ok());
+        let args = vp9_webm.ffmpeg_video_args(None, None).unwrap();
+        assert!(args.windows(2).any(|w| w == ["-b:v", "0"]), "vp9 crf mode {args:?}");
+        // Bad preset / crf / color space rejected.
+        let bad_preset = MasteringSettings { preset: "ludicrous".into(), ..Default::default() };
+        assert!(bad_preset.validate().unwrap_err().contains("preset"));
+        let bad_crf = MasteringSettings { crf: Some(99), ..Default::default() };
+        assert!(bad_crf.validate().unwrap_err().contains("CRF"));
+        let bad_color = MasteringSettings {
+            color_space: Some("technicolor".into()),
+            ..Default::default()
+        };
+        assert!(bad_color.validate().unwrap_err().contains("color space"));
+        // Two-pass: requires CRF + prefix; pass args exact.
+        let two = MasteringSettings { two_pass: true, ..Default::default() };
+        let args = two
+            .ffmpeg_video_args(Some(1), Some(Path::new("passlog")))
+            .unwrap();
+        assert!(args.windows(2).any(|w| w == ["-pass", "1"]), "pass1 {args:?}");
+        assert!(args.windows(2).any(|w| w == ["-passlogfile", "passlog"]), "passlog {args:?}");
+        assert!(two.ffmpeg_video_args(Some(1), None).is_err(), "prefix required");
+        assert!(two.ffmpeg_video_args(Some(3), Some(Path::new("x"))).is_err(), "pass range");
+        let two_no_crf = MasteringSettings { two_pass: true, crf: None, ..Default::default() };
+        assert!(two_no_crf.validate().unwrap_err().contains("CRF"));
+        // Extension mapping.
+        assert_eq!(
+            MasteringSettings { container: MasteringContainer::Mkv, ..Default::default() }.extension(),
+            "mkv"
+        );
+    }
 }

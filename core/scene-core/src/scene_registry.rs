@@ -270,6 +270,7 @@ pub fn render_registered_scene_video_on_disk(
         compositor_dag: params.compositor_dag,
         lipsync_rms_track: params.lipsync_rms_track,
         output_path: params.output_path,
+        mastering: crate::video_export::MasteringSettings::default(),
         offline_options,
     };
 

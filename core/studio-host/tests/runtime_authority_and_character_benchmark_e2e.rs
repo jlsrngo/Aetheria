@@ -1116,6 +1116,7 @@ fn unified_3d_scene_renders_animated_mp4_with_audio_without_html_or_cdp() {
                 compositor_dag: None,
                 lipsync_rms_track: None,
                 output_path: mp4_path.clone(),
+                mastering: scene_core::video_export::MasteringSettings::default(),
                 offline_options: Default::default(),
             },
         )
