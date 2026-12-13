@@ -325,6 +325,66 @@ impl UnifiedScene {
         self.evaluate_at_shared(time_s).map(|arc| (*arc).clone())
     }
 
+    /// K-GP-A3: registers (or replaces) a Grease Pencil datablock by
+    /// name and returns its registry key. Marks the pose revision dirty
+    /// so cached frames are not served stale.
+    pub fn register_grease_pencil(
+        &mut self,
+        datablock: crate::grease_pencil::GreasePencilDatablock,
+    ) -> String {
+        let name = datablock.name.clone();
+        self.grease_pencil_datablocks
+            .insert(name.clone(), datablock);
+        self.depsgraph.mark_pose_dirty();
+        name
+    }
+
+    /// K-GP-A3: looks up a registered Grease Pencil datablock by name.
+    pub fn grease_pencil_datablock(
+        &self,
+        name: &str,
+    ) -> Option<&crate::grease_pencil::GreasePencilDatablock> {
+        self.grease_pencil_datablocks.get(name)
+    }
+
+    /// K-GP-A3: removes a registered Grease Pencil datablock.
+    pub fn remove_grease_pencil(&mut self, name: &str) -> bool {
+        let removed = self.grease_pencil_datablocks.remove(name).is_some();
+        if removed {
+            self.depsgraph.mark_pose_dirty();
+        }
+        removed
+    }
+
+    /// K-GP-A3: evaluated Grease Pencil strokes at GP `frame` across
+    /// all registered datablocks (datablock name order, then layer
+    /// order): keyframe interpolation first, then curve-type sampling
+    /// at resolution 4 per segment. Hidden layers contribute nothing.
+    pub fn evaluate_grease_pencil_at_frame(
+        &self,
+        frame: i32,
+    ) -> Vec<EvaluatedGpStroke> {
+        let mut out = Vec::new();
+        if self.grease_pencil_datablocks.is_empty() {
+            return out;
+        }
+        let params = geometry::grease_pencil::GpInterpolateParams::default();
+        for (name, datablock) in &self.grease_pencil_datablocks {
+            for (layer_index, layer) in datablock.layers.iter().enumerate() {
+                for stroke in layer.strokes_at_interpolated(frame, &params) {
+                    let mut evaluated = stroke.clone();
+                    evaluated.points = stroke.evaluated_points(4);
+                    out.push(EvaluatedGpStroke {
+                        datablock: name.clone(),
+                        layer_index,
+                        stroke: evaluated,
+                    });
+                }
+            }
+        }
+        out
+    }
+
     pub(crate) fn evaluate_at_uncached(&self, time_s: f32) -> Result<EvaluatedSceneFrame, String> {
         let mut motion_applied_bones = Vec::new();
         let mut working_rig = self.rig.clone();
@@ -578,6 +638,8 @@ impl UnifiedScene {
                 parts,
                 camera_params,
                 light_params,
+                // K-GP-A3: non-rendered view layer suppresses GP too.
+                gp_strokes: Vec::new(),
             });
         }
         for id in &self.build_order {
@@ -785,6 +847,11 @@ impl UnifiedScene {
             );
         }
 
+        // K-GP-A3: Grease Pencil strokes at this scene time
+        // (GP frame = round(time_s * GP_DEFAULT_FPS)).
+        let gp_frame = (time_s.max(0.0) * crate::grease_pencil::GP_DEFAULT_FPS).round() as i32;
+        let gp_strokes = self.evaluate_grease_pencil_at_frame(gp_frame);
+
         Ok(EvaluatedSceneFrame {
             time_s,
             poses,
@@ -792,6 +859,7 @@ impl UnifiedScene {
             parts,
             camera_params,
             light_params,
+            gp_strokes,
         })
     }
 }

@@ -10,6 +10,11 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Default scene frame rate used to convert scene time to GP frame
+/// numbers during `UnifiedScene` evaluation (Blender's default 24 fps;
+/// the scene carries no fps field yet).
+pub const GP_DEFAULT_FPS: f32 = 24.0;
+
 /// One stroke control point: 3D position (GP strokes live in object space), pressure
 /// in `[0, 1]`, and an optional vertex-group weight for GP vertex-group deformation.
 ///

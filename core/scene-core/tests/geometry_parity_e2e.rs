@@ -8,7 +8,8 @@ use geometry::nodes::{
     interpolate_hair_curves, smooth_hair, HairCurveSet, HairInterpolateParams, HairStrand,
 };
 use scene_core::bridges::hullyeah_bridge::hullyeah_quadrify_with_landmarks_forma;
-use scene_core::grease_pencil::{GpLayer, GpPoint, GpStroke};
+use scene_core::grease_pencil::{GpCurveType, GpLayer, GpPoint, GpStroke, GreasePencilDatablock};
+use scene_core::unified_scene::UnifiedScene;
 use std::collections::BTreeSet;
 
 fn gvec(v: FVec3) -> glam::Vec3 {
@@ -330,4 +331,87 @@ fn unified_scene_sculpt_session_reuses_cache_across_dabs_and_extracts_face_sets(
         .expect("extract face set 0 as entity");
     assert!(extracted_faces > 0);
     assert!(scene.entities.contains_key("body_part0"));
+}
+
+#[test]
+fn grease_pencil_registers_and_evaluates_through_unified_scene() {
+    // K-GP-A3: a registered datablock evaluates into
+    // `EvaluatedSceneFrame::gp_strokes` at scene time
+    // (GP frame = round(time_s * 24)).
+    let mut scene = UnifiedScene::from_forma_script("gp_test", Some("a = box(2, 2, 2)"))
+        .expect("scene from forma script");
+    assert!(
+        scene.evaluate_at(0.0).expect("empty frame").gp_strokes.is_empty(),
+        "no GP strokes before registration"
+    );
+
+    let mut ink = GpLayer::new("ink");
+    ink.add_stroke(
+        1,
+        GpStroke::new(vec![GpPoint::new(0.0, 0.0, 0.0), GpPoint::new(2.0, 0.0, 0.0)]),
+    );
+    ink.add_stroke(
+        11,
+        GpStroke::new(vec![GpPoint::new(0.0, 2.0, 0.0), GpPoint::new(2.0, 2.0, 0.0)]),
+    );
+
+    let mut line = GpLayer::new("line");
+    let mut bezier_p0 = GpPoint::new(0.0, 0.0, 0.0);
+    bezier_p0.handle_right = Some([0.0, 2.0, 0.0]);
+    let mut bezier_p1 = GpPoint::new(2.0, 0.0, 0.0);
+    bezier_p1.handle_left = Some([2.0, 2.0, 0.0]);
+    let mut bezier = GpStroke::new(vec![bezier_p0, bezier_p1]);
+    bezier.curve_type = GpCurveType::Bezier;
+    line.add_stroke(1, bezier);
+
+    let mut sketch = GpLayer::new("sketch");
+    sketch.hide = true;
+    sketch.add_stroke(
+        1,
+        GpStroke::new(vec![GpPoint::new(5.0, 5.0, 0.0), GpPoint::new(6.0, 5.0, 0.0)]),
+    );
+
+    let mut datablock = GreasePencilDatablock::new("hero");
+    datablock.add_layer(ink);
+    datablock.add_layer(line);
+    datablock.add_layer(sketch);
+    assert_eq!(scene.register_grease_pencil(datablock), "hero");
+    assert!(scene.grease_pencil_datablock("hero").is_some());
+
+    // t = 0.25s -> GP frame 6: ink interpolates y=0 -> 2 at t=0.5.
+    let frame = scene.evaluate_at(0.25).expect("evaluated frame");
+    assert_eq!(frame.gp_strokes.len(), 2, "hidden layer contributes nothing");
+    let ink_at = frame
+        .gp_strokes
+        .iter()
+        .find(|g| g.datablock == "hero" && g.layer_index == 0)
+        .expect("ink layer stroke");
+    assert!(
+        (ink_at.stroke.points[0].co[1] - 1.0).abs() < 1e-6,
+        "frame 6 ink y = {}, want 1.0 (inbetween)",
+        ink_at.stroke.points[0].co[1]
+    );
+    let line_at = frame
+        .gp_strokes
+        .iter()
+        .find(|g| g.layer_index == 1)
+        .expect("bezier layer stroke");
+    assert_eq!(line_at.stroke.points.len(), 5, "Bezier sampled at resolution 4");
+    assert!(
+        (line_at.stroke.points[2].co[0] - 1.0).abs() < 1e-6
+            && (line_at.stroke.points[2].co[1] - 1.5).abs() < 1e-6,
+        "bezier midpoint = {:?}, want (1, 1.5, 0)",
+        line_at.stroke.points[2].co
+    );
+
+    assert!(scene.remove_grease_pencil("hero"));
+    assert!(scene.grease_pencil_datablock("hero").is_none());
+    assert!(
+        scene
+            .evaluate_at(0.25)
+            .expect("frame after removal")
+            .gp_strokes
+            .is_empty(),
+        "removed datablock no longer evaluates"
+    );
 }

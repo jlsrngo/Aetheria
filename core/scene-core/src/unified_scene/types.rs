@@ -122,6 +122,16 @@ pub struct EvaluatedPartGeometry {
     pub shader_params: std::collections::BTreeMap<String, f32>,
 }
 
+/// One evaluated Grease Pencil stroke for a frame (kernel K-GP-A3):
+/// datablock name, layer position in datablock order, and the stroke
+/// after keyframe interpolation + curve-type sampling.
+#[derive(Debug, Clone)]
+pub struct EvaluatedGpStroke {
+    pub datablock: String,
+    pub layer_index: usize,
+    pub stroke: crate::grease_pencil::GpStroke,
+}
+
 /// Complete causal frame evaluation result across Motion -> Rig -> Forma Skinning.
 #[derive(Debug, Clone)]
 pub struct EvaluatedSceneFrame {
@@ -134,6 +144,10 @@ pub struct EvaluatedSceneFrame {
     pub camera_params: BTreeMap<String, f64>,
     /// K-MOT9 evaluated light parameters by driver target (`"light:..."`).
     pub light_params: BTreeMap<String, f64>,
+    /// K-GP-A3 evaluated Grease Pencil strokes for this frame (empty
+    /// when no GP datablock is registered or the active view layer is
+    /// not rendered).
+    pub gp_strokes: Vec<EvaluatedGpStroke>,
 }
 
 /// Unified multi-kernel scene graph linking Construction, Forma, Rig, Motion, Material Core, and Render.
@@ -255,6 +269,9 @@ pub struct UnifiedScene {
     /// Receiver/blocker light linking (K-WF2; empty = all lights
     /// affect all entities).
     pub light_linking: crate::viewlayer::LightLinkingSet,
+    /// K-GP-A3 Grease Pencil datablocks by name (first-class 2D-in-3D
+    /// objects evaluated into `EvaluatedSceneFrame::gp_strokes`).
+    pub grease_pencil_datablocks: BTreeMap<String, crate::grease_pencil::GreasePencilDatablock>,
 }
 
 /// K-SIM8 rigid-body component kind (Blender Active/Passive/Animated).
