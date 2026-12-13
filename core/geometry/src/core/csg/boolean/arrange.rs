@@ -295,10 +295,12 @@ pub(crate) fn arrange_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh
     out.ensure_outward_winding();
     let inv = crate::invariants::MeshInvariants::compute(&out);
     if !(inv.watertight && inv.non_manifold_edges == 0 && !has_self_intersections(&out)) {
-        let (repaired, _) = crate::repair::repair_topology(&out, weld_eps, 0.0, true, op_id);
-        let rinv = crate::invariants::MeshInvariants::compute(&repaired);
-        if rinv.watertight && rinv.non_manifold_edges == 0 && !has_self_intersections(&repaired) {
-            return Ok(repaired);
+        for tol in [weld_eps, weld_eps * 10.0, weld_eps * 100.0] {
+            let (repaired, _) = crate::repair::repair_topology(&out, tol, 0.0, true, op_id);
+            let rinv = crate::invariants::MeshInvariants::compute(&repaired);
+            if rinv.watertight && rinv.non_manifold_edges == 0 && !has_self_intersections(&repaired) {
+                return Ok(repaired);
+            }
         }
         return Err(format!("[CHECK] arrangement self-union: stitched result is not a clean solid ({} boundary, {} non-manifold edges); exact IMesh arrangement is needed for this input", inv.boundary_edges, inv.non_manifold_edges));
     }
