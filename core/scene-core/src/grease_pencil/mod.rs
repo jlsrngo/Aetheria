@@ -28,6 +28,12 @@ pub struct GpPoint {
     pub co: [f32; 3],
     pub pressure: f32,
     pub vertex_group_weight: f32,
+    /// Multi-bone skin weights (kernel K-GP15): top-4 indices into
+    /// the datablock's `bone_names` table + matching weights.
+    #[serde(default)]
+    pub bone_indices: [u16; 4],
+    #[serde(default)]
+    pub bone_weights: [f32; 4],
     /// Per-point RGBA color (Blender GP vertex color; default opaque white).
     #[serde(default = "default_gp_color")]
     pub color: [f32; 4],
@@ -83,6 +89,8 @@ impl GpPoint {
             co: [x, y, z],
             pressure: 1.0,
             vertex_group_weight: 0.0,
+            bone_indices: [0; 4],
+            bone_weights: [0.0; 4],
             color: [1.0, 1.0, 1.0, 1.0],
             handle_left: None,
             handle_right: None,
@@ -103,6 +111,36 @@ impl GpPoint {
         } else {
             self.pressure
         }
+    }
+
+    /// Assigns top-4 bone weights by name, registering names in the
+    /// datablock bone table (kernel K-GP15).
+    pub fn with_bone_weights(
+        mut self,
+        bone_names: &mut Vec<String>,
+        weights: &[(String, f32)],
+    ) -> Self {
+        let mut pairs: Vec<(String, f32)> = weights
+            .iter()
+            .filter(|(_, w)| *w > 0.0)
+            .cloned()
+            .collect();
+        pairs.sort_by(|a, b| b.1.total_cmp(&a.1));
+        pairs.truncate(4);
+        self.bone_indices = [0; 4];
+        self.bone_weights = [0.0; 4];
+        for (k, (name, w)) in pairs.iter().enumerate() {
+            let idx = match bone_names.iter().position(|n| n == name) {
+                Some(i) => i,
+                None => {
+                    bone_names.push(name.clone());
+                    bone_names.len() - 1
+                }
+            };
+            self.bone_indices[k] = idx as u16;
+            self.bone_weights[k] = *w;
+        }
+        self
     }
 }
 
@@ -155,6 +193,9 @@ fn default_gp_fill_opacity() -> f32 {
 }
 fn default_gp_true() -> bool {
     true
+}
+fn default_gp_identity16() -> [f32; 16] {
+    glam::Mat4::IDENTITY.to_cols_array()
 }
 fn default_gp_miter_angle_deg() -> f32 {
     180.0
@@ -420,6 +461,13 @@ pub struct GpLayer {
     /// Layer masks (kernel K-GP6; v1 evaluates the first mask only).
     #[serde(default)]
     pub masks: Vec<GpLayerMask>,
+    /// Bone parenting (kernel K-GP15): layer follows this bone via
+    /// `skin_mat(bone) * parent_inv` in datablock space (v1
+    /// keep-transform approximation).
+    #[serde(default)]
+    pub parent_bone: Option<String>,
+    #[serde(default = "default_gp_identity16")]
+    pub parent_inv: [f32; 16],
 }
 
 impl GpLayer {
@@ -432,6 +480,8 @@ impl GpLayer {
             material: None,
             blend_mode: GpBlendMode::None,
             masks: Vec::new(),
+            parent_bone: None,
+            parent_inv: default_gp_identity16(),
         }
     }
 
@@ -577,6 +627,8 @@ impl GpLayer {
                                         aspect_ratio: 1.0,
                                         u_scale: 1.0,
                                         uv_rotation: 0.0,
+                                        bone_indices: [0; 4],
+                                        bone_weights: [0.0; 4],
                                     }
                                 })
                                 .collect();
@@ -672,6 +724,14 @@ pub struct GreasePencilDatablock {
     /// Per-material styles keyed by material name (kernel B1).
     #[serde(default)]
     pub material_styles: BTreeMap<String, GpMaterialStyle>,
+    /// Armature entity driving multi-bone GP deformation (kernel
+    /// K-GP15); when set, evaluated strokes deform by the scene rig's
+    /// bone poses via `bone_weights`.
+    #[serde(default)]
+    pub armature_entity: Option<String>,
+    /// Bone name table indexed by `GpPoint::bone_indices` (K-GP15).
+    #[serde(default)]
+    pub bone_names: Vec<String>,
 }
 
 impl GreasePencilDatablock {
@@ -681,6 +741,8 @@ impl GreasePencilDatablock {
             layers: Vec::new(),
             materials: vec!["pencil".to_string()],
             material_styles: BTreeMap::new(),
+            armature_entity: None,
+            bone_names: Vec::new(),
         }
     }
 
@@ -1154,6 +1216,8 @@ pub fn gp_dash_stroke(stroke: &GpStroke, dash_length: f32, gap_length: f32) -> V
         aspect_ratio: a.aspect_ratio + (b.aspect_ratio - a.aspect_ratio) * t,
         u_scale: a.u_scale + (b.u_scale - a.u_scale) * t,
         uv_rotation: a.uv_rotation + (b.uv_rotation - a.uv_rotation) * t,
+        bone_indices: a.bone_indices,
+        bone_weights: a.bone_weights,
     };
     let mut dashes: Vec<GpStroke> = Vec::new();
     let mut current: Vec<GpPoint> = Vec::new();
@@ -1273,6 +1337,8 @@ pub fn gp_length_trim(stroke: &GpStroke, max_length: f32) -> GpStroke {
                 aspect_ratio: a.aspect_ratio + (b.aspect_ratio - a.aspect_ratio) * t,
                 u_scale: a.u_scale + (b.u_scale - a.u_scale) * t,
                 uv_rotation: a.uv_rotation + (b.uv_rotation - a.uv_rotation) * t,
+                bone_indices: a.bone_indices,
+                bone_weights: a.bone_weights,
             });
             break;
         }
@@ -1308,6 +1374,8 @@ pub fn gp_subdivide_stroke(stroke: &GpStroke, spacing: f32) -> GpStroke {
         aspect_ratio: a.aspect_ratio + (b.aspect_ratio - a.aspect_ratio) * t,
         u_scale: a.u_scale + (b.u_scale - a.u_scale) * t,
         uv_rotation: a.uv_rotation + (b.uv_rotation - a.uv_rotation) * t,
+        bone_indices: a.bone_indices,
+        bone_weights: a.bone_weights,
     };
     let mut out: Vec<GpPoint> = vec![stroke.points[0]];
     let mut next_at = spacing;
@@ -1360,6 +1428,8 @@ pub fn gp_smooth_stroke(stroke: &GpStroke, iterations: usize) -> GpStroke {
         aspect_ratio: a.aspect_ratio + (b.aspect_ratio - a.aspect_ratio) * t,
         u_scale: a.u_scale + (b.u_scale - a.u_scale) * t,
         uv_rotation: a.uv_rotation + (b.uv_rotation - a.uv_rotation) * t,
+        bone_indices: a.bone_indices,
+        bone_weights: a.bone_weights,
     };
     let mut current: Vec<GpPoint> = stroke.points.clone();
     for _ in 0..iterations {
@@ -1919,6 +1989,92 @@ pub fn gp_armature_stroke(stroke: &GpStroke, bone_matrix: &[f32; 16]) -> GpStrok
     out
 }
 
+/// GP multi-bone armature deform (kernel K-GP15): per-point top-4
+/// `bone_indices`/`bone_weights` drive LBS via the rigging owner's
+/// `deform_points_lbs`; Bezier handles deform with their point's
+/// weights. Unweighted points pass through unchanged.
+pub fn gp_armature_stroke_multibone(
+    stroke: &GpStroke,
+    bone_names: &[String],
+    skin_mats: &BTreeMap<String, rigging::core::Transform>,
+    bone_order: &[String],
+) -> GpStroke {
+    use rigging::core::{Transform, Vec3 as RVec3};
+    let index_of: std::collections::HashMap<&str, usize> = bone_order
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.as_str(), i))
+        .collect();
+    let mats: Vec<Transform> = bone_order
+        .iter()
+        .map(|n| skin_mats.get(n).copied().unwrap_or_default())
+        .collect();
+    let row_for = |p: &GpPoint| -> ([u16; 4], [f32; 4]) {
+        let mut joints = [0u16; 4];
+        let mut weights = [0.0f32; 4];
+        let mut k = 0usize;
+        for slot in 0..4 {
+            let w = p.bone_weights[slot];
+            if w <= 0.0 {
+                continue;
+            }
+            let Some(name) = bone_names.get(p.bone_indices[slot] as usize) else {
+                continue;
+            };
+            let Some(&bi) = index_of.get(name.as_str()) else {
+                continue;
+            };
+            joints[k] = bi as u16;
+            weights[k] = w;
+            k += 1;
+        }
+        (joints, weights)
+    };
+    let to_r = |c: [f32; 3]| RVec3::new(c[0] as f64, c[1] as f64, c[2] as f64);
+    let mut points: Vec<RVec3> = Vec::new();
+    let mut joints: Vec<[u16; 4]> = Vec::new();
+    let mut weights: Vec<[f32; 4]> = Vec::new();
+    for p in &stroke.points {
+        points.push(to_r(p.co));
+        let (j, w) = row_for(p);
+        joints.push(j);
+        weights.push(w);
+    }
+    let n_points = stroke.points.len();
+    let mut handle_rows: Vec<(usize, bool)> = Vec::new();
+    for (i, p) in stroke.points.iter().enumerate() {
+        if p.handle_left.is_some() {
+            points.push(to_r(p.handle_left.unwrap()));
+            let (j, w) = row_for(p);
+            joints.push(j);
+            weights.push(w);
+            handle_rows.push((i, false));
+        }
+        if p.handle_right.is_some() {
+            points.push(to_r(p.handle_right.unwrap()));
+            let (j, w) = row_for(p);
+            joints.push(j);
+            weights.push(w);
+            handle_rows.push((i, true));
+        }
+    }
+    let deformed = rigging::bind::deform_points_lbs(&points, &joints, &weights, &mats);
+    let to_f = |v: RVec3| [v.x as f32, v.y as f32, v.z as f32];
+    let mut out = stroke.clone();
+    for (i, p) in out.points.iter_mut().enumerate() {
+        p.co = to_f(deformed[i]);
+    }
+    for (ordinal, (point_idx, is_right)) in handle_rows.iter().enumerate() {
+        let v = to_f(deformed[n_points + ordinal]);
+        if *is_right {
+            out.points[*point_idx].handle_right = Some(v);
+        } else {
+            out.points[*point_idx].handle_left = Some(v);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2296,6 +2452,40 @@ mod tests {
         let style_json = r#"{"showStroke":false}"#;
         let parsed: GpMaterialStyle = serde_json::from_str(style_json).unwrap();
         assert!(!parsed.show_stroke && parsed.show_fill && parsed.vertex_color_mix == 1.0);
+    }
+
+    #[test]
+    fn gp_armature_multibone_blends_points_and_handles() {
+        use rigging::core::{Transform, Vec3 as RVec3};
+        let mut bone_names: Vec<String> = Vec::new();
+        let mut p0 = GpPoint::new(0.0, 0.0, 0.0);
+        p0 = p0.with_bone_weights(&mut bone_names, &[("a".to_string(), 1.0)]);
+        p0.handle_right = Some([1.0, 0.0, 0.0]);
+        let mut p1 = GpPoint::new(2.0, 0.0, 0.0);
+        p1 = p1.with_bone_weights(
+            &mut bone_names,
+            &[("a".to_string(), 0.5), ("b".to_string(), 0.5)],
+        );
+        let mut p2 = GpPoint::new(4.0, 0.0, 0.0);
+        p2 = p2.with_bone_weights(&mut bone_names, &[("b".to_string(), 1.0)]);
+        let p3 = GpPoint::new(9.0, 0.0, 0.0); // unweighted: unchanged
+        let stroke = GpStroke::new(vec![p0, p1, p2, p3]);
+        let mut mats = BTreeMap::new();
+        mats.insert(
+            "a".to_string(),
+            Transform::from_pos(RVec3::new(1.0, 0.0, 0.0)),
+        );
+        mats.insert(
+            "b".to_string(),
+            Transform::from_pos(RVec3::new(3.0, 0.0, 0.0)),
+        );
+        let order = vec!["a".to_string(), "b".to_string()];
+        let out = gp_armature_stroke_multibone(&stroke, &bone_names, &mats, &order);
+        assert!((out.points[0].co[0] - 1.0).abs() < 1e-6, "{:?}", out.points[0].co);
+        assert!((out.points[0].handle_right.unwrap()[0] - 2.0).abs() < 1e-6);
+        assert!((out.points[1].co[0] - 4.0).abs() < 1e-6, "blend 0.5*(2+1)+0.5*(2+3)=4");
+        assert!((out.points[2].co[0] - 7.0).abs() < 1e-6);
+        assert_eq!(out.points[3].co, [9.0, 0.0, 0.0]);
     }
 
     #[test]

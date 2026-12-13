@@ -365,11 +365,44 @@ impl UnifiedScene {
         &self,
         frame: i32,
     ) -> Vec<EvaluatedGpStroke> {
+        self.evaluate_grease_pencil_at_frame_with_poses(
+            frame,
+            &std::collections::BTreeMap::new(),
+        )
+    }
+
+    /// K-GP15: as `evaluate_grease_pencil_at_frame`, additionally
+    /// applying multi-bone armature deformation (when the datablock
+    /// binds an armature entity) and bone layer parenting from the
+    /// evaluated bone poses.
+    pub fn evaluate_grease_pencil_at_frame_with_poses(
+        &self,
+        frame: i32,
+        poses: &BTreeMap<String, BoneWorldPose>,
+    ) -> Vec<EvaluatedGpStroke> {
         let mut out = Vec::new();
         if self.grease_pencil_datablocks.is_empty() {
             return out;
         }
         let params = geometry::grease_pencil::GpInterpolateParams::default();
+        // K-GP15: skin matrices (glam pose -> rigging Transform) once.
+        let bone_order: Vec<String> = poses.keys().cloned().collect();
+        let skin_mats: BTreeMap<String, rigging::core::Transform> = poses
+            .iter()
+            .map(|(name, pose)| {
+                let (s, r, t) = pose.skin_mat.to_scale_rotation_translation();
+                (
+                    name.clone(),
+                    rigging::core::Transform {
+                        pos: rigging::core::Vec3::new(t.x as f64, t.y as f64, t.z as f64),
+                        rot: rigging::core::Quat::from_xyzw(
+                            r.x as f64, r.y as f64, r.z as f64, r.w as f64,
+                        ),
+                        scale: rigging::core::Vec3::new(s.x as f64, s.y as f64, s.z as f64),
+                    },
+                )
+            })
+            .collect();
         for (name, datablock) in &self.grease_pencil_datablocks {
             // K-GP6: layers referenced as masks (and whether any mask
             // hides its source layer from the final composite).
@@ -419,6 +452,33 @@ impl UnifiedScene {
                 for stroke in layer_ref.strokes_at_interpolated(frame, &params) {
                     let mut evaluated = stroke.clone();
                     evaluated.points = stroke.evaluated_points(4);
+                    // K-GP15: multi-bone armature deform, then layer parenting.
+                    if datablock.armature_entity.is_some() && !poses.is_empty() {
+                        evaluated = crate::grease_pencil::gp_armature_stroke_multibone(
+                            &evaluated,
+                            &datablock.bone_names,
+                            &skin_mats,
+                            &bone_order,
+                        );
+                    }
+                    if let Some(bone) = &layer_ref.parent_bone {
+                        if let Some(pose) = poses.get(bone) {
+                            let m = pose.skin_mat
+                                * glam::Mat4::from_cols_array(&layer_ref.parent_inv);
+                            for p in &mut evaluated.points {
+                                p.co =
+                                    m.transform_point3(glam::Vec3::from_array(p.co)).to_array();
+                                if let Some(h) = p.handle_left {
+                                    p.handle_left =
+                                        Some(m.transform_point3(glam::Vec3::from_array(h)).to_array());
+                                }
+                                if let Some(h) = p.handle_right {
+                                    p.handle_right =
+                                        Some(m.transform_point3(glam::Vec3::from_array(h)).to_array());
+                                }
+                            }
+                        }
+                    }
                     let material = if let Some(m) = &layer_material {
                         Some(m.clone())
                     } else {
@@ -935,7 +995,7 @@ impl UnifiedScene {
         // K-GP-A3: Grease Pencil strokes at this scene time
         // (GP frame = round(time_s * GP_DEFAULT_FPS)).
         let gp_frame = (time_s.max(0.0) * crate::grease_pencil::GP_DEFAULT_FPS).round() as i32;
-        let gp_strokes = self.evaluate_grease_pencil_at_frame(gp_frame);
+        let gp_strokes = self.evaluate_grease_pencil_at_frame_with_poses(gp_frame, &poses);
 
         // K-GP24: resolved GP parameter overrides at this scene time.
         let gp_parameters = self.evaluate_gp_parameters(time_s);

@@ -50,6 +50,7 @@ sesuai konvensi indeks.
 | B1 `GpMaterialStyle` | Struct style per nama material di datablock (`material_styles`, serde default): `show_stroke`/`show_fill`, `stroke_color`, `fill_color`, `fill_opacity`, `vertex_color_mix`. Bridge mencampur warna material di bawah warna per-point (`mix = point_alpha * vertex_color_mix`, alpha material × point × layer) dan menghormati show flags untuk stroke & fill. Deviasi: mode tekstur/gradient material belum ada (solid saja); style gabungan antar-datablock memakai yang pertama |
 | K-GP6 blend mode (B2a) | `GpLayer.blend_mode` (`None`/`Add`/`Subtract`/`Multiply`/`Divide`/`HardLight`) terbawa ke `EvaluatedGpStroke` dan di-upload per-layer (`RigRenderer::upload_gp_layer`); render-gpu kini mengomposit per layer (akumulasi → salin dst → operasi blend di shader terhadap salinan frame, replace blending). Reveal holdout tetap global lintas layer (pre-pass). Deviasi: mask layer menyusul di B2b; slot blend maks 64 layer |
 | K-GP6 layer mask (B2b) | `GpLayer.masks` (`GpLayerMask{layer_name,invert,hide}`); evaluasi mempertahankan layer tersembunyi yang direferensikan sebagai sumber mask (`layer_visible=false`, mask `hide` juga menandai tak terlihat); render-gpu me-render sumber mask ke target mask per layer terpakai dan composite mengalikan alpha akumulasi dengan alpha mask (atau inversnya). Deviasi: hanya mask pertama per layer yang dievaluasi; sumber mask di-render ulang per layer pemakai |
+| K-GP15 multi-bone + parenting (B3) | `deform_points_lbs` baru di owner rigging (`bind/cor.rs`, dipakai ulang oleh `deform_lbs`); datablock menyimpan top-4 `bone_indices`/`bone_weights` per point + tabel `bone_names`, helper `with_bone_weights`; `gp_armature_stroke_multibone` mendeform titik + handle Bezier. `GreasePencilDatablock.armature_entity` mengaktifkan deformasi dari pose rig scene saat evaluasi; `GpLayer.parent_bone`/`parent_inv` menempelkan layer ke tulang. Deviasi: parenting memakai `skin_mat(bone)*parent_inv` (aproksimasi keep-transform v1); bobot tidak terbawa jembatan inbetweening geometry |
 | K-GP28 perceptual supersample | Target akumulasi GP + reveal kini 2× resolusi output; composite menurunkannya dengan rata-rata 4 subpiksel di ruang perseptual (port `colorspace_scene_to_perceptual`/`_to_scene`: `log2(c+0.5)`/`exp2(c)-0.5`, alpha linier) — matematika sama dengan accumulation shader upstream. Deviasi: tahap SMAA luma 3-pass upstream (edge/weight/resolve + search/area textures) tidak diporting; tepi GP di-antialias oleh supersampling 2× ini di atas SSAA medoid scene yang sudah ada |
 
 ## Rencana fase (per §11 spesifikasi, dipecah per sub-langkah terverifikasi)
@@ -192,3 +193,10 @@ sesuai konvensi indeks.
   gp_layer_mask_evaluates_hidden_source_and_ref` → 1 passed (layer
   pupil tersembunyi tetap terevaluasi sebagai sumber mask tak-terlihat,
   ref mask + invert terbawa ke stroke ink).
+- K-GP15 (B3): `cargo test -p rigging --lib
+  deform_points_lbs_blends_and_passes_unweighted_through` → 1 passed;
+  `cargo test -p scene-core --lib grease_pencil` → 22 passed (blend
+  multi-bone titik+handle, titik tak-terbobot tetap);
+  `cargo test -p scene-core --test geometry_parity_e2e
+  gp_armature_evaluation_deforms_by_bone_poses` → 1 passed (titik
+  terbobot dan layer terparenting sama-sama bergeser +2x oleh pose).

@@ -536,6 +536,62 @@ fn gp_layer_mask_evaluates_hidden_source_and_ref() {
 }
 
 #[test]
+fn gp_armature_evaluation_deforms_by_bone_poses() {
+    // K-GP15: datablock bound to an armature entity deforms evaluated
+    // strokes by scene bone poses; layer parenting follows its bone.
+    use rigging::BoneWorldPose;
+    use std::collections::BTreeMap as Map;
+    let mut scene =
+        UnifiedScene::from_forma_script("gp_arm_test", Some("a = box(2, 2, 2)"))
+            .expect("scene from forma script");
+
+    let mut ink = GpLayer::new("ink");
+    let mut bone_names: Vec<String> = Vec::new();
+    let p0 = GpPoint::new(0.0, 0.0, 0.0)
+        .with_bone_weights(&mut bone_names, &[("root".to_string(), 1.0)]);
+    ink.add_stroke(0, GpStroke::new(vec![p0, GpPoint::new(1.0, 0.0, 0.0)]));
+
+    let mut follow = GpLayer::new("follow");
+    follow.parent_bone = Some("root".to_string());
+    follow.add_stroke(
+        0,
+        GpStroke::new(vec![GpPoint::new(0.0, 0.0, 0.0), GpPoint::new(1.0, 0.0, 0.0)]),
+    );
+
+    let mut datablock = GreasePencilDatablock::new("hero");
+    datablock.armature_entity = Some("hero_obj".to_string());
+    datablock.bone_names = bone_names;
+    datablock.add_layer(ink);
+    datablock.add_layer(follow);
+    scene.register_grease_pencil(datablock);
+
+    let mut poses: Map<String, BoneWorldPose> = Map::new();
+    poses.insert(
+        "root".to_string(),
+        BoneWorldPose {
+            world_head: glam::Vec3::new(0.0, 0.0, 0.0),
+            world_tail: glam::Vec3::new(1.0, 0.0, 0.0),
+            world_rot: glam::Quat::IDENTITY,
+            skin_mat: glam::Mat4::from_translation(glam::Vec3::new(2.0, 0.0, 0.0)),
+        },
+    );
+    let evaluated = scene.evaluate_grease_pencil_at_frame_with_poses(0, &poses);
+    assert_eq!(evaluated.len(), 2);
+    let ink_at = evaluated.iter().find(|g| g.layer_index == 0).unwrap();
+    assert!(
+        (ink_at.stroke.points[0].co[0] - 2.0).abs() < 1e-6,
+        "weighted point must ride bone +2x, got {:?}",
+        ink_at.stroke.points[0].co
+    );
+    let follow_at = evaluated.iter().find(|g| g.layer_index == 1).unwrap();
+    assert!(
+        (follow_at.stroke.points[0].co[0] - 2.0).abs() < 1e-6,
+        "parented layer must follow bone +2x, got {:?}",
+        follow_at.stroke.points[0].co
+    );
+}
+
+#[test]
 fn gp_strokes_paint_through_unified_scene_render() {
     // K-GP1 bridge: evaluated datablock strokes upload to the GPU
     // renderer inside `UnifiedScene::render_frame_rgba` and paint.
