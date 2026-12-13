@@ -961,7 +961,7 @@ Perubahan working-tree milik sesi/agent lain (motion/scene-core saat sesi ini be
   - `cargo check -p scene-core` → Finished (wiring lookdev sesi ini
     terverifikasi compile; hanya warning lama)
   - `cargo test -p geometry --lib` penuh (lanjutan sesi ini) →
-    **369 passed, 0 failed, 1 ignored**
+    **371 passed, 0 failed, 1 ignored**
   - `cargo test -p geometry --lib -- bevel` → **23 passed**
   - `cargo test -p geometry --lib -- boolean` → **12 passed**
     (self-union multi-shell + penolakan eksplisit IMesh)
