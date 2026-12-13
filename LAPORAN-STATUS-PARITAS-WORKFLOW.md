@@ -59,6 +59,12 @@ kampanye. Deviasi dicatat jujur per kernel (parsial dinyatakan parsial).
 
 | K-WF19 orchestrator LLM 9-tahap | File baru `core/llm-runtime/src/tool/production_pipeline.rs` (terdaftar di katalog + dispatcher `production_orchestrator`): state machine `ProductionPipeline` atas `ProductionStage::{PrevisBlocking, Construction, Rigging, AnimationBlocking, LayoutHeroSwap, AnimationPolish, LookdevLighting, SequenceRender, AssemblyExport}` dengan status Pending/InProgress/GatePassed/Locked, transisi berurutan ketat (di luar urutan `[CHECK]`), dan `[CHECK]` stage-gates fail-closed atas `StageGateContext` eksplisit (previs → UV+material → rig-lint+zero-orphan → anim blocking → hero swap → polishing+words+bake → AOV → sequence 100% → assembly), serialisasi penuh untuk resumable turns (`resumable` di balikan tool), aksi `status|complete_stage|reset` | push ini |
 
+| K-WF20 UI Studio | Mengikuti pola panel yang ada (`*Math.ts` murni + test vitest + presenter `memo`): `outlinerPanelMath.ts` (7 mode, flatten/collapse cermin Rust, filter pencarian dengan ancestor, matriks light-linking per collection×light cermin aturan `light_affects`), `renderQueueMath.ts` (progres manifest K-WF12, frame resume berikutnya, baris terurut), `previsSwapMath.ts` (gate kesiapan swap + teks langkah transfer), presenter `OutlinerPanel.tsx` (tab mode, filter, pohon collapse, tabel matriks linking) dan `PrevisSwapPanel.tsx` (pilih proxy/hero, pratinjau langkah, eksekusi via callback, laporan hasil). Panel queue media lama (`RenderQueuePanel`) tidak diubah; monitor sequence memakai math baru. **K-WF20 dinyatakan selesai — seluruh kernel Workflow K-WF1–K-WF20 selesai** | push ini |
+
+Verifikasi K-WF20: `npx vitest run` (outlinerPanelMath + renderQueueMath +
+previsSwapMath di `apps/`) → 8 passed; `tsc --noEmit` tanpa error di
+file baru.
+
 Verifikasi K-WF19: `cargo test -p llm-runtime --lib production_pipeline` → 3 passed
 (semua gate gagal-tutup tanpa bukti, jalan lengkap 9 tahap dengan
 evidence bertahap, locked ditolak, parse `s3`/nama, tool
@@ -150,8 +156,8 @@ siklus parent/instance + duplikat link `[CHECK]`, export/import round-trip
 
 ## Belum dikerjakan (antrean sesuai dokumen spesifikasi)
 
-1. **K-WF20** — UI Studio: Outliner, jendela Previs→Hero Swap, monitor
-   Render Queue (terakhir Workflow)
+1. **Workflow selesai (K-WF1–K-WF20).** Tersisa gate akhir kampanye:
+   `cargo check --workspace --tests` + `npm run test:fast` 1× di tree beku.
    asset catalog, depsgraph DAG, previs swap, markers/kamera, fase animasi,
    lip-sync/bake, lookdev AOV, crash-safe sequence, stamp, assembly,
    CLI headless, interchange, persistence/undo, outliner, orchestrator LLM,
