@@ -3035,6 +3035,63 @@ pub fn gp_convert_mesh_to_strokes(
         .collect()
 }
 
+/// Drawing guides settings (kernel K-GP27): snapping in the
+/// datablock XY plane (z preserved); centers are guide-plane coords.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpGuidesSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub kind: GpGuideKindDb,
+    /// Guide center in plane coordinates (Circular/Radial).
+    #[serde(default)]
+    pub center: [f32; 2],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpGuideKindDb {
+    #[default]
+    Grid,
+    Circular,
+    Iso,
+    Parallel,
+    Radial,
+}
+
+impl GpGuidesSettings {
+    /// Snaps a datablock-space point (z preserved) when enabled.
+    /// `spacing_or_step` is grid spacing / circular step degrees /
+    /// parallel angle degrees / radial spoke count (as f32).
+    pub fn snap_point(&self, point: [f32; 3], spacing_or_step: f64) -> [f32; 3] {
+        if !self.enabled {
+            return point;
+        }
+        let center = (self.center[0] as f64, self.center[1] as f64);
+        let kind = match self.kind {
+            GpGuideKindDb::Grid => geometry::grease_pencil::GpGuideKind::Grid {
+                spacing: spacing_or_step,
+            },
+            GpGuideKindDb::Circular => geometry::grease_pencil::GpGuideKind::Circular {
+                center,
+                step_rad: spacing_or_step.to_radians(),
+            },
+            GpGuideKindDb::Iso => geometry::grease_pencil::GpGuideKind::Iso,
+            GpGuideKindDb::Parallel => geometry::grease_pencil::GpGuideKind::Parallel {
+                angle_rad: spacing_or_step.to_radians(),
+            },
+            GpGuideKindDb::Radial => geometry::grease_pencil::GpGuideKind::Radial {
+                center,
+                spokes: spacing_or_step.max(1.0) as usize,
+            },
+        };
+        let (x, y) =
+            geometry::grease_pencil::gp_snap_to_guide((point[0] as f64, point[1] as f64), &kind);
+        [x as f32, y as f32, point[2]]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3714,6 +3771,23 @@ mod tests {
         assert_eq!(strokes.len(), 1);
         assert!(strokes[0].cyclic);
         assert_eq!(strokes[0].points.len(), 4);
+    }
+
+    #[test]
+    fn gp_guides_snap_xy_preserves_z() {
+        let mut settings = GpGuidesSettings {
+            enabled: true,
+            kind: GpGuideKindDb::Grid,
+            center: [0.0, 0.0],
+        };
+        let snapped = settings.snap_point([1.3, 2.7, 5.0], 1.0);
+        assert_eq!(snapped, [1.0, 3.0, 5.0]);
+        settings.enabled = false;
+        assert_eq!(settings.snap_point([1.3, 2.7, 5.0], 1.0), [1.3, 2.7, 5.0]);
+        settings.enabled = true;
+        settings.kind = GpGuideKindDb::Parallel;
+        let par = settings.snap_point([1.0, 2.0, 0.0], 0.0);
+        assert_eq!(par, [1.0, 0.0, 0.0]);
     }
 
     #[test]

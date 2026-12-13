@@ -61,6 +61,7 @@ sesuai konvensi indeks.
 | K-GP25 multi-frame ops (C7) | `GpFrame.frame_type` (`Keyframe`/`Extreme`/`Breakdown`/`Jitter`/`MoveHold`, serde default) + ops layer `duplicate_frames` (lewati slot terisi), `mirror_frames` (x→−x + handle), `snap_frames` (ke kelipatan step terdekat), `set_frames_type`, `delete_frames`. Deviasi: falloff temporal kustom untuk transform/sculpt multi-frame belum diporting (ops bersifat per-frame diskrit) |
 | C8 flood-fill & trace | `core/geometry/src/grease_pencil/flood.rs`: flood-fill raster dengan barrier `leak_size` (BFS + boundary stitching directed edges) dan marching-squares tracing (kasus saddle memakai nilai tengah sel, titik tepi ter-cache per edge). Wrapper datablock `gp_flood_fill_datablock_stroke` (bidang Newell grup, lift balik ke 3D) + `gp_trace_image_datablock_strokes`. Deviasi: flood-fill bekerja pada proyeksi bidang Newell grup (bukan raster kamera per-piksel upstream) |
 | K-GP23 bake & convert (C9) | `gp_bake_transform_animation` (matriks per frame kolom-mayor → keyframe baru, titik+handle), `gp_convert_points_to_stroke`, dan `gp_convert_mesh_to_strokes` via `gp_mesh_boundary_loops` geometry (directed edges tanpa rantai balik, dijahit jadi loop). Deviasi: konversi teks tidak ada (tidak ada substrat geometri teks); bake kamera/empty mengikuti jalur matriks yang sama |
+| K-GP27 guides (C10) | `core/geometry/src/grease_pencil/guides.rs`: snap 2D Circular/Grid/Iso/Parallel/Radial; settings datablock `GpGuidesSettings` + `snap_point` (bidang XY, z dipertahankan). Deviasi: wiring viewport Studio (panel TS) belum dikerjakan — fungsi murni tersedia untuk konsum UI |
 | K-GP28 perceptual supersample | Target akumulasi GP + reveal kini 2× resolusi output; composite menurunkannya dengan rata-rata 4 subpiksel di ruang perseptual (port `colorspace_scene_to_perceptual`/`_to_scene`: `log2(c+0.5)`/`exp2(c)-0.5`, alpha linier) — matematika sama dengan accumulation shader upstream. Deviasi: tahap SMAA luma 3-pass upstream (edge/weight/resolve + search/area textures) tidak diporting; tepi GP di-antialias oleh supersampling 2× ini di atas SSAA medoid scene yang sudah ada |
 
 ## Rencana fase (per §11 spesifikasi, dipecah per sub-langkah terverifikasi)
@@ -82,6 +83,8 @@ sesuai konvensi indeks.
   trim/reorder/reproject (K-GP22) → sculpt/paint (K-GP10) →
   flood-fill/trace (K-GP5/K-GP18) → bake 3D→GP (K-GP23) → guides/flags
   (K-GP27) → wiring viewport Studio.
+  **Selesai di kernel** (C1–C10 ter-commit; wiring viewport Studio/TS
+  ditunda sebagai deviasi terdokumentasi).
 - **Fase D — Katalog Penuh:** `GpModifierStack` + Influence → alignment
   Noise (K-GP11)/Outline (K-GP12)/Build·Time·Envelope·Smooth·Dash·Weight
   (K-GP13) → LineArt (K-GP14) → 14 GP GeoNodes → 9 Shader FX (K-GP16) →
@@ -251,3 +254,6 @@ sesuai konvensi indeks.
   (boundary loop quad terbuka; box tertutup kosong); `cargo test -p
   scene-core --lib grease_pencil` → 29 passed (bake translasi frame
   1/5 + convert mesh quad menjadi stroke siklik).
+- K-GP27 (C10): `cargo test -p geometry --lib grease_pencil` → 36 passed
+  (oracle snap grid/circular/parallel/iso/radial); `cargo test -p
+  scene-core --lib grease_pencil` → 30 passed (wrapper XY snap + z tetap).

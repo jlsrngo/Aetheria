@@ -17,8 +17,11 @@ pub mod curve_eval;
 pub mod erase;
 pub mod fill;
 pub mod flood;
+pub mod guides;
 pub mod interpolate;
 pub mod sculpt;
+
+pub use guides::{gp_snap_to_guide, GpGuideKind};
 
 pub use flood::{gp_flood_fill_loop, gp_trace_image_loops};
 
