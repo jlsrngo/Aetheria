@@ -448,6 +448,101 @@ result["sculpt_kelvinlet_grab"] = {
     "ratios": [[r, k_grab(r) / k0] for r in [0.0, 0.5, 1.0, 2.0, 4.0, 8.0]],
 }
 
+# --- 23. Additional UV + K14 Shrinkwrap TargetProject + Solidify NonManifold oracles ---
+# 23a. K14 Shrinkwrap TargetProject on a 3x3 plane above a UV sphere
+bpy.ops.object.select_all(action="DESELECT")
+bpy.ops.mesh.primitive_uv_sphere_add(segments=16, ring_count=10, radius=1.0, location=(0.0, 0.0, 0.0))
+sph_tgt = bpy.context.active_object
+bpy.ops.mesh.primitive_grid_add(x_subdivisions=3, y_subdivisions=3, size=1.0, location=(0.0, 0.0, 0.0))
+pln_src = bpy.context.active_object
+for v in pln_src.data.vertices:
+    v.co.z = 1.5
+sw2 = pln_src.modifiers.new(name="SW_TP", type="SHRINKWRAP")
+sw2.target = sph_tgt
+sw2.wrap_method = "TARGET_PROJECT"
+sw2.wrap_mode = "ON_SURFACE"
+sw2.offset = 0.1
+result["shrinkwrap_target_project"] = apply_and_dump(pln_src)
+
+# 23b. K6 Solidify non-manifold T-wall (3-fin junction sharing edge z=0..1 at origin)
+bpy.ops.object.select_all(action="DESELECT")
+m_nm = bpy.data.meshes.new("NmT")
+o_nm = bpy.data.objects.new("NmT", m_nm)
+bpy.context.collection.objects.link(o_nm)
+bpy.context.view_layer.objects.active = o_nm
+bm_nm = bmesh.new()
+va = bm_nm.verts.new((0.0, 0.0, 0.0))
+vb = bm_nm.verts.new((0.0, 0.0, 1.0))
+vx0 = bm_nm.verts.new((1.0, 0.0, 0.0))
+vx1 = bm_nm.verts.new((1.0, 0.0, 1.0))
+vy0 = bm_nm.verts.new((0.0, 1.0, 0.0))
+vy1 = bm_nm.verts.new((0.0, 1.0, 1.0))
+vxn0 = bm_nm.verts.new((-1.0, 0.0, 0.0))
+vxn1 = bm_nm.verts.new((-1.0, 0.0, 1.0))
+bm_nm.faces.new([va, vx0, vx1, vb])
+bm_nm.faces.new([va, vy0, vy1, vb])
+bm_nm.faces.new([va, vxn0, vxn1, vb])
+bm_nm.to_mesh(m_nm)
+bm_nm.free()
+sol_nm = o_nm.modifiers.new(name="SolNM", type="SOLIDIFY")
+sol_nm.solidify_mode = "NON_MANIFOLD"
+sol_nm.thickness = 0.1
+sol_nm.offset = 0.0
+result["solidify_nonmanifold"] = apply_and_dump(o_nm)
+
+# 23c. UV Follow Active Quads on bent 3-quad strip
+bpy.ops.object.select_all(action="DESELECT")
+m_fq = bpy.data.meshes.new("FollowQuads")
+o_fq = bpy.data.objects.new("FollowQuads", m_fq)
+bpy.context.collection.objects.link(o_fq)
+bpy.context.view_layer.objects.active = o_fq
+bm_fq = bmesh.new()
+v0 = bm_fq.verts.new((0.0, 0.0, 0.0))
+v1 = bm_fq.verts.new((1.0, 0.0, 0.0))
+v2 = bm_fq.verts.new((1.0, 1.0, 0.0))
+v3 = bm_fq.verts.new((0.0, 1.0, 0.0))
+v4 = bm_fq.verts.new((2.0, 0.2, 0.0))
+v5 = bm_fq.verts.new((2.0, 1.2, 0.0))
+v6 = bm_fq.verts.new((3.0, 0.6, 0.0))
+v7 = bm_fq.verts.new((3.0, 1.6, 0.0))
+fq0 = bm_fq.faces.new([v0, v1, v2, v3])
+bm_fq.faces.new([v1, v4, v5, v2])
+bm_fq.faces.new([v4, v6, v7, v5])
+bm_fq.faces.active = fq0
+bm_fq.to_mesh(m_fq)
+bm_fq.free()
+uvl = m_fq.uv_layers.new(name="UVMap")
+uvl.data[0].uv = (0.0, 0.0)
+uvl.data[1].uv = (0.25, 0.0)
+uvl.data[2].uv = (0.25, 0.25)
+uvl.data[3].uv = (0.0, 0.25)
+bpy.ops.object.mode_set(mode="EDIT")
+bpy.ops.mesh.select_all(action="SELECT")
+bpy.ops.uv.follow_active_quads(mode="LENGTH_AVERAGE")
+bpy.ops.object.mode_set(mode="OBJECT")
+result["uv_follow_active_quads"] = dump_uvs(m_fq)
+
+# 23d. UV Cylinder & Sphere projection on open cylinder/sphere
+bpy.ops.object.select_all(action="DESELECT")
+bpy.ops.mesh.primitive_cylinder_add(vertices=12, radius=1.0, depth=2.0, end_fill_type="NOTHING")
+o_cyl = bpy.context.active_object
+o_cyl.data.uv_layers.new(name="UVMap")
+bpy.ops.object.mode_set(mode="EDIT")
+bpy.ops.mesh.select_all(action="SELECT")
+bpy.ops.uv.cylinder_project(direction="ALIGN_TO_OBJECT", align="POLAR_ZY", radius=1.0, clip_to_bounds=True, scale_to_bounds=True)
+bpy.ops.object.mode_set(mode="OBJECT")
+result["uv_cylinder_project"] = dump_uvs(o_cyl.data)
+
+bpy.ops.object.select_all(action="DESELECT")
+bpy.ops.mesh.primitive_uv_sphere_add(segments=12, ring_count=8, radius=1.0)
+o_sph = bpy.context.active_object
+o_sph.data.uv_layers.new(name="UVMap")
+bpy.ops.object.mode_set(mode="EDIT")
+bpy.ops.mesh.select_all(action="SELECT")
+bpy.ops.uv.sphere_project(direction="ALIGN_TO_OBJECT", align="POLAR_ZY", clip_to_bounds=True, scale_to_bounds=True)
+bpy.ops.object.mode_set(mode="OBJECT")
+result["uv_sphere_project"] = dump_uvs(o_sph.data)
+
 with open(OUT, "w", encoding="utf-8") as f:
     json.dump(result, f)
 

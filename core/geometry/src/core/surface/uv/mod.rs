@@ -16,7 +16,7 @@ pub mod projections;
 mod relax;
 mod types;
 
-pub use abf::unwrap_abf;
+pub use abf::{unwrap_abf, unwrap_abf_with_options};
 pub use api::{
     collect_split_oracle_groups, unwrap_lscm, unwrap_lscm_with_policy, unwrap_with_options,
 };

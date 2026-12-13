@@ -20,8 +20,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::f64::consts::PI;
 
 use super::charts::{segment_charts, split_connected_components};
+use super::minimize::minimize_stretch_chart;
 use super::pack::try_pack_maxrects;
-use super::types::{UvMeshPrep, UvStats};
+use super::types::{UnwrapOptions, UvMeshPrep, UvStats};
 
 const MIN_ANGLE: f64 = 1e-3;
 const MAX_ANGLE: f64 = PI - 2e-3;
@@ -48,13 +49,64 @@ fn tri_3d_angles(pa: Vec3, pb: Vec3, pc: Vec3) -> [f64; 3] {
     a
 }
 
-/// Optimize 2D triangle angles for one chart via iterative projection onto the
-/// triangle-sum, interior-vertex-sum, and wheel log-sin manifolds (ABF++).
+/// Jacobi-preconditioned Conjugate Gradient solver for symmetric positive-definite sparse `mat * x = rhs`.
+fn solve_spd_cg(mat: &[BTreeMap<usize, f64>], rhs: &[f64], max_iters: usize) -> Vec<f64> {
+    let dim = rhs.len();
+    let mut x = vec![0.0f64; dim];
+    if dim == 0 {
+        return x;
+    }
+    let diag: Vec<f64> = (0..dim)
+        .map(|i| mat[i].get(&i).copied().unwrap_or(1.0).max(1e-12))
+        .collect();
+    let matvec = |v: &[f64]| -> Vec<f64> {
+        (0..dim)
+            .map(|i| mat[i].iter().map(|(&j, &a)| a * v[j]).sum())
+            .collect()
+    };
+    let mut r = rhs.to_vec();
+    let mut z: Vec<f64> = r.iter().zip(&diag).map(|(ri, di)| ri / di).collect();
+    let mut p = z.clone();
+    let mut rz: f64 = r.iter().zip(&z).map(|(a, b)| a * b).sum();
+    let b_norm2: f64 = rhs.iter().map(|v| v * v).sum();
+    let tol2 = 1e-18 * b_norm2.max(1.0);
+    for _ in 0..max_iters {
+        if r.iter().map(|v| v * v).sum::<f64>() <= tol2 {
+            break;
+        }
+        let ap = matvec(&p);
+        let pap: f64 = p.iter().zip(&ap).map(|(a, b)| a * b).sum();
+        if pap.abs() <= 1e-30 {
+            break;
+        }
+        let step = rz / pap;
+        for i in 0..dim {
+            x[i] += step * p[i];
+            r[i] -= step * ap[i];
+        }
+        for i in 0..dim {
+            z[i] = r[i] / diag[i];
+        }
+        let rz_new: f64 = r.iter().zip(&z).map(|(a, b)| a * b).sum();
+        let beta_cg = rz_new / rz.max(1e-30);
+        for i in 0..dim {
+            p[i] = z[i] + beta_cg * p[i];
+        }
+        rz = rz_new;
+    }
+    x
+}
+
+/// Optimize 2D triangle angles for one chart using the ABF++ Schur-complement
+/// KKT Newton solver (Sheffer & de Sturler / Blender `uv_parametrizer.cc` `abf_solve`,
+/// `ABF_MAX_ITER = 20`). Eliminates diagonal per-triangle Lagrange multipliers
+/// analytically to form a sparse SPD Schur complement of size `2 * n_interior`.
 fn solve_abf_angles(
     n_verts: usize,
     tris: &[[usize; 3]],
     beta_in: &[[f64; 3]],
 ) -> Vec<[f64; 3]> {
+    const ABF_MAX_ITER: usize = 20;
     let nt = tris.len();
     if nt == 0 {
         return Vec::new();
@@ -77,9 +129,15 @@ fn solve_abf_angles(
             is_boundary[b] = true;
         }
     }
-    let interior_verts: Vec<usize> = (0..n_verts)
-        .filter(|&v| !is_boundary[v] && vert_corners[v].len() >= 3)
-        .collect();
+    let mut interior_idx = vec![usize::MAX; n_verts];
+    let mut interior_verts: Vec<usize> = Vec::new();
+    for v in 0..n_verts {
+        if !is_boundary[v] && vert_corners[v].len() >= 3 {
+            interior_idx[v] = interior_verts.len();
+            interior_verts.push(v);
+        }
+    }
+    let ni = interior_verts.len();
 
     // Target angles beta_star: normalize interior vertex angle sums to 2*pi (Blender `abf_setup`).
     let mut beta = beta_in.to_vec();
@@ -92,78 +150,147 @@ fn solve_abf_angles(
             }
         }
     }
-    // Inverse-squared target weights `w = 1 / beta^2` (clamped for conditioning).
-    let weights: Vec<[f64; 3]> = beta
+    // Inverse-squared target weights `w = 2 / beta^2` (Blender `uv_parametrizer.cc`).
+    let inv_weights: Vec<[f64; 3]> = beta
         .iter()
         .map(|b| {
             [
-                1.0 / (b[0].max(0.05) * b[0].max(0.05)),
-                1.0 / (b[1].max(0.05) * b[1].max(0.05)),
-                1.0 / (b[2].max(0.05) * b[2].max(0.05)),
+                0.5 * b[0].max(0.05).powi(2),
+                0.5 * b[1].max(0.05).powi(2),
+                0.5 * b[2].max(0.05).powi(2),
             ]
         })
         .collect();
 
     let mut alpha = beta.clone();
-    // Alternating weighted projections onto the 3 ABF constraint families (fast convergence).
-    for _iter in 0..40 {
-        // 1. Soft pull toward target beta_star (weighted gradient step).
+    let dim_v = ni * 2;
+    for _iter in 0..ABF_MAX_ITER {
+        // Evaluate nonlinear constraint residuals:
+        // 1) sum_k alpha[t][k] - PI = 0
+        // 2) sum_{(t,k) around v} alpha[t][k] - 2*PI = 0
+        // 3) sum_{(t,k) around v} (ln sin(a_kn) - ln sin(a_kp)) = 0
+        let mut c_tri = vec![0.0f64; nt];
+        let mut max_res = 0.0f64;
         for ti in 0..nt {
-            for k in 0..3 {
-                alpha[ti][k] += 0.15 * (beta[ti][k] - alpha[ti][k]);
-            }
+            c_tri[ti] = (alpha[ti][0] + alpha[ti][1] + alpha[ti][2]) - PI;
+            max_res = max_res.max(c_tri[ti].abs());
         }
-        // 2. Project each triangle onto sum(alpha) = pi with inverse weights 1/w.
-        for ti in 0..nt {
-            let res = PI - (alpha[ti][0] + alpha[ti][1] + alpha[ti][2]);
-            let inv_w = [1.0 / weights[ti][0], 1.0 / weights[ti][1], 1.0 / weights[ti][2]];
-            let denom = inv_w[0] + inv_w[1] + inv_w[2];
-            if denom > 1e-18 {
-                let lam = res / denom;
-                for k in 0..3 {
-                    alpha[ti][k] = (alpha[ti][k] + lam * inv_w[k]).clamp(MIN_ANGLE, MAX_ANGLE);
-                }
-            }
-        }
-        // 3. Project each interior vertex onto sum(alpha_v) = 2*pi.
-        for &v in &interior_verts {
-            let sum: f64 = vert_corners[v].iter().map(|&(ti, k)| alpha[ti][k]).sum();
-            let res = 2.0 * PI - sum;
-            let denom: f64 = vert_corners[v].iter().map(|&(ti, k)| 1.0 / weights[ti][k]).sum();
-            if denom > 1e-18 {
-                let lam = res / denom;
-                for &(ti, k) in &vert_corners[v] {
-                    alpha[ti][k] = (alpha[ti][k] + lam / weights[ti][k]).clamp(MIN_ANGLE, MAX_ANGLE);
-                }
-            }
-        }
-        // 4. Linearized wheel log-sin compatibility projection at each interior vertex:
-        //    g(alpha) = sum_{t around v} (ln sin(a_next) - ln sin(a_prev)) = 0
-        //    dg/da_next = cot(a_next), dg/da_prev = -cot(a_prev).
-        for &v in &interior_verts {
-            let mut g = 0.0f64;
-            let mut norm2 = 0.0f64;
+        let mut c_v = vec![0.0f64; dim_v];
+        for (vi, &v) in interior_verts.iter().enumerate() {
+            let mut sum_a = 0.0f64;
+            let mut wheel = 0.0f64;
             for &(ti, k) in &vert_corners[v] {
+                sum_a += alpha[ti][k];
                 let kn = (k + 1) % 3;
                 let kp = (k + 2) % 3;
-                let an = alpha[ti][kn];
-                let ap = alpha[ti][kp];
-                g += an.sin().max(1e-9).ln() - ap.sin().max(1e-9).ln();
-                let cot_n = an.cos() / an.sin().max(1e-6);
-                let cot_p = ap.cos() / ap.sin().max(1e-6);
-                norm2 += (cot_n * cot_n) / weights[ti][kn] + (cot_p * cot_p) / weights[ti][kp];
+                wheel += alpha[ti][kn].sin().max(1e-9).ln() - alpha[ti][kp].sin().max(1e-9).ln();
             }
-            if norm2 > 1e-12 && g.abs() > 1e-9 {
-                let step = (g / norm2).clamp(-0.2, 0.2);
-                for &(ti, k) in &vert_corners[v] {
-                    let kn = (k + 1) % 3;
-                    let kp = (k + 2) % 3;
-                    let cot_n = alpha[ti][kn].cos() / alpha[ti][kn].sin().max(1e-6);
-                    let cot_p = alpha[ti][kp].cos() / alpha[ti][kp].sin().max(1e-6);
-                    alpha[ti][kn] = (alpha[ti][kn] - step * cot_n / weights[ti][kn]).clamp(MIN_ANGLE, MAX_ANGLE);
-                    alpha[ti][kp] = (alpha[ti][kp] + step * cot_p / weights[ti][kp]).clamp(MIN_ANGLE, MAX_ANGLE);
+            c_v[vi] = sum_a - 2.0 * PI;
+            c_v[ni + vi] = wheel;
+            max_res = max_res.max(c_v[vi].abs()).max(c_v[ni + vi].abs());
+        }
+
+        // Per-triangle Schur assembly: S = (A_22 - A_12^T A_11^{-1} A_12) + 1e-8 * I.
+        let mut schur: Vec<BTreeMap<usize, f64>> = vec![BTreeMap::new(); dim_v];
+        for i in 0..dim_v {
+            schur[i].insert(i, 1e-8);
+        }
+        let mut r_tri = vec![0.0f64; nt];
+        let mut a11_inv = vec![0.0f64; nt];
+        let mut r_v = c_v;
+        // Cache J_v entries per triangle corner to avoid rebuilding during back-substitution.
+        let mut tri_corner_rows: Vec<[Vec<(usize, f64)>; 3]> = Vec::with_capacity(nt);
+        let mut tri_a12: Vec<Vec<(usize, f64)>> = Vec::with_capacity(nt);
+
+        for ti in 0..nt {
+            let t = tris[ti];
+            let g_t = [
+                alpha[ti][0] - beta[ti][0],
+                alpha[ti][1] - beta[ti][1],
+                alpha[ti][2] - beta[ti][2],
+            ];
+            let iw = inv_weights[ti];
+            let a11 = iw[0] + iw[1] + iw[2];
+            let inv_a11 = 1.0 / a11.max(1e-18);
+            a11_inv[ti] = inv_a11;
+            r_tri[ti] = c_tri[ti] - (g_t[0] + g_t[1] + g_t[2]);
+
+            let mut corner_rows: [Vec<(usize, f64)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+            let mut a12_map: BTreeMap<usize, f64> = BTreeMap::new();
+            for c in 0..3 {
+                let vc = t[c];
+                if interior_idx[vc] != usize::MAX {
+                    corner_rows[c].push((interior_idx[vc], 1.0));
+                }
+                let cot = alpha[ti][c].cos() / alpha[ti][c].sin().max(1e-6);
+                let v_prev_corner = t[(c + 2) % 3];
+                if interior_idx[v_prev_corner] != usize::MAX {
+                    corner_rows[c].push((ni + interior_idx[v_prev_corner], cot));
+                }
+                let v_next_corner = t[(c + 1) % 3];
+                if interior_idx[v_next_corner] != usize::MAX {
+                    corner_rows[c].push((ni + interior_idx[v_next_corner], -cot));
+                }
+                for &(row, coeff) in &corner_rows[c] {
+                    r_v[row] -= coeff * g_t[c];
+                    *a12_map.entry(row).or_insert(0.0) += coeff * iw[c];
+                    for &(row2, coeff2) in &corner_rows[c] {
+                        *schur[row].entry(row2).or_insert(0.0) += iw[c] * coeff * coeff2;
+                    }
                 }
             }
+            let a12_vec: Vec<(usize, f64)> = a12_map.into_iter().collect();
+            for &(ri, wi) in &a12_vec {
+                r_v[ri] -= wi * inv_a11 * r_tri[ti];
+                for &(rj, wj) in &a12_vec {
+                    *schur[ri].entry(rj).or_insert(0.0) -= inv_a11 * wi * wj;
+                }
+            }
+            tri_corner_rows.push(corner_rows);
+            tri_a12.push(a12_vec);
+        }
+
+        let lam_v = if dim_v > 0 {
+            solve_spd_cg(&schur, &r_v, dim_v.min(512) + 64)
+        } else {
+            Vec::new()
+        };
+
+        // Back-substitute lambda_tri and recover primal step d_alpha.
+        let mut d_alpha = vec![[0.0f64; 3]; nt];
+        let mut max_step_safe = 1.0f64;
+        let mut max_delta = 0.0f64;
+        for ti in 0..nt {
+            let mut dot12 = 0.0f64;
+            for &(row, w12) in &tri_a12[ti] {
+                dot12 += w12 * lam_v[row];
+            }
+            let lam_t = a11_inv[ti] * (r_tri[ti] - dot12);
+            for c in 0..3 {
+                let mut jtv = lam_t;
+                for &(row, coeff) in &tri_corner_rows[ti][c] {
+                    jtv += coeff * lam_v[row];
+                }
+                let d = -(alpha[ti][c] - beta[ti][c]) - inv_weights[ti][c] * jtv;
+                d_alpha[ti][c] = d;
+                max_delta = max_delta.max(d.abs());
+                if alpha[ti][c] + d < MIN_ANGLE && d < -1e-12 {
+                    let frac = ((alpha[ti][c] - MIN_ANGLE) / (-d)).clamp(0.0, 1.0);
+                    max_step_safe = max_step_safe.min(frac * 0.99);
+                } else if alpha[ti][c] + d > MAX_ANGLE && d > 1e-12 {
+                    let frac = ((MAX_ANGLE - alpha[ti][c]) / d).clamp(0.0, 1.0);
+                    max_step_safe = max_step_safe.min(frac * 0.99);
+                }
+            }
+        }
+        let step = if max_step_safe >= 0.05 { max_step_safe } else { 0.5 };
+        for ti in 0..nt {
+            for c in 0..3 {
+                alpha[ti][c] = (alpha[ti][c] + step * d_alpha[ti][c]).clamp(MIN_ANGLE, MAX_ANGLE);
+            }
+        }
+        if max_res < 1e-8 && max_delta < 1e-6 {
+            break;
         }
     }
     // Final exact triangle-sum normalization.
@@ -181,12 +308,14 @@ fn solve_abf_angles(
 
 /// Reconstruct 2D UV coordinates from optimal ABF triangle angles via sparse
 /// normal-equation Conjugate Gradient (minimizing `sum_t |M_t * z|^2` with two
-/// farthest boundary vertices pinned).
+/// pins: user pins when `>= 2` exist in this chart, else the two farthest
+/// boundary vertices).
 fn reconstruct_uvs_from_angles(
     n_verts: usize,
     tris: &[[usize; 3]],
     angles: &[[f64; 3]],
     verts_3d: &[Vec3],
+    user_pins: &[usize],
 ) -> Vec<[f64; 2]> {
     if n_verts == 0 {
         return Vec::new();
@@ -223,7 +352,14 @@ fn reconstruct_uvs_from_angles(
             if bset.insert(b) { bnd.push(b); }
         }
     }
-    let cand = if bnd.len() >= 2 { &bnd[..] } else { &(0..n_verts).collect::<Vec<_>>()[..] };
+    let fallback_verts: Vec<usize> = (0..n_verts).collect();
+    let cand = if user_pins.len() >= 2 {
+        user_pins
+    } else if bnd.len() >= 2 {
+        &bnd[..]
+    } else {
+        &fallback_verts[..]
+    };
     let (mut p0, mut p1) = (cand[0], cand[1]);
     let mut best_d2 = -1.0f64;
     for i in 0..cand.len().min(128) {
@@ -309,47 +445,7 @@ fn reconstruct_uvs_from_angles(
     }
 
     // Jacobi-preconditioned Conjugate Gradient solve on symmetric positive-definite `ata`.
-    let mut x = vec![0.0f64; dim];
-    if dim > 0 {
-        let diag: Vec<f64> = (0..dim)
-            .map(|i| ata[i].get(&i).copied().unwrap_or(1.0).max(1e-12))
-            .collect();
-        let matvec = |v: &[f64]| -> Vec<f64> {
-            (0..dim)
-                .map(|i| ata[i].iter().map(|(&j, &a)| a * v[j]).sum())
-                .collect()
-        };
-        let mut r = atb.clone();
-        let mut z: Vec<f64> = r.iter().zip(&diag).map(|(ri, di)| ri / di).collect();
-        let mut p = z.clone();
-        let mut rz: f64 = r.iter().zip(&z).map(|(a, b)| a * b).sum();
-        let b_norm2: f64 = atb.iter().map(|v| v * v).sum();
-        let tol2 = 1e-18 * b_norm2.max(1.0);
-        for _ in 0..(dim.min(600) + 64) {
-            if r.iter().map(|v| v * v).sum::<f64>() <= tol2 {
-                break;
-            }
-            let ap = matvec(&p);
-            let pap: f64 = p.iter().zip(&ap).map(|(a, b)| a * b).sum();
-            if pap.abs() <= 1e-30 {
-                break;
-            }
-            let step = rz / pap;
-            for i in 0..dim {
-                x[i] += step * p[i];
-                r[i] -= step * ap[i];
-            }
-            for i in 0..dim {
-                z[i] = r[i] / diag[i];
-            }
-            let rz_new: f64 = r.iter().zip(&z).map(|(a, b)| a * b).sum();
-            let beta_cg = rz_new / rz.max(1e-30);
-            for i in 0..dim {
-                p[i] = z[i] + beta_cg * p[i];
-            }
-            rz = rz_new;
-        }
-    }
+    let x = solve_spd_cg(&ata, &atb, dim.min(600) + 64);
 
     let mut out = vec![[0.0, 0.0]; n_verts];
     for v in 0..n_verts {
@@ -563,15 +659,44 @@ fn bisect_faces_3d(mesh: &PolyMesh, faces: &[usize]) -> (Vec<usize>, Vec<usize>)
     (left, right)
 }
 
-/// Unwrap `mesh` using Angle-Based Flattening (ABF++ subset, UV Addendum P1.4)
-/// + MaxRects 90°-rotation atlas packing into `[0, 1]^2`.
+/// Unwrap `mesh` using Angle-Based Flattening (ABF++, Blender `uv_parametrizer.cc`
+/// KKT Schur-complement solver) + MaxRects 90°-rotation atlas packing into `[0, 1]^2`.
 pub fn unwrap_abf(mesh: &mut PolyMesh, angle_deg: f64, margin: f32) -> Result<UvStats, String> {
+    let opts = UnwrapOptions {
+        angle_deg,
+        margin,
+        ..Default::default()
+    };
+    unwrap_abf_inner(mesh, &opts, false)
+}
+
+/// ABF++ unwrap with explicit Blender-style options (manual seams, vertex pins,
+/// non-square image aspect correction, and optional minimize-stretch polish).
+pub fn unwrap_abf_with_options(
+    mesh: &mut PolyMesh,
+    options: &UnwrapOptions,
+) -> Result<UvStats, String> {
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Err("[CHECK] unwrap_abf: empty mesh".into());
     }
+    options.validate(mesh.verts.len())?;
+    unwrap_abf_inner(mesh, options, true)
+}
+
+fn unwrap_abf_inner(
+    mesh: &mut PolyMesh,
+    options: &UnwrapOptions,
+    apply_options: bool,
+) -> Result<UvStats, String> {
+    if mesh.faces.is_empty() || mesh.verts.is_empty() {
+        return Err("[CHECK] unwrap_abf: empty mesh".into());
+    }
+    let angle_deg = options.angle_deg;
+    let margin = options.margin;
     let prep = UvMeshPrep::new(mesh);
     let policy = UvPolicy::baseline();
-    let no_seams = BTreeSet::new();
+    let empty_seams = BTreeSet::new();
+    let seams = if apply_options { &options.seams } else { &empty_seams };
     let seed_dot_min = if angle_deg >= 179.0 {
         -1.0
     } else {
@@ -583,7 +708,7 @@ pub fn unwrap_abf(mesh: &mut PolyMesh, angle_deg: f64, margin: f32) -> Result<Uv
         angle_deg,
         seed_dot_min,
         policy.absorb_small,
-        &no_seams,
+        seams,
     );
     let mut charts_faces: Vec<Vec<usize>> = Vec::new();
     for ch in raw_charts {
@@ -650,8 +775,15 @@ pub fn unwrap_abf(mesh: &mut PolyMesh, angle_deg: f64, margin: f32) -> Result<Uv
             }
             continue;
         }
+        let local_pins: Vec<usize> = if apply_options && !options.pinned_verts.is_empty() {
+            (0..l2g.len())
+                .filter(|&lvi| options.pinned_verts.contains(&l2g[lvi]))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let alpha = solve_abf_angles(verts_3d.len(), &tris, &betas);
-        let mut uvs = reconstruct_uvs_from_angles(verts_3d.len(), &tris, &alpha, &verts_3d);
+        let mut uvs = reconstruct_uvs_from_angles(verts_3d.len(), &tris, &alpha, &verts_3d, &local_pins);
         if chart_has_inversion_or_overlap(&tris, &uvs) && faces.len() >= 2 && depth < 8 {
             let (left, right) = bisect_faces_3d(mesh, &faces);
             for half in [left, right] {
@@ -662,6 +794,22 @@ pub fn unwrap_abf(mesh: &mut PolyMesh, angle_deg: f64, margin: f32) -> Result<Uv
                 }
             }
             continue;
+        }
+        if apply_options && options.minimize_stretch_iterations > 0 {
+            let pinned_mask: Vec<bool> = l2g
+                .iter()
+                .map(|g| options.pinned_verts.contains(g))
+                .collect();
+            for it in 0..options.minimize_stretch_iterations {
+                minimize_stretch_chart(
+                    mesh,
+                    &l2g,
+                    &tris,
+                    &mut uvs,
+                    &pinned_mask,
+                    0x414246 ^ (it as u64).wrapping_mul(0x100_0000_01B3),
+                );
+            }
         }
         total_area_3d += area_3d;
         align_min_area_bbox(&mut uvs);
@@ -679,6 +827,11 @@ pub fn unwrap_abf(mesh: &mut PolyMesh, angle_deg: f64, margin: f32) -> Result<Uv
             for uv in &mut uvs {
                 uv[0] *= sc;
                 uv[1] *= sc;
+            }
+        }
+        if apply_options && options.correct_aspect && (options.image_aspect - 1.0).abs() > 1e-12 {
+            for uv in &mut uvs {
+                uv[0] *= options.image_aspect;
             }
         }
         let (mut mn, mut mx) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
@@ -733,6 +886,14 @@ pub fn unwrap_abf(mesh: &mut PolyMesh, angle_deg: f64, margin: f32) -> Result<Uv
     let mut density_w_sum = 0.0f64;
     for (ci, ch) in solved.iter().enumerate() {
         let (px, py, rot) = best_pack[ci];
+        let aspect_post = if apply_options
+            && options.correct_aspect
+            && (options.image_aspect - 1.0).abs() > 1e-12
+        {
+            1.0 / options.image_aspect
+        } else {
+            1.0
+        };
         let transformed: Vec<[f32; 2]> = ch
             .uvs
             .iter()
@@ -741,7 +902,7 @@ pub fn unwrap_abf(mesh: &mut PolyMesh, angle_deg: f64, margin: f32) -> Result<Uv
                 let ly = uv[1] - ch.min[1];
                 let (rx, ry) = if rot { (ly, ch.size.0 - lx) } else { (lx, ly) };
                 [
-                    (((px + rx) * inv_bin).clamp(0.0, 1.0)) as f32,
+                    (((px + rx) * inv_bin).clamp(0.0, 1.0) * aspect_post) as f32,
                     (((py + ry) * inv_bin).clamp(0.0, 1.0)) as f32,
                 ]
             })
@@ -837,5 +998,46 @@ mod tests {
                 assert!(uv[0].is_finite() && uv[1].is_finite() && uv[0] >= 0.0 && uv[0] <= 1.0 && uv[1] >= 0.0 && uv[1] <= 1.0);
             }
         }
+    }
+
+    #[test]
+    fn abf_kkt_newton_converges_on_cone_and_with_options() {
+        // 6-triangle interior-apex cone: solve_abf_angles must satisfy KKT sum=2*pi & wheel=0.
+        let mut pts = vec![Vec3::new(0.0, 0.0, 0.6)];
+        for i in 0..6 {
+            let a = (i as f64) * std::f64::consts::TAU / 6.0;
+            pts.push(Vec3::new(a.cos(), a.sin(), 0.0));
+        }
+        let tris: Vec<[usize; 3]> = (0..6).map(|i| [0, 1 + i, 1 + ((i + 1) % 6)]).collect();
+        let betas: Vec<[f64; 3]> = tris
+            .iter()
+            .map(|&[a, b, c]| tri_3d_angles(pts[a], pts[b], pts[c]))
+            .collect();
+        let alpha = solve_abf_angles(7, &tris, &betas);
+        let apex_sum: f64 = alpha.iter().map(|a| a[0]).sum();
+        assert!((apex_sum - 2.0 * PI).abs() < 1e-6, "KKT apex sum {apex_sum}");
+        let wheel: f64 = alpha
+            .iter()
+            .map(|a| a[1].sin().ln() - a[2].sin().ln())
+            .sum();
+        assert!(wheel.abs() < 1e-6, "KKT wheel residual {wheel}");
+
+        let mut cube = make_box(2.0, 2.0, 2.0, 1);
+        let opts = UnwrapOptions {
+            angle_deg: 179.0,
+            margin: 0.01,
+            correct_aspect: true,
+            image_aspect: 2.0,
+            minimize_stretch_iterations: 4,
+            ..Default::default()
+        };
+        let st = unwrap_abf_with_options(&mut cube, &opts).expect("abf with options");
+        assert_eq!(st.inverted_tris, 0);
+        let max_u = cube
+            .faces
+            .iter()
+            .flat_map(|f| f.uvs.iter().map(|u| u[0]))
+            .fold(0.0f32, f32::max);
+        assert!(max_u <= 0.501, "aspect=2.0 must compress U into [0,0.5], got {max_u}");
     }
 }

@@ -79,6 +79,9 @@ fn face_adjacency(mesh: &PolyMesh) -> Vec<Vec<(usize, (usize, usize))>> {
             adj[faces[1]].push((faces[0], *key));
         }
     }
+    for nbrs in &mut adj {
+        nbrs.sort_unstable();
+    }
     adj
 }
 
@@ -419,71 +422,118 @@ fn tube_or_sphere_project(
         }
         (mn, (mx - mn).max(1e-12))
     };
-    let raw_uv: Vec<[f64; 2]> = mesh
-        .verts
-        .iter()
-        .map(|&p| {
-            let d = p - center;
-            let (x, y, z) = (d.dot(t1), d.dot(t2), d.dot(a3));
-            if sphere {
-                let (u, v, _) = map_to_sphere(x, y, z);
-                [u, v]
-            } else {
-                let (u, _, _) = map_to_tube(x, y, z);
-                [u, (z - z_min) / z_span]
-            }
-        })
-        .collect();
-    finish_branch_project(mesh, &raw_uv, seams)
+    let mut raw_uv: Vec<[f64; 2]> = Vec::with_capacity(mesh.verts.len());
+    let mut regular: Vec<bool> = Vec::with_capacity(mesh.verts.len());
+    for &p in &mesh.verts {
+        let d = p - center;
+        let (x, y, z) = (d.dot(t1), d.dot(t2), d.dot(a3));
+        if sphere {
+            let (u, v, reg) = map_to_sphere(x, y, z);
+            raw_uv.push([u, v]);
+            regular.push(reg);
+        } else {
+            let (u, _, reg) = map_to_tube(x, y, z);
+            raw_uv.push([u, (z - z_min) / z_span]);
+            regular.push(reg);
+        }
+    }
+    finish_branch_project(mesh, &raw_uv, &regular, seams)
 }
 
 fn finish_branch_project(
     mesh: &mut PolyMesh,
     raw_uv: &[[f64; 2]],
+    regular: &[bool],
     seams: &BTreeSet<(usize, usize)>,
 ) -> Result<UvStats, String> {
-    let adj = face_adjacency(mesh);
     let nf = mesh.faces.len();
     let mut assigned: Vec<Option<Vec<[f64; 2]>>> = vec![None; nf];
-    for start in 0..nf {
-        if assigned[start].is_some() {
-            continue;
+    if seams.is_empty() {
+        // Blender `uv_sphere_project` / `uv_cylinder_project` with `seam=false`
+        // + `uv_map_mirror`: unwrap periodic U per face across the 0/1 wrap
+        // while holding pole vertices (`!regular`) at their canonical u = 0.5 column.
+        for fi in 0..nf {
+            let verts = &mesh.faces[fi].verts;
+            let mut uvs: Vec<[f64; 2]> = verts.iter().map(|&gv| raw_uv[gv]).collect();
+            let mut right_u = f64::NEG_INFINITY;
+            for (ci, &gv) in verts.iter().enumerate() {
+                if regular[gv] {
+                    right_u = right_u.max(uvs[ci][0]);
+                }
+            }
+            if !right_u.is_finite() {
+                for uv in &uvs {
+                    right_u = right_u.max(uv[0]);
+                }
+            }
+            let mut left_u = f64::INFINITY;
+            for (ci, &gv) in verts.iter().enumerate() {
+                if regular[gv] && right_u <= uvs[ci][0] + 0.5 {
+                    left_u = left_u.min(uvs[ci][0]);
+                }
+            }
+            if left_u.is_finite() {
+                for (ci, &gv) in verts.iter().enumerate() {
+                    if regular[gv]
+                        && uvs[ci][0] + 0.5 < right_u
+                        && 2.0 * uvs[ci][0] + 1.0 < left_u + right_u
+                    {
+                        uvs[ci][0] += 1.0;
+                    }
+                }
+            }
+            assigned[fi] = Some(uvs);
         }
-        // BFS one connected component (never crossing seams). Branch starts
-        // at first-corner u + 0.5 so its own offset is zero (Blender rule).
-        let mut queue: VecDeque<(usize, f64)> = VecDeque::new();
-        let first_gv = mesh.faces[start].verts[0];
-        queue.push_back((start, raw_uv[first_gv][0] + 0.5));
-        let mut members: Vec<usize> = Vec::new();
-        let mut branch_of: HashMap<usize, f64> = HashMap::new();
-        while let Some((fi, branch)) = queue.pop_front() {
-            if assigned[fi].is_some() {
+    } else {
+        let adj = face_adjacency(mesh);
+        for start in 0..nf {
+            if assigned[start].is_some() {
                 continue;
             }
-            branch_of.insert(fi, branch);
-            members.push(fi);
-            let uvs: Vec<[f64; 2]> = mesh.faces[fi]
+            // BFS one seam-bounded component. Prefer a regular vertex to seed/carry
+            // `branch` so pole vertices (`u = 0.5`) never pull faces across turns.
+            let mut queue: VecDeque<(usize, f64)> = VecDeque::new();
+            let first_gv = mesh.faces[start]
                 .verts
                 .iter()
-                .map(|&gv| {
-                    let raw = raw_uv[gv][0];
-                    [raw + (branch - 0.5 - raw).ceil(), raw_uv[gv][1]]
-                })
-                .collect();
-            assigned[fi] = Some(uvs);
-            for &(nb, key) in &adj[fi] {
-                if assigned[nb].is_some() || seams.contains(&key) {
+                .copied()
+                .find(|&gv| regular[gv])
+                .unwrap_or(mesh.faces[start].verts[0]);
+            queue.push_back((start, raw_uv[first_gv][0] + 0.5));
+            while let Some((fi, branch)) = queue.pop_front() {
+                if assigned[fi].is_some() {
                     continue;
                 }
-                // Branch for the neighbor = this face's adjusted u at the
-                // first shared vertex (Blender carries `luv[0]` across).
-                let shared_gv = key.0;
-                let ci = mesh.faces[fi].verts.iter().position(|&v| v == shared_gv).unwrap();
-                queue.push_back((nb, assigned[fi].as_ref().unwrap()[ci][0]));
+                let uvs: Vec<[f64; 2]> = mesh.faces[fi]
+                    .verts
+                    .iter()
+                    .map(|&gv| {
+                        let raw = raw_uv[gv][0];
+                        let u = if regular[gv] {
+                            raw + (branch - 0.5 - raw).ceil()
+                        } else {
+                            raw
+                        };
+                        [u, raw_uv[gv][1]]
+                    })
+                    .collect();
+                assigned[fi] = Some(uvs);
+                for &(nb, key) in &adj[fi] {
+                    if assigned[nb].is_some() || seams.contains(&key) {
+                        continue;
+                    }
+                    let shared_gv = if regular[key.0] {
+                        key.0
+                    } else if regular[key.1] {
+                        key.1
+                    } else {
+                        continue;
+                    };
+                    let ci = mesh.faces[fi].verts.iter().position(|&v| v == shared_gv).unwrap();
+                    queue.push_back((nb, assigned[fi].as_ref().unwrap()[ci][0]));
+                }
             }
         }
-        let _ = branch_of;
-        let _ = &members;
     }
     for fi in 0..nf {
         if let Some(uvs) = &assigned[fi] {

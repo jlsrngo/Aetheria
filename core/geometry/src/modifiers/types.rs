@@ -33,9 +33,8 @@ pub enum ShrinkwrapMethod {
     NearestVertex,
     /// Ray projection along an axis / vertex normals with optional limit.
     Project,
-    /// Blender's boundary-correspondence projection; on the Aetheria substrate
-    /// this currently falls back to nearest-surface search (see
-    /// `apply_shrinkwrap_ex` documentation).
+    /// Blender's `SHRINKWRAP_TARGET_PROJECT`: 3×3 smooth-normal Newton solver
+    /// along the interpolated target vertex normal (`shrinkwrap.cc`), with nearest-surface fallback.
     TargetProject,
 }
 

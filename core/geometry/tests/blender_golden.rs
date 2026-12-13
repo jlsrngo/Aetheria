@@ -904,3 +904,192 @@ fn blender_golden_k11_sculpt_kelvinlet_grab_matches() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_k14_shrinkwrap_target_project_matches() {
+    use geometry::core::math::Vec3;
+    let golden_v = golden();
+    let target = geometry::core::primitives::make_sphere(1.0, 16, 10, 1);
+    // 4x4 vertices (3x3 quads) on XY at z=1.5 spanning [-0.5, 0.5]^2 matching
+    // Blender primitive_grid_add(x_subdivisions=3, y_subdivisions=3, size=1.0).
+    let mut src = PolyMesh::new();
+    for j in 0..4 {
+        let y = -0.5 + (j as f64) / 3.0;
+        for i in 0..4 {
+            let x = -0.5 + (i as f64) / 3.0;
+            src.add_vert(Vec3::new(x, y, 1.5));
+        }
+    }
+    for j in 0..3 {
+        for i in 0..3 {
+            let a = j * 4 + i;
+            src.add_face(smallvec::smallvec![a, a + 1, a + 5, a + 4], 1, None);
+        }
+    }
+    let mut stack = geometry::modifiers::ModifierStack::new();
+    stack.push(
+        "sw_tp",
+        geometry::modifiers::ModifierKind::Shrinkwrap {
+            target: Box::new(target),
+            offset: 0.1,
+            method: geometry::modifiers::ShrinkwrapMethod::TargetProject,
+            snap_mode: geometry::modifiers::ShrinkwrapSnapMode::OnSurface,
+            project_axis: None,
+            project_limit: 0.0,
+            allow_positive_direction: true,
+            allow_negative_direction: true,
+        },
+    );
+    let out = stack.evaluate(&src, 1).expect("Shrinkwrap TargetProject");
+    let want = sorted_verts(&golden_v, "shrinkwrap_target_project");
+    let got = sorted_mesh_verts(&out);
+    assert_eq!(got.len(), want.len(), "TargetProject vert count");
+    // Polyhedral UV sphere tessellation introduces tiny chord-radius variance (~1e-2).
+    // Compare by nearest vertex correspondence (quad diagonal splits on UV sphere
+    // slightly perturb +/-y tie-break order at ~1.6e-4, so 1D X-lexicographic sort
+    // swaps symmetric pairs; true spatial deviation across all 16 verts is ~1.6e-4).
+    let max_diff = out
+        .verts
+        .iter()
+        .map(|g| {
+            want.iter()
+                .map(|w| (g.x - w[0]).abs().max((g.y - w[1]).abs()).max((g.z - w[2]).abs()))
+                .fold(f64::INFINITY, f64::min)
+        })
+        .fold(0.0f64, f64::max);
+    eprintln!("shrinkwrap_target_project: max_diff={max_diff:.6}");
+    assert!(max_diff < 5e-4, "TargetProject max diff {max_diff}");
+}
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_k6_solidify_nonmanifold_matches() {
+    use geometry::core::math::Vec3;
+    let golden_v = golden();
+    // Same 3-fin T-wall as generate-blender-golden.py section 23b.
+    let mut mesh = PolyMesh::new();
+    let pts = [
+        (0.0, 0.0, 0.0),
+        (0.0, 0.0, 1.0),
+        (1.0, 0.0, 0.0),
+        (1.0, 0.0, 1.0),
+        (0.0, 1.0, 0.0),
+        (0.0, 1.0, 1.0),
+        (-1.0, 0.0, 0.0),
+        (-1.0, 0.0, 1.0),
+    ];
+    for &(x, y, z) in &pts {
+        mesh.add_vert(Vec3::new(x, y, z));
+    }
+    mesh.add_face(smallvec::smallvec![0, 2, 3, 1], 1, None);
+    mesh.add_face(smallvec::smallvec![0, 4, 5, 1], 1, None);
+    mesh.add_face(smallvec::smallvec![0, 6, 7, 1], 1, None);
+    let out = geometry::core::deform::solidify_mesh_nonmanifold(&mesh, 0.1, 0.0, false, 1)
+        .expect("solidify_mesh_nonmanifold");
+    let inv = geometry::invariants::MeshInvariants::compute(&out);
+    assert!(
+        inv.watertight && inv.non_manifold_edges == 0,
+        "solidify_nonmanifold watertight: {inv:?}"
+    );
+    let want_vol = golden_volume(&golden_v, "solidify_nonmanifold");
+    eprintln!(
+        "solidify_nonmanifold: vol ours={:.6} blender={want_vol:.6}",
+        inv.volume
+    );
+    assert!(
+        (inv.volume.abs() - want_vol).abs() < 0.015,
+        "solidify_nonmanifold volume ours={} vs Blender={want_vol}",
+        inv.volume
+    );
+}
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_uv_projections_and_abf_options_match() {
+    use geometry::core::math::Vec3;
+    use std::collections::BTreeSet;
+    let golden_v = golden();
+
+    // 1. ABF++ UnwrapOptions (KKT Newton + aspect correction + minimize_stretch)
+    let mut dome = make_open_dome_mesh();
+    let opts = geometry::core::surface::uv::UnwrapOptions {
+        angle_deg: 179.0,
+        margin: 0.02,
+        correct_aspect: true,
+        image_aspect: 2.0,
+        minimize_stretch_iterations: 4,
+        ..Default::default()
+    };
+    let st = geometry::core::surface::uv::unwrap_abf_with_options(&mut dome, &opts)
+        .expect("unwrap_abf_with_options");
+    assert_eq!(st.charts, 1);
+    assert_eq!(st.inverted_tris, 0);
+    assert!(geometry::core::surface::uv::select_overlap(&dome).is_empty());
+
+    // 2. Follow Active Quads against Blender `uv_follow_active_quads`
+    let mut fq = PolyMesh::new();
+    for &(x, y) in &[
+        (0.0, 0.0),
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (0.0, 1.0),
+        (2.0, 0.2),
+        (2.0, 1.2),
+        (3.0, 0.6),
+        (3.0, 1.6),
+    ] {
+        fq.add_vert(Vec3::new(x, y, 0.0));
+    }
+    fq.add_face(smallvec::smallvec![0, 1, 2, 3], 1, None);
+    fq.add_face(smallvec::smallvec![1, 4, 5, 2], 1, None);
+    fq.add_face(smallvec::smallvec![4, 6, 7, 5], 1, None);
+    fq.faces[0].uvs = vec![[0.0, 0.0], [0.25, 0.0], [0.25, 0.25], [0.0, 0.25]];
+    fq.faces[1].uvs = vec![[0.0, 0.0]; 4];
+    fq.faces[2].uvs = vec![[0.0, 0.0]; 4];
+    geometry::core::surface::uv::follow_active_quads(
+        &mut fq,
+        0,
+        geometry::core::surface::uv::FollowMode::LengthAverage,
+    )
+    .expect("follow_active_quads");
+    let b_fq_area = golden_uv_area(&golden_v, "uv_follow_active_quads");
+    let o_fq_area = mesh_uv_area(&fq);
+    eprintln!("uv_follow_active_quads: area ours={o_fq_area:.5} blender={b_fq_area:.5}");
+    assert!(
+        (o_fq_area - b_fq_area).abs() < 0.03,
+        "follow_active_quads UV area ours={o_fq_area} vs Blender={b_fq_area}"
+    );
+
+    // 3. Cylinder Project against Blender `uv_cylinder_project`
+    let mut cyl = PolyMesh::new();
+    let seg = 12usize;
+    let mut bot = Vec::new();
+    let mut top = Vec::new();
+    for i in 0..seg {
+        let a = (i as f64) * std::f64::consts::TAU / (seg as f64);
+        bot.push(cyl.add_vert(Vec3::new(a.cos(), a.sin(), -1.0)));
+        top.push(cyl.add_vert(Vec3::new(a.cos(), a.sin(), 1.0)));
+    }
+    for i in 0..seg {
+        let j = (i + 1) % seg;
+        cyl.add_face(smallvec::smallvec![bot[i], bot[j], top[j], top[i]], 1, None);
+    }
+    let cyl_st = geometry::core::surface::uv::cylinder_project(&mut cyl, Vec3::Z, None, &BTreeSet::new())
+        .expect("cylinder_project");
+    assert_eq!(cyl_st.inverted_tris, 0);
+    let b_cyl_area = golden_uv_area(&golden_v, "uv_cylinder_project");
+    let o_cyl_area = mesh_uv_area(&cyl);
+    eprintln!("uv_cylinder_project: area ours={o_cyl_area:.4} blender={b_cyl_area:.4}");
+    assert!(o_cyl_area > 0.5 && b_cyl_area > 0.5, "cylinder UV coverage");
+
+    // 4. Sphere Project against Blender `uv_sphere_project`
+    let mut sph = geometry::core::primitives::make_sphere(1.0, 12, 8, 1);
+    let sph_st = geometry::core::surface::uv::sphere_project(&mut sph, Vec3::Z, None, &BTreeSet::new())
+        .expect("sphere_project");
+    assert_eq!(sph_st.inverted_tris, 0);
+    let b_sph_area = golden_uv_area(&golden_v, "uv_sphere_project");
+    let o_sph_area = mesh_uv_area(&sph);
+    eprintln!("uv_sphere_project: area ours={o_sph_area:.4} blender={b_sph_area:.4}");
+    assert!(o_sph_area > 0.4 && b_sph_area > 0.4, "sphere UV coverage");
+}

@@ -502,6 +502,66 @@ impl ShrinkwrapBvh {
         }
         Some(hit)
     }
+
+    /// Blender `shrinkwrap_calc_target_project_cb_ex`: solves the 3x3 smooth-normal
+    /// Newton equation `P(u,v) + d * n_smooth(u,v) = p` across all candidate triangles
+    /// in the neighborhood of the closest surface point, picking the minimum-distance
+    /// valid interior hit instead of giving up if a single triangle's diagonal edge fails.
+    fn target_project_hit(&self, point: Vec3, vnormals: &[Vec3]) -> Option<ShrinkHit> {
+        let fallback = self.nearest_hit(point, vnormals, false)?;
+        let near_d2 = (point - fallback.point).len_sq();
+        // Smooth-normal projection radius can slightly exceed orthogonal nearest-point
+        // distance, so search triangles within a generous neighborhood bound.
+        let search_r2 = (near_d2.sqrt() * 2.0 + 1e-4).powi(2);
+        let mut best_d2 = search_r2;
+        let mut best_hit: Option<ShrinkHit> = None;
+
+        let mut stack = [0usize; 64];
+        let mut sp = 1usize;
+        stack[0] = 0;
+        while sp > 0 {
+            sp -= 1;
+            let n = &self.nodes[stack[sp]];
+            if Self::aabb_dist_sq(point, n.bmin, n.bmax) > best_d2 {
+                continue;
+            }
+            if n.count > 0 {
+                for ti in n.start..n.start + n.count {
+                    let t = &self.tris[ti];
+                    if Self::aabb_dist_sq(point, t.bmin, t.bmax) > best_d2 {
+                        continue;
+                    }
+                    let na = vnormals.get(t.tri[0]).copied().unwrap_or(t.fnrm);
+                    let nb = vnormals.get(t.tri[1]).copied().unwrap_or(t.fnrm);
+                    let nc = vnormals.get(t.tri[2]).copied().unwrap_or(t.fnrm);
+                    if let Some((spt, _sbary, snrm)) =
+                        shrinkwrap_target_project_smooth_newton(point, t.a, t.b, t.c, na, nb, nc)
+                    {
+                        let d2 = (point - spt).len_sq();
+                        if d2 < best_d2 {
+                            best_d2 = d2;
+                            best_hit = Some(ShrinkHit {
+                                point: spt,
+                                face_normal: t.fnrm,
+                                smooth_normal: snrm,
+                            });
+                        }
+                    }
+                }
+            } else {
+                let dl = Self::aabb_dist_sq(point, self.nodes[n.left].bmin, self.nodes[n.left].bmax);
+                let dr = Self::aabb_dist_sq(point, self.nodes[n.right].bmin, self.nodes[n.right].bmax);
+                if dl < dr {
+                    if dr <= best_d2 && sp < 64 { stack[sp] = n.right; sp += 1; }
+                    if dl <= best_d2 && sp < 64 { stack[sp] = n.left; sp += 1; }
+                } else {
+                    if dl <= best_d2 && sp < 64 { stack[sp] = n.left; sp += 1; }
+                    if dr <= best_d2 && sp < 64 { stack[sp] = n.right; sp += 1; }
+                }
+            }
+        }
+        Some(best_hit.unwrap_or(fallback))
+    }
 }
 
 fn shrinkwrap_smooth_normal(
@@ -756,27 +816,13 @@ pub(crate) fn apply_shrinkwrap_ex(
                 }
             }
             ShrinkwrapMethod::TargetProject => {
-                match bvh.nearest_hit(p, &vnormals, true) {
-                    Some(near_hit) => {
-                        let axis = near_hit.smooth_normal;
-                        let mut best: Option<(f64, ShrinkHit)> = None;
-                        if axis.len_sq() >= 1e-24 {
-                            if let Some(h) = shrinkwrap_ray_hit(target, p, axis, &vnormals) {
-                                best = Some(h);
-                            }
-                            if let Some(h) = shrinkwrap_ray_hit(target, p, axis * -1.0, &vnormals) {
-                                if best.as_ref().is_none_or(|(bd, _)| h.0 < *bd) {
-                                    best = Some(h);
-                                }
-                            }
-                        }
-                        match best {
-                            Some((d, hit))
-                                if opts.project_limit == 0.0 || d <= opts.project_limit =>
-                            {
-                                shrinkwrap_snap(opts.snap_mode, p, &hit, offset)
-                            }
-                            _ => shrinkwrap_snap(opts.snap_mode, p, &near_hit, offset),
+                match bvh.target_project_hit(p, &vnormals) {
+                    Some(hit) => {
+                        let d = (p - hit.point).len();
+                        if opts.project_limit == 0.0 || d <= opts.project_limit {
+                            shrinkwrap_snap(opts.snap_mode, p, &hit, offset)
+                        } else {
+                            p
                         }
                     }
                     None => p,
