@@ -53,6 +53,13 @@ kampanye. Deviasi dicatat jujur per kernel (parsial dinyatakan parsial).
 
 | K-WF16 interchange I/O + round-trip | File baru `core/scene-core/src/interchange.rs`: OTIO subset (`export_strip_stack_to_otio` Timeline.1/Track.1/Clip.2 dengan source_range detik + metadata aetheria stripId/kind/channel; `import_otio_to_strip_stack` toleran wrapper Stack dan frame-exact), skeleton glTF 2.0 level-scene (`export_scene_gltf_json` node hierarki dari parent entity + translation pusat bounds; `parse_scene_gltf_json` validasi versi), dan `SceneInterchange` bundle round-trip (collections K-WF1 + entity parents + StripStack dalam satu JSON). Deviasi terdokumentasi: USD/Hydra + FBX ditunda (tak ada dependensi runtime di workspace; Alembic/PLY/SPZ/OBJ/STL tetap owner geometry, glTF mesh tetap `bridges/glb_reader` + export geometry), GP IO via payload JSON generik K-WF3, CollectionImport/Export sudah K-WF1 | push ini |
 
+| K-WF17 persistence + migrator + autosave + undo | File baru `core/scene-core/src/persistence.rs`: `CURRENT_SCHEMA_VERSION = 3` + `migrate_document` deterministik (versi hilang = v1; v1→v2 menambah `entityParents`, v2→v3 menambah `stripStack` default; versi masa depan `[CHECK]`), autosave berotasi (`<ws>/autosave/<slug>.json` + `.bakN`, atomik tmp+rename, slug tervalidasi anti-traversal) dengan `load_autosave` crash-recovery (current → backup terbaru, ter-migrasi saat muat), path relatif `//` (`to_relative_path`/`from_relative_path`, escape `[CHECK]`), dan `UndoStack<T>` generik (push mengosongkan redo, eviksi kapasitas, undo/redo simetris) | push ini |
+
+Verifikasi K-WF17: `cargo test -p scene-core --lib persistence` → 3 passed
+(rantai migrasi v1→v3 + penolakan v99, rotasi autosave 3 simpan +
+recovery saat current hilang + migrasi saat muat, path `//`
+round-trip, undo eviksi kapasitas 2).
+
 Verifikasi K-WF16: `cargo test -p scene-core --lib interchange` → 2 passed
 (OTIO round-trip frame-exact 0..24/12..36 + channel, glTF roots/children/
 translation + versi 1.0 `[CHECK]`, bundle scene round-trip utuh).
@@ -129,8 +136,8 @@ siklus parent/instance + duplikat link `[CHECK]`, export/import round-trip
 
 ## Belum dikerjakan (antrean sesuai dokumen spesifikasi)
 
-1. **K-WF17–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
-   (persistence/undo,
+1. **K-WF18–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
+   (outliner,
    asset catalog, depsgraph DAG, previs swap, markers/kamera, fase animasi,
    lip-sync/bake, lookdev AOV, crash-safe sequence, stamp, assembly,
    CLI headless, interchange, persistence/undo, outliner, orchestrator LLM,
