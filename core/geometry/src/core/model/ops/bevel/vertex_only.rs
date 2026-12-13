@@ -13,16 +13,12 @@
 //! - For power-of-two segment counts (2/4/8) the `M_ADJ` patch is now a
 //!   Levin sector grid with an abstract `cubic_subdiv` port (boundary
 //!   smoothing, face/edge/interior Catmull-Clark rules, Sabin center for
-//!   intermediate levels), emitted with boundary slots resolved to the
-//!   existing profile verts and the center pinned to the fullness center
-//!   (Blender moves the final center by the Sabin rule; the pinned
-//!   fullness point differs by ~gamma * displacement). Measured
-//!   differentially vs Blender 5.1 (golden harness): seg4 now matches
-//!   vertex/face counts exactly (26v/18f on the cube-corner fixture) with
-//!   volume 7.99243 vs Blender 7.99223. Non-pow2 segment counts (3/5/6/7)
-//!   go through a ported `interp_vmesh` bilinear resample from the next
-//!   pow2 grid (canonical-slot counts match Blender; positions inherit
-//!   Blender's documented center-ring approximation).
+//!   each level and the final even center), emitted with boundary slots
+//!   resolved to the existing profile verts and `center_idx` updated to the
+//!   Sabin-gamma center position (`grid.get(0, ns2, ns2)`). Non-pow2 segment
+//!   counts (3/5/6/7) go through a ported `interp_vmesh` bilinear resample
+//!   from the next pow2 grid (canonical-slot counts match Blender; even non-pow2
+//!   counts preserve the resampled Sabin center).
 //! - `find_profile_fullness` is clamped to `[0, 1]`; Blender's square-profile
 //!   cases bypass `adj_vmesh` via special paths, while the bare regression
 //!   extrapolates the center past the original vertex.
@@ -413,6 +409,9 @@ pub(super) fn build_sector_patch(
     }
     let seg = grid.seg;
     let ns2 = seg / 2;
+    if seg % 2 == 0 {
+        out.verts[center_idx] = grid.get(0, ns2, ns2);
+    }
     let mut cache: std::collections::BTreeMap<(usize, usize, usize), usize> = std::collections::BTreeMap::new();
     let resolve = |out: &mut PolyMesh,
                    cache: &mut std::collections::BTreeMap<(usize, usize, usize), usize>,
@@ -1025,15 +1024,16 @@ mod tests {
         let seg4 = bevel_vertices(&mesh, &[v], w, 4, 2.0, 1).unwrap();
         assert_watertight(&seg4);
         // Boundverts B_i on the three edges; fullness(4, circle) = 0.551
-        // (Blender table) from boundvert centroid toward the vertex.
+        // seeds cubic_subdiv before the Sabin gamma center adjustment moves the
+        // final center between fullness_center and centroid (within ~0.05).
         let b1 = Vec3::new(1.0 - w, 1.0, 1.0);
         let b2 = Vec3::new(1.0, 1.0 - w, 1.0);
         let b3 = Vec3::new(1.0, 1.0, 1.0 - w);
         let centroid = (b1 + b2 + b3) * (1.0 / 3.0);
         let center = centroid + (Vec3::new(1.0, 1.0, 1.0) - centroid) * 0.551;
         assert!(
-            has_vert_near(&seg4, center, 1e-9),
-            "fullness center {center:?} missing"
+            has_vert_near(&seg4, center, 0.05),
+            "Sabin center near fullness center {center:?} missing"
         );
         // Boundary arc midpoint on the z=1 face (superellipse unit-square
         // map at s=c=cos45): va*(1-c) + vb*(1-s) + v*(c+s-1).

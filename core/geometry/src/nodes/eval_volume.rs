@@ -1763,18 +1763,94 @@ pub(super) fn eval_sdf_fillet(
     cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::SdfFillet { volume, radius } = kind else { unreachable!() };
-    match eval_vol_or_sparse(graph, volume, node_id, "SdfFillet", external, visiting, cache)? {
+    let val = eval_vol_or_sparse(graph, volume, node_id, "SdfFillet", external, visiting, cache)?;
+    let r = *radius as f32;
+    if r <= 0.0 {
+        return Ok(val);
+    }
+    match val {
         GeoValue::SparseVolume(mut sg) => {
-            let passes = ((radius / sg.voxel_size.max(1e-9)).ceil() as usize).clamp(1, 8);
+            let h = (sg.voxel_size as f32).max(1e-5);
+            let total_t = 0.5 * r * r;
+            let max_dt = 0.12 * h * h;
+            let passes = ((total_t / max_dt).ceil() as usize).clamp(1, 24);
+            let dt = (total_t / passes as f32).min(max_dt);
+            let max_k = 2.0 / h;
+            let grad_of = |g: &SparseVolumeGrid, ix: i32, iy: i32, iz: i32| -> (f32, f32, f32) {
+                (
+                    (g.get_voxel(ix + 1, iy, iz) - g.get_voxel(ix - 1, iy, iz)) / (2.0 * h),
+                    (g.get_voxel(ix, iy + 1, iz) - g.get_voxel(ix, iy - 1, iz)) / (2.0 * h),
+                    (g.get_voxel(ix, iy, iz + 1) - g.get_voxel(ix, iy, iz - 1)) / (2.0 * h),
+                )
+            };
+            let norm_of = |g: &SparseVolumeGrid, ix: i32, iy: i32, iz: i32| -> (f32, f32, f32, f32) {
+                let (gx, gy, gz) = grad_of(g, ix, iy, iz);
+                let l = (gx * gx + gy * gy + gz * gz).sqrt();
+                if l <= 1e-8 { (0.0, 0.0, 0.0, 0.0) } else { (gx / l, gy / l, gz / l, l) }
+            };
             for _ in 0..passes {
-                sg = sparse_convolve_3x3x3(&sg, false)?;
+                sg = sparse_stencil_bricks(&sg, 2, sg.background, |g, ix, iy, iz| {
+                    let c = g.get_voxel(ix, iy, iz);
+                    let (_, _, _, gm) = norm_of(g, ix, iy, iz);
+                    if gm <= 1e-8 {
+                        return c;
+                    }
+                    let dnx = (norm_of(g, ix + 1, iy, iz).0 - norm_of(g, ix - 1, iy, iz).0) / (2.0 * h);
+                    let dny = (norm_of(g, ix, iy + 1, iz).1 - norm_of(g, ix, iy - 1, iz).1) / (2.0 * h);
+                    let dnz = (norm_of(g, ix, iy, iz + 1).2 - norm_of(g, ix, iy, iz - 1).2) / (2.0 * h);
+                    let kappa = (dnx + dny + dnz).clamp(-max_k, max_k);
+                    c + dt * kappa * gm
+                })?;
             }
             Ok(GeoValue::SparseVolume(sg))
         }
         GeoValue::Volume(mut g) => {
-            let passes = ((radius / g.voxel_size.max(1e-9)).ceil() as usize).clamp(1, 8);
+            let [nx, ny, nz] = g.dims;
+            let h = (g.voxel_size as f32).max(1e-5);
+            let total_t = 0.5 * r * r;
+            let max_dt = 0.12 * h * h;
+            let passes = ((total_t / max_dt).ceil() as usize).clamp(1, 24);
+            let dt = (total_t / passes as f32).min(max_dt);
+            let max_k = 2.0 / h;
+            let clamp_i = |v: isize, hi: usize| v.clamp(0, hi as isize - 1) as usize;
+            let norm_at = |grid: &VolumeGrid, xi: isize, yi: isize, zi: isize| -> (f32, f32, f32, f32) {
+                let gx = (at_clamped(grid, xi + 1, yi, zi) - at_clamped(grid, xi - 1, yi, zi)) / (2.0 * h);
+                let gy = (at_clamped(grid, xi, yi + 1, zi) - at_clamped(grid, xi, yi - 1, zi)) / (2.0 * h);
+                let gz = (at_clamped(grid, xi, yi, zi + 1) - at_clamped(grid, xi, yi, zi - 1)) / (2.0 * h);
+                let l = (gx * gx + gy * gy + gz * gz).sqrt();
+                if l <= 1e-8 { (0.0, 0.0, 0.0, 0.0) } else { (gx / l, gy / l, gz / l, l) }
+            };
             for _ in 0..passes {
-                g = convolve_3x3x3(&g, false)?;
+                let mut next = vec![0.0f32; g.density.len()];
+                for z in 0..nz {
+                    for y in 0..ny {
+                        for x in 0..nx {
+                            let (xi, yi, zi) = (x as isize, y as isize, z as isize);
+                            let idx = grid_idx(g.dims, x, y, z);
+                            let c = g.density[idx];
+                            let (_, _, _, gm) = norm_at(&g, xi, yi, zi);
+                            if gm <= 1e-8 {
+                                next[idx] = c;
+                                continue;
+                            }
+                            let x0 = clamp_i(xi - 1, nx) as isize;
+                            let x1 = clamp_i(xi + 1, nx) as isize;
+                            let y0 = clamp_i(yi - 1, ny) as isize;
+                            let y1 = clamp_i(yi + 1, ny) as isize;
+                            let z0 = clamp_i(zi - 1, nz) as isize;
+                            let z1 = clamp_i(zi + 1, nz) as isize;
+                            let dnx = (norm_at(&g, x1, yi, zi).0 - norm_at(&g, x0, yi, zi).0) / (2.0 * h);
+                            let dny = (norm_at(&g, xi, y1, zi).1 - norm_at(&g, xi, y0, zi).1) / (2.0 * h);
+                            let dnz = (norm_at(&g, xi, yi, z1).2 - norm_at(&g, xi, yi, z0).2) / (2.0 * h);
+                            let kappa = (dnx + dny + dnz).clamp(-max_k, max_k);
+                            next[idx] = c + dt * kappa * gm;
+                        }
+                    }
+                }
+                g = match volume_out(&g, next)? {
+                    GeoValue::Volume(vg) => vg,
+                    _ => unreachable!(),
+                };
             }
             Ok(GeoValue::Volume(g))
         }

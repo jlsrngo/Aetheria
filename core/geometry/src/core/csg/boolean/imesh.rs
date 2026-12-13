@@ -638,28 +638,35 @@ fn arrange_plane_2d(raw_segs: Vec<(ExactPt2, ExactPt2)>, iso_pts: Vec<ExactPt2>)
         return Vec::new();
     }
 
-    // Fast f64 AABBs for segment-pair culling (conservative padding).
-    let seg_boxes: Vec<(f64, f64, f64, f64)> = segs
-        .iter()
+    // Build segments with f64 AABBs and sort by u_min for O(n log n + k) sweep-line pruning.
+    let mut seg_boxes: Vec<(ExactPt2, ExactPt2, (f64, f64, f64, f64))> = segs
+        .into_iter()
         .map(|(a, b)| {
             let (au, av) = a.to_f64();
             let (bu, bv) = b.to_f64();
             let pad = 1e-7 * (au.abs().max(bu.abs()).max(av.abs()).max(bv.abs()).max(1.0));
-            (au.min(bu) - pad, au.max(bu) + pad, av.min(bv) - pad, av.max(bv) + pad)
+            let bbox = (au.min(bu) - pad, au.max(bu) + pad, av.min(bv) - pad, av.max(bv) + pad);
+            (a, b, bbox)
         })
         .collect();
+    seg_boxes.sort_by(|x, y| x.2 .0.total_cmp(&y.2 .0));
+    let segs: Vec<(ExactPt2, ExactPt2)> = seg_boxes.iter().map(|(a, b, _)| (a.clone(), b.clone())).collect();
+    let seg_aabbs: Vec<(f64, f64, f64, f64)> = seg_boxes.iter().map(|(_, _, b)| *b).collect();
 
     let zero = BigRat::zero();
     let one = BigRat::one();
     let mut splits: Vec<Vec<BigRat>> = vec![Vec::new(); segs.len()];
 
-    // 2. Exact pairwise segment-segment splitting (transverse + collinear).
+    // 2. Sweep-line pruned exact segment-segment splitting (transverse + collinear).
     for i in 0..segs.len() {
         let (a0, a1) = &segs[i];
-        let ba = seg_boxes[i];
+        let ba = seg_aabbs[i];
         for j in (i + 1)..segs.len() {
-            let bb = seg_boxes[j];
-            if ba.1 < bb.0 || bb.1 < ba.0 || ba.3 < bb.2 || bb.3 < ba.2 {
+            let bb = seg_aabbs[j];
+            if bb.0 > ba.1 {
+                break;
+            }
+            if bb.3 < ba.2 || bb.2 > ba.3 {
                 continue;
             }
             let (b0, b1) = &segs[j];
@@ -700,15 +707,28 @@ fn arrange_plane_2d(raw_segs: Vec<(ExactPt2, ExactPt2)>, iso_pts: Vec<ExactPt2>)
         }
     }
 
-    // 3. Split segments at isolated point contacts (vertex-on-edge touching from other planes).
-    for q in &iso_pts {
-        let (qu, qv) = q.to_f64();
-        for i in 0..segs.len() {
-            let ba = seg_boxes[i];
-            if qu < ba.0 || qu > ba.1 || qv < ba.2 || qv > ba.3 {
+    // 3. Sweep-pruned segment splitting at isolated point contacts (vertex-on-edge touching).
+    let mut iso_sorted: Vec<(f64, f64, usize)> = iso_pts
+        .iter()
+        .enumerate()
+        .map(|(idx, q)| {
+            let (qu, qv) = q.to_f64();
+            (qu, qv, idx)
+        })
+        .collect();
+    iso_sorted.sort_by(|x, y| x.0.total_cmp(&y.0));
+    for i in 0..segs.len() {
+        let ba = seg_aabbs[i];
+        let (a0, a1) = &segs[i];
+        let start = iso_sorted.partition_point(|&(qu, _, _)| qu < ba.0);
+        for &(qu, qv, idx) in &iso_sorted[start..] {
+            if qu > ba.1 {
+                break;
+            }
+            if qv < ba.2 || qv > ba.3 {
                 continue;
             }
-            let (a0, a1) = &segs[i];
+            let q = &iso_pts[idx];
             if orient2d_rat(a0, a1, q) == 0 {
                 let t = collinear_param(a0, a1, q);
                 if t > zero && t < one {
@@ -1140,9 +1160,9 @@ where
     if tris.len() < 4 {
         return Err("[CHECK] exact IMesh arrangement: mesh has fewer than 4 non-degenerate triangles".into());
     }
-    if tris.len() > 12000 {
+    if tris.len() > 100_000 {
         return Err(format!(
-            "[CHECK] exact IMesh arrangement: {} triangles exceed exact-arrangement cap (12000)",
+            "[CHECK] exact IMesh arrangement: {} triangles exceed exact-arrangement cap (100000)",
             tris.len()
         ));
     }
