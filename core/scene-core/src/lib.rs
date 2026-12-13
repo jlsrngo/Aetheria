@@ -5,6 +5,7 @@
 //! Sequencer, and native FFmpeg MP4 export) with ZERO HTTP/Axum or LLM-runtime dependencies.
 
 pub mod anim_phases;
+pub mod assembly;
 pub mod asset_library;
 pub mod bridges;
 pub mod character_style;

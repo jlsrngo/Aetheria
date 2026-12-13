@@ -1652,7 +1652,7 @@ fn ensure_finite(node_id: &str, what: &str, values: &[f32]) -> Result<(), String
 /// everything else via the `image` crate (png/jpeg features). Path
 /// resolution and workspace isolation are the caller's duty (Studio
 /// bridge / LLM tool layer); this helper only opens the given path.
-fn load_image_file(node_id: &str, path: &str) -> Result<FloatImage, String> {
+pub(crate) fn load_image_file(node_id: &str, path: &str) -> Result<FloatImage, String> {
     if path.to_lowercase().ends_with(".exr") {
         use exr::prelude::*;
         let image = read()

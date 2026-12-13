@@ -47,6 +47,12 @@ kampanye. Deviasi dicatat jujur per kernel (parsial dinyatakan parsial).
 
 | K-WF13 burn-in/metadata stamp | File baru `core/scene-core/src/stamp.rs`: 17 flag `StampFlag` (urutan kanonis Blender) dengan meta-flag `All` + `HideLabels`, `StampSettings`/`StampContext`, `build_stamp_lines` (15 baris nilai berlabel atau telanjang saat HideLabels; NOTE hanya bila tak kosong; nilai kosong dilewati), CRC32 PNG standar, `embed_png_text` (sisip chunk `tEXt` sebelum IEND dengan validasi struktur chunk `[CHECK]`) dan `stamp_png_file` in-place. Deviasi: jalur metadata chunk (sesuai "dan/atau" pada spesifikasi) — overlay piksel burn-in belum digambar | push ini |
 
+| K-WF14 assembly pipeline | File baru `core/scene-core/src/assembly.rs` (+ `compositor::dag::load_image_file` kini `pub(crate)` untuk loader EXR bersama): `list_sequence_frames` (parse nomor frame dari nama berkas, urut, kosong `[CHECK]`), `load_sequence_frame` (PNG via crate `image` → RGBA32F, EXR via DAG loader), `build_vse_stack` (run berkelompokkan strip Image per rentang berurutan, ternormalisasi mulai 0), dan `assemble_master_video` — baca sequence dari disk → DAG opsional per frame (`evaluate_final_image` CPU) → pipe rawvideo ke FFmpeg dengan `MasteringSettings` (ekstensi wajib cocok container, audio AAC/Opus seperti exporter 3D) **tanpa cap 120 detik** (jumlah frame dari sequence). Tanpa re-render 3D | push ini |
+
+Verifikasi K-WF14: `cargo test -p scene-core --lib assembly` → 3 passed
+(listing 5 frame + 2 run VSE 0..2/4..5; assembly end-to-end nyata:
+3 PNG16 → master.mp4 libx264 >1000 byte, mismatch ekstensi `[CHECK]`).
+
 Verifikasi K-WF13: `cargo test -p scene-core --lib stamp` → 2 passed
 (vektor CRC32 `123456789`, 15 baris All eksak urut, HideLabels,
 embed tEXt pada PNG16 nyata terbaca balik oleh crate `image`).
@@ -110,8 +116,8 @@ siklus parent/instance + duplikat link `[CHECK]`, export/import round-trip
 
 ## Belum dikerjakan (antrean sesuai dokumen spesifikasi)
 
-1. **K-WF14–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
-   (assembly pipeline,
+1. **K-WF15–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
+   (CLI headless,
    asset catalog, depsgraph DAG, previs swap, markers/kamera, fase animasi,
    lip-sync/bake, lookdev AOV, crash-safe sequence, stamp, assembly,
    CLI headless, interchange, persistence/undo, outliner, orchestrator LLM,
