@@ -3726,6 +3726,18 @@ pub enum GpBuildMode {
     Fade,
 }
 
+/// Time modifier remap mode (kernel D4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpTimeModeDb {
+    #[default]
+    Regular,
+    Fixed,
+    Scale,
+    CustomMap,
+    Chain,
+}
+
 /// One GP modifier (kernel D1 stack entries wrapping the existing
 /// `gp_*` operations; alignment refinements land in D2–D4).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3791,8 +3803,18 @@ pub enum GpModifier {
         #[serde(default = "default_outline_view_dir")]
         view_dir: [f32; 3],
     },
-    /// Frame sampling offset (applied by evaluation, not per stroke).
-    TimeOffset { frames: i32 },
+    /// Frame remapping (kernel K-GP13 alignment): Regular shift,
+    /// Fixed absolute frame, Scale multiply, CustomMap lookup,
+    /// Chain cumulative shift.
+    TimeOffset {
+        frames: i32,
+        #[serde(default)]
+        mode: GpTimeModeDb,
+        #[serde(default = "default_gp_one")]
+        scale: f32,
+        #[serde(default)]
+        map: Vec<i32>,
+    },
     /// Shrinkwrap to a scene entity's mesh (resolved in evaluation).
     Shrinkwrap {
         target_entity: String,
@@ -3936,16 +3958,43 @@ pub fn gp_blend_stroke_pair_public(
 }
 
 impl GpModifierStack {
-    /// Total frame shift from enabled `TimeOffset` entries.
+    /// Maps a frame through enabled `TimeOffset` entries in stack
+    /// order (kernel D4 time modes).
+    pub fn mapped_frame(&self, frame: i32) -> i32 {
+        let mut f = frame;
+        for e in &self.modifiers {
+            if !e.influence.enabled || e.influence.influence <= 0.0 {
+                continue;
+            }
+            if let GpModifier::TimeOffset {
+                frames,
+                mode,
+                scale,
+                map,
+            } = &e.modifier
+            {
+                f = match mode {
+                    GpTimeModeDb::Regular | GpTimeModeDb::Chain => f + *frames,
+                    GpTimeModeDb::Fixed => *frames,
+                    GpTimeModeDb::Scale => (f as f32 * *scale) as i32 + *frames,
+                    GpTimeModeDb::CustomMap => {
+                        if map.is_empty() {
+                            f + *frames
+                        } else {
+                            let idx = f.clamp(0, map.len() as i32 - 1) as usize;
+                            map[idx]
+                        }
+                    }
+                };
+            }
+        }
+        f
+    }
+
+    /// Total frame shift from enabled `TimeOffset` entries (Regular
+    /// semantics; retained for simple callers).
     pub fn time_offset_total(&self) -> i32 {
-        self.modifiers
-            .iter()
-            .filter(|e| e.influence.enabled && e.influence.influence > 0.0)
-            .map(|e| match e.modifier {
-                GpModifier::TimeOffset { frames } => frames,
-                _ => 0,
-            })
-            .sum()
+        self.mapped_frame(0)
     }
 
     fn apply_one(
@@ -4866,11 +4915,21 @@ mod tests {
         // TimeOffset sums enabled entries.
         let mut timed = GpModifierStack::default();
         timed.modifiers.push(GpModifierEntry {
-            modifier: GpModifier::TimeOffset { frames: 3 },
+            modifier: GpModifier::TimeOffset {
+                frames: 3,
+                mode: GpTimeModeDb::Regular,
+                scale: 1.0,
+                map: vec![],
+            },
             influence: GpInfluence::default(),
         });
         timed.modifiers.push(GpModifierEntry {
-            modifier: GpModifier::TimeOffset { frames: -1 },
+            modifier: GpModifier::TimeOffset {
+                frames: -1,
+                mode: GpTimeModeDb::Regular,
+                scale: 1.0,
+                map: vec![],
+            },
             influence: GpInfluence {
                 enabled: false,
                 ..Default::default()
@@ -4989,6 +5048,41 @@ mod tests {
         assert!(slot.is_some(), "bend group registered");
         let w = weighted.points[1].bone_weights[slot.unwrap()];
         assert!(w > 0.0 && w < 1.0, "90-degree bend weight={w}");
+    }
+
+    #[test]
+    fn gp_time_modes_map_frames() {
+        let entry = |modifier: GpModifier| GpModifierEntry {
+            modifier,
+            influence: GpInfluence::default(),
+        };
+        let mut stack = GpModifierStack::default();
+        stack.modifiers.push(entry(GpModifier::TimeOffset {
+            frames: 0,
+            mode: GpTimeModeDb::Scale,
+            scale: 2.0,
+            map: vec![],
+        }));
+        assert_eq!(stack.mapped_frame(3), 6, "scale 2x");
+
+        let mut fixed = GpModifierStack::default();
+        fixed.modifiers.push(entry(GpModifier::TimeOffset {
+            frames: 7,
+            mode: GpTimeModeDb::Fixed,
+            scale: 1.0,
+            map: vec![],
+        }));
+        assert_eq!(fixed.mapped_frame(3), 7, "fixed absolute");
+
+        let mut custom = GpModifierStack::default();
+        custom.modifiers.push(entry(GpModifier::TimeOffset {
+            frames: 0,
+            mode: GpTimeModeDb::CustomMap,
+            scale: 1.0,
+            map: vec![0, 0, 1, 1, 2],
+        }));
+        assert_eq!(custom.mapped_frame(3), 1);
+        assert_eq!(custom.mapped_frame(99), 2, "clamped to map end");
     }
 
     #[test]

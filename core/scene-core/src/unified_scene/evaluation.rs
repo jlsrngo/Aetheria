@@ -442,7 +442,7 @@ impl UnifiedScene {
                 // K-GP24: layer properties (translation/rotation/scale/
                 // opacity) evaluated at the same GP frame.
                 // D1: TimeOffset stack entries shift the sampling frame.
-                let sample_frame = frame + datablock.modifier_stack.time_offset_total();
+                let sample_frame = datablock.modifier_stack.mapped_frame(frame);
                 let layer_props = layer_ref.layer_props_at(sample_frame);
                 // K-GP24: layer material override wins over the
                 // stroke `material_index` lookup.
