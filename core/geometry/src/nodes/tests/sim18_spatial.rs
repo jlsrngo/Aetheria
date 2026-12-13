@@ -682,6 +682,45 @@ fn kmot_sim18_named_float_attribute_field() {
 }
 
 #[test]
+fn kmot_sim18_delaunay_2d_mesh_and_node() {
+    // Square + center: the center point connects to all corners
+    // (4 triangles covering the square).
+    let pts = vec![
+        Vec3::new(0.0, 0.0, 5.0), Vec3::new(2.0, 0.0, 5.0),
+        Vec3::new(2.0, 2.0, 5.0), Vec3::new(0.0, 2.0, 5.0),
+        Vec3::new(1.0, 1.0, 5.0),
+    ];
+    let m = spatial::delaunay_2d_mesh(&pts).unwrap();
+    assert_eq!(m.verts.len(), 5);
+    assert_eq!(m.faces.len(), 4, "center fan: {:?}", m.faces);
+    assert!(m.faces.iter().all(|f| f.verts.contains(&4)), "every triangle touches center");
+    let area: f64 = m.faces.iter().map(|f| {
+        let (a, b, c) = (m.verts[f.verts[0]], m.verts[f.verts[1]], m.verts[f.verts[2]]);
+        ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() * 0.5
+    }).sum();
+    assert!((area - 4.0).abs() < 1e-9, "covered area {area}");
+    // 3x3 grid: full triangulation, 8 triangles, same covered area.
+    let mut grid_pts = Vec::new();
+    for y in 0..=2 { for x in 0..=2 { grid_pts.push(Vec3::new(x as f64, y as f64, 0.0)); } }
+    let g3 = spatial::delaunay_2d_mesh(&grid_pts).unwrap();
+    assert_eq!(g3.faces.len(), 8, "3x3 grid triangles");
+    // Collinear points are an explicit error, never empty output.
+    let line = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(2.0, 0.0, 0.0)];
+    assert!(spatial::delaunay_2d_mesh(&line).is_err());
+    // Graph node: cube XY projection dedupes to 4 corners -> 2 tris.
+    let g = graph(
+        vec![
+            ("cube", cube_node()),
+            ("del", GeoNodeKind::Delaunay2D { mesh: "cube".into() }),
+        ],
+        "del",
+    );
+    let dm = mesh_of(eval(&g, "del"));
+    assert_eq!(dm.verts.len(), 4, "deduped XY corners");
+    assert_eq!(dm.faces.len(), 2, "two triangles");
+}
+
+#[test]
 fn kmot_sim18_mesh_wraps_bevel_dual_separate_edgesplit_uv() {
     // Fase 3A wraps: MeshBevel / DualMesh / SeparateComponents /
     // EdgeSplit / UvUnwrap / UvPackIslands over existing core ops.

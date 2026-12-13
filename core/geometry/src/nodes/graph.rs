@@ -1091,6 +1091,12 @@ pub enum GeoNodeKind {
     ConvexHull {
         mesh: String,
     },
+    /// Delaunay triangulation of the input points' XY projection
+    /// (Blender Delaunay Triangulation node; mesh output subset,
+    /// no constrained inputs or Triangle Indices field output).
+    Delaunay2D {
+        mesh: String,
+    },
     Triangulate {
         mesh: String,
     },
@@ -2233,6 +2239,7 @@ impl GeometryNodeGraph {
             GeoNodeKind::SetInstanceTransform { .. } => spatial::eval_set_instance_transform(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::BoundingBox { .. } => spatial::eval_bounding_box(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::ConvexHull { .. } => spatial::eval_convex_hull(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::Delaunay2D { .. } => spatial::eval_delaunay_2d(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::Triangulate { .. } => spatial::eval_triangulate(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::MergeByDistance { .. } => spatial::eval_merge_by_distance(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::ScaleElements { .. } => spatial::eval_scale_elements(self, node_id, kind, external, visiting, cache),

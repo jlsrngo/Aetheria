@@ -9,7 +9,7 @@
 //! - ForEach-style field nodes (Accumulate/Statistic/Variance) evaluate
 //!   over the point domain (face/corner selection where noted).
 //! - Get Attribute Names returns a Bundle keyed by attribute name.
-//! - Dual Mesh / Delaunay / Edge Paths to Curves / Mesh Bevel node /
+//! - Dual Mesh / Edge Paths to Curves / Mesh Bevel node /
 //!   UV Pack & Tangent nodes are deferred (UV kernel exists in
 //!   `core::surface::uv`; node wrappers pending their read APIs).
 
@@ -826,6 +826,110 @@ pub(super) fn eval_convex_hull(
     let GeoNodeKind::ConvexHull { mesh } = kind else { unreachable!() };
     let m = mesh_input(graph, mesh, node_id, "ConvexHull", external, visiting, cache)?;
     Ok(GeoValue::Mesh(convex_hull_mesh(&m.verts)?))
+}
+
+/// 2D Delaunay triangulation (Bowyer-Watson) over the XY projection
+/// of the input points; z is carried from first occurrence. Exact
+/// XY duplicates collapse to the first point. Scoped analogue of
+/// Blender's Delaunay Triangulation node (mesh output; the CDT
+/// constrained-inputs and Triangle Indices field outputs are not
+/// carried). Co-circular configurations resolve by insertion order.
+pub fn delaunay_2d_mesh(points_in: &[Vec3]) -> Result<PolyMesh, String> {
+    let mut pts: Vec<Vec3> = Vec::new();
+    let mut seen: HashSet<(u64, u64)> = HashSet::new();
+    for p in points_in {
+        let key = (p.x.to_bits(), p.y.to_bits());
+        if seen.insert(key) {
+            pts.push(*p);
+        }
+    }
+    if pts.len() < 3 {
+        return Err("[CHECK] Delaunay2D needs at least 3 distinct points".into());
+    }
+    let (mut minx, mut miny, mut maxx, mut maxy) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for p in &pts {
+        minx = minx.min(p.x); maxy = maxy.max(p.y); miny = miny.min(p.y); maxx = maxx.max(p.x);
+    }
+    let cx = (minx + maxx) * 0.5;
+    let cy = (miny + maxy) * 0.5;
+    let d = ((maxx - minx).max(maxy - miny)).max(1e-12);
+    let n = pts.len();
+    let mut all: Vec<(f64, f64)> = pts.iter().map(|p| (p.x, p.y)).collect();
+    all.push((cx - 20.0 * d, cy - 10.0 * d));
+    all.push((cx + 20.0 * d, cy - 10.0 * d));
+    all.push((cx, cy + 20.0 * d));
+    let orient = |a: usize, b: usize, c: usize, all: &[(f64, f64)]| -> f64 {
+        let (ax, ay) = all[a]; let (bx, by) = all[b]; let (ccx, ccy) = all[c];
+        (bx - ax) * (ccy - ay) - (by - ay) * (ccx - ax)
+    };
+    let in_circle = |a0: usize, b0: usize, c0: usize, d0: usize, all: &[(f64, f64)]| -> bool {
+        let (mut a, mut b, mut c) = (a0, b0, c0);
+        let o = orient(a, b, c, all);
+        if o < 0.0 { std::mem::swap(&mut b, &mut c); } else if o == 0.0 { return false; }
+        let (dx, dy) = all[d0];
+        let row = |i: usize| {
+            let (x, y) = all[i];
+            let (rx, ry) = (x - dx, y - dy);
+            [rx, ry, rx * rx + ry * ry]
+        };
+        let (ra, rb, rc) = (row(a), row(b), row(c));
+        let det = ra[0] * (rb[1] * rc[2] - rb[2] * rc[1])
+            - ra[1] * (rb[0] * rc[2] - rb[2] * rc[0])
+            + ra[2] * (rb[0] * rc[1] - rb[1] * rc[0]);
+        det > 0.0
+    };
+    let mut tris: Vec<[usize; 3]> = vec![[n, n + 1, n + 2]];
+    for pi in 0..n {
+        let mut bad: Vec<usize> = Vec::new();
+        for (ti, t) in tris.iter().enumerate() {
+            if in_circle(t[0], t[1], t[2], pi, &all) { bad.push(ti); }
+        }
+        let mut edge_count: std::collections::BTreeMap<(usize, usize), usize> = std::collections::BTreeMap::new();
+        for &ti in &bad {
+            let t = tris[ti];
+            for e in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                let key = if e.0 < e.1 { e } else { (e.1, e.0) };
+                *edge_count.entry(key).or_insert(0) += 1;
+            }
+        }
+        let mut keep: Vec<bool> = vec![true; tris.len()];
+        for &ti in &bad { keep[ti] = false; }
+        tris = tris.into_iter().zip(keep).filter(|(_, k)| *k).map(|(t, _)| t).collect();
+        for (&(u, v), &cnt) in &edge_count {
+            if cnt == 1 {
+                let o = orient(u, v, pi, &all);
+                if o > 0.0 { tris.push([u, v, pi]); } else if o < 0.0 { tris.push([v, u, pi]); }
+            }
+        }
+    }
+    let mut out = PolyMesh::new();
+    for p in &pts { out.add_vert(*p); }
+    for t in tris {
+        if t.iter().any(|&i| i >= n) { continue; }
+        let o = orient(t[0], t[1], t[2], &all);
+        if o > 0.0 {
+            out.add_face(smallvec::smallvec![t[0], t[1], t[2]], 1, None);
+        } else if o < 0.0 {
+            out.add_face(smallvec::smallvec![t[0], t[2], t[1]], 1, None);
+        }
+    }
+    if out.faces.is_empty() {
+        return Err("[CHECK] Delaunay2D: points are collinear".into());
+    }
+    Ok(out)
+}
+
+pub(super) fn eval_delaunay_2d(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::Delaunay2D { mesh } = kind else { unreachable!() };
+    let m = mesh_input(graph, mesh, node_id, "Delaunay2D", external, visiting, cache)?;
+    Ok(GeoValue::Mesh(delaunay_2d_mesh(&m.verts)?))
 }
 
 pub(super) fn eval_triangulate(
