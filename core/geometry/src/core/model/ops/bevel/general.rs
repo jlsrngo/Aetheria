@@ -848,13 +848,19 @@ pub(crate) fn bevel_general_polyhedron(
                 }
             };
         for (vi, sectors) in &corner_sectors {
-            // Reversed sector order opposes the strip lateral directions,
-            // matching the historical corner-polygon winding.
-            let secs: Vec<usize> = sectors.iter().rev().copied().collect();
-            let mut loop_pts: Vec<usize> = Vec::new();
-            let mut complete = secs.len() >= 3;
-            for k in 0..secs.len() {
-                let (sa, sb) = (secs[k], secs[(k + 1) % secs.len()]);
+            // Corner loop runs in `secs` order (opposing incident face winding).
+            // `build_sector_patch` uses incident-face cycle order (`sectors`),
+            // where chain `k` runs from `sectors[(k + n - 1) % n]` to `sectors[k]`.
+            let n = sectors.len();
+            if n < 3 {
+                continue;
+            }
+            let bound_pos: Vec<Vec3> = sectors.iter().map(|&s| out.verts[s]).collect();
+            let mut sector_chains: Vec<SmallVec<[usize; 8]>> = Vec::with_capacity(n);
+            let mut complete = true;
+            for k in 0..n {
+                let sa = sectors[(k + n - 1) % n];
+                let sb = sectors[k];
                 let mut found: Option<Vec<usize>> = None;
                 for (&e, _) in edge_rings.iter() {
                     if e.0 != *vi && e.1 != *vi {
@@ -872,55 +878,37 @@ pub(crate) fn bevel_general_polyhedron(
                     }
                 }
                 match found {
-                    Some(poly) => {
-                        loop_pts.extend_from_slice(&poly[..poly.len() - 1]);
-                    }
+                    Some(poly) => sector_chains.push(poly.into_iter().collect()),
                     None => {
                         complete = false;
                         break;
                     }
                 }
             }
-            if !complete || loop_pts.len() < 3 {
+            if !complete {
                 continue;
             }
-            let center_pos = secs
+            let bound_center = bound_pos
                 .iter()
-                .map(|&s| out.verts[s])
-                .fold(Vec3::ZERO, |acc, p| acc + p)
-                * (1.0 / secs.len() as f64);
+                .fold(Vec3::ZERO, |acc, &bp| acc + bp)
+                * (1.0 / n as f64);
             let orig_vpos = mesh.verts[*vi];
-            let bulge_vec = center_pos - orig_vpos;
-            let num_rings = (segments / 2).max(1);
-            let mut cur_ring = loop_pts;
-            for r in 1..num_rings {
-                let frac = r as f64 / num_rings as f64;
-                // Gentle dome interpolation toward corner fullness center.
-                let dome = 1.0 - (frac * std::f64::consts::FRAC_PI_2).cos() * 0.25;
-                let next_ring: Vec<usize> = cur_ring
-                    .iter()
-                    .map(|&idx| {
-                        let p_outer = out.verts[idx];
-                        let p_lin = p_outer + (center_pos - p_outer) * (1.0 / (num_rings - r + 1) as f64);
-                        out.add_vert(p_lin - bulge_vec * (frac * (1.0 - dome) * 0.35))
-                    })
-                    .collect();
-                let l = cur_ring.len();
-                for i in 0..l {
-                    let j = (i + 1) % l;
-                    out.add_face(
-                        smallvec![cur_ring[i], cur_ring[j], next_ring[j], next_ring[i]],
-                        op_id,
-                        Some("bevel_corner"),
-                    );
-                }
-                cur_ring = next_ring;
-            }
-            let center = out.add_vert(center_pos);
-            for i in 0..cur_ring.len() {
-                let (a, b) = (cur_ring[i], cur_ring[(i + 1) % cur_ring.len()]);
-                if a != b {
-                    out.add_face(smallvec![center, a, b], op_id, Some("bevel_corner"));
+            let fullness = super::vertex_only::vertex_bevel_fullness(segments, opts.super_r);
+            let center_pos = bound_center + (orig_vpos - bound_center) * fullness;
+            let center_idx = out.add_vert(center_pos);
+            let patch_faces = super::vertex_only::build_sector_patch(
+                &mut out,
+                &bound_pos,
+                &sector_chains,
+                orig_vpos,
+                center_pos,
+                center_idx,
+                segments,
+                opts.super_r,
+            );
+            for quad in patch_faces {
+                if quad.len() >= 3 {
+                    out.add_face(quad, op_id, Some("bevel_corner"));
                 }
             }
         }

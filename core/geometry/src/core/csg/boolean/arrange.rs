@@ -498,13 +498,6 @@ pub(crate) fn arrange_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh
     fill_planar_boundary_loops(&mut out, op_id);
     out.ensure_outward_winding();
     let inv = crate::invariants::MeshInvariants::compute(&out);
-    #[cfg(test)]
-    {
-        eprintln!("INITDBG wt={} nm={} bnd={} vol={} selfx={} acceptable={}", inv.watertight, inv.non_manifold_edges, inv.boundary_edges, inv.volume, has_self_intersections(&out), arrangement_acceptable(&out));
-        let mut ec: std::collections::BTreeMap<(usize, usize), usize> = std::collections::BTreeMap::new();
-        for f in &out.faces { for k in 0..f.verts.len() { let a = f.verts[k]; let b = f.verts[(k + 1) % f.verts.len()]; if a != b { *ec.entry(if a < b { (a, b) } else { (b, a) }).or_insert(0) += 1; } } }
-        for (&(a, b), &c) in ec.iter().filter(|(_, &c)| c == 1) { eprintln!("BNDDBG {:?} -> {:?}", out.verts[a], out.verts[b]); }
-    }
     if !arrangement_acceptable(&out) {
         // Repair candidates must preserve the stitched volume closely;
         // hole-filling across lobes can close the mesh with wrong

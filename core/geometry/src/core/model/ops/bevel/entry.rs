@@ -15,17 +15,21 @@ pub enum BevelMiter {
 }
 
 /// Bevel amount interpretation (Blender `BEVEL_AMT_*`, kernel parity K2).
-/// `Offset` is the perpendicular profile width. `Percent`/`Absolute` are
-/// Blender's leg-slide modes (distance measured *along* adjacent edges:
-/// percent of edge length, or absolute distance) — exact in this kernel
-/// only on the prism-exact paths (90° corners, where leg length equals
-/// profile width); the general path rejects them explicitly.
+/// - `Offset`: perpendicular profile offset along each adjacent face.
+/// - `Width`: distance between the two outer bevel edges (`w / |2 sin(theta/2)|`,
+///   Blender `BEVEL_AMT_WIDTH` in `bmesh_bevel.cc`).
+/// - `Depth`: perpendicular depth from original edge (`d / |cos(theta/2)|`,
+///   Blender `BEVEL_AMT_DEPTH` in `bmesh_bevel.cc`).
+/// - `Percent`: percent of adjacent/beveled edge length.
+/// - `Absolute`: leg-slide distance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum BevelAmountType {
     #[default]
     Offset,
     Percent,
     Absolute,
+    Depth,
+    Width,
 }
 
 /// Full bevel parameter set for [`bevel_edges_ex`] (kernel parity K2).
@@ -315,46 +319,88 @@ pub(crate) fn bevel_edges_unchecked_opts(
         return Err("bevel: edge selector matched 0 edges".into());
     }
     // Kernel parity K2 amount resolution:
-    // - Offset: uniform perpendicular width.
-    // - Percent: `len(edge) * pct / 100.0` per selected edge. Uniform-length
-    //   prism selections take the fast prism-exact path; mixed-length or
-    //   general selections automatically derive per-edge weights and delegate
-    //   to `bevel_general_polyhedron`.
-    // - Absolute: leg-slide distance; exact on 90° prism paths, and resolved
-    //   through the weighted general path for arbitrary polyhedra.
+    // - Offset / Absolute: uniform perpendicular/leg offset.
+    // - Width / Depth: Blender `bmesh_bevel.cc` `edge_face_angle(e)` formulas
+    //   (`w / |2 sin(theta/2)|` and `d / |cos(theta/2)|`, where `theta = pi - acos(n1.n2)`).
+    // - Percent: `len(edge) * pct / 100.0` per selected edge.
     let mut derived_weights: Option<std::collections::HashMap<(usize, usize), f64>> = None;
-    let mut mixed_percent = false;
+    let mut mixed_derived = false;
+    let resolve_per_edge = |per_edge: Vec<((usize, usize), f64)>,
+                            mixed_flag: &mut bool,
+                            weights_out: &mut Option<std::collections::HashMap<(usize, usize), f64>>|
+     -> f64 {
+        let mut first_w: Option<f64> = None;
+        let mut max_w = 0.0f64;
+        for &(_, w) in &per_edge {
+            if let Some(fw) = first_w {
+                if (w - fw).abs() > 1e-9 * (1.0 + fw.abs()) {
+                    *mixed_flag = true;
+                }
+            } else {
+                first_w = Some(w);
+            }
+            max_w = max_w.max(w);
+        }
+        if *mixed_flag && max_w > 1e-12 {
+            let mut map: std::collections::HashMap<(usize, usize), f64> = edge_weights
+                .cloned()
+                .unwrap_or_default();
+            for (ek, we) in per_edge {
+                let base_mult = map.get(&ek).copied().unwrap_or(1.0);
+                map.insert(ek, (base_mult * (we / max_w)).max(0.0));
+            }
+            *weights_out = Some(map);
+            max_w
+        } else {
+            first_w.unwrap_or(width)
+        }
+    };
     let width = match opts.amount_type {
         BevelAmountType::Offset | BevelAmountType::Absolute => width,
         BevelAmountType::Percent => {
-            let mut per_edge: Vec<((usize, usize), f64)> = Vec::with_capacity(edges.len());
-            let mut first_w: Option<f64> = None;
-            let mut max_w = 0.0f64;
-            for &(a, b) in &edges {
-                let w = (mesh.verts[a] - mesh.verts[b]).len() * width / 100.0;
-                if let Some(fw) = first_w {
-                    if (w - fw).abs() > 1e-9 * (1.0 + fw.abs()) {
-                        mixed_percent = true;
-                    }
-                } else {
-                    first_w = Some(w);
+            let per_edge: Vec<((usize, usize), f64)> = edges
+                .iter()
+                .map(|&(a, b)| (edge_key(a, b), (mesh.verts[a] - mesh.verts[b]).len() * width / 100.0))
+                .collect();
+            resolve_per_edge(per_edge, &mut mixed_derived, &mut derived_weights)
+        }
+        BevelAmountType::Width | BevelAmountType::Depth => {
+            let mut edge_faces: std::collections::HashMap<(usize, usize), Vec<Vec3>> =
+                std::collections::HashMap::new();
+            for (fi, f) in mesh.faces.iter().enumerate() {
+                let n = mesh.face_normal(fi);
+                if n.len_sq() <= 1e-18 {
+                    continue;
                 }
-                max_w = max_w.max(w);
-                per_edge.push((edge_key(a, b), w));
-            }
-            if mixed_percent && max_w > 1e-12 {
-                let mut map: std::collections::HashMap<(usize, usize), f64> = edge_weights
-                    .cloned()
-                    .unwrap_or_default();
-                for (ek, we) in per_edge {
-                    let base_mult = map.get(&ek).copied().unwrap_or(1.0);
-                    map.insert(ek, (base_mult * (we / max_w)).max(0.0));
+                let k = f.verts.len();
+                for i in 0..k {
+                    edge_faces
+                        .entry(edge_key(f.verts[i], f.verts[(i + 1) % k]))
+                        .or_default()
+                        .push(n);
                 }
-                derived_weights = Some(map);
-                max_w
-            } else {
-                first_w.unwrap_or(width)
             }
+            let is_depth = matches!(opts.amount_type, BevelAmountType::Depth);
+            let per_edge: Vec<((usize, usize), f64)> = edges
+                .iter()
+                .map(|&(a, b)| {
+                    let ek = edge_key(a, b);
+                    let w = match edge_faces.get(&ek).map(|v| v.as_slice()) {
+                        Some([n0, n1, ..]) => {
+                            let theta = std::f64::consts::PI - n0.dot(*n1).clamp(-1.0, 1.0).acos();
+                            let z = if is_depth {
+                                (0.5 * theta).cos().abs()
+                            } else {
+                                (2.0 * (0.5 * theta).sin()).abs()
+                            };
+                            if z < 1e-5 { 0.01 * width } else { width / z }
+                        }
+                        _ => width,
+                    };
+                    (ek, w)
+                })
+                .collect();
+            resolve_per_edge(per_edge, &mut mixed_derived, &mut derived_weights)
         }
     };
     if width <= 1e-7 {
@@ -370,7 +416,7 @@ pub(crate) fn bevel_edges_unchecked_opts(
     };
 
     // Specialized exact path 1: Vertical edges of a Z-prism/box (with or without holes)
-    if !mixed_percent && matches!(sel, EdgeSelector::Vertical) {
+    if !mixed_derived && matches!(sel, EdgeSelector::Vertical) {
         if let Some((mut filleted, clamped_w)) = try_bevel_vertical_prism(mesh, width, segments, op_id)
         {
             if let Some(w_used) = clamped_w {
@@ -392,7 +438,7 @@ pub(crate) fn bevel_edges_unchecked_opts(
     }
 
     // Specialized exact path 2: TopRim / BottomRim / OuterRim on a Z-prism/box/cylinder
-    if !mixed_percent
+    if !mixed_derived
         && matches!(
             sel,
             EdgeSelector::TopRim | EdgeSelector::BottomRim | EdgeSelector::OuterRim

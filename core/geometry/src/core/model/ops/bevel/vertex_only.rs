@@ -39,7 +39,7 @@ use super::general::bevel_profile_samples;
 
 /// Center fraction from the boundvert centroid toward the original vertex
 /// (Blender `find_profile_fullness`, non-custom profiles).
-fn vertex_bevel_fullness(segments: usize, super_r: f64) -> f64 {
+pub(super) fn vertex_bevel_fullness(segments: usize, super_r: f64) -> f64 {
     // Precalculated fullness for the circle profile (r == 2), nsegs 1..=11.
     const CIRCLE_FULLNESS: [f64; 11] = [
         0.0, 0.559, 0.642, 0.551, 0.646, 0.624, 0.646, 0.619, 0.647, 0.639, 0.647,
@@ -386,7 +386,7 @@ fn interp_vmesh(
 /// boundary slots resolved to the existing `sector_chains` verts and
 /// the center pinned to the existing fullness center vert.
 #[allow(clippy::too_many_arguments)]
-fn build_sector_patch(
+pub(super) fn build_sector_patch(
     out: &mut PolyMesh,
     bound_pos: &[Vec3],
     sector_chains: &[SmallVec<[usize; 8]>],

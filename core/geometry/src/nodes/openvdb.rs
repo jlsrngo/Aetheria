@@ -8,15 +8,15 @@
 //! and allocation bounded by the input length. (The upstream crate can
 //! abort on some well-formed files by allocating from an unchecked
 //! compressed-size field; that failure class is structurally impossible
-//! here.) Decompression is handled by [`super::blosc`] (LZ4/ZLIB payloads,
+//! here.) Decompression is handled by [`super::blosc`] (LZ4/ZLIB/Zstd payloads,
 //! byte/bitshuffle) and the in-house DEFLATE inflater for ZIP payloads.
 //!
 //! Supported subset, rejected explicitly outside it: file versions >= 213
 //! (guid-carrying >= 218, transform-carrying >= 216), single-buffer trees,
 //! `Tree_float_*` grids (half-float saved grids are upconverted),
 //! uniform voxel scale, and no active root-level tiles. Vec3/point grids,
-//! instanced grids, multi-buffer trees, and Blosc Zstd/Snappy/BLOSCLZ
-//! payloads produce errors rather than silent misdecodes.
+//! instanced grids, multi-buffer trees, and Blosc Snappy/BLOSCLZ payloads
+//! produce errors rather than silent misdecodes.
 
 use super::blosc::blosc_decompress;
 use crate::core::math::Vec3;

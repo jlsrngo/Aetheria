@@ -87,12 +87,8 @@ fn assert_verts_close(name: &str, ours: &PolyMesh, golden_v: &serde_json::Value,
 #[test]
 #[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
 fn blender_golden_bevel_matches() {
-    // General-path bevel: vertex COUNTS and watertightness match the
-    // Blender golden, but placement differs by design (kernel sector
-    // miter points vs Blender edge slide points) — a documented gap
-    // the differential oracle exposed. The prism-exact path below
-    // matches positions exactly. Face representation also differs
-    // (Blender merges n-gons; the kernel emits explicit quads/tris).
+    // General-path bevel (all edges, seg=1, seg=4 cubic_subdiv corner grid,
+    // Width and Depth amount modes) against Blender 5.1.0 edge-bevel oracles.
     let golden_v = golden();
     let mesh = make_box(2.0, 2.0, 2.0, 1);
     let (out, _) = bevel_edges_ex(
@@ -102,17 +98,36 @@ fn blender_golden_bevel_matches() {
         1,
     )
     .expect("bevel must succeed");
-    let want = sorted_verts(&golden_v, "bevel");
-    let got = sorted_mesh_verts(&out);
-    assert_eq!(got.len(), want.len(), "bevel: vertex count vs Blender golden");
-    let inv = geometry::invariants::MeshInvariants::compute(&out);
-    assert!(inv.watertight && inv.non_manifold_edges == 0, "bevel output must be watertight: {inv:?}");
-    let max_diff = got
-        .iter()
-        .zip(&want)
-        .map(|(g, w)| (0..3).map(|i| (g[i] - w[i]).abs()).fold(0.0f64, f64::max))
-        .fold(0.0f64, f64::max);
-    eprintln!("bevel general-path max vertex deviation vs Blender golden: {max_diff} (known placement gap)");
+    assert_verts_close("bevel_all", &out, &golden_v, "bevel");
+
+    let (seg4, _) = bevel_edges_ex(
+        &mesh,
+        &EdgeSelector::All,
+        BevelOptions { width: 0.1, segments: 4, super_r: 2.0, ..Default::default() },
+        1,
+    )
+    .expect("bevel seg4 must succeed");
+    let inv4 = geometry::invariants::MeshInvariants::compute(&seg4);
+    assert!(inv4.watertight && inv4.non_manifold_edges == 0, "bevel seg4 watertight: {inv4:?}");
+    let want_v4 = golden_v["bevel_seg4"]["verts"].as_array().unwrap().len();
+    let want_vol4 = golden_volume(&golden_v, "bevel_seg4");
+    eprintln!("bevel_seg4: verts ours={} blender={want_v4} vol ours={} blender={want_vol4}", seg4.verts.len(), inv4.volume);
+    assert_eq!(seg4.verts.len(), want_v4, "bevel seg4 vertex count (cubic_subdiv corner grid)");
+    assert!((inv4.volume.abs() - want_vol4).abs() < 2e-3, "bevel seg4 volume: ours={} vs blender={want_vol4}", inv4.volume);
+
+    for (amt, section) in [
+        (geometry::core::ops::BevelAmountType::Width, "bevel_width"),
+        (geometry::core::ops::BevelAmountType::Depth, "bevel_depth"),
+    ] {
+        let (b_out, _) = bevel_edges_ex(
+            &mesh,
+            &EdgeSelector::All,
+            BevelOptions { width: 0.1, segments: 1, amount_type: amt, ..Default::default() },
+            1,
+        )
+        .expect("bevel Width/Depth");
+        assert_verts_close(section, &b_out, &golden_v, section);
+    }
 }
 
 /// Signed volume of a golden section via the divergence theorem over

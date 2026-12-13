@@ -60,18 +60,38 @@ def apply_and_dump(obj):
     return data
 
 
-# --- 1. Bevel (general: all edges, width 0.1, segments 1) ---
+# --- 1. Bevel (general: all edges, width 0.1, segs 1/4, WIDTH & DEPTH modes) ---
 mesh, obj, bm = make_cube("BevelAll")
 bmesh.ops.bevel(
     bm,
-    geom=list(bm.verts) + list(bm.edges) + list(bm.faces),
+    geom=list(bm.edges),
     offset=0.1,
     segments=1,
     profile=0.5,
+    affect="EDGES",
 )
 bm.to_mesh(mesh)
 bm.free()
 result["bevel"] = dump_mesh(mesh)
+
+for seg, otype, key in [
+    (4, "OFFSET", "bevel_seg4"),
+    (1, "WIDTH", "bevel_width"),
+    (1, "DEPTH", "bevel_depth"),
+]:
+    m, o, b = make_cube(key)
+    bmesh.ops.bevel(
+        b,
+        geom=list(b.edges),
+        offset=0.1,
+        offset_type=otype,
+        segments=seg,
+        profile=0.5,
+        affect="EDGES",
+    )
+    b.to_mesh(m)
+    b.free()
+    result[key] = dump_mesh(m)
 
 # --- 2. Bevel (vertical prism edges) ---
 mesh, obj, bm = make_cube("BevelVert")

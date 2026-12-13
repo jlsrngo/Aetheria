@@ -363,6 +363,8 @@ impl<'a> Parser<'a> {
                 {
                     Some("percent") => crate::core::ops::BevelAmountType::Percent,
                     Some("absolute") => crate::core::ops::BevelAmountType::Absolute,
+                    Some("depth") => crate::core::ops::BevelAmountType::Depth,
+                    Some("width") => crate::core::ops::BevelAmountType::Width,
                     Some("offset") | None => crate::core::ops::BevelAmountType::Offset,
                     Some(other) => {
                         return Err(format!(
