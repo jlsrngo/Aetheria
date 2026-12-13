@@ -1181,12 +1181,13 @@ pub enum GeoNodeKind {
         #[serde(default)]
         cyclic: bool,
     },
-    /// Sets the spline resolution attribute `resolution` (Blender Set
-    /// Spline Resolution; stored, evaluation uses its own resolution).
+    /// Sets the spline resolution attribute `resolution` from an
+    /// int field evaluated once per spline (Blender Set Spline
+    /// Resolution; stored, evaluation uses its own resolution).
     SetSplineResolution {
         curve: String,
         #[serde(default = "default_spline_resolution")]
-        resolution: i64,
+        resolution: Box<FieldExpr>,
     },
     /// Scene time in seconds (Blender Scene Time node; reads the graph
     /// evaluation scene-time scope, default 0 outside a timed scope).
@@ -1436,8 +1437,8 @@ fn default_image_depth() -> u32 {
     4
 }
 
-fn default_spline_resolution() -> i64 {
-    12
+fn default_spline_resolution() -> Box<FieldExpr> {
+    Box::new(FieldExpr::Const { value: 12.0 })
 }
 
 fn default_grid_thick() -> f64 {

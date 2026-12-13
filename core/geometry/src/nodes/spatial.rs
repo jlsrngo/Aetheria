@@ -1546,7 +1546,14 @@ pub(super) fn eval_set_spline_resolution(
     let GeoNodeKind::SetSplineResolution { curve, resolution } = kind else { unreachable!() };
     let (points, handles_left, handles_right, spline_type, mut attributes) =
         curve_parts(graph, curve, node_id, "SetSplineResolution", external, visiting, cache)?;
-    let res = (*resolution).clamp(0, 1_000_000);
+    let mut ctx = field_ctx(0, points.len(), points.first().copied().unwrap_or(Vec3::ZERO), Vec3::Z);
+    nurbs_ctx(&mut ctx, &attributes, 0, spline_type);
+    ctx.named_float_attributes = Some(named_float_attribute_map(&attributes));
+    let res_f = resolution.eval(&ctx);
+    if !res_f.is_finite() {
+        return Err(format!("[CHECK] SetSplineResolution '{node_id}': resolution must be finite (got {res_f})"));
+    }
+    let res = res_f.round().clamp(0.0, 1_000_000.0) as i64;
     attributes.attributes.insert(
         "resolution".into(),
         NamedAttribute::new("resolution", AttributeDomain::Curve, AttributeStorage::Int(vec![res])),
