@@ -58,6 +58,36 @@ fn boolean_self_union_resolves_overlapping_shells_and_rejects_single_component_c
 }
 
 #[test]
+fn boolean_hole_tolerant_union_and_self_crossing_rejection() {
+    // IMesh-adjacent hole tolerance (verified against the pipeline): a
+    // closed box unioned with an open box (top face missing) still
+    // produces the exact watertight union via winding classification.
+    let closed = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    let mut open = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    for v in &mut open.verts {
+        v.x += 1.0;
+    }
+    open.faces.retain(|f| !f.tags.iter().any(|t| t == "top"));
+    let out = boolean_op(&closed, &open, BoolOp::Union, None, 1).unwrap();
+    let inv = crate::invariants::MeshInvariants::compute(&out);
+    assert!(inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0, "hole-tolerant union must close: {inv:?}");
+    assert!((inv.volume.abs() - 12.0).abs() < 1e-6, "union volume 12: {}", inv.volume);
+    // Single-component self-crossing: the self-union attempt is validated;
+    // the folded loft cannot produce a clean solid through the pipeline
+    // (verified: garbage result), so it is rejected explicitly.
+    let sq = vec![(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)];
+    let mut pinched = crate::primitives::make_loft(&[(0.0, sq.clone()), (1.0, sq.clone()), (2.0, sq)], 4, 2)
+        .expect("loft builds 3-ring box");
+    for v in &mut pinched.verts {
+        if v.z > 1.5 {
+            v.z = -0.5;
+        }
+    }
+    let err = boolean_self_union(&pinched, 1).unwrap_err();
+    assert!(err.contains("IMesh"), "expected explicit arrangement rejection: {err}");
+}
+
+#[test]
 fn point_in_tri_tolerance_is_a_distance_even_past_a_short_edge() {
     // A long sliver whose short edge, 1e-4 long, closes it at x = 1.
     let t = Tri::from_verts(

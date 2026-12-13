@@ -76,6 +76,15 @@ pub fn boolean_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, Strin
     let groups = connected_face_groups(mesh);
     if groups.len() <= 1 {
         if has_self_intersections(mesh) {
+            // Attempt the full two-operand pipeline against itself and
+            // accept only a verified-clean result (mild crossings often
+            // resolve through subdivision + perturbation retries);
+            // otherwise reject explicitly instead of returning garbage.
+            if let Ok(res) = boolean_op(mesh, mesh, BoolOp::Union, None, op_id) {
+                if is_clean_solid(&res) && !has_self_intersections(&res) {
+                    return Ok(res);
+                }
+            }
             return Err(
                 "[CHECK] boolean self-union: single-component mesh self-intersects; \
                  resolving it needs arrangement (IMesh) support, which this kernel does not have \
