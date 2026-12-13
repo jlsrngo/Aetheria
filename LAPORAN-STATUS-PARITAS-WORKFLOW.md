@@ -23,6 +23,12 @@ kampanye. Deviasi dicatat jujur per kernel (parsial dinyatakan parsial).
 |---|---|---|
 | K-WF1 collections + instancing + background set | File baru `core/scene-core/src/collection.rs`: `Collection{id,name,parent,children,objects,hide_viewport/select/render,instance_offset,instance_of,proxy_for_asset_id}` + `CollectionTree{collections,root_id,background_set_id,next_id}` dengan add/link/unlink, set flag hide, `set_instance`, `set_background_set`, `validate()` (integritas referensi + deteksi siklus parent/instance `[CHECK]`), `resolve_objects(mode)` (inheritansi hide per mode Viewport/Render/Select, ekspansi instancing zero-duplikasi dengan offset terakumulasi), `background_objects()` (root set mengabaikan hide_render sendiri, keturunan menghormati), `export_collection`/`import_collection` JSON subtree dengan id baru. Field `UnifiedScene.collections` (serde-default, kedua konstruktor diinisialisasi) | push ini |
 
+| K-WF2 view layers + light linking | File baru `core/scene-core/src/viewlayer.rs`: `ViewLayer{name, layer_collections, material_override, cryptomatte, use_for_rendering}` dengan `LayerCollection{collection_id | entities, exclude, holdout, indirect_only, hide_viewport}`, migrasi `from_legacy_spec` dari `ViewLayerSpec` eksisting (holdout/indirect → layer collections, material override diteruskan), `CryptomatteFlags{object, material, asset, accurate}` (default object+material), `entity_primary_visible` (tree visibility ∧ bukan exclude/holdout/indirect; hide_viewport hanya mode Viewport), `LightLinkingSet{receivers, blockers}` dengan `light_affects` (blocker-Include menang, receiver kosong = semua terlit), helper scene `visible_entities`/`lit_entities`, field `UnifiedScene.light_linking`. Deviasi: indirect-only diperlakukan tak terlihat primer (pembedaan kontribusi indirect di jalur GPU menyusul seperti catatan ViewLayerSpec) | push ini |
+
+Verifikasi K-WF2: `cargo test -p scene-core --lib viewlayer` → 3 passed
+(exclude collection + holdout entitas, hide_viewport hanya Viewport,
+migrasi legacy spec, receiver/blocker/exclude light linking).
+
 Verifikasi K-WF1: `cargo test -p scene-core --lib collection` → 4 passed
 (inheritansi hide per mode, instancing offset+[10,0,0] + background set,
 siklus parent/instance + duplikat link `[CHECK]`, export/import round-trip
@@ -30,8 +36,8 @@ siklus parent/instance + duplikat link `[CHECK]`, export/import round-trip
 
 ## Belum dikerjakan (antrean sesuai dokumen spesifikasi)
 
-1. **K-WF2–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
-   (view layers/light linking, link/append/packed files, library overrides,
+1. **K-WF3–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
+   (link/append/packed files, library overrides,
    asset catalog, depsgraph DAG, previs swap, markers/kamera, fase animasi,
    lip-sync/bake, lookdev AOV, crash-safe sequence, stamp, assembly,
    CLI headless, interchange, persistence/undo, outliner, orchestrator LLM,

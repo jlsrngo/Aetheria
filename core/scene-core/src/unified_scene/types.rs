@@ -248,6 +248,9 @@ pub struct UnifiedScene {
     /// Hierarchical collection tree (K-WF1; empty root by default —
     /// entities not placed in collections are unaffected).
     pub collections: crate::collection::CollectionTree,
+    /// Receiver/blocker light linking (K-WF2; empty = all lights
+    /// affect all entities).
+    pub light_linking: crate::viewlayer::LightLinkingSet,
 }
 
 /// K-SIM8 rigid-body component kind (Blender Active/Passive/Animated).

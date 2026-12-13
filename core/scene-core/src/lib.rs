@@ -24,6 +24,7 @@ pub mod sequencer;
 pub mod style_pack;
 pub mod unified_scene;
 pub mod video_export;
+pub mod viewlayer;
 
 pub use construction as universal_construction;
 pub use material_painter as forma_texture_painter;

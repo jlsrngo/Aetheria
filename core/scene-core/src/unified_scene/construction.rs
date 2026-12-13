@@ -99,6 +99,7 @@ impl UnifiedScene {
             sculpt_sessions: BTreeMap::new(),
             paint_sessions: BTreeMap::new(),
             collections: crate::collection::CollectionTree::default(),
+            light_linking: crate::viewlayer::LightLinkingSet::default(),
         };
         let mod_ids: Vec<String> = scene.modifier_stacks.keys().cloned().collect();
         for id in mod_ids {
@@ -195,6 +196,7 @@ impl UnifiedScene {
             sculpt_sessions: BTreeMap::new(),
             paint_sessions: BTreeMap::new(),
             collections: crate::collection::CollectionTree::default(),
+            light_linking: crate::viewlayer::LightLinkingSet::default(),
         })
     }
 
