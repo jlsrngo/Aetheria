@@ -19,6 +19,7 @@ pub mod ffmpeg_util;
 pub mod grease_pencil;
 pub mod lib_override;
 pub mod linked_datablocks;
+pub mod lookdev;
 pub mod lipsync_bake;
 pub mod masks;
 pub mod material_painter;
