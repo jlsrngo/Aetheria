@@ -188,8 +188,8 @@ fn blender_golden_vertex_bevel_matches() {
     let seg4 = geometry::core::ops::bevel_vertices(&mesh, &[corner], 0.6, 4, 2.0, 1).expect("seg4 vertex bevel");
     let inv = geometry::invariants::MeshInvariants::compute(&seg4);
     assert!(inv.watertight && inv.non_manifold_edges == 0, "seg4 watertight: {inv:?}");
-    // Interior topology differs (kernel rings+fan vs Blender
-    // cubic_subdiv grid: 44 vs 26 verts on this fixture) but the
+    // Interior topology now matches (Levin sector grid port: 26 verts
+    // both sides on this fixture) and the surface volume matches; but the
     // surface volume matches to ~2e-4 (measured differentially).
     let want_vol = golden_volume(&golden_v, "vertex_bevel_seg4");
     eprintln!("vertex seg4: ours verts={} faces={} vol={} blender vol={want_vol}", seg4.verts.len(), seg4.faces.len(), inv.volume);

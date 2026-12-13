@@ -10,18 +10,18 @@
 //! `vertex_collide_offset` (both selected ends meet at the edge midpoint).
 //!
 //! Documented deviations from the pin:
-//! - The `M_ADJ` interior is a fan from the fullness center over the profiled
-//!   boundary loop. Blender instead builds a Catmull-Clark `cubic_subdiv`
-//!   grid; the fan matches its `seg == 2` topology (center vert joined to every
-//!   boundary/profile vert) and keeps the same boundary arcs and center.
-//!   Measured differentially vs Blender 5.1 (golden harness): seg4 surface
-//!   volume matches within ~1e-4 (7.99214 vs 7.99223 on the cube-corner
-//!   fixture, after one interior smoothing step) despite the topology
-//!   difference (44 vs 26 verts). Interior rings are placed by linear
-//!   radial blend (Levin bilinear parameterisation, measured closer than
-//!   cubic-ease) and get one Catmull-Clark-like smoothing step (boundary
-//!   loop and center pinned; no resolution doubling, no topology change)
-//!   as a scoped analogue of the interior `cubic_subdiv` smoothing.
+//! - For power-of-two segment counts (2/4/8) the `M_ADJ` patch is now a
+//!   Levin sector grid with an abstract `cubic_subdiv` port (boundary
+//!   smoothing, face/edge/interior Catmull-Clark rules, Sabin center for
+//!   intermediate levels), emitted with boundary slots resolved to the
+//!   existing profile verts and the center pinned to the fullness center
+//!   (Blender moves the final center by the Sabin rule; the pinned
+//!   fullness point differs by ~gamma * displacement). Measured
+//!   differentially vs Blender 5.1 (golden harness): seg4 now matches
+//!   vertex/face counts exactly (26v/18f on the cube-corner fixture) with
+//!   volume 7.99243 vs Blender 7.99223. Non-pow2 segment counts (3/5/6/7)
+//!   keep the older concentric-ring interior with one smoothing step
+//!   (their Blender path additionally needs `interp_vmesh`, not ported).
 //! - `find_profile_fullness` is clamped to `[0, 1]`; Blender's square-profile
 //!   cases bypass `adj_vmesh` via special paths, while the bare regression
 //!   extrapolates the center past the original vertex.
@@ -60,6 +60,291 @@ fn vertex_bevel_fullness(segments: usize, super_r: f64) -> f64 {
     fullness.clamp(0.0, 1.0)
 }
 
+/// Abstract Levin sector grid for vertex-bevel patches (Blender
+/// `cubic_subdiv`, `bmesh_bevel.cc`): full-slot position grid over
+/// (sector i, ring j, profile k) with canonical-slot equivalence
+/// across sector seams (only even segment counts are generated here;
+/// `mesh_vert` indexing from the pin).
+struct SectorGrid {
+    n: usize,
+    seg: usize,
+    pos: Vec<Vec3>,
+}
+
+impl SectorGrid {
+    fn new(n: usize, seg: usize) -> Self {
+        Self { n, seg, pos: vec![Vec3::ZERO; n * (seg / 2 + 1) * (seg + 1)] }
+    }
+    fn idx(&self, i: usize, j: usize, k: usize) -> usize {
+        (i % self.n) * (self.seg + 1) * (self.seg / 2 + 1) + j * (self.seg + 1) + k
+    }
+    fn get(&self, i: usize, j: usize, k: usize) -> Vec3 {
+        self.pos[self.idx(i, j, k)]
+    }
+    fn set(&mut self, i: usize, j: usize, k: usize, p: Vec3) {
+        let id = self.idx(i, j, k);
+        self.pos[id] = p;
+    }
+    fn canon(&self, i: usize, j: usize, k: usize) -> (usize, usize, usize) {
+        let n = self.n;
+        let ns = self.seg;
+        let ns2 = ns / 2;
+        let i = i % n;
+        if (j < ns2 && k <= ns2) || (j == ns2 && k == ns2 && i == 0) {
+            (i, j, k)
+        } else if k <= ns2 {
+            ((i + n - 1) % n, k, ns - j)
+        } else {
+            ((i + 1) % n, ns - k, j)
+        }
+    }
+    fn get_canon(&self, i: usize, j: usize, k: usize) -> Vec3 {
+        let (a, b, c) = self.canon(i, j, k);
+        self.get(a, b, c)
+    }
+    fn set_canon(&mut self, i: usize, j: usize, k: usize, p: Vec3) {
+        let (a, b, c) = self.canon(i, j, k);
+        self.set(a, b, c, p);
+    }
+    fn copy_equiv(&mut self) {
+        let ns = self.seg;
+        let ns2 = ns / 2;
+        let mut updates: Vec<(usize, Vec3)> = Vec::new();
+        for i in 0..self.n {
+            for j in 0..=ns2 {
+                for k in 0..=ns {
+                    let (a, b, c) = self.canon(i, j, k);
+                    if (a, b, c) != (i, j, k) {
+                        updates.push((self.idx(i, j, k), self.pos[self.idx(a, b, c)]));
+                    }
+                }
+            }
+        }
+        for (id, p) in updates {
+            self.pos[id] = p;
+        }
+    }
+}
+
+fn sg_avg4(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> Vec3 {
+    (a + b + c + d) * 0.25
+}
+
+/// Sabin gamma for the center rule (Levin 1999; Blender `sabin_gamma`).
+fn sabin_gamma(n: usize) -> f64 {
+    match n {
+        0 | 1 | 2 => 0.0,
+        3 => 0.065247584,
+        4 => 0.25,
+        5 => 0.401983447,
+        6 => 0.523423277,
+        _ => {
+            let k = (std::f64::consts::PI / n as f64).cos();
+            let k2 = k * k;
+            let k4 = k2 * k2;
+            let k6 = k4 * k2;
+            let y = (3.0f64.sqrt() * (64.0 * k6 - 144.0 * k4 + 135.0 * k2 - 27.0).max(0.0).sqrt() + 9.0 * k).powf(1.0 / 3.0);
+            let x = 0.480749856769136 * y - 0.231120424783545 * (12.0 * k2 - 9.0) / y;
+            (k * x + 2.0 * k2 - 1.0) / (x * x * (k * x + 1.0))
+        }
+    }
+}
+
+fn sector_profile_point(samples: &[(f64, f64)], va: Vec3, vb: Vec3, orig: Vec3, k: usize) -> Vec3 {
+    let (s, c) = samples[k];
+    va * (1.0 - c) + vb * (1.0 - s) + orig * (c + s - 1.0)
+}
+
+/// One abstract Levin cubic-subdivision step (seg -> 2*seg), ported from
+/// Blender `cubic_subdiv` (`bmesh_bevel.cc`): boundary smoothing with
+/// copy-back, face/edge/interior Catmull-Clark rules, Sabin center, and
+/// the final exact-profile boundary overwrite.
+fn cubic_subdiv(grid: &mut SectorGrid, bound_pos: &[Vec3], orig_p: Vec3, super_r: f64) -> SectorGrid {
+    let n = grid.n;
+    let ns = grid.seg;
+    let ns2 = ns / 2;
+    let ns_out = 2 * ns;
+    let samples_out = bevel_profile_samples(ns_out, super_r);
+    let mut outg = SectorGrid::new(n, ns_out);
+    // 1. Even boundary smoothing (copied endpoints unchanged).
+    for i in 0..n {
+        outg.set(i, 0, 0, grid.get(i, 0, 0));
+        for k in 1..ns {
+            let co = grid.get(i, 0, k);
+            let acc = grid.get(i, 0, k - 1) + grid.get(i, 0, k + 1) - co * 2.0;
+            outg.set(i, 0, 2 * k, co - acc * (1.0 / 6.0));
+        }
+    }
+    // 2. Odd boundary verts from exact profile points, smoothed.
+    for i in 0..n {
+        let (va, vb) = (bound_pos[i], bound_pos[(i + 1) % n]);
+        let mut k = 1usize;
+        while k < ns_out {
+            let mut co = sector_profile_point(&samples_out, va, vb, orig_p, k);
+            let acc = outg.get_canon(i, 0, k - 1) + outg.get_canon(i, 0, k + 1) - co * 2.0;
+            co = co - acc * (1.0 / 6.0);
+            outg.set_canon(i, 0, k, co);
+            k += 2;
+        }
+    }
+    outg.copy_equiv();
+    // 3. Copy smoothed evens back into the input grid (feeds interior).
+    for i in 0..n {
+        for k in 0..ns {
+            let p = outg.get_canon(i, 0, 2 * k);
+            grid.set(i, 0, k, p);
+        }
+    }
+    grid.copy_equiv();
+    // 4. Face verts.
+    for i in 0..n {
+        for j in 0..ns2 {
+            for k in 0..ns2 {
+                let p = sg_avg4(grid.get(i, j, k), grid.get(i, j, k + 1), grid.get(i, j + 1, k), grid.get(i, j + 1, k + 1));
+                outg.set(i, 2 * j + 1, 2 * k + 1, p);
+            }
+        }
+    }
+    // 5. Vertical edge verts.
+    for i in 0..n {
+        for j in 0..ns2 {
+            for k in 1..=ns2 {
+                let p = sg_avg4(grid.get(i, j, k), grid.get(i, j + 1, k), outg.get_canon(i, 2 * j + 1, 2 * k - 1), outg.get_canon(i, 2 * j + 1, 2 * k + 1));
+                outg.set(i, 2 * j + 1, 2 * k, p);
+            }
+        }
+    }
+    // 6. Horizontal edge verts.
+    for i in 0..n {
+        for j in 1..ns2 {
+            for k in 0..ns2 {
+                let p = sg_avg4(grid.get(i, j, k), grid.get(i, j, k + 1), outg.get_canon(i, 2 * j - 1, 2 * k + 1), outg.get_canon(i, 2 * j + 1, 2 * k + 1));
+                outg.set(i, 2 * j, 2 * k + 1, p);
+            }
+        }
+    }
+    // 7. Interior verts (alpha + beta*face-avg + gamma*orig, beta=-gamma).
+    for i in 0..n {
+        for j in 1..ns2 {
+            for k in 1..=ns2 {
+                let co1 = sg_avg4(outg.get_canon(i, 2 * j, 2 * k - 1), outg.get_canon(i, 2 * j, 2 * k + 1), outg.get_canon(i, 2 * j - 1, 2 * k), outg.get_canon(i, 2 * j + 1, 2 * k));
+                let co2 = sg_avg4(outg.get_canon(i, 2 * j - 1, 2 * k - 1), outg.get_canon(i, 2 * j + 1, 2 * k - 1), outg.get_canon(i, 2 * j - 1, 2 * k + 1), outg.get_canon(i, 2 * j + 1, 2 * k + 1));
+                let p = co1 - co2 * 0.25 + grid.get(i, j, k) * 0.25;
+                outg.set(i, 2 * j, 2 * k, p);
+            }
+        }
+    }
+    outg.copy_equiv();
+    // 8. Center vert (Sabin gamma).
+    let gamma = sabin_gamma(n);
+    let mut co1 = Vec3::ZERO;
+    let mut co2 = Vec3::ZERO;
+    for i in 0..n {
+        co1 += outg.get(i, ns, ns - 1);
+        co2 += outg.get(i, ns - 1, ns - 1);
+        co2 += outg.get(i, ns - 1, ns + 1);
+    }
+    let center_co = co1 * (1.0 / n as f64) - co2 * (gamma / (2.0 * n as f64)) + grid.get(0, ns2, ns2) * gamma;
+    for i in 0..n {
+        outg.set(i, ns, ns, center_co);
+    }
+    // 9. Final boundary overwrite with exact profile points.
+    for i in 0..n {
+        let (va, vb) = (bound_pos[i], bound_pos[(i + 1) % n]);
+        for k in 0..=ns_out {
+            let p = sector_profile_point(&samples_out, va, vb, orig_p, k);
+            outg.set(i, 0, k, p);
+            if k >= ns && k < ns_out {
+                outg.set((i + 1) % n, ns_out - k, 0, p);
+            }
+        }
+    }
+    outg.copy_equiv();
+    outg
+}
+
+/// Builds sector-grid patch faces for one beveled vertex (pow2 segments
+/// 2/4/8): abstract Levin grid subdivided to `segments`, emitted with
+/// boundary slots resolved to the existing `sector_chains` verts and
+/// the center pinned to the existing fullness center vert.
+#[allow(clippy::too_many_arguments)]
+fn build_sector_patch(
+    out: &mut PolyMesh,
+    bound_pos: &[Vec3],
+    sector_chains: &[SmallVec<[usize; 8]>],
+    orig_p: Vec3,
+    center_pos: Vec3,
+    center_idx: usize,
+    segments: usize,
+    super_r: f64,
+) -> Vec<SmallVec<[usize; 4]>> {
+    let n = bound_pos.len();
+    let samples2 = bevel_profile_samples(2, super_r);
+    let mut grid = SectorGrid::new(n, 2);
+    for i in 0..n {
+        grid.set(i, 0, 0, bound_pos[i]);
+        grid.set(i, 0, 1, sector_profile_point(&samples2, bound_pos[i], bound_pos[(i + 1) % n], orig_p, 1));
+    }
+    grid.set(0, 1, 1, center_pos);
+    grid.copy_equiv();
+    while grid.seg < segments {
+        grid = cubic_subdiv(&mut grid, bound_pos, orig_p, super_r);
+    }
+    let seg = grid.seg;
+    let ns2 = seg / 2;
+    let mut cache: std::collections::BTreeMap<(usize, usize, usize), usize> = std::collections::BTreeMap::new();
+    let resolve = |out: &mut PolyMesh,
+                   cache: &mut std::collections::BTreeMap<(usize, usize, usize), usize>,
+                   grid: &SectorGrid,
+                   i: usize,
+                   j: usize,
+                   k: usize|
+     -> usize {
+        if j == ns2 && k == ns2 {
+            return center_idx;
+        }
+        let (ci, cj, ck) = grid.canon(i, j, k);
+        if cj == 0 {
+            return sector_chains[(ci + 1) % n][ck];
+        }
+        if ck == 0 {
+            return sector_chains[ci][seg - cj];
+        }
+        if let Some(&idx) = cache.get(&(ci, cj, ck)) {
+            return idx;
+        }
+        let idx = out.add_vert(grid.get(ci, cj, ck));
+        cache.insert((ci, cj, ck), idx);
+        idx
+    };
+    let mut faces: Vec<SmallVec<[usize; 4]>> = Vec::new();
+    for i in 0..n {
+        for j in 0..ns2 {
+            for k in 0..ns2 {
+                let corners = [
+                    resolve(out, &mut cache, &grid, i, j, k),
+                    resolve(out, &mut cache, &grid, i, j + 1, k),
+                    resolve(out, &mut cache, &grid, i, j + 1, k + 1),
+                    resolve(out, &mut cache, &grid, i, j, k + 1),
+                ];
+                let mut quad: SmallVec<[usize; 4]> = SmallVec::new();
+                for &idx in &corners {
+                    if quad.last().copied() != Some(idx) {
+                        quad.push(idx);
+                    }
+                }
+                if quad.len() > 1 && quad.first() == quad.last() {
+                    quad.pop();
+                }
+                if quad.len() >= 3 {
+                    faces.push(quad);
+                }
+            }
+        }
+    }
+    faces
+}
+
 enum VertexPatch {
     /// `M_POLY`: flat polygon over the boundary loop (patch order).
     Poly(Vec<usize>),
@@ -69,6 +354,9 @@ enum VertexPatch {
         loop_pts: Vec<usize>,
         rings: usize,
     },
+    /// Sector-grid patch (Levin `cubic_subdiv` port, pow2 segments):
+    /// prebuilt faces referencing boundary verts plus new interior verts.
+    SectorGrid { faces: Vec<SmallVec<[usize; 4]>> },
 }
 
 /// Bevel selected vertices only (Blender affect-type "Vertices", kernel K16).
@@ -364,6 +652,25 @@ fn bevel_vertices_unchecked(
 
         if segments == 1 {
             patches.push(VertexPatch::Poly(loop_pts));
+        } else if segments.is_power_of_two() {
+            let bound_center = bound_pos
+                .iter()
+                .fold(Vec3::ZERO, |acc, &bp| acc + bp)
+                * (1.0 / d as f64);
+            let fullness = vertex_bevel_fullness(segments, super_r);
+            let center_pos = bound_center + (p - bound_center) * fullness;
+            let center = out.add_vert(center_pos);
+            let faces = build_sector_patch(
+                &mut out,
+                &bound_pos,
+                &sector_chains,
+                p,
+                center_pos,
+                center,
+                segments,
+                super_r,
+            );
+            patches.push(VertexPatch::SectorGrid { faces });
         } else {
             let bound_center = bound_pos
                 .iter()
@@ -426,6 +733,22 @@ fn bevel_vertices_unchecked(
                 }
                 if poly.len() >= 3 {
                     out.add_face(poly, op_id, Some("bevel_vertex"));
+                }
+            }
+            VertexPatch::SectorGrid { faces } => {
+                for f in faces {
+                    let mut quad: SmallVec<[usize; 4]> = SmallVec::new();
+                    for &idx in f.iter() {
+                        if quad.last().copied() != Some(idx) {
+                            quad.push(idx);
+                        }
+                    }
+                    if quad.len() > 1 && quad.first() == quad.last() {
+                        quad.pop();
+                    }
+                    if quad.len() >= 3 {
+                        out.add_face(quad, op_id, Some("bevel_vertex"));
+                    }
                 }
             }
             VertexPatch::Grid {
@@ -688,6 +1011,15 @@ mod tests {
             .filter(|f| f.has_tag("bevel_vertex") && f.verts.len() == 4)
             .count();
         assert!(patch_quads >= 12, "seg=4 vertex bevel must emit M_ADJ quad rings, got {patch_quads}");
+        // Sector-grid counts match Blender `cubic_subdiv` canonical slots:
+        // seg2 patch = boundary 6 + center 1 (total 14 with cube corners),
+        // seg8 patch = 61 canonical verts (total 68).
+        let seg2 = bevel_vertices(&mesh, &[v], w, 2, 2.0, 1).unwrap();
+        assert_watertight(&seg2);
+        assert_eq!(seg2.verts.len(), 14, "seg2 sector-grid total verts");
+        let seg8 = bevel_vertices(&mesh, &[v], w, 8, 2.0, 1).unwrap();
+        assert_watertight(&seg8);
+        assert_eq!(seg8.verts.len(), 68, "seg8 sector-grid total verts");
     }
 
     #[test]
