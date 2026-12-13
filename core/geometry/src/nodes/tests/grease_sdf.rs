@@ -68,6 +68,7 @@
             GeoNodeKind::GreasePencilToCurves {
                 grease_pencil: "colored".into(),
                 stroke_index: 0,
+                all_strokes: false,
             },
         );
         nodes.insert(
@@ -75,6 +76,7 @@
             GeoNodeKind::GreasePencilToCurves {
                 grease_pencil: "gp".into(),
                 stroke_index: 7,
+                all_strokes: false,
             },
         );
         let graph = GeometryNodeGraph {
@@ -225,4 +227,77 @@
         assert!(s.softness.iter().all(|v| *v == 0.4), "softness read from GP opacity: {:?}", s.softness);
         assert_eq!(s.fill_color, [0.0, 1.0, 0.0, 1.0], "fill color round-trip");
         assert_eq!(s.fill_opacity, 0.25, "fill opacity round-trip");
+    }
+
+    #[test]
+    fn grease_pencil_geo_nodes_d6_work() {
+        fn ins(nodes: &mut BTreeMap<String, GeoNodeKind>, id: &str, kind: GeoNodeKind) {
+            nodes.insert(id.into(), kind);
+        }
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        ins(&mut nodes, "line", GeoNodeKind::LineCurve {
+            points: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+        });
+        ins(&mut nodes, "gp", GeoNodeKind::CurvesToGreasePencil { curve: "line".into() });
+        ins(&mut nodes, "fillid", GeoNodeKind::SetGreasePencilFillId {
+            grease_pencil: "gp".into(),
+            fill_id_field: Box::new(FieldExpr::Const { value: 5.0 }),
+            selection_field: None,
+        });
+        ins(&mut nodes, "drawt", GeoNodeKind::SetGreasePencilDrawTime {
+            grease_pencil: "fillid".into(),
+            draw_time_field: Box::new(FieldExpr::Index),
+            selection_field: None,
+        });
+        ins(&mut nodes, "hidden", GeoNodeKind::SetGreasePencilStrokeVisibility {
+            grease_pencil: "drawt".into(),
+            visibility_field: Box::new(FieldExpr::Const { value: 0.0 }),
+            selection_field: None,
+        });
+        ins(&mut nodes, "merged", GeoNodeKind::MergeLayers {
+            first: "hidden".into(),
+            second: "gp".into(),
+        });
+        ins(&mut nodes, "layered", GeoNodeKind::NamedLayerSelection {
+            grease_pencil: "merged".into(),
+            layer_name: "".into(),
+        });
+        ins(&mut nodes, "matinfo", GeoNodeKind::GreasePencilMaterialInfo { material_index: 3 });
+        ins(&mut nodes, "allcurves", GeoNodeKind::GreasePencilToCurves {
+            grease_pencil: "layered".into(),
+            stroke_index: 0,
+            all_strokes: true,
+        });
+        let graph = GeometryNodeGraph { nodes, output_node: "layered".into() };
+        let eval_gp = |id: &str| -> GeoGreasePencil {
+            match graph
+                .eval_node(id, &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+                .unwrap()
+            {
+                GeoValue::GreasePencil(gp) => gp,
+                other => panic!("expected GreasePencil for {id}, got {:?}", std::mem::discriminant(&other)),
+            }
+        };
+        let fillid = eval_gp("fillid");
+        assert_eq!(fillid.strokes[0].fill_id, 5);
+        let drawt = eval_gp("drawt");
+        assert_eq!(drawt.strokes[0].draw_times, vec![0.0, 1.0, 2.0]);
+        let hidden = eval_gp("hidden");
+        assert!(!hidden.strokes[0].visible);
+        let layered = eval_gp("layered");
+        assert_eq!(layered.strokes.len(), 2, "merged layers keep both strokes");
+        match graph
+            .eval_node("matinfo", &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+            .unwrap()
+        {
+            GeoValue::Str(s) => assert_eq!(s, "material:3"),
+            other => panic!("expected Str, got {:?}", std::mem::discriminant(&other)),
+        }
+        match graph
+            .eval_node("allcurves", &BTreeMap::new(), &mut BTreeSet::new(), &mut BTreeMap::new())
+            .unwrap()
+        {
+            GeoValue::Curve(pts) => assert_eq!(pts.len(), 6, "all strokes concatenated"),
+            other => panic!("expected Curve, got {:?}", std::mem::discriminant(&other)),
+        }
     }
