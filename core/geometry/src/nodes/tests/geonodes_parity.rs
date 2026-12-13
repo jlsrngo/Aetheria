@@ -550,6 +550,7 @@ fn geonode_sparse_volume_vdb_spz_and_xpbd_parity() {
             bend_stiffness: 0.0,
             friction: 0.0,
             constraint_coloring: false,
+            collider: None,
         },
     );
     let g = GeometryNodeGraph {

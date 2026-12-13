@@ -1140,9 +1140,9 @@ where
     if tris.len() < 4 {
         return Err("[CHECK] exact IMesh arrangement: mesh has fewer than 4 non-degenerate triangles".into());
     }
-    if tris.len() > 2000 {
+    if tris.len() > 12000 {
         return Err(format!(
-            "[CHECK] exact IMesh arrangement: {} triangles exceed exact-arrangement cap (2000)",
+            "[CHECK] exact IMesh arrangement: {} triangles exceed exact-arrangement cap (12000)",
             tris.len()
         ));
     }
@@ -1162,8 +1162,33 @@ where
         global_min = global_min.min(t.aabb_min);
         global_max = global_max.max(t.aabb_max);
     }
-    let extent = (global_max - global_min).len().max(1e-12);
+    let ext_vec = global_max - global_min;
+    let extent = ext_vec.len().max(1e-12);
     let aabb_pad = 1e-4 * extent;
+    // Spatial sweep-binning along widest AABB axis avoids O(planes * tris) scans.
+    let sweep_axis = if ext_vec.x >= ext_vec.y && ext_vec.x >= ext_vec.z {
+        0usize
+    } else if ext_vec.y >= ext_vec.z {
+        1
+    } else {
+        2
+    };
+    const N_BINS: usize = 128;
+    let ax_min = global_min.to_array()[sweep_axis] - aabb_pad;
+    let ax_span = (global_max.to_array()[sweep_axis] + aabb_pad - ax_min).max(1e-12);
+    let bin_of = |x: f64| -> usize {
+        (((x - ax_min) / ax_span) * ((N_BINS - 1) as f64)).clamp(0.0, (N_BINS - 1) as f64) as usize
+    };
+    let mut bins: Vec<Vec<usize>> = vec![Vec::new(); N_BINS];
+    for (tj, t) in tris.iter().enumerate() {
+        let b0 = bin_of(t.aabb_min.to_array()[sweep_axis] - aabb_pad);
+        let b1 = bin_of(t.aabb_max.to_array()[sweep_axis] + aabb_pad);
+        for bin in &mut bins[b0..=b1] {
+            bin.push(tj);
+        }
+    }
+    let mut seen_stamp = vec![0usize; tris.len()];
+    let mut cand_tris: Vec<usize> = Vec::with_capacity(128);
 
     // Fallback f64 triangle list for open (non-closed) meshes.
     let fallback_f64_tris: [Vec<Tri>; 2] = if closed_input {
@@ -1196,8 +1221,23 @@ where
             }
         }
 
-        // Add exact transverse intersection segments (and point contacts) from all other triangles.
-        for (tj, other) in tris.iter().enumerate() {
+        // Gather candidate crossing triangles overlapping plane `pi`'s sweep bins.
+        cand_tris.clear();
+        let stamp = pi + 1;
+        let pb0 = bin_of(pmin.to_array()[sweep_axis] - aabb_pad);
+        let pb1 = bin_of(pmax.to_array()[sweep_axis] + aabb_pad);
+        for bin in &bins[pb0..=pb1] {
+            for &tj in bin {
+                if seen_stamp[tj] != stamp {
+                    seen_stamp[tj] = stamp;
+                    cand_tris.push(tj);
+                }
+            }
+        }
+
+        // Add exact transverse intersection segments (and point contacts) from candidates.
+        for &tj in &cand_tris {
+            let other = &tris[tj];
             if other.plane_idx == pi {
                 continue;
             }

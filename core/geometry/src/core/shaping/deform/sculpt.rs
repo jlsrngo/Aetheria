@@ -182,7 +182,7 @@ pub enum SculptPoseMode {
     SquashStretch,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct SculptParams<'a> {
     pub falloff: SculptFalloff,
     /// Per-vertex mask in `[0, 1]` (1 = fully protected), aligned with the
@@ -211,6 +211,17 @@ pub struct SculptParams<'a> {
     /// (`SculptMode::Pose`, Blender `sculpt_pose.cc`); when `None`, falls
     /// back to forward angle distribution driven by `strength`.
     pub pose_target: Option<Vec3>,
+    /// Optional scene obstacle mesh for `SculptMode::SceneProject` raycasting
+    /// along the brush/view direction (Blender `sculpt_scene_project`).
+    pub project_target: Option<&'a PolyMesh>,
+    /// Optional per-vertex local-tangent-space vector displacement `[tangent,
+    /// bitangent, normal]` for `SculptMode::DrawVectorDisplacement` (Blender
+    /// VDM brush); aligned with the evaluated mesh vertices.
+    pub vector_displacement: Option<&'a [Vec3]>,
+    /// Optional un-displaced multires base cage positions aligned with the
+    /// evaluated mesh vertices (`MultiresDisplacementEraser` /
+    /// `MultiresDisplacementSmear`).
+    pub base_positions: Option<&'a [Vec3]>,
 }
 
 /// Vertex adjacency (neighbors via shared face edges, with duplicates) for sculpt modes.
@@ -444,11 +455,7 @@ pub fn deform_sculpt_ex(
         strength,
         dir,
         0,
-        params.falloff,
-        params.boundary_deform,
-        params.elastic_deform,
-        params.pose_mode,
-        params.pose_target,
+        &params,
         op_id,
     )?;
     if params.mask.is_some() || params.restrict_seed.is_some() || params.cavity_automask > 0.0 {
@@ -701,6 +708,46 @@ pub(super) fn cloth_fold_solve(
     pos
 }
 
+fn sculpt_ray_hit_mesh(target: &PolyMesh, origin: Vec3, dir: Vec3) -> Option<(f64, Vec3)> {
+    let mut best: Option<(f64, Vec3)> = None;
+    for face in &target.faces {
+        let m = face.verts.len();
+        if m < 3 {
+            continue;
+        }
+        for k in 1..m - 1 {
+            let (a, b, c) = (
+                target.verts[face.verts[0]],
+                target.verts[face.verts[k]],
+                target.verts[face.verts[k + 1]],
+            );
+            let e1 = b - a;
+            let e2 = c - a;
+            let pvec = dir.cross(e2);
+            let det = e1.dot(pvec);
+            if det.abs() < 1e-15 {
+                continue;
+            }
+            let inv = 1.0 / det;
+            let tvec = origin - a;
+            let u = tvec.dot(pvec) * inv;
+            if !(0.0..=1.0).contains(&u) {
+                continue;
+            }
+            let qvec = tvec.cross(e1);
+            let v = dir.dot(qvec) * inv;
+            if v < 0.0 || u + v > 1.0 {
+                continue;
+            }
+            let t = e2.dot(qvec) * inv;
+            if t >= 0.0 && t.is_finite() && best.as_ref().is_none_or(|(bd, _)| t < *bd) {
+                best = Some((t, origin + dir * t));
+            }
+        }
+    }
+    best
+}
+
 fn deform_sculpt_inner(
     mesh: &PolyMesh,
     mode: SculptMode,
@@ -709,13 +756,14 @@ fn deform_sculpt_inner(
     strength: f64,
     dir: Vec3,
     subdivs: usize,
-    falloff: SculptFalloff,
-    boundary_deform: SculptBoundaryDeform,
-    elastic_deform: SculptElasticDeform,
-    pose_mode: SculptPoseMode,
-    pose_target: Option<Vec3>,
+    params: &SculptParams<'_>,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    let falloff = params.falloff;
+    let boundary_deform = params.boundary_deform;
+    let elastic_deform = params.elastic_deform;
+    let pose_mode = params.pose_mode;
+    let pose_target = params.pose_target;
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Err("sculpt: empty mesh".into());
     }
@@ -1888,21 +1936,38 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::DrawVectorDisplacement => {
-            // Displace along a normalized direction vector with linear falloff
-            // (Draw Vector Displacement); zero dir falls back to brush +Z.
-            let dir_unit = if dir.len_sq() > 1e-12 {
-                dir.normalized()
-            } else {
-                Vec3::Z
-            };
+            // Vector Displacement Map (VDM) sculpt: when `params.vector_displacement`
+            // is given for all vertices, orient `(dx, dy, dz)` in the vertex's
+            // orthonormal tangent/normal basis (aligned to stroke `dir`);
+            // otherwise displace along normalized `dir` (default `+Z`).
+            let ref_dir = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X };
+            let vdisp = params
+                .vector_displacement
+                .filter(|vd| vd.len() == out.verts.len());
             for (i, v) in out.verts.iter_mut().enumerate() {
                 if !in_affected[i] {
                     continue;
                 }
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = 1.0 - d / radius;
-                    *v = *v + dir_unit * (strength * w);
+                    let w = falloff.evaluate(d, radius);
+                    if let Some(vd) = vdisp {
+                        let n = normals[i];
+                        let t1_raw = ref_dir - n * ref_dir.dot(n);
+                        let t1 = if t1_raw.len_sq() > 1e-12 {
+                            t1_raw.normalized()
+                        } else {
+                            let h = if n.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+                            h.cross(n).normalized()
+                        };
+                        let t2 = n.cross(t1).normalized();
+                        let dv = vd[i];
+                        let world_delta = t1 * dv.x + t2 * dv.y + n * dv.z;
+                        *v = *v + world_delta * (strength * w);
+                    } else {
+                        let fallback_dir = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::Z };
+                        *v = *v + fallback_dir * (strength * w);
+                    }
                 }
             }
         }
@@ -1929,35 +1994,58 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::MultiresDisplacementEraser => {
-            // Relax normal-direction displacement present in the (subdivided)
-            // mesh toward the neighbor-average surface (Multires displacement eraser).
+            // Erase multires residual displacement: when `params.base_positions`
+            // is supplied, blend linearly back to the un-displaced base cage;
+            // otherwise relax normal deviation toward the neighbor average.
             let orig = out.verts.clone();
-            let adjacency = sculpt_adjacency(&out);
+            let base_pts = params
+                .base_positions
+                .filter(|bp| bp.len() == out.verts.len());
             let s = strength.clamp(0.0, 1.0);
-            for i in 0..out.verts.len() {
-                if !in_affected[i] {
-                    continue;
+            if let Some(bp) = base_pts {
+                for i in 0..out.verts.len() {
+                    if !in_affected[i] {
+                        continue;
+                    }
+                    let d = (orig[i] - center).len();
+                    if d >= radius {
+                        continue;
+                    }
+                    let w = falloff.evaluate(d, radius);
+                    out.verts[i] = orig[i] + (bp[i] - orig[i]) * (s * w);
                 }
-                let d = (orig[i] - center).len();
-                if d >= radius || adjacency[i].is_empty() {
-                    continue;
+            } else {
+                let adjacency = sculpt_adjacency(&out);
+                for i in 0..out.verts.len() {
+                    if !in_affected[i] {
+                        continue;
+                    }
+                    let d = (orig[i] - center).len();
+                    if d >= radius || adjacency[i].is_empty() {
+                        continue;
+                    }
+                    let w = falloff.evaluate(d, radius);
+                    let mut avg = Vec3::ZERO;
+                    for &ni in &adjacency[i] {
+                        avg = avg + orig[ni];
+                    }
+                    avg = avg * (1.0 / adjacency[i].len() as f64);
+                    let delta = avg - orig[i];
+                    let normal_delta = normals[i] * delta.dot(normals[i]);
+                    out.verts[i] = orig[i] + normal_delta * (s * w);
                 }
-                let w = falloff.evaluate(d, radius);
-                let mut avg = Vec3::ZERO;
-                for &ni in &adjacency[i] {
-                    avg = avg + orig[ni];
-                }
-                avg = avg * (1.0 / adjacency[i].len() as f64);
-                let delta = avg - orig[i];
-                let normal_delta = normals[i] * delta.dot(normals[i]);
-                out.verts[i] = orig[i] + normal_delta * (s * w);
             }
         }
         SculptMode::MultiresDisplacementSmear => {
-            // Smear displacement along the stroke direction: tangential move
-            // toward the neighbor average plus a stroke-direction drag.
+            // Smear multires displacement along the stroke direction: when
+            // `params.base_positions` is supplied, advect residual displacement
+            // `orig[nb] - bp[nb]` from upwind neighbors along `-stroke`;
+            // otherwise drag tangentially toward neighbor average.
             let orig = out.verts.clone();
             let adjacency = sculpt_adjacency(&out);
+            let base_pts = params
+                .base_positions
+                .filter(|bp| bp.len() == out.verts.len());
             let stroke = if dir.len_sq() > 1e-12 {
                 dir.normalized()
             } else {
@@ -1973,21 +2061,37 @@ fn deform_sculpt_inner(
                     continue;
                 }
                 let w = falloff.evaluate(d, radius);
-                let mut avg = Vec3::ZERO;
-                for &ni in &adjacency[i] {
-                    avg = avg + orig[ni];
+                if let Some(bp) = base_pts {
+                    let cur_disp = orig[i] - bp[i];
+                    let mut wsum = 0.0f64;
+                    let mut dsum = Vec3::ZERO;
+                    for &nb in &adjacency[i] {
+                        let edge = (orig[i] - orig[nb]).normalized();
+                        let upwind = edge.dot(stroke).max(0.05);
+                        wsum += upwind;
+                        dsum += (orig[nb] - bp[nb]) * upwind;
+                    }
+                    if wsum > 1e-12 {
+                        let target_disp = dsum * (1.0 / wsum);
+                        out.verts[i] = bp[i] + cur_disp + (target_disp - cur_disp) * (s * w);
+                    }
+                } else {
+                    let mut avg = Vec3::ZERO;
+                    for &ni in &adjacency[i] {
+                        avg = avg + orig[ni];
+                    }
+                    avg = avg * (1.0 / adjacency[i].len() as f64);
+                    let delta = avg - orig[i];
+                    let tangential = delta - normals[i] * delta.dot(normals[i]);
+                    let stroke_t = stroke - normals[i] * stroke.dot(normals[i]);
+                    out.verts[i] = orig[i] + (tangential + stroke_t * 0.25) * (s * w);
                 }
-                avg = avg * (1.0 / adjacency[i].len() as f64);
-                let delta = avg - orig[i];
-                let tangential = delta - normals[i] * delta.dot(normals[i]);
-                let stroke_t = stroke - normals[i] * stroke.dot(normals[i]);
-                out.verts[i] = orig[i] + (tangential + stroke_t * 0.25) * (s * w);
             }
         }
         SculptMode::SceneProject => {
-            // Headless approximation of Scene Project (no scene meshes in this
-            // signature): project toward the brush plane through the center,
-            // perpendicular to the projection direction (dir, else avg normal).
+            // When `params.project_target` is provided, raycast each vertex
+            // along +/-`ray_dir` onto the target surface (nearest hit) and blend
+            // by `strength * falloff`; otherwise flatten toward the brush plane.
             let ray_dir = if dir.len_sq() > 1e-12 {
                 dir.normalized()
             } else {
@@ -2000,9 +2104,24 @@ fn deform_sculpt_inner(
                 }
                 let d = (*v - center).len();
                 if d < radius {
-                    let w = 1.0 - d / radius;
-                    let signed = (*v - center).dot(ray_dir);
-                    *v = *v - ray_dir * (signed * s * w);
+                    let w = falloff.evaluate(d, radius);
+                    if let Some(tgt) = params.project_target {
+                        let h_pos = sculpt_ray_hit_mesh(tgt, *v, ray_dir);
+                        let h_neg = sculpt_ray_hit_mesh(tgt, *v, ray_dir * -1.0);
+                        let hit = match (h_pos, h_neg) {
+                            (Some(a), Some(b)) => Some(if a.0 <= b.0 { a.1 } else { b.1 }),
+                            (Some(a), None) => Some(a.1),
+                            (None, Some(b)) => Some(b.1),
+                            (None, None) => None,
+                        };
+                        if let Some(hp) = hit {
+                            *v = *v + (hp - *v) * (s * w);
+                        }
+                    } else {
+                        let w_lin = 1.0 - d / radius;
+                        let signed = (*v - center).dot(ray_dir);
+                        *v = *v - ray_dir * (signed * s * w_lin);
+                    }
                 }
             }
         }
@@ -2400,5 +2519,79 @@ mod tests {
         .unwrap();
         assert!(stretched.verts[12].x > strip.verts[12].x + 0.5, "stretch along limb");
         assert!(stretched.verts[12].y.abs() < strip.verts[12].y.abs(), "squash perpendicular to limb");
+    }
+
+    #[test]
+    fn sculpt_scene_project_vdm_and_multires_target_modes_work() {
+        // 1. SceneProject onto an obstacle sphere below a flat plane.
+        let sphere_tgt = make_sphere(1.0, 16, 12, 1);
+        let mut grid = PolyMesh::new();
+        for &y in &[-0.3, 0.0, 0.3] {
+            for &x in &[-0.3, 0.0, 0.3] {
+                grid.add_vert(Vec3::new(x, y, 2.0));
+            }
+        }
+        for j in 0..2 {
+            for i in 0..2 {
+                let a = j * 3 + i;
+                grid.add_face(smallvec::smallvec![a, a + 1, a + 4, a + 3], 1, None);
+            }
+        }
+        let proj = deform_sculpt_ex(
+            &grid,
+            SculptMode::SceneProject,
+            Vec3::new(0.0, 0.0, 2.0),
+            1.0,
+            1.0,
+            Vec3::new(0.0, 0.0, -1.0),
+            0,
+            SculptParams {
+                falloff: SculptFalloff::Constant,
+                project_target: Some(&sphere_tgt),
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+        assert!((proj.verts[4].z - 1.0).abs() < 1e-4, "center must land on sphere pole z=1: {}", proj.verts[4].z);
+
+        // 2. DrawVectorDisplacement with explicit local tangent/normal vector field.
+        let vdisp = vec![Vec3::new(0.25, 0.0, 0.5); grid.verts.len()];
+        let vdm = deform_sculpt_ex(
+            &grid,
+            SculptMode::DrawVectorDisplacement,
+            Vec3::new(0.0, 0.0, 2.0),
+            1.0,
+            1.0,
+            Vec3::X,
+            0,
+            SculptParams {
+                falloff: SculptFalloff::Constant,
+                vector_displacement: Some(&vdisp),
+                ..Default::default()
+            },
+            2,
+        )
+        .unwrap();
+        assert!((vdm.verts[4].x - 0.25).abs() < 1e-9 && (vdm.verts[4].z - 2.5).abs() < 1e-9);
+
+        // 3. MultiresDisplacementEraser restores displaced vertex toward base cage.
+        let erased = deform_sculpt_ex(
+            &vdm,
+            SculptMode::MultiresDisplacementEraser,
+            Vec3::new(0.0, 0.0, 2.5),
+            2.0,
+            1.0,
+            Vec3::Z,
+            0,
+            SculptParams {
+                falloff: SculptFalloff::Constant,
+                base_positions: Some(&grid.verts),
+                ..Default::default()
+            },
+            3,
+        )
+        .unwrap();
+        assert!((erased.verts[4] - grid.verts[4]).len() < 1e-9);
     }
 }

@@ -274,3 +274,39 @@ fn actionable_bad_edge_pair_and_self_intersection_diagnostics() {
         "{err2}"
     );
 }
+
+#[test]
+fn imesh_boolean_op_handles_dense_meshes_beyond_2000_tris() {
+    // 180 disjoint 1x1x1 cubes (12 tris each = 2160 tris) unioned against an
+    // overlapping bar (12 tris) => 2172 combined tris (> old 2000-tri cap),
+    // exercising sweep-binning across separated spatial planes in <1s.
+    let mut a = PolyMesh::new();
+    for k in 0..180usize {
+        let bx = crate::primitives::make_box(0.5, 0.5, 0.5, 1);
+        let base_v = a.verts.len();
+        let ox = (k as f64) * 1.0;
+        for v in bx.verts {
+            a.add_vert(v + Vec3::new(ox, 0.0, 0.0));
+        }
+        for f in bx.faces {
+            a.add_face(
+                f.verts
+                    .into_iter()
+                    .map(|i| i + base_v)
+                    .collect::<smallvec::SmallVec<[usize; 4]>>(),
+                1,
+                None,
+            );
+        }
+    }
+    let mut b = crate::primitives::make_box(2.0, 0.5, 0.5, 1);
+    for v in &mut b.verts {
+        v.x += 0.5;
+    }
+    let u = imesh_boolean_op(&a, &b, BoolOp::Union, 1).expect(">2000-tri union must succeed");
+    let inv = crate::invariants::MeshInvariants::compute(&u);
+    assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
+    // Cubes 0 and 1 at x=0 and x=1 (each 0.5^3=0.125) are absorbed into [-0.5, 1.5]x0.5x0.5 (vol 0.5)
+    // plus remaining 178 disjoint cubes (178 * 0.125 = 22.25) => total volume 22.75.
+    assert!((inv.volume - 22.75).abs() < 1e-6, "expected 22.75, got {}", inv.volume);
+}

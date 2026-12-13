@@ -1028,6 +1028,9 @@ pub enum GeoNodeKind {
         /// constraints by greedy edge coloring (parallel-safe groups).
         #[serde(default)]
         constraint_coloring: bool,
+        /// Optional mesh obstacle collider node pushed out with normal projection and friction.
+        #[serde(default)]
+        collider: Option<String>,
     },
     // --- K-SIM18 spatial / stats / instances / mesh / curves ---
     GeometryProximity {

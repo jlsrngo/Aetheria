@@ -155,6 +155,7 @@ fn kmot_sim16_xpbd_coloring_pins_and_bend() {
         bend_stiffness: bend,
         friction: 0.4,
         constraint_coloring: coloring,
+        collider: None,
     };
     nodes.insert("plain".into(), xpbd(false, 0.0, vec![]));
     nodes.insert("colored".into(), xpbd(true, 0.0, vec![]));
@@ -205,4 +206,53 @@ fn kmot_sim16_xpbd_coloring_pins_and_bend() {
         }
     }
     assert!(*colors.iter().max().unwrap() >= 2, "grid needs multiple colors");
+
+    // True XPBD dihedral-angle bend + mesh obstacle collider drape test.
+    let mut nodes_col = BTreeMap::new();
+    nodes_col.insert(
+        "sheet".into(),
+        GeoNodeKind::Grid { size_x: 1.5, size_y: 1.5, verts_x: 6, verts_y: 6, thickness: 0.0 },
+    );
+    nodes_col.insert(
+        "cloth".into(),
+        GeoNodeKind::Transform {
+            input: "sheet".into(),
+            translate: [0.0, 0.0, 0.7],
+            rotate_deg: [0.0, 0.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+        },
+    );
+    nodes_col.insert(
+        "ball".into(),
+        GeoNodeKind::UvSphere { radius: 0.4, u_segs: 12, v_segs: 8 },
+    );
+    nodes_col.insert(
+        "drape".into(),
+        GeoNodeKind::XpbdSolver {
+            mesh: "cloth".into(),
+            steps: 70,
+            dt: 1.0 / 60.0,
+            gravity: [0.0, 0.0, -9.81],
+            stiffness: 0.9,
+            damping: 0.04,
+            pin_top: false,
+            floor_z: Some(-1.0),
+            iterations: 6,
+            pinned_indices: vec![],
+            bend_stiffness: 0.2,
+            friction: 0.65,
+            constraint_coloring: false,
+            collider: Some("ball".into()),
+        },
+    );
+    let gc = GeometryNodeGraph { nodes: nodes_col, output_node: "drape".into() };
+    let draped = mesh_of(eval(&gc, "drape"));
+    let center_v = draped.verts[2 * 6 + 2];
+    let max_z = draped.verts.iter().map(|v| v.z).fold(f64::NEG_INFINITY, f64::max);
+    let corner_z = draped.verts[0].z;
+    // Cloth stays outside the r=0.4 sphere (cap max_z > 0.32) while free corners drape below it.
+    assert!(
+        max_z > 0.32 && corner_z < max_z - 0.15 && center_v.len() >= 0.37,
+        "cloth must drape over r=0.4 collider sphere: max_z={max_z}, center_v={center_v:?}, corner_z={corner_z}"
+    );
 }

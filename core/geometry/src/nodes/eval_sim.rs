@@ -508,7 +508,52 @@ pub(super) fn eval_import_spz(
     Ok(GeoValue::Points(super::io_formats::parse_spz_bytes(&bytes)?))
 }
 
-/// Pure-geometry XPBD distance-constraint cloth/softbody solver node (§1C/G40).
+fn xpbd_closest_pt_on_tri(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, [f64; 3]) {
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return (a, [1.0, 0.0, 0.0]);
+    }
+    let bp = p - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return (b, [0.0, 1.0, 0.0]);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return (a + ab * v, [1.0 - v, v, 0.0]);
+    }
+    let cp = p - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return (c, [0.0, 0.0, 1.0]);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return (a + ac * w, [1.0 - w, 0.0, w]);
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return (b + (c - b) * w, [0.0, 1.0 - w, w]);
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let v = vb * denom;
+    let w = vc * denom;
+    (a + ab * v + ac * w, [1.0 - v - w, v, w])
+}
+
+/// Pure-geometry XPBD cloth/softbody solver node (§1C/G40): edge distance
+/// constraints, face-diagonal shear constraints, true dihedral-angle bending
+/// across interior manifold edges (tris & quads), floor plane + optional
+/// obstacle collider mesh with friction.
 pub(super) fn eval_xpbd_solver(
     graph: &GeometryNodeGraph,
     node_id: &str,
@@ -531,6 +576,7 @@ pub(super) fn eval_xpbd_solver(
         bend_stiffness,
         friction,
         constraint_coloring,
+        collider,
     } = kind
     else {
         unreachable!()
@@ -544,15 +590,74 @@ pub(super) fn eval_xpbd_solver(
     if out.verts.is_empty() || *steps == 0 {
         return Ok(GeoValue::Mesh(out));
     }
+    let col_tris: Vec<(Vec3, Vec3, Vec3, Vec3, Vec3, Vec3, Vec3)> = if let Some(cid) = collider {
+        let cm = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(cid, external, visiting, cache)?)?;
+        let mut vnorms = vec![Vec3::ZERO; cm.verts.len()];
+        for fi in 0..cm.faces.len() {
+            let fnrm = cm.face_normal(fi);
+            let fa = cm.face_area(fi).max(1e-12);
+            for &vi in &cm.faces[fi].verts {
+                if vi < vnorms.len() {
+                    vnorms[vi] += fnrm * fa;
+                }
+            }
+        }
+        for n in &mut vnorms {
+            *n = n.normalized();
+        }
+        let mut tris = Vec::new();
+        for fi in 0..cm.faces.len() {
+            let f = &cm.faces[fi];
+            let m = f.verts.len();
+            if m < 3 {
+                continue;
+            }
+            for k in 1..m - 1 {
+                let (ia, ib, ic) = (f.verts[0], f.verts[k], f.verts[k + 1]);
+                let (a, b, c) = (cm.verts[ia], cm.verts[ib], cm.verts[ic]);
+                let fnrm = (b - a).cross(c - a).normalized();
+                if fnrm.len_sq() > 1e-24 {
+                    tris.push((
+                        a,
+                        b,
+                        c,
+                        fnrm,
+                        vnorms.get(ia).copied().filter(|n| n.len_sq() > 1e-12).unwrap_or(fnrm),
+                        vnorms.get(ib).copied().filter(|n| n.len_sq() > 1e-12).unwrap_or(fnrm),
+                        vnorms.get(ic).copied().filter(|n| n.len_sq() > 1e-12).unwrap_or(fnrm),
+                    ));
+                }
+            }
+        }
+        tris
+    } else {
+        Vec::new()
+    };
+    let (col_bmin, col_bmax, col_margin, col_ext) = if col_tris.is_empty() {
+        (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0)
+    } else {
+        let mut mn = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        let mut mx = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for &(a, b, c, _, _, _, _) in &col_tris {
+            mn = mn.min(a).min(b).min(c);
+            mx = mx.max(a).max(b).max(c);
+        }
+        let ext = (mx - mn).len().max(1e-6);
+        let pad = 0.02 * ext;
+        (mn - Vec3::splat(pad), mx + Vec3::splat(pad), 0.004 * ext, ext)
+    };
     let g = Vec3::new(gravity[0], gravity[1], gravity[2]);
     let mut edge_set = BTreeSet::new();
-    for f in &out.faces {
+    let mut edge_adj: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    for (fi, f) in out.faces.iter().enumerate() {
         let k = f.verts.len();
         for i in 0..k {
             let a = f.verts[i];
             let b = f.verts[(i + 1) % k];
             if a != b {
-                edge_set.insert((a.min(b), a.max(b)));
+                let key = (a.min(b), a.max(b));
+                edge_set.insert(key);
+                edge_adj.entry(key).or_default().push(fi);
             }
         }
     }
@@ -562,10 +667,23 @@ pub(super) fn eval_xpbd_solver(
         .into_iter()
         .map(|(a, b)| (a, b, (out.verts[b] - out.verts[a]).len(), compliance))
         .collect();
-    // K-SIM16 bend (rod_bend_twist analogue): face-diagonal distance
-    // constraints, active only when bend_stiffness > 0 (legacy default off).
+    // K-SIM16 bend: face-diagonal shear constraints on quads + true XPBD
+    // dihedral-angle bending across interior manifold edges (tris and quads).
+    let mut dihedral_bends: Vec<(usize, usize, usize, usize, f64)> = Vec::new();
+    let bend_comp = if *bend_stiffness > 0.0 {
+        ((1.0 - bend_stiffness.clamp(0.0, 1.0)) * 0.01) / (*dt * *dt)
+    } else {
+        0.0
+    };
+    let avg_e2 = (constraints.iter().map(|c| c.2 * c.2).sum::<f64>()
+        / (constraints.len().max(1) as f64))
+        .max(1e-6);
+    let bend_angle_comp = if *bend_stiffness > 0.0 {
+        ((1.0 - bend_stiffness.clamp(0.0, 1.0)).powi(2) * 0.25) / (*dt * *dt * avg_e2)
+    } else {
+        0.0
+    };
     if *bend_stiffness > 0.0 {
-        let bend_comp = ((1.0 - bend_stiffness.clamp(0.0, 1.0)) * 0.01) / (*dt * *dt);
         let mut diag_set = BTreeSet::new();
         for f in &out.faces {
             let k = f.verts.len();
@@ -581,6 +699,45 @@ pub(super) fn eval_xpbd_solver(
         }
         for (a, b) in diag_set {
             constraints.push((a, b, (out.verts[b] - out.verts[a]).len(), bend_comp));
+        }
+        for (&(ea, eb), flist) in &edge_adj {
+            if flist.len() != 2 {
+                continue;
+            }
+            let f0 = &out.faces[flist[0]].verts;
+            let f1 = &out.faces[flist[1]].verts;
+            // Pick oriented edge `(p0, p1)` matching face 0 loop order so normals align cleanly.
+            let mut p0 = ea;
+            let mut p1 = eb;
+            for k in 0..f0.len() {
+                if f0[k] == ea && f0[(k + 1) % f0.len()] == eb {
+                    p0 = ea;
+                    p1 = eb;
+                    break;
+                } else if f0[k] == eb && f0[(k + 1) % f0.len()] == ea {
+                    p0 = eb;
+                    p1 = ea;
+                    break;
+                }
+            }
+            let opp0 = f0.iter().copied().find(|&v| v != ea && v != eb);
+            let opp1 = f1.iter().copied().find(|&v| v != ea && v != eb);
+            if let (Some(p2), Some(p3)) = (opp0, opp1) {
+                if p2 == p3 {
+                    continue;
+                }
+                let e = out.verts[p1] - out.verts[p0];
+                let e_sq = e.len_sq();
+                let c1 = e.cross(out.verts[p2] - out.verts[p0]);
+                let c2 = (out.verts[p3] - out.verts[p0]).cross(e);
+                let l1 = c1.len();
+                let l2 = c2.len();
+                // Skip sliver/thickness side walls (`aspect < 0.05`) so solid-extruded sheets stay flexible.
+                if e_sq > 1e-12 && l1 > 0.05 * e_sq && l2 > 0.05 * e_sq {
+                    let d = (c1 / l1).dot(c2 / l2).clamp(-1.0, 1.0);
+                    dihedral_bends.push((p0, p1, p2, p3, d.acos()));
+                }
+            }
         }
     }
     // K-SIM16 constraint coloring: stable-order constraints by color group.
@@ -621,16 +778,18 @@ pub(super) fn eval_xpbd_solver(
     let mut vel = vec![Vec3::ZERO; out.verts.len()];
     let damp = (1.0 - *damping).clamp(0.0, 1.0);
     let total_steps = (*steps).min(512);
+    let mut on_collider = vec![false; out.verts.len()];
     for _ in 0..total_steps {
         let prev = out.verts.clone();
         for i in 0..out.verts.len() {
+            on_collider[i] = false;
             if inv_mass[i] == 0.0 {
                 continue;
             }
             vel[i] = (vel[i] + g * *dt) * damp;
             out.verts[i] += vel[i] * *dt;
         }
-        // Gauss-Seidel XPBD distance projection passes
+        // Gauss-Seidel XPBD distance + dihedral-bend + collision passes
         for _ in 0..(*iterations).clamp(1, 32) {
             for &(a, b, rest, comp_c) in &constraints {
                 let wa = inv_mass[a];
@@ -653,6 +812,89 @@ pub(super) fn eval_xpbd_solver(
                     out.verts[b] = out.verts[b] - corr * wb;
                 }
             }
+            // True dihedral-angle XPBD bending (Müller/Bridson): preserves rest_phi on tris & quads.
+            for &(p0, p1, p2, p3, rest_phi) in &dihedral_bends {
+                let (w0, w1, w2, w3) = (inv_mass[p0], inv_mass[p1], inv_mass[p2], inv_mass[p3]);
+                if w0 + w1 + w2 + w3 == 0.0 {
+                    continue;
+                }
+                let (v0, v1, v2, v3) = (out.verts[p0], out.verts[p1], out.verts[p2], out.verts[p3]);
+                let e = v1 - v0;
+                let r2 = v2 - v0;
+                let r3 = v3 - v0;
+                let c1 = e.cross(r2);
+                let c2 = r3.cross(e);
+                let l1 = c1.len();
+                let l2 = c2.len();
+                if l1 <= 1e-12 || l2 <= 1e-12 {
+                    continue;
+                }
+                let n1 = c1 * (1.0 / l1);
+                let n2 = c2 * (1.0 / l2);
+                let d = n1.dot(n2).clamp(-1.0, 1.0);
+                let s2 = 1.0 - d * d;
+                if s2 <= 1e-10 {
+                    continue;
+                }
+                let phi = d.acos();
+                let err = phi - rest_phi;
+                if err.abs() <= 1e-7 {
+                    continue;
+                }
+                let inv_s = -1.0 / s2.sqrt();
+                let u1 = (n2 - n1 * d) * (1.0 / l1);
+                let u2 = (n1 - n2 * d) * (1.0 / l2);
+                let q2 = u1.cross(e) * inv_s;
+                let q3 = e.cross(u2) * inv_s;
+                let q1 = (r2.cross(u1) + u2.cross(r3)) * inv_s;
+                let q0 = Vec3::ZERO - q1 - q2 - q3;
+                let denom = w0 * q0.len_sq()
+                    + w1 * q1.len_sq()
+                    + w2 * q2.len_sq()
+                    + w3 * q3.len_sq()
+                    + bend_angle_comp;
+                if denom <= 1e-12 {
+                    continue;
+                }
+                let lam = -err / denom;
+                if w0 > 0.0 { out.verts[p0] += q0 * (lam * w0); }
+                if w1 > 0.0 { out.verts[p1] += q1 * (lam * w1); }
+                if w2 > 0.0 { out.verts[p2] += q2 * (lam * w2); }
+                if w3 > 0.0 { out.verts[p3] += q3 * (lam * w3); }
+            }
+            if !col_tris.is_empty() {
+                for (i, p) in out.verts.iter_mut().enumerate() {
+                    if inv_mass[i] == 0.0 {
+                        continue;
+                    }
+                    if p.x < col_bmin.x
+                        || p.x > col_bmax.x
+                        || p.y < col_bmin.y
+                        || p.y > col_bmax.y
+                        || p.z < col_bmin.z
+                        || p.z > col_bmax.z
+                    {
+                        continue;
+                    }
+                    let mut best: Option<(f64, Vec3, Vec3)> = None;
+                    for &(a, b, c, fnrm, na, nb, nc) in &col_tris {
+                        let (cp, bary) = xpbd_closest_pt_on_tri(*p, a, b, c);
+                        let d2 = (*p - cp).len_sq();
+                        if best.as_ref().is_none_or(|(bd, _, _)| d2 < *bd) {
+                            let sn = (na * bary[0] + nb * bary[1] + nc * bary[2]).normalized();
+                            let n = if sn.len_sq() > 1e-12 { sn } else { fnrm };
+                            best = Some((d2, cp, n));
+                        }
+                    }
+                    if let Some((_d2, cp, n)) = best {
+                        let sd = (*p - cp).dot(n);
+                        if sd < col_margin && sd > -0.25 * col_ext {
+                            *p = cp + n * col_margin;
+                            on_collider[i] = true;
+                        }
+                    }
+                }
+            }
             if let Some(fz) = floor_z {
                 for (i, p) in out.verts.iter_mut().enumerate() {
                     if inv_mass[i] > 0.0 && p.z < *fz {
@@ -664,14 +906,17 @@ pub(super) fn eval_xpbd_solver(
         for i in 0..out.verts.len() {
             if inv_mass[i] > 0.0 {
                 vel[i] = (out.verts[i] - prev[i]) / *dt;
-                // K-SIM16 friction: damp tangential velocity on the floor.
+                // K-SIM16 friction: damp tangential velocity on floor or collider.
                 if *friction > 0.0 {
+                    let keep = 1.0 - friction.clamp(0.0, 1.0);
                     if let Some(fz) = floor_z {
                         if out.verts[i].z <= *fz + 1e-9 {
-                            let keep = 1.0 - friction.clamp(0.0, 1.0);
                             vel[i].x *= keep;
                             vel[i].y *= keep;
                         }
+                    }
+                    if on_collider[i] {
+                        vel[i] = vel[i] * keep;
                     }
                 }
             } else {
