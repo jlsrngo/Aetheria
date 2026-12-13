@@ -65,6 +65,7 @@ ownernya (tanpa melemahkan test) dan dicatat di laporan ini.
 | K-CMP14.2 cache + prefetch (K-CMP14 selesai) | File baru `sequencer/cache.rs`: `PreviewCache` LRU 5-tier (default `[16,32,64,128,256]`, kapasitas eksplisit tervalidasi `[CHECK]`; put→tier1, overflow demote berjenjang, tier5 overflow evict; get mempromosikan ke tier1; statistik hits/misses) generik atas `CacheKey{scope, frame, variant}`; `evaluate_frame_cached` (hit/miss→compute→store, kunci stack memakai persen proxy) dan `spawn_prefetch` (thread latar mengevaluasi daftar frame ke `SharedCache` `Arc<Mutex<…>>`, handle dapat di-join deterministik). **K-CMP14 dinyatakan selesai** dengan deviasi: cache CPU-memory saja (residensi GPU ditunda), belum ada berkas proxy di disk dan prefetch terjadwal-timer (pemanggil memberi daftar frame) | push ini |
 | K-CMP15 video scopes | File baru `sequencer/scopes.rs`: `analyze_scopes` (waveform luma BT.709 per-kolom 256 bin, RGB parade 3×256, vectorscope 64×64 Cb/Cr BT.601, statistik min/max/mean per kanal + luma, zebra overexposed ≥0.99 / underexposed ≤0.01), `safe_area_rects` (action 90 % / title 80 %), dan render `render_waveform` / `render_parade` (tinted) / `render_vectorscope` sebagai `FloatImage` untuk UI. Fungsi murni atas frame preview (tampilan Studio menyusul K-CMP19/20) | push ini |
 | K-CMP16.1 audio mixdown + AV-sync | Field strip baru (`volume` + keyframes `volume_keys`/`pan_keys`/`pitch_keys` `[frame,nilai]` terurut tervalidasi `[CHECK]`, `sound_3d` + `sound_position`) dengan evaluator `volume_at`/`pan_at`/`pitch_semitones_at` + `mapped_source_frame` publik. File baru `sequencer/audio_mix.rs`: `mixdown_stereo` (penempatan per-frame lewat `strips_at` sehingga meta-retime/mute/channel-mute berlaku; gain fcurve + pan equal-power; 3D via gain/pan spasial; strip pitch-correction ditaruh sekuensial dari buffer WSOLA; urutan preparasi source→stretch→pitch-fcurve→modifier chain), `sync_decision` (SyncToAudio hold/drop, FrameDropping, PlayEveryFrame), `waveform_peaks` (min/max per bucket), `spatial_gain_pan` (referensi jarak + proyeksi sumbu kanan), `text_strips_from_words` (jembatan `core/audio` `.words.json` → cue Text, grup jeda ≥0.8s). Playback `cpal` real-time menyusul sebagai engine; cpal belum ada di workspace — mixdown offline adalah kontraknya | push ini |
+| K-CMP16.2 WAV + loudness (K-CMP16 selesai) | Di `sequencer/audio_mix.rs`: `encode_wav_pcm16`/`write_wav_pcm16` (RIFF PCM16 stereo manual, clamp ±1) untuk Audio Mixdown, dan `loudness_gain_to_lufs` (aproksimasi `LUFS ≈ 20·log10(RMS)` full-scale; K-weighting ditunda terdokumentasi; senyap = `[CHECK]`). **K-CMP16 dinyatakan selesai** dengan deviasi: tanpa backend playback real-time `cpal`, tanpa K-weighting penuh, dan integrasi TTS `core/audio` sebatas kontrak `.words.json` → Text strips (pemanggilan engine TTS adalah milik Studio/Workflow) | push ini |
 
 Verifikasi K-CMP1.1: `cargo test -p scene-core --lib compositor` → 9 passed
 (5 oracle baru: diamond bercabang analitis px0=19/24, px1=11/24 invarian
@@ -231,6 +232,11 @@ kontinu sumber 18→20, split lunak diskontinu 10, blade tersaring channel =
 `[CHECK]`), swap inputs/posisi, snap, connect/disconnect mutual, meta
 make→toggle→separate dengan opacity terlipat 0.5).
 
+Verifikasi K-CMP16.2: `cargo test -p scene-core --lib sequencer` → 34 passed
+(oracle baru `wav_encoding_and_loudness`: header RIFF/sr/data-12B eksak,
+konversi 0.5→16384 dan clamp ±32767, tulis berkas 56 byte; gain
+loudness sine −9.03→−14 LUFS terukur dalam 0.15 LUFS, senyap `[CHECK]`).
+
 Verifikasi K-CMP16.1: `cargo test -p scene-core --lib sequencer` → 33 passed
 (oracle baru di `audio_mix.rs`: tabel keputusan sync (present/hold/drop
 per mode), peaks eksak + spasial tengah/kanan/kiri eksak, mixdown
@@ -291,8 +297,8 @@ ini).
 
 ## Belum dikerjakan (antrean sesuai §8 dokumen spesifikasi)
 
-1. **K-CMP16.2** — WAV mixdown export + loudness; lalu K-CMP17–K-CMP20
-   sesuai tabel kernel di dokumen spesifikasi
+1. **K-CMP17–K-CMP20** — antrean Fase C/D sesuai tabel kernel di dokumen
+   spesifikasi (FFmpeg mastering, LLM contract, UI)
    spesifikasi (19 algoritma filter, color grading/OCIO,
    keying/cryptomatte, 2D transform, shared nodes, 2D Roto Masks,
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,

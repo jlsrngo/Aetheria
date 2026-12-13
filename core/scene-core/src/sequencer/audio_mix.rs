@@ -377,6 +377,68 @@ pub fn text_strips_from_words(
     Ok(strips)
 }
 
+/// Approximate loudness gain to reach `target_lufs` (K-CMP16.2):
+/// `LUFS ≈ 20·log10(RMS)` full-scale (K-weighting deferred —
+/// documented approximation; the mixdown gate uses −14 LUFS).
+/// Silence cannot be normalized (`[CHECK]`).
+pub fn loudness_gain_to_lufs(samples: &[f32], target_lufs: f32) -> Result<f32, String> {
+    if !target_lufs.is_finite() {
+        return Err(format!("[CHECK] target LUFS must be finite (got {target_lufs})"));
+    }
+    if samples.is_empty() {
+        return Err("[CHECK] cannot loudness-normalize zero samples".into());
+    }
+    let rms = (samples.iter().map(|v| (*v as f64) * (*v as f64)).sum::<f64>()
+        / samples.len() as f64)
+        .sqrt() as f32;
+    if rms <= 0.0 || !rms.is_finite() {
+        return Err("[CHECK] cannot loudness-normalize silence".into());
+    }
+    let current_lufs = 20.0 * rms.log10();
+    Ok(10f32.powf((target_lufs - current_lufs) / 20.0))
+}
+
+/// Encodes interleaved stereo float samples as a WAV PCM16 byte
+/// buffer (K-CMP16.2; samples clamped to [-1, 1] on encode).
+pub fn encode_wav_pcm16(samples: &[[f32; 2]], sample_rate: u32) -> Result<Vec<u8>, String> {
+    if sample_rate == 0 {
+        return Err("[CHECK] WAV sample rate must be > 0".into());
+    }
+    let data_bytes = (samples.len() * 4) as u32;
+    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&2u16.to_le_bytes()); // stereo
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&(sample_rate * 4).to_le_bytes());
+    out.extend_from_slice(&4u16.to_le_bytes()); // block align
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    for pair in samples {
+        for &s in pair {
+            let clamped = s.clamp(-1.0, 1.0);
+            let v16 = (clamped * 32767.0).round() as i16;
+            out.extend_from_slice(&v16.to_le_bytes());
+        }
+    }
+    Ok(out)
+}
+
+/// Writes a WAV PCM16 mixdown file (K-CMP16.2).
+pub fn write_wav_pcm16(
+    path: &std::path::Path,
+    samples: &[[f32; 2]],
+    sample_rate: u32,
+) -> Result<(), String> {
+    let bytes = encode_wav_pcm16(samples, sample_rate)?;
+    std::fs::write(path, bytes)
+        .map_err(|e| format!("[CHECK] WAV write to {} failed: {e}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,5 +576,44 @@ mod tests {
         assert!(text_strips_from_words("not json", 25.0, 1, "x").is_err());
         assert!(text_strips_from_words(r#"[{"word":"a"}]"#, 25.0, 1, "x").is_err());
         assert!(text_strips_from_words("[]", 0.0, 1, "x").is_err());
+    }
+
+    /// K-CMP16.2: WAV encoding layout + loudness normalization gain.
+    #[test]
+    fn wav_encoding_and_loudness() {
+        let samples = [[0.5f32, -0.5], [2.0, -2.0], [0.0, 1.0]];
+        let bytes = encode_wav_pcm16(&samples, 8000).unwrap();
+        assert_eq!(&bytes[0..4], b"RIFF");
+        assert_eq!(&bytes[8..12], b"WAVE");
+        assert_eq!(u32::from_le_bytes(bytes[24..28].try_into().unwrap()), 8000);
+        assert_eq!(u16::from_le_bytes(bytes[22..24].try_into().unwrap()), 2);
+        assert_eq!(u32::from_le_bytes(bytes[40..44].try_into().unwrap()), 12);
+        let v = |i: usize| i16::from_le_bytes(bytes[44 + i * 2..46 + i * 2].try_into().unwrap());
+        assert_eq!(v(0), 16384, "0.5 -> 16384");
+        assert_eq!(v(1), -16384);
+        assert_eq!(v(2), 32767, "clamped above 1");
+        assert_eq!(v(3), -32767, "clamped below -1");
+        assert_eq!(v(5), 32767);
+        assert!(encode_wav_pcm16(&samples, 0).is_err());
+        // File write round-trip size.
+        let path = std::env::temp_dir().join("aetheria_mixdown_test.wav");
+        write_wav_pcm16(&path, &samples, 8000).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 44 + 12);
+        let _ = std::fs::remove_file(&path);
+
+        // Loudness: sine amp 0.5 -> RMS 0.3536 -> -9.03 LUFS approx;
+        // gain to -14 LUFS must land within 0.15 LUFS after applying.
+        let sr = 8000u32;
+        let mono: Vec<f32> = (0..8000)
+            .map(|i| 0.5 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin())
+            .collect();
+        let gain = loudness_gain_to_lufs(&mono, -14.0).unwrap();
+        assert!(gain > 0.5 && gain < 0.65, "gain to -14 LUFS: {gain}");
+        let scaled: Vec<f32> = mono.iter().map(|s| s * gain).collect();
+        let rms = (scaled.iter().map(|v| v * v).sum::<f32>() / scaled.len() as f32).sqrt();
+        let lufs = 20.0 * rms.log10();
+        assert!((lufs + 14.0).abs() < 0.15, "normalized loudness {lufs}");
+        assert!(loudness_gain_to_lufs(&[0.0, 0.0], -14.0).is_err(), "silence rejected");
+        assert!(loudness_gain_to_lufs(&mono, f32::NAN).is_err());
     }
 }
