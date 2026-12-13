@@ -35,6 +35,12 @@ kampanye. Deviasi dicatat jujur per kernel (parsial dinyatakan parsial).
 
 | K-WF7 previs → hero swap | File baru `core/scene-core/src/previs.rs`: `mark_proxy_collection` (menulis `Collection.proxy_for_asset_id` dari K-WF1), `find_previs_proxies`, `plan_swap` (inspeksi tanpa mutasi), `execute_swap` — transform root proxy (`instance_offset`) pindah ke collection hero, objek proxy bermigrasi (dedup dalam hero), marker yang menyebut/memikat collection proxy (`name` mengandung id / `camera_id` sama) diarahkan ulang ke hero dan dihitung, penanda proxy dibersihkan; error `[CHECK]` untuk bukan-proxy/hero hilang. Kamera framing & timing dipertahankan karena marker+offset ikut berpindah | push ini |
 
+| K-WF8 markers + kamera + switching | File baru `core/scene-core/src/timeline_markers.rs`: `TimelineMarkers` membungkus `motion::TimelineMarker` dengan 12 operasi (add dengan cek duplikat `(time,name)`, add-at-frame via fps, delete, delete-by-name, duplicate `" copy"`, move, rename, select-nearest setengah frame, bind-camera, link-to-scene via `MarkerEntry.scene_id`, listing terurut waktu, ekspor `to_motion_markers`) + `SceneCamera{id,name,focal_length_mm,sensor_width_mm,focus_distance_m,f_stop}` tervalidasi dengan `horizontal_fov_deg`, dan `active_camera_at` (`scene_camera_switch_update` deterministik: cut terakhir ≤ waktu, kamera tak dikenal `[CHECK]`) | push ini |
+
+Verifikasi K-WF8: `cargo test -p scene-core --lib timeline_markers` → 2 passed
+(12 operasi marker + switching camA@1s/camB@2s deterministik, FOV
+35mm≈54.43°, kamera hantu `[CHECK]`).
+
 Verifikasi K-WF7: `cargo test -p scene-core --lib previs` → 2 passed
 (swap penuh: offset [1,2,3] + 2 objek + 2 marker berpindah, proxy
 kosong/tak bertanda, swap kedua `[CHECK]`; jalur error).
@@ -71,8 +77,8 @@ siklus parent/instance + duplikat link `[CHECK]`, export/import round-trip
 
 ## Belum dikerjakan (antrean sesuai dokumen spesifikasi)
 
-1. **K-WF8–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
-   (markers/cameras,
+1. **K-WF9–K-WF20** — antrean sesuai tabel kernel di dokumen spesifikasi
+   (fase animasi,
    asset catalog, depsgraph DAG, previs swap, markers/kamera, fase animasi,
    lip-sync/bake, lookdev AOV, crash-safe sequence, stamp, assembly,
    CLI headless, interchange, persistence/undo, outliner, orchestrator LLM,

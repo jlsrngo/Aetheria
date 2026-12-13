@@ -24,6 +24,7 @@ pub mod previs;
 pub mod scene_registry;
 pub mod sequencer;
 pub mod style_pack;
+pub mod timeline_markers;
 pub mod unified_scene;
 pub mod video_export;
 pub mod viewlayer;
