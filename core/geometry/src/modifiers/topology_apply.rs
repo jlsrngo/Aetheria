@@ -1569,7 +1569,8 @@ pub(crate) fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<Pol
         (u, w)
     };
 
-    // Pre-build 4-gon collar rings per directed edge stub `(v -> neighbor)`.
+    // Pre-build 4-gon collar rings per directed edge stub in consistent hole-boundary
+    // order (opposing the emitted limb quad half-edges so caps/elbows stitch manifoldly).
     for &(a, b) in &edges {
         let pa = mesh.verts[a];
         let pb = mesh.verts[b];
@@ -1577,14 +1578,21 @@ pub(crate) fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<Pol
         let (u, w) = ortho_frame(dir);
         let ra = radius.min(0.45 * min_len[a]);
         let rb = radius.min(0.45 * min_len[b]);
-        let off_a = (ra * 1.45).min(0.42 * min_len[a]);
-        let off_b = (rb * 1.45).min(0.42 * min_len[b]);
+        let off_a = if inc[a].len() <= 1 {
+            0.0
+        } else {
+            (ra * 1.15).min(0.42 * min_len[a])
+        };
+        let off_b = if inc[b].len() <= 1 {
+            0.0
+        } else {
+            (rb * 1.15).min(0.42 * min_len[b])
+        };
         let corners = [u + w, -u + w, -u - w, u - w];
         let mut idx_a = [0usize; 4];
         let mut pos_a = [Vec3::ZERO; 4];
         let mut idx_b = [0usize; 4];
         let mut pos_b = [Vec3::ZERO; 4];
-        let mid = (pa + pb) * 0.5;
         for k in 0..4 {
             let va = pa + dir * off_a + corners[k] * ra;
             let vb = pb - dir * off_b + corners[k] * rb;
@@ -1593,24 +1601,24 @@ pub(crate) fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<Pol
             idx_a[k] = out.add_vert(va);
             idx_b[k] = out.add_vert(vb);
         }
-        // Stitch 4 manifold quad faces along limb `a -> b`.
+        // `u.cross(w) == dir`, so `[idx_a[k], idx_a[kn], idx_b[kn], idx_b[k]]` is guaranteed outward.
         for k in 0..4 {
             let kn = (k + 1) % 4;
-            let nrm = (pos_a[kn] - pos_a[k]).cross(pos_b[k] - pos_a[k]);
-            let outward = pos_a[k] - mid;
-            if nrm.dot(outward) >= 0.0 {
-                out.add_face(smallvec::smallvec![idx_a[k], idx_a[kn], idx_b[kn], idx_b[k]], op_id, Some("skin_limb"));
-            } else {
-                out.add_face(smallvec::smallvec![idx_a[k], idx_b[k], idx_b[kn], idx_a[kn]], op_id, Some("skin_limb"));
-            }
+            out.add_face(
+                smallvec::smallvec![idx_a[k], idx_a[kn], idx_b[kn], idx_b[k]],
+                op_id,
+                Some("skin_limb"),
+            );
         }
-        rings[a].push((idx_a, pos_a, dir));
-        // Store reverse ring order for outgoing `-dir` at `b` so CCW-around-outgoing is consistent.
-        rings[b].push((
-            [idx_b[0], idx_b[3], idx_b[2], idx_b[1]],
-            [pos_b[0], pos_b[3], pos_b[2], pos_b[1]],
-            -dir,
+        // Hole-boundary winding opposing the limb's half-edges:
+        // at `a` limb used `a[k] -> a[kn]`, so hole walks reverse `[0, 3, 2, 1]`;
+        // at `b` limb used `b[kn] -> b[k]`, so hole walks forward `[0, 1, 2, 3]`.
+        rings[a].push((
+            [idx_a[0], idx_a[3], idx_a[2], idx_a[1]],
+            [pos_a[0], pos_a[3], pos_a[2], pos_a[1]],
+            dir,
         ));
+        rings[b].push((idx_b, pos_b, -dir));
     }
 
     // Stitch joint hubs at every vertex so branches meet as closed stitched manifold geometry.
@@ -1625,24 +1633,17 @@ pub(crate) fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<Pol
                 out.append_mesh(&s);
             }
             1 => {
-                // Domed endcap closing the single stub ring.
-                let (idx, pos, dir) = &stubs[0];
-                let rv = radius.min(0.45 * min_len[vi]);
-                let apex = out.add_vert(vp - *dir * (rv * 0.85));
-                let apex_p = out.verts[apex];
-                for k in 0..4 {
-                    let kn = (k + 1) % 4;
-                    let nrm = (pos[kn] - pos[k]).cross(apex_p - pos[k]);
-                    if nrm.dot(-*dir) >= 0.0 {
-                        out.add_face(smallvec::smallvec![idx[k], idx[kn], apex], op_id, Some("skin_cap"));
-                    } else {
-                        out.add_face(smallvec::smallvec![idx[kn], idx[k], apex], op_id, Some("skin_cap"));
-                    }
-                }
+                // Flush manifold quad end-cap closing the leaf stub ring at `vp`.
+                let (idx, _, _) = &stubs[0];
+                out.add_face(
+                    smallvec::smallvec![idx[0], idx[1], idx[2], idx[3]],
+                    op_id,
+                    Some("skin_cap"),
+                );
             }
             2 => {
-                // Minimal-twist elbow quad bridge between the two incident rings.
-                let (ia, pa, da) = &stubs[0];
+                // Minimal-twist manifold elbow bridge between two opposing hole-boundary rings.
+                let (ia, pa, _) = &stubs[0];
                 let (ib, pb, _) = &stubs[1];
                 let mut best_rot = 0usize;
                 let mut best_d2 = f64::INFINITY;
@@ -1655,17 +1656,15 @@ pub(crate) fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<Pol
                         best_rot = rot;
                     }
                 }
-                let center = vp + (*da + stubs[1].2) * 0.0;
                 for k in 0..4 {
                     let kn = (k + 1) % 4;
                     let jb = (best_rot + 4 - k) % 4;
                     let jbn = (best_rot + 4 - kn) % 4;
-                    let nrm = (pa[kn] - pa[k]).cross(pb[jb] - pa[k]);
-                    if nrm.dot(pa[k] - center) >= 0.0 {
-                        out.add_face(smallvec::smallvec![ia[k], ia[kn], ib[jbn], ib[jb]], op_id, Some("skin_elbow"));
-                    } else {
-                        out.add_face(smallvec::smallvec![ia[k], ib[jb], ib[jbn], ia[kn]], op_id, Some("skin_elbow"));
-                    }
+                    out.add_face(
+                        smallvec::smallvec![ia[k], ia[kn], ib[jbn], ib[jb]],
+                        op_id,
+                        Some("skin_elbow"),
+                    );
                 }
             }
             _ => {

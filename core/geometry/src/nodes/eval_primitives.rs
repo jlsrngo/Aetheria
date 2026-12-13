@@ -193,23 +193,37 @@ pub(super) fn eval_curve_primitive_bezier_segment(
     _visiting: &mut BTreeSet<String>,
     _cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
-    let GeoNodeKind::CurvePrimitiveBezierSegment { start,
-                start_handle,
-                end_handle,
-                end,
-                resolution, } = kind else { unreachable!() };
-    Ok(    {
-                let ctrl = [
-                    Vec3::new(start[0], start[1], start[2]),
-                    Vec3::new(start_handle[0], start_handle[1], start_handle[2]),
-                    Vec3::new(end_handle[0], end_handle[1], end_handle[2]),
-                    Vec3::new(end[0], end[1], end[2]),
-                ];
-                attributed_curve_value(
-                    crate::core::curves::eval_bezier_3d(&ctrl, (*resolution).clamp(1, 4096))?,
-                    CurveSplineType::Bezier,
-                )
-            })
+    let GeoNodeKind::CurvePrimitiveBezierSegment {
+        start,
+        start_handle,
+        end_handle,
+        end,
+        resolution,
+    } = kind
+    else {
+        unreachable!()
+    };
+    let p0 = Vec3::new(start[0], start[1], start[2]);
+    let h0 = Vec3::new(start_handle[0], start_handle[1], start_handle[2]);
+    let h1 = Vec3::new(end_handle[0], end_handle[1], end_handle[2]);
+    let p1 = Vec3::new(end[0], end[1], end[2]);
+    let mut attributes = crate::core::attributes::GeometryAttributes::new();
+    let res = (*resolution).clamp(1, 4096) as i64;
+    attributes.attributes.insert(
+        "resolution".into(),
+        crate::core::attributes::NamedAttribute::new(
+            "resolution",
+            crate::core::attributes::AttributeDomain::Curve,
+            crate::core::attributes::AttributeStorage::Int(vec![res]),
+        ),
+    );
+    Ok(GeoValue::AttributedCurve {
+        points: vec![p0, p1],
+        handles_left: vec![p0, h1],
+        handles_right: vec![h0, p1],
+        spline_type: CurveSplineType::Bezier,
+        attributes,
+    })
 }
 
 pub(super) fn eval_mesh_primitive_cone(

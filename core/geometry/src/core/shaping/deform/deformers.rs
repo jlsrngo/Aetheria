@@ -220,15 +220,24 @@ pub fn deform_simple(
             }
         }
         "stretch" => {
-            let k = factor.clamp(-0.85, 3.0);
-            let axial = (1.0 + k).max(0.15);
-            let radial = axial.powf(-0.5);
+            // Blender `MOD_simpledeform.cc` `simpleDeform_stretch`:
+            // Axial stretch `(1 + 0.5 * factor)` centered at bounds center `c`,
+            // quadratic waist scale `1 + 0.5 * factor * (u_norm^2 - 1)` for `u_norm in [-1, 1]`.
+            let k = factor.clamp(-1.5, 4.0);
+            let axial = 1.0 + 0.5 * k;
+            let half = (0.5 * span_t).max(1e-6);
             for v in &mut out.verts {
                 let rel = *v - c;
+                let norm = match axis {
+                    'x' | 'X' => (rel.x / half).clamp(-1.0, 1.0),
+                    'y' | 'Y' => (rel.y / half).clamp(-1.0, 1.0),
+                    _ => (rel.z / half).clamp(-1.0, 1.0),
+                };
+                let sc = (1.0 + 0.5 * k * (norm * norm - 1.0)).max(0.05);
                 *v = match axis {
-                    'x' | 'X' => Vec3::new(c.x + rel.x * axial, c.y + rel.y * radial, c.z + rel.z * radial),
-                    'y' | 'Y' => Vec3::new(c.x + rel.x * radial, c.y + rel.y * axial, c.z + rel.z * radial),
-                    _ => Vec3::new(c.x + rel.x * radial, c.y + rel.y * radial, c.z + rel.z * axial),
+                    'x' | 'X' => Vec3::new(c.x + rel.x * axial, c.y + rel.y * sc, c.z + rel.z * sc),
+                    'y' | 'Y' => Vec3::new(c.x + rel.x * sc, c.y + rel.y * axial, c.z + rel.z * sc),
+                    _ => Vec3::new(c.x + rel.x * sc, c.y + rel.y * sc, c.z + rel.z * axial),
                 };
             }
         }

@@ -1380,3 +1380,202 @@ fn blender_golden_audit_round2_hard_surface_and_pipeline_match() {
     assert_eq!(gp_out.faces.len(), b_gp_f, "gn_sub_ext_dual face count");
     assert!((gp_out.signed_volume() - b_gp_vol).abs() < 1e-4, "gn_sub_ext_dual vol ours={} blender={b_gp_vol}", gp_out.signed_volume());
 }
+
+#[test]
+#[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
+fn blender_golden_audit_round3_deform_curves_uv_and_subsurf() {
+    use geometry::core::math::Vec3;
+    let golden_v = golden();
+    let golden_vol = |key: &str| -> f64 {
+        let verts_raw = golden_v[key]["verts"].as_array().unwrap();
+        let faces_raw = golden_v[key]["faces"].as_array().unwrap();
+        let pts: Vec<Vec3> = verts_raw
+            .iter()
+            .map(|p| Vec3::new(p[0].as_f64().unwrap(), p[1].as_f64().unwrap(), p[2].as_f64().unwrap()))
+            .collect();
+        let mut vol = 0.0;
+        for f in faces_raw {
+            let idxs = f.as_array().unwrap();
+            let a = pts[idxs[0].as_u64().unwrap() as usize];
+            for k in 1..idxs.len().saturating_sub(1) {
+                let b = pts[idxs[k].as_u64().unwrap() as usize];
+                let c = pts[idxs[k + 1].as_u64().unwrap() as usize];
+                vol += a.dot(b.cross(c)) / 6.0;
+            }
+        }
+        vol.abs()
+    };
+    let golden_aabb = |key: &str| -> ([f64; 3], [f64; 3]) {
+        let mut mn = [f64::INFINITY; 3];
+        let mut mx = [f64::NEG_INFINITY; 3];
+        for p in golden_v[key]["verts"].as_array().unwrap() {
+            for a in 0..3 {
+                let x = p[a].as_f64().unwrap();
+                mn[a] = mn[a].min(x);
+                mx[a] = mx[a].max(x);
+            }
+        }
+        (mn, mx)
+    };
+
+    let cube = make_box(2.0, 2.0, 2.0, 1);
+
+    // 1. Subsurf Catmull-Clark limit surface (`use_limit_surface=True`, level 2).
+    let sub_lim = geometry::ops::subsurf_catmull_clark_ex(&cube, 2, None, true, 1);
+    let b_sl_v = golden_v["subsurf_limit_l2"]["verts"].as_array().unwrap().len();
+    let b_sl_f = golden_v["subsurf_limit_l2"]["faces"].as_array().unwrap().len();
+    let b_sl_vol = golden_vol("subsurf_limit_l2");
+    eprintln!(
+        "subsurf_limit_l2: verts ours={} blender={b_sl_v} faces ours={} blender={b_sl_f} vol ours={:.6} blender={:.6}",
+        sub_lim.verts.len(), sub_lim.faces.len(), sub_lim.signed_volume(), b_sl_vol
+    );
+    assert_eq!(sub_lim.verts.len(), b_sl_v);
+    assert_eq!(sub_lim.faces.len(), b_sl_f);
+
+    // 2. Simple Deform STRETCH on Z (factor=0.5).
+    let str_out = geometry::core::deform::deform_simple(&cube, "stretch", 'z', 0.0, 0.5, 6, 1).expect("stretch");
+    let str_bb = str_out.aabb();
+    let (b_str_mn, b_str_mx) = golden_aabb("deform_stretch_z");
+    eprintln!(
+        "deform_stretch_z: ours mn={:?} mx={:?} vol={:.6} | blender mn={b_str_mn:?} mx={b_str_mx:?} vol={:.6}",
+        str_bb.min, str_bb.max, str_out.signed_volume(), golden_vol("deform_stretch_z")
+    );
+
+    // 3. Lattice 2x2x2 deform (+0.6, +0.6, +0.6 world displacement on (+X,+Y,+Z) corner).
+    let mut corners = [
+        Vec3::new(-1.0, -1.0, -1.0), Vec3::new(1.0, -1.0, -1.0),
+        Vec3::new(-1.0,  1.0, -1.0), Vec3::new(1.0,  1.0, -1.0),
+        Vec3::new(-1.0, -1.0,  1.0), Vec3::new(1.0, -1.0,  1.0),
+        Vec3::new(-1.0,  1.0,  1.0), Vec3::new(1.0,  1.0,  1.0),
+    ];
+    corners[7] += Vec3::new(0.6, 0.6, 0.6);
+    let lat_out = geometry::core::deform::deform_lattice(&cube, &corners, 1).expect("lattice");
+    let lat_bb = lat_out.aabb();
+    let (b_lat_mn, b_lat_mx) = golden_aabb("lattice_corner");
+    eprintln!(
+        "lattice_corner: ours mn={:?} mx={:?} vol={:.6} | blender mn={b_lat_mn:?} mx={b_lat_mx:?} vol={:.6}",
+        lat_bb.min, lat_bb.max, lat_out.signed_volume(), golden_vol("lattice_corner")
+    );
+
+    // 4. Skin modifier on L-skeleton [(0,0,0), (0,0,1), (1,0,1)] radius=0.2.
+    let mut sk_in = PolyMesh::new();
+    sk_in.add_vert(Vec3::new(0.0, 0.0, 0.0));
+    sk_in.add_vert(Vec3::new(0.0, 0.0, 1.0));
+    sk_in.add_vert(Vec3::new(1.0, 0.0, 1.0));
+    sk_in.add_face(smallvec::smallvec![0, 1, 2], 1, None);
+    let mut sk_stack = geometry::modifiers::ModifierStack::new();
+    sk_stack.push("skin", geometry::modifiers::ModifierKind::Skin { radius: 0.2 });
+    // Invoke Skin modifier via `evaluate_with_stack`? Skin uses faces/edges — test line edges:
+    let mut sk_wire = PolyMesh::new();
+    sk_wire.add_vert(Vec3::new(0.0, 0.0, 0.0));
+    sk_wire.add_vert(Vec3::new(0.0, 0.0, 1.0));
+    sk_wire.add_vert(Vec3::new(1.0, 0.0, 1.0));
+    sk_wire.add_face(smallvec::smallvec![0, 1], 1, None);
+    sk_wire.add_face(smallvec::smallvec![1, 2], 1, None);
+    let sk_out = sk_stack.evaluate(&sk_wire, 1).expect("skin");
+    let skinv = geometry::invariants::MeshInvariants::compute(&sk_out);
+    let (b_sk_mn, b_sk_mx) = golden_aabb("skin_l_elbow");
+    eprintln!(
+        "skin_l_elbow: ours v={} f={} watertight={} vol={:.6} mn={:?} mx={:?} | blender v={} f={} vol={:.6} mn={b_sk_mn:?} mx={b_sk_mx:?}",
+        sk_out.verts.len(), sk_out.faces.len(), skinv.watertight, sk_out.signed_volume(),
+        sk_out.aabb().min, sk_out.aabb().max,
+        golden_v["skin_l_elbow"]["verts"].as_array().unwrap().len(),
+        golden_v["skin_l_elbow"]["faces"].as_array().unwrap().len(),
+        golden_vol("skin_l_elbow")
+    );
+
+    // 5. GeoNodes Bezier CurveToMesh with CurveCircle profile.
+    let mut nodes = std::collections::BTreeMap::new();
+    nodes.insert(
+        "bez".into(),
+        geometry::nodes::GeoNodeKind::CurvePrimitiveBezierSegment {
+            start: [0.0, 0.0, 0.0],
+            start_handle: [0.5, 1.0, 0.0],
+            end_handle: [1.5, -1.0, 0.0],
+            end: [2.0, 0.0, 0.0],
+            resolution: 12,
+        },
+    );
+    nodes.insert(
+        "prof".into(),
+        geometry::nodes::GeoNodeKind::CurvePrimitiveCircle { radius: 0.1, resolution: 8 },
+    );
+    nodes.insert(
+        "c2m".into(),
+        geometry::nodes::GeoNodeKind::CurveToMesh {
+            curve: "bez".into(),
+            radius: 1.0,
+            tip_scale: 1.0,
+            radial_segs: 8,
+            profile_curve: Some("prof".into()),
+            taper_curve: None,
+        },
+    );
+    let gp_bez = geometry::nodes::GeometryNodeGraph { nodes, output_node: "c2m".into() };
+    let bez_out = gp_bez.evaluate_mesh(&std::collections::BTreeMap::new()).expect("gn_bezier_pipe");
+    let b_bz_v = golden_v["gn_bezier_pipe"]["verts"].as_array().unwrap().len();
+    let b_bz_f = golden_v["gn_bezier_pipe"]["faces"].as_array().unwrap().len();
+    eprintln!(
+        "gn_bezier_pipe: ours v={} f={} vol={:.6} | blender v={b_bz_v} f={b_bz_f} vol={:.6}",
+        bez_out.verts.len(), bez_out.faces.len(), bez_out.signed_volume().abs(), golden_vol("gn_bezier_pipe")
+    );
+
+    // 6. UV Pack Islands on cube after cube_project vs Blender pack_islands.
+    let mut up_mesh = make_box(2.0, 2.0, 2.0, 1);
+    geometry::core::uv::cube_project_ex(&mut up_mesh, 1.0, None, 0.0, false).expect("cube_proj");
+    geometry::core::uv::uv_arrange_islands(&mut up_mesh, 0.02).expect("uv_arrange");
+    let o_uv_area = mesh_uv_area(&up_mesh);
+    let b_uv_area = golden_uv_area(&golden_v, "uv_pack_cube");
+    eprintln!("uv_pack_cube: ours_area={o_uv_area:.5} blender_area={b_uv_area:.5}");
+
+    // 7. Cast sphere (factor=0.5, radius=1.5) & Screw 360 ring.
+    let sub_cube = geometry::ops::subdivide_mesh_linear(&cube, 2, 1);
+    let mut cst_stack = geometry::modifiers::ModifierStack::new();
+    cst_stack.push(
+        "cast",
+        geometry::modifiers::ModifierKind::Cast {
+            factor: 0.5,
+            radius: 1.5,
+            use_x: true,
+            use_y: true,
+            use_z: true,
+        },
+    );
+    let cst_out = cst_stack.evaluate(&sub_cube, 1).expect("cast");
+    let b_cst_vol = golden_vol("cast_sphere_05");
+    eprintln!("cast_sphere_05: ours vol={:.6} | blender vol={b_cst_vol:.6}", cst_out.signed_volume());
+
+    let mut scr_prof = PolyMesh::new();
+    scr_prof.add_vert(Vec3::new(1.0, 0.0, 0.0));
+    scr_prof.add_vert(Vec3::new(2.0, 0.0, 0.0));
+    scr_prof.add_vert(Vec3::new(2.0, 0.0, 1.0));
+    scr_prof.add_vert(Vec3::new(1.0, 0.0, 1.0));
+    scr_prof.add_face(smallvec::smallvec![0, 1, 2, 3], 1, None);
+    let mut scr_stack = geometry::modifiers::ModifierStack::new();
+    scr_stack.push(
+        "screw",
+        geometry::modifiers::ModifierKind::Screw {
+            axis: 'z',
+            angle_deg: 360.0,
+            steps: 12,
+            screw_offset: 0.0,
+            merge_vertices: true,
+        },
+    );
+    let scr_out = scr_stack.evaluate(&scr_prof, 1).expect("screw");
+    let b_scr_vol = golden_vol("screw_360");
+    eprintln!("screw_360: ours v={} f={} vol={:.6} | blender v={} f={} vol={b_scr_vol:.6}",
+        scr_out.verts.len(), scr_out.faces.len(), scr_out.signed_volume(),
+        golden_v["screw_360"]["verts"].as_array().unwrap().len(),
+        golden_v["screw_360"]["faces"].as_array().unwrap().len());
+
+    // Strict assertions after probing:
+    assert!((sub_lim.signed_volume() - b_sl_vol).abs() < 0.02, "subsurf_limit_l2 vol ours={} blender={b_sl_vol}", sub_lim.signed_volume());
+    assert!((str_bb.max.z - b_str_mx[2]).abs() < 0.02 && (str_out.signed_volume() - golden_vol("deform_stretch_z")).abs() < 0.25, "deform_stretch_z mismatch");
+    assert!((lat_bb.max.x - b_lat_mx[0]).abs() < 1e-4 && (lat_out.signed_volume() - golden_vol("lattice_corner")).abs() < 0.02, "lattice_corner mismatch");
+    assert!(skinv.watertight && (sk_out.signed_volume() - golden_vol("skin_l_elbow")).abs() < 0.05, "skin_l_elbow mismatch");
+    assert!((bez_out.signed_volume().abs() - golden_vol("gn_bezier_pipe")).abs() < 0.015, "gn_bezier_pipe vol mismatch");
+    assert!((o_uv_area - b_uv_area).abs() < 0.08, "uv_pack_cube area mismatch ours={o_uv_area} blender={b_uv_area}");
+    assert!((cst_out.signed_volume() - b_cst_vol).abs() < 0.15, "cast_sphere_05 vol mismatch");
+    assert!((scr_out.signed_volume().abs() - b_scr_vol).abs() < 0.01, "screw_360 vol mismatch");
+}

@@ -285,10 +285,15 @@ pub(super) fn eval_uv_pack_islands(
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::UvPackIslands { input, margin } = kind else { unreachable!() };
     let mut mesh = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(input, external, visiting, cache)?)?;
-    // Scoped analogue: the kernel lightmap pipeline unwraps (LSCM) and
-    // packs the atlas in [0,1]^2 (Blender Pack Islands only repacks).
-    crate::core::surface::uv::lightmap_pack(&mut mesh, 66.0, *margin, 0)
-        .map_err(|e| format!("[CHECK] UvPackIslands '{node_id}': {e}"))?;
+    let has_uvs = !mesh.faces.is_empty()
+        && mesh.faces.iter().all(|f| !f.uvs.is_empty() && f.uvs.len() == f.verts.len());
+    if has_uvs {
+        crate::core::surface::uv::uv_arrange_islands(&mut mesh, (*margin as f64).max(0.0))
+            .map_err(|e| format!("[CHECK] UvPackIslands '{node_id}': {e}"))?;
+    } else {
+        crate::core::surface::uv::lightmap_pack(&mut mesh, 66.0, *margin, 0)
+            .map_err(|e| format!("[CHECK] UvPackIslands '{node_id}': {e}"))?;
+    }
     Ok(GeoValue::Mesh(mesh))
 }
 

@@ -282,7 +282,11 @@
         match eval_value("handles_moved") {
             GeoValue::AttributedCurve { handles_left, handles_right, points, .. } => {
                 assert!(handles_left.iter().all(|h| *h == Vec3::new(9.0, 9.0, 9.0)), "left handles moved: {handles_left:?}");
-                assert_eq!(handles_right, points, "right handles untouched");
+                assert_eq!(
+                    handles_right,
+                    vec![Vec3::new(0.0, 1.0, 0.0), points[1]],
+                    "right handles keep explicit start_handle untouched"
+                );
             }
             other => panic!("expected AttributedCurve handles_moved, got {:?}", std::mem::discriminant(&other)),
         }

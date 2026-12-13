@@ -693,6 +693,121 @@ ng_p.links.new(nd_p.outputs["Dual Mesh"], no_p.inputs[0])
 gn_p.node_group = ng_p
 result["gn_sub_ext_dual"] = apply_and_dump(ogp)
 
+# --- 26. Audit Round 3 Differential Oracles ---
+# 26a. Catmull-Clark limit surface L2 on 2x2x2 cube
+msl_m, osl_o, bmsl = make_cube("SubsurfLimitL2")
+bmsl.to_mesh(msl_m); bmsl.free()
+msl_mod = osl_o.modifiers.new(name="SubsurfLimit", type="SUBSURF")
+msl_mod.levels = 2; msl_mod.render_levels = 2; msl_mod.use_limit_surface = True
+result["subsurf_limit_l2"] = apply_and_dump(osl_o)
+
+# 26b. Simple Deform STRETCH on Z (subdivided 2x2x2 cube, factor=0.5)
+msd_m, osd_o, bmsd = make_cube("StretchZ")
+bmesh.ops.subdivide_edges(bmsd, edges=list(bmsd.edges), cuts=5, use_grid_fill=True)
+bmsd.to_mesh(msd_m); bmsd.free()
+sd_mod = osd_o.modifiers.new(name="StretchZ", type="SIMPLE_DEFORM")
+sd_mod.deform_method = "STRETCH"; sd_mod.deform_axis = "Z"; sd_mod.factor = 0.5
+result["deform_stretch_z"] = apply_and_dump(osd_o)
+
+# 26c. Lattice 2x2x2 deform on subdivided cube (+0.6, +0.6, +0.6 on corner (+X,+Y,+Z))
+mlt_m, olt_o, bmlt = make_cube("LatticeCube")
+bmesh.ops.subdivide_edges(bmlt, edges=list(bmlt.edges), cuts=5, use_grid_fill=True)
+bmlt.to_mesh(mlt_m); bmlt.free()
+lat_data = bpy.data.lattices.new("Lat")
+lat_data.points_u = 2; lat_data.points_v = 2; lat_data.points_w = 2
+lat_data.interpolation_type_u = "KEY_LINEAR"
+lat_data.interpolation_type_v = "KEY_LINEAR"
+lat_data.interpolation_type_w = "KEY_LINEAR"
+lat_obj = bpy.data.objects.new("LatObj", lat_data)
+lat_obj.scale = (2.0, 2.0, 2.0)
+bpy.context.collection.objects.link(lat_obj)
+for pt in lat_data.points:
+    if pt.co.x > 0.0 and pt.co.y > 0.0 and pt.co.z > 0.0:
+        pt.co_deform = (pt.co.x + 0.3, pt.co.y + 0.3, pt.co.z + 0.3)
+lt_mod = olt_o.modifiers.new(name="Lat", type="LATTICE")
+lt_mod.object = lat_obj
+result["lattice_corner"] = apply_and_dump(olt_o)
+
+# 26d. Skin modifier on L-skeleton [(0,0,0), (0,0,1), (1,0,1)] radius=0.2
+mskn_m = bpy.data.meshes.new("SkinL")
+oskn_o = bpy.data.objects.new("SkinL", mskn_m)
+bpy.context.collection.objects.link(oskn_o)
+bpy.context.view_layer.objects.active = oskn_o
+bmskn = bmesh.new()
+sv0 = bmskn.verts.new((0.0, 0.0, 0.0))
+sv1 = bmskn.verts.new((0.0, 0.0, 1.0))
+sv2 = bmskn.verts.new((1.0, 0.0, 1.0))
+bmskn.edges.new([sv0, sv1])
+bmskn.edges.new([sv1, sv2])
+bmskn.to_mesh(mskn_m); bmskn.free()
+oskn_o.modifiers.new(name="Skin", type="SKIN")
+mskn_m.skin_vertices[0].data[0].use_root = True
+for d in mskn_m.skin_vertices[0].data:
+    d.radius = (0.2, 0.2)
+result["skin_l_elbow"] = apply_and_dump(oskn_o)
+
+# 26e. GeoNodes Bezier CurveToMesh with CurveCircle profile (filled caps)
+mcb, ocb, bmcb = make_cube("CurvePipe")
+bmcb.to_mesh(mcb); bmcb.free()
+gn_cb = ocb.modifiers.new(name="GN_Pipe", type="NODES")
+ng_cb = bpy.data.node_groups.new("CurvePipeTree", "GeometryNodeTree")
+ng_cb.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+nc_bez = ng_cb.nodes.new("GeometryNodeCurvePrimitiveBezierSegment")
+nc_bez.mode = "POSITION"
+nc_bez.inputs["Resolution"].default_value = 12
+nc_bez.inputs["Start"].default_value = (0.0, 0.0, 0.0)
+nc_bez.inputs["Start Handle"].default_value = (0.5, 1.0, 0.0)
+nc_bez.inputs["End Handle"].default_value = (1.5, -1.0, 0.0)
+nc_bez.inputs["End"].default_value = (2.0, 0.0, 0.0)
+nc_prof = ng_cb.nodes.new("GeometryNodeCurvePrimitiveCircle")
+nc_prof.inputs["Resolution"].default_value = 8
+nc_prof.inputs["Radius"].default_value = 0.1
+nc_c2m = ng_cb.nodes.new("GeometryNodeCurveToMesh")
+nc_c2m.inputs["Fill Caps"].default_value = True
+no_cb = ng_cb.nodes.new("NodeGroupOutput")
+ng_cb.links.new(nc_bez.outputs["Curve"], nc_c2m.inputs["Curve"])
+ng_cb.links.new(nc_prof.outputs["Curve"], nc_c2m.inputs["Profile Curve"])
+ng_cb.links.new(nc_c2m.outputs["Mesh"], no_cb.inputs[0])
+gn_cb.node_group = ng_cb
+result["gn_bezier_pipe"] = apply_and_dump(ocb)
+
+# 26f. UV Pack Islands on cube after smart_project
+bpy.ops.object.select_all(action="DESELECT")
+mc_p, oc_p, bmc_p = make_cube("UvPackCube")
+bmc_p.to_mesh(mc_p); bmc_p.free()
+mc_p.uv_layers.new(name="UVMap")
+bpy.ops.object.mode_set(mode="EDIT")
+bpy.ops.mesh.select_all(action="SELECT")
+bpy.ops.uv.smart_project(angle_limit=math.radians(66.0), island_margin=0.02)
+bpy.ops.uv.pack_islands(margin=0.02)
+bpy.ops.object.mode_set(mode="OBJECT")
+result["uv_pack_cube"] = dump_uvs(mc_p)
+
+# 26g. Cast sphere (factor=0.5, radius=1.5) on subdivided cube
+mcst_m, ocst_o, bmcst = make_cube("CastCube")
+bmesh.ops.subdivide_edges(bmcst, edges=list(bmcst.edges), cuts=3, use_grid_fill=True)
+bmcst.to_mesh(mcst_m); bmcst.free()
+cst_mod = ocst_o.modifiers.new(name="Cast", type="CAST")
+cst_mod.cast_type = "SPHERE"; cst_mod.factor = 0.5; cst_mod.radius = 1.5; cst_mod.use_radius_as_size = True
+result["cast_sphere_05"] = apply_and_dump(ocst_o)
+
+# 26h. Screw 360 around Z on profile loop (r=1..2, z=0..1, 12 steps)
+mscr_m = bpy.data.meshes.new("ScrewRing")
+oscr_o = bpy.data.objects.new("ScrewRing", mscr_m)
+bpy.context.collection.objects.link(oscr_o)
+bpy.context.view_layer.objects.active = oscr_o
+bmscr = bmesh.new()
+p0 = bmscr.verts.new((1.0, 0.0, 0.0))
+p1 = bmscr.verts.new((2.0, 0.0, 0.0))
+p2 = bmscr.verts.new((2.0, 0.0, 1.0))
+p3 = bmscr.verts.new((1.0, 0.0, 1.0))
+for a, b in [(p0, p1), (p1, p2), (p2, p3), (p3, p0)]:
+    bmscr.edges.new([a, b])
+bmscr.to_mesh(mscr_m); bmscr.free()
+scr_mod = oscr_o.modifiers.new(name="Screw", type="SCREW")
+scr_mod.axis = "Z"; scr_mod.angle = math.tau; scr_mod.steps = 12; scr_mod.render_steps = 12; scr_mod.use_merge_vertices = True
+result["screw_360"] = apply_and_dump(oscr_o)
+
 with open(OUT, "w", encoding="utf-8") as f:
     json.dump(result, f)
 
