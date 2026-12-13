@@ -20,8 +20,9 @@
 //!   differentially vs Blender 5.1 (golden harness): seg4 now matches
 //!   vertex/face counts exactly (26v/18f on the cube-corner fixture) with
 //!   volume 7.99243 vs Blender 7.99223. Non-pow2 segment counts (3/5/6/7)
-//!   keep the older concentric-ring interior with one smoothing step
-//!   (their Blender path additionally needs `interp_vmesh`, not ported).
+//!   go through a ported `interp_vmesh` bilinear resample from the next
+//!   pow2 grid (canonical-slot counts match Blender; positions inherit
+//!   Blender's documented center-ring approximation).
 //! - `find_profile_fullness` is clamped to `[0, 1]`; Blender's square-profile
 //!   cases bypass `adj_vmesh` via special paths, while the bare regression
 //!   extrapolates the center past the original vertex.
@@ -63,8 +64,8 @@ fn vertex_bevel_fullness(segments: usize, super_r: f64) -> f64 {
 /// Abstract Levin sector grid for vertex-bevel patches (Blender
 /// `cubic_subdiv`, `bmesh_bevel.cc`): full-slot position grid over
 /// (sector i, ring j, profile k) with canonical-slot equivalence
-/// across sector seams (only even segment counts are generated here;
-/// `mesh_vert` indexing from the pin).
+/// across sector seams (`mesh_vert_canon`/`is_canon` indexing from
+/// the pin); odd segment counts arise only via `interp_vmesh`.
 struct SectorGrid {
     n: usize,
     seg: usize,
@@ -86,11 +87,18 @@ impl SectorGrid {
         self.pos[id] = p;
     }
     fn canon(&self, i: usize, j: usize, k: usize) -> (usize, usize, usize) {
+        // Blender `mesh_vert_canon` verbatim: for odd seg the whole
+        // j<=ns2,k<=ns2 block (incl. the per-sector center ring
+        // (i,ns2,ns2)) is canonical; for even seg only j<ns2,k<=ns2
+        // plus the single shared center (0,ns2,ns2) is.
         let n = self.n;
         let ns = self.seg;
         let ns2 = ns / 2;
+        let odd = ns % 2 == 1;
         let i = i % n;
-        if (j < ns2 && k <= ns2) || (j == ns2 && k == ns2 && i == 0) {
+        if !odd && j == ns2 && k == ns2 {
+            (0, j, k)
+        } else if (j < ns2 || (odd && j == ns2)) && k <= ns2 {
             (i, j, k)
         } else if k <= ns2 {
             ((i + n - 1) % n, k, ns - j)
@@ -263,8 +271,118 @@ fn cubic_subdiv(grid: &mut SectorGrid, bound_pos: &[Vec3], orig_p: Vec3, super_r
     outg
 }
 
-/// Builds sector-grid patch faces for one beveled vertex (pow2 segments
-/// 2/4/8): abstract Levin grid subdivided to `segments`, emitted with
+/// Resamples a pow2 sector grid to a non-pow2 target segment count by
+/// bilinear interpolation over boundary-arc fractions (Blender
+/// `interp_vmesh`, `bmesh_bevel.cc`): output boundary row lands on
+/// input boundary chords at target profile arc-fractions (emission
+/// pins boundary indices afterwards, so positions there are unused).
+fn interp_vmesh(
+    grid: &SectorGrid,
+    target: usize,
+    bound_pos: &[Vec3],
+    orig_p: Vec3,
+    super_r: f64,
+) -> SectorGrid {
+    let n = grid.n;
+    let ns_in = grid.seg;
+    let ns2t = target / 2;
+    let odd = target % 2 == 1;
+    let fracs: Vec<Vec<f64>> = (0..n)
+        .map(|i| {
+            let mut cum = vec![0.0f64];
+            let mut sum = 0.0;
+            let mut prev = grid.get(i, 0, 0);
+            for k in 1..=ns_in {
+                let cur = grid.get(i, 0, k);
+                sum += (cur - prev).len();
+                cum.push(sum);
+                prev = cur;
+            }
+            if sum > 0.0 {
+                for v in &mut cum[1..] {
+                    *v /= sum;
+                }
+            }
+            cum
+        })
+        .collect();
+    let samples_t = bevel_profile_samples(target, super_r);
+    let new_fracs: Vec<Vec<f64>> = (0..n)
+        .map(|i| {
+            let (va, vb) = (bound_pos[i], bound_pos[(i + 1) % n]);
+            let mut cum = vec![0.0f64];
+            let mut sum = 0.0;
+            let mut prev = sector_profile_point(&samples_t, va, vb, orig_p, 0);
+            for k in 1..=target {
+                let cur = sector_profile_point(&samples_t, va, vb, orig_p, k);
+                sum += (cur - prev).len();
+                cum.push(sum);
+                prev = cur;
+            }
+            if sum > 0.0 {
+                for v in &mut cum[1..] {
+                    *v /= sum;
+                }
+            }
+            cum
+        })
+        .collect();
+    let interp_range = |fracs: &[f64], ns: usize, target: f64| -> (usize, f64) {
+        let mut k = 0usize;
+        while k < ns && fracs[k + 1] < target {
+            k += 1;
+        }
+        let denom = fracs[k + 1] - fracs[k];
+        let rest = if denom > 1e-18 {
+            ((target - fracs[k]) / denom).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (k, rest)
+    };
+    let mut outg = SectorGrid::new(n, target);
+    for i in 0..n {
+        let prev_i = (i + n - 1) % n;
+        for j in 0..(ns2t + odd as usize) {
+            for k in 0..=ns2t {
+                let (k_in, restk) = interp_range(&fracs[i], ns_in, new_fracs[i][k]);
+                let (kprev, restp) = interp_range(&fracs[prev_i], ns_in, new_fracs[prev_i][target - j]);
+                let mut j_in = ns_in - kprev;
+                let mut restj = -restp;
+                if restj > -1e-6 {
+                    restj = 0.0;
+                } else {
+                    j_in = j_in.saturating_sub(1);
+                    restj = 1.0 + restj;
+                }
+                let co = if restj.abs() < 1e-6 && restk.abs() < 1e-6 {
+                    grid.get_canon(i, j_in, k_in)
+                } else {
+                    let j0inc = if restj.abs() < 1e-6 || j_in == ns_in { 0 } else { 1 };
+                    let k0inc = if restk.abs() < 1e-6 || k_in == ns_in { 0 } else { 1 };
+                    let q0 = grid.get_canon(i, j_in, k_in);
+                    let q1 = grid.get_canon(i, j_in, k_in + k0inc);
+                    let q2 = grid.get_canon(i, j_in + j0inc, k_in + k0inc);
+                    let q3 = grid.get_canon(i, j_in + j0inc, k_in);
+                    q0 * (1.0 - restk) * (1.0 - restj)
+                        + q1 * restk * (1.0 - restj)
+                        + q2 * restk * restj
+                        + q3 * (1.0 - restk) * restj
+                };
+                outg.set(i, j, k, co);
+            }
+        }
+    }
+    if !odd {
+        outg.set(0, ns2t, ns2t, grid.get(0, ns_in / 2, ns_in / 2));
+    }
+    outg.copy_equiv();
+    outg
+}
+
+/// Builds sector-grid patch faces for one beveled vertex: abstract
+/// Levin grid subdivided to a pow2 segment count and resampled by
+/// `interp_vmesh` when `segments` is not a power of two, emitted with
 /// boundary slots resolved to the existing `sector_chains` verts and
 /// the center pinned to the existing fullness center vert.
 #[allow(clippy::too_many_arguments)]
@@ -290,6 +408,9 @@ fn build_sector_patch(
     while grid.seg < segments {
         grid = cubic_subdiv(&mut grid, bound_pos, orig_p, super_r);
     }
+    if grid.seg != segments {
+        grid = interp_vmesh(&grid, segments, bound_pos, orig_p, super_r);
+    }
     let seg = grid.seg;
     let ns2 = seg / 2;
     let mut cache: std::collections::BTreeMap<(usize, usize, usize), usize> = std::collections::BTreeMap::new();
@@ -300,7 +421,7 @@ fn build_sector_patch(
                    j: usize,
                    k: usize|
      -> usize {
-        if j == ns2 && k == ns2 {
+        if seg % 2 == 0 && j == ns2 && k == ns2 {
             return center_idx;
         }
         let (ci, cj, ck) = grid.canon(i, j, k);
@@ -318,9 +439,10 @@ fn build_sector_patch(
         idx
     };
     let mut faces: Vec<SmallVec<[usize; 4]>> = Vec::new();
+    let k_max = ns2 + (seg % 2);
     for i in 0..n {
         for j in 0..ns2 {
-            for k in 0..ns2 {
+            for k in 0..k_max {
                 let corners = [
                     resolve(out, &mut cache, &grid, i, j, k),
                     resolve(out, &mut cache, &grid, i, j + 1, k),
@@ -342,19 +464,31 @@ fn build_sector_patch(
             }
         }
     }
+    if seg % 2 == 1 {
+        // Odd segment counts close with a center ngon ring (distinct
+        // center verts per sector), emitted in reverse sector order.
+        let mut ngon: SmallVec<[usize; 4]> = SmallVec::new();
+        for i in (0..n).rev() {
+            let idx = resolve(out, &mut cache, &grid, i, ns2, ns2);
+            if ngon.last().copied() != Some(idx) {
+                ngon.push(idx);
+            }
+        }
+        if ngon.len() > 1 && ngon.first() == ngon.last() {
+            ngon.pop();
+        }
+        if ngon.len() >= 3 {
+            faces.push(ngon);
+        }
+    }
     faces
 }
 
 enum VertexPatch {
     /// `M_POLY`: flat polygon over the boundary loop (patch order).
     Poly(Vec<usize>),
-    /// `M_ADJ`: concentric multi-ring quad grid closing into the fullness center.
-    Grid {
-        center: usize,
-        loop_pts: Vec<usize>,
-        rings: usize,
-    },
-    /// Sector-grid patch (Levin `cubic_subdiv` port, pow2 segments):
+    /// Sector-grid patch (Levin `cubic_subdiv` port, all segment counts
+    /// via pow2 subdivision + `interp_vmesh` resampling):
     /// prebuilt faces referencing boundary verts plus new interior verts.
     SectorGrid { faces: Vec<SmallVec<[usize; 4]>> },
 }
@@ -652,7 +786,7 @@ fn bevel_vertices_unchecked(
 
         if segments == 1 {
             patches.push(VertexPatch::Poly(loop_pts));
-        } else if segments.is_power_of_two() {
+        } else {
             let bound_center = bound_pos
                 .iter()
                 .fold(Vec3::ZERO, |acc, &bp| acc + bp)
@@ -671,20 +805,6 @@ fn bevel_vertices_unchecked(
                 super_r,
             );
             patches.push(VertexPatch::SectorGrid { faces });
-        } else {
-            let bound_center = bound_pos
-                .iter()
-                .fold(Vec3::ZERO, |acc, &bp| acc + bp)
-                * (1.0 / d as f64);
-            let fullness = vertex_bevel_fullness(segments, super_r);
-            let center_pos = bound_center + (p - bound_center) * fullness;
-            let center = out.add_vert(center_pos);
-            let rings = (segments / 2).max(1);
-            patches.push(VertexPatch::Grid {
-                center,
-                loop_pts,
-                rings,
-            });
         }
     }
 
@@ -748,66 +868,6 @@ fn bevel_vertices_unchecked(
                     }
                     if quad.len() >= 3 {
                         out.add_face(quad, op_id, Some("bevel_vertex"));
-                    }
-                }
-            }
-            VertexPatch::Grid {
-                center,
-                loop_pts,
-                rings,
-            } => {
-                let l = loop_pts.len();
-                if l >= 3 {
-                    let cpos = out.verts[*center];
-                    // Build all rings first (linear radial blend, the
-                    // Levin pre-subdivision bilinear parameterisation), then
-                    // apply one Catmull-Clark-like smoothing step to the
-                    // interior rings (boundary loop and center pinned): a
-                    // scoped analogue of Blender's `cubic_subdiv` interior
-                    // smoothing without its resolution doubling (topology
-                    // and strip junctions unchanged).
-                    let mut ring_idx: Vec<Vec<usize>> = vec![loop_pts.clone()];
-                    let mut ring_pos: Vec<Vec<Vec3>> = vec![loop_pts.iter().map(|&vi| out.verts[vi]).collect()];
-                    for r in 1..=*rings {
-                        let t = r as f64 / (*rings as f64 + 1.0);
-                        let mut idxs = Vec::with_capacity(l);
-                        let mut poss = Vec::with_capacity(l);
-                        for &outer_vi in loop_pts {
-                            let op = out.verts[outer_vi];
-                            let rp = op + (cpos - op) * t;
-                            idxs.push(out.add_vert(rp));
-                            poss.push(rp);
-                        }
-                        ring_idx.push(idxs);
-                        ring_pos.push(poss);
-                    }
-                    for ri in 1..ring_idx.len() {
-                        for i in 0..l {
-                            let own = ring_pos[ri][i];
-                            let prev = ring_pos[ri][(i + l - 1) % l];
-                            let next = ring_pos[ri][(i + 1) % l];
-                            let inner = ring_pos[ri - 1][i];
-                            let outer = if ri + 1 < ring_pos.len() { ring_pos[ri + 1][i] } else { cpos };
-                            let avg = (prev + next + inner + outer) * 0.25;
-                            out.verts[ring_idx[ri][i]] = own * 0.5 + avg * 0.5;
-                        }
-                    }
-                    for w in ring_idx.windows(2) {
-                        let (prev_ring, next_ring) = (&w[0], &w[1]);
-                        for i in 0..l {
-                            let j = (i + 1) % l;
-                            let q = [prev_ring[i], prev_ring[j], next_ring[j], next_ring[i]];
-                            if q[0] != q[1] && q[1] != q[2] && q[2] != q[3] && q[3] != q[0] {
-                                out.add_face(smallvec![q[0], q[1], q[2], q[3]], op_id, Some("bevel_vertex"));
-                            }
-                        }
-                    }
-                    let last_ring = ring_idx.last().unwrap();
-                    for i in 0..l {
-                        let (a, b) = (last_ring[i], last_ring[(i + 1) % l]);
-                        if a != *center && b != *center && a != b {
-                            out.add_face(smallvec![*center, a, b], op_id, Some("bevel_vertex"));
-                        }
                     }
                 }
             }
@@ -1020,6 +1080,20 @@ mod tests {
         let seg8 = bevel_vertices(&mesh, &[v], w, 8, 2.0, 1).unwrap();
         assert_watertight(&seg8);
         assert_eq!(seg8.verts.len(), 68, "seg8 sector-grid total verts");
+        // Non-pow2 segments go through interp_vmesh resampling.
+        // Canonical-slot counts (Blender mesh_vert_canon/is_canon):
+        // total = 7 cube corners + chain verts + interior canonical
+        // slots: seg3 = 7+9+3 (19), seg5 = 7+15+12 (34),
+        // seg6 = 7+18+18+1 center (44), seg7 = 7+21+27 (55).
+        for (seg, want) in [(3usize, 19usize), (5, 34), (6, 44), (7, 55)] {
+            let out = bevel_vertices(&mesh, &[v], w, seg, 2.0, 1).unwrap_or_else(|err| panic!("seg{seg}: {err}"));
+            assert_watertight(&out);
+            assert_eq!(out.verts.len(), want, "seg{seg} sector-grid total verts");
+            // Blender 5.1 differential volumes for this fixture:
+            // seg3 7.991488, seg5 7.992765, seg6 7.992749, seg7 7.992914.
+            let vol = out.signed_volume();
+            assert!((vol - 7.992).abs() < 0.01, "seg{seg} volume {vol} vs Blender ~7.992");
+        }
     }
 
     #[test]
