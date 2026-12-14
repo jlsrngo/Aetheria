@@ -12,15 +12,20 @@ pub fn subsurf_catmull_clark(mesh: &PolyMesh, levels: usize, op_id: u32) -> Poly
 /// keeping original vertices unsmoothed (matches Blender `Subdivide Mesh` / Simple subsurf).
 pub fn subdivide_mesh_linear(mesh: &PolyMesh, levels: usize, op_id: u32) -> PolyMesh {
     let mut curr = mesh.clone();
-    for _ in 0..levels.min(4) {
-        curr = catmull_clark_step(&curr, None, true, op_id);
+    let mut sharpness = BTreeMap::new();
+    for _ in 0..levels.min(6) {
+        if curr.faces.len().saturating_mul(4) > 2_000_000 {
+            break;
+        }
+        curr = catmull_clark_step(&curr, None, &mut sharpness, true, op_id);
     }
     curr
 }
 
 /// Crease-aware Catmull-Clark subdivision: when `crease_deg` is `Some(deg)` (e.g. `Some(55.0)`),
 /// edges with dihedral angle >= `deg` act as sharp Hoppe/DeRose semi-sharp creases (preventing
-/// rim/dimension shrinkage on bowls, housings, and mechanical solids).
+/// rim/dimension shrinkage on bowls, housings, and mechanical solids). Per-edge weights stored
+/// in `PolyMesh::edge_creases` (`0.0..=1.0`) are also respected and propagated cleanly.
 pub fn subsurf_catmull_clark_creased(
     mesh: &PolyMesh,
     levels: usize,
@@ -32,6 +37,7 @@ pub fn subsurf_catmull_clark_creased(
 
 /// Catmull-Clark subdivision with explicit control over OpenSubdiv limit-surface evaluation
 /// (`use_limit_surface = true` matches Blender UI default; `false` returns the discrete control cage).
+/// Supports up to 6 subdivision levels and continuous per-edge `PolyMesh::edge_creases` weights.
 pub fn subsurf_catmull_clark_ex(
     mesh: &PolyMesh,
     levels: usize,
@@ -41,19 +47,38 @@ pub fn subsurf_catmull_clark_ex(
 ) -> PolyMesh {
     let cos_thresh = crease_deg.map(|d| d.to_radians().cos());
     let mut curr = mesh.clone();
-    let steps = levels.min(4);
+    let mut sharpness: BTreeMap<(usize, usize), f64> = mesh
+        .edge_creases
+        .iter()
+        .map(|(&k, &w)| {
+            let s = if w >= 0.999 { 100.0 } else { (w.clamp(0.0, 1.0) as f64) * 6.0 };
+            (k, s)
+        })
+        .collect();
+    let steps = levels.min(6);
+    let mut applied = 0usize;
     for _ in 0..steps {
-        curr = catmull_clark_step(&curr, cos_thresh, false, op_id);
+        if curr.faces.len().saturating_mul(4) > 2_000_000 {
+            break;
+        }
+        curr = catmull_clark_step(&curr, cos_thresh, &mut sharpness, false, op_id);
+        applied += 1;
     }
-    if use_limit_surface && steps > 0 {
-        apply_catmull_clark_limit_surface(&curr, cos_thresh)
+    if use_limit_surface && applied > 0 {
+        apply_catmull_clark_limit_surface(&curr, cos_thresh, &sharpness)
     } else {
         curr
     }
 }
 
 /// Zero-HashMap, sort-based Catmull-Clark (or linear simple) subdivision step.
-fn catmull_clark_step(mesh: &PolyMesh, crease_cos: Option<f64>, linear: bool, op_id: u32) -> PolyMesh {
+fn catmull_clark_step(
+    mesh: &PolyMesh,
+    crease_cos: Option<f64>,
+    sharpness: &mut BTreeMap<(usize, usize), f64>,
+    linear: bool,
+    op_id: u32,
+) -> PolyMesh {
     let n_verts = mesh.verts.len();
     let n_faces = mesh.faces.len();
 
@@ -96,9 +121,11 @@ fn catmull_clark_step(mesh: &PolyMesh, crease_cos: Option<f64>, linear: bool, op
     let mut v_edge_cnt = vec![0u32; n_verts];
     let mut v_bnd_sum = vec![Vec3::ZERO; n_verts];
     let mut v_bnd_cnt = vec![0u32; n_verts];
+    let mut v_bnd_alpha = vec![0.0f64; n_verts];
 
     let mut edge_keys: Vec<u64> = Vec::with_capacity(half_edges.len() / 2 + 1);
     let mut edge_pts: Vec<Vec3> = Vec::with_capacity(half_edges.len() / 2 + 1);
+    let mut edge_sharpness: Vec<f64> = Vec::with_capacity(half_edges.len() / 2 + 1);
 
     let mut i = 0;
     let m = half_edges.len();
@@ -112,7 +139,7 @@ fn catmull_clark_step(mesh: &PolyMesh, crease_cos: Option<f64>, linear: bool, op
         }
         let run = j - i;
         let mid = (mesh.verts[u] + mesh.verts[v]) * 0.5;
-        let is_sharp_crease = if run == 2 {
+        let dihedral_sharp = if run == 2 {
             if let Some(ct) = crease_cos {
                 let f0 = half_edges[i].1 as usize;
                 let f1 = half_edges[i + 1].1 as usize;
@@ -123,23 +150,37 @@ fn catmull_clark_step(mesh: &PolyMesh, crease_cos: Option<f64>, linear: bool, op
         } else {
             true
         };
-        let ep = if !linear && run == 2 && !is_sharp_crease {
-            (mesh.verts[u] + mesh.verts[v] + face_pts[half_edges[i].1 as usize] + face_pts[half_edges[i + 1].1 as usize]) * 0.25
+        let explicit_s = sharpness.get(&(u, v)).copied().unwrap_or(0.0);
+        let alpha = if run != 2 || dihedral_sharp {
+            1.0
+        } else {
+            explicit_s.clamp(0.0, 1.0)
+        };
+        let ep = if !linear && run == 2 {
+            let smooth_ep = (mesh.verts[u]
+                + mesh.verts[v]
+                + face_pts[half_edges[i].1 as usize]
+                + face_pts[half_edges[i + 1].1 as usize])
+                * 0.25;
+            smooth_ep * (1.0 - alpha) + mid * alpha
         } else {
             mid
         };
         edge_keys.push(key);
         edge_pts.push(ep);
+        edge_sharpness.push(explicit_s);
 
         v_edge_sum[u] += mid;
         v_edge_cnt[u] += 1;
         v_edge_sum[v] += mid;
         v_edge_cnt[v] += 1;
-        if run == 1 || is_sharp_crease {
+        if alpha > 1e-6 {
             v_bnd_sum[u] += mid;
             v_bnd_cnt[u] += 1;
+            v_bnd_alpha[u] += alpha;
             v_bnd_sum[v] += mid;
             v_bnd_cnt[v] += 1;
+            v_bnd_alpha[v] += alpha;
         }
         i = j;
     }
@@ -153,24 +194,31 @@ fn catmull_clark_step(mesh: &PolyMesh, crease_cos: Option<f64>, linear: bool, op
     out.verts.reserve(n_verts + n_faces + n_edges);
     out.faces.reserve(n_faces * 4);
 
-    // 3. Updated original vertices at indices 0..n_verts (DeRose crease/corner rules!)
+    // 3. Updated original vertices at indices 0..n_verts (DeRose smooth/semi-sharp/sharp rules)
     for vi in 0..n_verts {
         let p = mesh.verts[vi];
-        let np = if linear || v_bnd_cnt[vi] >= 3 {
-            // Linear subdivision or sharp corner (3+ crease edges): preserve original vertex!
-            p
-        } else if v_bnd_cnt[vi] == 2 {
-            // Smooth crease curve: (6*P + v_prev + v_next)/8 = 0.5*P + 0.25*(mid0 + mid1)
-            v_bnd_sum[vi] * 0.25 + p * 0.5
-        } else if v_bnd_cnt[vi] == 1 {
-            (v_bnd_sum[vi] + p) * 0.5
-        } else if v_face_cnt[vi] > 0 && v_edge_cnt[vi] == v_face_cnt[vi] {
+        let smooth_np = if v_face_cnt[vi] > 0 && v_edge_cnt[vi] == v_face_cnt[vi] {
             let n = v_face_cnt[vi] as f64;
             let inv_n = 1.0 / n;
             let inv_n2 = inv_n * inv_n;
             (v_face_sum[vi] + v_edge_sum[vi] * 2.0) * inv_n2 + p * ((n - 3.0) * inv_n)
         } else {
             p
+        };
+        let np = if linear {
+            p
+        } else if v_bnd_cnt[vi] == 0 {
+            smooth_np
+        } else {
+            let crease_np = if v_bnd_cnt[vi] >= 3 {
+                p
+            } else if v_bnd_cnt[vi] == 2 {
+                v_bnd_sum[vi] * 0.25 + p * 0.5
+            } else {
+                (v_bnd_sum[vi] + p) * 0.5
+            };
+            let alpha = (v_bnd_alpha[vi] / v_bnd_cnt[vi] as f64).clamp(0.0, 1.0);
+            smooth_np * (1.0 - alpha) + crease_np * alpha
         };
         out.verts.push(np);
     }
@@ -182,6 +230,25 @@ fn catmull_clark_step(mesh: &PolyMesh, crease_cos: Option<f64>, linear: bool, op
     // 5. Edge points at edge_pt_base..edge_pt_base+n_edges (already sorted by edge_key!)
     let edge_pt_base = out.verts.len();
     out.verts.extend_from_slice(&edge_pts);
+
+    // Propagate decremented edge sharpness into child edges for subsequent levels.
+    let mut next_sharpness: BTreeMap<(usize, usize), f64> = BTreeMap::new();
+    for (ei, (&key, &s)) in edge_keys.iter().zip(&edge_sharpness).enumerate() {
+        let next_s = (s - 1.0).max(0.0);
+        if next_s > 1e-6 {
+            let u = (key >> 32) as usize;
+            let v = (key & 0xFFFF_FFFF) as usize;
+            let ep_idx = edge_pt_base + ei;
+            let k1 = if u < ep_idx { (u, ep_idx) } else { (ep_idx, u) };
+            let k2 = if v < ep_idx { (v, ep_idx) } else { (ep_idx, v) };
+            next_sharpness.insert(k1, next_s);
+            next_sharpness.insert(k2, next_s);
+            let w_out = if next_s >= 50.0 { 1.0f32 } else { (next_s / 6.0).clamp(0.0, 1.0) as f32 };
+            out.edge_creases.insert(k1, w_out);
+            out.edge_creases.insert(k2, w_out);
+        }
+    }
+    *sharpness = next_sharpness;
 
     // 6. Emit one quad per face corner using O(log E) binary search in sorted `edge_keys`
     for (fi, f) in mesh.faces.iter().enumerate() {
@@ -222,7 +289,11 @@ fn catmull_clark_step(mesh: &PolyMesh, crease_cos: Option<f64>, linear: bool, op
 /// - Smooth interior vertex (`valence = n`): `(n^2 * v + 4 * sum(edge_nbrs) + sum(opp_diags)) / (n*(n+5))`
 /// - Boundary / crease curve (`2` sharp edges): `(n0 + 4*v + n1) / 6`
 /// - Sharp corner (`>= 3` sharp edges): pinned exact vertex.
-fn apply_catmull_clark_limit_surface(mesh: &PolyMesh, crease_cos: Option<f64>) -> PolyMesh {
+fn apply_catmull_clark_limit_surface(
+    mesh: &PolyMesh,
+    crease_cos: Option<f64>,
+    sharpness: &BTreeMap<(usize, usize), f64>,
+) -> PolyMesh {
     let nv = mesh.verts.len();
     let nf = mesh.faces.len();
     if nv == 0 || nf == 0 {
@@ -275,13 +346,14 @@ fn apply_catmull_clark_limit_surface(mesh: &PolyMesh, crease_cos: Option<f64>) -
         }
         let run = j - i;
         let is_sharp = if run == 2 {
-            if let Some(ct) = crease_cos {
-                let f0 = half_edges[i].1 as usize;
-                let f1 = half_edges[i + 1].1 as usize;
-                face_normals[f0].dot(face_normals[f1]) < ct
-            } else {
-                false
-            }
+            sharpness.get(&(u, v)).copied().unwrap_or(0.0) > 0.5
+                || if let Some(ct) = crease_cos {
+                    let f0 = half_edges[i].1 as usize;
+                    let f1 = half_edges[i + 1].1 as usize;
+                    face_normals[f0].dot(face_normals[f1]) < ct
+                } else {
+                    false
+                }
         } else {
             true
         };

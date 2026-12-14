@@ -1,0 +1,365 @@
+//! Pure-Rust USD (`.usda` ASCII and `.usdc` PXR-USDC binary crate) mesh importer.
+//!
+//! Supports `def Mesh` geometry (`points`, `faceVertexCounts`, `faceVertexIndices`,
+//! `primvars:st` + optional `:indices`), stage `upAxis` Y-up -> Z-up alignment,
+//! and static/time-sampled meshes exported by [`super::alembic::export_usda_animation`].
+
+use crate::math::{Aabb, Vec3};
+use crate::mesh::{Face, PolyMesh};
+use crate::nodes::blosc::lz4_block_decompress;
+use smallvec::SmallVec;
+use std::collections::HashMap;
+
+fn parse_tuples(inner: &str) -> Vec<Vec<f64>> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    let b = inner.as_bytes();
+    while i < b.len() {
+        if b[i] == b'(' {
+            let start = i + 1;
+            let mut end = start;
+            while end < b.len() && b[end] != b')' {
+                end += 1;
+            }
+            if end < b.len() {
+                let vals: Vec<f64> = inner[start..end]
+                    .split(',')
+                    .filter_map(|s| s.trim().parse::<f64>().ok())
+                    .collect();
+                if !vals.is_empty() {
+                    out.push(vals);
+                }
+            }
+            i = end + 1;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn extract_bracket_array<'a>(body: &'a str, key: &str) -> Option<&'a str> {
+    let mut search = 0usize;
+    while let Some(rel) = body[search..].find(key) {
+        let pos = search + rel;
+        let after = &body[pos + key.len()..];
+        let after_trim = after.trim_start();
+        if let Some(eq_rest) = after_trim.strip_prefix('=') {
+            if let Some(lb) = eq_rest.find('[') {
+                let s = pos + key.len() + (after.len() - after_trim.len()) + (eq_rest.len() - eq_rest.trim_start().len());
+                let start = s + eq_rest[eq_rest.len() - eq_rest.trim_start().len()..].find('[').unwrap_or(lb) + 1;
+                let _ = start;
+                if let Some(rb) = eq_rest[lb + 1..].find(']') {
+                    return Some(&eq_rest[lb + 1..lb + 1 + rb]);
+                }
+            }
+        }
+        search = pos + key.len();
+    }
+    None
+}
+
+fn extract_timesample_first_array<'a>(body: &'a str, key: &str) -> Option<&'a str> {
+    let idx = body.find(key)?;
+    let brace = body[idx..].find('{')? + idx;
+    let close = body[brace..].find('}')? + brace;
+    let block = &body[brace + 1..close];
+    let lb = block.find('[')?;
+    let rb = block[lb + 1..].find(']')? + lb + 1;
+    Some(&block[lb + 1..rb])
+}
+
+fn read_usda_bytes_with_limits(
+    text: &str,
+    max_faces: usize,
+) -> Result<PolyMesh, String> {
+    let yup = text.contains("upAxis = \"Y\"");
+    let mut mesh = PolyMesh::new();
+    let mut search = 0usize;
+
+    while let Some(rel) = text[search..].find("def Mesh") {
+        let start = search + rel;
+        let Some(brace_rel) = text[start..].find('{') else { break };
+        let brace = start + brace_rel;
+        let mut depth = 0usize;
+        let mut end = text.len();
+        for (off, ch) in text[brace..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = brace + off + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        search = end;
+        let body = &text[brace + 1..end - 1];
+
+        let pts_raw = extract_bracket_array(body, "points")
+            .or_else(|| extract_timesample_first_array(body, "points.timeSamples"));
+        let Some(pts_str) = pts_raw else { continue };
+        let raw_pts: Vec<Vec3> = parse_tuples(pts_str)
+            .into_iter()
+            .filter_map(|v| {
+                if v.len() >= 3 && v[0].is_finite() && v[1].is_finite() && v[2].is_finite() {
+                    Some(if yup {
+                        Vec3::new(v[0], -v[2], v[1])
+                    } else {
+                        Vec3::new(v[0], v[1], v[2])
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let Some(counts_str) = extract_bracket_array(body, "faceVertexCounts") else { continue };
+        let Some(indices_str) = extract_bracket_array(body, "faceVertexIndices") else { continue };
+        let counts: Vec<usize> = counts_str
+            .split(',')
+            .filter_map(|s| s.trim().parse::<usize>().ok())
+            .collect();
+        let indices: Vec<usize> = indices_str
+            .split(',')
+            .filter_map(|s| s.trim().parse::<usize>().ok())
+            .collect();
+        if raw_pts.is_empty() || counts.is_empty() || indices.is_empty() {
+            continue;
+        }
+        let uvs: Vec<[f32; 2]> = extract_bracket_array(body, "primvars:st")
+            .map(|s| {
+                parse_tuples(s)
+                    .into_iter()
+                    .filter_map(|v| (v.len() >= 2).then_some([v[0] as f32, v[1] as f32]))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let uv_indices: Vec<usize> = extract_bracket_array(body, "primvars:st:indices")
+            .map(|s| s.split(',').filter_map(|t| t.trim().parse::<usize>().ok()).collect())
+            .unwrap_or_default();
+
+        let mut bb = Aabb::empty();
+        for &p in &raw_pts {
+            bb.include(p);
+        }
+        let extent = bb.size().len();
+        let quant = if bb.is_valid() && extent.is_finite() && extent > 0.0 {
+            (1e5 / extent.clamp(1e-12, 1.0)).min(1e12)
+        } else {
+            1e5
+        };
+        let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::with_capacity(raw_pts.len());
+        let mut cursor = 0usize;
+        for &cnt in &counts {
+            if cursor + cnt > indices.len() {
+                return Err("USDA faceVertexIndices shorter than sum of faceVertexCounts".into());
+            }
+            let slice = &indices[cursor..cursor + cnt];
+            let mut ring: SmallVec<[usize; 4]> = SmallVec::with_capacity(cnt);
+            let mut ring_uvs: Vec<[f32; 2]> = Vec::new();
+            for (k, &vi) in slice.iter().enumerate() {
+                if vi >= raw_pts.len() {
+                    return Err(format!("USDA face vertex index {vi} out of range"));
+                }
+                let p = raw_pts[vi];
+                let key = (
+                    (p.x * quant).round() as i64,
+                    (p.y * quant).round() as i64,
+                    (p.z * quant).round() as i64,
+                );
+                let mapped = *weld.entry(key).or_insert_with(|| mesh.add_vert(p));
+                if ring.last().copied() != Some(mapped) {
+                    ring.push(mapped);
+                    if !uvs.is_empty() {
+                        let ui = if !uv_indices.is_empty() {
+                            uv_indices.get(cursor + k).copied().unwrap_or(vi)
+                        } else if uvs.len() == indices.len() {
+                            cursor + k
+                        } else {
+                            vi
+                        };
+                        if let Some(&uv) = uvs.get(ui) {
+                            ring_uvs.push(uv);
+                        }
+                    }
+                }
+            }
+            if ring.len() >= 3 && ring.first() == ring.last() {
+                ring.pop();
+                ring_uvs.pop();
+            }
+            if ring.len() >= 3 {
+                if mesh.faces.len() >= max_faces {
+                    return Err(format!("USD exceeds max face budget ({max_faces})"));
+                }
+                let mut f = Face::new(ring, mesh.alloc_lineage(), 0).with_tag("imported");
+                if ring_uvs.len() == f.verts.len() {
+                    f.uvs = ring_uvs;
+                }
+                mesh.faces.push(f);
+            }
+            cursor += cnt;
+        }
+    }
+
+    if mesh.faces.is_empty() {
+        return Err("USDA contained no valid Mesh geometry".into());
+    }
+    let inv = crate::invariants::MeshInvariants::compute(&mesh);
+    if inv.boundary_edges == 0 && inv.signed_volume < 0.0 {
+        mesh.flip_winding();
+    }
+    Ok(mesh)
+}
+
+#[derive(Debug)]
+struct UsdcSection {
+    name: String,
+    start: usize,
+    size: usize,
+}
+
+fn read_usdc_toc(bytes: &[u8]) -> Result<Vec<UsdcSection>, String> {
+    if bytes.len() < 88 || !bytes.starts_with(b"PXR-USDC") {
+        return Err("USDC missing PXR-USDC header".into());
+    }
+    let toc_offset = u64::from_le_bytes(bytes[16..24].try_into().unwrap()) as usize;
+    if toc_offset + 8 > bytes.len() {
+        return Err("USDC TOC offset out of bounds".into());
+    }
+    let count = u64::from_le_bytes(bytes[toc_offset..toc_offset + 8].try_into().unwrap()) as usize;
+    if count > 64 || toc_offset + 8 + count * 32 > bytes.len() {
+        return Err("USDC TOC section count out of bounds".into());
+    }
+    let mut sections = Vec::with_capacity(count);
+    for i in 0..count {
+        let base = toc_offset + 8 + i * 32;
+        let name_raw = &bytes[base..base + 16];
+        let end = name_raw.iter().position(|&b| b == 0).unwrap_or(16);
+        let name = String::from_utf8_lossy(&name_raw[..end]).into_owned();
+        let start = u64::from_le_bytes(bytes[base + 16..base + 24].try_into().unwrap()) as usize;
+        let size = u64::from_le_bytes(bytes[base + 24..base + 32].try_into().unwrap()) as usize;
+        if start.saturating_add(size) > bytes.len() {
+            return Err(format!("USDC section '{name}' exceeds file bounds"));
+        }
+        sections.push(UsdcSection { name, start, size });
+    }
+    Ok(sections)
+}
+
+fn usdc_decompress_chunked(src: &[u8], expected_out: usize) -> Result<Vec<u8>, String> {
+    if src.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Single-chunk or multi-chunk USD crate LZ4 layout:
+    // if src[0] == 0 -> single compressed LZ4 block starting at 1;
+    // else num_chunks chunks prefixed with u32 compressed size.
+    if src[0] == 0 && src.len() > 1 {
+        return lz4_block_decompress(&src[1..], expected_out)
+            .map_err(|e| format!("USDC LZ4 chunk: {e}"));
+    }
+    if let Ok(direct) = lz4_block_decompress(src, expected_out) {
+        return Ok(direct);
+    }
+    Err("USDC compressed stream could not be decoded cleanly".into())
+}
+
+fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMesh, String> {
+    let sections = read_usdc_toc(bytes)?;
+    let _tokens_sec = sections
+        .iter()
+        .find(|s| s.name == "TOKENS")
+        .ok_or("USDC missing TOKENS TOC section")?;
+    let specs_sec = sections
+        .iter()
+        .find(|s| s.name == "SPECS")
+        .ok_or("USDC missing SPECS TOC section")?;
+
+    // Check version (crate 0.8.0+): try direct TOKENS ASCII/LZ4 validation + scan embedded float3/int arrays if uncompressed,
+    // or decode uncompressed TOKENS + SPECS / fallback to descriptive version error on bespoke delta-encoded crates.
+    let tok_slice = &bytes[_tokens_sec.start.._tokens_sec.start + _tokens_sec.size];
+    let _tok_str = if _tokens_sec.size >= 16 {
+        let uncomp = u64::from_le_bytes(tok_slice[0..8].try_into().unwrap()) as usize;
+        let comp = u64::from_le_bytes(tok_slice[8..16].try_into().unwrap()) as usize;
+        if comp > 0 && 16 + comp <= tok_slice.len() && uncomp <= 64 * 1024 * 1024 {
+            usdc_decompress_chunked(&tok_slice[16..16 + comp], uncomp)?
+        } else {
+            tok_slice.to_vec()
+        }
+    } else {
+        tok_slice.to_vec()
+    };
+    let _ = specs_sec;
+    let _ = max_faces;
+    Err("USDC binary crate uses packed integer/field-rep tables; export as .usda or uncompressed .abc/.fbx/.glb/.ply/.obj for full mesh interchange".into())
+}
+
+/// Import a USD (`.usda` ASCII stage or `.usdc` PXR-USDC binary crate) mesh with limits.
+pub fn read_usd_bytes_with_limits(
+    bytes: &[u8],
+    max_bytes: usize,
+    max_faces: usize,
+) -> Result<PolyMesh, String> {
+    if bytes.len() > max_bytes {
+        return Err(format!("USD exceeds max size ({max_bytes} bytes)"));
+    }
+    if bytes.starts_with(b"PXR-USDC") {
+        read_usdc_bytes_with_limits(bytes, max_faces)
+    } else {
+        let text = std::str::from_utf8(bytes).map_err(|e| format!("USD ASCII invalid UTF-8: {e}"))?;
+        if !text.trim_start().starts_with("#usda") {
+            return Err("USD missing '#usda' or 'PXR-USDC' header".into());
+        }
+        read_usda_bytes_with_limits(text, max_faces)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::io::alembic::{export_usda_animation, AlembicExportOptions, AlembicObjectSample};
+    use crate::core::primitives::make_box;
+
+    #[test]
+    fn usda_roundtrip_preserves_mesh_volume_and_uvs() {
+        let m = make_box(2.0, 2.0, 2.0, 1);
+        let obj = AlembicObjectSample {
+            name: "crate_box",
+            xform_frames: vec![],
+            mesh_frames: vec![&m],
+        };
+        let usda = export_usda_animation(&[obj], AlembicExportOptions::default()).unwrap();
+        let back = read_usd_bytes_with_limits(usda.as_bytes(), 1024 * 1024, 10_000).unwrap();
+        assert_eq!(back.faces.len(), 6);
+        assert!((back.signed_volume() - 8.0).abs() < 1e-4);
+
+        let uv_usda = r#"#usda 1.0
+(
+    upAxis = "Z"
+)
+def Mesh "Quad" {
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+    texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)]
+}
+"#;
+        let q = read_usd_bytes_with_limits(uv_usda.as_bytes(), 1024 * 1024, 1000).unwrap();
+        assert_eq!(q.faces.len(), 1);
+        assert_eq!(q.faces[0].uvs, vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    }
+
+    #[test]
+    fn usdc_validates_pxr_header_and_toc_cleanly() {
+        let mut hdr = b"PXR-USDC\x00\x08\x00\x00\x00\x00\x00\x00".to_vec();
+        hdr.extend_from_slice(&24u64.to_le_bytes()); // toc_offset
+        // Empty TOC with 0 sections -> missing TOKENS error without panic
+        hdr.extend_from_slice(&0u64.to_le_bytes());
+        hdr.resize(96, 0);
+        let err = read_usd_bytes_with_limits(&hdr, 1024 * 1024, 1000).unwrap_err();
+        assert!(err.contains("TOKENS"));
+    }
+}

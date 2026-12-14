@@ -253,6 +253,23 @@ pub(crate) fn inflate_deflate(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Decompresses a ZLIB stream (RFC 1950 2-byte header + RFC 1951 DEFLATE payload).
+pub(crate) fn inflate_zlib(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.len() < 6 {
+        return Err("[CHECK] truncated zlib stream".into());
+    }
+    let cmf = bytes[0];
+    let flg = bytes[1];
+    if (cmf & 0x0F) != 8 || (((cmf as u16) << 8) | (flg as u16)) % 31 != 0 {
+        return Err("[CHECK] invalid zlib header".into());
+    }
+    let start = if (flg & 0x20) != 0 { 6 } else { 2 };
+    if start >= bytes.len() {
+        return Err("[CHECK] zlib preset dict out of bounds".into());
+    }
+    inflate_deflate(&bytes[start..])
+}
+
 /// Decompresses RFC 1952 gzip payload if magic `0x1F 0x8B` is present, otherwise clones raw bytes.
 pub fn decode_gzip_if_needed(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if bytes.len() < 2 || bytes[0] != 0x1F || bytes[1] != 0x8B {

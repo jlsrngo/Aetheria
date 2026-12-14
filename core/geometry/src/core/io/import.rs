@@ -1,7 +1,10 @@
 //! Pure-Rust, zero-external-crate 3D asset importers (`.glb`, `.obj`, `.ply`, `.stl`).
 //! Designed for fast, deterministic headless server item processing & CAD round-tripping.
 
+use super::alembic::read_alembic_ogawa_bytes;
+use super::fbx::read_fbx_bytes_with_limits;
 use super::ply::read_ply_bytes_with_limits;
+use super::usd::read_usd_bytes_with_limits;
 use crate::math::{Aabb, Vec3};
 use crate::mesh::{Face, Material, PolyMesh};
 use serde_json::Value;
@@ -1233,7 +1236,67 @@ pub fn read_ply_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
     read_ply_bytes_with_limits(bytes, MAX_IMPORT_BYTES, MAX_IMPORT_FACES)
 }
 
-/// Import mesh bytes by format extension (`glb`, `obj`, `ply`, `stl`) with explicit limits and options.
+/// Import a binary (v7100–v7700) or ASCII `.fbx` mesh from bytes.
+pub fn read_fbx_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
+    read_fbx_bytes_with_limits(bytes, MAX_IMPORT_BYTES, MAX_IMPORT_FACES)
+}
+
+/// Import a USD (`.usda` ASCII or `.usdc` PXR-USDC) mesh from bytes.
+pub fn read_usd_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
+    read_usd_bytes_with_limits(bytes, MAX_IMPORT_BYTES, MAX_IMPORT_FACES)
+}
+
+fn read_abc_bytes_with_limits(
+    bytes: &[u8],
+    max_bytes: usize,
+    max_faces: usize,
+    yup: Option<bool>,
+) -> Result<PolyMesh, String> {
+    if bytes.len() > max_bytes {
+        return Err(format!("ABC exceeds max size ({max_bytes} bytes)"));
+    }
+    let archive = read_alembic_ogawa_bytes(bytes)?;
+    let y_up = yup.unwrap_or(true);
+    let mut mesh = PolyMesh::new();
+    for obj in archive.objects {
+        let Some(pts0) = obj.point_samples.first() else { continue };
+        let base = mesh.verts.len();
+        for &p in pts0 {
+            let v = if y_up {
+                Vec3::new(p[0] as f64, -(p[2] as f64), p[1] as f64)
+            } else {
+                Vec3::new(p[0] as f64, p[1] as f64, p[2] as f64)
+            };
+            mesh.add_vert(v);
+        }
+        let mut cursor = 0usize;
+        for &cnt_i in &obj.face_counts {
+            let cnt = cnt_i.max(0) as usize;
+            if cursor + cnt > obj.face_indices.len() {
+                return Err("ABC face_indices shorter than face_counts sum".into());
+            }
+            if cnt >= 3 {
+                if mesh.faces.len() >= max_faces {
+                    return Err(format!("ABC exceeds max face budget ({max_faces})"));
+                }
+                let ring: SmallVec<[usize; 4]> = obj.face_indices[cursor..cursor + cnt]
+                    .iter()
+                    .map(|&i| base + i.max(0) as usize)
+                    .collect();
+                mesh.add_face(ring, 0, Some("imported"));
+            }
+            cursor += cnt;
+        }
+    }
+    if mesh.faces.is_empty() {
+        return Err("ABC contained no valid polygon faces".into());
+    }
+    ensure_outward_winding_if_closed(&mut mesh);
+    Ok(mesh)
+}
+
+/// Import mesh bytes by format extension (`glb`, `obj`, `ply`, `stl`, `fbx`, `usd`, `usda`, `usdc`, `abc`)
+/// with explicit resource limits and options.
 pub fn import_mesh_bytes_with_options(
     bytes: &[u8],
     ext: &str,
@@ -1248,13 +1311,18 @@ pub fn import_mesh_bytes_with_options(
         }
         "obj" => read_obj_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces),
         "ply" => read_ply_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces),
+        "fbx" => read_fbx_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces),
+        "usd" | "usda" | "usdc" => read_usd_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces),
+        "abc" => read_abc_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces, opts.yup),
         "stl" => {
             if bytes.len() > opts.max_bytes {
                 return Err(format!("STL exceeds max size ({} bytes)", opts.max_bytes));
             }
             read_stl_bytes(bytes)
         }
-        other => Err(format!("unsupported import extension '.{other}' (supported: .glb, .obj, .ply, .stl)")),
+        other => Err(format!(
+            "unsupported import extension '.{other}' (supported: .glb, .obj, .ply, .stl, .fbx, .usd, .usda, .usdc, .abc)"
+        )),
     }
 }
 

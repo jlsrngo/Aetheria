@@ -234,7 +234,7 @@ fn blosclz_block_decompress(src: &[u8], expected: usize) -> Result<Vec<u8>, Stri
 }
 
 /// Strict LZ4 block decoder: output length must match `expected` exactly.
-fn lz4_block_decompress(src: &[u8], expected: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn lz4_block_decompress(src: &[u8], expected: usize) -> Result<Vec<u8>, String> {
     let mut out: Vec<u8> = Vec::with_capacity(expected);
     let mut pos = 0usize;
     while pos < src.len() {

@@ -97,7 +97,7 @@ impl ModifierStack {
                     crease_sharp,
                 } => subsurf_catmull_clark_creased(
                     &cur,
-                    (*levels).clamp(1, 3) as usize,
+                    (*levels).clamp(1, 6) as usize,
                     crease_sharp.then_some(55.0),
                     op_id,
                 ),
@@ -107,7 +107,7 @@ impl ModifierStack {
                     use_limit_surface,
                 } => subsurf_catmull_clark_ex(
                     &cur,
-                    (*levels).clamp(1, 3) as usize,
+                    (*levels).clamp(1, 6) as usize,
                     crease_sharp.then_some(55.0),
                     *use_limit_surface,
                     op_id,

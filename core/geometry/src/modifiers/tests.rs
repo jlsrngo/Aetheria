@@ -1669,3 +1669,31 @@ fn skin_builds_stitched_manifold_limbs_and_branch_hubs() {
     let boundary_edges = adj.edge_faces.values().filter(|fs| fs.len() != 2).count();
     assert_eq!(boundary_edges, 0, "stitched skin hull must be closed watertight manifold");
 }
+
+#[test]
+fn subsurf_per_edge_crease_and_levels_5_preserve_sharp_rim() {
+    let mut cube_sharp = make_box(2.0, 2.0, 2.0, 1);
+    // Crease top face edges to 1.0 -> top Z stays pinned near +1.0 while bottom rounds inward.
+    let top_edges: Vec<(usize, usize)> = {
+        let f = &cube_sharp.faces[0]; // top face (+Z)
+        (0..4).map(|k| (f.verts[k], f.verts[(k + 1) % 4])).collect()
+    };
+    let mut cube_semi = cube_sharp.clone();
+    for &(a, b) in &top_edges {
+        cube_sharp.set_edge_crease(a, b, 1.0);
+        cube_semi.set_edge_crease(a, b, 0.35);
+    }
+    let sharp_out = crate::core::ops::subsurf_catmull_clark_ex(&cube_sharp, 2, None, false, 2);
+    let semi_out = crate::core::ops::subsurf_catmull_clark_ex(&cube_semi, 2, None, false, 2);
+    let smooth_out = crate::core::ops::subsurf_catmull_clark_ex(&make_box(2.0, 2.0, 2.0, 1), 2, None, false, 2);
+
+    assert!(sharp_out.aabb().max.z > 0.99, "full crease top Z={}", sharp_out.aabb().max.z);
+    assert!(sharp_out.aabb().max.z >= semi_out.aabb().max.z && semi_out.aabb().max.z > smooth_out.aabb().max.z);
+    assert!(sharp_out.aabb().min.z < -0.60 && sharp_out.aabb().min.z > -0.95);
+
+    // Stack supports up to level 5 cleanly (6 * 4^5 = 6144 faces on cube)
+    let mut stack = ModifierStack::new();
+    stack.push("sub5", ModifierKind::Subsurf { levels: 5, crease_sharp: false });
+    let sub5 = stack.evaluate(&make_box(2.0, 2.0, 2.0, 1), 10).unwrap();
+    assert_eq!(sub5.faces.len(), 6 * 1024);
+}

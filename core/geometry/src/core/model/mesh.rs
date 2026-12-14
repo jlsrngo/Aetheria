@@ -264,6 +264,9 @@ pub struct PolyMesh {
     /// K-MAT4 active UV layer name (`None` = legacy unnamed active `Face::uvs`).
     #[serde(default)]
     pub active_uv_layer: Option<String>,
+    /// Per-edge semi-sharp Catmull-Clark crease weights (`0.0..=1.0`, canonical `(min_v, max_v)` key).
+    #[serde(default)]
+    pub edge_creases: BTreeMap<(usize, usize), f32>,
     next_lineage: LineageId,
 }
 
@@ -289,8 +292,30 @@ impl PolyMesh {
             surfaces: Vec::new(),
             uv_layers: std::collections::BTreeMap::new(),
             active_uv_layer: None,
+            edge_creases: std::collections::BTreeMap::new(),
             next_lineage: 1,
         }
+    }
+
+    /// Assign a semi-sharp Catmull-Clark crease weight (`0.0..=1.0`) to edge `(a, b)`.
+    /// Weights `<= 0.0` remove the crease entry.
+    pub fn set_edge_crease(&mut self, a: usize, b: usize, weight: f32) {
+        if a == b || !weight.is_finite() {
+            return;
+        }
+        let key = edge_key(a, b);
+        let w = weight.clamp(0.0, 1.0);
+        if w <= 1e-6 {
+            self.edge_creases.remove(&key);
+        } else {
+            self.edge_creases.insert(key, w);
+        }
+    }
+
+    /// Read the semi-sharp Catmull-Clark crease weight (`0.0..=1.0`) for edge `(a, b)`.
+    #[inline]
+    pub fn edge_crease(&self, a: usize, b: usize) -> f32 {
+        self.edge_creases.get(&edge_key(a, b)).copied().unwrap_or(0.0)
     }
 
     /// Append an exact [`AnalyticSurface`] entry to this mesh's surface table and return its ID.
