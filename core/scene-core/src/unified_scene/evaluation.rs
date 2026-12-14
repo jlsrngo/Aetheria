@@ -434,14 +434,17 @@ impl UnifiedScene {
                 }
             }
             for (layer_index, layer) in datablock.layers.iter().enumerate() {
-                let is_mask_source = mask_referenced.contains(layer.name.as_str());                if layer.hide && !is_mask_source {
+                let (eff_vis, group_opacity) =
+                    datablock.effective_layer_visibility_and_opacity(layer_index);
+                let is_mask_source = mask_referenced.contains(layer.name.as_str());
+                if !eff_vis && !is_mask_source {
                     continue;
                 }
                 let visible =
-                    !layer.hide && !hidden_by_mask.contains(layer.name.as_str());
+                    eff_vis && !hidden_by_mask.contains(layer.name.as_str());
                 // Bypass the hide check for mask-source evaluation.
                 let mut unhidden_owner;
-                let layer_ref = if layer.hide {
+                let layer_ref = if !eff_vis {
                     unhidden_owner = layer.clone();
                     unhidden_owner.hide = false;
                     &unhidden_owner
@@ -453,7 +456,8 @@ impl UnifiedScene {
                 // D1: TimeOffset stack entries shift the sampling frame.
                 let sample_frame = datablock.modifier_stack.mapped_frame(frame);
                 let sample_frame_f64 = sample_frame as f64 + (frame_f64 - frame as f64);
-                let layer_props = layer_ref.layer_props_at(sample_frame);
+                let mut layer_props = layer_ref.layer_props_at(sample_frame);
+                layer_props.opacity *= group_opacity;
                 // K-GP24: layer material override wins over the
                 // stroke `material_index` lookup.
                 let layer_material = layer_ref.material.clone();
