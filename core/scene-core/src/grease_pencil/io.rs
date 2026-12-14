@@ -208,29 +208,165 @@ pub fn gp_export_svg(datablock: &GreasePencilDatablock, frame: i32) -> String {
 }
 
 fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    // Require a whitespace boundary so `d` does not match inside `id`.
-    let needle = format!(" {name}=\"");
-    let start = tag.find(&needle).map(|i| i + needle.len())?;
-    let rest = &tag[start..];
-    let end = rest.find('"')?;
-    Some(&rest[..end])
+    // Require a whitespace boundary so `d` does not match inside `id` or `stroke-width`.
+    let bytes = tag.as_bytes();
+    let nbytes = name.as_bytes();
+    let mut i = 0;
+    while i + nbytes.len() + 2 <= bytes.len() {
+        if i > 0
+            && bytes[i - 1].is_ascii_whitespace()
+            && &bytes[i..i + nbytes.len()] == nbytes
+            && bytes[i + nbytes.len()] == b'='
+        {
+            let q = bytes[i + nbytes.len() + 1];
+            if q == b'"' || q == b'\'' {
+                let start = i + nbytes.len() + 2;
+                if let Some(rel_end) = tag[start..].find(q as char) {
+                    return Some(&tag[start..start + rel_end]);
+                }
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 fn parse_hex_color(s: &str) -> Option<[f32; 4]> {
-    let h = s.trim().trim_start_matches('#');
-    if h.len() != 6 {
+    let t = s.trim();
+    if let Some(hex) = t.strip_prefix('#') {
+        if hex.len() == 6 {
+            let r = u32::from_str_radix(&hex[0..2], 16).ok()? as f32 / 255.0;
+            let g = u32::from_str_radix(&hex[2..4], 16).ok()? as f32 / 255.0;
+            let b = u32::from_str_radix(&hex[4..6], 16).ok()? as f32 / 255.0;
+            return Some([r, g, b, 1.0]);
+        }
+        if hex.len() == 3 {
+            let r = u32::from_str_radix(&hex[0..1], 16).ok()? as f32 / 15.0;
+            let g = u32::from_str_radix(&hex[1..2], 16).ok()? as f32 / 15.0;
+            let b = u32::from_str_radix(&hex[2..3], 16).ok()? as f32 / 15.0;
+            return Some([r, g, b, 1.0]);
+        }
         return None;
     }
-    let r = u32::from_str_radix(&h[0..2], 16).ok()? as f32 / 255.0;
-    let g = u32::from_str_radix(&h[2..4], 16).ok()? as f32 / 255.0;
-    let b = u32::from_str_radix(&h[4..6], 16).ok()? as f32 / 255.0;
-    Some([r, g, b, 1.0])
+    match t.to_ascii_lowercase().as_str() {
+        "black" => Some([0.0, 0.0, 0.0, 1.0]),
+        "white" => Some([1.0, 1.0, 1.0, 1.0]),
+        "red" => Some([1.0, 0.0, 0.0, 1.0]),
+        "green" => Some([0.0, 0.502, 0.0, 1.0]),
+        "lime" => Some([0.0, 1.0, 0.0, 1.0]),
+        "blue" => Some([0.0, 0.0, 1.0, 1.0]),
+        "yellow" => Some([1.0, 1.0, 0.0, 1.0]),
+        "cyan" => Some([0.0, 1.0, 1.0, 1.0]),
+        "magenta" => Some([1.0, 0.0, 1.0, 1.0]),
+        "gray" | "grey" => Some([0.502, 0.502, 0.502, 1.0]),
+        _ => None,
+    }
 }
 
-fn parse_path_d(d: &str) -> Vec<(Vec<[f32; 3]>, bool)> {
-    // Tokenize commands and numbers; supports M/L/H/V/C/Z abs+rel.
+struct ParsedSvgPath {
+    points: Vec<GpPoint>,
+    cyclic: bool,
+    curve_type: super::GpCurveType,
+}
+
+fn svg_to_gp(p: (f64, f64)) -> [f32; 3] {
+    [p.0 as f32, -p.1 as f32, 0.0]
+}
+
+fn svg_arc_to_cubics(
+    start: (f64, f64),
+    rx_in: f64,
+    ry_in: f64,
+    x_rot_deg: f64,
+    large_arc: bool,
+    sweep: bool,
+    end: (f64, f64),
+) -> Vec<((f64, f64), (f64, f64), (f64, f64))> {
+    if (start.0 - end.0).abs() < 1e-12 && (start.1 - end.1).abs() < 1e-12 {
+        return Vec::new();
+    }
+    let mut rx = rx_in.abs();
+    let mut ry = ry_in.abs();
+    if rx < 1e-12 || ry < 1e-12 {
+        return vec![(start, end, end)];
+    }
+    let phi = x_rot_deg.to_radians();
+    let (sin_phi, cos_phi) = phi.sin_cos();
+    let dx2 = (start.0 - end.0) * 0.5;
+    let dy2 = (start.1 - end.1) * 0.5;
+    let x1p = cos_phi * dx2 + sin_phi * dy2;
+    let y1p = -sin_phi * dx2 + cos_phi * dy2;
+
+    let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+    if lambda > 1.0 {
+        let s = lambda.sqrt();
+        rx *= s;
+        ry *= s;
+    }
+
+    let rx2 = rx * rx;
+    let ry2 = ry * ry;
+    let x1p2 = x1p * x1p;
+    let y1p2 = y1p * y1p;
+    let num = (rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2).max(0.0);
+    let den = (rx2 * y1p2 + ry2 * x1p2).max(1e-18);
+    let sign = if large_arc == sweep { -1.0 } else { 1.0 };
+    let factor = sign * (num / den).sqrt();
+    let cxp = factor * (rx * y1p) / ry;
+    let cyp = factor * -(ry * x1p) / rx;
+
+    let cx = cos_phi * cxp - sin_phi * cyp + (start.0 + end.0) * 0.5;
+    let cy = sin_phi * cxp + cos_phi * cyp + (start.1 + end.1) * 0.5;
+
+    let vec_angle = |ux: f64, uy: f64, vx: f64, vy: f64| -> f64 {
+        let dot = ux * vx + uy * vy;
+        let len = ((ux * ux + uy * uy) * (vx * vx + vy * vy)).sqrt().max(1e-18);
+        let cos_v = (dot / len).clamp(-1.0, 1.0);
+        let a = cos_v.acos();
+        if ux * vy - uy * vx < 0.0 { -a } else { a }
+    };
+
+    let ux = (x1p - cxp) / rx;
+    let uy = (y1p - cyp) / ry;
+    let vx = (-x1p - cxp) / rx;
+    let vy = (-y1p - cyp) / ry;
+    let theta1 = vec_angle(1.0, 0.0, ux, uy);
+    let mut dtheta = vec_angle(ux, uy, vx, vy);
+    if !sweep && dtheta > 0.0 {
+        dtheta -= std::f64::consts::TAU;
+    } else if sweep && dtheta < 0.0 {
+        dtheta += std::f64::consts::TAU;
+    }
+
+    let segs = (dtheta.abs() / std::f64::consts::FRAC_PI_2).ceil().max(1.0) as usize;
+    let step = dtheta / segs as f64;
+    let map_pt = |px: f64, py: f64| -> (f64, f64) {
+        let sx = rx * px;
+        let sy = ry * py;
+        (
+            cos_phi * sx - sin_phi * sy + cx,
+            sin_phi * sx + cos_phi * sy + cy,
+        )
+    };
+
+    let mut out = Vec::with_capacity(segs);
+    for i in 0..segs {
+        let t1 = theta1 + i as f64 * step;
+        let t2 = t1 + step;
+        let alpha = (4.0 / 3.0) * ((t2 - t1) * 0.25).tan();
+        let (s1, c1) = t1.sin_cos();
+        let (s2, c2) = t2.sin_cos();
+        let cp1 = map_pt(c1 - alpha * s1, s1 + alpha * c1);
+        let cp2 = map_pt(c2 + alpha * s2, s2 - alpha * c2);
+        let seg_end = if i + 1 == segs { end } else { map_pt(c2, s2) };
+        out.push((cp1, cp2, seg_end));
+    }
+    out
+}
+
+fn parse_path_d_ex(d: &str) -> Vec<ParsedSvgPath> {
+    // Tokenize commands and numbers; supports M/L/H/V/C/S/Q/T/A/Z abs+rel.
     let mut toks: Vec<(char, f64)> = Vec::new();
-    let mut chars = d.chars().peekable();
     let mut cur_num = String::new();
     let flush = |num: &mut String, toks: &mut Vec<(char, f64)>| {
         if !num.is_empty() {
@@ -240,13 +376,21 @@ fn parse_path_d(d: &str) -> Vec<(Vec<[f32; 3]>, bool)> {
             num.clear();
         }
     };
-    while let Some(c) = chars.next() {
-        if c.is_ascii_alphabetic() {
+    for c in d.chars() {
+        if (c == 'e' || c == 'E') && !cur_num.is_empty() && !cur_num.ends_with(['e', 'E']) {
+            cur_num.push(c);
+        } else if c.is_ascii_alphabetic() {
             flush(&mut cur_num, &mut toks);
             toks.push((c, 0.0));
         } else if c == '-' || c == '+' || c == '.' || c.is_ascii_digit() {
-            // Sign starts a new number if current has digits.
-            if (c == '-' || c == '+') && !cur_num.is_empty() && cur_num != "-" && cur_num != "+" {
+            if (c == '-' || c == '+')
+                && !cur_num.is_empty()
+                && cur_num != "-"
+                && cur_num != "+"
+                && !cur_num.ends_with(['e', 'E'])
+            {
+                flush(&mut cur_num, &mut toks);
+            } else if c == '.' && cur_num.contains('.') {
                 flush(&mut cur_num, &mut toks);
             }
             cur_num.push(c);
@@ -256,23 +400,54 @@ fn parse_path_d(d: &str) -> Vec<(Vec<[f32; 3]>, bool)> {
     }
     flush(&mut cur_num, &mut toks);
 
-    let mut strokes: Vec<(Vec<[f32; 3]>, bool)> = Vec::new();
-    let mut cur: Vec<[f32; 3]> = Vec::new();
+    let mut strokes: Vec<ParsedSvgPath> = Vec::new();
+    let mut cur: Vec<GpPoint> = Vec::new();
     let mut pos = (0.0f64, 0.0f64);
+    let mut subpath_start = (0.0f64, 0.0f64);
+    let mut has_curves = false;
+    let mut last_cubic_cp2: Option<(f64, f64)> = None;
+    let mut last_quad_cp: Option<(f64, f64)> = None;
     let mut cmd = 'M';
     let mut nums: Vec<f64> = Vec::new();
-    let push_pt = |cur: &mut Vec<[f32; 3]>, p: (f64, f64)| {
-        cur.push([p.0 as f32, -p.1 as f32, 0.0]);
+
+    let push_pt = |cur: &mut Vec<GpPoint>, p: (f64, f64)| {
+        let c = svg_to_gp(p);
+        cur.push(GpPoint::new(c[0], c[1], c[2]));
     };
+    let push_cubic = |cur: &mut Vec<GpPoint>,
+                      cp1: (f64, f64),
+                      cp2: (f64, f64),
+                      end: (f64, f64),
+                      pos: &mut (f64, f64),
+                      has_curves: &mut bool| {
+        if cur.is_empty() {
+            let s = svg_to_gp(*pos);
+            cur.push(GpPoint::new(s[0], s[1], s[2]));
+        }
+        if let Some(prev) = cur.last_mut() {
+            prev.handle_right = Some(svg_to_gp(cp1));
+        }
+        let ec = svg_to_gp(end);
+        let mut gp = GpPoint::new(ec[0], ec[1], ec[2]);
+        gp.handle_left = Some(svg_to_gp(cp2));
+        cur.push(gp);
+        *pos = end;
+        *has_curves = true;
+    };
+
     let mut process = |cmd: char,
                          nums: &mut Vec<f64>,
-                         cur: &mut Vec<[f32; 3]>,
+                         cur: &mut Vec<GpPoint>,
                          pos: &mut (f64, f64),
-                         strokes: &mut Vec<(Vec<[f32; 3]>, bool)>| {
+                         subpath_start: &mut (f64, f64),
+                         has_curves: &mut bool,
+                         last_cubic_cp2: &mut Option<(f64, f64)>,
+                         last_quad_cp: &mut Option<(f64, f64)>,
+                         strokes: &mut Vec<ParsedSvgPath>| {
         let rel = cmd.is_lowercase();
         let up = cmd.to_ascii_uppercase();
         let take = |v: &mut Vec<f64>, k: usize, fallback: f64| -> Vec<f64> {
-            let mut out = Vec::new();
+            let mut out = Vec::with_capacity(k);
             for _ in 0..k {
                 out.push(if v.is_empty() { fallback } else { v.remove(0) });
             }
@@ -284,12 +459,27 @@ fn parse_path_d(d: &str) -> Vec<(Vec<[f32; 3]>, bool)> {
                 while nums.len() >= 2 {
                     let p = take(nums, 2, 0.0);
                     *pos = if rel { (pos.0 + p[0], pos.1 + p[1]) } else { (p[0], p[1]) };
-                    if first && !cur.is_empty() {
-                        strokes.push((std::mem::take(cur), false));
+                    if first {
+                        if !cur.is_empty() {
+                            let ct = if *has_curves {
+                                super::GpCurveType::Bezier
+                            } else {
+                                super::GpCurveType::Poly
+                            };
+                            strokes.push(ParsedSvgPath {
+                                points: std::mem::take(cur),
+                                cyclic: false,
+                                curve_type: ct,
+                            });
+                            *has_curves = false;
+                        }
+                        *subpath_start = *pos;
+                        first = false;
                     }
-                    first = false;
                     push_pt(cur, *pos);
                 }
+                *last_cubic_cp2 = None;
+                *last_quad_cp = None;
             }
             'L' => {
                 while nums.len() >= 2 {
@@ -297,6 +487,8 @@ fn parse_path_d(d: &str) -> Vec<(Vec<[f32; 3]>, bool)> {
                     *pos = if rel { (pos.0 + p[0], pos.1 + p[1]) } else { (p[0], p[1]) };
                     push_pt(cur, *pos);
                 }
+                *last_cubic_cp2 = None;
+                *last_quad_cp = None;
             }
             'H' => {
                 while !nums.is_empty() {
@@ -304,6 +496,8 @@ fn parse_path_d(d: &str) -> Vec<(Vec<[f32; 3]>, bool)> {
                     pos.0 = if rel { pos.0 + p[0] } else { p[0] };
                     push_pt(cur, *pos);
                 }
+                *last_cubic_cp2 = None;
+                *last_quad_cp = None;
             }
             'V' => {
                 while !nums.is_empty() {
@@ -311,6 +505,8 @@ fn parse_path_d(d: &str) -> Vec<(Vec<[f32; 3]>, bool)> {
                     pos.1 = if rel { pos.1 + p[0] } else { p[0] };
                     push_pt(cur, *pos);
                 }
+                *last_cubic_cp2 = None;
+                *last_quad_cp = None;
             }
             'C' => {
                 while nums.len() >= 6 {
@@ -318,26 +514,114 @@ fn parse_path_d(d: &str) -> Vec<(Vec<[f32; 3]>, bool)> {
                     let cp1 = if rel { (pos.0 + p[0], pos.1 + p[1]) } else { (p[0], p[1]) };
                     let cp2 = if rel { (pos.0 + p[2], pos.1 + p[3]) } else { (p[2], p[3]) };
                     let end = if rel { (pos.0 + p[4], pos.1 + p[5]) } else { (p[4], p[5]) };
-                    let segs = 8;
-                    for k in 1..=segs {
-                        let t = k as f64 / segs as f64;
-                        let u = 1.0 - t;
-                        let x = u * u * u * pos.0 + 3.0 * u * u * t * cp1.0
-                            + 3.0 * u * t * t * cp2.0
-                            + t * t * t * end.0;
-                        let y = u * u * u * pos.1 + 3.0 * u * u * t * cp1.1
-                            + 3.0 * u * t * t * cp2.1
-                            + t * t * t * end.1;
-                        push_pt(cur, (x, y));
+                    push_cubic(cur, cp1, cp2, end, pos, has_curves);
+                    *last_cubic_cp2 = Some(cp2);
+                    *last_quad_cp = None;
+                }
+            }
+            'S' => {
+                while nums.len() >= 4 {
+                    let p = take(nums, 4, 0.0);
+                    let cp1 = match *last_cubic_cp2 {
+                        Some(prev) => (2.0 * pos.0 - prev.0, 2.0 * pos.1 - prev.1),
+                        None => *pos,
+                    };
+                    let cp2 = if rel { (pos.0 + p[0], pos.1 + p[1]) } else { (p[0], p[1]) };
+                    let end = if rel { (pos.0 + p[2], pos.1 + p[3]) } else { (p[2], p[3]) };
+                    push_cubic(cur, cp1, cp2, end, pos, has_curves);
+                    *last_cubic_cp2 = Some(cp2);
+                    *last_quad_cp = None;
+                }
+            }
+            'Q' => {
+                while nums.len() >= 4 {
+                    let p = take(nums, 4, 0.0);
+                    let qcp = if rel { (pos.0 + p[0], pos.1 + p[1]) } else { (p[0], p[1]) };
+                    let end = if rel { (pos.0 + p[2], pos.1 + p[3]) } else { (p[2], p[3]) };
+                    let cp1 = (
+                        (pos.0 + 2.0 * qcp.0) / 3.0,
+                        (pos.1 + 2.0 * qcp.1) / 3.0,
+                    );
+                    let cp2 = (
+                        (end.0 + 2.0 * qcp.0) / 3.0,
+                        (end.1 + 2.0 * qcp.1) / 3.0,
+                    );
+                    push_cubic(cur, cp1, cp2, end, pos, has_curves);
+                    *last_quad_cp = Some(qcp);
+                    *last_cubic_cp2 = None;
+                }
+            }
+            'T' => {
+                while nums.len() >= 2 {
+                    let p = take(nums, 2, 0.0);
+                    let qcp = match *last_quad_cp {
+                        Some(prev) => (2.0 * pos.0 - prev.0, 2.0 * pos.1 - prev.1),
+                        None => *pos,
+                    };
+                    let end = if rel { (pos.0 + p[0], pos.1 + p[1]) } else { (p[0], p[1]) };
+                    let cp1 = (
+                        (pos.0 + 2.0 * qcp.0) / 3.0,
+                        (pos.1 + 2.0 * qcp.1) / 3.0,
+                    );
+                    let cp2 = (
+                        (end.0 + 2.0 * qcp.0) / 3.0,
+                        (end.1 + 2.0 * qcp.1) / 3.0,
+                    );
+                    push_cubic(cur, cp1, cp2, end, pos, has_curves);
+                    *last_quad_cp = Some(qcp);
+                    *last_cubic_cp2 = None;
+                }
+            }
+            'A' => {
+                while nums.len() >= 7 {
+                    let p = take(nums, 7, 0.0);
+                    let end = if rel { (pos.0 + p[5], pos.1 + p[6]) } else { (p[5], p[6]) };
+                    let cubics = svg_arc_to_cubics(
+                        *pos,
+                        p[0],
+                        p[1],
+                        p[2],
+                        p[3] != 0.0,
+                        p[4] != 0.0,
+                        end,
+                    );
+                    for (cp1, cp2, seg_end) in cubics {
+                        push_cubic(cur, cp1, cp2, seg_end, pos, has_curves);
                     }
                     *pos = end;
+                    *last_cubic_cp2 = None;
+                    *last_quad_cp = None;
                 }
             }
             'Z' => {
+                *last_cubic_cp2 = None;
+                *last_quad_cp = None;
                 if !cur.is_empty() {
-                    let first = cur[0];
-                    strokes.push((std::mem::take(cur), true));
-                    *pos = (first[0] as f64, -first[1] as f64);
+                    if *has_curves && cur.len() >= 2 {
+                        let first_co = cur[0].co;
+                        let last_co = cur.last().unwrap().co;
+                        let d2 = (first_co[0] - last_co[0]).powi(2)
+                            + (first_co[1] - last_co[1]).powi(2)
+                            + (first_co[2] - last_co[2]).powi(2);
+                        if d2 < 1e-8 {
+                            let last_hl = cur.pop().and_then(|lp| lp.handle_left);
+                            if cur[0].handle_left.is_none() {
+                                cur[0].handle_left = last_hl;
+                            }
+                        }
+                    }
+                    let ct = if *has_curves {
+                        super::GpCurveType::Bezier
+                    } else {
+                        super::GpCurveType::Poly
+                    };
+                    strokes.push(ParsedSvgPath {
+                        points: std::mem::take(cur),
+                        cyclic: true,
+                        curve_type: ct,
+                    });
+                    *has_curves = false;
+                    *pos = *subpath_start;
                 }
             }
             _ => {}
@@ -346,24 +630,84 @@ fn parse_path_d(d: &str) -> Vec<(Vec<[f32; 3]>, bool)> {
     };
     for &(kind, val) in &toks {
         if kind != 'n' {
-            process(cmd, &mut nums, &mut cur, &mut pos, &mut strokes);
+            process(
+                cmd,
+                &mut nums,
+                &mut cur,
+                &mut pos,
+                &mut subpath_start,
+                &mut has_curves,
+                &mut last_cubic_cp2,
+                &mut last_quad_cp,
+                &mut strokes,
+            );
             cmd = kind;
             if cmd.to_ascii_uppercase() == 'Z' {
-                process(cmd, &mut nums, &mut cur, &mut pos, &mut strokes);
+                process(
+                    cmd,
+                    &mut nums,
+                    &mut cur,
+                    &mut pos,
+                    &mut subpath_start,
+                    &mut has_curves,
+                    &mut last_cubic_cp2,
+                    &mut last_quad_cp,
+                    &mut strokes,
+                );
             }
         } else {
             nums.push(val);
         }
     }
-    process(cmd, &mut nums, &mut cur, &mut pos, &mut strokes);
+    process(
+        cmd,
+        &mut nums,
+        &mut cur,
+        &mut pos,
+        &mut subpath_start,
+        &mut has_curves,
+        &mut last_cubic_cp2,
+        &mut last_quad_cp,
+        &mut strokes,
+    );
     if !cur.is_empty() {
-        strokes.push((cur, false));
+        let ct = if has_curves {
+            super::GpCurveType::Bezier
+        } else {
+            super::GpCurveType::Poly
+        };
+        strokes.push(ParsedSvgPath {
+            points: cur,
+            cyclic: false,
+            curve_type: ct,
+        });
     }
     strokes
 }
 
-/// Imports SVG paths/polylines into datablock strokes (XY plane, z=0;
-/// SVG Y is flipped back). Styling comes from stroke attributes.
+fn ellipse_bezier_points(cx: f64, cy: f64, rx: f64, ry: f64) -> Vec<GpPoint> {
+    const KAPPA: f64 = 0.552_284_749_8;
+    let kx = rx * KAPPA;
+    let ky = ry * KAPPA;
+    let pt = |x: f64, y: f64, hl: (f64, f64), hr: (f64, f64)| -> GpPoint {
+        let co = svg_to_gp((x, y));
+        let mut gp = GpPoint::new(co[0], co[1], co[2]);
+        gp.handle_left = Some(svg_to_gp(hl));
+        gp.handle_right = Some(svg_to_gp(hr));
+        gp
+    };
+    vec![
+        pt(cx + rx, cy, (cx + rx, cy - ky), (cx + rx, cy + ky)),
+        pt(cx, cy + ry, (cx + kx, cy + ry), (cx - kx, cy + ry)),
+        pt(cx - rx, cy, (cx - rx, cy + ky), (cx - rx, cy - ky)),
+        pt(cx, cy - ry, (cx - kx, cy - ry), (cx + kx, cy - ry)),
+    ]
+}
+
+/// Imports SVG paths, polylines/polygons, and primitives (`<rect>`,
+/// `<circle>`, `<ellipse>`, `<line>`) into datablock strokes (XY plane,
+/// z=0; SVG Y is flipped back). Preserves cubic/quadratic/arc curves as
+/// `GpCurveType::Bezier` handles and distinguishes fill-only styling.
 pub fn gp_import_svg(svg: &str, template: &GpStroke) -> Vec<GpStroke> {
     let mut out: Vec<GpStroke> = Vec::new();
     let mut rest = svg;
@@ -372,27 +716,33 @@ pub fn gp_import_svg(svg: &str, template: &GpStroke) -> Vec<GpStroke> {
         let tag_end = after.find('>').unwrap_or(after.len());
         let tag = &after[..tag_end];
         rest = &after[tag_end..];
-        let mut mk = |pts: Vec<[f32; 3]>, cyclic: bool| {
+        let tag_name = tag
+            .split(|c: char| c.is_whitespace() || c == '/')
+            .next()
+            .unwrap_or("");
+        let mut mk_points = |mut pts: Vec<GpPoint>, cyclic: bool, curve_type: super::GpCurveType| {
             if pts.len() < 2 {
                 return;
             }
             let mut s = template.clone();
-            s.points = pts
-                .iter()
-                .map(|c| {
-                    let mut gp = GpPoint::new(c[0], c[1], c[2]);
-                    if let Some(t) = template.points.first() {
-                        gp.color = t.color;
-                        gp.radius = t.effective_radius();
+            if let Some(t) = template.points.first() {
+                for p in &mut pts {
+                    p.color = t.color;
+                    p.radius = t.effective_radius();
+                }
+            }
+            s.points = pts;
+            s.curve_type = curve_type;
+
+            let stroke_attr = attr(tag, "stroke").map(str::trim);
+            let is_stroke_none = stroke_attr.is_some_and(|v| v.eq_ignore_ascii_case("none"));
+            if !is_stroke_none {
+                if let Some(col) = stroke_attr.and_then(parse_hex_color) {
+                    for p in &mut s.points {
+                        p.color[0] = col[0];
+                        p.color[1] = col[1];
+                        p.color[2] = col[2];
                     }
-                    gp
-                })
-                .collect();
-            if let Some(col) = attr(tag, "stroke").and_then(parse_hex_color) {
-                for p in &mut s.points {
-                    p.color[0] = col[0];
-                    p.color[1] = col[1];
-                    p.color[2] = col[2];
                 }
                 if let Some(o) = attr(tag, "stroke-opacity").and_then(|v| v.parse::<f32>().ok()) {
                     for p in &mut s.points {
@@ -405,43 +755,119 @@ pub fn gp_import_svg(svg: &str, template: &GpStroke) -> Vec<GpStroke> {
                     p.radius = w * 0.5;
                 }
             }
-            if let Some(fill) = attr(tag, "fill").and_then(parse_hex_color) {
-                s.fill_color = fill;
-            }
-            s.cyclic = cyclic;
-            out.push(s);
-        };
-        if tag.starts_with("path") {
-            if let Some(d) = attr(tag, "d") {
-                for (pts, cyclic) in parse_path_d(d) {
-                    mk(pts, cyclic);
+
+            let fill_attr = attr(tag, "fill").map(str::trim);
+            let mut has_fill = false;
+            if let Some(fv) = fill_attr {
+                if fv.eq_ignore_ascii_case("none") {
+                    s.fill_opacity = 0.0;
+                } else if let Some(fill) = parse_hex_color(fv) {
+                    s.fill_color = fill;
+                    s.fill_opacity = attr(tag, "fill-opacity")
+                        .and_then(|v| v.parse::<f32>().ok())
+                        .unwrap_or(1.0)
+                        .clamp(0.0, 1.0);
+                    has_fill = s.fill_opacity > 0.0;
                 }
             }
-        } else if tag.starts_with("polyline") || tag.starts_with("polygon") {
-            if let Some(pts_str) = attr(tag, "points") {
-                let nums: Vec<f64> = pts_str
-                    .split(|c: char| c == ',' || c.is_whitespace())
-                    .filter(|s| !s.is_empty())
-                    .filter_map(|s| s.parse().ok())
-                    .collect();
-                let pts: Vec<[f32; 3]> = nums
-                    .chunks_exact(2)
-                    .map(|p| [p[0] as f32, -p[1] as f32, 0.0])
-                    .collect();
-                mk(pts, tag.starts_with("polygon"));
+            s.cyclic = cyclic || (is_stroke_none && has_fill);
+            out.push(s);
+        };
+        let mk_poly = |pts: Vec<[f32; 3]>, cyclic: bool, mk_points: &mut dyn FnMut(Vec<GpPoint>, bool, super::GpCurveType)| {
+            let gps: Vec<GpPoint> = pts
+                .into_iter()
+                .map(|c| GpPoint::new(c[0], c[1], c[2]))
+                .collect();
+            mk_points(gps, cyclic, super::GpCurveType::Poly);
+        };
+
+        let attr_f64 = |name: &str, default: f64| -> f64 {
+            attr(tag, name)
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .unwrap_or(default)
+        };
+
+        match tag_name {
+            "path" => {
+                if let Some(d) = attr(tag, "d") {
+                    for parsed in parse_path_d_ex(d) {
+                        mk_points(parsed.points, parsed.cyclic, parsed.curve_type);
+                    }
+                }
             }
+            "polyline" | "polygon" => {
+                if let Some(pts_str) = attr(tag, "points") {
+                    let nums: Vec<f64> = pts_str
+                        .split(|c: char| c == ',' || c.is_whitespace())
+                        .filter(|s| !s.is_empty())
+                        .filter_map(|s| s.parse().ok())
+                        .collect();
+                    let pts: Vec<[f32; 3]> = nums
+                        .chunks_exact(2)
+                        .map(|p| svg_to_gp((p[0], p[1])))
+                        .collect();
+                    mk_poly(pts, tag_name == "polygon", &mut mk_points);
+                }
+            }
+            "rect" => {
+                let x = attr_f64("x", 0.0);
+                let y = attr_f64("y", 0.0);
+                let w = attr_f64("width", 0.0);
+                let h = attr_f64("height", 0.0);
+                if w > 0.0 && h > 0.0 {
+                    let pts = vec![
+                        svg_to_gp((x, y)),
+                        svg_to_gp((x + w, y)),
+                        svg_to_gp((x + w, y + h)),
+                        svg_to_gp((x, y + h)),
+                    ];
+                    mk_poly(pts, true, &mut mk_points);
+                }
+            }
+            "circle" => {
+                let cx = attr_f64("cx", 0.0);
+                let cy = attr_f64("cy", 0.0);
+                let r = attr_f64("r", 0.0);
+                if r > 0.0 {
+                    mk_points(
+                        ellipse_bezier_points(cx, cy, r, r),
+                        true,
+                        super::GpCurveType::Bezier,
+                    );
+                }
+            }
+            "ellipse" => {
+                let cx = attr_f64("cx", 0.0);
+                let cy = attr_f64("cy", 0.0);
+                let rx = attr_f64("rx", 0.0);
+                let ry = attr_f64("ry", 0.0);
+                if rx > 0.0 && ry > 0.0 {
+                    mk_points(
+                        ellipse_bezier_points(cx, cy, rx, ry),
+                        true,
+                        super::GpCurveType::Bezier,
+                    );
+                }
+            }
+            "line" => {
+                let x1 = attr_f64("x1", 0.0);
+                let y1 = attr_f64("y1", 0.0);
+                let x2 = attr_f64("x2", 0.0);
+                let y2 = attr_f64("y2", 0.0);
+                let pts = vec![svg_to_gp((x1, y1)), svg_to_gp((x2, y2))];
+                mk_poly(pts, false, &mut mk_points);
+            }
+            _ => {}
         }
     }
     out
 }
 
-/// Exports one frame to a minimal PDF storyboard page (vector paths),
-/// optionally projecting 3D coordinates through `camera`.
-pub fn gp_export_pdf_with_camera(
+fn render_pdf_page(
     datablock: &GreasePencilDatablock,
     frame: i32,
     camera: Option<(&render_gpu::Camera3D, f32, f32)>,
-) -> Vec<u8> {
+) -> (f32, f32, String, String) {
     let strokes = frame_strokes(datablock, frame, true);
     let mut min = (f32::INFINITY, f32::INFINITY);
     let mut max = (f32::NEG_INFINITY, f32::NEG_INFINITY);
@@ -462,8 +888,21 @@ pub fn gp_export_pdf_with_camera(
     let page_w = (max.0 - min.0) + 2.0 * margin;
     let page_h = (max.1 - min.1) + 2.0 * margin;
     let mut content = String::new();
-    for (li, _, stroke) in &strokes {
-        let layer = &datablock.layers[*li];
+    let mut gs_map: BTreeMap<String, usize> = BTreeMap::new();
+    let mut gs_order: Vec<String> = Vec::new();
+    let mut ensure_gs = |alpha: f32| -> usize {
+        let key = format!("{:.3}", alpha.clamp(0.0, 1.0));
+        if let Some(&idx) = gs_map.get(&key) {
+            idx
+        } else {
+            let idx = gs_order.len();
+            gs_map.insert(key.clone(), idx);
+            gs_order.push(key);
+            idx
+        }
+    };
+    for (li, layer_op, stroke) in &strokes {
+        let _layer = &datablock.layers[*li];
         let pts = &stroke.points;
         if pts.len() < 2 {
             continue;
@@ -499,35 +938,72 @@ pub fn gp_export_pdf_with_camera(
         }
         if stroke.cyclic && stroke.fill_opacity > 0.0 {
             let c = stroke.fill_color;
+            let fill_alpha = (c[3] * stroke.fill_opacity * *layer_op).clamp(0.0, 1.0);
+            let gs_idx = ensure_gs(fill_alpha);
             content.push_str(&format!(
-                "{:.3} {:.3} {:.3} rg\n{h}\nf\n",
-                c[0], c[1], c[2],
+                "/GS{gs_idx} gs\n{:.3} {:.3} {:.3} rg\n{h}\nf\n",
+                c[0],
+                c[1],
+                c[2],
                 h = path.clone() + if stroke.cyclic { "\nh" } else { "" }
             ));
         }
         let first = &pts[0];
+        let stroke_alpha = (first.color[3] * first.opacity * *layer_op).clamp(0.0, 1.0);
+        let gs_idx = ensure_gs(stroke_alpha);
         content.push_str(&format!(
-            "{:.3} {:.3} {:.3} RG\n{:.3} w\n{}\nS\n",
+            "/GS{gs_idx} gs\n{:.3} {:.3} {:.3} RG\n{:.3} w\n{}\nS\n",
             first.color[0],
             first.color[1],
             first.color[2],
             (avg_radius(stroke) * 2.0).max(0.35),
             path,
         ));
-        let _ = layer;
     }
-    let objects: Vec<String> = vec![
-        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-        format!("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
-        format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_w:.2} {page_h:.2}] /Contents 4 0 R /Resources << >> >>"
-        ),
-        format!(
+    if gs_order.is_empty() {
+        ensure_gs(1.0);
+    }
+    let mut gs_dict = String::from("<< ");
+    for (idx, a) in gs_order.iter().enumerate() {
+        gs_dict.push_str(&format!("/GS{idx} << /Type /ExtGState /ca {a} /CA {a} >> "));
+    }
+    gs_dict.push_str(">>");
+    (page_w, page_h, content, gs_dict)
+}
+
+/// Exports multiple frames into a multipage PDF storyboard document
+/// (1 `/Page` object per frame under `/Pages`) with `/ExtGState` alpha
+/// opacity dictionaries (`/ca` and `/CA`) for stroke & fill transparency.
+pub fn gp_export_pdf_multipage(
+    datablock: &GreasePencilDatablock,
+    frames: &[i32],
+    camera: Option<(&render_gpu::Camera3D, f32, f32)>,
+) -> Vec<u8> {
+    let mut kids: Vec<String> = Vec::with_capacity(frames.len());
+    let mut page_objs: Vec<String> = Vec::with_capacity(frames.len() * 2);
+    for (pi, &frame) in frames.iter().enumerate() {
+        let page_id = 3 + pi * 2;
+        let content_id = page_id + 1;
+        kids.push(format!("{page_id} 0 R"));
+        let (page_w, page_h, content, gs_dict) = render_pdf_page(datablock, frame, camera);
+        page_objs.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {page_w:.2} {page_h:.2}] /Contents {content_id} 0 R /Resources << /ExtGState {gs_dict} >> >>"
+        ));
+        page_objs.push(format!(
             "<< /Length {} >>\nstream\n{}\nendstream",
             content.len(),
             content
-        ),
-    ];
+        ));
+    }
+    let mut objects: Vec<String> = Vec::with_capacity(2 + page_objs.len());
+    objects.push("<< /Type /Catalog /Pages 2 0 R >>".to_string());
+    objects.push(format!(
+        "<< /Type /Pages /Kids [{}] /Count {} >>",
+        kids.join(" "),
+        frames.len()
+    ));
+    objects.extend(page_objs);
+
     let mut pdf: Vec<u8> = Vec::new();
     pdf.extend_from_slice(b"%PDF-1.4\n");
     let mut offsets: Vec<usize> = Vec::new();
@@ -548,12 +1024,24 @@ pub fn gp_export_pdf_with_camera(
     pdf
 }
 
+/// Exports one frame to a minimal PDF storyboard page (vector paths),
+/// optionally projecting 3D coordinates through `camera`.
+pub fn gp_export_pdf_with_camera(
+    datablock: &GreasePencilDatablock,
+    frame: i32,
+    camera: Option<(&render_gpu::Camera3D, f32, f32)>,
+) -> Vec<u8> {
+    gp_export_pdf_multipage(datablock, &[frame], camera)
+}
+
 /// Exports one frame to a minimal PDF storyboard page (vector paths).
 pub fn gp_export_pdf(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
     gp_export_pdf_with_camera(datablock, frame, None)
 }
 
-/// Exports one frame as a minimal GLB with LINES primitives per stroke.
+/// Exports one frame as a glTF 2.0 binary (GLB) with `LINES` (`mode: 1`)
+/// primitives per stroke, `TRIANGLES` (`mode: 4`) primitives for cyclic
+/// fills, required `min`/`max` `POSITION` accessor bounds, and `materials`.
 pub fn gp_export_glb(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
     let strokes = frame_strokes(datablock, frame, false);
     let mut bin: Vec<u8> = Vec::new();
@@ -561,6 +1049,32 @@ pub fn gp_export_glb(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
     let mut buffer_views: Vec<serde_json::Value> = Vec::new();
     let mut meshes: Vec<serde_json::Value> = Vec::new();
     let mut nodes: Vec<serde_json::Value> = Vec::new();
+    let mut materials: Vec<serde_json::Value> = Vec::new();
+    if datablock.materials.is_empty() {
+        materials.push(serde_json::json!({
+            "name": "pencil",
+            "pbrMetallicRoughness": {
+                "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                "metallicFactor": 0.0,
+                "roughnessFactor": 1.0
+            },
+            "alphaMode": "BLEND",
+            "doubleSided": true
+        }));
+    } else {
+        for mat_name in &datablock.materials {
+            materials.push(serde_json::json!({
+                "name": mat_name,
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                    "metallicFactor": 0.0,
+                    "roughnessFactor": 1.0
+                },
+                "alphaMode": "BLEND",
+                "doubleSided": true
+            }));
+        }
+    }
     let push_bytes = |bin: &mut Vec<u8>, data: &[u8]| -> (usize, usize) {
         while bin.len() % 4 != 0 {
             bin.push(0);
@@ -569,14 +1083,24 @@ pub fn gp_export_glb(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
         bin.extend_from_slice(data);
         (off, data.len())
     };
+    let update_bounds = |bmin: &mut [f32; 3], bmax: &mut [f32; 3], v: [f32; 3]| {
+        for k in 0..3 {
+            bmin[k] = bmin[k].min(v[k]);
+            bmax[k] = bmax[k].max(v[k]);
+        }
+    };
+
+    // 1. Stroke LINES (mode: 1) primitives
     for (_, layer_op, stroke) in &strokes {
-        if stroke.points.len() < 2 {
+        if stroke.hide_stroke || stroke.is_fill_guide || stroke.points.len() < 2 {
             continue;
         }
-        let layer_idx_of = stroke.material_index;
+        let mat_idx = stroke.material_index.min(materials.len() - 1);
         let mut pos_bytes: Vec<u8> = Vec::new();
         let mut col_bytes: Vec<u8> = Vec::new();
         let mut idx_bytes: Vec<u8> = Vec::new();
+        let mut bmin = [f32::INFINITY; 3];
+        let mut bmax = [f32::NEG_INFINITY; 3];
         let n_pts = stroke.points.len();
         let seg_count = if stroke.cyclic { n_pts } else { n_pts - 1 };
         for i in 0..seg_count {
@@ -584,9 +1108,11 @@ pub fn gp_export_glb(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
             let p1 = stroke.points[(i + 1) % n_pts];
             for p in [p0, p1] {
                 // Datablock Z-up -> glTF Y-up (x, z, -y).
-                pos_bytes.extend_from_slice(&p.co[0].to_le_bytes());
-                pos_bytes.extend_from_slice(&p.co[2].to_le_bytes());
-                pos_bytes.extend_from_slice(&(-p.co[1]).to_le_bytes());
+                let gp = [p.co[0], p.co[2], -p.co[1]];
+                update_bounds(&mut bmin, &mut bmax, gp);
+                pos_bytes.extend_from_slice(&gp[0].to_le_bytes());
+                pos_bytes.extend_from_slice(&gp[1].to_le_bytes());
+                pos_bytes.extend_from_slice(&gp[2].to_le_bytes());
                 for (ci, c) in p.color.iter().enumerate() {
                     let v = if ci == 3 { (*c * layer_op).clamp(0.0, 1.0) } else { *c };
                     col_bytes.extend_from_slice(&v.to_le_bytes());
@@ -601,7 +1127,14 @@ pub fn gp_export_glb(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
         let pview = buffer_views.len();
         buffer_views.push(serde_json::json!({"buffer":0,"byteOffset":poff,"byteLength":plen}));
         let pos_acc = accessors.len();
-        accessors.push(serde_json::json!({"bufferView":pview,"componentType":5126,"count":seg_count*2,"type":"VEC3"}));
+        accessors.push(serde_json::json!({
+            "bufferView": pview,
+            "componentType": 5126,
+            "count": seg_count * 2,
+            "type": "VEC3",
+            "min": [bmin[0], bmin[1], bmin[2]],
+            "max": [bmax[0], bmax[1], bmax[2]]
+        }));
         let (coff, clen) = push_bytes(&mut bin, &col_bytes);
         let cview = buffer_views.len();
         buffer_views.push(serde_json::json!({"buffer":0,"byteOffset":coff,"byteLength":clen}));
@@ -612,23 +1145,128 @@ pub fn gp_export_glb(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
         buffer_views.push(serde_json::json!({"buffer":0,"byteOffset":ioff,"byteLength":ilen}));
         let idx_acc = accessors.len();
         accessors.push(serde_json::json!({"bufferView":iview,"componentType":5125,"count":seg_count*2,"type":"SCALAR"}));
-        let _ = layer_idx_of;
         let mesh_idx = meshes.len();
         meshes.push(serde_json::json!({
             "primitives": [{
                 "attributes": {"POSITION": pos_acc, "COLOR_0": col_acc},
                 "indices": idx_acc,
+                "material": mat_idx,
                 "mode": 1
             }]
         }));
         nodes.push(serde_json::json!({"mesh": mesh_idx}));
     }
+
+    // 2. Cyclic fill TRIANGLES (mode: 4) primitives via triangulate_fill_groups
+    let mut fill_inputs: Vec<geometry::grease_pencil::GpFillCurveInput> = Vec::new();
+    let mut first_by_fill_id: BTreeMap<i32, usize> = BTreeMap::new();
+    let mut singleton_indices: Vec<usize> = Vec::new();
+    for (si, (_, _, stroke)) in strokes.iter().enumerate() {
+        if stroke.hide_stroke || !stroke.cyclic || stroke.fill_opacity <= 0.0 || stroke.points.len() < 3 {
+            continue;
+        }
+        let points: Vec<geometry::core::math::Vec3> = stroke
+            .points
+            .iter()
+            .map(|p| geometry::core::math::Vec3::new(p.co[0] as f64, p.co[1] as f64, p.co[2] as f64))
+            .collect();
+        if stroke.fill_id < 0 {
+            singleton_indices.push(si);
+        } else {
+            first_by_fill_id.entry(stroke.fill_id).or_insert(si);
+        }
+        fill_inputs.push(geometry::grease_pencil::GpFillCurveInput {
+            points,
+            fill_id: stroke.fill_id,
+        });
+    }
+    if !fill_inputs.is_empty() {
+        let fill_meshes = geometry::grease_pencil::triangulate_fill_groups(&fill_inputs);
+        let mut singleton_cursor = 0usize;
+        for fmesh in &fill_meshes {
+            let si = if fmesh.fill_id < 0 {
+                let idx = singleton_indices.get(singleton_cursor).copied();
+                singleton_cursor += 1;
+                let Some(i) = idx else { continue };
+                i
+            } else {
+                let Some(&i) = first_by_fill_id.get(&fmesh.fill_id) else {
+                    continue;
+                };
+                i
+            };
+            if fmesh.vertices.is_empty() || fmesh.triangles.is_empty() {
+                continue;
+            }
+            let (_, layer_op, stroke) = &strokes[si];
+            let mat_idx = stroke.material_index.min(materials.len() - 1);
+            let fill_alpha = (stroke.fill_color[3] * stroke.fill_opacity * *layer_op).clamp(0.0, 1.0);
+            let fc = [stroke.fill_color[0], stroke.fill_color[1], stroke.fill_color[2], fill_alpha];
+            let mut pos_bytes: Vec<u8> = Vec::new();
+            let mut col_bytes: Vec<u8> = Vec::new();
+            let mut idx_bytes: Vec<u8> = Vec::new();
+            let mut bmin = [f32::INFINITY; 3];
+            let mut bmax = [f32::NEG_INFINITY; 3];
+            for v in &fmesh.vertices {
+                // Datablock Z-up -> glTF Y-up (x, z, -y).
+                let gp = [v.x as f32, v.z as f32, -(v.y as f32)];
+                update_bounds(&mut bmin, &mut bmax, gp);
+                pos_bytes.extend_from_slice(&gp[0].to_le_bytes());
+                pos_bytes.extend_from_slice(&gp[1].to_le_bytes());
+                pos_bytes.extend_from_slice(&gp[2].to_le_bytes());
+                for c in &fc {
+                    col_bytes.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+            for tri in &fmesh.triangles {
+                idx_bytes.extend_from_slice(&tri[0].to_le_bytes());
+                idx_bytes.extend_from_slice(&tri[1].to_le_bytes());
+                idx_bytes.extend_from_slice(&tri[2].to_le_bytes());
+            }
+            let vcount = fmesh.vertices.len();
+            let icount = fmesh.triangles.len() * 3;
+            let (poff, plen) = push_bytes(&mut bin, &pos_bytes);
+            let pview = buffer_views.len();
+            buffer_views.push(serde_json::json!({"buffer":0,"byteOffset":poff,"byteLength":plen}));
+            let pos_acc = accessors.len();
+            accessors.push(serde_json::json!({
+                "bufferView": pview,
+                "componentType": 5126,
+                "count": vcount,
+                "type": "VEC3",
+                "min": [bmin[0], bmin[1], bmin[2]],
+                "max": [bmax[0], bmax[1], bmax[2]]
+            }));
+            let (coff, clen) = push_bytes(&mut bin, &col_bytes);
+            let cview = buffer_views.len();
+            buffer_views.push(serde_json::json!({"buffer":0,"byteOffset":coff,"byteLength":clen}));
+            let col_acc = accessors.len();
+            accessors.push(serde_json::json!({"bufferView":cview,"componentType":5126,"count":vcount,"type":"VEC4"}));
+            let (ioff, ilen) = push_bytes(&mut bin, &idx_bytes);
+            let iview = buffer_views.len();
+            buffer_views.push(serde_json::json!({"buffer":0,"byteOffset":ioff,"byteLength":ilen}));
+            let idx_acc = accessors.len();
+            accessors.push(serde_json::json!({"bufferView":iview,"componentType":5125,"count":icount,"type":"SCALAR"}));
+            let mesh_idx = meshes.len();
+            meshes.push(serde_json::json!({
+                "primitives": [{
+                    "attributes": {"POSITION": pos_acc, "COLOR_0": col_acc},
+                    "indices": idx_acc,
+                    "material": mat_idx,
+                    "mode": 4
+                }]
+            }));
+            nodes.push(serde_json::json!({"mesh": mesh_idx}));
+        }
+    }
+
     let json = serde_json::json!({
         "asset": {"version": "2.0", "generator": "aetheria gp-campaign"},
         "scene": 0,
         "scenes": [{"nodes": (0..nodes.len()).collect::<Vec<_>>() }],
         "nodes": nodes,
         "meshes": meshes,
+        "materials": materials,
         "accessors": accessors,
         "bufferViews": buffer_views,
         "buffers": [{"byteLength": bin.len()}]
@@ -721,5 +1359,151 @@ mod tests {
         let total = u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize;
         assert_eq!(total, glb.len());
         assert_eq!(&glb[16..20], b"JSON");
+    }
+
+    #[test]
+    fn svg_import_bezier_curves_and_primitives() {
+        let template = GpStroke::new(vec![GpPoint::new(0.0, 0.0, 0.0)]);
+        let svg = r#"
+            <svg xmlns="http://www.w3.org/2000/svg">
+              <path d="M 0 0 C 1 2 3 2 4 0 S 7 -2 8 0" stroke="#00FF00" fill="none"/>
+              <path d="M 0 0 Q 2 4 4 0 T 8 0" stroke="#0000FF" fill="none"/>
+              <path d="M 0 0 A 2 2 0 0 1 4 0" stroke="#FF0000" fill="none"/>
+              <rect x="1" y="2" width="3" height="4" stroke="none" fill="#FF00FF" fill-opacity="0.6"/>
+              <circle cx="5" cy="5" r="2" stroke="none" fill="#00FFFF"/>
+              <ellipse cx="0" cy="0" rx="4" ry="2" stroke="#112233" fill="none"/>
+              <line x1="0" y1="0" x2="3" y2="4" stroke="#000000"/>
+              <linearGradient id="g1"></linearGradient>
+            </svg>
+        "#;
+        let strokes = gp_import_svg(svg, &template);
+        assert_eq!(strokes.len(), 7, "expected 7 imported strokes (linearGradient ignored)");
+
+        // 1. Cubic + smooth cubic (C + S) -> Bezier with preserved handles
+        let cs = &strokes[0];
+        assert_eq!(cs.curve_type, super::super::GpCurveType::Bezier);
+        assert_eq!(cs.points.len(), 3);
+        assert_eq!(cs.points[0].handle_right, Some([1.0, -2.0, 0.0]));
+        assert_eq!(cs.points[1].handle_left, Some([3.0, -2.0, 0.0]));
+        // Reflected cp1 for S: 2*(4,0) - (3,2) = (5,-2) -> GP (5, 2, 0)
+        assert_eq!(cs.points[1].handle_right, Some([5.0, 2.0, 0.0]));
+        assert_eq!(cs.fill_opacity, 0.0);
+
+        // 2. Quadratic + smooth quadratic (Q + T) -> Bezier
+        let qt = &strokes[1];
+        assert_eq!(qt.curve_type, super::super::GpCurveType::Bezier);
+        assert_eq!(qt.points.len(), 3);
+        assert!(qt.points[0].handle_right.is_some());
+        assert!(qt.points[1].handle_left.is_some());
+
+        // 3. Elliptical arc (A) -> Bezier
+        let arc = &strokes[2];
+        assert_eq!(arc.curve_type, super::super::GpCurveType::Bezier);
+        assert!(arc.points.len() >= 2);
+
+        // 4. Fill-only <rect> -> cyclic=true, fill_opacity=0.6, stroke alpha preserved at 1.0
+        let rect = &strokes[3];
+        assert_eq!(rect.curve_type, super::super::GpCurveType::Poly);
+        assert_eq!(rect.points.len(), 4);
+        assert!(rect.cyclic);
+        assert!((rect.fill_opacity - 0.6).abs() < 1e-5);
+        assert!((rect.fill_color[0] - 1.0).abs() < 1e-5 && (rect.fill_color[2] - 1.0).abs() < 1e-5);
+        assert_eq!(rect.points[0].color[3], 1.0);
+
+        // 5. Fill-only <circle> -> 4-point cyclic Bezier
+        let circle = &strokes[4];
+        assert_eq!(circle.curve_type, super::super::GpCurveType::Bezier);
+        assert_eq!(circle.points.len(), 4);
+        assert!(circle.cyclic);
+        assert!(circle.fill_opacity > 0.0);
+
+        // 6. <ellipse> -> 4-point cyclic Bezier
+        assert_eq!(strokes[5].curve_type, super::super::GpCurveType::Bezier);
+        assert_eq!(strokes[5].points.len(), 4);
+        assert!(strokes[5].cyclic);
+
+        // 7. <line> -> 2-point open Poly
+        assert_eq!(strokes[6].curve_type, super::super::GpCurveType::Poly);
+        assert_eq!(strokes[6].points.len(), 2);
+        assert!(!strokes[6].cyclic);
+    }
+
+    #[test]
+    fn pdf_multipage_and_alpha_extgstate() {
+        let mut db = GreasePencilDatablock::new("storyboard");
+        let mut layer = GpLayer::new("ink");
+        let mut s0 = GpStroke::new(vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(1.0, 0.0, 0.0),
+            GpPoint::new(1.0, 1.0, 0.0),
+            GpPoint::new(0.0, 1.0, 0.0),
+        ]);
+        s0.cyclic = true;
+        s0.fill_opacity = 0.4;
+        s0.points[0].color = [0.8, 0.2, 0.1, 0.5];
+        layer.add_stroke(0, s0);
+
+        let s1 = GpStroke::new(vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(2.0, 1.0, 0.0),
+        ]);
+        layer.add_stroke(10, s1);
+        db.add_layer(layer);
+
+        let pdf = gp_export_pdf_multipage(&db, &[0, 10], None);
+        let pdf_str = String::from_utf8_lossy(&pdf);
+        assert!(pdf_str.starts_with("%PDF-1.4"), "pdf header");
+        assert!(pdf_str.contains("/Count 2"), "expected 2 pages: {pdf_str}");
+        assert_eq!(pdf_str.matches("/Type /Page ").count(), 2, "2 page objects");
+        assert!(pdf_str.contains("/ExtGState"), "expected ExtGState");
+        assert!(pdf_str.contains("/GS0 << /Type /ExtGState /ca "), "expected /GS0 ExtGState");
+        assert!(pdf_str.contains("/GS0 gs"), "expected /GS0 gs operator");
+        assert!(pdf_str.contains("startxref"), "expected startxref");
+    }
+
+    #[test]
+    fn glb_bounds_materials_and_fill_triangles() {
+        let mut db = GreasePencilDatablock::new("filled");
+        let mut layer = GpLayer::new("ink");
+        let mut s = GpStroke::new(vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(2.0, 0.0, 0.0),
+            GpPoint::new(2.0, 2.0, 0.0),
+            GpPoint::new(0.0, 2.0, 0.0),
+        ]);
+        s.cyclic = true;
+        s.fill_opacity = 0.75;
+        s.fill_color = [0.2, 0.6, 0.9, 1.0];
+        layer.add_stroke(0, s);
+        db.add_layer(layer);
+
+        let glb = gp_export_glb(&db, 0);
+        let json_len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let doc: serde_json::Value =
+            serde_json::from_slice(&glb[20..20 + json_len]).expect("valid glTF JSON");
+
+        let mats = doc["materials"].as_array().expect("materials array");
+        assert!(!mats.is_empty(), "expected glTF materials");
+
+        let meshes = doc["meshes"].as_array().expect("meshes array");
+        let mut has_lines = false;
+        let mut has_tris = false;
+        for m in meshes {
+            for prim in m["primitives"].as_array().unwrap() {
+                let mode = prim["mode"].as_u64().unwrap();
+                if mode == 1 {
+                    has_lines = true;
+                } else if mode == 4 {
+                    has_tris = true;
+                }
+                assert!(prim["material"].as_u64().is_some(), "primitive material index");
+                let pos_idx = prim["attributes"]["POSITION"].as_u64().unwrap() as usize;
+                let acc = &doc["accessors"][pos_idx];
+                assert_eq!(acc["min"].as_array().unwrap().len(), 3, "POSITION min");
+                assert_eq!(acc["max"].as_array().unwrap().len(), 3, "POSITION max");
+            }
+        }
+        assert!(has_lines, "expected LINES mode 1 primitive");
+        assert!(has_tris, "expected TRIANGLES mode 4 fill primitive");
     }
 }
