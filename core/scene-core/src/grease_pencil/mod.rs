@@ -938,6 +938,9 @@ pub struct GpOnionSettings {
     /// Frames used by the Selected mode.
     #[serde(default)]
     pub selected_frames: Vec<i32>,
+    /// Optional keyframe type filter for Relative onion skinning (K-GP17).
+    #[serde(default)]
+    pub keyframe_type_filter: Option<GpKeyframeType>,
 }
 
 fn default_gp_onion_count() -> i32 {
@@ -960,6 +963,7 @@ impl Default for GpOnionSettings {
             color_before: [0.2, 0.8, 0.2, 1.0],
             color_after: [0.8, 0.2, 0.2, 1.0],
             selected_frames: Vec::new(),
+            keyframe_type_filter: None,
         }
     }
 }
@@ -3927,6 +3931,44 @@ pub enum GpModifier {
         #[serde(default)]
         multiply: bool,
     },
+    Array {
+        count: usize,
+        step: [f32; 3],
+    },
+    Mirror {
+        axis: char,
+    },
+    Multiply {
+        factor: f32,
+    },
+    Offset {
+        distance: f32,
+    },
+    Opacity {
+        factor: f32,
+    },
+    Hook {
+        center: [f32; 3],
+        falloff_radius: f32,
+        translation: [f32; 3],
+    },
+    Lattice {
+        bounds_min: [f64; 3],
+        bounds_max: [f64; 3],
+        dims: [usize; 3],
+        control_points: Vec<[f64; 3]>,
+    },
+    Tint {
+        tint: [f32; 4],
+    },
+    Color {
+        color: [f32; 4],
+    },
+    Texture {
+        scale: f32,
+        #[serde(default)]
+        invert: bool,
+    },
 }
 
 fn default_outline_view_dir() -> [f32; 3] {
@@ -4123,9 +4165,15 @@ impl GpModifierStack {
             GpModifier::Envelope {
                 amplitude,
                 deform,
-                fills: _,
+                fills,
                 segments,
-            } => vec![gp_envelope_stroke_v2(stroke, *amplitude, *deform, *segments)],
+            } => {
+                let mut out = gp_envelope_stroke_v2(stroke, *amplitude, *deform, *segments);
+                if *fills && out.points.len() >= 3 {
+                    out.cyclic = true;
+                }
+                vec![out]
+            }
             GpModifier::Noise {
                 scale,
                 strength,
@@ -4228,6 +4276,42 @@ impl GpModifierStack {
                 *invert,
                 *multiply,
             )],
+            GpModifier::Array { count, step } => gp_array_stroke(stroke, *count, *step),
+            GpModifier::Mirror { axis } => vec![gp_mirror_stroke(stroke, *axis)],
+            GpModifier::Multiply { factor } => vec![gp_multiply_stroke(stroke, *factor)],
+            GpModifier::Offset { distance } => vec![gp_offset_stroke(stroke, *distance)],
+            GpModifier::Opacity { factor } => vec![gp_opacity(stroke, *factor)],
+            GpModifier::Hook {
+                center,
+                falloff_radius,
+                translation,
+            } => vec![gp_hook_stroke(stroke, *center, *falloff_radius, *translation)],
+            GpModifier::Lattice {
+                bounds_min,
+                bounds_max,
+                dims,
+                control_points,
+            } => {
+                let bmin = geometry::core::math::Vec3::new(bounds_min[0], bounds_min[1], bounds_min[2]);
+                let bmax = geometry::core::math::Vec3::new(bounds_max[0], bounds_max[1], bounds_max[2]);
+                match geometry::core::lattice::LatticeObject::new("gp_lattice", *dims, bmin, bmax) {
+                    Ok(mut lat) => {
+                        if control_points.len() == lat.points.len() {
+                            lat.points = control_points
+                                .iter()
+                                .map(|p| geometry::core::math::Vec3::new(p[0], p[1], p[2]))
+                                .collect();
+                        }
+                        vec![gp_lattice_stroke(stroke, &lat)]
+                    }
+                    Err(_) => vec![stroke.clone()],
+                }
+            }
+            GpModifier::Tint { tint } => vec![gp_tint(stroke, *tint)],
+            GpModifier::Color { color } => vec![gp_color(stroke, *color)],
+            GpModifier::Texture { scale, invert } => {
+                vec![gp_texture_checker(stroke, *scale, *invert)]
+            }
         }
     }
 

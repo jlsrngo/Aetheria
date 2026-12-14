@@ -606,7 +606,15 @@ impl UnifiedScene {
                     let mut keys: Vec<i32> = datablock
                         .layers
                         .iter()
-                        .flat_map(|l| l.frames.keys().copied())
+                        .flat_map(|l| {
+                            l.frames
+                                .iter()
+                                .filter(|(_, fr)| {
+                                    o.keyframe_type_filter
+                                        .is_none_or(|kf| fr.frame_type == kf)
+                                })
+                                .map(|(k, _)| *k)
+                        })
                         .collect();
                     keys.sort_unstable();
                     keys.dedup();
