@@ -159,7 +159,7 @@ impl UnifiedScene {
     pub fn render_frame_with_backend_ex(
         &self,
         backend: RenderBackend,
-        renderer: Option<&mut RigRenderer>,
+        mut renderer: Option<&mut RigRenderer>,
         width: u32,
         height: u32,
         camera: &Camera3D,
@@ -170,7 +170,7 @@ impl UnifiedScene {
     ) -> Result<(EvaluatedSceneFrame, Vec<u8>, Option<String>), String> {
         let (frame, mut rgba, summary) = self.render_frame_with_backend_raw_ex(
             backend,
-            renderer,
+            renderer.as_deref_mut(),
             width,
             height,
             camera,
@@ -187,10 +187,22 @@ impl UnifiedScene {
         // the raw path and always composites).
         if self.compositor_viewport_mode != crate::compositor::ViewportCompositorMode::Disabled {
             if let Some(ref dag) = self.compositor_dag {
-                dag.apply_to_rgba8(
+                let mut extra_passes = BTreeMap::new();
+                if dag.needs_grease_pencil_pass() {
+                    if let Some(r) = renderer.as_deref_mut() {
+                        let (_, gp_aov) =
+                            self.render_gp_aov_rgba(r, width, height, camera, time_s, light_dir)?;
+                        extra_passes.insert(
+                            "GreasePencil".to_string(),
+                            crate::compositor::FloatImage::from_rgba8(width, height, &gp_aov)?,
+                        );
+                    }
+                }
+                dag.apply_to_rgba8_with_passes(
                     width,
                     height,
                     &mut rgba,
+                    extra_passes,
                     crate::compositor::DagEvalBackend::Cpu,
                 )?;
             }
@@ -512,6 +524,131 @@ impl UnifiedScene {
         }
     }
 
+    fn gp_shader_fx_to_gpu(
+        stack: &crate::grease_pencil::GpShaderFxStack,
+    ) -> Vec<render_gpu::pipeline::gp_fx::GpuGpShaderFx> {
+        use crate::grease_pencil::{fx::GpFlipAxis, GpShaderFx};
+        use render_gpu::pipeline::gp_fx::GpuGpShaderFx;
+        stack
+            .effects
+            .iter()
+            .filter(|e| e.enabled)
+            .map(|e| match &e.effect {
+                GpShaderFx::Blur { radius } => GpuGpShaderFx::Blur {
+                    radius_px: (*radius * 8.0).max(0.0),
+                    samples: 8,
+                    rotation_deg: 0.0,
+                },
+                GpShaderFx::Colorize {
+                    hue_shift_deg,
+                    saturation,
+                } => {
+                    if hue_shift_deg.abs() < 1e-3 && *saturation < 1.0 {
+                        GpuGpShaderFx::Colorize {
+                            mode: 0,
+                            tint: [1.0; 4],
+                            factor: (1.0 - saturation.clamp(0.0, 1.0)),
+                        }
+                    } else {
+                        let a = (*hue_shift_deg as f64).to_radians();
+                        let (sa, ca) = a.sin_cos();
+                        let sat = (*saturation as f64).max(0.0);
+                        let i2 = 0.6 * ca * sat;
+                        let q2 = 0.6 * sa * sat;
+                        let y = 0.5f64;
+                        let tint = [
+                            (y + 0.956 * i2 + 0.619 * q2).clamp(0.0, 1.0) as f32,
+                            (y - 0.272 * i2 - 0.647 * q2).clamp(0.0, 1.0) as f32,
+                            (y - 1.106 * i2 + 1.703 * q2).clamp(0.0, 1.0) as f32,
+                            1.0,
+                        ];
+                        GpuGpShaderFx::Colorize {
+                            mode: 4,
+                            tint,
+                            factor: (hue_shift_deg.abs() / 180.0)
+                                .max(1.0 - saturation.clamp(0.0, 1.0))
+                                .clamp(0.25, 1.0),
+                        }
+                    }
+                }
+                GpShaderFx::Flip { axis } => GpuGpShaderFx::Flip {
+                    horizontal: matches!(axis, GpFlipAxis::X),
+                    vertical: matches!(axis, GpFlipAxis::Y),
+                },
+                GpShaderFx::Glow {
+                    radius,
+                    strength,
+                    color,
+                } => GpuGpShaderFx::Glow {
+                    color: *color,
+                    threshold: 0.05,
+                    radius_px: (*radius * 8.0).max(0.0),
+                    blend_alpha: strength.clamp(0.0, 1.0),
+                },
+                GpShaderFx::Pixelize { cell_size } => {
+                    let px = (*cell_size * 32.0).max(1.0);
+                    GpuGpShaderFx::Pixelize { size_px: [px, px] }
+                }
+                GpShaderFx::Rim { strength, color } => GpuGpShaderFx::Rim {
+                    rim_color: [
+                        color[0],
+                        color[1],
+                        color[2],
+                        color[3] * strength.clamp(0.0, 1.0),
+                    ],
+                    mask_color: [0.0; 4],
+                    offset_px: [3.0, -3.0],
+                    blur_px: 2.0,
+                },
+                GpShaderFx::Shadow {
+                    offset,
+                    strength,
+                    blur_radius,
+                } => GpuGpShaderFx::Shadow {
+                    color: [0.0, 0.0, 0.0, strength.clamp(0.0, 1.0)],
+                    offset_px: [offset[0] * 64.0, -offset[1] * 64.0],
+                    blur_px: (*blur_radius * 8.0).max(0.0),
+                    scale: [1.0, 1.0],
+                    rotation_deg: 0.0,
+                },
+                GpShaderFx::Swirl { angle_deg, radius } => GpuGpShaderFx::Swirl {
+                    angle_deg: *angle_deg,
+                    radius_px: (*radius * 128.0).max(16.0),
+                    center_uv: [0.5, 0.5],
+                },
+                GpShaderFx::Wave {
+                    amplitude,
+                    frequency,
+                    phase,
+                } => {
+                    let period = if *frequency > 1e-4 {
+                        (128.0 / *frequency).max(4.0)
+                    } else {
+                        64.0
+                    };
+                    GpuGpShaderFx::Wave {
+                        amplitude_px: *amplitude * 64.0,
+                        period_px: period,
+                        phase: *phase,
+                        orientation: 0,
+                    }
+                }
+            })
+            .collect()
+    }
+
+    fn evaluate_at_for_gpu(&self, time_s: f32) -> Result<EvaluatedSceneFrame, String> {
+        let has_gpu_fx = self
+            .grease_pencil_datablocks
+            .values()
+            .any(|db| db.shader_fx.effects.iter().any(|e| e.enabled));
+        if has_gpu_fx {
+            self.evaluate_at_uncached_ex(time_s, false)
+        } else {
+            self.evaluate_at(time_s)
+        }
+    }
+
     /// Uploads evaluated GP strokes/fills/lights to the renderer
     /// (shared by full-frame and GP-AOV renders, kernel D8).
     fn upload_evaluated_gp(
@@ -629,6 +766,7 @@ impl UnifiedScene {
             );
             if !strokes[0].layer_visible {
                 renderer.remove_gp_layer(key);
+                renderer.remove_gp_layer_shader_fx(key);
                 renderer.upload_gp_mask_source(key, &segs, &fills)?;
                 continue;
             }
@@ -672,10 +810,20 @@ impl UnifiedScene {
                 strokes[0].blend_mode.to_render()
             };
             renderer.upload_gp_layer_multi_masked(key, &segs, &fills, blend, &masks)?;
+            if strokes[0].onion_fade.is_some() {
+                renderer.remove_gp_layer_shader_fx(key);
+            } else if let Some(db) = self.grease_pencil_datablocks.get(&group.datablock) {
+                let gpu_fx = Self::gp_shader_fx_to_gpu(&db.shader_fx);
+                renderer.set_gp_layer_shader_fx(key, &gpu_fx);
+            } else {
+                renderer.remove_gp_layer_shader_fx(key);
+            }
         }
         for stale in groups.len()..64 {
-            renderer.remove_gp_layer(GP_LAYER_KEY_BASE + stale as u64 * 4);
-            renderer.remove_gp_mask_source(GP_LAYER_KEY_BASE + stale as u64 * 4);
+            let skey = GP_LAYER_KEY_BASE + stale as u64 * 4;
+            renderer.remove_gp_layer(skey);
+            renderer.remove_gp_layer_shader_fx(skey);
+            renderer.remove_gp_mask_source(skey);
         }
         // K-GP3 bridge: GP light pool from sun + lookdev settings.
         let gp_lights = render_gpu::gp_strokes::gp_lights_from_settings(
@@ -698,7 +846,7 @@ impl UnifiedScene {
         clear_color: [f32; 4],
         light_dir: Vec3,
     ) -> Result<(EvaluatedSceneFrame, Vec<u8>), String> {
-        let frame = self.evaluate_at(time_s)?;
+        let frame = self.evaluate_at_for_gpu(time_s)?;
         let mut items = Vec::with_capacity(self.build_order.len());
 
         let head_fwd_yup = frame
@@ -945,7 +1093,7 @@ impl UnifiedScene {
         time_s: f32,
         light_dir: Vec3,
     ) -> Result<(EvaluatedSceneFrame, Vec<u8>), String> {
-        let frame = self.evaluate_at(time_s)?;
+        let frame = self.evaluate_at_for_gpu(time_s)?;
         self.upload_evaluated_gp(renderer, &frame, light_dir)?;
         if let Some(rp) = self.render_profile {
             renderer.set_render_profile(rp);
@@ -1439,5 +1587,115 @@ mod tests {
             0,
             "pixel outside band mask 1 must be clipped"
         );
+    }
+
+    #[test]
+    fn gpu_gp_shader_fx_and_compositor_aov_pass_wire_end_to_end() {
+        use crate::compositor::{
+            AovChannel, CompositorDag, DagLink, DagNode, DagNodeKind, ViewportCompositorMode,
+        };
+        use crate::grease_pencil::{
+            fx::GpFlipAxis, GpLayer, GpPoint, GpShaderFx, GpShaderFxEntry, GpShaderFxStack,
+            GpStroke, GreasePencilDatablock,
+        };
+
+        let mut scene =
+            UnifiedScene::from_forma_script("gp_fx_gpu", Some("a = box(0.01, 0.01, 0.01)"))
+                .expect("scene");
+        let mut layer = GpLayer::new("ink");
+        // Stroke placed in right half (x = +0.35 in Z-up -> right side of frame).
+        let mut p0 = GpPoint::new(0.35, 0.0, -0.35);
+        p0.radius = 0.08;
+        p0.color = [0.0, 1.0, 0.0, 1.0];
+        let mut p1 = GpPoint::new(0.35, 0.0, 0.35);
+        p1.radius = 0.08;
+        p1.color = [0.0, 1.0, 0.0, 1.0];
+        layer.add_stroke(0, GpStroke::new(vec![p0, p1]));
+
+        let mut db = GreasePencilDatablock::new("hero");
+        db.add_layer(layer);
+        scene.register_grease_pencil(db);
+
+        let mut renderer = render_gpu::RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(render_gpu::RenderProfile::NprV3);
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.0, 3.0),
+            target: Vec3::ZERO,
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let sun = Vec3::new(0.0, 0.0, 1.0);
+        let (_, base) = scene
+            .render_frame_rgba(&mut renderer, 64, 64, &cam, 0.0, [0.0, 0.0, 0.0, 0.0], sun)
+            .expect("base gpu render");
+
+        // Enable image-space horizontal Flip FX -> stroke flips to left half of image.
+        scene
+            .grease_pencil_datablocks
+            .get_mut("hero")
+            .unwrap()
+            .shader_fx = GpShaderFxStack {
+            effects: vec![GpShaderFxEntry {
+                effect: GpShaderFx::Flip { axis: GpFlipAxis::X },
+                enabled: true,
+            }],
+        };
+        let (_, flipped) = scene
+            .render_frame_rgba(&mut renderer, 64, 64, &cam, 0.0, [0.0, 0.0, 0.0, 0.0], sun)
+            .expect("flipped gpu render");
+        let left_px = (32 * 64 + 21) * 4;
+        let right_px = (32 * 64 + 43) * 4;
+        assert!(base[right_px + 1] > 180, "base stroke renders on right: {:?}", &base[right_px..right_px + 4]);
+        assert!(flipped[left_px + 1] > 180, "Flip FX must move stroke to left: {:?}", &flipped[left_px..left_px + 4]);
+        assert_eq!(flipped[right_px + 3], 0, "Flip FX must clear right side");
+
+        // Clearing shader_fx must restore baseline cleanly (no stale FX).
+        scene
+            .grease_pencil_datablocks
+            .get_mut("hero")
+            .unwrap()
+            .shader_fx = GpShaderFxStack::default();
+        let (_, restored) = scene
+            .render_frame_rgba(&mut renderer, 64, 64, &cam, 0.0, [0.0, 0.0, 0.0, 0.0], sun)
+            .expect("restored gpu render");
+        assert_eq!(restored, base, "clearing shader_fx restores base frame");
+
+        scene.compositor_viewport_mode = ViewportCompositorMode::Always;
+        // CompositorDag requesting AovChannel::GreasePencil receives GP-only pass.
+        scene.compositor_dag = Some(CompositorDag {
+            nodes: vec![
+                DagNode {
+                    id: "gp".to_string(),
+                    kind: DagNodeKind::AovImageInput {
+                        channel: AovChannel::GreasePencil,
+                    },
+                },
+                DagNode {
+                    id: "out".to_string(),
+                    kind: DagNodeKind::Viewer,
+                },
+            ],
+            links: vec![DagLink {
+                from_node: "gp".to_string(),
+                from_socket: "image".to_string(),
+                to_node: "out".to_string(),
+                to_socket: "image".to_string(),
+            }],
+        });
+        let (_, dag_rgba, _) = scene
+            .render_frame_with_backend(
+                RenderBackend::AetheriaWgpu,
+                Some(&mut renderer),
+                64,
+                64,
+                &cam,
+                0.0,
+                [0.2, 0.2, 0.2, 1.0],
+                sun,
+            )
+            .expect("dag gp aov");
+        assert_eq!(dag_rgba[3], 0, "GP AOV background stays transparent even with gray clear_color");
+        assert!(dag_rgba[right_px + 1] > 180, "GP AOV contains stroke");
     }
 }

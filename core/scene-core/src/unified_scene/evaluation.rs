@@ -401,6 +401,21 @@ impl UnifiedScene {
         poses: &BTreeMap<String, BoneWorldPose>,
         gp_parameters: &BTreeMap<String, f64>,
     ) -> Vec<EvaluatedGpStroke> {
+        self.evaluate_grease_pencil_at_frame_f64_with_poses_and_params_ex(
+            frame_f64,
+            poses,
+            gp_parameters,
+            true,
+        )
+    }
+
+    fn evaluate_grease_pencil_at_frame_f64_with_poses_and_params_ex(
+        &self,
+        frame_f64: f64,
+        poses: &BTreeMap<String, BoneWorldPose>,
+        gp_parameters: &BTreeMap<String, f64>,
+        apply_stroke_shader_fx: bool,
+    ) -> Vec<EvaluatedGpStroke> {
         let frame = frame_f64.round() as i32;
         let mut out = Vec::new();
         if self.grease_pencil_datablocks.is_empty() {
@@ -516,16 +531,20 @@ impl UnifiedScene {
                         &skin_mats,
                         &bone_order,
                     );
-                    // D7: shader FX (stroke-space) after modifiers.
-                    let pieces: Vec<_> = pieces
-                        .into_iter()
-                        .flat_map(|p| {
-                            crate::grease_pencil::gp_apply_shader_fx(
-                                vec![p],
-                                &datablock.shader_fx,
-                            )
-                        })
-                        .collect();
+                    // D7: shader FX (stroke-space fallback for CPU/export; skipped on GPU where image-space GP_FX_WGSL runs).
+                    let pieces: Vec<_> = if apply_stroke_shader_fx {
+                        pieces
+                            .into_iter()
+                            .flat_map(|p| {
+                                crate::grease_pencil::gp_apply_shader_fx(
+                                    vec![p],
+                                    &datablock.shader_fx,
+                                )
+                            })
+                            .collect()
+                    } else {
+                        pieces
+                    };
                     for piece in pieces {
                     let mut evaluated = piece;
                     // D3: shrinkwrap entries resolve against scene meshes.
@@ -852,6 +871,14 @@ impl UnifiedScene {
     }
 
     pub(crate) fn evaluate_at_uncached(&self, time_s: f32) -> Result<EvaluatedSceneFrame, String> {
+        self.evaluate_at_uncached_ex(time_s, true)
+    }
+
+    pub(crate) fn evaluate_at_uncached_ex(
+        &self,
+        time_s: f32,
+        apply_gp_stroke_shader_fx: bool,
+    ) -> Result<EvaluatedSceneFrame, String> {
         let mut motion_applied_bones = Vec::new();
         let mut working_rig = self.rig.clone();
 
@@ -1323,10 +1350,11 @@ impl UnifiedScene {
         let gp_frame_f64 =
             (time_s.max(0.0) as f64) * (crate::grease_pencil::GP_DEFAULT_FPS as f64);
         let gp_frame = gp_frame_f64.round() as i32;
-        let mut gp_strokes = self.evaluate_grease_pencil_at_frame_f64_with_poses_and_params(
+        let mut gp_strokes = self.evaluate_grease_pencil_at_frame_f64_with_poses_and_params_ex(
             gp_frame_f64,
             &poses,
             &gp_parameters,
+            apply_gp_stroke_shader_fx,
         );
         // K-GP25 render: GP motion blur by shutter accumulation. When
         // any datablock enables it, the whole GP evaluation is sampled
@@ -1361,10 +1389,11 @@ impl UnifiedScene {
                         sub_poses_owned = self.sample_poses_at_time(sub_time_s);
                         &sub_poses_owned
                     };
-                    for mut s in self.evaluate_grease_pencil_at_frame_f64_with_poses_and_params(
+                    for mut s in self.evaluate_grease_pencil_at_frame_f64_with_poses_and_params_ex(
                         f,
                         sub_poses,
                         &gp_parameters,
+                        apply_gp_stroke_shader_fx,
                     ) {
                         if s.datablock == *db_name {
                             s.alpha_scale *= weight;

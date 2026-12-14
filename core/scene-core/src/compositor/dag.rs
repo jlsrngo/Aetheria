@@ -4598,6 +4598,21 @@ impl CompositorDag {
         })
     }
 
+    /// Returns `true` when any node in this DAG reads the `"GreasePencil"` AOV pass.
+    pub fn needs_grease_pencil_pass(&self) -> bool {
+        self.nodes.iter().any(|n| {
+            matches!(
+                &n.kind,
+                DagNodeKind::AovImageInput {
+                    channel: AovChannel::GreasePencil
+                }
+            ) || matches!(
+                &n.kind,
+                DagNodeKind::RenderLayers { passes } if passes.iter().any(|p| p == "GreasePencil")
+            )
+        })
+    }
+
     /// Applies the DAG to an RGBA8 frame in place (K-CMP1.4 wiring for
     /// previews and video export): the frame becomes the `Combined` AOV
     /// input and the unique `Viewer` node's image becomes the result
@@ -4608,6 +4623,19 @@ impl CompositorDag {
         width: u32,
         height: u32,
         rgba: &mut [u8],
+        backend: DagEvalBackend,
+    ) -> Result<(), String> {
+        self.apply_to_rgba8_with_passes(width, height, rgba, BTreeMap::new(), backend)
+    }
+
+    /// Applies the DAG to an RGBA8 frame in place with additional named AOV
+    /// passes (e.g. `"GreasePencil"`). `"Combined"` is populated from `rgba`.
+    pub fn apply_to_rgba8_with_passes(
+        &self,
+        width: u32,
+        height: u32,
+        rgba: &mut [u8],
+        mut extra_passes: BTreeMap<String, FloatImage>,
         backend: DagEvalBackend,
     ) -> Result<(), String> {
         let expected = (width as usize)
@@ -4634,13 +4662,14 @@ impl CompositorDag {
                 viewers.len()
             ));
         }
+        extra_passes.insert(
+            "Combined".to_string(),
+            FloatImage::from_rgba8(width, height, rgba)?,
+        );
         let ctx = DagEvalContext {
             frame: 0,
             time_s: 0.0,
-            passes: BTreeMap::from([(
-                "Combined".to_string(),
-                FloatImage::from_rgba8(width, height, rgba)?,
-            )]),
+            passes: extra_passes,
             strip: None,
         };
         let all = self.evaluate_ctx(&ctx, backend)?;
