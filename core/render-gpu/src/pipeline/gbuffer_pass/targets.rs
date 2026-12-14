@@ -179,9 +179,30 @@ impl GbufferPipeline {
         let gp_view = gp_tex.create_view(&Default::default());
         let reveal_tex = mk_gp_target("nprv3-gp-reveal");
         let reveal_view = reveal_tex.create_view(&Default::default());
-        // K-GP6 mask target at the GP supersample size.
+        // K-GP7 pre-GP scene snapshot at output size for per-layer holdout isolation.
+        let gp_scene_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("nprv3-gp-scene-copy"),
+            size: out_size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let gp_scene_view = gp_scene_tex.create_view(&Default::default());
+        // K-GP28 3-pass SMAA intermediate targets at GP supersample size.
+        let gp_smaa_edge_tex = mk_gp_target("nprv3-gp-smaa-edge");
+        let gp_smaa_edge_view = gp_smaa_edge_tex.create_view(&Default::default());
+        let gp_smaa_weight_tex = mk_gp_target("nprv3-gp-smaa-weight");
+        let gp_smaa_weight_view = gp_smaa_weight_tex.create_view(&Default::default());
+        let gp_smaa_out_tex = mk_gp_target("nprv3-gp-smaa-out");
+        let gp_smaa_out_view = gp_smaa_out_tex.create_view(&Default::default());
+        // K-GP6 mask target + scratch target at the GP supersample size.
         let mask_tex = mk_gp_target("nprv3-gp-mask");
         let mask_view = mask_tex.create_view(&Default::default());
+        let mask_tmp_tex = mk_gp_target("nprv3-gp-mask-tmp");
+        let mask_tmp_view = mask_tmp_tex.create_view(&Default::default());
 
         let outline_ubuf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("nprv3-outline-ubuf"),
@@ -290,8 +311,18 @@ impl GbufferPipeline {
             gp_view,
             reveal_tex,
             reveal_view,
+            gp_scene_tex,
+            gp_scene_view,
+            gp_smaa_edge_tex,
+            gp_smaa_edge_view,
+            gp_smaa_weight_tex,
+            gp_smaa_weight_view,
+            gp_smaa_out_tex,
+            gp_smaa_out_view,
             mask_tex,
             mask_view,
+            mask_tmp_tex,
+            mask_tmp_view,
             gp_scale,
         });
     }

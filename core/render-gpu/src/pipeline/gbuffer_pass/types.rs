@@ -145,10 +145,28 @@ pub(crate) struct GbufferTargets {
     #[allow(dead_code)]
     pub(crate) reveal_tex: wgpu::Texture,
     pub(crate) reveal_view: wgpu::TextureView,
-    // K-GP6 layer-mask target (GP supersample size).
+    // K-GP7 pre-GP scene snapshot so per-layer holdouts restore the 3D scene
+    // below GP without erasing layers drawn above.
+    #[allow(dead_code)]
+    pub(crate) gp_scene_tex: wgpu::Texture,
+    pub(crate) gp_scene_view: wgpu::TextureView,
+    // K-GP28 3-pass SMAA intermediate targets at GP supersample resolution.
+    #[allow(dead_code)]
+    pub(crate) gp_smaa_edge_tex: wgpu::Texture,
+    pub(crate) gp_smaa_edge_view: wgpu::TextureView,
+    #[allow(dead_code)]
+    pub(crate) gp_smaa_weight_tex: wgpu::Texture,
+    pub(crate) gp_smaa_weight_view: wgpu::TextureView,
+    #[allow(dead_code)]
+    pub(crate) gp_smaa_out_tex: wgpu::Texture,
+    pub(crate) gp_smaa_out_view: wgpu::TextureView,
+    // K-GP6 layer-mask target + per-mask scratch target (GP supersample size).
     #[allow(dead_code)]
     pub(crate) mask_tex: wgpu::Texture,
     pub(crate) mask_view: wgpu::TextureView,
+    #[allow(dead_code)]
+    pub(crate) mask_tmp_tex: wgpu::Texture,
+    pub(crate) mask_tmp_view: wgpu::TextureView,
     /// K-GP28 GP accumulation supersample scale (1 or 2).
     pub(crate) gp_scale: u32,
 }

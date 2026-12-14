@@ -172,6 +172,30 @@ impl RigRenderer {
             .upload_gp_layer_masked(&self.device, key, segments, fills, blend, mask)
     }
 
+    /// K-GP6: uploads a layer with zero or more masks `[(source_key, invert)]`.
+    pub fn upload_gp_layer_multi_masked(
+        &mut self,
+        key: u64,
+        segments: &[crate::pipeline::gp_strokes::GpStrokeSegmentData],
+        fills: &[crate::pipeline::gp_strokes::GpFillVertex],
+        blend: crate::pipeline::gp_strokes::GpBlendMode,
+        masks: &[(u64, bool)],
+    ) -> Result<(), String> {
+        self.gbuffer
+            .upload_gp_layer_multi_masked(&self.device, key, segments, fills, blend, masks)
+    }
+
+    /// K-GP2: sets the per-layer model transform matrix used for object-aligned
+    /// dots/squares and layer point/fill transformation.
+    pub fn set_gp_layer_model(&mut self, key: u64, model: Mat4) {
+        self.gbuffer.set_gp_layer_model(key, model);
+    }
+
+    /// K-GP2: clears the per-layer model transform matrix (reverts to identity).
+    pub fn remove_gp_layer_model(&mut self, key: u64) {
+        self.gbuffer.remove_gp_layer_model(key);
+    }
+
     /// K-REN19: uploads a point cloud via the splat pass (tiny sigma billboards).
     pub fn upload_point_cloud(
         &mut self,
