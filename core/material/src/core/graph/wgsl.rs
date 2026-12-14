@@ -822,6 +822,19 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
                 };
                 (e, Kind::Vec3)
             }
+            NodeOp::Bevel { radius: _, normal, samples: _ } => {
+                let n = normal.as_ref().map(|i| em.as_vec3(i)).unwrap_or_else(|| "normal".into());
+                (format!("normalize_or_zero({n})"), Kind::Vec3)
+            }
+            NodeOp::VectorTransform { vector, kind, convert_from: _, convert_to: _ } => {
+                let v = em.as_vec3(vector);
+                let e = if matches!(kind, VectorTransformKind::Normal) {
+                    format!("normalize_or_zero({v})")
+                } else {
+                    v
+                };
+                (e, Kind::Vec3)
+            }
             NodeOp::Displacement { height, mid_level, scale } => (
                 format!(
                     "(({} - {}) * {})",

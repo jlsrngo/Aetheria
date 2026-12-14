@@ -233,6 +233,26 @@ pub enum NormalMapSpace {
     World,
 }
 
+/// Vector Transform node space (Blender ShaderNodeVectorTransform).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransformSpace {
+    #[default]
+    World,
+    Object,
+    Camera,
+}
+
+/// Vector Transform node vector kind (Blender ShaderNodeVectorTransform).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VectorTransformKind {
+    Point,
+    #[default]
+    Vector,
+    Normal,
+}
+
 /// Hair Info node output selector (K-MAT12; bake context = no strands).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1316,6 +1336,24 @@ pub enum NodeOp {
         #[serde(default)]
         invert: bool,
     },
+    /// Blender ShaderNodeBevel: rounds surface normal along sharp edges/corners.
+    Bevel {
+        radius: NodeInput,
+        #[serde(default)]
+        normal: Option<NodeInput>,
+        #[serde(default = "default_bevel_samples")]
+        samples: u32,
+    },
+    /// Blender ShaderNodeVectorTransform: converts point/vector/normal between World/Object/Camera.
+    VectorTransform {
+        vector: NodeInput,
+        #[serde(default)]
+        kind: VectorTransformKind,
+        #[serde(default)]
+        convert_from: TransformSpace,
+        #[serde(default)]
+        convert_to: TransformSpace,
+    },
 }
 
 impl NodeOp {
@@ -1506,6 +1544,13 @@ impl NodeOp {
                     out.push(n);
                 }
             }
+            NodeOp::Bevel { radius, normal, .. } => {
+                out.push(radius);
+                if let Some(n) = normal {
+                    out.push(n);
+                }
+            }
+            NodeOp::VectorTransform { vector, .. } => out.push(vector),
             NodeOp::Displacement { height, mid_level, scale } => {
                 out.push(height);
                 out.push(mid_level);
@@ -2157,6 +2202,11 @@ fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
             f(strength);
             opt(normal, f);
         }
+        NodeOp::Bevel { radius, normal, .. } => {
+            f(radius);
+            opt(normal, f);
+        }
+        NodeOp::VectorTransform { vector, .. } => f(vector),
         NodeOp::Displacement { height, mid_level, scale } => {
             f(height);
             f(mid_level);
@@ -2682,4 +2732,8 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
         ));
     }
     Ok(order)
+}
+
+fn default_bevel_samples() -> u32 {
+    4
 }

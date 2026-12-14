@@ -432,6 +432,17 @@ enum CompiledOp {
         normal: Option<CompiledInput>,
         space: crate::core::graph::ir::NormalMapSpace,
     },
+    Bevel {
+        radius: CompiledInput,
+        normal: Option<CompiledInput>,
+        samples: u32,
+    },
+    VectorTransform {
+        vector: CompiledInput,
+        kind: crate::core::graph::ir::VectorTransformKind,
+        convert_from: crate::core::graph::ir::TransformSpace,
+        convert_to: crate::core::graph::ir::TransformSpace,
+    },
     Displacement {
         height: CompiledInput,
         mid_level: CompiledInput,
@@ -1587,6 +1598,98 @@ fn eval_op(
                 *space,
             ))
         }
+        CompiledOp::Bevel { radius, normal, samples: _ } => {
+            let n_in = normalize3(
+                normal.as_ref().map(|i| i.eval(regs).as_vec3()).unwrap_or(sample.normal),
+            );
+            let bent = normalize3(sample.bent_normal);
+            let r = radius.eval(regs).as_scalar().max(0.0);
+            let w = (r * sample.edge_wear.max(sample.curvature.abs())).clamp(0.0, 1.0);
+            ParamValue::Vec3(normalize3([
+                n_in[0] + (bent[0] - n_in[0]) * w,
+                n_in[1] + (bent[1] - n_in[1]) * w,
+                n_in[2] + (bent[2] - n_in[2]) * w,
+            ]))
+        }
+        CompiledOp::VectorTransform { vector, kind, convert_from, convert_to } => {
+            use crate::core::graph::ir::{TransformSpace as S, VectorTransformKind as K};
+            let mut v = vector.eval(regs).as_vec3();
+            if *convert_from != *convert_to {
+                let offset = [
+                    sample.position_world[0] - sample.position_obj[0],
+                    sample.position_world[1] - sample.position_obj[1],
+                    sample.position_world[2] - sample.position_obj[2],
+                ];
+                let cam_fwd = normalize3(sample.incoming);
+                let up_hint = if cam_fwd[2].abs() > 0.99 { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] };
+                let cam_right = normalize3([
+                    up_hint[1] * cam_fwd[2] - up_hint[2] * cam_fwd[1],
+                    up_hint[2] * cam_fwd[0] - up_hint[0] * cam_fwd[2],
+                    up_hint[0] * cam_fwd[1] - up_hint[1] * cam_fwd[0],
+                ]);
+                let cam_up = normalize3([
+                    cam_fwd[1] * cam_right[2] - cam_fwd[2] * cam_right[1],
+                    cam_fwd[2] * cam_right[0] - cam_fwd[0] * cam_right[2],
+                    cam_fwd[0] * cam_right[1] - cam_fwd[1] * cam_right[0],
+                ]);
+                // Convert `convert_from` -> World
+                let mut w = match convert_from {
+                    S::World => v,
+                    S::Object => {
+                        if *kind == K::Point {
+                            [v[0] + offset[0], v[1] + offset[1], v[2] + offset[2]]
+                        } else {
+                            v
+                        }
+                    }
+                    S::Camera => {
+                        let dir = [
+                            cam_right[0] * v[0] + cam_up[0] * v[1] - cam_fwd[0] * v[2],
+                            cam_right[1] * v[0] + cam_up[1] * v[1] - cam_fwd[1] * v[2],
+                            cam_right[2] * v[0] + cam_up[2] * v[1] - cam_fwd[2] * v[2],
+                        ];
+                        if *kind == K::Point {
+                            [
+                                dir[0] + sample.camera_pos[0],
+                                dir[1] + sample.camera_pos[1],
+                                dir[2] + sample.camera_pos[2],
+                            ]
+                        } else {
+                            dir
+                        }
+                    }
+                };
+                // Convert World -> `convert_to`
+                v = match convert_to {
+                    S::World => w,
+                    S::Object => {
+                        if *kind == K::Point {
+                            [w[0] - offset[0], w[1] - offset[1], w[2] - offset[2]]
+                        } else {
+                            w
+                        }
+                    }
+                    S::Camera => {
+                        if *kind == K::Point {
+                            w = [
+                                w[0] - sample.camera_pos[0],
+                                w[1] - sample.camera_pos[1],
+                                w[2] - sample.camera_pos[2],
+                            ];
+                        }
+                        [
+                            w[0] * cam_right[0] + w[1] * cam_right[1] + w[2] * cam_right[2],
+                            w[0] * cam_up[0] + w[1] * cam_up[1] + w[2] * cam_up[2],
+                            -(w[0] * cam_fwd[0] + w[1] * cam_fwd[1] + w[2] * cam_fwd[2]),
+                        ]
+                    }
+                };
+            }
+            if *kind == K::Normal {
+                v = normalize3(v);
+            }
+            ParamValue::Vec3(v)
+        }
         CompiledOp::Displacement { height, mid_level, scale } => ParamValue::Scalar(
             (height.eval(regs).as_scalar() - mid_level.eval(regs).as_scalar())
                 * scale.eval(regs).as_scalar(),
@@ -2205,6 +2308,17 @@ impl CompiledGraph {
                     strength: lower_in(strength),
                     normal: normal.as_ref().map(lower_in),
                     space: *space,
+                },
+                NodeOp::Bevel { radius, normal, samples } => CompiledOp::Bevel {
+                    radius: lower_in(radius),
+                    normal: normal.as_ref().map(lower_in),
+                    samples: *samples,
+                },
+                NodeOp::VectorTransform { vector, kind, convert_from, convert_to } => CompiledOp::VectorTransform {
+                    vector: lower_in(vector),
+                    kind: *kind,
+                    convert_from: *convert_from,
+                    convert_to: *convert_to,
                 },
                 NodeOp::Displacement { height, mid_level, scale } => CompiledOp::Displacement {
                     height: lower_in(height),
