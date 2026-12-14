@@ -16,11 +16,21 @@ pub mod scene;
 
 pub use color::oklab;
 pub use pipeline::{
-    compositor_pass, csm_shadows, curves, gbuffer_pass, gsplat, light_probes, render_settings,
-    renderer, ssgi_ssr, volumetric, wavefront,
+    compositor_pass, csm_shadows, curves, gbuffer_pass, gp_strokes, gsplat, light_probes,
+    render_settings, renderer, ssgi_ssr, volumetric, wavefront,
 };
 pub use wavefront::{WavefrontRenderParams, WavefrontTriangle};
 pub use curves::{polyline_segments, CurveSegmentData};
+pub use gp_strokes::{
+    gp_decode_aspect, gp_decode_hardness, gp_decode_miter_limit, gp_decode_uvrot,
+    gp_hardness_mask, gp_light_array, gp_lights_from_settings, gp_perceptual_to_scene,
+    gp_scene_to_perceptual, gp_segment_mask, gp_dot_segments,
+    gp_fill_vertex_soup, gp_stroke_segments, gp_thickness_modulate, GpBlendMode, GpFillVertex,
+    GpLight,
+    GpPointInput, GpStrokeSegmentData, GP_FILL_WGSL, GP_FILL_HOLDOUT, GP_FILL_ORDER3D,
+    GP_FILL_USE_LIGHTS, GP_STROKE_WGSL, GP_STROKE_ORDER3D, GP_STROKE_HOLDOUT,
+    GP_STROKE_USE_LIGHTS,
+};
 pub use scene::{camera, mesh};
 
 pub use camera::Camera3D;

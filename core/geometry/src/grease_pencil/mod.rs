@@ -10,8 +10,36 @@
 
 use crate::core::math::Vec3;
 
+pub mod bake;
+pub mod boolean;
+pub mod canvas;
+pub mod curve_eval;
+pub mod erase;
+pub mod fill;
+pub mod flood;
+pub mod guides;
 pub mod interpolate;
+pub mod sculpt;
 
+pub use guides::{gp_snap_to_guide, GpGuideKind};
+
+pub use flood::{gp_flood_fill_loop, gp_trace_image_loops};
+
+pub use erase::{gp_erase_stroke, GpEraseMode};
+pub use sculpt::{
+    gp_sculpt_stroke, gp_vertex_paint_stroke, GpSculptMode, GpSculptParams, GpVertexPaintMode,
+};
+
+pub use bake::gp_mesh_boundary_loops;
+pub use boolean::{gp_boolean_loops, gp_carver, GpBooleanOp};
+pub use canvas::{
+    gp_canvas_project, gp_pen_bezier_stroke, gp_primitive_arc, gp_primitive_box,
+    gp_primitive_circle, gp_primitive_line, gp_reproject_points, gp_reproject_points_surface,
+    GpCanvasMode, GpCanvasPlane,
+};
+
+pub use curve_eval::{evaluate_curve_samples, GpCurveKind, GpCurveSample};
+pub use fill::{triangulate_fill_groups, GpFillCurveInput, GpFillMesh};
 pub use interpolate::{
     compute_auto_flip, gp_ease, interpolate_sequence, interpolate_strokes_between_frames,
     sample_stroke_padded, GpEaseDir, GpEaseKind, GpEasingParams, GpFlipMode,

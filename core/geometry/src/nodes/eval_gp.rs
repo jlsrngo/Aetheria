@@ -29,6 +29,15 @@ fn gp_fill_ctx(ctx: &mut FieldContext, stroke: &GeoGpStroke, point: Option<usize
     ctx.gp_fill_color = c4(stroke.fill_color);
     ctx.gp_opacity = stroke.opacity as f64;
     ctx.gp_fill_opacity = stroke.fill_opacity as f64;
+    ctx.gp_draw_time = stroke
+        .draw_times
+        .get(idx)
+        .or_else(|| stroke.draw_times.first())
+        .map(|&v| v as f64)
+        .unwrap_or(stroke.draw_time as f64);
+    ctx.gp_fill_id = stroke.fill_id as f64;
+    ctx.gp_visible = if stroke.visible { 1.0 } else { 0.0 };
+    ctx.gp_material_index = stroke.material_index as f64;
 }
 
 
@@ -60,11 +69,18 @@ pub(super) fn eval_grease_pencil_to_curves(
     cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::GreasePencilToCurves { grease_pencil,
-                stroke_index, } = kind else { unreachable!() };
+                stroke_index, all_strokes, } = kind else { unreachable!() };
     Ok(    {
                 let gp = graph
                     .eval_grease_pencil(grease_pencil, external, visiting, cache)
                     .map_err(|e| format!("[CHECK] GreasePencilToCurves '{node_id}': {e}"))?;
+                if *all_strokes {
+                    let mut pts: Vec<Vec3> = Vec::new();
+                    for s in &gp.strokes {
+                        pts.extend(s.points.iter().copied());
+                    }
+                    return Ok(GeoValue::Curve(pts));
+                }
                 let stroke = gp.strokes.get(*stroke_index).ok_or_else(|| {
                     format!(
                         "[CHECK] GreasePencilToCurves '{node_id}': stroke_index {stroke_index} out of range ({} strokes)",
@@ -270,4 +286,163 @@ pub(super) fn eval_set_grease_pencil_depth_mode(
                 gp.depth_order_3d = depth_3d;
                 GeoValue::GreasePencil(gp)
             })
+}
+
+fn gp_topo(gp: &GeoGreasePencil) -> std::sync::Arc<CurveTopology> {
+    let splines: Vec<Vec<Vec3>> = gp.strokes.iter().map(|s| s.points.clone()).collect();
+    std::sync::Arc::new(CurveTopology::with_types(
+        &splines,
+        vec![CurveSplineType::Poly.code(); splines.len()],
+        Vec::new(),
+        Vec::new(),
+    ))
+}
+
+pub(super) fn eval_set_grease_pencil_stroke_visibility(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SetGreasePencilStrokeVisibility { grease_pencil, visibility_field, selection_field } = kind else { unreachable!() };
+    let mut gp = graph
+        .eval_grease_pencil(grease_pencil, external, visiting, cache)
+        .map_err(|e| format!("[CHECK] SetGreasePencilStrokeVisibility '{node_id}': {e}"))?;
+    let topo = gp_topo(&gp);
+    let parent = FieldContext {
+        curve_topology: Some(topo.clone()),
+        ..Default::default()
+    };
+    for (si, stroke) in gp.strokes.iter_mut().enumerate() {
+        let mut ctx = topo.curve_context(si, &parent);
+        gp_fill_ctx(&mut ctx, stroke, None);
+        let selected = match selection_field {
+            Some(sel) => sel.eval(&ctx) > 0.5,
+            None => true,
+        };
+        if selected {
+            stroke.visible = visibility_field.eval(&ctx) > 0.5;
+        }
+    }
+    Ok(GeoValue::GreasePencil(gp))
+}
+
+pub(super) fn eval_set_grease_pencil_fill_id(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SetGreasePencilFillId { grease_pencil, fill_id_field, selection_field } = kind else { unreachable!() };
+    let mut gp = graph
+        .eval_grease_pencil(grease_pencil, external, visiting, cache)
+        .map_err(|e| format!("[CHECK] SetGreasePencilFillId '{node_id}': {e}"))?;
+    let topo = gp_topo(&gp);
+    let parent = FieldContext {
+        curve_topology: Some(topo.clone()),
+        ..Default::default()
+    };
+    for (si, stroke) in gp.strokes.iter_mut().enumerate() {
+        let mut ctx = topo.curve_context(si, &parent);
+        gp_fill_ctx(&mut ctx, stroke, None);
+        let selected = match selection_field {
+            Some(sel) => sel.eval(&ctx) > 0.5,
+            None => true,
+        };
+        if selected {
+            stroke.fill_id = fill_id_field.eval(&ctx).round() as i32;
+        }
+    }
+    Ok(GeoValue::GreasePencil(gp))
+}
+
+pub(super) fn eval_set_grease_pencil_draw_time(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::SetGreasePencilDrawTime { grease_pencil, draw_time_field, selection_field } = kind else { unreachable!() };
+    let mut gp = graph
+        .eval_grease_pencil(grease_pencil, external, visiting, cache)
+        .map_err(|e| format!("[CHECK] SetGreasePencilDrawTime '{node_id}': {e}"))?;
+    let topo = gp_topo(&gp);
+    let parent = FieldContext {
+        curve_topology: Some(topo.clone()),
+        ..Default::default()
+    };
+    let mut global = 0usize;
+    for stroke in &mut gp.strokes {
+        for pi in 0..stroke.points.len() {
+            let mut ctx = topo.point_context(global, &parent);
+            gp_fill_ctx(&mut ctx, stroke, Some(pi));
+            global += 1;
+            let selected = match selection_field {
+                Some(sel) => sel.eval(&ctx) > 0.5,
+                None => true,
+            };
+            if selected {
+                stroke.draw_times[pi] = draw_time_field.eval(&ctx) as f32;
+            }
+        }
+    }
+    Ok(GeoValue::GreasePencil(gp))
+}
+
+pub(super) fn eval_grease_pencil_material_info(
+    _graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    _external: &BTreeMap<String, PolyMesh>,
+    _visiting: &mut BTreeSet<String>,
+    _cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::GreasePencilMaterialInfo { material_index } = kind else { unreachable!() };
+    Ok(GeoValue::Str(format!("material:{material_index}")))
+}
+
+pub(super) fn eval_named_layer_selection(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::NamedLayerSelection { grease_pencil, layer_name } = kind else { unreachable!() };
+    let mut gp = graph
+        .eval_grease_pencil(grease_pencil, external, visiting, cache)
+        .map_err(|e| format!("[CHECK] NamedLayerSelection '{node_id}': {e}"))?;
+    if !gp.strokes.iter().any(|s| &s.layer == layer_name) {
+        return Err(format!(
+            "[CHECK] NamedLayerSelection '{node_id}': unknown layer '{layer_name}'"
+        ));
+    }
+    gp.strokes.retain(|s| &s.layer == layer_name);
+    Ok(GeoValue::GreasePencil(gp))
+}
+
+pub(super) fn eval_merge_layers(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::MergeLayers { first, second } = kind else { unreachable!() };
+    let mut gp = graph
+        .eval_grease_pencil(first, external, visiting, cache)
+        .map_err(|e| format!("[CHECK] MergeLayers '{node_id}': {e}"))?;
+    let other = graph
+        .eval_grease_pencil(second, external, visiting, cache)
+        .map_err(|e| format!("[CHECK] MergeLayers '{node_id}': {e}"))?;
+    gp.strokes.extend(other.strokes);
+    Ok(GeoValue::GreasePencil(gp))
 }

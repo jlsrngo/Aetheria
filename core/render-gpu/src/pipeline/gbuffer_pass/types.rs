@@ -118,6 +118,10 @@ pub(crate) struct GbufferTargets {
     pub(crate) planar_refl_depth_view: wgpu::TextureView,
     pub(crate) final_tex: wgpu::Texture,
     pub(crate) final_view: wgpu::TextureView,
+    // K-GP6: copy of the destination frame sampled by the GP composite.
+    #[allow(dead_code)]
+    pub(crate) final_copy_tex: wgpu::Texture,
+    pub(crate) final_copy_view: wgpu::TextureView,
     pub(crate) outline_bg: wgpu::BindGroup,
     pub(crate) outline_ubuf: wgpu::Buffer,
     pub(crate) resolve_ubuf: wgpu::Buffer,
@@ -133,6 +137,20 @@ pub(crate) struct GbufferTargets {
     pub(crate) history_tex: wgpu::Texture,
     pub(crate) history_view: wgpu::TextureView,
     pub(crate) frame_index: u32,
+    // K-GP7 GP accumulation + holdout revealage targets (output-res).
+    // Texture handles are kept alive for their views.
+    #[allow(dead_code)]
+    pub(crate) gp_tex: wgpu::Texture,
+    pub(crate) gp_view: wgpu::TextureView,
+    #[allow(dead_code)]
+    pub(crate) reveal_tex: wgpu::Texture,
+    pub(crate) reveal_view: wgpu::TextureView,
+    // K-GP6 layer-mask target (GP supersample size).
+    #[allow(dead_code)]
+    pub(crate) mask_tex: wgpu::Texture,
+    pub(crate) mask_view: wgpu::TextureView,
+    /// K-GP28 GP accumulation supersample scale (1 or 2).
+    pub(crate) gp_scale: u32,
 }
 
 /// CPU-side EEVEE render passes read back after a frame (K-REN20), at output

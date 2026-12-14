@@ -1715,6 +1715,7 @@ fn aov_pass_name(channel: AovChannel) -> &'static str {
         AovChannel::Normal => "Normal",
         AovChannel::ObjectMask => "ObjectMask",
         AovChannel::Specular => "Specular",
+        AovChannel::GreasePencil => "GreasePencil",
     }
 }
 

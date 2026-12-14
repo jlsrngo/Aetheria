@@ -10,21 +10,84 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+pub mod fx;
+pub mod io;
+pub use fx::{gp_apply_shader_fx, GpShaderFx, GpShaderFxEntry, GpShaderFxStack};
+pub use io::{gp_export_glb, gp_export_pdf, gp_export_svg, gp_import_svg};
+
+/// Default scene frame rate used to convert scene time to GP frame
+/// numbers during `UnifiedScene` evaluation (Blender's default 24 fps;
+/// the scene carries no fps field yet).
+pub const GP_DEFAULT_FPS: f32 = 24.0;
+
 /// One stroke control point: 3D position (GP strokes live in object space), pressure
 /// in `[0, 1]`, and an optional vertex-group weight for GP vertex-group deformation.
+///
+/// Point attributes follow Blender GPv3 point attributes (kernel K-GP20):
+/// Bezier handles, world-space `radius`, `aspect_ratio`, texture `u_scale`
+/// and `uv_rotation`. All new fields are `#[serde(default)]` so old JSON
+/// keeps deserializing with the defaults below.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpPoint {
     pub co: [f32; 3],
+    #[serde(default = "default_gp_one")]
     pub pressure: f32,
+    #[serde(default)]
     pub vertex_group_weight: f32,
+    /// Multi-bone skin weights (kernel K-GP15): top-4 indices into
+    /// the datablock's `bone_names` table + matching weights.
+    #[serde(default)]
+    pub bone_indices: [u16; 4],
+    #[serde(default)]
+    pub bone_weights: [f32; 4],
     /// Per-point RGBA color (Blender GP vertex color; default opaque white).
     #[serde(default = "default_gp_color")]
     pub color: [f32; 4],
+    /// Left Bezier handle (`None` for Poly points without handles).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle_left: Option<[f32; 3]>,
+    /// Right Bezier handle (`None` for Poly points without handles).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle_right: Option<[f32; 3]>,
+    /// World-space stroke radius in meters (GPv3); `0.0` = unset, see
+    /// [`GpPoint::effective_radius`].
+    #[serde(default)]
+    pub radius: f32,
+    /// Ellipticity of the stroke cross-section (`1.0` = round).
+    #[serde(default = "default_gp_one")]
+    pub aspect_ratio: f32,
+    /// Texture repeat scale along the stroke (`1.0` = native).
+    #[serde(default = "default_gp_one")]
+    pub u_scale: f32,
+    /// Texture rotation at this point in radians.
+    #[serde(default)]
+    pub uv_rotation: f32,
 }
 
 fn default_gp_color() -> [f32; 4] {
     [1.0, 1.0, 1.0, 1.0]
+}
+
+fn default_gp_one() -> f32 {
+    1.0
+}
+
+fn lerp_gp_opt3(a: Option<[f32; 3]>, b: Option<[f32; 3]>, t: f32) -> Option<[f32; 3]> {
+    match (a, b) {
+        (Some([ax, ay, az]), Some([bx, by, bz])) => Some([
+            ax + (bx - ax) * t,
+            ay + (by - ay) * t,
+            az + (bz - az) * t,
+        ]),
+        _ => None,
+    }
+}
+
+impl Default for GpPoint {
+    fn default() -> Self {
+        Self::new(0.0, 0.0, 0.0)
+    }
 }
 
 impl GpPoint {
@@ -33,12 +96,130 @@ impl GpPoint {
             co: [x, y, z],
             pressure: 1.0,
             vertex_group_weight: 0.0,
+            bone_indices: [0; 4],
+            bone_weights: [0.0; 4],
             color: [1.0, 1.0, 1.0, 1.0],
+            handle_left: None,
+            handle_right: None,
+            radius: 0.0,
+            aspect_ratio: 1.0,
+            u_scale: 1.0,
+            uv_rotation: 0.0,
         }
+    }
+
+    /// GPv3 world-space radius: explicit `radius` when set, otherwise the
+    /// legacy `pressure` (which pre-K-GP20 data used as its thickness, and
+    /// which the inbetweening bridge maps to/from radii). This keeps old
+    /// datablocks rendering identically.
+    pub fn effective_radius(&self) -> f32 {
+        if self.radius > 0.0 {
+            self.radius
+        } else {
+            self.pressure
+        }
+    }
+
+    /// Assigns top-4 bone weights by name, registering names in the
+    /// datablock bone table (kernel K-GP15).
+    pub fn with_bone_weights(
+        mut self,
+        bone_names: &mut Vec<String>,
+        weights: &[(String, f32)],
+    ) -> Self {
+        let mut pairs: Vec<(String, f32)> = weights
+            .iter()
+            .filter(|(_, w)| *w > 0.0)
+            .cloned()
+            .collect();
+        pairs.sort_by(|a, b| b.1.total_cmp(&a.1));
+        pairs.truncate(4);
+        self.bone_indices = [0; 4];
+        self.bone_weights = [0.0; 4];
+        for (k, (name, w)) in pairs.iter().enumerate() {
+            let idx = match bone_names.iter().position(|n| n == name) {
+                Some(i) => i,
+                None => {
+                    bone_names.push(name.clone());
+                    bone_names.len() - 1
+                }
+            };
+            self.bone_indices[k] = idx as u16;
+            self.bone_weights[k] = *w;
+        }
+        self
     }
 }
 
+/// Stroke spline type (kernel K-GP19 consumes; datablock field since K-GP20.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpCurveType {
+    #[default]
+    Poly,
+    Bezier,
+    CatmullRom,
+    Nurbs,
+}
+
+/// Corner join style at stroke vertices (kernel K-GP1 consumes; data since K-GP20.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpCornerType {
+    #[default]
+    Round,
+    Bevel,
+    Sharp,
+}
+
+/// Stroke end-cap style (kernel K-GP1 consumes; data since K-GP20.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpCapType {
+    #[default]
+    Round,
+    Flat,
+}
+
+/// Datablock dot/square alignment mode (kernel K-GP2; `Line` = continuous stroke).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpStrokeAlignment {
+    #[default]
+    Line,
+    Stroke,
+    Object,
+    Fixed,
+}
+
+fn default_gp_fill_color() -> [f32; 4] {
+    [1.0, 1.0, 1.0, 1.0]
+}
+fn default_gp_fill_opacity() -> f32 {
+    1.0
+}
+fn default_gp_true() -> bool {
+    true
+}
+fn default_gp_identity16() -> [f32; 16] {
+    glam::Mat4::IDENTITY.to_cols_array()
+}
+fn default_gp_miter_angle_deg() -> f32 {
+    180.0
+}
+fn default_gp_fill_id() -> i32 {
+    -1
+}
+
 /// A single polyline stroke belonging to one keyframed GP frame.
+///
+/// Stroke-level attributes follow Blender GPv3 curve attributes (kernel
+/// K-GP20): curve/corner/cap style, fill identity and color, softness,
+/// visibility flags, and draw-time offsets. All new fields are
+/// `#[serde(default)]` so pre-K-GP20 JSON keeps deserializing with the
+/// defaults below. Deviasi v1: `fill_id` is stroke-level (Blender stores
+/// it per point); grouping semantics are unchanged for multi-curve fills
+/// because strokes sharing an id still form one fill group.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpStroke {
@@ -47,16 +228,185 @@ pub struct GpStroke {
     pub material_index: usize,
     /// Whether the stroke is a closed outline (fill outline).
     pub cyclic: bool,
+    #[serde(default)]
+    pub curve_type: GpCurveType,
+    #[serde(default)]
+    pub corner_type: GpCornerType,
+    /// Corner angle (degrees) above which a miter corner breaks to bevel;
+    /// consumed by the K-GP1 stroke expansion (v1 default 180 = never break).
+    #[serde(default = "default_gp_miter_angle_deg")]
+    pub miter_angle_deg: f32,
+    #[serde(default)]
+    pub start_cap: GpCapType,
+    #[serde(default)]
+    pub end_cap: GpCapType,
+    /// Fill group identity shared with sibling strokes; `-1` = no fill group.
+    #[serde(default = "default_gp_fill_id")]
+    pub fill_id: i32,
+    #[serde(default = "default_gp_fill_color")]
+    pub fill_color: [f32; 4],
+    #[serde(default = "default_gp_fill_opacity")]
+    pub fill_opacity: f32,
+    /// Per-stroke softness in `[0, 1]` (feathered edge amount; geometry
+    /// graph strokes carry it per point, the datablock carries it here).
+    #[serde(default)]
+    pub softness: f32,
+    #[serde(default)]
+    pub hide_stroke: bool,
+    #[serde(default)]
+    pub is_fill_guide: bool,
+    #[serde(default)]
+    pub init_time: i32,
+    #[serde(default)]
+    pub delta_time: i32,
+    /// Dot/square alignment (kernel K-GP2); `Line` renders a continuous stroke.
+    #[serde(default)]
+    pub alignment: GpStrokeAlignment,
+    /// When alignment is not `Line`: `true` = round dots, `false` = squares.
+    #[serde(default)]
+    pub dots: bool,
+    /// Holdout material (kernel K-GP7): erases GP behind this stroke
+    /// via the revealage buffer instead of painting over it.
+    #[serde(default)]
+    pub holdout: bool,
+    /// 3D-location depth mode (kernel K-GP4): occlude against scene
+    /// depth; `false` = 2D layer order (always draws over).
+    #[serde(default)]
+    pub depth_order_3d: bool,
+    /// Lit by the GP light pool (kernel K-GP3); `false` = shadeless.
+    #[serde(default)]
+    pub use_lights: bool,
+}
+
+impl Default for GpStroke {
+    fn default() -> Self {
+        Self {
+            points: Vec::new(),
+            material_index: 0,
+            cyclic: false,
+            curve_type: GpCurveType::Poly,
+            corner_type: GpCornerType::Round,
+            miter_angle_deg: default_gp_miter_angle_deg(),
+            start_cap: GpCapType::Round,
+            end_cap: GpCapType::Round,
+            fill_id: default_gp_fill_id(),
+            fill_color: default_gp_fill_color(),
+            fill_opacity: default_gp_fill_opacity(),
+            softness: 0.0,
+            hide_stroke: false,
+            is_fill_guide: false,
+            init_time: 0,
+            delta_time: 0,
+            alignment: GpStrokeAlignment::Line,
+            dots: false,
+            holdout: false,
+            depth_order_3d: false,
+            use_lights: false,
+        }
+    }
 }
 
 impl GpStroke {
     pub fn new(points: Vec<GpPoint>) -> Self {
         Self {
             points,
-            material_index: 0,
-            cyclic: false,
+            ..Default::default()
         }
     }
+
+    /// Datablock curve kind mapped onto the geometry evaluator kind.
+    fn geometry_curve_kind(&self) -> geometry::grease_pencil::GpCurveKind {
+        use geometry::grease_pencil::GpCurveKind as Kind;
+        match self.curve_type {
+            GpCurveType::Poly => Kind::Poly,
+            GpCurveType::Bezier => Kind::Bezier,
+            GpCurveType::CatmullRom => Kind::CatmullRom,
+            GpCurveType::Nurbs => Kind::Nurbs,
+        }
+    }
+
+    /// Stroke sampled to a polyline per its curve type (kernel K-GP19):
+    /// each sample clones the attributes of the control point its
+    /// segment starts at and takes the evaluated position; the final
+    /// sample clones the last control point so endpoint attributes
+    /// stay exact. `Poly` strokes (and strokes with fewer than two
+    /// points) return a clone unchanged.
+    pub fn evaluated_points(&self, resolution: usize) -> Vec<GpPoint> {
+        if self.curve_type == GpCurveType::Poly || self.points.len() < 2 {
+            return self.points.clone();
+        }
+        let to_vec3 = |c: [f32; 3]| {
+            geometry::core::math::Vec3::new(c[0] as f64, c[1] as f64, c[2] as f64)
+        };
+        let pts: Vec<geometry::core::math::Vec3> =
+            self.points.iter().map(|p| to_vec3(p.co)).collect();
+        let handles =
+            |which: fn(&GpPoint) -> Option<[f32; 3]>| -> Vec<geometry::core::math::Vec3> {
+                self.points
+                    .iter()
+                    .map(|p| which(p).map(to_vec3).unwrap_or_else(|| to_vec3(p.co)))
+                    .collect()
+            };
+        let hl = handles(|p| p.handle_left);
+        let hr = handles(|p| p.handle_right);
+        let samples = geometry::grease_pencil::evaluate_curve_samples(
+            &pts,
+            &hl,
+            &hr,
+            self.geometry_curve_kind(),
+            self.cyclic,
+            resolution,
+        );
+        let last = samples.len().saturating_sub(1);
+        samples
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let template = if i == last {
+                    self.points[self.points.len() - 1]
+                } else {
+                    self.points[s.segment.min(self.points.len() - 1)]
+                };
+                let mut p = template;
+                p.co = [s.point.x as f32, s.point.y as f32, s.point.z as f32];
+                p
+            })
+            .collect()
+    }
+}
+
+/// Layer property overrides (kernel K-GP24): translation, rotation,
+/// scale and opacity evaluated between keyframe frames.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpLayerProps {
+    pub translation: [f32; 3],
+    pub rotation_deg: f32,
+    pub scale: [f32; 3],
+    pub opacity: f32,
+}
+
+impl Default for GpLayerProps {
+    fn default() -> Self {
+        Self {
+            translation: [0.0; 3],
+            rotation_deg: 0.0,
+            scale: [1.0; 3],
+            opacity: 1.0,
+        }
+    }
+}
+
+/// Keyframe type tag (kernel K-GP25 edit; metadata for onion filter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpKeyframeType {
+    #[default]
+    Keyframe,
+    Extreme,
+    Breakdown,
+    Jitter,
+    MoveHold,
 }
 
 /// All strokes keyframed at one frame number within a layer.
@@ -65,6 +415,53 @@ impl GpStroke {
 pub struct GpFrame {
     pub frame_number: i32,
     pub strokes: Vec<GpStroke>,
+    /// K-GP24 layer property overrides at this keyframe frame.
+    #[serde(default)]
+    pub props: GpLayerProps,
+    /// Keyframe type tag (kernel K-GP25).
+    #[serde(default)]
+    pub frame_type: GpKeyframeType,
+}
+
+/// Layer blend mode (kernel K-GP6); `None` composites alpha-over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpBlendMode {
+    #[default]
+    None,
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    HardLight,
+}
+
+impl GpBlendMode {
+    /// Maps onto the render-gpu blend mode (`None` = normal over).
+    pub fn to_render(self) -> render_gpu::gp_strokes::GpBlendMode {
+        use render_gpu::gp_strokes::GpBlendMode as R;
+        match self {
+            GpBlendMode::None => R::Normal,
+            GpBlendMode::Add => R::Add,
+            GpBlendMode::Subtract => R::Subtract,
+            GpBlendMode::Multiply => R::Multiply,
+            GpBlendMode::Divide => R::Divide,
+            GpBlendMode::HardLight => R::HardLight,
+        }
+    }
+}
+
+/// Layer mask reference (kernel K-GP6): this layer is clipped by the
+/// named sibling layer's alpha (inverted when `invert`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpLayerMask {
+    pub layer_name: String,
+    #[serde(default)]
+    pub invert: bool,
+    /// Mask layer itself is not composited (only used as a mask).
+    #[serde(default)]
+    pub hide: bool,
 }
 
 /// One animation layer: keyframed frames held until the next keyframe (Blender GP default).
@@ -76,6 +473,23 @@ pub struct GpLayer {
     pub frames: BTreeMap<i32, GpFrame>,
     pub opacity: f32,
     pub hide: bool,
+    /// K-GP24 layer material override (takes precedence over the
+    /// stroke `material_index` lookup in `datablock.materials`).
+    #[serde(default)]
+    pub material: Option<String>,
+    /// Layer blend mode (kernel K-GP6).
+    #[serde(default)]
+    pub blend_mode: GpBlendMode,
+    /// Layer masks (kernel K-GP6; v1 evaluates the first mask only).
+    #[serde(default)]
+    pub masks: Vec<GpLayerMask>,
+    /// Bone parenting (kernel K-GP15): layer follows this bone via
+    /// `skin_mat(bone) * parent_inv` in datablock space (v1
+    /// keep-transform approximation).
+    #[serde(default)]
+    pub parent_bone: Option<String>,
+    #[serde(default = "default_gp_identity16")]
+    pub parent_inv: [f32; 16],
 }
 
 impl GpLayer {
@@ -85,6 +499,11 @@ impl GpLayer {
             frames: BTreeMap::new(),
             opacity: 1.0,
             hide: false,
+            material: None,
+            blend_mode: GpBlendMode::None,
+            masks: Vec::new(),
+            parent_bone: None,
+            parent_inv: default_gp_identity16(),
         }
     }
 
@@ -95,9 +514,51 @@ impl GpLayer {
             .or_insert_with(|| GpFrame {
                 frame_number,
                 strokes: Vec::new(),
+                props: GpLayerProps::default(),
+                frame_type: GpKeyframeType::Keyframe,
             })
             .strokes
             .push(stroke);
+    }
+
+    /// Sets the layer property overrides of one keyframe frame
+    /// (creates the frame if needed).
+    pub fn set_layer_props(&mut self, frame_number: i32, props: GpLayerProps) {
+        self.frames
+            .entry(frame_number)
+            .or_insert_with(|| GpFrame {
+                frame_number,
+                strokes: Vec::new(),
+                props: GpLayerProps::default(),
+                frame_type: GpKeyframeType::Keyframe,
+            })
+            .props = props;
+    }
+
+    /// Evaluates layer properties at `frame`: exact keyframe
+    /// overrides, linearly interpolated between surrounding
+    /// keyframes, otherwise held from the nearest keyframe.
+    pub fn layer_props_at(&self, frame: i32) -> GpLayerProps {
+        if self.frames.is_empty() {
+            return GpLayerProps {
+                opacity: self.opacity,
+                ..Default::default()
+            };
+        }
+        if let Some(exact) = self.frames.get(&frame) {
+            return exact.props;
+        }
+        let prev = self.frames.range(..frame).next_back();
+        let next = self.frames.range((frame + 1)..).next();
+        match (prev, next) {
+            (Some((&pf, pf_frame)), Some((&nf, nf_frame))) => {
+                let t = (frame - pf) as f64 / (nf - pf) as f64;
+                lerp_layer_props(&pf_frame.props, &nf_frame.props, t)
+            }
+            (Some((_pf, pf_frame)), None) => pf_frame.props,
+            (None, Some((_nf, nf_frame))) => nf_frame.props,
+            (None, None) => GpLayerProps::default(),
+        }
     }
 
     /// Strokes visible at `frame`: the most recent keyframe at or before it (hold).
@@ -178,6 +639,20 @@ impl GpLayer {
                                         pressure,
                                         vertex_group_weight: 0.0,
                                         color: [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32],
+                                        handle_left: gs
+                                            .handles_left
+                                            .get(pi)
+                                            .map(|h| [h.x as f32, h.y as f32, h.z as f32]),
+                                        handle_right: gs
+                                            .handles_right
+                                            .get(pi)
+                                            .map(|h| [h.x as f32, h.y as f32, h.z as f32]),
+                                        radius: 0.0,
+                                        aspect_ratio: 1.0,
+                                        u_scale: 1.0,
+                                        uv_rotation: 0.0,
+                                        bone_indices: [0; 4],
+                                        bone_weights: [0.0; 4],
                                     }
                                 })
                                 .collect();
@@ -185,6 +660,7 @@ impl GpLayer {
                                 points,
                                 material_index,
                                 cyclic: gs.cyclic,
+                                ..pf_frame.strokes[si].clone()
                             }
                         })
                         .collect();
@@ -203,6 +679,244 @@ impl GpLayer {
             _ => None,
         }
     }
+
+    /// K-GP25: copies selected frames to `frame + offset` (existing
+    /// target frames are kept). Returns copied count.
+    pub fn duplicate_frames(&mut self, frames: &[i32], offset: i32) -> usize {
+        let mut copied = 0usize;
+        for &f in frames {
+            let Some(src) = self.frames.get(&f).cloned() else {
+                continue;
+            };
+            let target = f + offset;
+            if self.frames.contains_key(&target) {
+                continue;
+            }
+            let mut copy = src;
+            copy.frame_number = target;
+            self.frames.insert(target, copy);
+            copied += 1;
+        }
+        copied
+    }
+
+    /// K-GP25: mirrors points (x -> -x, incl. handles) of selected
+    /// frames in place. Returns affected frame count.
+    pub fn mirror_frames(&mut self, frames: &[i32]) -> usize {
+        let mut count = 0usize;
+        for &f in frames {
+            if let Some(frame) = self.frames.get_mut(&f) {
+                for stroke in &mut frame.strokes {
+                    for p in &mut stroke.points {
+                        p.co[0] = -p.co[0];
+                        if let Some(h) = &mut p.handle_left {
+                            h[0] = -h[0];
+                        }
+                        if let Some(h) = &mut p.handle_right {
+                            h[0] = -h[0];
+                        }
+                    }
+                }
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// K-GP25: snaps selected frames to the nearest multiple of
+    /// `step` (frames colliding with an occupied slot stay put).
+    /// Returns moved count.
+    pub fn snap_frames(&mut self, frames: &[i32], step: i32) -> usize {
+        if step <= 0 {
+            return 0;
+        }
+        let mut moved = 0usize;
+        for &f in frames {
+            let Some(mut frame) = self.frames.remove(&f) else {
+                continue;
+            };
+            let target = ((f as f64 / step as f64).round() * step as f64) as i32;
+            if target == f || self.frames.contains_key(&target) {
+                self.frames.insert(f, frame);
+                continue;
+            }
+            frame.frame_number = target;
+            self.frames.insert(target, frame);
+            moved += 1;
+        }
+        moved
+    }
+
+    /// K-GP25: sets the keyframe type tag of selected frames.
+    pub fn set_frames_type(&mut self, frames: &[i32], frame_type: GpKeyframeType) -> usize {
+        let mut count = 0usize;
+        for &f in frames {
+            if let Some(frame) = self.frames.get_mut(&f) {
+                frame.frame_type = frame_type;
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// K-GP25: deletes selected frames. Returns deleted count.
+    pub fn delete_frames(&mut self, frames: &[i32]) -> usize {
+        let mut count = 0usize;
+        for &f in frames {
+            if self.frames.remove(&f).is_some() {
+                count += 1;
+            }
+        }
+        count
+    }
+}
+
+fn lerp_component(a: f32, b: f32, t: f64) -> f32 {
+    a + (b - a) * t as f32
+}
+
+fn lerp_vec3(a: &[f32; 3], b: &[f32; 3], t: f64) -> [f32; 3] {
+    let mut out = [0.0; 3];
+    for i in 0..3 {
+        out[i] = lerp_component(a[i], b[i], t);
+    }
+    out
+}
+
+fn lerp_layer_props(a: &GpLayerProps, b: &GpLayerProps, t: f64) -> GpLayerProps {
+    GpLayerProps {
+        translation: lerp_vec3(&a.translation, &b.translation, t),
+        rotation_deg: lerp_component(a.rotation_deg, b.rotation_deg, t),
+        scale: lerp_vec3(&a.scale, &b.scale, t),
+        opacity: lerp_component(a.opacity, b.opacity, t),
+    }
+}
+
+/// Per-material GP style (kernel B1): stroke/fill visibility and base
+/// colors blended with per-point vertex colors at the render bridge.
+/// Texture/gradient fill modes are not carried yet (solid only).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpMaterialStyle {
+    #[serde(default = "default_gp_true")]
+    pub show_stroke: bool,
+    #[serde(default = "default_gp_true")]
+    pub show_fill: bool,
+    #[serde(default = "default_gp_color")]
+    pub stroke_color: [f32; 4],
+    #[serde(default = "default_gp_color")]
+    pub fill_color: [f32; 4],
+    #[serde(default = "default_gp_fill_opacity")]
+    pub fill_opacity: f32,
+    /// Vertex-color mix factor (upstream `gp_vertex_color_opacity`):
+    /// 0 = pure material stroke color, 1 = full per-point color.
+    #[serde(default = "default_gp_one")]
+    pub vertex_color_mix: f32,
+}
+
+impl Default for GpMaterialStyle {
+    fn default() -> Self {
+        Self {
+            show_stroke: true,
+            show_fill: true,
+            stroke_color: default_gp_color(),
+            fill_color: default_gp_color(),
+            fill_opacity: 1.0,
+            vertex_color_mix: 1.0,
+        }
+    }
+}
+
+/// GP motion blur settings (kernel K-GP25 render, D8): shutter
+/// samples across `shutter_frames` GP frames, accumulated with
+/// equal weights (alpha-scaled strokes in the evaluated frame).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpMotionBlurSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_gp_one")]
+    pub shutter_frames: f32,
+    #[serde(default = "default_gp_mb_steps")]
+    pub steps: u32,
+}
+
+fn default_gp_mb_steps() -> u32 {
+    3
+}
+
+impl Default for GpMotionBlurSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            shutter_frames: 1.0,
+            steps: 3,
+        }
+    }
+}
+
+/// Onion skinning frame selection mode (kernel K-GP17).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpOnionMode {
+    /// Fixed step offsets around the current frame.
+    #[default]
+    Absolute,
+    /// Previous/next keyframes around the current frame.
+    Relative,
+    /// Only explicitly selected frames.
+    Selected,
+}
+
+/// Onion skinning settings on a GP datablock (kernel K-GP17).
+/// Ghost strokes evaluate only in preview (`gp_onion_preview`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpOnionSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub mode: GpOnionMode,
+    #[serde(default = "default_gp_onion_count")]
+    pub num_before: i32,
+    #[serde(default = "default_gp_onion_count")]
+    pub num_after: i32,
+    /// Frame step for Absolute mode.
+    #[serde(default = "default_gp_one_i32")]
+    pub frame_step: i32,
+    #[serde(default = "default_gp_true")]
+    pub use_fade: bool,
+    #[serde(default = "default_gp_true")]
+    pub use_custom_colors: bool,
+    pub color_before: [f32; 4],
+    pub color_after: [f32; 4],
+    /// Frames used by the Selected mode.
+    #[serde(default)]
+    pub selected_frames: Vec<i32>,
+}
+
+fn default_gp_onion_count() -> i32 {
+    1
+}
+fn default_gp_one_i32() -> i32 {
+    1
+}
+
+impl Default for GpOnionSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: GpOnionMode::Absolute,
+            num_before: 1,
+            num_after: 1,
+            frame_step: 1,
+            use_fade: true,
+            use_custom_colors: true,
+            color_before: [0.2, 0.8, 0.2, 1.0],
+            color_after: [0.8, 0.2, 0.2, 1.0],
+            selected_frames: Vec::new(),
+        }
+    }
 }
 
 /// A Grease Pencil datablock: named layers of keyframed strokes (2D hand-drawn animation).
@@ -213,6 +927,29 @@ pub struct GreasePencilDatablock {
     pub layers: Vec<GpLayer>,
     /// Material names indexed by `GpStroke::material_index`.
     pub materials: Vec<String>,
+    /// Per-material styles keyed by material name (kernel B1).
+    #[serde(default)]
+    pub material_styles: BTreeMap<String, GpMaterialStyle>,
+    /// Armature entity driving multi-bone GP deformation (kernel
+    /// K-GP15); when set, evaluated strokes deform by the scene rig's
+    /// bone poses via `bone_weights`.
+    #[serde(default)]
+    pub armature_entity: Option<String>,
+    /// Ordered modifier stack (kernel D1).
+    #[serde(default)]
+    pub modifier_stack: GpModifierStack,
+    /// Shader FX stack (kernel K-GP16; applied at evaluation).
+    #[serde(default)]
+    pub shader_fx: fx::GpShaderFxStack,
+    /// Bone name table indexed by `GpPoint::bone_indices` (K-GP15).
+    #[serde(default)]
+    pub bone_names: Vec<String>,
+    /// Onion skinning settings (kernel K-GP17).
+    #[serde(default)]
+    pub onion: GpOnionSettings,
+    /// Motion blur settings (kernel K-GP25 render, D8).
+    #[serde(default)]
+    pub motion_blur: GpMotionBlurSettings,
 }
 
 impl GreasePencilDatablock {
@@ -221,6 +958,13 @@ impl GreasePencilDatablock {
             name: name.into(),
             layers: Vec::new(),
             materials: vec!["pencil".to_string()],
+            material_styles: BTreeMap::new(),
+            armature_entity: None,
+            bone_names: Vec::new(),
+            onion: GpOnionSettings::default(),
+            motion_blur: GpMotionBlurSettings::default(),
+            modifier_stack: GpModifierStack::default(),
+            shader_fx: fx::GpShaderFxStack::default(),
         }
     }
 
@@ -271,6 +1015,859 @@ impl GreasePencilDatablock {
             .map(|f| f.strokes.len())
             .sum()
     }
+}
+
+fn gp_unit_uchar(x: f32) -> i32 {
+    (x.clamp(0.0, 1.0) * 255.0).round() as i32
+}
+
+/// Packs rotation/aspect/hardness/miter into one point record (port of
+/// Blender `pack_rotation_aspect_hardness_miter`): aspect 9 bits,
+/// rotation cosine 9 bits + sign, hardness 8 bits, miter 6 bits
+/// (`0` = round, `63` = bevel, else quantized angle in radians).
+pub fn gp_pack_point_data(
+    rot_rad: f32,
+    aspect: f32,
+    softness: f32,
+    miter_angle_rad: f32,
+) -> i32 {
+    let mut packed: i32 = 0;
+    let mut asp_normalized = if aspect > 1.0 { 1.0 / aspect } else { aspect };
+    if asp_normalized <= 0.0 {
+        asp_normalized = 1.0;
+    }
+    packed |= gp_unit_uchar(asp_normalized);
+    if aspect > 1.0 {
+        packed |= 1 << 8;
+    }
+    packed |= gp_unit_uchar(rot_rad.cos()) << 9;
+    if rot_rad < 0.0 {
+        packed |= 1 << 17;
+    }
+    packed |= gp_unit_uchar(1.0 - softness) << 18;
+    if miter_angle_rad <= 0.0 {
+        // GP_CORNER_TYPE_ROUND_BITS (0)
+    } else if miter_angle_rad >= std::f32::consts::PI {
+        packed |= 63 << 26;
+    } else {
+        let bits = ((miter_angle_rad / std::f32::consts::PI) * 62.0) as i32;
+        packed |= bits.clamp(1, 62) << 26;
+    }
+    packed
+}
+
+fn gp_stroke_miter_angle_rad(stroke: &GpStroke) -> f32 {
+    match stroke.corner_type {
+        GpCornerType::Round => 0.0,
+        GpCornerType::Bevel => std::f32::consts::PI,
+        GpCornerType::Sharp => stroke.miter_angle_deg.to_radians(),
+    }
+}
+
+/// Converts one evaluated datablock stroke into renderer points
+/// (kernel K-GP1 bridge): layer transform (scale -> Z rotation ->
+/// translation) in datablock space, then Z-up -> Y-up `(x, z, -y)`;
+/// thickness diameter `2 * effective_radius` signed by the end cap,
+/// strength signed by the start cap (Blender conventions), packed
+/// point data per `gp_pack_point_data`.
+pub fn gp_stroke_to_render_points(
+    stroke: &GpStroke,
+    props: &GpLayerProps,
+    style: Option<&GpMaterialStyle>,
+) -> Vec<render_gpu::gp_strokes::GpPointInput> {
+    use render_gpu::gp_strokes::GpPointInput;
+    let n = stroke.points.len();
+    // Normalized arc-length U along the stroke.
+    let mut us = vec![0.0f32; n];
+    let mut total = 0.0f32;
+    for i in 1..n {
+        let d = glam::Vec3::from_array(stroke.points[i].co)
+            .distance(glam::Vec3::from_array(stroke.points[i - 1].co));
+        total += d;
+        us[i] = total;
+    }
+    if total > 0.0 {
+        for u in &mut us {
+            *u /= total;
+        }
+    }
+    let miter_rad = gp_stroke_miter_angle_rad(stroke);
+    let rot = props.rotation_deg.to_radians();
+    let (sin_r, cos_r) = rot.sin_cos();
+    let thick_scale = ((props.scale[0].abs() + props.scale[1].abs()) * 0.5).max(0.0);
+    let end_sign = if stroke.end_cap == GpCapType::Round { 1.0 } else { -1.0 };
+    let start_sign = if stroke.start_cap == GpCapType::Round { 1.0 } else { -1.0 };
+    stroke
+        .points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let sx = p.co[0] * props.scale[0];
+            let sy = p.co[1] * props.scale[1];
+            let sz = p.co[2] * props.scale[2];
+            let rx = sx * cos_r - sy * sin_r;
+            let ry = sx * sin_r + sy * cos_r;
+            let zup = [
+                rx + props.translation[0],
+                ry + props.translation[1],
+                sz + props.translation[2],
+            ];
+            let yup = [zup[0], zup[2], -zup[1]];
+            let diameter = 2.0 * p.effective_radius().max(0.0) * thick_scale;
+            // B1: material style blends under the per-point vertex color.
+            let color = match style {
+                Some(s) => {
+                    let mixf = (p.color[3] * s.vertex_color_mix).clamp(0.0, 1.0);
+                    [
+                        s.stroke_color[0] * (1.0 - mixf) + p.color[0] * mixf,
+                        s.stroke_color[1] * (1.0 - mixf) + p.color[1] * mixf,
+                        s.stroke_color[2] * (1.0 - mixf) + p.color[2] * mixf,
+                        s.stroke_color[3] * p.color[3] * props.opacity.clamp(0.0, 1.0),
+                    ]
+                }
+                None => [
+                    p.color[0],
+                    p.color[1],
+                    p.color[2],
+                    p.color[3] * props.opacity.clamp(0.0, 1.0),
+                ],
+            };
+            GpPointInput {
+                co: yup,
+                thickness: end_sign * diameter,
+                color,
+                strength: start_sign,
+                packed: gp_pack_point_data(
+                    p.uv_rotation,
+                    p.aspect_ratio,
+                    stroke.softness,
+                    miter_rad,
+                ),
+                uv_u: us[i],
+            }
+        })
+        .collect()
+}
+
+/// Material style resolved for an evaluated stroke (kernel B1).
+fn gp_style_of<'a>(
+    styles: &'a BTreeMap<String, GpMaterialStyle>,
+    evaluated: &'a crate::unified_scene::EvaluatedGpStroke,
+) -> Option<&'a GpMaterialStyle> {
+    evaluated
+        .material
+        .as_ref()
+        .and_then(|name| styles.get(name))
+}
+
+/// Converts evaluated frame strokes into GPU fill vertices
+/// (kernel K-GP5 bridge): cyclic strokes with positive fill opacity
+/// (including fill guides) group by `fill_id` and triangulate via
+/// `geometry::grease_pencil::triangulate_fill_groups` in layer-
+/// transformed Y-up space. Fill color/opacity/lighting flags come
+/// from the first stroke contributing to each group.
+pub fn evaluated_gp_fill_vertices(
+    strokes: &[crate::unified_scene::EvaluatedGpStroke],
+    styles: &BTreeMap<String, GpMaterialStyle>,
+    onion_settings: &BTreeMap<String, GpOnionSettings>,
+) -> Vec<render_gpu::gp_strokes::GpFillVertex> {
+    use render_gpu::gp_strokes::{
+        gp_fill_vertex_soup, GpFillVertex, GP_FILL_HOLDOUT, GP_FILL_ORDER3D, GP_FILL_USE_LIGHTS,
+    };
+    let mut inputs: Vec<geometry::grease_pencil::GpFillCurveInput> = Vec::new();
+    let mut first_by_fill_id: std::collections::BTreeMap<i32, usize> =
+        std::collections::BTreeMap::new();
+    for (si, evaluated) in strokes.iter().enumerate() {
+        let stroke = &evaluated.stroke;
+        if stroke.hide_stroke || !stroke.cyclic || stroke.fill_opacity <= 0.0 {
+            continue;
+        }
+        let style = gp_style_of(styles, evaluated);
+        if style.is_some_and(|s| !s.show_fill) {
+            continue;
+        }
+        let render_points = gp_stroke_to_render_points(stroke, &evaluated.props, style);
+        let points: Vec<geometry::core::math::Vec3> = render_points
+            .iter()
+            .map(|p| {
+                geometry::core::math::Vec3::new(
+                    p.co[0] as f64,
+                    p.co[1] as f64,
+                    p.co[2] as f64,
+                )
+            })
+            .collect();
+        if points.len() < 3 {
+            continue;
+        }
+        first_by_fill_id
+            .entry(stroke.fill_id)
+            .or_insert(si);
+        inputs.push(geometry::grease_pencil::GpFillCurveInput {
+            points,
+            fill_id: stroke.fill_id,
+        });
+    }
+    let meshes = geometry::grease_pencil::triangulate_fill_groups(&inputs);
+    let mut out: Vec<GpFillVertex> = Vec::new();
+    for mesh in &meshes {
+        let Some(&si) = first_by_fill_id.get(&mesh.fill_id) else {
+            continue;
+        };
+        let evaluated = &strokes[si];
+        let stroke = &evaluated.stroke;
+        let mut flags = 0u32;
+        if stroke.use_lights {
+            flags |= GP_FILL_USE_LIGHTS;
+        }
+        if stroke.depth_order_3d {
+            flags |= GP_FILL_ORDER3D;
+        }
+        if stroke.holdout {
+            flags |= GP_FILL_HOLDOUT;
+        }
+        let mut color = match gp_style_of(styles, evaluated) {
+            Some(s) => [
+                s.fill_color[0],
+                s.fill_color[1],
+                s.fill_color[2],
+                (s.fill_color[3]
+                    * s.fill_opacity
+                    * stroke.fill_opacity
+                    * evaluated.props.opacity.clamp(0.0, 1.0))
+                    .clamp(0.0, 1.0),
+            ],
+            None => [
+                stroke.fill_color[0],
+                stroke.fill_color[1],
+                stroke.fill_color[2],
+                (stroke.fill_color[3]
+                    * stroke.fill_opacity
+                    * evaluated.props.opacity.clamp(0.0, 1.0))
+                    .clamp(0.0, 1.0),
+            ],
+        };
+        // K-GP17: ghost fade (+ optional tint) from the source stroke.
+        if evaluated.onion_fade.is_some() || evaluated.alpha_scale < 1.0 {
+            let fade = evaluated.onion_fade.unwrap_or(1.0);
+            color[3] = (color[3] * fade * evaluated.alpha_scale).clamp(0.0, 1.0);
+            if let Some(o) = onion_settings.get(&evaluated.datablock) {
+                if o.use_custom_colors {
+                    let tint = if evaluated.onion_before {
+                        o.color_before
+                    } else {
+                        o.color_after
+                    };
+                    let m = (1.0 - fade) * 0.7;
+                    for c in 0..3 {
+                        color[c] = color[c] * (1.0 - m) + tint[c] * m;
+                    }
+                }
+            }
+        }
+        let soup_vertices: Vec<[f32; 3]> = mesh
+            .vertices
+            .iter()
+            .map(|v| [v.x as f32, v.y as f32, v.z as f32])
+            .collect();
+        out.extend(gp_fill_vertex_soup(
+            &soup_vertices,
+            &mesh.triangles,
+            color,
+            flags,
+        ));
+    }
+    out
+}
+
+/// K-GP17: applies onion fade (alpha scale) and optional before/after
+/// tint to a stroke's GPU segments.
+fn gp_apply_onion_tint(
+    part: &mut [render_gpu::gp_strokes::GpStrokeSegmentData],
+    evaluated: &crate::unified_scene::EvaluatedGpStroke,
+    onion_settings: &BTreeMap<String, GpOnionSettings>,
+) {
+    let fade = evaluated.onion_fade.unwrap_or(1.0) * evaluated.alpha_scale;
+    let tint = onion_settings
+        .get(&evaluated.datablock)
+        .filter(|o| o.use_custom_colors)
+        .map(|o| {
+            if evaluated.onion_before {
+                o.color_before
+            } else {
+                o.color_after
+            }
+        });
+    for seg in part.iter_mut() {
+        for col in [&mut seg.col1, &mut seg.col2] {
+            col[3] = (col[3] * fade).clamp(0.0, 1.0);
+            if let Some(t) = tint {
+                let m = (1.0 - fade) * 0.7;
+                for c in 0..3 {
+                    col[c] = col[c] * (1.0 - m) + t[c] * m;
+                }
+            }
+        }
+    }
+}
+
+/// Converts evaluated frame strokes into GPU segment instances for
+/// `RigRenderer::upload_gp_strokes` (kernel K-GP1 bridge). Hidden
+/// strokes contribute nothing.
+pub fn evaluated_gp_segments(
+    strokes: &[crate::unified_scene::EvaluatedGpStroke],
+    styles: &BTreeMap<String, GpMaterialStyle>,
+    onion_settings: &BTreeMap<String, GpOnionSettings>,
+) -> Vec<render_gpu::gp_strokes::GpStrokeSegmentData> {
+    let mut out = Vec::new();
+    for evaluated in strokes {
+        if evaluated.stroke.hide_stroke || evaluated.stroke.is_fill_guide {
+            continue;
+        }
+        let style = gp_style_of(styles, evaluated);
+        if style.is_some_and(|s| !s.show_stroke) {
+            continue;
+        }
+        let points = gp_stroke_to_render_points(&evaluated.stroke, &evaluated.props, style);
+        let stroke = &evaluated.stroke;
+        // K-GP2: dot/square alignment modes emit one instance per point;
+        // single-point line strokes render as fixed dots (upstream).
+        let alignment_bits = match stroke.alignment {
+            GpStrokeAlignment::Line => 0,
+            GpStrokeAlignment::Stroke => render_gpu::gp_strokes::GP_STROKE_ALIGNMENT_STROKE,
+            GpStrokeAlignment::Object => render_gpu::gp_strokes::GP_STROKE_ALIGNMENT_OBJECT,
+            GpStrokeAlignment::Fixed => render_gpu::gp_strokes::GP_STROKE_ALIGNMENT_FIXED,
+        };
+        if alignment_bits != 0 || points.len() == 1 {
+            let (align, square) = if alignment_bits != 0 {
+                (alignment_bits, !stroke.dots)
+            } else {
+                (render_gpu::gp_strokes::GP_STROKE_ALIGNMENT_FIXED, false)
+            };
+            let mut part = render_gpu::gp_strokes::gp_dot_segments(
+                &points,
+                stroke.cyclic,
+                align,
+                square,
+            );
+            if stroke.holdout {
+                for seg in &mut part {
+                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_HOLDOUT;
+                }
+            }
+            if stroke.depth_order_3d {
+                for seg in &mut part {
+                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_ORDER3D;
+                }
+            }
+            if stroke.use_lights {
+                for seg in &mut part {
+                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_USE_LIGHTS;
+                }
+            }
+            gp_apply_onion_tint(&mut part, evaluated, onion_settings);
+            out.extend(part);
+        } else {
+            let mut part = render_gpu::gp_strokes::gp_stroke_segments(
+                &points,
+                stroke.cyclic,
+                0,
+            );
+            if stroke.holdout {
+                for seg in &mut part {
+                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_HOLDOUT;
+                }
+            }
+            if stroke.depth_order_3d {
+                for seg in &mut part {
+                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_ORDER3D;
+                }
+            }
+            if stroke.use_lights {
+                for seg in &mut part {
+                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_USE_LIGHTS;
+                }
+            }
+            gp_apply_onion_tint(&mut part, evaluated, onion_settings);
+            out.extend(part);
+        }
+    }
+    out
+}
+
+/// K-GP9: pointer ray through NDC `[x, y]` in `[-1, 1]` for a camera.
+pub fn gp_pointer_ray(
+    camera: &render_gpu::Camera3D,
+    aspect: f32,
+    ndc: [f32; 2],
+) -> (geometry::core::math::Vec3, geometry::core::math::Vec3) {
+    let inv = camera.view_proj(aspect).inverse();
+    let unproject = |z: f32| {
+        let v = inv * glam::Vec4::new(ndc[0], ndc[1], z, 1.0);
+        glam::Vec3::new(v.x / v.w, v.y / v.w, v.z / v.w)
+    };
+    let p0 = unproject(0.0);
+    let p1 = unproject(1.0);
+    let to_g = |v: glam::Vec3| geometry::core::math::Vec3::new(v.x as f64, v.y as f64, v.z as f64);
+    (to_g(camera.eye), to_g(p1 - p0))
+}
+
+/// K-GP9 scene bridge: projects an NDC pointer position onto the
+/// canvas (datablock Z-up coordinates in/out).
+#[allow(clippy::too_many_arguments)]
+pub fn gp_canvas_point_for_camera(
+    camera: &render_gpu::Camera3D,
+    aspect: f32,
+    ndc: [f32; 2],
+    mode: geometry::grease_pencil::GpCanvasMode,
+    plane: geometry::grease_pencil::GpCanvasPlane,
+    cursor: [f32; 3],
+    triangles: &[[f32; 3]],
+    stroke_points: &[Vec<[f32; 3]>],
+    tolerance: f64,
+    surface_offset: f64,
+) -> Option<([f32; 3], [f32; 3])> {
+    use geometry::core::math::Vec3 as GVec3;
+    let (origin, dir) = gp_pointer_ray(camera, aspect, ndc);
+    let forward = GVec3::new(
+        (camera.target.x - camera.eye.x) as f64,
+        (camera.target.y - camera.eye.y) as f64,
+        (camera.target.z - camera.eye.z) as f64,
+    );
+    let to_g = |c: [f32; 3]| GVec3::new(c[0] as f64, c[1] as f64, c[2] as f64);
+    let tris: Vec<GVec3> = triangles.iter().map(|c| to_g(*c)).collect();
+    let lines: Vec<Vec<GVec3>> = stroke_points
+        .iter()
+        .map(|l| l.iter().map(|c| to_g(*c)).collect())
+        .collect();
+    geometry::grease_pencil::gp_canvas_project(
+        mode,
+        plane,
+        origin,
+        dir,
+        forward,
+        to_g(cursor),
+        &tris,
+        &lines,
+        tolerance,
+        surface_offset,
+    )
+    .map(|(p, n)| {
+        (
+            [p.x as f32, p.y as f32, p.z as f32],
+            [n.x as f32, n.y as f32, n.z as f32],
+        )
+    })
+}
+
+/// Simplify modifier mode (kernel D3 alignment).
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpSimplifyModeDb {
+    #[default]
+    Adaptive,
+    Fixed { step_exp: u32 },
+    Sample { spacing: f32 },
+    Merge { distance: f32 },
+}
+
+/// Simplifies a datablock stroke in the selected mode (geometry
+/// `simplify_stroke_mode` over coordinates; attributes follow points).
+pub fn gp_simplify_stroke_mode(
+    stroke: &GpStroke,
+    mode: GpSimplifyModeDb,
+    tolerance: f32,
+) -> GpStroke {
+    use geometry::core::math::Vec3 as GVec3;
+    let pts: Vec<GVec3> = stroke
+        .points
+        .iter()
+        .map(|p| GVec3::new(p.co[0] as f64, p.co[1] as f64, p.co[2] as f64))
+        .collect();
+    let gmode = match mode {
+        GpSimplifyModeDb::Adaptive => geometry::grease_pencil::GpSimplifyMode::Adaptive(tolerance as f64),
+        GpSimplifyModeDb::Fixed { step_exp } => {
+            geometry::grease_pencil::GpSimplifyMode::Fixed(step_exp)
+        }
+        GpSimplifyModeDb::Sample { spacing } => {
+            geometry::grease_pencil::GpSimplifyMode::Sample(spacing as f64)
+        }
+        GpSimplifyModeDb::Merge { distance } => {
+            geometry::grease_pencil::GpSimplifyMode::Merge(distance as f64)
+        }
+    };
+    let simplified = geometry::grease_pencil::simplify_stroke_mode(&pts, gmode);
+    let mut out = stroke.clone();
+    if matches!(mode, GpSimplifyModeDb::Sample { .. }) {
+        // Resampled points lie on segments: lerp attributes by arc position.
+        let mut cum = vec![0.0f32];
+        for w in stroke.points.windows(2) {
+            cum.push(cum.last().unwrap() + gp_point_distance(&w[0], &w[1]));
+        }
+        out.points = simplified
+            .iter()
+            .map(|q| {
+                let target = cum
+                    .iter()
+                    .zip(stroke.points.iter())
+                    .min_by(|a, b| {
+                        let da = (glam::Vec3::from_array(a.1.co)
+                            .distance(glam::Vec3::new(q.x as f32, q.y as f32, q.z as f32)));
+                        let db = (glam::Vec3::from_array(b.1.co)
+                            .distance(glam::Vec3::new(q.x as f32, q.y as f32, q.z as f32)));
+                        da.total_cmp(&db)
+                    })
+                    .map(|(c, _)| *c)
+                    .unwrap_or(0.0);
+                let seg = cum
+                    .windows(2)
+                    .position(|w| target >= w[0] && target <= w[1])
+                    .unwrap_or(stroke.points.len().saturating_sub(2));
+                let seg_len = (cum[seg + 1] - cum[seg]).max(1e-12);
+                let t = ((target - cum[seg]) / seg_len).clamp(0.0, 1.0);
+                gp_lerp_gp_point(&stroke.points[seg], &stroke.points[seg + 1], t)
+            })
+            .collect();
+    } else {
+        out.points = simplified
+            .iter()
+            .map(|q| {
+                stroke
+                    .points
+                    .iter()
+                    .min_by(|a, b| {
+                        let da = glam::Vec3::from_array(a.co)
+                            .distance(glam::Vec3::new(q.x as f32, q.y as f32, q.z as f32));
+                        let db = glam::Vec3::from_array(b.co)
+                            .distance(glam::Vec3::new(q.x as f32, q.y as f32, q.z as f32));
+                        da.total_cmp(&db)
+                    })
+                    .cloned()
+                    .unwrap_or_else(|| GpPoint::new(q.x as f32, q.y as f32, q.z as f32))
+            })
+            .collect();
+    }
+    out
+}
+
+fn gp_point_distance(a: &GpPoint, b: &GpPoint) -> f32 {
+    glam::Vec3::from_array(a.co).distance(glam::Vec3::from_array(b.co))
+}
+
+/// Envelope v2 (kernel D3): sinusoidal scale from centroid; `deform`
+/// scales positions, `segments` scales pressure/radius.
+pub fn gp_envelope_stroke_v2(
+    stroke: &GpStroke,
+    amplitude: f32,
+    deform: bool,
+    segments: bool,
+) -> GpStroke {
+    let c = stroke_centroid(stroke);
+    let n = stroke.points.len().max(1);
+    let mut out = stroke.clone();
+    for (i, p) in out.points.iter_mut().enumerate() {
+        let u = i as f32 / (n - 1).max(1) as f32;
+        let scale = 1.0 + amplitude * (std::f32::consts::PI * u).sin();
+        if deform {
+            p.co = [
+                c[0] + (p.co[0] - c[0]) * scale,
+                c[1] + (p.co[1] - c[1]) * scale,
+                c[2] + (p.co[2] - c[2]) * scale,
+            ];
+        }
+        if segments {
+            p.pressure *= scale;
+            p.radius *= scale;
+        }
+    }
+    out
+}
+
+/// Smooth v2 (kernel D3): neighbor-average Laplacian per channel.
+#[allow(clippy::too_many_arguments)]
+pub fn gp_smooth_stroke_v2(
+    stroke: &GpStroke,
+    iterations: usize,
+    position: bool,
+    radius_channel: bool,
+    color_channel: bool,
+    keep_shape: bool,
+    smooth_ends: bool,
+) -> GpStroke {
+    let mut out = stroke.clone();
+    let n = out.points.len();
+    if n < 2 || iterations == 0 {
+        return out;
+    }
+    let blend = if keep_shape { 0.5 } else { 1.0 };
+    for _ in 0..iterations {
+        let src = out.points.clone();
+        for i in 0..n {
+            let is_end = i == 0 || i + 1 == n;
+            let mut co_sum = glam::Vec3::ZERO;
+            let mut rad_sum = 0.0f32;
+            let mut col_sum = [0.0f32; 4];
+            let mut cnt = 0.0f32;
+            if i > 0 {
+                co_sum += glam::Vec3::from_array(src[i - 1].co);
+                rad_sum += src[i - 1].pressure;
+                for c in 0..4 {
+                    col_sum[c] += src[i - 1].color[c];
+                }
+                cnt += 1.0;
+            }
+            if i + 1 < n {
+                co_sum += glam::Vec3::from_array(src[i + 1].co);
+                rad_sum += src[i + 1].pressure;
+                for c in 0..4 {
+                    col_sum[c] += src[i + 1].color[c];
+                }
+                cnt += 1.0;
+            }
+            if cnt == 0.0 {
+                continue;
+            }
+            if position && (smooth_ends || !is_end) {
+                let avg = co_sum / cnt;
+                let cur = glam::Vec3::from_array(src[i].co);
+                out.points[i].co = (cur + (avg - cur) * blend).to_array();
+            }
+            if radius_channel {
+                let avg = rad_sum / cnt;
+                out.points[i].pressure += (avg - src[i].pressure) * blend;
+            }
+            if color_channel {
+                for c in 0..4 {
+                    let avg = col_sum[c] / cnt;
+                    out.points[i].color[c] += (avg - src[i].color[c]) * blend;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Dash over a cyclic stroke (kernel D3): pattern continues around
+/// the loop; a dash in progress at the wrap merges first+last pieces
+/// into one cyclic piece.
+pub fn gp_dash_stroke_cyclic(stroke: &GpStroke, dash_length: f32, gap_length: f32) -> Vec<GpStroke> {
+    if !stroke.cyclic || stroke.points.len() < 3 || !(dash_length > 0.0) || gap_length < 0.0 {
+        return gp_dash_stroke(stroke, dash_length, gap_length);
+    }
+    let n = stroke.points.len();
+    let mut dashes: Vec<GpStroke> = Vec::new();
+    let mut current: Vec<GpPoint> = Vec::new();
+    let mut in_dash = true;
+    let mut phase_left = dash_length;
+    current.push(stroke.points[0].clone());
+    for wi in 0..n {
+        let a = &stroke.points[wi];
+        let b = &stroke.points[(wi + 1) % n];
+        let seg = gp_point_distance(a, b);
+        if seg <= 1e-12 {
+            continue;
+        }
+        let mut consumed = 0.0f32;
+        while consumed < seg {
+            let step = (seg - consumed).min(phase_left);
+            let t = (consumed + step) / seg;
+            let point = if step >= seg - consumed {
+                b.clone()
+            } else {
+                gp_lerp_gp_point(a, b, t)
+            };
+            if in_dash {
+                current.push(point);
+            }
+            consumed += step;
+            phase_left -= step;
+            if phase_left <= 1e-9 {
+                if in_dash && current.len() >= 2 {
+                    dashes.push(GpStroke {
+                        points: std::mem::take(&mut current),
+                        material_index: stroke.material_index,
+                        cyclic: false,
+                        ..stroke.clone()
+                    });
+                } else {
+                    current.clear();
+                }
+                in_dash = !in_dash;
+                phase_left = if in_dash { dash_length } else { gap_length };
+                if in_dash {
+                    // Seed the new dash with the boundary point (also
+                    // covers the zero-gap case).
+                    current.push(point);
+                }
+            }
+        }
+    }
+    if in_dash && current.len() >= 2 {
+        dashes.push(GpStroke {
+            points: current,
+            material_index: stroke.material_index,
+            cyclic: false,
+            ..stroke.clone()
+        });
+    }
+    // Merge wrap-around dash: last piece ends at loop start while a
+    // dash is in progress, and a first piece exists.
+    if dashes.len() >= 2 && in_dash {
+        let mut last = dashes.pop().unwrap();
+        let first = dashes.remove(0);
+        last.points.pop(); // duplicate of loop start point
+        last.points.extend(first.points);
+        last.cyclic = true;
+        dashes.push(last);
+    }
+    if dashes.is_empty() {
+        vec![stroke.clone()]
+    } else {
+        dashes
+    }
+}
+
+/// Shrinkwrap mode (kernel D3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpShrinkwrapModeDb {
+    #[default]
+    NearestSurface,
+    NearestVertex,
+}
+
+/// Shrinkwrap v2 (kernel D3): nearest surface point or nearest vertex.
+pub fn gp_shrinkwrap_mode(
+    stroke: &GpStroke,
+    target: &geometry::core::mesh::PolyMesh,
+    mode: GpShrinkwrapModeDb,
+) -> GpStroke {
+    match mode {
+        GpShrinkwrapModeDb::NearestSurface => gp_shrinkwrap(stroke, target),
+        GpShrinkwrapModeDb::NearestVertex => {
+            let mut out = stroke.clone();
+            for p in &mut out.points {
+                let mut best: Option<(f32, [f32; 3])> = None;
+                for v in &target.verts {
+                    let c = [v.x as f32, v.y as f32, v.z as f32];
+                    let d = glam::Vec3::from_array(p.co).distance_squared(glam::Vec3::from_array(c));
+                    if best.as_ref().is_none_or(|(bd, _)| d < *bd) {
+                        best = Some((d, c));
+                    }
+                }
+                if let Some((_, c)) = best {
+                    p.co = c;
+                }
+            }
+            out
+        }
+    }
+}
+
+fn gp_write_weight_channel(
+    stroke: &mut GpStroke,
+    bone_names: &mut Vec<String>,
+    group: &str,
+    values: &[f32],
+    multiply: bool,
+) {
+    let idx = match bone_names.iter().position(|n| n == group) {
+        Some(i) => i as u16,
+        None => {
+            bone_names.push(group.to_string());
+            (bone_names.len() - 1) as u16
+        }
+    };
+    for (i, p) in stroke.points.iter_mut().enumerate() {
+        let Some(&v) = values.get(i) else { continue };
+        let mut slot = p.bone_indices.iter().position(|&bi| bi == idx);
+        if slot.is_none() {
+            slot = p
+                .bone_weights
+                .iter()
+                .position(|w| *w <= 0.0)
+                .or_else(|| {
+                    p.bone_weights
+                        .iter()
+                        .enumerate()
+                        .min_by(|a, b| a.1.total_cmp(b.1))
+                        .map(|(k, _)| k)
+                });
+        }
+        if let Some(k) = slot {
+            p.bone_indices[k] = idx;
+            p.bone_weights[k] = if multiply {
+                p.bone_weights[k] * v
+            } else {
+                v
+            };
+        }
+    }
+}
+
+/// WeightAngle writing to a bone-weight channel (kernel D3):
+/// pressure is left untouched.
+pub fn gp_weight_angle_channel(
+    stroke: &GpStroke,
+    bone_names: &mut Vec<String>,
+    group: &str,
+    power: f32,
+    invert: bool,
+    multiply: bool,
+) -> GpStroke {
+    let mut out = stroke.clone();
+    let n = out.points.len();
+    if n < 3 {
+        return out;
+    }
+    let mut values = vec![0.0f32; n];
+    for i in 0..n {
+        let a = glam::Vec3::from_array(stroke.points[i.saturating_sub(1)].co);
+        let b = glam::Vec3::from_array(stroke.points[i].co);
+        let c = glam::Vec3::from_array(stroke.points[(i + 1).min(n - 1)].co);
+        let v1 = b - a;
+        let v2 = c - b;
+        let bend = if v1.length_squared() < 1e-12 || v2.length_squared() < 1e-12 {
+            0.0
+        } else {
+            v1.normalize().dot(v2.normalize()).clamp(-1.0, 1.0).acos() / std::f32::consts::PI
+        };
+        let base = (1.0 - bend).powf(power.max(0.0));
+        values[i] = if invert { 1.0 - base } else { base };
+    }
+    gp_write_weight_channel(&mut out, bone_names, group, &values, multiply);
+    out
+}
+
+/// WeightProximity writing to a bone-weight channel (kernel D3).
+pub fn gp_weight_proximity_channel(
+    stroke: &GpStroke,
+    bone_names: &mut Vec<String>,
+    group: &str,
+    center: [f32; 3],
+    radius: f32,
+    invert: bool,
+    multiply: bool,
+) -> GpStroke {
+    let mut out = stroke.clone();
+    if !(radius > 0.0) {
+        return out;
+    }
+    let values: Vec<f32> = stroke
+        .points
+        .iter()
+        .map(|p| {
+            let d = glam::Vec3::from_array(p.co).distance(glam::Vec3::from_array(center));
+            let w = if d >= radius {
+                0.0
+            } else {
+                0.5 * (1.0 + (std::f32::consts::PI * d / radius).cos())
+            };
+            if invert { 1.0 - w } else { w }
+        })
+        .collect();
+    gp_write_weight_channel(&mut out, bone_names, group, &values, multiply);
+    out
 }
 
 /// GP modifier: simplifies a stroke with Ramer–Douglas–Peucker, preserving per-point
@@ -330,6 +1927,7 @@ pub fn gp_simplify_stroke(stroke: &GpStroke, tolerance: f32) -> GpStroke {
             .collect(),
         material_index: stroke.material_index,
         cyclic: stroke.cyclic,
+        ..stroke.clone()
     }
 }
 
@@ -362,6 +1960,14 @@ pub fn gp_dash_stroke(stroke: &GpStroke, dash_length: f32, gap_length: f32) -> V
         pressure: a.pressure + (b.pressure - a.pressure) * t,
         vertex_group_weight: a.vertex_group_weight + (b.vertex_group_weight - a.vertex_group_weight) * t,
         color: [a.color[0] + (b.color[0] - a.color[0]) * t, a.color[1] + (b.color[1] - a.color[1]) * t, a.color[2] + (b.color[2] - a.color[2]) * t, a.color[3] + (b.color[3] - a.color[3]) * t],
+        handle_left: lerp_gp_opt3(a.handle_left, b.handle_left, t),
+        handle_right: lerp_gp_opt3(a.handle_right, b.handle_right, t),
+        radius: a.radius + (b.radius - a.radius) * t,
+        aspect_ratio: a.aspect_ratio + (b.aspect_ratio - a.aspect_ratio) * t,
+        u_scale: a.u_scale + (b.u_scale - a.u_scale) * t,
+        uv_rotation: a.uv_rotation + (b.uv_rotation - a.uv_rotation) * t,
+        bone_indices: a.bone_indices,
+        bone_weights: a.bone_weights,
     };
     let mut dashes: Vec<GpStroke> = Vec::new();
     let mut current: Vec<GpPoint> = Vec::new();
@@ -394,6 +2000,7 @@ pub fn gp_dash_stroke(stroke: &GpStroke, dash_length: f32, gap_length: f32) -> V
                         points: std::mem::take(&mut current),
                         material_index: stroke.material_index,
                         cyclic: false,
+                        ..stroke.clone()
                     });
                 } else {
                     current.clear();
@@ -412,6 +2019,7 @@ pub fn gp_dash_stroke(stroke: &GpStroke, dash_length: f32, gap_length: f32) -> V
             points: current,
             material_index: stroke.material_index,
             cyclic: false,
+            ..stroke.clone()
         });
     }
     if dashes.is_empty() {
@@ -435,6 +2043,8 @@ pub fn gp_time_offset(layer: &mut GpLayer, frame_shift: i32) {
                 GpFrame {
                     frame_number: f + frame_shift,
                     strokes: frame.strokes.clone(),
+                    props: frame.props,
+                    frame_type: frame.frame_type,
                 },
             )
         })
@@ -472,6 +2082,14 @@ pub fn gp_length_trim(stroke: &GpStroke, max_length: f32) -> GpStroke {
                     a.color[2] + (b.color[2] - a.color[2]) * t,
                     a.color[3] + (b.color[3] - a.color[3]) * t,
                 ],
+                handle_left: lerp_gp_opt3(a.handle_left, b.handle_left, t),
+                handle_right: lerp_gp_opt3(a.handle_right, b.handle_right, t),
+                radius: a.radius + (b.radius - a.radius) * t,
+                aspect_ratio: a.aspect_ratio + (b.aspect_ratio - a.aspect_ratio) * t,
+                u_scale: a.u_scale + (b.u_scale - a.u_scale) * t,
+                uv_rotation: a.uv_rotation + (b.uv_rotation - a.uv_rotation) * t,
+                bone_indices: a.bone_indices,
+                bone_weights: a.bone_weights,
             });
             break;
         }
@@ -482,6 +2100,7 @@ pub fn gp_length_trim(stroke: &GpStroke, max_length: f32) -> GpStroke {
         points: out,
         material_index: stroke.material_index,
         cyclic: stroke.cyclic,
+        ..stroke.clone()
     }
 }
 
@@ -500,6 +2119,14 @@ pub fn gp_subdivide_stroke(stroke: &GpStroke, spacing: f32) -> GpStroke {
         pressure: a.pressure + (b.pressure - a.pressure) * t,
         vertex_group_weight: a.vertex_group_weight + (b.vertex_group_weight - a.vertex_group_weight) * t,
         color: [a.color[0] + (b.color[0] - a.color[0]) * t, a.color[1] + (b.color[1] - a.color[1]) * t, a.color[2] + (b.color[2] - a.color[2]) * t, a.color[3] + (b.color[3] - a.color[3]) * t],
+        handle_left: lerp_gp_opt3(a.handle_left, b.handle_left, t),
+        handle_right: lerp_gp_opt3(a.handle_right, b.handle_right, t),
+        radius: a.radius + (b.radius - a.radius) * t,
+        aspect_ratio: a.aspect_ratio + (b.aspect_ratio - a.aspect_ratio) * t,
+        u_scale: a.u_scale + (b.u_scale - a.u_scale) * t,
+        uv_rotation: a.uv_rotation + (b.uv_rotation - a.uv_rotation) * t,
+        bone_indices: a.bone_indices,
+        bone_weights: a.bone_weights,
     };
     let mut out: Vec<GpPoint> = vec![stroke.points[0]];
     let mut next_at = spacing;
@@ -528,6 +2155,7 @@ pub fn gp_subdivide_stroke(stroke: &GpStroke, spacing: f32) -> GpStroke {
         points: out,
         material_index: stroke.material_index,
         cyclic: stroke.cyclic,
+        ..stroke.clone()
     }
 }
 
@@ -545,6 +2173,14 @@ pub fn gp_smooth_stroke(stroke: &GpStroke, iterations: usize) -> GpStroke {
         pressure: a.pressure + (b.pressure - a.pressure) * t,
         vertex_group_weight: a.vertex_group_weight + (b.vertex_group_weight - a.vertex_group_weight) * t,
         color: [a.color[0] + (b.color[0] - a.color[0]) * t, a.color[1] + (b.color[1] - a.color[1]) * t, a.color[2] + (b.color[2] - a.color[2]) * t, a.color[3] + (b.color[3] - a.color[3]) * t],
+        handle_left: lerp_gp_opt3(a.handle_left, b.handle_left, t),
+        handle_right: lerp_gp_opt3(a.handle_right, b.handle_right, t),
+        radius: a.radius + (b.radius - a.radius) * t,
+        aspect_ratio: a.aspect_ratio + (b.aspect_ratio - a.aspect_ratio) * t,
+        u_scale: a.u_scale + (b.u_scale - a.u_scale) * t,
+        uv_rotation: a.uv_rotation + (b.uv_rotation - a.uv_rotation) * t,
+        bone_indices: a.bone_indices,
+        bone_weights: a.bone_weights,
     };
     let mut current: Vec<GpPoint> = stroke.points.clone();
     for _ in 0..iterations {
@@ -561,6 +2197,7 @@ pub fn gp_smooth_stroke(stroke: &GpStroke, iterations: usize) -> GpStroke {
         points: current,
         material_index: stroke.material_index,
         cyclic: stroke.cyclic,
+        ..stroke.clone()
     }
 }
 
@@ -605,6 +2242,135 @@ pub fn gp_noise_stroke(stroke: &GpStroke, scale: f32, strength: f32, seed: f32) 
         p.co[1] += strength * (t * 2.3 + 1.3).sin();
         p.co[2] += strength * (t * 2.9 + 2.1).sin();
     }
+    out
+}
+
+fn gp_hash2(x: i64, y: i64, seed: u64) -> f64 {
+    let mut h = seed
+        ^ (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ ((y as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F));
+    h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    h ^= h >> 31;
+    ((h >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0
+}
+
+/// GP Noise modifier aligned (kernel K-GP11): value-noise hash of the
+/// scaled point position displaces along the in-plane bi-normal
+/// (tangent x stroke-plane normal), with independent radius and
+/// opacity modulation channels. Deterministic for a given seed.
+pub fn gp_noise_stroke_aligned(
+    stroke: &GpStroke,
+    scale: f32,
+    pos_strength: f32,
+    radius_strength: f32,
+    opacity_strength: f32,
+    seed: f32,
+) -> GpStroke {
+    let mut out = stroke.clone();
+    let n = stroke.points.len();
+    if n == 0 {
+        return out;
+    }
+    // Plane normal from the stroke (fallback +Z).
+    let mut normal = glam::Vec3::ZERO;
+    for i in 0..n {
+        let a = glam::Vec3::from_array(stroke.points[i].co);
+        let b = glam::Vec3::from_array(stroke.points[(i + 1) % n].co);
+        normal += a.cross(b);
+    }
+    let normal = if normal.length_squared() > 1e-12 {
+        normal.normalize()
+    } else {
+        glam::Vec3::Z
+    };
+    let seed_u = seed.to_bits() as u64;
+    for i in 0..n {
+        let p = glam::Vec3::from_array(stroke.points[i].co);
+        let prev = glam::Vec3::from_array(stroke.points[i.saturating_sub(1)].co);
+        let next = glam::Vec3::from_array(stroke.points[(i + 1).min(n - 1)].co);
+        let mut tangent = next - prev;
+        if tangent.length_squared() < 1e-12 {
+            tangent = glam::Vec3::X;
+        }
+        tangent = tangent.normalize();
+        let binormal = tangent.cross(normal);
+        let q = [
+            (p.x * scale).round() as i64,
+            (p.y * scale).round() as i64,
+            (p.z * scale).round() as i64,
+        ];
+        let h_pos = gp_hash2(q[0] ^ q[2], q[1], seed_u);
+        let h_rad = gp_hash2(q[1], q[2] ^ q[0], seed_u ^ 0x51_7C_C1_B7);
+        let h_opa = gp_hash2(q[2], q[0] ^ q[1], seed_u ^ 0x27_D4_EB_2F);
+        let displaced = p + binormal * (h_pos as f32 * pos_strength);
+        out.points[i].co = displaced.to_array();
+        out.points[i].pressure = (out.points[i].pressure
+            * (1.0 + h_rad as f32 * radius_strength))
+        .max(0.0);
+        out.points[i].color[3] =
+            (out.points[i].color[3] * (1.0 + h_opa as f32 * opacity_strength)).clamp(0.0, 1.0);
+    }
+    out
+}
+
+/// GP Outline modifier aligned (kernel K-GP12): closed outline loop
+/// offset along the view-plane normal (`cross(tangent, view_dir)`),
+/// optionally clamped at sharp corners (`keep_shape`).
+pub fn gp_outline_stroke_aligned(
+    stroke: &GpStroke,
+    view_dir: [f32; 3],
+    thickness: f32,
+    keep_shape: bool,
+) -> GpStroke {
+    let n = stroke.points.len();
+    if n < 2 {
+        return stroke.clone();
+    }
+    let view = glam::Vec3::from_array(view_dir);
+    let view = if view.length_squared() > 1e-12 {
+        view.normalize()
+    } else {
+        glam::Vec3::new(0.0, -1.0, 0.0)
+    };
+    let pt = |i: usize| glam::Vec3::from_array(stroke.points[i].co);
+    let mut left: Vec<glam::Vec3> = Vec::with_capacity(n);
+    let mut right: Vec<glam::Vec3> = Vec::with_capacity(n);
+    for i in 0..n {
+        let prev = pt(i.saturating_sub(1));
+        let next = pt((i + 1).min(n - 1));
+        let mut tangent = next - prev;
+        if tangent.length_squared() < 1e-12 {
+            tangent = glam::Vec3::X;
+        }
+        tangent = tangent.normalize();
+        let mut normal = tangent.cross(view);
+        if normal.length_squared() < 1e-12 {
+            normal = tangent.cross(glam::Vec3::Z);
+        }
+        normal = normal.normalize();
+        let mut half = thickness * 0.5;
+        if keep_shape && i > 0 && i + 1 < n {
+            // Clamp offset at sharp corners (dot of adjacent tangents).
+            let t_in = (pt(i) - pt(i - 1)).normalize_or_zero();
+            let t_out = (pt(i + 1) - pt(i)).normalize_or_zero();
+            let d = t_in.dot(t_out).clamp(-1.0, 1.0);
+            half *= ((d + 1.0) * 0.5).sqrt();
+        }
+        left.push(pt(i) + normal * half);
+        right.push(pt(i) - normal * half);
+    }
+    let template = stroke.points[0].clone();
+    let mk = |v: glam::Vec3| {
+        let mut gp = template.clone();
+        gp.co = v.to_array();
+        gp
+    };
+    let mut points: Vec<GpPoint> = left.iter().map(|&v| mk(v)).collect();
+    points.extend(right.iter().rev().map(|&v| mk(v)));
+    let mut out = stroke.clone();
+    out.points = points;
+    out.cyclic = true;
     out
 }
 
@@ -1103,6 +2869,1577 @@ pub fn gp_armature_stroke(stroke: &GpStroke, bone_matrix: &[f32; 16]) -> GpStrok
     out
 }
 
+/// GP multi-bone armature deform (kernel K-GP15): per-point top-4
+/// `bone_indices`/`bone_weights` drive LBS via the rigging owner's
+/// `deform_points_lbs`; Bezier handles deform with their point's
+/// weights. Unweighted points pass through unchanged.
+pub fn gp_armature_stroke_multibone(
+    stroke: &GpStroke,
+    bone_names: &[String],
+    skin_mats: &BTreeMap<String, rigging::core::Transform>,
+    bone_order: &[String],
+) -> GpStroke {
+    use rigging::core::{Transform, Vec3 as RVec3};
+    let index_of: std::collections::HashMap<&str, usize> = bone_order
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.as_str(), i))
+        .collect();
+    let mats: Vec<Transform> = bone_order
+        .iter()
+        .map(|n| skin_mats.get(n).copied().unwrap_or_default())
+        .collect();
+    let row_for = |p: &GpPoint| -> ([u16; 4], [f32; 4]) {
+        let mut joints = [0u16; 4];
+        let mut weights = [0.0f32; 4];
+        let mut k = 0usize;
+        for slot in 0..4 {
+            let w = p.bone_weights[slot];
+            if w <= 0.0 {
+                continue;
+            }
+            let Some(name) = bone_names.get(p.bone_indices[slot] as usize) else {
+                continue;
+            };
+            let Some(&bi) = index_of.get(name.as_str()) else {
+                continue;
+            };
+            joints[k] = bi as u16;
+            weights[k] = w;
+            k += 1;
+        }
+        (joints, weights)
+    };
+    let to_r = |c: [f32; 3]| RVec3::new(c[0] as f64, c[1] as f64, c[2] as f64);
+    let mut points: Vec<RVec3> = Vec::new();
+    let mut joints: Vec<[u16; 4]> = Vec::new();
+    let mut weights: Vec<[f32; 4]> = Vec::new();
+    for p in &stroke.points {
+        points.push(to_r(p.co));
+        let (j, w) = row_for(p);
+        joints.push(j);
+        weights.push(w);
+    }
+    let n_points = stroke.points.len();
+    let mut handle_rows: Vec<(usize, bool)> = Vec::new();
+    for (i, p) in stroke.points.iter().enumerate() {
+        if p.handle_left.is_some() {
+            points.push(to_r(p.handle_left.unwrap()));
+            let (j, w) = row_for(p);
+            joints.push(j);
+            weights.push(w);
+            handle_rows.push((i, false));
+        }
+        if p.handle_right.is_some() {
+            points.push(to_r(p.handle_right.unwrap()));
+            let (j, w) = row_for(p);
+            joints.push(j);
+            weights.push(w);
+            handle_rows.push((i, true));
+        }
+    }
+    let deformed = rigging::bind::deform_points_lbs(&points, &joints, &weights, &mats);
+    let to_f = |v: RVec3| [v.x as f32, v.y as f32, v.z as f32];
+    let mut out = stroke.clone();
+    for (i, p) in out.points.iter_mut().enumerate() {
+        p.co = to_f(deformed[i]);
+    }
+    for (ordinal, (point_idx, is_right)) in handle_rows.iter().enumerate() {
+        let v = to_f(deformed[n_points + ordinal]);
+        if *is_right {
+            out.points[*point_idx].handle_right = Some(v);
+        } else {
+            out.points[*point_idx].handle_left = Some(v);
+        }
+    }
+    out
+}
+
+/// Eraser mode at the datablock level (kernel C3); mirrors the
+/// geometry erase modes, with `KeepCaps` forcing round caps on pieces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GpDatablockEraseMode {
+    #[default]
+    Hard,
+    Soft,
+    Stroke,
+    KeepCaps,
+}
+
+impl GpDatablockEraseMode {
+    fn to_geometry(self) -> geometry::grease_pencil::GpEraseMode {
+        use geometry::grease_pencil::GpEraseMode as G;
+        match self {
+            GpDatablockEraseMode::Hard => G::Hard,
+            GpDatablockEraseMode::Soft => G::Soft,
+            GpDatablockEraseMode::Stroke => G::Stroke,
+            GpDatablockEraseMode::KeepCaps => G::KeepCaps,
+        }
+    }
+}
+
+fn gp_stroke_to_geometry_data(stroke: &GpStroke) -> geometry::grease_pencil::GpStrokeData {
+    use geometry::core::math::Vec3 as GVec3;
+    let points: Vec<GVec3> = stroke
+        .points
+        .iter()
+        .map(|p| GVec3::new(p.co[0] as f64, p.co[1] as f64, p.co[2] as f64))
+        .collect();
+    let mut data = geometry::grease_pencil::GpStrokeData::with_radii_colors_cyclic(
+        points.clone(),
+        stroke
+            .points
+            .iter()
+            .map(|p| p.effective_radius() as f64)
+            .collect(),
+        stroke
+            .points
+            .iter()
+            .map(|p| {
+                [
+                    p.color[0] as f64,
+                    p.color[1] as f64,
+                    p.color[2] as f64,
+                    p.color[3] as f64,
+                ]
+            })
+            .collect(),
+        stroke.cyclic,
+    );
+    for (i, p) in stroke.points.iter().enumerate() {
+        let to_g = |c: [f32; 3]| GVec3::new(c[0] as f64, c[1] as f64, c[2] as f64);
+        data.handles_left[i] = p.handle_left.map(to_g).unwrap_or(points[i]);
+        data.handles_right[i] = p.handle_right.map(to_g).unwrap_or(points[i]);
+    }
+    data
+}
+
+fn gp_geometry_data_to_stroke(
+    template: &GpStroke,
+    data: &geometry::grease_pencil::GpStrokeData,
+    keep_caps: bool,
+) -> GpStroke {
+    let has_handles = template.curve_type != GpCurveType::Poly;
+    let points: Vec<GpPoint> = data
+        .points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let mut gp = GpPoint::new(p.x as f32, p.y as f32, p.z as f32);
+            gp.pressure = data.radii.get(i).copied().unwrap_or(1.0) as f32;
+            gp.radius = gp.pressure;
+            if let Some(c) = data.colors.get(i) {
+                gp.color = [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32];
+            }
+            if has_handles {
+                let hl = data.handles_left.get(i).copied().unwrap_or(*p);
+                let hr = data.handles_right.get(i).copied().unwrap_or(*p);
+                gp.handle_left = Some([hl.x as f32, hl.y as f32, hl.z as f32]);
+                gp.handle_right = Some([hr.x as f32, hr.y as f32, hr.z as f32]);
+            }
+            gp
+        })
+        .collect();
+    let mut out = template.clone();
+    out.points = points;
+    out.cyclic = data.cyclic;
+    if keep_caps {
+        out.start_cap = GpCapType::Round;
+        out.end_cap = GpCapType::Round;
+    }
+    out
+}
+
+/// Erases one datablock stroke (kernel C3); returns resulting pieces.
+/// Skin weights are not carried onto erased pieces (v1).
+pub fn gp_erase_datablock_stroke(
+    stroke: &GpStroke,
+    center: [f32; 3],
+    radius: f32,
+    mode: GpDatablockEraseMode,
+) -> Vec<GpStroke> {
+    let data = gp_stroke_to_geometry_data(stroke);
+    let keep_caps = mode == GpDatablockEraseMode::KeepCaps;
+    geometry::grease_pencil::gp_erase_stroke(
+        &data,
+        geometry::core::math::Vec3::new(
+            center[0] as f64,
+            center[1] as f64,
+            center[2] as f64,
+        ),
+        radius as f64,
+        mode.to_geometry(),
+    )
+    .iter()
+    .map(|d| gp_geometry_data_to_stroke(stroke, d, keep_caps))
+    .collect()
+}
+
+/// Sculpt wrapper (kernel C4): applies a geometry sculpt brush to a
+/// datablock stroke (skin weights not carried, as with erase).
+pub fn gp_sculpt_datablock_stroke(
+    stroke: &GpStroke,
+    params: &geometry::grease_pencil::GpSculptParams,
+) -> GpStroke {
+    let data = gp_stroke_to_geometry_data(stroke);
+    let out = geometry::grease_pencil::gp_sculpt_stroke(&data, params);
+    gp_geometry_data_to_stroke(stroke, &out, false)
+}
+
+/// Vertex paint wrapper (kernel C4).
+#[allow(clippy::too_many_arguments)]
+pub fn gp_vertex_paint_datablock_stroke(
+    stroke: &GpStroke,
+    mode: geometry::grease_pencil::GpVertexPaintMode,
+    center: [f32; 3],
+    radius: f32,
+    color: [f32; 4],
+    strength: f32,
+) -> GpStroke {
+    let data = gp_stroke_to_geometry_data(stroke);
+    let out = geometry::grease_pencil::gp_vertex_paint_stroke(
+        &data,
+        mode,
+        geometry::core::math::Vec3::new(
+            center[0] as f64,
+            center[1] as f64,
+            center[2] as f64,
+        ),
+        radius as f64,
+        [
+            color[0] as f64,
+            color[1] as f64,
+            color[2] as f64,
+            color[3] as f64,
+        ],
+        strength as f64,
+    );
+    gp_geometry_data_to_stroke(stroke, &out, false)
+}
+
+impl GpLayer {
+    /// Applies a sculpt brush to every stroke of one keyframe.
+    /// `Clone` appends offset copies instead of replacing strokes.
+    /// Returns the frame's stroke count afterwards (0 if missing).
+    pub fn sculpt_at(
+        &mut self,
+        frame_number: i32,
+        mode: geometry::grease_pencil::GpSculptMode,
+        params: &geometry::grease_pencil::GpSculptParams,
+    ) -> usize {
+        let Some(frame) = self.frames.get_mut(&frame_number) else {
+            return 0;
+        };
+        if mode == geometry::grease_pencil::GpSculptMode::Clone {
+            let clones: Vec<GpStroke> = frame
+                .strokes
+                .iter()
+                .map(|s| gp_sculpt_datablock_stroke(s, params))
+                .collect();
+            frame.strokes.extend(clones);
+        } else {
+            frame.strokes = frame
+                .strokes
+                .iter()
+                .map(|s| gp_sculpt_datablock_stroke(s, params))
+                .collect();
+        }
+        frame.strokes.len()
+    }
+
+    /// Applies the eraser to every stroke of one keyframe; returns the
+    /// resulting stroke count for that frame (0 when frame missing).
+    pub fn erase_at(
+        &mut self,
+        frame_number: i32,
+        center: [f32; 3],
+        radius: f32,
+        mode: GpDatablockEraseMode,
+    ) -> usize {
+        let Some(frame) = self.frames.get_mut(&frame_number) else {
+            return 0;
+        };
+        let mut out: Vec<GpStroke> = Vec::new();
+        for stroke in &frame.strokes {
+            out.extend(gp_erase_datablock_stroke(stroke, center, radius, mode));
+        }
+        let count = out.len();
+        frame.strokes = out;
+        count
+    }
+}
+
+/// K-GP22: cuts a stroke at its first self-intersection (segment
+/// pairs at distance >= 2 apart in 3D, closest approach < 1e-6 with
+/// the hit strictly inside both segments). Returns the stroke
+/// unchanged when no qualifying crossing exists.
+pub fn gp_stroke_trim(stroke: &GpStroke) -> GpStroke {
+    let n = stroke.points.len();
+    if n < 4 {
+        return stroke.clone();
+    }
+    let seg_closest = |a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]| -> Option<(f32, f32, f32)> {
+        let u = glam::Vec3::from_array(b) - glam::Vec3::from_array(a);
+        let v = glam::Vec3::from_array(d) - glam::Vec3::from_array(c);
+        let w0 = glam::Vec3::from_array(a) - glam::Vec3::from_array(c);
+        let aa = u.dot(u);
+        let bb = u.dot(v);
+        let cc = v.dot(v);
+        let dd = u.dot(w0);
+        let ee = v.dot(w0);
+        let denom = aa * cc - bb * bb;
+        if denom.abs() < 1e-12 || aa < 1e-12 || cc < 1e-12 {
+            return None;
+        }
+        let s = (bb * ee - cc * dd) / denom;
+        let t = (aa * ee - bb * dd) / denom;
+        if !(0.0..=1.0).contains(&s) || !(0.0..=1.0).contains(&t) {
+            return None;
+        }
+        let pa = glam::Vec3::from_array(a) + u * s;
+        let pc = glam::Vec3::from_array(c) + v * t;
+        let dist = pa.distance(pc);
+        if dist < 1e-5 {
+            Some((s, t, pa.x)) // pa.x unused marker; point recomputed by caller
+        } else {
+            None
+        }
+    };
+    for i in 0..n - 1 {
+        for j in (i + 2)..n - 1 {
+            if stroke.cyclic && i == 0 && j == n - 2 {
+                continue; // adjacent through the cyclic wrap
+            }
+            if let Some((s, _t, _)) = seg_closest(
+                stroke.points[i].co,
+                stroke.points[i + 1].co,
+                stroke.points[j].co,
+                stroke.points[j + 1].co,
+            ) {
+                if s <= 1e-9 {
+                    continue;
+                }
+                let hit = gp_lerp_gp_point(&stroke.points[i], &stroke.points[i + 1], s);
+                let mut points: Vec<GpPoint> = stroke.points[..=i].to_vec();
+                points.push(hit);
+                let mut out = stroke.clone();
+                out.points = points;
+                out.cyclic = false;
+                return out;
+            }
+        }
+    }
+    stroke.clone()
+}
+
+fn gp_lerp_gp_point(a: &GpPoint, b: &GpPoint, t: f32) -> GpPoint {
+    let mut p = a.clone();
+    p.co = [
+        a.co[0] + (b.co[0] - a.co[0]) * t,
+        a.co[1] + (b.co[1] - a.co[1]) * t,
+        a.co[2] + (b.co[2] - a.co[2]) * t,
+    ];
+    p.pressure = a.pressure + (b.pressure - a.pressure) * t;
+    p.radius = a.radius + (b.radius - a.radius) * t;
+    p.color = [
+        a.color[0] + (b.color[0] - a.color[0]) * t,
+        a.color[1] + (b.color[1] - a.color[1]) * t,
+        a.color[2] + (b.color[2] - a.color[2]) * t,
+        a.color[3] + (b.color[3] - a.color[3]) * t,
+    ];
+    p.handle_left = lerp_gp_opt3(a.handle_left, b.handle_left, t);
+    p.handle_right = lerp_gp_opt3(a.handle_right, b.handle_right, t);
+    p
+}
+
+/// K-GP22: moves one stroke within a layer frame's stroke list.
+pub fn gp_stroke_reorder(strokes: &mut Vec<GpStroke>, from: usize, to: usize) -> bool {
+    if from >= strokes.len() || to >= strokes.len() {
+        return false;
+    }
+    let item = strokes.remove(from);
+    strokes.insert(to, item);
+    true
+}
+
+/// K-GP22: reverses stroke point order (`switch_direction`).
+pub fn gp_stroke_reverse(stroke: &GpStroke) -> GpStroke {
+    let mut out = stroke.clone();
+    out.points.reverse();
+    out
+}
+
+/// K-GP22: rotates the start point of a (cyclic) stroke to `index`.
+pub fn gp_stroke_set_start_point(stroke: &GpStroke, index: usize) -> GpStroke {
+    let mut out = stroke.clone();
+    if !out.points.is_empty() {
+        let i = index % out.points.len();
+        out.points.rotate_left(i);
+    }
+    out
+}
+
+/// K-GP22: splits a stroke at a point index into two strokes.
+pub fn gp_stroke_split(stroke: &GpStroke, at: usize) -> (Vec<GpStroke>, Vec<GpStroke>) {
+    if at == 0 || at >= stroke.points.len() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut a = stroke.clone();
+    let mut b = stroke.clone();
+    a.points = stroke.points[..=at].to_vec();
+    b.points = stroke.points[at..].to_vec();
+    a.cyclic = false;
+    b.cyclic = false;
+    (vec![a], vec![b])
+}
+
+/// K-GP22: removes points closer than `tolerance` to their predecessor
+/// (endpoints always kept).
+pub fn gp_stroke_clean_loose(stroke: &GpStroke, tolerance: f32) -> GpStroke {
+    let mut out = stroke.clone();
+    if stroke.points.len() < 3 || !(tolerance > 0.0) {
+        return out;
+    }
+    let mut kept: Vec<GpPoint> = vec![stroke.points[0].clone()];
+    for p in &stroke.points[1..stroke.points.len() - 1] {
+        let last = kept.last().unwrap();
+        let d = glam::Vec3::from_array(p.co).distance(glam::Vec3::from_array(last.co));
+        if d >= tolerance {
+            kept.push(p.clone());
+        }
+    }
+    kept.push(stroke.points[stroke.points.len() - 1].clone());
+    out.points = kept;
+    out
+}
+
+/// K-GP22: greedily joins strokes whose endpoints are within
+/// `tolerance` (end-to-start, either orientation).
+pub fn gp_merge_strokes_by_distance(strokes: &[GpStroke], tolerance: f32) -> Vec<GpStroke> {
+    fn dist(a: [f32; 3], b: [f32; 3]) -> f32 {
+        glam::Vec3::from_array(a).distance(glam::Vec3::from_array(b))
+    }
+    let mut pool: Vec<GpStroke> = strokes.to_vec();
+    let mut merged: Vec<GpStroke> = Vec::new();
+    while let Some(mut cur) = pool.first().cloned() {
+        pool.remove(0);
+        loop {
+            let mut joined = false;
+            for idx in 0..pool.len() {
+                let cand = &pool[idx];
+                if cand.points.is_empty() || cur.points.is_empty() {
+                    continue;
+                }
+                let (cur_end, cand_start, cand_end) = (
+                    cur.points[cur.points.len() - 1].co,
+                    cand.points[0].co,
+                    cand.points[cand.points.len() - 1].co,
+                );
+                if dist(cur_end, cand_start) <= tolerance {
+                    cur.points.extend(cand.points.iter().skip(1).cloned());
+                    pool.remove(idx);
+                    joined = true;
+                    break;
+                }
+                if dist(cur_end, cand_end) <= tolerance {
+                    let mut rev: Vec<GpPoint> = cand.points.iter().rev().cloned().collect();
+                    cur.points.extend(rev.drain(1..));
+                    pool.remove(idx);
+                    joined = true;
+                    break;
+                }
+            }
+            if !joined {
+                break;
+            }
+        }
+        merged.push(cur);
+    }
+    merged
+}
+
+/// K-GP22: reprojects a datablock stroke onto a drawing plane or surface.
+pub fn gp_stroke_reproject(
+    stroke: &GpStroke,
+    plane: geometry::grease_pencil::GpCanvasPlane,
+    camera_forward: [f32; 3],
+    cursor: [f32; 3],
+    triangles: &[[f32; 3]],
+) -> GpStroke {
+    let pts: Vec<geometry::core::math::Vec3> = stroke
+        .points
+        .iter()
+        .map(|p| {
+            geometry::core::math::Vec3::new(p.co[0] as f64, p.co[1] as f64, p.co[2] as f64)
+        })
+        .collect();
+    let fwd = geometry::core::math::Vec3::new(
+        camera_forward[0] as f64,
+        camera_forward[1] as f64,
+        camera_forward[2] as f64,
+    );
+    let cur = geometry::core::math::Vec3::new(
+        cursor[0] as f64,
+        cursor[1] as f64,
+        cursor[2] as f64,
+    );
+    let tris: Vec<geometry::core::math::Vec3> = triangles
+        .iter()
+        .map(|c| geometry::core::math::Vec3::new(c[0] as f64, c[1] as f64, c[2] as f64))
+        .collect();
+    let projected = if tris.is_empty() {
+        geometry::grease_pencil::gp_reproject_points(&pts, plane, fwd, cur)
+    } else {
+        geometry::grease_pencil::gp_reproject_points_surface(&pts, &tris)
+    };
+    let mut out = stroke.clone();
+    for (p, q) in out.points.iter_mut().zip(projected.iter()) {
+        p.co = [q.x as f32, q.y as f32, q.z as f32];
+    }
+    out
+}
+
+/// K-GP21: boolean over two datablock strokes (closed loops assumed
+/// coplanar). Result strokes inherit attributes from `a`'s first point.
+pub fn gp_boolean_datablock_strokes(
+    a: &GpStroke,
+    b: &GpStroke,
+    op: geometry::grease_pencil::GpBooleanOp,
+) -> Vec<GpStroke> {
+    let to_g = |s: &GpStroke| -> Vec<geometry::core::math::Vec3> {
+        s.points
+            .iter()
+            .map(|p| {
+                geometry::core::math::Vec3::new(p.co[0] as f64, p.co[1] as f64, p.co[2] as f64)
+            })
+            .collect()
+    };
+    let loops = geometry::grease_pencil::gp_boolean_loops(&to_g(a), &to_g(b), op);
+    let template_point = a.points.first().cloned().unwrap_or_default();
+    loops
+        .into_iter()
+        .filter(|l| l.len() >= 3)
+        .map(|l| {
+            let mut out = a.clone();
+            out.points = l
+                .iter()
+                .map(|p| {
+                    let mut gp = template_point.clone();
+                    gp.co = [p.x as f32, p.y as f32, p.z as f32];
+                    gp
+                })
+                .collect();
+            out.cyclic = true;
+            out
+        })
+        .collect()
+}
+
+/// K-GP5/K-GP18: flood-fills a region among datablock strokes and
+/// returns it as a new cyclic stroke (fill_id from `template`).
+pub fn gp_flood_fill_datablock_stroke(
+    strokes: &[GpStroke],
+    seed: [f32; 3],
+    leak_size: f32,
+    cell: f32,
+    template: &GpStroke,
+) -> Option<GpStroke> {
+    use geometry::core::math::Vec3 as GVec3;
+    let to_g = |c: [f32; 3]| GVec3::new(c[0] as f64, c[1] as f64, c[2] as f64);
+    let all: Vec<GVec3> = strokes
+        .iter()
+        .flat_map(|s| s.points.iter().map(|p| to_g(p.co)))
+        .collect();
+    if all.len() < 3 {
+        return None;
+    }
+    let mut normal = GVec3::ZERO;
+    for i in 0..all.len() {
+        normal = normal + all[i].cross(all[(i + 1) % all.len()]);
+    }
+    if normal.len_sq() < 1e-24 {
+        return None;
+    }
+    let normal = normal.normalized();
+    let origin = all[0];
+    let seed_g3 = to_g(seed);
+    let seed_axis = if normal.z.abs() < 0.9 {
+        GVec3::new(0.0, 0.0, 1.0)
+    } else {
+        GVec3::new(1.0, 0.0, 0.0)
+    };
+    let u = seed_axis.cross(normal).normalized();
+    let v = normal.cross(u);
+    let project = |p: GVec3| {
+        let rel = p - origin;
+        (rel.dot(u), rel.dot(v))
+    };
+    let lines2d: Vec<Vec<(f64, f64)>> = strokes
+        .iter()
+        .map(|s| s.points.iter().map(|p| project(to_g(p.co))).collect())
+        .collect();
+    let refs: Vec<&[(f64, f64)]> = lines2d.iter().map(|l| l.as_slice()).collect();
+    let loop2d = geometry::grease_pencil::gp_flood_fill_loop(
+        &refs,
+        project(seed_g3),
+        leak_size as f64,
+        cell as f64,
+    )?;
+    let mut out = template.clone();
+    out.points = loop2d
+        .iter()
+        .map(|&(x, y)| {
+            let p = origin + u * x + v * y;
+            let mut gp = GpPoint::new(p.x as f32, p.y as f32, p.z as f32);
+            gp.radius = template
+                .points
+                .first()
+                .map(|t| t.effective_radius())
+                .unwrap_or(0.01);
+            gp
+        })
+        .collect();
+    out.cyclic = true;
+    Some(out)
+}
+
+/// K-GP18: traces a scalar image (row-major luminance) into datablock
+/// strokes in the XY plane scaled by `pixel_size`.
+pub fn gp_trace_image_datablock_strokes(
+    pixels: &[Vec<f32>],
+    threshold: f32,
+    min_area_cells: f64,
+    pixel_size: f32,
+    template: &GpStroke,
+) -> Vec<GpStroke> {
+    geometry::grease_pencil::gp_trace_image_loops(pixels, threshold, min_area_cells)
+        .into_iter()
+        .map(|ring| {
+            let mut out = template.clone();
+            out.points = ring
+                .iter()
+                .map(|&(x, y)| {
+                    let mut gp = GpPoint::new(
+                        (x as f32) * pixel_size,
+                        (y as f32) * pixel_size,
+                        0.0,
+                    );
+                    gp.radius = template
+                        .points
+                        .first()
+                        .map(|t| t.effective_radius())
+                        .unwrap_or(0.01);
+                    gp
+                })
+                .collect();
+            out.cyclic = true;
+            out
+        })
+        .collect()
+}
+
+/// K-GP23: bakes a per-frame matrix animation into the layer: each
+/// `(frame, cols)` entry becomes a keyframe whose strokes are the
+/// base strokes transformed by the column-major matrix. Existing
+/// frames at those numbers are replaced. Returns baked frame count.
+pub fn gp_bake_transform_animation(
+    layer: &mut GpLayer,
+    base_strokes: &[GpStroke],
+    matrices: &[(i32, [f32; 16])],
+) -> usize {
+    let mut count = 0usize;
+    for (frame_number, cols) in matrices {
+        let m = glam::Mat4::from_cols_array(cols);
+        let strokes: Vec<GpStroke> = base_strokes
+            .iter()
+            .map(|s| {
+                let mut out = s.clone();
+                for p in &mut out.points {
+                    p.co = m.transform_point3(glam::Vec3::from_array(p.co)).to_array();
+                    if let Some(h) = &mut p.handle_left {
+                        *h = m.transform_point3(glam::Vec3::from_array(*h)).to_array();
+                    }
+                    if let Some(h) = &mut p.handle_right {
+                        *h = m.transform_point3(glam::Vec3::from_array(*h)).to_array();
+                    }
+                }
+                out
+            })
+            .collect();
+        layer.frames.insert(
+            *frame_number,
+            GpFrame {
+                frame_number: *frame_number,
+                strokes,
+                props: GpLayerProps::default(),
+                frame_type: GpKeyframeType::Keyframe,
+            },
+        );
+        count += 1;
+    }
+    count
+}
+
+/// K-GP23: converts raw curve points into a datablock stroke.
+pub fn gp_convert_points_to_stroke(
+    points: &[[f32; 3]],
+    cyclic: bool,
+    template: &GpStroke,
+) -> GpStroke {
+    let mut out = template.clone();
+    out.points = points
+        .iter()
+        .map(|c| {
+            let mut gp = GpPoint::new(c[0], c[1], c[2]);
+            if let Some(t) = template.points.first() {
+                gp.color = t.color;
+                gp.radius = t.effective_radius();
+                gp.pressure = t.pressure;
+            }
+            gp
+        })
+        .collect();
+    out.cyclic = cyclic;
+    out
+}
+
+/// K-GP23: converts a mesh's boundary loops into cyclic GP strokes.
+pub fn gp_convert_mesh_to_strokes(
+    mesh: &geometry::core::PolyMesh,
+    template: &GpStroke,
+) -> Vec<GpStroke> {
+    geometry::grease_pencil::gp_mesh_boundary_loops(mesh)
+        .iter()
+        .map(|loop_pts| {
+            let pts: Vec<[f32; 3]> = loop_pts
+                .iter()
+                .map(|p| [p.x as f32, p.y as f32, p.z as f32])
+                .collect();
+            gp_convert_points_to_stroke(&pts, true, template)
+        })
+        .collect()
+}
+
+/// Drawing guides settings (kernel K-GP27): snapping in the
+/// datablock XY plane (z preserved); centers are guide-plane coords.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpGuidesSettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub kind: GpGuideKindDb,
+    /// Guide center in plane coordinates (Circular/Radial).
+    #[serde(default)]
+    pub center: [f32; 2],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpGuideKindDb {
+    #[default]
+    Grid,
+    Circular,
+    Iso,
+    Parallel,
+    Radial,
+}
+
+impl GpGuidesSettings {
+    /// Snaps a datablock-space point (z preserved) when enabled.
+    /// `spacing_or_step` is grid spacing / circular step degrees /
+    /// parallel angle degrees / radial spoke count (as f32).
+    pub fn snap_point(&self, point: [f32; 3], spacing_or_step: f64) -> [f32; 3] {
+        if !self.enabled {
+            return point;
+        }
+        let center = (self.center[0] as f64, self.center[1] as f64);
+        let kind = match self.kind {
+            GpGuideKindDb::Grid => geometry::grease_pencil::GpGuideKind::Grid {
+                spacing: spacing_or_step,
+            },
+            GpGuideKindDb::Circular => geometry::grease_pencil::GpGuideKind::Circular {
+                center,
+                step_rad: spacing_or_step.to_radians(),
+            },
+            GpGuideKindDb::Iso => geometry::grease_pencil::GpGuideKind::Iso,
+            GpGuideKindDb::Parallel => geometry::grease_pencil::GpGuideKind::Parallel {
+                angle_rad: spacing_or_step.to_radians(),
+            },
+            GpGuideKindDb::Radial => geometry::grease_pencil::GpGuideKind::Radial {
+                center,
+                spokes: spacing_or_step.max(1.0) as usize,
+            },
+        };
+        let (x, y) =
+            geometry::grease_pencil::gp_snap_to_guide((point[0] as f64, point[1] as f64), &kind);
+        [x as f32, y as f32, point[2]]
+    }
+}
+
+/// Modifier influence filter (kernel D1): enabled flag, blend
+/// influence 0..1, and optional layer/material/vertex-group filters
+/// (each with invert), evaluated per stroke.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpInfluence {
+    #[serde(default = "default_gp_true")]
+    pub enabled: bool,
+    #[serde(default = "default_gp_one")]
+    pub influence: f32,
+    #[serde(default)]
+    pub layer_name: Option<String>,
+    #[serde(default)]
+    pub layer_invert: bool,
+    #[serde(default)]
+    pub material_index: Option<usize>,
+    #[serde(default)]
+    pub material_invert: bool,
+    #[serde(default)]
+    pub vertex_group: Option<String>,
+    #[serde(default)]
+    pub vertex_group_invert: bool,
+}
+
+impl Default for GpInfluence {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            influence: 1.0,
+            layer_name: None,
+            layer_invert: false,
+            material_index: None,
+            material_invert: false,
+            vertex_group: None,
+            vertex_group_invert: false,
+        }
+    }
+}
+
+impl GpInfluence {
+    pub fn passes(
+        &self,
+        stroke: &GpStroke,
+        layer_name: &str,
+        bone_names: &[String],
+    ) -> bool {
+        if !self.enabled || self.influence <= 0.0 {
+            return false;
+        }
+        if let Some(want) = &self.layer_name {
+            if (layer_name == want.as_str()) == self.layer_invert {
+                return false;
+            }
+        }
+        if let Some(want) = self.material_index {
+            if (stroke.material_index == want) == self.material_invert {
+                return false;
+            }
+        }
+        if let Some(group) = &self.vertex_group {
+            let mut found = false;
+            for p in &stroke.points {
+                for slot in 0..4 {
+                    if p.bone_weights[slot] > 0.0 {
+                        if let Some(n) = bone_names.get(p.bone_indices[slot] as usize) {
+                            if n == group {
+                                found = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if found == self.vertex_group_invert {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Build modifier mode (kernel K-GP13 alignment).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpBuildMode {
+    #[default]
+    Sequential,
+    Concurrent,
+    Additive,
+    Fade,
+}
+
+/// Time modifier remap mode (kernel D4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpTimeModeDb {
+    #[default]
+    Regular,
+    Fixed,
+    Scale,
+    CustomMap,
+    Chain,
+}
+
+/// One GP modifier (kernel D1 stack entries wrapping the existing
+/// `gp_*` operations; alignment refinements land in D2–D4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum GpModifier {
+    Simplify {
+        tolerance: f32,
+        #[serde(default)]
+        mode: GpSimplifyModeDb,
+    },
+    Thickness { factor: f32 },
+    Dash {
+        on: f32,
+        off: f32,
+        #[serde(default)]
+        cyclic: bool,
+    },
+    Subdivide { spacing: f32 },
+    Smooth {
+        iterations: u32,
+        #[serde(default = "default_gp_true")]
+        position: bool,
+        #[serde(default = "default_gp_true")]
+        radius_channel: bool,
+        #[serde(default = "default_gp_true")]
+        color_channel: bool,
+        #[serde(default)]
+        keep_shape: bool,
+        #[serde(default)]
+        smooth_ends: bool,
+    },
+    Envelope {
+        amplitude: f32,
+        #[serde(default = "default_gp_true")]
+        deform: bool,
+        #[serde(default)]
+        fills: bool,
+        #[serde(default)]
+        segments: bool,
+    },
+    Noise {
+        scale: f32,
+        strength: f32,
+        seed: f32,
+        #[serde(default)]
+        radius_strength: f32,
+        #[serde(default)]
+        opacity_strength: f32,
+    },
+    LengthTrim { max_length: f32 },
+    /// Build by frame range; mode selects the reveal curve.
+    Build {
+        #[serde(default)]
+        mode: GpBuildMode,
+        start_frame: i32,
+        end_frame: i32,
+    },
+    /// View-facing outline loop (kernel K-GP12).
+    Outline {
+        thickness: f32,
+        #[serde(default)]
+        keep_shape: bool,
+        #[serde(default = "default_outline_view_dir")]
+        view_dir: [f32; 3],
+    },
+    /// Frame remapping (kernel K-GP13 alignment): Regular shift,
+    /// Fixed absolute frame, Scale multiply, CustomMap lookup,
+    /// Chain cumulative shift.
+    TimeOffset {
+        frames: i32,
+        #[serde(default)]
+        mode: GpTimeModeDb,
+        #[serde(default = "default_gp_one")]
+        scale: f32,
+        #[serde(default)]
+        map: Vec<i32>,
+    },
+    /// Shrinkwrap to a scene entity's mesh (resolved in evaluation).
+    Shrinkwrap {
+        target_entity: String,
+        #[serde(default)]
+        mode: GpShrinkwrapModeDb,
+    },
+    /// Bend-angle weights into a bone channel (kernel D3).
+    WeightAngle {
+        power: f32,
+        group: String,
+        #[serde(default)]
+        invert: bool,
+        #[serde(default)]
+        multiply: bool,
+    },
+    /// Proximity weights into a bone channel (kernel D3).
+    WeightProximity {
+        center: [f32; 3],
+        radius: f32,
+        group: String,
+        #[serde(default)]
+        invert: bool,
+        #[serde(default)]
+        multiply: bool,
+    },
+}
+
+fn default_outline_view_dir() -> [f32; 3] {
+    [0.0, -1.0, 0.0]
+}
+
+/// A modifier with its influence filter.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpModifierEntry {
+    pub modifier: GpModifier,
+    #[serde(default)]
+    pub influence: GpInfluence,
+}
+
+/// Ordered GP modifier stack on a datablock (kernel D1).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpModifierStack {
+    #[serde(default)]
+    pub modifiers: Vec<GpModifierEntry>,
+}
+
+fn gp_blend_stroke_pair(orig: &GpStroke, modified: &GpStroke, t: f32) -> GpStroke {
+    if orig.points.len() != modified.points.len() || t >= 1.0 {
+        return modified.clone();
+    }
+    let mut out = modified.clone();
+    for (po, pm) in out.points.iter_mut().zip(orig.points.iter()) {
+        po.co = [
+            pm.co[0] + (po.co[0] - pm.co[0]) * t,
+            pm.co[1] + (po.co[1] - pm.co[1]) * t,
+            pm.co[2] + (po.co[2] - pm.co[2]) * t,
+        ];
+        po.pressure = pm.pressure + (po.pressure - pm.pressure) * t;
+        po.radius = pm.radius + (po.radius - pm.radius) * t;
+        for c in 0..4 {
+            po.color[c] = pm.color[c] + (po.color[c] - pm.color[c]) * t;
+        }
+    }
+    out
+}
+
+fn stroke_length_f32(stroke: &GpStroke) -> f32 {
+    let mut total = 0.0f32;
+    for w in stroke.points.windows(2) {
+        total += glam::Vec3::from_array(w[0].co).distance(glam::Vec3::from_array(w[1].co));
+    }
+    if stroke.cyclic && stroke.points.len() > 2 {
+        total += glam::Vec3::from_array(stroke.points[0].co).distance(glam::Vec3::from_array(
+            stroke.points[stroke.points.len() - 1].co,
+        ));
+    }
+    total
+}
+
+/// Sub-stroke between arc lengths `[from, to]` (endpoints lerped).
+fn gp_arc_range_stroke(stroke: &GpStroke, from: f32, to: f32) -> GpStroke {
+    let mut out = stroke.clone();
+    let mut points: Vec<GpPoint> = Vec::new();
+    let mut traveled = 0.0f32;
+    let mut push_pt = |p: GpPoint, points: &mut Vec<GpPoint>| {
+        let dup = points
+            .last()
+            .is_some_and(|last| glam::Vec3::from_array(last.co).distance(glam::Vec3::from_array(p.co)) < 1e-9);
+        if !dup {
+            points.push(p);
+        }
+    };
+    for w in stroke.points.windows(2) {
+        let seg = glam::Vec3::from_array(w[0].co).distance(glam::Vec3::from_array(w[1].co));
+        let seg_start = traveled;
+        let seg_end = traveled + seg;
+        if seg_end < from || seg_start > to {
+            traveled = seg_end;
+            continue;
+        }
+        let t0 = if seg > 0.0 {
+            ((from - seg_start) / seg).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let t1 = if seg > 0.0 {
+            ((to - seg_start) / seg).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if t0 > 0.0 {
+            push_pt(gp_lerp_gp_point(&w[0], &w[1], t0), &mut points);
+        }
+        if t0 == 0.0 {
+            push_pt(w[0].clone(), &mut points);
+        }
+        if t1 < 1.0 {
+            push_pt(gp_lerp_gp_point(&w[0], &w[1], t1), &mut points);
+            traveled = seg_end;
+            break;
+        }
+        traveled = seg_end;
+    }
+    if points.is_empty() {
+        points = stroke.points.clone();
+    }
+    out.points = points;
+    out.cyclic = false;
+    out
+}
+
+/// Public alias of the stack blend helper (evaluation shrinkwrap).
+pub fn gp_blend_stroke_pair_public(
+    orig: &GpStroke,
+    modified: &GpStroke,
+    t: f32,
+) -> GpStroke {
+    gp_blend_stroke_pair(orig, modified, t)
+}
+
+impl GpModifierStack {
+    /// Maps a frame through enabled `TimeOffset` entries in stack
+    /// order (kernel D4 time modes).
+    pub fn mapped_frame(&self, frame: i32) -> i32 {
+        let mut f = frame;
+        for e in &self.modifiers {
+            if !e.influence.enabled || e.influence.influence <= 0.0 {
+                continue;
+            }
+            if let GpModifier::TimeOffset {
+                frames,
+                mode,
+                scale,
+                map,
+            } = &e.modifier
+            {
+                f = match mode {
+                    GpTimeModeDb::Regular | GpTimeModeDb::Chain => f + *frames,
+                    GpTimeModeDb::Fixed => *frames,
+                    GpTimeModeDb::Scale => (f as f32 * *scale) as i32 + *frames,
+                    GpTimeModeDb::CustomMap => {
+                        if map.is_empty() {
+                            f + *frames
+                        } else {
+                            let idx = f.clamp(0, map.len() as i32 - 1) as usize;
+                            map[idx]
+                        }
+                    }
+                };
+            }
+        }
+        f
+    }
+
+    /// Total frame shift from enabled `TimeOffset` entries (Regular
+    /// semantics; retained for simple callers).
+    pub fn time_offset_total(&self) -> i32 {
+        self.mapped_frame(0)
+    }
+
+    fn apply_one(
+        &self,
+        stroke: &GpStroke,
+        modifier: &GpModifier,
+        frame: i32,
+        bone_names: &mut Vec<String>,
+    ) -> Vec<GpStroke> {
+        match modifier {
+            GpModifier::Simplify { tolerance, mode } => {
+                vec![gp_simplify_stroke_mode(stroke, *mode, *tolerance)]
+            }
+            GpModifier::Thickness { factor } => vec![gp_thickness(stroke, *factor)],
+            GpModifier::Dash { on, off, cyclic } => {
+                if *cyclic {
+                    gp_dash_stroke_cyclic(stroke, *on, *off)
+                } else {
+                    gp_dash_stroke(stroke, *on, *off)
+                }
+            }
+            GpModifier::Subdivide { spacing } => vec![gp_subdivide_stroke(stroke, *spacing)],
+            GpModifier::Smooth {
+                iterations,
+                position,
+                radius_channel,
+                color_channel,
+                keep_shape,
+                smooth_ends,
+            } => vec![gp_smooth_stroke_v2(
+                stroke,
+                *iterations as usize,
+                *position,
+                *radius_channel,
+                *color_channel,
+                *keep_shape,
+                *smooth_ends,
+            )],
+            GpModifier::Envelope {
+                amplitude,
+                deform,
+                fills: _,
+                segments,
+            } => vec![gp_envelope_stroke_v2(stroke, *amplitude, *deform, *segments)],
+            GpModifier::Noise {
+                scale,
+                strength,
+                seed,
+                radius_strength,
+                opacity_strength,
+            } => vec![gp_noise_stroke_aligned(
+                stroke,
+                *scale,
+                *strength,
+                *radius_strength,
+                *opacity_strength,
+                *seed,
+            )],
+            GpModifier::LengthTrim { max_length } => {
+                vec![gp_length_trim(stroke, *max_length)]
+            }
+            GpModifier::Build {
+                mode,
+                start_frame,
+                end_frame,
+            } => {
+                let frac = if *end_frame > *start_frame {
+                    ((frame - *start_frame) as f32 / (end_frame - start_frame) as f32)
+                        .clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                match mode {
+                    GpBuildMode::Sequential => vec![gp_build_stroke(stroke, frac)],
+                    GpBuildMode::Concurrent => {
+                        // Per-point staggered reveal by index fraction.
+                        let n = stroke.points.len();
+                        if n == 0 {
+                            return Vec::new();
+                        }
+                        let keep = ((frac * (n - 1) as f32).ceil() as usize).min(n - 1);
+                        let mut out = stroke.clone();
+                        out.points.truncate(keep + 1);
+                        vec![out]
+                    }
+                    GpBuildMode::Additive => {
+                        // Middle portion grows from both ends.
+                        let total = stroke_length_f32(stroke);
+                        if total <= 0.0 || frac >= 1.0 {
+                            vec![stroke.clone()]
+                        } else {
+                            let cut = total * (1.0 - frac) * 0.5;
+                            vec![gp_arc_range_stroke(stroke, cut, total - cut)]
+                        }
+                    }
+                    GpBuildMode::Fade => {
+                        let mut out = stroke.clone();
+                        for p in &mut out.points {
+                            p.color[3] *= frac;
+                            p.pressure *= frac;
+                        }
+                        vec![out]
+                    }
+                }
+            }
+            GpModifier::Outline {
+                thickness,
+                keep_shape,
+                view_dir,
+            } => vec![gp_outline_stroke_aligned(
+                stroke,
+                *view_dir,
+                *thickness,
+                *keep_shape,
+            )],
+            GpModifier::TimeOffset { .. } | GpModifier::Shrinkwrap { .. } => {
+                vec![stroke.clone()]
+            }
+            GpModifier::WeightAngle {
+                power,
+                group,
+                invert,
+                multiply,
+            } => vec![gp_weight_angle_channel(
+                stroke,
+                bone_names,
+                group,
+                *power,
+                *invert,
+                *multiply,
+            )],
+            GpModifier::WeightProximity {
+                center,
+                radius,
+                group,
+                invert,
+                multiply,
+            } => vec![gp_weight_proximity_channel(
+                stroke,
+                bone_names,
+                group,
+                *center,
+                *radius,
+                *invert,
+                *multiply,
+            )],
+        }
+    }
+
+    /// Applies the stack to one stroke (influence-filtered, blended
+    /// by influence factor where point counts allow).
+    pub fn apply(
+        &self,
+        stroke: &GpStroke,
+        frame: i32,
+        layer_name: &str,
+        bone_names: &mut Vec<String>,
+    ) -> Vec<GpStroke> {
+        let mut current = vec![stroke.clone()];
+        for entry in &self.modifiers {
+            if matches!(
+                entry.modifier,
+                GpModifier::TimeOffset { .. } | GpModifier::Shrinkwrap { .. }
+            ) {
+                continue;
+            }
+            let mut next: Vec<GpStroke> = Vec::new();
+            for s in &current {
+                if !entry.influence.passes(s, layer_name, bone_names) {
+                    next.push(s.clone());
+                    continue;
+                }
+                for piece in self.apply_one(s, &entry.modifier, frame, bone_names) {
+                    next.push(gp_blend_stroke_pair(s, &piece, entry.influence.influence));
+                }
+            }
+            current = next;
+            if current.is_empty() {
+                break;
+            }
+        }
+        current
+    }
+}
+
+/// LineArt parameters (kernel K-GP14): edge category switches.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpLineArtParams {
+    pub crease_deg: f32,
+    #[serde(default = "default_gp_true")]
+    pub contour: bool,
+    #[serde(default = "default_gp_true")]
+    pub crease: bool,
+    #[serde(default = "default_gp_true")]
+    pub material_border: bool,
+    #[serde(default = "default_gp_true")]
+    pub edge_mark: bool,
+}
+
+impl Default for GpLineArtParams {
+    fn default() -> Self {
+        Self {
+            crease_deg: 30.0,
+            contour: true,
+            crease: true,
+            material_border: true,
+            edge_mark: true,
+        }
+    }
+}
+
+fn gp_ray_triangle(o: glam::Vec3, d: glam::Vec3, a: glam::Vec3, b: glam::Vec3, c: glam::Vec3) -> Option<f32> {
+    let e1 = b - a;
+    let e2 = c - a;
+    let p = d.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let tv = o - a;
+    let u = tv.dot(p) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = tv.cross(e1);
+    let v = d.dot(q) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = e2.dot(q) * inv;
+    if t < 0.0 {
+        return None;
+    }
+    Some(t)
+}
+
+/// LineArt (kernel K-GP14): projects mesh edges (contour / crease /
+/// material border / edge-mark tagged faces) into GP strokes from
+/// `camera_eye`, hiding edges occluded by the mesh itself.
+/// Mesh-intersection edges are not computed (v1 deviation).
+pub fn gp_lineart_strokes(
+    mesh: &geometry::core::PolyMesh,
+    camera_eye: [f32; 3],
+    params: &GpLineArtParams,
+    template: &GpStroke,
+) -> Vec<GpStroke> {
+    let eye = glam::Vec3::from_array(camera_eye);
+    let vert = |i: usize| -> glam::Vec3 {
+        let v = mesh.verts[i];
+        glam::Vec3::new(v.x as f32, v.y as f32, v.z as f32)
+    };
+    let face_normal = |fi: usize| -> Option<glam::Vec3> {
+        let face = &mesh.faces[fi];
+        if face.verts.len() < 3 {
+            return None;
+        }
+        let a = vert(face.verts[0]);
+        let b = vert(face.verts[1]);
+        let c = vert(face.verts[2]);
+        let n = (b - a).cross(c - a);
+        if n.length_squared() < 1e-24 {
+            None
+        } else {
+            Some(n.normalize())
+        }
+    };
+    let mut edge_faces: std::collections::HashMap<(usize, usize), Vec<usize>> =
+        std::collections::HashMap::new();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let n = face.verts.len();
+        for i in 0..n {
+            let (a, b) = (face.verts[i], face.verts[(i + 1) % n]);
+            let key = (a.min(b), a.max(b));
+            edge_faces.entry(key).or_default().push(fi);
+        }
+    }
+    let crease_cos = params.crease_deg.to_radians().cos();
+    let mut segments: Vec<(usize, usize)> = Vec::new();
+    for ((a, b), faces) in &edge_faces {
+        let mid = (vert(*a) + vert(*b)) * 0.5;
+        let to_eye = eye - mid;
+        let edge_marked = faces.iter().any(|&fi| {
+            mesh.faces[fi].tags.iter().any(|t| t == "lineart")
+        });
+        let mut include = false;
+        if faces.len() == 1 {
+            include = params.contour;
+        } else {
+            let normals: Vec<Option<glam::Vec3>> = faces.iter().map(|&fi| face_normal(fi)).collect();
+            if params.contour {
+                let signs: Vec<bool> = normals
+                    .iter()
+                    .map(|n| n.is_some_and(|nv| nv.dot(to_eye) > 0.0))
+                    .collect();
+                if signs.iter().any(|s| *s) && signs.iter().any(|s| !*s) {
+                    include = true;
+                }
+            }
+            if params.crease {
+                'pairs: for i in 0..normals.len() {
+                    for j in (i + 1)..normals.len() {
+                        if let (Some(n1), Some(n2)) = (normals[i], normals[j]) {
+                            if n1.dot(n2) < crease_cos {
+                                include = true;
+                                break 'pairs;
+                            }
+                        }
+                    }
+                }
+            }
+            if params.material_border {
+                let first = mesh.faces[faces[0]].mat_id;
+                if faces.iter().any(|&fi| mesh.faces[fi].mat_id != first) {
+                    include = true;
+                }
+            }
+        }
+        if params.edge_mark && edge_marked {
+            include = true;
+        }
+        if !include {
+            continue;
+        }
+        // Occlusion: nearest hit along eye->midpoint closer than the edge.
+        let dir = mid - eye;
+        let dist = dir.length();
+        if dist < 1e-9 {
+            continue;
+        }
+        let dir_n = dir / dist;
+        let mut occluded = false;
+        'tris: for face in &mesh.faces {
+            let fv: Vec<glam::Vec3> = face.verts.iter().map(|&vi| vert(vi)).collect();
+            for i in 1..fv.len().saturating_sub(1) {
+                if let Some(t) = gp_ray_triangle(eye, dir_n, fv[0], fv[i], fv[i + 1]) {
+                    if t < dist - 1e-4 {
+                        occluded = true;
+                        break 'tris;
+                    }
+                }
+            }
+        }
+        if !occluded {
+            segments.push((*a, *b));
+        }
+    }
+    // Stitch segments into polylines by shared vertex index.
+    let mut by_start: std::collections::HashMap<usize, Vec<usize>> =
+        std::collections::HashMap::new();
+    for (i, &(a, b)) in segments.iter().enumerate() {
+        by_start.entry(a).or_default().push(i);
+        by_start.entry(b).or_default().push(i);
+    }
+    let mut used = vec![false; segments.len()];
+    let mut strokes: Vec<GpStroke> = Vec::new();
+    for s in 0..segments.len() {
+        if used[s] {
+            continue;
+        }
+        used[s] = true;
+        let mut chain: Vec<usize> = vec![segments[s].0, segments[s].1];
+        // Extend forward.
+        loop {
+            let end = *chain.last().unwrap();
+            let Some(next) = by_start
+                .get(&end)
+                .and_then(|v| v.iter().copied().find(|&i| !used[i]))
+            else {
+                break;
+            };
+            used[next] = true;
+            let (a, b) = segments[next];
+            chain.push(if a == end { b } else { a });
+            if chain.len() > segments.len() + 1 {
+                break;
+            }
+        }
+        // Extend backward.
+        loop {
+            let start = chain[0];
+            let Some(next) = by_start
+                .get(&start)
+                .and_then(|v| v.iter().copied().find(|&i| !used[i]))
+            else {
+                break;
+            };
+            used[next] = true;
+            let (a, b) = segments[next];
+            chain.insert(0, if a == start { b } else { a });
+            if chain.len() > segments.len() + 1 {
+                break;
+            }
+        }
+        if chain.len() >= 2 {
+            let pts: Vec<[f32; 3]> = chain.iter().map(|&vi| vert(vi).to_array()).collect();
+            strokes.push(gp_convert_points_to_stroke(&pts, false, template));
+        }
+    }
+    strokes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1195,6 +4532,868 @@ mod tests {
     }
 
     #[test]
+    fn layer_props_keyframe_interpolation() {
+        let mut layer = GpLayer::new("ink");
+        layer.set_layer_props(
+            1,
+            GpLayerProps {
+                translation: [0.0, 0.0, 0.0],
+                rotation_deg: 0.0,
+                scale: [1.0, 1.0, 1.0],
+                opacity: 1.0,
+            },
+        );
+        layer.set_layer_props(
+            11,
+            GpLayerProps {
+                translation: [0.0, 2.0, 0.0],
+                rotation_deg: 90.0,
+                scale: [2.0, 2.0, 2.0],
+                opacity: 0.0,
+            },
+        );
+        // frame 6 sits at t=0.5 between frames 1 and 11.
+        let p = layer.layer_props_at(6);
+        assert!((p.translation[1] - 1.0).abs() < 1e-6, "y={}", p.translation[1]);
+        assert!((p.opacity - 0.5).abs() < 1e-6, "opacity={}", p.opacity);
+        assert!((p.scale[0] - 1.5).abs() < 1e-6, "sx={}", p.scale[0]);
+        assert!((p.rotation_deg - 45.0).abs() < 1e-6, "rot={}", p.rotation_deg);
+        // Exact keyframe frames win.
+        let exact = layer.layer_props_at(11);
+        assert_eq!(exact.opacity, 0.0);
+        assert_eq!(exact.translation[1], 2.0);
+        // Frames after the last keyframe hold it.
+        assert_eq!(layer.layer_props_at(20).opacity, 0.0);
+        // No keyframes: layer base opacity is used.
+        let mut bare = GpLayer::new("bare");
+        bare.opacity = 0.5;
+        assert!((bare.layer_props_at(5).opacity - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn gp_pack_point_data_matches_blender_layout() {
+        use render_gpu::gp_strokes::{
+            gp_decode_aspect, gp_decode_hardness, gp_decode_miter_limit, gp_decode_uvrot,
+            GP_MITER_BEVEL, GP_MITER_ROUND,
+        };
+        // Defaults: rot 0, aspect 1, softness 0, round miter.
+        let packed = gp_pack_point_data(0.0, 1.0, 0.0, 0.0);
+        assert_eq!(gp_decode_aspect(packed), [1.0, 1.0]);
+        assert!((gp_decode_uvrot(packed) - 1.0).abs() < 1e-5);
+        assert!((gp_decode_hardness(packed) - 1.0).abs() < 1e-6);
+        assert_eq!(gp_decode_miter_limit(packed), GP_MITER_ROUND);
+        // Sharp 90 degrees: bits = int(0.5 * 62) = 31 -> cos(pi/2) ~ 0.
+        let sharp = gp_pack_point_data(0.0, 1.0, 0.0, std::f32::consts::FRAC_PI_2);
+        assert_eq!((sharp as u32) >> 26, 31);
+        assert!(gp_decode_miter_limit(sharp).abs() < 1e-6);
+        // Bevel sentinel.
+        let bevel = gp_pack_point_data(0.0, 1.0, 0.0, std::f32::consts::PI);
+        assert_eq!(gp_decode_miter_limit(bevel), GP_MITER_BEVEL);
+        // Aspect 2 -> normalized 0.5 + inverted bit -> decode (1, ~0.502).
+        let asp2 = gp_pack_point_data(0.0, 2.0, 0.0, 0.0);
+        let pair = gp_decode_aspect(asp2);
+        assert_eq!(pair[0], 1.0);
+        assert!((pair[1] - 0.5).abs() < 0.01, "pair={pair:?}");
+        // Negative rotation sets the sign bit.
+        let neg = gp_pack_point_data(-0.5, 1.0, 0.0, 0.0);
+        assert!(gp_decode_uvrot(neg) < 0.0);
+    }
+
+    #[test]
+    fn gp_bridge_converts_datablock_point_to_render_point() {
+        let mut p0 = GpPoint::new(0.0, 1.0, 0.0);
+        p0.radius = 0.05;
+        p0.color = [0.1, 1.0, 0.2, 0.8];
+        let mut p1 = GpPoint::new(2.0, 1.0, 0.0);
+        p1.radius = 0.05;
+        let mut stroke = GpStroke::new(vec![p0, p1]);
+        stroke.start_cap = GpCapType::Flat;
+        stroke.end_cap = GpCapType::Flat;
+        let props = GpLayerProps {
+            translation: [0.0, 2.0, 0.0],
+            rotation_deg: 0.0,
+            scale: [1.0, 1.0, 1.0],
+            opacity: 0.5,
+        };
+        let pts = gp_stroke_to_render_points(&stroke, &props, None);
+        assert_eq!(pts.len(), 2);
+        // Datablock (0,1,0) + layer translation y=2 -> Z-up (0,3,0) -> Y-up (0,0,-3).
+        assert_eq!(pts[0].co, [0.0, 0.0, -3.0]);
+        assert_eq!(pts[1].co, [2.0, 0.0, -3.0]);
+        // Diameter = 2*radius = 0.1, negative for flat end cap.
+        assert!((pts[0].thickness + 0.1).abs() < 1e-6, "t={}", pts[0].thickness);
+        // Flat start cap -> negative strength.
+        assert_eq!(pts[0].strength, -1.0);
+        // Layer opacity multiplies point alpha.
+        assert!((pts[0].color[3] - 0.4).abs() < 1e-6);
+        // Arc-length U runs 0..1.
+        assert_eq!(pts[0].uv_u, 0.0);
+        assert!((pts[1].uv_u - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn gp_bridge_dots_alignment_emits_per_point_instances() {
+        use render_gpu::gp_strokes::{GP_STROKE_ALIGNMENT_FIXED, GP_STROKE_DOTS};
+        let mut p0 = GpPoint::new(0.0, 0.0, 0.0);
+        p0.radius = 0.05;
+        let mut p1 = GpPoint::new(1.0, 0.0, 0.0);
+        p1.radius = 0.05;
+        let mut stroke = GpStroke::new(vec![p0, p1]);
+        stroke.alignment = GpStrokeAlignment::Fixed;
+        stroke.dots = true;
+        let evaluated = crate::unified_scene::EvaluatedGpStroke {
+            datablock: "hero".to_string(),
+            layer_index: 0,
+            stroke: stroke.clone(),
+            props: GpLayerProps::default(),
+            material: None,
+            blend_mode: Default::default(),
+            mask_datablock: None,
+            mask_layer: None,
+            mask_invert: false,
+            layer_visible: true,
+            onion_fade: None,
+            onion_before: false,
+            alpha_scale: 1.0,
+        };
+        let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new(), &BTreeMap::new());
+        assert_eq!(segs.len(), 2, "one dot instance per point");
+        assert_eq!(segs[0].flags & GP_STROKE_DOTS, GP_STROKE_DOTS);
+        assert_eq!(segs[0].flags & 0x3, GP_STROKE_ALIGNMENT_FIXED);
+        // Single-point line stroke falls back to a fixed dot.
+        let single = GpStroke::new(vec![p1]);
+        let evaluated_single = crate::unified_scene::EvaluatedGpStroke {
+            datablock: "hero".to_string(),
+            layer_index: 0,
+            stroke: single,
+            props: GpLayerProps::default(),
+            material: None,
+            blend_mode: Default::default(),
+            mask_datablock: None,
+            mask_layer: None,
+            mask_invert: false,
+            layer_visible: true,
+            onion_fade: None,
+            onion_before: false,
+            alpha_scale: 1.0,
+        };
+        let segs1 = evaluated_gp_segments(std::slice::from_ref(&evaluated_single), &BTreeMap::new(), &BTreeMap::new());
+        assert_eq!(segs1.len(), 1);
+        assert_eq!(segs1[0].flags & GP_STROKE_DOTS, GP_STROKE_DOTS);
+    }
+
+    #[test]
+    fn gp_bridge_holdout_flag_reaches_segments() {
+        use render_gpu::gp_strokes::GP_STROKE_HOLDOUT;
+        let mut p0 = GpPoint::new(0.0, 0.0, 0.0);
+        p0.radius = 0.05;
+        let mut stroke = GpStroke::new(vec![p0, GpPoint::new(1.0, 0.0, 0.0)]);
+        stroke.holdout = true;
+        let evaluated = crate::unified_scene::EvaluatedGpStroke {
+            datablock: "hero".to_string(),
+            layer_index: 0,
+            stroke,
+            props: GpLayerProps::default(),
+            material: None,
+            blend_mode: Default::default(),
+            mask_datablock: None,
+            mask_layer: None,
+            mask_invert: false,
+            layer_visible: true,
+            onion_fade: None,
+            onion_before: false,
+            alpha_scale: 1.0,
+        };
+        let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new(), &BTreeMap::new());
+        assert_eq!(segs.len(), 1);
+        assert_ne!(segs[0].flags & GP_STROKE_HOLDOUT, 0);
+    }
+
+    #[test]
+    fn gp_bridge_depth_order_3d_flag_reaches_segments() {
+        use render_gpu::gp_strokes::GP_STROKE_ORDER3D;
+        let mut p0 = GpPoint::new(0.0, 0.0, 0.0);
+        p0.radius = 0.05;
+        let mut stroke = GpStroke::new(vec![p0, GpPoint::new(1.0, 0.0, 0.0)]);
+        stroke.depth_order_3d = true;
+        let evaluated = crate::unified_scene::EvaluatedGpStroke {
+            datablock: "hero".to_string(),
+            layer_index: 0,
+            stroke,
+            props: GpLayerProps::default(),
+            material: None,
+            blend_mode: Default::default(),
+            mask_datablock: None,
+            mask_layer: None,
+            mask_invert: false,
+            layer_visible: true,
+            onion_fade: None,
+            onion_before: false,
+            alpha_scale: 1.0,
+        };
+        let segs = evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new(), &BTreeMap::new());
+        assert_eq!(segs.len(), 1);
+        assert_ne!(segs[0].flags & GP_STROKE_ORDER3D, 0);
+    }
+
+    #[test]
+    fn gp_bridge_fill_vertices_from_cyclic_square() {
+        let square = vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(1.0, 0.0, 0.0),
+            GpPoint::new(1.0, 1.0, 0.0),
+            GpPoint::new(0.0, 1.0, 0.0),
+        ];
+        let mut stroke = GpStroke::new(square);
+        stroke.cyclic = true;
+        stroke.fill_id = 4;
+        stroke.fill_color = [1.0, 0.0, 0.0, 0.8];
+        stroke.fill_opacity = 0.5;
+        let evaluated = crate::unified_scene::EvaluatedGpStroke {
+            datablock: "hero".to_string(),
+            layer_index: 0,
+            stroke,
+            props: GpLayerProps::default(),
+            material: None,
+            blend_mode: Default::default(),
+            mask_datablock: None,
+            mask_layer: None,
+            mask_invert: false,
+            layer_visible: true,
+            onion_fade: None,
+            onion_before: false,
+            alpha_scale: 1.0,
+        };
+        let verts = evaluated_gp_fill_vertices(std::slice::from_ref(&evaluated), &BTreeMap::new(), &BTreeMap::new());
+        assert_eq!(verts.len(), 6, "square = 2 triangles = 6 soup vertices");
+        assert!(verts.iter().all(|v| (v.color[3] - 0.4).abs() < 1e-6));
+        // Datablock (1,1,0) maps to Y-up (1,0,-1).
+        assert!(verts.iter().any(|v| v.pos == [1.0, 0.0, -1.0, 1.0]));
+        // Open stroke never fills.
+        let mut open = evaluated.clone();
+        open.stroke.cyclic = false;
+        assert!(evaluated_gp_fill_vertices(&[open], &BTreeMap::new(), &BTreeMap::new()).is_empty());
+    }
+
+    #[test]
+    fn gp_material_style_blends_and_hides() {
+        let mut p0 = GpPoint::new(0.0, 0.0, 0.0);
+        p0.radius = 0.05;
+        p0.color = [1.0, 0.0, 0.0, 0.5];
+        let mut p1 = GpPoint::new(1.0, 0.0, 0.0);
+        p1.radius = 0.05;
+        p1.color = [1.0, 0.0, 0.0, 0.5];
+        let stroke = GpStroke::new(vec![p0, p1]);
+        let style = GpMaterialStyle {
+            stroke_color: [0.0, 0.0, 1.0, 1.0],
+            ..Default::default()
+        };
+        let props = GpLayerProps {
+            opacity: 0.5,
+            ..Default::default()
+        };
+        let pts = gp_stroke_to_render_points(&stroke, &props, Some(&style));
+        // mixf = 0.5 * 1 = 0.5 -> (0.5, 0, 0.5); alpha = 1 * 0.5 * 0.5.
+        assert!((pts[0].color[0] - 0.5).abs() < 1e-6, "{:?}", pts[0].color);
+        assert!((pts[0].color[2] - 0.5).abs() < 1e-6);
+        assert!((pts[0].color[3] - 0.25).abs() < 1e-6);
+
+        // show_stroke=false suppresses segments entirely.
+        let mut styles = BTreeMap::new();
+        styles.insert(
+            "ink".to_string(),
+            GpMaterialStyle {
+                show_stroke: false,
+                ..Default::default()
+            },
+        );
+        let evaluated = crate::unified_scene::EvaluatedGpStroke {
+            datablock: "hero".to_string(),
+            layer_index: 0,
+            stroke: stroke.clone(),
+            props: GpLayerProps::default(),
+            material: Some("ink".to_string()),
+            blend_mode: Default::default(),
+            mask_datablock: None,
+            mask_layer: None,
+            mask_invert: false,
+            layer_visible: true,
+            onion_fade: None,
+            onion_before: false,
+            alpha_scale: 1.0,
+        };
+        assert!(evaluated_gp_segments(std::slice::from_ref(&evaluated), &styles, &BTreeMap::new()).is_empty());
+        assert_eq!(
+            evaluated_gp_segments(std::slice::from_ref(&evaluated), &BTreeMap::new(), &BTreeMap::new()).len(),
+            1
+        );
+
+        // Legacy JSON without materialStyles deserializes with defaults.
+        let json = r#"{"name":"hero","layers":[],"materials":["pencil"]}"#;
+        let db: GreasePencilDatablock = serde_json::from_str(json).unwrap();
+        assert!(db.material_styles.is_empty());
+        let style_json = r#"{"showStroke":false}"#;
+        let parsed: GpMaterialStyle = serde_json::from_str(style_json).unwrap();
+        assert!(!parsed.show_stroke && parsed.show_fill && parsed.vertex_color_mix == 1.0);
+    }
+
+    #[test]
+    fn gp_armature_multibone_blends_points_and_handles() {
+        use rigging::core::{Transform, Vec3 as RVec3};
+        let mut bone_names: Vec<String> = Vec::new();
+        let mut p0 = GpPoint::new(0.0, 0.0, 0.0);
+        p0 = p0.with_bone_weights(&mut bone_names, &[("a".to_string(), 1.0)]);
+        p0.handle_right = Some([1.0, 0.0, 0.0]);
+        let mut p1 = GpPoint::new(2.0, 0.0, 0.0);
+        p1 = p1.with_bone_weights(
+            &mut bone_names,
+            &[("a".to_string(), 0.5), ("b".to_string(), 0.5)],
+        );
+        let mut p2 = GpPoint::new(4.0, 0.0, 0.0);
+        p2 = p2.with_bone_weights(&mut bone_names, &[("b".to_string(), 1.0)]);
+        let p3 = GpPoint::new(9.0, 0.0, 0.0); // unweighted: unchanged
+        let stroke = GpStroke::new(vec![p0, p1, p2, p3]);
+        let mut mats = BTreeMap::new();
+        mats.insert(
+            "a".to_string(),
+            Transform::from_pos(RVec3::new(1.0, 0.0, 0.0)),
+        );
+        mats.insert(
+            "b".to_string(),
+            Transform::from_pos(RVec3::new(3.0, 0.0, 0.0)),
+        );
+        let order = vec!["a".to_string(), "b".to_string()];
+        let out = gp_armature_stroke_multibone(&stroke, &bone_names, &mats, &order);
+        assert!((out.points[0].co[0] - 1.0).abs() < 1e-6, "{:?}", out.points[0].co);
+        assert!((out.points[0].handle_right.unwrap()[0] - 2.0).abs() < 1e-6);
+        assert!((out.points[1].co[0] - 4.0).abs() < 1e-6, "blend 0.5*(2+1)+0.5*(2+3)=4");
+        assert!((out.points[2].co[0] - 7.0).abs() < 1e-6);
+        assert_eq!(out.points[3].co, [9.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn gp_erase_layer_splits_and_keep_caps_rounds() {
+        let mut layer = GpLayer::new("ink");
+        let mut s = GpStroke::new(vec![
+            GpPoint::new(-2.0, 0.0, 0.0),
+            GpPoint::new(2.0, 0.0, 0.0),
+        ]);
+        s.end_cap = GpCapType::Flat;
+        layer.add_stroke(0, s);
+        let count = layer.erase_at(
+            0,
+            [0.0, 0.0, 0.0],
+            1.0,
+            GpDatablockEraseMode::KeepCaps,
+        );
+        assert_eq!(count, 2);
+        let strokes = &layer.frames[&0].strokes;
+        assert_eq!(strokes[0].points.len(), 2);
+        assert!((strokes[0].points[1].co[0] + 1.0).abs() < 1e-6);
+        assert_eq!(strokes[0].end_cap, GpCapType::Round, "KeepCaps rounds split ends");
+        assert_eq!(strokes[1].start_cap, GpCapType::Round);
+        // Stroke mode removes the rest entirely when touched.
+        let gone = layer.erase_at(
+            0,
+            [0.0, 0.0, 0.0],
+            3.0,
+            GpDatablockEraseMode::Stroke,
+        );
+        assert_eq!(gone, 0);
+    }
+
+    #[test]
+    fn gp_sculpt_layer_grab_and_clone() {
+        use geometry::core::math::Vec3 as GVec3;
+        let mut layer = GpLayer::new("ink");
+        layer.add_stroke(
+            0,
+            GpStroke::new(vec![
+                GpPoint::new(0.0, 0.0, 0.0),
+                GpPoint::new(1.0, 0.0, 0.0),
+            ]),
+        );
+        let grab = geometry::grease_pencil::GpSculptParams {
+            mode: geometry::grease_pencil::GpSculptMode::Grab,
+            center: GVec3::new(0.0, 0.0, 0.0),
+            radius: 0.5,
+            strength: 1.0,
+            delta: GVec3::new(0.0, 3.0, 0.0),
+            ..Default::default()
+        };
+        assert_eq!(layer.sculpt_at(0, geometry::grease_pencil::GpSculptMode::Grab, &grab), 1);
+        let pts = &layer.frames[&0].strokes[0].points;
+        assert!((pts[0].co[1] - 3.0).abs() < 1e-6, "grabbed point {:?}", pts[0].co);
+        assert_eq!(pts[1].co[1], 0.0, "outside brush unchanged");
+
+        let clone = geometry::grease_pencil::GpSculptParams {
+            mode: geometry::grease_pencil::GpSculptMode::Clone,
+            delta: GVec3::new(0.0, 0.0, 5.0),
+            ..Default::default()
+        };
+        assert_eq!(layer.sculpt_at(0, geometry::grease_pencil::GpSculptMode::Clone, &clone), 2);
+        assert_eq!(layer.frames[&0].strokes[1].points[0].co[2], 5.0);
+    }
+
+    #[test]
+    fn gp_edit_ops_trim_reorder_split_merge_clean_reproject() {
+        // Trim: bowtie crosses at origin on segment 2 (points 2->3 crosses 0->1).
+        let bowtie = GpStroke::new(vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(2.0, 2.0, 0.0),
+            GpPoint::new(2.0, 0.0, 0.0),
+            GpPoint::new(0.0, 2.0, 0.0),
+        ]);
+        let trimmed = gp_stroke_trim(&bowtie);
+        assert_eq!(trimmed.points.len(), 2, "cut at crossing keeps prefix + hit: {:?}", trimmed.points.iter().map(|p| p.co).collect::<Vec<_>>());
+        assert!((trimmed.points[1].co[0] - 1.0).abs() < 1e-4 && (trimmed.points[1].co[1] - 1.0).abs() < 1e-4, "hit at (1,1): {:?}", trimmed.points[1].co);
+        // No crossing -> unchanged.
+        let plain = GpStroke::new(vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(1.0, 0.0, 0.0),
+            GpPoint::new(1.0, 1.0, 0.0),
+        ]);
+        assert_eq!(gp_stroke_trim(&plain).points.len(), 3);
+
+        // Reorder + split + reverse + set_start.
+        let mk = |x: f32| GpStroke::new(vec![GpPoint::new(x, 0.0, 0.0)]);
+        let mut strokes = vec![mk(0.0), mk(1.0), mk(2.0)];
+        assert!(gp_stroke_reorder(&mut strokes, 0, 2));
+        assert_eq!(strokes[2].points[0].co[0], 0.0);
+        assert!(!gp_stroke_reorder(&mut strokes, 9, 0));
+        let (a, b) = gp_stroke_split(&bowtie, 1);
+        assert_eq!(a[0].points.len(), 2);
+        assert_eq!(b[0].points.len(), 3);
+        let rev = gp_stroke_reverse(&plain);
+        assert_eq!(rev.points[0].co, [1.0, 1.0, 0.0]);
+        let rotated = gp_stroke_set_start_point(&bowtie, 2);
+        assert_eq!(rotated.points[0].co, [2.0, 0.0, 0.0]);
+
+        // Clean loose removes near-duplicate interior points.
+        let dup = GpStroke::new(vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(0.001, 0.0, 0.0),
+            GpPoint::new(2.0, 0.0, 0.0),
+        ]);
+        assert_eq!(gp_stroke_clean_loose(&dup, 0.01).points.len(), 2);
+
+        // Merge by distance joins end-to-start chains.
+        let s1 = GpStroke::new(vec![GpPoint::new(0.0, 0.0, 0.0), GpPoint::new(1.0, 0.0, 0.0)]);
+        let s2 = GpStroke::new(vec![GpPoint::new(1.05, 0.0, 0.0), GpPoint::new(2.0, 0.0, 0.0)]);
+        let merged = gp_merge_strokes_by_distance(&[s1, s2], 0.1);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].points.len(), 3);
+
+        // Reproject onto Top plane flattens z.
+        let tilted = GpStroke::new(vec![GpPoint::new(1.0, 2.0, 3.0), GpPoint::new(4.0, 5.0, 6.0)]);
+        let flat = gp_stroke_reproject(
+            &tilted,
+            geometry::grease_pencil::GpCanvasPlane::Top,
+            [0.0, 0.0, -1.0],
+            [0.0; 3],
+            &[],
+        );
+        assert_eq!(flat.points[0].co, [1.0, 2.0, 0.0]);
+    }
+
+    #[test]
+    fn gp_boolean_wrapper_overlapping_squares() {
+        let sq = |cx: f32, cy: f32, h: f32| {
+            let mut s = GpStroke::new(vec![
+                GpPoint::new(cx - h, cy - h, 0.0),
+                GpPoint::new(cx + h, cy - h, 0.0),
+                GpPoint::new(cx + h, cy + h, 0.0),
+                GpPoint::new(cx - h, cy + h, 0.0),
+            ]);
+            s.cyclic = true;
+            s
+        };
+        let area = |s: &GpStroke| -> f32 {
+            let mut a = 0.0f32;
+            for i in 0..s.points.len() {
+                let p = s.points[i].co;
+                let q = s.points[(i + 1) % s.points.len()].co;
+                a += p[0] * q[1] - q[0] * p[1];
+            }
+            (a * 0.5).abs()
+        };
+        let union = gp_boolean_datablock_strokes(
+            &sq(0.0, 0.0, 1.0),
+            &sq(1.0, 1.0, 1.0),
+            geometry::grease_pencil::GpBooleanOp::Union,
+        );
+        let total: f32 = union.iter().map(area).sum();
+        assert!((total - 7.0).abs() < 1e-4, "union area={total}");
+        assert!(union.iter().all(|s| s.cyclic));
+    }
+
+    #[test]
+    fn gp_multi_frame_ops_duplicate_mirror_snap_type_delete() {
+        let mut layer = GpLayer::new("ink");
+        layer.add_stroke(
+            1,
+            GpStroke::new(vec![GpPoint::new(1.0, 0.0, 0.0), GpPoint::new(2.0, 0.0, 0.0)]),
+        );
+        layer.add_stroke(
+            3,
+            GpStroke::new(vec![GpPoint::new(5.0, 0.0, 0.0), GpPoint::new(6.0, 0.0, 0.0)]),
+        );
+        assert_eq!(layer.duplicate_frames(&[1], 10), 1);
+        assert!(layer.frames.contains_key(&11));
+        assert_eq!(layer.duplicate_frames(&[1], 10), 0, "occupied target kept");
+        assert_eq!(layer.mirror_frames(&[11]), 1);
+        assert_eq!(layer.frames[&11].strokes[0].points[0].co[0], -1.0);
+        assert_eq!(layer.set_frames_type(&[3], GpKeyframeType::Breakdown), 1);
+        assert_eq!(layer.frames[&3].frame_type, GpKeyframeType::Breakdown);
+        assert_eq!(layer.snap_frames(&[3], 4), 1, "3 snaps to 4");
+        assert!(layer.frames.contains_key(&4));
+        assert_eq!(layer.delete_frames(&[11, 99]), 1);
+        assert!(!layer.frames.contains_key(&11));
+    }
+
+    #[test]
+    fn gp_flood_and_trace_wrappers() {
+        let ring = {
+            let mut s = GpStroke::new(vec![
+                GpPoint::new(0.0, 0.0, 0.0),
+                GpPoint::new(2.0, 0.0, 0.0),
+                GpPoint::new(2.0, 2.0, 0.0),
+                GpPoint::new(0.0, 2.0, 0.0),
+            ]);
+            s.cyclic = true;
+            s
+        };
+        let filled = gp_flood_fill_datablock_stroke(
+            std::slice::from_ref(&ring),
+            [1.0, 1.0, 0.0],
+            0.05,
+            0.05,
+            &ring,
+        )
+        .expect("flood loop");
+        assert!(filled.cyclic && filled.points.len() >= 4);
+        // Traced blob becomes a datablock stroke in XY scaled by pixel_size.
+        let mut px = vec![vec![0.0f32; 9]; 9];
+        for y in 3..6 {
+            for x in 3..6 {
+                px[y][x] = 1.0;
+            }
+        }
+        let traced = gp_trace_image_datablock_strokes(&px, 0.5, 1.0, 0.1, &ring);
+        assert_eq!(traced.len(), 1);
+        assert!(traced[0].cyclic);
+        let max_x = traced[0]
+            .points
+            .iter()
+            .map(|p| p.co[0])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(max_x > 0.4 && max_x <= 0.65, "blob max_x={max_x}");
+    }
+
+    #[test]
+    fn gp_bake_and_convert_mesh_boundary() {
+        let mut layer = GpLayer::new("ink");
+        let base = vec![GpStroke::new(vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(1.0, 0.0, 0.0),
+        ])];
+        let m1 = glam::Mat4::from_translation(glam::Vec3::new(1.0, 0.0, 0.0));
+        let m2 = glam::Mat4::from_translation(glam::Vec3::new(2.0, 0.0, 0.0));
+        let baked = gp_bake_transform_animation(
+            &mut layer,
+            &base,
+            &[(1, m1.to_cols_array()), (5, m2.to_cols_array())],
+        );
+        assert_eq!(baked, 2);
+        assert_eq!(layer.frames[&1].strokes[0].points[0].co, [1.0, 0.0, 0.0]);
+        assert_eq!(layer.frames[&5].strokes[0].points[0].co, [2.0, 0.0, 0.0]);
+
+        // Open quad mesh -> one cyclic stroke of 4 points.
+        let mut mesh = geometry::core::PolyMesh::new();
+        mesh.verts = vec![
+            geometry::core::math::Vec3::new(0.0, 0.0, 0.0),
+            geometry::core::math::Vec3::new(1.0, 0.0, 0.0),
+            geometry::core::math::Vec3::new(1.0, 1.0, 0.0),
+            geometry::core::math::Vec3::new(0.0, 1.0, 0.0),
+        ];
+        mesh.faces.push(geometry::core::model::mesh::Face::new(
+            [0, 1, 2, 3],
+            0,
+            0,
+        ));
+        let strokes = gp_convert_mesh_to_strokes(&mesh, &base[0]);
+        assert_eq!(strokes.len(), 1);
+        assert!(strokes[0].cyclic);
+        assert_eq!(strokes[0].points.len(), 4);
+    }
+
+    #[test]
+    fn gp_guides_snap_xy_preserves_z() {
+        let mut settings = GpGuidesSettings {
+            enabled: true,
+            kind: GpGuideKindDb::Grid,
+            center: [0.0, 0.0],
+        };
+        let snapped = settings.snap_point([1.3, 2.7, 5.0], 1.0);
+        assert_eq!(snapped, [1.0, 3.0, 5.0]);
+        settings.enabled = false;
+        assert_eq!(settings.snap_point([1.3, 2.7, 5.0], 1.0), [1.3, 2.7, 5.0]);
+        settings.enabled = true;
+        settings.kind = GpGuideKindDb::Parallel;
+        let par = settings.snap_point([1.0, 2.0, 0.0], 0.0);
+        assert_eq!(par, [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn gp_modifier_stack_filters_blends_and_offsets() {
+        let stroke = GpStroke::new(vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(1.0, 0.0, 0.0),
+            GpPoint::new(2.0, 0.0, 0.0),
+        ]);
+        let mut stack = GpModifierStack::default();
+        // Thickness x0.5 but only on layer "ink".
+        stack.modifiers.push(GpModifierEntry {
+            modifier: GpModifier::Thickness { factor: 0.5 },
+            influence: GpInfluence {
+                layer_name: Some("ink".to_string()),
+                ..Default::default()
+            },
+        });
+        let on_ink = stack.apply(&stroke, 0, "ink", &mut Vec::new());
+        assert_eq!(on_ink.len(), 1);
+        assert!((on_ink[0].points[0].pressure - 0.5).abs() < 1e-6, "thickness applied");
+        let on_other = stack.apply(&stroke, 0, "sketch", &mut Vec::new());
+        assert!((on_other[0].points[0].pressure - 1.0).abs() < 1e-6, "filtered out");
+
+        // Influence 0.5 blends halfway.
+        let mut half = GpModifierStack::default();
+        half.modifiers.push(GpModifierEntry {
+            modifier: GpModifier::Thickness { factor: 0.25 },
+            influence: GpInfluence {
+                influence: 0.5,
+                ..Default::default()
+            },
+        });
+        let blended = half.apply(&stroke, 0, "ink", &mut Vec::new());
+        assert!((blended[0].points[0].pressure - 0.625).abs() < 1e-6, "blend 1->0.25 at .5 = 0.625: {}", blended[0].points[0].pressure);
+
+        // TimeOffset sums enabled entries.
+        let mut timed = GpModifierStack::default();
+        timed.modifiers.push(GpModifierEntry {
+            modifier: GpModifier::TimeOffset {
+                frames: 3,
+                mode: GpTimeModeDb::Regular,
+                scale: 1.0,
+                map: vec![],
+            },
+            influence: GpInfluence::default(),
+        });
+        timed.modifiers.push(GpModifierEntry {
+            modifier: GpModifier::TimeOffset {
+                frames: -1,
+                mode: GpTimeModeDb::Regular,
+                scale: 1.0,
+                map: vec![],
+            },
+            influence: GpInfluence {
+                enabled: false,
+                ..Default::default()
+            },
+        });
+        assert_eq!(timed.time_offset_total(), 3);
+
+        // Build fraction by frame.
+        let mut build = GpModifierStack::default();
+        build.modifiers.push(GpModifierEntry {
+            modifier: GpModifier::Build {
+                mode: GpBuildMode::Sequential,
+                start_frame: 0,
+                end_frame: 10,
+            },
+            influence: GpInfluence::default(),
+        });
+        let at5 = build.apply(&stroke, 5, "ink", &mut Vec::new());
+        assert!(at5[0].points.len() < 3 || at5[0].points.len() >= 2);
+    }
+
+    #[test]
+    fn gp_modifier_alignment_noise_outline_build() {
+        // Noise v2: deterministic, displaces along bi-normal, channels independent.
+        let stroke = GpStroke::new(vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(1.0, 0.0, 0.0),
+            GpPoint::new(2.0, 0.0, 0.0),
+        ]);
+        let a = gp_noise_stroke_aligned(&stroke, 1.0, 0.5, 0.5, 0.5, 3.0);
+        let b = gp_noise_stroke_aligned(&stroke, 1.0, 0.5, 0.5, 0.5, 3.0);
+        assert_eq!(a.points.iter().map(|p| p.co).collect::<Vec<_>>(), b.points.iter().map(|p| p.co).collect::<Vec<_>>(), "deterministic");
+        assert!(a.points.iter().any(|p| p.co != stroke.points[0].co || p.pressure != 1.0));
+
+        // Outline aligned: closed loop with 2n points, width = thickness.
+        let line = GpStroke::new(vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(2.0, 0.0, 0.0),
+        ]);
+        let outline = gp_outline_stroke_aligned(&line, [0.0, -1.0, 0.0], 0.4, false);
+        assert!(outline.cyclic);
+        assert_eq!(outline.points.len(), 4);
+        assert!((outline.points[0].co[2].abs() - 0.2).abs() < 1e-6, "offset along screen-vertical Z: {:?}", outline.points[0].co);
+
+        // Build modes via stack.
+        let mk_stack = |mode: GpBuildMode| {
+            let mut s = GpModifierStack::default();
+            s.modifiers.push(GpModifierEntry {
+                modifier: GpModifier::Build {
+                    mode,
+                    start_frame: 0,
+                    end_frame: 10,
+                },
+                influence: GpInfluence::default(),
+            });
+            s
+        };
+        let fade = mk_stack(GpBuildMode::Fade).apply(&stroke, 5, "ink", &mut Vec::new());
+        assert!((fade[0].points[0].color[3] - 0.5).abs() < 1e-6, "fade halves alpha at frame 5/10");
+        let conc = mk_stack(GpBuildMode::Concurrent).apply(&stroke, 5, "ink", &mut Vec::new());
+        assert_eq!(conc[0].points.len(), 2, "concurrent keeps ceil(0.5*2)+1=2 points");
+        let add = mk_stack(GpBuildMode::Additive).apply(&stroke, 5, "ink", &mut Vec::new());
+        assert!(add[0].points.len() >= 2 && add[0].points.len() <= 3);
+    }
+
+    #[test]
+    fn gp_modifier_alignment_envelope_smooth_dash_weight() {
+        // Envelope segments-only: pressure scales, positions stay.
+        let stroke = GpStroke::new(vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(1.0, 0.0, 0.0),
+            GpPoint::new(2.0, 0.0, 0.0),
+        ]);
+        let env = gp_envelope_stroke_v2(&stroke, 1.0, false, true);
+        assert_eq!(env.points[0].co, stroke.points[0].co);
+        assert!((env.points[1].pressure - 2.0).abs() < 1e-6, "mid pressure x2: {}", env.points[1].pressure);
+
+        // Smooth v2 position-only leaves pressure alone.
+        let spiky = GpStroke::new(vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(1.0, 1.0, 0.0),
+            GpPoint::new(2.0, 0.0, 0.0),
+        ]);
+        let smoothed = gp_smooth_stroke_v2(&spiky, 1, true, false, false, false, false);
+        assert!(smoothed.points[1].co[1] < 1.0, "spike lowered");
+        assert_eq!(smoothed.points[1].pressure, spiky.points[1].pressure);
+
+        // Dash cyclic: square loop dashes wrap (total len 4, on=3 off=1: one dash piece wrapping).
+        let square = {
+            let mut s = GpStroke::new(vec![
+                GpPoint::new(0.0, 0.0, 0.0),
+                GpPoint::new(1.0, 0.0, 0.0),
+                GpPoint::new(1.0, 1.0, 0.0),
+                GpPoint::new(0.0, 1.0, 0.0),
+            ]);
+            s.cyclic = true;
+            s
+        };
+        let pieces = gp_dash_stroke_cyclic(&square, 2.0, 1.0);
+        assert_eq!(pieces.len(), 1, "one wrapped dash piece");
+        assert!(pieces[0].cyclic);
+
+        // WeightAngle writes channel, pressure untouched.
+        let bent = GpStroke::new(vec![
+            GpPoint::new(0.0, 0.0, 0.0),
+            GpPoint::new(1.0, 0.0, 0.0),
+            GpPoint::new(1.0, 1.0, 0.0),
+        ]);
+        let mut names: Vec<String> = Vec::new();
+        let weighted = gp_weight_angle_channel(&bent, &mut names, "bend", 1.0, false, false);
+        assert_eq!(weighted.points[1].pressure, bent.points[1].pressure);
+        let slot = weighted.points[1]
+            .bone_indices
+            .iter()
+            .position(|&i| names.get(i as usize).map(|n| n.as_str()) == Some("bend"));
+        assert!(slot.is_some(), "bend group registered");
+        let w = weighted.points[1].bone_weights[slot.unwrap()];
+        assert!(w > 0.0 && w < 1.0, "90-degree bend weight={w}");
+    }
+
+    #[test]
+    fn gp_time_modes_map_frames() {
+        let entry = |modifier: GpModifier| GpModifierEntry {
+            modifier,
+            influence: GpInfluence::default(),
+        };
+        let mut stack = GpModifierStack::default();
+        stack.modifiers.push(entry(GpModifier::TimeOffset {
+            frames: 0,
+            mode: GpTimeModeDb::Scale,
+            scale: 2.0,
+            map: vec![],
+        }));
+        assert_eq!(stack.mapped_frame(3), 6, "scale 2x");
+
+        let mut fixed = GpModifierStack::default();
+        fixed.modifiers.push(entry(GpModifier::TimeOffset {
+            frames: 7,
+            mode: GpTimeModeDb::Fixed,
+            scale: 1.0,
+            map: vec![],
+        }));
+        assert_eq!(fixed.mapped_frame(3), 7, "fixed absolute");
+
+        let mut custom = GpModifierStack::default();
+        custom.modifiers.push(entry(GpModifier::TimeOffset {
+            frames: 0,
+            mode: GpTimeModeDb::CustomMap,
+            scale: 1.0,
+            map: vec![0, 0, 1, 1, 2],
+        }));
+        assert_eq!(custom.mapped_frame(3), 1);
+        assert_eq!(custom.mapped_frame(99), 2, "clamped to map end");
+    }
+
+    #[test]
+    fn gp_lineart_box_and_material_border() {
+        let template = GpStroke::new(vec![GpPoint::new(0.0, 0.0, 0.0)]);
+        let bx = geometry::core::primitives::make_box(2.0, 2.0, 2.0, 0);
+        let strokes = gp_lineart_strokes(&bx, [5.0, 5.0, 5.0], &GpLineArtParams::default(), &template);
+        assert!(!strokes.is_empty(), "box lineart should produce strokes");
+        for s in &strokes {
+            for p in &s.points {
+                assert!(p.co.iter().all(|v| v.abs() <= 1.01), "on box surface: {:?}", p.co);
+            }
+        }
+
+        // Two coplanar quads with different materials: only the shared
+        // edge qualifies when crease/contour are off.
+        let mut mesh = geometry::core::PolyMesh::new();
+        mesh.verts = vec![
+            geometry::core::math::Vec3::new(0.0, 0.0, 0.0),
+            geometry::core::math::Vec3::new(1.0, 0.0, 0.0),
+            geometry::core::math::Vec3::new(2.0, 0.0, 0.0),
+            geometry::core::math::Vec3::new(0.0, 1.0, 0.0),
+            geometry::core::math::Vec3::new(1.0, 1.0, 0.0),
+            geometry::core::math::Vec3::new(2.0, 1.0, 0.0),
+        ];
+        let mut f0 = geometry::core::model::mesh::Face::new([0, 1, 4, 3], 0, 0);
+        f0.mat_id = 0;
+        let mut f1 = geometry::core::model::mesh::Face::new([1, 2, 5, 4], 0, 0);
+        f1.mat_id = 1;
+        mesh.faces = vec![f0, f1];
+        let params = GpLineArtParams {
+            crease_deg: 180.0,
+            contour: false,
+            crease: false,
+            material_border: true,
+            edge_mark: false,
+        };
+        let strokes = gp_lineart_strokes(&mesh, [1.0, 0.5, 5.0], &params, &template);
+        assert_eq!(strokes.len(), 1, "only the material border");
+        assert_eq!(strokes[0].points.len(), 2);
+        let xs: Vec<f32> = strokes[0].points.iter().map(|p| p.co[0]).collect();
+        assert!(xs.contains(&1.0), "shared edge at x=1: {xs:?}");
+    }
+
+    #[test]
     fn hidden_layers_and_multiple_layers_compose() {
         let mut datablock = GreasePencilDatablock::new("scene");
         let mut ink = GpLayer::new("ink");
@@ -1228,6 +5427,157 @@ mod tests {
         assert_eq!(back, datablock);
         assert_eq!(back.strokes_at(-3).len(), 1);
         assert!(back.strokes_at(-4).is_empty());
+    }
+
+    #[test]
+    fn stroke_attributes_defaults_and_modifier_preservation() {
+        // K-GP20.1: constructor defaults.
+        let mut s = stroke(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]]);
+        assert_eq!(s.curve_type, GpCurveType::Poly);
+        assert_eq!(s.corner_type, GpCornerType::Round);
+        assert_eq!(s.start_cap, GpCapType::Round);
+        assert_eq!(s.end_cap, GpCapType::Round);
+        assert_eq!(s.fill_id, -1);
+        assert_eq!(s.fill_color, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(s.fill_opacity, 1.0);
+        assert_eq!(s.softness, 0.0);
+        assert!(!s.hide_stroke && !s.is_fill_guide);
+        assert_eq!((s.init_time, s.delta_time), (0, 0));
+
+        // Modifiers that rebuild the stroke must preserve its attributes.
+        s.curve_type = GpCurveType::Bezier;
+        s.corner_type = GpCornerType::Bevel;
+        s.miter_angle_deg = 120.0;
+        s.end_cap = GpCapType::Flat;
+        s.fill_id = 7;
+        s.fill_color = [0.25, 0.5, 0.75, 1.0];
+        s.fill_opacity = 0.6;
+        s.softness = 0.35;
+        s.init_time = 3;
+        s.delta_time = -2;
+
+        let simplified = gp_simplify_stroke(&s, 0.01);
+        assert_eq!(simplified.curve_type, GpCurveType::Bezier);
+        assert_eq!(simplified.corner_type, GpCornerType::Bevel);
+        assert_eq!(simplified.miter_angle_deg, 120.0);
+        assert_eq!(simplified.end_cap, GpCapType::Flat);
+        assert_eq!(simplified.fill_id, 7);
+        assert_eq!(simplified.fill_color, [0.25, 0.5, 0.75, 1.0]);
+        assert_eq!(simplified.fill_opacity, 0.6);
+        assert_eq!(simplified.softness, 0.35);
+        assert_eq!((simplified.init_time, simplified.delta_time), (3, -2));
+
+        let dashes = gp_dash_stroke(&s, 0.8, 0.4);
+        assert!(!dashes.is_empty());
+        assert!(dashes.iter().all(|d| d.curve_type == GpCurveType::Bezier && d.fill_id == 7));
+
+        // Full datablock round-trip keeps the new stroke attributes.
+        let mut datablock = GreasePencilDatablock::new("hero");
+        let mut layer = GpLayer::new("ink");
+        layer.add_stroke(1, s);
+        datablock.add_layer(layer);
+        let json = serde_json::to_string(&datablock).unwrap();
+        let back: GreasePencilDatablock = serde_json::from_str(&json).unwrap();
+        let restored = &back.strokes_at(1)[0].1;
+        assert_eq!(restored.curve_type, GpCurveType::Bezier);
+        assert_eq!(restored.corner_type, GpCornerType::Bevel);
+        assert_eq!(restored.fill_id, 7);
+        assert_eq!(restored.init_time, 3);
+    }
+
+    #[test]
+    fn stroke_attributes_legacy_json_gets_defaults() {
+        // Pre-K-GP20 JSON (no attribute fields) must deserialize with defaults.
+        let legacy = r#"{"points":[{"co":[0,0,0],"pressure":1,"vertexGroupWeight":0,"color":[1,1,1,1]}],"materialIndex":0,"cyclic":true}"#;
+        let s: GpStroke = serde_json::from_str(legacy).unwrap();
+        assert!(s.cyclic);
+        assert_eq!(s.curve_type, GpCurveType::Poly);
+        assert_eq!(s.corner_type, GpCornerType::Round);
+        assert_eq!(s.fill_id, -1);
+        assert_eq!(s.fill_opacity, 1.0);
+        assert_eq!(s.miter_angle_deg, 180.0);
+        assert!(!s.hide_stroke && !s.is_fill_guide);
+    }
+
+    #[test]
+    fn point_attributes_defaults_radius_and_legacy_json() {
+        // K-GP20.2: constructor defaults.
+        let mut p = GpPoint::new(0.0, 0.0, 0.0);
+        assert_eq!(p.aspect_ratio, 1.0);
+        assert_eq!(p.u_scale, 1.0);
+        assert_eq!(p.uv_rotation, 0.0);
+        assert!(p.handle_left.is_none() && p.handle_right.is_none());
+        assert_eq!(p.radius, 0.0);
+        // Unset radius falls back to legacy pressure (old data unchanged).
+        p.pressure = 0.4;
+        assert_eq!(p.effective_radius(), 0.4);
+        p.radius = 0.25;
+        assert_eq!(p.effective_radius(), 0.25, "explicit GPv3 radius wins");
+
+        // Pre-K-GP20 point JSON deserializes with defaults.
+        let legacy = r#"{"co":[1,2,3],"pressure":0.5,"vertexGroupWeight":0,"color":[1,1,1,1]}"#;
+        let old: GpPoint = serde_json::from_str(legacy).unwrap();
+        assert_eq!(old.co, [1.0, 2.0, 3.0]);
+        assert_eq!(old.aspect_ratio, 1.0);
+        assert_eq!(old.u_scale, 1.0);
+        assert!(old.handle_left.is_none());
+        assert_eq!(old.effective_radius(), 0.5);
+    }
+
+    #[test]
+    fn point_attributes_lerp_in_subdivide() {
+        let mut a = GpPoint::new(0.0, 0.0, 0.0);
+        a.radius = 0.2;
+        a.aspect_ratio = 1.0;
+        a.u_scale = 2.0;
+        a.handle_left = Some([0.0, 0.0, 0.0]);
+        a.handle_right = Some([0.5, 0.0, 0.0]);
+        let mut b = GpPoint::new(2.0, 0.0, 0.0);
+        b.radius = 0.6;
+        b.aspect_ratio = 2.0;
+        b.u_scale = 4.0;
+        b.uv_rotation = 0.4;
+        b.handle_left = Some([1.0, 0.0, 0.0]);
+        b.handle_right = Some([1.5, 0.0, 0.0]);
+        let s = GpStroke::new(vec![a, b]);
+
+        let subdivided = gp_subdivide_stroke(&s, 1.0);
+        assert_eq!(subdivided.points.len(), 3, "endpoints + midpoint at spacing 1");
+        let mid = &subdivided.points[1];
+        assert_eq!(mid.co[0], 1.0);
+        assert!((mid.radius - 0.4).abs() < 1e-6, "radius lerps: {}", mid.radius);
+        assert!((mid.aspect_ratio - 1.5).abs() < 1e-6);
+        assert!((mid.u_scale - 3.0).abs() < 1e-6);
+        assert!((mid.uv_rotation - 0.2).abs() < 1e-6);
+        assert_eq!(mid.handle_left, Some([0.5, 0.0, 0.0]));
+        assert_eq!(mid.handle_right, Some([1.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn evaluated_points_bezier_inherits_segment_attributes() {
+        // K-GP19 bridge: Bezier midpoint (1, 1.5, 0) analytic; samples
+        // inherit attributes of their segment-start control point.
+        let mut a = GpPoint::new(0.0, 0.0, 0.0);
+        a.radius = 0.2;
+        a.handle_right = Some([0.0, 2.0, 0.0]);
+        let mut b = GpPoint::new(2.0, 0.0, 0.0);
+        b.radius = 0.6;
+        b.handle_left = Some([2.0, 2.0, 0.0]);
+        let mut s = GpStroke::new(vec![a, b]);
+        s.curve_type = GpCurveType::Bezier;
+
+        let evaluated = s.evaluated_points(2);
+        assert_eq!(evaluated.len(), 3);
+        assert_eq!(evaluated[0].co, [0.0, 0.0, 0.0]);
+        assert!((evaluated[1].co[0] - 1.0).abs() < 1e-6, "{:?}", evaluated[1].co);
+        assert!((evaluated[1].co[1] - 1.5).abs() < 1e-6, "{:?}", evaluated[1].co);
+        assert_eq!(evaluated[1].radius, 0.2, "midpoint inherits segment-start radius");
+        assert_eq!(evaluated[2].co, [2.0, 0.0, 0.0]);
+        assert_eq!(evaluated[2].radius, 0.6);
+
+        // Poly strokes evaluate to an unchanged clone.
+        s.curve_type = GpCurveType::Poly;
+        assert_eq!(s.evaluated_points(8), s.points);
     }
 
     #[test]

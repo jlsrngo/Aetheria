@@ -648,6 +648,659 @@
     }
 
     #[test]
+    fn kgp1_gp_strokes_paint_over_frame_and_remove_cleanly() {
+        use crate::pipeline::gp_strokes::{gp_stroke_segments, GpPointInput};
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(96, &uv_sphere(0.5, 24, 32));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.1, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 96,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.45, 0.7, 1.0],
+            shadow_color: [0.15, 0.2, 0.35, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.08, 0.09, 0.12, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+        let base = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+
+        // Fat green GP stroke crossing the sphere centre horizontally.
+        // Hardness packed raw 255 -> hardfac 1 (hard edge).
+        let packed_hard = (255i32) << 18;
+        let mk = |x: f32| {
+            let mut p = GpPointInput::new([x, 0.0, 0.62], 0.09, [0.1, 1.0, 0.2, 1.0]);
+            p.packed = packed_hard;
+            p
+        };
+        let pts = vec![mk(-0.45), mk(0.0), mk(0.45)];
+        let segs = gp_stroke_segments(&pts, false, 0);
+        assert_eq!(segs.len(), 2);
+        renderer.upload_gp_strokes(21, &segs).unwrap();
+        assert_eq!(renderer.gp_stroke_count(21), 2);
+        let with_gp = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert_ne!(with_gp, base, "GP stroke pass must alter the frame");
+        let centre = (64 * 128 + 64) * 4;
+        let green_gain = (with_gp[centre + 1] as i32 - with_gp[centre] as i32)
+            - (base[centre + 1] as i32 - base[centre] as i32);
+        assert!(green_gain > 15, "GP stroke must green the centre (gain={green_gain})");
+
+        renderer.remove_gp_strokes(21);
+        assert_eq!(renderer.gp_stroke_count(21), 0);
+        let restored = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item])
+            .unwrap();
+        assert_eq!(restored, base, "removing GP strokes must restore the baseline frame");
+    }
+
+    #[test]
+    fn kgp2_gp_dots_and_squares_masks_paint_centre() {
+        use crate::pipeline::gp_strokes::{
+            gp_dot_segments, GpPointInput, GP_STROKE_ALIGNMENT_FIXED,
+        };
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(97, &uv_sphere(0.5, 24, 32));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.1, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 97,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.45, 0.7, 1.0],
+            shadow_color: [0.15, 0.2, 0.35, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.08, 0.09, 0.12, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+        let base = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+
+        let mut p = GpPointInput::new([0.0, 0.0, 0.62], 0.18, [0.1, 1.0, 0.2, 1.0]);
+        p.packed = (255 << 18) | (255 << 9) | 255;
+        let centre = (64 * 128 + 64) * 4;
+        let diag = (76 * 128 + 76) * 4;
+        let green_gain = |rgba: &[u8], idx: usize| {
+            (rgba[idx + 1] as i32 - rgba[idx] as i32)
+                - (base[idx + 1] as i32 - base[idx] as i32)
+        };
+
+        // Round dot: centre painted, diagonal (outside the circle) untouched.
+        let dots = gp_dot_segments(&[p], false, GP_STROKE_ALIGNMENT_FIXED, false);
+        renderer.upload_gp_strokes(22, &dots).unwrap();
+        let with_dot = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert!(green_gain(&with_dot, centre) > 15, "dot must paint the centre");
+        let far_diag = (88 * 128 + 88) * 4;
+        assert_eq!(
+            with_dot[far_diag..far_diag + 4],
+            base[far_diag..far_diag + 4],
+            "dot circle must not reach the far diagonal"
+        );
+
+        // Square: diagonal inside the quad is painted too.
+        let squares = gp_dot_segments(&[p], false, GP_STROKE_ALIGNMENT_FIXED, true);
+        renderer.upload_gp_strokes(22, &squares).unwrap();
+        let with_square = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert!(green_gain(&with_square, centre) > 15, "square must paint the centre");
+        assert!(
+            green_gain(&with_square, diag) > 15,
+            "square must paint the diagonal (gain={})",
+            green_gain(&with_square, diag)
+        );
+
+        renderer.remove_gp_strokes(22);
+        let restored = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item])
+            .unwrap();
+        assert_eq!(restored, base, "removing GP dots must restore the baseline");
+    }
+
+    #[test]
+    fn kgp7_gp_holdout_erases_gp_behind_it() {
+        use crate::pipeline::gp_strokes::{
+            gp_stroke_segments, GpPointInput, GP_STROKE_HOLDOUT,
+        };
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(98, &uv_sphere(0.5, 24, 32));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.1, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 98,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.45, 0.7, 1.0],
+            shadow_color: [0.15, 0.2, 0.35, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.08, 0.09, 0.12, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+        let base = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        let centre = (64 * 128 + 64) * 4;
+        let green_gain = |rgba: &[u8]| {
+            (rgba[centre + 1] as i32 - rgba[centre] as i32)
+                - (base[centre + 1] as i32 - base[centre] as i32)
+        };
+
+        let mk = |x: f32, y: f32, t: f32| {
+            let mut p = GpPointInput::new([x, y, 0.62], t, [0.1, 1.0, 0.2, 1.0]);
+            p.packed = (255 << 18) | (255 << 9) | 255;
+            p
+        };
+        // Normal green horizontal stroke across the centre.
+        let normal = gp_stroke_segments(
+            &[mk(-0.45, 0.0, 0.09), mk(0.0, 0.0, 0.09), mk(0.45, 0.0, 0.09)],
+            false,
+            0,
+        );
+        renderer.upload_gp_strokes(31, &normal).unwrap();
+        let with_gp = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert!(green_gain(&with_gp) > 15, "normal stroke paints centre");
+
+        // Fat vertical holdout stroke over the centre: GP behind is erased,
+        // so the centre returns to the exact scene baseline.
+        let holdout = gp_stroke_segments(
+            &[mk(0.0, -0.45, 0.3), mk(0.0, 0.45, 0.3)],
+            false,
+            GP_STROKE_HOLDOUT,
+        );
+        renderer.upload_gp_strokes(32, &holdout).unwrap();
+        assert_eq!(renderer.gp_stroke_count(32), 1);
+        let held = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert_eq!(
+            held[centre..centre + 4],
+            base[centre..centre + 4],
+            "holdout must erase GP at the centre back to baseline"
+        );
+        assert_ne!(held, with_gp, "holdout must change the GP-painted frame");
+
+        // Holdout alone (no normal GP) leaves the scene untouched.
+        renderer.remove_gp_strokes(31);
+        let holdout_only = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item])
+            .unwrap();
+        assert_eq!(holdout_only, base, "holdout alone must not paint over the scene");
+    }
+
+    #[test]
+    fn kgp4_gp_depth_merge_occludes_behind_sphere() {
+        use crate::pipeline::gp_strokes::{
+            gp_stroke_segments, GpPointInput, GP_STROKE_ORDER3D,
+        };
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(99, &uv_sphere(0.5, 24, 32));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.1, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 99,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.45, 0.7, 1.0],
+            shadow_color: [0.15, 0.2, 0.35, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.08, 0.09, 0.12, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+        let base = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        let centre = (64 * 128 + 64) * 4;
+        let green_gain = |rgba: &[u8]| {
+            (rgba[centre + 1] as i32 - rgba[centre] as i32)
+                - (base[centre + 1] as i32 - base[centre] as i32)
+        };
+        let mk = |z: f32| {
+            let mut p = GpPointInput::new([0.0, 0.0, z], 0.09, [0.1, 1.0, 0.2, 1.0]);
+            p.packed = (255 << 18) | (255 << 9) | 255;
+            p
+        };
+        let horizontal = |z: f32, flags: u32| {
+            let mut a = mk(z);
+            a.co[0] = -0.45;
+            let mut b = mk(z);
+            b.co[0] = 0.45;
+            gp_stroke_segments(&[a, b], false, flags)
+        };
+
+        // Behind the sphere (z=-0.62) in 2D mode: draws over everything.
+        renderer.upload_gp_strokes(41, &horizontal(-0.62, 0)).unwrap();
+        let over = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert!(green_gain(&over) > 15, "2D mode paints over the sphere");
+
+        // Behind the sphere in 3D mode: scene depth occludes it.
+        renderer
+            .upload_gp_strokes(41, &horizontal(-0.62, GP_STROKE_ORDER3D))
+            .unwrap();
+        let occluded = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert_eq!(
+            occluded[centre..centre + 4],
+            base[centre..centre + 4],
+            "3D mode behind the sphere must be occluded to baseline"
+        );
+
+        // In front of the sphere (z=+0.62) in 3D mode: still paints.
+        renderer
+            .upload_gp_strokes(41, &horizontal(0.62, GP_STROKE_ORDER3D))
+            .unwrap();
+        let front = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert!(green_gain(&front) > 15, "3D mode in front paints");
+    }
+
+    #[test]
+    fn kgp3_gp_lighting_front_point_brightens_lit_stroke() {
+        use crate::pipeline::gp_strokes::{
+            gp_stroke_segments, GpLight, GpPointInput, GP_STROKE_USE_LIGHTS,
+        };
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(100, &uv_sphere(0.5, 24, 32));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.1, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 100,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.45, 0.7, 1.0],
+            shadow_color: [0.15, 0.2, 0.35, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.08, 0.09, 0.12, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+        let base = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        let centre = (64 * 128 + 64) * 4;
+        let luma = |rgba: &[u8]| {
+            rgba[centre + 1] as i32
+        };
+        let mk = |x: f32| {
+            let mut p = GpPointInput::new([x, 0.0, 0.62], 0.09, [0.2, 0.9, 0.3, 1.0]);
+            p.packed = (255 << 18) | (255 << 9) | 255;
+            p
+        };
+        let pts = vec![mk(-0.45), mk(0.45)];
+
+        // Unlit stroke: identical with and without a light pool.
+        renderer
+            .upload_gp_strokes(51, &gp_stroke_segments(&pts, false, 0))
+            .unwrap();
+        let unlit_no_pool = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        renderer.set_gp_lights(&[GpLight::point([0.0, 0.0, 2.0], [1.0; 3], 400.0)]);
+        let unlit_with_pool = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert_eq!(unlit_with_pool, unlit_no_pool, "unlit strokes ignore the pool");
+
+        // Lit stroke: ambient 0.25 + front point light (bright) vs back
+        // point light behind the stroke normal (ambient only, dimmer).
+        renderer
+            .upload_gp_strokes(51, &gp_stroke_segments(&pts, false, GP_STROKE_USE_LIGHTS))
+            .unwrap();
+        renderer.set_gp_lights(&[
+            GpLight::ambient([0.25, 0.25, 0.25]),
+            GpLight::point([0.0, 0.0, 2.0], [1.0; 3], 400.0),
+        ]);
+        let front = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        renderer.set_gp_lights(&[
+            GpLight::ambient([0.25, 0.25, 0.25]),
+            GpLight::point([0.0, 0.0, -2.0], [1.0; 3], 400.0),
+        ]);
+        let back = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert!(
+            luma(&front) > luma(&back) + 20,
+            "front-lit stroke must beat back-lit (front={} back={})",
+            luma(&front),
+            luma(&back)
+        );
+        assert!(luma(&front) > luma(&base), "lit stroke paints the centre");
+    }
+
+    #[test]
+    fn kgp5_gp_fill_annulus_paints_ring_not_centre() {
+        use crate::pipeline::gp_strokes::gp_fill_vertex_soup;
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(101, &uv_sphere(0.5, 24, 32));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.1, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 101,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.45, 0.7, 1.0],
+            shadow_color: [0.15, 0.2, 0.35, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.08, 0.09, 0.12, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+        let base = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+
+        // Annulus in plane z=0.62: outer +-0.3, hole +-0.15, 8 triangles.
+        let o = 0.3f32;
+        let i = 0.15f32;
+        let z = 0.62f32;
+        let verts: Vec<[f32; 3]> = vec![
+            [-o, -o, z], [o, -o, z], [o, o, z], [-o, o, z],
+            [-i, -i, z], [i, -i, z], [i, i, z], [-i, i, z],
+        ];
+        let tris: Vec<[u32; 3]> = vec![
+            [0, 1, 5], [0, 5, 4],
+            [1, 2, 6], [1, 6, 5],
+            [2, 3, 7], [2, 7, 6],
+            [3, 0, 4], [3, 4, 7],
+        ];
+        let soup = gp_fill_vertex_soup(&verts, &tris, [1.0, 0.1, 0.1, 1.0], 0);
+        assert_eq!(soup.len(), 24);
+        renderer.upload_gp_fills(61, &soup).unwrap();
+        assert_eq!(renderer.gp_fill_count(61), 24);
+        let filled = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        let centre = (64 * 128 + 64) * 4;
+        assert_eq!(
+            filled[centre..centre + 4],
+            base[centre..centre + 4],
+            "hole centre must stay at baseline"
+        );
+        // Ring pixel at x=+0.22 (between hole 0.15 and outer 0.3).
+        let ring = (64 * 128 + 85) * 4;
+        let red_gain = (filled[ring] as i32 - filled[ring + 2] as i32)
+            - (base[ring] as i32 - base[ring + 2] as i32);
+        assert!(red_gain > 15, "annulus ring must paint red (gain={red_gain})");
+
+        renderer.remove_gp_fills(61);
+        let restored = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item])
+            .unwrap();
+        assert_eq!(restored, base, "removing fills must restore the baseline");
+    }
+
+    #[test]
+    fn kgp28_gp_supersample_covers_thin_diagonal() {
+        use crate::pipeline::gp_strokes::{gp_stroke_segments, GpPointInput};
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(102, &uv_sphere(0.5, 24, 32));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.1, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 102,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.45, 0.7, 1.0],
+            shadow_color: [0.15, 0.2, 0.35, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.08, 0.09, 0.12, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+        let base = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+
+        // ~2px diameter diagonal stroke: 2x accumulation must still
+        // cover most sample points along the screen diagonal through
+        // the projected centre (~(64, 66) for this camera).
+        let mk = |x: f32, y: f32| {
+            let mut p = GpPointInput::new([x, y, 0.62], 0.01, [0.1, 1.0, 0.2, 1.0]);
+            p.packed = (255 << 18) | (255 << 9) | 255;
+            p
+        };
+        let segs = gp_stroke_segments(&[mk(-0.45, -0.45), mk(0.45, 0.45)], false, 0);
+        renderer.upload_gp_strokes(71, &segs).unwrap();
+        let with_gp = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item])
+            .unwrap();
+        let mut covered = 0u32;
+        for k in [-32i32, -16, 0, 16, 32] {
+            let row = (66 - k).clamp(0, 127) as usize;
+            let col = (64 + k).clamp(0, 127) as usize;
+            let idx = (row * 128 + col) * 4;
+            let gain = (with_gp[idx + 1] as i32 - with_gp[idx] as i32)
+                - (base[idx + 1] as i32 - base[idx] as i32);
+            if gain > 8 {
+                covered += 1;
+            }
+        }
+        assert!(
+            covered >= 4,
+            "supersampled thin diagonal must cover >=4/5 probes (covered={covered})"
+        );
+    }
+
+    #[test]
+    fn kgp6_gp_layer_blend_modes_composite_per_layer() {
+        use crate::pipeline::gp_strokes::{
+            gp_stroke_segments, GpBlendMode, GpPointInput,
+        };
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(103, &uv_sphere(0.5, 24, 32));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.1, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 103,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.45, 0.7, 1.0],
+            shadow_color: [0.15, 0.2, 0.35, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.08, 0.09, 0.12, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+        let base = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        let centre = (64 * 128 + 64) * 4;
+        let mk = |x: f32, color: [f32; 4]| {
+            let mut p = GpPointInput::new([x, 0.0, 0.62], 0.12, color);
+            p.packed = (255 << 18) | (255 << 9) | 255;
+            p
+        };
+        let green = gp_stroke_segments(
+            &[mk(-0.45, [0.1, 1.0, 0.2, 1.0]), mk(0.45, [0.1, 1.0, 0.2, 1.0])],
+            false,
+            0,
+        );
+
+        // Normal: green overdraws (red stays, green jumps).
+        renderer.upload_gp_layer(81, &green, &[], GpBlendMode::Normal).unwrap();
+        let normal = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        let normal_gain = normal[centre + 1] as i32 - base[centre + 1] as i32;
+        assert!(normal_gain > 20, "normal blend paints green (gain={normal_gain})");
+
+        // Multiply by (0.1, 1, 0.2): red channel collapses toward 0.
+        renderer.upload_gp_layer(81, &green, &[], GpBlendMode::Multiply).unwrap();
+        let multiplied = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert!(
+            multiplied[centre] as i32 + 20 < base[centre] as i32,
+            "multiply must darken red ({} vs base {})",
+            multiplied[centre],
+            base[centre]
+        );
+
+        // Subtract premultiplied green: green channel drops below base.
+        renderer.upload_gp_layer(81, &green, &[], GpBlendMode::Subtract).unwrap();
+        let subtracted = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert!(
+            subtracted[centre + 1] as i32 + 10 < base[centre + 1] as i32,
+            "subtract must darken green ({} vs base {})",
+            subtracted[centre + 1],
+            base[centre + 1]
+        );
+
+        // Divide by (0.1, 1, 0.2): red channel blows out toward 255.
+        renderer.upload_gp_layer(81, &green, &[], GpBlendMode::Divide).unwrap();
+        let divided = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert!(
+            divided[centre] as i32 > base[centre] as i32 + 30,
+            "divide must blow out red ({} vs base {})",
+            divided[centre],
+            base[centre]
+        );
+    }
+
+    #[test]
+    fn kgp6_gp_layer_mask_clips_to_mask_alpha() {
+        use crate::pipeline::gp_strokes::{
+            gp_stroke_segments, GpBlendMode, GpPointInput,
+        };
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(104, &uv_sphere(0.5, 24, 32));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.1, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 104,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.45, 0.7, 1.0],
+            shadow_color: [0.15, 0.2, 0.35, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.08, 0.09, 0.12, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+        let base = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+
+        let mk = |x: f32, y: f32, t: f32, color: [f32; 4]| {
+            let mut p = GpPointInput::new([x, y, 0.62], t, color);
+            p.packed = (255 << 18) | (255 << 9) | 255;
+            p
+        };
+        // Green vertical stroke (the masked layer content).
+        let green = gp_stroke_segments(
+            &[
+                mk(0.0, -0.45, 0.12, [0.1, 1.0, 0.2, 1.0]),
+                mk(0.0, 0.45, 0.12, [0.1, 1.0, 0.2, 1.0]),
+            ],
+            false,
+            0,
+        );
+        // Mask source: fat horizontal band across the centre (y +-0.1).
+        let mask_src = gp_stroke_segments(
+            &[
+                mk(-0.45, 0.0, 0.2, [1.0; 4]),
+                mk(0.45, 0.0, 0.2, [1.0; 4]),
+            ],
+            false,
+            0,
+        );
+        renderer.upload_gp_mask_source(83, &mask_src, &[]).unwrap();
+        renderer
+            .upload_gp_layer_masked(82, &green, &[], GpBlendMode::Normal, Some((83, false)))
+            .unwrap();
+        let masked = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+
+        let centre = (64 * 128 + 64) * 4;
+        let top = (24 * 128 + 64) * 4;
+        let green_gain = |rgba: &[u8], idx: usize| {
+            (rgba[idx + 1] as i32 - rgba[idx] as i32)
+                - (base[idx + 1] as i32 - base[idx] as i32)
+        };
+        assert!(
+            green_gain(&masked, centre) > 20,
+            "masked layer visible inside mask band (gain={} centre={:?} top={:?} base_top={:?})",
+            green_gain(&masked, centre),
+            &masked[centre..centre + 4],
+            &masked[top..top + 4],
+            &base[top..top + 4]
+        );
+        assert_eq!(
+            masked[top..top + 4],
+            base[top..top + 4],
+            "masked layer clipped outside the mask band"
+        );
+    }
+
+    #[test]
     fn kmot_ren14_sphere_probes_tint_sides_warm_and_cool() {
         use crate::schema::NprV3Settings;
         use crate::{IrradianceProbeSh, SphereProbeDesc};

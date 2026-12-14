@@ -122,6 +122,36 @@ pub struct EvaluatedPartGeometry {
     pub shader_params: std::collections::BTreeMap<String, f32>,
 }
 
+/// One evaluated Grease Pencil stroke for a frame (kernel K-GP-A3):
+/// datablock name, layer position in datablock order, the stroke
+/// after keyframe interpolation + curve-type sampling, the layer
+/// properties (K-GP24) evaluated at the same frame, and the
+/// material override (K-GP24).
+#[derive(Debug, Clone)]
+pub struct EvaluatedGpStroke {
+    pub datablock: String,
+    pub layer_index: usize,
+    pub stroke: crate::grease_pencil::GpStroke,
+    pub props: crate::grease_pencil::GpLayerProps,
+    /// K-GP24 layer/stroke material name (None when unresolved).
+    pub material: Option<String>,
+    /// K-GP6 layer blend mode for this stroke's layer.
+    pub blend_mode: crate::grease_pencil::GpBlendMode,
+    /// K-GP6 resolving mask (datablock + layer name), if any.
+    pub mask_datablock: Option<String>,
+    pub mask_layer: Option<String>,
+    pub mask_invert: bool,
+    /// False when the layer is hidden or consumed purely as a mask
+    /// source (evaluated strokes are kept for the mask pass).
+    pub layer_visible: bool,
+    /// K-GP17 onion ghost fade factor (`None` = current frame stroke).
+    pub onion_fade: Option<f32>,
+    /// K-GP17 ghost direction (before = tinted with `color_before`).
+    pub onion_before: bool,
+    /// K-GP25 render motion-blur accumulation weight (1 = opaque).
+    pub alpha_scale: f32,
+}
+
 /// Complete causal frame evaluation result across Motion -> Rig -> Forma Skinning.
 #[derive(Debug, Clone)]
 pub struct EvaluatedSceneFrame {
@@ -134,6 +164,13 @@ pub struct EvaluatedSceneFrame {
     pub camera_params: BTreeMap<String, f64>,
     /// K-MOT9 evaluated light parameters by driver target (`"light:..."`).
     pub light_params: BTreeMap<String, f64>,
+    /// K-GP-A3 evaluated Grease Pencil strokes for this frame (empty
+    /// when no GP datablock is registered or the active view layer is
+    /// not rendered).
+    pub gp_strokes: Vec<EvaluatedGpStroke>,
+    /// K-GP24 resolved GP parameter overrides (modifier and
+    /// shader-FX parameters by path) for this frame.
+    pub gp_parameters: BTreeMap<String, f64>,
 }
 
 /// Unified multi-kernel scene graph linking Construction, Forma, Rig, Motion, Material Core, and Render.
@@ -255,6 +292,17 @@ pub struct UnifiedScene {
     /// Receiver/blocker light linking (K-WF2; empty = all lights
     /// affect all entities).
     pub light_linking: crate::viewlayer::LightLinkingSet,
+    /// K-GP-A3 Grease Pencil datablocks by name (first-class 2D-in-3D
+    /// objects evaluated into `EvaluatedSceneFrame::gp_strokes`).
+    pub grease_pencil_datablocks: BTreeMap<String, crate::grease_pencil::GreasePencilDatablock>,
+    /// B4 Rig2D entities placed in the 3D scene (evaluated at export).
+    pub rig2d_placements: Vec<crate::bridges::rig2d_bridge::Rig2dPlacement>,
+    /// K-GP24 GP parameter overrides by path (e.g. `modifier:...`,
+    /// `fx:...`), each an F-Curve set resolved per frame.
+    pub gp_parameter_overrides: BTreeMap<String, (Vec<motion::ScalarKeyframe>, motion::FcurveSpec)>,
+    /// K-GP17: include onion ghost strokes in evaluated frames
+    /// (viewport preview only; final render/export keeps it off).
+    pub gp_onion_preview: bool,
 }
 
 /// K-SIM8 rigid-body component kind (Blender Active/Passive/Animated).

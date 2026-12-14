@@ -84,6 +84,94 @@ impl RigRenderer {
         self.gbuffer.curve_count(key)
     }
 
+    /// K-GP1: uploads Grease Pencil stroke segments drawn over the frame.
+    pub fn upload_gp_strokes(
+        &mut self,
+        key: u64,
+        segments: &[crate::pipeline::gp_strokes::GpStrokeSegmentData],
+    ) -> Result<(), String> {
+        self.gbuffer.upload_gp_strokes(&self.device, key, segments)
+    }
+
+    /// K-GP1: removes a GP stroke set.
+    pub fn remove_gp_strokes(&mut self, key: u64) {
+        self.gbuffer.remove_gp_strokes(key);
+    }
+
+    /// K-GP1: GP stroke segment count for `key` (0 when absent).
+    pub fn gp_stroke_count(&self, key: u64) -> u32 {
+        self.gbuffer.gp_stroke_count(key)
+    }
+
+    /// K-GP3: replaces the GP light pool used by lit strokes.
+    pub fn set_gp_lights(&mut self, lights: &[crate::pipeline::gp_strokes::GpLight]) {
+        self.gbuffer.set_gp_lights(lights);
+    }
+
+    /// K-GP5: uploads GP fill vertices drawn under the strokes.
+    pub fn upload_gp_fills(
+        &mut self,
+        key: u64,
+        verts: &[crate::pipeline::gp_strokes::GpFillVertex],
+    ) -> Result<(), String> {
+        self.gbuffer.upload_gp_fills(&self.device, key, verts)
+    }
+
+    /// K-GP5: removes a GP fill set.
+    pub fn remove_gp_fills(&mut self, key: u64) {
+        self.gbuffer.remove_gp_fills(key);
+    }
+
+    /// K-GP5: GP fill vertex count for `key` (0 when absent).
+    pub fn gp_fill_count(&self, key: u64) -> u32 {
+        self.gbuffer.gp_fill_count(key)
+    }
+
+    /// K-GP6: uploads one GP layer (segments + fills + blend mode);
+    /// layers composite in key order.
+    pub fn upload_gp_layer(
+        &mut self,
+        key: u64,
+        segments: &[crate::pipeline::gp_strokes::GpStrokeSegmentData],
+        fills: &[crate::pipeline::gp_strokes::GpFillVertex],
+        blend: crate::pipeline::gp_strokes::GpBlendMode,
+    ) -> Result<(), String> {
+        self.gbuffer.upload_gp_layer(&self.device, key, segments, fills, blend)
+    }
+
+    /// K-GP6: removes one GP layer set.
+    pub fn remove_gp_layer(&mut self, key: u64) {
+        self.gbuffer.remove_gp_layer(key);
+    }
+
+    /// K-GP6: uploads a mask-source set (rendered only as a mask).
+    pub fn upload_gp_mask_source(
+        &mut self,
+        key: u64,
+        segments: &[crate::pipeline::gp_strokes::GpStrokeSegmentData],
+        fills: &[crate::pipeline::gp_strokes::GpFillVertex],
+    ) -> Result<(), String> {
+        self.gbuffer.upload_gp_mask_source(&self.device, key, segments, fills)
+    }
+
+    /// K-GP6: removes a mask-source set.
+    pub fn remove_gp_mask_source(&mut self, key: u64) {
+        self.gbuffer.remove_gp_mask_source(key);
+    }
+
+    /// K-GP6: uploads a layer with an optional mask `(source_key, invert)`.
+    pub fn upload_gp_layer_masked(
+        &mut self,
+        key: u64,
+        segments: &[crate::pipeline::gp_strokes::GpStrokeSegmentData],
+        fills: &[crate::pipeline::gp_strokes::GpFillVertex],
+        blend: crate::pipeline::gp_strokes::GpBlendMode,
+        mask: Option<(u64, bool)>,
+    ) -> Result<(), String> {
+        self.gbuffer
+            .upload_gp_layer_masked(&self.device, key, segments, fills, blend, mask)
+    }
+
     /// K-REN19: uploads a point cloud via the splat pass (tiny sigma billboards).
     pub fn upload_point_cloud(
         &mut self,

@@ -197,21 +197,47 @@ fn skin_matrices(skinned: &SkinnedMesh, bone_world_tfs: &[Transform]) -> Vec<Tra
 /// Standard Linear Blend Skinning (LBS) evaluator (matches glTF / GPU vertex shaders).
 pub fn deform_lbs(skinned: &SkinnedMesh, bone_world_tfs: &[Transform]) -> Vec<Vec3> {
     let mats = skin_matrices(skinned, bone_world_tfs);
-    let n = skinned.mesh.positions.len();
-    let mut out = Vec::with_capacity(n);
-    for vi in 0..n {
-        let p = skinned.mesh.positions[vi];
-        let mut acc = Vec3::ZERO;
-        for k in 0..4 {
-            let w = skinned.weights[vi][k] as f64;
-            if w > 0.0 {
-                let m = &mats[skinned.joints[vi][k] as usize];
-                acc += m.transform_point(p) * w;
+    deform_points_lbs(&skinned.mesh.positions, &skinned.joints, &skinned.weights, &mats)
+}
+
+/// LBS over arbitrary points with per-point top-4 joint indices and
+/// weights into `skin_mats` (shared by mesh and GP-stroke deform).
+/// Points whose weights are all zero (or whose joints are out of
+/// range) pass through unchanged.
+pub fn deform_points_lbs(
+    points: &[Vec3],
+    joints: &[[u16; 4]],
+    weights: &[[f32; 4]],
+    skin_mats: &[Transform],
+) -> Vec<Vec3> {
+    points
+        .iter()
+        .enumerate()
+        .map(|(vi, &p)| {
+            let mut acc = Vec3::ZERO;
+            let mut wsum = 0.0f64;
+            if let (Some(jrow), Some(wrow)) = (joints.get(vi), weights.get(vi)) {
+                for k in 0..4 {
+                    let w = wrow[k] as f64;
+                    if w > 0.0 {
+                        if let Some(m) = skin_mats.get(jrow[k] as usize) {
+                            acc += m.transform_point(p) * w;
+                            wsum += w;
+                        }
+                    }
+                }
             }
-        }
-        out.push(acc);
-    }
-    out
+            if wsum > 1e-12 {
+                if (wsum - 1.0).abs() > 1e-9 {
+                    acc * (1.0 / wsum)
+                } else {
+                    acc
+                }
+            } else {
+                p
+            }
+        })
+        .collect()
 }
 
 /// Dual Quaternion Skinning (DQS) evaluator with shortest-arc hemisphere alignment.
@@ -310,5 +336,24 @@ pub fn deform_skinned_mesh(skinned: &SkinnedMesh, bone_world_tfs: &[Transform]) 
         DeformMode::Cor => deform_cor(skinned, bone_world_tfs),
         DeformMode::Dqs => deform_dqs(skinned, bone_world_tfs),
         DeformMode::Lbs => deform_lbs(skinned, bone_world_tfs),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deform_points_lbs_blends_and_passes_unweighted_through() {
+        let bones = [
+            Transform::from_pos(Vec3::new(1.0, 0.0, 0.0)),
+            Transform::from_pos(Vec3::new(2.0, 0.0, 0.0)),
+        ];
+        let pts = vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(5.0, 0.0, 0.0)];
+        let joints = vec![[0u16, 1, 0, 0], [0, 0, 0, 0]];
+        let weights = vec![[0.5f32, 0.5, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]];
+        let out = deform_points_lbs(&pts, &joints, &weights, &bones);
+        assert!((out[0].x - 1.5).abs() < 1e-9, "blend x={}", out[0].x);
+        assert_eq!(out[1], pts[1], "unweighted point passes through");
     }
 }

@@ -1066,6 +1066,26 @@ impl GbufferPipeline {
             );
         }
 
+        // K-GP1/K-GP7: Grease Pencil strokes over the resolved frame.
+        if !self.gp_stroke_sets.is_empty()
+            || !self.gp_holdout_sets.is_empty()
+            || !self.gp_fill_sets.is_empty()
+            || !self.gp_fill_holdout_sets.is_empty()
+        {
+            self.draw_gp_strokes(
+                device,
+                &mut encoder,
+                queue,
+                t,
+                cur_vp,
+                camera.proj_11(aspect),
+                glam::Vec3::new(inv_view_mat.x_axis.x, inv_view_mat.x_axis.y, inv_view_mat.x_axis.z),
+                glam::Vec3::new(inv_view_mat.z_axis.x, inv_view_mat.z_axis.y, inv_view_mat.z_axis.z),
+                width,
+                height,
+            );
+        }
+
         // K-REN17: snapshot this frame into the TAA history for the next frame.
         encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {

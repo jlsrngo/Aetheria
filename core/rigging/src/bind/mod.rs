@@ -12,7 +12,8 @@ pub mod twist;
 
 pub use biped::build_standard_biped_rig;
 pub use cor::{
-    compute_cor_centers, deform_cor, deform_dqs, deform_lbs, deform_skinned_mesh,
+    compute_cor_centers, deform_cor, deform_dqs, deform_lbs, deform_points_lbs,
+    deform_skinned_mesh,
 };
 pub use d2::{
     bind_rigid_2d, bind_skin_2d, build_biped_2d, build_car_2d, build_chest_prop_2d, build_plant_2d,

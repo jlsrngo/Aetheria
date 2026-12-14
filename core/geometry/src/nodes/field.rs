@@ -101,6 +101,14 @@ pub struct FieldContext {
     pub gp_fill_opacity: f64,
     /// Grease Pencil point softness of the current GP point.
     pub gp_softness: f64,
+    /// Grease Pencil draw time of the current GP point (kernel D6).
+    pub gp_draw_time: f64,
+    /// Grease Pencil fill id of the current GP stroke (kernel D6).
+    pub gp_fill_id: f64,
+    /// Grease Pencil stroke visibility 0/1 (kernel D6).
+    pub gp_visible: f64,
+    /// Grease Pencil material index of the current GP stroke (D6).
+    pub gp_material_index: f64,
 }
 
 thread_local! {
@@ -163,6 +171,10 @@ impl Default for FieldContext {
             gp_opacity: 1.0,
             gp_fill_opacity: 1.0,
             gp_softness: 0.0,
+            gp_draw_time: 0.0,
+            gp_fill_id: -1.0,
+            gp_visible: 1.0,
+            gp_material_index: 0.0,
         }
     }
 }
@@ -221,6 +233,14 @@ pub enum FieldExpr {
     /// Softness of the current Grease Pencil point (Blender Grease
     /// Pencil Softness input field).
     GreasePencilSoftness,
+    /// Draw time of the current Grease Pencil point (kernel D6).
+    GreasePencilDrawTime,
+    /// Fill id of the current Grease Pencil stroke (kernel D6).
+    GreasePencilFillId,
+    /// Stroke visibility 0/1 of the current GP stroke (kernel D6).
+    GreasePencilStrokeVisibility,
+    /// Material index of the current GP stroke (kernel D6).
+    GreasePencilMaterialIndex,
     /// Resolution per segment of the current spline (Blender Input
     /// Spline Resolution field).
     SplineResolution,
@@ -761,6 +781,10 @@ impl FieldExpr {
             Self::GreasePencilOpacity => ctx.gp_opacity,
             Self::GreasePencilFillOpacity => ctx.gp_fill_opacity,
             Self::GreasePencilSoftness => ctx.gp_softness,
+            Self::GreasePencilDrawTime => ctx.gp_draw_time,
+            Self::GreasePencilFillId => ctx.gp_fill_id,
+            Self::GreasePencilStrokeVisibility => ctx.gp_visible,
+            Self::GreasePencilMaterialIndex => ctx.gp_material_index,
             Self::NamedFloatAttribute { name, fallback } => {
                 match &ctx.named_float_attributes {
                     Some(map) => match map.get(name) {

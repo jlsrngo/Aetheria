@@ -80,7 +80,8 @@ impl GbufferPipeline {
         let depth_tex = mk_ssaa(
             "nprv3-depth",
             wgpu::TextureFormat::Depth32Float,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
+            // K-GP4: GP fragment manual scene-depth test samples this.
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
         let outlined_tex = mk_ssaa(
             "nprv3-outlined",
@@ -138,6 +139,49 @@ impl GbufferPipeline {
         let planar_refl_view = planar_refl_tex.create_view(&Default::default());
         let planar_refl_depth_view = planar_refl_depth_tex.create_view(&Default::default());
         let final_view = final_tex.create_view(&Default::default());
+        let final_copy_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("nprv3-final-copy"),
+            size: out_size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let final_copy_view = final_copy_tex.create_view(&Default::default());
+        // K-GP7: GP accumulation + revealage targets. K-GP28: rendered
+        // at 2x output resolution and perceptually downsampled.
+        let gp_scale: u32 = if out_w * 2 <= self.max_tex_dim && out_h * 2 <= self.max_tex_dim {
+            2
+        } else {
+            1
+        };
+        let gp_size = wgpu::Extent3d {
+            width: out_w * gp_scale,
+            height: out_h * gp_scale,
+            depth_or_array_layers: 1,
+        };
+        let mk_gp_target = |label: &str| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: gp_size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let gp_tex = mk_gp_target("nprv3-gp-accum");
+        let gp_view = gp_tex.create_view(&Default::default());
+        let reveal_tex = mk_gp_target("nprv3-gp-reveal");
+        let reveal_view = reveal_tex.create_view(&Default::default());
+        // K-GP6 mask target at the GP supersample size.
+        let mask_tex = mk_gp_target("nprv3-gp-mask");
+        let mask_view = mask_tex.create_view(&Default::default());
 
         let outline_ubuf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("nprv3-outline-ubuf"),
@@ -227,6 +271,8 @@ impl GbufferPipeline {
             planar_refl_depth_view,
             final_tex,
             final_view,
+            final_copy_tex,
+            final_copy_view,
             outline_bg,
             outline_ubuf,
             resolve_ubuf,
@@ -240,6 +286,13 @@ impl GbufferPipeline {
             history_tex,
             history_view,
             frame_index: 0,
+            gp_tex,
+            gp_view,
+            reveal_tex,
+            reveal_view,
+            mask_tex,
+            mask_view,
+            gp_scale,
         });
     }
 }

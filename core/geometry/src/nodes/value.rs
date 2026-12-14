@@ -27,6 +27,16 @@ pub struct GeoGpStroke {
     pub fill_opacity: f32,
     pub cyclic: bool,
     pub material_index: usize,
+    /// Fill group identity (kernel D6); `-1` = no group.
+    pub fill_id: i32,
+    /// Per-stroke draw time factor (kernel D6; per-point draw times
+    /// live in `draw_times` parallel to `points`).
+    pub draw_time: f32,
+    pub draw_times: Vec<f32>,
+    /// Stroke visibility (kernel D6).
+    pub visible: bool,
+    /// Owning layer name (kernel D6; empty = unlayered).
+    pub layer: String,
 }
 
 impl GeoGpStroke {
@@ -42,6 +52,11 @@ impl GeoGpStroke {
             fill_opacity: 1.0,
             cyclic: false,
             material_index: 0,
+            fill_id: -1,
+            draw_time: 0.0,
+            draw_times: vec![0.0; n],
+            visible: true,
+            layer: String::new(),
         }
     }
 
@@ -54,6 +69,8 @@ impl GeoGpStroke {
         self.colors.truncate(n);
         self.softness.resize(n, 0.0);
         self.softness.truncate(n);
+        self.draw_times.resize(n, 0.0);
+        self.draw_times.truncate(n);
     }
 }
 

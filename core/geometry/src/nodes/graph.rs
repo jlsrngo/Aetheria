@@ -576,6 +576,9 @@ pub enum GeoNodeKind {
         grease_pencil: String,
         #[serde(default)]
         stroke_index: usize,
+        /// Emit all strokes concatenated instead of one stroke.
+        #[serde(default)]
+        all_strokes: bool,
     },
     /// Sets GP stroke point colors (mode "stroke", per-point color/opacity
     /// fields) or fill color/opacity per stroke (mode "fill")
@@ -611,6 +614,40 @@ pub enum GeoNodeKind {
     SetGreasePencilDepthMode {
         grease_pencil: String,
         mode: String,
+    },
+    /// Sets per-stroke visibility from a stroke-domain field (kernel D6).
+    SetGreasePencilStrokeVisibility {
+        grease_pencil: String,
+        visibility_field: Box<FieldExpr>,
+        #[serde(default)]
+        selection_field: Option<Box<FieldExpr>>,
+    },
+    /// Sets per-stroke fill id from a stroke-domain field (kernel D6).
+    SetGreasePencilFillId {
+        grease_pencil: String,
+        fill_id_field: Box<FieldExpr>,
+        #[serde(default)]
+        selection_field: Option<Box<FieldExpr>>,
+    },
+    /// Sets per-point draw time from a point-domain field (kernel D6).
+    SetGreasePencilDrawTime {
+        grease_pencil: String,
+        draw_time_field: Box<FieldExpr>,
+        #[serde(default)]
+        selection_field: Option<Box<FieldExpr>>,
+    },
+    /// Material info by index (kernel D6): outputs `material:<index>`
+    /// (graph GP values carry no material table).
+    GreasePencilMaterialInfo { material_index: usize },
+    /// Keeps only strokes of one named layer (kernel D6).
+    NamedLayerSelection {
+        grease_pencil: String,
+        layer_name: String,
+    },
+    /// Merges two GP values' strokes (kernel D6).
+    MergeLayers {
+        first: String,
+        second: String,
     },
     /// Mean of a field over mesh points (Blender Field Average equivalent).
     FieldAverage { input: String, field: Box<FieldExpr> },
@@ -2261,6 +2298,12 @@ impl GeometryNodeGraph {
             GeoNodeKind::SetGreasePencilOpacity { .. } => eval_gp::eval_set_grease_pencil_opacity(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SetGreasePencilSoftness { .. } => eval_gp::eval_set_grease_pencil_softness(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SetGreasePencilDepthMode { .. } => eval_gp::eval_set_grease_pencil_depth_mode(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SetGreasePencilStrokeVisibility { .. } => eval_gp::eval_set_grease_pencil_stroke_visibility(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SetGreasePencilFillId { .. } => eval_gp::eval_set_grease_pencil_fill_id(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::SetGreasePencilDrawTime { .. } => eval_gp::eval_set_grease_pencil_draw_time(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GreasePencilMaterialInfo { .. } => eval_gp::eval_grease_pencil_material_info(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::NamedLayerSelection { .. } => eval_gp::eval_named_layer_selection(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::MergeLayers { .. } => eval_gp::eval_merge_layers(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::FieldAverage { .. } => eval_attribute::eval_field_average(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::FieldMin { .. } => eval_attribute::eval_field_min(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::FieldMax { .. } => eval_attribute::eval_field_max(self, node_id, kind, external, visiting, cache),

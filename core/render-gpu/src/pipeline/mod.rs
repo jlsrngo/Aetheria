@@ -5,6 +5,7 @@ pub mod compositor_pass;
 pub mod csm_shadows;
 pub mod curves;
 pub mod gbuffer_pass;
+pub mod gp_strokes;
 pub mod gsplat;
 pub mod light_probes;
 pub mod render_settings;

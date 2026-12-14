@@ -325,6 +325,381 @@ impl UnifiedScene {
         self.evaluate_at_shared(time_s).map(|arc| (*arc).clone())
     }
 
+    /// K-GP-A3: registers (or replaces) a Grease Pencil datablock by
+    /// name and returns its registry key. Marks the pose revision dirty
+    /// so cached frames are not served stale.
+    pub fn register_grease_pencil(
+        &mut self,
+        datablock: crate::grease_pencil::GreasePencilDatablock,
+    ) -> String {
+        let name = datablock.name.clone();
+        self.grease_pencil_datablocks
+            .insert(name.clone(), datablock);
+        self.depsgraph.mark_pose_dirty();
+        name
+    }
+
+    /// K-GP-A3: looks up a registered Grease Pencil datablock by name.
+    pub fn grease_pencil_datablock(
+        &self,
+        name: &str,
+    ) -> Option<&crate::grease_pencil::GreasePencilDatablock> {
+        self.grease_pencil_datablocks.get(name)
+    }
+
+    /// K-GP-A3: removes a registered Grease Pencil datablock.
+    pub fn remove_grease_pencil(&mut self, name: &str) -> bool {
+        let removed = self.grease_pencil_datablocks.remove(name).is_some();
+        if removed {
+            self.depsgraph.mark_pose_dirty();
+        }
+        removed
+    }
+
+    /// K-GP-A3: evaluated Grease Pencil strokes at GP `frame` across
+    /// all registered datablocks (datablock name order, then layer
+    /// order): keyframe interpolation first, then curve-type sampling
+    /// at resolution 4 per segment. Hidden layers contribute only as
+    /// mask sources (K-GP6, flagged `layer_visible = false`).
+    pub fn evaluate_grease_pencil_at_frame(
+        &self,
+        frame: i32,
+    ) -> Vec<EvaluatedGpStroke> {
+        self.evaluate_grease_pencil_at_frame_with_poses(
+            frame,
+            &std::collections::BTreeMap::new(),
+        )
+    }
+
+    /// K-GP15: as `evaluate_grease_pencil_at_frame`, additionally
+    /// applying multi-bone armature deformation (when the datablock
+    /// binds an armature entity) and bone layer parenting from the
+    /// evaluated bone poses.
+    pub fn evaluate_grease_pencil_at_frame_with_poses(
+        &self,
+        frame: i32,
+        poses: &BTreeMap<String, BoneWorldPose>,
+    ) -> Vec<EvaluatedGpStroke> {
+        let mut out = Vec::new();
+        if self.grease_pencil_datablocks.is_empty() {
+            return out;
+        }
+        let params = geometry::grease_pencil::GpInterpolateParams::default();
+        // K-GP15: skin matrices (glam pose -> rigging Transform) once.
+        let bone_order: Vec<String> = poses.keys().cloned().collect();
+        let skin_mats: BTreeMap<String, rigging::core::Transform> = poses
+            .iter()
+            .map(|(name, pose)| {
+                let (s, r, t) = pose.skin_mat.to_scale_rotation_translation();
+                (
+                    name.clone(),
+                    rigging::core::Transform {
+                        pos: rigging::core::Vec3::new(t.x as f64, t.y as f64, t.z as f64),
+                        rot: rigging::core::Quat::from_xyzw(
+                            r.x as f64, r.y as f64, r.z as f64, r.w as f64,
+                        ),
+                        scale: rigging::core::Vec3::new(s.x as f64, s.y as f64, s.z as f64),
+                    },
+                )
+            })
+            .collect();
+        for (name, datablock) in &self.grease_pencil_datablocks {
+            // D3: local bone-name table extended by weight-channel writes.
+            let mut bone_names_local = datablock.bone_names.clone();
+            let mut shrinkwrap_cache: std::collections::HashMap<
+                String,
+                Option<std::sync::Arc<geometry::core::PolyMesh>>,
+            > = std::collections::HashMap::new();
+            // K-GP6: layers referenced as masks (and whether any mask
+            // hides its source layer from the final composite).
+            let mut mask_referenced: std::collections::HashSet<&str> =
+                std::collections::HashSet::new();
+            let mut hidden_by_mask: std::collections::HashSet<&str> =
+                std::collections::HashSet::new();
+            for layer in &datablock.layers {
+                for mask in &layer.masks {
+                    mask_referenced.insert(mask.layer_name.as_str());
+                    if mask.hide {
+                        hidden_by_mask.insert(mask.layer_name.as_str());
+                    }
+                }
+            }
+            for (layer_index, layer) in datablock.layers.iter().enumerate() {
+                let is_mask_source = mask_referenced.contains(layer.name.as_str());                if layer.hide && !is_mask_source {
+                    continue;
+                }
+                let visible =
+                    !layer.hide && !hidden_by_mask.contains(layer.name.as_str());
+                // Bypass the hide check for mask-source evaluation.
+                let mut unhidden_owner;
+                let layer_ref = if layer.hide {
+                    unhidden_owner = layer.clone();
+                    unhidden_owner.hide = false;
+                    &unhidden_owner
+                } else {
+                    layer
+                };
+                // K-GP24: layer properties (translation/rotation/scale/
+                // opacity) evaluated at the same GP frame.
+                // D1: TimeOffset stack entries shift the sampling frame.
+                let sample_frame = datablock.modifier_stack.mapped_frame(frame);
+                let layer_props = layer_ref.layer_props_at(sample_frame);
+                // K-GP24: layer material override wins over the
+                // stroke `material_index` lookup.
+                let layer_material = layer_ref.material.clone();
+                // K-GP6: first mask wins (v1).
+                let (mask_datablock, mask_layer, mask_invert) = match layer_ref.masks.first() {
+                    Some(m) => (
+                        Some(name.clone()),
+                        Some(m.layer_name.clone()),
+                        m.invert,
+                    ),
+                    None => (None, None, false),
+                };
+                for stroke in layer_ref.strokes_at_interpolated(sample_frame, &params) {
+                    let mut evaluated = stroke.clone();
+                    evaluated.points = stroke.evaluated_points(4);
+                    // D1: modifier stack (object space, before armature).
+                    let pieces = datablock.modifier_stack.apply(
+                        &evaluated,
+                        sample_frame,
+                        &layer_ref.name,
+                        &mut bone_names_local,
+                    );
+                    // D7: shader FX (stroke-space) after modifiers.
+                    let pieces: Vec<_> = pieces
+                        .into_iter()
+                        .flat_map(|p| {
+                            crate::grease_pencil::gp_apply_shader_fx(
+                                vec![p],
+                                &datablock.shader_fx,
+                            )
+                        })
+                        .collect();
+                    for piece in pieces {
+                    let mut evaluated = piece;
+                    // D3: shrinkwrap entries resolve against scene meshes.
+                    for entry in &datablock.modifier_stack.modifiers {
+                        let crate::grease_pencil::GpModifier::Shrinkwrap {
+                            target_entity,
+                            mode,
+                        } = &entry.modifier
+                        else {
+                            continue;
+                        };
+                        if !entry
+                            .influence
+                            .passes(&evaluated, &layer_ref.name, &bone_names_local)
+                        {
+                            continue;
+                        }
+                        let mesh = shrinkwrap_cache
+                            .entry(target_entity.clone())
+                            .or_insert_with(|| {
+                                self.effective_poly_part(target_entity).ok()
+                            })
+                            .clone();
+                        if let Some(mesh) = mesh {
+                            let wrapped = crate::grease_pencil::gp_shrinkwrap_mode(
+                                &evaluated, &mesh, *mode,
+                            );
+                            evaluated = crate::grease_pencil::gp_blend_stroke_pair_public(
+                                &evaluated,
+                                &wrapped,
+                                entry.influence.influence,
+                            );
+                        }
+                    }
+                    // K-GP15: multi-bone armature deform, then layer parenting.
+                    if datablock.armature_entity.is_some() && !poses.is_empty() {
+                        evaluated = crate::grease_pencil::gp_armature_stroke_multibone(
+                            &evaluated,
+                            &bone_names_local,
+                            &skin_mats,
+                            &bone_order,
+                        );
+                    }
+                    if let Some(bone) = &layer_ref.parent_bone {
+                        if let Some(pose) = poses.get(bone) {
+                            let m = pose.skin_mat
+                                * glam::Mat4::from_cols_array(&layer_ref.parent_inv);
+                            for p in &mut evaluated.points {
+                                p.co =
+                                    m.transform_point3(glam::Vec3::from_array(p.co)).to_array();
+                                if let Some(h) = p.handle_left {
+                                    p.handle_left =
+                                        Some(m.transform_point3(glam::Vec3::from_array(h)).to_array());
+                                }
+                                if let Some(h) = p.handle_right {
+                                    p.handle_right =
+                                        Some(m.transform_point3(glam::Vec3::from_array(h)).to_array());
+                                }
+                            }
+                        }
+                    }
+                    let material = if let Some(m) = &layer_material {
+                        Some(m.clone())
+                    } else {
+                        datablock.materials.get(stroke.material_index).cloned()
+                    };
+                    out.push(EvaluatedGpStroke {
+                        datablock: name.clone(),
+                        layer_index,
+                        stroke: evaluated,
+                        props: layer_props,
+                        material,
+                        blend_mode: layer_ref.blend_mode,
+                        mask_datablock: mask_datablock.clone(),
+                        mask_layer: mask_layer.clone(),
+                        mask_invert,
+                        layer_visible: visible,
+                        onion_fade: None,
+                        onion_before: false,
+                        alpha_scale: 1.0,
+                    });
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// K-GP17: onion ghost strokes around `frame` from datablocks with
+    /// onion skinning enabled. Ghosts carry `onion_fade` (alpha scale,
+    /// halving per step when fading) and before/after direction;
+    /// invisible (mask-source) layers are excluded.
+    pub fn evaluate_onion_skin_at_frame(
+        &self,
+        frame: i32,
+        poses: &BTreeMap<String, BoneWorldPose>,
+    ) -> Vec<EvaluatedGpStroke> {
+        use crate::grease_pencil::GpOnionMode;
+        let mut ghost_frames: Vec<i32> = Vec::new();
+        let mut fade_by_frame: std::collections::BTreeMap<i32, f32> =
+            std::collections::BTreeMap::new();
+        let mut before_by_frame: std::collections::BTreeMap<i32, bool> =
+            std::collections::BTreeMap::new();
+        for datablock in self.grease_pencil_datablocks.values() {
+            let o = &datablock.onion;
+            if !o.enabled {
+                continue;
+            }
+            let frames: Vec<(i32, bool)> = match o.mode {
+                GpOnionMode::Absolute => {
+                    let step = o.frame_step.max(1);
+                    (1..=o.num_before.max(0))
+                        .map(|i| (frame - i * step, true))
+                        .chain((1..=o.num_after.max(0)).map(|i| (frame + i * step, false)))
+                        .collect()
+                }
+                GpOnionMode::Relative => {
+                    let mut keys: Vec<i32> = datablock
+                        .layers
+                        .iter()
+                        .flat_map(|l| l.frames.keys().copied())
+                        .collect();
+                    keys.sort_unstable();
+                    keys.dedup();
+                    let before: Vec<i32> = keys
+                        .iter()
+                        .copied()
+                        .filter(|f| *f < frame)
+                        .rev()
+                        .take(o.num_before.max(0) as usize)
+                        .collect();
+                    let after: Vec<i32> = keys
+                        .iter()
+                        .copied()
+                        .filter(|f| *f > frame)
+                        .take(o.num_after.max(0) as usize)
+                        .collect();
+                    before
+                        .into_iter()
+                        .map(|f| (f, true))
+                        .chain(after.into_iter().map(|f| (f, false)))
+                        .collect()
+                }
+                GpOnionMode::Selected => o
+                    .selected_frames
+                    .iter()
+                    .filter(|f| **f != frame)
+                    .map(|f| (*f, *f < frame))
+                    .collect(),
+            };
+            // Fade ranks by step within each side (nearest = rank 0).
+            let mut before_rank = 0usize;
+            let mut after_rank = 0usize;
+            for (f, before) in frames {
+                let rank = if before {
+                    let r = before_rank;
+                    before_rank += 1;
+                    r
+                } else {
+                    let r = after_rank;
+                    after_rank += 1;
+                    r
+                };
+                let fade = if o.use_fade {
+                    0.5f32.powi(rank as i32 + 1)
+                } else {
+                    1.0
+                };
+                fade_by_frame.insert(f, fade);
+                before_by_frame.insert(f, before);
+                if !ghost_frames.contains(&f) {
+                    ghost_frames.push(f);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        for f in ghost_frames {
+            let Some(&fade) = fade_by_frame.get(&f) else {
+                continue;
+            };
+            let before = before_by_frame.get(&f).copied().unwrap_or(true);
+            for mut evaluated in self.evaluate_grease_pencil_at_frame_with_poses(f, poses) {
+                let enabled = self
+                    .grease_pencil_datablocks
+                    .get(&evaluated.datablock)
+                    .is_some_and(|d| d.onion.enabled);
+                if !enabled || !evaluated.layer_visible {
+                    continue;
+                }
+                evaluated.onion_fade = Some(fade);
+                evaluated.onion_before = before;
+                out.push(evaluated);
+            }
+        }
+        out
+    }
+
+    /// K-GP24: registers a GP parameter override by path (e.g.
+    /// `modifier:...`, `fx:...`) with an F-Curve keyframe set.
+    pub fn set_gp_parameter(
+        &mut self,
+        path: &str,
+        keyframes: Vec<motion::ScalarKeyframe>,
+    ) {
+        self.gp_parameter_overrides
+            .insert(path.to_string(), (keyframes, motion::FcurveSpec::default()));
+    }
+
+    /// K-GP24: resolves all registered GP parameter overrides at
+    /// `time_s` via the Motion scalar keyframe evaluator.
+    fn evaluate_gp_parameters(&self, time_s: f32) -> BTreeMap<String, f64> {
+        let mut out = BTreeMap::new();
+        for (path, (keys, spec)) in &self.gp_parameter_overrides {
+            let value = motion::interpolate_keyframes_scalar_ex(
+                keys,
+                time_s.max(0.0),
+                0.0,
+                spec,
+            ) as f64;
+            out.insert(path.clone(), value);
+        }
+        out
+    }
+
     pub(crate) fn evaluate_at_uncached(&self, time_s: f32) -> Result<EvaluatedSceneFrame, String> {
         let mut motion_applied_bones = Vec::new();
         let mut working_rig = self.rig.clone();
@@ -578,6 +953,9 @@ impl UnifiedScene {
                 parts,
                 camera_params,
                 light_params,
+                // K-GP-A3: non-rendered view layer suppresses GP too.
+                gp_strokes: Vec::new(),
+                gp_parameters: BTreeMap::new(),
             });
         }
         for id in &self.build_order {
@@ -785,6 +1163,67 @@ impl UnifiedScene {
             );
         }
 
+        // K-GP-A3: Grease Pencil strokes at this scene time
+        // (GP frame = round(time_s * GP_DEFAULT_FPS)).
+        let gp_frame = (time_s.max(0.0) * crate::grease_pencil::GP_DEFAULT_FPS).round() as i32;
+        let mut gp_strokes = self.evaluate_grease_pencil_at_frame_with_poses(gp_frame, &poses);
+        // K-GP25 render: GP motion blur by shutter accumulation. When
+        // any datablock enables it, the whole GP evaluation is sampled
+        // over the shutter window and alpha-weighted equally.
+        let mb_active = self
+            .grease_pencil_datablocks
+            .values()
+            .any(|d| d.motion_blur.enabled && d.motion_blur.steps > 1);
+        if mb_active {
+            let settings: Vec<_> = self
+                .grease_pencil_datablocks
+                .values()
+                .filter(|d| d.motion_blur.enabled)
+                .map(|d| (d.name.clone(), d.motion_blur.shutter_frames.max(0.0), d.motion_blur.steps.max(2)))
+                .collect();
+            let mut sampled: Vec<EvaluatedGpStroke> = Vec::new();
+            for (db_name, shutter, steps) in &settings {
+                let mut frames: Vec<i32> = Vec::new();
+                for k in 0..*steps {
+                    let frac = if *steps > 1 {
+                        k as f32 / (*steps - 1) as f32 - 0.5
+                    } else {
+                        0.0
+                    };
+                    let f = (gp_frame as f32 + frac * *shutter).round() as i32;
+                    if !frames.contains(&f) {
+                        frames.push(f);
+                    }
+                }
+                let weight = 1.0 / frames.len().max(1) as f32;
+                for f in frames {
+                    for mut s in
+                        self.evaluate_grease_pencil_at_frame_with_poses(f, &poses)
+                    {
+                        if s.datablock == *db_name {
+                            s.alpha_scale *= weight;
+                            sampled.push(s);
+                        }
+                    }
+                }
+            }
+            // Non-MB datablocks keep full weight.
+            gp_strokes.retain(|s| {
+                !self
+                    .grease_pencil_datablocks
+                    .get(&s.datablock)
+                    .is_some_and(|d| d.motion_blur.enabled && d.motion_blur.steps > 1)
+            });
+            gp_strokes.extend(sampled);
+        }
+        // K-GP17: onion ghosts only in preview mode (never in exports).
+        if self.gp_onion_preview {
+            gp_strokes.extend(self.evaluate_onion_skin_at_frame(gp_frame, &poses));
+        }
+
+        // K-GP24: resolved GP parameter overrides at this scene time.
+        let gp_parameters = self.evaluate_gp_parameters(time_s);
+
         Ok(EvaluatedSceneFrame {
             time_s,
             poses,
@@ -792,6 +1231,8 @@ impl UnifiedScene {
             parts,
             camera_params,
             light_params,
+            gp_strokes,
+            gp_parameters,
         })
     }
 }
