@@ -332,12 +332,17 @@ pub fn triangulate_fill_groups(curves: &[GpFillCurveInput]) -> Vec<GpFillMesh> {
             continue;
         }
 
-        // Nesting depth via containment of an interior probe point per sub-loop.
+        // Nesting depth via containment of an interior probe point per sub-loop
+        // (a loop can only be strictly enclosed by a loop of strictly larger area).
         for i in 0..loops.len() {
             let probe = interior_probe_2d(&loops[i].pts2);
+            let area_i = signed_area_2d(&loops[i].pts2).abs();
             let mut depth = 0usize;
             for j in 0..loops.len() {
-                if i != j && point_in_polygon_2d(probe, &loops[j].pts2) {
+                if i != j
+                    && signed_area_2d(&loops[j].pts2).abs() > area_i + 1e-9
+                    && point_in_polygon_2d(probe, &loops[j].pts2)
+                {
                     depth += 1;
                 }
             }

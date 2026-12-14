@@ -444,110 +444,6 @@ pub fn gp_vertex_paint_stroke(
     out
 }
 
-/// Weight paint brush mode (Blender GP weight paint equivalent).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GpWeightPaintMode {
-    Draw,
-    Blur,
-    Average,
-    Smear,
-}
-
-/// Applies a weight-paint brush stroke to per-point vertex weights in `[0, 1]`.
-#[allow(clippy::too_many_arguments)]
-pub fn gp_weight_paint_stroke(
-    weights: &mut [f32],
-    points: &[Vec3],
-    center: Vec3,
-    radius: f64,
-    strength: f64,
-    target_weight: f64,
-    delta: Vec3,
-    mode: GpWeightPaintMode,
-) {
-    let n = weights.len().min(points.len());
-    if n == 0 || !(radius > 0.0) {
-        return;
-    }
-    let blend = strength.clamp(0.0, 1.0);
-    if blend <= 0.0 {
-        return;
-    }
-    let target_w = target_weight.clamp(0.0, 1.0);
-    let orig: Vec<f32> = weights[..n].to_vec();
-
-    let avg_weight = if mode == GpWeightPaintMode::Average {
-        let mut sum = 0.0;
-        let mut w_sum = 0.0;
-        for j in 0..n {
-            let wj = brush_falloff((points[j] - center).len(), radius);
-            if wj > 0.0 {
-                sum += orig[j] as f64 * wj;
-                w_sum += wj;
-            }
-        }
-        if w_sum > 1e-12 {
-            Some(sum / w_sum)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    let smear_fallback = orig[points[..n]
-        .iter()
-        .enumerate()
-        .min_by(|a, b| (*a.1 - center).len().total_cmp(&(*b.1 - center).len()))
-        .map(|(idx, _)| idx)
-        .unwrap_or(0)] as f64;
-
-    for i in 0..n {
-        let w = brush_falloff((points[i] - center).len(), radius) * blend;
-        if w <= 0.0 {
-            continue;
-        }
-        let target = match mode {
-            GpWeightPaintMode::Draw => target_w,
-            GpWeightPaintMode::Average => avg_weight.unwrap_or(orig[i] as f64),
-            GpWeightPaintMode::Blur => {
-                let mut acc = 0.0;
-                let mut cnt = 0.0;
-                if i > 0 {
-                    acc += orig[i - 1] as f64;
-                    cnt += 1.0;
-                }
-                if i + 1 < n {
-                    acc += orig[i + 1] as f64;
-                    cnt += 1.0;
-                }
-                if cnt > 0.0 {
-                    acc / cnt
-                } else {
-                    orig[i] as f64
-                }
-            }
-            GpWeightPaintMode::Smear => {
-                if delta.len_sq() > 1e-12 {
-                    let query = points[i] - delta;
-                    (0..n)
-                        .filter(|&j| (points[j] - points[i]).dot(delta) < -1e-9)
-                        .min_by(|&a, &b| {
-                            (points[a] - query)
-                                .len_sq()
-                                .total_cmp(&(points[b] - query).len_sq())
-                        })
-                        .map(|j| orig[j] as f64)
-                        .unwrap_or(orig[i] as f64)
-                } else {
-                    smear_fallback
-                }
-            }
-        };
-        weights[i] = (orig[i] as f64 + (target - orig[i] as f64) * w).clamp(0.0, 1.0) as f32;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -692,18 +588,19 @@ mod tests {
             [0.0, 0.0, 1.0, 1.0],
             [0.0, 1.0, 0.0, 1.0], // outside brush
         ];
-        // Center equidistant from 0 and 1: weighted average is [0.5, 0, 0.5, 1.0].
+        // Center equidistant from 0 and 1, large radius so falloff ~1 on both.
         let avg = gp_vertex_paint_stroke(
             &s,
             GpVertexPaintMode::Average,
             Vec3::new(0.5, 0.0, 0.0),
-            1.5,
+            5.0,
             [0.0, 1.0, 0.0, 1.0], // ignored in Average mode
             1.0,
         );
-        assert!((avg.colors[0][0] - avg.colors[0][2]).abs() < 1e-9);
-        assert!((avg.colors[1][0] - avg.colors[1][2]).abs() < 1e-9);
-        assert!(avg.colors[0][0] < 1.0 && avg.colors[0][2] > 0.0);
+        assert!((avg.colors[0][0] - avg.colors[1][2]).abs() < 1e-9);
+        assert!((avg.colors[0][2] - avg.colors[1][0]).abs() < 1e-9);
+        assert!(avg.colors[0][2] > 0.45 && avg.colors[1][0] > 0.45);
+        assert!(avg.colors[0][0] < 0.6 && avg.colors[1][2] < 0.6);
         assert_eq!(avg.colors[2], [0.0, 1.0, 0.0, 1.0]);
     }
 
