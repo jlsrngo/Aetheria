@@ -123,20 +123,21 @@ pub fn execute_grease_pencil(workspace_dir: &str, args: &Value) -> Value {
                 let mut strokes: Vec<Value> = Vec::new();
                 let mut out = Vec::new();
                 let mut fill_count = 0usize;
-                let mut bone_names = Vec::new();
+                let mapped_frame = db.modifier_stack.mapped_frame(frame);
+                let mut bone_names = db.bone_names.clone();
                 for (li, layer) in db.layers.iter().enumerate() {
                     if layer.hide {
                         continue;
                     }
-                    let props = layer.layer_props_at(frame);
-                    let raw = layer.strokes_at_interpolated(frame, &params);
-                    let modded: Vec<_> = raw
-                        .iter()
-                        .flat_map(|s| db.modifier_stack.apply(s, frame, &layer.name, &mut bone_names))
-                        .collect();
+                    let props = layer.layer_props_at(mapped_frame);
+                    let raw = layer.strokes_at_interpolated(mapped_frame, &params);
+                    let mut modded: Vec<_> = Vec::new();
+                    for mut s in raw {
+                        s.points = s.evaluated_points(4);
+                        modded.extend(db.modifier_stack.apply(&s, mapped_frame, &layer.name, &mut bone_names));
+                    }
                     let fxed = scene_core::grease_pencil::fx::gp_apply_shader_fx(modded, &db.shader_fx);
-                    for mut stroke in fxed {
-                        stroke.points = stroke.evaluated_points(4);
+                    for stroke in fxed {
                         if stroke.cyclic && stroke.fill_opacity > 0.0 && stroke.points.len() >= 3 {
                             fill_count += 1;
                         }

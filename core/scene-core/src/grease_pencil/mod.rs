@@ -358,7 +358,7 @@ impl GpStroke {
             resolution,
         );
         let last = samples.len().saturating_sub(1);
-        samples
+        let mut out: Vec<GpPoint> = samples
             .iter()
             .enumerate()
             .map(|(i, s)| {
@@ -371,7 +371,11 @@ impl GpStroke {
                 p.co = [s.point.x as f32, s.point.y as f32, s.point.z as f32];
                 p
             })
-            .collect()
+            .collect();
+        if self.cyclic && out.len() > 2 && self.geometry_curve_kind() != geometry::grease_pencil::GpCurveKind::Poly {
+            out.pop();
+        }
+        out
     }
 }
 
@@ -1312,16 +1316,18 @@ pub fn evaluated_gp_fill_vertices(
         if evaluated.onion_fade.is_some() || evaluated.alpha_scale < 1.0 {
             let fade = evaluated.onion_fade.unwrap_or(1.0);
             color[3] = (color[3] * fade * evaluated.alpha_scale).clamp(0.0, 1.0);
-            if let Some(o) = onion_settings.get(&evaluated.datablock) {
-                if o.use_custom_colors {
-                    let tint = if evaluated.onion_before {
-                        o.color_before
-                    } else {
-                        o.color_after
-                    };
-                    let m = if (fade - 1.0).abs() < 1e-4 { 0.5 } else { (1.0 - fade) * 0.7 };
-                    for c in 0..3 {
-                        color[c] = color[c] * (1.0 - m) + tint[c] * m;
+            if evaluated.onion_fade.is_some() {
+                if let Some(o) = onion_settings.get(&evaluated.datablock) {
+                    if o.use_custom_colors {
+                        let tint = if evaluated.onion_before {
+                            o.color_before
+                        } else {
+                            o.color_after
+                        };
+                        let m = if (fade - 1.0).abs() < 1e-4 { 0.5 } else { (1.0 - fade) * 0.7 };
+                        for c in 0..3 {
+                            color[c] = color[c] * (1.0 - m) + tint[c] * m;
+                        }
                     }
                 }
             }
@@ -1349,16 +1355,20 @@ fn gp_apply_onion_tint(
     onion_settings: &BTreeMap<String, GpOnionSettings>,
 ) {
     let fade = evaluated.onion_fade.unwrap_or(1.0) * evaluated.alpha_scale;
-    let tint = onion_settings
-        .get(&evaluated.datablock)
-        .filter(|o| o.use_custom_colors)
-        .map(|o| {
-            if evaluated.onion_before {
-                o.color_before
-            } else {
-                o.color_after
-            }
-        });
+    let tint = if evaluated.onion_fade.is_some() {
+        onion_settings
+            .get(&evaluated.datablock)
+            .filter(|o| o.use_custom_colors)
+            .map(|o| {
+                if evaluated.onion_before {
+                    o.color_before
+                } else {
+                    o.color_after
+                }
+            })
+    } else {
+        None
+    };
     for seg in part.iter_mut() {
         for col in [&mut seg.col1, &mut seg.col2] {
             col[3] = (col[3] * fade).clamp(0.0, 1.0);
@@ -1696,6 +1706,12 @@ pub fn gp_smooth_stroke_v2(
             if radius_channel {
                 let avg = rad_sum / cnt;
                 out.points[i].pressure += (avg - src[i].pressure) * blend;
+                if src[i].radius > 0.0 {
+                    let r_prev = if i > 0 { src[i - 1].effective_radius() } else { 0.0 };
+                    let r_next = if i + 1 < n { src[i + 1].effective_radius() } else { 0.0 };
+                    let r_avg = (r_prev + r_next) / cnt;
+                    out.points[i].radius = (src[i].radius + (r_avg - src[i].radius) * blend).max(0.0);
+                }
             }
             if color_channel {
                 for c in 0..4 {
@@ -1998,6 +2014,9 @@ pub fn gp_thickness(stroke: &GpStroke, factor: f32) -> GpStroke {
     let f = factor.max(0.0);
     for p in &mut out.points {
         p.pressure = (p.pressure * f).max(0.0);
+        if p.radius > 0.0 {
+            p.radius = (p.radius * f).max(0.0);
+        }
     }
     out
 }
@@ -2373,9 +2392,11 @@ pub fn gp_noise_stroke_aligned(
         let h_opa = gp_hash2(q[2], q[0] ^ q[1], seed_u ^ 0x27_D4_EB_2F);
         let displaced = p + binormal * (h_pos as f32 * pos_strength);
         out.points[i].co = displaced.to_array();
-        out.points[i].pressure = (out.points[i].pressure
-            * (1.0 + h_rad as f32 * radius_strength))
-        .max(0.0);
+        let rad_mul = (1.0 + h_rad as f32 * radius_strength).max(0.0);
+        out.points[i].pressure = (out.points[i].pressure * rad_mul).max(0.0);
+        if out.points[i].radius > 0.0 {
+            out.points[i].radius = (out.points[i].radius * rad_mul).max(0.0);
+        }
         out.points[i].color[3] =
             (out.points[i].color[3] * (1.0 + h_opa as f32 * opacity_strength)).clamp(0.0, 1.0);
     }

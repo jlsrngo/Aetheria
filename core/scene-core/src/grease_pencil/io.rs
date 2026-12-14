@@ -10,8 +10,8 @@ fn frame_strokes<'a>(
     datablock: &'a GreasePencilDatablock,
     frame: i32,
     preserve_bezier: bool,
-) -> Vec<(usize, GpStroke)> {
-    // (layer_index, evaluated stroke) for visible layers at `frame`.
+) -> Vec<(usize, f32, GpStroke)> {
+    // (layer_index, layer_opacity, evaluated stroke) for visible layers at `frame`.
     let params = geometry::grease_pencil::GpInterpolateParams::default();
     let mut out = Vec::new();
     for (li, layer) in datablock.layers.iter().enumerate() {
@@ -59,7 +59,7 @@ fn frame_strokes<'a>(
                     }
                 }
             }
-            out.push((li, stroke));
+            out.push((li, props.opacity, stroke));
         }
     }
     out
@@ -92,7 +92,7 @@ fn project_pt(
         let aspect = (w / h.max(1.0)).max(0.1);
         let vp = cam.view_proj(aspect);
         let clip = vp * glam::Vec4::new(p[0], p[1], p[2], 1.0);
-        let inv_w = if clip.w.abs() > 1e-6 { 1.0 / clip.w } else { 1.0 };
+        let inv_w = 1.0 / clip.w.max(1e-6);
         let nx = clip.x * inv_w;
         let ny = clip.y * inv_w;
         [(nx * 0.5 + 0.5) * w, (ny * 0.5 + 0.5) * h]
@@ -151,7 +151,7 @@ pub fn gp_export_svg_with_camera(
     let strokes = frame_strokes(datablock, frame, true);
     let mut min = (f32::INFINITY, f32::INFINITY);
     let mut max = (f32::NEG_INFINITY, f32::NEG_INFINITY);
-    for (_, s) in &strokes {
+    for (_, _, s) in &strokes {
         for pt in &s.points {
             let p = project_pt(pt.co, camera);
             min.0 = min.0.min(p[0]);
@@ -170,7 +170,7 @@ pub fn gp_export_svg_with_camera(
     let mut svg = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{vx:.3} {vy:.3} {vw:.3} {vh:.3}\">\n"
     );
-    for (li, stroke) in &strokes {
+    for (li, layer_op, stroke) in &strokes {
         let layer = &datablock.layers[*li];
         if stroke.points.len() < 2 {
             continue;
@@ -181,7 +181,7 @@ pub fn gp_export_svg_with_camera(
                 "  <path id=\"{}\" d=\"{d}\" fill=\"{}\" fill-opacity=\"{:.3}\" stroke=\"none\"/>\n",
                 xml_escape(&format!("{}-{}-fill", datablock.name, layer.name)),
                 hex_color(stroke.fill_color),
-                (stroke.fill_color[3] * stroke.fill_opacity * layer.opacity).clamp(0.0, 1.0),
+                (stroke.fill_color[3] * stroke.fill_opacity * layer_op).clamp(0.0, 1.0),
             ));
         }
         let first = &stroke.points[0];
@@ -194,7 +194,7 @@ pub fn gp_export_svg_with_camera(
             "  <path id=\"{}\" d=\"{d}\" fill=\"none\" stroke=\"{}\" stroke-opacity=\"{:.3}\" stroke-width=\"{:.4}\" stroke-linecap=\"{cap}\"/>\n",
             xml_escape(&format!("{}-{}", datablock.name, layer.name)),
             hex_color(first.color),
-            (first.color[3] * layer.opacity).clamp(0.0, 1.0),
+            (first.color[3] * layer_op).clamp(0.0, 1.0),
             (avg_radius(stroke) * 2.0).max(0.0),
         ));
     }
@@ -445,7 +445,7 @@ pub fn gp_export_pdf_with_camera(
     let strokes = frame_strokes(datablock, frame, true);
     let mut min = (f32::INFINITY, f32::INFINITY);
     let mut max = (f32::NEG_INFINITY, f32::NEG_INFINITY);
-    for (_, s) in &strokes {
+    for (_, _, s) in &strokes {
         for pt in &s.points {
             let p = project_pt(pt.co, camera);
             min.0 = min.0.min(p[0]);
@@ -462,7 +462,7 @@ pub fn gp_export_pdf_with_camera(
     let page_w = (max.0 - min.0) + 2.0 * margin;
     let page_h = (max.1 - min.1) + 2.0 * margin;
     let mut content = String::new();
-    for (li, stroke) in &strokes {
+    for (li, _, stroke) in &strokes {
         let layer = &datablock.layers[*li];
         let pts = &stroke.points;
         if pts.len() < 2 {
@@ -569,7 +569,7 @@ pub fn gp_export_glb(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
         bin.extend_from_slice(data);
         (off, data.len())
     };
-    for (_, stroke) in &strokes {
+    for (_, _, stroke) in &strokes {
         if stroke.points.len() < 2 {
             continue;
         }
@@ -577,8 +577,12 @@ pub fn gp_export_glb(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
         let mut pos_bytes: Vec<u8> = Vec::new();
         let mut col_bytes: Vec<u8> = Vec::new();
         let mut idx_bytes: Vec<u8> = Vec::new();
-        for w in stroke.points.windows(2) {
-            for p in [w[0], w[1]] {
+        let n_pts = stroke.points.len();
+        let seg_count = if stroke.cyclic { n_pts } else { n_pts - 1 };
+        for i in 0..seg_count {
+            let p0 = stroke.points[i];
+            let p1 = stroke.points[(i + 1) % n_pts];
+            for p in [p0, p1] {
                 // Datablock Z-up -> glTF Y-up (x, z, -y).
                 pos_bytes.extend_from_slice(&p.co[0].to_le_bytes());
                 pos_bytes.extend_from_slice(&p.co[2].to_le_bytes());
@@ -588,7 +592,6 @@ pub fn gp_export_glb(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
                 }
             }
         }
-        let seg_count = stroke.points.len() - 1;
         for i in 0..seg_count as u32 {
             idx_bytes.extend_from_slice(&(i * 2).to_le_bytes());
             idx_bytes.extend_from_slice(&(i * 2 + 1).to_le_bytes());

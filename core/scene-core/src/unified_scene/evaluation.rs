@@ -550,7 +550,7 @@ impl UnifiedScene {
                     let material = if let Some(m) = &layer_material {
                         Some(m.clone())
                     } else {
-                        datablock.materials.get(stroke.material_index).cloned()
+                        datablock.materials.get(evaluated.material_index).cloned()
                     };
                     out.push(EvaluatedGpStroke {
                         datablock: name.clone(),
@@ -1189,7 +1189,7 @@ impl UnifiedScene {
             let settings: Vec<_> = self
                 .grease_pencil_datablocks
                 .values()
-                .filter(|d| d.motion_blur.enabled)
+                .filter(|d| d.motion_blur.enabled && d.motion_blur.steps > 1)
                 .map(|d| (d.name.clone(), d.motion_blur.shutter_frames.max(0.0), d.motion_blur.steps.max(2)))
                 .collect();
             let mut sampled: Vec<EvaluatedGpStroke> = Vec::new();
@@ -1252,6 +1252,9 @@ impl UnifiedScene {
                         "thickness" => {
                             for p in &mut ev.stroke.points {
                                 p.pressure = (p.pressure * v).max(0.0);
+                                if p.radius > 0.0 {
+                                    p.radius = (p.radius * v).max(0.0);
+                                }
                             }
                         }
                         "offset_x" => ev.props.translation[0] += v,
