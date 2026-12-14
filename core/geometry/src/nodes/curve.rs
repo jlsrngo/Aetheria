@@ -340,8 +340,21 @@ pub fn evaluate_nurbs_rational_knots(
     let m = ctrl.len();
     let expected_knots = m + eff_order;
     let knots = match (knots_mode, custom_knots) {
-        (NurbsKnotsMode::Custom, Some(ck)) if ck.len() >= expected_knots => {
-            ck[..expected_knots].to_vec()
+        (NurbsKnotsMode::Custom, Some(ck)) if ck.len() >= n + eff_order => {
+            if use_cyclic && ck.len() < expected_knots {
+                // Port Blender `copy_custom_knots` (`curve_nurbs.cc:105-119`):
+                // `ck` has `n + order` knots; synthesize `order - 1` cyclic tail knots.
+                let base_len = n + eff_order;
+                let mut full = vec![0.0f64; expected_knots];
+                full[..base_len].copy_from_slice(&ck[..base_len]);
+                let shift = full[base_len - 1] - full[eff_order - 1];
+                for k in 0..(eff_order - 1) {
+                    full[base_len + k] = full[eff_order + k] + shift;
+                }
+                full
+            } else {
+                ck[..expected_knots].to_vec()
+            }
         }
         _ => calculate_nurbs_knots(n, knots_mode, eff_order, use_cyclic),
     };

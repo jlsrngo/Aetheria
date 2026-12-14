@@ -1182,7 +1182,7 @@ pub enum GeoNodeKind {
         instances: String,
         #[serde(default)]
         translation: [f64; 3],
-        #[serde(default)]
+        #[serde(default = "default_true_bool")]
         local_space: bool,
     },
     /// Rotates instances around Z (or world/local axes; Blender Rotate Instances).

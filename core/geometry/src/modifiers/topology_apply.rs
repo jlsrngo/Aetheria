@@ -439,6 +439,7 @@ struct ShrinkwrapBvh {
     tris: Vec<SwTri>,
     nodes: Vec<SwBvhNode>,
     boundary_edges: Vec<SwBoundaryEdge>,
+    boundary_vert_dirs: std::collections::HashMap<usize, Vec3>,
 }
 
 impl ShrinkwrapBvh {
@@ -482,12 +483,36 @@ impl ShrinkwrapBvh {
                 fnrm,
             })
             .collect();
+        // Coherent average boundary edge tangent per boundary vertex (`shrinkwrap.cc:240-267`).
+        let mut boundary_vert_dirs: std::collections::HashMap<usize, Vec3> =
+            std::collections::HashMap::new();
+        for be in &boundary_edges {
+            let d = (be.v1 - be.v0).normalized();
+            if d.len_sq() < 1e-24 {
+                continue;
+            }
+            for vi in [be.v0_idx, be.v1_idx] {
+                boundary_vert_dirs
+                    .entry(vi)
+                    .and_modify(|acc| {
+                        if acc.dot(d) < 0.0 {
+                            *acc = *acc - d;
+                        } else {
+                            *acc += d;
+                        }
+                    })
+                    .or_insert(d);
+            }
+        }
+        for acc in boundary_vert_dirs.values_mut() {
+            *acc = acc.normalized();
+        }
         let mut nodes = Vec::new();
         if !tris.is_empty() {
             let len = tris.len();
             Self::build_node(&mut tris, &mut nodes, 0, len);
         }
-        Self { tris, nodes, boundary_edges }
+        Self { tris, nodes, boundary_edges, boundary_vert_dirs }
     }
 
     fn build_node(tris: &mut [SwTri], nodes: &mut Vec<SwBvhNode>, start: usize, count: usize) -> usize {
@@ -682,8 +707,18 @@ impl ShrinkwrapBvh {
             let ed = dir / len;
             let n0 = vnormals.get(be.v0_idx).copied().unwrap_or(be.fnrm);
             let n1 = vnormals.get(be.v1_idx).copied().unwrap_or(be.fnrm);
-            let d0 = ed.cross(n0).normalized();
-            let d1 = ed.cross(n1).normalized();
+            let dir0 = self.boundary_vert_dirs.get(&be.v0_idx).copied().unwrap_or(ed);
+            let dir1 = self.boundary_vert_dirs.get(&be.v1_idx).copied().unwrap_or(ed);
+            // `normal_plane = normalize((n x dir) x n)` (`shrinkwrap.cc:268-270`),
+            // flipped if `dot(dir_v, edge_dir) < 0` (`shrinkwrap.cc:879-884`).
+            let mut d0 = n0.cross(dir0).cross(n0).normalized();
+            let mut d1 = n1.cross(dir1).cross(n1).normalized();
+            if dir0.dot(dir) < 0.0 {
+                d0 = -d0;
+            }
+            if dir1.dot(dir) < 0.0 {
+                d1 = -d1;
+            }
             if d0.len_sq() < 1e-12 || d1.len_sq() < 1e-12 {
                 continue;
             }
@@ -1946,5 +1981,26 @@ mod tests {
         assert!((snrm - n_true).len() < 1e-9, "normal={snrm:?} vs {n_true:?}");
         // Verify this genuinely differs from planar projection!
         assert!((spt - Vec3::new(p.x, p.y, 0.0)).len() > 0.05, "fixture must discriminate smooth vs planar");
+    }
+
+    #[test]
+    fn target_project_edge_hits_curved_boundary() {
+        // Two-triangle curved boundary arc in XY: (0,0)->(1,0.2)->(2,0) with top apex (1,1,0).
+        // `d0` and `d1` at boundary vertices (0,1) have different tangents, so `a != 0`.
+        let mut target = PolyMesh::new();
+        let v0 = target.add_vert(Vec3::new(0.0, 0.0, 0.0));
+        let v1 = target.add_vert(Vec3::new(1.0, 0.2, 0.0));
+        let v2 = target.add_vert(Vec3::new(2.0, 0.0, 0.0));
+        let v3 = target.add_vert(Vec3::new(1.0, 1.0, 0.0));
+        target.add_face(vec![v0, v1, v3], 1, None);
+        target.add_face(vec![v1, v2, v3], 1, None);
+        let bvh = ShrinkwrapBvh::build(&target);
+        let vnormals = vec![Vec3::Z; 4];
+        let q = Vec3::new(0.5, -0.3, 0.4);
+        let hit = bvh
+            .target_project_edge(q, &vnormals, 100.0)
+            .expect("curved boundary edge must produce a target_project_edge hit");
+        assert!(hit.point.y >= -1e-6 && hit.point.y <= 0.2 + 1e-6, "hit={:?}", hit.point);
+        assert!(hit.point.x >= 0.0 && hit.point.x <= 2.0, "hit={:?}", hit.point);
     }
 }

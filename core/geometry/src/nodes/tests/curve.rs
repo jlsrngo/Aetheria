@@ -647,6 +647,42 @@
             false,
         );
         assert_eq!(k_bez, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0]);
+
+        // Custom + cyclic with Blender-sized (n + order = 8) custom knots synthesizes the cyclic tail.
+        let mut attrs_custom_cyc = GeometryAttributes::new();
+        attrs_custom_cyc.attributes.insert(
+            "cyclic".to_string(),
+            NamedAttribute::new("cyclic", AttributeDomain::Curve, AttributeStorage::Bool(vec![true])),
+        );
+        attrs_custom_cyc.attributes.insert(
+            "resolution".to_string(),
+            NamedAttribute::new("resolution", AttributeDomain::Curve, AttributeStorage::Int(vec![4])),
+        );
+        attrs_custom_cyc.attributes.insert(
+            "nurbs_knots_mode".to_string(),
+            NamedAttribute::new(
+                "nurbs_knots_mode",
+                AttributeDomain::Curve,
+                AttributeStorage::String(vec!["custom".into()]),
+            ),
+        );
+        attrs_custom_cyc.attributes.insert(
+            "nurbs_knots".to_string(),
+            NamedAttribute::new(
+                "nurbs_knots",
+                AttributeDomain::Curve,
+                AttributeStorage::Float(vec![0.0, 1.0, 2.0, 3.0, 4.5, 6.0, 7.0, 8.0]),
+            ),
+        );
+        let cyc_custom = super::super::curve::sample_attributed_curve(
+            &pts,
+            &pts,
+            &pts,
+            CurveSplineType::Nurbs,
+            &attrs_custom_cyc,
+        );
+        assert_eq!(cyc_custom.len(), 17);
+        assert!((*cyc_custom.last().unwrap() - *cyc_custom.first().unwrap()).len() < 1e-12);
     }
 
 
