@@ -1226,6 +1226,7 @@ pub fn evaluated_gp_fill_vertices(
     let mut inputs: Vec<geometry::grease_pencil::GpFillCurveInput> = Vec::new();
     let mut first_by_fill_id: std::collections::BTreeMap<i32, usize> =
         std::collections::BTreeMap::new();
+    let mut singleton_indices: Vec<usize> = Vec::new();
     for (si, evaluated) in strokes.iter().enumerate() {
         let stroke = &evaluated.stroke;
         if stroke.hide_stroke || !stroke.cyclic || stroke.fill_opacity <= 0.0 {
@@ -1249,19 +1250,30 @@ pub fn evaluated_gp_fill_vertices(
         if points.len() < 3 {
             continue;
         }
-        first_by_fill_id
-            .entry(stroke.fill_id)
-            .or_insert(si);
+        if stroke.fill_id < 0 {
+            singleton_indices.push(si);
+        } else {
+            first_by_fill_id.entry(stroke.fill_id).or_insert(si);
+        }
         inputs.push(geometry::grease_pencil::GpFillCurveInput {
             points,
             fill_id: stroke.fill_id,
         });
     }
     let meshes = geometry::grease_pencil::triangulate_fill_groups(&inputs);
+    let mut singleton_cursor = 0usize;
     let mut out: Vec<GpFillVertex> = Vec::new();
     for mesh in &meshes {
-        let Some(&si) = first_by_fill_id.get(&mesh.fill_id) else {
-            continue;
+        let si = if mesh.fill_id < 0 {
+            let idx = singleton_indices.get(singleton_cursor).copied();
+            singleton_cursor += 1;
+            let Some(i) = idx else { continue; };
+            i
+        } else {
+            let Some(&i) = first_by_fill_id.get(&mesh.fill_id) else {
+                continue;
+            };
+            i
         };
         let evaluated = &strokes[si];
         let stroke = &evaluated.stroke;
@@ -1307,7 +1319,7 @@ pub fn evaluated_gp_fill_vertices(
                     } else {
                         o.color_after
                     };
-                    let m = (1.0 - fade) * 0.7;
+                    let m = if (fade - 1.0).abs() < 1e-4 { 0.5 } else { (1.0 - fade) * 0.7 };
                     for c in 0..3 {
                         color[c] = color[c] * (1.0 - m) + tint[c] * m;
                     }
@@ -1351,7 +1363,7 @@ fn gp_apply_onion_tint(
         for col in [&mut seg.col1, &mut seg.col2] {
             col[3] = (col[3] * fade).clamp(0.0, 1.0);
             if let Some(t) = tint {
-                let m = (1.0 - fade) * 0.7;
+                let m = if (fade - 1.0).abs() < 1e-4 { 0.5 } else { (1.0 - fade) * 0.7 };
                 for c in 0..3 {
                     col[c] = col[c] * (1.0 - m) + t[c] * m;
                 }
@@ -1983,8 +1995,9 @@ pub fn gp_simplify_stroke(stroke: &GpStroke, tolerance: f32) -> GpStroke {
 /// GP modifier: scales per-point pressure (rendered thickness proxy).
 pub fn gp_thickness(stroke: &GpStroke, factor: f32) -> GpStroke {
     let mut out = stroke.clone();
+    let f = factor.max(0.0);
     for p in &mut out.points {
-        p.pressure = (p.pressure * factor).clamp(0.0, 1.0);
+        p.pressure = (p.pressure * f).max(0.0);
     }
     out
 }
@@ -2055,10 +2068,16 @@ pub fn gp_dash_stroke(stroke: &GpStroke, dash_length: f32, gap_length: f32) -> V
                     current.clear();
                 }
                 in_dash = !in_dash;
-                phase_left = if in_dash { dash_length } else { gap_length };
-                if in_dash && phase_left <= 1e-9 {
-                    // Zero gap: next segment starts a new dash immediately.
+                if in_dash {
+                    phase_left = dash_length;
                     current.push(point);
+                } else if gap_length <= 1e-9 {
+                    // Zero gap: next segment starts a new dash immediately.
+                    in_dash = true;
+                    phase_left = dash_length;
+                    current.push(point);
+                } else {
+                    phase_left = gap_length;
                 }
             }
         }
@@ -2438,9 +2457,15 @@ pub fn gp_offset_stroke(stroke: &GpStroke, distance: f32) -> GpStroke {
     out
 }
 
-/// GP modifier: scales stroke opacity via pressure (Blender Opacity).
+/// GP modifier: scales stroke point alpha & fill opacity (Blender Opacity).
 pub fn gp_opacity(stroke: &GpStroke, factor: f32) -> GpStroke {
-    gp_thickness(stroke, factor)
+    let mut out = stroke.clone();
+    let f = factor.max(0.0);
+    out.fill_opacity = (out.fill_opacity * f).clamp(0.0, 1.0);
+    for p in &mut out.points {
+        p.color[3] = (p.color[3] * f).clamp(0.0, 1.0);
+    }
+    out
 }
 
 /// GP modifier: uniform scale from the stroke centroid (Blender Multiply).
@@ -3311,10 +3336,13 @@ pub fn gp_stroke_reorder(strokes: &mut Vec<GpStroke>, from: usize, to: usize) ->
     true
 }
 
-/// K-GP22: reverses stroke point order (`switch_direction`).
+/// K-GP22: reverses stroke point order (`switch_direction`) and swaps Bezier handles.
 pub fn gp_stroke_reverse(stroke: &GpStroke) -> GpStroke {
     let mut out = stroke.clone();
     out.points.reverse();
+    for p in &mut out.points {
+        std::mem::swap(&mut p.handle_left, &mut p.handle_right);
+    }
     out
 }
 
@@ -5924,7 +5952,7 @@ mod tests {
         }
 
         let opac = gp_opacity(&line, 0.5);
-        assert_eq!(opac.points[0].pressure, 0.5);
+        assert_eq!(opac.points[0].color[3], 0.5);
     }
 
     #[test]

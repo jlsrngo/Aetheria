@@ -11,13 +11,53 @@ fn frame_strokes<'a>(
     frame: i32,
     preserve_bezier: bool,
 ) -> Vec<(usize, GpStroke)> {
-    // (layer_index, sampled stroke) for visible layers at `frame`.
+    // (layer_index, evaluated stroke) for visible layers at `frame`.
     let params = geometry::grease_pencil::GpInterpolateParams::default();
     let mut out = Vec::new();
     for (li, layer) in datablock.layers.iter().enumerate() {
-        for mut stroke in layer.strokes_at_interpolated(frame, &params) {
+        if layer.hide {
+            continue;
+        }
+        let props = layer.layer_props_at(frame);
+        let raw_strokes = layer.strokes_at_interpolated(frame, &params);
+        let mut bone_names = Vec::new();
+        let mod_strokes: Vec<GpStroke> = raw_strokes
+            .iter()
+            .flat_map(|s| {
+                datablock
+                    .modifier_stack
+                    .apply(s, frame, &layer.name, &mut bone_names)
+            })
+            .collect();
+        let fx_strokes = super::fx::gp_apply_shader_fx(mod_strokes, &datablock.shader_fx);
+        for mut stroke in fx_strokes {
             if !(preserve_bezier && stroke.curve_type == super::GpCurveType::Bezier) {
                 stroke.points = stroke.evaluated_points(4);
+            }
+            if props.translation != [0.0, 0.0, 0.0]
+                || props.rotation_deg.abs() > 1e-6
+                || props.scale != [1.0, 1.0, 1.0]
+            {
+                let (sin_r, cos_r) = props.rotation_deg.to_radians().sin_cos();
+                let xform = |co: [f32; 3]| -> [f32; 3] {
+                    let sx = co[0] * props.scale[0];
+                    let sy = co[1] * props.scale[1];
+                    let sz = co[2] * props.scale[2];
+                    [
+                        sx * cos_r - sy * sin_r + props.translation[0],
+                        sx * sin_r + sy * cos_r + props.translation[1],
+                        sz + props.translation[2],
+                    ]
+                };
+                for p in &mut stroke.points {
+                    p.co = xform(p.co);
+                    if let Some(hl) = p.handle_left.as_mut() {
+                        *hl = xform(*hl);
+                    }
+                    if let Some(hr) = p.handle_right.as_mut() {
+                        *hr = xform(*hr);
+                    }
+                }
             }
             out.push((li, stroke));
         }
