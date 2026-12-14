@@ -28,8 +28,15 @@ def generate_sine_blip(freq_start: float, freq_end: float, duration: float, deca
         samples.append(sample)
     return samples
 
-def generate_noise_sweep(duration: float, freq_start: float, freq_end: float, volume: float = 0.4) -> List[float]:
+def generate_noise_sweep(
+    duration: float,
+    freq_start: float,
+    freq_end: float,
+    volume: float = 0.4,
+    seed: int = 0,
+) -> List[float]:
     import random
+    rng = random.Random(seed)
     num_samples = int(duration * SAMPLE_RATE)
     samples = []
     # Simple lowpass state
@@ -41,7 +48,7 @@ def generate_noise_sweep(duration: float, freq_start: float, freq_end: float, vo
         rc = 1.0 / (2.0 * math.pi * fc)
         dt = 1.0 / SAMPLE_RATE
         alpha = dt / (rc + dt)
-        raw_noise = (random.random() * 2.0 - 1.0)
+        raw_noise = (rng.random() * 2.0 - 1.0)
         lp_state += alpha * (raw_noise - lp_state)
         # Bell envelope
         envelope = math.sin(math.pi * progress) * volume

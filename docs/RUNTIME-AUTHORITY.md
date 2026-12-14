@@ -28,7 +28,7 @@ flowchart LR
 | `POST /api/studio/kernels/evaluate` (`scene-core/src/compositional_kernel.rs`) | Thin 4-kernel transactional adapter | Ephemeral `UnifiedScene` | `set_motion_doc` + `evaluate_at` | `set_rig_script` + `evaluate_at` | `set_material_doc` + `bake_materials` | `CompositionalSceneResponse` |
 | `universal_motion` tool (`llm-runtime`) | Author, validate, and evaluate `aetheria.universal-motion/v1` timelines | `MotionIrProgram` / `SimulationWorld` | `core/motion` | Consumed by `UnifiedScene::evaluate_at` | N/A | Consumed by `UnifiedScene` |
 | `render_video` tool (`scene-core/src/video_export.rs`) | Native 3D H.264/AAC MP4 export via FFmpeg raw RGBA pipe + `ShotSequencer` / `CompositorStack` + `core/audio` | Registered `UnifiedScene` (`scene_id`) | Deterministic evaluation at `fps` | `evaluate_at(t)` | Cached `DatablockStore` maps | `render-gpu` / `render-cpu` -> FFmpeg MP4/AAC |
-| `film_audio`, `voicebox_speak`, `generate_smart_sfx` | Voiceover TTS (`-14 LUFS`), `.words.json`, RMS lip-sync, procedural SFX/BGM | Native `scene.json` inside `projects/<slug>/` | N/A | RMS drives `ShapeKeyBank::apply_lipsync_rms` | N/A | Muxed into `render_video` via `audio_tracks` |
+| `film_audio`, `voicebox_speak`, `generate_smart_sfx` | Voiceover TTS (`-16 LUFS` / `-1.0 dBTP`), `.words.json`, RMS lip-sync, procedural SFX/BGM | Native `scene.json` inside `projects/<slug>/` | N/A | RMS drives `ShapeKeyBank::apply_lipsync_rms` | N/A | Muxed into `render_video` via `audio_tracks` (sidechain duck + loudnorm) |
 
 ## 3. Clean 11-Unit `core/` Layout
 

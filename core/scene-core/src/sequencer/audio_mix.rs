@@ -384,25 +384,154 @@ pub fn text_strips_from_words(
     Ok(strips)
 }
 
-/// Approximate loudness gain to reach `target_lufs` (K-CMP16.2):
-/// `LUFS ≈ 20·log10(RMS)` full-scale (K-weighting deferred —
-/// documented approximation; the mixdown gate uses −14 LUFS).
-/// Silence cannot be normalized (`[CHECK]`).
-pub fn loudness_gain_to_lufs(samples: &[f32], target_lufs: f32) -> Result<f32, String> {
+/// Standard broadcast/web integrated loudness target (−16 LUFS, −1.0 dBTP).
+pub const TARGET_LOUDNESS_LUFS: f32 = -16.0;
+pub const TRUE_PEAK_CEILING_LINEAR: f32 = 0.891_250_9; // 10^(-1.0 / 20.0)
+
+/// Applies ITU-R BS.1770-4 Stage-1 pre-filter shelf (+4 dB @ 1681.97 Hz)
+/// and Stage-2 RLB high-pass (~38.14 Hz) K-weighting at arbitrary sample rate.
+pub fn bs1770_k_weight(samples: &[f32], sample_rate: u32) -> Result<Vec<f64>, String> {
+    if sample_rate == 0 {
+        return Err("[CHECK] BS.1770 sample rate must be > 0".into());
+    }
+    let fs = (sample_rate.max(8000)) as f64;
+    let pi = std::f64::consts::PI;
+    // Stage 1: head-model high shelf
+    let vh = 10.0f64.powf(3.999_843_853_973_347 / 20.0);
+    let vb = vh.powf(0.499_666_774_154_541_6);
+    let k1 = (pi * 1681.974_450_955_533 / fs).tan();
+    let q1 = 0.707_175_236_955_419_6;
+    let a0_1 = 1.0 + k1 / q1 + k1 * k1;
+    let b0_1 = (vh + vb * k1 / q1 + k1 * k1) / a0_1;
+    let b1_1 = 2.0 * (k1 * k1 - vh) / a0_1;
+    let b2_1 = (vh - vb * k1 / q1 + k1 * k1) / a0_1;
+    let a1_1 = 2.0 * (k1 * k1 - 1.0) / a0_1;
+    let a2_1 = (1.0 - k1 / q1 + k1 * k1) / a0_1;
+
+    // Stage 2: RLB weighting high-pass
+    let k2 = (pi * 38.135_470_876_024_44 / fs).tan();
+    let q2 = 0.500_327_037_323_877_3;
+    let a0_2 = 1.0 + k2 / q2 + k2 * k2;
+    let b0_2 = 1.0 / a0_2;
+    let b1_2 = -2.0 / a0_2;
+    let b2_2 = 1.0 / a0_2;
+    let a1_2 = 2.0 * (k2 * k2 - 1.0) / a0_2;
+    let a2_2 = (1.0 - k2 / q2 + k2 * k2) / a0_2;
+
+    let mut out = Vec::with_capacity(samples.len());
+    let (mut x1_1, mut x2_1, mut y1_1, mut y2_1) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    let (mut x1_2, mut x2_2, mut y1_2, mut y2_2) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for &s in samples {
+        let x0 = s as f64;
+        let y0_1 = b0_1 * x0 + b1_1 * x1_1 + b2_1 * x2_1 - a1_1 * y1_1 - a2_1 * y2_1;
+        x2_1 = x1_1;
+        x1_1 = x0;
+        y2_1 = y1_1;
+        y1_1 = y0_1;
+
+        let y0_2 = b0_2 * y0_1 + b1_2 * x1_2 + b2_2 * x2_2 - a1_2 * y1_2 - a2_2 * y2_2;
+        x2_2 = x1_2;
+        x1_2 = y0_1;
+        y2_2 = y1_2;
+        y1_2 = y0_2;
+        out.push(y0_2);
+    }
+    Ok(out)
+}
+
+/// 4× Catmull-Rom oversampled true peak amplitude (linear) per ITU-R BS.1770-4.
+pub fn measure_true_peak_4x(samples: &[f32]) -> f32 {
+    let mut tp = samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+    if samples.len() < 4 {
+        return tp;
+    }
+    for w in samples.windows(4) {
+        let (p0, p1, p2, p3) = (w[0], w[1], w[2], w[3]);
+        for &t in &[0.25f32, 0.5, 0.75] {
+            let t2 = t * t;
+            let t3 = t2 * t;
+            let v = 0.5
+                * ((2.0 * p1)
+                    + (-p0 + p2) * t
+                    + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                    + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
+            tp = tp.max(v.abs());
+        }
+    }
+    tp
+}
+
+/// Measures ITU-R BS.1770-4 integrated loudness in LUFS using K-weighting
+/// and 400 ms gated blocks (−70 LKFS absolute, −10 LU relative).
+pub fn measure_bs1770_lufs(samples: &[f32], sample_rate: u32) -> Result<f32, String> {
+    if samples.is_empty() {
+        return Err("[CHECK] cannot measure loudness of zero samples".into());
+    }
+    let kw = bs1770_k_weight(samples, sample_rate)?;
+    let block = ((0.4 * sample_rate as f64).round() as usize).max(1);
+    let hop = (block / 4).max(1);
+    let to_lufs = |ms: f64| -0.691 + 10.0 * ms.log10();
+
+    let final_ms = if kw.len() < block {
+        let ms = kw.iter().map(|v| v * v).sum::<f64>() / kw.len() as f64;
+        if ms <= 0.0 || !ms.is_finite() {
+            return Err("[CHECK] cannot loudness-normalize silence".into());
+        }
+        ms
+    } else {
+        let mut energies = Vec::new();
+        let mut idx = 0usize;
+        while idx + block <= kw.len() {
+            let seg = &kw[idx..idx + block];
+            let ms = seg.iter().map(|v| v * v).sum::<f64>() / block as f64;
+            if ms > 0.0 && to_lufs(ms) > -70.0 {
+                energies.push(ms);
+            }
+            idx += hop;
+        }
+        if energies.is_empty() {
+            return Err("[CHECK] cannot loudness-normalize silence".into());
+        }
+        let gamma_a = energies.iter().sum::<f64>() / energies.len() as f64;
+        let l_a = to_lufs(gamma_a);
+        let rel_thresh = 10.0f64.powf((l_a - 10.0 + 0.691) / 10.0);
+        let gated: Vec<f64> = energies.into_iter().filter(|&e| e >= rel_thresh).collect();
+        if gated.is_empty() {
+            gamma_a
+        } else {
+            gated.iter().sum::<f64>() / gated.len() as f64
+        }
+    };
+    if final_ms <= 0.0 || !final_ms.is_finite() {
+        return Err("[CHECK] cannot loudness-normalize silence".into());
+    }
+    Ok(to_lufs(final_ms) as f32)
+}
+
+/// Computes linear loudness gain to reach `target_lufs` using full ITU-R BS.1770-4
+/// K-weighting and 400 ms gated blocks at `sample_rate` (default target −16 LUFS, K-CMP16.2).
+pub fn loudness_gain_to_lufs_bs1770(
+    samples: &[f32],
+    sample_rate: u32,
+    target_lufs: f32,
+) -> Result<f32, String> {
     if !target_lufs.is_finite() {
         return Err(format!("[CHECK] target LUFS must be finite (got {target_lufs})"));
     }
-    if samples.is_empty() {
-        return Err("[CHECK] cannot loudness-normalize zero samples".into());
+    let current_lufs = measure_bs1770_lufs(samples, sample_rate)?;
+    let gain = 10f32.powf((target_lufs - current_lufs) / 20.0);
+    // Respect −1.0 dBTP true-peak ceiling when boosting.
+    let tp = measure_true_peak_4x(samples);
+    if tp > 0.0 && tp * gain > TRUE_PEAK_CEILING_LINEAR && target_lufs <= 0.0 {
+        Ok(gain.min(TRUE_PEAK_CEILING_LINEAR / tp).max(0.01))
+    } else {
+        Ok(gain)
     }
-    let rms = (samples.iter().map(|v| (*v as f64) * (*v as f64)).sum::<f64>()
-        / samples.len() as f64)
-        .sqrt() as f32;
-    if rms <= 0.0 || !rms.is_finite() {
-        return Err("[CHECK] cannot loudness-normalize silence".into());
-    }
-    let current_lufs = 20.0 * rms.log10();
-    Ok(10f32.powf((target_lufs - current_lufs) / 20.0))
+}
+
+/// Computes BS.1770 loudness gain at the engine standard 48 kHz sample rate (K-CMP16.2, −16 LUFS).
+pub fn loudness_gain_to_lufs(samples: &[f32], target_lufs: f32) -> Result<f32, String> {
+    loudness_gain_to_lufs_bs1770(samples, 48_000, target_lufs)
 }
 
 fn wav_pcm16_header_sizes(sample_count: usize, sample_rate: u32) -> Result<(u32, u32, u32), String> {
@@ -632,19 +761,21 @@ mod tests {
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 44 + 12);
         let _ = std::fs::remove_file(&path);
 
-        // Loudness: sine amp 0.5 -> RMS 0.3536 -> -9.03 LUFS approx;
-        // gain to -14 LUFS must land within 0.15 LUFS after applying.
-        let sr = 8000u32;
-        let mono: Vec<f32> = (0..8000)
-            .map(|i| 0.5 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin())
+        // BS.1770 K-weighted loudness: normalize 48 kHz 1 kHz sine (0.5 peak) to -16 LUFS.
+        let sr = 48_000u32;
+        let mono: Vec<f32> = (0..sr)
+            .map(|i| 0.5 * (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / sr as f32).sin())
             .collect();
-        let gain = loudness_gain_to_lufs(&mono, -14.0).unwrap();
-        assert!(gain > 0.5 && gain < 0.65, "gain to -14 LUFS: {gain}");
+        let gain = loudness_gain_to_lufs_bs1770(&mono, sr, TARGET_LOUDNESS_LUFS).unwrap();
+        assert!(gain > 0.25 && gain < 0.65, "gain to -16 LUFS: {gain}");
         let scaled: Vec<f32> = mono.iter().map(|s| s * gain).collect();
-        let rms = (scaled.iter().map(|v| v * v).sum::<f32>() / scaled.len() as f32).sqrt();
-        let lufs = 20.0 * rms.log10();
-        assert!((lufs + 14.0).abs() < 0.15, "normalized loudness {lufs}");
-        assert!(loudness_gain_to_lufs(&[0.0, 0.0], -14.0).is_err(), "silence rejected");
+        let lufs = measure_bs1770_lufs(&scaled, sr).unwrap();
+        assert!((lufs - TARGET_LOUDNESS_LUFS).abs() < 0.15, "normalized BS.1770 loudness {lufs}");
+        // Verify K-weighting emphasizes 4 kHz relative to 50 Hz.
+        let lo: Vec<f32> = (0..sr).map(|i| 0.2 * (2.0 * std::f32::consts::PI * 50.0 * i as f32 / sr as f32).sin()).collect();
+        let hi: Vec<f32> = (0..sr).map(|i| 0.2 * (2.0 * std::f32::consts::PI * 4000.0 * i as f32 / sr as f32).sin()).collect();
+        assert!(measure_bs1770_lufs(&hi, sr).unwrap() > measure_bs1770_lufs(&lo, sr).unwrap() + 3.0);
+        assert!(loudness_gain_to_lufs(&[0.0, 0.0], -16.0).is_err(), "silence rejected");
         assert!(loudness_gain_to_lufs(&mono, f32::NAN).is_err());
     }
 }

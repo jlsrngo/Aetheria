@@ -9,7 +9,7 @@ and word-level subtitle alignment.
 Supported Voice Modes:
 - Kokoro ONNX: af_heart, af_bella, af_sarah, am_adam, am_michael, bf_emma, etc. (English & global)
 - Indonesian Neural: id-ID-GadisNeural, id-ID-ArdiNeural (Warm, human, expressive Indonesian)
-- Audio DSP Chain: Highpass (80Hz) -> Pedalboard Compressor -> Limiter (-14 LUFS standard)
+- Audio DSP Chain: Highpass (80Hz) -> Pedalboard Compressor -> BS.1770 K-weighted -16 LUFS / -1.0 dBTP limiter
 """
 
 import os
@@ -545,6 +545,113 @@ def load_voice_presets() -> Dict[str, Any]:
     return presets
 
 
+TARGET_LUFS = -16.0
+TRUE_PEAK_CEILING_LINEAR = 10.0 ** (-1.0 / 20.0)
+
+
+def _apply_biquad_f64(x: np.ndarray, b0: float, b1: float, b2: float, a1: float, a2: float) -> np.ndarray:
+    y = np.empty_like(x, dtype=np.float64)
+    x1 = 0.0
+    x2 = 0.0
+    y1 = 0.0
+    y2 = 0.0
+    for i in range(len(x)):
+        xi = float(x[i])
+        yi = b0 * xi + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+        x2, x1 = x1, xi
+        y2, y1 = y1, yi
+        y[i] = yi
+    return y
+
+
+def _bs1770_k_weight(mono: np.ndarray, sample_rate: int) -> np.ndarray:
+    import math
+    fs = float(max(8000, sample_rate))
+    vh = math.pow(10.0, 3.999843853973347 / 20.0)
+    vb = math.pow(vh, 0.4996667741545416)
+    k1 = math.tan(math.pi * 1681.974450955533 / fs)
+    q1 = 0.7071752369554196
+    a0_1 = 1.0 + k1 / q1 + k1 * k1
+    s1 = _apply_biquad_f64(
+        mono,
+        (vh + vb * k1 / q1 + k1 * k1) / a0_1,
+        2.0 * (k1 * k1 - vh) / a0_1,
+        (vh - vb * k1 / q1 + k1 * k1) / a0_1,
+        2.0 * (k1 * k1 - 1.0) / a0_1,
+        (1.0 - k1 / q1 + k1 * k1) / a0_1,
+    )
+    k2 = math.tan(math.pi * 38.13547087602444 / fs)
+    q2 = 0.5003270373238773
+    a0_2 = 1.0 + k2 / q2 + k2 * k2
+    return _apply_biquad_f64(
+        s1,
+        1.0 / a0_2,
+        -2.0 / a0_2,
+        1.0 / a0_2,
+        2.0 * (k2 * k2 - 1.0) / a0_2,
+        (1.0 - k2 / q2 + k2 * k2) / a0_2,
+    )
+
+
+def measure_bs1770_lufs(audio_data: np.ndarray, sample_rate: int) -> Optional[float]:
+    import math
+    arr = np.asarray(audio_data, dtype=np.float64)
+    if arr.size == 0:
+        return None
+    mono = arr.mean(axis=1) if arr.ndim > 1 and arr.shape[1] > 1 else arr.reshape(-1)
+    kw = _bs1770_k_weight(mono, sample_rate)
+    block = max(1, int(round(0.4 * sample_rate)))
+    hop = max(1, block // 4)
+    if len(kw) < block:
+        ms = float(np.mean(kw * kw))
+        return None if ms <= 0.0 else (-0.691 + 10.0 * float(np.log10(ms)))
+    energies = []
+    for start in range(0, len(kw) - block + 1, hop):
+        seg = kw[start : start + block]
+        ms = float(np.mean(seg * seg))
+        if ms > 0.0 and (-0.691 + 10.0 * math.log10(ms)) > -70.0:
+            energies.append(ms)
+    if not energies:
+        return None
+    gamma_a = float(np.mean(energies))
+    l_a = -0.691 + 10.0 * float(np.log10(gamma_a))
+    rel_thresh = math.pow(10.0, (l_a - 10.0 + 0.691) / 10.0)
+    gated = [e for e in energies if e >= rel_thresh]
+    final_ms = float(np.mean(gated)) if gated else gamma_a
+    return None if final_ms <= 0.0 else (-0.691 + 10.0 * float(np.log10(final_ms)))
+
+
+def measure_true_peak_4x(audio_data: np.ndarray) -> float:
+    arr = np.asarray(audio_data, dtype=np.float64).reshape(-1)
+    if arr.size < 4:
+        return float(np.max(np.abs(arr))) if arr.size else 0.0
+    tp = float(np.max(np.abs(arr)))
+    for t in (0.25, 0.5, 0.75):
+        t2, t3 = t * t, t * t * t
+        interp = 0.5 * (
+            (2.0 * arr[1:-2])
+            + (-arr[:-3] + arr[2:-1]) * t
+            + (2.0 * arr[:-3] - 5.0 * arr[1:-2] + 4.0 * arr[2:-1] - arr[3:]) * t2
+            + (-arr[:-3] + 3.0 * arr[1:-2] - 3.0 * arr[2:-1] + arr[3:]) * t3
+        )
+        tp = max(tp, float(np.max(np.abs(interp))))
+    return tp
+
+
+def _finalize_loudness_and_true_peak(audio_data: np.ndarray, sample_rate: int, clean_headroom: bool) -> np.ndarray:
+    import math
+    out = np.asarray(audio_data, dtype=np.float32)
+    lufs = measure_bs1770_lufs(out, sample_rate)
+    if lufs is not None and math.isfinite(lufs):
+        gain_lin = min(4.0, math.pow(10.0, (TARGET_LUFS - lufs) / 20.0))
+        out = (out * gain_lin).astype(np.float32)
+    ceiling = 0.841 if clean_headroom else TRUE_PEAK_CEILING_LINEAR
+    tp = measure_true_peak_4x(out)
+    if tp > ceiling:
+        out = (out * (ceiling / tp)).astype(np.float32)
+    return out
+
+
 def apply_voicebox_dsp(
     audio_data: np.ndarray,
     sample_rate: int,
@@ -552,16 +659,11 @@ def apply_voicebox_dsp(
     clean_headroom: bool = False,
 ) -> np.ndarray:
     """
-    Applies Voicebox's studio DSP mastering pipeline using Spotify's Pedalboard.
-    When `gentle_cloning=True` (used for VoxCPM2 cloned voices whose reference audio is
-    already broadcast-compressed), uses transparent v1 mastering by default, or `-1.5 dBFS`
-    peak-clamped mastering when `clean_headroom=True` (v3 `clean` variant).
+    Applies Voicebox's studio DSP mastering pipeline using Spotify's Pedalboard
+    and BS.1770 K-weighted -16 LUFS / -1.0 dBTP normalization.
     """
     if not HAS_PEDALBOARD:
-        peak = np.max(np.abs(audio_data))
-        if peak > 0:
-            return (audio_data / peak) * (0.89 if clean_headroom else 0.92)
-        return audio_data
+        return _finalize_loudness_and_true_peak(audio_data, sample_rate, clean_headroom)
 
     audio_f32 = audio_data.astype(np.float32)
     if audio_f32.ndim == 1:
@@ -586,11 +688,7 @@ def apply_voicebox_dsp(
         ])
 
     effected = board(audio_f32, sample_rate).squeeze()
-    if clean_headroom:
-        peak = float(np.max(np.abs(effected))) if effected.size else 0.0
-        if peak > 0.89:
-            effected = (effected * (0.89 / peak)).astype(np.float32)
-    return effected
+    return _finalize_loudness_and_true_peak(effected, sample_rate, clean_headroom)
 
 
 def preprocess_reference_audio(

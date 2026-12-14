@@ -1112,6 +1112,7 @@ fn unified_3d_scene_renders_animated_mp4_with_audio_without_html_or_cdp() {
                     path: wav_path.clone(),
                     start_s: 0.0,
                     volume: 0.9,
+                    ..Default::default()
                 }],
                 sequencer: None,
                 compositor: None,

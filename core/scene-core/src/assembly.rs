@@ -192,38 +192,11 @@ pub fn assemble_master_video(req: &AssemblyRequest) -> Result<UnifiedVideoRender
         "-i",
         "pipe:0",
     ]);
-    for tr in &req.audio_tracks {
-        cmd.arg("-i").arg(&tr.path);
-    }
-    if !req.audio_tracks.is_empty() {
-        let mut fc_parts = Vec::new();
-        let mut mix_inputs = Vec::new();
-        for (idx, tr) in req.audio_tracks.iter().enumerate() {
-            let delay_ms = (tr.start_s.max(0.0) * 1000.0).round() as u64;
-            let vol = tr.volume.clamp(0.0, 2.0);
-            fc_parts.push(format!("[{}:a]adelay={delay_ms}|{delay_ms},volume={vol:.3}[a{idx}]", idx + 1));
-            mix_inputs.push(format!("[a{idx}]"));
-        }
-        if req.audio_tracks.len() == 1 {
-            cmd.args(["-filter_complex", &fc_parts[0]]);
-            cmd.args(["-map", "0:v:0", "-map", "[a0]"]);
-        } else {
-            fc_parts.push(format!(
-                "{}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0[aout]",
-                mix_inputs.join(""),
-                req.audio_tracks.len()
-            ));
-            cmd.args(["-filter_complex", &fc_parts.join(";")]);
-            cmd.args(["-map", "0:v:0", "-map", "[aout]"]);
-        }
-        let audio_codec = match req.mastering.container {
-            MasteringContainer::Webm => "libopus",
-            _ => "aac",
-        };
-        cmd.args(["-c:a", audio_codec, "-b:a", "192k", "-shortest"]);
-    } else {
-        cmd.args(["-map", "0:v:0", "-an"]);
-    }
+    let audio_codec = match req.mastering.container {
+        MasteringContainer::Webm => "libopus",
+        _ => "aac",
+    };
+    crate::video_export::configure_ffmpeg_audio_args(&mut cmd, &req.audio_tracks, audio_codec);
     cmd.args(&req.mastering.ffmpeg_video_args(None, None)?);
     if req.mastering.container == MasteringContainer::Mp4 {
         cmd.args(["-movflags", "+faststart"]);

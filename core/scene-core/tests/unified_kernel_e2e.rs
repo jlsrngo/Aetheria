@@ -960,6 +960,7 @@ fn fase5_modifier_strokefx_shapekey_brush_sequencer_compositor_wiring() {
         path: wav_stub,
         start_s: 0.5,
         volume: 1.0,
+        ..Default::default()
     }]);
     let _ = std::fs::remove_dir_all(&tmp_dir);
     assert_eq!(rms.len(), 4);

@@ -18,7 +18,7 @@ use std::process::{Command, Stdio};
 use std::time::Instant;
 
 /// One generic audio track (voiceover, SFX, or BGM) muxed onto the 3D rendered video timeline.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AudioTrackSpec {
     /// Absolute, workspace-isolated path to an existing audio file (`.wav`, `.mp3`, `.m4a`, `.ogg`).
@@ -29,6 +29,149 @@ pub struct AudioTrackSpec {
     /// Linear gain multiplier (`0.0..=2.0`, default `1.0`).
     #[serde(default = "default_audio_volume")]
     pub volume: f32,
+    /// Semantic track role (`"vo"` | `"bgm"` | `"sfx"`). Drives automatic BGM sidechain ducking underneath VO.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Enable/disable FFmpeg `sidechaincompress` ducking of BGM under VO (`None` = true when VO+BGM exist).
+    #[serde(default)]
+    pub duck: Option<bool>,
+    /// Enable/disable EBU R128 `loudnorm=I=-16:TP=-1.0:LRA=11` (`None` = true).
+    #[serde(default)]
+    pub loudnorm: Option<bool>,
+}
+
+fn classify_audio_track_role(tr: &AudioTrackSpec) -> &'static str {
+    if let Some(ref k) = tr.kind {
+        match k.trim().to_ascii_lowercase().as_str() {
+            "vo" | "voice" | "voiceover" | "dialogue" => return "vo",
+            "bgm" | "music" => return "bgm",
+            "sfx" => return "sfx",
+            _ => {}
+        }
+    }
+    let stem = tr
+        .path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if stem.starts_with("vo_") || stem == "vo" || stem.contains("dialogue") {
+        "vo"
+    } else if stem.starts_with("bgm_") || stem == "bgm" || stem.starts_with("music") {
+        "bgm"
+    } else {
+        "sfx"
+    }
+}
+
+/// Builds the canonical FFmpeg `-filter_complex` string and final output pad for muxed tracks
+/// (`INT-03` single authority, `AUD-01` sidechain ducking + `AUD-02` EBU R128 -16 LUFS loudnorm).
+pub(crate) fn build_ffmpeg_audio_filtergraph(audio_tracks: &[AudioTrackSpec]) -> Option<(String, String)> {
+    if audio_tracks.is_empty() {
+        return None;
+    }
+    let mut fc_parts: Vec<String> = Vec::with_capacity(audio_tracks.len() + 6);
+    let mut vo_labels: Vec<String> = Vec::new();
+    let mut bgm_labels: Vec<String> = Vec::new();
+    let mut other_labels: Vec<String> = Vec::new();
+    let mut all_labels: Vec<String> = Vec::with_capacity(audio_tracks.len());
+
+    for (idx, tr) in audio_tracks.iter().enumerate() {
+        let input_idx = idx + 1;
+        let delay_ms = (tr.start_s.max(0.0) * 1000.0).round() as u64;
+        let vol = tr.volume.clamp(0.0, 2.0);
+        let label = format!("a{idx}");
+        fc_parts.push(format!(
+            "[{input_idx}:a]adelay={delay_ms}|{delay_ms},volume={vol:.3},aresample=48000[{label}]"
+        ));
+        let tag = format!("[{label}]");
+        all_labels.push(tag.clone());
+        match classify_audio_track_role(tr) {
+            "vo" => vo_labels.push(tag),
+            "bgm" => bgm_labels.push(tag),
+            _ => other_labels.push(tag),
+        }
+    }
+
+    let duck_enabled = !vo_labels.is_empty()
+        && !bgm_labels.is_empty()
+        && !audio_tracks.iter().any(|t| t.duck == Some(false));
+    let loudnorm_enabled = !audio_tracks.iter().all(|t| t.loudnorm == Some(false));
+
+    let pre_norm_pad = if duck_enabled {
+        let vo_raw = if vo_labels.len() == 1 {
+            vo_labels[0].clone()
+        } else {
+            fc_parts.push(format!(
+                "{}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0[vo_sum]",
+                vo_labels.join(""),
+                vo_labels.len()
+            ));
+            "[vo_sum]".to_string()
+        };
+        fc_parts.push(format!("{vo_raw}asplit=2[vo_mix][vo_sc]"));
+
+        let bgm_raw = if bgm_labels.len() == 1 {
+            bgm_labels[0].clone()
+        } else {
+            fc_parts.push(format!(
+                "{}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0[bgm_sum]",
+                bgm_labels.join(""),
+                bgm_labels.len()
+            ));
+            "[bgm_sum]".to_string()
+        };
+        fc_parts.push(format!(
+            "{bgm_raw}[vo_sc]sidechaincompress=threshold=0.03:ratio=4:attack=40:release=280[bgm_duck]"
+        ));
+
+        let mut mix_ins = vec!["[vo_mix]".to_string(), "[bgm_duck]".to_string()];
+        mix_ins.extend(other_labels);
+        fc_parts.push(format!(
+            "{}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0[apre]",
+            mix_ins.join(""),
+            mix_ins.len()
+        ));
+        "[apre]".to_string()
+    } else if all_labels.len() == 1 {
+        all_labels[0].clone()
+    } else {
+        fc_parts.push(format!(
+            "{}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0[apre]",
+            all_labels.join(""),
+            all_labels.len()
+        ));
+        "[apre]".to_string()
+    };
+
+    let final_pad = if loudnorm_enabled {
+        fc_parts.push(format!(
+            "{pre_norm_pad}loudnorm=I=-16:TP=-1.0:LRA=11[aout]"
+        ));
+        "[aout]".to_string()
+    } else {
+        pre_norm_pad
+    };
+
+    Some((fc_parts.join(";"), final_pad))
+}
+
+/// Appends canonical `-i` inputs, `-filter_complex`, `-map`, `-ar 48000`, and audio codec args (`INT-03`).
+pub(crate) fn configure_ffmpeg_audio_args(
+    cmd: &mut Command,
+    audio_tracks: &[AudioTrackSpec],
+    audio_codec: &str,
+) {
+    for tr in audio_tracks {
+        cmd.arg("-i").arg(&tr.path);
+    }
+    if let Some((filter_complex, out_pad)) = build_ffmpeg_audio_filtergraph(audio_tracks) {
+        cmd.args(["-filter_complex", &filter_complex]);
+        cmd.args(["-map", "0:v:0", "-map", &out_pad]);
+        cmd.args(["-c:a", audio_codec, "-b:a", "192k", "-ar", "48000", "-shortest"]);
+    } else {
+        cmd.args(["-map", "0:v:0", "-an"]);
+    }
 }
 
 fn default_audio_volume() -> f32 {
@@ -533,47 +676,12 @@ pub fn render_unified_scene_to_mp4(
         "pipe:0",
     ]);
 
-    // Optional generic audio tracks (inputs 1..=N)
-    for tr in &req.audio_tracks {
-        cmd.arg("-i").arg(&tr.path);
-    }
-
-    // Build audio filtergraph when 1+ audio tracks are supplied
-    if !req.audio_tracks.is_empty() {
-        let mut fc_parts = Vec::with_capacity(req.audio_tracks.len() + 1);
-        let mut mix_inputs = Vec::with_capacity(req.audio_tracks.len());
-        for (idx, tr) in req.audio_tracks.iter().enumerate() {
-            let input_idx = idx + 1;
-            let delay_ms = (tr.start_s.max(0.0) * 1000.0).round() as u64;
-            let vol = tr.volume.clamp(0.0, 2.0);
-            let label = format!("a{idx}");
-            fc_parts.push(format!(
-                "[{input_idx}:a]adelay={delay_ms}|{delay_ms},volume={vol:.3}[{label}]"
-            ));
-            mix_inputs.push(format!("[{label}]"));
-        }
-        if req.audio_tracks.len() == 1 {
-            cmd.args(["-filter_complex", &fc_parts[0]]);
-            cmd.args(["-map", "0:v:0", "-map", "[a0]"]);
-        } else {
-            let mix = format!(
-                "{}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0[aout]",
-                mix_inputs.join(""),
-                req.audio_tracks.len()
-            );
-            fc_parts.push(mix);
-            let filter_complex = fc_parts.join(";");
-            cmd.args(["-filter_complex", &filter_complex]);
-            cmd.args(["-map", "0:v:0", "-map", "[aout]"]);
-        }
-        let audio_codec = match req.mastering.container {
-            MasteringContainer::Webm => "libopus",
-            _ => "aac",
-        };
-        cmd.args(["-c:a", audio_codec, "-b:a", "192k", "-shortest"]);
-    } else {
-        cmd.args(["-map", "0:v:0", "-an"]);
-    }
+    // Canonical FFmpeg audio muxing: inputs + adelay + sidechain ducking + -16 LUFS loudnorm + -ar 48000
+    let audio_codec = match req.mastering.container {
+        MasteringContainer::Webm => "libopus",
+        _ => "aac",
+    };
+    configure_ffmpeg_audio_args(&mut cmd, &req.audio_tracks, audio_codec);
 
     // Video encoder settings (K-CMP17.1 mastering; the default-settings
     // hardware-encoder probe path keeps legacy preset/crf behavior).
@@ -878,6 +986,9 @@ pub fn extract_audio_lipsync_rms(tracks: &[AudioTrackSpec]) -> Vec<(f32, f32)> {
                 continue;
             }
         }
+        // Fallback synthetic lip-sync contour when WAV/levels are unavailable (`AUD-05`):
+        // uses explicit word `rms`/`amplitude` if present, otherwise a word-length-paced
+        // raised-cosine syllable pulse instead of flat fixed keypoints.
         let words_path = tr.path.with_extension("words.json");
         if words_path.is_file() {
             if let Ok(raw) = std::fs::read_to_string(&words_path) {
@@ -886,9 +997,22 @@ pub fn extract_audio_lipsync_rms(tracks: &[AudioTrackSpec]) -> Vec<(f32, f32)> {
                         for w in arr {
                             let ws = w.get("start").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
                             let we = w.get("end").and_then(|v| v.as_f64()).unwrap_or(ws as f64 + 0.1) as f32;
-                            let mid = 0.5 * (ws + we);
-                            out.push((start + ws.max(0.0), 0.25));
-                            out.push((start + mid.max(0.0), 0.82));
+                            let span = (we - ws).max(0.04);
+                            let peak = w
+                                .get("rms")
+                                .or_else(|| w.get("amplitude"))
+                                .and_then(|v| v.as_f64())
+                                .map(|v| (v as f32).clamp(0.15, 1.0))
+                                .unwrap_or_else(|| (0.55 + (span * 0.6).min(0.35)).clamp(0.4, 0.9));
+                            let word_text = w.get("word").and_then(|v| v.as_str()).unwrap_or("");
+                            let syllables = ((word_text.chars().filter(|c| "aeiouAEIOU".contains(*c)).count()).max(1)).min(4);
+                            out.push((start + ws.max(0.0), 0.08));
+                            for si in 0..syllables {
+                                let frac = (si as f32 + 0.5) / syllables as f32;
+                                let t_s = ws + span * frac;
+                                let env = peak * (std::f32::consts::PI * frac).sin().powf(0.4).max(0.5);
+                                out.push((start + t_s.max(0.0), env));
+                            }
                             out.push((start + we.max(ws), 0.05));
                         }
                     }
@@ -1221,5 +1345,55 @@ mod tests {
         let empty = FloatImage { width: 0, height: 0, data: vec![] };
         assert!(export_image_sequence(&[empty], ImageSequenceFormat::Dpx, &dir, 1).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ffmpeg_audio_filtergraph_ducks_vo_bgm_and_applies_loudnorm_minus_16_lufs() {
+        let tracks = vec![
+            AudioTrackSpec {
+                path: PathBuf::from("audio/vo_01.wav"),
+                start_s: 0.0,
+                volume: 1.0,
+                kind: Some("vo".into()),
+                duck: None,
+                loudnorm: None,
+            },
+            AudioTrackSpec {
+                path: PathBuf::from("audio/bgm_main.wav"),
+                start_s: 0.0,
+                volume: 0.25,
+                kind: Some("bgm".into()),
+                duck: None,
+                loudnorm: None,
+            },
+            AudioTrackSpec {
+                path: PathBuf::from("audio/sfx_01.wav"),
+                start_s: 1.25,
+                volume: 0.85,
+                kind: Some("sfx".into()),
+                duck: None,
+                loudnorm: None,
+            },
+        ];
+        let (fg, pad) = build_ffmpeg_audio_filtergraph(&tracks).expect("filtergraph");
+        assert_eq!(pad, "[aout]");
+        assert!(fg.contains("sidechaincompress="), "VO->BGM ducking required: {fg}");
+        assert!(fg.contains("asplit=2[vo_mix][vo_sc]"), "VO split required: {fg}");
+        assert!(fg.contains("loudnorm=I=-16:TP=-1.0:LRA=11"), "-16 LUFS loudnorm required: {fg}");
+        assert!(fg.contains("aresample=48000"), "48kHz resample required: {fg}");
+
+        // Explicit opt-out disables ducking & loudnorm cleanly.
+        let opt_out: Vec<_> = tracks
+            .into_iter()
+            .map(|mut t| {
+                t.duck = Some(false);
+                t.loudnorm = Some(false);
+                t
+            })
+            .collect();
+        let (fg_no, pad_no) = build_ffmpeg_audio_filtergraph(&opt_out).expect("opt out filtergraph");
+        assert_eq!(pad_no, "[apre]");
+        assert!(!fg_no.contains("sidechaincompress"));
+        assert!(!fg_no.contains("loudnorm"));
     }
 }

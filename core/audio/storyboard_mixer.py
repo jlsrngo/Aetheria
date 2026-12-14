@@ -7,6 +7,7 @@ import sys
 import wave
 
 SAMPLE_RATE = 48000
+TARGET_LUFS = -16.0
 PEAK_CEILING_LINEAR = math.pow(10.0, -1.0 / 20.0)  # -1.0 dBTP
 
 
@@ -282,9 +283,19 @@ def mix_storyboard_to_wav(sb, public_dir, out_wav_path):
         if abs(mr) > peak:
             peak = abs(mr)
 
-    norm = min(1.0, PEAK_CEILING_LINEAR / peak) if peak > PEAK_CEILING_LINEAR else (
-        PEAK_CEILING_LINEAR / peak if peak > 0.05 else 1.0
-    )
+    # BS.1770 K-weighted integrated loudness trim to -16 LUFS, capped by -1.0 dBTP true-peak ceiling.
+    from voicebox_engine import measure_bs1770_lufs, measure_true_peak_4x
+    import numpy as np
+    stereo_np = np.column_stack([master_l, master_r]).astype(np.float32)
+    measured_lufs = measure_bs1770_lufs(stereo_np, SAMPLE_RATE)
+    if measured_lufs is not None and math.isfinite(measured_lufs):
+        lufs_gain = min(4.0, math.pow(10.0, (TARGET_LUFS - measured_lufs) / 20.0))
+    else:
+        lufs_gain = 1.0
+    norm = lufs_gain
+    tp_scaled = measure_true_peak_4x(stereo_np * norm)
+    if tp_scaled > PEAK_CEILING_LINEAR:
+        norm *= PEAK_CEILING_LINEAR / tp_scaled
     out_shorts = []
     for i in range(num_samples):
         ls = int(max(-32768, min(32767, master_l[i] * norm * 32767.0)))
@@ -299,11 +310,15 @@ def mix_storyboard_to_wav(sb, public_dir, out_wav_path):
         wf.setframerate(SAMPLE_RATE)
         wf.writeframes(struct.pack(f"<{num_samples * 2}h", *out_shorts))
 
+    final_lufs = measure_bs1770_lufs(stereo_np * norm, SAMPLE_RATE)
+    final_tp = measure_true_peak_4x(stereo_np * norm)
     return {
         "success": len(missing_vo_errors) == 0,
         "outputPath": out_wav_path,
         "durationSec": total_sec,
-        "peakLinear": min(peak * norm, 1.0),
+        "peakLinear": min(final_tp, 1.0),
+        "measuredLufs": round(final_lufs, 2) if final_lufs is not None else None,
+        "truePeakDb": round(20.0 * math.log10(max(1e-9, final_tp)), 2),
         "errors": missing_vo_errors,
         "warnings": missing_warnings,
     }

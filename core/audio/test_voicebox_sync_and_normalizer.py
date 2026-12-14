@@ -188,6 +188,26 @@ class TestVoiceboxSyncAndNormalizer(unittest.TestCase):
             self.assertLessEqual(res["peakLinear"], mixer.PEAK_CEILING_LINEAR + 1e-4)
             samples, _ = mixer.read_wav_mono_or_stereo(str(out_wav))
             self.assertGreater(len(samples), mixer.SAMPLE_RATE)
+            self.assertIsNotNone(res.get("measuredLufs"))
+            self.assertLessEqual(res["truePeakDb"], -0.95)
+
+    def test_sfx_seed_determinism_and_bs1770_minus_16_lufs(self):
+        import sfx_engine
+
+        sweep_a = sfx_engine.generate_noise_sweep(0.25, 200.0, 2000.0, 0.4, seed=42)
+        sweep_b = sfx_engine.generate_noise_sweep(0.25, 200.0, 2000.0, 0.4, seed=42)
+        sweep_c = sfx_engine.generate_noise_sweep(0.25, 200.0, 2000.0, 0.4, seed=99)
+        self.assertEqual(sweep_a, sweep_b)
+        self.assertNotEqual(sweep_a, sweep_c)
+
+        sr = 48000
+        t = np.arange(sr, dtype=np.float32) / sr
+        tone = (0.5 * np.sin(2.0 * math.pi * 1000.0 * t)).astype(np.float32)
+        mastered = vb._finalize_loudness_and_true_peak(tone, sr, clean_headroom=False)
+        lufs = vb.measure_bs1770_lufs(mastered, sr)
+        self.assertIsNotNone(lufs)
+        self.assertAlmostEqual(lufs, -16.0, delta=0.25)
+        self.assertLessEqual(vb.measure_true_peak_4x(mastered), vb.TRUE_PEAK_CEILING_LINEAR + 1e-4)
 
 
 if __name__ == "__main__":

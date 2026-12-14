@@ -23,6 +23,12 @@ pub struct UnifiedAudioTrackInput {
     pub start_s: f32,
     #[serde(default = "default_track_volume")]
     pub volume: f32,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub duck: Option<bool>,
+    #[serde(default)]
+    pub loudnorm: Option<bool>,
 }
 
 fn default_track_volume() -> f32 {
@@ -142,6 +148,9 @@ pub fn render_registered_scene_video_sync(
             path: p,
             start_s: tr.start_s,
             volume: tr.volume,
+            kind: tr.kind.clone(),
+            duck: tr.duck,
+            loudnorm: tr.loudnorm,
         });
     }
 
@@ -191,6 +200,22 @@ pub fn render_registered_scene_video_sync(
 }
 
 pub fn render_video_tool_definition() -> Value {
+    let audio_tracks_schema = json!({
+        "type": "array",
+        "description": "Optional workspace-relative audio tracks (VO/BGM/SFX) muxed via FFmpeg at 48kHz with VO->BGM sidechain ducking and EBU R128 -16 LUFS loudnorm.",
+        "items": {
+            "type": "object",
+            "properties": {
+                "path": { "type": "string" },
+                "start_sec": { "type": "number" },
+                "volume": { "type": "number" },
+                "kind": { "type": "string", "enum": ["vo", "bgm", "sfx"] },
+                "duck": { "type": "boolean" },
+                "loudnorm": { "type": "boolean" }
+            },
+            "required": ["path"]
+        }
+    });
     json!({
         "type": "function",
         "function": {
@@ -224,19 +249,7 @@ pub fn render_video_tool_definition() -> Value {
                     "exposure_ev": { "type": "number", "description": "Exposure compensation in EV stops for Cycles CPU renders." },
                     "camera_orbit_deg": { "type": "number", "description": "Start camera orbit angle in degrees (default 25)." },
                     "camera_end_orbit_deg": { "type": "number", "description": "Optional end camera orbit angle in degrees for smooth camera pan." },
-                    "audio_tracks": {
-                        "type": "array",
-                        "description": "Optional workspace-relative audio tracks (VO/BGM/SFX) muxed via FFmpeg AAC.",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "path": { "type": "string" },
-                                "start_sec": { "type": "number" },
-                                "volume": { "type": "number" }
-                            },
-                            "required": ["path"]
-                        }
-                    },
+                    "audio_tracks": audio_tracks_schema,
                     "sequencer": {
                         "type": "object",
                         "description": "Optional ShotSequencer timeline (`{ shots: [...] }`) for multi-shot cuts and cross-dissolves."
@@ -372,6 +385,9 @@ pub async fn execute_render_video_with_progress(
                     .and_then(Value::as_f64)
                     .unwrap_or(0.0) as f32,
                 volume: item.get("volume").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+                kind: item.get("kind").and_then(Value::as_str).map(str::to_string),
+                duck: item.get("duck").and_then(Value::as_bool),
+                loudnorm: item.get("loudnorm").and_then(Value::as_bool),
             });
         }
     }
