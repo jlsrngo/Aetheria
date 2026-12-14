@@ -258,6 +258,10 @@ pub enum FieldExpr {
     },
     /// Length of the current edge in edge-domain evaluation (`0.0` outside edge domain).
     EdgeLength,
+    /// Whether the current edge is smooth-shaded (`1.0` / `0.0`; Blender Input Edge Smooth).
+    EdgeSmooth,
+    /// Whether the current face is smooth-shaded (`1.0` / `0.0`; Blender Input Face Smooth).
+    FaceSmooth,
     /// Components of the current element's unit tangent (`ctx.tangent`).
     TangentX,
     TangentY,
@@ -810,6 +814,16 @@ impl FieldExpr {
                     None => 0.0,
                 },
                 None => 0.0,
+            },
+            Self::EdgeSmooth => match &ctx.topology {
+                Some(topo) if topo.edge_is_smooth(ctx.index) => 1.0,
+                Some(_) => 0.0,
+                None => 1.0,
+            },
+            Self::FaceSmooth => match &ctx.topology {
+                Some(topo) if topo.face_is_smooth(ctx.index) => 1.0,
+                Some(_) => 0.0,
+                None => 1.0,
             },
             Self::TangentX => ctx.tangent.x,
             Self::TangentY => ctx.tangent.y,

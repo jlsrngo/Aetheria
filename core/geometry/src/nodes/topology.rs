@@ -48,6 +48,8 @@ pub struct MeshTopology {
     vert_boundary: Vec<bool>,
     face_boundary: Vec<bool>,
     edge_boundary: Vec<bool>,
+    face_smooth: Vec<bool>,
+    edge_smooth: Vec<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,6 +167,18 @@ impl MeshTopology {
                 }
             })
             .collect();
+        let face_smooth: Vec<bool> = mesh
+            .faces
+            .iter()
+            .map(|f| !f.has_tag("flat_shaded"))
+            .collect();
+        let edge_smooth: Vec<bool> = (0..edges.len())
+            .map(|ei| {
+                edge_faces
+                    .get(&ei)
+                    .is_some_and(|fs| !fs.is_empty() && fs.iter().all(|&fi| face_smooth[fi]))
+            })
+            .collect();
         Self {
             edges,
             corner_face,
@@ -187,11 +201,23 @@ impl MeshTopology {
             vert_boundary,
             face_boundary,
             edge_boundary,
+            face_smooth,
+            edge_smooth,
         }
     }
 
     pub fn total_corners(&self) -> usize {
         self.corner_face.len()
+    }
+
+    /// Whether face `fi` is smooth-shaded (`true` if not `flat_shaded`).
+    pub fn face_is_smooth(&self, fi: usize) -> bool {
+        self.face_smooth.get(fi).copied().unwrap_or(true)
+    }
+
+    /// Whether edge `ei` is smooth-shaded (`true` if all incident faces are smooth).
+    pub fn edge_is_smooth(&self, ei: usize) -> bool {
+        self.edge_smooth.get(ei).copied().unwrap_or(true)
     }
 
     pub(super) fn vert_pos(&self, vi: usize) -> Vec3 {

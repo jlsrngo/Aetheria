@@ -483,25 +483,22 @@ impl ShrinkwrapBvh {
                 fnrm,
             })
             .collect();
-        // Coherent average boundary edge tangent per boundary vertex (`shrinkwrap.cc:240-267`).
+        // Coherent average boundary edge tangent per boundary vertex (`shrinkwrap.cc:149-170, 240-267`).
         let mut boundary_vert_dirs: std::collections::HashMap<usize, Vec3> =
+            std::collections::HashMap::new();
+        let mut boundary_vert_status: std::collections::HashMap<usize, i8> =
             std::collections::HashMap::new();
         for be in &boundary_edges {
             let d = (be.v1 - be.v0).normalized();
             if d.len_sq() < 1e-24 {
                 continue;
             }
-            for vi in [be.v0_idx, be.v1_idx] {
-                boundary_vert_dirs
-                    .entry(vi)
-                    .and_modify(|acc| {
-                        if acc.dot(d) < 0.0 {
-                            *acc = *acc - d;
-                        } else {
-                            *acc += d;
-                        }
-                    })
-                    .or_insert(d);
+            for (vi, side) in [(be.v0_idx, 1i8), (be.v1_idx, 2i8)] {
+                let st = boundary_vert_status.get(&vi).copied().unwrap_or(0);
+                let acc = boundary_vert_dirs.entry(vi).or_insert(Vec3::ZERO);
+                let flip = if st >= 0 { st == side } else { acc.dot(d) < 0.0 };
+                *acc = if flip { *acc - d } else { *acc + d };
+                boundary_vert_status.insert(vi, if st == 0 { side } else { -1 });
             }
         }
         for acc in boundary_vert_dirs.values_mut() {
@@ -639,6 +636,12 @@ impl ShrinkwrapBvh {
         let mut best_d2 = search_r2;
         let mut best_hit: Option<ShrinkHit> = None;
 
+        let boundary_set: std::collections::HashSet<(usize, usize)> = self
+            .boundary_edges
+            .iter()
+            .map(|be| if be.v0_idx < be.v1_idx { (be.v0_idx, be.v1_idx) } else { (be.v1_idx, be.v0_idx) })
+            .collect();
+
         let mut stack = [0usize; 64];
         let mut sp = 1usize;
         stack[0] = 0;
@@ -668,6 +671,24 @@ impl ShrinkwrapBvh {
                                 face_normal: t.fnrm,
                                 smooth_normal: snrm,
                             });
+                        }
+                    } else if !self.boundary_edges.is_empty() {
+                        // Blender `shrinkwrap.cc:973-986`: check boundary edges of this triangle
+                        // whenever `target_project_solve_point_tri` fails.
+                        let has_bnd = [(t.tri[0], t.tri[1]), (t.tri[1], t.tri[2]), (t.tri[2], t.tri[0])]
+                            .iter()
+                            .any(|&(u, v)| {
+                                let ek = if u < v { (u, v) } else { (v, u) };
+                                boundary_set.contains(&ek)
+                            });
+                        if has_bnd {
+                            if let Some(ehit) = self.target_project_edge(point, vnormals, best_d2) {
+                                let d2 = (point - ehit.point).len_sq();
+                                if d2 < best_d2 {
+                                    best_d2 = d2;
+                                    best_hit = Some(ehit);
+                                }
+                            }
                         }
                     }
                 }

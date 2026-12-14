@@ -25,6 +25,8 @@ pub enum VectorFieldExpr {
     /// Unit tangent vector of the current element (curve spline tangent
     /// or mesh UV/surface tangent; Blender Curve Tangent / Input Tangent).
     Tangent,
+    /// Mesh UV/surface tangent vector (Blender UV Tangent).
+    UvTangent,
     /// Named vector attribute by name with fallback across mesh & curve
     /// domains (Blender Named Attribute, Vector data type).
     NamedVectorAttribute {
@@ -96,7 +98,7 @@ impl VectorFieldExpr {
             Self::EdgeVertexPosition1 => edge_vertex_position(ctx, false),
             Self::EdgeVertexPosition2 => edge_vertex_position(ctx, true),
             Self::Normal => ctx.normal,
-            Self::Tangent => ctx.tangent,
+            Self::Tangent | Self::UvTangent => ctx.tangent,
             Self::NamedVectorAttribute { name, fallback } => match &ctx.named_vec_attributes {
                 Some(map) => match map.get(name) {
                     Some(values) => values
