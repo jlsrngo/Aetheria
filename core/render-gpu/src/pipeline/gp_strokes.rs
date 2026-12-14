@@ -864,6 +864,9 @@ fn segment_mask(frag: vec2<f32>, p1: vec2<f32>, p2: vec2<f32>, p0: vec2<f32>, p3
     let line1 = p2 - p1;
     let tan1 = orthogonal(line1);
     let len_sq1 = dot(line1, line1);
+    if (len_sq1 < 1e-12 || radius <= 1e-6) {
+        return 0.0;
+    }
     let t1 = dot(pos1, line1) / len_sq1;
     var dist = dot(pos1 - saturate(t1) * line1, pos1 - saturate(t1) * line1);
     if (both_round || both_ends) {
@@ -878,24 +881,34 @@ fn segment_mask(frag: vec2<f32>, p1: vec2<f32>, p2: vec2<f32>, p0: vec2<f32>, p3
     let len_sq2 = dot(line2, line2);
     let t0 = dot(pos1, line0);
     let t2 = dot(pos2, line2);
-    let tan_norm0 = tan0 / sqrt(len_sq0);
+    let tan_norm0 = select(vec2<f32>(0.0), tan0 / sqrt(max(len_sq0, 1e-12)), len_sq0 > 1e-12);
     let tan_norm1 = tan1 / sqrt(len_sq1);
-    let tan_norm2 = tan2 / sqrt(len_sq2);
+    let tan_norm2 = select(vec2<f32>(0.0), tan2 / sqrt(max(len_sq2, 1e-12)), len_sq2 > 1e-12);
     let dist_sq_1 = dot(pos1 - t1 * line1, pos1 - t1 * line1);
     if (t1 <= 0.0 && t0 >= 0.0 && !is_start && miter_limit.x != GP_MITER_ROUND) {
-        if (miter_limit.x == GP_MITER_BEVEL) {
+        if (miter_limit.x == GP_MITER_BEVEL && len_sq0 > 1e-12) {
             let bevel_tan = orthogonal(tan_norm0 - tan_norm1);
-            dist = dot(pos1, bevel_tan) / dot(tan_norm1, bevel_tan);
-            dist = dist * dist;
+            let denom = dot(tan_norm1, bevel_tan);
+            if (abs(denom) > 1e-12) {
+                dist = dot(pos1, bevel_tan) / denom;
+                dist = dist * dist;
+            } else {
+                dist = dist_sq_1;
+            }
         } else {
             dist = dist_sq_1;
         }
     }
     if (t1 >= 1.0 && t2 <= 0.0 && !is_end && miter_limit.y != GP_MITER_ROUND) {
-        if (miter_limit.y == GP_MITER_BEVEL) {
+        if (miter_limit.y == GP_MITER_BEVEL && len_sq2 > 1e-12) {
             let bevel_tan = orthogonal(tan_norm2 - tan_norm1);
-            dist = dot(pos2, bevel_tan) / dot(tan_norm1, bevel_tan);
-            dist = dist * dist;
+            let denom = dot(tan_norm1, bevel_tan);
+            if (abs(denom) > 1e-12) {
+                dist = dot(pos2, bevel_tan) / denom;
+                dist = dist * dist;
+            } else {
+                dist = dist_sq_1;
+            }
         } else {
             dist = dist_sq_1;
         }

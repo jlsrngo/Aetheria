@@ -342,7 +342,7 @@ impl UnifiedScene {
                         }
                         gp_onion.insert(datablock.name.clone(), datablock.onion.clone());
                     }
-                    let mut cpu_layers: Vec<render_cpu::cpu::gp::CpuGpLayer> = Vec::new();
+                    let mut raw_cpu_layers: Vec<(bool, render_cpu::cpu::gp::CpuGpLayer)> = Vec::new();
                     let mut start = 0usize;
                     while start < frame.gp_strokes.len() {
                         let db = &frame.gp_strokes[start].datablock;
@@ -356,6 +356,7 @@ impl UnifiedScene {
                         }
                         let slice = &frame.gp_strokes[start..end];
                         if slice[0].layer_visible {
+                            let is_onion = slice[0].onion_fade.is_some();
                             let segs = crate::grease_pencil::evaluated_gp_segments(
                                 slice,
                                 &gp_styles,
@@ -366,46 +367,63 @@ impl UnifiedScene {
                                 &gp_styles,
                                 &gp_onion,
                             );
-                            let blend_mode = match slice[0].blend_mode {
-                                crate::grease_pencil::GpBlendMode::None => {
-                                    render_cpu::cpu::gp::CpuGpBlendMode::Regular
-                                }
-                                crate::grease_pencil::GpBlendMode::Divide => {
-                                    render_cpu::cpu::gp::CpuGpBlendMode::Divide
-                                }
-                                crate::grease_pencil::GpBlendMode::Multiply => {
-                                    render_cpu::cpu::gp::CpuGpBlendMode::Multiply
-                                }
-                                crate::grease_pencil::GpBlendMode::Add => {
-                                    render_cpu::cpu::gp::CpuGpBlendMode::Add
-                                }
-                                crate::grease_pencil::GpBlendMode::Subtract => {
-                                    render_cpu::cpu::gp::CpuGpBlendMode::Subtract
-                                }
-                                crate::grease_pencil::GpBlendMode::HardLight => {
-                                    render_cpu::cpu::gp::CpuGpBlendMode::HardLight
+                            let blend_mode = if is_onion {
+                                render_cpu::cpu::gp::CpuGpBlendMode::Regular
+                            } else {
+                                match slice[0].blend_mode {
+                                    crate::grease_pencil::GpBlendMode::None => {
+                                        render_cpu::cpu::gp::CpuGpBlendMode::Regular
+                                    }
+                                    crate::grease_pencil::GpBlendMode::Divide => {
+                                        render_cpu::cpu::gp::CpuGpBlendMode::Divide
+                                    }
+                                    crate::grease_pencil::GpBlendMode::Multiply => {
+                                        render_cpu::cpu::gp::CpuGpBlendMode::Multiply
+                                    }
+                                    crate::grease_pencil::GpBlendMode::Add => {
+                                        render_cpu::cpu::gp::CpuGpBlendMode::Add
+                                    }
+                                    crate::grease_pencil::GpBlendMode::Subtract => {
+                                        render_cpu::cpu::gp::CpuGpBlendMode::Subtract
+                                    }
+                                    crate::grease_pencil::GpBlendMode::HardLight => {
+                                        render_cpu::cpu::gp::CpuGpBlendMode::HardLight
+                                    }
                                 }
                             };
                             let cpu_segs = segs
                                 .into_iter()
-                                .map(|s| render_cpu::cpu::gp::CpuGpStrokeSegment {
-                                    a: [s.p1[0], s.p1[1], s.p1[2]],
-                                    b: [s.p2[0], s.p2[1], s.p2[2]],
-                                    color_a: [
-                                        s.col1[0],
-                                        s.col1[1],
-                                        s.col1[2],
-                                        s.col1[3] * s.strength[0],
-                                    ],
-                                    color_b: [
-                                        s.col2[0],
-                                        s.col2[1],
-                                        s.col2[2],
-                                        s.col2[3] * s.strength[1],
-                                    ],
-                                    radius_a: s.p1[3],
-                                    radius_b: s.p2[3],
-                                    holdout: (s.flags & render_gpu::gp_strokes::GP_STROKE_HOLDOUT) != 0,
+                                .map(|s| {
+                                    let is_dot = (s.flags
+                                        & render_gpu::gp_strokes::GP_STROKE_ALIGNMENT)
+                                        != 0;
+                                    let a = [s.p1[0], s.p1[1], s.p1[2]];
+                                    let b = if is_dot { a } else { [s.p2[0], s.p2[1], s.p2[2]] };
+                                    let radius_a = s.p1[3].abs() * 0.5;
+                                    let radius_b = if is_dot {
+                                        radius_a
+                                    } else {
+                                        s.p2[3].abs() * 0.5
+                                    };
+                                    render_cpu::cpu::gp::CpuGpStrokeSegment {
+                                        a,
+                                        b,
+                                        color_a: [
+                                            s.col1[0],
+                                            s.col1[1],
+                                            s.col1[2],
+                                            s.col1[3] * s.strength[0].abs(),
+                                        ],
+                                        color_b: [
+                                            s.col2[0],
+                                            s.col2[1],
+                                            s.col2[2],
+                                            s.col2[3] * s.strength[1].abs(),
+                                        ],
+                                        radius_a,
+                                        radius_b,
+                                        holdout: (s.flags & render_gpu::gp_strokes::GP_STROKE_HOLDOUT) != 0,
+                                    }
                                 })
                                 .collect();
                             let cpu_fills = fills
@@ -420,15 +438,20 @@ impl UnifiedScene {
                                         != 0,
                                 })
                                 .collect();
-                            cpu_layers.push(render_cpu::cpu::gp::CpuGpLayer {
-                                opacity: 1.0,
-                                blend_mode,
-                                fills: cpu_fills,
-                                segments: cpu_segs,
-                            });
+                            raw_cpu_layers.push((
+                                is_onion,
+                                render_cpu::cpu::gp::CpuGpLayer {
+                                    opacity: 1.0,
+                                    blend_mode,
+                                    fills: cpu_fills,
+                                    segments: cpu_segs,
+                                },
+                            ));
                         }
                         start = end;
                     }
+                    raw_cpu_layers.sort_by_key(|(is_onion, _)| if *is_onion { 0 } else { 1 });
+                    let cpu_layers: Vec<_> = raw_cpu_layers.into_iter().map(|(_, l)| l).collect();
                     let aspect = (width as f32 / height.max(1) as f32).max(0.1);
                     render_cpu::cpu::gp::rasterize_gp_layers_rgba(
                         &mut out.rgba8,
@@ -531,6 +554,14 @@ impl UnifiedScene {
                 );
             }
         }
+        let mut referenced_masks: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+        for group in &groups {
+            let first = &frame.gp_strokes[group.range.0];
+            if let (Some(mdb), Some(mlayer)) = (&first.mask_datablock, &first.mask_layer) {
+                referenced_masks.insert((mdb.clone(), mlayer.clone()));
+            }
+        }
         for (slot, &gi) in upload_order.iter().enumerate() {
             let group = &groups[gi];
             let key = GP_LAYER_KEY_BASE + slot as u64 * 4;
@@ -546,6 +577,11 @@ impl UnifiedScene {
                 renderer.remove_gp_layer(key);
                 renderer.upload_gp_mask_source(key, &segs, &fills)?;
                 continue;
+            }
+            if strokes[0].onion_fade.is_none()
+                && referenced_masks.contains(&(group.datablock.clone(), group.layer_name.clone()))
+            {
+                renderer.upload_gp_mask_source(key, &segs, &fills)?;
             }
             let mask = match (&strokes[0].mask_datablock, &strokes[0].mask_layer) {
                 (Some(mdb), Some(mlayer)) => key_of_group
