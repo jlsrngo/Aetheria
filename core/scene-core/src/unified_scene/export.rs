@@ -168,7 +168,15 @@ impl UnifiedScene {
         light_dir: Vec3,
         offline_options: &OfflineRenderOptions,
     ) -> Result<(EvaluatedSceneFrame, Vec<u8>, Option<String>), String> {
-        let (frame, mut rgba, summary) = self.render_frame_with_backend_raw_ex(
+        let want_passes = self.compositor_viewport_mode != crate::compositor::ViewportCompositorMode::Disabled
+            && self.compositor_dag.is_some();
+        let needs_gp = want_passes
+            && self
+                .compositor_dag
+                .as_ref()
+                .map(|d| d.needs_grease_pencil_pass())
+                .unwrap_or(false);
+        let (frame, mut rgba, summary, extra_passes) = self.render_frame_with_backend_raw_and_passes_ex(
             backend,
             renderer.as_deref_mut(),
             width,
@@ -178,6 +186,8 @@ impl UnifiedScene {
             clear_color,
             light_dir,
             offline_options,
+            want_passes,
+            needs_gp,
         )?;
         if let Some(ref comp) = self.compositor {
             comp.apply_rgba8(width, height, &mut rgba)?;
@@ -185,19 +195,8 @@ impl UnifiedScene {
         // K-CMP1.4: branching DAG after the legacy pass chain, gated by the
         // viewport mode (Disabled skips previews; final video export uses
         // the raw path and always composites).
-        if self.compositor_viewport_mode != crate::compositor::ViewportCompositorMode::Disabled {
+        if want_passes {
             if let Some(ref dag) = self.compositor_dag {
-                let mut extra_passes = BTreeMap::new();
-                if dag.needs_grease_pencil_pass() {
-                    if let Some(r) = renderer.as_deref_mut() {
-                        let (_, gp_aov) =
-                            self.render_gp_aov_rgba(r, width, height, camera, time_s, light_dir)?;
-                        extra_passes.insert(
-                            "GreasePencil".to_string(),
-                            crate::compositor::FloatImage::from_rgba8(width, height, &gp_aov)?,
-                        );
-                    }
-                }
                 dag.apply_to_rgba8_with_passes(
                     width,
                     height,
@@ -250,9 +249,49 @@ impl UnifiedScene {
         light_dir: Vec3,
         offline_options: &OfflineRenderOptions,
     ) -> Result<(EvaluatedSceneFrame, Vec<u8>, Option<String>), String> {
+        let (frame, rgba, summary, _) = self.render_frame_with_backend_raw_and_passes_ex(
+            backend,
+            renderer,
+            width,
+            height,
+            camera,
+            time_s,
+            clear_color,
+            light_dir,
+            offline_options,
+            false,
+            false,
+        )?;
+        Ok((frame, rgba, summary))
+    }
+
+    /// Internal unified raw render + named AOV pass extraction (`REN-07`: Depth, Normal, ObjectMask, Specular, GreasePencil).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render_frame_with_backend_raw_and_passes_ex(
+        &self,
+        backend: RenderBackend,
+        mut renderer: Option<&mut RigRenderer>,
+        width: u32,
+        height: u32,
+        camera: &Camera3D,
+        time_s: f32,
+        clear_color: [f32; 4],
+        light_dir: Vec3,
+        offline_options: &OfflineRenderOptions,
+        collect_passes: bool,
+        needs_gp_aov: bool,
+    ) -> Result<
+        (
+            EvaluatedSceneFrame,
+            Vec<u8>,
+            Option<String>,
+            BTreeMap<String, crate::compositor::FloatImage>,
+        ),
+        String,
+    > {
         match backend {
             RenderBackend::AetheriaWgpu => {
-                let r = renderer.ok_or_else(|| {
+                let r = renderer.as_deref_mut().ok_or_else(|| {
                     "[CHECK] render_frame_with_backend: AetheriaWgpu requires RigRenderer"
                         .to_string()
                 })?;
@@ -265,7 +304,24 @@ impl UnifiedScene {
                     clear_color,
                     light_dir,
                 )?;
-                Ok((frame, rgba, None))
+                let mut extra_passes = if collect_passes {
+                    if let Ok(gbuf) = r.readback_gbuffer_passes() {
+                        build_dag_aov_passes_from_gpu(&gbuf)
+                    } else {
+                        BTreeMap::new()
+                    }
+                } else {
+                    BTreeMap::new()
+                };
+                if collect_passes && needs_gp_aov {
+                    let (_, gp_aov) =
+                        self.render_gp_aov_rgba(r, width, height, camera, time_s, light_dir)?;
+                    extra_passes.insert(
+                        "GreasePencil".to_string(),
+                        crate::compositor::FloatImage::from_rgba8(width, height, &gp_aov)?,
+                    );
+                }
+                Ok((frame, rgba, None, extra_passes))
             }
             RenderBackend::JolteonCpu { path_traced, spp } => {
                 let frame = self.evaluate_at(time_s)?;
@@ -339,6 +395,11 @@ impl UnifiedScene {
                     transparent_bg,
                     &offline_opts,
                 )?;
+                let mut extra_passes = if collect_passes {
+                    build_dag_aov_passes_from_jolteon(&out.buffers)
+                } else {
+                    BTreeMap::new()
+                };
                 if !frame.gp_strokes.is_empty() {
                     let mut gp_onion: std::collections::BTreeMap<
                         String,
@@ -512,6 +573,29 @@ impl UnifiedScene {
                         &cpu_layers,
                         &cpu_lights,
                     );
+                    if collect_passes && needs_gp_aov {
+                        let mut gp_aov = vec![0u8; (width as usize) * (height as usize) * 4];
+                        render_cpu::cpu::gp::rasterize_gp_layers_rgba_ex(
+                            &mut gp_aov,
+                            width,
+                            height,
+                            vp.to_cols_array_2d(),
+                            camera.proj_11(aspect),
+                            ndc_depth.as_deref(),
+                            &cpu_layers,
+                            &cpu_lights,
+                        );
+                        extra_passes.insert(
+                            "GreasePencil".to_string(),
+                            crate::compositor::FloatImage::from_rgba8(width, height, &gp_aov)?,
+                        );
+                    }
+                } else if collect_passes && needs_gp_aov {
+                    let gp_aov = vec![0u8; (width as usize) * (height as usize) * 4];
+                    extra_passes.insert(
+                        "GreasePencil".to_string(),
+                        crate::compositor::FloatImage::from_rgba8(width, height, &gp_aov)?,
+                    );
                 }
                 if out.audit.nan_count > 0 {
                     return Err(format!(
@@ -519,7 +603,7 @@ impl UnifiedScene {
                         out.audit.nan_count
                     ));
                 }
-                Ok((frame, out.rgba8, Some(out.summary)))
+                Ok((frame, out.rgba8, Some(out.summary), extra_passes))
             }
         }
     }
@@ -1042,6 +1126,11 @@ impl UnifiedScene {
         }
         if self.npr_v3_settings.is_some() {
             renderer.set_npr_v3_settings(self.npr_v3_settings.clone());
+        }
+        for (entity_id, wgsl_src) in &self.compiled_wgsl_materials {
+            if !renderer.has_compiled_material_wgsl(entity_id) {
+                let _ = renderer.register_material_wgsl(entity_id, wgsl_src);
+            }
         }
         self.upload_evaluated_gp(renderer, &frame, light_dir)?;
         // B4 bridge: Rig2D placements deform + upload as mesh items.
@@ -1698,4 +1787,156 @@ mod tests {
         assert_eq!(dag_rgba[3], 0, "GP AOV background stays transparent even with gray clear_color");
         assert!(dag_rgba[right_px + 1] > 180, "GP AOV contains stroke");
     }
+
+    #[test]
+    fn mat02_ren07_production_wgsl_gpu_registration_and_jolteon_aov_passes() {
+        use crate::compositor::{
+            AovChannel, CompositorDag, DagLink, DagNode, DagNodeKind, ViewportCompositorMode,
+        };
+        let mut scene = UnifiedScene::from_forma_script(
+            "mat02_ren07",
+            Some("hero = box(0.8, 0.8, 0.8) | uv() | mat(name=\"hero_mat\", color=(0.7, 0.3, 0.2))"),
+        )
+        .unwrap();
+        let mat_doc = r#"{
+          "version": 1,
+          "materials": {
+            "hero_mat": {
+              "version": 1,
+              "params": {},
+              "nodes": {
+                "uv": { "op": "uv_map" },
+                "m": { "op": "mapping", "vector": "uv", "location": [0.1, 0.0, 0.0], "scale": [1.0, 1.0, 1.0] },
+                "g": { "op": "gradient_texture", "coord": "m", "kind": "linear" }
+              },
+              "outputs": { "base_color": "g", "roughness": 0.4, "metallic": 0.0, "height": 0.0, "ao": 1.0 }
+            }
+          },
+          "bindings": [{ "select": { "part": "hero" }, "material": "hero_mat" }]
+        }"#;
+        scene.set_material_doc(mat_doc).unwrap();
+        scene.bake_materials().unwrap();
+        let wgsl = scene
+            .compiled_wgsl_materials
+            .get("hero")
+            .expect("MAT-02: bake_materials must compile WGSL for production material graph");
+        assert!(wgsl.contains("fn eval_graph"));
+
+        let mut renderer = RigRenderer::new().expect("gpu renderer");
+        let gpu_eval = renderer
+            .evaluate_material_wgsl_rgba(wgsl, 8, 8)
+            .expect("MAT-02: GPU compute execution of MaterialGraph WGSL");
+        assert_eq!(gpu_eval.len(), 8 * 8 * 4);
+        assert!(gpu_eval[0] != gpu_eval[7 * 4], "gradient varies horizontally: {:?}", &gpu_eval[..8]);
+
+        let cam = Camera3D::default();
+        let sun = Vec3::new(0.4, 0.8, 0.6).normalize();
+        let _ = scene
+            .render_frame_rgba(&mut renderer, 32, 32, &cam, 0.0, [0.1, 0.1, 0.1, 1.0], sun)
+            .unwrap();
+        assert!(renderer.has_compiled_material_wgsl("hero"), "render_frame_rgba must register WGSL module on GPU");
+
+        scene.compositor_viewport_mode = ViewportCompositorMode::Always;
+        scene.compositor_dag = Some(CompositorDag {
+            nodes: vec![
+                DagNode {
+                    id: "obj".to_string(),
+                    kind: DagNodeKind::AovImageInput {
+                        channel: AovChannel::ObjectMask,
+                    },
+                },
+                DagNode {
+                    id: "out".to_string(),
+                    kind: DagNodeKind::Viewer,
+                },
+            ],
+            links: vec![DagLink {
+                from_node: "obj".to_string(),
+                from_socket: "image".to_string(),
+                to_node: "out".to_string(),
+                to_socket: "image".to_string(),
+            }],
+        });
+        let (_, cpu_aov_rgba, _) = scene
+            .render_frame_with_backend(
+                RenderBackend::JolteonCpu { path_traced: false, spp: 1 },
+                None,
+                32,
+                32,
+                &cam,
+                0.0,
+                [0.0, 0.0, 0.0, 1.0],
+                sun,
+            )
+            .expect("REN-07: JolteonCpu ObjectMask AOV must feed CompositorDag");
+        assert!(
+            cpu_aov_rgba.chunks_exact(4).any(|px| px[0] > 0),
+            "ObjectMask AOV must capture non-zero object ID pixels"
+        );
+    }
+}
+
+/// Converts GPU G-buffer readback targets into named compositor AOV `FloatImage` passes (`REN-07`).
+pub fn build_dag_aov_passes_from_gpu(
+    gbuf: &render_gpu::GpuPassBuffers,
+) -> BTreeMap<String, crate::compositor::FloatImage> {
+    let w = gbuf.width;
+    let h = gbuf.height;
+    let n = (w as usize) * (h as usize);
+    let mut depth_data = Vec::with_capacity(n * 4);
+    let mut normal_data = Vec::with_capacity(n * 4);
+    let mut obj_data = Vec::with_capacity(n * 4);
+    let mut albedo_data = Vec::with_capacity(n * 4);
+    let rad = gbuf.scene_rad.max(1e-3);
+    for i in 0..n {
+        let z = gbuf.normalized_z.get(i).copied().unwrap_or(1.0).clamp(0.0, 1.0) * rad;
+        depth_data.extend_from_slice(&[z, z, z, 1.0]);
+        let nrm = gbuf.normal.get(i).copied().unwrap_or([0.0, 0.0, 0.0]);
+        normal_data.extend_from_slice(&[nrm[0], nrm[1], nrm[2], 1.0]);
+        let oid = gbuf.object_id.get(i).copied().unwrap_or(0) as f32;
+        obj_data.extend_from_slice(&[oid, oid, oid, 1.0]);
+        let alb = gbuf.albedo.get(i).copied().unwrap_or([0, 0, 0, 255]);
+        albedo_data.extend_from_slice(&[
+            alb[0] as f32 / 255.0,
+            alb[1] as f32 / 255.0,
+            alb[2] as f32 / 255.0,
+            alb[3] as f32 / 255.0,
+        ]);
+    }
+    let mut out = BTreeMap::new();
+    out.insert("Depth".into(), crate::compositor::FloatImage { width: w, height: h, data: depth_data });
+    out.insert("Normal".into(), crate::compositor::FloatImage { width: w, height: h, data: normal_data });
+    out.insert("ObjectMask".into(), crate::compositor::FloatImage { width: w, height: h, data: obj_data });
+    out.insert("Albedo".into(), crate::compositor::FloatImage { width: w, height: h, data: albedo_data });
+    out
+}
+
+/// Converts offline Jolteon `RenderBuffers` into named compositor AOV `FloatImage` passes (`REN-07`).
+pub fn build_dag_aov_passes_from_jolteon(
+    buf: &render_cpu::cpu::postfx::RenderBuffers,
+) -> BTreeMap<String, crate::compositor::FloatImage> {
+    let w = buf.width;
+    let h = buf.height;
+    let n = (w as usize) * (h as usize);
+    let mut depth_data = Vec::with_capacity(n * 4);
+    let mut normal_data = Vec::with_capacity(n * 4);
+    let mut obj_data = Vec::with_capacity(n * 4);
+    let mut spec_data = Vec::with_capacity(n * 4);
+    for i in 0..n {
+        let raw_z = buf.depth.get(i).copied().unwrap_or(f32::INFINITY);
+        let z = if raw_z.is_finite() { raw_z } else { 1000.0 };
+        depth_data.extend_from_slice(&[z, z, z, 1.0]);
+        let nrm = buf.normal.get(i).copied().unwrap_or(render_cpu::ir::Vec3::ZERO);
+        normal_data.extend_from_slice(&[nrm.x, nrm.y, nrm.z, 1.0]);
+        let oid = buf.obj_id.get(i).copied().unwrap_or(0) as f32;
+        obj_data.extend_from_slice(&[oid, oid, oid, 1.0]);
+        let spec_w = 1.0 - buf.roughness.get(i).copied().unwrap_or(0.5).clamp(0.0, 1.0);
+        spec_data.extend_from_slice(&[spec_w, spec_w, spec_w, 1.0]);
+    }
+    let mut out = BTreeMap::new();
+    out.insert("Depth".into(), crate::compositor::FloatImage { width: w, height: h, data: depth_data });
+    out.insert("Normal".into(), crate::compositor::FloatImage { width: w, height: h, data: normal_data });
+    out.insert("ObjectMask".into(), crate::compositor::FloatImage { width: w, height: h, data: obj_data });
+    out.insert("Specular".into(), crate::compositor::FloatImage { width: w, height: h, data: spec_data });
+    out
 }

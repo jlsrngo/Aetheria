@@ -810,7 +810,8 @@ pub fn encode_openexr(buf: &RenderBuffers, scene: &Scene) -> Vec<u8> {
 
     // Channels MUST be sorted alphabetically by name per OpenEXR 2.0 spec!
     // type: 1 = HALF (f16), 2 = FLOAT (f32)
-    let channels: [(&str, u32); 19] = [
+    // EXR 2.0 channel list MUST be strictly ASCII-alphabetically sorted (`REN-07`: 24 AOV channels)
+    let channels: [(&str, u32); 24] = [
         ("A", 1),
         ("B", 1),
         ("CryptoObject00.A", 2),
@@ -818,17 +819,22 @@ pub fn encode_openexr(buf: &RenderBuffers, scene: &Scene) -> Vec<u8> {
         ("CryptoObject00.G", 2),
         ("CryptoObject00.R", 2),
         ("G", 1),
+        ("MaterialID", 2),
         ("Mist", 2),
         ("Position.X", 1),
         ("Position.Y", 1),
         ("Position.Z", 1),
         ("R", 1),
+        ("Roughness", 1),
         ("UV.U", 1),
         ("UV.V", 1),
+        ("Variance", 2),
         ("Z", 2),
         ("albedo.B", 1),
         ("albedo.G", 1),
         ("albedo.R", 1),
+        ("normal.X", 1),
+        ("normal.Y", 1),
         ("normal.Z", 1),
     ];
 
@@ -929,27 +935,35 @@ pub fn encode_openexr(buf: &RenderBuffers, scene: &Scene) -> Vec<u8> {
         } // R
         // 7. G (f16)
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.beauty[row + x].y).to_le_bytes()); }
-        // 8. Mist (f32, K-REN9)
+        // 8. MaterialID (f32, REN-07)
+        for x in 0..w { out.extend_from_slice(&(buf.material_id[row + x] as f32).to_le_bytes()); }
+        // 9. Mist (f32, K-REN9)
         for x in 0..w { out.extend_from_slice(&buf.mist[row + x].to_le_bytes()); }
-        // 9..11. Position.X/Y/Z (f16, K-REN9)
+        // 10..12. Position.X/Y/Z (f16, K-REN9)
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.position[row + x].x).to_le_bytes()); }
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.position[row + x].y).to_le_bytes()); }
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.position[row + x].z).to_le_bytes()); }
-        // 12. R (f16)
+        // 13. R (f16)
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.beauty[row + x].x).to_le_bytes()); }
-        // 13..14. UV.U/V (f16, K-REN9)
+        // 14. Roughness (f16, REN-07)
+        for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.roughness[row + x]).to_le_bytes()); }
+        // 15..16. UV.U/V (f16, K-REN9)
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.uv[row + x].x).to_le_bytes()); }
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.uv[row + x].y).to_le_bytes()); }
-        // 9. Z (f32)
+        // 17. Variance (f32, REN-07)
+        for x in 0..w { out.extend_from_slice(&buf.variance[row + x].to_le_bytes()); }
+        // 18. Z (f32)
         for x in 0..w {
             let z = if buf.depth[row + x].is_finite() { buf.depth[row + x] } else { 0.0 };
             out.extend_from_slice(&z.to_le_bytes());
         }
-        // 10..12. albedo.{B,G,R} (f16)
+        // 19..21. albedo.{B,G,R} (f16)
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.albedo[row + x].z).to_le_bytes()); }
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.albedo[row + x].y).to_le_bytes()); }
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.albedo[row + x].x).to_le_bytes()); }
-        // 13. normal.Z (f16)
+        // 22..24. normal.{X,Y,Z} (f16, REN-07)
+        for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.normal[row + x].x).to_le_bytes()); }
+        for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.normal[row + x].y).to_le_bytes()); }
         for x in 0..w { out.extend_from_slice(&f32_to_f16(buf.normal[row + x].z).to_le_bytes()); }
     }
     out
@@ -1078,5 +1092,20 @@ mod tests {
         assert!(encode_tiff_rgba(tw, th, &rgba16b, 16).is_ok());
         assert!(encode_tiff_rgba(tw, th, &rgba8, 12).unwrap_err().contains("[CHECK]"));
         assert!(encode_tiff_rgba(tw, th, &rgba8[..4], 8).is_err());
+    }
+
+    #[test]
+    fn ren07_openexr_writes_full_sorted_24_channels() {
+        let scene = crate::ir::Scene::default();
+        let mut buf = crate::cpu::post::postfx::RenderBuffers::new(2, 2, 0);
+        buf.normal[0] = crate::ir::Vec3::new(0.25, -0.5, 0.8);
+        buf.roughness[0] = 0.35;
+        buf.material_id[0] = 7;
+        buf.variance[0] = 0.02;
+        let exr = encode_openexr(&buf, &scene);
+        let text = String::from_utf8_lossy(&exr);
+        for ch in ["normal.X", "normal.Y", "normal.Z", "MaterialID", "Roughness", "Variance", "CryptoObject00.R", "Z"] {
+            assert!(text.contains(ch), "EXR missing channel {ch}");
+        }
     }
 }

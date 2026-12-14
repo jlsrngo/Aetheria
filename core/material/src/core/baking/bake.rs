@@ -581,12 +581,17 @@ fn bake_material_with_threads(
                         em_c[px_off + 3] = 255;
                     }
 
-                    if const_height {
-                        nrm_c[px_off] = 128;
-                        nrm_c[px_off + 1] = 128;
-                        nrm_c[px_off + 2] = 255;
-                        nrm_c[px_off + 3] = 255;
+                    let mut n_ts = if let Some(n_ws) = ev.normal {
+                        // Project world-space surface normal override into tangent space (MAT-08).
+                        normalize_f3([
+                            dot_f3(n_ws, t_ortho),
+                            dot_f3(n_ws, b_vec),
+                            dot_f3(n_ws, n_vec),
+                        ])
                     } else {
+                        [0.0, 0.0, 1.0]
+                    };
+                    if !const_height {
                         let t_step = mul_f3(t_ortho, tex_step_m);
                         let b_step = mul_f3(b_vec, tex_step_m);
                         let duv_t = uv_delta_for_world_step(ts, t_step);
@@ -618,12 +623,12 @@ fn bake_material_with_threads(
 
                         let dh_dt = ((h_tp - h_tm) / (2.0 * tex_step_m)) * params.normal_strength;
                         let dh_db = ((h_bp - h_bm) / (2.0 * tex_step_m)) * params.normal_strength;
-                        let n_ts = normalize_f3([-dh_dt, -dh_db, 1.0]);
-                        nrm_c[px_off] = clamp_u8(n_ts[0] * 0.5 + 0.5);
-                        nrm_c[px_off + 1] = clamp_u8(n_ts[1] * 0.5 + 0.5);
-                        nrm_c[px_off + 2] = clamp_u8(n_ts[2] * 0.5 + 0.5);
-                        nrm_c[px_off + 3] = 255;
+                        n_ts = normalize_f3([n_ts[0] - dh_dt, n_ts[1] - dh_db, n_ts[2]]);
                     }
+                    nrm_c[px_off] = clamp_u8(n_ts[0] * 0.5 + 0.5);
+                    nrm_c[px_off + 1] = clamp_u8(n_ts[1] * 0.5 + 0.5);
+                    nrm_c[px_off + 2] = clamp_u8(n_ts[2] * 0.5 + 0.5);
+                    nrm_c[px_off + 3] = 255;
                 }
 
                 if local_emissive {

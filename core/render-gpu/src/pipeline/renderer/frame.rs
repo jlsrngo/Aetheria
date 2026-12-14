@@ -674,4 +674,202 @@ impl RigRenderer {
         targets.readback_buf.unmap();
         Ok(rgba)
     }
+
+    /// Compiles and registers a MaterialGraph WGSL shader (`eval_graph(...) -> GraphOut`, `MAT-02`)
+    /// onto the GPU device, validating it through `wgpu`/Naga and executing a compute entrypoint.
+    pub fn register_material_wgsl(&mut self, name: &str, eval_graph_wgsl: &str) -> Result<(), String> {
+        let wrapped = build_material_wgsl_compute_wrapper(eval_graph_wgsl)?;
+        let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(name),
+            source: wgpu::ShaderSource::Wgsl(wrapped.into()),
+        });
+        let bgl = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mat-wgsl-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pl = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mat-wgsl-pl"),
+            bind_group_layouts: &[&bgl],
+            push_constant_ranges: &[],
+        });
+        let _pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(name),
+            layout: Some(&pl),
+            module: &module,
+            entry_point: Some("main_eval"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        self.compiled_wgsl_materials.insert(name.to_string(), module);
+        Ok(())
+    }
+
+    pub fn has_compiled_material_wgsl(&self, name: &str) -> bool {
+        self.compiled_wgsl_materials.contains_key(name)
+    }
+
+    pub fn compiled_wgsl_material_count(&self) -> usize {
+        self.compiled_wgsl_materials.len()
+    }
+
+    /// Evaluates a `compile_graph_wgsl` shader directly on the GPU into an sRGB RGBA8 buffer (`MAT-02`).
+    pub fn evaluate_material_wgsl_rgba(
+        &self,
+        eval_graph_wgsl: &str,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u8>, String> {
+        use wgpu::util::DeviceExt;
+        let w = width.max(1);
+        let h = height.max(1);
+        let wrapped = build_material_wgsl_compute_wrapper(eval_graph_wgsl)?;
+        let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mat-wgsl-eval"),
+            source: wgpu::ShaderSource::Wgsl(wrapped.into()),
+        });
+        let bgl = self.device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mat-wgsl-eval-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: false },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let pl = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mat-wgsl-eval-pl"),
+            bind_group_layouts: &[&bgl],
+            push_constant_ranges: &[],
+        });
+        let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("mat-wgsl-eval-cp"),
+            layout: Some(&pl),
+            module: &module,
+            entry_point: Some("main_eval"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let dims = [w, h, 0u32, 0u32];
+        let ubuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("mat-wgsl-dims"),
+            contents: bytemuck::cast_slice(&dims),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let out_bytes = (w as u64) * (h as u64) * 4;
+        let storage = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mat-wgsl-out"),
+            size: out_bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mat-wgsl-readback"),
+            size: out_bytes,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mat-wgsl-bg"),
+            layout: &bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: storage.as_entire_binding() },
+            ],
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("mat-wgsl-enc"),
+        });
+        {
+            let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("mat-wgsl-pass"),
+                timestamp_writes: None,
+            });
+            cpass.set_pipeline(&pipeline);
+            cpass.set_bind_group(0, &bg, &[]);
+            cpass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
+        }
+        encoder.copy_buffer_to_buffer(&storage, 0, &readback, 0, out_bytes);
+        self.queue.submit(std::iter::once(encoder.finish()));
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        self.device.poll(wgpu::Maintain::Wait);
+        rx.recv()
+            .map_err(|e| format!("WGSL material readback channel error: {e}"))?
+            .map_err(|e| format!("WGSL material readback map failed: {e:?}"))?;
+        let mapped = slice.get_mapped_range();
+        let pixels = mapped.to_vec();
+        drop(mapped);
+        readback.unmap();
+        Ok(pixels)
+    }
+}
+
+fn build_material_wgsl_compute_wrapper(eval_graph_wgsl: &str) -> Result<String, String> {
+    if !eval_graph_wgsl.contains("fn eval_graph(") || !eval_graph_wgsl.contains("struct GraphParams") {
+        return Err("[CHECK] material WGSL missing GraphParams or fn eval_graph".to_string());
+    }
+    Ok(format!(
+        "{eval_graph_wgsl}\n\
+struct MatEvalDims {{ width: u32, height: u32, _p0: u32, _p1: u32, }}\n\
+@group(0) @binding(0) var<uniform> mat_dims: MatEvalDims;\n\
+@group(0) @binding(1) var<storage, read_write> mat_out: array<u32>;\n\
+fn mat_lin_to_srgb(c: f32) -> f32 {{\n\
+  let x = clamp(c, 0.0, 1.0);\n\
+  if (x <= 0.0031308) {{ return x * 12.92; }}\n\
+  return 1.055 * pow(x, 1.0 / 2.4) - 0.055;\n\
+}}\n\
+@compute @workgroup_size(8, 8, 1)\n\
+fn main_eval(@builtin(global_invocation_id) gid: vec3<u32>) {{\n\
+  if (gid.x >= mat_dims.width || gid.y >= mat_dims.height) {{ return; }}\n\
+  let uv = vec2<f32>((f32(gid.x) + 0.5) / f32(mat_dims.width), (f32(gid.y) + 0.5) / f32(mat_dims.height));\n\
+  var gp: GraphParams;\n\
+  let g = eval_graph(gp, vec3<f32>(uv, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 0.0, 1.0), uv, 1.0, 0.0, 1.0, 0.5, 1.0, 0.0);\n\
+  let col = clamp(g.base_color + g.emissive, vec3<f32>(0.0), vec3<f32>(1.0));\n\
+  let r = u32(round(mat_lin_to_srgb(col.x) * 255.0));\n\
+  let gr = u32(round(mat_lin_to_srgb(col.y) * 255.0));\n\
+  let b = u32(round(mat_lin_to_srgb(col.z) * 255.0));\n\
+  let a = u32(round(clamp(g.opacity, 0.0, 1.0) * 255.0));\n\
+  mat_out[gid.y * mat_dims.width + gid.x] = r | (gr << 8u) | (b << 16u) | (a << 24u);\n\
+}}\n"
+    ))
 }

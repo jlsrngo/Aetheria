@@ -228,6 +228,7 @@ pub struct RigRenderer {
     >,
     pub(crate) targets: Option<RenderTargets>,
     pub(crate) gbuffer: crate::gbuffer_pass::GbufferPipeline,
+    pub(crate) compiled_wgsl_materials: HashMap<String, wgpu::ShaderModule>,
     pub(crate) painterly_strength: f32,
     pub(crate) render_profile: RenderProfile,
     pub(crate) npr_v3_settings: Option<crate::schema::NprV3Settings>,

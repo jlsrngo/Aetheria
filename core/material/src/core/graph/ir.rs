@@ -622,6 +622,17 @@ pub enum VectorRotateMode {
     Quaternion,
 }
 
+/// Mapping node vector transform type (`MAT-08`, Blender `ShaderNodeMapping`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MappingType {
+    #[default]
+    Point,
+    Texture,
+    Vector,
+    Normal,
+}
+
 /// Separate/Combine color space (K-MAT14).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1129,8 +1140,9 @@ pub enum NodeOp {
         scale: NodeInput,
     },
     // --- K-MAT9/K-MAT10/K-MAT11/K-MAT16/K-MAT20 closure, volume, world/light nodes ---
-    /// Principled BSDF (bake evaluator returns base color + emission;
-    /// runtime shading lives in render-gpu/render-cpu — documented).
+    /// Principled BSDF (`MAT-01`: full Blender Principled BSDF socket surface;
+    /// evaluator propagates connected metallic/roughness/ior/alpha/emission/normal
+    /// and surface lobe weights into `EvalResult`).
     Principled {
         base_color: NodeInput,
         #[serde(default)]
@@ -1141,6 +1153,34 @@ pub enum NodeOp {
         ior: Option<NodeInput>,
         #[serde(default)]
         alpha: Option<NodeInput>,
+        #[serde(default)]
+        normal: Option<NodeInput>,
+        #[serde(default)]
+        tangent: Option<NodeInput>,
+        #[serde(default)]
+        subsurface_weight: Option<NodeInput>,
+        #[serde(default)]
+        subsurface_radius: Option<NodeInput>,
+        #[serde(default)]
+        subsurface_scale: Option<NodeInput>,
+        #[serde(default)]
+        specular_ior_level: Option<NodeInput>,
+        #[serde(default)]
+        anisotropic: Option<NodeInput>,
+        #[serde(default)]
+        transmission_weight: Option<NodeInput>,
+        #[serde(default)]
+        coat_weight: Option<NodeInput>,
+        #[serde(default)]
+        coat_roughness: Option<NodeInput>,
+        #[serde(default)]
+        coat_ior: Option<NodeInput>,
+        #[serde(default)]
+        sheen_weight: Option<NodeInput>,
+        #[serde(default)]
+        sheen_roughness: Option<NodeInput>,
+        #[serde(default)]
+        sheen_tint: Option<NodeInput>,
         #[serde(default)]
         emission: Option<NodeInput>,
         #[serde(default)]
@@ -1376,6 +1416,32 @@ pub enum NodeOp {
         #[serde(default)]
         convert_to: TransformSpace,
     },
+    /// Blender `ShaderNodeMapping` (`MAT-08`): transform coordinate vectors by
+    /// Euler XYZ rotation, scale, and translation in Point/Texture/Vector/Normal mode.
+    Mapping {
+        #[serde(default)]
+        vector: Option<NodeInput>,
+        #[serde(default)]
+        location: Option<NodeInput>,
+        #[serde(default)]
+        rotation: Option<NodeInput>,
+        #[serde(default)]
+        scale: Option<NodeInput>,
+        #[serde(default)]
+        vector_type: MappingType,
+        #[serde(default)]
+        space: CoordSpace,
+    },
+    /// Blender `ShaderNodeUVMap` (`MAT-08`): UV coordinate source (falls back to active UVs).
+    UvMap {
+        #[serde(default)]
+        uv_map: String,
+    },
+    /// Blender `ShaderNodeVertexColor` / Color Attribute (`MAT-08`).
+    ColorAttribute {
+        #[serde(default)]
+        layer_name: String,
+    },
 }
 
 impl NodeOp {
@@ -1586,9 +1652,52 @@ impl NodeOp {
                 out.push(mid_level);
                 out.push(scale);
             }
-            NodeOp::Principled { base_color, metallic, roughness, ior, alpha, emission, emission_strength } => {
+            NodeOp::Principled {
+                base_color,
+                metallic,
+                roughness,
+                ior,
+                alpha,
+                normal,
+                tangent,
+                subsurface_weight,
+                subsurface_radius,
+                subsurface_scale,
+                specular_ior_level,
+                anisotropic,
+                transmission_weight,
+                coat_weight,
+                coat_roughness,
+                coat_ior,
+                sheen_weight,
+                sheen_roughness,
+                sheen_tint,
+                emission,
+                emission_strength,
+            } => {
                 out.push(base_color);
-                for o in [metallic, roughness, ior, alpha, emission, emission_strength] {
+                for o in [
+                    metallic,
+                    roughness,
+                    ior,
+                    alpha,
+                    normal,
+                    tangent,
+                    subsurface_weight,
+                    subsurface_radius,
+                    subsurface_scale,
+                    specular_ior_level,
+                    anisotropic,
+                    transmission_weight,
+                    coat_weight,
+                    coat_roughness,
+                    coat_ior,
+                    sheen_weight,
+                    sheen_roughness,
+                    sheen_tint,
+                    emission,
+                    emission_strength,
+                ] {
                     if let Some(i) = o {
                         out.push(i);
                     }
@@ -1724,6 +1833,14 @@ impl NodeOp {
                 out.push(strength);
             }
             NodeOp::OutputAov { input, .. } => out.push(input),
+            NodeOp::Mapping { vector, location, rotation, scale, .. } => {
+                for o in [vector, location, rotation, scale] {
+                    if let Some(i) = o {
+                        out.push(i);
+                    }
+                }
+            }
+            NodeOp::UvMap { .. } | NodeOp::ColorAttribute { .. } => {}
         }
     }
 }
@@ -1770,6 +1887,9 @@ pub struct OutputSlots {
     pub emissive: Option<NodeInput>,
     #[serde(default)]
     pub opacity: Option<NodeInput>,
+    /// World/shading normal output slot (`MAT-08`, drives tangent normal map bake / WGSL `GraphOut.normal`).
+    #[serde(default)]
+    pub normal: Option<NodeInput>,
     /// K-MAT20 custom AOV outputs by name (from `OutputAov` nodes).
     #[serde(default)]
     pub aovs: std::collections::BTreeMap<String, NodeInput>,
@@ -2051,6 +2171,7 @@ impl MaterialGraph {
             ao: rewrite_input(&out.outputs.ao, &alias),
             emissive: out.outputs.emissive.as_ref().map(|i| rewrite_input(i, &alias)),
             opacity: out.outputs.opacity.as_ref().map(|i| rewrite_input(i, &alias)),
+            normal: out.outputs.normal.as_ref().map(|i| rewrite_input(i, &alias)),
             aovs: out
                 .outputs
                 .aovs
@@ -2240,9 +2361,52 @@ fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
             f(mid_level);
             f(scale);
         }
-        NodeOp::Principled { base_color, metallic, roughness, ior, alpha, emission, emission_strength } => {
+        NodeOp::Principled {
+            base_color,
+            metallic,
+            roughness,
+            ior,
+            alpha,
+            normal,
+            tangent,
+            subsurface_weight,
+            subsurface_radius,
+            subsurface_scale,
+            specular_ior_level,
+            anisotropic,
+            transmission_weight,
+            coat_weight,
+            coat_roughness,
+            coat_ior,
+            sheen_weight,
+            sheen_roughness,
+            sheen_tint,
+            emission,
+            emission_strength,
+        } => {
             f(base_color);
-            for o in [metallic, roughness, ior, alpha, emission, emission_strength] {
+            for o in [
+                metallic,
+                roughness,
+                ior,
+                alpha,
+                normal,
+                tangent,
+                subsurface_weight,
+                subsurface_radius,
+                subsurface_scale,
+                specular_ior_level,
+                anisotropic,
+                transmission_weight,
+                coat_weight,
+                coat_roughness,
+                coat_ior,
+                sheen_weight,
+                sheen_roughness,
+                sheen_tint,
+                emission,
+                emission_strength,
+            ] {
                 opt(o, f);
             }
         }
@@ -2343,6 +2507,12 @@ fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
             f(strength);
         }
         NodeOp::OutputAov { input, .. } => f(input),
+        NodeOp::Mapping { vector, location, rotation, scale, .. } => {
+            for o in [vector, location, rotation, scale] {
+                opt(o, f);
+            }
+        }
+        NodeOp::UvMap { .. } | NodeOp::ColorAttribute { .. } => {}
     }
 }
 
@@ -2419,6 +2589,9 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
     }
     if let Some(ref op) = graph.outputs.opacity {
         check_ref(op, "outputs.opacity")?;
+    }
+    if let Some(ref nrm) = graph.outputs.normal {
+        check_ref(nrm, "outputs.normal")?;
     }
 
     let mut in_deg: BTreeMap<&str, usize> = BTreeMap::new();

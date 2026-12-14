@@ -757,6 +757,7 @@ impl RigRenderer {
             material_bgs: HashMap::new(),
             targets: None,
             gbuffer,
+            compiled_wgsl_materials: HashMap::new(),
             painterly_strength: 0.0,
             render_profile: RenderProfile::Legacy,
             npr_v3_settings: None,

@@ -216,6 +216,7 @@ impl UnifiedScene {
         eval_material_doc(&mut sys, &registry, material_json)?;
         self.material_system = Some(sys);
         self.baked_materials.clear();
+        self.compiled_wgsl_materials.clear();
         self.datablocks.clear_materials();
         self.depsgraph.mark_material_dirty();
         Ok(())
@@ -269,6 +270,19 @@ impl UnifiedScene {
                 .map(|m| m.color)
                 .unwrap_or([0.8, 0.8, 0.8, 1.0]);
             self.depsgraph.record_material_miss();
+            if let Ok(Some(wgsl)) = crate::material_painter::compile_part_wgsl_with_material_system(
+                &ent.id,
+                ent.rig_group.as_deref(),
+                &poly,
+                base_rgba,
+                mat_sys,
+                &registry,
+                face_look,
+            ) {
+                self.compiled_wgsl_materials.insert(ent.id.clone(), wgsl);
+            } else {
+                self.compiled_wgsl_materials.remove(&ent.id);
+            }
             if let Some((maps, toon_override)) = bake_part_with_material_system_ext(
                 &ent.id,
                 ent.rig_group.as_deref(),
@@ -294,6 +308,8 @@ impl UnifiedScene {
         }
 
         self.baked_materials
+            .retain(|k, _| self.entities.contains_key(k));
+        self.compiled_wgsl_materials
             .retain(|k, _| self.entities.contains_key(k));
         Ok(self.baked_materials.len())
     }

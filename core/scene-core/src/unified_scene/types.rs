@@ -192,6 +192,8 @@ pub struct UnifiedScene {
     pub motion_duration_s: f32,
     pub material_system: Option<MaterialSystem>,
     pub baked_materials: BTreeMap<String, (BakedMaterialMaps, Option<ToonOverride>)>,
+    /// Compiled WGSL material graph sources keyed by entity id (`MAT-02`).
+    pub compiled_wgsl_materials: BTreeMap<String, String>,
     pub construction_result: Option<ConstructionBuildResult>,
     /// Pure-Rust JoltPhysics world synced behind Motion Core's `PhysicsAdapter` contract.
     pub jolt_world: Option<JoltPhysicsSystem>,

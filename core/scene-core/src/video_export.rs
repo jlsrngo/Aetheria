@@ -764,7 +764,12 @@ pub fn render_unified_scene_to_mp4(
                 Some(end_cam) => lerp_camera(&req.camera_start, end_cam, u),
                 None => req.camera_start.clone(),
             };
-            match scene.render_frame_with_backend_raw_ex(
+            let want_passes = active_dag.is_some();
+            let needs_gp = active_dag
+                .as_ref()
+                .map(|d| d.needs_grease_pencil_pass())
+                .unwrap_or(false);
+            match scene.render_frame_with_backend_raw_and_passes_ex(
                 req.backend,
                 renderer.as_deref_mut(),
                 width,
@@ -774,8 +779,10 @@ pub fn render_unified_scene_to_mp4(
                 req.clear_color,
                 req.light_dir,
                 &req.offline_options,
+                want_passes,
+                needs_gp,
             ) {
-                Ok((_frame, mut buf, _summary)) => {
+                Ok((_frame, mut buf, _summary, extra_passes)) => {
                     if let Some(ref comp) = active_comp {
                         if let Err(e) = comp.apply_rgba8(width, height, &mut buf) {
                             pipe_err = Some(format!("3D frame {frame_idx} compositor failed: {e}"));
@@ -783,10 +790,11 @@ pub fn render_unified_scene_to_mp4(
                         }
                     }
                     if let Some(ref dag) = active_dag {
-                        if let Err(e) = dag.apply_to_rgba8(
+                        if let Err(e) = dag.apply_to_rgba8_with_passes(
                             width,
                             height,
                             &mut buf,
+                            extra_passes,
                             crate::compositor::DagEvalBackend::Cpu,
                         ) {
                             pipe_err = Some(format!("3D frame {frame_idx} compositor DAG failed: {e}"));

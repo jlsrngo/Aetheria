@@ -330,6 +330,26 @@ fn vm_refract(a: vec3<f32>, b: vec3<f32>, eta: f32) -> vec3<f32> {
   if (k < 0.0) { return vec3<f32>(0.0); }
   return eta * a - b * (eta * cosi + sqrt(k));
 }
+fn euler_xyz_rotate(p: vec3<f32>, r: vec3<f32>) -> vec3<f32> {
+  let sx = sin(r.x); let cx = cos(r.x);
+  let sy = sin(r.y); let cy = cos(r.y);
+  let sz = sin(r.z); let cz = cos(r.z);
+  let y1 = cx * p.y - sx * p.z;
+  let z1 = sx * p.y + cx * p.z;
+  let x2 = cy * p.x + sy * z1;
+  let z2 = -sy * p.x + cy * z1;
+  return vec3<f32>(cz * x2 - sz * y1, sz * x2 + cz * y1, z2);
+}
+fn inv_euler_xyz_rotate(p: vec3<f32>, r: vec3<f32>) -> vec3<f32> {
+  let sx = sin(-r.x); let cx = cos(-r.x);
+  let sy = sin(-r.y); let cy = cos(-r.y);
+  let sz = sin(-r.z); let cz = cos(-r.z);
+  let x1 = cz * p.x - sz * p.y;
+  let y1 = sz * p.x + cz * p.y;
+  let x2 = cy * x1 + sy * p.z;
+  let z2 = -sy * x1 + cy * p.z;
+  return vec3<f32>(x2, cx * y1 - sx * z2, sx * y1 + cx * z2);
+}
 "#;
 
 /// Compiles a MaterialGraph to WGSL (see module docs for support matrix).
@@ -352,6 +372,9 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
         em.params.insert(name.clone(), kind);
         let ty = if kind == Kind::Scalar { "f32" } else { "vec3<f32>" };
         param_decls.push_str(&format!("  p_{}: {},\n", sanitize(name), ty));
+    }
+    if param_decls.is_empty() {
+        param_decls.push_str("  _dummy: f32,\n");
     }
     let unsupported = |nid: &str, op: &str| -> String {
         format!("[CHECK] wgsl: node '{nid}' op '{op}' is not supported by the WGSL compiler (CPU bake path only)")
@@ -750,6 +773,37 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
                 let s = em.as_scalar(strength);
                 (format!("({c} * {s})"), Kind::Vec3)
             }
+            NodeOp::GradientTexture { coord, kind, space } => {
+                let v = coord
+                    .as_ref()
+                    .map(|i| em.as_vec3(i))
+                    .unwrap_or_else(|| match space {
+                        CoordSpace::Uv => "vec3<f32>(uv, 0.0)".into(),
+                        _ => "position_obj".into(),
+                    });
+                let e = match kind {
+                    GradientTextureKind::Linear => format!("clamp({v}.x, 0.0, 1.0)"),
+                    GradientTextureKind::Quadratic => format!("clamp(max({v}.x, 0.0) * max({v}.x, 0.0), 0.0, 1.0)"),
+                    GradientTextureKind::Easing => format!("smoothstep(0.0, 1.0, clamp({v}.x, 0.0, 1.0))"),
+                    GradientTextureKind::Diagonal => format!("clamp(({v}.x + {v}.y) * 0.5, 0.0, 1.0)"),
+                    GradientTextureKind::Radial => format!("(atan2({v}.y, {v}.x) / 6.2831853 + 0.5)"),
+                    GradientTextureKind::QuadraticSphere => format!("(max(0.999999 - length({v}), 0.0) * max(0.999999 - length({v}), 0.0))"),
+                    GradientTextureKind::Spherical => format!("max(0.999999 - length({v}), 0.0)"),
+                };
+                (e, Kind::Scalar)
+            }
+            NodeOp::TextureCoordinate { output } => match output {
+                TexCoordOutput::Uv => ("vec3<f32>(uv, 0.0)".into(), Kind::Vec3),
+                TexCoordOutput::Normal => ("normal".into(), Kind::Vec3),
+                TexCoordOutput::Reflection => ("reflect(-normalize_or_zero(incoming), normalize_or_zero(normal))".into(), Kind::Vec3),
+                _ => ("position_obj".into(), Kind::Vec3),
+            },
+            NodeOp::AmbientOcclusion => ("ao".into(), Kind::Scalar),
+            NodeOp::ObjectInfo { output } => match output {
+                ObjectInfoOutput::Index => ("mat_id".into(), Kind::Scalar),
+                ObjectInfoOutput::Alpha => ("1.0".into(), Kind::Scalar),
+                _ => ("vec3<f32>(0.0)".into(), Kind::Vec3),
+            },
             NodeOp::LightFalloff { kind, strength, distance } => {
                 let s = em.as_scalar(strength);
                 let d = em.as_scalar(distance);
@@ -856,9 +910,43 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
                     Kind::Vec3,
                 )
             }
-            NodeOp::MixRotation { a, b, t } => {
+            NodeOp::MixRotation { a: _, b: _, t: _ } => {
                 return Err(unsupported(nid, "mix_rotation"));
             }
+            NodeOp::Mapping { vector, location, rotation, scale, vector_type, space } => {
+                let v = vector
+                    .as_ref()
+                    .map(|i| em.as_vec3(i))
+                    .unwrap_or_else(|| match space {
+                        CoordSpace::Uv => "vec3<f32>(uv, 0.0)".into(),
+                        _ => "position_obj".into(),
+                    });
+                let loc = location
+                    .as_ref()
+                    .map(|i| em.as_vec3(i))
+                    .unwrap_or_else(|| "vec3<f32>(0.0)".into());
+                let rot = rotation
+                    .as_ref()
+                    .map(|i| em.as_vec3(i))
+                    .unwrap_or_else(|| "vec3<f32>(0.0)".into());
+                let sc = scale
+                    .as_ref()
+                    .map(|i| em.as_vec3(i))
+                    .unwrap_or_else(|| "vec3<f32>(1.0)".into());
+                let e = match vector_type {
+                    MappingType::Point => format!("(euler_xyz_rotate(({v} * {sc}), {rot}) + {loc})"),
+                    MappingType::Vector => format!("euler_xyz_rotate(({v} * {sc}), {rot})"),
+                    MappingType::Normal => {
+                        format!("normalize_or_zero(euler_xyz_rotate(vec3<f32>(safe_div({v}.x, {sc}.x), safe_div({v}.y, {sc}.y), safe_div({v}.z, {sc}.z)), {rot}))")
+                    }
+                    MappingType::Texture => {
+                        format!("vec3<f32>(safe_div(inv_euler_xyz_rotate({v} - {loc}, {rot}).x, {sc}.x), safe_div(inv_euler_xyz_rotate({v} - {loc}, {rot}).y, {sc}.y), safe_div(inv_euler_xyz_rotate({v} - {loc}, {rot}).z, {sc}.z))")
+                    }
+                };
+                (e, Kind::Vec3)
+            }
+            NodeOp::UvMap { .. } => ("vec3<f32>(uv, 0.0)".into(), Kind::Vec3),
+            NodeOp::ColorAttribute { .. } => ("vec3<f32>(1.0)".into(), Kind::Vec3),
             NodeOp::VectorRotate { .. } => {
                 return Err(unsupported(nid, "vector_rotate"));
             }
@@ -891,22 +979,61 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
     wgsl.push_str("fn layer_facing(cosi: f32, blend_in: f32) -> f32 {\n  var f = abs(cosi);\n  if (blend_in != 0.5) {\n    var b = clamp(blend_in, 0.0, 0.99999);\n    if (b < 0.5) { b = 2.0 * b; } else { b = 0.5 / (1.0 - b); }\n    f = pow(f, b);\n  }\n  return f;\n}\nfn smootherstep(x_in: f32) -> f32 {\n  let t = clamp(x_in, 0.0, 1.0);\n  return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);\n}\n");
     wgsl.push_str("struct GraphParams {\n");
     wgsl.push_str(&param_decls);
-    wgsl.push_str("}\nstruct GraphOut {\n  base_color: vec3<f32>,\n  roughness: f32,\n  metallic: f32,\n  height: f32,\n  ao: f32,\n  emissive: vec3<f32>,\n  opacity: f32,\n}\n");
+    wgsl.push_str("}\nstruct GraphOut {\n  base_color: vec3<f32>,\n  roughness: f32,\n  metallic: f32,\n  height: f32,\n  ao: f32,\n  emissive: vec3<f32>,\n  opacity: f32,\n  normal: vec3<f32>,\n}\n");
     wgsl.push_str("fn eval_graph(params: GraphParams, position_obj: vec3<f32>, normal: vec3<f32>, tangent: vec3<f32>, bitangent: vec3<f32>, bent_normal: vec3<f32>, incoming: vec3<f32>, uv: vec2<f32>, ao: f32, curvature: f32, thickness: f32, axis_height: f32, boundary_dist: f32, mat_id: f32) -> GraphOut {\n");
     for line in &em.lines {
         wgsl.push_str(line);
         wgsl.push('\n');
     }
     let o = &expanded.outputs;
+    let pr_sockets = o.base_color.referenced_node().and_then(|id| match &expanded.nodes[id] {
+        NodeOp::Principled { metallic, roughness, alpha, normal, .. } => {
+            Some((metallic.as_ref(), roughness.as_ref(), alpha.as_ref(), normal.as_ref()))
+        }
+        NodeOp::OpenPbr { metallic, roughness, .. } => {
+            Some((metallic.as_ref(), roughness.as_ref(), None, None))
+        }
+        _ => None,
+    });
+    let resolve_wgsl_scalar = |out_inp: &NodeInput, pr_sock: Option<&NodeInput>| -> String {
+        if let Some(ref_id) = out_inp.referenced_node() {
+            if o.base_color.referenced_node() == Some(ref_id) {
+                if let Some(s) = pr_sock {
+                    return em.as_scalar(s);
+                }
+            }
+            return out_expr(&em, out_inp, false);
+        }
+        if let Some(s) = pr_sock {
+            if matches!(out_inp, NodeInput::Scalar(_)) {
+                return em.as_scalar(s);
+            }
+        }
+        out_expr(&em, out_inp, false)
+    };
+    let wgsl_opacity = match &o.opacity {
+        Some(op) if op.referenced_node() == o.base_color.referenced_node() => {
+            pr_sockets.and_then(|s| s.2).map(|i| em.as_scalar(i)).unwrap_or_else(|| em.as_scalar(op))
+        }
+        Some(op) => em.as_scalar(op),
+        None => pr_sockets.and_then(|s| s.2).map(|i| em.as_scalar(i)).unwrap_or_else(|| "1.0".into()),
+    };
+    let wgsl_normal = o
+        .normal
+        .as_ref()
+        .or_else(|| pr_sockets.and_then(|s| s.3))
+        .map(|i| format!("normalize_or_zero({})", em.as_vec3(i)))
+        .unwrap_or_else(|| "normal".into());
     wgsl.push_str(&format!(
-        "  return GraphOut(vec3<f32>({bc}), {rg}, {mt}, {ht}, {ao}, vec3<f32>({em}), {op});\n}}\n",
+        "  return GraphOut(vec3<f32>({bc}), {rg}, {mt}, {ht}, {ao}, vec3<f32>({em}), {op}, {nr});\n}}\n",
         bc = out_expr(&em, &o.base_color, true),
-        rg = out_expr(&em, &o.roughness, false),
-        mt = out_expr(&em, &o.metallic, false),
+        rg = resolve_wgsl_scalar(&o.roughness, pr_sockets.and_then(|s| s.1)),
+        mt = resolve_wgsl_scalar(&o.metallic, pr_sockets.and_then(|s| s.0)),
         ht = out_expr(&em, &o.height, false),
         ao = out_expr(&em, &o.ao, false),
         em = o.emissive.as_ref().map(|i| em.as_vec3(i)).unwrap_or_else(|| "vec3<f32>(0.0)".into()),
-        op = o.opacity.as_ref().map(|i| em.as_scalar(i)).unwrap_or_else(|| "1.0".into()),
+        op = wgsl_opacity,
+        nr = wgsl_normal,
     ));
     Ok(wgsl)
 }
@@ -1072,9 +1199,71 @@ mod tests {
         let nrm = out.emissive;
         assert!(nrm[0] > 0.3 && nrm[2] > 0.3, "bevel nrm={nrm:?}");
     }
+
+    #[test]
+    fn mat01_mat08_principled_sockets_mapping_and_normal_output_compile_and_eval() {
+        let json = r#"{
+          "version": 1,
+          "params": {},
+          "nodes": {
+            "uv": { "op": "uv_map", "uv_map": "UVMap" },
+            "map": {
+              "op": "mapping",
+              "vector": "uv",
+              "location": [0.1, 0.2, 0.0],
+              "rotation": [0.0, 0.0, 0.0],
+              "scale": [2.0, 2.0, 1.0],
+              "vector_type": "point"
+            },
+            "nm": { "op": "normal_map", "color": [0.75, 0.5, 0.9], "strength": 1.0, "space": "tangent" },
+            "pr": {
+              "op": "principled",
+              "base_color": [0.2, 0.4, 0.8],
+              "metallic": 0.9,
+              "roughness": 0.15,
+              "ior": 1.65,
+              "alpha": 0.7,
+              "normal": "nm",
+              "subsurface_weight": 0.35,
+              "transmission_weight": 0.25,
+              "coat_weight": 0.8,
+              "coat_roughness": 0.05,
+              "sheen_weight": 0.4
+            }
+          },
+          "outputs": {
+            "base_color": "pr",
+            "roughness": 0.5,
+            "metallic": 0.0,
+            "height": 0.0,
+            "ao": 1.0,
+            "aovs": { "mapped": "map" }
+          }
+        }"#;
+        let g: MaterialGraph = serde_json::from_str(json).expect("parse MAT-01/MAT-08 graph");
+        let wgsl = compile_graph_wgsl(&g).expect("wgsl compile");
+        assert!(wgsl.contains("euler_xyz_rotate"), "mapping rotation missing");
+        assert!(wgsl.contains("normal: vec3<f32>"), "GraphOut.normal missing");
+
+        let compiled = crate::core::graph::evaluator::CompiledGraph::compile(&g, "mat01").unwrap();
+        let (ev, aovs) = compiled.evaluate_with_aovs(&crate::core::graph::evaluator::SurfaceSample::default());
+        assert!((ev.metallic - 0.9).abs() < 1e-5, "metallic not propagated: {}", ev.metallic);
+        assert!((ev.roughness - 0.15).abs() < 1e-5, "roughness not propagated: {}", ev.roughness);
+        assert!((ev.opacity - 0.7).abs() < 1e-5, "alpha not propagated: {}", ev.opacity);
+        assert!((ev.ior - 1.65).abs() < 1e-5);
+        assert!((ev.subsurface_weight - 0.35).abs() < 1e-5);
+        assert!((ev.transmission_weight - 0.25).abs() < 1e-5);
+        assert!((ev.coat_weight - 0.8).abs() < 1e-5);
+        assert!((ev.coat_roughness - 0.05).abs() < 1e-5);
+        assert!((ev.sheen_weight - 0.4).abs() < 1e-5);
+        let nrm = ev.normal.expect("normal propagated from Principled");
+        assert!(nrm[0] > 0.2 && nrm[2] > 0.5, "unexpected normal={nrm:?}");
+        let mapped = aovs.get("mapped").expect("mapped AOV").as_vec3();
+        assert!((mapped[0] - 1.1).abs() < 1e-5 && (mapped[1] - 1.2).abs() < 1e-5, "mapped={mapped:?}");
+    }
 }
 
-const SKY_HELPERS: &str = r#""
+const SKY_HELPERS: &str = r#"
 fn sky_perez_wgsl(lam: array<f32, 5>, theta: f32, gamma: f32) -> f32 {
   let ct = cos(theta);
   let cg = cos(gamma);

@@ -38,6 +38,8 @@ pub struct SurfaceSample {
     pub camera_pos: [f32; 3],
     /// K-MAT12 front/back facing flag (Geometry Backfacing, Fresnel eta sign).
     pub backfacing: bool,
+    /// Linear vertex/color attribute color (`MAT-08`, default `[1.0; 4]`).
+    pub vertex_color: [f32; 4],
 }
 
 impl Default for SurfaceSample {
@@ -61,6 +63,7 @@ impl Default for SurfaceSample {
             incoming: [0.0, 0.0, 1.0],
             camera_pos: [0.0, 0.0, 5.0],
             backfacing: false,
+            vertex_color: [1.0, 1.0, 1.0, 1.0],
         }
     }
 }
@@ -75,6 +78,14 @@ pub struct EvalResult {
     pub ao: f32,
     pub emissive: [f32; 3],
     pub opacity: f32,
+    /// World/shading normal override (`MAT-08`), `None` when derived only from height derivatives.
+    pub normal: Option<[f32; 3]>,
+    pub ior: f32,
+    pub subsurface_weight: f32,
+    pub transmission_weight: f32,
+    pub coat_weight: f32,
+    pub coat_roughness: f32,
+    pub sheen_weight: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -507,6 +518,30 @@ enum CompiledOp {
         color: CompiledInput,
         strength: CompiledInput,
     },
+    Mapping {
+        vector: Option<CompiledInput>,
+        location: Option<CompiledInput>,
+        rotation: Option<CompiledInput>,
+        scale: Option<CompiledInput>,
+        vector_type: crate::core::graph::ir::MappingType,
+        space: CoordSpace,
+    },
+    UvMap,
+    ColorAttribute,
+}
+
+#[derive(Debug, Clone, Default)]
+struct PrincipledSocketBindings {
+    metallic: Option<CompiledInput>,
+    roughness: Option<CompiledInput>,
+    ior: Option<CompiledInput>,
+    alpha: Option<CompiledInput>,
+    normal: Option<CompiledInput>,
+    subsurface_weight: Option<CompiledInput>,
+    transmission_weight: Option<CompiledInput>,
+    coat_weight: Option<CompiledInput>,
+    coat_roughness: Option<CompiledInput>,
+    sheen_weight: Option<CompiledInput>,
 }
 
 /// Flattened, validated, cycle-free graph ready for fast repeated texel evaluation.
@@ -522,6 +557,13 @@ pub struct CompiledGraph {
     out_ao: CompiledInput,
     out_emissive: Option<CompiledInput>,
     out_opacity: Option<CompiledInput>,
+    out_normal: Option<CompiledInput>,
+    out_ior: Option<CompiledInput>,
+    out_subsurface_weight: Option<CompiledInput>,
+    out_transmission_weight: Option<CompiledInput>,
+    out_coat_weight: Option<CompiledInput>,
+    out_coat_roughness: Option<CompiledInput>,
+    out_sheen_weight: Option<CompiledInput>,
     pub toon: Option<ToonOverride>,
     pub bake_lighting_into_albedo: bool,
     /// K-MAT20 custom AOVs by name (from OutputAov nodes + outputs.aovs).
@@ -1827,6 +1869,79 @@ fn eval_op(
             let s = strength.eval(regs).as_scalar();
             ParamValue::Vec3([c[0] * s, c[1] * s, c[2] * s])
         }
+        CompiledOp::Mapping {
+            vector,
+            location,
+            rotation,
+            scale,
+            vector_type,
+            space,
+        } => {
+            use crate::core::graph::ir::MappingType;
+            let v = resolve_coord(vector, *space, sample, regs);
+            let sc = scale.as_ref().map(|i| i.eval(regs).as_vec3()).unwrap_or([1.0, 1.0, 1.0]);
+            let rot = rotation.as_ref().map(|i| i.eval(regs).as_vec3()).unwrap_or([0.0, 0.0, 0.0]);
+            let loc = location.as_ref().map(|i| i.eval(regs).as_vec3()).unwrap_or([0.0, 0.0, 0.0]);
+            let euler_rotate = |p: [f32; 3], r: [f32; 3]| -> [f32; 3] {
+                let (sx, cx) = r[0].sin_cos();
+                let (sy, cy) = r[1].sin_cos();
+                let (sz, cz) = r[2].sin_cos();
+                let x1 = p[0];
+                let y1 = cx * p[1] - sx * p[2];
+                let z1 = sx * p[1] + cx * p[2];
+                let x2 = cy * x1 + sy * z1;
+                let y2 = y1;
+                let z2 = -sy * x1 + cy * z1;
+                [cz * x2 - sz * y2, sz * x2 + cz * y2, z2]
+            };
+            let inv_euler_rotate = |p: [f32; 3], r: [f32; 3]| -> [f32; 3] {
+                let (sx, cx) = (-r[0]).sin_cos();
+                let (sy, cy) = (-r[1]).sin_cos();
+                let (sz, cz) = (-r[2]).sin_cos();
+                let x1 = cz * p[0] - sz * p[1];
+                let y1 = sz * p[0] + cz * p[1];
+                let z1 = p[2];
+                let x2 = cy * x1 + sy * z1;
+                let y2 = y1;
+                let z2 = -sy * x1 + cy * z1;
+                [x2, cx * y2 - sx * z2, sx * y2 + cx * z2]
+            };
+            let out = match vector_type {
+                MappingType::Point => {
+                    let s = [v[0] * sc[0], v[1] * sc[1], v[2] * sc[2]];
+                    let r = euler_rotate(s, rot);
+                    [r[0] + loc[0], r[1] + loc[1], r[2] + loc[2]]
+                }
+                MappingType::Vector => {
+                    let s = [v[0] * sc[0], v[1] * sc[1], v[2] * sc[2]];
+                    euler_rotate(s, rot)
+                }
+                MappingType::Normal => {
+                    let inv_s = [
+                        if sc[0].abs() > 1e-8 { v[0] / sc[0] } else { 0.0 },
+                        if sc[1].abs() > 1e-8 { v[1] / sc[1] } else { 0.0 },
+                        if sc[2].abs() > 1e-8 { v[2] / sc[2] } else { 0.0 },
+                    ];
+                    normalize3(euler_rotate(inv_s, rot))
+                }
+                MappingType::Texture => {
+                    let shifted = [v[0] - loc[0], v[1] - loc[1], v[2] - loc[2]];
+                    let r = inv_euler_rotate(shifted, rot);
+                    [
+                        if sc[0].abs() > 1e-8 { r[0] / sc[0] } else { 0.0 },
+                        if sc[1].abs() > 1e-8 { r[1] / sc[1] } else { 0.0 },
+                        if sc[2].abs() > 1e-8 { r[2] / sc[2] } else { 0.0 },
+                    ]
+                }
+            };
+            ParamValue::Vec3(out)
+        }
+        CompiledOp::UvMap => ParamValue::Vec3([sample.uv[0], sample.uv[1], 0.0]),
+        CompiledOp::ColorAttribute => ParamValue::Vec3([
+            sample.vertex_color[0],
+            sample.vertex_color[1],
+            sample.vertex_color[2],
+        ]),
     }
 }
 
@@ -1851,6 +1966,7 @@ impl CompiledGraph {
         };
 
         let mut ops = Vec::with_capacity(order.len());
+        let mut principled_map: BTreeMap<String, PrincipledSocketBindings> = BTreeMap::new();
         for nid in &order {
             let op = &graph.nodes[nid];
             let cop = match op {
@@ -2347,18 +2463,85 @@ impl CompiledGraph {
                     mid_level: lower_in(mid_level),
                     scale: lower_in(scale),
                 },
-                NodeOp::Principled { base_color, emission, emission_strength, .. } => CompiledOp::BsdfColor {
-                    color: lower_in(base_color),
-                    emission: emission.as_ref().map(lower_in),
-                    emission_strength: emission_strength.as_ref().map(lower_in),
-                    toon: None,
-                },
-                NodeOp::OpenPbr { base_color, emission, emission_strength, .. } => CompiledOp::BsdfColor {
-                    color: lower_in(base_color),
-                    emission: emission.as_ref().map(lower_in),
-                    emission_strength: emission_strength.as_ref().map(lower_in),
-                    toon: None,
-                },
+                NodeOp::Principled {
+                    base_color,
+                    metallic,
+                    roughness,
+                    ior,
+                    alpha,
+                    normal,
+                    tangent: _,
+                    subsurface_weight,
+                    subsurface_radius: _,
+                    subsurface_scale: _,
+                    specular_ior_level: _,
+                    anisotropic: _,
+                    transmission_weight,
+                    coat_weight,
+                    coat_roughness,
+                    coat_ior: _,
+                    sheen_weight,
+                    sheen_roughness: _,
+                    sheen_tint: _,
+                    emission,
+                    emission_strength,
+                } => {
+                    principled_map.insert(
+                        nid.clone(),
+                        PrincipledSocketBindings {
+                            metallic: metallic.as_ref().map(lower_in),
+                            roughness: roughness.as_ref().map(lower_in),
+                            ior: ior.as_ref().map(lower_in),
+                            alpha: alpha.as_ref().map(lower_in),
+                            normal: normal.as_ref().map(lower_in),
+                            subsurface_weight: subsurface_weight.as_ref().map(lower_in),
+                            transmission_weight: transmission_weight.as_ref().map(lower_in),
+                            coat_weight: coat_weight.as_ref().map(lower_in),
+                            coat_roughness: coat_roughness.as_ref().map(lower_in),
+                            sheen_weight: sheen_weight.as_ref().map(lower_in),
+                        },
+                    );
+                    CompiledOp::BsdfColor {
+                        color: lower_in(base_color),
+                        emission: emission.as_ref().map(lower_in),
+                        emission_strength: emission_strength.as_ref().map(lower_in),
+                        toon: None,
+                    }
+                }
+                NodeOp::OpenPbr {
+                    base_color,
+                    metallic,
+                    roughness,
+                    ior,
+                    transmission,
+                    coat_weight,
+                    coat_roughness,
+                    sheen_weight,
+                    emission,
+                    emission_strength,
+                } => {
+                    principled_map.insert(
+                        nid.clone(),
+                        PrincipledSocketBindings {
+                            metallic: metallic.as_ref().map(lower_in),
+                            roughness: roughness.as_ref().map(lower_in),
+                            ior: ior.as_ref().map(lower_in),
+                            alpha: None,
+                            normal: None,
+                            subsurface_weight: None,
+                            transmission_weight: transmission.as_ref().map(lower_in),
+                            coat_weight: coat_weight.as_ref().map(lower_in),
+                            coat_roughness: coat_roughness.as_ref().map(lower_in),
+                            sheen_weight: sheen_weight.as_ref().map(lower_in),
+                        },
+                    );
+                    CompiledOp::BsdfColor {
+                        color: lower_in(base_color),
+                        emission: emission.as_ref().map(lower_in),
+                        emission_strength: emission_strength.as_ref().map(lower_in),
+                        toon: None,
+                    }
+                }
                 NodeOp::Diffuse { color, .. }
                 | NodeOp::Glossy { color, .. }
                 | NodeOp::Glass { color, .. }
@@ -2445,6 +2628,18 @@ impl CompiledGraph {
                     color: lower_in(color),
                     strength: lower_in(strength),
                 },
+                NodeOp::Mapping { vector, location, rotation, scale, vector_type, space } => {
+                    CompiledOp::Mapping {
+                        vector: vector.as_ref().map(lower_in),
+                        location: location.as_ref().map(lower_in),
+                        rotation: rotation.as_ref().map(lower_in),
+                        scale: scale.as_ref().map(lower_in),
+                        vector_type: *vector_type,
+                        space: *space,
+                    }
+                }
+                NodeOp::UvMap { .. } => CompiledOp::UvMap,
+                NodeOp::ColorAttribute { .. } => CompiledOp::ColorAttribute,
             };
             ops.push(cop);
         }
@@ -2490,16 +2685,66 @@ impl CompiledGraph {
             }
         }
 
+        let root_pr = graph
+            .outputs
+            .base_color
+            .referenced_node()
+            .and_then(|id| principled_map.get(id));
+        let resolve_pr_channel = |out_inp: &NodeInput, pr_sock: Option<&CompiledInput>| -> CompiledInput {
+            if let Some(ref_id) = out_inp.referenced_node() {
+                if graph.outputs.base_color.referenced_node() == Some(ref_id) {
+                    if let Some(s) = pr_sock {
+                        return s.clone();
+                    }
+                }
+                return lower_in(out_inp);
+            }
+            if let Some(s) = pr_sock {
+                if matches!(out_inp, NodeInput::Scalar(_)) {
+                    return s.clone();
+                }
+            }
+            lower_in(out_inp)
+        };
+        let out_roughness = resolve_pr_channel(
+            &graph.outputs.roughness,
+            root_pr.and_then(|p| p.roughness.as_ref()),
+        );
+        let out_metallic = resolve_pr_channel(
+            &graph.outputs.metallic,
+            root_pr.and_then(|p| p.metallic.as_ref()),
+        );
+        let out_opacity = match &graph.outputs.opacity {
+            Some(op) if op.referenced_node() == graph.outputs.base_color.referenced_node() => {
+                root_pr.and_then(|p| p.alpha.clone()).or_else(|| Some(lower_in(op)))
+            }
+            Some(op) => Some(lower_in(op)),
+            None => root_pr.and_then(|p| p.alpha.clone()),
+        };
+        let out_normal = graph
+            .outputs
+            .normal
+            .as_ref()
+            .map(lower_in)
+            .or_else(|| root_pr.and_then(|p| p.normal.clone()));
+
         Ok(Self {
             ops,
             height_op_indices,
             out_base_color: lower_in(&graph.outputs.base_color),
-            out_roughness: lower_in(&graph.outputs.roughness),
-            out_metallic: lower_in(&graph.outputs.metallic),
+            out_roughness,
+            out_metallic,
             out_height: lower_in(&graph.outputs.height),
             out_ao: lower_in(&graph.outputs.ao),
             out_emissive: graph.outputs.emissive.as_ref().map(lower_in),
-            out_opacity: graph.outputs.opacity.as_ref().map(lower_in),
+            out_opacity,
+            out_normal,
+            out_ior: root_pr.and_then(|p| p.ior.clone()),
+            out_subsurface_weight: root_pr.and_then(|p| p.subsurface_weight.clone()),
+            out_transmission_weight: root_pr.and_then(|p| p.transmission_weight.clone()),
+            out_coat_weight: root_pr.and_then(|p| p.coat_weight.clone()),
+            out_coat_roughness: root_pr.and_then(|p| p.coat_roughness.clone()),
+            out_sheen_weight: root_pr.and_then(|p| p.sheen_weight.clone()),
             toon: graph.toon,
             bake_lighting_into_albedo: graph.bake_lighting_into_albedo,
             aovs,
@@ -2576,6 +2821,37 @@ impl CompiledGraph {
                 .as_ref()
                 .map(|o| o.eval(regs).as_scalar().clamp(0.0, 1.0))
                 .unwrap_or(1.0),
+            normal: self.out_normal.as_ref().map(|n| normalize3(n.eval(regs).as_vec3())),
+            ior: self
+                .out_ior
+                .as_ref()
+                .map(|i| i.eval(regs).as_scalar().clamp(1.0, 3.0))
+                .unwrap_or(1.5),
+            subsurface_weight: self
+                .out_subsurface_weight
+                .as_ref()
+                .map(|s| s.eval(regs).as_scalar().clamp(0.0, 1.0))
+                .unwrap_or(0.0),
+            transmission_weight: self
+                .out_transmission_weight
+                .as_ref()
+                .map(|t| t.eval(regs).as_scalar().clamp(0.0, 1.0))
+                .unwrap_or(0.0),
+            coat_weight: self
+                .out_coat_weight
+                .as_ref()
+                .map(|c| c.eval(regs).as_scalar().clamp(0.0, 1.0))
+                .unwrap_or(0.0),
+            coat_roughness: self
+                .out_coat_roughness
+                .as_ref()
+                .map(|c| c.eval(regs).as_scalar().clamp(0.0, 1.0))
+                .unwrap_or(0.03),
+            sheen_weight: self
+                .out_sheen_weight
+                .as_ref()
+                .map(|s| s.eval(regs).as_scalar().clamp(0.0, 1.0))
+                .unwrap_or(0.0),
         }
     }
 

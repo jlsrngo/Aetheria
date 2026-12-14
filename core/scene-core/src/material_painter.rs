@@ -5,8 +5,9 @@ use geometry::core::math::Vec3;
 use geometry::core::mesh::PolyMesh;
 use geometry::core::surface_signals::{compute_surface_signals, SurfaceSignalBudget};
 use material::{
-    bake_material, bake_mesh_maps, BakeParams, BakedMaterialMaps, CompiledGraph, MeshMapKind,
-    MeshMapSettings, ParamValue, PresetRegistry, ToonOverride,
+    bake_material, bake_mesh_maps, compile_graph_wgsl, BakeParams, BakedMaterialMaps,
+    CompiledGraph, MaterialGraph, MeshMapKind, MeshMapSettings, ParamValue, PresetRegistry,
+    ToonOverride,
 };
 use material::lang::{resolve_binding, MaterialSystem};
 use std::collections::BTreeMap;
@@ -75,8 +76,8 @@ pub fn bake_part_with_material_system(
     bake_part_with_material_system_ext(part_name, group, poly, base_rgba, sys, registry, None)
 }
 
-/// Extended baker wiring optional data-driven `FaceLook` (from `StylePack::face_style`) into anchored visage graphs.
-pub fn bake_part_with_material_system_ext(
+/// Resolves an entity's bound [`MaterialGraph`] with anchor parameters & `FaceLook` overrides applied.
+pub fn resolve_part_graph_with_material_system_ext(
     part_name: &str,
     group: Option<&str>,
     poly: &PolyMesh,
@@ -84,7 +85,7 @@ pub fn bake_part_with_material_system_ext(
     sys: &MaterialSystem,
     registry: &PresetRegistry,
     face_look: Option<&crate::style_pack::FaceLook>,
-) -> Result<Option<(BakedMaterialMaps, Option<ToonOverride>)>, String> {
+) -> Result<Option<(MaterialGraph, CompiledGraph)>, String> {
     let srgb_to_lin = |c: f32| -> f32 {
         let c = c.clamp(0.0, 1.0);
         if c <= 0.04045 {
@@ -113,7 +114,7 @@ pub fn bake_part_with_material_system_ext(
     else {
         return Ok(None);
     };
-    let compiled = if resolved.graph.params.contains_key("anchor_point") {
+    if resolved.graph.params.contains_key("anchor_point") {
         let mut graph = resolved.graph.clone();
         let (pt, up, nrm, mut sc) = compute_mesh_front_anchor(poly);
         if let Some(fl) = face_look {
@@ -177,9 +178,48 @@ pub fn bake_part_with_material_system_ext(
         graph
             .params
             .insert("anchor_scale".into(), ParamValue::Vec3([sc[0], sc[1], 1.0]));
-        CompiledGraph::compile(&graph, part_name)?
+        let compiled = CompiledGraph::compile(&graph, part_name)?;
+        Ok(Some((graph, compiled)))
     } else {
-        resolved.compiled
+        Ok(Some((resolved.graph, resolved.compiled)))
+    }
+}
+
+/// Compiles a bound entity's [`MaterialGraph`] to WGSL via `compile_graph_wgsl` (`MAT-02`).
+/// Returns `Ok(None)` when unbound or when the graph contains CPU-bake-only nodes (e.g. `Noise`/`Bump`).
+pub fn compile_part_wgsl_with_material_system(
+    part_name: &str,
+    group: Option<&str>,
+    poly: &PolyMesh,
+    base_rgba: [f32; 4],
+    sys: &MaterialSystem,
+    registry: &PresetRegistry,
+    face_look: Option<&crate::style_pack::FaceLook>,
+) -> Result<Option<String>, String> {
+    let Some((graph, _compiled)) = resolve_part_graph_with_material_system_ext(
+        part_name, group, poly, base_rgba, sys, registry, face_look,
+    )?
+    else {
+        return Ok(None);
+    };
+    Ok(compile_graph_wgsl(&graph).ok())
+}
+
+/// Extended baker wiring optional data-driven `FaceLook` (from `StylePack::face_style`) into anchored visage graphs.
+pub fn bake_part_with_material_system_ext(
+    part_name: &str,
+    group: Option<&str>,
+    poly: &PolyMesh,
+    base_rgba: [f32; 4],
+    sys: &MaterialSystem,
+    registry: &PresetRegistry,
+    face_look: Option<&crate::style_pack::FaceLook>,
+) -> Result<Option<(BakedMaterialMaps, Option<ToonOverride>)>, String> {
+    let Some((graph, compiled)) = resolve_part_graph_with_material_system_ext(
+        part_name, group, poly, base_rgba, sys, registry, face_look,
+    )?
+    else {
+        return Ok(None);
     };
     let signals = compute_surface_signals(poly, Vec3::Z, &SurfaceSignalBudget::default());
     let params = BakeParams {
@@ -191,7 +231,7 @@ pub fn bake_part_with_material_system_ext(
     };
     let mut maps = bake_material(part_name, poly, &signals, &compiled, &params)?;
     enrich_baked_maps_with_mesh_maps(poly, &mut maps);
-    Ok(Some((maps, resolved.graph.toon)))
+    Ok(Some((maps, graph.toon)))
 }
 
 fn poly_has_complete_uvs(poly: &PolyMesh) -> bool {
