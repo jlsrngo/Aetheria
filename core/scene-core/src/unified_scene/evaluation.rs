@@ -547,6 +547,12 @@ impl UnifiedScene {
                         &skin_mats,
                         &bone_order,
                     );
+                    let fx_override = apply_gp_shader_fx_param_overrides(
+                        name,
+                        &datablock.shader_fx,
+                        gp_parameters,
+                    );
+                    let active_fx = fx_override.as_ref().unwrap_or(&datablock.shader_fx);
                     // D7: shader FX (stroke-space fallback for CPU/export; skipped on GPU where image-space GP_FX_WGSL runs).
                     let pieces: Vec<_> = if apply_stroke_shader_fx {
                         pieces
@@ -554,7 +560,7 @@ impl UnifiedScene {
                             .flat_map(|p| {
                                 crate::grease_pencil::gp_apply_shader_fx(
                                     vec![p],
-                                    &datablock.shader_fx,
+                                    active_fx,
                                 )
                             })
                             .collect()
@@ -1130,8 +1136,17 @@ impl UnifiedScene {
             }
         }
 
-        let poses = if let Some(ref rig) = working_rig {
-            rig.evaluate()?
+        let poses = if let Some(ref mut rig) = working_rig {
+            let (p, driven_banks) = rig.evaluate_with_shape_keys()?;
+            for (part_name, dbank) in driven_banks {
+                rig.shape_keys.insert(part_name, dbank);
+            }
+            for bank in rig.shape_keys.values_mut() {
+                for (name, v) in &driver_shapekeys {
+                    bank.set_weight(name, *v as f32);
+                }
+            }
+            p
         } else {
             BTreeMap::new()
         };
@@ -1217,6 +1232,28 @@ impl UnifiedScene {
                 .or_else(|| eval_poly.materials.first())
                 .map(|m| (m.color, m.metallic, m.roughness, m.emissive))
                 .unwrap_or(([0.78, 0.78, 0.80, 1.0], 0.05, 0.55, [0.0; 3]));
+            // K-WF2 / K-REN22: active ViewLayer `material_override` replaces per-part lookdev colors cleanly.
+            if let Some(ov_mat) = active_layer
+                .as_ref()
+                .and_then(|l| l.material_override.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let mut found = None;
+                for other in self.entities.values() {
+                    if let Ok(op) = self.effective_poly_part(&other.id) {
+                        if let Some(m) = op.materials.iter().find(|m| m.name == ov_mat) {
+                            found = Some((m.color, m.metallic, m.roughness, m.emissive));
+                            break;
+                        }
+                    }
+                }
+                let (bc, mt, rg, em) = found.unwrap_or(([0.72, 0.72, 0.72, 1.0], 0.0, 0.55, [0.0; 3]));
+                base_color = bc;
+                metallic = mt;
+                roughness = rg;
+                emissive = em;
+            }
             if !self.material_keyframes.is_empty() || !self.material_fcurves.is_empty() {
                 if let Some(m) = self.sample_material_param(&ent.id, "metallic", time_s) {
                     metallic = m.clamp(0.0, 1.0);
@@ -1731,6 +1768,56 @@ fn apply_gp_modifier_param_overrides(
             (GpModifier::WeightProximity { radius, .. }, "radius") => *radius = v,
             (GpModifier::Hook { falloff_radius, .. }, "falloff_radius") => *falloff_radius = v,
             (_, "influence") => entry.influence.influence = v.clamp(0.0, 1.0),
+            _ => {}
+        }
+    }
+    cloned
+}
+
+/// Applies `gp:<db>/fx/<idx>/<field>` overrides to a transient shader FX stack clone (`K-GP24`).
+pub(super) fn apply_gp_shader_fx_param_overrides(
+    db_name: &str,
+    stack: &crate::grease_pencil::GpShaderFxStack,
+    gp_parameters: &BTreeMap<String, f64>,
+) -> Option<crate::grease_pencil::GpShaderFxStack> {
+    if gp_parameters.is_empty() || stack.effects.is_empty() {
+        return None;
+    }
+    let fx_prefix = format!("gp:{db_name}/fx/");
+    let mut cloned: Option<crate::grease_pencil::GpShaderFxStack> = None;
+    for (path, val) in gp_parameters {
+        let Some(rest) = path.strip_prefix(&fx_prefix) else {
+            continue;
+        };
+        let Some((idx_str, field)) = rest.split_once('/') else {
+            continue;
+        };
+        let Ok(idx) = idx_str.parse::<usize>() else {
+            continue;
+        };
+        if idx >= stack.effects.len() {
+            continue;
+        }
+        let st = cloned.get_or_insert_with(|| stack.clone());
+        let entry = &mut st.effects[idx];
+        let v = *val as f32;
+        use crate::grease_pencil::GpShaderFx;
+        match (&mut entry.effect, field) {
+            (GpShaderFx::Blur { radius }, "radius") => *radius = v.max(0.0),
+            (GpShaderFx::Colorize { hue_shift_deg, .. }, "hue_shift_deg" | "hue") => *hue_shift_deg = v,
+            (GpShaderFx::Colorize { saturation, .. }, "saturation") => *saturation = v.max(0.0),
+            (GpShaderFx::Glow { radius, .. }, "radius") => *radius = v.max(0.0),
+            (GpShaderFx::Glow { strength, .. }, "strength") => *strength = v.clamp(0.0, 1.0),
+            (GpShaderFx::Pixelize { cell_size }, "cell_size" | "size") => *cell_size = v.max(1e-4),
+            (GpShaderFx::Rim { strength, .. }, "strength") => *strength = v.clamp(0.0, 1.0),
+            (GpShaderFx::Shadow { strength, .. }, "strength") => *strength = v.clamp(0.0, 1.0),
+            (GpShaderFx::Shadow { blur_radius, .. }, "blur_radius" | "radius") => *blur_radius = v.max(0.0),
+            (GpShaderFx::Swirl { angle_deg, .. }, "angle_deg" | "angle") => *angle_deg = v,
+            (GpShaderFx::Swirl { radius, .. }, "radius") => *radius = v.max(0.0),
+            (GpShaderFx::Wave { amplitude, .. }, "amplitude") => *amplitude = v,
+            (GpShaderFx::Wave { frequency, .. }, "frequency") => *frequency = v,
+            (GpShaderFx::Wave { phase, .. }, "phase") => *phase = v,
+            (_, "enabled") => entry.enabled = *val >= 0.5,
             _ => {}
         }
     }

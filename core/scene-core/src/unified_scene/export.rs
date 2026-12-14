@@ -325,12 +325,21 @@ impl UnifiedScene {
             }
             RenderBackend::JolteonCpu { path_traced, spp } => {
                 let frame = self.evaluate_at(time_s)?;
+                let layer_ov = self
+                    .active_view_layer_spec()
+                    .and_then(|l| l.material_override.as_deref())
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
                 let direct_parts: Vec<DirectJolteonPart<'_>> = self
                     .build_order
                     .iter()
                     .filter_map(|id| {
                         let part = frame.parts.get(id)?;
-                        let baked_maps = self.baked_materials.get(id).map(|(maps, _)| maps);
+                        let baked_maps = if layer_ov {
+                            None
+                        } else {
+                            self.baked_materials.get(id).map(|(maps, _)| maps)
+                        };
                         Some(DirectJolteonPart {
                             name: id.as_str(),
                             mesh: &part.mesh_data,
@@ -897,7 +906,12 @@ impl UnifiedScene {
             if strokes[0].onion_fade.is_some() {
                 renderer.remove_gp_layer_shader_fx(key);
             } else if let Some(db) = self.grease_pencil_datablocks.get(&group.datablock) {
-                let gpu_fx = Self::gp_shader_fx_to_gpu(&db.shader_fx);
+                let fx_override = super::evaluation::apply_gp_shader_fx_param_overrides(
+                    &group.datablock,
+                    &db.shader_fx,
+                    &frame.gp_parameters,
+                );
+                let gpu_fx = Self::gp_shader_fx_to_gpu(fx_override.as_ref().unwrap_or(&db.shader_fx));
                 renderer.set_gp_layer_shader_fx(key, &gpu_fx);
             } else {
                 renderer.remove_gp_layer_shader_fx(key);
@@ -954,6 +968,11 @@ impl UnifiedScene {
             let base_key = 900_000u64 + (idx as u64) * 16;
             renderer.upload_mesh(base_key, &part.mesh_data);
 
+            let layer_override_active = self
+                .active_view_layer_spec()
+                .and_then(|l| l.material_override.as_deref())
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
             let (
                 texture_key,
                 normal_texture_key,
@@ -961,7 +980,7 @@ impl UnifiedScene {
                 emissive_texture_key,
                 item_color,
                 toon_ov_opt,
-            ) = if let Some((maps, toon_ov)) = self.baked_materials.get(id) {
+            ) = if let Some((maps, toon_ov)) = if layer_override_active { None } else { self.baked_materials.get(id) } {
                 let a_key = base_key + 1;
                 let n_key = base_key + 2;
                 let o_key = base_key + 3;

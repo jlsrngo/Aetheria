@@ -35,6 +35,9 @@ pub struct RigSystem {
     /// Per-part vertex-group mask weights (`part -> group_name -> per-vertex 0..1`).
     #[serde(default)]
     pub part_vertex_masks: BTreeMap<String, BTreeMap<String, Vec<f32>>>,
+    /// Full metadata-preserving constraint stack entries (`RIG-03`: enabled/influence/space/constinv).
+    #[serde(default)]
+    pub constraint_entries: Vec<crate::core::drivers::constraints_stack::RigConstraintEntry>,
 }
 
 /// Whether a constraint kind is evaluated by the sequential stack pass
@@ -127,16 +130,30 @@ impl RigSystem {
         }
     }
 
-    /// Evaluates drivers, constraints (AimAt, CopyRot, FABRIK IK), and joint limits non-destructively
-    /// on a transient skeleton copy, returning world-space poses without accumulating mutations across calls.
+    /// Evaluates drivers, constraints (AimAt, CopyRot, FABRIK IK, stack entries), and joint limits
+    /// non-destructively on a transient skeleton copy, returning world-space poses.
     pub fn evaluate(&self) -> Result<BTreeMap<String, BoneWorldPose>, String> {
+        self.evaluate_with_shape_keys().map(|(poses, _)| poses)
+    }
+
+    /// Evaluates constraints, driver system, and RBF correctives, returning BOTH world-space poses
+    /// AND the resulting shape-key banks (`RIG-03` & `RIG-04` wiring for `UnifiedScene`).
+    pub fn evaluate_with_shape_keys(
+        &self,
+    ) -> Result<
+        (
+            BTreeMap<String, BoneWorldPose>,
+            BTreeMap<String, crate::shapekeys::ShapeKeyBank>,
+        ),
+        String,
+    > {
         let mut eval_skel = self.skeleton.clone();
         let _ = eval_skel.topo_order()?;
         evaluate_rig_constraints(&mut eval_skel, &self.controls, &self.constraints)?;
         // Stack-evaluated constraint kinds (K-RIG4+) apply after the legacy
-        // phased pass, in stack order (kernel parity K-RIG24 wiring).
+        // phased pass, preserving order and explicit `constraint_entries` metadata (RIG-03).
         {
-            let new_entries: Vec<crate::core::drivers::constraints_stack::RigConstraintEntry> =
+            let mut new_entries: Vec<crate::core::drivers::constraints_stack::RigConstraintEntry> =
                 self.constraints
                     .iter()
                     .filter(|c| is_stack_evaluated_kind(c))
@@ -148,6 +165,7 @@ impl RigSystem {
                         )
                     })
                     .collect();
+            new_entries.extend(self.constraint_entries.iter().cloned());
             if !new_entries.is_empty() {
                 crate::core::drivers::constraints_stack::evaluate_rig_constraint_entries(
                     &mut eval_skel,
@@ -156,19 +174,18 @@ impl RigSystem {
                 )?;
             }
         }
-        // Driver system (bone-channel targets affect the returned poses;
-        // shape-key targets are evaluated on a bank clone for the preview).
+        let mut banks_out = self.shape_keys.clone();
         if !self.drivers.is_empty() || !self.rbf_systems.is_empty() {
-            let mut banks_clone = self.shape_keys.clone();
             crate::core::drivers::driver_system::evaluate_driver_system(
                 &mut eval_skel,
                 &self.controls,
                 &self.drivers,
-                &mut banks_clone,
+                &mut banks_out,
             )?;
-            Self::evaluate_rbf_into(&eval_skel, &self.rbf_systems, &mut banks_clone)?;
+            Self::evaluate_rbf_into(&eval_skel, &self.rbf_systems, &mut banks_out)?;
         }
-        eval_skel.evaluate_world_poses()
+        let poses = eval_skel.evaluate_world_poses()?;
+        Ok((poses, banks_out))
     }
 
     fn evaluate_rbf_into(
@@ -895,5 +912,94 @@ mod tests {
         // Empty clip and unmapped tracks are hard errors.
         let empty = Clip::new("empty", 1.0, 2.0, false);
         assert!(tall.retarget_clip_from(&src_rig.skeleton, &empty, &bmap).is_err());
+    }
+
+    #[test]
+    fn rig03_rig04_constraint_entries_and_driver_shapekey_evaluation() {
+        use crate::core::drivers::constraints_stack::{ConstraintSpace, RigConstraintEntry};
+        use crate::core::drivers::driver_system::{
+            DriverCombination, DriverInstance, DriverSpace, DriverTarget, DriverVariable,
+            DrvChannel,
+        };
+        use crate::shapekeys::{ShapeKeyBank, ShapeKeyDelta};
+
+        let mut rig = RigSystem::new();
+        rig.skeleton
+            .add_bone(RigBone::new("driver_b", None, Vec3::ZERO, Vec3::Y))
+            .unwrap();
+        rig.skeleton
+            .add_bone(RigBone::new("target_b", None, Vec3::ZERO, Vec3::Y))
+            .unwrap();
+        rig.skeleton
+            .add_bone(RigBone::new("driven_b", None, Vec3::ZERO, Vec3::Y))
+            .unwrap();
+        rig.skeleton.bones.get_mut("target_b").unwrap().local_pos = Vec3::new(0.0, 4.0, 0.0);
+        rig.skeleton.bones.get_mut("driver_b").unwrap().local_pos = Vec3::new(0.6, 0.0, 0.0);
+
+        let mut half_entry = RigConstraintEntry::new(
+            "copy_half",
+            RigConstraint::CopyLocation {
+                name: "copy_half".into(),
+                bone: "driven_b".into(),
+                source: "target_b".into(),
+                use_x: true,
+                use_y: true,
+                use_z: true,
+                invert_x: false,
+                invert_y: false,
+                invert_z: false,
+                offset: Vec3::ZERO,
+                influence: 1.0,
+            },
+        );
+        half_entry.influence = 0.5;
+        half_entry.owner_space = ConstraintSpace::Local;
+        half_entry.target_space = ConstraintSpace::Local;
+        let mut disabled_entry = RigConstraintEntry::new(
+            "disabled_copy",
+            RigConstraint::CopyLocation {
+                name: "disabled_copy".into(),
+                bone: "driven_b".into(),
+                source: "target_b".into(),
+                use_x: true,
+                use_y: true,
+                use_z: true,
+                invert_x: false,
+                invert_y: false,
+                invert_z: false,
+                offset: Vec3::ZERO,
+                influence: 1.0,
+            },
+        );
+        disabled_entry.enabled = false;
+        rig.constraint_entries = vec![half_entry, disabled_entry];
+
+        let mut bank = ShapeKeyBank::new();
+        bank.insert_target("smile", vec![ShapeKeyDelta { vertex_index: 0, offset: [0.0, 0.2, 0.0] }]);
+        rig.shape_keys.insert("head".into(), bank);
+        rig.drivers.push(DriverInstance {
+            name: "smile_drv".into(),
+            variables: vec![DriverVariable::TransformChannel {
+                bone: "driver_b".into(),
+                channel: DrvChannel::PosX,
+                space: DriverSpace::Pose,
+            }],
+            combination: DriverCombination::Single,
+            scale: 1.0,
+            offset: 0.0,
+            target: DriverTarget::ShapeKey {
+                part: "head".into(),
+                key: "smile".into(),
+            },
+        });
+
+        let (poses, banks) = rig.evaluate_with_shape_keys().expect("evaluate_with_shape_keys");
+        assert!(
+            (poses["driven_b"].world_head.y - 2.0).abs() < 1e-3,
+            "constraint entry influence=0.5 must place driven_b at y=2.0, got {:?}",
+            poses["driven_b"].world_head
+        );
+        let w = banks["head"].targets["smile"].weight;
+        assert!((w - 0.6).abs() < 1e-4, "driver must drive shape-key weight to 0.6, got {w}");
     }
 }
