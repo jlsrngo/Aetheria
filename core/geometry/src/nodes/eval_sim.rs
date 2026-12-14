@@ -590,8 +590,20 @@ pub(super) fn eval_xpbd_solver(
     if out.verts.is_empty() || *steps == 0 {
         return Ok(GeoValue::Mesh(out));
     }
+    let mut col_edges: Vec<(Vec3, Vec3)> = Vec::new();
     let col_tris: Vec<(Vec3, Vec3, Vec3, Vec3, Vec3, Vec3, Vec3)> = if let Some(cid) = collider {
         let cm = GeometryNodeGraph::coerce_to_mesh(graph.eval_node(cid, external, visiting, cache)?)?;
+        let mut seen_edges = std::collections::BTreeSet::new();
+        for f in &cm.faces {
+            let m = f.verts.len();
+            for k in 0..m {
+                let (u, v) = (f.verts[k], f.verts[(k + 1) % m]);
+                let ek = if u < v { (u, v) } else { (v, u) };
+                if seen_edges.insert(ek) {
+                    col_edges.push((cm.verts[ek.0], cm.verts[ek.1]));
+                }
+            }
+        }
         let mut vnorms = vec![Vec3::ZERO; cm.verts.len()];
         for fi in 0..cm.faces.len() {
             let fnrm = cm.face_normal(fi);
@@ -777,12 +789,13 @@ pub(super) fn eval_xpbd_solver(
     }
     let mut vel = vec![Vec3::ZERO; out.verts.len()];
     let damp = (1.0 - *damping).clamp(0.0, 1.0);
+    let edge_damp = (*damping).clamp(0.0, 1.0) * 0.25;
     let total_steps = (*steps).min(512);
-    let mut on_collider = vec![false; out.verts.len()];
+    let mut contact_normal: Vec<Option<Vec3>> = vec![None; out.verts.len()];
     for _ in 0..total_steps {
         let prev = out.verts.clone();
         for i in 0..out.verts.len() {
-            on_collider[i] = false;
+            contact_normal[i] = None;
             if inv_mass[i] == 0.0 {
                 continue;
             }
@@ -890,7 +903,50 @@ pub(super) fn eval_xpbd_solver(
                         let sd = (*p - cp).dot(n);
                         if sd < col_margin && sd > -0.25 * col_ext {
                             *p = cp + n * col_margin;
-                            on_collider[i] = true;
+                            contact_normal[i] = Some(n);
+                        }
+                    }
+                }
+            }
+            if !col_edges.is_empty() {
+                for &(a, b, _rest, _comp) in &constraints {
+                    let wa = inv_mass[a];
+                    let wb = inv_mass[b];
+                    let wsum = wa + wb;
+                    if wsum <= 1e-12 {
+                        continue;
+                    }
+                    let (pa, pb) = (out.verts[a], out.verts[b]);
+                    let emin = pa.min(pb) - Vec3::splat(col_margin);
+                    let emax = pa.max(pb) + Vec3::splat(col_margin);
+                    if emax.x < col_bmin.x || emin.x > col_bmax.x
+                        || emax.y < col_bmin.y || emin.y > col_bmax.y
+                        || emax.z < col_bmin.z || emin.z > col_bmax.z
+                    {
+                        continue;
+                    }
+                    for &(c0, c1) in &col_edges {
+                        let (p_cloth, p_col, s) = xpbd_closest_pts_seg_seg(pa, pb, c0, c1);
+                        let diff = p_cloth - p_col;
+                        let d2 = diff.len_sq();
+                        if d2 > 1e-24 && d2 < col_margin * col_margin {
+                            let d = d2.sqrt();
+                            let n = diff / d;
+                            let push = col_margin - d;
+                            let b0 = 1.0 - s;
+                            let b1 = s;
+                            let denom = wa * b0 * b0 + wb * b1 * b1;
+                            if denom > 1e-12 {
+                                let k = push / denom;
+                                if wa > 0.0 {
+                                    out.verts[a] += n * (k * wa * b0);
+                                    contact_normal[a].get_or_insert(n);
+                                }
+                                if wb > 0.0 {
+                                    out.verts[b] += n * (k * wb * b1);
+                                    contact_normal[b].get_or_insert(n);
+                                }
+                            }
                         }
                     }
                 }
@@ -906,7 +962,7 @@ pub(super) fn eval_xpbd_solver(
         for i in 0..out.verts.len() {
             if inv_mass[i] > 0.0 {
                 vel[i] = (out.verts[i] - prev[i]) / *dt;
-                // K-SIM16 friction: damp tangential velocity on floor or collider.
+                // K-SIM16 Coulomb friction: damp tangential velocity only (preserve normal).
                 if *friction > 0.0 {
                     let keep = 1.0 - friction.clamp(0.0, 1.0);
                     if let Some(fz) = floor_z {
@@ -915,14 +971,72 @@ pub(super) fn eval_xpbd_solver(
                             vel[i].y *= keep;
                         }
                     }
-                    if on_collider[i] {
-                        vel[i] = vel[i] * keep;
+                    if let Some(n) = contact_normal[i] {
+                        let vn = n * vel[i].dot(n);
+                        let vt = vel[i] - vn;
+                        vel[i] = vn + vt * keep;
                     }
                 }
             } else {
                 vel[i] = Vec3::ZERO;
             }
         }
+        // XPBD edge-wise linear damping (`LinearDampingConstraintSet`): damps relative stretch
+        // velocity along edges while preserving rigid-body motion.
+        if edge_damp > 0.0 {
+            for &(a, b, _rest, _comp) in &constraints {
+                let wa = inv_mass[a];
+                let wb = inv_mass[b];
+                let wsum = wa + wb;
+                if wsum <= 1e-12 {
+                    continue;
+                }
+                let dir = (out.verts[b] - out.verts[a]).normalized();
+                if dir.len_sq() < 1e-12 {
+                    continue;
+                }
+                let dv = (vel[b] - vel[a]).dot(dir) * edge_damp;
+                if wa > 0.0 {
+                    vel[a] += dir * (dv * (wa / wsum));
+                }
+                if wb > 0.0 {
+                    vel[b] = vel[b] - dir * (dv * (wb / wsum));
+                }
+            }
+        }
     }
     Ok(GeoValue::Mesh(out))
+}
+
+fn xpbd_closest_pts_seg_seg(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3) -> (Vec3, Vec3, f64) {
+    let d1 = q1 - p1;
+    let d2 = q2 - p2;
+    let r = p1 - p2;
+    let a = d1.dot(d1);
+    let e = d2.dot(d2);
+    let f = d2.dot(r);
+    let (s, t) = if a <= 1e-18 && e <= 1e-18 {
+        (0.0, 0.0)
+    } else if a <= 1e-18 {
+        (0.0, (f / e).clamp(0.0, 1.0))
+    } else {
+        let c = d1.dot(r);
+        if e <= 1e-18 {
+            ((-c / a).clamp(0.0, 1.0), 0.0)
+        } else {
+            let b = d1.dot(d2);
+            let denom = a * e - b * b;
+            let mut s = if denom != 0.0 { ((b * f - c * e) / denom).clamp(0.0, 1.0) } else { 0.0 };
+            let mut t = (b * s + f) / e;
+            if t < 0.0 {
+                t = 0.0;
+                s = (-c / a).clamp(0.0, 1.0);
+            } else if t > 1.0 {
+                t = 1.0;
+                s = ((b - c) / a).clamp(0.0, 1.0);
+            }
+            (s, t)
+        }
+    };
+    (p1 + d1 * s, p2 + d2 * t, s)
 }
