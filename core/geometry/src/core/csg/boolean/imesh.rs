@@ -1160,12 +1160,6 @@ where
     if tris.len() < 4 {
         return Err("[CHECK] exact IMesh arrangement: mesh has fewer than 4 non-degenerate triangles".into());
     }
-    if tris.len() > 100_000 {
-        return Err(format!(
-            "[CHECK] exact IMesh arrangement: {} triangles exceed exact-arrangement cap (100000)",
-            tris.len()
-        ));
-    }
 
     // Group triangle indices per supporting plane and compute per-plane f64 AABBs.
     let mut plane_tris: Vec<Vec<usize>> = vec![Vec::new(); planes.len()];

@@ -65,12 +65,11 @@ pub fn blosc_decompress(src: &[u8]) -> Result<Vec<u8>, String> {
     }
     let compformat = (flags >> 5) & 0x07;
     match compformat {
-        1 | 3 | 4 => {
+        0 | 1 | 3 | 4 => {
             if compversion != 1 {
                 return Err(err(&format!("unsupported codec format version {compversion}")));
             }
         }
-        0 => return Err(err("BLOSCLZ block payloads are not supported")),
         2 => return Err(err("Snappy block payloads are not supported")),
         other => return Err(err(&format!("unknown codec format {other}"))),
     }
@@ -159,6 +158,7 @@ fn decompress_block(
 
 fn decode_split(compformat: u8, data: &[u8], expected: usize) -> Result<Vec<u8>, String> {
     match compformat {
+        0 => blosclz_block_decompress(data, expected),
         1 => lz4_block_decompress(data, expected),
         3 => {
             // ZLIB block payload: 2-byte zlib header + DEFLATE + Adler-32.
@@ -184,6 +184,50 @@ fn decode_split(compformat: u8, data: &[u8], expected: usize) -> Result<Vec<u8>,
         }
         _ => Err(err(&format!("unsupported codec format {compformat}"))),
     }
+}
+
+/// Strict BloscLZ (FastLZ-derived) block decoder: output length must match `expected` exactly.
+fn blosclz_block_decompress(src: &[u8], expected: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(expected);
+    let mut ip = 0usize;
+    while ip < src.len() {
+        let ctrl = src[ip];
+        ip += 1;
+        if ctrl < 32 {
+            let run = (ctrl as usize) + 1;
+            if ip + run > src.len() || out.len() + run > expected {
+                return Err(err("blosclz literal overrun"));
+            }
+            out.extend_from_slice(&src[ip..ip + run]);
+            ip += run;
+        } else {
+            let code = (ctrl >> 5) as usize;
+            let mut len = code + 2;
+            if code == 7 {
+                if ip >= src.len() {
+                    return Err(err("blosclz truncated match length"));
+                }
+                len += src[ip] as usize;
+                ip += 1;
+            }
+            if ip >= src.len() {
+                return Err(err("blosclz truncated match offset"));
+            }
+            let ofs = (((ctrl & 0x1f) as usize) << 8) + 1 + (src[ip] as usize);
+            ip += 1;
+            if ofs > out.len() || out.len() + len > expected {
+                return Err(err("blosclz match out of bounds"));
+            }
+            for _ in 0..len {
+                let b = out[out.len() - ofs];
+                out.push(b);
+            }
+        }
+    }
+    if out.len() != expected {
+        return Err(err("blosclz decoded length mismatch"));
+    }
+    Ok(out)
 }
 
 /// Strict LZ4 block decoder: output length must match `expected` exactly.
