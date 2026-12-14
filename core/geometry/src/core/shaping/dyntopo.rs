@@ -109,14 +109,34 @@ pub fn split_long_edges(
     out.verts = verts;
     out.faces.clear();
 
-    let push_tri = |out: &mut PolyMesh, template: &crate::core::mesh::Face, a: usize, b: usize, c: usize| {
+    let push_tri = |out: &mut PolyMesh,
+                    template: &crate::core::mesh::Face,
+                    a: usize,
+                    b: usize,
+                    c: usize,
+                    uv_lookup: &BTreeMap<usize, [f32; 2]>,
+                    col_lookup: &BTreeMap<usize, [f32; 4]>| {
         if a == b || b == c || a == c {
             return;
         }
         let mut nf = template.clone();
         nf.verts = smallvec::smallvec![a, b, c];
-        nf.uvs.clear();
-        nf.colors.clear();
+        if !uv_lookup.is_empty() {
+            nf.uvs = [a, b, c]
+                .into_iter()
+                .map(|vi| uv_lookup.get(&vi).copied().unwrap_or([0.0, 0.0]))
+                .collect();
+        } else {
+            nf.uvs.clear();
+        }
+        if !col_lookup.is_empty() {
+            nf.colors = [a, b, c]
+                .into_iter()
+                .map(|vi| col_lookup.get(&vi).copied().unwrap_or([1.0, 1.0, 1.0, 1.0]))
+                .collect();
+        } else {
+            nf.colors.clear();
+        }
         nf.op_id = op_id;
         out.faces.push(nf);
     };
@@ -143,65 +163,95 @@ pub fn split_long_edges(
             out.faces.push(face.clone());
             continue;
         }
+        let mut uv_lookup: BTreeMap<usize, [f32; 2]> = BTreeMap::new();
+        if face.uvs.len() == m {
+            for i in 0..m {
+                uv_lookup.insert(face.verts[i], face.uvs[i]);
+                if let Some(mid) = edge_mids[i] {
+                    let u0 = face.uvs[i];
+                    let u1 = face.uvs[(i + 1) % m];
+                    uv_lookup.insert(mid, [0.5 * (u0[0] + u1[0]), 0.5 * (u0[1] + u1[1])]);
+                }
+            }
+        }
+        let mut col_lookup: BTreeMap<usize, [f32; 4]> = BTreeMap::new();
+        if face.colors.len() == m {
+            for i in 0..m {
+                col_lookup.insert(face.verts[i], face.colors[i]);
+                if let Some(mid) = edge_mids[i] {
+                    let c0 = face.colors[i];
+                    let c1 = face.colors[(i + 1) % m];
+                    col_lookup.insert(
+                        mid,
+                        [
+                            0.5 * (c0[0] + c1[0]),
+                            0.5 * (c0[1] + c1[1]),
+                            0.5 * (c0[2] + c1[2]),
+                            0.5 * (c0[3] + c1[3]),
+                        ],
+                    );
+                }
+            }
+        }
         if m == 3 {
             let (v0, v1, v2) = (face.verts[0], face.verts[1], face.verts[2]);
             match (edge_mids[0], edge_mids[1], edge_mids[2]) {
                 (Some(m0), Some(m1), Some(m2)) => {
                     // 3 split edges -> 4 Loop sub-triangles
-                    push_tri(&mut out, face, v0, m0, m2);
-                    push_tri(&mut out, face, m0, v1, m1);
-                    push_tri(&mut out, face, m2, m1, v2);
-                    push_tri(&mut out, face, m0, m1, m2);
+                    push_tri(&mut out, face, v0, m0, m2, &uv_lookup, &col_lookup);
+                    push_tri(&mut out, face, m0, v1, m1, &uv_lookup, &col_lookup);
+                    push_tri(&mut out, face, m2, m1, v2, &uv_lookup, &col_lookup);
+                    push_tri(&mut out, face, m0, m1, m2, &uv_lookup, &col_lookup);
                 }
                 (Some(m0), None, None) => {
-                    push_tri(&mut out, face, v0, m0, v2);
-                    push_tri(&mut out, face, m0, v1, v2);
+                    push_tri(&mut out, face, v0, m0, v2, &uv_lookup, &col_lookup);
+                    push_tri(&mut out, face, m0, v1, v2, &uv_lookup, &col_lookup);
                 }
                 (None, Some(m1), None) => {
-                    push_tri(&mut out, face, v1, m1, v0);
-                    push_tri(&mut out, face, m1, v2, v0);
+                    push_tri(&mut out, face, v1, m1, v0, &uv_lookup, &col_lookup);
+                    push_tri(&mut out, face, m1, v2, v0, &uv_lookup, &col_lookup);
                 }
                 (None, None, Some(m2)) => {
-                    push_tri(&mut out, face, v2, m2, v1);
-                    push_tri(&mut out, face, m2, v0, v1);
+                    push_tri(&mut out, face, v2, m2, v1, &uv_lookup, &col_lookup);
+                    push_tri(&mut out, face, m2, v0, v1, &uv_lookup, &col_lookup);
                 }
                 (Some(m0), Some(m1), None) => {
                     // Shared corner is v1; remaining quad is (m0, m1, v2, v0)
-                    push_tri(&mut out, face, m0, v1, m1);
+                    push_tri(&mut out, face, m0, v1, m1, &uv_lookup, &col_lookup);
                     let d_m0_v2 = (out.verts[m0] - out.verts[v2]).len_sq();
                     let d_m1_v0 = (out.verts[m1] - out.verts[v0]).len_sq();
                     if d_m0_v2 <= d_m1_v0 {
-                        push_tri(&mut out, face, v0, m0, v2);
-                        push_tri(&mut out, face, m0, m1, v2);
+                        push_tri(&mut out, face, v0, m0, v2, &uv_lookup, &col_lookup);
+                        push_tri(&mut out, face, m0, m1, v2, &uv_lookup, &col_lookup);
                     } else {
-                        push_tri(&mut out, face, v0, m0, m1);
-                        push_tri(&mut out, face, v0, m1, v2);
+                        push_tri(&mut out, face, v0, m0, m1, &uv_lookup, &col_lookup);
+                        push_tri(&mut out, face, v0, m1, v2, &uv_lookup, &col_lookup);
                     }
                 }
                 (None, Some(m1), Some(m2)) => {
                     // Shared corner is v2; remaining quad is (v0, v1, m1, m2)
-                    push_tri(&mut out, face, m1, v2, m2);
+                    push_tri(&mut out, face, m1, v2, m2, &uv_lookup, &col_lookup);
                     let d_m1_v0 = (out.verts[m1] - out.verts[v0]).len_sq();
                     let d_m2_v1 = (out.verts[m2] - out.verts[v1]).len_sq();
                     if d_m1_v0 <= d_m2_v1 {
-                        push_tri(&mut out, face, v0, v1, m1);
-                        push_tri(&mut out, face, v0, m1, m2);
+                        push_tri(&mut out, face, v0, v1, m1, &uv_lookup, &col_lookup);
+                        push_tri(&mut out, face, v0, m1, m2, &uv_lookup, &col_lookup);
                     } else {
-                        push_tri(&mut out, face, v1, m1, m2);
-                        push_tri(&mut out, face, v0, v1, m2);
+                        push_tri(&mut out, face, v1, m1, m2, &uv_lookup, &col_lookup);
+                        push_tri(&mut out, face, v0, v1, m2, &uv_lookup, &col_lookup);
                     }
                 }
                 (Some(m0), None, Some(m2)) => {
                     // Shared corner is v0; remaining quad is (m0, v1, v2, m2)
-                    push_tri(&mut out, face, m2, v0, m0);
+                    push_tri(&mut out, face, m2, v0, m0, &uv_lookup, &col_lookup);
                     let d_m0_v2 = (out.verts[m0] - out.verts[v2]).len_sq();
                     let d_m2_v1 = (out.verts[m2] - out.verts[v1]).len_sq();
                     if d_m0_v2 <= d_m2_v1 {
-                        push_tri(&mut out, face, m0, v1, v2);
-                        push_tri(&mut out, face, m0, v2, m2);
+                        push_tri(&mut out, face, m0, v1, v2, &uv_lookup, &col_lookup);
+                        push_tri(&mut out, face, m0, v2, m2, &uv_lookup, &col_lookup);
                     } else {
-                        push_tri(&mut out, face, m0, v1, m2);
-                        push_tri(&mut out, face, m2, v1, v2);
+                        push_tri(&mut out, face, m0, v1, m2, &uv_lookup, &col_lookup);
+                        push_tri(&mut out, face, m2, v1, v2, &uv_lookup, &col_lookup);
                     }
                 }
                 (None, None, None) => unreachable!(),
@@ -215,6 +265,23 @@ pub fn split_long_edges(
             centroid = centroid * (1.0 / m as f64);
             let fc = out.verts.len();
             out.verts.push(centroid);
+            if face.uvs.len() == m {
+                let mut sum = [0.0f32; 2];
+                for u in &face.uvs {
+                    sum[0] += u[0];
+                    sum[1] += u[1];
+                }
+                uv_lookup.insert(fc, [sum[0] / m as f32, sum[1] / m as f32]);
+            }
+            if face.colors.len() == m {
+                let mut sum = [0.0f32; 4];
+                for c in &face.colors {
+                    for k in 0..4 {
+                        sum[k] += c[k];
+                    }
+                }
+                col_lookup.insert(fc, [sum[0] / m as f32, sum[1] / m as f32, sum[2] / m as f32, sum[3] / m as f32]);
+            }
 
             let mut loop_verts = Vec::with_capacity(m + split_count);
             for i in 0..m {
@@ -225,7 +292,7 @@ pub fn split_long_edges(
             }
             let l = loop_verts.len();
             for i in 0..l {
-                push_tri(&mut out, face, fc, loop_verts[i], loop_verts[(i + 1) % l]);
+                push_tri(&mut out, face, fc, loop_verts[i], loop_verts[(i + 1) % l], &uv_lookup, &col_lookup);
             }
         }
     }
@@ -439,17 +506,40 @@ pub fn collapse_short_edges(
         for face in &mut work.faces {
             if face.verts.contains(&del) {
                 face.op_id = op_id;
+                let keep_uv = face.uvs.len() == face.verts.len();
+                let keep_col = face.colors.len() == face.verts.len();
+                let has_kept = face.verts.contains(&kept);
                 let mut new_verts: Vec<usize> = Vec::with_capacity(face.verts.len());
-                for &v in &face.verts {
+                let mut new_uvs: Vec<[f32; 2]> = Vec::new();
+                let mut new_cols: Vec<[f32; 4]> = Vec::new();
+                for (ci, &v) in face.verts.iter().enumerate() {
                     if v == del {
-                        if !face.verts.contains(&kept) {
+                        if !has_kept {
                             new_verts.push(kept);
+                            if keep_uv {
+                                new_uvs.push(face.uvs[ci]);
+                            }
+                            if keep_col {
+                                new_cols.push(face.colors[ci]);
+                            }
                         }
                     } else {
                         new_verts.push(v);
+                        if keep_uv {
+                            new_uvs.push(face.uvs[ci]);
+                        }
+                        if keep_col {
+                            new_cols.push(face.colors[ci]);
+                        }
                     }
                 }
                 face.verts = new_verts.into_iter().collect();
+                if keep_uv {
+                    face.uvs = new_uvs;
+                }
+                if keep_col {
+                    face.colors = new_cols;
+                }
             }
         }
         work.faces.retain(|f| f.verts.len() >= 3);
@@ -800,5 +890,21 @@ mod tests {
         assert!(changed_tri);
         assert!(out_tri.faces.len() > tri.faces.len());
         assert!(out_tri.faces.iter().all(|f| f.verts.len() == 3), "every triangle split must remain strictly triangular");
+    }
+
+    #[test]
+    fn dyntopo_preserves_and_interpolates_uvs_and_colors() {
+        let mut cube = make_box(4.0, 4.0, 4.0, 1);
+        crate::core::uv::cube_project_ex(&mut cube, 1.0, None, 0.0, false).unwrap();
+        for f in &mut cube.faces {
+            f.colors = vec![[0.2, 0.6, 0.9, 1.0]; f.verts.len()];
+        }
+        let settings = DyntopoSettings { max_edge_length: 0.6, voxel_size: 0.4 };
+        let (out, changed) = dyntopo_retessellate_local(&cube, Vec3::new(2.0, 2.0, 0.0), 1.6, &settings, 11).unwrap();
+        assert!(changed);
+        assert!(
+            out.faces.iter().all(|f| f.uvs.len() == f.verts.len() && f.colors.len() == f.verts.len()),
+            "dyntopo split/collapse must retain matching per-corner UVs and vertex colors"
+        );
     }
 }

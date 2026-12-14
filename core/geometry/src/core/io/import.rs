@@ -1,15 +1,34 @@
-//! Pure-Rust, zero-external-crate 3D asset importers (`.glb`, `.obj`, `.stl`).
+//! Pure-Rust, zero-external-crate 3D asset importers (`.glb`, `.obj`, `.ply`, `.stl`).
 //! Designed for fast, deterministic headless server item processing & CAD round-tripping.
 
+use super::ply::read_ply_bytes_with_limits;
 use crate::math::{Aabb, Vec3};
-use crate::mesh::{Material, PolyMesh};
+use crate::mesh::{Face, Material, PolyMesh};
 use serde_json::Value;
 use smallvec::SmallVec;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-const MAX_IMPORT_BYTES: usize = 32 * 1024 * 1024;
-const MAX_IMPORT_FACES: usize = 200_000;
+const MAX_IMPORT_BYTES: usize = 256 * 1024 * 1024;
+const MAX_IMPORT_FACES: usize = 5_000_000;
+
+/// Configurable resource limits and axis options for mesh asset imports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImportOptions {
+    pub max_bytes: usize,
+    pub max_faces: usize,
+    pub yup: Option<bool>,
+}
+
+impl Default for ImportOptions {
+    fn default() -> Self {
+        Self {
+            max_bytes: MAX_IMPORT_BYTES,
+            max_faces: MAX_IMPORT_FACES,
+            yup: None,
+        }
+    }
+}
 
 fn ensure_outward_winding_if_closed(mesh: &mut PolyMesh) {
     let inv = crate::invariants::MeshInvariants::compute(mesh);
@@ -40,15 +59,56 @@ fn weld_key_q(v: Vec3, quant: f64) -> (i64, i64, i64) {
     )
 }
 
-/// Import a Wavefront `.obj` mesh from bytes (supports `v`, `f`, `v/vt/vn`, negative indices, n-gons).
+fn resolve_obj_idx(raw: isize, len: usize, kind: &str) -> Result<usize, String> {
+    let idx = if raw > 0 {
+        (raw - 1) as usize
+    } else if raw < 0 {
+        let abs = raw.unsigned_abs();
+        if abs > len {
+            return Err(format!("OBJ negative {kind} index {raw} out of range"));
+        }
+        len - abs
+    } else {
+        return Err(format!("OBJ {kind} index 0 is invalid"));
+    };
+    if idx >= len {
+        return Err(format!("OBJ {kind} index {raw} out of range"));
+    }
+    Ok(idx)
+}
+
+/// Import a Wavefront `.obj` mesh from bytes (supports `v [r g b]`, `vt`, `vn`, `usemtl`,
+/// `o`/`g`, negative indices, and n-gons) with default limits (`256 MiB`, `5M` faces).
 pub fn read_obj_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
-    if bytes.len() > MAX_IMPORT_BYTES {
-        return Err(format!("OBJ exceeds max size ({MAX_IMPORT_BYTES} bytes)"));
+    read_obj_bytes_with_limits(bytes, MAX_IMPORT_BYTES, MAX_IMPORT_FACES)
+}
+
+/// Import a Wavefront `.obj` mesh from bytes with explicit size and face limits.
+pub fn read_obj_bytes_with_limits(
+    bytes: &[u8],
+    max_bytes: usize,
+    max_faces: usize,
+) -> Result<PolyMesh, String> {
+    if bytes.len() > max_bytes {
+        return Err(format!("OBJ exceeds max size ({max_bytes} bytes)"));
     }
     let text = std::str::from_utf8(bytes).map_err(|e| format!("OBJ invalid UTF-8: {e}"))?;
     let mut raw_verts: Vec<Vec3> = Vec::new();
+    let mut raw_vcols: Vec<Option<[f32; 4]>> = Vec::new();
+    let mut raw_uvs: Vec<[f32; 2]> = Vec::new();
+    let mut raw_normals: Vec<Vec3> = Vec::new();
     let mut raw_bb = Aabb::empty();
-    let mut raw_faces: Vec<SmallVec<[usize; 4]>> = Vec::new();
+
+    struct ObjRawFace {
+        corners: SmallVec<[(usize, Option<usize>, Option<usize>); 4]>,
+        mat_id: u16,
+        group: Option<String>,
+    }
+    let mut raw_faces: Vec<ObjRawFace> = Vec::new();
+    let mut mat_names: Vec<String> = vec!["default".to_owned()];
+    let mut mat_index: HashMap<String, u16> = HashMap::from([("default".to_owned(), 0)]);
+    let mut cur_mat_id: u16 = 0;
+    let mut cur_group: Option<String> = None;
 
     for line in text.lines() {
         let l = line.split('#').next().unwrap_or("").trim();
@@ -57,70 +117,159 @@ pub fn read_obj_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
         }
         let mut parts = l.split_whitespace();
         let Some(tag) = parts.next() else { continue };
-        if tag == "v" {
-            let x: f64 = parts.next().ok_or("OBJ v missing x")?.parse().map_err(|e| format!("OBJ v x: {e}"))?;
-            let y: f64 = parts.next().ok_or("OBJ v missing y")?.parse().map_err(|e| format!("OBJ v y: {e}"))?;
-            let z: f64 = parts.next().ok_or("OBJ v missing z")?.parse().map_err(|e| format!("OBJ v z: {e}"))?;
-            if !x.is_finite() || !y.is_finite() || !z.is_finite() {
-                return Err("OBJ contains non-finite vertex coordinate".into());
-            }
-            let p = Vec3::new(x, y, z);
-            raw_bb.include(p);
-            raw_verts.push(p);
-        } else if tag == "f" {
-            if raw_faces.len() >= MAX_IMPORT_FACES {
-                return Err(format!("OBJ exceeds max face budget ({MAX_IMPORT_FACES})"));
-            }
-            let mut face_verts: SmallVec<[usize; 4]> = SmallVec::new();
-            for tok in parts {
-                let idx_str = tok.split('/').next().unwrap_or("");
-                if idx_str.is_empty() {
-                    continue;
+        match tag {
+            "v" => {
+                let x: f64 = parts.next().ok_or("OBJ v missing x")?.parse().map_err(|e| format!("OBJ v x: {e}"))?;
+                let y: f64 = parts.next().ok_or("OBJ v missing y")?.parse().map_err(|e| format!("OBJ v y: {e}"))?;
+                let z: f64 = parts.next().ok_or("OBJ v missing z")?.parse().map_err(|e| format!("OBJ v z: {e}"))?;
+                if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+                    return Err("OBJ contains non-finite vertex coordinate".into());
                 }
-                let raw_idx: isize = idx_str.parse().map_err(|e| format!("OBJ face index '{tok}': {e}"))?;
-                let vi = if raw_idx > 0 {
-                    (raw_idx - 1) as usize
-                } else if raw_idx < 0 {
-                    let abs = raw_idx.unsigned_abs();
-                    if abs > raw_verts.len() {
-                        return Err(format!("OBJ negative vertex index {raw_idx} out of range"));
+                let vcol = match (parts.next(), parts.next(), parts.next()) {
+                    (Some(rs), Some(gs), Some(bs)) => {
+                        let r = rs.parse::<f32>().ok().filter(|v| v.is_finite());
+                        let g = gs.parse::<f32>().ok().filter(|v| v.is_finite());
+                        let b = bs.parse::<f32>().ok().filter(|v| v.is_finite());
+                        match (r, g, b) {
+                            (Some(r), Some(g), Some(b)) => Some([r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0), 1.0]),
+                            _ => None,
+                        }
                     }
-                    raw_verts.len() - abs
-                } else {
-                    return Err("OBJ vertex index 0 is invalid".into());
+                    _ => None,
                 };
-                if vi >= raw_verts.len() {
-                    return Err(format!("OBJ vertex index {raw_idx} out of range"));
+                let p = Vec3::new(x, y, z);
+                raw_bb.include(p);
+                raw_verts.push(p);
+                raw_vcols.push(vcol);
+            }
+            "vt" => {
+                let u: f32 = parts.next().ok_or("OBJ vt missing u")?.parse().map_err(|e| format!("OBJ vt u: {e}"))?;
+                let v: f32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                if !u.is_finite() || !v.is_finite() {
+                    return Err("OBJ contains non-finite UV coordinate".into());
                 }
-                face_verts.push(vi);
+                raw_uvs.push([u, v]);
             }
-            if face_verts.len() >= 3 {
-                raw_faces.push(face_verts);
+            "vn" => {
+                let nx: f64 = parts.next().ok_or("OBJ vn missing x")?.parse().map_err(|e| format!("OBJ vn x: {e}"))?;
+                let ny: f64 = parts.next().ok_or("OBJ vn missing y")?.parse().map_err(|e| format!("OBJ vn y: {e}"))?;
+                let nz: f64 = parts.next().ok_or("OBJ vn missing z")?.parse().map_err(|e| format!("OBJ vn z: {e}"))?;
+                if !nx.is_finite() || !ny.is_finite() || !nz.is_finite() {
+                    return Err("OBJ contains non-finite normal".into());
+                }
+                raw_normals.push(Vec3::new(nx, ny, nz));
             }
+            "usemtl" => {
+                let name = parts.collect::<Vec<_>>().join(" ");
+                if !name.is_empty() {
+                    cur_mat_id = if let Some(&id) = mat_index.get(&name) {
+                        id
+                    } else {
+                        let id = u16::try_from(mat_names.len()).unwrap_or(0);
+                        if id as usize == mat_names.len() {
+                            mat_names.push(name.clone());
+                            mat_index.insert(name, id);
+                            id
+                        } else {
+                            0
+                        }
+                    };
+                }
+            }
+            "o" | "g" => {
+                let name = parts.next().unwrap_or("").trim();
+                cur_group = (!name.is_empty()).then(|| name.to_owned());
+            }
+            "f" => {
+                if raw_faces.len() >= max_faces {
+                    return Err(format!("OBJ exceeds max face budget ({max_faces})"));
+                }
+                let mut corners: SmallVec<[(usize, Option<usize>, Option<usize>); 4]> = SmallVec::new();
+                for tok in parts {
+                    let mut segs = tok.split('/');
+                    let idx_str = segs.next().unwrap_or("");
+                    if idx_str.is_empty() {
+                        continue;
+                    }
+                    let raw_vi: isize = idx_str.parse().map_err(|e| format!("OBJ face index '{tok}': {e}"))?;
+                    let vi = resolve_obj_idx(raw_vi, raw_verts.len(), "vertex")?;
+                    let vt = match segs.next() {
+                        Some(s) if !s.is_empty() => {
+                            let r: isize = s.parse().map_err(|e| format!("OBJ texcoord index '{tok}': {e}"))?;
+                            Some(resolve_obj_idx(r, raw_uvs.len(), "texcoord")?)
+                        }
+                        _ => None,
+                    };
+                    let vn = match segs.next() {
+                        Some(s) if !s.is_empty() => {
+                            let r: isize = s.parse().map_err(|e| format!("OBJ normal index '{tok}': {e}"))?;
+                            Some(resolve_obj_idx(r, raw_normals.len(), "normal")?)
+                        }
+                        _ => None,
+                    };
+                    corners.push((vi, vt, vn));
+                }
+                if corners.len() >= 3 {
+                    raw_faces.push(ObjRawFace {
+                        corners,
+                        mat_id: cur_mat_id,
+                        group: cur_group.clone(),
+                    });
+                }
+            }
+            _ => {}
         }
     }
     let quant = weld_quant_from_aabb(&raw_bb);
     let mut mesh = PolyMesh::new();
+    mesh.materials = mat_names
+        .into_iter()
+        .map(|name| Material { name, ..Material::default() })
+        .collect();
     let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::with_capacity(raw_verts.len());
     for raw_face in raw_faces {
-        let mut face_verts: SmallVec<[usize; 4]> = SmallVec::with_capacity(raw_face.len());
-        for vi in raw_face {
+        let has_uvs = raw_face.corners.iter().all(|c| c.1.is_some());
+        let has_cols = raw_face.corners.iter().all(|c| raw_vcols[c.0].is_some());
+        let mut face_verts: SmallVec<[usize; 4]> = SmallVec::with_capacity(raw_face.corners.len());
+        let mut face_uvs: Vec<[f32; 2]> = Vec::new();
+        let mut face_cols: Vec<[f32; 4]> = Vec::new();
+        for (vi, vt, _vn) in raw_face.corners {
             let p = raw_verts[vi];
             let mapped = *weld.entry(weld_key_q(p, quant)).or_insert_with(|| mesh.add_vert(p));
             if face_verts.last().copied() != Some(mapped) {
                 face_verts.push(mapped);
+                if has_uvs {
+                    face_uvs.push(raw_uvs[vt.unwrap()]);
+                }
+                if has_cols {
+                    face_cols.push(raw_vcols[vi].unwrap());
+                }
             }
         }
         if face_verts.len() >= 3 && face_verts.first() == face_verts.last() {
             face_verts.pop();
+            face_uvs.pop();
+            face_cols.pop();
         }
         if face_verts.len() >= 3 {
-            mesh.add_face(face_verts, 0, Some("imported"));
+            let mut face = Face::new(face_verts, mesh.alloc_lineage(), 0).with_tag("imported");
+            face.mat_id = raw_face.mat_id;
+            if let Some(grp) = raw_face.group {
+                face.add_tag(format!("obj:{grp}"));
+            }
+            if face_uvs.len() == face.verts.len() {
+                face.uvs = face_uvs;
+            }
+            if face_cols.len() == face.verts.len() {
+                face.colors = face_cols;
+            }
+            mesh.faces.push(face);
         }
     }
     if mesh.faces.is_empty() {
         return Err("OBJ contained no valid faces".into());
     }
+    drop_unused_default_slot(&mut mesh);
     ensure_outward_winding_if_closed(&mut mesh);
     Ok(mesh)
 }
@@ -1079,14 +1228,46 @@ pub fn union_glb_parts(parts: Vec<(String, PolyMesh)>) -> Result<PolyMesh, Strin
     operands.try_fold(first, |out, shell| boolean_op(&out, &shell, BoolOp::Union, None, 0))
 }
 
-/// Import mesh bytes by format extension (`glb`, `obj`, `stl`) with optional `yup` override for `.glb`.
-pub fn import_mesh_bytes_with_opts(bytes: &[u8], ext: &str, yup: Option<bool>) -> Result<PolyMesh, String> {
+/// Import a `.ply` mesh from bytes (`ascii`, `binary_little_endian`, or `binary_big_endian`).
+pub fn read_ply_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
+    read_ply_bytes_with_limits(bytes, MAX_IMPORT_BYTES, MAX_IMPORT_FACES)
+}
+
+/// Import mesh bytes by format extension (`glb`, `obj`, `ply`, `stl`) with explicit limits and options.
+pub fn import_mesh_bytes_with_options(
+    bytes: &[u8],
+    ext: &str,
+    opts: &ImportOptions,
+) -> Result<PolyMesh, String> {
     match ext.trim_start_matches('.').to_lowercase().as_str() {
-        "glb" => read_glb_bytes_with_opts(bytes, yup),
-        "obj" => read_obj_bytes(bytes),
-        "stl" => read_stl_bytes(bytes),
-        other => Err(format!("unsupported import extension '.{other}' (supported: .glb, .obj, .stl)")),
+        "glb" => {
+            if bytes.len() > opts.max_bytes {
+                return Err(format!("GLB exceeds max size ({} bytes)", opts.max_bytes));
+            }
+            read_glb_bytes_with_opts(bytes, opts.yup)
+        }
+        "obj" => read_obj_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces),
+        "ply" => read_ply_bytes_with_limits(bytes, opts.max_bytes, opts.max_faces),
+        "stl" => {
+            if bytes.len() > opts.max_bytes {
+                return Err(format!("STL exceeds max size ({} bytes)", opts.max_bytes));
+            }
+            read_stl_bytes(bytes)
+        }
+        other => Err(format!("unsupported import extension '.{other}' (supported: .glb, .obj, .ply, .stl)")),
     }
+}
+
+/// Import mesh bytes by format extension (`glb`, `obj`, `ply`, `stl`) with optional `yup` override for `.glb`.
+pub fn import_mesh_bytes_with_opts(bytes: &[u8], ext: &str, yup: Option<bool>) -> Result<PolyMesh, String> {
+    import_mesh_bytes_with_options(
+        bytes,
+        ext,
+        &ImportOptions {
+            yup,
+            ..ImportOptions::default()
+        },
+    )
 }
 
 /// Import mesh bytes by format extension (`glb`, `obj`, `stl`).

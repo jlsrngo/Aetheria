@@ -1,26 +1,149 @@
-//! Wavefront (.obj) export.
+//! Wavefront (.obj + companion .mtl) export.
 use crate::mesh::PolyMesh;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
-pub fn write_obj_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
-    let mut out = Vec::with_capacity(mesh.verts.len() * 32 + mesh.faces.len() * 20);
-    writeln!(out, "# Exported by sculta-core 0.4").map_err(|e| e.to_string())?;
-    for v in &mesh.verts {
-        writeln!(out, "v {:.6} {:.6} {:.6}", v.x, v.y, v.z).map_err(|e| e.to_string())?;
+fn sanitize_name(raw: &str, fallback: &str) -> String {
+    let s: String = raw
+        .chars()
+        .map(|c| if c.is_whitespace() { '_' } else { c })
+        .collect();
+    if s.is_empty() {
+        fallback.to_owned()
+    } else {
+        s
     }
-    for face in &mesh.faces {
+}
+
+fn has_non_default_materials(mesh: &PolyMesh) -> bool {
+    !mesh.materials.is_empty()
+        && (mesh.materials.len() > 1 || mesh.materials[0].name != "default")
+}
+
+/// Build companion `.mtl` bytes for `mesh` materials (or `None` when empty/only default).
+pub fn write_mtl_bytes(mesh: &PolyMesh) -> Result<Option<Vec<u8>>, String> {
+    if !has_non_default_materials(mesh) {
+        return Ok(None);
+    }
+    let mut out = Vec::with_capacity(mesh.materials.len() * 128);
+    writeln!(out, "# Material library exported by Aetheria").map_err(|e| e.to_string())?;
+    for (idx, mat) in mesh.materials.iter().enumerate() {
+        let name = sanitize_name(&mat.name, &format!("mat_{idx}"));
+        writeln!(out, "newmtl {name}").map_err(|e| e.to_string())?;
+        writeln!(out, "Kd {:.6} {:.6} {:.6}", mat.color[0], mat.color[1], mat.color[2])
+            .map_err(|e| e.to_string())?;
+        writeln!(out, "d {:.6}", mat.color[3]).map_err(|e| e.to_string())?;
+        if mat.has_emissive() {
+            writeln!(
+                out,
+                "Ke {:.6} {:.6} {:.6}",
+                mat.emissive[0] * mat.emissive_strength,
+                mat.emissive[1] * mat.emissive_strength,
+                mat.emissive[2] * mat.emissive_strength
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        writeln!(out, "Pm {:.6}", mat.metallic).map_err(|e| e.to_string())?;
+        writeln!(out, "Pr {:.6}", mat.roughness).map_err(|e| e.to_string())?;
+        writeln!(out, "Ni {:.6}", mat.ior).map_err(|e| e.to_string())?;
+    }
+    Ok(Some(out))
+}
+
+fn write_obj_bytes_inner(mesh: &PolyMesh, mtllib: Option<&str>) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(mesh.verts.len() * 48 + mesh.faces.len() * 40);
+    writeln!(out, "# Exported by sculta-core 0.4").map_err(|e| e.to_string())?;
+    if let Some(mtl) = mtllib {
+        writeln!(out, "mtllib {mtl}").map_err(|e| e.to_string())?;
+    }
+    let has_vcols = !mesh.faces.is_empty()
+        && mesh
+            .faces
+            .iter()
+            .all(|f| !f.colors.is_empty() && f.colors.len() == f.verts.len());
+    let mut vert_colors: Vec<Option<[f32; 4]>> = vec![None; mesh.verts.len()];
+    if has_vcols {
+        for f in &mesh.faces {
+            for (&vi, &col) in f.verts.iter().zip(&f.colors) {
+                vert_colors[vi].get_or_insert(col);
+            }
+        }
+    }
+    for (vi, v) in mesh.verts.iter().enumerate() {
+        if let Some(c) = vert_colors[vi] {
+            writeln!(
+                out,
+                "v {:.6} {:.6} {:.6} {:.6} {:.6} {:.6}",
+                v.x, v.y, v.z, c[0], c[1], c[2]
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            writeln!(out, "v {:.6} {:.6} {:.6}", v.x, v.y, v.z).map_err(|e| e.to_string())?;
+        }
+    }
+
+    // Deduplicate UVs (`vt`) while collecting per-face normal (`vn`) entries.
+    let mut uv_map: BTreeMap<[i32; 2], usize> = BTreeMap::new();
+    let mut uvs: Vec<[f32; 2]> = Vec::new();
+    let mut face_vt: Vec<Vec<usize>> = Vec::with_capacity(mesh.faces.len());
+    for f in &mesh.faces {
+        if f.uvs.len() == f.verts.len() && !f.uvs.is_empty() {
+            let mut ids = Vec::with_capacity(f.uvs.len());
+            for &uv in &f.uvs {
+                let key = [(uv[0] * 1e6).round() as i32, (uv[1] * 1e6).round() as i32];
+                let idx = *uv_map.entry(key).or_insert_with(|| {
+                    uvs.push(uv);
+                    uvs.len()
+                });
+                ids.push(idx);
+            }
+            face_vt.push(ids);
+        } else {
+            face_vt.push(Vec::new());
+        }
+    }
+    for uv in &uvs {
+        writeln!(out, "vt {:.6} {:.6}", uv[0], uv[1]).map_err(|e| e.to_string())?;
+    }
+    for fi in 0..mesh.faces.len() {
+        let n = mesh.face_normal(fi);
+        writeln!(out, "vn {:.6} {:.6} {:.6}", n.x, n.y, n.z).map_err(|e| e.to_string())?;
+    }
+
+    let emit_mats = has_non_default_materials(mesh);
+    let mut last_mat: Option<u16> = None;
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        if emit_mats && last_mat != Some(face.mat_id) {
+            let mname = mesh
+                .materials
+                .get(face.mat_id as usize)
+                .map(|m| sanitize_name(&m.name, &format!("mat_{}", face.mat_id)))
+                .unwrap_or_else(|| format!("mat_{}", face.mat_id));
+            writeln!(out, "usemtl {mname}").map_err(|e| e.to_string())?;
+            last_mat = Some(face.mat_id);
+        }
+        let vn_idx = fi + 1;
+        let vt_ids = &face_vt[fi];
         write!(out, "f").map_err(|e| e.to_string())?;
-        for &vi in &face.verts {
-            write!(out, " {}", vi + 1).map_err(|e| e.to_string())?;
+        for (ci, &vi) in face.verts.iter().enumerate() {
+            if let Some(&vt_idx) = vt_ids.get(ci) {
+                write!(out, " {}/{}/{}", vi + 1, vt_idx, vn_idx).map_err(|e| e.to_string())?;
+            } else {
+                write!(out, " {}//{}", vi + 1, vn_idx).map_err(|e| e.to_string())?;
+            }
         }
         writeln!(out).map_err(|e| e.to_string())?;
     }
     Ok(out)
 }
 
-/// Export a multi-object named scene to Wavefront `.obj` bytes with `o <name>` object groups.
+pub fn write_obj_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
+    write_obj_bytes_inner(mesh, None)
+}
+
+/// Export a multi-object named scene to Wavefront `.obj` bytes with `o <name>`, `vt`, and `vn`.
 pub fn write_scene_obj_bytes(parts: &[(&str, &PolyMesh)]) -> Result<Vec<u8>, String> {
     if parts.is_empty() {
         return Err("cannot export empty scene to OBJ".into());
@@ -30,47 +153,71 @@ pub fn write_scene_obj_bytes(parts: &[(&str, &PolyMesh)]) -> Result<Vec<u8>, Str
     if total_v == 0 || total_f == 0 {
         return Err("scene had no non-empty meshes to export".into());
     }
-    let mut out = Vec::with_capacity(total_v * 32 + total_f * 20 + parts.len() * 24);
+    let mut out = Vec::with_capacity(total_v * 40 + total_f * 32 + parts.len() * 24);
     writeln!(out, "# Exported by sculta-core 0.4 (multi-object scene)")
         .map_err(|e| e.to_string())?;
     let mut v_offset = 0usize;
+    let mut vt_offset = 0usize;
+    let mut vn_offset = 0usize;
     for &(name, mesh) in parts {
         if mesh.verts.is_empty() || mesh.faces.is_empty() {
             continue;
         }
-        let clean_name: String = name
-            .chars()
-            .map(|c| if c.is_whitespace() { '_' } else { c })
-            .collect();
-        writeln!(
-            out,
-            "o {}",
-            if clean_name.is_empty() {
-                "part"
-            } else {
-                &clean_name
-            }
-        )
-        .map_err(|e| e.to_string())?;
+        let clean_name = sanitize_name(name, "part");
+        writeln!(out, "o {clean_name}").map_err(|e| e.to_string())?;
         for v in &mesh.verts {
             writeln!(out, "v {:.6} {:.6} {:.6}", v.x, v.y, v.z).map_err(|e| e.to_string())?;
         }
-        for face in &mesh.faces {
+        let mut part_uvs = 0usize;
+        for f in &mesh.faces {
+            if f.uvs.len() == f.verts.len() {
+                for &uv in &f.uvs {
+                    writeln!(out, "vt {:.6} {:.6}", uv[0], uv[1]).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        for fi in 0..mesh.faces.len() {
+            let n = mesh.face_normal(fi);
+            writeln!(out, "vn {:.6} {:.6} {:.6}", n.x, n.y, n.z).map_err(|e| e.to_string())?;
+        }
+        for (fi, face) in mesh.faces.iter().enumerate() {
+            let has_uv = face.uvs.len() == face.verts.len() && !face.uvs.is_empty();
+            let vn_idx = vn_offset + fi + 1;
             write!(out, "f").map_err(|e| e.to_string())?;
             for &vi in &face.verts {
-                write!(out, " {}", v_offset + vi + 1).map_err(|e| e.to_string())?;
+                if has_uv {
+                    part_uvs += 1;
+                    write!(out, " {}/{}/{}", v_offset + vi + 1, vt_offset + part_uvs, vn_idx)
+                        .map_err(|e| e.to_string())?;
+                } else {
+                    write!(out, " {}//{}", v_offset + vi + 1, vn_idx)
+                        .map_err(|e| e.to_string())?;
+                }
             }
             writeln!(out).map_err(|e| e.to_string())?;
         }
         v_offset += mesh.verts.len();
+        vt_offset += part_uvs;
+        vn_offset += mesh.faces.len();
     }
     Ok(out)
 }
 
 pub fn write_obj(mesh: &PolyMesh, path: &Path) -> Result<(), String> {
-    let bytes = write_obj_bytes(mesh)?;
+    let mtl_data = write_mtl_bytes(mesh)?;
+    let mtl_filename = mtl_data.as_ref().and_then(|_| {
+        let stem = path.file_stem()?.to_str()?;
+        Some(format!("{stem}.mtl"))
+    });
+    let bytes = write_obj_bytes_inner(mesh, mtl_filename.as_deref())?;
     let f = File::create(path).map_err(|e| format!("create {}: {e}", path.display()))?;
     let mut w = BufWriter::new(f);
     w.write_all(&bytes).map_err(|e| e.to_string())?;
-    w.flush().map_err(|e| e.to_string())
+    w.flush().map_err(|e| e.to_string())?;
+    if let (Some(mtl_bytes), Some(mtl_name)) = (mtl_data, mtl_filename) {
+        let mtl_path = path.with_file_name(mtl_name);
+        std::fs::write(&mtl_path, mtl_bytes)
+            .map_err(|e| format!("write {}: {e}", mtl_path.display()))?;
+    }
+    Ok(())
 }

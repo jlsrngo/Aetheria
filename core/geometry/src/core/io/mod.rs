@@ -5,4 +5,5 @@ pub mod alembic;
 pub mod export;
 pub mod export_opts;
 pub mod import;
+pub mod ply;
 pub mod step_brep;
