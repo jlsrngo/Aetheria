@@ -328,141 +328,177 @@ impl UnifiedScene {
                     &offline_opts,
                 )?;
                 if !frame.gp_strokes.is_empty() {
-                    let mut gp_styles: std::collections::BTreeMap<
-                        String,
-                        crate::grease_pencil::GpMaterialStyle,
-                    > = std::collections::BTreeMap::new();
                     let mut gp_onion: std::collections::BTreeMap<
                         String,
                         crate::grease_pencil::GpOnionSettings,
                     > = std::collections::BTreeMap::new();
+                    let mut referenced_masks: std::collections::HashSet<(String, String)> =
+                        std::collections::HashSet::new();
                     for datablock in self.grease_pencil_datablocks.values() {
-                        for (name, style) in &datablock.material_styles {
-                            gp_styles.entry(name.clone()).or_insert(*style);
-                        }
                         gp_onion.insert(datablock.name.clone(), datablock.onion.clone());
+                        for layer in &datablock.layers {
+                            for mask in &layer.masks {
+                                referenced_masks
+                                    .insert((datablock.name.clone(), mask.layer_name.clone()));
+                            }
+                        }
                     }
-                    let mut raw_cpu_layers: Vec<(bool, render_cpu::cpu::gp::CpuGpLayer)> = Vec::new();
+
+                    // Group consecutive evaluated strokes per (datablock, layer, onion).
+                    struct CpuGpGroup<'a> {
+                        db: &'a str,
+                        li: usize,
+                        layer_name: String,
+                        is_onion: bool,
+                        slice: &'a [EvaluatedGpStroke],
+                    }
+                    let mut groups: Vec<CpuGpGroup<'_>> = Vec::new();
                     let mut start = 0usize;
                     while start < frame.gp_strokes.len() {
-                        let db = &frame.gp_strokes[start].datablock;
+                        let db = frame.gp_strokes[start].datablock.as_str();
                         let li = frame.gp_strokes[start].layer_index;
                         let mut end = start + 1;
                         while end < frame.gp_strokes.len()
-                            && &frame.gp_strokes[end].datablock == db
+                            && frame.gp_strokes[end].datablock == db
                             && frame.gp_strokes[end].layer_index == li
-                            && frame.gp_strokes[end].onion_fade == frame.gp_strokes[start].onion_fade
-                            && frame.gp_strokes[end].onion_before == frame.gp_strokes[start].onion_before
+                            && frame.gp_strokes[end].onion_fade
+                                == frame.gp_strokes[start].onion_fade
+                            && frame.gp_strokes[end].onion_before
+                                == frame.gp_strokes[start].onion_before
                         {
                             end += 1;
                         }
+                        let layer_name = self
+                            .grease_pencil_datablocks
+                            .get(db)
+                            .and_then(|d| d.layers.get(li))
+                            .map(|l| l.name.clone())
+                            .unwrap_or_default();
                         let slice = &frame.gp_strokes[start..end];
-                        if slice[0].layer_visible {
-                            let is_onion = slice[0].onion_fade.is_some();
-                            let segs = crate::grease_pencil::evaluated_gp_segments(
-                                slice,
-                                &gp_styles,
-                                &gp_onion,
-                            );
-                            let fills = crate::grease_pencil::evaluated_gp_fill_vertices(
-                                slice,
-                                &gp_styles,
-                                &gp_onion,
-                            );
-                            let blend_mode = if is_onion {
-                                render_cpu::cpu::gp::CpuGpBlendMode::Regular
-                            } else {
-                                match slice[0].blend_mode {
-                                    crate::grease_pencil::GpBlendMode::None => {
-                                        render_cpu::cpu::gp::CpuGpBlendMode::Regular
-                                    }
-                                    crate::grease_pencil::GpBlendMode::Divide => {
-                                        render_cpu::cpu::gp::CpuGpBlendMode::Divide
-                                    }
-                                    crate::grease_pencil::GpBlendMode::Multiply => {
-                                        render_cpu::cpu::gp::CpuGpBlendMode::Multiply
-                                    }
-                                    crate::grease_pencil::GpBlendMode::Add => {
-                                        render_cpu::cpu::gp::CpuGpBlendMode::Add
-                                    }
-                                    crate::grease_pencil::GpBlendMode::Subtract => {
-                                        render_cpu::cpu::gp::CpuGpBlendMode::Subtract
-                                    }
-                                    crate::grease_pencil::GpBlendMode::HardLight => {
-                                        render_cpu::cpu::gp::CpuGpBlendMode::HardLight
+                        let is_onion = slice[0].onion_fade.is_some();
+                        if !is_onion {
+                            if let Some(m) = slice[0].mask_datablock.as_ref().zip(slice[0].mask_layer.as_ref()) {
+                                referenced_masks.insert((m.0.clone(), m.1.clone()));
+                            }
+                        }
+                        groups.push(CpuGpGroup {
+                            db,
+                            li,
+                            layer_name,
+                            is_onion,
+                            slice,
+                        });
+                        start = end;
+                    }
+
+                    let mut styles_cache: std::collections::HashMap<
+                        String,
+                        BTreeMap<String, crate::grease_pencil::GpMaterialStyle>,
+                    > = std::collections::HashMap::new();
+                    let mut mask_sources: std::collections::HashMap<
+                        (String, String),
+                        (
+                            Vec<render_cpu::cpu::gp::CpuGpFillTriangle>,
+                            Vec<render_cpu::cpu::gp::CpuGpSegmentEx>,
+                        ),
+                    > = std::collections::HashMap::new();
+                    for g in &groups {
+                        if g.is_onion
+                            || !referenced_masks
+                                .contains(&(g.db.to_string(), g.layer_name.clone()))
+                        {
+                            continue;
+                        }
+                        let styles = styles_cache
+                            .entry(g.db.to_string())
+                            .or_insert_with(|| {
+                                self.gp_styles_for_datablock(g.db, &frame.gp_parameters)
+                            });
+                        let (fills_ex, segs_ex) =
+                            build_cpu_gp_segments_and_fills(g.slice, styles, &gp_onion);
+                        let mask_tris = fills_ex.into_iter().map(|f| f.tri).collect();
+                        mask_sources
+                            .insert((g.db.to_string(), g.layer_name.clone()), (mask_tris, segs_ex));
+                    }
+
+                    let mut raw_cpu_layers: Vec<(bool, render_cpu::cpu::gp::CpuGpLayerEx)> =
+                        Vec::new();
+                    for g in &groups {
+                        if !g.slice[0].layer_visible {
+                            continue;
+                        }
+                        let styles = styles_cache
+                            .entry(g.db.to_string())
+                            .or_insert_with(|| {
+                                self.gp_styles_for_datablock(g.db, &frame.gp_parameters)
+                            });
+                        let (fills_ex, segs_ex) =
+                            build_cpu_gp_segments_and_fills(g.slice, styles, &gp_onion);
+                        let blend_mode = gp_blend_to_cpu(g.slice[0].blend_mode, g.is_onion);
+                        let mut masks = Vec::new();
+                        if !g.is_onion {
+                            let layer_masks = self
+                                .grease_pencil_datablocks
+                                .get(g.db)
+                                .and_then(|d| d.layers.get(g.li))
+                                .map(|l| l.masks.as_slice())
+                                .unwrap_or(&[]);
+                            if !layer_masks.is_empty() {
+                                for m in layer_masks {
+                                    if let Some((mf, ms)) =
+                                        mask_sources.get(&(g.db.to_string(), m.layer_name.clone()))
+                                    {
+                                        masks.push((mf.clone(), ms.clone(), m.invert));
                                     }
                                 }
-                            };
-                            let cpu_segs = segs
-                                .into_iter()
-                                .map(|s| {
-                                    let is_dot = (s.flags
-                                        & render_gpu::gp_strokes::GP_STROKE_ALIGNMENT)
-                                        != 0;
-                                    let a = [s.p1[0], s.p1[1], s.p1[2]];
-                                    let b = if is_dot { a } else { [s.p2[0], s.p2[1], s.p2[2]] };
-                                    let radius_a = s.p1[3].abs() * 0.5;
-                                    let radius_b = if is_dot {
-                                        radius_a
-                                    } else {
-                                        s.p2[3].abs() * 0.5
-                                    };
-                                    render_cpu::cpu::gp::CpuGpStrokeSegment {
-                                        a,
-                                        b,
-                                        color_a: [
-                                            s.col1[0],
-                                            s.col1[1],
-                                            s.col1[2],
-                                            s.col1[3] * s.strength[0].abs(),
-                                        ],
-                                        color_b: [
-                                            s.col2[0],
-                                            s.col2[1],
-                                            s.col2[2],
-                                            s.col2[3] * s.strength[1].abs(),
-                                        ],
-                                        radius_a,
-                                        radius_b,
-                                        holdout: (s.flags & render_gpu::gp_strokes::GP_STROKE_HOLDOUT) != 0,
-                                    }
-                                })
-                                .collect();
-                            let cpu_fills = fills
-                                .chunks_exact(3)
-                                .map(|tri| render_cpu::cpu::gp::CpuGpFillTriangle {
-                                    p0: [tri[0].pos[0], tri[0].pos[1], tri[0].pos[2]],
-                                    p1: [tri[1].pos[0], tri[1].pos[1], tri[1].pos[2]],
-                                    p2: [tri[2].pos[0], tri[2].pos[1], tri[2].pos[2]],
-                                    color: tri[0].color,
-                                    holdout: (tri[0].normal_flags[3] as u32
-                                        & render_gpu::gp_strokes::GP_FILL_HOLDOUT)
-                                        != 0,
-                                })
-                                .collect();
-                            raw_cpu_layers.push((
-                                is_onion,
-                                render_cpu::cpu::gp::CpuGpLayer {
+                            } else if let (Some(mdb), Some(mlayer)) =
+                                (&g.slice[0].mask_datablock, &g.slice[0].mask_layer)
+                            {
+                                if let Some((mf, ms)) =
+                                    mask_sources.get(&(mdb.clone(), mlayer.clone()))
+                                {
+                                    masks.push((mf.clone(), ms.clone(), g.slice[0].mask_invert));
+                                }
+                            }
+                        }
+                        let any_depth_3d = segs_ex.iter().any(|s| s.depth_order_3d)
+                            || fills_ex.iter().any(|f| f.depth_order_3d);
+                        let any_lights = segs_ex.iter().any(|s| s.use_lights)
+                            || fills_ex.iter().any(|f| f.use_lights);
+                        raw_cpu_layers.push((
+                            g.is_onion,
+                            render_cpu::cpu::gp::CpuGpLayerEx {
+                                layer: render_cpu::cpu::gp::CpuGpLayer {
                                     opacity: 1.0,
                                     blend_mode,
-                                    fills: cpu_fills,
-                                    segments: cpu_segs,
+                                    fills: Vec::new(),
+                                    segments: Vec::new(),
                                 },
-                            ));
-                        }
-                        start = end;
+                                fills_ex,
+                                segments_ex: segs_ex,
+                                depth_order_3d: any_depth_3d,
+                                use_lights: any_lights,
+                                masks,
+                                ..Default::default()
+                            },
+                        ));
                     }
                     raw_cpu_layers.sort_by_key(|(is_onion, _)| if *is_onion { 0 } else { 1 });
                     let cpu_layers: Vec<_> = raw_cpu_layers.into_iter().map(|(_, l)| l).collect();
                     let aspect = (width as f32 / height.max(1) as f32).max(0.1);
-                    render_cpu::cpu::gp::rasterize_gp_layers_rgba(
+                    let vp = camera.view_proj(aspect);
+                    let ndc_depth =
+                        build_cpu_gp_ndc_depth(&out, camera, vp, width, height, path_traced);
+                    let cpu_lights = self.build_cpu_gp_lights(light_dir, offline_options);
+                    render_cpu::cpu::gp::rasterize_gp_layers_rgba_ex(
                         &mut out.rgba8,
                         width,
                         height,
-                        camera.view_proj(aspect).to_cols_array_2d(),
+                        vp.to_cols_array_2d(),
                         camera.proj_11(aspect),
-                        None,
+                        ndc_depth.as_deref(),
                         &cpu_layers,
+                        &cpu_lights,
                     );
                 }
                 if out.audit.nan_count > 0 {
@@ -485,21 +521,13 @@ impl UnifiedScene {
         light_dir: Vec3,
     ) -> Result<(), String> {
         // K-GP1/K-GP6 bridge: upload evaluated GP grouped per
-        // (datablock, layer) with the layer blend; stale slots cleared.
-        // B1: merged material styles across GP datablocks (first wins).
-        let mut gp_styles: std::collections::BTreeMap<
-            String,
-            crate::grease_pencil::GpMaterialStyle,
-        > = std::collections::BTreeMap::new();
-        for datablock in self.grease_pencil_datablocks.values() {
-            for (name, style) in &datablock.material_styles {
-                gp_styles.entry(name.clone()).or_insert(*style);
-            }
-        }
+        // (datablock, layer) with the layer blend and full multi-mask stack;
+        // stale slots cleared.
         const GP_LAYER_KEY_BASE: u64 = 999_920;
         // Group consecutive evaluated strokes per (datablock, layer).
         struct GpGroup {
             datablock: String,
+            layer_index: usize,
             layer_name: String,
             range: (usize, usize),
         }
@@ -526,6 +554,7 @@ impl UnifiedScene {
                     .unwrap_or_default();
                 groups.push(GpGroup {
                     datablock: db,
+                    layer_index: li,
                     layer_name,
                     range: (start, end),
                 });
@@ -561,20 +590,41 @@ impl UnifiedScene {
         let mut referenced_masks: std::collections::HashSet<(String, String)> =
             std::collections::HashSet::new();
         for group in &groups {
-            let first = &frame.gp_strokes[group.range.0];
-            if let (Some(mdb), Some(mlayer)) = (&first.mask_datablock, &first.mask_layer) {
-                referenced_masks.insert((mdb.clone(), mlayer.clone()));
+            let layer_masks = self
+                .grease_pencil_datablocks
+                .get(&group.datablock)
+                .and_then(|d| d.layers.get(group.layer_index))
+                .map(|l| l.masks.as_slice())
+                .unwrap_or(&[]);
+            if !layer_masks.is_empty() {
+                for m in layer_masks {
+                    referenced_masks.insert((group.datablock.clone(), m.layer_name.clone()));
+                }
+            } else {
+                let first = &frame.gp_strokes[group.range.0];
+                if let (Some(mdb), Some(mlayer)) = (&first.mask_datablock, &first.mask_layer) {
+                    referenced_masks.insert((mdb.clone(), mlayer.clone()));
+                }
             }
         }
+        let mut styles_cache: std::collections::HashMap<
+            String,
+            BTreeMap<String, crate::grease_pencil::GpMaterialStyle>,
+        > = std::collections::HashMap::new();
         for (slot, &gi) in upload_order.iter().enumerate() {
             let group = &groups[gi];
             let key = GP_LAYER_KEY_BASE + slot as u64 * 4;
             let strokes = &frame.gp_strokes[group.range.0..group.range.1];
+            let gp_styles = styles_cache
+                .entry(group.datablock.clone())
+                .or_insert_with(|| {
+                    self.gp_styles_for_datablock(&group.datablock, &frame.gp_parameters)
+                });
             let segs =
-                crate::grease_pencil::evaluated_gp_segments(strokes, &gp_styles, &gp_onion);
+                crate::grease_pencil::evaluated_gp_segments(strokes, gp_styles, &gp_onion);
             let fills = crate::grease_pencil::evaluated_gp_fill_vertices(
                 strokes,
-                &gp_styles,
+                gp_styles,
                 &gp_onion,
             );
             if !strokes[0].layer_visible {
@@ -587,18 +637,41 @@ impl UnifiedScene {
             {
                 renderer.upload_gp_mask_source(key, &segs, &fills)?;
             }
-            let mask = match (&strokes[0].mask_datablock, &strokes[0].mask_layer) {
-                (Some(mdb), Some(mlayer)) => key_of_group
-                    .get(&(mdb.clone(), mlayer.clone()))
-                    .map(|&mk| (mk, strokes[0].mask_invert)),
-                _ => None,
+            let masks: Vec<(u64, bool)> = if strokes[0].onion_fade.is_some() {
+                Vec::new()
+            } else {
+                let layer_masks = self
+                    .grease_pencil_datablocks
+                    .get(&group.datablock)
+                    .and_then(|d| d.layers.get(group.layer_index))
+                    .map(|l| l.masks.as_slice())
+                    .unwrap_or(&[]);
+                if !layer_masks.is_empty() {
+                    layer_masks
+                        .iter()
+                        .filter_map(|m| {
+                            key_of_group
+                                .get(&(group.datablock.clone(), m.layer_name.clone()))
+                                .map(|&mk| (mk, m.invert))
+                        })
+                        .collect()
+                } else if let (Some(mdb), Some(mlayer)) =
+                    (&strokes[0].mask_datablock, &strokes[0].mask_layer)
+                {
+                    key_of_group
+                        .get(&(mdb.clone(), mlayer.clone()))
+                        .map(|&mk| vec![(mk, strokes[0].mask_invert)])
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                }
             };
             let blend = if strokes[0].onion_fade.is_some() {
                 render_gpu::gp_strokes::GpBlendMode::Normal
             } else {
                 strokes[0].blend_mode.to_render()
             };
-            renderer.upload_gp_layer_masked(key, &segs, &fills, blend, mask)?;
+            renderer.upload_gp_layer_multi_masked(key, &segs, &fills, blend, &masks)?;
         }
         for stale in groups.len()..64 {
             renderer.remove_gp_layer(GP_LAYER_KEY_BASE + stale as u64 * 4);
@@ -900,5 +973,471 @@ impl UnifiedScene {
         req: &crate::video_export::UnifiedVideoRenderRequest,
     ) -> Result<crate::video_export::UnifiedVideoRenderResult, String> {
         crate::video_export::render_unified_scene_to_mp4(self, renderer, req)
+    }
+
+    fn gp_styles_for_datablock(
+        &self,
+        db_name: &str,
+        gp_parameters: &BTreeMap<String, f64>,
+    ) -> BTreeMap<String, crate::grease_pencil::GpMaterialStyle> {
+        let mut gp_styles = BTreeMap::new();
+        if let Some(db) = self.grease_pencil_datablocks.get(db_name) {
+            for (name, style) in &db.material_styles {
+                gp_styles.insert(name.clone(), *style);
+            }
+        }
+        for datablock in self.grease_pencil_datablocks.values() {
+            for (name, style) in &datablock.material_styles {
+                gp_styles.entry(name.clone()).or_insert(*style);
+            }
+        }
+        if !gp_parameters.is_empty() && !gp_styles.is_empty() {
+            let mat_prefix = format!("gp:{db_name}/material/");
+            for (path, val) in gp_parameters {
+                let Some(rest) = path.strip_prefix(&mat_prefix) else {
+                    continue;
+                };
+                let Some((mat_name, field)) = rest.split_once('/') else {
+                    continue;
+                };
+                let Some(style) = gp_styles.get_mut(mat_name) else {
+                    continue;
+                };
+                let c = (*val as f32).clamp(0.0, 1.0);
+                match field {
+                    "color_r" => style.stroke_color[0] = c,
+                    "color_g" => style.stroke_color[1] = c,
+                    "color_b" => style.stroke_color[2] = c,
+                    // `p.color[3]` already carries the overridden alpha.
+                    "color_a" => style.stroke_color[3] = 1.0,
+                    "fill_color_r" => style.fill_color[0] = c,
+                    "fill_color_g" => style.fill_color[1] = c,
+                    "fill_color_b" => style.fill_color[2] = c,
+                    "fill_color_a" => style.fill_color[3] = c,
+                    // `stroke.fill_opacity` already carries the overridden opacity.
+                    "fill_opacity" => style.fill_opacity = 1.0,
+                    _ => {}
+                }
+            }
+        }
+        gp_styles
+    }
+
+    fn build_cpu_gp_lights(
+        &self,
+        light_dir: Vec3,
+        offline_options: &OfflineRenderOptions,
+    ) -> Vec<render_cpu::cpu::gp::CpuGpLight> {
+        use render_cpu::cpu::gp::CpuGpLight;
+        let mut out = Vec::new();
+        if let Some(s) = self.npr_v3_settings.as_ref() {
+            let ambient = [
+                s.ibl_sky_tint[0] * s.ibl_intensity,
+                s.ibl_sky_tint[1] * s.ibl_intensity,
+                s.ibl_sky_tint[2] * s.ibl_intensity,
+            ];
+            if ambient.iter().any(|v| *v > 0.0) {
+                out.push(CpuGpLight::ambient(ambient, 1.0));
+            }
+            for l in &s.extra_lights {
+                match l.kind {
+                    render_gpu::schema::GpuLightKind::Point => {
+                        out.push(CpuGpLight::point(l.position, l.color, l.intensity));
+                    }
+                    render_gpu::schema::GpuLightKind::Spot => {
+                        out.push(CpuGpLight::spot(
+                            l.position,
+                            l.direction,
+                            l.color,
+                            l.intensity,
+                            l.spot_outer_cos,
+                        ));
+                    }
+                    render_gpu::schema::GpuLightKind::AreaRect
+                    | render_gpu::schema::GpuLightKind::AreaDisk => {
+                        out.push(CpuGpLight::spot(
+                            l.position,
+                            l.direction,
+                            l.color,
+                            l.intensity,
+                            0.0,
+                        ));
+                    }
+                }
+            }
+        }
+        let ld = light_dir.normalize_or_zero();
+        if ld.length_squared() > 1e-6 && ld.is_finite() {
+            out.push(CpuGpLight::sun((-ld).to_array(), [1.0, 1.0, 1.0], 1.0));
+        }
+        for l in &offline_options.lights {
+            let pos = [l.pos.x, l.pos.z, -l.pos.y];
+            let dir = [l.dir.x, l.dir.z, -l.dir.y];
+            let color = [l.color.x, l.color.y, l.color.z];
+            match l.kind {
+                render_cpu::ir::LightKind::Sun { .. } => {
+                    out.push(CpuGpLight::sun(
+                        [-dir[0], -dir[1], -dir[2]],
+                        color,
+                        l.power,
+                    ));
+                }
+                render_cpu::ir::LightKind::Point { .. } => {
+                    out.push(CpuGpLight::point(pos, color, l.power));
+                }
+                render_cpu::ir::LightKind::Spot { outer_angle_rad, .. } => {
+                    out.push(CpuGpLight::spot(
+                        pos,
+                        dir,
+                        color,
+                        l.power,
+                        outer_angle_rad.cos(),
+                    ));
+                }
+                render_cpu::ir::LightKind::AreaRect { .. }
+                | render_cpu::ir::LightKind::AreaDisk { .. } => {
+                    out.push(CpuGpLight::spot(pos, dir, color, l.power, 0.0));
+                }
+            }
+        }
+        out
+    }
+}
+
+fn gp_blend_to_cpu(
+    blend: crate::grease_pencil::GpBlendMode,
+    is_onion: bool,
+) -> render_cpu::cpu::gp::CpuGpBlendMode {
+    use render_cpu::cpu::gp::CpuGpBlendMode;
+    if is_onion {
+        return CpuGpBlendMode::Regular;
+    }
+    match blend {
+        crate::grease_pencil::GpBlendMode::None => CpuGpBlendMode::Regular,
+        crate::grease_pencil::GpBlendMode::Divide => CpuGpBlendMode::Divide,
+        crate::grease_pencil::GpBlendMode::Multiply => CpuGpBlendMode::Multiply,
+        crate::grease_pencil::GpBlendMode::Add => CpuGpBlendMode::Add,
+        crate::grease_pencil::GpBlendMode::Subtract => CpuGpBlendMode::Subtract,
+        crate::grease_pencil::GpBlendMode::HardLight => CpuGpBlendMode::HardLight,
+    }
+}
+
+fn build_cpu_gp_segments_and_fills(
+    strokes: &[EvaluatedGpStroke],
+    styles: &BTreeMap<String, crate::grease_pencil::GpMaterialStyle>,
+    onion: &BTreeMap<String, crate::grease_pencil::GpOnionSettings>,
+) -> (
+    Vec<render_cpu::cpu::gp::CpuGpFillEx>,
+    Vec<render_cpu::cpu::gp::CpuGpSegmentEx>,
+) {
+    use render_cpu::cpu::gp::{
+        CpuGpCornerType, CpuGpDotShape, CpuGpFillEx, CpuGpFillTriangle, CpuGpSegmentEx,
+    };
+    let fills_gpu = crate::grease_pencil::evaluated_gp_fill_vertices(strokes, styles, onion);
+    let cpu_fills: Vec<CpuGpFillEx> = fills_gpu
+        .chunks_exact(3)
+        .map(|tri| {
+            let flags = tri[0].normal_flags[3] as u32;
+            CpuGpFillEx {
+                tri: CpuGpFillTriangle {
+                    p0: [tri[0].pos[0], tri[0].pos[1], tri[0].pos[2]],
+                    p1: [tri[1].pos[0], tri[1].pos[1], tri[1].pos[2]],
+                    p2: [tri[2].pos[0], tri[2].pos[1], tri[2].pos[2]],
+                    color: tri[0].color,
+                    holdout: (flags & render_gpu::gp_strokes::GP_FILL_HOLDOUT) != 0,
+                },
+                depth_order_3d: (flags & render_gpu::gp_strokes::GP_FILL_ORDER3D) != 0,
+                use_lights: (flags & render_gpu::gp_strokes::GP_FILL_USE_LIGHTS) != 0,
+            }
+        })
+        .collect();
+
+    let mut cpu_segs = Vec::new();
+    for (si, ev) in strokes.iter().enumerate() {
+        let segs_gpu = crate::grease_pencil::evaluated_gp_segments(
+            std::slice::from_ref(ev),
+            styles,
+            onion,
+        );
+        if segs_gpu.is_empty() {
+            continue;
+        }
+        let stroke = &ev.stroke;
+        let hardness = (1.0 - stroke.softness).clamp(0.0, 1.0);
+        let start_cap_flat = stroke.start_cap == crate::grease_pencil::GpCapType::Flat;
+        let end_cap_flat = stroke.end_cap == crate::grease_pencil::GpCapType::Flat;
+        let (corner_type, miter_limit) = match stroke.corner_type {
+            crate::grease_pencil::GpCornerType::Round => (CpuGpCornerType::Round, 0.5),
+            crate::grease_pencil::GpCornerType::Bevel => (CpuGpCornerType::Bevel, 0.5),
+            crate::grease_pencil::GpCornerType::Sharp => (
+                CpuGpCornerType::Sharp,
+                stroke.miter_angle_deg.clamp(0.0, 179.9).to_radians().cos(),
+            ),
+        };
+        let stroke_id = (si as u32).saturating_add(1);
+        for (ki, s) in segs_gpu.iter().enumerate() {
+            let dot_shape = if (s.flags & render_gpu::gp_strokes::GP_STROKE_ALIGNMENT) != 0 {
+                if (s.flags & render_gpu::gp_strokes::GP_STROKE_DOTS) != 0 {
+                    CpuGpDotShape::Dot
+                } else {
+                    CpuGpDotShape::Square
+                }
+            } else {
+                CpuGpDotShape::Line
+            };
+            let pt = stroke.points.get(ki).or_else(|| stroke.points.first());
+            let aspect_ratio = pt.map_or(1.0, |p| p.aspect_ratio.max(1e-3));
+            let uv_rotation = pt.map_or(0.0, |p| p.uv_rotation);
+            let a = [s.p1[0], s.p1[1], s.p1[2]];
+            let b = [s.p2[0], s.p2[1], s.p2[2]];
+            let radius_a = s.p1[3].abs() * 0.5;
+            let radius_b = if dot_shape != CpuGpDotShape::Line {
+                radius_a
+            } else {
+                s.p2[3].abs() * 0.5
+            };
+            let prev_a = if (s.flags & render_gpu::gp_strokes::GP_SEGMENT_START) != 0 {
+                None
+            } else {
+                Some([s.p0[0], s.p0[1], s.p0[2]])
+            };
+            let next_b = if (s.flags & render_gpu::gp_strokes::GP_SEGMENT_END) != 0 {
+                None
+            } else {
+                Some([s.p3[0], s.p3[1], s.p3[2]])
+            };
+            cpu_segs.push(CpuGpSegmentEx {
+                a,
+                b,
+                prev_a,
+                next_b,
+                color_a: [
+                    s.col1[0],
+                    s.col1[1],
+                    s.col1[2],
+                    (s.col1[3] * s.strength[0].abs()).clamp(0.0, 1.0),
+                ],
+                color_b: [
+                    s.col2[0],
+                    s.col2[1],
+                    s.col2[2],
+                    (s.col2[3] * s.strength[1].abs()).clamp(0.0, 1.0),
+                ],
+                radius_a,
+                radius_b,
+                holdout: (s.flags & render_gpu::gp_strokes::GP_STROKE_HOLDOUT) != 0,
+                depth_order_3d: (s.flags & render_gpu::gp_strokes::GP_STROKE_ORDER3D) != 0,
+                hardness,
+                aspect_ratio,
+                uv_rotation,
+                start_cap_flat,
+                end_cap_flat,
+                corner_type,
+                miter_limit,
+                dot_shape,
+                use_lights: (s.flags & render_gpu::gp_strokes::GP_STROKE_USE_LIGHTS) != 0,
+                stroke_id,
+            });
+        }
+    }
+    (cpu_fills, cpu_segs)
+}
+
+fn build_cpu_gp_ndc_depth(
+    out: &render_cpu::cpu::RenderOutput,
+    camera: &Camera3D,
+    vp: Mat4,
+    width: u32,
+    height: u32,
+    path_traced: bool,
+) -> Option<Vec<f32>> {
+    let npx = (width as usize).saturating_mul(height as usize);
+    if out.buffers.depth.len() < npx {
+        return None;
+    }
+    let is_ortho = camera
+        .ortho_height
+        .is_some_and(|v| v.is_finite() && v > 0.0);
+    let near = camera.near.max(1e-4);
+    let far = camera.far.max(near + 1e-3);
+    let mut ndc_depth = vec![f32::INFINITY; npx];
+    for i in 0..npx {
+        let d = out.buffers.depth[i];
+        if !d.is_finite() {
+            continue;
+        }
+        if path_traced && i < out.buffers.position.len() && i < out.buffers.obj_id.len() && out.buffers.obj_id[i] != 0 {
+            let p = out.buffers.position[i];
+            let clip = vp * glam::Vec4::new(p.x, p.z, -p.y, 1.0);
+            if clip.w > 1e-5 {
+                ndc_depth[i] = (clip.z / clip.w).clamp(0.0, 1.0);
+            }
+        } else if is_ortho {
+            ndc_depth[i] = ((d - near) / (far - near)).clamp(0.0, 1.0);
+        } else {
+            ndc_depth[i] = ((far / (far - near)) * (1.0 - near / d.max(near))).clamp(0.0, 1.0);
+        }
+    }
+    Some(ndc_depth)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jolteon_cpu_gp_rasterize_ex_multi_mask_and_flat_caps() {
+        use crate::grease_pencil::{
+            GpCapType, GpLayer, GpLayerMask, GpPoint, GpStroke, GreasePencilDatablock,
+        };
+
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.0, 3.0),
+            target: Vec3::ZERO,
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let sun = Vec3::new(0.0, 0.0, 1.0);
+        let w = 64u32;
+        let h = 64u32;
+
+        // 1. Flat caps vs Round caps through `JolteonCpu` (`rasterize_gp_layers_rgba_ex`).
+        let render_caps = |cap: GpCapType| {
+            let mut scene = UnifiedScene::from_forma_script(
+                "gp_cpu_caps",
+                Some("a = box(0.005, 0.005, 0.005)"),
+            )
+            .expect("scene");
+            let mut layer = GpLayer::new("ink");
+            let mut p0 = GpPoint::new(-0.35, 0.0, 0.0);
+            p0.radius = 0.15;
+            p0.color = [0.0, 1.0, 0.0, 1.0];
+            let mut p1 = GpPoint::new(0.35, 0.0, 0.0);
+            p1.radius = 0.15;
+            p1.color = [0.0, 1.0, 0.0, 1.0];
+            let mut s = GpStroke::new(vec![p0, p1]);
+            s.start_cap = cap;
+            s.end_cap = cap;
+            layer.add_stroke(0, s);
+            let mut db = GreasePencilDatablock::new("hero");
+            db.add_layer(layer);
+            scene.register_grease_pencil(db);
+            let (_, rgba, _) = scene
+                .render_frame_with_backend_raw_ex(
+                    RenderBackend::JolteonCpu {
+                        path_traced: false,
+                        spp: 1,
+                    },
+                    None,
+                    w,
+                    h,
+                    &cam,
+                    0.0,
+                    [0.0, 0.0, 0.0, 0.0],
+                    sun,
+                    &Default::default(),
+                )
+                .expect("cpu render");
+            rgba
+        };
+        let round_rgba = render_caps(GpCapType::Round);
+        let flat_rgba = render_caps(GpCapType::Flat);
+        // x = -0.43 (col ~19, row 32) is outside [-0.35, 0.35] but within radius 0.15.
+        let cap_ext_px = (32 * 64 + 19) * 4;
+        assert!(
+            round_rgba[cap_ext_px + 3] > 180 && round_rgba[cap_ext_px + 1] > 180,
+            "round cap extends past start endpoint: {:?}",
+            &round_rgba[cap_ext_px..cap_ext_px + 4]
+        );
+        assert_eq!(
+            flat_rgba[cap_ext_px + 3],
+            0,
+            "flat cap must clip cleanly at start endpoint: {:?}",
+            &flat_rgba[cap_ext_px..cap_ext_px + 4]
+        );
+
+        // 2. Multi-mask (non-inverted band + inverted punch-out) through `JolteonCpu`.
+        let mut scene = UnifiedScene::from_forma_script(
+            "gp_cpu_multimask",
+            Some("a = box(0.005, 0.005, 0.005)"),
+        )
+        .expect("scene");
+        let mut ink = GpLayer::new("ink");
+        let mut s0 = GpPoint::new(-0.5, 0.0, 0.0);
+        s0.radius = 0.12;
+        s0.color = [1.0, 0.0, 0.0, 1.0];
+        let mut s1 = GpPoint::new(0.5, 0.0, 0.0);
+        s1.radius = 0.12;
+        s1.color = [1.0, 0.0, 0.0, 1.0];
+        ink.add_stroke(0, GpStroke::new(vec![s0, s1]));
+        ink.masks.push(GpLayerMask {
+            layer_name: "band".to_string(),
+            invert: false,
+            hide: true,
+        });
+        ink.masks.push(GpLayerMask {
+            layer_name: "punch".to_string(),
+            invert: true,
+            hide: true,
+        });
+
+        let mut band = GpLayer::new("band");
+        band.hide = true;
+        let mut b0 = GpPoint::new(0.0, 0.0, -0.5);
+        b0.radius = 0.28;
+        let mut b1 = GpPoint::new(0.0, 0.0, 0.5);
+        b1.radius = 0.28;
+        band.add_stroke(0, GpStroke::new(vec![b0, b1]));
+
+        let mut punch = GpLayer::new("punch");
+        punch.hide = true;
+        let mut m0 = GpPoint::new(0.14, 0.0, -0.5);
+        m0.radius = 0.08;
+        let mut m1 = GpPoint::new(0.14, 0.0, 0.5);
+        m1.radius = 0.08;
+        punch.add_stroke(0, GpStroke::new(vec![m0, m1]));
+
+        let mut db = GreasePencilDatablock::new("hero");
+        db.add_layer(ink);
+        db.add_layer(band);
+        db.add_layer(punch);
+        scene.register_grease_pencil(db);
+
+        let (_, mask_rgba, _) = scene
+            .render_frame_with_backend_raw_ex(
+                RenderBackend::JolteonCpu {
+                    path_traced: false,
+                    spp: 1,
+                },
+                None,
+                w,
+                h,
+                &cam,
+                0.0,
+                [0.0, 0.0, 0.0, 0.0],
+                sun,
+                &Default::default(),
+            )
+            .expect("cpu multimask render");
+
+        let punched_right = (32 * 64 + 36) * 4; // x ≈ +0.145 (inside band & inside punch, clear of origin box)
+        let allowed_left = (32 * 64 + 27) * 4; // x ≈ -0.145 (inside band, outside punch)
+        let outside_right = (32 * 64 + 45) * 4; // x ≈ +0.436 (outside band)
+        assert_eq!(
+            mask_rgba[punched_right + 3],
+            0,
+            "inverted mask 2 must punch out x=+0.14 pixel"
+        );
+        assert!(
+            mask_rgba[allowed_left] > 180 && mask_rgba[allowed_left + 3] > 180,
+            "pixel inside band and outside punch must remain red: {:?}",
+            &mask_rgba[allowed_left..allowed_left + 4]
+        );
+        assert_eq!(
+            mask_rgba[outside_right + 3],
+            0,
+            "pixel outside band mask 1 must be clipped"
+        );
     }
 }

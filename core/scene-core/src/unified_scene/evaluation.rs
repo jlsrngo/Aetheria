@@ -388,6 +388,19 @@ impl UnifiedScene {
         frame_f64: f64,
         poses: &BTreeMap<String, BoneWorldPose>,
     ) -> Vec<EvaluatedGpStroke> {
+        self.evaluate_grease_pencil_at_frame_f64_with_poses_and_params(
+            frame_f64,
+            poses,
+            &BTreeMap::new(),
+        )
+    }
+
+    fn evaluate_grease_pencil_at_frame_f64_with_poses_and_params(
+        &self,
+        frame_f64: f64,
+        poses: &BTreeMap<String, BoneWorldPose>,
+        gp_parameters: &BTreeMap<String, f64>,
+    ) -> Vec<EvaluatedGpStroke> {
         let frame = frame_f64.round() as i32;
         let mut out = Vec::new();
         if self.grease_pencil_datablocks.is_empty() {
@@ -419,6 +432,9 @@ impl UnifiedScene {
                 String,
                 Option<std::sync::Arc<geometry::core::PolyMesh>>,
             > = std::collections::HashMap::new();
+            let mod_override =
+                apply_gp_modifier_param_overrides(name, &datablock.modifier_stack, gp_parameters);
+            let db_stack = mod_override.as_ref().unwrap_or(&datablock.modifier_stack);
             // K-GP6: layers referenced as masks (and whether any mask
             // hides its source layer from the final composite).
             let mut mask_referenced: std::collections::HashSet<&str> =
@@ -442,26 +458,40 @@ impl UnifiedScene {
                 }
                 let visible =
                     eff_vis && !hidden_by_mask.contains(layer.name.as_str());
-                // Bypass the hide check for mask-source evaluation.
-                let mut unhidden_owner;
-                let layer_ref = if !eff_vis {
-                    unhidden_owner = layer.clone();
-                    unhidden_owner.hide = false;
-                    &unhidden_owner
+                let needs_drawing_resolve = !datablock.drawings.is_empty()
+                    && layer.frames.values().any(|f| f.drawing_id.is_some());
+                // Bypass the hide check for mask-source evaluation (and resolve drawing_id if used).
+                let mut cloned_owner;
+                let layer_ref = if !eff_vis || needs_drawing_resolve {
+                    cloned_owner = layer.clone();
+                    if !eff_vis {
+                        cloned_owner.hide = false;
+                    }
+                    if needs_drawing_resolve {
+                        for fr in cloned_owner.frames.values_mut() {
+                            if fr.drawing_id.is_some() {
+                                fr.strokes = fr.resolved_strokes(&datablock.drawings).to_vec();
+                            }
+                        }
+                    }
+                    &cloned_owner
                 } else {
                     layer
                 };
+                let pass_override =
+                    filter_modifier_stack_for_layer_pass(db_stack, layer_ref.pass_index);
+                let active_stack = pass_override.as_ref().unwrap_or(db_stack);
                 // K-GP24: layer properties (translation/rotation/scale/
-                // opacity) evaluated at the same GP frame.
+                // opacity) evaluated at the fractional GP frame.
                 // D1: TimeOffset stack entries shift the sampling frame.
-                let sample_frame = datablock.modifier_stack.mapped_frame(frame);
+                let sample_frame = active_stack.mapped_frame(frame);
                 let sample_frame_f64 = sample_frame as f64 + (frame_f64 - frame as f64);
-                let mut layer_props = layer_ref.layer_props_at(sample_frame);
+                let mut layer_props = layer_props_at_f64(layer_ref, sample_frame_f64);
                 layer_props.opacity *= group_opacity;
                 // K-GP24: layer material override wins over the
                 // stroke `material_index` lookup.
                 let layer_material = layer_ref.material.clone();
-                // K-GP6: first mask wins (v1).
+                // K-GP6: first mask wins on legacy EvaluatedGpStroke fields.
                 let (mask_datablock, mask_layer, mask_invert) = match layer_ref.masks.first() {
                     Some(m) => (
                         Some(name.clone()),
@@ -473,12 +503,18 @@ impl UnifiedScene {
                 for stroke in layer_ref.strokes_at_interpolated_f64(sample_frame_f64, &params) {
                     let mut evaluated = stroke.clone();
                     evaluated.points = stroke.evaluated_points(4);
-                    // D1: modifier stack (object space, before armature).
-                    let pieces = datablock.modifier_stack.apply(
+                    let has_inline_armature = active_stack.modifiers.iter().any(|e| {
+                        matches!(e.modifier, crate::grease_pencil::GpModifier::Armature { .. })
+                            && e.influence.passes(&evaluated, &layer_ref.name, &bone_names_local)
+                    });
+                    // D1/M2: modifier stack (inline Armature + layer.pass_index).
+                    let pieces = active_stack.apply_with_poses(
                         &evaluated,
                         sample_frame,
                         &layer_ref.name,
                         &mut bone_names_local,
+                        &skin_mats,
+                        &bone_order,
                     );
                     // D7: shader FX (stroke-space) after modifiers.
                     let pieces: Vec<_> = pieces
@@ -493,7 +529,7 @@ impl UnifiedScene {
                     for piece in pieces {
                     let mut evaluated = piece;
                     // D3: shrinkwrap entries resolve against scene meshes.
-                    for entry in &datablock.modifier_stack.modifiers {
+                    for entry in &active_stack.modifiers {
                         let crate::grease_pencil::GpModifier::Shrinkwrap {
                             target_entity,
                             mode,
@@ -501,10 +537,12 @@ impl UnifiedScene {
                         else {
                             continue;
                         };
-                        if !entry
-                            .influence
-                            .passes(&evaluated, &layer_ref.name, &bone_names_local)
-                        {
+                        if !entry.influence.passes_with_pass(
+                            &evaluated,
+                            &layer_ref.name,
+                            layer_ref.pass_index,
+                            &bone_names_local,
+                        ) {
                             continue;
                         }
                         let mesh = shrinkwrap_cache
@@ -524,8 +562,12 @@ impl UnifiedScene {
                             );
                         }
                     }
-                    // K-GP15: multi-bone armature deform, then layer parenting.
-                    if datablock.armature_entity.is_some() && !poses.is_empty() {
+                    // K-GP15: multi-bone armature deform (when not handled inline by
+                    // `GpModifier::Armature`), then layer parenting.
+                    if datablock.armature_entity.is_some()
+                        && !poses.is_empty()
+                        && !has_inline_armature
+                    {
                         evaluated = crate::grease_pencil::gp_armature_stroke_multibone(
                             &evaluated,
                             &bone_names_local,
@@ -579,9 +621,9 @@ impl UnifiedScene {
     }
 
     /// K-GP17: onion ghost strokes around `frame` from datablocks with
-    /// onion skinning enabled. Ghosts carry `onion_fade` (alpha scale,
-    /// halving per step when fading) and before/after direction;
-    /// invisible (mask-source) layers are excluded.
+    /// onion skinning enabled. Respects per-layer `use_onion_skinning`,
+    /// evaluates each ghost frame using `sample_poses_at_time`, and
+    /// applies `keyframe_type_filter` across all `GpOnionMode` modes.
     pub fn evaluate_onion_skin_at_frame(
         &self,
         frame: i32,
@@ -593,21 +635,32 @@ impl UnifiedScene {
             std::collections::BTreeMap::new();
         for datablock in self.grease_pencil_datablocks.values() {
             let o = &datablock.onion;
-            if !o.enabled {
+            if !o.enabled || !datablock.layers.iter().any(|l| l.use_onion_skinning) {
                 continue;
             }
+            let layer_matches_filter = |f: i32| -> bool {
+                match o.keyframe_type_filter {
+                    None => true,
+                    Some(kf) => datablock.layers.iter().any(|l| {
+                        l.use_onion_skinning
+                            && l.frames.get(&f).is_some_and(|fr| fr.frame_type == kf)
+                    }),
+                }
+            };
             let frames: Vec<(i32, bool)> = match o.mode {
                 GpOnionMode::Absolute => {
                     let step = o.frame_step.max(1);
                     (1..=o.num_before.max(0))
                         .map(|i| (frame - i * step, true))
                         .chain((1..=o.num_after.max(0)).map(|i| (frame + i * step, false)))
+                        .filter(|(f, _)| layer_matches_filter(*f))
                         .collect()
                 }
                 GpOnionMode::Relative => {
                     let mut keys: Vec<i32> = datablock
                         .layers
                         .iter()
+                        .filter(|l| l.use_onion_skinning)
                         .flat_map(|l| {
                             l.frames
                                 .iter()
@@ -639,12 +692,15 @@ impl UnifiedScene {
                         .chain(after.into_iter().map(|f| (f, false)))
                         .collect()
                 }
-                GpOnionMode::Selected => o
-                    .selected_frames
-                    .iter()
-                    .filter(|f| **f != frame)
-                    .map(|f| (*f, *f < frame))
-                    .collect(),
+                GpOnionMode::Selected => {
+                    let mut seen = std::collections::HashSet::new();
+                    o.selected_frames
+                        .iter()
+                        .copied()
+                        .filter(|f| *f != frame && seen.insert(*f) && layer_matches_filter(*f))
+                        .map(|f| (f, f < frame))
+                        .collect()
+                }
             };
             // Fade ranks by step within each side (nearest = rank 0).
             let mut before_rank = 0usize;
@@ -672,7 +728,15 @@ impl UnifiedScene {
         }
         let mut out = Vec::new();
         for f in ghost_frames {
-            for mut evaluated in self.evaluate_grease_pencil_at_frame_with_poses(f, poses) {
+            let ghost_poses_owned;
+            let ghost_poses = if self.rig.is_some() {
+                ghost_poses_owned =
+                    self.sample_poses_at_time(f as f32 / crate::grease_pencil::GP_DEFAULT_FPS);
+                &ghost_poses_owned
+            } else {
+                poses
+            };
+            for mut evaluated in self.evaluate_grease_pencil_at_frame_with_poses(f, ghost_poses) {
                 let Some(&(fade, before)) = fade_by_db_frame.get(&(evaluated.datablock.clone(), f))
                 else {
                     continue;
@@ -680,12 +744,84 @@ impl UnifiedScene {
                 if !evaluated.layer_visible {
                     continue;
                 }
+                let Some(datablock) = self.grease_pencil_datablocks.get(&evaluated.datablock) else {
+                    continue;
+                };
+                let Some(layer) = datablock.layers.get(evaluated.layer_index) else {
+                    continue;
+                };
+                if !layer.use_onion_skinning {
+                    continue;
+                }
+                if let Some(kf) = datablock.onion.keyframe_type_filter {
+                    if !layer.frames.get(&f).is_some_and(|fr| fr.frame_type == kf) {
+                        continue;
+                    }
+                }
                 evaluated.onion_fade = Some(fade);
                 evaluated.onion_before = before;
                 out.push(evaluated);
             }
         }
         out
+    }
+
+    /// Samples rig bone poses at `time_s` (`SimulationWorld` + bone keyframe
+    /// overrides + `anim_data` bone rotation offsets) without evaluating meshes.
+    pub(crate) fn sample_poses_at_time(&self, time_s: f32) -> BTreeMap<String, BoneWorldPose> {
+        let Some(mut working_rig) = self.rig.clone() else {
+            return BTreeMap::new();
+        };
+        let t = time_s.max(0.0);
+        if let Some(ref world) = self.motion {
+            if let Some(snap) = world.sample_interpolated(t) {
+                let pose_map = SimulationWorld::snapshot_to_pose_map(&snap);
+                working_rig.apply_bone_poses(&pose_map);
+            }
+        }
+        let kf_overrides = self.sample_bone_keyframe_overrides(t);
+        for (bname, (pos_off, rot_q)) in kf_overrides {
+            if let Some(b) = working_rig.skeleton.bones.get_mut(&bname) {
+                b.local_pos += pos_off;
+                b.local_rot = (b.local_rot * rot_q).normalize();
+            }
+        }
+        if !self.anim_data.is_empty() {
+            let mut ctx = motion::SceneEvalContext {
+                time_s: t as f64,
+                ..Default::default()
+            };
+            for (name, bone) in &working_rig.skeleton.bones {
+                ctx.bone_rotations.insert(name.clone(), bone.local_rot);
+                ctx.bone_channels.insert(
+                    motion::SceneEvalContext::bone_channel_key(name, "loc_x"),
+                    bone.local_pos.x as f64,
+                );
+                ctx.bone_channels.insert(
+                    motion::SceneEvalContext::bone_channel_key(name, "loc_y"),
+                    bone.local_pos.y as f64,
+                );
+                ctx.bone_channels.insert(
+                    motion::SceneEvalContext::bone_channel_key(name, "loc_z"),
+                    bone.local_pos.z as f64,
+                );
+            }
+            if let Ok(poses) = working_rig.evaluate() {
+                for (name, pose) in &poses {
+                    ctx.points.insert(name.clone(), pose.world_head);
+                }
+            }
+            for anim in self.anim_data.values() {
+                if let Ok(out) = motion::evaluate_anim_data(anim, &self.action_registry, &ctx, t) {
+                    for (bone_name, q) in &out.pose.bone_rot_offsets {
+                        if let Some(b) = working_rig.skeleton.bones.get_mut(bone_name) {
+                            b.local_rot = (b.local_rot * *q).normalize();
+                        }
+                    }
+                }
+            }
+        }
+        working_rig.evaluate().unwrap_or_default()
     }
 
     /// K-GP24: registers a GP parameter override by path (e.g.
@@ -1178,13 +1314,24 @@ impl UnifiedScene {
             );
         }
 
+        // K-GP24: resolved GP parameter overrides at this scene time
+        // (resolved before GP evaluation so `modifier/<idx>/<field>` applies inline).
+        let gp_parameters = self.evaluate_gp_parameters(time_s);
+
         // K-GP-A3: Grease Pencil strokes at this scene time
-        // (GP frame = round(time_s * GP_DEFAULT_FPS)).
-        let gp_frame = (time_s.max(0.0) * crate::grease_pencil::GP_DEFAULT_FPS).round() as i32;
-        let mut gp_strokes = self.evaluate_grease_pencil_at_frame_with_poses(gp_frame, &poses);
+        // using true sub-frame `f64` (`time_s * GP_DEFAULT_FPS`).
+        let gp_frame_f64 =
+            (time_s.max(0.0) as f64) * (crate::grease_pencil::GP_DEFAULT_FPS as f64);
+        let gp_frame = gp_frame_f64.round() as i32;
+        let mut gp_strokes = self.evaluate_grease_pencil_at_frame_f64_with_poses_and_params(
+            gp_frame_f64,
+            &poses,
+            &gp_parameters,
+        );
         // K-GP25 render: GP motion blur by shutter accumulation. When
         // any datablock enables it, the whole GP evaluation is sampled
-        // over the shutter window and alpha-weighted equally.
+        // over the shutter window with sub-frame bone poses and
+        // alpha-weighted equally.
         let mb_active = self
             .grease_pencil_datablocks
             .values()
@@ -1205,10 +1352,20 @@ impl UnifiedScene {
                     } else {
                         0.0
                     };
-                    let f = gp_frame as f64 + frac * (*shutter as f64);
-                    for mut s in
-                        self.evaluate_grease_pencil_at_frame_f64_with_poses(f, &poses)
-                    {
+                    let f = gp_frame_f64 + frac * (*shutter as f64);
+                    let sub_time_s = (f as f32) / crate::grease_pencil::GP_DEFAULT_FPS;
+                    let sub_poses_owned;
+                    let sub_poses = if (sub_time_s - time_s.max(0.0)).abs() <= 1e-6 {
+                        &poses
+                    } else {
+                        sub_poses_owned = self.sample_poses_at_time(sub_time_s);
+                        &sub_poses_owned
+                    };
+                    for mut s in self.evaluate_grease_pencil_at_frame_f64_with_poses_and_params(
+                        f,
+                        sub_poses,
+                        &gp_parameters,
+                    ) {
                         if s.datablock == *db_name {
                             s.alpha_scale *= weight;
                             sampled.push(s);
@@ -1230,9 +1387,61 @@ impl UnifiedScene {
             gp_strokes.extend(self.evaluate_onion_skin_at_frame(gp_frame, &poses));
         }
 
-        // K-GP24: resolved GP parameter overrides at this scene time.
-        let gp_parameters = self.evaluate_gp_parameters(time_s);
+        // K-GP24: post-evaluation GP parameter overrides (`gp:<db>/...`,
+        // `gp:<db>/<layer>/...`, `gp:<db>/layer/<layer>/...`, and
+        // `gp:<db>/material/<mat>/<field>`).
         if !gp_parameters.is_empty() {
+            let apply_scalar_field = |ev: &mut EvaluatedGpStroke, field: &str, v: f32| match field {
+                "opacity" => ev.props.opacity = v.clamp(0.0, 1.0),
+                "thickness" => {
+                    let s = v.max(0.0);
+                    for p in &mut ev.stroke.points {
+                        p.pressure = (p.pressure * s).max(0.0);
+                        if p.radius > 0.0 {
+                            p.radius = (p.radius * s).max(0.0);
+                        }
+                    }
+                }
+                "offset_x" => ev.props.translation[0] += v,
+                "offset_y" => ev.props.translation[1] += v,
+                "offset_z" => ev.props.translation[2] += v,
+                "rotation_deg" => ev.props.rotation_deg = v,
+                "scale_x" => ev.props.scale[0] = v,
+                "scale_y" => ev.props.scale[1] = v,
+                "scale_z" => ev.props.scale[2] = v,
+                _ => {}
+            };
+            let apply_material_field = |ev: &mut EvaluatedGpStroke, field: &str, v: f32| {
+                let c = v.clamp(0.0, 1.0);
+                match field {
+                    "color_r" => {
+                        for p in &mut ev.stroke.points {
+                            p.color[0] = c;
+                        }
+                    }
+                    "color_g" => {
+                        for p in &mut ev.stroke.points {
+                            p.color[1] = c;
+                        }
+                    }
+                    "color_b" => {
+                        for p in &mut ev.stroke.points {
+                            p.color[2] = c;
+                        }
+                    }
+                    "color_a" => {
+                        for p in &mut ev.stroke.points {
+                            p.color[3] = c;
+                        }
+                    }
+                    "fill_color_r" => ev.stroke.fill_color[0] = c,
+                    "fill_color_g" => ev.stroke.fill_color[1] = c,
+                    "fill_color_b" => ev.stroke.fill_color[2] = c,
+                    "fill_color_a" => ev.stroke.fill_color[3] = c,
+                    "fill_opacity" => ev.stroke.fill_opacity = c,
+                    _ => {}
+                }
+            };
             for ev in &mut gp_strokes {
                 let layer_name = self
                     .grease_pencil_datablocks
@@ -1242,29 +1451,35 @@ impl UnifiedScene {
                     .unwrap_or("");
                 let db_prefix = format!("gp:{}/", ev.datablock);
                 let layer_prefix = format!("gp:{}/{}/", ev.datablock, layer_name);
+                let explicit_layer_prefix = format!("gp:{}/layer/{}/", ev.datablock, layer_name);
+                let mat_prefix = format!("gp:{}/material/", ev.datablock);
+                // Pass 1: datablock-wide scalar fields (`gp:<db>/<field>`).
                 for (path, val) in &gp_parameters {
-                    let key = if let Some(k) = path.strip_prefix(&layer_prefix) {
-                        k
-                    } else if let Some(k) = path.strip_prefix(&db_prefix) {
-                        k
-                    } else {
-                        continue;
-                    };
-                    let v = *val as f32;
-                    match key {
-                        "opacity" => ev.props.opacity = v.clamp(0.0, 1.0),
-                        "thickness" => {
-                            for p in &mut ev.stroke.points {
-                                p.pressure = (p.pressure * v).max(0.0);
-                                if p.radius > 0.0 {
-                                    p.radius = (p.radius * v).max(0.0);
-                                }
+                    if let Some(key) = path.strip_prefix(&db_prefix) {
+                        if !key.contains('/') {
+                            apply_scalar_field(ev, key, *val as f32);
+                        }
+                    }
+                }
+                // Pass 2: layer-specific overrides (`gp:<db>/<layer>/<field>` and `gp:<db>/layer/<layer>/<field>`).
+                for (path, val) in &gp_parameters {
+                    let key = path
+                        .strip_prefix(&layer_prefix)
+                        .or_else(|| path.strip_prefix(&explicit_layer_prefix));
+                    if let Some(k) = key {
+                        if !k.contains('/') {
+                            apply_scalar_field(ev, k, *val as f32);
+                        }
+                    }
+                }
+                // Pass 3: material overrides (`gp:<db>/material/<mat>/<field>`).
+                for (path, val) in &gp_parameters {
+                    if let Some(rest) = path.strip_prefix(&mat_prefix) {
+                        if let Some((mat_name, field)) = rest.split_once('/') {
+                            if ev.material.as_deref() == Some(mat_name) {
+                                apply_material_field(ev, field, *val as f32);
                             }
                         }
-                        "offset_x" => ev.props.translation[0] += v,
-                        "offset_y" => ev.props.translation[1] += v,
-                        "offset_z" => ev.props.translation[2] += v,
-                        _ => {}
                     }
                 }
             }
@@ -1281,6 +1496,138 @@ impl UnifiedScene {
             gp_parameters,
         })
     }
+}
+
+/// Linearly interpolates `GpLayerProps` at a fractional GP frame (`f64`).
+fn layer_props_at_f64(
+    layer: &crate::grease_pencil::GpLayer,
+    frame_f64: f64,
+) -> crate::grease_pencil::GpLayerProps {
+    if layer.frames.is_empty() {
+        return crate::grease_pencil::GpLayerProps {
+            opacity: layer.opacity,
+            ..Default::default()
+        };
+    }
+    let nearest_i = frame_f64.round() as i32;
+    if (frame_f64 - nearest_i as f64).abs() < 1e-6 {
+        if let Some(exact) = layer.frames.get(&nearest_i) {
+            return exact.props;
+        }
+    }
+    let floor_i = frame_f64.floor() as i32;
+    let prev = layer.frames.range(..=floor_i).next_back();
+    let next = layer.frames.range((floor_i + 1)..).next();
+    match (prev, next) {
+        (Some((&pf, pf_frame)), Some((&nf, nf_frame))) => {
+            let span = (nf - pf) as f64;
+            let t = if span > 1e-12 {
+                ((frame_f64 - pf as f64) / span).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let tf = t as f32;
+            let lerp = |a: f32, b: f32| a + (b - a) * tf;
+            crate::grease_pencil::GpLayerProps {
+                translation: [
+                    lerp(pf_frame.props.translation[0], nf_frame.props.translation[0]),
+                    lerp(pf_frame.props.translation[1], nf_frame.props.translation[1]),
+                    lerp(pf_frame.props.translation[2], nf_frame.props.translation[2]),
+                ],
+                rotation_deg: lerp(pf_frame.props.rotation_deg, nf_frame.props.rotation_deg),
+                scale: [
+                    lerp(pf_frame.props.scale[0], nf_frame.props.scale[0]),
+                    lerp(pf_frame.props.scale[1], nf_frame.props.scale[1]),
+                    lerp(pf_frame.props.scale[2], nf_frame.props.scale[2]),
+                ],
+                opacity: lerp(pf_frame.props.opacity, nf_frame.props.opacity),
+            }
+        }
+        (Some((_, pf_frame)), None) => pf_frame.props,
+        (None, Some((_, nf_frame))) => nf_frame.props,
+        (None, None) => crate::grease_pencil::GpLayerProps::default(),
+    }
+}
+
+/// Applies `gp:<db>/modifier/<idx>/<field>` overrides to a transient modifier stack clone.
+fn apply_gp_modifier_param_overrides(
+    db_name: &str,
+    stack: &crate::grease_pencil::GpModifierStack,
+    gp_parameters: &BTreeMap<String, f64>,
+) -> Option<crate::grease_pencil::GpModifierStack> {
+    if gp_parameters.is_empty() || stack.modifiers.is_empty() {
+        return None;
+    }
+    let mod_prefix = format!("gp:{db_name}/modifier/");
+    let mut cloned: Option<crate::grease_pencil::GpModifierStack> = None;
+    for (path, val) in gp_parameters {
+        let Some(rest) = path.strip_prefix(&mod_prefix) else {
+            continue;
+        };
+        let Some((idx_str, field)) = rest.split_once('/') else {
+            continue;
+        };
+        let Ok(idx) = idx_str.parse::<usize>() else {
+            continue;
+        };
+        if idx >= stack.modifiers.len() {
+            continue;
+        }
+        let st = cloned.get_or_insert_with(|| stack.clone());
+        let entry = &mut st.modifiers[idx];
+        let v = *val as f32;
+        use crate::grease_pencil::GpModifier;
+        match (&mut entry.modifier, field) {
+            (GpModifier::Thickness { factor }, "factor" | "thickness") => *factor = v,
+            (GpModifier::Opacity { factor }, "factor" | "opacity") => *factor = v,
+            (GpModifier::Multiply { factor, .. }, "factor") => *factor = v,
+            (GpModifier::Color { factor, .. }, "factor") => *factor = v,
+            (GpModifier::Outline { thickness, .. }, "thickness") => *thickness = v,
+            (GpModifier::Noise { strength, .. }, "strength") => *strength = v,
+            (GpModifier::Noise { scale, .. }, "scale") => *scale = v,
+            (GpModifier::TimeOffset { scale, .. }, "scale") => *scale = v,
+            (GpModifier::Texture { scale, .. }, "scale") => *scale = v,
+            (GpModifier::Simplify { tolerance, .. }, "tolerance") => *tolerance = v,
+            (GpModifier::LengthTrim { max_length }, "max_length") => *max_length = v,
+            (GpModifier::Offset { distance }, "distance") => *distance = v,
+            (GpModifier::Envelope { amplitude, .. }, "amplitude") => *amplitude = v,
+            (GpModifier::Subdivide { spacing, .. }, "spacing") => *spacing = v,
+            (GpModifier::WeightAngle { power, .. }, "power") => *power = v,
+            (GpModifier::WeightProximity { radius, .. }, "radius") => *radius = v,
+            (GpModifier::Hook { falloff_radius, .. }, "falloff_radius") => *falloff_radius = v,
+            (_, "influence") => entry.influence.influence = v.clamp(0.0, 1.0),
+            _ => {}
+        }
+    }
+    cloned
+}
+
+/// Filters modifier entries by `layer.pass_index` so `apply_with_poses` also honors `layer_pass`.
+fn filter_modifier_stack_for_layer_pass(
+    stack: &crate::grease_pencil::GpModifierStack,
+    layer_pass: i32,
+) -> Option<crate::grease_pencil::GpModifierStack> {
+    if !stack
+        .modifiers
+        .iter()
+        .any(|e| e.influence.layer_pass.is_some())
+    {
+        return None;
+    }
+    let mut out = crate::grease_pencil::GpModifierStack::default();
+    for entry in &stack.modifiers {
+        let pass_ok = entry
+            .influence
+            .layer_pass
+            .is_none_or(|wp| (layer_pass == wp) != entry.influence.invert_layer_pass);
+        if pass_ok {
+            let mut e = entry.clone();
+            e.influence.layer_pass = None;
+            e.influence.invert_layer_pass = false;
+            out.modifiers.push(e);
+        }
+    }
+    Some(out)
 }
 
 /// Applies a bone's rest→pose skinning delta to a rigid follower mesh
@@ -1336,5 +1683,286 @@ mod tests {
         assert!((p - Vec3::new(0.0, 1.0, 0.0)).length() < 1e-6, "pos {p:?}");
         let n = Vec3::from_array(md.vertices[0].normal);
         assert!((n - Vec3::new(0.0, 1.0, 0.0)).length() < 1e-6, "normal {n:?}");
+    }
+
+    #[test]
+    fn gp_subframe_f64_interpolates_layer_props_and_motion_blur_rig_poses() {
+        use crate::grease_pencil::{
+            GpInfluence, GpLayer, GpLayerProps, GpModifier, GpModifierEntry,
+            GpMotionBlurSettings, GpPoint, GpStroke, GreasePencilDatablock, GP_DEFAULT_FPS,
+        };
+
+        let mut scene = UnifiedScene::from_forma_script(
+            "gp_mb_subframe",
+            Some("a = box(0.2, 0.2, 0.2)"),
+        )
+        .expect("scene");
+        let mut rig = RigSystem::new();
+        rig.skeleton
+            .add_bone(rigging::RigBone::new("root", None, Vec3::ZERO, Vec3::Z))
+            .unwrap();
+        scene.rig = Some(rig);
+        scene.set_bone_keyframes(vec![
+            BoneKeyframe {
+                bone: "root".to_string(),
+                time_s: 0.0,
+                rotation_deg: [0.0; 3],
+                position_offset: Some([0.0, 0.0, 0.0]),
+                ease: Some("linear".to_string()),
+            },
+            BoneKeyframe {
+                bone: "root".to_string(),
+                time_s: 2.0 / GP_DEFAULT_FPS,
+                rotation_deg: [0.0; 3],
+                position_offset: Some([4.0, 0.0, 0.0]),
+                ease: Some("linear".to_string()),
+            },
+        ]);
+
+        let mut bone_names = Vec::new();
+        let p0 = GpPoint::new(0.0, 0.0, 0.0)
+            .with_bone_weights(&mut bone_names, &[("root".to_string(), 1.0)]);
+        let p1 = GpPoint::new(0.0, 1.0, 0.0)
+            .with_bone_weights(&mut bone_names, &[("root".to_string(), 1.0)]);
+        let mut ink = GpLayer::new("ink");
+        ink.pass_index = 3;
+        ink.add_stroke(0, GpStroke::new(vec![p0, p1]));
+        ink.set_layer_props(
+            0,
+            GpLayerProps {
+                translation: [0.0, 0.0, 0.0],
+                rotation_deg: 0.0,
+                scale: [1.0, 1.0, 1.0],
+                opacity: 1.0,
+            },
+        );
+        ink.add_stroke(2, GpStroke::new(vec![p0, p1]));
+        ink.set_layer_props(
+            2,
+            GpLayerProps {
+                translation: [2.0, 0.0, 0.0],
+                rotation_deg: 90.0,
+                scale: [3.0, 3.0, 3.0],
+                opacity: 0.2,
+            },
+        );
+
+        let mut db = GreasePencilDatablock::new("hero");
+        db.bone_names = bone_names;
+        db.modifier_stack.modifiers.push(GpModifierEntry {
+            modifier: GpModifier::Armature {
+                invert_vertex_group: false,
+                use_bone_envelopes: false,
+                preserve_volume: false,
+            },
+            influence: GpInfluence {
+                layer_pass: Some(3),
+                ..Default::default()
+            },
+        });
+        db.add_layer(ink);
+        scene.register_grease_pencil(db);
+
+        // Fractional time t = 0.5 / 24 -> frame_f64 = 0.5 (quarter way between frame 0 and 2).
+        let half = scene
+            .evaluate_at(0.5 / GP_DEFAULT_FPS)
+            .expect("fractional frame");
+        assert_eq!(half.gp_strokes.len(), 1);
+        let ev = &half.gp_strokes[0];
+        assert!((ev.props.translation[0] - 0.5).abs() < 1e-4, "tr {:?}", ev.props.translation);
+        assert!((ev.props.rotation_deg - 22.5).abs() < 1e-4, "rot {}", ev.props.rotation_deg);
+        assert!((ev.props.scale[0] - 1.5).abs() < 1e-4, "scale {:?}", ev.props.scale);
+        assert!((ev.props.opacity - 0.8).abs() < 1e-4, "opacity {}", ev.props.opacity);
+        assert!(
+            (ev.stroke.points[0].co[0] - 1.0).abs() < 1e-4,
+            "inline Armature modifier at t=0.5/24 must deform x=1.0, got {:?}",
+            ev.stroke.points[0].co
+        );
+
+        // Motion blur across 3 shutter steps centered at frame 1 (shutter 2 -> frames 0, 1, 2).
+        if let Some(d) = scene.grease_pencil_datablocks.get_mut("hero") {
+            d.motion_blur = GpMotionBlurSettings {
+                enabled: true,
+                shutter_frames: 2.0,
+                steps: 3,
+            };
+        }
+        scene.depsgraph.mark_pose_dirty();
+        scene.datablocks.invalidate_frames();
+        let mb = scene
+            .evaluate_at(1.0 / GP_DEFAULT_FPS)
+            .expect("motion blur frame");
+        assert_eq!(mb.gp_strokes.len(), 3);
+        let mut xs: Vec<f32> = mb.gp_strokes.iter().map(|s| s.stroke.points[0].co[0]).collect();
+        xs.sort_by(|a, b| a.total_cmp(b));
+        assert!(
+            (xs[0] - 0.0).abs() < 1e-4 && (xs[1] - 2.0).abs() < 1e-4 && (xs[2] - 4.0).abs() < 1e-4,
+            "sub-frame rig poses must vary across shutter steps: {xs:?}"
+        );
+    }
+
+    #[test]
+    fn gp_onion_skin_respects_per_layer_toggle_subframe_poses_and_keyframe_filter_all_modes() {
+        use crate::grease_pencil::{
+            GpKeyframeType, GpLayer, GpOnionMode, GpOnionSettings, GpPoint, GpStroke,
+            GreasePencilDatablock, GP_DEFAULT_FPS,
+        };
+
+        let mut scene = UnifiedScene::from_forma_script(
+            "gp_onion_m6",
+            Some("a = box(0.2, 0.2, 0.2)"),
+        )
+        .expect("scene");
+        let mut rig = RigSystem::new();
+        rig.skeleton
+            .add_bone(rigging::RigBone::new("root", None, Vec3::ZERO, Vec3::Z))
+            .unwrap();
+        scene.rig = Some(rig);
+        scene.set_bone_keyframes(vec![
+            BoneKeyframe {
+                bone: "root".to_string(),
+                time_s: 0.0,
+                rotation_deg: [0.0; 3],
+                position_offset: Some([0.0, 0.0, 0.0]),
+                ease: Some("linear".to_string()),
+            },
+            BoneKeyframe {
+                bone: "root".to_string(),
+                time_s: 4.0 / GP_DEFAULT_FPS,
+                rotation_deg: [0.0; 3],
+                position_offset: Some([4.0, 0.0, 0.0]),
+                ease: Some("linear".to_string()),
+            },
+        ]);
+
+        let mut bone_names = Vec::new();
+        let p0 = GpPoint::new(0.0, 0.0, 0.0)
+            .with_bone_weights(&mut bone_names, &[("root".to_string(), 1.0)]);
+        let p1 = GpPoint::new(0.0, 1.0, 0.0)
+            .with_bone_weights(&mut bone_names, &[("root".to_string(), 1.0)]);
+
+        let mut ink = GpLayer::new("ink");
+        ink.use_onion_skinning = true;
+        ink.add_stroke(0, GpStroke::new(vec![p0, p1]));
+        ink.add_stroke(2, GpStroke::new(vec![p0, p1]));
+        ink.add_stroke(4, GpStroke::new(vec![p0, p1]));
+        ink.set_frames_type(&[2], GpKeyframeType::Extreme);
+
+        let mut sketch = GpLayer::new("sketch");
+        sketch.use_onion_skinning = false;
+        sketch.add_stroke(0, GpStroke::new(vec![p0, p1]));
+        sketch.add_stroke(2, GpStroke::new(vec![p0, p1]));
+        sketch.add_stroke(4, GpStroke::new(vec![p0, p1]));
+        sketch.set_frames_type(&[0, 2, 4], GpKeyframeType::Extreme);
+
+        let mut db = GreasePencilDatablock::new("hero");
+        db.armature_entity = Some("hero_obj".to_string());
+        db.bone_names = bone_names;
+        db.onion = GpOnionSettings {
+            enabled: true,
+            mode: GpOnionMode::Absolute,
+            num_before: 2,
+            num_after: 0,
+            frame_step: 2,
+            keyframe_type_filter: Some(GpKeyframeType::Extreme),
+            selected_frames: vec![0, 2],
+            ..Default::default()
+        };
+        db.add_layer(ink);
+        db.add_layer(sketch);
+        scene.register_grease_pencil(db);
+
+        for mode in [GpOnionMode::Absolute, GpOnionMode::Relative, GpOnionMode::Selected] {
+            scene.grease_pencil_datablocks.get_mut("hero").unwrap().onion.mode = mode;
+            let ghosts = scene.evaluate_onion_skin_at_frame(4, &BTreeMap::new());
+            assert_eq!(
+                ghosts.len(),
+                1,
+                "mode {mode:?}: only layer 0 frame 2 (Extreme, use_onion_skinning=true) must emit"
+            );
+            assert_eq!(ghosts[0].layer_index, 0);
+            assert!((ghosts[0].onion_fade.unwrap() - 0.5).abs() < 1e-6);
+            assert!(
+                (ghosts[0].stroke.points[0].co[0] - 2.0).abs() < 1e-4,
+                "mode {mode:?}: ghost frame 2 must sample bone pose at t=2/24 (x=2.0), got {:?}",
+                ghosts[0].stroke.points[0].co
+            );
+        }
+    }
+
+    #[test]
+    fn gp_parameters_applies_db_layer_material_and_modifier_paths() {
+        use crate::grease_pencil::{
+            GpInfluence, GpLayer, GpModifier, GpModifierEntry, GpPoint, GpStroke,
+            GreasePencilDatablock,
+        };
+
+        let mut scene = UnifiedScene::from_forma_script(
+            "gp_params_m6",
+            Some("a = box(0.2, 0.2, 0.2)"),
+        )
+        .expect("scene");
+        let mut p0 = GpPoint::new(0.0, 0.0, 0.0);
+        p0.radius = 0.1;
+        let mut p1 = GpPoint::new(1.0, 0.0, 0.0);
+        p1.radius = 0.1;
+        let mut stroke = GpStroke::new(vec![p0, p1]);
+        stroke.cyclic = true;
+        let mut ink = GpLayer::new("ink");
+        ink.add_stroke(0, stroke);
+        let mut db = GreasePencilDatablock::new("hero");
+        db.modifier_stack.modifiers.push(GpModifierEntry {
+            modifier: GpModifier::Thickness { factor: 1.0 },
+            influence: GpInfluence::default(),
+        });
+        db.add_layer(ink);
+        scene.register_grease_pencil(db);
+
+        let k = |v: f32| vec![motion::ScalarKeyframe::new(0.0, v)];
+        scene.set_gp_parameter("gp:hero/opacity", k(0.9));
+        scene.set_gp_parameter("gp:hero/ink/opacity", k(0.4));
+        scene.set_gp_parameter("gp:hero/ink/offset_x", k(1.5));
+        scene.set_gp_parameter("gp:hero/ink/offset_y", k(-0.5));
+        scene.set_gp_parameter("gp:hero/ink/offset_z", k(0.25));
+        scene.set_gp_parameter("gp:hero/layer/ink/rotation_deg", k(45.0));
+        scene.set_gp_parameter("gp:hero/ink/scale_x", k(2.0));
+        scene.set_gp_parameter("gp:hero/ink/scale_y", k(3.0));
+        scene.set_gp_parameter("gp:hero/ink/scale_z", k(4.0));
+        scene.set_gp_parameter("gp:hero/material/pencil/color_r", k(0.2));
+        scene.set_gp_parameter("gp:hero/material/pencil/color_g", k(0.3));
+        scene.set_gp_parameter("gp:hero/material/pencil/color_b", k(0.4));
+        scene.set_gp_parameter("gp:hero/material/pencil/color_a", k(0.5));
+        scene.set_gp_parameter("gp:hero/material/pencil/fill_color_r", k(0.6));
+        scene.set_gp_parameter("gp:hero/material/pencil/fill_color_g", k(0.7));
+        scene.set_gp_parameter("gp:hero/material/pencil/fill_color_b", k(0.8));
+        scene.set_gp_parameter("gp:hero/material/pencil/fill_color_a", k(0.9));
+        scene.set_gp_parameter("gp:hero/material/pencil/fill_opacity", k(0.25));
+        scene.set_gp_parameter("gp:hero/modifier/0/factor", k(2.5));
+
+        let frame = scene.evaluate_at(0.0).expect("evaluated");
+        assert_eq!(frame.gp_strokes.len(), 1);
+        let ev = &frame.gp_strokes[0];
+        assert!((ev.props.opacity - 0.4).abs() < 1e-5, "layer opacity wins: {}", ev.props.opacity);
+        assert!((ev.props.translation[0] - 1.5).abs() < 1e-5);
+        assert!((ev.props.translation[1] + 0.5).abs() < 1e-5);
+        assert!((ev.props.translation[2] - 0.25).abs() < 1e-5);
+        assert!((ev.props.rotation_deg - 45.0).abs() < 1e-5);
+        assert!((ev.props.scale[0] - 2.0).abs() < 1e-5);
+        assert!((ev.props.scale[1] - 3.0).abs() < 1e-5);
+        assert!((ev.props.scale[2] - 4.0).abs() < 1e-5);
+        assert!((ev.stroke.points[0].color[0] - 0.2).abs() < 1e-5);
+        assert!((ev.stroke.points[0].color[1] - 0.3).abs() < 1e-5);
+        assert!((ev.stroke.points[0].color[2] - 0.4).abs() < 1e-5);
+        assert!((ev.stroke.points[0].color[3] - 0.5).abs() < 1e-5);
+        assert!((ev.stroke.fill_color[0] - 0.6).abs() < 1e-5);
+        assert!((ev.stroke.fill_color[1] - 0.7).abs() < 1e-5);
+        assert!((ev.stroke.fill_color[2] - 0.8).abs() < 1e-5);
+        assert!((ev.stroke.fill_color[3] - 0.9).abs() < 1e-5);
+        assert!((ev.stroke.fill_opacity - 0.25).abs() < 1e-5);
+        assert!(
+            (ev.stroke.points[0].radius - 0.25).abs() < 1e-5,
+            "modifier/0/factor=2.5 must scale radius 0.1 -> 0.25, got {}",
+            ev.stroke.points[0].radius
+        );
     }
 }
