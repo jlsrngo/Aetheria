@@ -203,6 +203,11 @@ impl GbufferPipeline {
         let mask_view = mask_tex.create_view(&Default::default());
         let mask_tmp_tex = mk_gp_target("nprv3-gp-mask-tmp");
         let mask_tmp_view = mask_tmp_tex.create_view(&Default::default());
+        // K-GP16 image-space shader FX ping-pong targets at GP supersample size.
+        let gp_fx_ping_tex = mk_gp_target("nprv3-gp-fx-ping");
+        let gp_fx_ping_view = gp_fx_ping_tex.create_view(&Default::default());
+        let gp_fx_pong_tex = mk_gp_target("nprv3-gp-fx-pong");
+        let gp_fx_pong_view = gp_fx_pong_tex.create_view(&Default::default());
 
         let outline_ubuf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("nprv3-outline-ubuf"),
@@ -323,6 +328,10 @@ impl GbufferPipeline {
             mask_view,
             mask_tmp_tex,
             mask_tmp_view,
+            gp_fx_ping_tex,
+            gp_fx_ping_view,
+            gp_fx_pong_tex,
+            gp_fx_pong_view,
             gp_scale,
         });
     }

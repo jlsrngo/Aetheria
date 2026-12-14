@@ -76,6 +76,11 @@ pub(crate) struct GbufferPipeline {
     pub(crate) gp_smaa_blend_bgl: wgpu::BindGroupLayout,
     pub(crate) gp_smaa_blend_pipeline: wgpu::RenderPipeline,
     pub(crate) gp_smaa_uniform_buf: wgpu::Buffer,
+    // K-GP16 per-layer image-space shader FX pipeline & storage.
+    pub(crate) gp_fx_bgl: wgpu::BindGroupLayout,
+    pub(crate) gp_fx_pipeline: wgpu::RenderPipeline,
+    pub(crate) gp_fx_uniform_buf: wgpu::Buffer,
+    pub(crate) gp_layer_fx: std::collections::HashMap<u64, Vec<crate::pipeline::gp_fx::GpuGpShaderFx>>,
     // K-REN2 GPU wavefront compute pipelines.
     pub(crate) wavefront_pipeline: wgpu::ComputePipeline,
     pub(crate) wavefront_bgl: wgpu::BindGroupLayout,
@@ -1528,6 +1533,51 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             &gp_smaa_blend_bgl,
         );
 
+        // K-GP16 per-layer image-space shader FX pipeline.
+        let gp_fx_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("nprv3-gp-fx-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let gp_fx_pipeline = mk_smaa_pipeline(
+            "nprv3-gp-fx-pipeline",
+            "gp-fx-shader",
+            crate::pipeline::gp_fx::GP_FX_WGSL,
+            &gp_fx_bgl,
+        );
+        let gp_fx_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("nprv3-gp-fx-uniform"),
+            size: 256 * 256,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
         // K-REN2 GPU wavefront compute pipelines (trace + convert).
         let wavefront_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("wavefront-bgl"),
@@ -1693,6 +1743,10 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             gp_smaa_blend_bgl,
             gp_smaa_blend_pipeline,
             gp_smaa_uniform_buf,
+            gp_fx_bgl,
+            gp_fx_pipeline,
+            gp_fx_uniform_buf,
+            gp_layer_fx: std::collections::HashMap::new(),
             wavefront_pipeline,
             wavefront_bgl,
             wavefront_convert_pipeline,

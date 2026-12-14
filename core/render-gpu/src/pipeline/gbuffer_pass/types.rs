@@ -167,6 +167,13 @@ pub(crate) struct GbufferTargets {
     #[allow(dead_code)]
     pub(crate) mask_tmp_tex: wgpu::Texture,
     pub(crate) mask_tmp_view: wgpu::TextureView,
+    // K-GP16 image-space shader FX ping-pong targets (GP supersample size).
+    #[allow(dead_code)]
+    pub(crate) gp_fx_ping_tex: wgpu::Texture,
+    pub(crate) gp_fx_ping_view: wgpu::TextureView,
+    #[allow(dead_code)]
+    pub(crate) gp_fx_pong_tex: wgpu::Texture,
+    pub(crate) gp_fx_pong_view: wgpu::TextureView,
     /// K-GP28 GP accumulation supersample scale (1 or 2).
     pub(crate) gp_scale: u32,
 }

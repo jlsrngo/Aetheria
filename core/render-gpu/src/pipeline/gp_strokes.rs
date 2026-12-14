@@ -1751,6 +1751,7 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         self.gp_layer_masks.remove(&key);
         self.gp_layer_masks_multi.remove(&key);
         self.gp_layer_models.remove(&key);
+        self.gp_layer_fx.remove(&key);
     }
 
     /// K-GP6: uploads a mask source set (segments + fills) rendered
@@ -2018,6 +2019,42 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                 bytemuck::cast_slice(&mslots),
             );
         }
+
+        // K-GP16: pack per-layer image-space shader FX uniforms at 256-byte stride.
+        let mut all_fx_passes: Vec<crate::pipeline::gp_fx::GpFxUniform> = Vec::new();
+        let mut fx_layer_ranges: Vec<std::ops::Range<usize>> =
+            Vec::with_capacity(layer_keys.len().min(64));
+        for key in layer_keys.iter().take(64) {
+            let start = all_fx_passes.len();
+            if let Some(fx_list) = self.gp_layer_fx.get(key) {
+                for fx in fx_list {
+                    all_fx_passes.extend(fx.to_uniform_passes(gp_w, gp_h, targets.gp_scale));
+                }
+            }
+            fx_layer_ranges.push(start..all_fx_passes.len());
+        }
+        let fx_uniform_size = std::mem::size_of::<crate::pipeline::gp_fx::GpFxUniform>();
+        let fx_temp_buf: Option<wgpu::Buffer> = if !all_fx_passes.is_empty() {
+            let mut fx_bytes = vec![0u8; all_fx_passes.len() * 256];
+            for (idx, u) in all_fx_passes.iter().enumerate() {
+                let off = idx * 256;
+                fx_bytes[off..off + fx_uniform_size].copy_from_slice(bytemuck::bytes_of(u));
+            }
+            if all_fx_passes.len() <= 256 {
+                queue.write_buffer(&self.gp_fx_uniform_buf, 0, &fx_bytes);
+                None
+            } else {
+                use wgpu::util::DeviceExt;
+                Some(device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("nprv3-gp-fx-uniform-overflow"),
+                    contents: &fx_bytes,
+                    usage: wgpu::BufferUsages::UNIFORM,
+                }))
+            }
+        } else {
+            None
+        };
+        let fx_uniform_buf = fx_temp_buf.as_ref().unwrap_or(&self.gp_fx_uniform_buf);
 
         let draw_sets = |encoder: &mut wgpu::CommandEncoder,
                          pipeline: &wgpu::RenderPipeline,
@@ -2347,6 +2384,62 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                 &targets.gp_smaa_out_view
             } else {
                 &targets.gp_view
+            };
+
+            // K-GP16: per-layer image-space ping-pong shader FX passes.
+            let fx_range = fx_layer_ranges[layer_idx].clone();
+            let gp_resolved_view = if has_normal && !fx_range.is_empty() {
+                let mut src_view = gp_resolved_view;
+                for (pass_i, slot_idx) in fx_range.enumerate() {
+                    let dst_view = if pass_i % 2 == 0 {
+                        &targets.gp_fx_ping_view
+                    } else {
+                        &targets.gp_fx_pong_view
+                    };
+                    let fx_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("nprv3-gp-fx-bg"),
+                        layout: &self.gp_fx_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(src_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::Sampler(&self.gp_sampler),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                    buffer: fx_uniform_buf,
+                                    offset: (slot_idx * 256) as u64,
+                                    size: std::num::NonZeroU64::new(fx_uniform_size as u64),
+                                }),
+                            },
+                        ],
+                    });
+                    let mut fpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("nprv3-gp-fx-pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: dst_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        occlusion_query_set: None,
+                        timestamp_writes: None,
+                    });
+                    fpass.set_pipeline(&self.gp_fx_pipeline);
+                    fpass.set_bind_group(0, &fx_bg, &[]);
+                    fpass.draw(0..3, 0..1);
+                    src_view = dst_view;
+                }
+                src_view
+            } else {
+                gp_resolved_view
             };
 
             // K-GP6: render all mask entries for this layer and multiply into mask_view.

@@ -1674,6 +1674,241 @@
     }
 
     #[test]
+    fn kgp16_image_space_fx_flip_blur_shadow_pixelize() {
+        use crate::pipeline::gp_fx::{GpuGpShaderFx, GpFxUniform, GP_FX_WGSL};
+        use crate::pipeline::gp_strokes::{gp_stroke_segments, GpBlendMode, GpPointInput};
+
+        let mut validator = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        );
+        let module = naga::front::wgsl::parse_str(GP_FX_WGSL)
+            .expect("GP_FX_WGSL must parse cleanly");
+        validator
+            .validate(&module)
+            .expect("GP_FX_WGSL must pass Naga validation");
+        assert_eq!(std::mem::size_of::<GpFxUniform>(), 80);
+
+        let mut renderer = RigRenderer::new().expect("wgpu renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.upload_mesh(116, &uv_sphere(0.5, 24, 32));
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.0, 2.6),
+            target: Vec3::new(0.0, 0.0, 0.0),
+            up: Vec3::Y,
+            fov_deg: 38.0,
+            ..Default::default()
+        };
+        let item = DrawItem {
+            mesh_key: 116,
+            model: Mat4::IDENTITY,
+            base_color: [0.35, 0.45, 0.7, 1.0],
+            shadow_color: [0.15, 0.2, 0.35, 1.0],
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+        let bg = [0.08, 0.09, 0.12, 1.0];
+        let sun = Vec3::new(0.3, 0.8, 0.4);
+        let base = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+
+        let mk = |x: f32, y: f32, t: f32| {
+            let mut p = GpPointInput::new([x, y, 0.62], t, [0.1, 1.0, 0.2, 1.0]);
+            p.packed = (255 << 18) | (255 << 9) | 255;
+            p
+        };
+        let px_at = |buf: &[u8], row: usize, col: usize| -> [u8; 4] {
+            let i = (row * 128 + col) * 4;
+            [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+        };
+        let green_gain = |buf: &[u8], row: usize, col: usize| -> i32 {
+            let p = px_at(buf, row, col);
+            let b = px_at(&base, row, col);
+            (p[1] as i32 - p[0] as i32) - (b[1] as i32 - b[0] as i32)
+        };
+
+        // 1. Flip: left vertical stroke moves to right side.
+        let left_segs = gp_stroke_segments(&[mk(-0.35, -0.25, 0.12), mk(-0.35, 0.25, 0.12)], false, 0);
+        renderer
+            .upload_gp_layer(100, &left_segs, &[], GpBlendMode::Normal)
+            .unwrap();
+        let unflipped = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert!(green_gain(&unflipped, 64, 31) > 30, "left stroke paints col 31");
+        assert_eq!(px_at(&unflipped, 64, 96), px_at(&base, 64, 96), "col 96 initially clear");
+
+        renderer.set_gp_layer_shader_fx(
+            100,
+            vec![GpuGpShaderFx::Flip {
+                horizontal: true,
+                vertical: false,
+            }],
+        );
+        let flipped = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert_eq!(px_at(&flipped, 64, 31), px_at(&base, 64, 31), "Flip clears original left col");
+        assert!(green_gain(&flipped, 64, 96) > 30, "Flip moves stroke to right col 96");
+
+        // 2. Blur: sharp horizontal stroke spreads outward and softens peak.
+        let horiz_segs = gp_stroke_segments(&[mk(-0.35, 0.0, 0.06), mk(0.35, 0.0, 0.06)], false, 0);
+        renderer
+            .upload_gp_layer(100, &horiz_segs, &[], GpBlendMode::Normal)
+            .unwrap();
+        renderer.remove_gp_layer_shader_fx(100);
+        let sharp = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert_eq!(px_at(&sharp, 54, 64), px_at(&base, 54, 64), "row 54 clear before blur");
+
+        renderer.set_gp_layer_shader_fx(
+            100,
+            vec![GpuGpShaderFx::Blur {
+                radius_px: 10.0,
+                samples: 8,
+                rotation_deg: 0.0,
+            }],
+        );
+        let blurred = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert!(
+            green_gain(&blurred, 54, 64) > 5,
+            "Blur must spread stroke green to row 54 (gain={})",
+            green_gain(&blurred, 54, 64)
+        );
+        assert!(
+            px_at(&blurred, 64, 64)[1] < px_at(&sharp, 64, 64)[1],
+            "Blur must attenuate peak intensity at stroke center"
+        );
+
+        // 3. Shadow: green center stroke stays on top; red shadow appears +14px to the right.
+        let center_vert = gp_stroke_segments(&[mk(0.0, -0.25, 0.08), mk(0.0, 0.25, 0.08)], false, 0);
+        renderer
+            .upload_gp_layer(100, &center_vert, &[], GpBlendMode::Normal)
+            .unwrap();
+        renderer.set_gp_layer_shader_fx(
+            100,
+            vec![GpuGpShaderFx::Shadow {
+                color: [1.0, 0.0, 0.0, 1.0],
+                offset_px: [14.0, 0.0],
+                blur_px: 0.0,
+                scale: [1.0, 1.0],
+                rotation_deg: 0.0,
+            }],
+        );
+        let shadowed = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        let c_px = px_at(&shadowed, 64, 64);
+        assert!(
+            c_px[1] > c_px[0] + 80,
+            "src stroke must stay on top of shadow at center (px={c_px:?})"
+        );
+        let sh_px = px_at(&shadowed, 64, 78);
+        assert!(
+            sh_px[0] > 180 && sh_px[0] > sh_px[1] + 80,
+            "red shadow must appear +14px right behind src (px={sh_px:?})"
+        );
+
+        // 4. Pixelize: 8x8 output block has uniform color across all texels inside the block.
+        renderer.set_gp_layer_shader_fx(
+            100,
+            vec![GpuGpShaderFx::Pixelize {
+                size_px: [8.0, 8.0],
+            }],
+        );
+        let pixelized = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        let ref_blk = px_at(&pixelized, 64, 64);
+        assert!(ref_blk[1] > ref_blk[0] + 80, "pixelized block at stroke is green ({ref_blk:?})");
+        for row in 64..72 {
+            for col in 64..72 {
+                assert_eq!(
+                    px_at(&pixelized, row, col),
+                    ref_blk,
+                    "8x8 pixelize block must be uniform at ({row}, {col})"
+                );
+            }
+        }
+
+        // 5. Remaining FX modes + multi-pass ping-pong chain + removal restores clean frame.
+        for fx in [
+            GpuGpShaderFx::Colorize {
+                mode: 4,
+                tint: [0.0, 0.2, 1.0, 1.0],
+                factor: 1.0,
+            },
+            GpuGpShaderFx::Glow {
+                color: [1.0, 1.0, 0.2, 1.0],
+                threshold: 0.2,
+                radius_px: 6.0,
+                blend_alpha: 1.0,
+            },
+            GpuGpShaderFx::Rim {
+                rim_color: [1.0, 0.0, 0.0, 1.0],
+                mask_color: [0.0; 4],
+                offset_px: [4.0, 0.0],
+                blur_px: 0.0,
+            },
+            GpuGpShaderFx::Swirl {
+                angle_deg: 90.0,
+                radius_px: 24.0,
+                center_uv: [0.5, 0.5],
+            },
+            GpuGpShaderFx::Wave {
+                amplitude_px: 6.0,
+                period_px: 24.0,
+                phase: 0.0,
+                orientation: 0,
+            },
+        ] {
+            renderer.set_gp_layer_shader_fx(100, vec![fx]);
+            let out = renderer
+                .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+                .unwrap();
+            assert_eq!(out.len(), 128 * 128 * 4);
+        }
+
+        // Multi-pass ping-pong chain (even + odd pass counts) + clean removal.
+        renderer
+            .upload_gp_layer(100, &horiz_segs, &[], GpBlendMode::Normal)
+            .unwrap();
+        renderer.set_gp_layer_shader_fx(
+            100,
+            vec![
+                GpuGpShaderFx::Blur {
+                    radius_px: 4.0,
+                    samples: 4,
+                    rotation_deg: 0.0,
+                },
+                GpuGpShaderFx::Colorize {
+                    mode: 0,
+                    tint: [1.0; 4],
+                    factor: 1.0,
+                },
+                GpuGpShaderFx::Flip {
+                    horizontal: true,
+                    vertical: false,
+                },
+            ],
+        );
+        let chained = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item.clone()])
+            .unwrap();
+        assert_ne!(chained, sharp);
+
+        renderer.remove_gp_layer_shader_fx(100);
+        let restored = renderer
+            .render_frame_rgba(128, 128, bg, sun, &cam, &[item])
+            .unwrap();
+        assert_eq!(restored, sharp, "removing shader FX must restore exact baseline GP frame");
+    }
+
+    #[test]
     fn kmot_ren14_sphere_probes_tint_sides_warm_and_cool() {
         use crate::schema::NprV3Settings;
         use crate::{IrradianceProbeSh, SphereProbeDesc};

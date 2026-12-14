@@ -196,6 +196,20 @@ impl RigRenderer {
         self.gbuffer.remove_gp_layer_model(key);
     }
 
+    /// K-GP16: sets the per-layer image-space shader FX stack applied before compositing.
+    pub fn set_gp_layer_shader_fx(
+        &mut self,
+        key: u64,
+        fx: impl AsRef<[crate::pipeline::gp_fx::GpuGpShaderFx]>,
+    ) {
+        self.gbuffer.set_gp_layer_shader_fx(key, fx);
+    }
+
+    /// K-GP16: clears the per-layer image-space shader FX stack.
+    pub fn remove_gp_layer_shader_fx(&mut self, key: u64) {
+        self.gbuffer.remove_gp_layer_shader_fx(key);
+    }
+
     /// K-REN19: uploads a point cloud via the splat pass (tiny sigma billboards).
     pub fn upload_point_cloud(
         &mut self,
