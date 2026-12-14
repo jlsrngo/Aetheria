@@ -128,34 +128,78 @@ fn luminance(px: &[u8]) -> f64 {
         * a
 }
 
-/// Global luminance SSIM on RGBA8 buffers (returns `[0, 1]`, `1.0` = identical).
-pub fn ssim_rgba(a: &[u8], b: &[u8]) -> f64 {
-    assert_eq!(a.len(), b.len());
-    let n = (a.len() / 4) as f64;
-    if n == 0.0 {
+/// Standard Wang et al. (2004) local sliding-window luminance SSIM on RGBA8 buffers
+/// (`8x8` Gaussian-weighted window, `sigma = 1.5`; returns `[0, 1]`, `1.0` = identical).
+pub fn ssim_rgba(a: &[u8], b: &[u8], width: u32, height: u32) -> f64 {
+    let w = width as usize;
+    let h = height as usize;
+    let expected = w.checked_mul(h).and_then(|n| n.checked_mul(4)).expect("dims");
+    assert_eq!(a.len(), expected);
+    assert_eq!(b.len(), expected);
+    if w == 0 || h == 0 {
         return 1.0;
     }
     let la: Vec<f64> = a.chunks_exact(4).map(luminance).collect();
     let lb: Vec<f64> = b.chunks_exact(4).map(luminance).collect();
-    let mu_a = la.iter().sum::<f64>() / n;
-    let mu_b = lb.iter().sum::<f64>() / n;
-    let mut var_a = 0.0;
-    let mut var_b = 0.0;
-    let mut cov = 0.0;
-    for (x, y) in la.iter().zip(lb.iter()) {
-        let dx = x - mu_a;
-        let dy = y - mu_b;
-        var_a += dx * dx;
-        var_b += dy * dy;
-        cov += dx * dy;
+    let kw = w.min(8);
+    let kh = h.min(8);
+    let sigma = 1.5_f64;
+    let cx = (kw as f64 - 1.0) * 0.5;
+    let cy = (kh as f64 - 1.0) * 0.5;
+    let mut kernel = vec![0.0_f64; kw * kh];
+    let mut ksum = 0.0_f64;
+    for dy in 0..kh {
+        for dx in 0..kw {
+            let rx = dx as f64 - cx;
+            let ry = dy as f64 - cy;
+            let wt = (-(rx * rx + ry * ry) / (2.0 * sigma * sigma)).exp();
+            kernel[dy * kw + dx] = wt;
+            ksum += wt;
+        }
     }
-    var_a /= n;
-    var_b /= n;
-    cov /= n;
+    for wt in &mut kernel {
+        *wt /= ksum;
+    }
+
     let c1 = 0.01_f64.powi(2);
     let c2 = 0.03_f64.powi(2);
-    ((2.0 * mu_a * mu_b + c1) * (2.0 * cov + c2))
-        / ((mu_a * mu_a + mu_b * mu_b + c1) * (var_a + var_b + c2))
+    let nx = w - kw + 1;
+    let ny = h - kh + 1;
+    let mut ssim_sum = 0.0_f64;
+    for y0 in 0..ny {
+        for x0 in 0..nx {
+            let mut mu_a = 0.0;
+            let mut mu_b = 0.0;
+            for dy in 0..kh {
+                let row = (y0 + dy) * w + x0;
+                let krow = dy * kw;
+                for dx in 0..kw {
+                    let wt = kernel[krow + dx];
+                    mu_a += wt * la[row + dx];
+                    mu_b += wt * lb[row + dx];
+                }
+            }
+            let mut var_a = 0.0;
+            let mut var_b = 0.0;
+            let mut cov = 0.0;
+            for dy in 0..kh {
+                let row = (y0 + dy) * w + x0;
+                let krow = dy * kw;
+                for dx in 0..kw {
+                    let wt = kernel[krow + dx];
+                    let da = la[row + dx] - mu_a;
+                    let db = lb[row + dx] - mu_b;
+                    var_a += wt * da * da;
+                    var_b += wt * db * db;
+                    cov += wt * da * db;
+                }
+            }
+            let num = (2.0 * mu_a * mu_b + c1) * (2.0 * cov + c2);
+            let den = (mu_a * mu_a + mu_b * mu_b + c1) * (var_a + var_b + c2);
+            ssim_sum += num / den;
+        }
+    }
+    ssim_sum / ((nx * ny) as f64)
 }
 
 pub fn mean_delta_e2000_rgba(a: &[u8], b: &[u8]) -> f64 {
@@ -242,12 +286,35 @@ fn m0_function_parity_math_fixtures() {
 
 #[test]
 fn m0_render_metrics_and_cross_backend_oracle() {
-    // Metrics self-check: identical -> SSIM=1.0, dE=0.0; inverted -> SSIM < 0.2, dE > 40.
+    // Metrics self-check: identical -> SSIM=1.0, dE=0.0; mismatched spatial structure with
+    // identical global mean/variance still scores low under 8x8 sliding-window SSIM.
     let black = vec![0, 0, 0, 255];
     let white = vec![255, 255, 255, 255];
-    assert!((ssim_rgba(&white, &white) - 1.0).abs() < 1e-9);
+    assert!((ssim_rgba(&white, &white, 1, 1) - 1.0).abs() < 1e-9);
     assert!(mean_delta_e2000_rgba(&white, &white) < 1e-9);
     assert!(mean_delta_e2000_rgba(&black, &white) > 50.0);
+    let mut split_lr = vec![0u8; 16 * 16 * 4];
+    let mut split_tb = vec![0u8; 16 * 16 * 4];
+    for y in 0..16usize {
+        for x in 0..16usize {
+            let idx = (y * 16 + x) * 4;
+            if x < 8 {
+                split_lr[idx..idx + 4].copy_from_slice(&white);
+            } else {
+                split_lr[idx..idx + 4].copy_from_slice(&black);
+            }
+            if y < 8 {
+                split_tb[idx..idx + 4].copy_from_slice(&white);
+            } else {
+                split_tb[idx..idx + 4].copy_from_slice(&black);
+            }
+        }
+    }
+    let structural_ssim = ssim_rgba(&split_lr, &split_tb, 16, 16);
+    assert!(
+        structural_ssim < 0.70,
+        "local windowed SSIM must penalize orthogonal spatial split despite equal global stats (ssim={structural_ssim:.4})"
+    );
 
     // Cross-backend check on a simple horizontal stroke scene (GPU vs CPU rasterizer).
     let mut scene = UnifiedScene::from_forma_script("gp_m0", Some("a = box(0.01, 0.01, 0.01)"))
@@ -304,9 +371,12 @@ fn m0_render_metrics_and_cross_backend_oracle() {
     assert!(gpx[0] > 180 && gpx[3] > 200, "GPU painted stroke: {gpx:?}");
     assert!(cpx[0] > 180 && cpx[3] > 200, "CPU painted stroke: {cpx:?}");
 
-    let ssim = ssim_rgba(&gpu_rgba, &cpu_rgba);
+    let ssim = ssim_rgba(&gpu_rgba, &cpu_rgba, 64, 64);
     let de = mean_delta_e2000_rgba(&gpu_rgba, &cpu_rgba);
-    assert!(ssim.is_finite() && de.is_finite(), "metrics finite: ssim={ssim}, de={de}");
+    assert!(
+        ssim > 0.85 && de < 3.5,
+        "GPU vs CPU stroke parity thresholds: windowed ssim={ssim:.4}, mean_de2000={de:.4}"
+    );
 
     // Optional external Blender fixture verification when benchmarks/gp_parity/golden/simplify_merge.json exists.
     let golden_json = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -390,6 +460,7 @@ fn m9_cross_backend_fills_holes_multimask_flat_caps_and_holdout() {
     outer.fill_color = [0.0, 1.0, 0.0, 1.0];
     outer.fill_opacity = 1.0;
     outer.fill_id = 1;
+    outer.is_fill_guide = true;
     let mut hole = GpStroke::new(vec![
         mk_fill_pt(-0.25, -0.25),
         mk_fill_pt(0.25, -0.25),
@@ -400,6 +471,7 @@ fn m9_cross_backend_fills_holes_multimask_flat_caps_and_holdout() {
     hole.fill_color = [0.0, 1.0, 0.0, 1.0];
     hole.fill_opacity = 1.0;
     hole.fill_id = 1;
+    hole.is_fill_guide = true;
     fill_layer.add_stroke(0, outer);
     fill_layer.add_stroke(0, hole);
     let mut db = GreasePencilDatablock::new("hero");
@@ -414,8 +486,12 @@ fn m9_cross_backend_fills_holes_multimask_flat_caps_and_holdout() {
     assert!(gpu_hole[ring_px + 1] > 180 && cpu_hole[ring_px + 1] > 180);
     assert_eq!(gpu_hole[hole_px + 3], 0, "GPU fill hole must stay transparent");
     assert_eq!(cpu_hole[hole_px + 3], 0, "CPU fill hole must stay transparent");
-    let hole_ssim = ssim_rgba(&gpu_hole, &cpu_hole);
-    assert!(hole_ssim > 0.85, "GPU vs CPU fill+hole SSIM={hole_ssim:.4}");
+    let hole_ssim = ssim_rgba(&gpu_hole, &cpu_hole, w, h);
+    let hole_de = mean_delta_e2000_rgba(&gpu_hole, &cpu_hole);
+    assert!(
+        hole_ssim > 0.85 && hole_de < 4.0,
+        "GPU vs CPU fill+hole windowed SSIM={hole_ssim:.4}, dE={hole_de:.4}"
+    );
 
     // 2. Multi-mask + Flat caps cross-backend parity.
     let mut scene_mm =
@@ -470,27 +546,11 @@ fn m9_cross_backend_fills_holes_multimask_flat_caps_and_holdout() {
     assert_eq!(gpu_mm[punched_px + 3], 0);
     assert_eq!(cpu_mm[punched_px + 3], 0);
     assert!(gpu_mm[kept_px] > 180 && cpu_mm[kept_px] > 180);
-    let mm_ssim = ssim_rgba(&gpu_mm, &cpu_mm);
-    let bbox = |buf: &[u8]| -> (usize, usize, usize, usize, String) {
-        let (mut minx, mut maxx, mut miny, mut maxy) = (64, 0, 64, 0);
-        for y in 0..64 {
-            for x in 0..64 {
-                if buf[(y * 64 + x) * 4 + 3] > 20 {
-                    minx = minx.min(x);
-                    maxx = maxx.max(x);
-                    miny = miny.min(y);
-                    maxy = maxy.max(y);
-                }
-            }
-        }
-        let row32: Vec<u8> = (12..52).map(|x| buf[(32 * 64 + x) * 4 + 3]).collect();
-        (minx, maxx, miny, maxy, format!("{row32:?}"))
-    };
-    let gb = bbox(&gpu_mm);
-    let cb = bbox(&cpu_mm);
+    let mm_ssim = ssim_rgba(&gpu_mm, &cpu_mm, w, h);
+    let mm_de = mean_delta_e2000_rgba(&gpu_mm, &cpu_mm);
     assert!(
-        mm_ssim > 0.85,
-        "GPU vs CPU multi-mask SSIM={mm_ssim:.4} (gpu_lit={gpu_lit} bbox={gb:?}, cpu_lit={cpu_lit} bbox={cb:?})"
+        mm_ssim > 0.85 && mm_de < 3.5,
+        "GPU vs CPU multi-mask windowed SSIM={mm_ssim:.4}, dE={mm_de:.4} (gpu_lit={gpu_lit}, cpu_lit={cpu_lit})"
     );
 
     // 3. Per-layer holdout material parity across GPU and CPU.
@@ -523,6 +583,12 @@ fn m9_cross_backend_fills_holes_multimask_flat_caps_and_holdout() {
     assert_eq!(gpu_ho[cut_px + 3], 0, "GPU holdout cuts underlying layer");
     assert_eq!(cpu_ho[cut_px + 3], 0, "CPU holdout cuts underlying layer");
     assert!(gpu_ho[blue_px + 2] > 180 && cpu_ho[blue_px + 2] > 180);
+    let ho_ssim = ssim_rgba(&gpu_ho, &cpu_ho, w, h);
+    let ho_de = mean_delta_e2000_rgba(&gpu_ho, &cpu_ho);
+    assert!(
+        ho_ssim > 0.85 && ho_de < 3.5,
+        "GPU vs CPU holdout windowed SSIM={ho_ssim:.4}, dE={ho_de:.4}"
+    );
 }
 
 #[test]

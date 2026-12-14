@@ -102,59 +102,277 @@ fn xml_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn project_pt(
-    p: [f32; 3],
+const CLIP_W_MIN: f32 = 1e-4;
+
+#[derive(Debug, Clone)]
+enum ProjectedSeg {
+    Line([f32; 2], [f32; 2]),
+    Cubic([f32; 2], [f32; 2], [f32; 2], [f32; 2]),
+}
+
+fn clip_space_pt(p: [f32; 3], vp: glam::Mat4) -> glam::Vec4 {
+    vp * glam::Vec4::new(p[0], p[2], -p[1], 1.0)
+}
+
+fn clip_in_front(c: glam::Vec4) -> bool {
+    c.is_finite() && c.w >= CLIP_W_MIN && c.z >= 0.0
+}
+
+fn divide_clip_2d(c: glam::Vec4, w: f32, h: f32) -> Option<[f32; 2]> {
+    if !clip_in_front(c) {
+        return None;
+    }
+    let inv_w = 1.0 / c.w;
+    Some([(c.x * inv_w * 0.5 + 0.5) * w, (c.y * inv_w * 0.5 + 0.5) * h])
+}
+
+fn clip_seg_halfspace(
+    mut a: glam::Vec4,
+    mut b: glam::Vec4,
+    eval: impl Fn(glam::Vec4) -> f32,
+) -> Option<(glam::Vec4, glam::Vec4)> {
+    let da = eval(a);
+    let db = eval(b);
+    if !da.is_finite() || !db.is_finite() || (da < 0.0 && db < 0.0) {
+        return None;
+    }
+    if da < 0.0 {
+        let t = (da / (da - db)).clamp(0.0, 1.0);
+        a = a.lerp(b, t);
+    } else if db < 0.0 {
+        let t = (da / (da - db)).clamp(0.0, 1.0);
+        b = a.lerp(b, t);
+    }
+    Some((a, b))
+}
+
+fn clip_segment_near(a: glam::Vec4, b: glam::Vec4) -> Option<(glam::Vec4, glam::Vec4)> {
+    let (a, b) = clip_seg_halfspace(a, b, |c| c.z)?;
+    clip_seg_halfspace(a, b, |c| c.w - CLIP_W_MIN)
+}
+
+fn clip_poly_halfspace(pts: &[glam::Vec4], eval: impl Fn(glam::Vec4) -> f32) -> Vec<glam::Vec4> {
+    if pts.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let n = pts.len();
+    for i in 0..n {
+        let cur = pts[i];
+        let prev = pts[(i + n - 1) % n];
+        let dc = eval(cur);
+        let dp = eval(prev);
+        if !dc.is_finite() || !dp.is_finite() {
+            continue;
+        }
+        if dc >= 0.0 {
+            if dp < 0.0 {
+                let t = (dp / (dp - dc)).clamp(0.0, 1.0);
+                out.push(prev.lerp(cur, t));
+            }
+            out.push(cur);
+        } else if dp >= 0.0 {
+            let t = (dp / (dp - dc)).clamp(0.0, 1.0);
+            out.push(prev.lerp(cur, t));
+        }
+    }
+    out
+}
+
+fn project_stroke_to_2d(
+    stroke: &GpStroke,
     camera: Option<(&render_gpu::Camera3D, f32, f32)>,
-) -> [f32; 2] {
-    if let Some((cam, w, h)) = camera {
-        let aspect = (w / h.max(1.0)).max(0.1);
-        let vp = cam.view_proj(aspect);
-        let clip = vp * glam::Vec4::new(p[0], p[2], -p[1], 1.0);
-        let inv_w = 1.0 / clip.w.max(1e-6);
-        let nx = clip.x * inv_w;
-        let ny = clip.y * inv_w;
-        [(nx * 0.5 + 0.5) * w, (ny * 0.5 + 0.5) * h]
+) -> Vec<(Vec<ProjectedSeg>, bool)> {
+    let pts = &stroke.points;
+    if pts.len() < 2 {
+        return Vec::new();
+    }
+    let Some((cam, w, h)) = camera else {
+        let mut segs = Vec::new();
+        if stroke.curve_type == super::GpCurveType::Bezier {
+            let n = if stroke.cyclic { pts.len() } else { pts.len() - 1 };
+            for i in 0..n {
+                let a = &pts[i];
+                let b = &pts[(i + 1) % pts.len()];
+                let p0 = [a.co[0], a.co[1]];
+                let c1 = a.handle_right.map_or(p0, |v| [v[0], v[1]]);
+                let p1 = [b.co[0], b.co[1]];
+                let c2 = b.handle_left.map_or(p1, |v| [v[0], v[1]]);
+                segs.push(ProjectedSeg::Cubic(p0, c1, c2, p1));
+            }
+        } else {
+            for i in 0..pts.len() - 1 {
+                segs.push(ProjectedSeg::Line(
+                    [pts[i].co[0], pts[i].co[1]],
+                    [pts[i + 1].co[0], pts[i + 1].co[1]],
+                ));
+            }
+            if stroke.cyclic && pts.len() > 2 {
+                segs.push(ProjectedSeg::Line(
+                    [pts[pts.len() - 1].co[0], pts[pts.len() - 1].co[1]],
+                    [pts[0].co[0], pts[0].co[1]],
+                ));
+            }
+        }
+        return if segs.is_empty() {
+            Vec::new()
+        } else {
+            vec![(segs, stroke.cyclic && pts.len() > 2)]
+        };
+    };
+
+    let aspect = (w / h.max(1.0)).max(0.1);
+    let vp = cam.view_proj(aspect);
+
+    if stroke.curve_type == super::GpCurveType::Bezier {
+        let all_in_front = pts.iter().all(|pt| {
+            clip_in_front(clip_space_pt(pt.co, vp))
+                && pt.handle_left.is_none_or(|hl| clip_in_front(clip_space_pt(hl, vp)))
+                && pt.handle_right.is_none_or(|hr| clip_in_front(clip_space_pt(hr, vp)))
+        });
+        if all_in_front {
+            let mut segs = Vec::new();
+            let n = if stroke.cyclic { pts.len() } else { pts.len() - 1 };
+            for i in 0..n {
+                let a = &pts[i];
+                let b = &pts[(i + 1) % pts.len()];
+                if let (Some(p0), Some(c1), Some(c2), Some(p1)) = (
+                    divide_clip_2d(clip_space_pt(a.co, vp), w, h),
+                    divide_clip_2d(clip_space_pt(a.handle_right.unwrap_or(a.co), vp), w, h),
+                    divide_clip_2d(clip_space_pt(b.handle_left.unwrap_or(b.co), vp), w, h),
+                    divide_clip_2d(clip_space_pt(b.co, vp), w, h),
+                ) {
+                    segs.push(ProjectedSeg::Cubic(p0, c1, c2, p1));
+                }
+            }
+            if !segs.is_empty() {
+                return vec![(segs, stroke.cyclic && pts.len() > 2)];
+            }
+            return Vec::new();
+        }
+    }
+
+    // Evaluate Bezier spans crossing the near plane cleanly before clip-space clipping.
+    let poly_3d: Vec<[f32; 3]> = if stroke.curve_type == super::GpCurveType::Bezier {
+        stroke.evaluated_points(8).into_iter().map(|p| p.co).collect()
     } else {
-        [p[0], p[1]]
+        pts.iter().map(|p| p.co).collect()
+    };
+    if poly_3d.len() < 2 {
+        return Vec::new();
+    }
+    let clip_pts: Vec<glam::Vec4> = poly_3d.iter().map(|&p| clip_space_pt(p, vp)).collect();
+
+    if stroke.cyclic && clip_pts.len() > 2 {
+        let c1 = clip_poly_halfspace(&clip_pts, |c| c.z);
+        let c2 = clip_poly_halfspace(&c1, |c| c.w - CLIP_W_MIN);
+        let projected: Vec<[f32; 2]> = c2
+            .into_iter()
+            .filter_map(|c| divide_clip_2d(c, w, h))
+            .collect();
+        if projected.len() < 2 {
+            return Vec::new();
+        }
+        let mut segs = Vec::with_capacity(projected.len());
+        for i in 0..projected.len() {
+            segs.push(ProjectedSeg::Line(
+                projected[i],
+                projected[(i + 1) % projected.len()],
+            ));
+        }
+        return vec![(segs, projected.len() > 2)];
+    }
+
+    let mut subpaths: Vec<(Vec<ProjectedSeg>, bool)> = Vec::new();
+    let mut cur: Vec<ProjectedSeg> = Vec::new();
+    let mut prev_end: Option<[f32; 2]> = None;
+    for i in 0..clip_pts.len() - 1 {
+        let Some((ca, cb)) = clip_segment_near(clip_pts[i], clip_pts[i + 1]) else {
+            if !cur.is_empty() {
+                subpaths.push((std::mem::take(&mut cur), false));
+            }
+            prev_end = None;
+            continue;
+        };
+        let (Some(pa), Some(pb)) = (divide_clip_2d(ca, w, h), divide_clip_2d(cb, w, h)) else {
+            continue;
+        };
+        if let Some(pe) = prev_end {
+            if (pe[0] - pa[0]).abs() > 1e-3 || (pe[1] - pa[1]).abs() > 1e-3 {
+                if !cur.is_empty() {
+                    subpaths.push((std::mem::take(&mut cur), false));
+                }
+            }
+        }
+        cur.push(ProjectedSeg::Line(pa, pb));
+        prev_end = Some(pb);
+    }
+    if !cur.is_empty() {
+        subpaths.push((cur, false));
+    }
+    subpaths
+}
+
+fn projected_subpaths_bounds(
+    subpaths: &[(Vec<ProjectedSeg>, bool)],
+    flip_y: bool,
+    min: &mut (f32, f32),
+    max: &mut (f32, f32),
+) {
+    let mut push_pt = |p: [f32; 2]| {
+        let y = if flip_y { -p[1] } else { p[1] };
+        min.0 = min.0.min(p[0]);
+        min.1 = min.1.min(y);
+        max.0 = max.0.max(p[0]);
+        max.1 = max.1.max(y);
+    };
+    for (segs, _) in subpaths {
+        for seg in segs {
+            match *seg {
+                ProjectedSeg::Line(a, b) => {
+                    push_pt(a);
+                    push_pt(b);
+                }
+                ProjectedSeg::Cubic(p0, c1, c2, p1) => {
+                    push_pt(p0);
+                    push_pt(c1);
+                    push_pt(c2);
+                    push_pt(p1);
+                }
+            }
+        }
     }
 }
 
-fn stroke_path_d(
-    stroke: &GpStroke,
-    camera: Option<(&render_gpu::Camera3D, f32, f32)>,
-) -> String {
-    let pts = &stroke.points;
+fn format_svg_subpaths(subpaths: &[(Vec<ProjectedSeg>, bool)]) -> String {
     let mut d = String::new();
-    if stroke.curve_type == super::GpCurveType::Bezier && pts.len() >= 2 {
-        let p0 = project_pt(pts[0].co, camera);
-        d.push_str(&format!("M{:.3} {:.3}", p0[0], -p0[1]));
-        let segs = if stroke.cyclic { pts.len() } else { pts.len() - 1 };
-        for i in 0..segs {
-            let a = &pts[i];
-            let b = &pts[(i + 1) % pts.len()];
-            let c1 = project_pt(a.handle_right.unwrap_or(a.co), camera);
-            let c2 = project_pt(b.handle_left.unwrap_or(b.co), camera);
-            let p = project_pt(b.co, camera);
-            d.push_str(&format!(
-                " C{:.3} {:.3}, {:.3} {:.3}, {:.3} {:.3}",
-                c1[0], -c1[1], c2[0], -c2[1], p[0], -p[1]
-            ));
+    for (si, (segs, closed)) in subpaths.iter().enumerate() {
+        if segs.is_empty() {
+            continue;
         }
-        if stroke.cyclic && pts.len() > 2 {
-            d.push_str(" Z");
-        }
-        return d;
-    }
-    for (i, pt) in pts.iter().enumerate() {
-        let p = project_pt(pt.co, camera);
-        let cmd = if i == 0 { 'M' } else { 'L' };
-        d.push_str(&format!("{cmd}{:.3} {:.3}", p[0], -p[1]));
-        if i + 1 < pts.len() {
+        if si > 0 {
             d.push(' ');
         }
-    }
-    if stroke.cyclic && pts.len() > 2 {
-        d.push_str(" Z");
+        let start = match segs[0] {
+            ProjectedSeg::Line(a, _) | ProjectedSeg::Cubic(a, _, _, _) => a,
+        };
+        d.push_str(&format!("M{:.3} {:.3}", start[0], -start[1]));
+        for seg in segs {
+            match *seg {
+                ProjectedSeg::Line(_, b) => {
+                    d.push_str(&format!(" L{:.3} {:.3}", b[0], -b[1]));
+                }
+                ProjectedSeg::Cubic(_, c1, c2, b) => {
+                    d.push_str(&format!(
+                        " C{:.3} {:.3}, {:.3} {:.3}, {:.3} {:.3}",
+                        c1[0], -c1[1], c2[0], -c2[1], b[0], -b[1]
+                    ));
+                }
+            }
+        }
+        if *closed {
+            d.push_str(" Z");
+        }
     }
     d
 }
@@ -167,16 +385,14 @@ pub fn gp_export_svg_with_camera(
     camera: Option<(&render_gpu::Camera3D, f32, f32)>,
 ) -> String {
     let strokes = frame_strokes(datablock, frame, true);
+    let projected: Vec<_> = strokes
+        .iter()
+        .map(|(li, layer_op, s)| (*li, *layer_op, s, project_stroke_to_2d(s, camera)))
+        .collect();
     let mut min = (f32::INFINITY, f32::INFINITY);
     let mut max = (f32::NEG_INFINITY, f32::NEG_INFINITY);
-    for (_, _, s) in &strokes {
-        for pt in &s.points {
-            let p = project_pt(pt.co, camera);
-            min.0 = min.0.min(p[0]);
-            min.1 = min.1.min(-p[1]);
-            max.0 = max.0.max(p[0]);
-            max.1 = max.1.max(-p[1]);
-        }
+    for (_, _, _, subpaths) in &projected {
+        projected_subpaths_bounds(subpaths, true, &mut min, &mut max);
     }
     if !min.0.is_finite() {
         min = (0.0, 0.0);
@@ -188,12 +404,15 @@ pub fn gp_export_svg_with_camera(
     let mut svg = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{vx:.3} {vy:.3} {vw:.3} {vh:.3}\">\n"
     );
-    for (li, layer_op, stroke) in &strokes {
-        let layer = &datablock.layers[*li];
-        if stroke.points.len() < 2 {
+    for (li, layer_op, stroke, subpaths) in &projected {
+        if subpaths.is_empty() {
             continue;
         }
-        let d = stroke_path_d(stroke, camera);
+        let layer = &datablock.layers[*li];
+        let d = format_svg_subpaths(subpaths);
+        if d.is_empty() {
+            continue;
+        }
         if stroke.cyclic && stroke.fill_opacity > 0.0 {
             svg.push_str(&format!(
                 "  <path id=\"{}\" d=\"{d}\" fill=\"{}\" fill-opacity=\"{:.3}\" stroke=\"none\"/>\n",
@@ -887,16 +1106,14 @@ fn render_pdf_page(
     camera: Option<(&render_gpu::Camera3D, f32, f32)>,
 ) -> (f32, f32, String, String) {
     let strokes = frame_strokes(datablock, frame, true);
+    let projected: Vec<_> = strokes
+        .iter()
+        .map(|(li, layer_op, s)| (*li, *layer_op, s, project_stroke_to_2d(s, camera)))
+        .collect();
     let mut min = (f32::INFINITY, f32::INFINITY);
     let mut max = (f32::NEG_INFINITY, f32::NEG_INFINITY);
-    for (_, _, s) in &strokes {
-        for pt in &s.points {
-            let p = project_pt(pt.co, camera);
-            min.0 = min.0.min(p[0]);
-            min.1 = min.1.min(p[1]);
-            max.0 = max.0.max(p[0]);
-            max.1 = max.1.max(p[1]);
-        }
+    for (_, _, _, subpaths) in &projected {
+        projected_subpaths_bounds(subpaths, false, &mut min, &mut max);
     }
     if !min.0.is_finite() {
         min = (0.0, 0.0);
@@ -920,42 +1137,45 @@ fn render_pdf_page(
         }
     };
     let mut wrote_gs = false;
-    for (li, layer_op, stroke) in &strokes {
+    for (li, layer_op, stroke, subpaths) in &projected {
         let _layer = &datablock.layers[*li];
         let pts = &stroke.points;
-        if pts.len() < 2 {
+        if pts.len() < 2 || subpaths.is_empty() {
             continue;
         }
-        let xy = |co: [f32; 3]| {
-            let p = project_pt(co, camera);
-            (p[0] - min.0 + margin, page_h - (p[1] - min.1 + margin))
-        };
+        let xy = |p: [f32; 2]| (p[0] - min.0 + margin, page_h - (p[1] - min.1 + margin));
         let mut path = String::new();
-        if stroke.curve_type == super::GpCurveType::Bezier {
-            let (x0, y0) = xy(pts[0].co);
-            path.push_str(&format!("{x0:.2} {y0:.2} m"));
-            let segs = if stroke.cyclic { pts.len() } else { pts.len() - 1 };
-            for i in 0..segs {
-                let a = &pts[i];
-                let b = &pts[(i + 1) % pts.len()];
-                let (c1x, c1y) = xy(a.handle_right.unwrap_or(a.co));
-                let (c2x, c2y) = xy(b.handle_left.unwrap_or(b.co));
-                let (px, py) = xy(b.co);
-                path.push_str(&format!(
-                    "\n{c1x:.2} {c1y:.2} {c2x:.2} {c2y:.2} {px:.2} {py:.2} c"
-                ));
+        for (si, (segs, _)) in subpaths.iter().enumerate() {
+            if segs.is_empty() {
+                continue;
             }
-        } else {
-            for (i, p) in pts.iter().enumerate() {
-                let (x, y) = xy(p.co);
-                path.push_str(&format!(
-                    "{x:.2} {y:.2} {}{}",
-                    if i == 0 { "m" } else { "l" },
-                    if i + 1 < pts.len() { "\n" } else { "" }
-                ));
+            if si > 0 {
+                path.push('\n');
+            }
+            let start = match segs[0] {
+                ProjectedSeg::Line(a, _) | ProjectedSeg::Cubic(a, _, _, _) => a,
+            };
+            let (x0, y0) = xy(start);
+            path.push_str(&format!("{x0:.2} {y0:.2} m"));
+            for seg in segs {
+                match *seg {
+                    ProjectedSeg::Line(_, b) => {
+                        let (px, py) = xy(b);
+                        path.push_str(&format!("\n{px:.2} {py:.2} l"));
+                    }
+                    ProjectedSeg::Cubic(_, c1, c2, b) => {
+                        let (c1x, c1y) = xy(c1);
+                        let (c2x, c2y) = xy(c2);
+                        let (px, py) = xy(b);
+                        path.push_str(&format!(
+                            "\n{c1x:.2} {c1y:.2} {c2x:.2} {c2y:.2} {px:.2} {py:.2} c"
+                        ));
+                    }
+                }
             }
         }
-        if stroke.cyclic && stroke.fill_opacity > 0.0 {
+        let is_closed = subpaths.len() == 1 && subpaths[0].1;
+        if stroke.cyclic && is_closed && stroke.fill_opacity > 0.0 {
             let c = stroke.fill_color;
             let fill_alpha = (c[3] * stroke.fill_opacity * *layer_op).clamp(0.0, 1.0);
             let gs_idx = ensure_gs(fill_alpha);
@@ -965,7 +1185,7 @@ fn render_pdf_page(
                 c[0],
                 c[1],
                 c[2],
-                h = path.clone() + if stroke.cyclic { "\nh" } else { "" }
+                h = path.clone() + "\nh"
             ));
         }
         let first = &pts[0];
@@ -1366,6 +1586,53 @@ mod tests {
         let pdf = gp_export_pdf_with_camera(&db, 0, Some((&cam, 800.0, 600.0)));
         let pdf_str = String::from_utf8_lossy(&pdf);
         assert!(pdf_str.contains(" c\n"), "expected Bezier c command in PDF");
+    }
+
+    #[test]
+    fn svg_camera_clips_near_plane_and_rejects_behind_camera() {
+        let mut cam = render_gpu::Camera3D::default();
+        cam.eye = glam::Vec3::new(0.0, 0.0, 3.0);
+        cam.target = glam::Vec3::ZERO;
+        cam.near = 0.5;
+        cam.far = 50.0;
+
+        // 1. Stroke completely behind camera (Y-up z > 3.0 => Z-up y < -3.0) is rejected cleanly.
+        let mut db_behind = GreasePencilDatablock::new("behind");
+        let mut l1 = GpLayer::new("ink");
+        l1.add_stroke(
+            0,
+            GpStroke::new(vec![
+                GpPoint::new(-0.5, -5.0, 0.0),
+                GpPoint::new(0.5, -5.0, 0.0),
+            ]),
+        );
+        db_behind.add_layer(l1);
+        let svg_behind = gp_export_svg_with_camera(&db_behind, 0, Some((&cam, 800.0, 600.0)));
+        assert!(
+            !svg_behind.contains("<path "),
+            "behind-camera stroke must produce no <path>: {svg_behind}"
+        );
+
+        // 2. Stroke straddling near plane (in front at z=0.0 to behind at z=5.0) clips cleanly without extreme coords.
+        let mut db_straddle = GreasePencilDatablock::new("straddle");
+        let mut l2 = GpLayer::new("ink");
+        l2.add_stroke(
+            0,
+            GpStroke::new(vec![
+                GpPoint::new(0.0, 0.0, 0.0),
+                GpPoint::new(0.4, -5.0, 0.2),
+            ]),
+        );
+        db_straddle.add_layer(l2);
+        let svg_clip = gp_export_svg_with_camera(&db_straddle, 0, Some((&cam, 800.0, 600.0)));
+        assert!(svg_clip.contains("<path "), "clipped visible segment must still emit <path>: {svg_clip}");
+        let d_start = svg_clip.find("d=\"").unwrap() + 3;
+        let d_end = svg_clip[d_start..].find('"').unwrap() + d_start;
+        for tok in svg_clip[d_start..d_end].split([' ', 'M', 'L', ',']) {
+            if let Ok(v) = tok.parse::<f32>() {
+                assert!(v.abs() < 10_000.0, "clipped SVG coordinate must not explode: {v}");
+            }
+        }
     }
 
     #[test]

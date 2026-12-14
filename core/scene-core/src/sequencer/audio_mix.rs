@@ -213,9 +213,16 @@ pub fn mixdown_stereo(
             "[CHECK] mixdown frame range {frame_start}..={frame_end} is inverted"
         ));
     }
+    let spf_f64 = sample_rate as f64 / fps as f64;
+    let n_frames = (i64::from(frame_end) - i64::from(frame_start) + 1) as f64;
+    let total_f = (n_frames * spf_f64).round();
+    if !total_f.is_finite() || total_f < 0.0 || total_f > (u32::MAX as f64 / 4.0) {
+        return Err(format!(
+            "[CHECK] mixdown sample count {total_f} overflows WAV/buffer limits"
+        ));
+    }
     let spf = sample_rate as f32 / fps;
-    let n_frames = (frame_end - frame_start + 1) as usize;
-    let total = (n_frames as f32 * spf).round() as usize;
+    let total = total_f as usize;
     let mut out = vec![[0.0f32; 2]; total];
 
     // Prepared buffers per strip id (with pitch-correction flag noted).
@@ -398,22 +405,40 @@ pub fn loudness_gain_to_lufs(samples: &[f32], target_lufs: f32) -> Result<f32, S
     Ok(10f32.powf((target_lufs - current_lufs) / 20.0))
 }
 
-/// Encodes interleaved stereo float samples as a WAV PCM16 byte
-/// buffer (K-CMP16.2; samples clamped to [-1, 1] on encode).
-pub fn encode_wav_pcm16(samples: &[[f32; 2]], sample_rate: u32) -> Result<Vec<u8>, String> {
+fn wav_pcm16_header_sizes(sample_count: usize, sample_rate: u32) -> Result<(u32, u32, u32), String> {
     if sample_rate == 0 {
         return Err("[CHECK] WAV sample rate must be > 0".into());
     }
-    let data_bytes = (samples.len() * 4) as u32;
+    let byte_rate = sample_rate
+        .checked_mul(4)
+        .ok_or_else(|| format!("[CHECK] WAV byte rate overflow for sample_rate={sample_rate}"))?;
+    let data_bytes_usize = sample_count
+        .checked_mul(4)
+        .ok_or("[CHECK] WAV data byte length overflows usize")?;
+    let data_bytes = u32::try_from(data_bytes_usize)
+        .map_err(|_| "[CHECK] WAV data size exceeds 4 GiB RIFF limit".to_string())?;
+    let riff_size = data_bytes
+        .checked_add(36)
+        .ok_or("[CHECK] WAV RIFF chunk size exceeds 4 GiB RIFF limit")?;
+    let _total_len = 44usize
+        .checked_add(data_bytes_usize)
+        .ok_or("[CHECK] WAV total buffer length overflows usize")?;
+    Ok((data_bytes, riff_size, byte_rate))
+}
+
+/// Encodes interleaved stereo float samples as a WAV PCM16 byte
+/// buffer (K-CMP16.2; samples clamped to [-1, 1] on encode).
+pub fn encode_wav_pcm16(samples: &[[f32; 2]], sample_rate: u32) -> Result<Vec<u8>, String> {
+    let (data_bytes, riff_size, byte_rate) = wav_pcm16_header_sizes(samples.len(), sample_rate)?;
     let mut out = Vec::with_capacity(44 + data_bytes as usize);
     out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    out.extend_from_slice(&riff_size.to_le_bytes());
     out.extend_from_slice(b"WAVEfmt ");
     out.extend_from_slice(&16u32.to_le_bytes());
     out.extend_from_slice(&1u16.to_le_bytes()); // PCM
     out.extend_from_slice(&2u16.to_le_bytes()); // stereo
     out.extend_from_slice(&sample_rate.to_le_bytes());
-    out.extend_from_slice(&(sample_rate * 4).to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
     out.extend_from_slice(&4u16.to_le_bytes()); // block align
     out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
     out.extend_from_slice(b"data");
@@ -595,6 +620,12 @@ mod tests {
         assert_eq!(v(3), -32767, "clamped below -1");
         assert_eq!(v(5), 32767);
         assert!(encode_wav_pcm16(&samples, 0).is_err());
+        assert!(
+            encode_wav_pcm16(&samples, u32::MAX / 2).is_err(),
+            "byte_rate overflow must return explicit error"
+        );
+        assert!(wav_pcm16_header_sizes((u32::MAX as usize / 4) - 8, 48_000).is_err());
+        assert!(wav_pcm16_header_sizes(usize::MAX / 2, 48_000).is_err());
         // File write round-trip size.
         let path = std::env::temp_dir().join("aetheria_mixdown_test.wav");
         write_wav_pcm16(&path, &samples, 8000).unwrap();

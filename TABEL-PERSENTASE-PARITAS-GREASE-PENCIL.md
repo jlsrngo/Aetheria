@@ -2,19 +2,19 @@
 
 - **Tanggal sertifikasi M9:** 14 Desember 2026
 - **Pin Blender:** `065ab41fcccc5451775000235a745af0d48f4cb2` (referensi arsitektur & matematis upstream)
-- **Baseline → Sertifikasi:** Baseline `255189e6` (≈49% engine-only) → **M0–M9 Engine Parity** (commit M0 `52df6464`, M1 `18a0e997`, M7 `def5b3aa`, M3 `da97e101`, M4 `b6bfca4b`, M2 `baf6709a`, M5 `88c681a3`, M8 `6c5f606f`, M6 `2efee03b`, M9 + fix radius world-space GPU/IO).
+- **Baseline → Status Post-M9:** Baseline `255189e6` (≈49% cakupan fungsional engine-only) → **M0–M9 Engine Parity** (commit M0 `52df6464` .. M9 `d8eea863`, ditambah patch IO near-plane clip, 8×8 Gaussian local SSIM, dan overflow WAV mixdown).
 - **Cakupan:** **Level Engine** (`core/geometry`, `core/scene-core`, `core/render-gpu`, `core/render-cpu`, `core/llm-runtime`, `grammar/`). UI React `apps/` berada **di luar scope engine** dan dilaporkan terpisah pada baris #14.
-- **Catatan oracle Blender eksternal:** Binary `blender.exe` tidak terpasang di mesin audit Windows ini, sehingga verifikasi visual & fungsi memakai fixture matematis Blender `065ab41f` + cross-oracle GPU-vs-CPU (`SSIM` + `CIEDE2000 ΔE`) di `core/scene-core/tests/gp_parity_harness.rs`; generator fixture eksternal `benchmarks/gp_parity/generate_blender_gp_fixtures.py` siap pakai saat `BLENDER_BIN` tersedia.
+- **Batasan pembuktian vs Blender (`BLENDER_BIN`):** Binary `blender.exe` tidak terpasang di host Windows ini sehingga **kesetaraan pixel langsung terhadap render Blender belum terverifikasi**. Yang terukur dan lulus saat ini adalah: (1) **≈95% cakupan fungsional/semantik kode vs kontrak source Blender `065ab41f`**, (2) fixture matematis `065ab41f`, dan (3) **cross-oracle internal GPU (`AetheriaWgpu`) vs CPU (`JolteonCpu`)** menggunakan **8×8 Gaussian local sliding-window SSIM + CIEDE2000 ΔE** di `core/scene-core/tests/gp_parity_harness.rs`. Generator `benchmarks/gp_parity/generate_blender_gp_fixtures.py` siap digunakan untuk sertifikasi pixel Blender langsung begitu `BLENDER_BIN` tersedia.
 
 ## Metodologi perhitungan
 
 ```text
-"% ada"     = entitas Blender pada scope terkait yang punya implementasi di Aetheria
-"% setara"  = skor kesetaraan semantik/perilaku terverifikasi di kode & test (M0–M9):
-              Full (1,0) | Minor deviasi / sub-kasus langka (0,85–0,95) | Parsial (0,5) | Absent (0)
+"% ada"               = entitas Blender pada scope terkait yang punya implementasi di Aetheria
+"% cakupan semantik"  = skor estimasi kesetaraan perilaku terverifikasi di kode vs source Blender 065ab41f
+                        + cross-oracle internal GPU-vs-CPU (bukan bukti diff pixel Blender langsung)
 ```
 
-**Hasil utama Engine-Only (Baris 1–13): ≈99% "ada implementasinya" dan ≈95% (95,2%) "setara secara semantik & hasil render cross-backend".**
+**Hasil utama Engine-Only (Baris 1–13): ≈99% "ada implementasinya" dan ≈95% (95,2%) cakupan fungsional/semantik engine + teruji konsistensi GPU-vs-CPU internal (pixel reference Blender eksternal masih pending `BLENDER_BIN`).**
 
 ## 1. Tabel perbandingan per kategori
 
@@ -68,7 +68,9 @@
 | `cargo test -p scene-core --lib -- grease_pencil` | M1/M2/M6/M8 datablock, modifiers, LineArt, IO | **55 passed, 0 failed** |
 | `cargo test -p scene-core --lib -- rig2d_bridge` | M8 Rig2D IK & Clip2D | **4 passed, 0 failed** |
 | `cargo test -p scene-core --test geometry_parity_e2e -- gp` | M6 scene/AOV/render E2E | **6 passed, 0 failed** |
-| `cargo test -p scene-core --test gp_parity_harness` | M0/M9 SSIM & cross-oracle fill+hole, mask, holdout, IO | **4 passed, 0 failed** |
+| `cargo test -p scene-core --test gp_parity_harness` | M0/M9 local 8×8 Gaussian SSIM (>0.85) & ΔE (<3.5–4.0) cross-oracle fill+hole, mask, holdout, IO | **4 passed, 0 failed** |
+| `cargo test -p scene-core --lib -- grease_pencil::io` | K-GP26 SVG/PDF clip-space near-plane clipping & IO | **7 passed, 0 failed** |
+| `cargo test -p scene-core --lib -- sequencer::audio_mix` | Validasi overflow RIFF/sample-rate WAV & mixdown | **6 passed, 0 failed** |
 | `cargo check --workspace --tests` | Preflight kompilasi seluruh workspace | **0 error** |
 | `cargo test -p geometry --lib` / `render-cpu --lib` / `render-gpu --lib` / `llm-runtime --lib` / `studio-host --lib` | Suite `--lib` penuh per crate | **452** (1 ignored) / **42** / **64** / **262** / **19** passed, **0 failed** |
 | `cargo test -p scene-core --lib` | Suite `--lib` penuh `scene-core` | **215 passed**, 1 out-of-scope (`assembly::tests::assemble_master_video_end_to_end` — host FFmpeg `Unrecognized option 'crf'`) |
