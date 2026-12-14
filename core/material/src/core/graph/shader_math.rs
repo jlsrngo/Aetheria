@@ -790,27 +790,50 @@ fn map_to_sphere_uv(x: f32, y: f32, z: f32) -> [f32; 2] {
     [u, len_xy.atan2(-z) / std::f32::consts::PI]
 }
 
-/// Samples an embedded Image Texture at UV coordinate (K-MAT13).
-/// Interpolation: Closest/Linear/Cubic (Catmull-Rom); Smart falls back to
-/// Linear (documented: no mipmap pyramid in the bake evaluator).
-pub fn sample_image_texture(
+/// Samples an embedded Image Texture (RGBA) at UV coordinate (K-MAT13, `MAT-06`).
+/// Supports UDIM tiles (`1001 + u + v * 10`), explicit `colorspace`, alpha channel,
+/// Closest/Linear/Cubic/Smart filtering, and Repeat/Extend/Clip/Mirror extensions.
+pub fn sample_image_texture_rgba(
     data: &crate::core::graph::ir::ImageTextureData,
     uv: [f32; 2],
-) -> Option<[f32; 3]> {
-    use crate::core::graph::ir::{ImageInterp, ImageProjection};
-    let w = data.width as i64;
-    let h = data.height as i64;
-    if w <= 0 || h <= 0 || data.pixels.len() < (w * h) as usize {
+) -> Option<[f32; 4]> {
+    use crate::core::graph::ir::{ImageExtension as E, ImageInterp, ImageProjection};
+    let mut local_uv = uv;
+    let mut tile_buf: Option<(u32, u32, &[[f32; 3]], &[f32])> = None;
+    if !data.udim_tiles.is_empty() {
+        let tu = uv[0].floor() as i32;
+        let tv = uv[1].floor() as i32;
+        if (0..10).contains(&tu) && tv >= 0 {
+            let tile_id = (1001 + tu + tv * 10) as u32;
+            if let Some(tile) = data.udim_tiles.get(&tile_id) {
+                local_uv = [uv[0] - tu as f32, uv[1] - tv as f32];
+                tile_buf = Some((tile.width, tile.height, &tile.pixels, &tile.alpha));
+            }
+        }
+    }
+    let (w_u, h_u, pixels, alphas) =
+        tile_buf.unwrap_or((data.width, data.height, &data.pixels, &data.alpha));
+    let w = w_u as i64;
+    let h = h_u as i64;
+    if w <= 0 || h <= 0 || pixels.len() < (w * h) as usize {
         return None;
     }
-    // Extension modes map texel indices (Repeat wraps, Extend/Clip clamp,
-    // Mirror reflects); Clip also rejects out-of-range base coordinates.
-    use crate::core::graph::ir::ImageExtension as E;
     if data.extension == E::Clip
-        && (!(0.0..=1.0).contains(&uv[0]) || !(0.0..=1.0).contains(&uv[1]))
+        && (!(0.0..=1.0).contains(&local_uv[0]) || !(0.0..=1.0).contains(&local_uv[1]))
     {
-        return Some([0.0, 0.0, 0.0]);
+        return Some([0.0, 0.0, 0.0, 0.0]);
     }
+    let decode_srgb = match data.colorspace.as_deref() {
+        Some(cs) if cs.eq_ignore_ascii_case("non-color")
+            || cs.eq_ignore_ascii_case("non_color")
+            || cs.eq_ignore_ascii_case("linear")
+            || cs.eq_ignore_ascii_case("raw") =>
+        {
+            false
+        }
+        Some(cs) if cs.eq_ignore_ascii_case("srgb") => true,
+        _ => data.srgb,
+    };
     let map_idx = |i: i64, n: i64| -> usize {
         match data.extension {
             E::Repeat => i.rem_euclid(n) as usize,
@@ -821,26 +844,20 @@ pub fn sample_image_texture(
             }
         }
     };
-    let texel = |x: i64, y: i64| -> [f32; 3] {
+    let texel = |x: i64, y: i64| -> [f32; 4] {
         let xx = map_idx(x, w);
         let yy = map_idx(y, h);
-        let c = data.pixels[yy * data.width as usize + xx];
-        if data.srgb {
-            c.map(srgb_decode)
-        } else {
-            c
-        }
+        let idx = yy * w_u as usize + xx;
+        let c = pixels[idx];
+        let rgb = if decode_srgb { c.map(srgb_decode) } else { c };
+        let a = alphas.get(idx).copied().unwrap_or(1.0);
+        [rgb[0], rgb[1], rgb[2], a]
     };
     let _ = ImageProjection::Flat;
-    let fx = uv[0] * w as f32 - 0.5;
-    let fy = uv[1] * h as f32 - 0.5;
-    let sample_at = |ix: i64, iy: i64| texel(ix, iy);
+    let fx = local_uv[0] * w as f32 - 0.5;
+    let fy = local_uv[1] * h as f32 - 0.5;
     match data.interpolation {
-        ImageInterp::Closest => {
-            let ix = fx.round() as i64;
-            let iy = fy.round() as i64;
-            Some(sample_at(ix, iy))
-        }
+        ImageInterp::Closest => Some(texel(fx.round() as i64, fy.round() as i64)),
         ImageInterp::Cubic | ImageInterp::Linear | ImageInterp::Smart => {
             let x0 = fx.floor() as i64;
             let y0 = fy.floor() as i64;
@@ -851,31 +868,42 @@ pub fn sample_image_texture(
                     0.5 * ((2.0 * b) + (-a + c) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t * t
                         + (-a + 3.0 * b - 3.0 * c + d) * t * t * t)
                 };
-                let mut out = [0.0f32; 3];
-                for ch in 0..3 {
+                let mut out = [0.0f32; 4];
+                for ch in 0..4 {
                     let row = |yy: i64| {
-                        let s0 = sample_at(x0 - 1, yy)[ch];
-                        let s1 = sample_at(x0, yy)[ch];
-                        let s2 = sample_at(x0 + 1, yy)[ch];
-                        let s3 = sample_at(x0 + 2, yy)[ch];
-                        catmull(s0, s1, s2, s3, tx)
+                        catmull(
+                            texel(x0 - 1, yy)[ch],
+                            texel(x0, yy)[ch],
+                            texel(x0 + 1, yy)[ch],
+                            texel(x0 + 2, yy)[ch],
+                            tx,
+                        )
                     };
                     out[ch] = catmull(row(y0 - 1), row(y0), row(y0 + 1), row(y0 + 2), ty);
                 }
                 Some(out.map(|v| v.clamp(0.0, 1.0)))
             } else {
-                let a = sample_at(x0, y0);
-                let b = sample_at(x0 + 1, y0);
-                let c = sample_at(x0, y0 + 1);
-                let d = sample_at(x0 + 1, y0 + 1);
+                let a = texel(x0, y0);
+                let b = texel(x0 + 1, y0);
+                let c = texel(x0, y0 + 1);
+                let d = texel(x0 + 1, y0 + 1);
                 Some([
                     (a[0] * (1.0 - tx) + b[0] * tx) * (1.0 - ty) + (c[0] * (1.0 - tx) + d[0] * tx) * ty,
                     (a[1] * (1.0 - tx) + b[1] * tx) * (1.0 - ty) + (c[1] * (1.0 - tx) + d[1] * tx) * ty,
                     (a[2] * (1.0 - tx) + b[2] * tx) * (1.0 - ty) + (c[2] * (1.0 - tx) + d[2] * tx) * ty,
+                    (a[3] * (1.0 - tx) + b[3] * tx) * (1.0 - ty) + (c[3] * (1.0 - tx) + d[3] * tx) * ty,
                 ])
             }
         }
     }
+}
+
+/// Samples an embedded Image Texture (RGB) at UV coordinate (K-MAT13).
+pub fn sample_image_texture(
+    data: &crate::core::graph::ir::ImageTextureData,
+    uv: [f32; 2],
+) -> Option<[f32; 3]> {
+    sample_image_texture_rgba(data, uv).map(|c| [c[0], c[1], c[2]])
 }
 
 /// Maps a 3D coordinate to image UV for Sphere/Tube projections
@@ -1202,6 +1230,7 @@ mod tests {
             interpolation: ImageInterp::Linear,
             srgb: false,
             blend: 0.0,
+            ..Default::default()
         };
         let center = sample_image_texture(&img, [0.5, 0.5]).unwrap();
         assert!(center.iter().all(|c| (*c - 0.25).abs() < 1e-6), "bilinear center must average all texels: {center:?}");
@@ -1224,5 +1253,25 @@ mod tests {
         img4.pixels = vec![[0.5; 3]; 4];
         let dec = sample_image_texture(&img4, [0.5, 0.5]).unwrap();
         assert!((dec[0] - 0.21404114).abs() < 1e-5, "sRGB 0.5 decode: {dec:?}");
+
+        // MAT-06: alpha channel + Non-Color colorspace + UDIM tile 1002.
+        let mut img5 = img.clone();
+        img5.srgb = true;
+        img5.colorspace = Some("Non-Color".into());
+        img5.pixels = vec![[0.5; 3]; 4];
+        img5.alpha = vec![0.25, 0.25, 0.75, 0.75];
+        img5.udim_tiles.insert(
+            1002,
+            crate::core::graph::ir::ImageUdimTile {
+                width: 1,
+                height: 1,
+                pixels: vec![[0.8, 0.4, 0.2]],
+                alpha: vec![0.6],
+            },
+        );
+        let rgba_nc = sample_image_texture_rgba(&img5, [0.5, 0.5]).unwrap();
+        assert!((rgba_nc[0] - 0.5).abs() < 1e-5 && (rgba_nc[3] - 0.5).abs() < 1e-5);
+        let rgba_udim = sample_image_texture_rgba(&img5, [1.5, 0.5]).unwrap();
+        assert!((rgba_udim[0] - 0.8).abs() < 1e-5 && (rgba_udim[3] - 0.6).abs() < 1e-5);
     }
 }

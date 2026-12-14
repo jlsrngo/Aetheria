@@ -300,12 +300,34 @@ pub enum ImageInterp {
     Smart,
 }
 
-/// Embedded raster for the Image Texture node (linear RGB texels).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// One UDIM tile image buffer (`MAT-06`, tile keys `1001 + u + v * 10`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImageUdimTile {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<[f32; 3]>,
+    #[serde(default)]
+    pub alpha: Vec<f32>,
+}
+
+/// Embedded raster for the Image Texture node (linear/sRGB RGB + optional alpha/path/UDIM, `MAT-06`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ImageTextureData {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<[f32; 3]>,
+    /// Optional per-texel alpha (`len == width * height`, empty = opaque 1.0).
+    #[serde(default)]
+    pub alpha: Vec<f32>,
+    /// Optional source file path or datablock name.
+    #[serde(default)]
+    pub source_path: Option<String>,
+    /// Explicit OCIO color space tag (e.g. `"sRGB"`, `"Non-Color"`, `"Linear"`).
+    #[serde(default)]
+    pub colorspace: Option<String>,
+    /// Optional Blender UDIM tiles (`1001..`).
+    #[serde(default)]
+    pub udim_tiles: BTreeMap<u32, ImageUdimTile>,
     #[serde(default)]
     pub projection: ImageProjection,
     #[serde(default)]

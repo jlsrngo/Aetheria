@@ -226,6 +226,30 @@ struct ConvertUniform {
 @group(0) @binding(1) var<storage, read> caccum: array<vec4<f32>>;
 @group(0) @binding(2) var out_tex: texture_storage_2d<rgba8unorm, write>;
 
+fn agx_tonemap(col: vec3<f32>) -> vec3<f32> {
+    let inset = mat3x3<f32>(
+        vec3<f32>(0.84247906, 0.04232824, 0.04237565),
+        vec3<f32>(0.07843360, 0.87846864, 0.07843360),
+        vec3<f32>(0.07922375, 0.07916613, 0.87914297)
+    );
+    let outset = mat3x3<f32>(
+        vec3<f32>(1.19687900, -0.05289685, -0.05297164),
+        vec3<f32>(-0.09802088, 1.15190313, -0.09804345),
+        vec3<f32>(-0.09902974, -0.09896118, 1.15107367)
+    );
+    let c = max(inset * max(col, vec3<f32>(0.0)), vec3<f32>(1e-5));
+    let log_c = clamp((log2(c) + vec3<f32>(12.47393)) / 16.5, vec3<f32>(0.0), vec3<f32>(1.0));
+    let x2 = log_c * log_c;
+    let x4 = x2 * x2;
+    let s = 15.5 * x4 * x2 - 40.14 * x4 * log_c + 31.96 * x4 - 6.868 * x2 * log_c + 0.4298 * x2 + 0.1191 * log_c - 0.00232;
+    return clamp(outset * s, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn linear_to_srgb_vec3(c: vec3<f32>) -> vec3<f32> {
+    let cl = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(cl * 12.92, 1.055 * pow(cl, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), cl > vec3<f32>(0.0031308));
+}
+
 @compute @workgroup_size(8, 8)
 fn convert_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let w = u32(cu.dims.x + 0.5);
@@ -233,8 +257,7 @@ fn convert_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x >= w || gid.y >= h) { return; }
     let idx = gid.y * w + gid.x;
     var c = caccum[idx].rgb / max(cu.dims.z, 1.0);
-    c = c / (vec3<f32>(1.0) + c); // Reinhard v1 tonemap (documented)
-    c = pow(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+    c = linear_to_srgb_vec3(agx_tonemap(c));
     textureStore(out_tex, vec2<i32>(i32(gid.x), i32(gid.y)), vec4<f32>(c, 1.0));
 }
 "#;
@@ -262,8 +285,8 @@ impl Default for WavefrontRenderParams {
 
 impl crate::pipeline::gbuffer_pass::GbufferPipeline {
     /// Renders `tris` with the GPU wavefront integrator (K-REN2 v1):
-    /// `spp` samples per pixel accumulated across dispatches, Reinhard
-    /// tonemap in the convert pass. Returns packed RGBA8.
+    /// `spp` samples per pixel accumulated across dispatches, canonical AgX
+    /// + piecewise sRGB convert pass. Returns packed RGBA8.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_wavefront(
         &self,

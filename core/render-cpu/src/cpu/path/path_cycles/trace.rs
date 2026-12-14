@@ -595,10 +595,41 @@ pub(crate) fn trace_path_band(
             }
         }
 
-        // Surface emission
+        // Surface emission (with MIS when emissive triangle NEE sampled this bounce, `REN-03`)
         if sp.emission.max_elem() > 0.0 {
-            let em = throughput * sp.emission;
-            radiance += clamp_indirect(em, bounce);
+            let w_mis = match mis_mode {
+                MisMode::NeeOnly => {
+                    if bounce == 0 || last_was_delta {
+                        1.0
+                    } else if light_sampler.emissive_tri_info(hit.tri_idx as usize).is_some() {
+                        0.0
+                    } else {
+                        1.0
+                    }
+                }
+                MisMode::BsdfOnly => 1.0,
+                MisMode::FullMis => {
+                    if bounce == 0 || last_was_delta {
+                        1.0
+                    } else if let Some((sel_prob, tri_area, tri_gn)) =
+                        light_sampler.emissive_tri_info(hit.tri_idx as usize)
+                    {
+                        let cos_l = (-ray.dir).dot(tri_gn);
+                        if cos_l > 1e-5 {
+                            let pdf_sa = (hit.t * hit.t) / (tri_area * cos_l);
+                            power_heuristic(last_bsdf_pdf, pdf_sa * sel_prob)
+                        } else {
+                            1.0
+                        }
+                    } else {
+                        1.0
+                    }
+                }
+            };
+            if w_mis > 0.0 {
+                let em = throughput * sp.emission * w_mis;
+                radiance += clamp_indirect(em, bounce);
+            }
         }
 
         // Focused specular-to-diffuse Caustic photon query (M40)
@@ -715,6 +746,61 @@ pub(crate) fn trace_path_band(
                         }
                     } else {
                         *sh_hits += 1;
+                    }
+                }
+            }
+        }
+
+        // Next Event Estimation (NEE): Emissive Mesh Triangles (`REN-03`)
+        if mis_mode != MisMode::BsdfOnly
+            && !light_sampler.emissive_tris.is_empty()
+            && light_sampler.total_emissive_power > 0.0
+        {
+            if let Some((ls, sel_prob)) = light_sampler.sample_emissive_tri(
+                scene,
+                bvh,
+                shadow_origin,
+                sampler.next_1d(),
+                sampler.next_2d(),
+            ) {
+                let ndl = sp.shading_n.dot(ls.wi);
+                if ndl > 1e-5 {
+                    let f = eval_bsdf(&sp, wo, ls.wi);
+                    let p_src = (ls.pdf * sel_prob).max(1e-8);
+                    let unocc = throughput * f * ls.radiance * (ndl / p_src);
+                    if unocc.max_elem() > 1e-6 {
+                        *sh_tests += 1;
+                        let tr = trace_shadow_transmittance(
+                            scene,
+                            bvh,
+                            has_transmissive,
+                            has_alpha_mask,
+                            shadow_origin,
+                            ls.wi,
+                            ls.dist,
+                        );
+                        if tr.max_elem() > 1e-4 {
+                            let v_tr = if vol_active {
+                                (-scene.volume.optical_depth(
+                                    shadow_origin,
+                                    ls.wi,
+                                    ls.dist.min(vol_max_d),
+                                ))
+                                .exp()
+                            } else {
+                                1.0
+                            };
+                            let w_mis = if mis_mode == MisMode::NeeOnly {
+                                1.0
+                            } else {
+                                power_heuristic(p_src, eval_bsdf_pdf(&sp, wo, ls.wi))
+                            };
+                            let c = unocc * tr * (v_tr * w_mis);
+                            let clamped = clamp_indirect(c, bounce);
+                            radiance += clamped;
+                        } else {
+                            *sh_hits += 1;
+                        }
                     }
                 }
             }

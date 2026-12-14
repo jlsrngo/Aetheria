@@ -60,7 +60,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if (alpha < 0.02) {
             discard;
         }
-        let srgb_tex = pow(clamp(tex.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+        let cl = clamp(tex.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        let srgb_tex = select(cl * 12.92, 1.055 * pow(cl, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055), cl > vec3<f32>(0.0031308));
         return vec4<f32>(srgb_tex * obj.base_color.rgb, alpha);
     }
 

@@ -147,11 +147,17 @@ fn apply_painterly_finish(col_in: vec3<f32>, world_pos: vec3<f32>, clip_xy: vec2
 }
 
 fn srgb_to_linear_vec3(c: vec3<f32>) -> vec3<f32> {
-    return pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2));
+    let clamped = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    let low = clamped / 12.92;
+    let high = pow((clamped + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    return select(low, high, clamped > vec3<f32>(0.04045));
 }
 
 fn linear_to_srgb_vec3(c: vec3<f32>) -> vec3<f32> {
-    return pow(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+    let clamped = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    let low = clamped * 12.92;
+    let high = 1.055 * pow(clamped, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    return select(low, high, clamped > vec3<f32>(0.0031308));
 }
 
 // Gentle anime filmic tone curve (preserves pastel skin & saturated cloth without harsh highlight clipping)

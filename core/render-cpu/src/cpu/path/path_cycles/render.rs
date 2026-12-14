@@ -40,7 +40,7 @@ pub fn render_path_cycles_with_mode(
     let has_aperture = scene.camera.aperture_radius() > 0.0;
     // Samples across the lens can still discover an occluder after a flat first batch.
     let first_checkpoint = if has_aperture { 16 } else { 8 };
-    let light_sampler = LightSampler::build(&scene.lights);
+    let light_sampler = LightSampler::build_for_scene(scene, bvh);
     let has_transmissive = scene
         .materials
         .iter()
@@ -281,7 +281,7 @@ pub(crate) fn render_path_cycles_band(
     let has_aperture = scene.camera.aperture_radius() > 0.0;
     // Samples across the lens can still discover an occluder after a flat first batch.
     let first_checkpoint = if has_aperture { 16 } else { 8 };
-    let light_sampler = LightSampler::build(&scene.lights);
+    let light_sampler = LightSampler::build_for_scene(scene, bvh);
     let has_transmissive = scene
         .materials
         .iter()

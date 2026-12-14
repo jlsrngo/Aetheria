@@ -1497,29 +1497,43 @@ fn eval_op(
         CompiledOp::ImageTexture { image, coord, space } => {
             use crate::core::graph::ir::ImageProjection as P;
             let c = resolve_coord(coord, *space, sample, regs);
-            let mut uv = match image.projection {
-                P::Flat => [c[0], c[1]],
-                P::Box => {
-                    // Triplanar: pick dominant-normal plane (blend>0 ignored
-                    // in the bake evaluator v1 — documented simplification).
-                    let n = sample.normal.map(|v| v.abs());
-                    if n[0] >= n[1] && n[0] >= n[2] {
-                        [c[1], c[2]]
-                    } else if n[1] >= n[2] {
-                        [c[0], c[2]]
-                    } else {
-                        [c[0], c[1]]
+            if image.projection == P::Box && image.blend > 1e-4 {
+                let n = sample.normal.map(|v| v.abs());
+                let exp = 1.0 + 7.0 * (1.0 - image.blend.clamp(0.0, 1.0));
+                let wx = n[0].powf(exp);
+                let wy = n[1].powf(exp);
+                let wz = n[2].powf(exp);
+                let wsum = (wx + wy + wz).max(1e-6);
+                let cx = crate::core::graph::shader_math::sample_image_texture(image, [c[1], c[2]]).unwrap_or([0.0; 3]);
+                let cy = crate::core::graph::shader_math::sample_image_texture(image, [c[0], c[2]]).unwrap_or([0.0; 3]);
+                let cz = crate::core::graph::shader_math::sample_image_texture(image, [c[0], c[1]]).unwrap_or([0.0; 3]);
+                ParamValue::Vec3([
+                    (cx[0] * wx + cy[0] * wy + cz[0] * wz) / wsum,
+                    (cx[1] * wx + cy[1] * wy + cz[1] * wz) / wsum,
+                    (cx[2] * wx + cy[2] * wy + cz[2] * wz) / wsum,
+                ])
+            } else {
+                let mut uv = match image.projection {
+                    P::Flat => [c[0], c[1]],
+                    P::Box => {
+                        let n = sample.normal.map(|v| v.abs());
+                        if n[0] >= n[1] && n[0] >= n[2] {
+                            [c[1], c[2]]
+                        } else if n[1] >= n[2] {
+                            [c[0], c[2]]
+                        } else {
+                            [c[0], c[1]]
+                        }
                     }
+                    P::Sphere | P::Tube => crate::core::graph::shader_math::image_projection_uv(image.projection, c),
+                };
+                if image.projection == P::Flat && *space == CoordSpace::Object3d {
+                    uv = [c[0], c[1]];
                 }
-                P::Sphere | P::Tube => crate::core::graph::shader_math::image_projection_uv(image.projection, c),
-            };
-            if image.projection == P::Flat && *space == CoordSpace::Object3d {
-                // Object-space flat projection uses XY of the resolved coord.
-                uv = [c[0], c[1]];
-            }
-            match crate::core::graph::shader_math::sample_image_texture(image, uv) {
-                Some(col) => ParamValue::Vec3(col),
-                None => ParamValue::Vec3([0.0; 3]),
+                match crate::core::graph::shader_math::sample_image_texture(image, uv) {
+                    Some(col) => ParamValue::Vec3(col),
+                    None => ParamValue::Vec3([0.0; 3]),
+                }
             }
         }
         // K-MAT14 curves + perturbation.
