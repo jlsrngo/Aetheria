@@ -4364,6 +4364,8 @@ pub struct GpLineArtParams {
     pub material_border: bool,
     #[serde(default = "default_gp_true")]
     pub edge_mark: bool,
+    #[serde(default = "default_gp_true")]
+    pub intersections: bool,
 }
 
 impl Default for GpLineArtParams {
@@ -4374,6 +4376,7 @@ impl Default for GpLineArtParams {
             crease: true,
             material_border: true,
             edge_mark: true,
+            intersections: true,
         }
     }
 }
@@ -4404,10 +4407,38 @@ fn gp_ray_triangle(o: glam::Vec3, d: glam::Vec3, a: glam::Vec3, b: glam::Vec3, c
     Some(t)
 }
 
+fn gp_tri_tri_intersection(
+    t1: [glam::Vec3; 3],
+    t2: [glam::Vec3; 3],
+) -> Option<(glam::Vec3, glam::Vec3)> {
+    let mut hits: Vec<glam::Vec3> = Vec::new();
+    let mut test_edges = |src: [glam::Vec3; 3], dst: [glam::Vec3; 3]| {
+        for e in 0..3 {
+            let p = src[e];
+            let q = src[(e + 1) % 3];
+            let d = q - p;
+            if let Some(t) = gp_ray_triangle(p, d, dst[0], dst[1], dst[2]) {
+                if t > 1e-5 && t < 1.0 - 1e-5 {
+                    let hit = p + d * t;
+                    if !hits.iter().any(|h| h.distance_squared(hit) < 1e-8) {
+                        hits.push(hit);
+                    }
+                }
+            }
+        }
+    };
+    test_edges(t1, t2);
+    test_edges(t2, t1);
+    if hits.len() >= 2 && hits[0].distance_squared(hits[1]) > 1e-8 {
+        Some((hits[0], hits[1]))
+    } else {
+        None
+    }
+}
+
 /// LineArt (kernel K-GP14): projects mesh edges (contour / crease /
-/// material border / edge-mark tagged faces) into GP strokes from
-/// `camera_eye`, hiding edges occluded by the mesh itself.
-/// Mesh-intersection edges are not computed (v1 deviation).
+/// material border / edge-mark tagged faces / mesh intersections) into GP
+/// strokes from `camera_eye`, clipping edges occluded by the mesh itself.
 pub fn gp_lineart_strokes(
     mesh: &geometry::core::PolyMesh,
     camera_eye: [f32; 3],
@@ -4436,6 +4467,7 @@ pub fn gp_lineart_strokes(
     };
     let mut edge_faces: std::collections::HashMap<(usize, usize), Vec<usize>> =
         std::collections::HashMap::new();
+    let mut tris: Vec<([glam::Vec3; 3], [usize; 3], glam::Vec3, glam::Vec3)> = Vec::new();
     for (fi, face) in mesh.faces.iter().enumerate() {
         let n = face.verts.len();
         for i in 0..n {
@@ -4443,9 +4475,16 @@ pub fn gp_lineart_strokes(
             let key = (a.min(b), a.max(b));
             edge_faces.entry(key).or_default().push(fi);
         }
+        for i in 1..n.saturating_sub(1) {
+            let idx = [face.verts[0], face.verts[i], face.verts[i + 1]];
+            let tv = [vert(idx[0]), vert(idx[1]), vert(idx[2])];
+            let bmin = tv[0].min(tv[1]).min(tv[2]);
+            let bmax = tv[0].max(tv[1]).max(tv[2]);
+            tris.push((tv, idx, bmin, bmax));
+        }
     }
     let crease_cos = params.crease_deg.to_radians().cos();
-    let mut segments: Vec<(usize, usize)> = Vec::new();
+    let mut raw_segments: Vec<(glam::Vec3, glam::Vec3)> = Vec::new();
     for ((a, b), faces) in &edge_faces {
         let mid = (vert(*a) + vert(*b)) * 0.5;
         let to_eye = eye - mid;
@@ -4488,38 +4527,87 @@ pub fn gp_lineart_strokes(
         if params.edge_mark && edge_marked {
             include = true;
         }
-        if !include {
-            continue;
+        if include {
+            raw_segments.push((vert(*a), vert(*b)));
         }
-        // Occlusion: nearest hit along eye->midpoint closer than the edge.
-        let dir = mid - eye;
-        let dist = dir.length();
-        if dist < 1e-9 {
-            continue;
-        }
-        let dir_n = dir / dist;
-        let mut occluded = false;
-        'tris: for face in &mesh.faces {
-            let fv: Vec<glam::Vec3> = face.verts.iter().map(|&vi| vert(vi)).collect();
-            for i in 1..fv.len().saturating_sub(1) {
-                if let Some(t) = gp_ray_triangle(eye, dir_n, fv[0], fv[i], fv[i + 1]) {
-                    if t < dist - 1e-4 {
-                        occluded = true;
-                        break 'tris;
-                    }
+    }
+    if params.intersections {
+        for i in 0..tris.len() {
+            for j in (i + 1)..tris.len() {
+                let (t1, idx1, min1, max1) = &tris[i];
+                let (t2, idx2, min2, max2) = &tris[j];
+                if min1.x > max2.x
+                    || min2.x > max1.x
+                    || min1.y > max2.y
+                    || min2.y > max1.y
+                    || min1.z > max2.z
+                    || min2.z > max1.z
+                {
+                    continue;
+                }
+                if idx1.iter().any(|v| idx2.contains(v)) {
+                    continue;
+                }
+                if let Some((p0, p1)) = gp_tri_tri_intersection(*t1, *t2) {
+                    raw_segments.push((p0, p1));
                 }
             }
         }
-        if !occluded {
-            segments.push((*a, *b));
+    }
+    // Multi-sample occlusion & edge clipping against all triangles.
+    let point_occluded = |pt: glam::Vec3| -> bool {
+        let dir = pt - eye;
+        let dist = dir.length();
+        if dist < 1e-9 {
+            return true;
+        }
+        let dir_n = dir / dist;
+        for (tv, _, _, _) in &tris {
+            if let Some(t) = gp_ray_triangle(eye, dir_n, tv[0], tv[1], tv[2]) {
+                if t < dist - 1e-4 {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+    const CLIP_SAMPLES: usize = 8;
+    let mut segments: Vec<(glam::Vec3, glam::Vec3)> = Vec::new();
+    for (p0, p1) in raw_segments {
+        let mut run_start: Option<glam::Vec3> = None;
+        for s in 0..CLIP_SAMPLES {
+            let t0 = s as f32 / CLIP_SAMPLES as f32;
+            let t1 = (s + 1) as f32 / CLIP_SAMPLES as f32;
+            let seg_a = p0.lerp(p1, t0);
+            let seg_b = p0.lerp(p1, t1);
+            let seg_mid = (seg_a + seg_b) * 0.5;
+            if !point_occluded(seg_mid) {
+                if run_start.is_none() {
+                    run_start = Some(seg_a);
+                }
+                if s + 1 == CLIP_SAMPLES {
+                    if let Some(rs) = run_start.take() {
+                        segments.push((rs, seg_b));
+                    }
+                }
+            } else if let Some(rs) = run_start.take() {
+                segments.push((rs, seg_a));
+            }
         }
     }
-    // Stitch segments into polylines by shared vertex index.
-    let mut by_start: std::collections::HashMap<usize, Vec<usize>> =
+    // Stitch segments into polylines by quantized 3D position key.
+    let qkey = |v: glam::Vec3| -> (i64, i64, i64) {
+        (
+            (v.x * 1e4).round() as i64,
+            (v.y * 1e4).round() as i64,
+            (v.z * 1e4).round() as i64,
+        )
+    };
+    let mut by_start: std::collections::HashMap<(i64, i64, i64), Vec<usize>> =
         std::collections::HashMap::new();
     for (i, &(a, b)) in segments.iter().enumerate() {
-        by_start.entry(a).or_default().push(i);
-        by_start.entry(b).or_default().push(i);
+        by_start.entry(qkey(a)).or_default().push(i);
+        by_start.entry(qkey(b)).or_default().push(i);
     }
     let mut used = vec![false; segments.len()];
     let mut strokes: Vec<GpStroke> = Vec::new();
@@ -4528,19 +4616,20 @@ pub fn gp_lineart_strokes(
             continue;
         }
         used[s] = true;
-        let mut chain: Vec<usize> = vec![segments[s].0, segments[s].1];
+        let mut chain: Vec<glam::Vec3> = vec![segments[s].0, segments[s].1];
         // Extend forward.
         loop {
             let end = *chain.last().unwrap();
+            let ek = qkey(end);
             let Some(next) = by_start
-                .get(&end)
+                .get(&ek)
                 .and_then(|v| v.iter().copied().find(|&i| !used[i]))
             else {
                 break;
             };
             used[next] = true;
             let (a, b) = segments[next];
-            chain.push(if a == end { b } else { a });
+            chain.push(if qkey(a) == ek { b } else { a });
             if chain.len() > segments.len() + 1 {
                 break;
             }
@@ -4548,21 +4637,22 @@ pub fn gp_lineart_strokes(
         // Extend backward.
         loop {
             let start = chain[0];
+            let sk = qkey(start);
             let Some(next) = by_start
-                .get(&start)
+                .get(&sk)
                 .and_then(|v| v.iter().copied().find(|&i| !used[i]))
             else {
                 break;
             };
             used[next] = true;
             let (a, b) = segments[next];
-            chain.insert(0, if a == start { b } else { a });
+            chain.insert(0, if qkey(a) == sk { b } else { a });
             if chain.len() > segments.len() + 1 {
                 break;
             }
         }
         if chain.len() >= 2 {
-            let pts: Vec<[f32; 3]> = chain.iter().map(|&vi| vert(vi).to_array()).collect();
+            let pts: Vec<[f32; 3]> = chain.iter().map(|v| v.to_array()).collect();
             strokes.push(gp_convert_points_to_stroke(&pts, false, template));
         }
     }
@@ -5514,12 +5604,42 @@ mod tests {
             crease: false,
             material_border: true,
             edge_mark: false,
+            intersections: false,
         };
         let strokes = gp_lineart_strokes(&mesh, [1.0, 0.5, 5.0], &params, &template);
         assert_eq!(strokes.len(), 1, "only the material border");
         assert_eq!(strokes[0].points.len(), 2);
         let xs: Vec<f32> = strokes[0].points.iter().map(|p| p.co[0]).collect();
         assert!(xs.contains(&1.0), "shared edge at x=1: {xs:?}");
+    }
+
+    #[test]
+    fn gp_lineart_intersection_and_partial_occlusion() {
+        let template = GpStroke::new(vec![GpPoint::new(0.0, 0.0, 0.0)]);
+        // Two crossing triangles at z=0 and x=0 -> intersection line along x=0, z=0.
+        let mut mesh = geometry::core::PolyMesh::new();
+        mesh.verts = vec![
+            geometry::core::math::Vec3::new(-1.0, -1.0, 0.0),
+            geometry::core::math::Vec3::new(1.0, -1.0, 0.0),
+            geometry::core::math::Vec3::new(0.0, 1.0, 0.0),
+            geometry::core::math::Vec3::new(0.0, -0.5, -1.0),
+            geometry::core::math::Vec3::new(0.0, -0.5, 1.0),
+            geometry::core::math::Vec3::new(0.0, 0.5, 1.0),
+        ];
+        mesh.faces = vec![
+            geometry::core::model::mesh::Face::new(vec![0, 1, 2], 0, 0),
+            geometry::core::model::mesh::Face::new(vec![3, 4, 5], 0, 0),
+        ];
+        let params = GpLineArtParams {
+            contour: false,
+            crease: false,
+            material_border: false,
+            edge_mark: false,
+            intersections: true,
+            ..Default::default()
+        };
+        let strokes = gp_lineart_strokes(&mesh, [2.0, 0.0, 2.0], &params, &template);
+        assert!(!strokes.is_empty(), "expected mesh-intersection stroke");
     }
 
     #[test]

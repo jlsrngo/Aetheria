@@ -9,13 +9,16 @@ use std::collections::BTreeMap;
 fn frame_strokes<'a>(
     datablock: &'a GreasePencilDatablock,
     frame: i32,
+    preserve_bezier: bool,
 ) -> Vec<(usize, GpStroke)> {
     // (layer_index, sampled stroke) for visible layers at `frame`.
     let params = geometry::grease_pencil::GpInterpolateParams::default();
     let mut out = Vec::new();
     for (li, layer) in datablock.layers.iter().enumerate() {
         for mut stroke in layer.strokes_at_interpolated(frame, &params) {
-            stroke.points = stroke.evaluated_points(4);
+            if !(preserve_bezier && stroke.curve_type == super::GpCurveType::Bezier) {
+                stroke.points = stroke.evaluated_points(4);
+            }
             out.push((li, stroke));
         }
     }
@@ -41,32 +44,80 @@ fn xml_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn path_d(points: &[[f32; 3]], cyclic: bool) -> String {
+fn project_pt(
+    p: [f32; 3],
+    camera: Option<(&render_gpu::Camera3D, f32, f32)>,
+) -> [f32; 2] {
+    if let Some((cam, w, h)) = camera {
+        let aspect = (w / h.max(1.0)).max(0.1);
+        let vp = cam.view_proj(aspect);
+        let clip = vp * glam::Vec4::new(p[0], p[1], p[2], 1.0);
+        let inv_w = if clip.w.abs() > 1e-6 { 1.0 / clip.w } else { 1.0 };
+        let nx = clip.x * inv_w;
+        let ny = clip.y * inv_w;
+        [(nx * 0.5 + 0.5) * w, (ny * 0.5 + 0.5) * h]
+    } else {
+        [p[0], p[1]]
+    }
+}
+
+fn stroke_path_d(
+    stroke: &GpStroke,
+    camera: Option<(&render_gpu::Camera3D, f32, f32)>,
+) -> String {
+    let pts = &stroke.points;
     let mut d = String::new();
-    for (i, p) in points.iter().enumerate() {
+    if stroke.curve_type == super::GpCurveType::Bezier && pts.len() >= 2 {
+        let p0 = project_pt(pts[0].co, camera);
+        d.push_str(&format!("M{:.3} {:.3}", p0[0], -p0[1]));
+        let segs = if stroke.cyclic { pts.len() } else { pts.len() - 1 };
+        for i in 0..segs {
+            let a = &pts[i];
+            let b = &pts[(i + 1) % pts.len()];
+            let c1 = project_pt(a.handle_right.unwrap_or(a.co), camera);
+            let c2 = project_pt(b.handle_left.unwrap_or(b.co), camera);
+            let p = project_pt(b.co, camera);
+            d.push_str(&format!(
+                " C{:.3} {:.3}, {:.3} {:.3}, {:.3} {:.3}",
+                c1[0], -c1[1], c2[0], -c2[1], p[0], -p[1]
+            ));
+        }
+        if stroke.cyclic && pts.len() > 2 {
+            d.push_str(" Z");
+        }
+        return d;
+    }
+    for (i, pt) in pts.iter().enumerate() {
+        let p = project_pt(pt.co, camera);
         let cmd = if i == 0 { 'M' } else { 'L' };
         d.push_str(&format!("{cmd}{:.3} {:.3}", p[0], -p[1]));
-        if i + 1 < points.len() {
+        if i + 1 < pts.len() {
             d.push(' ');
         }
     }
-    if cyclic && points.len() > 2 {
+    if stroke.cyclic && pts.len() > 2 {
         d.push_str(" Z");
     }
     d
 }
 
-/// Exports one frame to SVG (per-stroke paths + fill paths).
-pub fn gp_export_svg(datablock: &GreasePencilDatablock, frame: i32) -> String {
-    let strokes = frame_strokes(datablock, frame);
+/// Exports one frame to SVG (per-stroke paths + fill paths), optionally
+/// projecting 3D coordinates through `camera` into `(width, height)` space.
+pub fn gp_export_svg_with_camera(
+    datablock: &GreasePencilDatablock,
+    frame: i32,
+    camera: Option<(&render_gpu::Camera3D, f32, f32)>,
+) -> String {
+    let strokes = frame_strokes(datablock, frame, true);
     let mut min = (f32::INFINITY, f32::INFINITY);
     let mut max = (f32::NEG_INFINITY, f32::NEG_INFINITY);
     for (_, s) in &strokes {
-        for p in &s.points {
-            min.0 = min.0.min(p.co[0]);
-            min.1 = min.1.min(-p.co[1]);
-            max.0 = max.0.max(p.co[0]);
-            max.1 = max.1.max(-p.co[1]);
+        for pt in &s.points {
+            let p = project_pt(pt.co, camera);
+            min.0 = min.0.min(p[0]);
+            min.1 = min.1.min(-p[1]);
+            max.0 = max.0.max(p[0]);
+            max.1 = max.1.max(-p[1]);
         }
     }
     if !min.0.is_finite() {
@@ -81,11 +132,10 @@ pub fn gp_export_svg(datablock: &GreasePencilDatablock, frame: i32) -> String {
     );
     for (li, stroke) in &strokes {
         let layer = &datablock.layers[*li];
-        let pts: Vec<[f32; 3]> = stroke.points.iter().map(|p| p.co).collect();
-        if pts.len() < 2 {
+        if stroke.points.len() < 2 {
             continue;
         }
-        let d = path_d(&pts, stroke.cyclic);
+        let d = stroke_path_d(stroke, camera);
         if stroke.cyclic && stroke.fill_opacity > 0.0 {
             svg.push_str(&format!(
                 "  <path id=\"{}\" d=\"{d}\" fill=\"{}\" fill-opacity=\"{:.3}\" stroke=\"none\"/>\n",
@@ -110,6 +160,11 @@ pub fn gp_export_svg(datablock: &GreasePencilDatablock, frame: i32) -> String {
     }
     svg.push_str("</svg>\n");
     svg
+}
+
+/// Exports one frame to SVG (per-stroke paths + fill paths).
+pub fn gp_export_svg(datablock: &GreasePencilDatablock, frame: i32) -> String {
+    gp_export_svg_with_camera(datablock, frame, None)
 }
 
 fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
@@ -340,17 +395,23 @@ pub fn gp_import_svg(svg: &str, template: &GpStroke) -> Vec<GpStroke> {
     out
 }
 
-/// Exports one frame to a minimal PDF storyboard page (vector paths).
-pub fn gp_export_pdf(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
-    let strokes = frame_strokes(datablock, frame);
+/// Exports one frame to a minimal PDF storyboard page (vector paths),
+/// optionally projecting 3D coordinates through `camera`.
+pub fn gp_export_pdf_with_camera(
+    datablock: &GreasePencilDatablock,
+    frame: i32,
+    camera: Option<(&render_gpu::Camera3D, f32, f32)>,
+) -> Vec<u8> {
+    let strokes = frame_strokes(datablock, frame, true);
     let mut min = (f32::INFINITY, f32::INFINITY);
     let mut max = (f32::NEG_INFINITY, f32::NEG_INFINITY);
     for (_, s) in &strokes {
-        for p in &s.points {
-            min.0 = min.0.min(p.co[0]);
-            min.1 = min.1.min(p.co[1]);
-            max.0 = max.0.max(p.co[0]);
-            max.1 = max.1.max(p.co[1]);
+        for pt in &s.points {
+            let p = project_pt(pt.co, camera);
+            min.0 = min.0.min(p[0]);
+            min.1 = min.1.min(p[1]);
+            max.0 = max.0.max(p[0]);
+            max.1 = max.1.max(p[1]);
         }
     }
     if !min.0.is_finite() {
@@ -367,17 +428,34 @@ pub fn gp_export_pdf(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
         if pts.len() < 2 {
             continue;
         }
-        let xy = |p: &GpPoint| (p.co[0] - min.0 + margin, p.co[1] - min.1 + margin);
+        let xy = |co: [f32; 3]| {
+            let p = project_pt(co, camera);
+            (p[0] - min.0 + margin, page_h - (p[1] - min.1 + margin))
+        };
         let mut path = String::new();
-        for (i, p) in pts.iter().enumerate() {
-            let (x, y) = xy(p);
-            path.push_str(&format!(
-                "{} {:.2} {:.2}{}",
-                if i == 0 { "m" } else { "l" },
-                x,
-                page_h - y,
-                if i + 1 < pts.len() { "\n" } else { "" }
-            ));
+        if stroke.curve_type == super::GpCurveType::Bezier {
+            let (x0, y0) = xy(pts[0].co);
+            path.push_str(&format!("{x0:.2} {y0:.2} m"));
+            let segs = if stroke.cyclic { pts.len() } else { pts.len() - 1 };
+            for i in 0..segs {
+                let a = &pts[i];
+                let b = &pts[(i + 1) % pts.len()];
+                let (c1x, c1y) = xy(a.handle_right.unwrap_or(a.co));
+                let (c2x, c2y) = xy(b.handle_left.unwrap_or(b.co));
+                let (px, py) = xy(b.co);
+                path.push_str(&format!(
+                    "\n{c1x:.2} {c1y:.2} {c2x:.2} {c2y:.2} {px:.2} {py:.2} c"
+                ));
+            }
+        } else {
+            for (i, p) in pts.iter().enumerate() {
+                let (x, y) = xy(p.co);
+                path.push_str(&format!(
+                    "{x:.2} {y:.2} {}{}",
+                    if i == 0 { "m" } else { "l" },
+                    if i + 1 < pts.len() { "\n" } else { "" }
+                ));
+            }
         }
         if stroke.cyclic && stroke.fill_opacity > 0.0 {
             let c = stroke.fill_color;
@@ -430,9 +508,14 @@ pub fn gp_export_pdf(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
     pdf
 }
 
+/// Exports one frame to a minimal PDF storyboard page (vector paths).
+pub fn gp_export_pdf(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
+    gp_export_pdf_with_camera(datablock, frame, None)
+}
+
 /// Exports one frame as a minimal GLB with LINES primitives per stroke.
 pub fn gp_export_glb(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
-    let strokes = frame_strokes(datablock, frame);
+    let strokes = frame_strokes(datablock, frame, false);
     let mut bin: Vec<u8> = Vec::new();
     let mut accessors: Vec<serde_json::Value> = Vec::new();
     let mut buffer_views: Vec<serde_json::Value> = Vec::new();
@@ -559,6 +642,27 @@ mod tests {
         assert_eq!(imported.len(), 1);
         assert_eq!(imported[0].points.len(), 3);
         assert!((imported[0].points[1].co[1] - 0.5).abs() < 0.01, "y flipped back: {:?}", imported[0].points[1].co);
+    }
+
+    #[test]
+    fn svg_and_pdf_bezier_and_camera_projection() {
+        let mut db = GreasePencilDatablock::new("bez");
+        let mut layer = GpLayer::new("ink");
+        let mut p0 = GpPoint::new(0.0, 0.0, 0.0);
+        p0.handle_right = Some([0.3, 0.8, 0.0]);
+        let mut p1 = GpPoint::new(1.0, 0.0, 0.0);
+        p1.handle_left = Some([0.7, 0.8, 0.0]);
+        let mut s = GpStroke::new(vec![p0, p1]);
+        s.curve_type = super::super::GpCurveType::Bezier;
+        layer.add_stroke(0, s);
+        db.add_layer(layer);
+
+        let cam = render_gpu::Camera3D::default();
+        let svg = gp_export_svg_with_camera(&db, 0, Some((&cam, 800.0, 600.0)));
+        assert!(svg.contains(" C"), "expected Bezier C command in SVG: {svg}");
+        let pdf = gp_export_pdf_with_camera(&db, 0, Some((&cam, 800.0, 600.0)));
+        let pdf_str = String::from_utf8_lossy(&pdf);
+        assert!(pdf_str.contains(" c\n"), "expected Bezier c command in PDF");
     }
 
     #[test]
