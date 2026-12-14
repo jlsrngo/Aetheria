@@ -637,8 +637,8 @@ fn strip_action_time(strip: &NlaStrip, t: f32, hold_before: bool) -> Option<f32>
     };
     if t < strip.start_s {
         return match strip.extend_mode {
-            NlaExtendMode::Nothing => None,
-            NlaExtendMode::Hold | NlaExtendMode::HoldForward => {
+            NlaExtendMode::Nothing | NlaExtendMode::HoldForward => None,
+            NlaExtendMode::Hold => {
                 if hold_before {
                     Some(initial)
                 } else {
@@ -669,8 +669,7 @@ fn strip_action_time(strip: &NlaStrip, t: f32, hold_before: bool) -> Option<f32>
     let past_end = t > strip.end_s;
     if played > total {
         match strip.extend_mode {
-            NlaExtendMode::Hold => played = total,
-            NlaExtendMode::HoldForward => {}
+            NlaExtendMode::Hold | NlaExtendMode::HoldForward => played = total,
             NlaExtendMode::Nothing => return None,
         }
     }
@@ -1422,5 +1421,31 @@ mod tests {
                 assert!((lv - bv).abs() < 1e-3, "t={tt} live={lv} baked={bv}");
             }
         }
+    }
+
+    #[test]
+    fn nla_hold_forward_stops_before_start_and_clamps_after_end() {
+        use crate::core::interpolation::{InterpMode, ScalarKeyframe};
+        fn lin(t: f32, v: f32) -> ScalarKeyframe {
+            let mut k = ScalarKeyframe::new(t, v);
+            k.interpolation = Some(InterpMode::Linear);
+            k
+        }
+        let mut a = ActionClip::new("a", "ActA", 30.0, (0.0, 30.0));
+        a.set_channel("", "x", vec![lin(0.0, 0.0), lin(1.0, 10.0)]).unwrap();
+        let mut actions = BTreeMap::new();
+        actions.insert("a".into(), a);
+
+        let mut hf = NlaStrip::clip("hf", "a", 2.0, 4.0, 0.0, 1.0);
+        hf.repeat = 2.0;
+        hf.extend_mode = NlaExtendMode::HoldForward;
+        let stack = NlaStack {
+            tracks: vec![NlaTrack { name: "t".into(), strips: vec![hf], ..Default::default() }],
+        };
+        // Blender anim_sys.cc: HoldForward produces nothing before strip start, and clamps after strip end.
+        assert!(!evaluate_nla_stack(&stack, &actions, 1.0).channels.contains_key("x"));
+        let at_end = evaluate_nla_stack(&stack, &actions, 4.0).channels["x"];
+        let far_past = evaluate_nla_stack(&stack, &actions, 99.5).channels["x"];
+        assert!((at_end - 10.0).abs() < 1e-4 && (far_past - 10.0).abs() < 1e-4, "at_end={at_end} far_past={far_past}");
     }
 }

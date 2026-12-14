@@ -26,6 +26,15 @@ pub struct RigSystem {
     /// RBF/PSD corrective systems (kernel parity K-RIG16).
     #[serde(default)]
     pub rbf_systems: Vec<crate::core::drivers::driver_system::RbfSystem>,
+    /// Explicit per-part skinning mode (`Lbs`, `Dqs`, `DqsScaled`, `Cor`, kernel K-RIG9).
+    #[serde(default)]
+    pub part_deform_modes: BTreeMap<String, crate::core::skinning::DeformStackKind>,
+    /// Multi-modifier sequential deform stacks per bound mesh part.
+    #[serde(default)]
+    pub part_deform_stacks: BTreeMap<String, Vec<crate::core::skinning::DeformStackEntry>>,
+    /// Per-part vertex-group mask weights (`part -> group_name -> per-vertex 0..1`).
+    #[serde(default)]
+    pub part_vertex_masks: BTreeMap<String, BTreeMap<String, Vec<f32>>>,
 }
 
 /// Whether a constraint kind is evaluated by the sequential stack pass

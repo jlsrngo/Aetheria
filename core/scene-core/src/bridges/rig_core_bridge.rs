@@ -7,8 +7,8 @@ use geometry::core::math::Vec3 as FVec3;
 use geometry::core::PolyMesh;
 use glam::Vec3;
 use rigging::{
-    compute_cor_centers, evaluate_cor_skinning, evaluate_dqs_skinning,
-    evaluate_dqs_skinning_scaled, evaluate_lbs_skinning, BoneWorldPose, RigSystem,
+    compute_cor_centers, evaluate_cor_skinning, evaluate_deform_stack, evaluate_dqs_skinning,
+    evaluate_dqs_skinning_scaled, evaluate_lbs_skinning, BoneWorldPose, DeformStackKind, RigSystem,
 };
 
 /// Skinning deform mode for the Forma→GPU bridge (kernel parity K-RIG9).
@@ -47,6 +47,46 @@ pub fn build_skinned_mesh_data_with_poses(
     )
 }
 
+/// Resolves the authoritative skinning mode/stack for `part_name` from `rig`
+/// (`part_deform_stacks`, `part_deform_modes`, or automatic `DqsScaled` when any bound bone
+/// has non-unit scale) and builds GPU-ready Y-up `MeshData`.
+pub fn build_skinned_mesh_data_for_rig_part(
+    mesh: &PolyMesh,
+    rig: &RigSystem,
+    poses: &BTreeMap<String, BoneWorldPose>,
+    part_name: &str,
+) -> Result<MeshData, String> {
+    if let Some(stack) = rig.part_deform_stacks.get(part_name).filter(|s| !s.is_empty()) {
+        let binding = rig
+            .bindings
+            .get(part_name)
+            .ok_or_else(|| format!("rig_core_bridge: no SkinBinding found for part '{part_name}'"))?;
+        let deformed = evaluate_deform_stack(mesh, &rig.skeleton, poses, binding, stack)?;
+        return finalize_skinned_mesh_data(mesh, &deformed);
+    }
+    let mode = if let Some(kind) = rig.part_deform_modes.get(part_name) {
+        match kind {
+            DeformStackKind::Lbs => DeformMode::Lbs,
+            DeformStackKind::Dqs => DeformMode::Dqs,
+            DeformStackKind::DqsScaled => DeformMode::DqsScaled,
+            DeformStackKind::Cor => DeformMode::Cor,
+        }
+    } else {
+        let has_bone_scale = poses.values().any(|p| {
+            let m = p.skin_mat;
+            (m.x_axis.truncate().length_squared() - 1.0).abs() > 1e-4
+                || (m.y_axis.truncate().length_squared() - 1.0).abs() > 1e-4
+                || (m.z_axis.truncate().length_squared() - 1.0).abs() > 1e-4
+        });
+        if has_bone_scale {
+            DeformMode::DqsScaled
+        } else {
+            DeformMode::Dqs
+        }
+    };
+    build_skinned_mesh_data_with_poses_mode(mesh, rig, poses, part_name, mode)
+}
+
 /// Mode-explicit variant (kernel parity K-RIG9): LBS / DQS / scale-corrected
 /// DQS / CoR dispatch.
 pub fn build_skinned_mesh_data_with_poses_mode(
@@ -72,6 +112,10 @@ pub fn build_skinned_mesh_data_with_poses_mode(
             evaluate_cor_skinning(mesh, poses, binding, &centers)?
         }
     };
+    finalize_skinned_mesh_data(mesh, &deformed)
+}
+
+fn finalize_skinned_mesh_data(mesh: &PolyMesh, deformed: &[Vec3]) -> Result<MeshData, String> {
     let deformed_yup: Vec<Vec3> = deformed
         .iter()
         .map(|p| Vec3::from_array(z_up_to_y_up(FVec3::new(p.x as f64, p.y as f64, p.z as f64))))
@@ -182,7 +226,7 @@ pub fn eval_rig_pipe_to_render_meshes(
     let mut rendered = BTreeMap::new();
     for part in rig.bindings.keys() {
         if let Some(poly) = meshes.get(part) {
-            let md = build_skinned_mesh_data_with_poses(poly, rig, &poses, part, true)?;
+            let md = build_skinned_mesh_data_for_rig_part(poly, rig, &poses, part)?;
             rendered.insert(part.clone(), md);
         }
     }

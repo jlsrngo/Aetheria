@@ -1100,6 +1100,7 @@ impl UnifiedScene {
                 .sample_viseme_at(time_s.max(0.0))
                 .map(|(p, w)| (p.to_string(), w));
             for bank in rig.shape_keys.values_mut() {
+                bank.evaluate_timeline(time_s.max(0.0));
                 bank.evaluate_pose_drivers(&bone_rots);
                 if let Some((ref ph, w)) = viseme_opt {
                     bank.apply_viseme_weights(ph, w, 0.0, 0.0);
@@ -1147,7 +1148,15 @@ impl UnifiedScene {
             let active_bank = working_rig
                 .as_ref()
                 .and_then(|r| r.shape_keys.get(&ent.forma_part))
-                .filter(|b| b.targets.values().any(|t| t.weight.clamp(0.0, 1.0) > 1e-6));
+                .filter(|b| {
+                    b.pin.is_some()
+                        || b.targets
+                            .values()
+                            .any(|t| !t.mute && t.clamped_weight().abs() > 1e-6)
+                });
+            let part_masks = working_rig
+                .as_ref()
+                .and_then(|r| r.part_vertex_masks.get(&ent.forma_part));
             let morphed_poly_opt: Option<PolyMesh> = active_bank.map(|bank| {
                 let mut cloned = (*poly).clone();
                 let mut pos_buf: Vec<[f32; 3]> = cloned
@@ -1155,7 +1164,7 @@ impl UnifiedScene {
                     .iter()
                     .map(|v| [v.x as f32, v.y as f32, v.z as f32])
                     .collect();
-                bank.apply_in_place(&mut pos_buf);
+                bank.apply_in_place_masked(&mut pos_buf, part_masks);
                 for (v, np) in cloned.verts.iter_mut().zip(pos_buf.into_iter()) {
                     v.x = np[0] as f64;
                     v.y = np[1] as f64;
@@ -1251,12 +1260,11 @@ impl UnifiedScene {
                 poly_mesh_to_mesh_data(&simulated)
             } else if let Some(ref rig) = working_rig {
                 if rig.bindings.contains_key(&ent.forma_part) {
-                    build_skinned_mesh_data_with_poses(
+                    crate::bridges::rig_core_bridge::build_skinned_mesh_data_for_rig_part(
                         eval_poly,
                         rig,
                         &poses,
                         &ent.forma_part,
-                        true,
                     )?
                 } else if morphed_poly_opt.is_some() {
                     poly_mesh_to_mesh_data(eval_poly)
