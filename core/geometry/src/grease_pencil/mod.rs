@@ -23,19 +23,23 @@ pub mod sculpt;
 
 pub use guides::{gp_snap_to_guide, GpGuideKind};
 
-pub use flood::{gp_flood_fill_loop, gp_trace_image_loops};
-
-pub use erase::{gp_erase_stroke, GpEraseMode};
-pub use sculpt::{
-    gp_sculpt_stroke, gp_vertex_paint_stroke, GpSculptMode, GpSculptParams, GpVertexPaintMode,
+pub use flood::{
+    gp_flood_fill_loop, gp_flood_fill_loop_ex, gp_simplify_polyline_2d, gp_trace_centerline,
+    gp_trace_image_loops, gp_trace_image_potrace, GpCubicBezierSpan,
 };
 
-pub use bake::gp_mesh_boundary_loops;
+pub use erase::{gp_erase_soft_split, gp_erase_stroke, GpEraseMode};
+pub use sculpt::{
+    gp_sculpt_stroke, gp_vertex_paint_stroke, gp_weight_paint_stroke, GpSculptMode,
+    GpSculptParams, GpVertexPaintMode, GpWeightPaintMode,
+};
+
+pub use bake::{gp_mesh_boundary_loops, gp_mesh_crease_and_silhouette_loops};
 pub use boolean::{gp_boolean_loops, gp_carver, GpBooleanOp};
 pub use canvas::{
     gp_canvas_project, gp_pen_bezier_stroke, gp_primitive_arc, gp_primitive_box,
     gp_primitive_circle, gp_primitive_line, gp_reproject_points, gp_reproject_points_surface,
-    GpCanvasMode, GpCanvasPlane,
+    gp_stabilize_stroke, GpCanvasMode, GpCanvasPlane,
 };
 
 pub use curve_eval::{evaluate_curve_samples, GpCurveKind, GpCurveSample};

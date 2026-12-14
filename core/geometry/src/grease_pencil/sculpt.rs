@@ -94,24 +94,40 @@ pub fn gp_sculpt_stroke(stroke: &GpStrokeData, params: &GpSculptParams) -> GpStr
     match params.mode {
         GpSculptMode::Smooth => {
             let orig = stroke.points.clone();
+            let orig_hl = stroke.handles_left.clone();
+            let orig_hr = stroke.handles_right.clone();
             for i in 0..n {
                 let w = weights[i].clamp(0.0, 1.0);
                 if w <= 0.0 {
                     continue;
                 }
                 let mut acc = Vec3::ZERO;
+                let mut acc_hl = Vec3::ZERO;
+                let mut acc_hr = Vec3::ZERO;
                 let mut cnt = 0.0;
                 if i > 0 {
                     acc = acc + orig[i - 1];
+                    acc_hl = acc_hl + orig_hl.get(i - 1).copied().unwrap_or(orig[i - 1]);
+                    acc_hr = acc_hr + orig_hr.get(i - 1).copied().unwrap_or(orig[i - 1]);
                     cnt += 1.0;
                 }
                 if i + 1 < n {
                     acc = acc + orig[i + 1];
+                    acc_hl = acc_hl + orig_hl.get(i + 1).copied().unwrap_or(orig[i + 1]);
+                    acc_hr = acc_hr + orig_hr.get(i + 1).copied().unwrap_or(orig[i + 1]);
                     cnt += 1.0;
                 }
                 if cnt > 0.0 {
                     let avg = acc * (1.0 / cnt);
                     out.points[i] = orig[i] + (avg - orig[i]) * (w * 0.5);
+                    if i < out.handles_left.len() {
+                        let avg_hl = acc_hl * (1.0 / cnt);
+                        out.handles_left[i] = orig_hl[i] + (avg_hl - orig_hl[i]) * (w * 0.5);
+                    }
+                    if i < out.handles_right.len() {
+                        let avg_hr = acc_hr * (1.0 / cnt);
+                        out.handles_right[i] = orig_hr[i] + (avg_hr - orig_hr[i]) * (w * 0.5);
+                    }
                 }
             }
         }
@@ -145,7 +161,14 @@ pub fn gp_sculpt_stroke(stroke: &GpStrokeData, params: &GpSculptParams) -> GpStr
         }
         GpSculptMode::Grab => {
             for i in 0..n {
-                out.points[i] = out.points[i] + params.delta * weights[i];
+                let dp = params.delta * weights[i];
+                out.points[i] = out.points[i] + dp;
+                if i < out.handles_left.len() {
+                    out.handles_left[i] = out.handles_left[i] + dp;
+                }
+                if i < out.handles_right.len() {
+                    out.handles_right[i] = out.handles_right[i] + dp;
+                }
             }
         }
         GpSculptMode::Push => {
@@ -167,6 +190,14 @@ pub fn gp_sculpt_stroke(stroke: &GpStrokeData, params: &GpSculptParams) -> GpStr
             for i in 0..n {
                 let w = brush_falloff((stroke.points[i] - params.center).len(), params.radius) * k;
                 out.points[i] = out.points[i] + (params.center - stroke.points[i]) * w;
+                if i < out.handles_left.len() {
+                    out.handles_left[i] =
+                        out.handles_left[i] + (params.center - stroke.handles_left[i]) * w;
+                }
+                if i < out.handles_right.len() {
+                    out.handles_right[i] =
+                        out.handles_right[i] + (params.center - stroke.handles_right[i]) * w;
+                }
             }
         }
         GpSculptMode::Twist => {
@@ -175,12 +206,29 @@ pub fn gp_sculpt_stroke(stroke: &GpStrokeData, params: &GpSculptParams) -> GpStr
                 if w <= 0.0 {
                     continue;
                 }
+                let angle = w * params.strength;
                 out.points[i] = rotate_around_axis(
                     stroke.points[i],
                     params.center,
                     params.axis,
-                    w * params.strength,
+                    angle,
                 );
+                if i < out.handles_left.len() {
+                    out.handles_left[i] = rotate_around_axis(
+                        stroke.handles_left[i],
+                        params.center,
+                        params.axis,
+                        angle,
+                    );
+                }
+                if i < out.handles_right.len() {
+                    out.handles_right[i] = rotate_around_axis(
+                        stroke.handles_right[i],
+                        params.center,
+                        params.axis,
+                        angle,
+                    );
+                }
             }
         }
         GpSculptMode::Clone => {
@@ -190,6 +238,110 @@ pub fn gp_sculpt_stroke(stroke: &GpStrokeData, params: &GpSculptParams) -> GpStr
         }
     }
     out
+}
+
+/// Weight paint brush mode (Blender GP weight paint equivalent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpWeightPaintMode {
+    Draw,
+    Blur,
+    Average,
+    Smear,
+}
+
+/// Applies a weight-paint brush stroke to per-point vertex weights in `[0, 1]`.
+#[allow(clippy::too_many_arguments)]
+pub fn gp_weight_paint_stroke(
+    weights: &mut [f32],
+    points: &[Vec3],
+    center: Vec3,
+    radius: f64,
+    strength: f64,
+    target_weight: f64,
+    delta: Vec3,
+    mode: GpWeightPaintMode,
+) {
+    let n = weights.len().min(points.len());
+    if n == 0 || !(radius > 0.0) {
+        return;
+    }
+    let blend = strength.clamp(0.0, 1.0);
+    if blend <= 0.0 {
+        return;
+    }
+    let target_w = target_weight.clamp(0.0, 1.0);
+    let orig: Vec<f32> = weights[..n].to_vec();
+
+    let avg_weight = if mode == GpWeightPaintMode::Average {
+        let mut sum = 0.0;
+        let mut w_sum = 0.0;
+        for j in 0..n {
+            let wj = brush_falloff((points[j] - center).len(), radius);
+            if wj > 0.0 {
+                sum += orig[j] as f64 * wj;
+                w_sum += wj;
+            }
+        }
+        if w_sum > 1e-12 {
+            Some(sum / w_sum)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let smear_fallback = orig[points[..n]
+        .iter()
+        .enumerate()
+        .min_by(|a, b| (*a.1 - center).len().total_cmp(&(*b.1 - center).len()))
+        .map(|(idx, _)| idx)
+        .unwrap_or(0)] as f64;
+
+    for i in 0..n {
+        let w = brush_falloff((points[i] - center).len(), radius) * blend;
+        if w <= 0.0 {
+            continue;
+        }
+        let target = match mode {
+            GpWeightPaintMode::Draw => target_w,
+            GpWeightPaintMode::Average => avg_weight.unwrap_or(orig[i] as f64),
+            GpWeightPaintMode::Blur => {
+                let mut acc = 0.0;
+                let mut cnt = 0.0;
+                if i > 0 {
+                    acc += orig[i - 1] as f64;
+                    cnt += 1.0;
+                }
+                if i + 1 < n {
+                    acc += orig[i + 1] as f64;
+                    cnt += 1.0;
+                }
+                if cnt > 0.0 {
+                    acc / cnt
+                } else {
+                    orig[i] as f64
+                }
+            }
+            GpWeightPaintMode::Smear => {
+                if delta.len_sq() > 1e-12 {
+                    let query = points[i] - delta;
+                    (0..n)
+                        .filter(|&j| (points[j] - points[i]).dot(delta) < -1e-9)
+                        .min_by(|&a, &b| {
+                            (points[a] - query)
+                                .len_sq()
+                                .total_cmp(&(points[b] - query).len_sq())
+                        })
+                        .map(|j| orig[j] as f64)
+                        .unwrap_or(orig[i] as f64)
+                } else {
+                    smear_fallback
+                }
+            }
+        };
+        weights[i] = (orig[i] as f64 + (target - orig[i] as f64) * w).clamp(0.0, 1.0) as f32;
+    }
 }
 
 /// Vertex color paint mode (subset of Blender's GP vertex paint).
@@ -229,13 +381,39 @@ pub fn gp_vertex_paint_stroke(
         .map(|(i, _)| stroke.colors[i])
         .unwrap_or(color);
     let orig = stroke.colors.clone();
+    let avg_color = if mode == GpVertexPaintMode::Average {
+        let mut sum = [0.0f64; 4];
+        let mut w_sum = 0.0;
+        for j in 0..n {
+            let wj = brush_falloff((stroke.points[j] - center).len(), radius);
+            if wj > 0.0 {
+                for c in 0..4 {
+                    sum[c] += orig[j][c] * wj;
+                }
+                w_sum += wj;
+            }
+        }
+        if w_sum > 1e-12 {
+            Some([
+                sum[0] / w_sum,
+                sum[1] / w_sum,
+                sum[2] / w_sum,
+                sum[3] / w_sum,
+            ])
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     for i in 0..n {
         let w = brush_falloff((stroke.points[i] - center).len(), radius) * blend;
         if w <= 0.0 {
             continue;
         }
         let target = match mode {
-            GpVertexPaintMode::Average | GpVertexPaintMode::Replace => color,
+            GpVertexPaintMode::Average => avg_color.unwrap_or(orig[i]),
+            GpVertexPaintMode::Replace => color,
             GpVertexPaintMode::Smear => smear_src,
             GpVertexPaintMode::Blur => {
                 let mut acc = [0.0f64; 4];
@@ -264,6 +442,110 @@ pub fn gp_vertex_paint_stroke(
         }
     }
     out
+}
+
+/// Weight paint brush mode (Blender GP weight paint equivalent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpWeightPaintMode {
+    Draw,
+    Blur,
+    Average,
+    Smear,
+}
+
+/// Applies a weight-paint brush stroke to per-point vertex weights in `[0, 1]`.
+#[allow(clippy::too_many_arguments)]
+pub fn gp_weight_paint_stroke(
+    weights: &mut [f32],
+    points: &[Vec3],
+    center: Vec3,
+    radius: f64,
+    strength: f64,
+    target_weight: f64,
+    delta: Vec3,
+    mode: GpWeightPaintMode,
+) {
+    let n = weights.len().min(points.len());
+    if n == 0 || !(radius > 0.0) {
+        return;
+    }
+    let blend = strength.clamp(0.0, 1.0);
+    if blend <= 0.0 {
+        return;
+    }
+    let target_w = target_weight.clamp(0.0, 1.0);
+    let orig: Vec<f32> = weights[..n].to_vec();
+
+    let avg_weight = if mode == GpWeightPaintMode::Average {
+        let mut sum = 0.0;
+        let mut w_sum = 0.0;
+        for j in 0..n {
+            let wj = brush_falloff((points[j] - center).len(), radius);
+            if wj > 0.0 {
+                sum += orig[j] as f64 * wj;
+                w_sum += wj;
+            }
+        }
+        if w_sum > 1e-12 {
+            Some(sum / w_sum)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let smear_fallback = orig[points[..n]
+        .iter()
+        .enumerate()
+        .min_by(|a, b| (*a.1 - center).len().total_cmp(&(*b.1 - center).len()))
+        .map(|(idx, _)| idx)
+        .unwrap_or(0)] as f64;
+
+    for i in 0..n {
+        let w = brush_falloff((points[i] - center).len(), radius) * blend;
+        if w <= 0.0 {
+            continue;
+        }
+        let target = match mode {
+            GpWeightPaintMode::Draw => target_w,
+            GpWeightPaintMode::Average => avg_weight.unwrap_or(orig[i] as f64),
+            GpWeightPaintMode::Blur => {
+                let mut acc = 0.0;
+                let mut cnt = 0.0;
+                if i > 0 {
+                    acc += orig[i - 1] as f64;
+                    cnt += 1.0;
+                }
+                if i + 1 < n {
+                    acc += orig[i + 1] as f64;
+                    cnt += 1.0;
+                }
+                if cnt > 0.0 {
+                    acc / cnt
+                } else {
+                    orig[i] as f64
+                }
+            }
+            GpWeightPaintMode::Smear => {
+                if delta.len_sq() > 1e-12 {
+                    let query = points[i] - delta;
+                    (0..n)
+                        .filter(|&j| (points[j] - points[i]).dot(delta) < -1e-9)
+                        .min_by(|&a, &b| {
+                            (points[a] - query)
+                                .len_sq()
+                                .total_cmp(&(points[b] - query).len_sq())
+                        })
+                        .map(|j| orig[j] as f64)
+                        .unwrap_or(orig[i] as f64)
+                } else {
+                    smear_fallback
+                }
+            }
+        };
+        weights[i] = (orig[i] as f64 + (target - orig[i] as f64) * w).clamp(0.0, 1.0) as f32;
+    }
 }
 
 #[cfg(test)]
@@ -396,5 +678,165 @@ mod tests {
         );
         // Neighbours are black too, so blur keeps black (no crash, finite).
         assert!(blurred.colors[1].iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn vertex_paint_average_computes_weighted_average() {
+        let mut s = GpStrokeData::new(vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(10.0, 0.0, 0.0),
+        ]);
+        s.colors = vec![
+            [1.0, 0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0, 1.0],
+            [0.0, 1.0, 0.0, 1.0], // outside brush
+        ];
+        // Center equidistant from 0 and 1: weighted average is [0.5, 0, 0.5, 1.0].
+        let avg = gp_vertex_paint_stroke(
+            &s,
+            GpVertexPaintMode::Average,
+            Vec3::new(0.5, 0.0, 0.0),
+            1.5,
+            [0.0, 1.0, 0.0, 1.0], // ignored in Average mode
+            1.0,
+        );
+        assert!((avg.colors[0][0] - avg.colors[0][2]).abs() < 1e-9);
+        assert!((avg.colors[1][0] - avg.colors[1][2]).abs() < 1e-9);
+        assert!(avg.colors[0][0] < 1.0 && avg.colors[0][2] > 0.0);
+        assert_eq!(avg.colors[2], [0.0, 1.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn weight_paint_modes_draw_blur_average_smear() {
+        let pts = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+        ];
+
+        let mut w_draw = vec![0.0f32, 0.0, 0.0];
+        gp_weight_paint_stroke(
+            &mut w_draw,
+            &pts,
+            Vec3::new(1.0, 0.0, 0.0),
+            0.5,
+            1.0,
+            0.75,
+            Vec3::ZERO,
+            GpWeightPaintMode::Draw,
+        );
+        assert!((w_draw[1] - 0.75).abs() < 1e-5);
+        assert_eq!(w_draw[0], 0.0);
+
+        let mut w_blur = vec![1.0f32, 0.0, 1.0];
+        gp_weight_paint_stroke(
+            &mut w_blur,
+            &pts,
+            Vec3::new(1.0, 0.0, 0.0),
+            0.5,
+            1.0,
+            0.0,
+            Vec3::ZERO,
+            GpWeightPaintMode::Blur,
+        );
+        assert!((w_blur[1] - 1.0).abs() < 1e-5);
+
+        let mut w_avg = vec![0.0f32, 1.0, 0.5];
+        gp_weight_paint_stroke(
+            &mut w_avg,
+            &pts,
+            Vec3::new(0.5, 0.0, 0.0),
+            1.0,
+            1.0,
+            0.0,
+            Vec3::ZERO,
+            GpWeightPaintMode::Average,
+        );
+        // Points 0 and 1 are equidistant -> average is 0.5, both move toward 0.5.
+        assert!(w_avg[0] > 0.0 && w_avg[1] < 1.0);
+        assert_eq!(w_avg[2], 0.5);
+
+        let mut w_smear = vec![1.0f32, 0.0, 0.0];
+        gp_weight_paint_stroke(
+            &mut w_smear,
+            &pts,
+            Vec3::new(1.0, 0.0, 0.0),
+            0.5,
+            1.0,
+            0.0,
+            Vec3::new(1.0, 0.0, 0.0),
+            GpWeightPaintMode::Smear,
+        );
+        assert!((w_smear[1] - 1.0).abs() < 1e-5, "smeared from point 0");
+    }
+
+    #[test]
+    fn sculpt_transforms_bezier_handles_alongside_points() {
+        let mut s = stroke3();
+        s.handles_left = vec![
+            Vec3::new(-0.3, 0.0, 0.0),
+            Vec3::new(0.7, 1.0, 0.0),
+            Vec3::new(1.7, 0.0, 0.0),
+        ];
+        s.handles_right = vec![
+            Vec3::new(0.3, 0.0, 0.0),
+            Vec3::new(1.3, 1.0, 0.0),
+            Vec3::new(2.3, 0.0, 0.0),
+        ];
+
+        let grab = gp_sculpt_stroke(
+            &s,
+            &GpSculptParams {
+                mode: GpSculptMode::Grab,
+                center: Vec3::new(1.0, 1.0, 0.0),
+                radius: 0.5,
+                strength: 1.0,
+                delta: Vec3::new(0.0, 2.0, 0.0),
+                ..Default::default()
+            },
+        );
+        assert!((grab.handles_left[1].y - 3.0).abs() < 1e-9);
+        assert!((grab.handles_right[1].y - 3.0).abs() < 1e-9);
+        assert!((grab.handles_left[1].x - 0.7).abs() < 1e-9);
+
+        let smooth = gp_sculpt_stroke(
+            &s,
+            &GpSculptParams {
+                mode: GpSculptMode::Smooth,
+                center: Vec3::new(1.0, 1.0, 0.0),
+                radius: 0.5,
+                strength: 1.0,
+                ..Default::default()
+            },
+        );
+        assert!((smooth.handles_left[1].y - 0.5).abs() < 1e-9);
+        assert!((smooth.handles_right[1].y - 0.5).abs() < 1e-9);
+
+        let pinch = gp_sculpt_stroke(
+            &s,
+            &GpSculptParams {
+                mode: GpSculptMode::Pinch,
+                center: Vec3::new(1.0, 0.0, 0.0),
+                radius: 2.0,
+                strength: 1.0,
+                ..Default::default()
+            },
+        );
+        assert!((pinch.handles_left[1] - Vec3::new(1.0, 0.0, 0.0)).len()
+            < (s.handles_left[1] - Vec3::new(1.0, 0.0, 0.0)).len());
+
+        let twist = gp_sculpt_stroke(
+            &s,
+            &GpSculptParams {
+                mode: GpSculptMode::Twist,
+                center: Vec3::ZERO,
+                radius: 100.0,
+                strength: std::f64::consts::FRAC_PI_2,
+                axis: Vec3::new(0.0, 0.0, 1.0),
+                ..Default::default()
+            },
+        );
+        assert!((twist.handles_right[0].y - 0.3).abs() < 0.02);
     }
 }

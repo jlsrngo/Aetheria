@@ -9,6 +9,7 @@
 
 use crate::core::math::Vec3;
 use crate::core::shaping::curves::triangulate_polygon_with_holes_2d;
+use std::collections::HashMap;
 
 /// One closed curve participating in a fill group.
 #[derive(Debug, Clone)]
@@ -67,6 +68,186 @@ struct Loop2d {
     depth: usize,
 }
 
+fn seg_intersect_2d(
+    a: (f64, f64),
+    b: (f64, f64),
+    c: (f64, f64),
+    d: (f64, f64),
+) -> Option<(f64, f64)> {
+    let r = (b.0 - a.0, b.1 - a.1);
+    let s = (d.0 - c.0, d.1 - c.1);
+    let denom = r.0 * s.1 - r.1 * s.0;
+    if denom.abs() < 1e-14 {
+        return None;
+    }
+    let qp = (c.0 - a.0, c.1 - a.1);
+    let t = (qp.0 * s.1 - qp.1 * s.0) / denom;
+    let u = (qp.0 * r.1 - qp.1 * r.0) / denom;
+    let eps = 1e-9;
+    if t > eps && t < 1.0 - eps && u > eps && u < 1.0 - eps {
+        Some((t, u))
+    } else {
+        None
+    }
+}
+
+fn fallback_plane_normal(points: &[Vec3]) -> Vec3 {
+    let n = newell_normal(points);
+    if n.len_sq() >= 1e-24 {
+        return n;
+    }
+    let mut best = Vec3::ZERO;
+    let mut best_len2 = 0.0;
+    if points.len() >= 3 {
+        let p0 = points[0];
+        for i in 1..points.len() - 1 {
+            let e1 = points[i] - p0;
+            for j in (i + 1)..points.len() {
+                let c = e1.cross(points[j] - p0);
+                let l2 = c.len_sq();
+                if l2 > best_len2 {
+                    best_len2 = l2;
+                    best = c;
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Splits a potentially self-intersecting closed loop (3D + 2D projection)
+/// at edge intersections and vertex-on-edge touches into simple sub-loops.
+fn split_self_intersecting_loop(
+    pts3: &[Vec3],
+    pts2: &[(f64, f64)],
+) -> Vec<(Vec<Vec3>, Vec<(f64, f64)>)> {
+    let n = pts2.len();
+    if n < 4 {
+        return vec![(pts3.to_vec(), pts2.to_vec())];
+    }
+    let mut pool3 = pts3.to_vec();
+    let mut pool2 = pts2.to_vec();
+    // Per-edge interior split records: (parameter s in (0, 1), vertex_id).
+    let mut edge_splits: Vec<Vec<(f64, usize)>> = vec![Vec::new(); n];
+    let mut any_split = false;
+
+    for i in 0..n {
+        let i_next = (i + 1) % n;
+        let a = pts2[i];
+        let b = pts2[i_next];
+        for j in (i + 2)..n {
+            if i == 0 && j == n - 1 {
+                continue;
+            }
+            let j_next = (j + 1) % n;
+            let c = pts2[j];
+            let d = pts2[j_next];
+            if let Some((s, t)) = seg_intersect_2d(a, b, c, d) {
+                let p3 = pts3[i] + (pts3[i_next] - pts3[i]) * s;
+                let p2 = (a.0 + (b.0 - a.0) * s, a.1 + (b.1 - a.1) * s);
+                let vid = pool2.len();
+                pool3.push(p3);
+                pool2.push(p2);
+                edge_splits[i].push((s, vid));
+                edge_splits[j].push((t, vid));
+                any_split = true;
+            }
+        }
+        // Check non-adjacent vertices touching edge `i` (T-junction self-touch).
+        let ab = (b.0 - a.0, b.1 - a.1);
+        let len2 = ab.0 * ab.0 + ab.1 * ab.1;
+        if len2 > 1e-24 {
+            for (k, &pk) in pts2.iter().enumerate() {
+                if k == i || k == i_next {
+                    continue;
+                }
+                let s = ((pk.0 - a.0) * ab.0 + (pk.1 - a.1) * ab.1) / len2;
+                if s > 1e-9 && s < 1.0 - 1e-9 {
+                    let proj = (a.0 + ab.0 * s, a.1 + ab.1 * s);
+                    let dist = ((pk.0 - proj.0).powi(2) + (pk.1 - proj.1).powi(2)).sqrt();
+                    if dist < 1e-7 {
+                        edge_splits[i].push((s, k));
+                        any_split = true;
+                    }
+                }
+            }
+        }
+    }
+    if !any_split {
+        return vec![(pts3.to_vec(), pts2.to_vec())];
+    }
+
+    let mut walk: Vec<usize> = Vec::with_capacity(n + pool2.len());
+    for i in 0..n {
+        if walk.last().copied() != Some(i) {
+            walk.push(i);
+        }
+        let splits = &mut edge_splits[i];
+        splits.sort_by(|x, y| x.0.total_cmp(&y.0));
+        splits.dedup_by(|x, y| (x.0 - y.0).abs() < 1e-9 && x.1 == y.1);
+        for &(_, vid) in splits.iter() {
+            if walk.last().copied() != Some(vid) {
+                walk.push(vid);
+            }
+        }
+    }
+
+    // Peel simple cycles whenever the closed walk revisits a vertex.
+    let mut sub_cycles: Vec<Vec<usize>> = Vec::new();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut pos: HashMap<usize, usize> = HashMap::new();
+    for &vid in &walk {
+        if let Some(&k) = pos.get(&vid) {
+            let cycle = stack[k..].to_vec();
+            for &rem in &stack[k + 1..] {
+                pos.remove(&rem);
+            }
+            stack.truncate(k + 1);
+            if cycle.len() >= 3 {
+                sub_cycles.push(cycle);
+            }
+        } else {
+            pos.insert(vid, stack.len());
+            stack.push(vid);
+        }
+    }
+    if stack.len() >= 3 {
+        sub_cycles.push(stack);
+    }
+
+    let mut out = Vec::new();
+    for cyc in sub_cycles {
+        let s3: Vec<Vec3> = cyc.iter().map(|&vid| pool3[vid]).collect();
+        let s2: Vec<(f64, f64)> = cyc.iter().map(|&vid| pool2[vid]).collect();
+        if signed_area_2d(&s2).abs() > 1e-12 {
+            out.push((s3, s2));
+        }
+    }
+    out
+}
+
+fn interior_probe_2d(pts: &[(f64, f64)]) -> (f64, f64) {
+    let n = pts.len();
+    if n < 3 {
+        return pts[0];
+    }
+    let ccw = signed_area_2d(pts) >= 0.0;
+    for i in 0..n {
+        let a = pts[(i + n - 1) % n];
+        let b = pts[i];
+        let c = pts[(i + 1) % n];
+        let cross = (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0);
+        if (ccw && cross <= 1e-12) || (!ccw && cross >= -1e-12) {
+            continue;
+        }
+        let mid = ((a.0 + b.0 + c.0) / 3.0, (a.1 + b.1 + c.1) / 3.0);
+        if point_in_polygon_2d(mid, pts) {
+            return mid;
+        }
+    }
+    pts[0]
+}
+
 /// Triangulates all fill groups. Curves with fewer than 3 distinct
 /// points are ignored; groups whose loops are collinear produce no mesh.
 pub fn triangulate_fill_groups(curves: &[GpFillCurveInput]) -> Vec<GpFillMesh> {
@@ -95,13 +276,14 @@ pub fn triangulate_fill_groups(curves: &[GpFillCurveInput]) -> Vec<GpFillMesh> {
             vertices: Vec::new(),
             triangles: Vec::new(),
         };
-        // Plane basis from the largest loop's Newell normal.
+        // Plane basis from the largest loop's Newell normal (with non-collinear
+        // triple fallback for symmetric self-intersecting loops).
         let largest = curve_ids
             .iter()
             .max_by_key(|&&ci| curves[ci].points.len())
             .map(|&ci| &curves[ci].points);
         let Some(largest) = largest else { continue };
-        let normal_raw = newell_normal(largest);
+        let normal_raw = fallback_plane_normal(largest);
         let nlen = normal_raw.len();
         if nlen < 1e-12 {
             continue;
@@ -131,27 +313,28 @@ pub fn triangulate_fill_groups(curves: &[GpFillCurveInput]) -> Vec<GpFillMesh> {
             if pts.len() < 3 {
                 continue;
             }
-            let base = mesh.vertices.len();
-            let mut pts2 = Vec::with_capacity(pts.len());
-            let mut idx = Vec::with_capacity(pts.len());
-            for (k, p) in pts.iter().enumerate() {
-                pts2.push((p.dot(u), p.dot(v)));
-                idx.push(base + k);
+            let raw_pts2: Vec<(f64, f64)> = pts.iter().map(|p| (p.dot(u), p.dot(v))).collect();
+            for (sub_pts, sub_pts2) in split_self_intersecting_loop(&pts, &raw_pts2) {
+                if sub_pts.len() < 3 {
+                    continue;
+                }
+                let base = mesh.vertices.len();
+                let idx: Vec<usize> = (0..sub_pts.len()).map(|k| base + k).collect();
+                mesh.vertices.extend(sub_pts.iter().copied());
+                loops.push(Loop2d {
+                    pts2: sub_pts2,
+                    idx,
+                    depth: 0,
+                });
             }
-            mesh.vertices.extend(pts.iter().copied());
-            loops.push(Loop2d {
-                pts2,
-                idx,
-                depth: 0,
-            });
         }
         if loops.is_empty() {
             continue;
         }
 
-        // Nesting depth via containment of each loop's first vertex.
+        // Nesting depth via containment of an interior probe point per sub-loop.
         for i in 0..loops.len() {
-            let probe = loops[i].pts2[0];
+            let probe = interior_probe_2d(&loops[i].pts2);
             let mut depth = 0usize;
             for j in 0..loops.len() {
                 if i != j && point_in_polygon_2d(probe, &loops[j].pts2) {
@@ -177,7 +360,7 @@ pub fn triangulate_fill_groups(curves: &[GpFillCurveInput]) -> Vec<GpFillMesh> {
                 if hj == oi || loops[hj].depth != loops[oi].depth + 1 {
                     continue;
                 }
-                if !point_in_polygon_2d(loops[hj].pts2[0], &outer.pts2) {
+                if !point_in_polygon_2d(interior_probe_2d(&loops[hj].pts2), &outer.pts2) {
                     continue;
                 }
                 let mut h_pts = loops[hj].pts2.clone();
@@ -312,5 +495,24 @@ mod tests {
         }]);
         assert!(meshes.is_empty());
         assert!(triangulate_fill_groups(&[]).is_empty());
+    }
+
+    #[test]
+    fn fill_self_intersecting_bowtie_splits_and_triangulates_cleanly() {
+        // Symmetric bowtie in XY: (0,0)->(2,2)->(2,0)->(0,2) crosses at (1,1).
+        // Each triangle lobe has area 1.0 -> total area 2.0.
+        let bowtie = vec![
+            v(0.0, 0.0, 0.0),
+            v(2.0, 2.0, 0.0),
+            v(2.0, 0.0, 0.0),
+            v(0.0, 2.0, 0.0),
+        ];
+        let meshes = triangulate_fill_groups(&[GpFillCurveInput {
+            points: bowtie,
+            fill_id: 1,
+        }]);
+        assert_eq!(meshes.len(), 1);
+        let area = total_area(&meshes[0]);
+        assert!((area - 2.0).abs() < 1e-6, "bowtie area={area}");
     }
 }

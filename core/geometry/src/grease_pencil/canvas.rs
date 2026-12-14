@@ -326,6 +326,31 @@ pub fn gp_pen_bezier_stroke(
     .collect()
 }
 
+/// Moving-average stroke stabilizer (Blender lazy/stabilizer equivalent).
+/// Preserves endpoints (`0` and `n - 1`) and blends interior points toward the
+/// centered window average over `window` neighbors by `factor` in `[0, 1]`.
+pub fn gp_stabilize_stroke(points: &[Vec3], window: usize, factor: f64) -> Vec<Vec3> {
+    let n = points.len();
+    if n <= 2 || window <= 1 || !(factor > 0.0) {
+        return points.to_vec();
+    }
+    let f = factor.clamp(0.0, 1.0);
+    let half = window / 2;
+    let mut out = points.to_vec();
+    for i in 1..n - 1 {
+        let lo = i.saturating_sub(half);
+        let hi = (i + half).min(n - 1);
+        let cnt = (hi - lo + 1) as f64;
+        let mut sum = Vec3::ZERO;
+        for &p in &points[lo..=hi] {
+            sum = sum + p;
+        }
+        let avg = sum * (1.0 / cnt);
+        out[i] = points[i] + (avg - points[i]) * f;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,5 +529,24 @@ mod tests {
         );
         assert_eq!(pen.len(), 3);
         assert!((pen[1].x - 1.0).abs() < 1e-9 && (pen[1].y - 1.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn stabilize_stroke_smooths_jitter_and_preserves_endpoints() {
+        let jittery = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(2.0, -1.0, 0.0),
+            Vec3::new(3.0, 1.0, 0.0),
+            Vec3::new(4.0, 0.0, 0.0),
+        ];
+        let stab = gp_stabilize_stroke(&jittery, 3, 1.0);
+        assert_eq!(stab.len(), jittery.len());
+        assert_eq!(stab[0], jittery[0]);
+        assert_eq!(stab[4], jittery[4]);
+        assert!(stab[1].y.abs() < jittery[1].y.abs());
+        assert!(stab[2].y.abs() < jittery[2].y.abs());
+        // Factor 0.0 is identity.
+        assert_eq!(gp_stabilize_stroke(&jittery, 3, 0.0), jittery);
     }
 }

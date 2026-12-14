@@ -252,6 +252,81 @@ pub fn gp_erase_stroke(
     }
 }
 
+/// Soft-erases `stroke` around `center` and prunes/splits vertices whose
+/// attenuated radius and alpha both fall to `<= 1e-4` (splitting cleanly at
+/// deleted interior runs while preserving valid kept pieces of `>= 2` points).
+pub fn gp_erase_soft_split(
+    stroke: &GpStrokeData,
+    center: Vec3,
+    radius: f64,
+) -> Vec<GpStrokeData> {
+    if stroke.points.is_empty() || !(radius > 0.0) {
+        return vec![stroke.clone()];
+    }
+    let attenuated = gp_erase_stroke(stroke, center, radius, GpEraseMode::Soft)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| stroke.clone());
+    let n = attenuated.points.len();
+    let kept: Vec<bool> = (0..n)
+        .map(|i| {
+            let r = attenuated.radii.get(i).copied().unwrap_or(1.0);
+            let a = attenuated.colors.get(i).map(|c| c[3]).unwrap_or(1.0);
+            !(r <= 1e-4 && a <= 1e-4)
+        })
+        .collect();
+    if kept.iter().all(|&k| k) {
+        return vec![attenuated];
+    }
+    let mut runs: Vec<RunBuilder> = Vec::new();
+    let mut cur = RunBuilder::new();
+    for (i, &keep) in kept.iter().enumerate() {
+        if keep {
+            let hl = attenuated
+                .handles_left
+                .get(i)
+                .copied()
+                .unwrap_or(attenuated.points[i]);
+            let hr = attenuated
+                .handles_right
+                .get(i)
+                .copied()
+                .unwrap_or(attenuated.points[i]);
+            let r = attenuated.radii.get(i).copied().unwrap_or(1.0);
+            let c = attenuated
+                .colors
+                .get(i)
+                .copied()
+                .unwrap_or([0.0, 0.0, 0.0, 1.0]);
+            cur.push(attenuated.points[i], hl, hr, r, c);
+        } else if !cur.is_empty() {
+            runs.push(cur);
+            cur = RunBuilder::new();
+        }
+    }
+    if !cur.is_empty() {
+        runs.push(cur);
+    }
+    if stroke.cyclic && runs.len() >= 2 && kept[0] && kept[n - 1] {
+        let first = runs.remove(0);
+        let last = runs.last_mut().unwrap();
+        for idx in 0..first.points.len() {
+            last.push(
+                first.points[idx],
+                first.handles_left[idx],
+                first.handles_right[idx],
+                first.radii[idx],
+                first.colors[idx],
+            );
+        }
+    }
+    let mut out = Vec::new();
+    for run in runs {
+        run.finish(&mut out);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,5 +369,23 @@ mod tests {
         assert!(gone.is_empty());
         let kept = gp_erase_stroke(&line(), Vec3::new(0.0, 5.0, 0.0), 1.0, GpEraseMode::Stroke);
         assert_eq!(kept.len(), 1);
+    }
+
+    #[test]
+    fn erase_soft_split_prunes_dead_interior_runs() {
+        let mut s = GpStrokeData::new(vec![
+            Vec3::new(-3.0, 0.0, 0.0),
+            Vec3::new(-2.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(3.0, 0.0, 0.0),
+        ]);
+        s.radii = vec![1.0; 5];
+        s.colors = vec![[0.0, 0.0, 0.0, 1.0]; 5];
+        let split = gp_erase_soft_split(&s, Vec3::ZERO, 1.0);
+        assert_eq!(split.len(), 2, "interior point at origin pruned and stroke split");
+        assert_eq!(split[0].points.len(), 2);
+        assert_eq!(split[1].points.len(), 2);
+        assert!(!split[0].cyclic && !split[1].cyclic);
     }
 }
