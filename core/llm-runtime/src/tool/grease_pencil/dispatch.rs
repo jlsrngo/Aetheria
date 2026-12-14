@@ -1053,7 +1053,7 @@ mod m8_tests {
         for ct in ["poly", "bezier", "catmull_rom", "nurbs"] {
             assert!(GREASE_PENCIL_GBNF.contains(&format!("\"{ct}\"")));
         }
-        assert!(GREASE_PENCIL_GBNF.contains("\"onion\""));
+        assert!(GREASE_PENCIL_GBNF.contains("\\\"onion\\\""));
 
         // Verify every referenced non-terminal is defined as a LHS rule.
         let mut lhs = std::collections::HashSet::new();

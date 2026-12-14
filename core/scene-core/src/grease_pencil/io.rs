@@ -901,6 +901,7 @@ fn render_pdf_page(
             idx
         }
     };
+    let mut wrote_gs = false;
     for (li, layer_op, stroke) in &strokes {
         let _layer = &datablock.layers[*li];
         let pts = &stroke.points;
@@ -940,6 +941,7 @@ fn render_pdf_page(
             let c = stroke.fill_color;
             let fill_alpha = (c[3] * stroke.fill_opacity * *layer_op).clamp(0.0, 1.0);
             let gs_idx = ensure_gs(fill_alpha);
+            wrote_gs = true;
             content.push_str(&format!(
                 "/GS{gs_idx} gs\n{:.3} {:.3} {:.3} rg\n{h}\nf\n",
                 c[0],
@@ -951,6 +953,7 @@ fn render_pdf_page(
         let first = &pts[0];
         let stroke_alpha = (first.color[3] * first.opacity * *layer_op).clamp(0.0, 1.0);
         let gs_idx = ensure_gs(stroke_alpha);
+        wrote_gs = true;
         content.push_str(&format!(
             "/GS{gs_idx} gs\n{:.3} {:.3} {:.3} RG\n{:.3} w\n{}\nS\n",
             first.color[0],
@@ -960,7 +963,7 @@ fn render_pdf_page(
             path,
         ));
     }
-    if gs_order.is_empty() {
+    if !wrote_gs {
         ensure_gs(1.0);
     }
     let mut gs_dict = String::from("<< ");
@@ -1364,7 +1367,7 @@ mod tests {
     #[test]
     fn svg_import_bezier_curves_and_primitives() {
         let template = GpStroke::new(vec![GpPoint::new(0.0, 0.0, 0.0)]);
-        let svg = r#"
+        let svg = r##"
             <svg xmlns="http://www.w3.org/2000/svg">
               <path d="M 0 0 C 1 2 3 2 4 0 S 7 -2 8 0" stroke="#00FF00" fill="none"/>
               <path d="M 0 0 Q 2 4 4 0 T 8 0" stroke="#0000FF" fill="none"/>
@@ -1375,7 +1378,7 @@ mod tests {
               <line x1="0" y1="0" x2="3" y2="4" stroke="#000000"/>
               <linearGradient id="g1"></linearGradient>
             </svg>
-        "#;
+        "##;
         let strokes = gp_import_svg(svg, &template);
         assert_eq!(strokes.len(), 7, "expected 7 imported strokes (linearGradient ignored)");
 
