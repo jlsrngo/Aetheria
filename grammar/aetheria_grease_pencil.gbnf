@@ -1,0 +1,216 @@
+# Grease Pencil Grammar (llama.cpp GBNF) for Aetheria GP Datablocks & Tool Actions
+# Mirrors `grammar/aetheria_material.gbnf` for constrained JSON tool-call and IR generation.
+
+root              ::= ws (tool-call | datablock-obj) ws
+
+# ---- Tool Call Surface (18 actions: 7 core + 11 authoring/IO/edit) ----
+tool-call         ::= "{" ws "\"action\"" ws ":" ws action-name ("," ws tool-kv)* ws "}"
+action-name       ::= "\"" (
+                        "describe" | "create" | "evaluate"
+                        | "export_svg" | "export_pdf" | "export_glb" | "import_svg"
+                        | "add_layer" | "add_stroke" | "add_modifier" | "add_shader_fx"
+                        | "duplicate_frames" | "erase_stroke" | "sculpt_stroke"
+                        | "boolean_strokes" | "flood_fill" | "lineart_mesh"
+                        | "export_multipage_pdf"
+                      ) "\""
+
+tool-kv           ::= "\"datablock\"" ws ":" ws datablock-obj
+                    | "\"inputPath\"" ws ":" ws string
+                    | "\"outputPath\"" ws ":" ws string
+                    | "\"frame\"" ws ":" ws integer
+                    | "\"frames\"" ws ":" ws int-array
+                    | "\"svg\"" ws ":" ws string
+                    | "\"name\"" ws ":" ws string
+                    | "\"layer\"" ws ":" ws (layer-obj | string)
+                    | "\"layerName\"" ws ":" ws string
+                    | "\"stroke\"" ws ":" ws stroke-obj
+                    | "\"strokeA\"" ws ":" ws stroke-obj
+                    | "\"strokeB\"" ws ":" ws stroke-obj
+                    | "\"strokeIndexA\"" ws ":" ws integer
+                    | "\"strokeIndexB\"" ws ":" ws integer
+                    | "\"replace\"" ws ":" ws bool
+                    | "\"modifier\"" ws ":" ws (modifier-entry | modifier-obj)
+                    | "\"influence\"" ws ":" ws influence-obj
+                    | "\"effect\"" ws ":" ws (shader-fx-entry | shader-fx-obj)
+                    | "\"shaderFx\"" ws ":" ws (shader-fx-entry | shader-fx-obj | shader-fx-stack)
+                    | "\"enabled\"" ws ":" ws bool
+                    | "\"offset\"" ws ":" ws integer
+                    | "\"center\"" ws ":" ws vec3
+                    | "\"seed\"" ws ":" ws (vec3 | integer)
+                    | "\"radius\"" ws ":" ws number
+                    | "\"strength\"" ws ":" ws number
+                    | "\"delta\"" ws ":" ws vec3
+                    | "\"axis\"" ws ":" ws vec3
+                    | "\"mode\"" ws ":" ws (erase-mode | sculpt-mode | boolean-op | string)
+                    | "\"op\"" ws ":" ws boolean-op
+                    | "\"leakSize\"" ws ":" ws number
+                    | "\"cellSize\"" ws ":" ws number
+                    | "\"fillColor\"" ws ":" ws vec4
+                    | "\"mesh\"" ws ":" ws json-obj
+                    | "\"formaScript\"" ws ":" ws string
+                    | "\"meshPath\"" ws ":" ws string
+                    | "\"cameraEye\"" ws ":" ws vec3
+                    | "\"lineartParams\"" ws ":" ws lineart-params-obj
+                    | string ws ":" ws json-val
+
+# ---- GreasePencilDatablock IR ----
+datablock-obj     ::= "{" ws "\"name\"" ws ":" ws string ("," ws datablock-kv)* ws "}"
+datablock-kv      ::= "\"layers\"" ws ":" ws layer-array
+                    | "\"materials\"" ws ":" ws string-array
+                    | "\"materialStyles\"" ws ":" ws material-style-map
+                    | "\"armatureEntity\"" ws ":" ws (string | "null")
+                    | "\"modifierStack\"" ws ":" ws modifier-stack
+                    | "\"shaderFx\"" ws ":" ws shader-fx-stack
+                    | "\"boneNames\"" ws ":" ws string-array
+                    | "\"onion\"" ws ":" ws onion-obj
+                    | "\"motionBlur\"" ws ":" ws motion-blur-obj
+                    | "\"drawings\"" ws ":" ws drawing-map
+                    | "\"layerGroups\"" ws ":" ws layer-group-array
+
+layer-array       ::= "[" ws (layer-obj ("," ws layer-obj)*)? ws "]"
+layer-obj         ::= "{" ws "\"name\"" ws ":" ws string ("," ws layer-kv)* ws "}"
+layer-kv          ::= "\"frames\"" ws ":" ws frame-map
+                    | "\"opacity\"" ws ":" ws number
+                    | "\"hide\"" ws ":" ws bool
+                    | "\"material\"" ws ":" ws (string | "null")
+                    | "\"blendMode\"" ws ":" ws blend-mode
+                    | "\"masks\"" ws ":" ws json-array
+                    | "\"parentBone\"" ws ":" ws (string | "null")
+                    | "\"parentInv\"" ws ":" ws number-array
+                    | "\"parentGroup\"" ws ":" ws (string | "null")
+                    | "\"passIndex\"" ws ":" ws integer
+                    | "\"useOnionSkinning\"" ws ":" ws bool
+
+blend-mode        ::= "\"" ("none" | "add" | "subtract" | "multiply" | "divide" | "hard_light") "\""
+
+frame-map         ::= "{" ws (frame-entry ("," ws frame-entry)*)? ws "}"
+frame-entry       ::= string ws ":" ws frame-obj
+frame-obj         ::= "{" ws (frame-kv ("," ws frame-kv)*)? ws "}"
+frame-kv          ::= "\"frameNumber\"" ws ":" ws integer
+                    | "\"strokes\"" ws ":" ws stroke-array
+                    | "\"props\"" ws ":" ws layer-props-obj
+                    | "\"frameType\"" ws ":" ws keyframe-type
+                    | "\"duration\"" ws ":" ws integer
+                    | "\"drawingId\"" ws ":" ws (string | "null")
+
+keyframe-type     ::= "\"" ("keyframe" | "extreme" | "breakdown" | "jitter" | "move_hold") "\""
+layer-props-obj   ::= "{" ws (kv-pair ("," ws kv-pair)*)? ws "}"
+drawing-map       ::= "{" ws (kv-pair ("," ws kv-pair)*)? ws "}"
+layer-group-array ::= "[" ws (json-obj ("," ws json-obj)*)? ws "]"
+material-style-map ::= "{" ws (kv-pair ("," ws kv-pair)*)? ws "}"
+motion-blur-obj   ::= "{" ws (kv-pair ("," ws kv-pair)*)? ws "}"
+
+# ---- Strokes, Points & Curves (K-GP19/K-GP20) ----
+stroke-array      ::= "[" ws (stroke-obj ("," ws stroke-obj)*)? ws "]"
+stroke-obj        ::= "{" ws "\"points\"" ws ":" ws point-array ("," ws stroke-kv)* ws "}"
+stroke-kv         ::= "\"materialIndex\"" ws ":" ws integer
+                    | "\"cyclic\"" ws ":" ws bool
+                    | "\"curveType\"" ws ":" ws curve-type
+                    | "\"cornerType\"" ws ":" ws corner-type
+                    | "\"miterAngleDeg\"" ws ":" ws number
+                    | "\"startCap\"" ws ":" ws cap-type
+                    | "\"endCap\"" ws ":" ws cap-type
+                    | "\"fillId\"" ws ":" ws integer
+                    | "\"fillColor\"" ws ":" ws vec4
+                    | "\"fillOpacity\"" ws ":" ws number
+                    | "\"softness\"" ws ":" ws number
+                    | "\"hideStroke\"" ws ":" ws bool
+                    | "\"isFillGuide\"" ws ":" ws bool
+                    | "\"initTime\"" ws ":" ws integer
+                    | "\"deltaTime\"" ws ":" ws integer
+                    | "\"alignment\"" ws ":" ws stroke-alignment
+                    | "\"dots\"" ws ":" ws bool
+                    | "\"holdout\"" ws ":" ws bool
+                    | "\"depthOrder3d\"" ws ":" ws bool
+                    | "\"useLights\"" ws ":" ws bool
+                    | "\"nurbsOrder\"" ws ":" ws integer
+                    | "\"nurbsKnotsMode\"" ws ":" ws nurbs-knots-mode
+                    | "\"pointWeights\"" ws ":" ws number-array
+
+curve-type        ::= "\"" ("poly" | "bezier" | "catmull_rom" | "nurbs") "\""
+corner-type       ::= "\"" ("round" | "bevel" | "sharp") "\""
+cap-type          ::= "\"" ("round" | "flat") "\""
+stroke-alignment  ::= "\"" ("line" | "stroke" | "object" | "fixed") "\""
+nurbs-knots-mode  ::= "\"" ("endpoint" | "normal" | "bezier") "\""
+handle-type       ::= "\"" ("free" | "auto" | "vector" | "align") "\""
+
+point-array       ::= "[" ws (point-item ("," ws point-item)*)? ws "]"
+point-item        ::= point-obj | vec3
+point-obj         ::= "{" ws "\"co\"" ws ":" ws vec3 ("," ws point-kv)* ws "}"
+point-kv          ::= "\"pressure\"" ws ":" ws number
+                    | "\"vertexGroupWeight\"" ws ":" ws number
+                    | "\"boneIndices\"" ws ":" ws int-array
+                    | "\"boneWeights\"" ws ":" ws number-array
+                    | "\"color\"" ws ":" ws vec4
+                    | "\"handleLeft\"" ws ":" ws (vec3 | "null")
+                    | "\"handleRight\"" ws ":" ws (vec3 | "null")
+                    | "\"radius\"" ws ":" ws number
+                    | "\"aspectRatio\"" ws ":" ws number
+                    | "\"uScale\"" ws ":" ws number
+                    | "\"uvRotation\"" ws ":" ws number
+                    | "\"opacity\"" ws ":" ws number
+                    | "\"deltaTime\"" ws ":" ws number
+                    | "\"handleTypeLeft\"" ws ":" ws handle-type
+                    | "\"handleTypeRight\"" ws ":" ws handle-type
+                    | "\"pointFillId\"" ws ":" ws (integer | "null")
+
+# ---- 26 GP Modifiers (K-GP11..K-GP13 / D1..D4) ----
+modifier-stack    ::= "{" ws "\"modifiers\"" ws ":" ws "[" ws (modifier-entry ("," ws modifier-entry)*)? ws "]" ws "}"
+modifier-entry    ::= "{" ws "\"modifier\"" ws ":" ws modifier-obj ("," ws "\"influence\"" ws ":" ws influence-obj)? ws "}"
+influence-obj     ::= "{" ws (kv-pair ("," ws kv-pair)*)? ws "}"
+modifier-obj      ::= "{" ws "\"kind\"" ws ":" ws modifier-kind ("," ws kv-pair)* ws "}"
+modifier-kind     ::= "\"" (
+                        "simplify" | "thickness" | "dash" | "subdivide"
+                        | "smooth" | "envelope" | "noise" | "lengthTrim"
+                        | "build" | "outline" | "timeOffset" | "shrinkwrap"
+                        | "weightAngle" | "weightProximity" | "array" | "mirror"
+                        | "multiply" | "offset" | "opacity" | "hook"
+                        | "lattice" | "tint" | "color" | "texture"
+                        | "armature" | "lineArt"
+                      ) "\""
+
+# ---- 9 Shader FX (K-GP16 / D7) ----
+shader-fx-stack   ::= "{" ws "\"effects\"" ws ":" ws "[" ws (shader-fx-entry ("," ws shader-fx-entry)*)? ws "]" ws "}"
+shader-fx-entry   ::= "{" ws "\"effect\"" ws ":" ws shader-fx-obj ("," ws "\"enabled\"" ws ":" ws bool)? ws "}"
+shader-fx-obj     ::= "{" ws "\"kind\"" ws ":" ws shader-fx-kind ("," ws kv-pair)* ws "}"
+shader-fx-kind    ::= "\"" (
+                        "blur" | "colorize" | "flip" | "glow"
+                        | "pixelize" | "rim" | "shadow" | "swirl" | "wave"
+                      ) "\""
+
+# ---- Onion Skinning (K-GP17) ----
+onion-obj         ::= "{" ws (onion-kv ("," ws onion-kv)*)? ws "}"
+onion-kv          ::= "\"enabled\"" ws ":" ws bool
+                    | "\"mode\"" ws ":" ws onion-mode
+                    | "\"numBefore\"" ws ":" ws integer
+                    | "\"numAfter\"" ws ":" ws integer
+                    | "\"frameStep\"" ws ":" ws integer
+                    | "\"useFade\"" ws ":" ws bool
+                    | "\"useCustomColors\"" ws ":" ws bool
+                    | "\"colorBefore\"" ws ":" ws vec4
+                    | "\"colorAfter\"" ws ":" ws vec4
+                    | "\"selectedFrames\"" ws ":" ws int-array
+                    | "\"keyframeTypeFilter\"" ws ":" ws (keyframe-type | "null")
+onion-mode        ::= "\"" ("absolute" | "relative" | "selected") "\""
+
+# ---- Edit / LineArt Action Modes ----
+erase-mode        ::= "\"" ("hard" | "soft" | "stroke" | "keep_caps") "\""
+sculpt-mode       ::= "\"" ("smooth" | "thickness" | "strength" | "randomize" | "grab" | "push" | "pinch" | "twist" | "clone") "\""
+boolean-op        ::= "\"" ("union" | "intersection" | "difference" | "xor") "\""
+lineart-params-obj ::= "{" ws (kv-pair ("," ws kv-pair)*)? ws "}"
+
+# ---- JSON Primitives ----
+kv-pair           ::= string ws ":" ws json-val
+json-val          ::= string | number | bool | "null" | json-array | json-obj
+json-array        ::= "[" ws (json-val ("," ws json-val)*)? ws "]"
+json-obj          ::= "{" ws (kv-pair ("," ws kv-pair)*)? ws "}"
+string-array      ::= "[" ws (string ("," ws string)*)? ws "]"
+int-array         ::= "[" ws (integer ("," ws integer)*)? ws "]"
+number-array      ::= "[" ws (number ("," ws number)*)? ws "]"
+vec3              ::= "[" ws number "," ws number "," ws number ws "]"
+vec4              ::= "[" ws number "," ws number "," ws number "," ws number ws "]"
+bool              ::= "true" | "false"
+integer           ::= "-"? [0-9]+
+string            ::= "\"" ([^"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4}))* "\""
+number            ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
+ws                ::= [ \t\r\n]*
