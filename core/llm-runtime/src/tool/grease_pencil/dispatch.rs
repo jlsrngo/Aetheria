@@ -119,26 +119,41 @@ pub fn execute_grease_pencil(workspace_dir: &str, args: &Value) -> Value {
         },
         "evaluate" => match load_datablock(workspace_dir, args) {
             Ok(db) => {
-                let _ = frame;
                 let params = geometry::grease_pencil::GpInterpolateParams::default();
                 let mut strokes: Vec<Value> = Vec::new();
                 let mut out = Vec::new();
+                let mut fill_count = 0usize;
+                let mut bone_names = Vec::new();
                 for (li, layer) in db.layers.iter().enumerate() {
-                    for mut stroke in layer.strokes_at_interpolated(frame, &params) {
+                    if layer.hide {
+                        continue;
+                    }
+                    let props = layer.layer_props_at(frame);
+                    let raw = layer.strokes_at_interpolated(frame, &params);
+                    let modded: Vec<_> = raw
+                        .iter()
+                        .flat_map(|s| db.modifier_stack.apply(s, frame, &layer.name, &mut bone_names))
+                        .collect();
+                    let fxed = scene_core::grease_pencil::fx::gp_apply_shader_fx(modded, &db.shader_fx);
+                    for mut stroke in fxed {
                         stroke.points = stroke.evaluated_points(4);
-                        out.push((li, stroke));
+                        if stroke.cyclic && stroke.fill_opacity > 0.0 && stroke.points.len() >= 3 {
+                            fill_count += 1;
+                        }
+                        out.push((li, props.opacity, stroke));
                     }
                 }
-                for (li, stroke) in &out {
+                for (li, opacity, stroke) in &out {
                     strokes.push(json!({
                         "layer": db.layers[*li].name,
                         "layerIndex": li,
+                        "layerOpacity": opacity,
                         "cyclic": stroke.cyclic,
                         "materialIndex": stroke.material_index,
                         "points": stroke.points.iter().map(|p| [p.co[0], p.co[1], p.co[2]]).collect::<Vec<_>>(),
                     }));
                 }
-                json!({ "ok": true, "name": db.name, "frame": frame, "strokes": strokes })
+                json!({ "ok": true, "name": db.name, "frame": frame, "fillCount": fill_count, "strokes": strokes })
             }
             Err(e) => err(e),
         },

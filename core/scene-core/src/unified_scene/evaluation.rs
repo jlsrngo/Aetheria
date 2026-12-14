@@ -585,9 +585,7 @@ impl UnifiedScene {
     ) -> Vec<EvaluatedGpStroke> {
         use crate::grease_pencil::GpOnionMode;
         let mut ghost_frames: Vec<i32> = Vec::new();
-        let mut fade_by_frame: std::collections::BTreeMap<i32, f32> =
-            std::collections::BTreeMap::new();
-        let mut before_by_frame: std::collections::BTreeMap<i32, bool> =
+        let mut fade_by_db_frame: std::collections::BTreeMap<(String, i32), (f32, bool)> =
             std::collections::BTreeMap::new();
         for datablock in self.grease_pencil_datablocks.values() {
             let o = &datablock.onion;
@@ -662,8 +660,7 @@ impl UnifiedScene {
                 } else {
                     1.0
                 };
-                fade_by_frame.insert(f, fade);
-                before_by_frame.insert(f, before);
+                fade_by_db_frame.insert((datablock.name.clone(), f), (fade, before));
                 if !ghost_frames.contains(&f) {
                     ghost_frames.push(f);
                 }
@@ -671,16 +668,12 @@ impl UnifiedScene {
         }
         let mut out = Vec::new();
         for f in ghost_frames {
-            let Some(&fade) = fade_by_frame.get(&f) else {
-                continue;
-            };
-            let before = before_by_frame.get(&f).copied().unwrap_or(true);
             for mut evaluated in self.evaluate_grease_pencil_at_frame_with_poses(f, poses) {
-                let enabled = self
-                    .grease_pencil_datablocks
-                    .get(&evaluated.datablock)
-                    .is_some_and(|d| d.onion.enabled);
-                if !enabled || !evaluated.layer_visible {
+                let Some(&(fade, before)) = fade_by_db_frame.get(&(evaluated.datablock.clone(), f))
+                else {
+                    continue;
+                };
+                if !evaluated.layer_visible {
                     continue;
                 }
                 evaluated.onion_fade = Some(fade);
@@ -1235,6 +1228,40 @@ impl UnifiedScene {
 
         // K-GP24: resolved GP parameter overrides at this scene time.
         let gp_parameters = self.evaluate_gp_parameters(time_s);
+        if !gp_parameters.is_empty() {
+            for ev in &mut gp_strokes {
+                let layer_name = self
+                    .grease_pencil_datablocks
+                    .get(&ev.datablock)
+                    .and_then(|d| d.layers.get(ev.layer_index))
+                    .map(|l| l.name.as_str())
+                    .unwrap_or("");
+                let db_prefix = format!("gp:{}/", ev.datablock);
+                let layer_prefix = format!("gp:{}/{}/", ev.datablock, layer_name);
+                for (path, val) in &gp_parameters {
+                    let key = if let Some(k) = path.strip_prefix(&layer_prefix) {
+                        k
+                    } else if let Some(k) = path.strip_prefix(&db_prefix) {
+                        k
+                    } else {
+                        continue;
+                    };
+                    let v = *val as f32;
+                    match key {
+                        "opacity" => ev.props.opacity = v.clamp(0.0, 1.0),
+                        "thickness" => {
+                            for p in &mut ev.stroke.points {
+                                p.pressure = (p.pressure * v).max(0.0);
+                            }
+                        }
+                        "offset_x" => ev.props.translation[0] += v,
+                        "offset_y" => ev.props.translation[1] += v,
+                        "offset_z" => ev.props.translation[2] += v,
+                        _ => {}
+                    }
+                }
+            }
+        }
 
         Ok(EvaluatedSceneFrame {
             time_s,
