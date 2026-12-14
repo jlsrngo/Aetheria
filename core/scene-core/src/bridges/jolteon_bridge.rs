@@ -60,6 +60,8 @@ pub struct OfflineRenderOptions {
     pub border: Option<[f32; 4]>,
     /// Wall-clock seconds budget for tile scheduling (0 = none).
     pub time_limit_s: f32,
+    /// K-SIM21 attached volumetric smoke/fire/VDB grids forwarded to JolteonCpu.
+    pub volume_grids: Vec<render_cpu::cpu::volume::VolumeGridBox>,
 }
 
 /// Hard safety ceiling replacing the old silent 1024px/64spp clamp (K-REN1):
@@ -340,6 +342,7 @@ pub fn render_parts_direct_offline_cpu_ex(
     }
 
     scene.lights.extend(opts.lights.iter().cloned());
+    scene.volume_grids.extend(opts.volume_grids.iter().cloned());
     apply_camera_to_jolteon_scene(&mut scene, width, height, camera, opts.dof);
 
     let mut cfg = RenderConfig {

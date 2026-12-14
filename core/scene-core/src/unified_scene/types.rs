@@ -250,6 +250,8 @@ pub struct UnifiedScene {
     pub datablocks: DatablockStore,
     /// Non-destructive procedural modifier stacks per entity (`geometry::modifiers::ModifierStack`).
     pub modifier_stacks: BTreeMap<String, geometry::modifiers::ModifierStack>,
+    /// Procedural modifier property F-Curves `(entity_id, modifier_idx, param)` evaluated per frame.
+    pub modifier_fcurves: BTreeMap<(String, usize, String), (Vec<motion::ScalarKeyframe>, motion::FcurveSpec)>,
     /// Optional sorted `(time_s, rms)` envelope samples driving facial lip-sync shape keys.
     pub lipsync_rms_track: Vec<(f32, f32)>,
     /// Smile bias `[0..1]` mixed during RMS lip-sync evaluation.

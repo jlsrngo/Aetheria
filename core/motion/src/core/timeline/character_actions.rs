@@ -519,3 +519,136 @@ pub fn compile_character_action_sequence(
         phase_tags,
     })
 }
+
+/// Bridges a [`CharacterActionSequence`] into reusable [`crate::core::action::ActionClip`] +
+/// [`crate::core::overlay::NlaTrack`] datablocks while leaving the JSON `UniversalMotionDoc` output
+/// of [`compile_character_action_sequence`] unchanged.
+pub fn compile_action_sequence_to_action_and_nla(
+    seq: &CharacterActionSequence,
+    fps: f32,
+) -> Result<(crate::core::action::ActionClip, crate::core::overlay::NlaTrack), String> {
+    use crate::core::action::{ActionChannelBag, ActionClip, ActionMarker, ActionMarkerKind};
+    use crate::core::contract::UniversalMotionDoc;
+    use crate::core::interpolation::ScalarKeyframe;
+    use crate::core::overlay::{NlaStrip, NlaTrack, RootMotionState};
+    use glam::{EulerRot, Quat};
+    use std::collections::BTreeMap;
+
+    let fps = fps.max(1.0);
+    let compiled = compile_character_action_sequence(seq)?;
+    let doc: UniversalMotionDoc =
+        serde_json::from_str(&compiled.motion_doc_json).map_err(|e| e.to_string())?;
+
+    let mut bag = ActionChannelBag::default();
+    let mut bone_rot_map: BTreeMap<String, Vec<(f32, Quat)>> = BTreeMap::new();
+    let mut root_keys: Vec<(f32, RootMotionState)> = Vec::new();
+    let mut root_pos = Vec3::ZERO;
+    let mut root_yaw_rad = 0.0f32;
+
+    for item in &doc.timeline {
+        let t1 = item.t[1];
+        let Some(ref act) = item.action else { continue };
+        let Some(vec_val) = act.params.get("vec").and_then(|v| v.as_array()) else { continue };
+        if vec_val.len() != 3 {
+            continue;
+        }
+        let v = [
+            vec_val[0].as_f64().unwrap_or(0.0) as f32,
+            vec_val[1].as_f64().unwrap_or(0.0) as f32,
+            vec_val[2].as_f64().unwrap_or(0.0) as f32,
+        ];
+        if item.target_id == "root" {
+            match act.name.as_str() {
+                "move" => root_pos = Vec3::from_array(v),
+                "rotate" => root_yaw_rad += v[2].to_radians(),
+                _ => {}
+            }
+            root_keys.push((
+                t1,
+                RootMotionState {
+                    pos: root_pos,
+                    yaw_rad: root_yaw_rad,
+                    velocity: Vec3::ZERO,
+                },
+            ));
+            for (axis, val) in [("x", root_pos.x), ("y", root_pos.y), ("z", root_pos.z)] {
+                bag.channels
+                    .entry(format!("root/pos.{axis}"))
+                    .or_default()
+                    .push(ScalarKeyframe::new(t1, val));
+            }
+        } else if act.name == "rotate" {
+            let q = Quat::from_euler(
+                EulerRot::XYZ,
+                v[0].to_radians(),
+                v[1].to_radians(),
+                v[2].to_radians(),
+            );
+            bone_rot_map
+                .entry(item.target_id.clone())
+                .or_default()
+                .push((t1, q));
+        }
+    }
+    for (bone, mut keys) in bone_rot_map {
+        keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+        bag.bone_rot_keys.insert(bone, keys);
+    }
+    root_keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+    bag.root_keys = root_keys;
+
+    let mut markers = Vec::with_capacity(seq.sequence.len());
+    for step in &seq.sequence {
+        markers.push(ActionMarker {
+            time_s: step.start.clamp(0.0, compiled.duration_s),
+            name: format!("{:?}", step.action).to_ascii_lowercase(),
+            kind: ActionMarkerKind::PoseTag,
+        });
+    }
+
+    let action_id = format!("{}_action", seq.actor.trim().max("actor"));
+    let mut slots = BTreeMap::new();
+    slots.insert("default".to_string(), bag);
+    let end_frame = (compiled.duration_s * fps).max(1.0);
+    let clip = ActionClip {
+        id: action_id.clone(),
+        name: format!("{} Sequence", seq.actor),
+        frame_range: (0.0, end_frame),
+        fps,
+        groups: Vec::new(),
+        slots,
+        markers,
+    };
+    let strip = NlaStrip::clip(
+        format!("{action_id}_strip"),
+        action_id,
+        0.0,
+        compiled.duration_s,
+        0.0,
+        compiled.duration_s,
+    );
+    let track = NlaTrack {
+        name: format!("{}_track", seq.actor),
+        muted: false,
+        solo: false,
+        protected: false,
+        strips: vec![strip],
+    };
+    Ok((clip, track))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compile_action_sequence_to_action_and_nla_produces_slotted_clip_and_strip() {
+        let seq = parse_action_sequence_from_prompt("walk forward and wave", "hero");
+        let (clip, track) = compile_action_sequence_to_action_and_nla(&seq, 30.0)
+            .expect("action+nla bridge must compile");
+        assert!(clip.slots.contains_key("default"));
+        assert!(!clip.slots["default"].bone_rot_keys.is_empty());
+        assert_eq!(track.strips.len(), 1);
+        assert_eq!(track.strips[0].action_id, clip.id);
+    }
+}

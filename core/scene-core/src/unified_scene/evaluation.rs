@@ -1179,7 +1179,7 @@ impl UnifiedScene {
             if active_layer.as_ref().is_some_and(|l| l.excludes_entity(&ent.id)) {
                 continue;
             }
-            let poly = self.effective_poly_part(&ent.id)?;
+            let poly = self.effective_poly_part_at(&ent.id, time_s)?;
             let active_bank = working_rig
                 .as_ref()
                 .and_then(|r| r.shape_keys.get(&ent.forma_part))
@@ -2185,6 +2185,156 @@ mod tests {
             (ev.stroke.points[0].radius - 0.25).abs() < 1e-5,
             "modifier/0/factor=2.5 must scale radius 0.1 -> 0.25, got {}",
             ev.stroke.points[0].radius
+        );
+    }
+
+    #[test]
+    fn batch_c_volume_grids_modifier_fcurves_and_cloth_passive_mesh_collision() {
+        use crate::unified_scene::types::{RigidBodyKind, RigidShapeKind};
+
+        let mut scene = UnifiedScene::from_forma_script(
+            "batch_c_scene",
+            Some(
+                "floor_mesh = box(2.0, 2.0, 0.2)\n\
+                 drape = box(0.6, 0.6, 0.04)",
+            ),
+        )
+        .expect("scene builds");
+        {
+            let mut p = scene.effective_poly_part("drape").expect("drape").as_ref().clone();
+            for v in &mut p.verts {
+                v.z += 0.12;
+            }
+            scene.update_part_geometry("drape", p).expect("lift drape");
+        }
+
+        // 1. Modifier F-Curve animation changes vertex displacement cleanly over time.
+        scene
+            .set_entity_modifier_stack(
+                "drape",
+                geometry::modifiers::ModifierStack {
+                    modifiers: vec![geometry::modifiers::ModifierEntry {
+                        id: "disp".into(),
+                        enabled: true,
+                        kind: geometry::modifiers::ModifierKind::Displace {
+                            strength: 0.0,
+                            mid_level: 0.0,
+                            direction: "normal".into(),
+                        },
+                    }],
+                },
+            )
+            .expect("modifier stack set");
+        scene.set_modifier_fcurve(
+            "drape",
+            0,
+            "strength",
+            vec![
+                motion::ScalarKeyframe::new(0.0, 0.0),
+                motion::ScalarKeyframe::new(1.0, 0.25),
+            ],
+            motion::FcurveSpec::default(),
+        );
+        let f0 = scene.evaluate_at(0.0).expect("t=0");
+        let f1 = scene.evaluate_at(1.0).expect("t=1");
+        let max_y_0 = f0.parts["drape"]
+            .mesh_data
+            .vertices
+            .iter()
+            .map(|v| v.pos[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        let max_y_1 = f1.parts["drape"]
+            .mesh_data
+            .vertices
+            .iter()
+            .map(|v| v.pos[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            max_y_1 > max_y_0 + 0.05,
+            "animated modifier strength must displace mesh height: t0={max_y_0}, t1={max_y_1}"
+        );
+
+        // 2. VolumeGrid3D forwarded cleanly into JolteonCpu render (`K-SIM21`).
+        scene
+            .attach_volume_sim(
+                "flame",
+                motion::VolumeSimConfig {
+                    dims: [8, 8, 8],
+                    bounds_min: [-0.4, 0.0, -0.4],
+                    bounds_max: [0.4, 0.8, 0.4],
+                    ..Default::default()
+                },
+            )
+            .expect("attach volume");
+        scene
+            .step_volume_sim(
+                "flame",
+                0.05,
+                &[motion::VolumeEmitter {
+                    center: [0.0, 0.35, 0.0],
+                    radius: 0.35,
+                    density_rate: 8.0,
+                    temperature_target: 1.0,
+                    fuel_rate: 2.0,
+                    velocity: [0.0, 1.0, 0.0],
+                    color: [1.0, 0.5, 0.2],
+                }],
+            )
+            .expect("step volume");
+        let cam = render_gpu::camera::Camera3D {
+            eye: glam::Vec3::new(0.0, 0.4, 2.2),
+            target: glam::Vec3::new(0.0, 0.35, 0.0),
+            up: glam::Vec3::Y,
+            fov_deg: 42.0,
+            ..Default::default()
+        };
+        let (_, vol_img, _) = scene
+            .render_frame_with_backend_raw_ex(
+                RenderBackend::JolteonCpu {
+                    path_traced: true,
+                    spp: 2,
+                },
+                None,
+                32,
+                32,
+                &cam,
+                0.0,
+                [0.0, 0.0, 0.0, 1.0],
+                glam::Vec3::new(1.0, 2.0, 1.0),
+                &Default::default(),
+            )
+            .expect("JolteonCpu with volume grid renders");
+        assert!(vol_img.chunks_exact(4).any(|px| px[0] > 5 || px[1] > 5 || px[2] > 5));
+
+        // 3. K-SIM1 cloth passive rigid mesh collision inside `step_cloth` (~0.5s free fall stops at passive floor +0.10m Z).
+        scene
+            .attach_rigid_body_entity(
+                "floor_mesh",
+                RigidBodyKind::Passive,
+                RigidShapeKind::Box,
+                0.0,
+                0.5,
+                0.0,
+            )
+            .expect("passive floor rigid body");
+        scene
+            .attach_cloth_entity("drape", "root", 0.2)
+            .expect("cloth attached");
+        let mut disp = 0.0f32;
+        for step_i in 1..=30 {
+            disp = scene
+                .step_cloth(step_i as f32 / 60.0, 2, 1.0 / 120.0)
+                .expect("step cloth");
+        }
+        assert!(disp.is_finite());
+        let min_cloth_z = scene.active_cloths["drape"]
+            .positions
+            .iter()
+            .map(|p| p[2])
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            min_cloth_z > 0.08,
+            "cloth must rest above passive floor_mesh top (+0.10m Z) after 0.5s fall: min_cloth_z={min_cloth_z}"
         );
     }
 }

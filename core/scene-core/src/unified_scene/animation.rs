@@ -117,6 +117,15 @@ impl UnifiedScene {
 
     /// Evaluates an entity's rest `PolyMesh` with any active non-destructive [`geometry::modifiers::ModifierStack`].
     pub fn effective_poly_part(&self, entity_id: &str) -> Result<Arc<PolyMesh>, String> {
+        self.effective_poly_part_at(entity_id, 0.0)
+    }
+
+    /// Time-aware modifier-stack evaluation applying any animated `modifier_fcurves` per frame.
+    pub fn effective_poly_part_at(
+        &self,
+        entity_id: &str,
+        time_s: f32,
+    ) -> Result<Arc<PolyMesh>, String> {
         let (forma_part, rev) = self
             .entities
             .get(entity_id)
@@ -125,11 +134,82 @@ impl UnifiedScene {
         let base = self.session.get_poly_part(forma_part)?;
         if let Some(stack) = self.modifier_stacks.get(entity_id) {
             if stack.modifiers.iter().any(|m| m.enabled) {
-                let evaluated = stack.evaluate(&base, rev.saturating_mul(100).max(1))?;
+                let has_anim = self
+                    .modifier_fcurves
+                    .keys()
+                    .any(|(eid, _, _)| eid == entity_id);
+                if !has_anim {
+                    let evaluated = stack.evaluate(&base, rev.saturating_mul(100).max(1))?;
+                    return Ok(Arc::new(evaluated));
+                }
+                let mut animated = stack.clone();
+                let t = time_s.max(0.0);
+                for ((eid, idx, field), (keys, spec)) in &self.modifier_fcurves {
+                    if eid != entity_id {
+                        continue;
+                    }
+                    let Some(entry) = animated.modifiers.get_mut(*idx) else {
+                        continue;
+                    };
+                    let val = motion::interpolate_keyframes_scalar_ex(keys, t, 0.0, spec) as f64;
+                    if !val.is_finite() {
+                        continue;
+                    }
+                    use geometry::modifiers::ModifierKind as K;
+                    match (&mut entry.kind, field.as_str()) {
+                        (K::Bevel { width, .. }, "width") => *width = val.max(0.0),
+                        (K::Solidify { thickness, .. }, "thickness") => *thickness = val,
+                        (K::Solidify { offset, .. }, "offset") => *offset = val,
+                        (K::DeformSimple { amount, .. }, "amount") => *amount = val,
+                        (K::Repair { weld_eps }, "weld_eps") => *weld_eps = val.max(0.0),
+                        (K::Array { count, .. }, "count") => *count = val.round().max(1.0) as usize,
+                        (K::Screw { angle_deg, .. }, "angle_deg") => *angle_deg = val,
+                        (K::Screw { screw_offset, .. }, "screw_offset") => *screw_offset = val,
+                        (K::Cast { factor, .. }, "factor") => *factor = val,
+                        (K::Cast { radius, .. }, "radius") => *radius = val.max(0.0),
+                        (K::Smooth { factor, .. }, "factor")
+                        | (K::SmoothBlender { factor, .. }, "factor")
+                        | (K::CorrectiveSmooth { factor, .. }, "factor") => *factor = val,
+                        (K::CorrectiveSmooth { scale, .. }, "scale") => *scale = val,
+                        (K::Wave { height, .. }, "height") => *height = val,
+                        (K::Wave { width, .. }, "width") => *width = val.max(1e-4),
+                        (K::Wave { time_offset, .. }, "time_offset") => *time_offset = val,
+                        (K::Displace { strength, .. }, "strength") => *strength = val,
+                        (K::Displace { mid_level, .. }, "mid_level") => *mid_level = val,
+                        (K::EdgeSplit { split_angle_deg }, "split_angle_deg") => *split_angle_deg = val,
+                        (K::Shrinkwrap { offset, .. }, "offset") => *offset = val,
+                        (K::Wireframe { thickness, .. }, "thickness") => *thickness = val.max(0.0),
+                        (K::Wireframe { offset, .. }, "offset") => *offset = val,
+                        (K::Decimate { ratio }, "ratio") => *ratio = val.clamp(0.01, 1.0),
+                        (K::Subsurf { levels, .. }, "levels")
+                        | (K::SubsurfLimit { levels, .. }, "levels") => {
+                            *levels = val.round().clamp(0.0, 5.0) as u8;
+                        }
+                        _ => {}
+                    }
+                }
+                let evaluated = animated.evaluate(&base, rev.saturating_mul(100).max(1))?;
                 return Ok(Arc::new(evaluated));
             }
         }
         Ok(base)
+    }
+
+    /// Registers or updates an F-Curve driving one scalar modifier-stack parameter.
+    pub fn set_modifier_fcurve(
+        &mut self,
+        entity_id: &str,
+        modifier_index: usize,
+        param: &str,
+        keys: Vec<motion::ScalarKeyframe>,
+        spec: motion::FcurveSpec,
+    ) {
+        self.modifier_fcurves.insert(
+            (entity_id.to_string(), modifier_index, param.to_string()),
+            (keys, spec),
+        );
+        self.depsgraph.mark_pose_dirty();
+        self.datablocks.invalidate_frames();
     }
 
     /// Attaches or replaces a non-destructive procedural [`geometry::modifiers::ModifierStack`] on an entity,

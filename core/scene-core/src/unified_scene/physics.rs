@@ -309,6 +309,39 @@ impl UnifiedScene {
             .transpose()?
             .unwrap_or_default();
         let colliders = Self::compute_body_sphere_colliders(&frame.poses);
+        // K-SIM1: gather passive rigid-body mesh triangles in Forma Z-up space
+        // so `step_cloth` collides against floors/tables/colliders directly inside its substep loop.
+        let mut passive_tris: Vec<[[f32; 3]; 3]> = Vec::new();
+        for (pid, rb) in &self.rigid_bodies {
+            if rb.kind != super::types::RigidBodyKind::Passive || self.active_cloths.contains_key(pid) {
+                continue;
+            }
+            let Ok(ppoly) = self.effective_poly_part(pid) else {
+                continue;
+            };
+            let delta_zup = if let Some(ref world) = self.jolt_world {
+                if let Some(body) = world.body(rb.body_id) {
+                    let dy = body.position - rb.init_position;
+                    [dy.x, -dy.z, dy.y]
+                } else {
+                    [0.0; 3]
+                }
+            } else {
+                [0.0; 3]
+            };
+            for fi in 0..ppoly.faces.len() {
+                for [a, b, c] in ppoly.triangulate_face(fi) {
+                    let va = ppoly.verts[a];
+                    let vb = ppoly.verts[b];
+                    let vc = ppoly.verts[c];
+                    passive_tris.push([
+                        [va.x as f32 + delta_zup[0], va.y as f32 + delta_zup[1], va.z as f32 + delta_zup[2]],
+                        [vb.x as f32 + delta_zup[0], vb.y as f32 + delta_zup[1], vb.z as f32 + delta_zup[2]],
+                        [vc.x as f32 + delta_zup[0], vc.y as f32 + delta_zup[1], vc.z as f32 + delta_zup[2]],
+                    ]);
+                }
+            }
+        }
 
         let mut max_disp = 0.0f32;
         let ids: Vec<String> = self.active_cloths.keys().cloned().collect();
@@ -364,6 +397,9 @@ impl UnifiedScene {
             }
             for _ in 0..steps.max(1) {
                 sb.step(dt, &colliders);
+                if !passive_tris.is_empty() {
+                    sb.collide_mesh_triangles(&passive_tris, 0.015, 0.3);
+                }
             }
             for (i, &p) in sb.positions.iter().enumerate() {
                 if i < poly.verts.len() {

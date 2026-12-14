@@ -17,8 +17,9 @@ pub use core::timeline::action::{
 };
 pub use core::timeline::anim_data::{bake_physics_to_action, evaluate_anim_data, AnimData, AnimEvalOutput};
 pub use core::character_actions::{
-    compile_character_action_sequence, parse_action_sequence_from_prompt, CharacterActionKind,
-    CharacterActionSequence, CharacterActionStep, CompiledActionTimeline,
+    compile_action_sequence_to_action_and_nla, compile_character_action_sequence,
+    parse_action_sequence_from_prompt, CharacterActionKind, CharacterActionSequence,
+    CharacterActionStep, CompiledActionTimeline,
 };
 pub use core::contract::{
     migrate_universal_motion_json, validate_universal_motion_doc,

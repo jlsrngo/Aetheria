@@ -366,8 +366,12 @@ impl UnifiedScene {
                     .collect();
                 let transparent_bg = clear_color[3] < 0.5;
                 // K-REN1: forward the key light direction as a physical Sun and
-                // any camera DoF params evaluated into the frame (K-MOT10).
+                // any camera DoF params evaluated into the frame (K-MOT10),
+                // plus K-SIM21 volumetric grids (`frame.volume_grids`).
                 let mut offline_opts = offline_options.clone();
+                offline_opts
+                    .volume_grids
+                    .extend(frame.volume_grids.values().cloned());
                 let ld = light_dir.normalize_or_zero();
                 if ld.length_squared() > 1e-6 && ld.is_finite() {
                     // Y-up direction toward the light -> Jolteon Z-up (x, z, -y).
