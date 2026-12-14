@@ -317,7 +317,7 @@ impl UnifiedScene {
                     .active_view_layer_spec()
                     .and_then(|l| l.samples_override)
                     .unwrap_or(spp);
-                let out = render_parts_direct_offline_cpu_ex(
+                let mut out = render_parts_direct_offline_cpu_ex(
                     &direct_parts,
                     width,
                     height,
@@ -327,6 +327,117 @@ impl UnifiedScene {
                     transparent_bg,
                     &offline_opts,
                 )?;
+                if !frame.gp_strokes.is_empty() {
+                    let mut gp_styles: std::collections::BTreeMap<
+                        String,
+                        crate::grease_pencil::GpMaterialStyle,
+                    > = std::collections::BTreeMap::new();
+                    let mut gp_onion: std::collections::BTreeMap<
+                        String,
+                        crate::grease_pencil::GpOnionSettings,
+                    > = std::collections::BTreeMap::new();
+                    for datablock in self.grease_pencil_datablocks.values() {
+                        for (name, style) in &datablock.material_styles {
+                            gp_styles.entry(name.clone()).or_insert(*style);
+                        }
+                        gp_onion.insert(datablock.name.clone(), datablock.onion.clone());
+                    }
+                    let mut cpu_layers: Vec<render_cpu::cpu::gp::CpuGpLayer> = Vec::new();
+                    let mut start = 0usize;
+                    while start < frame.gp_strokes.len() {
+                        let db = &frame.gp_strokes[start].datablock;
+                        let li = frame.gp_strokes[start].layer_index;
+                        let mut end = start + 1;
+                        while end < frame.gp_strokes.len()
+                            && &frame.gp_strokes[end].datablock == db
+                            && frame.gp_strokes[end].layer_index == li
+                        {
+                            end += 1;
+                        }
+                        let slice = &frame.gp_strokes[start..end];
+                        if slice[0].layer_visible {
+                            let segs = crate::grease_pencil::evaluated_gp_segments(
+                                slice,
+                                &gp_styles,
+                                &gp_onion,
+                            );
+                            let fills = crate::grease_pencil::evaluated_gp_fill_vertices(
+                                slice,
+                                &gp_styles,
+                                &gp_onion,
+                            );
+                            let blend_mode = match slice[0].blend_mode {
+                                crate::grease_pencil::GpBlendMode::None
+                                | crate::grease_pencil::GpBlendMode::Divide => {
+                                    render_cpu::cpu::gp::CpuGpBlendMode::Regular
+                                }
+                                crate::grease_pencil::GpBlendMode::Multiply => {
+                                    render_cpu::cpu::gp::CpuGpBlendMode::Multiply
+                                }
+                                crate::grease_pencil::GpBlendMode::Add => {
+                                    render_cpu::cpu::gp::CpuGpBlendMode::Add
+                                }
+                                crate::grease_pencil::GpBlendMode::Subtract => {
+                                    render_cpu::cpu::gp::CpuGpBlendMode::Subtract
+                                }
+                                crate::grease_pencil::GpBlendMode::HardLight => {
+                                    render_cpu::cpu::gp::CpuGpBlendMode::Overlay
+                                }
+                            };
+                            let cpu_segs = segs
+                                .into_iter()
+                                .map(|s| render_cpu::cpu::gp::CpuGpStrokeSegment {
+                                    a: [s.p1[0], s.p1[1], s.p1[2]],
+                                    b: [s.p2[0], s.p2[1], s.p2[2]],
+                                    color_a: [
+                                        s.col1[0],
+                                        s.col1[1],
+                                        s.col1[2],
+                                        s.col1[3] * s.strength[0],
+                                    ],
+                                    color_b: [
+                                        s.col2[0],
+                                        s.col2[1],
+                                        s.col2[2],
+                                        s.col2[3] * s.strength[1],
+                                    ],
+                                    radius_a: s.p1[3],
+                                    radius_b: s.p2[3],
+                                    holdout: (s.flags & render_gpu::gp_strokes::GP_STROKE_HOLDOUT) != 0,
+                                })
+                                .collect();
+                            let cpu_fills = fills
+                                .chunks_exact(3)
+                                .map(|tri| render_cpu::cpu::gp::CpuGpFillTriangle {
+                                    p0: [tri[0].pos[0], tri[0].pos[1], tri[0].pos[2]],
+                                    p1: [tri[1].pos[0], tri[1].pos[1], tri[1].pos[2]],
+                                    p2: [tri[2].pos[0], tri[2].pos[1], tri[2].pos[2]],
+                                    color: tri[0].color,
+                                    holdout: (tri[0].normal_flags[3] as u32
+                                        & render_gpu::gp_strokes::GP_FILL_HOLDOUT)
+                                        != 0,
+                                })
+                                .collect();
+                            cpu_layers.push(render_cpu::cpu::gp::CpuGpLayer {
+                                opacity: 1.0,
+                                blend_mode,
+                                fills: cpu_fills,
+                                segments: cpu_segs,
+                            });
+                        }
+                        start = end;
+                    }
+                    let aspect = (width as f32 / height.max(1) as f32).max(0.1);
+                    render_cpu::cpu::gp::rasterize_gp_layers_rgba(
+                        &mut out.rgba8,
+                        width,
+                        height,
+                        camera.view_proj(aspect).to_cols_array_2d(),
+                        camera.proj_11(aspect),
+                        None,
+                        &cpu_layers,
+                    );
+                }
                 if out.audit.nan_count > 0 {
                     return Err(format!(
                         "[CHECK] JolteonCpu render produced {} NaN pixels",
