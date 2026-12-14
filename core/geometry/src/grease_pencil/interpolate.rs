@@ -115,6 +115,7 @@ pub enum GpEaseKind {
     Back,
     Bounce,
     Elastic,
+    CustomCurve,
 }
 
 /// Easing direction (`eBezTriple_Easing` subset; Auto resolves to Out,
@@ -128,17 +129,57 @@ pub enum GpEaseDir {
 }
 
 /// Numeric easing parameters (operator defaults at the pin).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GpEasingParams {
     pub back: f64,
     pub amplitude: f64,
     pub period: f64,
+    #[serde(default)]
+    pub custom_curve: Vec<(f64, f64)>,
 }
 
 impl Default for GpEasingParams {
     fn default() -> Self {
-        Self { back: 1.702, amplitude: 0.15, period: 0.15 }
+        Self {
+            back: 1.702,
+            amplitude: 0.15,
+            period: 0.15,
+            custom_curve: Vec::new(),
+        }
     }
+}
+
+fn eval_custom_curve(curve: &[(f64, f64)], t: f64) -> f64 {
+    let mut pts: Vec<(f64, f64)> = curve
+        .iter()
+        .copied()
+        .filter(|(x, y)| x.is_finite() && y.is_finite())
+        .collect();
+    if pts.is_empty() {
+        return t;
+    }
+    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if t <= pts[0].0 {
+        return pts[0].1;
+    }
+    let last = pts[pts.len() - 1];
+    if t >= last.0 {
+        return last.1;
+    }
+    for w in pts.windows(2) {
+        let (x0, y0) = w[0];
+        let (x1, y1) = w[1];
+        if t <= x1 {
+            let dx = x1 - x0;
+            if dx <= 1e-12 {
+                return y1;
+            }
+            let u = ((t - x0) / dx).clamp(0.0, 1.0);
+            let s = u * u * (3.0 - 2.0 * u);
+            return y0 + (y1 - y0) * s;
+        }
+    }
+    last.1
 }
 
 fn bounce_out_unit(t: f64) -> f64 {
@@ -402,6 +443,7 @@ pub fn gp_ease(kind: GpEaseKind, dir: GpEaseDir, t: f64, params: &GpEasingParams
                 }
             }
         },
+        GpEaseKind::CustomCurve => eval_custom_curve(&params.custom_curve, t),
     }
 }
 
@@ -415,7 +457,7 @@ pub enum GpFlipMode {
 }
 
 /// Parameters for stroke interpolation.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GpInterpolateParams {
     pub ease_kind: GpEaseKind,
     pub ease_dir: GpEaseDir,
@@ -869,5 +911,27 @@ mod tests {
         assert!(frames[1][0].points.iter().all(|p| (p.y - 0.5).abs() < 1e-12));
         assert_eq!(frames[2][0].points, to[0].points);
         assert!(interpolate_sequence(&from, &to, 0, &GpInterpolateParams::default()).is_err());
+    }
+
+    #[test]
+    fn custom_curve_easing_evaluates_sorted_hermite_lut() {
+        let empty = GpEasingParams::default();
+        assert!((gp_ease(GpEaseKind::CustomCurve, GpEaseDir::Out, 0.37, &empty) - 0.37).abs() < 1e-12);
+
+        // Unsorted control points should be sorted by x and evaluated smoothly.
+        let custom = GpEasingParams {
+            custom_curve: vec![(1.0, 1.0), (0.5, 0.8), (0.0, 0.0)],
+            ..Default::default()
+        };
+        assert!((gp_ease(GpEaseKind::CustomCurve, GpEaseDir::In, 0.0, &custom) - 0.0).abs() < 1e-12);
+        assert!((gp_ease(GpEaseKind::CustomCurve, GpEaseDir::Out, 0.5, &custom) - 0.8).abs() < 1e-12);
+        assert!((gp_ease(GpEaseKind::CustomCurve, GpEaseDir::InOut, 1.0, &custom) - 1.0).abs() < 1e-12);
+        // Midpoint of [0, 0.5] hits 0.4; smoothstep at u=0.25 gives 0.8 * 0.15625 = 0.125.
+        assert!((gp_ease(GpEaseKind::CustomCurve, GpEaseDir::Out, 0.25, &custom) - 0.4).abs() < 1e-12);
+        assert!((gp_ease(GpEaseKind::CustomCurve, GpEaseDir::Out, 0.125, &custom) - 0.125).abs() < 1e-12);
+
+        // Deserializing without `custom_curve` defaults to empty vec.
+        let de: GpEasingParams = serde_json::from_str(r#"{"back":1.7,"amplitude":0.15,"period":0.15}"#).unwrap();
+        assert!(de.custom_curve.is_empty());
     }
 }

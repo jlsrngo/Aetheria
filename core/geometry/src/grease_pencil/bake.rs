@@ -76,6 +76,134 @@ pub fn gp_mesh_boundary_loops(mesh: &PolyMesh) -> Vec<Vec<Vec3>> {
     loops
 }
 
+/// Extracts boundary, non-manifold, and sharp crease edges (`dihedral >= crease_deg`)
+/// from a `PolyMesh` and stitches maximal chains/loops into GP strokes.
+/// Unlike [`gp_mesh_boundary_loops`], closed meshes with sharp edges (e.g. a box)
+/// produce non-empty crease/edge strokes.
+pub fn gp_mesh_crease_and_silhouette_loops(mesh: &PolyMesh, crease_deg: f64) -> Vec<Vec<Vec3>> {
+    let mut edge_faces: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let n = face.verts.len();
+        if n < 3 {
+            continue;
+        }
+        for i in 0..n {
+            let a = face.verts[i];
+            let b = face.verts[(i + 1) % n];
+            if a == b {
+                continue;
+            }
+            let key = if a < b { (a, b) } else { (b, a) };
+            edge_faces.entry(key).or_default().push(fi);
+        }
+    }
+    let normals: Vec<Vec3> = (0..mesh.faces.len()).map(|fi| mesh.face_normal(fi)).collect();
+    let cos_thresh = crease_deg.clamp(0.0, 180.0).to_radians().cos();
+
+    let mut feature_edges: Vec<(usize, usize)> = Vec::new();
+    let mut keys: Vec<(usize, usize)> = edge_faces.keys().copied().collect();
+    keys.sort_unstable();
+    for key in keys {
+        let faces = &edge_faces[&key];
+        let keep = if faces.len() == 1 || faces.len() > 2 {
+            true
+        } else if faces.len() == 2 {
+            let n0 = normals[faces[0]];
+            let n1 = normals[faces[1]];
+            if n0.len_sq() > 1e-12 && n1.len_sq() > 1e-12 {
+                n0.dot(n1).clamp(-1.0, 1.0) <= cos_thresh
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        if keep {
+            feature_edges.push(key);
+        }
+    }
+    if feature_edges.is_empty() {
+        return Vec::new();
+    }
+
+    let mut adj: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (ei, &(a, b)) in feature_edges.iter().enumerate() {
+        adj.entry(a).or_default().push(ei);
+        adj.entry(b).or_default().push(ei);
+    }
+
+    let other_end = |ei: usize, v: usize| -> usize {
+        let (a, b) = feature_edges[ei];
+        if a == v { b } else { a }
+    };
+
+    let mut used = vec![false; feature_edges.len()];
+    let mut strokes: Vec<Vec<Vec3>> = Vec::new();
+    let mut verts: Vec<usize> = adj.keys().copied().collect();
+    verts.sort_unstable();
+
+    // Pass 1: open chains between junction/endpoint vertices (deg != 2).
+    for &start in &verts {
+        if adj[&start].len() == 2 {
+            continue;
+        }
+        for &ei in &adj[&start] {
+            if used[ei] {
+                continue;
+            }
+            used[ei] = true;
+            let mut chain = vec![start];
+            let mut cur = other_end(ei, start);
+            chain.push(cur);
+            while adj[&cur].len() == 2 {
+                let next_ei = adj[&cur].iter().copied().find(|&e| !used[e]);
+                let Some(ne) = next_ei else { break };
+                used[ne] = true;
+                cur = other_end(ne, cur);
+                if cur == start {
+                    break;
+                }
+                chain.push(cur);
+            }
+            let pts: Vec<Vec3> = chain
+                .iter()
+                .filter_map(|&vi| mesh.verts.get(vi).copied())
+                .collect();
+            if pts.len() >= 2 {
+                strokes.push(pts);
+            }
+        }
+    }
+
+    // Pass 2: closed degree-2 crease/boundary loops (no duplicated closing point).
+    for &start in &verts {
+        for &ei in &adj[&start] {
+            if used[ei] {
+                continue;
+            }
+            used[ei] = true;
+            let mut ring = vec![start];
+            let mut cur = other_end(ei, start);
+            while cur != start {
+                ring.push(cur);
+                let next_ei = adj[&cur].iter().copied().find(|&e| !used[e]);
+                let Some(ne) = next_ei else { break };
+                used[ne] = true;
+                cur = other_end(ne, cur);
+            }
+            let pts: Vec<Vec3> = ring
+                .iter()
+                .filter_map(|&vi| mesh.verts.get(vi).copied())
+                .collect();
+            if pts.len() >= 3 {
+                strokes.push(pts);
+            }
+        }
+    }
+
+    strokes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,5 +227,16 @@ mod tests {
         let loops = gp_mesh_boundary_loops(&open);
         assert_eq!(loops.len(), 1);
         assert_eq!(loops[0].len(), 4);
+    }
+
+    #[test]
+    fn crease_and_silhouette_loops_extracts_closed_box_edges() {
+        let closed = make_box(2.0, 2.0, 2.0, 0);
+        let strokes = gp_mesh_crease_and_silhouette_loops(&closed, 30.0);
+        assert_eq!(strokes.len(), 12, "closed box has 12 sharp 90-degree edges");
+        assert!(strokes.iter().all(|s| s.len() == 2));
+
+        // High threshold (> 90 deg) yields no sharp creases on an axis-aligned box.
+        assert!(gp_mesh_crease_and_silhouette_loops(&closed, 100.0).is_empty());
     }
 }

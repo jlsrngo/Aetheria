@@ -77,7 +77,19 @@ fn seg_intersect(
         return None;
     }
     let tc = t.clamp(0.0, 1.0);
-    Some(((a.0 + r.0 * tc, a.1 + r.1 * tc), tc, u.clamp(0.0, 1.0)))
+    let uc = u.clamp(0.0, 1.0);
+    let p = if uc <= 1e-7 {
+        c
+    } else if uc >= 1.0 - 1e-7 {
+        d
+    } else if tc <= 1e-7 {
+        a
+    } else if tc >= 1.0 - 1e-7 {
+        b
+    } else {
+        (a.0 + r.0 * tc, a.1 + r.1 * tc)
+    };
+    Some((p, tc, uc))
 }
 
 #[derive(Clone, Copy)]
@@ -96,6 +108,8 @@ fn split_ring(
     for i in 0..n {
         let a = ring[i];
         let b = ring[(i + 1) % n];
+        let ab = (b.0 - a.0, b.1 - a.1);
+        let ab_len2 = ab.0 * ab.0 + ab.1 * ab.1;
         for j in 0..other.len() {
             let c = other[j];
             let d = other[(j + 1) % other.len()];
@@ -103,6 +117,19 @@ fn split_ring(
                 let key = (i, (p.0 * 1e9).round() as i64, (p.1 * 1e9).round() as i64);
                 let _ = self_idx;
                 cuts.entry(key).or_default().push((s, p));
+            }
+            // Split at vertices of `other` lying strictly inside edge `a->b`
+            // (handles T-junctions and overlapping collinear segments).
+            if ab_len2 > 1e-24 {
+                let s = ((c.0 - a.0) * ab.0 + (c.1 - a.1) * ab.1) / ab_len2;
+                if s > 1e-9 && s < 1.0 - 1e-9 {
+                    let proj = (a.0 + ab.0 * s, a.1 + ab.1 * s);
+                    let dist = ((c.0 - proj.0).powi(2) + (c.1 - proj.1).powi(2)).sqrt();
+                    if dist < 1e-7 {
+                        let key = (i, (c.0 * 1e9).round() as i64, (c.1 * 1e9).round() as i64);
+                        cuts.entry(key).or_default().push((s, c));
+                    }
+                }
             }
         }
     }
@@ -131,16 +158,35 @@ fn build_subsegs(
         splits.dedup_by(|x, y| (x.0 - y.0).abs() < 1e-9);
         let mut prev = a;
         for (_, p) in splits {
-            out.push(SubSeg { from: prev, to: p });
-            prev = p;
+            if qkey(prev) != qkey(p) {
+                out.push(SubSeg { from: prev, to: p });
+                prev = p;
+            }
         }
-        out.push(SubSeg { from: prev, to: b });
+        if qkey(prev) != qkey(b) {
+            out.push(SubSeg { from: prev, to: b });
+        }
     }
     out
 }
 
 fn qkey(p: (f64, f64)) -> (i64, i64) {
     ((p.0 * 1e9).round() as i64, (p.1 * 1e9).round() as i64)
+}
+
+/// Clockwise sweep angle in `(0, TAU]` from backward edge `-in_dir` to
+/// candidate outgoing edge `out_dir`: picks the sharpest left turn first so
+/// 4-way figure-8 crossings trace simple CCW/CW faces cleanly.
+fn cw_turn_angle(in_dir: (f64, f64), out_dir: (f64, f64)) -> f64 {
+    let bx = -in_dir.0;
+    let by = -in_dir.1;
+    let cross = bx * out_dir.1 - by * out_dir.0;
+    let dot = bx * out_dir.0 + by * out_dir.1;
+    let mut cw = (-cross).atan2(dot);
+    if cw <= 1e-12 {
+        cw += std::f64::consts::TAU;
+    }
+    cw
 }
 
 fn stitch(edges: Vec<SubSeg>) -> Vec<Vec<(f64, f64)>> {
@@ -154,6 +200,7 @@ fn stitch(edges: Vec<SubSeg>) -> Vec<Vec<(f64, f64)>> {
         if used[start] {
             continue;
         }
+        let start_key = qkey(edges[start].from);
         let mut cur = start;
         let mut ring: Vec<(f64, f64)> = Vec::new();
         loop {
@@ -163,7 +210,22 @@ fn stitch(edges: Vec<SubSeg>) -> Vec<Vec<(f64, f64)>> {
             used[cur] = true;
             ring.push(edges[cur].from);
             let end_key = qkey(edges[cur].to);
-            match by_start.get(&end_key).and_then(|v| v.iter().copied().find(|&i| !used[i])) {
+            let in_dir = (
+                edges[cur].to.0 - edges[cur].from.0,
+                edges[cur].to.1 - edges[cur].from.1,
+            );
+            let best_next = by_start.get(&end_key).and_then(|cands| {
+                cands
+                    .iter()
+                    .copied()
+                    .filter(|&i| !used[i] || (i == start && end_key == start_key))
+                    .min_by(|&a, &b| {
+                        let da = (edges[a].to.0 - edges[a].from.0, edges[a].to.1 - edges[a].from.1);
+                        let db = (edges[b].to.0 - edges[b].from.0, edges[b].to.1 - edges[b].from.1);
+                        cw_turn_angle(in_dir, da).total_cmp(&cw_turn_angle(in_dir, db))
+                    })
+            });
+            match best_next {
                 Some(next) => {
                     if next == start {
                         break;
@@ -246,8 +308,41 @@ pub fn gp_boolean_loops(
     let segs_b = build_subsegs(&b2, &cuts_b);
 
     let mid = |s: &SubSeg| ((s.from.0 + s.to.0) * 0.5, (s.from.1 + s.to.1) * 0.5);
+    let mut b_by_dir: HashMap<((i64, i64), (i64, i64)), Vec<usize>> = HashMap::new();
+    for (bi, sb) in segs_b.iter().enumerate() {
+        b_by_dir
+            .entry((qkey(sb.from), qkey(sb.to)))
+            .or_default()
+            .push(bi);
+    }
+    let mut used_b = vec![false; segs_b.len()];
     let mut edges: Vec<SubSeg> = Vec::new();
     for s in &segs_a {
+        let kf = qkey(s.from);
+        let kt = qkey(s.to);
+        if kf == kt {
+            continue;
+        }
+        if let Some(bi) = b_by_dir
+            .get(&(kf, kt))
+            .and_then(|v| v.iter().copied().find(|&i| !used_b[i]))
+        {
+            used_b[bi] = true;
+            if matches!(op, GpBooleanOp::Union | GpBooleanOp::Intersection) {
+                edges.push(*s);
+            }
+            continue;
+        }
+        if let Some(bi) = b_by_dir
+            .get(&(kt, kf))
+            .and_then(|v| v.iter().copied().find(|&i| !used_b[i]))
+        {
+            used_b[bi] = true;
+            if op == GpBooleanOp::Difference {
+                edges.push(*s);
+            }
+            continue;
+        }
         let in_b = point_in_polygon(mid(s), &b2);
         let keep = match op {
             GpBooleanOp::Union => !in_b,
@@ -263,7 +358,10 @@ pub fn gp_boolean_loops(
             }
         }
     }
-    for s in &segs_b {
+    for (bi, s) in segs_b.iter().enumerate() {
+        if used_b[bi] || qkey(s.from) == qkey(s.to) {
+            continue;
+        }
         let in_a = point_in_polygon(mid(s), &a2);
         let keep = match op {
             GpBooleanOp::Union => !in_a,
@@ -348,5 +446,54 @@ mod tests {
         let diff = gp_boolean_loops(&a, &inner, GpBooleanOp::Difference);
         assert_eq!(diff.len(), 2, "outer + hole: {diff:?}");
         assert!((total_area(&diff) - 5.0).abs() < 1e-6, "4+1 boundary loops");
+    }
+
+    #[test]
+    fn boolean_collinear_overlap_t_junction_and_xor_turning_angle() {
+        // Two rectangles sharing collinear top/bottom edges: [0,2]x[0,2] and [1,3]x[0,2].
+        let a = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(2.0, 2.0, 0.0),
+            Vec3::new(0.0, 2.0, 0.0),
+        ];
+        let b = vec![
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(3.0, 0.0, 0.0),
+            Vec3::new(3.0, 2.0, 0.0),
+            Vec3::new(1.0, 2.0, 0.0),
+        ];
+        let union = gp_boolean_loops(&a, &b, GpBooleanOp::Union);
+        assert_eq!(union.len(), 1);
+        assert!((total_area(&union) - 6.0).abs() < 1e-6, "collinear union area=6");
+
+        let inter = gp_boolean_loops(&a, &b, GpBooleanOp::Intersection);
+        assert_eq!(inter.len(), 1);
+        assert!((total_area(&inter) - 2.0).abs() < 1e-6, "collinear inter area=2");
+
+        let diff = gp_boolean_loops(&a, &b, GpBooleanOp::Difference);
+        assert_eq!(diff.len(), 1);
+        assert!((total_area(&diff) - 2.0).abs() < 1e-6, "collinear diff area=2");
+
+        let xor = gp_boolean_loops(&a, &b, GpBooleanOp::Xor);
+        assert_eq!(xor.len(), 2);
+        assert!((total_area(&xor) - 4.0).abs() < 1e-6, "collinear xor area=4");
+
+        // T-junction: triangle with two vertices lying on A's edges.
+        let tri = vec![
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(3.0, 1.0, 0.0),
+            Vec3::new(1.0, 2.0, 0.0),
+        ];
+        let tri_union = gp_boolean_loops(&a, &tri, GpBooleanOp::Union);
+        assert_eq!(tri_union.len(), 1);
+        assert!((total_area(&tri_union) - 4.5).abs() < 1e-6, "T-junction union area=4.5");
+
+        // 4-way figure-8 crossing in XOR produces two simple non-crossing L-loops.
+        let s1 = sq(0.0, 0.0, 1.0);
+        let s2 = sq(1.0, 1.0, 1.0);
+        let xor_fig8 = gp_boolean_loops(&s1, &s2, GpBooleanOp::Xor);
+        assert_eq!(xor_fig8.len(), 2, "4-way crossing disambiguated into 2 simple loops");
+        assert!((total_area(&xor_fig8) - 6.0).abs() < 1e-6);
     }
 }
