@@ -1,4 +1,4 @@
-﻿//! Fixed-timestep simulation step: integration, broadphase, contact generation, and solving.
+//! Fixed-timestep simulation step: integration, broadphase, contact generation, and solving.
 use super::collision::collide_shapes;
 use super::contact::{solve_contact_position, solve_contact_velocity, JoltContactManifold};
 use super::joint::{solve_joint_position, solve_joint_velocity, JoltConstraint};
@@ -9,9 +9,26 @@ use glam::{Quat, Vec3};
 use std::collections::BTreeMap;
 
 impl JoltPhysicsSystem {
-    /// Executes one deterministic fixed-timestep `Update(dt)` mirroring `JPH::PhysicsSystem::Update`.
+    /// Executes one deterministic `Update(dt)` mirroring `JPH::PhysicsSystem::Update`,
+    /// splitting `dt` into at least `self.substeps` equal substeps so slow-FPS frames
+    /// never suffer silent `dt` clamping or slow-motion drift (`MOT-03`).
     pub fn update(&mut self, dt: f32) -> &[JoltContactManifold] {
-        let dt = dt.clamp(1e-4, 0.05);
+        if !dt.is_finite() || dt <= 0.0 {
+            return &self.last_contacts;
+        }
+        let min_rate_steps = (dt * 60.0).ceil().max(1.0) as usize;
+        let n = (self.substeps.max(1) as usize)
+            .max(min_rate_steps)
+            .min(240);
+        let sub_dt = (dt / (n as f32)).max(1e-5);
+        for _ in 0..n {
+            self.step_single(sub_dt);
+        }
+        self.sim_time_s += dt;
+        &self.last_contacts
+    }
+
+    fn step_single(&mut self, dt: f32) {
 
         // 0. Apply Hooke's-law Spring constraints with velocity damping
         let spring_forces: Vec<(JoltBodyId, JoltBodyId, Vec3)> = self
@@ -326,6 +343,5 @@ impl JoltPhysicsSystem {
         }
 
         self.last_contacts = contacts;
-        &self.last_contacts
     }
 }

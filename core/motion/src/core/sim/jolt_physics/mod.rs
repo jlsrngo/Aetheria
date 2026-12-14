@@ -29,7 +29,9 @@ pub use contact::JoltContactManifold;
 pub use joint::{constraint_bodies, constraint_meta, JoltConstraint};
 pub use ragdoll::JoltRagdoll;
 pub use shape::{CompoundChild, JoltShape};
-pub use system::{BrokenConstraintEvent, JoltPhysicsSystem, PhysicsAdapter};
+pub use system::{
+    BrokenConstraintEvent, JoltBodySnapshot, JoltPhysicsSystem, JoltWorldSnapshot, PhysicsAdapter,
+};
 pub use types::{BroadPhaseLayer, JoltBodyId, MotionType};
 
 #[cfg(test)]

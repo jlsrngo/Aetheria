@@ -262,3 +262,49 @@ fn kmot_sim9_motor_and_generic6dof_drive() {
     assert_eq!(n, 2);
     assert_eq!(sys3.constraints.len(), 2);
 }
+
+#[test]
+fn jolt_substeps_avoid_slow_motion_clamping_and_scrub_snapshots() {
+    // Low-FPS step (dt=1/12s = 0.0833s) previously clamped silently to 0.05s (slow-motion).
+    let mut slow = JoltPhysicsSystem::new();
+    let b_slow = slow.add_body(BodyCreationSettings::dynamic_sphere(
+        "ball",
+        Vec3::new(0.0, 2.0, 0.0),
+        0.1,
+        1.0,
+    ));
+    let mut fast = JoltPhysicsSystem::new();
+    let b_fast = fast.add_body(BodyCreationSettings::dynamic_sphere(
+        "ball",
+        Vec3::new(0.0, 2.0, 0.0),
+        0.1,
+        1.0,
+    ));
+
+    slow.record_snapshot(0, 0.0);
+    for s in 1..=3 {
+        slow.update(1.0 / 12.0);
+        slow.record_snapshot(s, slow.sim_time_s);
+    }
+    for _ in 0..15 {
+        fast.update(1.0 / 60.0);
+    }
+
+    let y_slow = slow.body(b_slow).unwrap().position.y;
+    let y_fast = fast.body(b_fast).unwrap().position.y;
+    assert!((slow.sim_time_s - 0.25).abs() < 1e-5);
+    assert!(
+        (y_slow - y_fast).abs() < 0.02,
+        "Substepping must integrate full 12fps dt without slow-motion clamp: y_slow={y_slow:.4} y_fast={y_fast:.4}"
+    );
+    // Analytic freefall at t=0.25s is ~ 2.0 - 0.5*9.81*0.0625 = 1.693m (old 0.05 clamp gave ~1.89m).
+    assert!(
+        y_slow < 1.75,
+        "Ball must reach analytic ~1.69m, not clamped ~1.89m: y_slow={y_slow:.4}"
+    );
+
+    // Backward scrub restores exact snapshot.
+    assert!(slow.restore_snapshot(0));
+    assert!((slow.body(b_slow).unwrap().position.y - 2.0).abs() < 1e-5);
+    assert!(slow.snapshot_at_time(0.25).is_some());
+}

@@ -491,3 +491,137 @@ fn kmot_sim20_cloth_point_cache_scrub_is_deterministic() {
     assert!(scene.sample_cloth_cache("a", 0.9).is_none(), "invalidated tail must not sample");
     assert!(scene.sample_cloth_cache("a", 0.1).is_some(), "head of cache remains");
 }
+
+#[test]
+fn mot_eval_consumes_softbody_particles_hair_volume_and_scrubs_rigid() {
+    let mut scene = UnifiedScene::from_forma_script(
+        "mot02_test",
+        Some("soft = box(1, 1, 1)\nrigid = box(1, 1, 1)"),
+    )
+    .expect("scene");
+
+    // 1. SoftBody deform + SoftBodyPositions in EvaluatedSceneFrame
+    let rest_frame = scene.evaluate_at(0.0).expect("rest eval");
+    let rest_verts: Vec<[f32; 3]> = rest_frame.parts["soft"]
+        .mesh_data
+        .vertices
+        .iter()
+        .map(|v| v.pos)
+        .collect();
+    scene
+        .attach_softbody_entity("soft", motion::SoftBodyConfig::default(), vec![])
+        .expect("attach softbody");
+    for _ in 0..8 {
+        scene
+            .step_softbody_entity("soft", 1.0 / 30.0, None, &[], &[], Some(-10.0))
+            .unwrap();
+    }
+
+    // 2. ParticleSystem
+    let ids = motion::available_emitter_ids();
+    let spec = motion::load_emitter_preset("spark_burst")
+        .or_else(|_| motion::load_emitter_preset(ids.first().map(String::as_str).unwrap_or("rain")))
+        .expect("emitter preset");
+    scene
+        .attach_particle_system(
+            "soft",
+            &spec,
+            glam::Vec3::new(0.0, 1.0, 0.0),
+            12,
+            motion::ParticleSimConfig::default(),
+        )
+        .expect("attach particles");
+    scene
+        .step_particle_system("soft", 1.0 / 30.0, &[], &[], Some(0.0), &[])
+        .unwrap();
+
+    // 3. HairSystem
+    scene
+        .attach_hair_system(
+            "soft",
+            motion::HairEmitterSpec {
+                root_count: 8,
+                segments: 4,
+                ..Default::default()
+            },
+            motion::HairSimParams::default(),
+        )
+        .expect("attach hair");
+
+    // 4. VolumeGrid
+    let vcfg = motion::VolumeSimConfig {
+        dims: [6, 6, 6],
+        bounds_min: [-0.5, 0.0, -0.5],
+        bounds_max: [0.5, 1.0, 0.5],
+        ..Default::default()
+    };
+    scene.attach_volume_sim("smoke", vcfg).expect("attach volume");
+    scene
+        .step_volume_sim(
+            "smoke",
+            1.0 / 30.0,
+            &[motion::VolumeEmitter {
+                center: [0.0, 0.3, 0.0],
+                radius: 0.25,
+                density_rate: 4.0,
+                temperature_target: 1.5,
+                fuel_rate: 0.5,
+                velocity: [0.0, 0.2, 0.0],
+                color: [1.0, 0.5, 0.2],
+            }],
+        )
+        .unwrap();
+
+    // 5. RigidBody with large 12fps steps + backward scrub verification
+    scene.enable_jolt_ground_physics(-5.0);
+    let body_id = scene
+        .attach_rigid_body_entity(
+            "rigid",
+            scene_core::unified_scene::RigidBodyKind::Active,
+            scene_core::unified_scene::RigidShapeKind::Box,
+            1.0,
+            0.4,
+            0.1,
+        )
+        .expect("attach rigid");
+    let rest_y = scene.jolt_world.as_ref().unwrap().body(body_id).unwrap().position.y;
+    for _ in 0..3 {
+        scene.step_rigid_bodies(1.0 / 12.0).unwrap();
+    }
+    let end_y = scene.jolt_world.as_ref().unwrap().body(body_id).unwrap().position.y;
+    assert!(end_y < rest_y - 0.2, "12fps Jolt steps must fall full 0.25s: {rest_y} -> {end_y}");
+
+    let frame_t0 = scene.evaluate_at(0.0).expect("scrub back to t=0");
+    let frame_end = scene.evaluate_at(0.25).expect("eval at t=0.25");
+
+    // Verify all 4 active sims appear in EvaluatedSceneFrame (`MOT-02`).
+    assert!(frame_end.soft_body_positions.contains_key("soft"));
+    assert!(!frame_end.particles["soft"].is_empty());
+    assert!(frame_end.hair_strands["soft"].len() >= 8);
+    assert!(frame_end.volume_grids.contains_key("smoke"));
+
+    // Verify softbody deformation is reflected in evaluated part vertices (moved under gravity).
+    let max_soft_disp = rest_verts
+        .iter()
+        .zip(frame_t0.parts["soft"].mesh_data.vertices.iter())
+        .map(|(a, b)| {
+            ((b.pos[0] - a[0]).powi(2) + (b.pos[1] - a[1]).powi(2) + (b.pos[2] - a[2]).powi(2)).sqrt()
+        })
+        .fold(0.0f32, f32::max);
+    assert!(
+        max_soft_disp > 0.01,
+        "SoftBody deformed positions must flow into evaluated mesh (max_disp={max_soft_disp})"
+    );
+
+    // Verify backward scrub to t=0 restores rigid body initial rest Y vs t=0.25 fallen Y (`MOT-03`).
+    let rigid_avg_y = |f: &scene_core::unified_scene::EvaluatedSceneFrame| -> f32 {
+        let verts = &f.parts["rigid"].mesh_data.vertices;
+        verts.iter().map(|v| v.pos[1]).sum::<f32>() / verts.len() as f32
+    };
+    assert!(
+        rigid_avg_y(&frame_t0) > rigid_avg_y(&frame_end) + 0.15,
+        "Backward scrub to t=0 must restore rest height vs t=0.25: t0={} end={}",
+        rigid_avg_y(&frame_t0),
+        rigid_avg_y(&frame_end)
+    );
+}

@@ -613,15 +613,36 @@ impl UnifiedScene {
     }
 
     /// Steps the Jolt world (rigid bodies + ragdoll/character if enabled
-    /// separately via `step_jolt_physics`).
+    /// separately via `step_jolt_physics`) and records timeline snapshots for scrubbing (`MOT-03`).
     pub fn step_rigid_bodies(&mut self, dt: f32) -> Result<usize, String> {
         self.ensure_jolt_world();
         let world = self.jolt_world.as_mut().expect("world");
+        if world.snapshots.is_empty() && world.sim_time_s == 0.0 {
+            world.record_snapshot(0, 0.0);
+        }
         let _ = world.update(dt);
+        let frame_i = (world.sim_time_s * 30.0).round().max(1.0) as i32;
+        world.record_snapshot(frame_i, world.sim_time_s);
         let contacts = world.last_contacts.len();
         self.depsgraph.mark_pose_dirty();
         self.datablocks.invalidate_frames();
         Ok(contacts)
+    }
+
+    /// Scrubs rigid bodies cleanly to cached/stepped state at `time_s` (`MOT-03`).
+    pub fn restore_rigid_bodies_at_time(&mut self, time_s: f32) -> bool {
+        let Some(world) = self.jolt_world.as_mut() else {
+            return false;
+        };
+        let Some(frame) = world.snapshot_at_time(time_s).map(|s| s.frame) else {
+            return false;
+        };
+        let ok = world.restore_snapshot(frame);
+        if ok {
+            self.depsgraph.mark_pose_dirty();
+            self.datablocks.invalidate_frames();
+        }
+        ok
     }
 
     /// K-SIM8 kinematic drive: sets a Kinematic body's transform directly.
@@ -678,6 +699,10 @@ impl UnifiedScene {
                 self.jolt_world.as_mut().expect("world").update(dt);
             }
             let t = f as f32 * dt;
+            self.jolt_world
+                .as_mut()
+                .expect("world")
+                .record_snapshot(f as i32, t);
             let (pos, rot) = {
                 let b = self
                     .jolt_world
@@ -997,18 +1022,14 @@ impl UnifiedScene {
         self.volume_sims.keys().map(|s| s.as_str()).collect()
     }
 
-    /// K-SIM21: converts attached gas grids to render-cpu
-    /// `VolumeGridBox`es for offline/CPU volumetric rendering
-    /// (density/temperature + K-SIM7 RGB smoke color preserved).
-    pub fn volume_grid_boxes(&self) -> Vec<render_cpu::cpu::volume::VolumeGridBox> {
-        let mut out = Vec::new();
-        for grid in self.volume_sims.values() {
-            let (dims, bmin, bmax, density, temperature) = grid.export_voxel_data();
-            let n = dims[0] * dims[1] * dims[2];
-            let color: Vec<render_cpu::ir::Vec3> = if grid.color_r.len() == n
-                && grid.color_g.len() == n
-                && grid.color_b.len() == n
-            {
+    /// K-SIM21: converts one gas grid to a render-cpu `VolumeGridBox`.
+    pub(crate) fn volume_grid_to_box(
+        grid: &motion::VolumeGrid3D,
+    ) -> render_cpu::cpu::volume::VolumeGridBox {
+        let (dims, bmin, bmax, density, temperature) = grid.export_voxel_data();
+        let n = dims[0] * dims[1] * dims[2];
+        let color: Vec<render_cpu::ir::Vec3> =
+            if grid.color_r.len() == n && grid.color_g.len() == n && grid.color_b.len() == n {
                 (0..n)
                     .map(|i| {
                         render_cpu::ir::Vec3::new(grid.color_r[i], grid.color_g[i], grid.color_b[i])
@@ -1017,22 +1038,30 @@ impl UnifiedScene {
             } else {
                 Vec::new()
             };
-            out.push(render_cpu::cpu::volume::VolumeGridBox {
-                dims,
-                bounds_min: render_cpu::ir::Vec3::from_array(bmin),
-                bounds_max: render_cpu::ir::Vec3::from_array(bmax),
-                density,
-                temperature,
-                color,
-                albedo: render_cpu::ir::Vec3::splat(0.85),
-                sigma_scale: 1.5,
-                emission_scale: 1.5,
-                anisotropy: 0.35,
-                step_rate: 1.0,
-                max_steps: 0,
-            });
+        render_cpu::cpu::volume::VolumeGridBox {
+            dims,
+            bounds_min: render_cpu::ir::Vec3::from_array(bmin),
+            bounds_max: render_cpu::ir::Vec3::from_array(bmax),
+            density,
+            temperature,
+            color,
+            albedo: render_cpu::ir::Vec3::splat(0.85),
+            sigma_scale: 1.5,
+            emission_scale: 1.5,
+            anisotropy: 0.35,
+            step_rate: 1.0,
+            max_steps: 0,
         }
-        out
+    }
+
+    /// K-SIM21: converts attached gas grids to render-cpu
+    /// `VolumeGridBox`es for offline/CPU volumetric rendering
+    /// (density/temperature + K-SIM7 RGB smoke color preserved).
+    pub fn volume_grid_boxes(&self) -> Vec<render_cpu::cpu::volume::VolumeGridBox> {
+        self.volume_sims
+            .values()
+            .map(Self::volume_grid_to_box)
+            .collect()
     }
 
     // --- K-SIM2 soft bodies ---

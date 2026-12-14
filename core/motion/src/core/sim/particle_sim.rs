@@ -9,8 +9,9 @@ use super::particles::{
     rand01, EmitterSourceShape, EmitterSpecV1, Particle3dSample, GRAVITY_Y,
 };
 use glam::{Quat, Vec3};
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum RotationMode {
     #[default]
     None,
@@ -25,7 +26,7 @@ pub enum RotationMode {
     NormalTangent,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum CollisionMode {
     #[default]
     Bounce,
@@ -33,7 +34,7 @@ pub enum CollisionMode {
     Stick,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParticleSimConfig {
     pub substeps: u32,
     pub brownian: f32,
@@ -64,7 +65,7 @@ impl Default for ParticleSimConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ParticleState {
     pub index: usize,
     pub position: Vec3,
@@ -79,7 +80,7 @@ pub struct ParticleState {
     stuck: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParticleSim {
     pub particles: Vec<ParticleState>,
     pub config: ParticleSimConfig,

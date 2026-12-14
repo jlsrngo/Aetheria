@@ -171,6 +171,14 @@ pub struct EvaluatedSceneFrame {
     /// K-GP24 resolved GP parameter overrides (modifier and
     /// shader-FX parameters by path) for this frame.
     pub gp_parameters: BTreeMap<String, f64>,
+    /// K-SIM2 evaluated soft-body vertex positions by entity id (`MOT-02`).
+    pub soft_body_positions: BTreeMap<String, Vec<[f32; 3]>>,
+    /// K-SIM10 sampled particle systems by entity/sim id (`MOT-02`).
+    pub particles: BTreeMap<String, Vec<motion::Particle3dSample>>,
+    /// K-SIM4 evaluated particle hair strands by entity id (`MOT-02`).
+    pub hair_strands: BTreeMap<String, Vec<Vec<[f32; 3]>>>,
+    /// K-SIM7 live volumetric gas grids by name (`MOT-02`).
+    pub volume_grids: BTreeMap<String, render_cpu::cpu::volume::VolumeGridBox>,
 }
 
 /// Unified multi-kernel scene graph linking Construction, Forma, Rig, Motion, Material Core, and Render.

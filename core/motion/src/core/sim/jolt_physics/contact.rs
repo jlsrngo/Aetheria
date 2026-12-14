@@ -62,7 +62,8 @@ pub(super) fn solve_contact_velocity(
         return;
     }
 
-    let bias = (baumgarte / dt) * (c.penetration - slop).max(0.0);
+    // Keep Baumgarte velocity bias bounded and invariant under fine substeps (`MOT-03`).
+    let bias = ((baumgarte / dt.max(1.0 / 60.0)) * (c.penetration - slop).max(0.0)).min(2.0);
     let dj = (-(vn) + bias.max(rest_bias)) / k_n;
     let old_j = c.normal_impulse;
     c.normal_impulse = (old_j + dj).max(0.0);

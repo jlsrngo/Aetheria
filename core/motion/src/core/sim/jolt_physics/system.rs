@@ -1,4 +1,4 @@
-﻿//! Authoritative `JoltPhysicsSystem` state, body accessors, and adapter contract.
+//! Authoritative `JoltPhysicsSystem` state, body accessors, and adapter contract.
 use super::body::{BodyCreationSettings, JoltBody};
 use super::contact::JoltContactManifold;
 use super::joint::JoltConstraint;
@@ -15,6 +15,25 @@ pub struct BrokenConstraintEvent {
     pub impulse: f32,
 }
 
+/// Per-body state snapshot for deterministic timeline scrubbing & caching (`MOT-03`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JoltBodySnapshot {
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub linear_velocity: Vec3,
+    pub angular_velocity: Vec3,
+    pub sleeping: bool,
+    pub sleep_time: f32,
+}
+
+/// Complete world snapshot at one simulation frame/time (`MOT-03`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JoltWorldSnapshot {
+    pub frame: i32,
+    pub time_s: f32,
+    pub bodies: BTreeMap<JoltBodyId, JoltBodySnapshot>,
+}
+
 /// Complete deterministic pure-Rust `JoltPhysicsSystem`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JoltPhysicsSystem {
@@ -23,6 +42,12 @@ pub struct JoltPhysicsSystem {
     pub position_steps: usize,
     pub baumgarte: f32,
     pub slop: f32,
+    /// Substeps per `update(dt)` call (Blender `rigidbody.cc` default = 10).
+    #[serde(default = "default_jolt_substeps")]
+    pub substeps: u32,
+    /// Accumulated simulation time in seconds advanced via `update(dt)`.
+    #[serde(default)]
+    pub sim_time_s: f32,
     pub bodies: BTreeMap<JoltBodyId, JoltBody>,
     pub constraints: Vec<JoltConstraint>,
     pub last_contacts: Vec<JoltContactManifold>,
@@ -32,11 +57,18 @@ pub struct JoltPhysicsSystem {
     /// K-SIM9 breakable-constraint break events accumulated this session.
     #[serde(default)]
     pub broken_constraints: Vec<BrokenConstraintEvent>,
+    /// Cached rigid-body snapshots keyed by frame index for backward/forward scrubbing.
+    #[serde(default)]
+    pub snapshots: BTreeMap<i32, JoltWorldSnapshot>,
     next_id: u32,
 }
 
 fn default_true_sleep() -> bool {
     true
+}
+
+fn default_jolt_substeps() -> u32 {
+    10
 }
 
 impl Default for JoltPhysicsSystem {
@@ -47,11 +79,14 @@ impl Default for JoltPhysicsSystem {
             position_steps: 4,
             baumgarte: 0.22,
             slop: 0.002,
+            substeps: 10,
+            sim_time_s: 0.0,
             bodies: BTreeMap::new(),
             constraints: Vec::new(),
             last_contacts: Vec::new(),
             allow_sleeping: true,
             broken_constraints: Vec::new(),
+            snapshots: BTreeMap::new(),
             next_id: 1,
         }
     }
@@ -183,6 +218,67 @@ impl JoltPhysicsSystem {
             b.sleeping = false;
             b.sleep_time = 0.0;
         }
+    }
+
+    /// Captures all body transforms and velocities at `(frame, time_s)`.
+    pub fn record_snapshot(&mut self, frame: i32, time_s: f32) {
+        let mut snap_bodies = BTreeMap::new();
+        for (&id, b) in &self.bodies {
+            snap_bodies.insert(
+                id,
+                JoltBodySnapshot {
+                    position: b.position,
+                    rotation: b.rotation,
+                    linear_velocity: b.linear_velocity,
+                    angular_velocity: b.angular_velocity,
+                    sleeping: b.sleeping,
+                    sleep_time: b.sleep_time,
+                },
+            );
+        }
+        self.snapshots.insert(
+            frame,
+            JoltWorldSnapshot {
+                frame,
+                time_s,
+                bodies: snap_bodies,
+            },
+        );
+    }
+
+    /// Restores rigid body transforms/velocities from cached `frame` (`false` if missing).
+    pub fn restore_snapshot(&mut self, frame: i32) -> bool {
+        let Some(snap) = self.snapshots.get(&frame).cloned() else {
+            return false;
+        };
+        for (&id, bs) in &snap.bodies {
+            if let Some(b) = self.bodies.get_mut(&id) {
+                b.position = bs.position;
+                b.rotation = bs.rotation;
+                b.linear_velocity = bs.linear_velocity;
+                b.angular_velocity = bs.angular_velocity;
+                b.sleeping = bs.sleeping;
+                b.sleep_time = bs.sleep_time;
+            }
+        }
+        self.sim_time_s = snap.time_s;
+        true
+    }
+
+    /// Looks up the latest snapshot at or near `time_s` for non-destructive timeline scrubbing.
+    pub fn snapshot_at_time(&self, time_s: f32) -> Option<&JoltWorldSnapshot> {
+        let mut best: Option<&JoltWorldSnapshot> = None;
+        let mut best_diff = f32::INFINITY;
+        for snap in self.snapshots.values() {
+            if snap.time_s <= time_s + 1e-4 {
+                let d = (time_s - snap.time_s).abs();
+                if d < best_diff {
+                    best_diff = d;
+                    best = Some(snap);
+                }
+            }
+        }
+        best.or_else(|| self.snapshots.values().next())
     }
 }
 

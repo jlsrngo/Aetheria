@@ -83,9 +83,9 @@ pub use core::timeline::tracking_solve::{
 };
 pub use core::jolt_physics::{
     constraint_bodies, constraint_meta, mass_from_mesh, BodyCreationSettings, BroadPhaseLayer,
-    BrokenConstraintEvent, CompoundChild, GroundState, JoltBody, JoltBodyId,
+    BrokenConstraintEvent, CompoundChild, GroundState, JoltBody, JoltBodyId, JoltBodySnapshot,
     JoltCharacterVirtual, JoltConstraint, JoltContactManifold, JoltPhysicsSystem, JoltRagdoll,
-    JoltShape, MotionType, PhysicsAdapter,
+    JoltShape, JoltWorldSnapshot, MotionType, PhysicsAdapter,
 };
 pub use core::kernel::{
     compose_hierarchy, evaluate_motion_op, KinematicChain, KinematicJoint, TransformState,

@@ -1135,6 +1135,10 @@ impl UnifiedScene {
                 // K-GP-A3: non-rendered view layer suppresses GP too.
                 gp_strokes: Vec::new(),
                 gp_parameters: BTreeMap::new(),
+                soft_body_positions: BTreeMap::new(),
+                particles: BTreeMap::new(),
+                hair_strands: BTreeMap::new(),
+                volume_grids: BTreeMap::new(),
             });
         }
         for id in &self.build_order {
@@ -1247,6 +1251,28 @@ impl UnifiedScene {
                 }
             }
 
+            // K-SIM2: apply active SoftBody deformation when not overridden by active cloth (`MOT-02`).
+            let softbody_poly_opt: Option<PolyMesh> = if !self.active_cloths.contains_key(&ent.id) {
+                self.soft_bodies
+                    .get(&ent.id)
+                    .or_else(|| self.motion.as_ref().and_then(|w| w.soft_bodies.get(&ent.id)))
+                    .filter(|sb| sb.positions.len() == eval_poly.verts.len())
+                    .map(|sb| {
+                        let mut deformed = (*eval_poly).clone();
+                        for (i, p) in sb.positions.iter().enumerate() {
+                            deformed.verts[i] = geometry::core::math::Vec3::new(
+                                p.x as f64,
+                                p.y as f64,
+                                p.z as f64,
+                            );
+                        }
+                        deformed
+                    })
+            } else {
+                None
+            };
+            let eval_poly_sim: &PolyMesh = softbody_poly_opt.as_ref().unwrap_or(eval_poly);
+
             let mut mesh_data = if let Some(sb) = self.active_cloths.get(&ent.id) {
                 // K-SIM20: baked point cache wins for deterministic scrubbing.
                 let cached = self.sample_cloth_cache(&ent.id, time_s).and_then(|positions| {
@@ -1256,24 +1282,24 @@ impl UnifiedScene {
                         c
                     })
                 });
-                let simulated = cached.as_ref().unwrap_or(sb).to_forma_mesh(eval_poly);
+                let simulated = cached.as_ref().unwrap_or(sb).to_forma_mesh(eval_poly_sim);
                 poly_mesh_to_mesh_data(&simulated)
             } else if let Some(ref rig) = working_rig {
                 if rig.bindings.contains_key(&ent.forma_part) {
                     crate::bridges::rig_core_bridge::build_skinned_mesh_data_for_rig_part(
-                        eval_poly,
+                        eval_poly_sim,
                         rig,
                         &poses,
                         &ent.forma_part,
                     )?
-                } else if morphed_poly_opt.is_some() {
-                    poly_mesh_to_mesh_data(eval_poly)
+                } else if morphed_poly_opt.is_some() || softbody_poly_opt.is_some() {
+                    poly_mesh_to_mesh_data(eval_poly_sim)
                 } else {
-                    let geom_hash = mesh_deterministic_hash(eval_poly);
+                    let geom_hash = mesh_deterministic_hash(eval_poly_sim);
                     let (cached_mesh, hit) =
                         self.datablocks
                             .get_or_build_rest_mesh(&ent.id, geom_hash, || {
-                                poly_mesh_to_mesh_data(eval_poly)
+                                poly_mesh_to_mesh_data(eval_poly_sim)
                             });
                     if hit {
                         self.depsgraph.record_mesh_view_hit();
@@ -1282,14 +1308,14 @@ impl UnifiedScene {
                     }
                     (*cached_mesh).clone()
                 }
-            } else if morphed_poly_opt.is_some() {
-                poly_mesh_to_mesh_data(eval_poly)
+            } else if morphed_poly_opt.is_some() || softbody_poly_opt.is_some() {
+                poly_mesh_to_mesh_data(eval_poly_sim)
             } else {
-                let geom_hash = mesh_deterministic_hash(eval_poly);
+                let geom_hash = mesh_deterministic_hash(eval_poly_sim);
                 let (cached_mesh, hit) =
                     self.datablocks
                         .get_or_build_rest_mesh(&ent.id, geom_hash, || {
-                            poly_mesh_to_mesh_data(eval_poly)
+                            poly_mesh_to_mesh_data(eval_poly_sim)
                         });
                 if hit {
                     self.depsgraph.record_mesh_view_hit();
@@ -1315,9 +1341,14 @@ impl UnifiedScene {
                         | crate::unified_scene::types::RigidBodyKind::Kinematic
                 ) {
                     if let Some(world) = &self.jolt_world {
-                        if let Some(body) = world.bodies.get(&comp.body_id) {
-                            let drot = (body.rotation * comp.init_rotation.inverse()).normalize();
-                            let dpos = body.position - comp.init_position;
+                        let body_pose = world
+                            .snapshot_at_time(time_s)
+                            .and_then(|snap| snap.bodies.get(&comp.body_id))
+                            .map(|bs| (bs.position, bs.rotation))
+                            .or_else(|| world.bodies.get(&comp.body_id).map(|b| (b.position, b.rotation)));
+                        if let Some((b_pos, b_rot)) = body_pose {
+                            let drot = (b_rot * comp.init_rotation.inverse()).normalize();
+                            let dpos = b_pos - comp.init_position;
                             if dpos.length_squared() > 1e-12 || drot.angle_between(glam::Quat::IDENTITY) > 1e-9 {
                                 for v in mesh_data.vertices.iter_mut() {
                                     let rel = glam::Vec3::from_array(v.pos) - comp.init_position;
@@ -1522,6 +1553,53 @@ impl UnifiedScene {
             }
         }
 
+        // K-SIM2/4/7/10: sample all active simulation subsystems into EvaluatedSceneFrame (`MOT-02`).
+        let mut soft_body_positions: BTreeMap<String, Vec<[f32; 3]>> = BTreeMap::new();
+        for (id, sb) in &self.soft_bodies {
+            soft_body_positions.insert(id.clone(), sb.positions.iter().map(|p| p.to_array()).collect());
+        }
+        let mut particles: BTreeMap<String, Vec<motion::Particle3dSample>> = BTreeMap::new();
+        for (id, ps) in &self.particle_sims {
+            particles.insert(id.clone(), ps.samples());
+        }
+        let mut hair_strands: BTreeMap<String, Vec<Vec<[f32; 3]>>> = BTreeMap::new();
+        for (id, hs) in &self.hair_systems {
+            hair_strands.insert(
+                id.clone(),
+                hs.strands
+                    .iter()
+                    .map(|s| s.points.iter().map(|p| p.to_array()).collect())
+                    .collect(),
+            );
+        }
+        let mut volume_grids: BTreeMap<String, render_cpu::cpu::volume::VolumeGridBox> = BTreeMap::new();
+        for (id, vg) in &self.volume_sims {
+            volume_grids.insert(id.clone(), Self::volume_grid_to_box(vg));
+        }
+        if let Some(ref world) = self.motion {
+            for (id, sb) in &world.soft_bodies {
+                soft_body_positions
+                    .entry(id.clone())
+                    .or_insert_with(|| sb.positions.iter().map(|p| p.to_array()).collect());
+            }
+            for (id, ps) in &world.particle_sims {
+                particles.entry(id.clone()).or_insert_with(|| ps.samples());
+            }
+            for (id, hs) in &world.hair_systems {
+                hair_strands.entry(id.clone()).or_insert_with(|| {
+                    hs.strands
+                        .iter()
+                        .map(|s| s.points.iter().map(|p| p.to_array()).collect())
+                        .collect()
+                });
+            }
+            for (id, vg) in &world.volume_sims {
+                volume_grids
+                    .entry(id.clone())
+                    .or_insert_with(|| Self::volume_grid_to_box(vg));
+            }
+        }
+
         Ok(EvaluatedSceneFrame {
             time_s,
             poses,
@@ -1531,6 +1609,10 @@ impl UnifiedScene {
             light_params,
             gp_strokes,
             gp_parameters,
+            soft_body_positions,
+            particles,
+            hair_strands,
+            volume_grids,
         })
     }
 }

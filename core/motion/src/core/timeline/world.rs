@@ -38,6 +38,14 @@ pub struct SimulationWorld {
     #[serde(default)]
     pub jolt: JoltPhysicsSystem,
     pub cloths: BTreeMap<String, ClothSim>,
+    #[serde(default)]
+    pub particle_sims: BTreeMap<String, crate::core::sim::particle_sim::ParticleSim>,
+    #[serde(default)]
+    pub soft_bodies: BTreeMap<String, crate::core::sim::softbody::SoftBody>,
+    #[serde(default)]
+    pub hair_systems: BTreeMap<String, crate::core::sim::particle_hair::HairSystem>,
+    #[serde(default)]
+    pub volume_sims: BTreeMap<String, crate::core::volume_sim::VolumeGrid3D>,
     pub chains: BTreeMap<String, KinematicChain>,
     #[serde(default)]
     pub chain_targets: BTreeMap<String, Vec3>,
@@ -57,6 +65,10 @@ impl Default for SimulationWorld {
             world_states: BTreeMap::new(),
             jolt: JoltPhysicsSystem::new(),
             cloths: BTreeMap::new(),
+            particle_sims: BTreeMap::new(),
+            soft_bodies: BTreeMap::new(),
+            hair_systems: BTreeMap::new(),
+            volume_sims: BTreeMap::new(),
             chains: BTreeMap::new(),
             chain_targets: BTreeMap::new(),
             cache: Vec::new(),
@@ -173,22 +185,37 @@ impl SimulationWorld {
             self.local_states = updated_locals;
         }
 
-        // 2. Step sole authoritative JoltPhysicsSystem
+        // 2. Step sole authoritative JoltPhysicsSystem with substeps & frame snapshot cache (`MOT-03`)
+        if self.jolt.snapshots.is_empty() && self.step_index == 1 {
+            self.jolt.record_snapshot(0, 0.0);
+        }
         let substeps = self
             .program
             .as_ref()
             .map(|p| p.solver.substeps)
-            .unwrap_or(2)
+            .unwrap_or(10)
             .max(1);
-        let sub_dt = self.fixed_dt / substeps as f32;
-        for _ in 0..substeps {
-            self.jolt.update(sub_dt);
-        }
+        self.jolt.substeps = substeps;
+        self.jolt.update(self.fixed_dt);
+        let frame_idx = (self.sim_time * 30.0).round().max(1.0) as i32;
+        self.jolt.record_snapshot(frame_idx, self.sim_time);
 
-        // 3. Step XPBD Cloth simulations
+        // 3. Step XPBD Cloth, SoftBody, Particle, Hair & Volume simulations (`MOT-02`)
         let g = self.jolt.gravity;
         for cloth in self.cloths.values_mut() {
             cloth.step(self.fixed_dt, g, 6);
+        }
+        for sb in self.soft_bodies.values_mut() {
+            sb.step(self.fixed_dt, None, &[], &[], None);
+        }
+        for ps in self.particle_sims.values_mut() {
+            ps.step(self.fixed_dt, &[], &[], None, &[]);
+        }
+        for hair in self.hair_systems.values_mut() {
+            crate::core::sim::particle_hair::step_hair_system(hair, g, self.fixed_dt, 4, None);
+        }
+        for vol in self.volume_sims.values_mut() {
+            vol.step(self.fixed_dt, &[]);
         }
 
         // 4. Sync authoritative Jolt body states into local_states & compose world hierarchy
