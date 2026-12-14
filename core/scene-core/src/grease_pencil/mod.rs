@@ -1109,7 +1109,7 @@ fn gp_stroke_miter_angle_rad(stroke: &GpStroke) -> f32 {
     match stroke.corner_type {
         GpCornerType::Round => 0.0,
         GpCornerType::Bevel => std::f32::consts::PI,
-        GpCornerType::Sharp => stroke.miter_angle_deg.to_radians(),
+        GpCornerType::Sharp => stroke.miter_angle_deg.clamp(0.0, 179.9).to_radians(),
     }
 }
 

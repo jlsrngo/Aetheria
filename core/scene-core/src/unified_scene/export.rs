@@ -367,9 +367,11 @@ impl UnifiedScene {
                                 &gp_onion,
                             );
                             let blend_mode = match slice[0].blend_mode {
-                                crate::grease_pencil::GpBlendMode::None
-                                | crate::grease_pencil::GpBlendMode::Divide => {
+                                crate::grease_pencil::GpBlendMode::None => {
                                     render_cpu::cpu::gp::CpuGpBlendMode::Regular
+                                }
+                                crate::grease_pencil::GpBlendMode::Divide => {
+                                    render_cpu::cpu::gp::CpuGpBlendMode::Divide
                                 }
                                 crate::grease_pencil::GpBlendMode::Multiply => {
                                     render_cpu::cpu::gp::CpuGpBlendMode::Multiply
@@ -381,7 +383,7 @@ impl UnifiedScene {
                                     render_cpu::cpu::gp::CpuGpBlendMode::Subtract
                                 }
                                 crate::grease_pencil::GpBlendMode::HardLight => {
-                                    render_cpu::cpu::gp::CpuGpBlendMode::Overlay
+                                    render_cpu::cpu::gp::CpuGpBlendMode::HardLight
                                 }
                             };
                             let cpu_segs = segs
@@ -521,10 +523,13 @@ impl UnifiedScene {
         let mut key_of_group: std::collections::HashMap<(String, String), u64> =
             std::collections::HashMap::new();
         for (slot, &gi) in upload_order.iter().enumerate() {
-            key_of_group.insert(
-                (groups[gi].datablock.clone(), groups[gi].layer_name.clone()),
-                GP_LAYER_KEY_BASE + slot as u64 * 4,
-            );
+            let first = &frame.gp_strokes[groups[gi].range.0];
+            if first.onion_fade.is_none() {
+                key_of_group.insert(
+                    (groups[gi].datablock.clone(), groups[gi].layer_name.clone()),
+                    GP_LAYER_KEY_BASE + slot as u64 * 4,
+                );
+            }
         }
         for (slot, &gi) in upload_order.iter().enumerate() {
             let group = &groups[gi];
@@ -538,6 +543,7 @@ impl UnifiedScene {
                 &gp_onion,
             );
             if !strokes[0].layer_visible {
+                renderer.remove_gp_layer(key);
                 renderer.upload_gp_mask_source(key, &segs, &fills)?;
                 continue;
             }

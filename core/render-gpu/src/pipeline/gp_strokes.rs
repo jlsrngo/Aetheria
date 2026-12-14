@@ -722,14 +722,14 @@ fn gp_lighting(wpos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
             vis *= smoothstep(0.0, 1.0, (ellipse - gl.position_spot.w) / gl.forward_blend.w);
             vis *= step(0.0, local_L.z);
         }
-        let L2 = dot(L, L);
+        let L2 = max(dot(L, L), 1e-6);
         if (ltype < 2u) {
             vis /= L2;
         } else {
             L = gl.forward_blend.xyz;
         }
         if (ltype != 3u) {
-            L /= sqrt(dot(L, L));
+            L /= sqrt(max(dot(L, L), 1e-6));
             vis *= clamp(dot(normal, L), 0.0, 1.0);
         }
         light_accum += vis * gl.color_type.xyz;
@@ -916,7 +916,8 @@ fn stroke_mask(p1: vec2<f32>, p2: vec2<f32>, p0: vec2<f32>, p3: vec2<f32>, uv: v
     return segment_mask(frag, p1, p2, p0, p3, thickness, hardfac, miter_limit);
 }
 fn project_ss(v: vec4<f32>) -> vec2<f32> {
-    return ((v.xy / v.w) * 0.5 + 0.5) * u.viewport_res.xy;
+    let safe_w = select(v.w, 1e-4, v.w <= 1e-4);
+    return ((v.xy / safe_w) * 0.5 + 0.5) * u.viewport_res.xy;
 }
 fn thickness_modulate(thickness: f32) -> f32 {
     let m3 = mat3x3<f32>(u.model[0].xyz, u.model[1].xyz, u.model[2].xyz);
@@ -1044,7 +1045,7 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
         }
         let miter = vec2<f32>(-miter_tan.y, miter_tan.x);
         var screen_ofs = miter * y;
-        if ((is_stroke_start && s.strength.x > 0.0) || (is_stroke_end && s.p1.w > 0.0) ||
+        if ((is_stroke_start && s.strength.x > 0.0) || (is_stroke_end && s.p2.w > 0.0) ||
             (miter_break && !is_stroke_start && !is_stroke_end)) {
             screen_ofs += line * x;
         }
@@ -1097,14 +1098,14 @@ fn gp_lighting(wpos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
             vis *= smoothstep(0.0, 1.0, (ellipse - gl.position_spot.w) / gl.forward_blend.w);
             vis *= step(0.0, local_L.z);
         }
-        let L2 = dot(L, L);
+        let L2 = max(dot(L, L), 1e-6);
         if (ltype < 2u) {
             vis /= L2;
         } else {
             L = gl.forward_blend.xyz;
         }
         if (ltype != 3u) {
-            L /= sqrt(dot(L, L));
+            L /= sqrt(max(dot(L, L), 1e-6));
             vis *= clamp(dot(normal, L), 0.0, 1.0);
         }
         light_accum += vis * gl.color_type.xyz;
@@ -1252,23 +1253,27 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         out_p = dp + s.rgb;
         out_a = clamp(da + s.a, 0.0, 1.0);
     } else if (mode == 2u) {
-        out_p = max(dp - s.rgb, vec3<f32>(0.0));
-        out_a = da;
+        let b = max(dp - s.rgb, vec3<f32>(0.0));
+        out_p = mix(s.rgb, b, step(1e-4, da));
+        out_a = max(da, s.a);
     } else if (mode == 3u) {
-        out_p = mix(dp, dst.rgb * src_straight * da, s.a);
-        out_a = da;
+        let b = mix(dp, dst.rgb * src_straight * da, s.a);
+        out_p = mix(s.rgb, b, step(1e-4, da));
+        out_a = max(da, s.a);
     } else if (mode == 4u) {
         let blended = dst.rgb / max(src_straight, vec3<f32>(1e-4));
-        out_p = mix(dp, blended * da, s.a);
-        out_a = da;
+        let b = mix(dp, blended * da, s.a);
+        out_p = mix(s.rgb, b, step(1e-4, da));
+        out_a = max(da, s.a);
     } else if (mode == 5u) {
         let hl = select(
             1.0 - 2.0 * (1.0 - dst.rgb) * (1.0 - src_straight),
             2.0 * dst.rgb * src_straight,
             src_straight < vec3<f32>(0.5),
         );
-        out_p = mix(dp, hl * da, s.a);
-        out_a = da;
+        let b = mix(dp, hl * da, s.a);
+        out_p = mix(s.rgb, b, step(1e-4, da));
+        out_a = max(da, s.a);
     } else {
         out_p = s.rgb + dp * (1.0 - s.a);
         out_a = s.a + da * (1.0 - s.a);

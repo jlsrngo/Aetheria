@@ -34,6 +34,8 @@ pub enum CpuGpBlendMode {
     Multiply,
     Add,
     Subtract,
+    Divide,
+    HardLight,
     Overlay,
 }
 
@@ -90,6 +92,17 @@ fn blend_pixel(dst: &mut [u8], src: [f32; 4], layer_opacity: f32, mode: CpuGpBle
         CpuGpBlendMode::Multiply => (dr * sr, dg * sg, db * sb),
         CpuGpBlendMode::Add => ((dr + sr).min(1.0), (dg + sg).min(1.0), (db + sb).min(1.0)),
         CpuGpBlendMode::Subtract => ((dr - sr).max(0.0), (dg - sg).max(0.0), (db - sb).max(0.0)),
+        CpuGpBlendMode::Divide => (
+            (dr / sr.max(1e-4)).min(1.0),
+            (dg / sg.max(1e-4)).min(1.0),
+            (db / sb.max(1e-4)).min(1.0),
+        ),
+        CpuGpBlendMode::HardLight => {
+            let hl = |d: f32, s: f32| {
+                if s < 0.5 { 2.0 * d * s } else { 1.0 - 2.0 * (1.0 - d) * (1.0 - s) }
+            };
+            (hl(dr, sr), hl(dg, sg), hl(db, sb))
+        }
         CpuGpBlendMode::Overlay => {
             let ov = |d: f32, s: f32| {
                 if d < 0.5 { 2.0 * d * s } else { 1.0 - 2.0 * (1.0 - d) * (1.0 - s) }
