@@ -652,7 +652,7 @@ fn lerp_stroke(a: &GpStrokeData, b: &GpStrokeData, u: f64) -> GpStrokeData {
                 ]
             })
             .collect(),
-        cyclic: a.cyclic,
+        cyclic: a.cyclic || b.cyclic,
     }
 }
 
@@ -699,11 +699,12 @@ pub fn interpolate_strokes_between_frames(
             let smoothed = smooth_stroke(&mixed.points, params.post_smooth_iterations);
             let hl = smooth_stroke(&mixed.handles_left, params.post_smooth_iterations);
             let hr = smooth_stroke(&mixed.handles_right, params.post_smooth_iterations);
+            let attr_resampled = sample_stroke_padded(&mixed, smoothed.len());
             let mut s = GpStrokeData::new(smoothed);
             s.handles_left = hl;
             s.handles_right = hr;
-            s.radii = mixed.radii.clone();
-            s.colors = mixed.colors.clone();
+            s.radii = attr_resampled.radii;
+            s.colors = attr_resampled.colors;
             s.cyclic = mixed.cyclic;
             mixed = sample_stroke_padded(&s, dst);
         }

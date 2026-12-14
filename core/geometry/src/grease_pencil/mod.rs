@@ -162,9 +162,9 @@ pub fn simplify_stroke_mode(points: &[Vec3], mode: GpSimplifyMode) -> Vec<Vec3> 
             // keeps endpoints and drops interior points within `distance` of
             // the current cluster anchor.
             let dist_sq = distance * distance;
-            let mut out = vec![points[0], points[1]];
-            let mut anchor = points[1];
-            for &pt in &points[2..points.len() - 1] {
+            let mut out = vec![points[0]];
+            let mut anchor = points[0];
+            for &pt in &points[1..points.len() - 1] {
                 if (pt - anchor).len_sq() > dist_sq {
                     out.push(pt);
                     anchor = pt;
@@ -416,7 +416,7 @@ mod tests {
         // Merge: interior points within 0.15 arc of cluster start collapse.
         let cluster = vec![v(0.0, 0.0), v(0.1, 0.0), v(0.2, 0.0), v(2.0, 0.0)];
         let merged = simplify_stroke_mode(&cluster, GpSimplifyMode::Merge(0.15));
-        assert_eq!(merged, vec![v(0.0, 0.0), v(0.1, 0.0), v(2.0, 0.0)]);
+        assert_eq!(merged, vec![v(0.0, 0.0), v(0.2, 0.0), v(2.0, 0.0)]);
         // Adaptive delegates to RDP.
         let bent = vec![v(0.0, 0.0), v(1.0, 0.05), v(2.0, 0.0)];
         assert_eq!(simplify_stroke_mode(&bent, GpSimplifyMode::Adaptive(0.1)).len(), 2);

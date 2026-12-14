@@ -133,6 +133,9 @@ pub fn gp_flood_fill_loop(
         ((seed.0 - origin.0) / cell).floor() as i64,
         ((seed.1 - origin.1) / cell).floor() as i64,
     );
+    if seed_cell.0 < 0 || seed_cell.1 < 0 || seed_cell.0 >= nx || seed_cell.1 >= ny {
+        return None;
+    }
     if barrier.contains(&seed_cell) {
         return None;
     }

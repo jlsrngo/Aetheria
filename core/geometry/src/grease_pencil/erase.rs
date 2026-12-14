@@ -116,10 +116,27 @@ pub fn gp_erase_stroke(
     }
     match mode {
         GpEraseMode::Stroke => {
-            let touched = stroke
-                .points
-                .iter()
-                .any(|p| (*p - center).len() <= radius);
+            let n = stroke.points.len();
+            let touched = if n == 1 {
+                (stroke.points[0] - center).len() <= radius
+            } else {
+                (0..n - 1)
+                    .map(|i| (i, i + 1))
+                    .chain(if stroke.cyclic { Some((n - 1, 0)) } else { None })
+                    .any(|(i, j)| {
+                        let a = stroke.points[i];
+                        let b = stroke.points[j];
+                        let ab = b - a;
+                        let len_sq = ab.dot(ab);
+                        let t = if len_sq > 1e-24 {
+                            ((center - a).dot(ab) / len_sq).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let closest = a + ab * t;
+                        (closest - center).len() <= radius
+                    })
+            };
             if touched {
                 Vec::new()
             } else {
@@ -193,14 +210,12 @@ pub fn gp_erase_stroke(
                     v
                 };
                 for (idx, (t0, t1)) in kept.iter().enumerate() {
-                    if idx > 0 {
+                    if idx > 0 || (*t0 > 1e-9 && !run.is_empty()) {
                         run.finish(&mut out);
                         run = RunBuilder::new();
                     }
                     for t in [*t0, *t1] {
                         let (p, hl, hr, r, c) = if (t - 0.0).abs() < 1e-12 {
-                            let (p0, h0, h1, r0, c0) = lerp_point(stroke, i, j, 0.0);
-                            let _ = (h0, h1, r0, c0);
                             lerp_point(stroke, i, j, 0.0)
                         } else if (t - 1.0).abs() < 1e-12 {
                             lerp_point(stroke, i, j, 1.0)
@@ -210,7 +225,7 @@ pub fn gp_erase_stroke(
                         run.push(p, hl, hr, r, c);
                     }
                 }
-                if kept.is_empty() {
+                if kept.is_empty() || kept.last().is_some_and(|(_, t1)| *t1 < 1.0 - 1e-9) {
                     run.finish(&mut out);
                     run = RunBuilder::new();
                 }
@@ -218,6 +233,19 @@ pub fn gp_erase_stroke(
             run.finish(&mut out);
             if !erased_any {
                 return vec![stroke.clone()];
+            }
+            if stroke.cyclic && out.len() >= 2 {
+                let first_start = out[0].points[0];
+                let last_end = *out.last().unwrap().points.last().unwrap();
+                if (first_start - last_end).len() <= 1e-6 {
+                    let first = out.remove(0);
+                    let last = out.last_mut().unwrap();
+                    last.points.extend(first.points.into_iter().skip(1));
+                    last.handles_left.extend(first.handles_left.into_iter().skip(1));
+                    last.handles_right.extend(first.handles_right.into_iter().skip(1));
+                    last.radii.extend(first.radii.into_iter().skip(1));
+                    last.colors.extend(first.colors.into_iter().skip(1));
+                }
             }
             out
         }
