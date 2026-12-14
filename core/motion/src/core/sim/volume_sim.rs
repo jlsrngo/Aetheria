@@ -219,9 +219,9 @@ fn sample_grid_trilinear(
 
 impl VolumeGrid3D {
     pub fn new(mut config: VolumeSimConfig) -> Self {
-        let nx = config.dims[0].clamp(4, 64);
-        let ny = config.dims[1].clamp(4, 64);
-        let nz = config.dims[2].clamp(4, 64);
+        let nx = config.dims[0].clamp(4, 256);
+        let ny = config.dims[1].clamp(4, 256);
+        let nz = config.dims[2].clamp(4, 256);
         config.dims = [nx, ny, nz];
         let n = nx * ny * nz;
         Self {
@@ -846,58 +846,114 @@ impl VolumeGrid3D {
     fn project_velocity(&mut self, dx: f32, dy: f32, dz: f32) {
         self.divergence.fill(0.0);
         self.pressure.fill(0.0);
-        let h2 = (dx * dx + dy * dy + dz * dz) / 3.0;
+        // MAC staggered face velocities (nx+1, ny, nz), (nx, ny+1, nz), (nx, ny, nz+1)
+        // to eliminate collocated checkerboard pressure decoupling.
+        let mut mac_u = vec![0.0f32; (self.nx + 1) * self.ny * self.nz];
+        let mut mac_v = vec![0.0f32; self.nx * (self.ny + 1) * self.nz];
+        let mut mac_w = vec![0.0f32; self.nx * self.ny * (self.nz + 1)];
+        let u_idx = |x: usize, y: usize, z: usize| (z * self.ny + y) * (self.nx + 1) + x;
+        let v_idx = |x: usize, y: usize, z: usize| (z * (self.ny + 1) + y) * self.nx + x;
+        let w_idx = |x: usize, y: usize, z: usize| (z * self.ny + y) * self.nx + x;
+
+        for z in 0..self.nz {
+            for y in 0..self.ny {
+                for x in 1..self.nx {
+                    mac_u[u_idx(x, y, z)] =
+                        0.5 * (self.vel_x[self.idx(x - 1, y, z)] + self.vel_x[self.idx(x, y, z)]);
+                }
+            }
+        }
+        for z in 0..self.nz {
+            for y in 1..self.ny {
+                for x in 0..self.nx {
+                    mac_v[v_idx(x, y, z)] =
+                        0.5 * (self.vel_y[self.idx(x, y - 1, z)] + self.vel_y[self.idx(x, y, z)]);
+                }
+            }
+        }
+        for z in 1..self.nz {
+            for y in 0..self.ny {
+                for x in 0..self.nx {
+                    mac_w[w_idx(x, y, z)] =
+                        0.5 * (self.vel_z[self.idx(x, y, z - 1)] + self.vel_z[self.idx(x, y, z)]);
+                }
+            }
+        }
+
+        let inv_dx = 1.0 / dx.max(1e-6);
+        let inv_dy = 1.0 / dy.max(1e-6);
+        let inv_dz = 1.0 / dz.max(1e-6);
         for z in 1..(self.nz - 1) {
             for y in 1..(self.ny - 1) {
                 for x in 1..(self.nx - 1) {
                     let i = self.idx(x, y, z);
-                    let dvx = (self.vel_x[self.idx(x + 1, y, z)]
-                        - self.vel_x[self.idx(x - 1, y, z)])
-                        / (2.0 * dx);
-                    let dvy = (self.vel_y[self.idx(x, y + 1, z)]
-                        - self.vel_y[self.idx(x, y - 1, z)])
-                        / (2.0 * dy);
-                    let dvz = (self.vel_z[self.idx(x, y, z + 1)]
-                        - self.vel_z[self.idx(x, y, z - 1)])
-                        / (2.0 * dz);
+                    let dvx = (mac_u[u_idx(x + 1, y, z)] - mac_u[u_idx(x, y, z)]) * inv_dx;
+                    let dvy = (mac_v[v_idx(x, y + 1, z)] - mac_v[v_idx(x, y, z)]) * inv_dy;
+                    let dvz = (mac_w[w_idx(x, y, z + 1)] - mac_w[w_idx(x, y, z)]) * inv_dz;
                     self.divergence[i] = dvx + dvy + dvz;
                 }
             }
         }
-        let iters = self.config.pressure_iters.clamp(4, 48);
+
+        // Red-Black Gauss-Seidel SOR pressure solver.
+        let h2 = (dx * dx + dy * dy + dz * dz) / 3.0;
+        let iters = self.config.pressure_iters.clamp(4, 256);
+        let omega = 1.5f32;
         for _ in 0..iters {
-            for z in 1..(self.nz - 1) {
-                for y in 1..(self.ny - 1) {
-                    for x in 1..(self.nx - 1) {
-                        let i = self.idx(x, y, z);
-                        let sum = self.pressure[self.idx(x + 1, y, z)]
-                            + self.pressure[self.idx(x - 1, y, z)]
-                            + self.pressure[self.idx(x, y + 1, z)]
-                            + self.pressure[self.idx(x, y - 1, z)]
-                            + self.pressure[self.idx(x, y, z + 1)]
-                            + self.pressure[self.idx(x, y, z - 1)];
-                        self.scratch[i] = (sum - h2 * self.divergence[i]) / 6.0;
+            for color in 0..2 {
+                for z in 1..(self.nz - 1) {
+                    for y in 1..(self.ny - 1) {
+                        for x in 1..(self.nx - 1) {
+                            if (x + y + z) & 1 != color {
+                                continue;
+                            }
+                            let i = self.idx(x, y, z);
+                            let sum = self.pressure[self.idx(x + 1, y, z)]
+                                + self.pressure[self.idx(x - 1, y, z)]
+                                + self.pressure[self.idx(x, y + 1, z)]
+                                + self.pressure[self.idx(x, y - 1, z)]
+                                + self.pressure[self.idx(x, y, z + 1)]
+                                + self.pressure[self.idx(x, y, z - 1)];
+                            let gs = (sum - h2 * self.divergence[i]) / 6.0;
+                            self.pressure[i] += omega * (gs - self.pressure[i]);
+                        }
                     }
                 }
             }
-            self.pressure.copy_from_slice(&self.scratch);
         }
+
+        for z in 0..self.nz {
+            for y in 0..self.ny {
+                for x in 1..self.nx {
+                    let gp = (self.pressure[self.idx(x, y, z)] - self.pressure[self.idx(x - 1, y, z)]) * inv_dx;
+                    mac_u[u_idx(x, y, z)] -= gp;
+                }
+            }
+        }
+        for z in 0..self.nz {
+            for y in 1..self.ny {
+                for x in 0..self.nx {
+                    let gp = (self.pressure[self.idx(x, y, z)] - self.pressure[self.idx(x, y - 1, z)]) * inv_dy;
+                    mac_v[v_idx(x, y, z)] -= gp;
+                }
+            }
+        }
+        for z in 1..self.nz {
+            for y in 0..self.ny {
+                for x in 0..self.nx {
+                    let gp = (self.pressure[self.idx(x, y, z)] - self.pressure[self.idx(x, y, z - 1)]) * inv_dz;
+                    mac_w[w_idx(x, y, z)] -= gp;
+                }
+            }
+        }
+
         for z in 1..(self.nz - 1) {
             for y in 1..(self.ny - 1) {
                 for x in 1..(self.nx - 1) {
                     let i = self.idx(x, y, z);
-                    let px = (self.pressure[self.idx(x + 1, y, z)]
-                        - self.pressure[self.idx(x - 1, y, z)])
-                        / (2.0 * dx);
-                    let py = (self.pressure[self.idx(x, y + 1, z)]
-                        - self.pressure[self.idx(x, y - 1, z)])
-                        / (2.0 * dy);
-                    let pz = (self.pressure[self.idx(x, y, z + 1)]
-                        - self.pressure[self.idx(x, y, z - 1)])
-                        / (2.0 * dz);
-                    self.vel_x[i] -= px;
-                    self.vel_y[i] -= py;
-                    self.vel_z[i] -= pz;
+                    self.vel_x[i] = 0.5 * (mac_u[u_idx(x, y, z)] + mac_u[u_idx(x + 1, y, z)]);
+                    self.vel_y[i] = 0.5 * (mac_v[v_idx(x, y, z)] + mac_v[v_idx(x, y + 1, z)]);
+                    self.vel_z[i] = 0.5 * (mac_w[w_idx(x, y, z)] + mac_w[w_idx(x, y, z + 1)]);
                 }
             }
         }

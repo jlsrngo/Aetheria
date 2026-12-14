@@ -1238,6 +1238,13 @@ Empat batch lanjutan dieksekusi berurutan (tiap batch diuji terisolasi lalu comm
     - **GeoNodes Instance Transforms & `CurvePrimitiveQuadrilateral` (`nodes/{graph.rs, eval_primitives.rs, spatial.rs, tests/sim18_spatial.rs}`):** ditambahkan varian `TranslateInstances`, `RotateInstances`, `ScaleInstances` (local/world space) dan `CurvePrimitiveQuadrilateral`.
     - **Verifikasi:** `cargo test -p geometry --lib` → **431 passed, 0 failed, 1 ignored**; `cargo check --workspace --tests` → bersih.
 
+11. **Batch Lanjutan Lintas-Engine (`36bd0244` .. `HEAD`):**
+    - **Shrinkwrap `merge_vert_dir` + per-tri edge fallback & GeoNodes fields (`36bd0244`):** `ShrinkwrapBvh` memakai aturan `status == side` (`shrinkwrap.cc:149-170`) dan memanggil `target_project_edge` per segitiga batas yang gagal Newton (`shrinkwrap.cc:973-986`); ditambah `FieldExpr::{EdgeSmooth, FaceSmooth}` dan `VectorFieldExpr::UvTangent`.
+    - **XPBD Solver Constraints (`a13d0d98`):** `eval_xpbd_solver` ditambah `CollisionEdge` (segment-segment cloth vs collider), `FrictionFace`/`Edge` Coulomb tangensial (mempertahankan normal), dan `LinearDamping` per-edge.
+    - **Blosc BLOSCLZ & IMesh Cap (`b0fe874b`):** `blosc.rs` kini mendukung codec `BLOSCLZ` (`compformat == 0`); cap 100.000 segitiga pada `imesh_arrange_eval` dihapus.
+    - **`core/material` `ShaderNodeBevel` & `VectorTransform` (`6ad25bee`):** ditambahkan `NodeOp::Bevel` dan `NodeOp::VectorTransform` (`World`/`Object`/`Camera` untuk `Point`/`Vector`/`Normal`) pada IR, CPU evaluator, dan WGSL compiler (`cargo test -p material --lib` → **22 passed**).
+    - **`core/motion` `volume_sim.rs` MAC Staggered + Red-Black SOR:** proyeksi tekanan `VolumeGrid3D` ditingkatkan ke MAC staggered face velocities + Red-Black Gauss-Seidel SOR (`omega = 1.5`), batas resolusi `64 → 256` dan `pressure_iters` `48 → 256` (`cargo test -p motion --lib -- volume_sim` → **5 passed**).
+
 ### Batas Jujur Sisa di Luar `core/geometry` (Non-Goal / Lintas-Crate)
 
 Seluruh gap algoritmik yang dapat ditindaklanjuti di dalam `core/geometry` (termasuk kernel UV K-MAT1–K-MAT5 & ABF++) pada `AUDIT-DAN-ROADMAP-GEOMETRY-100.md` dan `ADDENDUM-AUDIT-GEOMETRY-UV-HEAD-7d530639.md` telah tertutup dan terverifikasi. Item yang tetap terbuka **secara jujur berada di luar scope crate `core/geometry`** atau merupakan non-goal arsitektur:
