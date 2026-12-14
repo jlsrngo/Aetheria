@@ -572,36 +572,65 @@ impl GpLayer {
         }
     }
 
-    /// Strokes evaluated at `frame` with keyframe interpolation via
-    /// `geometry::grease_pencil::interpolate_strokes_between_frames` when `frame`
-    /// sits between two keyframes of matching stroke count (falling back to
-    /// hold `strokes_at` otherwise).
+    /// Strokes evaluated at integer `frame` with keyframe interpolation.
     pub fn strokes_at_interpolated(
         &self,
         frame: i32,
         params: &geometry::grease_pencil::GpInterpolateParams,
     ) -> Vec<GpStroke> {
+        self.strokes_at_interpolated_f64(frame as f64, params)
+    }
+
+    /// Strokes evaluated at fractional `frame` (`f64`, supporting sub-frame
+    /// motion blur) with keyframe interpolation, preserving Bezier handles
+    /// and point attributes (`radius`, `aspect_ratio`, `u_scale`, `uv_rotation`,
+    /// bone weights) and pairing `min(prev.len(), next.len())` strokes.
+    pub fn strokes_at_interpolated_f64(
+        &self,
+        frame: f64,
+        params: &geometry::grease_pencil::GpInterpolateParams,
+    ) -> Vec<GpStroke> {
         if self.hide {
             return Vec::new();
         }
-        if let Some(exact) = self.frames.get(&frame) {
-            return exact.strokes.clone();
+        let nearest_i = frame.round() as i32;
+        if (frame - nearest_i as f64).abs() < 1e-6 {
+            if let Some(exact) = self.frames.get(&nearest_i) {
+                return exact.strokes.clone();
+            }
         }
-        let prev = self.frames.range(..frame).next_back();
-        let next = self.frames.range((frame + 1)..).next();
+        let floor_i = frame.floor() as i32;
+        let prev = self.frames.range(..=floor_i).next_back();
+        let next = self.frames.range((floor_i + 1)..).next();
         if let (Some((&pf, pf_frame)), Some((&nf, nf_frame))) = (prev, next) {
-            if nf > pf
-                && !pf_frame.strokes.is_empty()
-                && pf_frame.strokes.len() == nf_frame.strokes.len()
-            {
+            let pair_count = pf_frame.strokes.len().min(nf_frame.strokes.len());
+            if nf > pf && pair_count > 0 {
                 let to_geom_data = |strokes: &[GpStroke]| -> Vec<geometry::grease_pencil::GpStrokeData> {
                     strokes
                         .iter()
                         .map(|s| {
-                            let pts = s
+                            let pts: Vec<geometry::core::math::Vec3> = s
                                 .points
                                 .iter()
                                 .map(|p| geometry::core::math::Vec3::new(p.co[0] as f64, p.co[1] as f64, p.co[2] as f64))
+                                .collect();
+                            let handles_left = s
+                                .points
+                                .iter()
+                                .zip(pts.iter())
+                                .map(|(p, &pt)| match p.handle_left {
+                                    Some(h) => geometry::core::math::Vec3::new(h[0] as f64, h[1] as f64, h[2] as f64),
+                                    None => pt,
+                                })
+                                .collect();
+                            let handles_right = s
+                                .points
+                                .iter()
+                                .zip(pts.iter())
+                                .map(|(p, &pt)| match p.handle_right {
+                                    Some(h) => geometry::core::math::Vec3::new(h[0] as f64, h[1] as f64, h[2] as f64),
+                                    None => pt,
+                                })
                                 .collect();
                             let radii = s.points.iter().map(|p| p.pressure as f64).collect();
                             let colors = s
@@ -609,24 +638,32 @@ impl GpLayer {
                                 .iter()
                                 .map(|p| [p.color[0] as f64, p.color[1] as f64, p.color[2] as f64, p.color[3] as f64])
                                 .collect();
-                            geometry::grease_pencil::GpStrokeData::with_radii_colors_cyclic(
-                                pts, radii, colors, s.cyclic,
-                            )
+                            geometry::grease_pencil::GpStrokeData {
+                                points: pts,
+                                handles_left,
+                                handles_right,
+                                radii,
+                                colors,
+                                cyclic: s.cyclic,
+                            }
                         })
                         .collect()
                 };
-                let t = (frame - pf) as f64 / (nf - pf) as f64;
+                let t = ((frame - pf as f64) / (nf - pf) as f64).clamp(0.0, 1.0);
                 if let Ok(inbetweens) = geometry::grease_pencil::interpolate_strokes_between_frames(
-                    &to_geom_data(&pf_frame.strokes),
-                    &to_geom_data(&nf_frame.strokes),
+                    &to_geom_data(&pf_frame.strokes[..pair_count]),
+                    &to_geom_data(&nf_frame.strokes[..pair_count]),
                     t,
                     params,
                 ) {
-                    return inbetweens
+                    let tf = t as f32;
+                    let mut out: Vec<GpStroke> = inbetweens
                         .into_iter()
                         .enumerate()
                         .map(|(si, gs)| {
-                            let material_index = pf_frame.strokes[si].material_index;
+                            let src_p = &pf_frame.strokes[si];
+                            let src_n = &nf_frame.strokes[si];
+                            let material_index = src_p.material_index;
                             let points = gs
                                 .points
                                 .iter()
@@ -634,10 +671,13 @@ impl GpLayer {
                                 .map(|(pi, &p)| {
                                     let pressure = gs.radii.get(pi).copied().unwrap_or(1.0) as f32;
                                     let c = gs.colors.get(pi).copied().unwrap_or([1.0, 1.0, 1.0, 1.0]);
+                                    let pa = src_p.points.get(pi).or_else(|| src_p.points.last());
+                                    let pb = src_n.points.get(pi).or_else(|| src_n.points.last());
+                                    let lerp_f = |a: f32, b: f32| a + (b - a) * tf;
                                     GpPoint {
                                         co: [p.x as f32, p.y as f32, p.z as f32],
                                         pressure,
-                                        vertex_group_weight: 0.0,
+                                        vertex_group_weight: pa.zip(pb).map_or(0.0, |(a, b)| lerp_f(a.vertex_group_weight, b.vertex_group_weight)),
                                         color: [c[0] as f32, c[1] as f32, c[2] as f32, c[3] as f32],
                                         handle_left: gs
                                             .handles_left
@@ -647,12 +687,12 @@ impl GpLayer {
                                             .handles_right
                                             .get(pi)
                                             .map(|h| [h.x as f32, h.y as f32, h.z as f32]),
-                                        radius: 0.0,
-                                        aspect_ratio: 1.0,
-                                        u_scale: 1.0,
-                                        uv_rotation: 0.0,
-                                        bone_indices: [0; 4],
-                                        bone_weights: [0.0; 4],
+                                        radius: pa.zip(pb).map_or(0.0, |(a, b)| lerp_f(a.radius, b.radius)),
+                                        aspect_ratio: pa.zip(pb).map_or(1.0, |(a, b)| lerp_f(a.aspect_ratio, b.aspect_ratio)),
+                                        u_scale: pa.zip(pb).map_or(1.0, |(a, b)| lerp_f(a.u_scale, b.u_scale)),
+                                        uv_rotation: pa.zip(pb).map_or(0.0, |(a, b)| lerp_f(a.uv_rotation, b.uv_rotation)),
+                                        bone_indices: pa.map_or([0; 4], |a| a.bone_indices),
+                                        bone_weights: pa.map_or([0.0; 4], |a| a.bone_weights),
                                     }
                                 })
                                 .collect();
@@ -660,14 +700,19 @@ impl GpLayer {
                                 points,
                                 material_index,
                                 cyclic: gs.cyclic,
-                                ..pf_frame.strokes[si].clone()
+                                ..src_p.clone()
                             }
                         })
                         .collect();
+                    // Carry unmatched strokes from `pf_frame` (Blender interpolate.cc:265-315).
+                    if pf_frame.strokes.len() > pair_count {
+                        out.extend(pf_frame.strokes[pair_count..].iter().cloned());
+                    }
+                    return out;
                 }
             }
         }
-        self.strokes_at(frame).to_vec()
+        self.strokes_at(floor_i).to_vec()
     }
 
     /// First/last keyframed frame numbers, if any.

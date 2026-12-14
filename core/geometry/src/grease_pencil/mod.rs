@@ -157,20 +157,17 @@ pub fn simplify_stroke_mode(points: &[Vec3], mode: GpSimplifyMode) -> Vec<Vec3> 
             if points.len() <= 2 || !(distance > 0.0) {
                 return points.to_vec();
             }
-            // 1D arc-length clustering over interior points (Blender
-            // curves_merge_by_distance with interior-only selection):
-            // a cluster starts at its first kept point and spans at most
-            // `distance` of arc length.
-            let mut arc = vec![0.0f64; points.len()];
-            for i in 1..points.len() {
-                arc[i] = arc[i - 1] + (points[i] - points[i - 1]).len();
-            }
+            // Spatial 3D Euclidean clustering over interior points (Blender
+            // `MOD_grease_pencil_simplify.cc` `curves_merge_by_distance`):
+            // keeps endpoints and drops interior points within `distance` of
+            // the current cluster anchor.
+            let dist_sq = distance * distance;
             let mut out = vec![points[0], points[1]];
-            let mut cluster_start = arc[1];
-            for i in 2..points.len() - 1 {
-                if arc[i] - cluster_start > distance {
-                    out.push(points[i]);
-                    cluster_start = arc[i];
+            let mut anchor = points[1];
+            for &pt in &points[2..points.len() - 1] {
+                if (pt - anchor).len_sq() > dist_sq {
+                    out.push(pt);
+                    anchor = pt;
                 }
             }
             out.push(points[points.len() - 1]);

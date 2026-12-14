@@ -380,6 +380,15 @@ impl UnifiedScene {
         frame: i32,
         poses: &BTreeMap<String, BoneWorldPose>,
     ) -> Vec<EvaluatedGpStroke> {
+        self.evaluate_grease_pencil_at_frame_f64_with_poses(frame as f64, poses)
+    }
+
+    pub fn evaluate_grease_pencil_at_frame_f64_with_poses(
+        &self,
+        frame_f64: f64,
+        poses: &BTreeMap<String, BoneWorldPose>,
+    ) -> Vec<EvaluatedGpStroke> {
+        let frame = frame_f64.round() as i32;
         let mut out = Vec::new();
         if self.grease_pencil_datablocks.is_empty() {
             return out;
@@ -443,6 +452,7 @@ impl UnifiedScene {
                 // opacity) evaluated at the same GP frame.
                 // D1: TimeOffset stack entries shift the sampling frame.
                 let sample_frame = datablock.modifier_stack.mapped_frame(frame);
+                let sample_frame_f64 = sample_frame as f64 + (frame_f64 - frame as f64);
                 let layer_props = layer_ref.layer_props_at(sample_frame);
                 // K-GP24: layer material override wins over the
                 // stroke `material_index` lookup.
@@ -456,7 +466,7 @@ impl UnifiedScene {
                     ),
                     None => (None, None, false),
                 };
-                for stroke in layer_ref.strokes_at_interpolated(sample_frame, &params) {
+                for stroke in layer_ref.strokes_at_interpolated_f64(sample_frame_f64, &params) {
                     let mut evaluated = stroke.clone();
                     evaluated.points = stroke.evaluated_points(4);
                     // D1: modifier stack (object space, before armature).
@@ -1183,22 +1193,16 @@ impl UnifiedScene {
                 .collect();
             let mut sampled: Vec<EvaluatedGpStroke> = Vec::new();
             for (db_name, shutter, steps) in &settings {
-                let mut frames: Vec<i32> = Vec::new();
+                let weight = 1.0 / (*steps).max(1) as f32;
                 for k in 0..*steps {
                     let frac = if *steps > 1 {
-                        k as f32 / (*steps - 1) as f32 - 0.5
+                        k as f64 / (*steps - 1) as f64 - 0.5
                     } else {
                         0.0
                     };
-                    let f = (gp_frame as f32 + frac * *shutter).round() as i32;
-                    if !frames.contains(&f) {
-                        frames.push(f);
-                    }
-                }
-                let weight = 1.0 / frames.len().max(1) as f32;
-                for f in frames {
+                    let f = gp_frame as f64 + frac * (*shutter as f64);
                     for mut s in
-                        self.evaluate_grease_pencil_at_frame_with_poses(f, &poses)
+                        self.evaluate_grease_pencil_at_frame_f64_with_poses(f, &poses)
                     {
                         if s.datablock == *db_name {
                             s.alpha_scale *= weight;
