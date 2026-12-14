@@ -38,7 +38,7 @@ pub const GP_LIGHT_SPOT: u32 = 1;
 pub const GP_LIGHT_SUN: u32 = 2;
 pub const GP_LIGHT_AMBIENT: u32 = 3;
 /// Max GP pool lights carried by the pass (upstream allows 128).
-pub const GP_LIGHT_MAX: usize = 16;
+pub const GP_LIGHT_MAX: usize = 128;
 
 /// One GP pool light (80 bytes, WGSL-host-shareable): color.rgb + kind,
 /// position + spot size cosine, forward (toward light) + spot blend,
@@ -663,7 +663,9 @@ pub fn gp_fill_vertex_soup(
 pub const GP_FILL_WGSL: &str = r#"
 struct FillUniform {
     view_proj: mat4x4<f32>,
+    model: mat4x4<f32>,
     params: vec4<f32>,
+    camera_pos: vec4<f32>,
 };
 struct FillVert {
     pos: vec4<f32>,
@@ -679,7 +681,7 @@ struct GpLight {
 };
 @group(0) @binding(0) var<uniform> u: FillUniform;
 @group(0) @binding(1) var<storage, read> verts: array<FillVert>;
-@group(0) @binding(2) var<storage, read> gp_lights: array<GpLight, 16>;
+@group(0) @binding(2) var<storage, read> gp_lights: array<GpLight, 128>;
 @group(0) @binding(3) var gp_scene_depth_tx: texture_depth_2d;
 @group(0) @binding(4) var gp_depth_samp: sampler;
 
@@ -694,19 +696,21 @@ struct VsOut {
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     let v = verts[vid];
+    let wpos = (u.model * v.pos).xyz;
+    let m3 = mat3x3<f32>(u.model[0].xyz, u.model[1].xyz, u.model[2].xyz);
     var out: VsOut;
-    out.pos = u.view_proj * v.pos;
+    out.pos = u.view_proj * vec4<f32>(wpos, 1.0);
     out.color = v.color;
-    out.wpos = v.pos.xyz;
-    out.normal = v.normal_flags.xyz;
+    out.wpos = wpos;
+    out.normal = m3 * v.normal_flags.xyz;
     out.flags = u32(v.normal_flags.w + 0.5);
     return out;
 }
 
 fn gp_lighting(wpos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     var light_accum = vec3<f32>(0.0);
-    for (var i = 0u; i < 16u; i++) {
-        let gl = gp_lights[i];
+    for (var li = 0u; li < 128u; li++) {
+        let gl = gp_lights[li];
         if (gl.color_type.x == -1.0) {
             break;
         }
@@ -756,7 +760,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var rgb = in.color.rgb;
     if ((in.flags & 1u) != 0u) {
         let n_len = length(in.normal);
-        let n = select(vec3<f32>(0.0, 0.0, 1.0), in.normal / n_len, n_len > 1e-6);
+        var n = select(vec3<f32>(0.0, 0.0, 1.0), in.normal / n_len, n_len > 1e-6);
+        let view_dir = u.camera_pos.xyz - in.wpos;
+        if (dot(n, view_dir) < 0.0) {
+            n = -n;
+        }
         rgb *= gp_lighting(in.wpos, n);
     }
     return vec4<f32>(rgb * a, a);
@@ -812,7 +820,7 @@ struct GpLight {
 @group(0) @binding(1) var<storage, read> segs: array<Seg>;
 @group(0) @binding(2) var gp_scene_depth_tx: texture_depth_2d;
 @group(0) @binding(3) var gp_depth_samp: sampler;
-@group(0) @binding(4) var<storage, read> gp_lights: array<GpLight, 16>;
+@group(0) @binding(4) var<storage, read> gp_lights: array<GpLight, 128>;
 
 const GP_MITER_ROUND: f32 = -2.0;
 const GP_MITER_BEVEL: f32 = -1.0;
@@ -1030,10 +1038,11 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
         let ax = x * aspect.x;
         let ay = y * aspect.y;
         out_ndc = vec4<f32>(out_ndc.xy + (ax * x_axis + ay * y_axis) * u.viewport_res.zw * clamped_thickness, out_ndc.zw);
+        let safe_ndc_w = select(out_ndc.w, 1e-4, abs(out_ndc.w) <= 1e-4);
         let big = 1e18;
         out.thickness = vec4<f32>(
-            select(big, clamped_thickness / out_ndc.w, !is_squares),
-            select(1e20, thickness / out_ndc.w, !is_squares),
+            select(big, clamped_thickness / safe_ndc_w, !is_squares),
+            thickness / safe_ndc_w,
             GP_MITER_ROUND, GP_MITER_ROUND);
     } else {
         let is_stroke_start = seg_start && (x < 0.0);
@@ -1097,8 +1106,8 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
 
 fn gp_lighting(wpos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     var light_accum = vec3<f32>(0.0);
-    for (var i = 0u; i < 16u; i++) {
-        let gl = gp_lights[i];
+    for (var li = 0u; li < 128u; li++) {
+        let gl = gp_lights[li];
         if (gl.color_type.x == -1.0) {
             break;
         }
@@ -1201,6 +1210,7 @@ pub const GP_COMPOSITE_WGSL: &str = r#"
 @group(0) @binding(4) var dst_tx: texture_2d<f32>;
 @group(0) @binding(5) var mask_tx: texture_2d<f32>;
 @group(0) @binding(6) var<uniform> mask_u: vec4<f32>;
+@group(0) @binding(7) var scene_tx: texture_2d<f32>;
 
 fn scene_to_perceptual(c: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(log2(max(c.rgb, vec3<f32>(0.0)) + 0.5), c.a);
@@ -1253,12 +1263,20 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let f = 1.0 - rev_a;
     var s = vec4<f32>(gp.rgb * f, gp.a * f);
     // K-GP6: layer mask alpha (mask_u.x = has mask, .y = invert flag).
+    var mf = 1.0;
     if (mask_u.x > 0.5) {
         let ma = textureSample(mask_tx, samp, in.uv).a;
-        let mf = mix(ma, 1.0 - ma, mask_u.y);
+        mf = mix(ma, 1.0 - ma, mask_u.y);
         s = vec4<f32>(s.rgb * mf, s.a * mf);
     }
-    let dst = textureSample(dst_tx, samp, in.uv);
+    let dst_prev = textureSample(dst_tx, samp, in.uv);
+    let scene_base = textureSample(scene_tx, samp, in.uv);
+    let eff_rev = rev_a * mf;
+    let dst_p = dst_prev.rgb * dst_prev.a;
+    let base_p = scene_base.rgb * scene_base.a;
+    let mixed_p = mix(dst_p, base_p, eff_rev);
+    let mixed_a = mix(dst_prev.a, scene_base.a, eff_rev);
+    let dst = vec4<f32>(mixed_p / max(mixed_a, 1e-4), mixed_a);
     let da = dst.a;
     let dp = dst.rgb * da;
     let src_straight = select(vec3<f32>(1.0), s.rgb / max(s.a, 1e-4), s.a > 1e-4);
@@ -1299,7 +1317,304 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// GP pass uniform (160 bytes): view-projection, model matrix,
+/// K-GP6 multi-mask combine pass: reads one rendered mask source and writes
+/// its visibility (or inverted visibility when `mask_combine_u.x > 0.5`)
+/// into `mask_view.a` via multiplicative DstAlpha * SrcAlpha blending.
+pub const GP_MASK_COMBINE_WGSL: &str = r#"
+@group(0) @binding(0) var mask_src_tx: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var<uniform> mask_combine_u: vec4<f32>;
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
+    var pts = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0),
+    );
+    let p = pts[vid % 3u];
+    var out: VsOut;
+    out.pos = vec4<f32>(p, 0.0, 1.0);
+    out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let ma = textureSampleLevel(mask_src_tx, samp, in.uv, 0.0).a;
+    let mf = mix(ma, 1.0 - ma, mask_combine_u.x);
+    return vec4<f32>(0.0, 0.0, 0.0, mf);
+}
+"#;
+
+/// K-GP28 SMAA Pass 1: perceptual luma + alpha edge detection with local
+/// contrast adaptation on `gp_tex`.
+pub const GP_SMAA_EDGE_WGSL: &str = r#"
+@group(0) @binding(0) var gp_tx: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var<uniform> smaa_u: vec4<f32>;
+
+fn smaa_luma(c: vec4<f32>) -> f32 {
+    let p = log2(max(c.rgb, vec3<f32>(0.0)) + 0.5);
+    return dot(p, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+fn smaa_delta(a: vec4<f32>, b: vec4<f32>) -> f32 {
+    return max(abs(smaa_luma(a) - smaa_luma(b)), abs(a.a - b.a));
+}
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
+    var pts = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0),
+    );
+    let p = pts[vid % 3u];
+    var out: VsOut;
+    out.pos = vec4<f32>(p, 0.0, 1.0);
+    out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let dx = smaa_u.z;
+    let dy = smaa_u.w;
+    let threshold = 0.05;
+    let c = textureSampleLevel(gp_tx, samp, in.uv, 0.0);
+    let l = textureSampleLevel(gp_tx, samp, in.uv - vec2<f32>(dx, 0.0), 0.0);
+    let t = textureSampleLevel(gp_tx, samp, in.uv - vec2<f32>(0.0, dy), 0.0);
+    let d_left = smaa_delta(c, l);
+    let d_top = smaa_delta(c, t);
+    var edges = step(vec2<f32>(threshold), vec2<f32>(d_left, d_top));
+    if (edges.x + edges.y == 0.0) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let r = textureSampleLevel(gp_tx, samp, in.uv + vec2<f32>(dx, 0.0), 0.0);
+    let b = textureSampleLevel(gp_tx, samp, in.uv + vec2<f32>(0.0, dy), 0.0);
+    let l2 = textureSampleLevel(gp_tx, samp, in.uv - vec2<f32>(2.0 * dx, 0.0), 0.0);
+    let t2 = textureSampleLevel(gp_tx, samp, in.uv - vec2<f32>(0.0, 2.0 * dy), 0.0);
+    var max_d = max(d_left, d_top);
+    max_d = max(max_d, max(smaa_delta(c, r), smaa_delta(c, b)));
+    max_d = max(max_d, max(smaa_delta(l, l2), smaa_delta(t, t2)));
+    edges *= step(vec2<f32>(max_d * 0.5), vec2<f32>(d_left, d_top));
+    return vec4<f32>(edges.x, edges.y, 0.0, 1.0);
+}
+"#;
+
+/// K-GP28 SMAA Pass 2: orthogonal & diagonal span search and analytic
+/// trapezoidal blending weight calculation.
+pub const GP_SMAA_WEIGHT_WGSL: &str = r#"
+@group(0) @binding(0) var edges_tx: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var<uniform> smaa_u: vec4<f32>;
+
+const SMAA_MAX_SEARCH: u32 = 8u;
+
+fn smaa_span_weights(
+    d0: f32,
+    d1: f32,
+    c0_pos: bool,
+    c0_neg: bool,
+    c1_pos: bool,
+    c1_neg: bool,
+) -> vec2<f32> {
+    let len = d0 + d1 + 1.0;
+    let p_0 = (d0 + 0.5) / len;
+    let p_1 = (d1 + 0.5) / len;
+    var w_from = 0.0;
+    var w_to = 0.0;
+    if (c0_pos && !c0_neg) {
+        w_from = max(w_from, max(0.0, 0.5 - p_0));
+    }
+    if (c0_neg && !c0_pos) {
+        w_to = max(w_to, max(0.0, 0.5 - p_0));
+    }
+    if (c1_pos && !c1_neg) {
+        w_from = max(w_from, max(0.0, 0.5 - p_1));
+    }
+    if (c1_neg && !c1_pos) {
+        w_to = max(w_to, max(0.0, 0.5 - p_1));
+    }
+    if (len < 1.5) {
+        if (c0_pos && c1_neg && !c0_neg && !c1_pos) {
+            w_from = max(w_from, 0.25);
+        }
+        if (c0_neg && c1_pos && !c0_pos && !c1_neg) {
+            w_to = max(w_to, 0.25);
+        }
+    }
+    return vec2<f32>(w_from, w_to);
+}
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
+    var pts = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0),
+    );
+    let p = pts[vid % 3u];
+    var out: VsOut;
+    out.pos = vec4<f32>(p, 0.0, 1.0);
+    out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let dx = smaa_u.z;
+    let dy = smaa_u.w;
+    let e = textureSampleLevel(edges_tx, samp, in.uv, 0.0).rg;
+    var w_top = vec2<f32>(0.0);
+    var w_left = vec2<f32>(0.0);
+
+    if (e.y > 0.5) {
+        var d_left = 0.0;
+        for (var i = 1u; i <= SMAA_MAX_SEARCH; i++) {
+            let suv = in.uv - vec2<f32>(f32(i) * dx, 0.0);
+            if (suv.x < 0.0 || textureSampleLevel(edges_tx, samp, suv, 0.0).g < 0.5) {
+                break;
+            }
+            d_left += 1.0;
+        }
+        var d_right = 0.0;
+        for (var i = 1u; i <= SMAA_MAX_SEARCH; i++) {
+            let suv = in.uv + vec2<f32>(f32(i) * dx, 0.0);
+            if (suv.x > 1.0 || textureSampleLevel(edges_tx, samp, suv, 0.0).g < 0.5) {
+                break;
+            }
+            d_right += 1.0;
+        }
+        let x_l = in.uv.x - d_left * dx;
+        let x_r = in.uv.x + (d_right + 1.0) * dx;
+        let c0_pos = textureSampleLevel(edges_tx, samp, vec2<f32>(x_l, in.uv.y), 0.0).r > 0.5;
+        let c0_neg = textureSampleLevel(edges_tx, samp, vec2<f32>(x_l, in.uv.y - dy), 0.0).r > 0.5;
+        let c1_pos = textureSampleLevel(edges_tx, samp, vec2<f32>(x_r, in.uv.y), 0.0).r > 0.5;
+        let c1_neg = textureSampleLevel(edges_tx, samp, vec2<f32>(x_r, in.uv.y - dy), 0.0).r > 0.5;
+        w_top = smaa_span_weights(d_left, d_right, c0_pos, c0_neg, c1_pos, c1_neg);
+    }
+
+    if (e.x > 0.5) {
+        var d_up = 0.0;
+        for (var i = 1u; i <= SMAA_MAX_SEARCH; i++) {
+            let suv = in.uv - vec2<f32>(0.0, f32(i) * dy);
+            if (suv.y < 0.0 || textureSampleLevel(edges_tx, samp, suv, 0.0).r < 0.5) {
+                break;
+            }
+            d_up += 1.0;
+        }
+        var d_down = 0.0;
+        for (var i = 1u; i <= SMAA_MAX_SEARCH; i++) {
+            let suv = in.uv + vec2<f32>(0.0, f32(i) * dy);
+            if (suv.y > 1.0 || textureSampleLevel(edges_tx, samp, suv, 0.0).r < 0.5) {
+                break;
+            }
+            d_down += 1.0;
+        }
+        let y_u = in.uv.y - d_up * dy;
+        let y_d = in.uv.y + (d_down + 1.0) * dy;
+        let c0_pos = textureSampleLevel(edges_tx, samp, vec2<f32>(in.uv.x, y_u), 0.0).g > 0.5;
+        let c0_neg = textureSampleLevel(edges_tx, samp, vec2<f32>(in.uv.x - dx, y_u), 0.0).g > 0.5;
+        let c1_pos = textureSampleLevel(edges_tx, samp, vec2<f32>(in.uv.x, y_d), 0.0).g > 0.5;
+        let c1_neg = textureSampleLevel(edges_tx, samp, vec2<f32>(in.uv.x - dx, y_d), 0.0).g > 0.5;
+        w_left = smaa_span_weights(d_up, d_down, c0_pos, c0_neg, c1_pos, c1_neg);
+    }
+
+    return vec4<f32>(w_top.x, w_top.y, w_left.x, w_left.y);
+}
+"#;
+
+/// K-GP28 SMAA Pass 3: neighborhood perceptual resolve on `gp_tex`.
+pub const GP_SMAA_BLEND_WGSL: &str = r#"
+@group(0) @binding(0) var gp_tx: texture_2d<f32>;
+@group(0) @binding(1) var weights_tx: texture_2d<f32>;
+@group(0) @binding(2) var samp: sampler;
+@group(0) @binding(3) var<uniform> smaa_u: vec4<f32>;
+
+fn scene_to_perceptual(c: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(log2(max(c.rgb, vec3<f32>(0.0)) + 0.5), c.a);
+}
+fn perceptual_to_scene(c: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(exp2(c.rgb) - 0.5, c.a);
+}
+
+struct VsOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
+    var pts = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0),
+    );
+    let p = pts[vid % 3u];
+    var out: VsOut;
+    out.pos = vec4<f32>(p, 0.0, 1.0);
+    out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let dx = smaa_u.z;
+    let dy = smaa_u.w;
+    let c = textureSampleLevel(gp_tx, samp, in.uv, 0.0);
+    let w_self = textureSampleLevel(weights_tx, samp, in.uv, 0.0);
+    let w_right = select(
+        vec4<f32>(0.0),
+        textureSampleLevel(weights_tx, samp, in.uv + vec2<f32>(dx, 0.0), 0.0),
+        in.uv.x + dx <= 1.0,
+    );
+    let w_bottom = select(
+        vec4<f32>(0.0),
+        textureSampleLevel(weights_tx, samp, in.uv + vec2<f32>(0.0, dy), 0.0),
+        in.uv.y + dy <= 1.0,
+    );
+    let a = vec4<f32>(w_right.a, w_bottom.g, w_self.b, w_self.r);
+    if (dot(a, vec4<f32>(1.0)) < 1e-5) {
+        return c;
+    }
+    let horiz = max(a.x, a.z) > max(a.y, a.w);
+    var n_uv = in.uv;
+    var w = 0.0;
+    if (horiz) {
+        if (a.z >= a.x) {
+            n_uv = in.uv - vec2<f32>(dx, 0.0);
+            w = a.z;
+        } else {
+            n_uv = in.uv + vec2<f32>(dx, 0.0);
+            w = a.x;
+        }
+    } else {
+        if (a.w >= a.y) {
+            n_uv = in.uv - vec2<f32>(0.0, dy);
+            w = a.w;
+        } else {
+            n_uv = in.uv + vec2<f32>(0.0, dy);
+            w = a.y;
+        }
+    }
+    let nb = textureSampleLevel(gp_tx, samp, n_uv, 0.0);
+    let p_c = scene_to_perceptual(c);
+    let p_nb = scene_to_perceptual(nb);
+    let out_scene = perceptual_to_scene(mix(p_c, p_nb, clamp(w, 0.0, 0.5)));
+    return clamp(out_scene, vec4<f32>(0.0), vec4<f32>(1.0));
+}
+"#;
+
+/// GP pass uniform (192 bytes): view-projection, model matrix,
 /// viewport resolution (+ reciprocal), and params
 /// (`x` = projection `[1][1]`, `yz` = alignment rotation cos/sin).
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -1314,13 +1629,16 @@ pub struct GpStrokeUniform {
     pub cam_back: [f32; 4],
 }
 
-/// Fill pass uniform (80 bytes): view-projection + params
-/// (`x` = holdout mode, `yz` = viewport size for depth sampling).
+/// Fill pass uniform (160 bytes): view-projection, model matrix, params
+/// (`x` = holdout mode, `yz` = viewport size for depth sampling),
+/// and camera world position (`xyz`) for double-sided fill normal facing.
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 pub struct GpFillUniform {
     pub view_proj: [[f32; 4]; 4],
+    pub model: [[f32; 4]; 4],
     pub params: [f32; 4],
+    pub camera_pos: [f32; 4],
 }
 
 impl crate::pipeline::gbuffer_pass::GbufferPipeline {
@@ -1431,6 +1749,8 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         self.remove_gp_fills(key);
         self.gp_layer_blends.remove(&key);
         self.gp_layer_masks.remove(&key);
+        self.gp_layer_masks_multi.remove(&key);
+        self.gp_layer_models.remove(&key);
     }
 
     /// K-GP6: uploads a mask source set (segments + fills) rendered
@@ -1486,12 +1806,46 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         match mask {
             Some(m) => {
                 self.gp_layer_masks.insert(key, m);
+                self.gp_layer_masks_multi.insert(key, vec![m]);
             }
             None => {
                 self.gp_layer_masks.remove(&key);
+                self.gp_layer_masks_multi.remove(&key);
             }
         }
         Ok(())
+    }
+
+    /// K-GP6: uploads a layer with zero or more mask references `[(source_key, invert)]`.
+    pub(crate) fn upload_gp_layer_multi_masked(
+        &mut self,
+        device: &wgpu::Device,
+        key: u64,
+        segments: &[GpStrokeSegmentData],
+        fills: &[GpFillVertex],
+        blend: GpBlendMode,
+        masks: &[(u64, bool)],
+    ) -> Result<(), String> {
+        self.upload_gp_layer(device, key, segments, fills, blend)?;
+        if masks.is_empty() {
+            self.gp_layer_masks.remove(&key);
+            self.gp_layer_masks_multi.remove(&key);
+        } else {
+            self.gp_layer_masks.insert(key, masks[0]);
+            self.gp_layer_masks_multi.insert(key, masks.to_vec());
+        }
+        Ok(())
+    }
+
+    /// K-GP2: sets a per-layer model transform matrix used for object-aligned
+    /// dots/squares and layer point/fill transformation.
+    pub(crate) fn set_gp_layer_model(&mut self, key: u64, model: glam::Mat4) {
+        self.gp_layer_models.insert(key, model);
+    }
+
+    /// K-GP2: clears a per-layer model transform matrix (reverts to identity).
+    pub(crate) fn remove_gp_layer_model(&mut self, key: u64) {
+        self.gp_layer_models.remove(&key);
     }
 
     pub(crate) fn gp_fill_count(&self, key: u64) -> u32 {
@@ -1499,12 +1853,9 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             + self.gp_fill_holdout_sets.get(&key).map(|(_, n)| *n).unwrap_or(0)
     }
 
-    /// Draws all GP stroke sets (sorted by key): normal strokes into
-    /// the GP accumulation target, holdout strokes into the reveal
-    /// target (K-GP7), then composites premultiplied GP modulated by
-    /// `(1 - reveal)` over the resolved frame. Points are renderer
-    /// world-space; the model matrix is identity (per-set transforms
-    /// are baked into the uploaded points by the bridge).
+    /// Draws all GP stroke sets (sorted by key): per-layer holdout isolation
+    /// (K-GP7), 3-pass perceptual SMAA resolve (K-GP28), multi-mask combining
+    /// (K-GP6), and per-layer model transforms (K-GP2).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn draw_gp_strokes(
         &self,
@@ -1516,6 +1867,7 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         winmat_11: f32,
         cam_right: glam::Vec3,
         cam_back: glam::Vec3,
+        cam_pos: glam::Vec3,
         width: u32,
         height: u32,
     ) {
@@ -1530,9 +1882,9 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         }
         let gp_w = width * targets.gp_scale;
         let gp_h = height * targets.gp_scale;
-        let make_uniform = |holdout_mode: f32| GpStrokeUniform {
+        let make_uniform = |model: glam::Mat4, holdout_mode: f32| GpStrokeUniform {
             view_proj: view_proj.to_cols_array_2d(),
-            model: glam::Mat4::IDENTITY.to_cols_array_2d(),
+            model: model.to_cols_array_2d(),
             viewport_res: [
                 gp_w as f32,
                 gp_h as f32,
@@ -1543,35 +1895,24 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             cam_right: [cam_right.x, cam_right.y, cam_right.z, 0.0],
             cam_back: [cam_back.x, cam_back.y, cam_back.z, 0.0],
         };
-        queue.write_buffer(
-            &self.gp_stroke_uniform_buf,
-            0,
-            bytemuck::bytes_of(&make_uniform(0.0)),
-        );
-        queue.write_buffer(
-            &self.gp_holdout_uniform_buf,
-            0,
-            bytemuck::bytes_of(&make_uniform(1.0)),
-        );
+        let make_fill_uniform = |model: glam::Mat4, holdout_mode: f32| GpFillUniform {
+            view_proj: view_proj.to_cols_array_2d(),
+            model: model.to_cols_array_2d(),
+            params: [holdout_mode, gp_w as f32, gp_h as f32, 0.0],
+            camera_pos: [cam_pos.x, cam_pos.y, cam_pos.z, 1.0],
+        };
         queue.write_buffer(
             &self.gp_light_buf,
             0,
             bytemuck::cast_slice(&gp_light_array(&self.gp_lights)),
         );
-        let make_fill_uniform = |holdout_mode: f32| GpFillUniform {
-            view_proj: view_proj.to_cols_array_2d(),
-            params: [holdout_mode, gp_w as f32, gp_h as f32, 0.0],
-        };
-        queue.write_buffer(
-            &self.gp_fill_uniform_buf,
-            0,
-            bytemuck::bytes_of(&make_fill_uniform(0.0)),
-        );
-        queue.write_buffer(
-            &self.gp_fill_holdout_uniform_buf,
-            0,
-            bytemuck::bytes_of(&make_fill_uniform(1.0)),
-        );
+        let smaa_u = [
+            gp_w as f32,
+            gp_h as f32,
+            1.0 / gp_w as f32,
+            1.0 / gp_h as f32,
+        ];
+        queue.write_buffer(&self.gp_smaa_uniform_buf, 0, bytemuck::bytes_of(&smaa_u));
 
         // K-GP6: layer keys in draw order (union of all set maps).
         let mut layer_keys: Vec<u64> = Vec::new();
@@ -1588,6 +1929,58 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             }
         }
         layer_keys.sort_unstable();
+
+        // Map layer keys (0..64) and any off-layer transformed mask keys (64..127)
+        // to 256-byte uniform slots; slot 127 holds Mat4::IDENTITY fallback.
+        let mut key_slot_map: std::collections::HashMap<u64, usize> =
+            std::collections::HashMap::new();
+        let mut slot_models = [glam::Mat4::IDENTITY; 128];
+        for (i, key) in layer_keys.iter().take(64).enumerate() {
+            key_slot_map.insert(*key, i);
+            slot_models[i] = self
+                .gp_layer_models
+                .get(key)
+                .copied()
+                .unwrap_or(glam::Mat4::IDENTITY);
+        }
+        let mut next_extra_slot = 64usize;
+        for key in layer_keys.iter().take(64) {
+            if let Some(masks) = self.gp_layer_masks_multi.get(key) {
+                for &(mk, _) in masks {
+                    if !key_slot_map.contains_key(&mk) && next_extra_slot < 127 {
+                        if let Some(&m) = self.gp_layer_models.get(&mk) {
+                            key_slot_map.insert(mk, next_extra_slot);
+                            slot_models[next_extra_slot] = m;
+                            next_extra_slot += 1;
+                        }
+                    }
+                }
+            }
+        }
+        {
+            let stroke_slot_size = std::mem::size_of::<GpStrokeUniform>();
+            let fill_slot_size = std::mem::size_of::<GpFillUniform>();
+            let mut stroke_bytes = vec![0u8; 128 * 256];
+            let mut holdout_bytes = vec![0u8; 128 * 256];
+            let mut fill_bytes = vec![0u8; 128 * 256];
+            let mut fill_holdout_bytes = vec![0u8; 128 * 256];
+            for (s, &m) in slot_models.iter().enumerate() {
+                let off = s * 256;
+                stroke_bytes[off..off + stroke_slot_size]
+                    .copy_from_slice(bytemuck::bytes_of(&make_uniform(m, 0.0)));
+                holdout_bytes[off..off + stroke_slot_size]
+                    .copy_from_slice(bytemuck::bytes_of(&make_uniform(m, 1.0)));
+                fill_bytes[off..off + fill_slot_size]
+                    .copy_from_slice(bytemuck::bytes_of(&make_fill_uniform(m, 0.0)));
+                fill_holdout_bytes[off..off + fill_slot_size]
+                    .copy_from_slice(bytemuck::bytes_of(&make_fill_uniform(m, 1.0)));
+            }
+            queue.write_buffer(&self.gp_stroke_uniform_buf, 0, &stroke_bytes);
+            queue.write_buffer(&self.gp_holdout_uniform_buf, 0, &holdout_bytes);
+            queue.write_buffer(&self.gp_fill_uniform_buf, 0, &fill_bytes);
+            queue.write_buffer(&self.gp_fill_holdout_uniform_buf, 0, &fill_holdout_bytes);
+        }
+
         // One composite uniform slot (16 B) per layer at 256-byte stride.
         {
             let mut slots = [[0.0f32; 4]; 64 * 16];
@@ -1611,8 +2004,12 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
             );
             let mut mslots = [[0.0f32; 4]; 64 * 16];
             for (i, key) in layer_keys.iter().take(64).enumerate() {
-                if let Some(&(_mk, invert)) = self.gp_layer_masks.get(key) {
-                    mslots[i * 16] = [1.0, if invert { 1.0 } else { 0.0 }, 0.0, 0.0];
+                if self
+                    .gp_layer_masks_multi
+                    .get(key)
+                    .is_some_and(|m| !m.is_empty())
+                {
+                    mslots[i * 16] = [1.0, 0.0, 0.0, 0.0];
                 }
             }
             queue.write_buffer(
@@ -1626,7 +2023,8 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                          pipeline: &wgpu::RenderPipeline,
                          uniform_buf: &wgpu::Buffer,
                          sets: &std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
-                         keys: &[u64],
+                         key: u64,
+                         slot: usize,
                          view: &wgpu::TextureView,
                          clear: bool,
                          label: &str| {
@@ -1649,41 +2047,43 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                 timestamp_writes: None,
             });
             rpass.set_pipeline(pipeline);
-            for key in keys {
-                let Some((buffer, count)) = sets.get(key) else {
-                    continue;
-                };
-                if *count == 0 {
-                    continue;
+            if let Some((buffer, count)) = sets.get(&key) {
+                if *count > 0 {
+                    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("nprv3-gp-stroke-bg"),
+                        layout: &self.gp_stroke_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                    buffer: uniform_buf,
+                                    offset: (slot * 256) as u64,
+                                    size: std::num::NonZeroU64::new(
+                                        std::mem::size_of::<GpStrokeUniform>() as u64,
+                                    ),
+                                }),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: buffer.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::TextureView(&targets.depth_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: wgpu::BindingResource::Sampler(&self.gp_depth_sampler),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 4,
+                                resource: self.gp_light_buf.as_entire_binding(),
+                            },
+                        ],
+                    });
+                    rpass.set_bind_group(0, &bg, &[]);
+                    rpass.draw(0..6, 0..*count);
                 }
-                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("nprv3-gp-stroke-bg"),
-                    layout: &self.gp_stroke_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: uniform_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: buffer.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::TextureView(&targets.depth_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: wgpu::BindingResource::Sampler(&self.gp_depth_sampler),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 4,
-                            resource: self.gp_light_buf.as_entire_binding(),
-                        },
-                    ],
-                });
-                rpass.set_bind_group(0, &bg, &[]);
-                rpass.draw(0..6, 0..*count);
             }
         };
 
@@ -1693,7 +2093,8 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                               pipeline: &wgpu::RenderPipeline,
                               uniform_buf: &wgpu::Buffer,
                               sets: &std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
-                              keys: &[u64],
+                              key: u64,
+                              slot: usize,
                               view: &wgpu::TextureView,
                               label: &str| {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1711,75 +2112,100 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                 timestamp_writes: None,
             });
             rpass.set_pipeline(pipeline);
-            for key in keys {
-                let Some((buffer, count)) = sets.get(key) else {
-                    continue;
-                };
-                if *count == 0 {
-                    continue;
+            if let Some((buffer, count)) = sets.get(&key) {
+                if *count > 0 {
+                    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("nprv3-gp-fill-bg"),
+                        layout: &self.gp_fill_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                    buffer: uniform_buf,
+                                    offset: (slot * 256) as u64,
+                                    size: std::num::NonZeroU64::new(
+                                        std::mem::size_of::<GpFillUniform>() as u64,
+                                    ),
+                                }),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: buffer.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: self.gp_light_buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: wgpu::BindingResource::TextureView(&targets.depth_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 4,
+                                resource: wgpu::BindingResource::Sampler(&self.gp_depth_sampler),
+                            },
+                        ],
+                    });
+                    rpass.set_bind_group(0, &bg, &[]);
+                    rpass.draw(0..*count, 0..1);
                 }
-                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("nprv3-gp-fill-bg"),
-                    layout: &self.gp_fill_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: uniform_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: buffer.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: self.gp_light_buf.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 3,
-                            resource: wgpu::BindingResource::TextureView(&targets.depth_view),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 4,
-                            resource: wgpu::BindingResource::Sampler(&self.gp_depth_sampler),
-                        },
-                    ],
-                });
-                rpass.set_bind_group(0, &bg, &[]);
-                rpass.draw(0..*count, 0..1);
             }
         };
 
-        // K-GP7: holdout revealage is global across layers (upstream
-        // single-pass semantics): render every holdout set first, then
-        // each layer's composite modulates by the combined reveal.
-        draw_fill_sets(
-            encoder,
-            &self.gp_fill_holdout_pipeline,
-            &self.gp_fill_holdout_uniform_buf,
-            &self.gp_fill_holdout_sets,
-            &layer_keys,
-            &targets.reveal_view,
-            "nprv3-gp-fill-reveal-pass",
-        );
-        draw_sets(
-            encoder,
-            &self.gp_holdout_pipeline,
-            &self.gp_holdout_uniform_buf,
-            &self.gp_holdout_sets,
-            &layer_keys,
-            &targets.reveal_view,
-            false,
-            "nprv3-gp-reveal-pass",
+        // K-GP7: snapshot the pre-GP scene once so per-layer holdouts can
+        // erase lower GP layers back to the 3D scene without erasing layers
+        // drawn above them.
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &targets.final_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyTextureInfo {
+                texture: &targets.gp_scene_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
         );
 
         for (layer_idx, key) in layer_keys.iter().take(64).enumerate() {
-            let one = [*key];
+            // K-GP7: clear and render only this layer's holdouts into reveal_view.
+            draw_fill_sets(
+                encoder,
+                &self.gp_fill_holdout_pipeline,
+                &self.gp_fill_holdout_uniform_buf,
+                &self.gp_fill_holdout_sets,
+                *key,
+                layer_idx,
+                &targets.reveal_view,
+                "nprv3-gp-fill-reveal-pass",
+            );
+            draw_sets(
+                encoder,
+                &self.gp_holdout_pipeline,
+                &self.gp_holdout_uniform_buf,
+                &self.gp_holdout_sets,
+                *key,
+                layer_idx,
+                &targets.reveal_view,
+                false,
+                "nprv3-gp-reveal-pass",
+            );
+
             draw_fill_sets(
                 encoder,
                 &self.gp_fill_pipeline,
                 &self.gp_fill_uniform_buf,
                 &self.gp_fill_sets,
-                &one,
+                *key,
+                layer_idx,
                 &targets.gp_view,
                 "nprv3-gp-fill-pass",
             );
@@ -1788,34 +2214,231 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                 &self.gp_stroke_pipeline,
                 &self.gp_stroke_uniform_buf,
                 &self.gp_stroke_sets,
-                &one,
+                *key,
+                layer_idx,
                 &targets.gp_view,
                 false,
                 "nprv3-gp-accum-pass",
             );
 
-            // K-GP6: render this layer's mask source into the mask target.
-            if let Some(&(mask_key, _invert)) = self.gp_layer_masks.get(key) {
-                let mone = [mask_key];
-                draw_fill_sets(
-                    encoder,
-                    &self.gp_fill_pipeline,
-                    &self.gp_fill_uniform_buf,
-                    &self.gp_mask_fill_sets,
-                    &mone,
-                    &targets.mask_view,
-                    "nprv3-gp-mask-fill-pass",
-                );
-                draw_sets(
-                    encoder,
-                    &self.gp_stroke_pipeline,
-                    &self.gp_stroke_uniform_buf,
-                    &self.gp_mask_stroke_sets,
-                    &mone,
-                    &targets.mask_view,
-                    false,
-                    "nprv3-gp-mask-stroke-pass",
-                );
+            // K-GP28: 3-pass perceptual SMAA on gp_tex when layer has content.
+            let has_normal = self.gp_fill_sets.get(key).is_some_and(|(_, c)| *c > 0)
+                || self.gp_stroke_sets.get(key).is_some_and(|(_, c)| *c > 0);
+            let gp_resolved_view = if has_normal {
+                let edge_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("nprv3-gp-smaa-edge-bg"),
+                    layout: &self.gp_smaa_edge_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&targets.gp_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&self.gp_smaa_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: self.gp_smaa_uniform_buf.as_entire_binding(),
+                        },
+                    ],
+                });
+                {
+                    let mut epass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("nprv3-gp-smaa-edge-pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &targets.gp_smaa_edge_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        occlusion_query_set: None,
+                        timestamp_writes: None,
+                    });
+                    epass.set_pipeline(&self.gp_smaa_edge_pipeline);
+                    epass.set_bind_group(0, &edge_bg, &[]);
+                    epass.draw(0..3, 0..1);
+                }
+
+                let weight_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("nprv3-gp-smaa-weight-bg"),
+                    layout: &self.gp_smaa_weight_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&targets.gp_smaa_edge_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::Sampler(&self.gp_smaa_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: self.gp_smaa_uniform_buf.as_entire_binding(),
+                        },
+                    ],
+                });
+                {
+                    let mut wpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("nprv3-gp-smaa-weight-pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &targets.gp_smaa_weight_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        occlusion_query_set: None,
+                        timestamp_writes: None,
+                    });
+                    wpass.set_pipeline(&self.gp_smaa_weight_pipeline);
+                    wpass.set_bind_group(0, &weight_bg, &[]);
+                    wpass.draw(0..3, 0..1);
+                }
+
+                let blend_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("nprv3-gp-smaa-blend-bg"),
+                    layout: &self.gp_smaa_blend_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&targets.gp_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(
+                                &targets.gp_smaa_weight_view,
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.gp_smaa_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: self.gp_smaa_uniform_buf.as_entire_binding(),
+                        },
+                    ],
+                });
+                {
+                    let mut bpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("nprv3-gp-smaa-blend-pass"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &targets.gp_smaa_out_view,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        depth_stencil_attachment: None,
+                        occlusion_query_set: None,
+                        timestamp_writes: None,
+                    });
+                    bpass.set_pipeline(&self.gp_smaa_blend_pipeline);
+                    bpass.set_bind_group(0, &blend_bg, &[]);
+                    bpass.draw(0..3, 0..1);
+                }
+                &targets.gp_smaa_out_view
+            } else {
+                &targets.gp_view
+            };
+
+            // K-GP6: render all mask entries for this layer and multiply into mask_view.
+            if let Some(masks) = self.gp_layer_masks_multi.get(key) {
+                if !masks.is_empty() {
+                    {
+                        let _clear_mask = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("nprv3-gp-mask-clear-pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: &targets.mask_view,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                                        r: 0.0,
+                                        g: 0.0,
+                                        b: 0.0,
+                                        a: 1.0,
+                                    }),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: None,
+                            occlusion_query_set: None,
+                            timestamp_writes: None,
+                        });
+                    }
+                    for &(mask_key, invert) in masks {
+                        let mask_slot = key_slot_map.get(&mask_key).copied().unwrap_or(127);
+                        draw_fill_sets(
+                            encoder,
+                            &self.gp_fill_pipeline,
+                            &self.gp_fill_uniform_buf,
+                            &self.gp_mask_fill_sets,
+                            mask_key,
+                            mask_slot,
+                            &targets.mask_tmp_view,
+                            "nprv3-gp-mask-fill-pass",
+                        );
+                        draw_sets(
+                            encoder,
+                            &self.gp_stroke_pipeline,
+                            &self.gp_stroke_uniform_buf,
+                            &self.gp_mask_stroke_sets,
+                            mask_key,
+                            mask_slot,
+                            &targets.mask_tmp_view,
+                            false,
+                            "nprv3-gp-mask-stroke-pass",
+                        );
+                        let combine_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("nprv3-gp-mask-combine-bg"),
+                            layout: &self.gp_mask_combine_bgl,
+                            entries: &[
+                                wgpu::BindGroupEntry {
+                                    binding: 0,
+                                    resource: wgpu::BindingResource::TextureView(
+                                        &targets.mask_tmp_view,
+                                    ),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 1,
+                                    resource: wgpu::BindingResource::Sampler(&self.gp_sampler),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 2,
+                                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                                        buffer: &self.gp_mask_combine_uniform_buf,
+                                        offset: if invert { 256 } else { 0 },
+                                        size: std::num::NonZeroU64::new(16),
+                                    }),
+                                },
+                            ],
+                        });
+                        let mut cpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("nprv3-gp-mask-combine-pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: &targets.mask_view,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Load,
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: None,
+                            occlusion_query_set: None,
+                            timestamp_writes: None,
+                        });
+                        cpass.set_pipeline(&self.gp_mask_combine_pipeline);
+                        cpass.set_bind_group(0, &combine_bg, &[]);
+                        cpass.draw(0..3, 0..1);
+                    }
+                }
             }
 
             // K-GP6: snapshot destination, then composite this layer.
@@ -1844,7 +2467,7 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&targets.gp_view),
+                        resource: wgpu::BindingResource::TextureView(gp_resolved_view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
@@ -1877,6 +2500,10 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                             offset: (layer_idx * 256) as u64,
                             size: std::num::NonZeroU64::new(16),
                         }),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::TextureView(&targets.gp_scene_view),
                     },
                 ],
             });
@@ -2101,24 +2728,48 @@ mod tests {
 
     #[test]
     fn gp_stroke_wgsl_validates_with_naga() {
-        let module = naga::front::wgsl::parse_str(GP_STROKE_WGSL)
-            .expect("gp_stroke WGSL must parse cleanly");
         let mut validator = naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
             naga::valid::Capabilities::all(),
         );
-        validator
-            .validate(&module)
-            .expect("gp_stroke WGSL must pass Naga validation");
-        let composite = naga::front::wgsl::parse_str(GP_COMPOSITE_WGSL)
-            .expect("gp composite WGSL must parse cleanly");
-        validator
-            .validate(&composite)
-            .expect("gp composite WGSL must pass Naga validation");
-        let fill = naga::front::wgsl::parse_str(GP_FILL_WGSL)
-            .expect("gp fill WGSL must parse cleanly");
-        validator
-            .validate(&fill)
-            .expect("gp fill WGSL must pass Naga validation");
+        for (name, src) in [
+            ("GP_STROKE_WGSL", GP_STROKE_WGSL),
+            ("GP_COMPOSITE_WGSL", GP_COMPOSITE_WGSL),
+            ("GP_FILL_WGSL", GP_FILL_WGSL),
+            ("GP_MASK_COMBINE_WGSL", GP_MASK_COMBINE_WGSL),
+            ("GP_SMAA_EDGE_WGSL", GP_SMAA_EDGE_WGSL),
+            ("GP_SMAA_WEIGHT_WGSL", GP_SMAA_WEIGHT_WGSL),
+            ("GP_SMAA_BLEND_WGSL", GP_SMAA_BLEND_WGSL),
+        ] {
+            let module = naga::front::wgsl::parse_str(src)
+                .unwrap_or_else(|e| panic!("{name} must parse cleanly: {e:?}"));
+            validator
+                .validate(&module)
+                .unwrap_or_else(|e| panic!("{name} must pass Naga validation: {e:?}"));
+        }
+        assert_eq!(GP_LIGHT_MAX, 128);
+        assert_eq!(std::mem::size_of::<GpFillUniform>(), 160);
+        assert_eq!(std::mem::size_of::<GpStrokeUniform>(), 192);
+    }
+
+    #[test]
+    fn gp_128_light_pool_accepts_more_than_16_lights() {
+        use crate::schema::{GpuExtraLight, GpuLightKind, NprV3Settings};
+        let mut settings = NprV3Settings::default();
+        for i in 0..40 {
+            settings.extra_lights.push(GpuExtraLight {
+                kind: GpuLightKind::Point,
+                position: [i as f32 * 0.1, 0.0, 2.0],
+                color: [1.0, 1.0, 1.0],
+                intensity: 10.0,
+                ..Default::default()
+            });
+        }
+        let lights = gp_lights_from_settings(glam::Vec3::Y, Some(&settings));
+        assert_eq!(lights.len(), 41); // sun + 40 extra lights (> 16!)
+        let pool = gp_light_array(&lights);
+        assert_eq!(pool.len(), 128);
+        assert_eq!(pool[40].color_type[3], GP_LIGHT_POINT as f32);
+        assert_eq!(pool[41].color_type[0], -1.0);
     }
 }

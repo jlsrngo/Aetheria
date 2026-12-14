@@ -61,7 +61,21 @@ pub(crate) struct GbufferPipeline {
     pub(crate) gp_mask_stroke_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
     pub(crate) gp_mask_fill_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
     pub(crate) gp_layer_masks: std::collections::HashMap<u64, (u64, bool)>,
+    pub(crate) gp_layer_masks_multi: std::collections::HashMap<u64, Vec<(u64, bool)>>,
+    pub(crate) gp_layer_models: std::collections::HashMap<u64, glam::Mat4>,
     pub(crate) gp_mask_uniform_buf: wgpu::Buffer,
+    pub(crate) gp_mask_combine_bgl: wgpu::BindGroupLayout,
+    pub(crate) gp_mask_combine_pipeline: wgpu::RenderPipeline,
+    pub(crate) gp_mask_combine_uniform_buf: wgpu::Buffer,
+    // K-GP28 3-pass SMAA perceptual resolve on gp_tex.
+    pub(crate) gp_smaa_sampler: wgpu::Sampler,
+    pub(crate) gp_smaa_edge_bgl: wgpu::BindGroupLayout,
+    pub(crate) gp_smaa_edge_pipeline: wgpu::RenderPipeline,
+    pub(crate) gp_smaa_weight_bgl: wgpu::BindGroupLayout,
+    pub(crate) gp_smaa_weight_pipeline: wgpu::RenderPipeline,
+    pub(crate) gp_smaa_blend_bgl: wgpu::BindGroupLayout,
+    pub(crate) gp_smaa_blend_pipeline: wgpu::RenderPipeline,
+    pub(crate) gp_smaa_uniform_buf: wgpu::Buffer,
     // K-REN2 GPU wavefront compute pipelines.
     pub(crate) wavefront_pipeline: wgpu::ComputePipeline,
     pub(crate) wavefront_bgl: wgpu::BindGroupLayout,
@@ -966,7 +980,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         let mk_fill_uniform = |label: &'static str| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
-                size: std::mem::size_of::<crate::pipeline::gp_strokes::GpFillUniform>() as u64,
+                size: 128 * 256,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             })
@@ -1024,7 +1038,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         });
         let gp_stroke_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("nprv3-gp-stroke-uniform"),
-            size: std::mem::size_of::<crate::pipeline::gp_strokes::GpStrokeUniform>() as u64,
+            size: 128 * 256,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1073,7 +1087,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         });
         let gp_holdout_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("nprv3-gp-holdout-uniform"),
-            size: std::mem::size_of::<crate::pipeline::gp_strokes::GpStrokeUniform>() as u64,
+            size: 128 * 256,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1158,6 +1172,17 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     },
                     count: None,
                 },
+                // K-GP7: pre-GP scene snapshot for per-layer holdout restoration.
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let gp_composite_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1228,6 +1253,280 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 multiview: None,
                 cache: None,
             });
+
+        // K-GP6: multi-mask combine pipeline (multiplies mask_view.a by mask_tmp_view.a or 1-a).
+        let gp_mask_combine_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("nprv3-gp-mask-combine-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let gp_mask_combine_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("gp-mask-combine-shader"),
+            source: wgpu::ShaderSource::Wgsl(
+                crate::pipeline::gp_strokes::GP_MASK_COMBINE_WGSL.into(),
+            ),
+        });
+        let gp_mask_combine_pl_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("nprv3-gp-mask-combine-layout"),
+                bind_group_layouts: &[&gp_mask_combine_bgl],
+                push_constant_ranges: &[],
+            });
+        let gp_mask_combine_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("nprv3-gp-mask-combine-pipeline"),
+                layout: Some(&gp_mask_combine_pl_layout),
+                vertex: wgpu::VertexState {
+                    module: &gp_mask_combine_shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &gp_mask_combine_shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::Zero,
+                                dst_factor: wgpu::BlendFactor::Zero,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            alpha: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::Zero,
+                                dst_factor: wgpu::BlendFactor::SrcAlpha,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            });
+        let gp_mask_combine_uniform_buf = {
+            use wgpu::util::DeviceExt;
+            let mut init = [[0.0f32; 4]; 2 * 16];
+            init[16] = [1.0, 0.0, 0.0, 0.0];
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("nprv3-gp-mask-combine-uniform"),
+                contents: bytemuck::cast_slice(&init),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            })
+        };
+
+        // K-GP28: 3-pass SMAA perceptual resolve pipelines on gp_tex.
+        let gp_smaa_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("nprv3-gp-smaa-sampler"),
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+        let gp_smaa_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("nprv3-gp-smaa-uniform"),
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let gp_smaa_edge_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("nprv3-gp-smaa-edge-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let gp_smaa_weight_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("nprv3-gp-smaa-weight-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let gp_smaa_blend_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("nprv3-gp-smaa-blend-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let mk_smaa_pipeline = |label: &'static str,
+                                shader_label: &'static str,
+                                wgsl: &'static str,
+                                bgl: &wgpu::BindGroupLayout| {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(shader_label),
+                source: wgpu::ShaderSource::Wgsl(wgsl.into()),
+            });
+            let pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: &[bgl],
+                push_constant_ranges: &[],
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pl_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            })
+        };
+        let gp_smaa_edge_pipeline = mk_smaa_pipeline(
+            "nprv3-gp-smaa-edge-pipeline",
+            "gp-smaa-edge-shader",
+            crate::pipeline::gp_strokes::GP_SMAA_EDGE_WGSL,
+            &gp_smaa_edge_bgl,
+        );
+        let gp_smaa_weight_pipeline = mk_smaa_pipeline(
+            "nprv3-gp-smaa-weight-pipeline",
+            "gp-smaa-weight-shader",
+            crate::pipeline::gp_strokes::GP_SMAA_WEIGHT_WGSL,
+            &gp_smaa_weight_bgl,
+        );
+        let gp_smaa_blend_pipeline = mk_smaa_pipeline(
+            "nprv3-gp-smaa-blend-pipeline",
+            "gp-smaa-blend-shader",
+            crate::pipeline::gp_strokes::GP_SMAA_BLEND_WGSL,
+            &gp_smaa_blend_bgl,
+        );
 
         // K-REN2 GPU wavefront compute pipelines (trace + convert).
         let wavefront_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1380,7 +1679,20 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             gp_mask_stroke_sets: std::collections::HashMap::new(),
             gp_mask_fill_sets: std::collections::HashMap::new(),
             gp_layer_masks: std::collections::HashMap::new(),
+            gp_layer_masks_multi: std::collections::HashMap::new(),
+            gp_layer_models: std::collections::HashMap::new(),
             gp_mask_uniform_buf,
+            gp_mask_combine_bgl,
+            gp_mask_combine_pipeline,
+            gp_mask_combine_uniform_buf,
+            gp_smaa_sampler,
+            gp_smaa_edge_bgl,
+            gp_smaa_edge_pipeline,
+            gp_smaa_weight_bgl,
+            gp_smaa_weight_pipeline,
+            gp_smaa_blend_bgl,
+            gp_smaa_blend_pipeline,
+            gp_smaa_uniform_buf,
             wavefront_pipeline,
             wavefront_bgl,
             wavefront_convert_pipeline,
