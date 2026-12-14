@@ -402,7 +402,7 @@ pub fn gp_thickness_modulate(
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GpPointInput {
     pub co: [f32; 3],
-    /// Stroke thickness diameter in world units (Blender `pos.w`); the
+    /// Stroke thickness radius in world units (Blender `pos.w`); the
     /// sign is preserved for the flat-cap test in the vertex shader.
     pub thickness: f32,
     pub color: [f32; 4],

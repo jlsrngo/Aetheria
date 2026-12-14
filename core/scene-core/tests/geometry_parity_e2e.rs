@@ -743,10 +743,10 @@ fn gp_aov_and_motion_blur_evaluate() {
     let mut ink = GpLayer::new("ink");
     let mk = |y: f32| {
         let mut p0 = GpPoint::new(-0.45, -1.5, y);
-        p0.radius = 0.045;
+        p0.radius = 0.08;
         p0.color = [0.1, 1.0, 0.2, 1.0];
         let mut p1 = GpPoint::new(0.45, -1.5, y);
-        p1.radius = 0.045;
+        p1.radius = 0.08;
         p1.color = [0.1, 1.0, 0.2, 1.0];
         GpStroke::new(vec![p0, p1])
     };
@@ -831,7 +831,7 @@ fn gp_strokes_paint_through_unified_scene_render() {
     let mut ink = GpLayer::new("ink");
     let mk = |x: f32| {
         let mut p = GpPoint::new(x, -1.5, 0.0);
-        p.radius = 0.045;
+        p.radius = 0.08;
         p.color = [0.1, 1.0, 0.2, 1.0];
         p
     };

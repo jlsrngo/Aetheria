@@ -1420,7 +1420,7 @@ fn gp_stroke_miter_angle_rad(stroke: &GpStroke) -> f32 {
 /// Converts one evaluated datablock stroke into renderer points
 /// (kernel K-GP1 bridge): layer transform (scale -> Z rotation ->
 /// translation) in datablock space, then Z-up -> Y-up `(x, z, -y)`;
-/// thickness diameter `2 * effective_radius` signed by the end cap,
+/// thickness radius `effective_radius` signed by the end cap,
 /// strength signed by the start cap (Blender conventions), packed
 /// point data per `gp_pack_point_data`.
 pub fn gp_stroke_to_render_points(
@@ -1466,7 +1466,7 @@ pub fn gp_stroke_to_render_points(
                 sz + props.translation[2],
             ];
             let yup = [zup[0], zup[2], -zup[1]];
-            let diameter = 2.0 * p.effective_radius().max(0.0) * thick_scale;
+            let radius = p.effective_radius().max(0.0) * thick_scale;
             let point_opacity = p.opacity.clamp(0.0, 1.0);
             let layer_opacity = props.opacity.clamp(0.0, 1.0);
             // B1: material style blends under the per-point vertex color.
@@ -1489,7 +1489,7 @@ pub fn gp_stroke_to_render_points(
             };
             GpPointInput {
                 co: yup,
-                thickness: end_sign * diameter,
+                thickness: end_sign * radius,
                 color,
                 strength: start_sign,
                 packed: gp_pack_point_data(
@@ -3715,8 +3715,8 @@ mod tests {
         // Datablock (0,1,0) + layer translation y=2 -> Z-up (0,3,0) -> Y-up (0,0,-3).
         assert_eq!(pts[0].co, [0.0, 0.0, -3.0]);
         assert_eq!(pts[1].co, [2.0, 0.0, -3.0]);
-        // Diameter = 2*radius = 0.1, negative for flat end cap.
-        assert!((pts[0].thickness + 0.1).abs() < 1e-6, "t={}", pts[0].thickness);
+        // World radius = 0.05, negative for flat end cap.
+        assert!((pts[0].thickness + 0.05).abs() < 1e-6, "t={}", pts[0].thickness);
         // Flat start cap -> negative strength.
         assert_eq!(pts[0].strength, -1.0);
         // Layer opacity multiplies point alpha.

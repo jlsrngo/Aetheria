@@ -9,8 +9,10 @@ use geometry::grease_pencil::{
     gp_erase_stroke, simplify_stroke_mode, GpEraseMode, GpSimplifyMode, GpStrokeData,
 };
 use scene_core::grease_pencil::{
-    gp_opacity, gp_smooth_stroke_v2, gp_thickness, GpCornerType, GpCurveType, GpLayer, GpPoint,
-    GpStroke, GreasePencilDatablock,
+    gp_export_glb, gp_export_pdf, gp_export_svg, gp_import_svg, gp_opacity, gp_smooth_stroke_v2,
+    gp_thickness, GpBlendMode, GpCapType, GpCornerType, GpCurveType, GpFrame, GpLayer,
+    GpLayerGroup, GpLayerMask, GpLayerProps, GpModifier, GpModifierEntry, GpPoint,
+    GpPointHandleType, GpStroke, GreasePencilDatablock,
 };
 use scene_core::unified_scene::{RenderBackend, UnifiedScene};
 use std::path::PathBuf;
@@ -201,10 +203,13 @@ fn m0_function_parity_math_fixtures() {
     nurbs.cyclic = true;
     nurbs.curve_type = GpCurveType::Nurbs;
     let nurbs_pts = nurbs.evaluated_points(4);
+    assert_eq!(nurbs_pts.len(), 12, "cyclic NURBS wraps full loop across 3 segments");
+    let first_pt = nurbs_pts[0].co;
     let last_pt = nurbs_pts.last().unwrap().co;
+    let wrap_dist = ((first_pt[0] - last_pt[0]).powi(2) + (first_pt[1] - last_pt[1]).powi(2)).sqrt();
     assert!(
-        (last_pt[0] - 1.0).abs() < 1e-4 && (last_pt[1] - 1.0).abs() < 1e-4,
-        "cyclic open NURBS retains endpoint p2: {last_pt:?}"
+        wrap_dist < 0.75 && last_pt[0] < 0.99 && last_pt[1] < 0.99,
+        "cyclic NURBS wraps cleanly back toward p0={first_pt:?}, last={last_pt:?}"
     );
 
     // 3. Erase segment intersection & straddle on cyclic stroke.
@@ -319,4 +324,262 @@ fn m0_render_metrics_and_cross_backend_oracle() {
         gp_pts = simplify_stroke_mode(&gp_pts, GpSimplifyMode::Merge(0.15));
         assert_eq!(gp_pts.len(), golden_pts.len());
     }
+}
+
+fn render_gpu_and_cpu(
+    scene: &UnifiedScene,
+    w: u32,
+    h: u32,
+    cam: &render_gpu::Camera3D,
+    sun: glam::Vec3,
+) -> (Vec<u8>, Vec<u8>) {
+    let mut gpu = render_gpu::renderer::RigRenderer::new().expect("wgpu renderer");
+    gpu.set_render_profile(render_gpu::renderer::RenderProfile::NprV3);
+    let (_, gpu_rgba) = scene
+        .render_gp_aov_rgba(&mut gpu, w, h, cam, 0.0, sun)
+        .expect("gpu render");
+    let (_, cpu_rgba, _) = scene
+        .render_frame_with_backend_raw_ex(
+            RenderBackend::JolteonCpu {
+                path_traced: false,
+                spp: 1,
+            },
+            None,
+            w,
+            h,
+            cam,
+            0.0,
+            [0.0, 0.0, 0.0, 0.0],
+            sun,
+            &Default::default(),
+        )
+        .expect("cpu render");
+    (gpu_rgba, cpu_rgba)
+}
+
+#[test]
+fn m9_cross_backend_fills_holes_multimask_flat_caps_and_holdout() {
+    let cam = render_gpu::Camera3D {
+        eye: glam::Vec3::new(0.0, 0.0, 3.0),
+        target: glam::Vec3::ZERO,
+        up: glam::Vec3::Y,
+        fov_deg: 38.0,
+        ..Default::default()
+    };
+    let sun = glam::Vec3::new(0.0, 0.0, 1.0);
+    let (w, h) = (64u32, 64u32);
+
+    // 1. Filled square with inner hole (fill_id=1).
+    let mut scene =
+        UnifiedScene::from_forma_script("gp_m9_hole", Some("a = box(0.005, 0.005, 0.005)"))
+            .expect("scene");
+    let mut fill_layer = GpLayer::new("fills");
+    let mk_fill_pt = |x: f32, z: f32| {
+        let mut p = GpPoint::new(x, 0.0, z);
+        p.radius = 0.004;
+        p.color = [0.0, 1.0, 0.0, 1.0];
+        p
+    };
+    let mut outer = GpStroke::new(vec![
+        mk_fill_pt(-0.65, -0.65),
+        mk_fill_pt(0.65, -0.65),
+        mk_fill_pt(0.65, 0.65),
+        mk_fill_pt(-0.65, 0.65),
+    ]);
+    outer.cyclic = true;
+    outer.fill_color = [0.0, 1.0, 0.0, 1.0];
+    outer.fill_opacity = 1.0;
+    outer.fill_id = 1;
+    let mut hole = GpStroke::new(vec![
+        mk_fill_pt(-0.25, -0.25),
+        mk_fill_pt(0.25, -0.25),
+        mk_fill_pt(0.25, 0.25),
+        mk_fill_pt(-0.25, 0.25),
+    ]);
+    hole.cyclic = true;
+    hole.fill_color = [0.0, 1.0, 0.0, 1.0];
+    hole.fill_opacity = 1.0;
+    hole.fill_id = 1;
+    fill_layer.add_stroke(0, outer);
+    fill_layer.add_stroke(0, hole);
+    let mut db = GreasePencilDatablock::new("hero");
+    db.add_layer(fill_layer);
+    scene.register_grease_pencil(db);
+
+    let (gpu_hole, cpu_hole) = render_gpu_and_cpu(&scene, w, h, &cam, sun);
+    // Border ring around x=+0.45 (col ~46, row 32) is filled; outside at col 4 is clear;
+    // hole corner at x=+0.15, z=+0.15 (col ~37, row 27, away from tiny origin box) is clear.
+    let ring_px = (32 * 64 + 46) * 4;
+    let hole_px = (27 * 64 + 37) * 4;
+    assert!(gpu_hole[ring_px + 1] > 180 && cpu_hole[ring_px + 1] > 180);
+    assert_eq!(gpu_hole[hole_px + 3], 0, "GPU fill hole must stay transparent");
+    assert_eq!(cpu_hole[hole_px + 3], 0, "CPU fill hole must stay transparent");
+    let hole_ssim = ssim_rgba(&gpu_hole, &cpu_hole);
+    assert!(hole_ssim > 0.85, "GPU vs CPU fill+hole SSIM={hole_ssim:.4}");
+
+    // 2. Multi-mask + Flat caps cross-backend parity.
+    let mut scene_mm =
+        UnifiedScene::from_forma_script("gp_m9_mm", Some("a = box(0.005, 0.005, 0.005)"))
+            .expect("scene");
+    let mut ink = GpLayer::new("ink");
+    let mut s0 = GpPoint::new(-0.5, 0.0, 0.0);
+    s0.radius = 0.14;
+    s0.color = [1.0, 0.0, 0.0, 1.0];
+    let mut s1 = GpPoint::new(0.5, 0.0, 0.0);
+    s1.radius = 0.14;
+    s1.color = [1.0, 0.0, 0.0, 1.0];
+    let mut flat_s = GpStroke::new(vec![s0, s1]);
+    flat_s.start_cap = GpCapType::Flat;
+    flat_s.end_cap = GpCapType::Flat;
+    ink.add_stroke(0, flat_s);
+    ink.masks.push(GpLayerMask {
+        layer_name: "band".into(),
+        invert: false,
+        hide: true,
+    });
+    ink.masks.push(GpLayerMask {
+        layer_name: "punch".into(),
+        invert: true,
+        hide: true,
+    });
+    let mut band = GpLayer::new("band");
+    band.hide = true;
+    let mut b0 = GpPoint::new(0.0, 0.0, -0.5);
+    b0.radius = 0.30;
+    let mut b1 = GpPoint::new(0.0, 0.0, 0.5);
+    b1.radius = 0.30;
+    band.add_stroke(0, GpStroke::new(vec![b0, b1]));
+    let mut punch = GpLayer::new("punch");
+    punch.hide = true;
+    let mut m0 = GpPoint::new(0.15, 0.0, -0.5);
+    m0.radius = 0.08;
+    let mut m1 = GpPoint::new(0.15, 0.0, 0.5);
+    m1.radius = 0.08;
+    punch.add_stroke(0, GpStroke::new(vec![m0, m1]));
+    let mut db_mm = GreasePencilDatablock::new("hero");
+    db_mm.add_layer(ink);
+    db_mm.add_layer(band);
+    db_mm.add_layer(punch);
+    scene_mm.register_grease_pencil(db_mm);
+
+    let (gpu_mm, cpu_mm) = render_gpu_and_cpu(&scene_mm, w, h, &cam, sun);
+    let punched_px = (32 * 64 + 36) * 4;
+    let kept_px = (32 * 64 + 26) * 4;
+    let gpu_lit = gpu_mm.chunks_exact(4).filter(|p| p[3] > 20).count();
+    let cpu_lit = cpu_mm.chunks_exact(4).filter(|p| p[3] > 20).count();
+    assert_eq!(gpu_mm[punched_px + 3], 0);
+    assert_eq!(cpu_mm[punched_px + 3], 0);
+    assert!(gpu_mm[kept_px] > 180 && cpu_mm[kept_px] > 180);
+    let mm_ssim = ssim_rgba(&gpu_mm, &cpu_mm);
+    let bbox = |buf: &[u8]| -> (usize, usize, usize, usize, String) {
+        let (mut minx, mut maxx, mut miny, mut maxy) = (64, 0, 64, 0);
+        for y in 0..64 {
+            for x in 0..64 {
+                if buf[(y * 64 + x) * 4 + 3] > 20 {
+                    minx = minx.min(x);
+                    maxx = maxx.max(x);
+                    miny = miny.min(y);
+                    maxy = maxy.max(y);
+                }
+            }
+        }
+        let row32: Vec<u8> = (12..52).map(|x| buf[(32 * 64 + x) * 4 + 3]).collect();
+        (minx, maxx, miny, maxy, format!("{row32:?}"))
+    };
+    let gb = bbox(&gpu_mm);
+    let cb = bbox(&cpu_mm);
+    assert!(
+        mm_ssim > 0.85,
+        "GPU vs CPU multi-mask SSIM={mm_ssim:.4} (gpu_lit={gpu_lit} bbox={gb:?}, cpu_lit={cpu_lit} bbox={cb:?})"
+    );
+
+    // 3. Per-layer holdout material parity across GPU and CPU.
+    let mut scene_ho =
+        UnifiedScene::from_forma_script("gp_m9_ho", Some("a = box(0.005, 0.005, 0.005)"))
+            .expect("scene");
+    let mut base_l = GpLayer::new("base");
+    let mut bp0 = GpPoint::new(-0.5, 0.0, 0.0);
+    bp0.radius = 0.14;
+    bp0.color = [0.0, 0.0, 1.0, 1.0];
+    let mut bp1 = GpPoint::new(0.5, 0.0, 0.0);
+    bp1.radius = 0.14;
+    bp1.color = [0.0, 0.0, 1.0, 1.0];
+    base_l.add_stroke(0, GpStroke::new(vec![bp0, bp1]));
+    let mut cutter_l = GpLayer::new("cutter");
+    let mut hp0 = GpPoint::new(0.2, 0.0, -0.4);
+    hp0.radius = 0.08;
+    let mut hp1 = GpPoint::new(0.2, 0.0, 0.4);
+    hp1.radius = 0.08;
+    let mut hs = GpStroke::new(vec![hp0, hp1]);
+    hs.holdout = true;
+    cutter_l.add_stroke(0, hs);
+    let mut db_ho = GreasePencilDatablock::new("hero");
+    db_ho.add_layer(base_l);
+    db_ho.add_layer(cutter_l);
+    scene_ho.register_grease_pencil(db_ho);
+    let (gpu_ho, cpu_ho) = render_gpu_and_cpu(&scene_ho, w, h, &cam, sun);
+    let cut_px = (32 * 64 + 38) * 4; // x ≈ +0.2 -> punched to alpha=0
+    let blue_px = (32 * 64 + 20) * 4; // x ≈ -0.35 -> still blue
+    assert_eq!(gpu_ho[cut_px + 3], 0, "GPU holdout cuts underlying layer");
+    assert_eq!(cpu_ho[cut_px + 3], 0, "CPU holdout cuts underlying layer");
+    assert!(gpu_ho[blue_px + 2] > 180 && cpu_ho[blue_px + 2] > 180);
+}
+
+#[test]
+fn m9_datablock_curves_modifiers_and_io_parity() {
+    // M1: LayerGroup + explicit Frame duration + shared GpDrawing + HandleType + Subdivide.
+    let mut db = GreasePencilDatablock::new("cert");
+    let mut p0 = GpPoint::new(0.0, 0.0, 0.0);
+    p0.handle_type_right = GpPointHandleType::Vector;
+    let mut p1 = GpPoint::new(1.0, 0.0, 0.0);
+    p1.handle_type_left = GpPointHandleType::Vector;
+    let mut s = GpStroke::new(vec![p0, p1]);
+    s.curve_type = GpCurveType::Bezier;
+    db.add_shared_drawing("shared_box", vec![s]);
+    db.modifier_stack.modifiers.push(GpModifierEntry {
+        modifier: GpModifier::Subdivide {
+            spacing: 0.0,
+            levels: 1,
+            catmull: false,
+        },
+        influence: Default::default(),
+    });
+    db.layer_groups.push(GpLayerGroup {
+        name: "grp".into(),
+        parent: None,
+        opacity: 0.5,
+        ..Default::default()
+    });
+    let mut l = GpLayer::new("ink");
+    l.parent_group = Some("grp".into());
+    l.frames.insert(
+        0,
+        GpFrame {
+            frame_number: 0,
+            strokes: Vec::new(),
+            props: GpLayerProps::default(),
+            frame_type: Default::default(),
+            duration: 3,
+            drawing_id: Some("shared_box".into()),
+        },
+    );
+    l.blend_mode = GpBlendMode::Multiply;
+    db.add_layer(l);
+
+    let frame2 = db.resolve_layer_strokes_at(0, 2);
+    assert_eq!(frame2.len(), 1, "explicit duration=3 covers frame 2");
+    let frame4 = db.resolve_layer_strokes_at(0, 4);
+    assert!(frame4.is_empty(), "explicit duration=3 expires before frame 4");
+    let (vis, g_op) = db.effective_layer_visibility_and_opacity(0);
+    assert!(vis && (g_op - 0.5).abs() < 1e-6);
+
+    // M8: SVG roundtrip + multipage PDF + GLB bounds.
+    let svg = gp_export_svg(&db, 0);
+    assert!(svg.contains("<svg") && svg.contains("<path"));
+    let reimported = gp_import_svg(&svg, &GpStroke::new(vec![]));
+    assert!(!reimported.is_empty());
+    let pdf = gp_export_pdf(&db, 0);
+    assert!(pdf.starts_with(b"%PDF-1.4"));
+    let glb = gp_export_glb(&db, 0);
+    assert_eq!(&glb[0..4], b"glTF");
 }

@@ -1338,11 +1338,11 @@ fn build_cpu_gp_segments_and_fills(
             let uv_rotation = pt.map_or(0.0, |p| p.uv_rotation);
             let a = [s.p1[0], s.p1[1], s.p1[2]];
             let b = [s.p2[0], s.p2[1], s.p2[2]];
-            let radius_a = s.p1[3].abs() * 0.5;
+            let radius_a = s.p1[3].abs();
             let radius_b = if dot_shape != CpuGpDotShape::Line {
                 radius_a
             } else {
-                s.p2[3].abs() * 0.5
+                s.p2[3].abs()
             };
             let prev_a = if (s.flags & render_gpu::gp_strokes::GP_SEGMENT_START) != 0 {
                 None

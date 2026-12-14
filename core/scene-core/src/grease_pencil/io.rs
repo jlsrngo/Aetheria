@@ -15,11 +15,29 @@ fn frame_strokes<'a>(
     let params = geometry::grease_pencil::GpInterpolateParams::default();
     let mut out = Vec::new();
     for (li, layer) in datablock.layers.iter().enumerate() {
-        if layer.hide {
+        let (eff_vis, group_opacity) = datablock.effective_layer_visibility_and_opacity(li);
+        if !eff_vis {
             continue;
         }
-        let props = layer.layer_props_at(frame);
-        let raw_strokes = layer.strokes_at_interpolated(frame, &params);
+        let needs_drawing_resolve = !datablock.drawings.is_empty()
+            && layer.frames.values().any(|f| f.drawing_id.is_some());
+        let cloned_owner;
+        let layer_ref = if needs_drawing_resolve {
+            cloned_owner = {
+                let mut l = layer.clone();
+                for fr in l.frames.values_mut() {
+                    if fr.drawing_id.is_some() {
+                        fr.strokes = fr.resolved_strokes(&datablock.drawings).to_vec();
+                    }
+                }
+                l
+            };
+            &cloned_owner
+        } else {
+            layer
+        };
+        let props = layer_ref.layer_props_at(frame);
+        let raw_strokes = layer_ref.strokes_at_interpolated(frame, &params);
         let mut bone_names = Vec::new();
         let mod_strokes: Vec<GpStroke> = raw_strokes
             .iter()
@@ -59,7 +77,7 @@ fn frame_strokes<'a>(
                     }
                 }
             }
-            out.push((li, props.opacity, stroke));
+            out.push((li, props.opacity * group_opacity, stroke));
         }
     }
     out
