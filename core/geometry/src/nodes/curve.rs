@@ -179,11 +179,105 @@ pub fn resolve_curve_handles_cyclic(
     (left, right)
 }
 
+/// NURBS knot vector modes matching Blender `KnotsMode` (`curve_nurbs.cc:121-181`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NurbsKnotsMode {
+    Normal,
+    #[default]
+    Endpoint,
+    Bezier,
+    EndpointBezier,
+    Custom,
+}
+
+impl NurbsKnotsMode {
+    pub fn from_code(code: i64) -> Self {
+        match code {
+            0 => Self::Normal,
+            2 => Self::Bezier,
+            3 => Self::EndpointBezier,
+            4 => Self::Custom,
+            _ => Self::Endpoint,
+        }
+    }
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "normal" => Some(Self::Normal),
+            "endpoint" | "end_point" => Some(Self::Endpoint),
+            "bezier" => Some(Self::Bezier),
+            "endpoint_bezier" | "end_point_bezier" => Some(Self::EndpointBezier),
+            "custom" => Some(Self::Custom),
+            _ => None,
+        }
+    }
+}
+
+/// Computes Blender-compatible NURBS knot vector (`curve_nurbs.cc:121-163`).
+pub fn calculate_nurbs_knots(
+    points_num: usize,
+    mode: NurbsKnotsMode,
+    order: usize,
+    cyclic: bool,
+) -> Vec<f64> {
+    let knots_len = points_num + order + if cyclic { order - 1 } else { 0 };
+    let mut knots = vec![0.0f64; knots_len];
+    if knots_len == 0 {
+        return knots;
+    }
+    let is_bezier = matches!(mode, NurbsKnotsMode::Bezier | NurbsKnotsMode::EndpointBezier);
+    let is_end_point = matches!(mode, NurbsKnotsMode::Endpoint | NurbsKnotsMode::EndpointBezier);
+    let repeat_inner = if is_bezier { order.saturating_sub(1).max(1) } else { 1 };
+    let head = if is_end_point {
+        order - usize::from(cyclic)
+    } else if is_bezier {
+        2usize.min(repeat_inner)
+    } else {
+        1
+    };
+    let tail = if cyclic {
+        2 * order - 1
+    } else if is_end_point {
+        order
+    } else {
+        0
+    };
+
+    let mut r = head;
+    let mut current = 0.0f64;
+    let offset = usize::from(is_end_point && cyclic);
+    if offset > 0 {
+        knots[0] = current;
+        current += 1.0;
+    }
+    let body_end = knots_len.saturating_sub(tail);
+    for slot in &mut knots[offset..body_end] {
+        *slot = current;
+        r = r.saturating_sub(1);
+        if r == 0 {
+            current += 1.0;
+            r = repeat_inner;
+        }
+    }
+    let tail_index = knots_len.saturating_sub(tail);
+    for i in 0..tail {
+        knots[tail_index + i] = current + (knots[i] - knots[0]);
+    }
+    knots
+}
+
 /// Evaluates a uniform NURBS/B-spline (clamped open, or periodic when `cyclic`)
 /// via Cox-de Boor basis functions (Blender `BKE_nurb_makeCurve` uniform NURBS)
-/// with default order 4 and unit weights.
+/// with default order 4, Endpoint knots, and unit weights.
 pub fn evaluate_nurbs_bspline(points: &[Vec3], cyclic: bool, samples_per_span: usize) -> Vec<Vec3> {
-    evaluate_nurbs_rational(points, None, 4, cyclic, samples_per_span)
+    evaluate_nurbs_rational_knots(
+        points,
+        None,
+        4,
+        NurbsKnotsMode::Endpoint,
+        None,
+        cyclic,
+        samples_per_span,
+    )
 }
 
 /// Evaluates a rational NURBS/B-spline respecting `order` (clamped `2..=n`) and
@@ -195,11 +289,34 @@ pub fn evaluate_nurbs_rational(
     cyclic: bool,
     samples_per_span: usize,
 ) -> Vec<Vec3> {
+    evaluate_nurbs_rational_knots(
+        points,
+        weights,
+        order,
+        NurbsKnotsMode::Endpoint,
+        None,
+        cyclic,
+        samples_per_span,
+    )
+}
+
+/// Evaluates a rational NURBS/B-spline with explicit `NurbsKnotsMode` and
+/// optional custom knot vector (`curve_nurbs.cc`).
+pub fn evaluate_nurbs_rational_knots(
+    points: &[Vec3],
+    weights: Option<&[f64]>,
+    order: usize,
+    knots_mode: NurbsKnotsMode,
+    custom_knots: Option<&[f64]>,
+    cyclic: bool,
+    samples_per_span: usize,
+) -> Vec<Vec3> {
     let n = points.len();
     if n < 2 {
         return points.to_vec();
     }
-    let degree = order.clamp(2, n).saturating_sub(1);
+    let eff_order = order.clamp(2, n);
+    let degree = eff_order - 1;
     let steps_per = samples_per_span.clamp(2, 64);
     let weight_at = |idx: usize| -> f64 {
         weights
@@ -209,68 +326,60 @@ pub fn evaluate_nurbs_rational(
             .unwrap_or(1.0)
     };
 
-    if cyclic && n >= 3 {
-        let ctrl: Vec<Vec3> = (0..n + degree).map(|i| points[i % n]).collect();
-        let ctrl_w: Vec<f64> = (0..n + degree).map(|i| weight_at(i % n)).collect();
-        let m = ctrl.len();
-        let knot_len = m + degree + 1;
-        let knots: Vec<f64> = (0..knot_len).map(|k| k as f64).collect();
-        let t_min = degree as f64;
-        let t_max = (degree + n) as f64;
-        let total = n * steps_per;
-        let mut out = Vec::with_capacity(total + 1);
-        for s in 0..=total {
-            let t = if s == total {
-                t_max - 1e-12
-            } else {
-                t_min + (t_max - t_min) * (s as f64 / total as f64)
-            };
-            let mut sum = Vec3::ZERO;
-            let mut wsum = 0.0f64;
-            for i in 0..m {
-                let w = cox_de_boor(i, degree, t, &knots) * ctrl_w[i];
-                sum += ctrl[i] * w;
-                wsum += w;
-            }
-            out.push(if wsum > 1e-12 { sum * (1.0 / wsum) } else { ctrl[0] });
+    let use_cyclic = cyclic && n >= 3;
+    let ctrl: Vec<Vec3> = if use_cyclic {
+        (0..n + degree).map(|i| points[i % n]).collect()
+    } else {
+        points.to_vec()
+    };
+    let ctrl_w: Vec<f64> = if use_cyclic {
+        (0..n + degree).map(|i| weight_at(i % n)).collect()
+    } else {
+        (0..n).map(weight_at).collect()
+    };
+    let m = ctrl.len();
+    let expected_knots = m + eff_order;
+    let knots = match (knots_mode, custom_knots) {
+        (NurbsKnotsMode::Custom, Some(ck)) if ck.len() >= expected_knots => {
+            ck[..expected_knots].to_vec()
         }
+        _ => calculate_nurbs_knots(n, knots_mode, eff_order, use_cyclic),
+    };
+    let t_min = knots[degree];
+    let t_max = knots[m];
+    if (t_max - t_min).abs() <= 1e-12 {
+        return points.to_vec();
+    }
+    let spans = if use_cyclic { n } else { n - degree };
+    let total = spans * steps_per;
+    let mut out = Vec::with_capacity(total + 1);
+    let is_endpoint_open = !use_cyclic
+        && matches!(knots_mode, NurbsKnotsMode::Endpoint | NurbsKnotsMode::EndpointBezier);
+    for s in 0..=total {
+        if s == total && is_endpoint_open {
+            out.push(points[n - 1]);
+            continue;
+        }
+        let t = if s == total {
+            t_max - 1e-12
+        } else {
+            (t_min + (t_max - t_min) * (s as f64 / total as f64)).clamp(t_min, t_max - 1e-12)
+        };
+        let mut sum = Vec3::ZERO;
+        let mut wsum = 0.0f64;
+        for i in 0..m {
+            let w = cox_de_boor(i, degree, t, &knots) * ctrl_w[i];
+            sum += ctrl[i] * w;
+            wsum += w;
+        }
+        out.push(if wsum > 1e-12 { sum * (1.0 / wsum) } else { ctrl[0] });
+    }
+    if use_cyclic {
         if let Some(&first) = out.first() {
             if let Some(last) = out.last_mut() {
                 *last = first;
             }
         }
-        return out;
-    }
-
-    // Open clamped uniform B-spline: p+1 zeros, internal 1..(n-p), p+1 (n-p)s
-    let spans = n - degree;
-    let mut knots = Vec::with_capacity(n + degree + 1);
-    for _ in 0..=degree {
-        knots.push(0.0);
-    }
-    for k in 1..spans {
-        knots.push(k as f64);
-    }
-    for _ in 0..=degree {
-        knots.push(spans as f64);
-    }
-    let total = spans * steps_per;
-    let t_max = spans as f64;
-    let mut out = Vec::with_capacity(total + 1);
-    for s in 0..=total {
-        if s == total {
-            out.push(points[n - 1]);
-            continue;
-        }
-        let t = (t_max * (s as f64 / total as f64)).clamp(0.0, t_max - 1e-12);
-        let mut sum = Vec3::ZERO;
-        let mut wsum = 0.0f64;
-        for i in 0..n {
-            let w = cox_de_boor(i, degree, t, &knots) * weight_at(i);
-            sum += points[i] * w;
-            wsum += w;
-        }
-        out.push(if wsum > 1e-12 { sum * (1.0 / wsum) } else { points[0] });
     }
     out
 }
@@ -402,7 +511,23 @@ pub fn sample_attributed_curve(
                 Some(AttributeStorage::Float(v)) if !v.is_empty() => Some(v.as_slice()),
                 _ => None,
             };
-            evaluate_nurbs_rational(points, weights, order, cyclic, res)
+            let knots_mode = match attributes.attributes.get("nurbs_knots_mode").map(|a| &a.storage) {
+                Some(AttributeStorage::Int(v)) => v
+                    .first()
+                    .copied()
+                    .map(NurbsKnotsMode::from_code)
+                    .unwrap_or_default(),
+                Some(AttributeStorage::String(v)) => v
+                    .first()
+                    .and_then(|s| NurbsKnotsMode::from_name(s))
+                    .unwrap_or_default(),
+                _ => NurbsKnotsMode::Endpoint,
+            };
+            let custom_knots = match attributes.attributes.get("nurbs_knots").map(|a| &a.storage) {
+                Some(AttributeStorage::Float(v)) if !v.is_empty() => Some(v.as_slice()),
+                _ => None,
+            };
+            evaluate_nurbs_rational_knots(points, weights, order, knots_mode, custom_knots, cyclic, res)
         }
         CurveSplineType::CatmullRom => evaluate_catmull_rom(points, cyclic, res),
         CurveSplineType::Bezier => {

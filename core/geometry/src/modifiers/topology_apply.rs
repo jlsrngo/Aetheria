@@ -425,16 +425,27 @@ struct SwBvhNode {
     count: usize,
 }
 
+struct SwBoundaryEdge {
+    v0_idx: usize,
+    v1_idx: usize,
+    v0: Vec3,
+    v1: Vec3,
+    fnrm: Vec3,
+}
+
 /// Lightweight flat binary AABB BVH over target triangles for O(log F)
 /// shrinkwrap nearest-surface and ray-projection queries (K14).
 struct ShrinkwrapBvh {
     tris: Vec<SwTri>,
     nodes: Vec<SwBvhNode>,
+    boundary_edges: Vec<SwBoundaryEdge>,
 }
 
 impl ShrinkwrapBvh {
     fn build(target: &PolyMesh) -> Self {
         let mut tris = Vec::with_capacity(target.faces.len() * 2);
+        let mut edge_counts: std::collections::HashMap<(usize, usize), (usize, usize, usize, Vec3)> =
+            std::collections::HashMap::new();
         for face in &target.faces {
             let m = face.verts.len();
             if m < 3 {
@@ -447,18 +458,36 @@ impl ShrinkwrapBvh {
                 if fnrm.len_sq() < 1e-24 {
                     continue;
                 }
+                for e in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+                    let ek = if e.0 < e.1 { (e.0, e.1) } else { (e.1, e.0) };
+                    edge_counts
+                        .entry(ek)
+                        .and_modify(|entry| entry.0 += 1)
+                        .or_insert((1, e.0, e.1, fnrm));
+                }
                 let bmin = a.min(b).min(c);
                 let bmax = a.max(b).max(c);
                 let center = (bmin + bmax) * 0.5;
                 tris.push(SwTri { tri, a, b, c, fnrm, bmin, bmax, center });
             }
         }
+        let boundary_edges: Vec<SwBoundaryEdge> = edge_counts
+            .into_values()
+            .filter(|(cnt, _, _, _)| *cnt == 1)
+            .map(|(_, v0_idx, v1_idx, fnrm)| SwBoundaryEdge {
+                v0_idx,
+                v1_idx,
+                v0: target.verts[v0_idx],
+                v1: target.verts[v1_idx],
+                fnrm,
+            })
+            .collect();
         let mut nodes = Vec::new();
         if !tris.is_empty() {
             let len = tris.len();
             Self::build_node(&mut tris, &mut nodes, 0, len);
         }
-        Self { tris, nodes }
+        Self { tris, nodes, boundary_edges }
     }
 
     fn build_node(tris: &mut [SwTri], nodes: &mut Vec<SwBvhNode>, start: usize, count: usize) -> usize {
@@ -629,7 +658,72 @@ impl ShrinkwrapBvh {
                 }
             }
         }
+        if best_hit.is_none() && !self.boundary_edges.is_empty() {
+            best_hit = self.target_project_edge(point, vnormals, best_d2);
+        }
         Some(best_hit.unwrap_or(fallback))
+    }
+
+    /// Blender `target_project_edge` (`shrinkwrap.cc:845-923`): projects onto
+    /// boundary edges as thin cylinders when triangle Newton solves fail.
+    fn target_project_edge(
+        &self,
+        point: Vec3,
+        vnormals: &[Vec3],
+        mut best_d2: f64,
+    ) -> Option<ShrinkHit> {
+        let mut best_hit: Option<ShrinkHit> = None;
+        for be in &self.boundary_edges {
+            let dir = be.v1 - be.v0;
+            let len = dir.len();
+            if len < 1e-12 {
+                continue;
+            }
+            let ed = dir / len;
+            let n0 = vnormals.get(be.v0_idx).copied().unwrap_or(be.fnrm);
+            let n1 = vnormals.get(be.v1_idx).copied().unwrap_or(be.fnrm);
+            let d0 = ed.cross(n0).normalized();
+            let d1 = ed.cross(n1).normalized();
+            if d0.len_sq() < 1e-12 || d1.len_sq() < 1e-12 {
+                continue;
+            }
+            let d0v0 = d0.dot(be.v0);
+            let d0v1 = d0.dot(be.v1);
+            let d1v0 = d1.dot(be.v0);
+            let d1v1 = d1.dot(be.v1);
+            let d0co = d0.dot(point);
+            let d1co = d1.dot(point);
+            let a = d0v1 - d0v0 + d1v0 - d1v1;
+            if a.abs() < 1e-18 {
+                continue;
+            }
+            let b = 2.0 * d0v0 - d0v1 - d0co - d1v0 + d1co;
+            let c = d0co - d0v0;
+            let det = b * b - 4.0 * a * c;
+            if det < 0.0 {
+                continue;
+            }
+            let sdet = det.sqrt();
+            let signs = if det > 0.0 { [-1.0, 1.0] } else { [0.0, 0.0] };
+            for s in signs {
+                let x = (-b + s * sdet) / (2.0 * a);
+                if (-1e-6..=1.0 + 1e-6).contains(&x) {
+                    let t = x.clamp(0.0, 1.0);
+                    let hit_co = be.v0 + dir * t;
+                    let d2 = (point - hit_co).len_sq();
+                    if d2 < best_d2 {
+                        best_d2 = d2;
+                        let hit_no = (n0 * (1.0 - t) + n1 * t).normalized();
+                        best_hit = Some(ShrinkHit {
+                            point: hit_co,
+                            face_normal: be.fnrm,
+                            smooth_normal: if hit_no.len_sq() > 1e-12 { hit_no } else { be.fnrm },
+                        });
+                    }
+                }
+            }
+        }
+        best_hit
     }
 }
 

@@ -616,6 +616,37 @@
         for (k, &ctrl) in pts.iter().enumerate() {
             assert!((cr[k * 4] - ctrl).len() < 1e-12, "CatmullRom sample {} != ctrl", k * 4);
         }
+
+        // NurbsKnotsMode::Normal produces non-clamped start/end (does not touch pts[0] at t_min).
+        let mut attrs_normal = attrs_unit.clone();
+        attrs_normal.attributes.insert(
+            "nurbs_knots_mode".to_string(),
+            NamedAttribute::new(
+                "nurbs_knots_mode",
+                AttributeDomain::Curve,
+                AttributeStorage::String(vec!["normal".into()]),
+            ),
+        );
+        let normal_pts = super::super::curve::sample_attributed_curve(
+            &pts,
+            &pts,
+            &pts,
+            CurveSplineType::Nurbs,
+            &attrs_normal,
+        );
+        assert!(
+            (*normal_pts.first().unwrap() - pts[0]).len() > 0.05,
+            "Normal knots should not clamp to endpoint pts[0]"
+        );
+
+        // NurbsKnotsMode::EndpointBezier repeats inner knots (order - 1) and clamps endpoints.
+        let k_bez = super::super::curve::calculate_nurbs_knots(
+            7,
+            super::super::curve::NurbsKnotsMode::EndpointBezier,
+            4,
+            false,
+        );
+        assert_eq!(k_bez, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0]);
     }
 
 

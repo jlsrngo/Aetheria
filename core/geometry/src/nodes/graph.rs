@@ -231,6 +231,11 @@ pub enum GeoNodeKind {
         end: [f64; 3],
         resolution: usize,
     },
+    /// Rectangle curve in XY plane (Blender Curve Primitive Quadrilateral).
+    CurvePrimitiveQuadrilateral {
+        width: f64,
+        height: f64,
+    },
     /// Filled mesh from a closed curve outline (Blender Fill Curve).
     FillCurve { curve: String },
     /// Rounds polyline corners (Blender Fillet Curve; radius is a
@@ -1171,6 +1176,32 @@ pub enum GeoNodeKind {
         rotate_yaw_deg: f64,
         #[serde(default = "default_unit_scale")]
         scale: [f64; 3],
+    },
+    /// Translates each instance position (Blender Translate Instances).
+    TranslateInstances {
+        instances: String,
+        #[serde(default)]
+        translation: [f64; 3],
+        #[serde(default)]
+        local_space: bool,
+    },
+    /// Rotates instances around Z (or world/local axes; Blender Rotate Instances).
+    RotateInstances {
+        instances: String,
+        #[serde(default)]
+        rotation_deg: [f64; 3],
+        #[serde(default = "default_true_bool")]
+        local_space: bool,
+    },
+    /// Scales instances around `center` or local origin (Blender Scale Instances).
+    ScaleInstances {
+        instances: String,
+        #[serde(default = "default_unit_scale")]
+        scale: [f64; 3],
+        #[serde(default)]
+        center: [f64; 3],
+        #[serde(default = "default_true_bool")]
+        local_space: bool,
     },
     BoundingBox {
         mesh: String,
@@ -2248,6 +2279,7 @@ impl GeometryNodeGraph {
             GeoNodeKind::CurvePrimitiveStar { .. } => eval_primitives::eval_curve_primitive_star(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::CurvePrimitiveSpiral { .. } => eval_primitives::eval_curve_primitive_spiral(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::CurvePrimitiveBezierSegment { .. } => eval_primitives::eval_curve_primitive_bezier_segment(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::CurvePrimitiveQuadrilateral { .. } => eval_primitives::eval_curve_primitive_quadrilateral(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::FillCurve { .. } => eval_mesh::eval_fill_curve(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::FilletCurve { .. } => eval_curve::eval_fillet_curve(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::TrimCurve { .. } => eval_curve::eval_trim_curve(self, node_id, kind, external, visiting, cache),
@@ -2390,6 +2422,9 @@ impl GeometryNodeGraph {
             GeoNodeKind::SplitToInstances { .. } => spatial::eval_split_to_instances(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::InstancesToPoints { .. } => spatial::eval_instances_to_points(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SetInstanceTransform { .. } => spatial::eval_set_instance_transform(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::TranslateInstances { .. } => spatial::eval_translate_instances(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::RotateInstances { .. } => spatial::eval_rotate_instances(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::ScaleInstances { .. } => spatial::eval_scale_instances(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::BoundingBox { .. } => spatial::eval_bounding_box(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::ConvexHull { .. } => spatial::eval_convex_hull(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::Delaunay2D { .. } => spatial::eval_delaunay_2d(self, node_id, kind, external, visiting, cache),

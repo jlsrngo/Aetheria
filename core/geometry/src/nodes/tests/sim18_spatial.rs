@@ -902,3 +902,52 @@ fn kmot_batch_m4_geonodes_resolution_extrude_deform_rest_and_cdt() {
     });
     assert!(has_02, "constrained diagonal (0,2) must appear in CDT output");
 }
+
+#[test]
+fn kmot_sim18_instance_transform_and_quadrilateral() {
+    let g = graph(
+        vec![
+            ("quad", GeoNodeKind::CurvePrimitiveQuadrilateral { width: 4.0, height: 2.0 }),
+            ("box", cube_node()),
+            ("inst", GeoNodeKind::SplitToInstances { mesh: "box".into(), selection_field: None }),
+            ("tr", GeoNodeKind::TranslateInstances {
+                instances: "inst".into(),
+                translation: [1.0, 0.0, 0.0],
+                local_space: false,
+            }),
+            ("rot", GeoNodeKind::RotateInstances {
+                instances: "tr".into(),
+                rotation_deg: [0.0, 0.0, 90.0],
+                local_space: true,
+            }),
+            ("scl", GeoNodeKind::ScaleInstances {
+                instances: "rot".into(),
+                scale: [2.0, 1.0, 1.0],
+                center: [0.0, 0.0, 0.0],
+                local_space: true,
+            }),
+        ],
+        "scl",
+    );
+    match eval(&g, "quad") {
+        GeoValue::AttributedCurve { points, spline_type, .. } => {
+            assert_eq!(points.len(), 4);
+            assert_eq!(spline_type, crate::nodes::CurveSplineType::Poly);
+            assert!((points[0] - Vec3::new(-2.0, -1.0, 0.0)).len() < 1e-12);
+        }
+        other => panic!("expected AttributedCurve, got {other:?}"),
+    }
+    let orig = match eval(&g, "inst") {
+        GeoValue::Instances(list) => list,
+        other => panic!("expected Instances, got {other:?}"),
+    };
+    match eval(&g, "scl") {
+        GeoValue::Instances(list) => {
+            assert_eq!(list.len(), orig.len());
+            assert!((list[0].pos - (orig[0].pos + Vec3::new(1.0, 0.0, 0.0))).len() < 1e-9);
+            assert!((list[0].yaw_rad - std::f64::consts::FRAC_PI_2).abs() < 1e-9);
+            assert!((list[0].scale - Vec3::new(2.0, 1.0, 1.0)).len() < 1e-9);
+        }
+        other => panic!("expected Instances, got {other:?}"),
+    }
+}

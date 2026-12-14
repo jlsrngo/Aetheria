@@ -939,6 +939,21 @@ pub(super) fn eval_instances_to_points(
     ))
 }
 
+fn instances_input(
+    graph: &GeometryNodeGraph,
+    input_id: &str,
+    node_id: &str,
+    op_name: &str,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<Vec<GeoInstance>, String> {
+    match graph.eval_node(input_id, external, visiting, cache)? {
+        GeoValue::Instances(l) => Ok(l),
+        _ => Err(format!("[CHECK] {op_name} '{node_id}' expected Instances input")),
+    }
+}
+
 pub(super) fn eval_set_instance_transform(
     graph: &GeometryNodeGraph,
     node_id: &str,
@@ -948,16 +963,84 @@ pub(super) fn eval_set_instance_transform(
     cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::SetInstanceTransform { instances, translate, rotate_yaw_deg, scale } = kind else { unreachable!() };
-    let mut list = match graph.eval_node(instances, external, visiting, cache)? {
-        GeoValue::Instances(l) => l,
-        _ => return Err(format!("[CHECK] SetInstanceTransform '{node_id}' expected Instances input")),
-    };
+    let mut list = instances_input(graph, instances, node_id, "SetInstanceTransform", external, visiting, cache)?;
     let t = Vec3::new(translate[0], translate[1], translate[2]);
     let s = Vec3::new(scale[0], scale[1], scale[2]);
     for inst in &mut list {
         inst.pos += t;
         inst.yaw_rad += rotate_yaw_deg.to_radians();
         inst.scale = Vec3::new(inst.scale.x * s.x, inst.scale.y * s.y, inst.scale.z * s.z);
+    }
+    Ok(GeoValue::Instances(list))
+}
+
+pub(super) fn eval_translate_instances(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::TranslateInstances { instances, translation, local_space } = kind else { unreachable!() };
+    let mut list = instances_input(graph, instances, node_id, "TranslateInstances", external, visiting, cache)?;
+    let t = Vec3::new(translation[0], translation[1], translation[2]);
+    for inst in &mut list {
+        let delta = if *local_space {
+            let (s, c) = inst.yaw_rad.sin_cos();
+            let scaled = Vec3::new(t.x * inst.scale.x, t.y * inst.scale.y, t.z * inst.scale.z);
+            Vec3::new(c * scaled.x - s * scaled.y, s * scaled.x + c * scaled.y, scaled.z)
+        } else {
+            t
+        };
+        inst.pos += delta;
+    }
+    Ok(GeoValue::Instances(list))
+}
+
+pub(super) fn eval_rotate_instances(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::RotateInstances { instances, rotation_deg, local_space } = kind else { unreachable!() };
+    let mut list = instances_input(graph, instances, node_id, "RotateInstances", external, visiting, cache)?;
+    let rz = rotation_deg[2].to_radians();
+    let (sz, cz) = rz.sin_cos();
+    for inst in &mut list {
+        inst.yaw_rad += rz;
+        if !*local_space {
+            inst.pos = Vec3::new(
+                cz * inst.pos.x - sz * inst.pos.y,
+                sz * inst.pos.x + cz * inst.pos.y,
+                inst.pos.z,
+            );
+        }
+    }
+    Ok(GeoValue::Instances(list))
+}
+
+pub(super) fn eval_scale_instances(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::ScaleInstances { instances, scale, center, local_space } = kind else { unreachable!() };
+    let mut list = instances_input(graph, instances, node_id, "ScaleInstances", external, visiting, cache)?;
+    let s = Vec3::new(scale[0], scale[1], scale[2]);
+    let c = Vec3::new(center[0], center[1], center[2]);
+    for inst in &mut list {
+        inst.scale = Vec3::new(inst.scale.x * s.x, inst.scale.y * s.y, inst.scale.z * s.z);
+        if !*local_space {
+            let d = inst.pos - c;
+            inst.pos = c + Vec3::new(d.x * s.x, d.y * s.y, d.z * s.z);
+        }
     }
     Ok(GeoValue::Instances(list))
 }

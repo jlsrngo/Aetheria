@@ -226,6 +226,43 @@ pub(super) fn eval_curve_primitive_bezier_segment(
     })
 }
 
+pub(super) fn eval_curve_primitive_quadrilateral(
+    _graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    _external: &BTreeMap<String, PolyMesh>,
+    _visiting: &mut BTreeSet<String>,
+    _cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::CurvePrimitiveQuadrilateral { width, height } = kind else {
+        unreachable!()
+    };
+    let hw = (width.abs() * 0.5).max(1e-6);
+    let hh = (height.abs() * 0.5).max(1e-6);
+    let points = vec![
+        Vec3::new(-hw, -hh, 0.0),
+        Vec3::new(hw, -hh, 0.0),
+        Vec3::new(hw, hh, 0.0),
+        Vec3::new(-hw, hh, 0.0),
+    ];
+    let mut attributes = crate::core::attributes::GeometryAttributes::new();
+    attributes.attributes.insert(
+        "cyclic".into(),
+        crate::core::attributes::NamedAttribute::new(
+            "cyclic",
+            crate::core::attributes::AttributeDomain::Curve,
+            crate::core::attributes::AttributeStorage::Bool(vec![true]),
+        ),
+    );
+    Ok(GeoValue::AttributedCurve {
+        handles_left: points.clone(),
+        handles_right: points.clone(),
+        points,
+        spline_type: CurveSplineType::Poly,
+        attributes,
+    })
+}
+
 pub(super) fn eval_mesh_primitive_cone(
     _graph: &GeometryNodeGraph,
     _node_id: &str,

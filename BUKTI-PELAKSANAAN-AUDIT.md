@@ -1232,6 +1232,12 @@ Empat batch lanjutan dieksekusi berurutan (tiap batch diuji terisolasi lalu comm
    - **K14 Shrinkwrap `TargetProject` Newton (`modifiers/topology_apply.rs`):** `shrinkwrap_target_project_smooth_newton` diselaraskan ke `shrinkwrap.cc:649-818` — memakai `n_interp` tak ternormalisasi di dalam loop Newton 20-iterasi dengan koreksi langkah & sliding batas `target_project_tri_correct`.
    - **Verifikasi:** `cargo test -p geometry --lib` → **430 passed, 0 failed, 1 ignored** (termasuk `spz` / `geonode_sparse` / `nurbs_order_weight_and_catmull_rom_sampling` / `bevel` 24 passed / `shrinkwrap` 6 passed).
 
+10. **Batch Lanjutan Paritas Engine `core/geometry` (Shrinkwrap edge fallback, NURBS `KnotsMode`, GeoNodes Instance/Quadrilateral):**
+    - **K14 Shrinkwrap `target_project_edge` (`modifiers/topology_apply.rs`):** `ShrinkwrapBvh` kini membangun daftar `boundary_edges` dan menjalankan fallback `target_project_edge` (persamaan kuadratik silinder tipis ala `shrinkwrap.cc:845-923`) saat solve segitiga Newton gagal pada tepi terbuka.
+    - **Curve NURBS `KnotsMode` (`nodes/curve.rs`, `tests/curve.rs`):** ditambahkan `NurbsKnotsMode::{Normal, Endpoint, Bezier, EndpointBezier, Custom}` + `calculate_nurbs_knots` (`curve_nurbs.cc:121-163`), membaca atribut `"nurbs_knots_mode"` dan `"nurbs_knots"`.
+    - **GeoNodes Instance Transforms & `CurvePrimitiveQuadrilateral` (`nodes/{graph.rs, eval_primitives.rs, spatial.rs, tests/sim18_spatial.rs}`):** ditambahkan varian `TranslateInstances`, `RotateInstances`, `ScaleInstances` (local/world space) dan `CurvePrimitiveQuadrilateral`.
+    - **Verifikasi:** `cargo test -p geometry --lib` → **431 passed, 0 failed, 1 ignored**; `cargo check --workspace --tests` → bersih.
+
 ### Batas Jujur Sisa di Luar `core/geometry` (Non-Goal / Lintas-Crate)
 
 Seluruh gap algoritmik yang dapat ditindaklanjuti di dalam `core/geometry` (termasuk kernel UV K-MAT1–K-MAT5 & ABF++) pada `AUDIT-DAN-ROADMAP-GEOMETRY-100.md` dan `ADDENDUM-AUDIT-GEOMETRY-UV-HEAD-7d530639.md` telah tertutup dan terverifikasi. Item yang tetap terbuka **secara jujur berada di luar scope crate `core/geometry`** atau merupakan non-goal arsitektur:
