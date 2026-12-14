@@ -934,8 +934,8 @@ impl VolumeGrid3D {
             }
             for z in 0..self.nz {
                 for x in 0..self.nx {
-                    let p_lo = if self.config.open_sides { 0.0 } else { self.pressure[self.idx(x, 1, z)] };
-                    let p_hi = if self.config.open_sides { 0.0 } else { self.pressure[self.idx(x, self.ny - 2, z)] };
+                    let p_lo = if self.config.open_bottom { 0.0 } else { self.pressure[self.idx(x, 1, z)] };
+                    let p_hi = if self.config.open_top { 0.0 } else { self.pressure[self.idx(x, self.ny - 2, z)] };
                     let i0 = self.idx(x, 0, z);
                     let i1 = self.idx(x, self.ny - 1, z);
                     self.pressure[i0] = p_lo;
@@ -944,8 +944,8 @@ impl VolumeGrid3D {
             }
             for y in 0..self.ny {
                 for x in 0..self.nx {
-                    let p_lo = if self.config.open_bottom { 0.0 } else { self.pressure[self.idx(x, y, 1)] };
-                    let p_hi = if self.config.open_top { 0.0 } else { self.pressure[self.idx(x, y, self.nz - 2)] };
+                    let p_lo = if self.config.open_sides { 0.0 } else { self.pressure[self.idx(x, y, 1)] };
+                    let p_hi = if self.config.open_sides { 0.0 } else { self.pressure[self.idx(x, y, self.nz - 2)] };
                     let i0 = self.idx(x, y, 0);
                     let i1 = self.idx(x, y, self.nz - 1);
                     self.pressure[i0] = p_lo;
