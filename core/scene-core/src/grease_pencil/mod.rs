@@ -20,6 +20,17 @@ pub use io::{gp_export_glb, gp_export_pdf, gp_export_svg, gp_import_svg};
 /// the scene carries no fps field yet).
 pub const GP_DEFAULT_FPS: f32 = 24.0;
 
+/// Bezier handle type for a GP control point (Blender GPv3 `HandleType`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpPointHandleType {
+    #[default]
+    Free,
+    Auto,
+    Vector,
+    Align,
+}
+
 /// One stroke control point: 3D position (GP strokes live in object space), pressure
 /// in `[0, 1]`, and an optional vertex-group weight for GP vertex-group deformation.
 ///
@@ -63,6 +74,21 @@ pub struct GpPoint {
     /// Texture rotation at this point in radians.
     #[serde(default)]
     pub uv_rotation: f32,
+    /// Per-point opacity multiplier in `[0, 1]` (GPv3 `opacity`; default `1.0`).
+    #[serde(default = "default_gp_one")]
+    pub opacity: f32,
+    /// Per-point draw delta time relative to stroke `init_time` (GPv3).
+    #[serde(default)]
+    pub delta_time: f32,
+    /// Left Bezier handle type (GPv3 `handle_type_left`).
+    #[serde(default)]
+    pub handle_type_left: GpPointHandleType,
+    /// Right Bezier handle type (GPv3 `handle_type_right`).
+    #[serde(default)]
+    pub handle_type_right: GpPointHandleType,
+    /// Optional per-point fill group ID override (GPv3 `fill_id`).
+    #[serde(default)]
+    pub point_fill_id: Option<i32>,
 }
 
 fn default_gp_color() -> [f32; 4] {
@@ -105,6 +131,11 @@ impl GpPoint {
             aspect_ratio: 1.0,
             u_scale: 1.0,
             uv_rotation: 0.0,
+            opacity: 1.0,
+            delta_time: 0.0,
+            handle_type_left: GpPointHandleType::Free,
+            handle_type_right: GpPointHandleType::Free,
+            point_fill_id: None,
         }
     }
 
@@ -192,6 +223,20 @@ pub enum GpStrokeAlignment {
     Fixed,
 }
 
+/// NURBS knot vector mode (Blender GPv3 `KnotsMode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpNurbsKnotsType {
+    #[default]
+    Endpoint,
+    Normal,
+    Bezier,
+}
+
+fn default_nurbs_order() -> u8 {
+    4
+}
+
 fn default_gp_fill_color() -> [f32; 4] {
     [1.0, 1.0, 1.0, 1.0]
 }
@@ -276,6 +321,15 @@ pub struct GpStroke {
     /// Lit by the GP light pool (kernel K-GP3); `false` = shadeless.
     #[serde(default)]
     pub use_lights: bool,
+    /// NURBS spline order (degree + 1, Blender GPv3 default `4` = cubic).
+    #[serde(default = "default_nurbs_order")]
+    pub nurbs_order: u8,
+    /// NURBS knot vector generation mode (GPv3 `knots_mode`).
+    #[serde(default)]
+    pub nurbs_knots_mode: GpNurbsKnotsType,
+    /// Per-point NURBS rational weights (empty = unit weights).
+    #[serde(default)]
+    pub point_weights: Vec<f32>,
 }
 
 impl Default for GpStroke {
@@ -302,6 +356,9 @@ impl Default for GpStroke {
             holdout: false,
             depth_order_3d: false,
             use_lights: false,
+            nurbs_order: default_nurbs_order(),
+            nurbs_knots_mode: GpNurbsKnotsType::Endpoint,
+            point_weights: Vec::new(),
         }
     }
 }
@@ -335,6 +392,10 @@ impl GpStroke {
         if self.curve_type == GpCurveType::Poly || self.points.len() < 2 {
             return self.points.clone();
         }
+        use geometry::grease_pencil::curve_eval::{
+            evaluate_curve_samples_ex, resolve_bezier_handles, GpHandleType, GpNurbsEvalParams,
+            GpNurbsKnotsMode,
+        };
         let to_vec3 = |c: [f32; 3]| {
             geometry::core::math::Vec3::new(c[0] as f64, c[1] as f64, c[2] as f64)
         };
@@ -347,15 +408,51 @@ impl GpStroke {
                     .map(|p| which(p).map(to_vec3).unwrap_or_else(|| to_vec3(p.co)))
                     .collect()
             };
-        let hl = handles(|p| p.handle_left);
-        let hr = handles(|p| p.handle_right);
-        let samples = geometry::grease_pencil::evaluate_curve_samples(
+        let mut hl = handles(|p| p.handle_left);
+        let mut hr = handles(|p| p.handle_right);
+        if self.curve_type == GpCurveType::Bezier
+            && self.points.iter().any(|p| {
+                p.handle_type_left != GpPointHandleType::Free
+                    || p.handle_type_right != GpPointHandleType::Free
+            })
+        {
+            let map_ht = |t: GpPointHandleType| match t {
+                GpPointHandleType::Free => GpHandleType::Free,
+                GpPointHandleType::Auto => GpHandleType::Auto,
+                GpPointHandleType::Vector => GpHandleType::Vector,
+                GpPointHandleType::Align => GpHandleType::Align,
+            };
+            let types_left: Vec<GpHandleType> =
+                self.points.iter().map(|p| map_ht(p.handle_type_left)).collect();
+            let types_right: Vec<GpHandleType> =
+                self.points.iter().map(|p| map_ht(p.handle_type_right)).collect();
+            let (resolved_l, resolved_r) =
+                resolve_bezier_handles(&pts, &hl, &hr, &types_left, &types_right, self.cyclic);
+            hl = resolved_l;
+            hr = resolved_r;
+        }
+        let nurbs_params = if self.curve_type == GpCurveType::Nurbs {
+            let knots_mode = match self.nurbs_knots_mode {
+                GpNurbsKnotsType::Endpoint => GpNurbsKnotsMode::Endpoint,
+                GpNurbsKnotsType::Normal => GpNurbsKnotsMode::Normal,
+                GpNurbsKnotsType::Bezier => GpNurbsKnotsMode::Bezier,
+            };
+            Some(GpNurbsEvalParams {
+                order: self.nurbs_order,
+                knots_mode,
+                weights: self.point_weights.iter().map(|&w| w as f64).collect(),
+            })
+        } else {
+            None
+        };
+        let samples = evaluate_curve_samples_ex(
             &pts,
             &hl,
             &hr,
             self.geometry_curve_kind(),
             self.cyclic,
             resolution,
+            nurbs_params.as_ref(),
         );
         let last = samples.len().saturating_sub(1);
         let mut out: Vec<GpPoint> = samples
@@ -372,15 +469,21 @@ impl GpStroke {
                 p
             })
             .collect();
-        if self.cyclic
-            && out.len() > 2
-            && matches!(
-                self.geometry_curve_kind(),
+        if self.cyclic && out.len() > 2 {
+            match self.geometry_curve_kind() {
                 geometry::grease_pencil::GpCurveKind::Bezier
-                    | geometry::grease_pencil::GpCurveKind::CatmullRom
-            )
-        {
-            out.pop();
+                | geometry::grease_pencil::GpCurveKind::CatmullRom => {
+                    out.pop();
+                }
+                geometry::grease_pencil::GpCurveKind::Nurbs => {
+                    let first = glam::Vec3::from_array(out[0].co);
+                    let end = glam::Vec3::from_array(out[out.len() - 1].co);
+                    if (first - end).length() < 1e-4 {
+                        out.pop();
+                    }
+                }
+                geometry::grease_pencil::GpCurveKind::Poly => {}
+            }
         }
         out
     }
@@ -420,6 +523,15 @@ pub enum GpKeyframeType {
     MoveHold,
 }
 
+/// Shared Grease Pencil drawing datablock entry for `DrawingReference`
+/// instancing (Blender GPv3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpDrawing {
+    pub id: String,
+    pub strokes: Vec<GpStroke>,
+}
+
 /// All strokes keyframed at one frame number within a layer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -432,6 +544,29 @@ pub struct GpFrame {
     /// Keyframe type tag (kernel K-GP25).
     #[serde(default)]
     pub frame_type: GpKeyframeType,
+    /// Explicit frame duration in frames (`0` = implicit hold until next
+    /// keyframe; `> 0` = active for `[frame_number, frame_number + duration)`,
+    /// empty afterwards).
+    #[serde(default)]
+    pub duration: i32,
+    /// Optional shared drawing reference ID in `GreasePencilDatablock::drawings`.
+    #[serde(default)]
+    pub drawing_id: Option<String>,
+}
+
+impl GpFrame {
+    /// Returns the shared drawing's strokes when `drawing_id` resolves in
+    /// `drawings`, falling back to `self.strokes` otherwise.
+    pub fn resolved_strokes<'a>(
+        &'a self,
+        drawings: &'a BTreeMap<String, GpDrawing>,
+    ) -> &'a [GpStroke] {
+        self.drawing_id
+            .as_ref()
+            .and_then(|id| drawings.get(id))
+            .map(|d| d.strokes.as_slice())
+            .unwrap_or(&self.strokes)
+    }
 }
 
 /// Layer blend mode (kernel K-GP6); `None` composites alpha-over.
@@ -475,6 +610,45 @@ pub struct GpLayerMask {
     pub hide: bool,
 }
 
+/// Layer group node for hierarchical GPv3 layer organization and pass indexing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GpLayerGroup {
+    pub name: String,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default = "default_gp_one")]
+    pub opacity: f32,
+    #[serde(default)]
+    pub hide: bool,
+    #[serde(default)]
+    pub lock: bool,
+    #[serde(default)]
+    pub pass_index: i32,
+}
+
+impl Default for GpLayerGroup {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            parent: None,
+            opacity: 1.0,
+            hide: false,
+            lock: false,
+            pass_index: 0,
+        }
+    }
+}
+
+impl GpLayerGroup {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            ..Default::default()
+        }
+    }
+}
+
 /// One animation layer: keyframed frames held until the next keyframe (Blender GP default).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -501,6 +675,15 @@ pub struct GpLayer {
     pub parent_bone: Option<String>,
     #[serde(default = "default_gp_identity16")]
     pub parent_inv: [f32; 16],
+    /// Optional parent `GpLayerGroup` name (GPv3 layer hierarchy).
+    #[serde(default)]
+    pub parent_group: Option<String>,
+    /// Render pass index for compositor cryptomatte/pass filtering (GPv3).
+    #[serde(default)]
+    pub pass_index: i32,
+    /// Whether this layer participates in onion skinning (GPv3; default `true`).
+    #[serde(default = "default_gp_true")]
+    pub use_onion_skinning: bool,
 }
 
 impl GpLayer {
@@ -515,6 +698,9 @@ impl GpLayer {
             masks: Vec::new(),
             parent_bone: None,
             parent_inv: default_gp_identity16(),
+            parent_group: None,
+            pass_index: 0,
+            use_onion_skinning: true,
         }
     }
 
@@ -527,6 +713,8 @@ impl GpLayer {
                 strokes: Vec::new(),
                 props: GpLayerProps::default(),
                 frame_type: GpKeyframeType::Keyframe,
+                duration: 0,
+                drawing_id: None,
             })
             .strokes
             .push(stroke);
@@ -542,6 +730,8 @@ impl GpLayer {
                 strokes: Vec::new(),
                 props: GpLayerProps::default(),
                 frame_type: GpKeyframeType::Keyframe,
+                duration: 0,
+                drawing_id: None,
             })
             .props = props;
     }
@@ -572,13 +762,44 @@ impl GpLayer {
         }
     }
 
-    /// Strokes visible at `frame`: the most recent keyframe at or before it (hold).
+    /// Strokes visible at `frame`: the most recent keyframe at or before it
+    /// (hold when `duration == 0`, or empty after `[frame_number, frame_number + duration)`).
     pub fn strokes_at(&self, frame: i32) -> &[GpStroke] {
         if self.hide {
             return &[];
         }
         match self.frames.range(..=frame).next_back() {
-            Some((_, gp_frame)) => &gp_frame.strokes,
+            Some((_, gp_frame)) => {
+                if gp_frame.duration > 0
+                    && frame >= gp_frame.frame_number.saturating_add(gp_frame.duration)
+                {
+                    return &[];
+                }
+                &gp_frame.strokes
+            }
+            None => &[],
+        }
+    }
+
+    /// Strokes visible at `frame`, resolving shared `drawing_id` references
+    /// in `drawings` and respecting explicit `duration > 0` gaps.
+    pub fn strokes_at_with_drawings<'a>(
+        &'a self,
+        frame: i32,
+        drawings: &'a BTreeMap<String, GpDrawing>,
+    ) -> &'a [GpStroke] {
+        if self.hide {
+            return &[];
+        }
+        match self.frames.range(..=frame).next_back() {
+            Some((_, gp_frame)) => {
+                if gp_frame.duration > 0
+                    && frame >= gp_frame.frame_number.saturating_add(gp_frame.duration)
+                {
+                    return &[];
+                }
+                gp_frame.resolved_strokes(drawings)
+            }
             None => &[],
         }
     }
@@ -714,6 +935,11 @@ impl GpLayer {
                                         uv_rotation: pa.zip(pb).map_or(0.0, |(a, b)| lerp_f(a.uv_rotation, b.uv_rotation)),
                                         bone_indices: pa.map_or([0; 4], |a| a.bone_indices),
                                         bone_weights: pa.map_or([0.0; 4], |a| a.bone_weights),
+                                        opacity: pa.zip(pb).map_or(1.0, |(a, b)| lerp_f(a.opacity, b.opacity)),
+                                        delta_time: pa.zip(pb).map_or(0.0, |(a, b)| lerp_f(a.delta_time, b.delta_time)),
+                                        handle_type_left: pa.map_or(GpPointHandleType::Free, |a| a.handle_type_left),
+                                        handle_type_right: pa.map_or(GpPointHandleType::Free, |a| a.handle_type_right),
+                                        point_fill_id: pa.and_then(|a| a.point_fill_id),
                                     }
                                 })
                                 .collect();
@@ -1020,6 +1246,12 @@ pub struct GreasePencilDatablock {
     /// Motion blur settings (kernel K-GP25 render, D8).
     #[serde(default)]
     pub motion_blur: GpMotionBlurSettings,
+    /// Shared drawing datablocks for `DrawingReference` instancing (GPv3).
+    #[serde(default)]
+    pub drawings: BTreeMap<String, GpDrawing>,
+    /// Layer group hierarchy nodes (GPv3).
+    #[serde(default)]
+    pub layer_groups: Vec<GpLayerGroup>,
 }
 
 impl GreasePencilDatablock {
@@ -1035,6 +1267,8 @@ impl GreasePencilDatablock {
             motion_blur: GpMotionBlurSettings::default(),
             modifier_stack: GpModifierStack::default(),
             shader_fx: fx::GpShaderFxStack::default(),
+            drawings: BTreeMap::new(),
+            layer_groups: Vec::new(),
         }
     }
 
@@ -1050,11 +1284,56 @@ impl GreasePencilDatablock {
         self.layers.iter_mut().find(|l| l.name == name)
     }
 
+    /// Registers (or replaces) a shared `GpDrawing` for `DrawingReference` instancing.
+    pub fn add_shared_drawing(&mut self, id: impl Into<String>, strokes: Vec<GpStroke>) {
+        let id = id.into();
+        self.drawings.insert(id.clone(), GpDrawing { id, strokes });
+    }
+
+    /// Effective `(visible, opacity)` for `layer_index`, walking ancestor
+    /// `layer_groups` safely with a cycle guard.
+    pub fn effective_layer_visibility_and_opacity(&self, layer_index: usize) -> (bool, f32) {
+        let Some(layer) = self.layers.get(layer_index) else {
+            return (false, 0.0);
+        };
+        let mut visible = !layer.hide;
+        let mut opacity = layer.opacity.clamp(0.0, 1.0);
+        let mut visited: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        let mut cur = layer.parent_group.as_deref();
+        while let Some(group_name) = cur {
+            if !visited.insert(group_name) {
+                break;
+            }
+            let Some(group) = self.layer_groups.iter().find(|g| g.name == group_name) else {
+                break;
+            };
+            if group.hide {
+                visible = false;
+            }
+            opacity *= group.opacity.clamp(0.0, 1.0);
+            cur = group.parent.as_deref();
+        }
+        (visible, opacity)
+    }
+
+    /// Resolves visible strokes for `layer_index` at `frame` using `self.drawings`,
+    /// `duration > 0` gap rules, and ancestor group visibility.
+    pub fn resolve_layer_strokes_at(&self, layer_index: usize, frame: i32) -> &[GpStroke] {
+        let Some(layer) = self.layers.get(layer_index) else {
+            return &[];
+        };
+        let (visible, _) = self.effective_layer_visibility_and_opacity(layer_index);
+        if !visible {
+            return &[];
+        }
+        layer.strokes_at_with_drawings(frame, &self.drawings)
+    }
+
     /// All strokes visible at `frame` across visible layers, as `(layer_index, stroke)` pairs.
     pub fn strokes_at(&self, frame: i32) -> Vec<(usize, &GpStroke)> {
         let mut out = Vec::new();
-        for (idx, layer) in self.layers.iter().enumerate() {
-            for stroke in layer.strokes_at(frame) {
+        for idx in 0..self.layers.len() {
+            for stroke in self.resolve_layer_strokes_at(idx, frame) {
                 out.push((idx, stroke));
             }
         }
@@ -1184,6 +1463,8 @@ pub fn gp_stroke_to_render_points(
             ];
             let yup = [zup[0], zup[2], -zup[1]];
             let diameter = 2.0 * p.effective_radius().max(0.0) * thick_scale;
+            let point_opacity = p.opacity.clamp(0.0, 1.0);
+            let layer_opacity = props.opacity.clamp(0.0, 1.0);
             // B1: material style blends under the per-point vertex color.
             let color = match style {
                 Some(s) => {
@@ -1192,14 +1473,14 @@ pub fn gp_stroke_to_render_points(
                         s.stroke_color[0] * (1.0 - mixf) + p.color[0] * mixf,
                         s.stroke_color[1] * (1.0 - mixf) + p.color[1] * mixf,
                         s.stroke_color[2] * (1.0 - mixf) + p.color[2] * mixf,
-                        s.stroke_color[3] * p.color[3] * props.opacity.clamp(0.0, 1.0),
+                        s.stroke_color[3] * p.color[3] * point_opacity * layer_opacity,
                     ]
                 }
                 None => [
                     p.color[0],
                     p.color[1],
                     p.color[2],
-                    p.color[3] * props.opacity.clamp(0.0, 1.0),
+                    p.color[3] * point_opacity * layer_opacity,
                 ],
             };
             GpPointInput {
@@ -2068,8 +2349,9 @@ pub fn gp_dash_stroke(stroke: &GpStroke, dash_length: f32, gap_length: f32) -> V
         aspect_ratio: a.aspect_ratio + (b.aspect_ratio - a.aspect_ratio) * t,
         u_scale: a.u_scale + (b.u_scale - a.u_scale) * t,
         uv_rotation: a.uv_rotation + (b.uv_rotation - a.uv_rotation) * t,
-        bone_indices: a.bone_indices,
-        bone_weights: a.bone_weights,
+        opacity: a.opacity + (b.opacity - a.opacity) * t,
+        delta_time: a.delta_time + (b.delta_time - a.delta_time) * t,
+        ..*a
     };
     let mut dashes: Vec<GpStroke> = Vec::new();
     let mut current: Vec<GpPoint> = Vec::new();
@@ -2153,6 +2435,8 @@ pub fn gp_time_offset(layer: &mut GpLayer, frame_shift: i32) {
                     strokes: frame.strokes.clone(),
                     props: frame.props,
                     frame_type: frame.frame_type,
+                    duration: frame.duration,
+                    drawing_id: frame.drawing_id.clone(),
                 },
             )
         })
@@ -2196,8 +2480,9 @@ pub fn gp_length_trim(stroke: &GpStroke, max_length: f32) -> GpStroke {
                 aspect_ratio: a.aspect_ratio + (b.aspect_ratio - a.aspect_ratio) * t,
                 u_scale: a.u_scale + (b.u_scale - a.u_scale) * t,
                 uv_rotation: a.uv_rotation + (b.uv_rotation - a.uv_rotation) * t,
-                bone_indices: a.bone_indices,
-                bone_weights: a.bone_weights,
+                opacity: a.opacity + (b.opacity - a.opacity) * t,
+                delta_time: a.delta_time + (b.delta_time - a.delta_time) * t,
+                ..a
             });
             break;
         }
@@ -2233,8 +2518,9 @@ pub fn gp_subdivide_stroke(stroke: &GpStroke, spacing: f32) -> GpStroke {
         aspect_ratio: a.aspect_ratio + (b.aspect_ratio - a.aspect_ratio) * t,
         u_scale: a.u_scale + (b.u_scale - a.u_scale) * t,
         uv_rotation: a.uv_rotation + (b.uv_rotation - a.uv_rotation) * t,
-        bone_indices: a.bone_indices,
-        bone_weights: a.bone_weights,
+        opacity: a.opacity + (b.opacity - a.opacity) * t,
+        delta_time: a.delta_time + (b.delta_time - a.delta_time) * t,
+        ..*a
     };
     let mut out: Vec<GpPoint> = vec![stroke.points[0]];
     let mut next_at = spacing;
@@ -2287,8 +2573,9 @@ pub fn gp_smooth_stroke(stroke: &GpStroke, iterations: usize) -> GpStroke {
         aspect_ratio: a.aspect_ratio + (b.aspect_ratio - a.aspect_ratio) * t,
         u_scale: a.u_scale + (b.u_scale - a.u_scale) * t,
         uv_rotation: a.uv_rotation + (b.uv_rotation - a.uv_rotation) * t,
-        bone_indices: a.bone_indices,
-        bone_weights: a.bone_weights,
+        opacity: a.opacity + (b.opacity - a.opacity) * t,
+        delta_time: a.delta_time + (b.delta_time - a.delta_time) * t,
+        ..*a
     };
     let mut current: Vec<GpPoint> = stroke.points.clone();
     for _ in 0..iterations {
@@ -3364,6 +3651,8 @@ fn gp_lerp_gp_point(a: &GpPoint, b: &GpPoint, t: f32) -> GpPoint {
     ];
     p.pressure = a.pressure + (b.pressure - a.pressure) * t;
     p.radius = a.radius + (b.radius - a.radius) * t;
+    p.opacity = a.opacity + (b.opacity - a.opacity) * t;
+    p.delta_time = a.delta_time + (b.delta_time - a.delta_time) * t;
     p.color = [
         a.color[0] + (b.color[0] - a.color[0]) * t,
         a.color[1] + (b.color[1] - a.color[1]) * t,
@@ -3699,6 +3988,8 @@ pub fn gp_bake_transform_animation(
                 strokes,
                 props: GpLayerProps::default(),
                 frame_type: GpKeyframeType::Keyframe,
+                duration: 0,
+                drawing_id: None,
             },
         );
         count += 1;
@@ -4082,6 +4373,7 @@ fn gp_blend_stroke_pair(orig: &GpStroke, modified: &GpStroke, t: f32) -> GpStrok
         ];
         po.pressure = pm.pressure + (po.pressure - pm.pressure) * t;
         po.radius = pm.radius + (po.radius - pm.radius) * t;
+        po.opacity = pm.opacity + (po.opacity - pm.opacity) * t;
         for c in 0..4 {
             po.color[c] = pm.color[c] + (po.color[c] - pm.color[c]) * t;
         }
@@ -6048,5 +6340,249 @@ mod tests {
                 || (p.co[2].abs() - 1.0).abs() < 1e-4;
             assert!(on_surface, "point {:?} must lie on box surface", p.co);
         }
+    }
+
+    #[test]
+    fn layer_group_inheritance_and_cycle_guard() {
+        let mut db = GreasePencilDatablock::new("groups");
+        db.layer_groups.push(GpLayerGroup {
+            name: "root".to_string(),
+            parent: None,
+            opacity: 0.5,
+            hide: false,
+            lock: false,
+            pass_index: 1,
+        });
+        db.layer_groups.push(GpLayerGroup {
+            name: "child".to_string(),
+            parent: Some("root".to_string()),
+            opacity: 0.5,
+            hide: false,
+            lock: true,
+            pass_index: 2,
+        });
+        db.layer_groups.push(GpLayerGroup {
+            name: "hidden_group".to_string(),
+            parent: Some("root".to_string()),
+            opacity: 0.8,
+            hide: true,
+            lock: false,
+            pass_index: 3,
+        });
+        // Cycle: cyc_a -> cyc_b -> cyc_a
+        db.layer_groups.push(GpLayerGroup {
+            name: "cyc_a".to_string(),
+            parent: Some("cyc_b".to_string()),
+            opacity: 0.5,
+            ..Default::default()
+        });
+        db.layer_groups.push(GpLayerGroup {
+            name: "cyc_b".to_string(),
+            parent: Some("cyc_a".to_string()),
+            opacity: 0.5,
+            ..Default::default()
+        });
+
+        let mut ink = GpLayer::new("ink");
+        ink.opacity = 0.8;
+        ink.parent_group = Some("child".to_string());
+        ink.pass_index = 4;
+        ink.use_onion_skinning = false;
+        ink.add_stroke(1, stroke(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]));
+        db.add_layer(ink);
+
+        let mut hidden_child = GpLayer::new("hidden_child");
+        hidden_child.parent_group = Some("hidden_group".to_string());
+        hidden_child.add_stroke(1, stroke(&[[0.0, 1.0, 0.0], [1.0, 1.0, 0.0]]));
+        db.add_layer(hidden_child);
+
+        let mut cyclic_layer = GpLayer::new("cyclic_layer");
+        cyclic_layer.parent_group = Some("cyc_a".to_string());
+        db.add_layer(cyclic_layer);
+
+        let (vis0, opa0) = db.effective_layer_visibility_and_opacity(0);
+        assert!(vis0);
+        assert!((opa0 - 0.2).abs() < 1e-6, "0.8 * 0.5 * 0.5 = 0.2, got {opa0}");
+
+        let (vis1, opa1) = db.effective_layer_visibility_and_opacity(1);
+        assert!(!vis1, "hidden_group hides descendant layer");
+        assert!((opa1 - 0.4).abs() < 1e-6, "1.0 * 0.8 * 0.5 = 0.4, got {opa1}");
+        assert!(db.resolve_layer_strokes_at(1, 1).is_empty());
+        assert_eq!(db.strokes_at(1).len(), 1);
+
+        let (vis2, opa2) = db.effective_layer_visibility_and_opacity(2);
+        assert!(vis2);
+        assert!((opa2 - 0.25).abs() < 1e-6, "cycle guard visits each group once: {opa2}");
+
+        assert_eq!(db.effective_layer_visibility_and_opacity(99), (false, 0.0));
+
+        // Serde roundtrip + legacy defaults for new GpLayer fields.
+        let json = serde_json::to_string(&db).unwrap();
+        let back: GreasePencilDatablock = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, db);
+        let legacy_layer: GpLayer = serde_json::from_str(
+            r#"{"name":"old","frames":{},"opacity":1.0,"hide":false}"#,
+        )
+        .unwrap();
+        assert!(legacy_layer.parent_group.is_none());
+        assert_eq!(legacy_layer.pass_index, 0);
+        assert!(legacy_layer.use_onion_skinning);
+    }
+
+    #[test]
+    fn frame_duration_gap_vs_hold_and_shared_drawing_instancing() {
+        let mut db = GreasePencilDatablock::new("drawings");
+        db.add_shared_drawing(
+            "pose_a",
+            vec![stroke(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])],
+        );
+        db.add_shared_drawing(
+            "pose_b",
+            vec![stroke(&[[0.0, 2.0, 0.0], [2.0, 2.0, 0.0]])],
+        );
+
+        let mut layer = GpLayer::new("anim");
+        // Frame 1: shared drawing `pose_a` with explicit duration = 3 -> active on [1, 4).
+        layer.frames.insert(
+            1,
+            GpFrame {
+                frame_number: 1,
+                strokes: Vec::new(),
+                props: GpLayerProps::default(),
+                frame_type: GpKeyframeType::Keyframe,
+                duration: 3,
+                drawing_id: Some("pose_a".to_string()),
+            },
+        );
+        // Frame 6: shared drawing `pose_b` with duration = 0 -> implicit hold from 6 onward.
+        layer.frames.insert(
+            6,
+            GpFrame {
+                frame_number: 6,
+                strokes: Vec::new(),
+                props: GpLayerProps::default(),
+                frame_type: GpKeyframeType::Keyframe,
+                duration: 0,
+                drawing_id: Some("pose_b".to_string()),
+            },
+        );
+        db.add_layer(layer);
+
+        assert!(db.resolve_layer_strokes_at(0, 0).is_empty());
+        assert_eq!(db.resolve_layer_strokes_at(0, 1)[0].points[1].co, [1.0, 0.0, 0.0]);
+        assert_eq!(db.resolve_layer_strokes_at(0, 3)[0].points[1].co, [1.0, 0.0, 0.0]);
+        // Frame 4 and 5 fall in the gap after [1, 1 + 3).
+        assert!(db.resolve_layer_strokes_at(0, 4).is_empty(), "frame 4 is past duration=3");
+        assert!(db.resolve_layer_strokes_at(0, 5).is_empty(), "frame 5 is in gap");
+        // Frame 6 and 20 hold `pose_b` indefinitely (duration == 0).
+        assert_eq!(db.resolve_layer_strokes_at(0, 6)[0].points[1].co, [2.0, 2.0, 0.0]);
+        assert_eq!(db.resolve_layer_strokes_at(0, 20)[0].points[1].co, [2.0, 2.0, 0.0]);
+        assert_eq!(db.strokes_at(20).len(), 1);
+
+        // Local frame strokes work when drawing_id is None.
+        let local_frame = GpFrame {
+            frame_number: 1,
+            strokes: vec![stroke(&[[3.0, 0.0, 0.0], [4.0, 0.0, 0.0]])],
+            props: GpLayerProps::default(),
+            frame_type: GpKeyframeType::Keyframe,
+            duration: 0,
+            drawing_id: None,
+        };
+        assert_eq!(local_frame.resolved_strokes(&db.drawings)[0].points[0].co[0], 3.0);
+    }
+
+    #[test]
+    fn point_opacity_and_handle_type_resolve_bezier() {
+        let mut p0 = GpPoint::new(0.0, 0.0, 0.0);
+        p0.opacity = 0.5;
+        p0.delta_time = 0.25;
+        p0.handle_type_left = GpPointHandleType::Auto;
+        p0.handle_type_right = GpPointHandleType::Auto;
+        p0.point_fill_id = Some(9);
+
+        let mut p1 = GpPoint::new(1.0, 1.0, 0.0);
+        p1.handle_type_left = GpPointHandleType::Auto;
+        p1.handle_type_right = GpPointHandleType::Auto;
+
+        let mut p2 = GpPoint::new(2.0, 0.0, 0.0);
+        p2.handle_type_left = GpPointHandleType::Auto;
+        p2.handle_type_right = GpPointHandleType::Auto;
+
+        // Render bridge multiplies alpha by per-point `opacity`.
+        let mut s = GpStroke::new(vec![p0, p1, p2]);
+        s.points[0].color = [1.0, 1.0, 1.0, 0.8];
+        let render_pts = gp_stroke_to_render_points(&s, &GpLayerProps::default(), None);
+        assert!((render_pts[0].color[3] - 0.4).abs() < 1e-6, "0.8 * 0.5 = 0.4, got {}", render_pts[0].color[3]);
+
+        // Auto handle resolution bends Bezier spans smoothly even without explicit handle_left/right.
+        s.curve_type = GpCurveType::Bezier;
+        let eval_auto = s.evaluated_points(4);
+        assert_eq!(eval_auto[0].co, [0.0, 0.0, 0.0]);
+        assert_eq!(eval_auto.last().unwrap().co, [2.0, 0.0, 0.0]);
+        let mut s_free = s.clone();
+        for p in &mut s_free.points {
+            p.handle_type_left = GpPointHandleType::Free;
+            p.handle_type_right = GpPointHandleType::Free;
+        }
+        let eval_free = s_free.evaluated_points(4);
+        assert_ne!(eval_auto[2].co, eval_free[2].co, "Auto handles must resolve differently from collapsed Free handles");
+
+        // Legacy JSON without GPv3 point fields deserializes with defaults.
+        let legacy: GpPoint = serde_json::from_str(r#"{"co":[1,2,3]}"#).unwrap();
+        assert_eq!(legacy.opacity, 1.0);
+        assert_eq!(legacy.delta_time, 0.0);
+        assert_eq!(legacy.handle_type_left, GpPointHandleType::Free);
+        assert_eq!(legacy.handle_type_right, GpPointHandleType::Free);
+        assert_eq!(legacy.point_fill_id, None);
+    }
+
+    #[test]
+    fn stroke_weighted_and_cyclic_nurbs_evaluate_and_roundtrip() {
+        let mut unit = stroke(&[
+            [0.0, 0.0, 0.0],
+            [1.0, 2.0, 0.0],
+            [3.0, 2.0, 0.0],
+            [4.0, 0.0, 0.0],
+        ]);
+        unit.curve_type = GpCurveType::Nurbs;
+        unit.nurbs_order = 4;
+        unit.nurbs_knots_mode = GpNurbsKnotsType::Endpoint;
+
+        let mut weighted = unit.clone();
+        weighted.point_weights = vec![1.0, 6.0, 6.0, 1.0];
+
+        let pts_unit = unit.evaluated_points(4);
+        let pts_weighted = weighted.evaluated_points(4);
+        let mid_u = pts_unit[pts_unit.len() / 2].co[1];
+        let mid_w = pts_weighted[pts_weighted.len() / 2].co[1];
+        assert!(mid_w > mid_u + 0.1, "higher interior weights pull NURBS closer to y=2: unit={mid_u}, weighted={mid_w}");
+
+        // Cyclic NURBS pops duplicate closing vertex when end coincides with start.
+        let mut cyc = stroke(&[
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 2.0, 0.0],
+            [0.0, 2.0, 0.0],
+        ]);
+        cyc.curve_type = GpCurveType::Nurbs;
+        cyc.cyclic = true;
+        cyc.nurbs_order = 4;
+        let eval_cyc = cyc.evaluated_points(4);
+        assert!(eval_cyc.len() >= 4);
+        let d_end = glam::Vec3::from_array(eval_cyc[0].co)
+            .distance(glam::Vec3::from_array(eval_cyc.last().unwrap().co));
+        assert!(d_end >= 1e-4, "duplicate cyclic NURBS closing vertex must be popped: d={d_end}");
+
+        // Serde roundtrip + legacy JSON defaults for NURBS fields.
+        let json = serde_json::to_string(&weighted).unwrap();
+        let back: GpStroke = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, weighted);
+        let legacy: GpStroke = serde_json::from_str(
+            r#"{"points":[],"materialIndex":0,"cyclic":false}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.nurbs_order, 4);
+        assert_eq!(legacy.nurbs_knots_mode, GpNurbsKnotsType::Endpoint);
+        assert!(legacy.point_weights.is_empty());
     }
 }
