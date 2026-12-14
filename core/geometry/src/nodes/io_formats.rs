@@ -298,8 +298,10 @@ pub fn decode_gzip_if_needed(bytes: &[u8]) -> Result<Vec<u8>, String> {
 /// DC color is already decoded from the colors section, and the stored
 /// bytes are exposed both verbatim (`sh_raw`) and dequantized (`sh`,
 /// `(byte − 128)/128` per Niantic `unquantizeSH`).
-/// Coordinates are kept in the file's raw XYZ frame (no axis conversion,
-/// matching the previous `parse_spz_bytes` behavior).
+/// Coefficients are kept verbatim in `sh_raw`, while decoded `points`,
+/// `rotations`, and `sh` are converted from SPZ's native RUB (Right, Up, Back)
+/// frame to Blender's RFU/XYZ (Right, Forward, Up) frame per Blender's
+/// `spz_read_common.cc` (`convert_axis_to_blender`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpzGaussians {
     pub points: Vec<PointSample>,
@@ -478,7 +480,8 @@ fn decode_spz_v23_sections(raw: &[u8], version: u32) -> Result<SpzGaussians, Str
     }
     let sh_len = num_points.saturating_mul(sh_dim).saturating_mul(3);
     let sh_raw = raw[cur..cur + sh_len].to_vec();
-    let sh: Vec<f32> = sh_raw.iter().map(|&b| (b as f32 - 128.0) / 128.0).collect();
+    let mut sh: Vec<f32> = sh_raw.iter().map(|&b| (b as f32 - 128.0) / 128.0).collect();
+    convert_spz_axis_to_blender(&mut points, &mut rotations, &mut sh, sh_degree, sh_dim);
     Ok(SpzGaussians {
         points,
         opacity,
@@ -490,6 +493,103 @@ fn decode_spz_v23_sections(raw: &[u8], version: u32) -> Result<SpzGaussians, Str
         sh_degree,
         antialiased: flags & 0x01 != 0,
     })
+}
+
+/// Converts SPZ RUB (Right, Up, Back) positions, rotations, and SH bands 1..=4
+/// to Blender's RFU/XYZ (Right, Forward, Up) frame (`spz_read_common.cc`).
+fn convert_spz_axis_to_blender(
+    points: &mut [PointSample],
+    rotations: &mut [[f64; 4]],
+    sh: &mut [f32],
+    sh_degree: u8,
+    sh_dim: usize,
+) {
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    let deg = (sh_degree as usize).min(4);
+    for (i, (pt, rot)) in points.iter_mut().zip(rotations.iter_mut()).enumerate() {
+        pt.pos = Vec3::new(pt.pos.x, -pt.pos.z, pt.pos.y);
+        // Quaternion [x, y, z, w] multiplied by R_x(+pi/2) = (w=s, x=s, y=0, z=0).
+        let [x, y, z, w] = *rot;
+        *rot = [s * (x + w), s * (y - z), s * (z + y), s * (w - x)];
+
+        if deg == 0 || sh_dim == 0 {
+            continue;
+        }
+        let base = i * sh_dim * 3;
+        for band in 0..deg {
+            let offset = band * (band + 2);
+            let count = 2 * (band + 1) + 1;
+            let slice = &mut sh[base + offset * 3..base + (offset + count) * 3];
+            rotate_sh_band_rx_half_pi(band, slice);
+        }
+    }
+}
+
+fn rotate_sh_band_rx_half_pi(band: usize, flat: &mut [f32]) {
+    let get = |s: &[f32], idx: usize| -> [f32; 3] { [s[idx * 3], s[idx * 3 + 1], s[idx * 3 + 2]] };
+    let set = |s: &mut [f32], idx: usize, v: [f32; 3]| {
+        s[idx * 3] = v[0];
+        s[idx * 3 + 1] = v[1];
+        s[idx * 3 + 2] = v[2];
+    };
+    let lin = |a: f32, va: [f32; 3], b: f32, vb: [f32; 3]| -> [f32; 3] {
+        [a * va[0] + b * vb[0], a * va[1] + b * vb[1], a * va[2] + b * vb[2]]
+    };
+    let lin3 = |a: f32, va: [f32; 3], b: f32, vb: [f32; 3], c: f32, vc: [f32; 3]| -> [f32; 3] {
+        [
+            a * va[0] + b * vb[0] + c * vc[0],
+            a * va[1] + b * vb[1] + c * vc[1],
+            a * va[2] + b * vb[2] + c * vc[2],
+        ]
+    };
+    match band {
+        0 => {
+            let (s0, s1, s2) = (get(flat, 0), get(flat, 1), get(flat, 2));
+            set(flat, 0, s1);
+            set(flat, 1, [-s0[0], -s0[1], -s0[2]]);
+            set(flat, 2, s2);
+        }
+        1 => {
+            let s: Vec<[f32; 3]> = (0..5).map(|k| get(flat, k)).collect();
+            let s3_2 = 3.0f32.sqrt() * 0.5;
+            set(flat, 0, s[3]);
+            set(flat, 1, [-s[1][0], -s[1][1], -s[1][2]]);
+            set(flat, 2, lin(-0.5, s[2], -s3_2, s[4]));
+            set(flat, 3, [-s[0][0], -s[0][1], -s[0][2]]);
+            set(flat, 4, lin(-s3_2, s[2], 0.5, s[4]));
+        }
+        2 => {
+            let s: Vec<[f32; 3]> = (0..7).map(|k| get(flat, k)).collect();
+            let a = (5.0f32 / 8.0).sqrt();
+            let b = (3.0f32 / 8.0).sqrt();
+            let c = 15.0f32.sqrt() * 0.25;
+            set(flat, 0, lin(-a, s[3], b, s[5]));
+            set(flat, 1, [-s[1][0], -s[1][1], -s[1][2]]);
+            set(flat, 2, lin(-b, s[3], -a, s[5]));
+            set(flat, 3, lin(a, s[0], b, s[2]));
+            set(flat, 4, lin(-0.25, s[4], -c, s[6]));
+            set(flat, 5, lin(-b, s[0], a, s[2]));
+            set(flat, 6, lin(-c, s[4], 0.25, s[6]));
+        }
+        3 => {
+            let s: Vec<[f32; 3]> = (0..9).map(|k| get(flat, k)).collect();
+            let s2_4 = 2.0f32.sqrt() * 0.25;
+            let s5_4 = 5.0f32.sqrt() * 0.25;
+            let s7_4 = 7.0f32.sqrt() * 0.25;
+            let s14_4 = 14.0f32.sqrt() * 0.25;
+            let s35_8 = 35.0f32.sqrt() * 0.125;
+            set(flat, 0, lin(-s14_4, s[5], s2_4, s[7]));
+            set(flat, 1, lin(-0.75, s[1], s7_4, s[3]));
+            set(flat, 2, lin(-s2_4, s[5], -s14_4, s[7]));
+            set(flat, 3, lin(s7_4, s[1], 0.75, s[3]));
+            set(flat, 4, lin3(3.0 / 8.0, s[4], s5_4, s[6], s35_8, s[8]));
+            set(flat, 5, lin(s14_4, s[0], s2_4, s[2]));
+            set(flat, 6, lin3(s5_4, s[4], 0.5, s[6], -s7_4, s[8]));
+            set(flat, 7, lin(-s2_4, s[0], s14_4, s[2]));
+            set(flat, 8, lin3(s35_8, s[4], -s7_4, s[6], 0.125, s[8]));
+        }
+        _ => {}
+    }
 }
 
 /// Decompresses a single Zstd frame (RFC 8878) from a byte slice.
@@ -809,7 +909,11 @@ mod tests {
         raw.extend_from_slice(&[160, 176, 144]); // log scales 0, +1, -1
         raw.extend_from_slice(&(3u32 << 30).to_le_bytes()); // smallest-three word
         let g = parse_spz_gaussians(&raw).unwrap();
-        assert_eq!(g.rotations[0], [0.0, 0.0, 0.0, 1.0]);
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        assert!((g.rotations[0][0] - s).abs() < 1e-12);
+        assert!(g.rotations[0][1].abs() < 1e-12);
+        assert!(g.rotations[0][2].abs() < 1e-12);
+        assert!((g.rotations[0][3] - s).abs() < 1e-12);
         assert!((g.opacity[0] - 128.0 / 255.0).abs() < 1e-6);
         assert!((g.scales[0][1] - std::f32::consts::E).abs() < 1e-5, "scale exp(1): {:?}", g.scales[0]);
         assert!((g.color_dc[0][0] - (0.5 + 0.282_094_79 * (-0.5 / 0.15))).abs() < 1e-5);
@@ -833,8 +937,9 @@ mod tests {
         let g = parse_spz_gaussians(&raw).unwrap();
         assert_eq!(g.sh_degree, 1);
         assert_eq!(g.sh_raw, sh_bytes.to_vec());
-        // Niantic unquantizeSH: (byte - 128) / 128.
-        let expected: [f32; 9] = [-1.0, 0.0, 0.9921875, -0.5, 0.5, -0.0078125, 0.0078125, -0.9921875, 0.984375];
+        // Niantic unquantizeSH: (byte - 128) / 128, then R_x(+pi/2) band-1 rotation:
+        // p'[0] = p[1], p'[1] = -p[0], p'[2] = p[2].
+        let expected: [f32; 9] = [-0.5, 0.5, -0.0078125, 1.0, -0.0, -0.9921875, 0.0078125, -0.9921875, 0.984375];
         assert_eq!(g.sh.len(), 9);
         for (got, want) in g.sh.iter().zip(expected.iter()) {
             assert!((got - want).abs() < 1e-9, "sh {got} != {want}");
@@ -933,7 +1038,8 @@ mod tests {
         let gz = gzip_wrap(&deflate_fixed_literals(&raw));
         let g = parse_spz_gaussians(&gz).unwrap();
         assert_eq!(g.points.len(), 1);
-        assert!((g.points[0].pos - Vec3::new(1.0, -0.5, 2.0)).len() < 1e-6);
+        // RUB (1.0, -0.5, 2.0) -> Blender RFU (1.0, -2.0, -0.5)
+        assert!((g.points[0].pos - Vec3::new(1.0, -2.0, -0.5)).len() < 1e-6);
         assert_eq!(g.opacity, vec![1.0]);
     }
 }

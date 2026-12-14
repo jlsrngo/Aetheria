@@ -247,12 +247,13 @@ fn shrinkwrap_newton_closest(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, [f64;
 }
 
 /// True 3x3 smooth-normal Newton solver for Blender `TargetProject`
-/// (`shrinkwrap.cc:800` `BLI_newton3d_solve(target_project_tri_deviation)`, K14):
-/// solves `F(u, v, d) = P(u, v) + d * n_smooth(u, v) - p = 0`, where
+/// (`shrinkwrap.cc:649-818` `BLI_newton3d_solve(target_project_tri_deviation)`, K14):
+/// solves `F(u, v, d) = P(u, v) + d * n_interp(u, v) - p = 0`, where
 /// `P(u, v) = (1-u-v)*a + u*b + v*c` and
-/// `n_smooth(u, v) = normalize((1-u-v)*na + u*nb + v*nc)`.
+/// `n_interp(u, v) = (1-u-v)*na + u*nb + v*nc` (unnormalized inside the Newton
+/// loop, with `target_project_tri_correct` step-clamping & boundary-sliding).
 /// Returns `Some((surface_point, bary, smooth_normal))` when the iterate converges
-/// inside the triangle (`residual < 1e-8`).
+/// inside the triangle.
 fn shrinkwrap_target_project_smooth_newton(
     p: Vec3,
     a: Vec3,
@@ -268,70 +269,140 @@ fn shrinkwrap_target_project_smooth_newton(
     let dn2 = nc - na;
     // Start from planar closest point barycentrics.
     let (cp0, b0) = shrinkwrap_newton_closest(p, a, b, c);
-    let mut u = b0[1];
-    let mut v = b0[2];
-    let n0_raw = na * (1.0 - u - v) + nb * u + nc * v;
-    let n0_len = n0_raw.len();
-    if n0_len < 1e-12 {
+    let mut x = [
+        b0[1].max(0.0),
+        b0[2].max(0.0),
+        0.0f64,
+    ];
+    let clamp_tri = |x: &mut [f64; 3]| {
+        x[0] = x[0].max(0.0);
+        x[1] = x[1].max(0.0);
+        if x[0] + x[1] > 1.0 {
+            let s = x[0] + x[1];
+            x[0] /= s;
+            x[1] = 1.0 - x[0];
+        }
+    };
+    clamp_tri(&mut x);
+
+    let n0_interp = na * (1.0 - x[0] - x[1]) + nb * x[0] + nc * x[1];
+    if n0_interp.len_sq() < 1e-24 {
         return None;
     }
-    let mut d = (p - cp0).dot(n0_raw / n0_len);
+    let dist = (p - cp0).len();
+    x[2] = if (p - cp0).dot(n0_interp) < 0.0 { -dist } else { dist };
 
-    for _ in 0..12 {
-        let s = a + e1 * u + e2 * v;
-        let nr = na + dn1 * u + dn2 * v;
-        let nl = nr.len();
-        if nl < 1e-12 {
-            return None;
+    let manhattan = |v: Vec3| v.x.abs() + v.y.abs() + v.z.abs();
+    let eps = (dist + manhattan(a) + manhattan(b) + manhattan(c)) * 1.0e-6;
+    let eps_sq = eps * eps;
+
+    // Step-correction mirroring Blender `target_project_tri_correct` (shrinkwrap.cc:686-757).
+    let correct_step = |x: &[f64; 3], step: &mut [f64; 3], x_next: &mut [f64; 3]| -> bool {
+        const BOUND_EPS: f64 = 1e-5;
+        const DIR_EPS: f64 = 0.5;
+        let mut fixed = false;
+        let mut locked = false;
+
+        let sum = x[0] + x[1];
+        let sstep = -(step[0] + step[1]);
+        if sum + sstep > 1.0 {
+            let ldist = 1.0 - sum;
+            if ldist < BOUND_EPS * std::f64::consts::SQRT_2 {
+                let step_len = (step[0] * step[0] + step[1] * step[1]).sqrt();
+                if step_len > BOUND_EPS && sstep > step_len * DIR_EPS * std::f64::consts::SQRT_2 {
+                    return false;
+                }
+                let corr = (sum + sstep - 1.0) * 0.5;
+                step[0] += corr;
+                step[1] += corr;
+                fixed = true;
+                locked = true;
+            } else {
+                let scale = ldist / sstep;
+                step[0] *= scale;
+                step[1] *= scale;
+                step[2] *= scale;
+                fixed = true;
+            }
         }
-        let inv_nl = 1.0 / nl;
-        let n = nr * inv_nl;
-        let f = s + n * d - p;
-        if f.len_sq() < 1e-20 {
+
+        for i in 0..2 {
+            if step[i] > x[i] {
+                if x[i] < BOUND_EPS {
+                    let step_len = (step[0] * step[0] + step[1] * step[1]).sqrt();
+                    if step_len > BOUND_EPS && (locked || step[i] > step_len * DIR_EPS) {
+                        return false;
+                    }
+                    step[i] = x[i];
+                    fixed = true;
+                } else {
+                    let scale = x[i] / step[i];
+                    step[0] *= scale;
+                    step[1] *= scale;
+                    step[2] *= scale;
+                    fixed = true;
+                }
+            }
+        }
+
+        if fixed {
+            x_next[0] = x[0] - step[0];
+            x_next[1] = x[1] - step[1];
+            x_next[2] = x[2] - step[2];
+            clamp_tri(x_next);
+        }
+        true
+    };
+
+    for _ in 0..20 {
+        let s = a + e1 * x[0] + e2 * x[1];
+        let nr = na + dn1 * x[0] + dn2 * x[1];
+        let f = s + nr * x[2] - p;
+        if f.len_sq() <= eps_sq {
             break;
         }
-        // Derivative of unit vector n = nr / |nr|: dn/dt = (dnr/dt - n * (n . dnr/dt)) / |nr|.
-        let dndu = (dn1 - n * n.dot(dn1)) * inv_nl;
-        let dndv = (dn2 - n * n.dot(dn2)) * inv_nl;
-        let c0 = e1 + dndu * d;
-        let c1 = e2 + dndv * d;
-        let c2 = n;
-        // Solve 3x3 system [c0, c1, c2] * [du, dv, dd] = -f via Cramer's rule.
+        let c0 = e1 + dn1 * x[2];
+        let c1 = e2 + dn2 * x[2];
+        let c2 = nr;
         let det = c0.dot(c1.cross(c2));
         if det.abs() < 1e-18 || !det.is_finite() {
             return None;
         }
-        let rhs = f * -1.0;
-        let du = rhs.dot(c1.cross(c2)) / det;
-        let dv = c0.dot(rhs.cross(c2)) / det;
-        let dd = c0.dot(c1.cross(rhs)) / det;
-        u += du;
-        v += dv;
-        d += dd;
-        if du * du + dv * dv + dd * dd < 1e-22 {
+        // Solve J * step = f (so x_next = x - step).
+        let mut step = [
+            f.dot(c1.cross(c2)) / det,
+            c0.dot(f.cross(c2)) / det,
+            c0.dot(c1.cross(f)) / det,
+        ];
+        if !(step[0].is_finite() && step[1].is_finite() && step[2].is_finite()) {
+            return None;
+        }
+        let mut x_next = [x[0] - step[0], x[1] - step[1], x[2] - step[2]];
+        if !correct_step(&x, &mut step, &mut x_next) {
+            return None;
+        }
+        let dx_sq = (x_next[0] - x[0]).powi(2) + (x_next[1] - x[1]).powi(2) + (x_next[2] - x[2]).powi(2);
+        x = x_next;
+        if dx_sq <= eps_sq * 1e-6 {
             break;
         }
     }
-    if !(u.is_finite() && v.is_finite() && d.is_finite()) {
+
+    if !(x[0].is_finite() && x[1].is_finite() && x[2].is_finite()) {
         return None;
     }
-    if u < -1e-6 || v < -1e-6 || u + v > 1.0 + 1e-6 {
-        return None;
-    }
-    let u = u.clamp(0.0, 1.0);
-    let v = v.clamp(0.0, 1.0 - u);
-    let s = a + e1 * u + e2 * v;
-    let nr = na + dn1 * u + dn2 * v;
+    clamp_tri(&mut x);
+    let s = a + e1 * x[0] + e2 * x[1];
+    let nr = na + dn1 * x[0] + dn2 * x[1];
     let nl = nr.len();
     if nl < 1e-12 {
         return None;
     }
-    let n = nr / nl;
-    let residual = (s + n * d - p).len();
-    if residual > 1e-6 * (1.0 + (p - s).len()) {
+    let residual = (s + nr * x[2] - p).len();
+    if residual > 1e-5 * (1.0 + (p - s).len()) {
         return None;
     }
-    Some((s, [1.0 - u - v, u, v], n))
+    Some((s, [1.0 - x[0] - x[1], x[0], x[1]], nr / nl))
 }
 
 struct SwTri {

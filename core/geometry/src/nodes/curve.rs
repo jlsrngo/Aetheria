@@ -14,6 +14,7 @@ pub enum CurveSplineType {
     Poly,
     Bezier,
     Nurbs,
+    CatmullRom,
 }
 
 impl CurveSplineType {
@@ -22,12 +23,14 @@ impl CurveSplineType {
             Self::Poly => 0,
             Self::Bezier => 1,
             Self::Nurbs => 2,
+            Self::CatmullRom => 3,
         }
     }
     pub fn from_code(code: i64) -> Self {
         match code {
             1 => Self::Bezier,
             2 => Self::Nurbs,
+            3 => Self::CatmullRom,
             _ => Self::Poly,
         }
     }
@@ -36,6 +39,7 @@ impl CurveSplineType {
             "poly" => Some(Self::Poly),
             "bezier" => Some(Self::Bezier),
             "nurbs" => Some(Self::Nurbs),
+            "catmull_rom" | "catmull-rom" | "catmullrom" => Some(Self::CatmullRom),
             _ => None,
         }
     }
@@ -176,17 +180,38 @@ pub fn resolve_curve_handles_cyclic(
 }
 
 /// Evaluates a uniform NURBS/B-spline (clamped open, or periodic when `cyclic`)
-/// via Cox-de Boor basis functions (Blender `BKE_nurb_makeCurve` uniform NURBS).
+/// via Cox-de Boor basis functions (Blender `BKE_nurb_makeCurve` uniform NURBS)
+/// with default order 4 and unit weights.
 pub fn evaluate_nurbs_bspline(points: &[Vec3], cyclic: bool, samples_per_span: usize) -> Vec<Vec3> {
+    evaluate_nurbs_rational(points, None, 4, cyclic, samples_per_span)
+}
+
+/// Evaluates a rational NURBS/B-spline respecting `order` (clamped `2..=n`) and
+/// optional per-point `weights` (default 1.0), open clamped or periodic `cyclic`.
+pub fn evaluate_nurbs_rational(
+    points: &[Vec3],
+    weights: Option<&[f64]>,
+    order: usize,
+    cyclic: bool,
+    samples_per_span: usize,
+) -> Vec<Vec3> {
     let n = points.len();
     if n < 2 {
         return points.to_vec();
     }
-    let degree = (n - 1).min(3);
+    let degree = order.clamp(2, n).saturating_sub(1);
     let steps_per = samples_per_span.clamp(2, 64);
+    let weight_at = |idx: usize| -> f64 {
+        weights
+            .and_then(|w| w.get(idx))
+            .copied()
+            .filter(|w| w.is_finite() && *w > 1e-6)
+            .unwrap_or(1.0)
+    };
 
     if cyclic && n >= 3 {
         let ctrl: Vec<Vec3> = (0..n + degree).map(|i| points[i % n]).collect();
+        let ctrl_w: Vec<f64> = (0..n + degree).map(|i| weight_at(i % n)).collect();
         let m = ctrl.len();
         let knot_len = m + degree + 1;
         let knots: Vec<f64> = (0..knot_len).map(|k| k as f64).collect();
@@ -203,7 +228,7 @@ pub fn evaluate_nurbs_bspline(points: &[Vec3], cyclic: bool, samples_per_span: u
             let mut sum = Vec3::ZERO;
             let mut wsum = 0.0f64;
             for i in 0..m {
-                let w = cox_de_boor(i, degree, t, &knots);
+                let w = cox_de_boor(i, degree, t, &knots) * ctrl_w[i];
                 sum += ctrl[i] * w;
                 wsum += w;
             }
@@ -241,11 +266,48 @@ pub fn evaluate_nurbs_bspline(points: &[Vec3], cyclic: bool, samples_per_span: u
         let mut sum = Vec3::ZERO;
         let mut wsum = 0.0f64;
         for i in 0..n {
-            let w = cox_de_boor(i, degree, t, &knots);
+            let w = cox_de_boor(i, degree, t, &knots) * weight_at(i);
             sum += points[i] * w;
             wsum += w;
         }
         out.push(if wsum > 1e-12 { sum * (1.0 / wsum) } else { points[0] });
+    }
+    out
+}
+
+/// Evaluates a uniform Catmull-Rom spline (Blender `CurveType::CatmullRom`).
+pub fn evaluate_catmull_rom(points: &[Vec3], cyclic: bool, samples_per_span: usize) -> Vec<Vec3> {
+    let n = points.len();
+    if n < 2 {
+        return points.to_vec();
+    }
+    let res = samples_per_span.clamp(1, 128);
+    let spans = if cyclic && n >= 3 { n } else { n - 1 };
+    let idx = |i: isize| -> usize {
+        if cyclic && n >= 3 {
+            i.rem_euclid(n as isize) as usize
+        } else {
+            i.clamp(0, n as isize - 1) as usize
+        }
+    };
+    let mut out = Vec::with_capacity(spans * res + 1);
+    out.push(points[0]);
+    for s in 0..spans {
+        let p0 = points[idx(s as isize - 1)];
+        let p1 = points[idx(s as isize)];
+        let p2 = points[idx(s as isize + 1)];
+        let p3 = points[idx(s as isize + 2)];
+        for k in 1..=res {
+            let t = k as f64 / res as f64;
+            let t2 = t * t;
+            let t3 = t2 * t;
+            let pt = (p1 * 2.0
+                + (p2 - p0) * t
+                + (p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3) * t2
+                + (p1 * 3.0 - p0 - p2 * 3.0 + p3) * t3)
+                * 0.5;
+            out.push(pt);
+        }
     }
     out
 }
@@ -330,7 +392,19 @@ pub fn sample_attributed_curve(
             }
             out
         }
-        CurveSplineType::Nurbs => evaluate_nurbs_bspline(points, cyclic, res),
+        CurveSplineType::Nurbs => {
+            let order = curve_int_attribute(attributes, "nurbs_order", 1, 4)
+                .first()
+                .copied()
+                .unwrap_or(4)
+                .max(2) as usize;
+            let weights = match attributes.attributes.get("nurbs_weight").map(|a| &a.storage) {
+                Some(AttributeStorage::Float(v)) if !v.is_empty() => Some(v.as_slice()),
+                _ => None,
+            };
+            evaluate_nurbs_rational(points, weights, order, cyclic, res)
+        }
+        CurveSplineType::CatmullRom => evaluate_catmull_rom(points, cyclic, res),
         CurveSplineType::Bezier => {
             let left_codes = curve_int_attribute(attributes, "handle_type_left", points.len(), 0);
             let right_codes = curve_int_attribute(attributes, "handle_type_right", points.len(), 0);

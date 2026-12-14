@@ -470,7 +470,8 @@ fn geonode_sparse_volume_vdb_spz_and_xpbd_parity() {
     gzip_spz.extend_from_slice(&[0u8; 8]); // trailer (CRC32 + ISIZE)
     let pts = parse_spz_bytes(&gzip_spz).unwrap();
     assert_eq!(pts.len(), 1);
-    assert!((pts[0].pos - Vec3::new(1.0, -0.5, 2.0)).len() < 1e-6);
+    // RUB (1.0, -0.5, 2.0) -> Blender RFU (1.0, -2.0, -0.5)
+    assert!((pts[0].pos - Vec3::new(1.0, -2.0, -0.5)).len() < 1e-6);
     // B2: full Gaussian decode (opacity / DC color / linear scale / quaternion).
     let g = crate::nodes::io_formats::parse_spz_gaussians(&gzip_spz).unwrap();
     assert_eq!(g.opacity, vec![1.0]);
@@ -478,7 +479,11 @@ fn geonode_sparse_volume_vdb_spz_and_xpbd_parity() {
     assert!(g.scales[0].iter().all(|&s| (s - 1.0).abs() < 1e-6), "scales: {:?}", g.scales[0]);
     let q = g.rotations[0];
     let qlen = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    assert!((qlen - 1.0).abs() < 1e-6 && q[3] > 0.99, "v2 first-three quat: {q:?}");
+    let s = std::f64::consts::FRAC_1_SQRT_2;
+    assert!(
+        (qlen - 1.0).abs() < 1e-6 && (q[0] - s).abs() < 0.02 && (q[3] - s).abs() < 0.02,
+        "v2 first-three quat (RUB->RFU Rx(+pi/2)): {q:?}"
+    );
     assert!(g.sh_raw.is_empty() && g.sh_degree == 0);
 
     // 3. Graph evaluation: ImportVdb -> VolumeToMesh, ToSparseVolume -> ToDenseVolume, ImportSpz, XpbdSolver

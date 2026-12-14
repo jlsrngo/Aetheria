@@ -563,3 +563,59 @@
         );
     }
 
+    #[test]
+    fn nurbs_order_weight_and_catmull_rom_sampling() {
+        use crate::core::attributes::{AttributeDomain, AttributeStorage, GeometryAttributes, NamedAttribute};
+        let pts = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 2.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(3.0, 0.0, 0.0),
+        ];
+
+        // Order 2 -> linear piecewise (midpoint between pts[1] and pts[2] lies on segment)
+        let mut attrs_ord2 = GeometryAttributes::new();
+        attrs_ord2.attributes.insert(
+            "nurbs_order".to_string(),
+            NamedAttribute::new("nurbs_order", AttributeDomain::Curve, AttributeStorage::Int(vec![2])),
+        );
+        attrs_ord2.attributes.insert(
+            "resolution".to_string(),
+            NamedAttribute::new("resolution", AttributeDomain::Curve, AttributeStorage::Int(vec![4])),
+        );
+        let lin = super::super::curve::sample_attributed_curve(&pts, &pts, &pts, CurveSplineType::Nurbs, &attrs_ord2);
+        // 3 spans * 4 + 1 = 13 samples, sample[4] is exact control point pts[1].
+        assert_eq!(lin.len(), 13);
+        assert!((lin[4] - pts[1]).len() < 1e-12);
+
+        // Order 4 with high weight on pts[1] pulls curve peak higher than unit weights.
+        let mut attrs_unit = GeometryAttributes::new();
+        attrs_unit.attributes.insert(
+            "resolution".to_string(),
+            NamedAttribute::new("resolution", AttributeDomain::Curve, AttributeStorage::Int(vec![8])),
+        );
+        let unit = super::super::curve::sample_attributed_curve(&pts, &pts, &pts, CurveSplineType::Nurbs, &attrs_unit);
+        let max_y_unit = unit.iter().map(|p| p.y).fold(0.0f64, f64::max);
+
+        let mut attrs_weighted = attrs_unit.clone();
+        attrs_weighted.attributes.insert(
+            "nurbs_weight".to_string(),
+            NamedAttribute::new(
+                "nurbs_weight",
+                AttributeDomain::Point,
+                AttributeStorage::Float(vec![1.0, 10.0, 1.0, 1.0]),
+            ),
+        );
+        let weighted = super::super::curve::sample_attributed_curve(&pts, &pts, &pts, CurveSplineType::Nurbs, &attrs_weighted);
+        let max_y_weighted = weighted.iter().map(|p| p.y).fold(0.0f64, f64::max);
+        assert!(max_y_weighted > max_y_unit + 0.3, "weighted={max_y_weighted} unit={max_y_unit}");
+
+        // Catmull-Rom passes through every control point.
+        let cr = super::super::curve::sample_attributed_curve(&pts, &pts, &pts, CurveSplineType::CatmullRom, &attrs_ord2);
+        assert_eq!(cr.len(), 13);
+        for (k, &ctrl) in pts.iter().enumerate() {
+            assert!((cr[k * 4] - ctrl).len() < 1e-12, "CatmullRom sample {} != ctrl", k * 4);
+        }
+    }
+
+

@@ -1225,6 +1225,13 @@ Empat batch lanjutan dieksekusi berurutan (tiap batch diuji terisolasi lalu comm
    - `cargo test -p geometry --test uv_parity_tests --test boolean_seams --test enhanced_boolean_tests --test kernel_tests` → **41 passed, 0 failed** (`boolean_seams` 4 + `enhanced_boolean_tests` 1 + `kernel_tests` 27 + `uv_parity_tests` 9).
    - `cargo test -p geometry --test blender_golden -- --ignored` → **30 passed, 0 failed** terhadap binary headless Blender 5.1.0 (`adfe2921d5f3`, **68 seksi golden**).
 
+9. **Batch Lanjutan Paritas Engine `core/geometry` vs Blender `065ab41f`:**
+   - **SPZ RUB → RFU/XYZ (`nodes/io_formats.rs`):** ditambahkan `convert_spz_axis_to_blender` & `rotate_sh_band_rx_half_pi` persis `spz_read_common.cc:46-147` (konversi posisi `(x, -z, y)`, rotasi kuaternion `R_x(+π/2)`, serta rotasi SH band 1–4); asersi tes di `io_formats.rs` & `geonodes_parity.rs` diperbarui.
+   - **Curve NURBS `nurbs_order`/`nurbs_weight` & `CatmullRom` (`nodes/curve.rs`):** `CurveSplineType::CatmullRom` (`evaluate_catmull_rom`) ditambahkan; `evaluate_nurbs_rational` kini membaca atribut `nurbs_order` dan `nurbs_weight` pada `sample_attributed_curve` (menggantikan order-4/unit-weight hardcoded sebelumnya). Ditambahkan tes `nurbs_order_weight_and_catmull_rom_sampling`.
+   - **K2 Bevel `Percent` / `Absolute` leg-slide (`core/model/ops/bevel/entry.rs`):** resolusi `Percent` dan `Absolute` kini menghitung *leg-slide* sepanjang edge tetangga di loop face (`len(adj_edge) * pct / 100 * sin(α)` dan `width * sin(α)`) sesuai `bmesh_bevel.cc:7009-7026`, teruji pada prisma miring 45° (`bevel_percent_and_absolute_use_leg_slide_on_slanted_prism`).
+   - **K14 Shrinkwrap `TargetProject` Newton (`modifiers/topology_apply.rs`):** `shrinkwrap_target_project_smooth_newton` diselaraskan ke `shrinkwrap.cc:649-818` — memakai `n_interp` tak ternormalisasi di dalam loop Newton 20-iterasi dengan koreksi langkah & sliding batas `target_project_tri_correct`.
+   - **Verifikasi:** `cargo test -p geometry --lib` → **430 passed, 0 failed, 1 ignored** (termasuk `spz` / `geonode_sparse` / `nurbs_order_weight_and_catmull_rom_sampling` / `bevel` 24 passed / `shrinkwrap` 6 passed).
+
 ### Batas Jujur Sisa di Luar `core/geometry` (Non-Goal / Lintas-Crate)
 
 Seluruh gap algoritmik yang dapat ditindaklanjuti di dalam `core/geometry` (termasuk kernel UV K-MAT1–K-MAT5 & ABF++) pada `AUDIT-DAN-ROADMAP-GEOMETRY-100.md` dan `ADDENDUM-AUDIT-GEOMETRY-UV-HEAD-7d530639.md` telah tertutup dan terverifikasi. Item yang tetap terbuka **secara jujur berada di luar scope crate `core/geometry`** atau merupakan non-goal arsitektur:

@@ -319,10 +319,12 @@ pub(crate) fn bevel_edges_unchecked_opts(
         return Err("bevel: edge selector matched 0 edges".into());
     }
     // Kernel parity K2 amount resolution:
-    // - Offset / Absolute: uniform perpendicular/leg offset.
+    // - Offset: uniform perpendicular offset.
     // - Width / Depth: Blender `bmesh_bevel.cc` `edge_face_angle(e)` formulas
     //   (`w / |2 sin(theta/2)|` and `d / |cos(theta/2)|`, where `theta = pi - acos(n1.n2)`).
-    // - Percent: `len(edge) * pct / 100.0` per selected edge.
+    // - Percent / Absolute: Blender `bmesh_bevel.cc:7009-7026` leg-slide along
+    //   adjacent edges (`e->prev->e`, `e->next->e`), projected to perpendicular
+    //   offset via `leg_dist * sin(alpha)` where `alpha` is the leg-to-edge angle.
     let mut derived_weights: Option<std::collections::HashMap<(usize, usize), f64>> = None;
     let mut mixed_derived = false;
     let resolve_per_edge = |per_edge: Vec<((usize, usize), f64)>,
@@ -356,11 +358,67 @@ pub(crate) fn bevel_edges_unchecked_opts(
         }
     };
     let width = match opts.amount_type {
-        BevelAmountType::Offset | BevelAmountType::Absolute => width,
-        BevelAmountType::Percent => {
+        BevelAmountType::Offset => width,
+        BevelAmountType::Percent | BevelAmountType::Absolute => {
+            let is_percent = matches!(opts.amount_type, BevelAmountType::Percent);
+            // Collect (leg_len, sin(alpha)) samples per edge from incident face loops.
+            let mut edge_legs: std::collections::HashMap<(usize, usize), Vec<(f64, f64)>> =
+                std::collections::HashMap::new();
+            for f in &mesh.faces {
+                let k = f.verts.len();
+                if k < 3 {
+                    continue;
+                }
+                for i in 0..k {
+                    let va = f.verts[i];
+                    let vb = f.verts[(i + 1) % k];
+                    let ek = edge_key(va, vb);
+                    let e_vec = mesh.verts[vb] - mesh.verts[va];
+                    let e_len = e_vec.len();
+                    if e_len <= 1e-12 {
+                        continue;
+                    }
+                    let e_dir = e_vec / e_len;
+                    let v_prev = f.verts[(i + k - 1) % k];
+                    let v_next2 = f.verts[(i + 2) % k];
+                    for leg in [mesh.verts[v_prev] - mesh.verts[va], mesh.verts[v_next2] - mesh.verts[vb]] {
+                        let leg_len = leg.len();
+                        if leg_len > 1e-12 {
+                            let sin_a = e_dir.cross(leg / leg_len).len().clamp(1e-4, 1.0);
+                            edge_legs.entry(ek).or_default().push((leg_len, sin_a));
+                        }
+                    }
+                }
+            }
             let per_edge: Vec<((usize, usize), f64)> = edges
                 .iter()
-                .map(|&(a, b)| (edge_key(a, b), (mesh.verts[a] - mesh.verts[b]).len() * width / 100.0))
+                .map(|&(a, b)| {
+                    let ek = edge_key(a, b);
+                    let w = match edge_legs.get(&ek) {
+                        Some(legs) if !legs.is_empty() => {
+                            let sum: f64 = legs
+                                .iter()
+                                .map(|&(leg_len, sin_a)| {
+                                    let leg_dist = if is_percent {
+                                        leg_len * (width / 100.0)
+                                    } else {
+                                        width
+                                    };
+                                    leg_dist * sin_a
+                                })
+                                .sum();
+                            sum / legs.len() as f64
+                        }
+                        _ => {
+                            if is_percent {
+                                (mesh.verts[a] - mesh.verts[b]).len() * width / 100.0
+                            } else {
+                                width
+                            }
+                        }
+                    };
+                    (ek, w)
+                })
                 .collect();
             resolve_per_edge(per_edge, &mut mixed_derived, &mut derived_weights)
         }
@@ -616,5 +674,34 @@ mod tests {
         for (a, b) in gen_abs.verts.iter().zip(&ref_off.verts) {
             assert!((*a - *b).len() < 1e-12, "general Absolute(0.2) on cube must equal Offset(0.2)");
         }
+    }
+
+    #[test]
+    fn bevel_percent_and_absolute_use_leg_slide_on_slanted_prism() {
+        // 45-degree slanted prism: base is a parallelogram with acute angle 45 deg
+        // (adjacent leg edges have sin(45 deg) = 1/sqrt(2) relative to vertical? No:
+        // top/bottom slanted edges make 45 deg with vertical edges? No, base edges
+        // (0,0)->(2,0) and (0,0)->(sqrt(2), sqrt(2)) make 45 deg at vertex 0).
+        // Beveling vertical edge (0-4) slides along the two horizontal legs at 90 deg,
+        // whereas beveling a 45-deg edge or a sheared prism tests non-90 deg leg-slide.
+        // Build a sheared Z-prism where vertical edges are tilted 45 deg in X:
+        // top face shifted by +2 in X, height 2 (edge length sqrt(8), angle with X-axis 45 deg).
+        let mut prism = make_box(2.0, 2.0, 2.0, 1);
+        for v in &mut prism.verts {
+            if v.z > 0.0 {
+                v.x += 2.0;
+            }
+        }
+        // Bevel All with Absolute(0.4): because front/back faces have 45-deg corners
+        // (sin(45 deg) = 1/sqrt(2)), leg-slide perpendicular offset < 0.4!
+        let (abs_out, _) = bevel_edges_ex(&prism, &EdgeSelector::All, opts(0.4, BevelAmountType::Absolute), 1).unwrap();
+        let (off_out, _) = bevel_edges_ex(&prism, &EdgeSelector::All, opts(0.4, BevelAmountType::Offset), 1).unwrap();
+        let inv_abs = crate::invariants::MeshInvariants::compute(&abs_out);
+        assert!(inv_abs.watertight && inv_abs.non_manifold_edges == 0);
+        // On a 45-deg sheared prism, Absolute leg-slide removes less corner volume than Offset(0.4).
+        assert!(
+            inv_abs.volume.abs() > crate::invariants::MeshInvariants::compute(&off_out).volume.abs() + 0.05,
+            "Absolute leg-slide on 45-deg prism must differ from perpendicular Offset"
+        );
     }
 }
