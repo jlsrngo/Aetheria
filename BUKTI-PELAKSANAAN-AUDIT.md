@@ -1253,4 +1253,16 @@ Seluruh gap algoritmik yang dapat ditindaklanjuti di dalam `core/geometry` (term
 - **Domain non-geometri** pada `AUDIT-MENYELURUH-HEAD-7d53063-vs-BLENDER-065ab41f.md`: Rigging (`core/rigging`), Grease Pencil Section 2 penuh (render GPU/lighting/25 modifier/9 shader FX), Material/Compositor (`core/material`), Render (`core/render-gpu`), dan Motion/Physics (`core/motion`).
 - **Build Blender pin persis:** oracle diferensial memakai binary rilis resmi Blender 5.1.0 (`adfe2921d5f3`), bukan kompilasi dari source commit `065ab41f`.
 
+---
+
+## 12. Batch Pelaksanaan `AUDIT-PARITAS-BLENDER.md` M1–M7 (`9e5bdd3b` .. `cb908104`)
+
+1. **M1 (`9e5bdd3b`) — `GEO-03a` / `GEO-05a`:** Reader/writer PLY & OBJ lengkap (`vt`/`vn`/`f v/vt/vn`) + pelestarian UV barycentric pada dyntopo (`geometry`).
+2. **M2 (`ced971b7`) — `GEO-03b` / `GEO-02`:** Adapter IO FBX/USD/ABC + `edge_creases` per-edge + Hoppe/DeRose semi-sharp subsurf L1–L6.
+3. **M3 (`c225e8ef`) — `MOT-01` / `RIG-06` / `RIG-02`:** Perbaikan NLA `HoldForward` dua ujung, `ShapeKeyBank::evaluate_timeline` + slider signed/mask vgroup, dispatch `part_deform_modes`/`part_deform_stacks`/`part_vertex_masks` + `DqsScaled` otomatis (`motion --lib -- timeline` 40 passed, `rigging --lib -- shapekeys` 6 passed, `rigging --lib -- deform` 18 passed, `rig_core_bridge_test` 3 passed).
+4. **M4 (`569578d6`) — `MOT-03` / `MOT-02`:** Substep Jolt (`substeps=10`), Baumgarte bounded rate-independent, snapshot rewind, serta serialisasi & evaluasi `SoftBody`/`ParticleSim`/`HairSystem`/`VolumeGrid3D` di `UnifiedScene::evaluate_at` (`jolt` 8 passed, `world` 5 passed, `motion_anim_parity` 10 passed / 1 gagal pra-eksis `kmot_sim8_rigid_body_attach_step_and_bake` pada baseline `c225e8ef`).
+5. **M5 (`8c2edb72`) — `AUD-01` / `AUD-02` / `AUD-05` / `INT-03`:** PRNG `seed` pada noise sweep SFX; standar terpadu `-16 LUFS` / `-1.0 dBTP` ITU-R BS.1770-4 + 4× oversample di Python (`voicebox_engine.py`, `storyboard_mixer.py`) & Rust (`audio_mix.rs`); filtergraph mux tunggal di `video_export.rs` dengan `sidechaincompress` VO→BGM + `loudnorm` + `-ar 48000`; fallback `.words.json` berbasis kontur suku kata (`test_voicebox_sync_and_normalizer.py` 6 passed, `audio_mix` 6 passed, `video_export` 3 passed, `film_audio` 6 passed).
+6. **M6 (`534cb7f9`) — `MAT-05`/`REN-08` / `MAT-06` / `REN-03`:** Piecewise IEC sRGB di shader GPU & `wavefront.rs` AgX LUT-free; `ImageTextureData` alpha/path/colorspace/`udim_tiles` & Box triplanar blend; emissive triangle NEE + MIS di `path_cycles` (`material --lib` 23 passed, `render-cpu --lib` 43 passed, `render-gpu --lib` 64 passed).
+7. **M7 (`cb908104`) — `MAT-01` / `MAT-02` / `MAT-08` / `REN-07`:** Ekspansi `NodeOp::Principled` 21 socket + propagasi socket ke `EvalResult`/`wgsl.rs`; `OutputSlots::normal` & `Mapping`/`UvMap`/`ColorAttribute` -> bake normal tangent-space; perbaikan bug `SKY_HELPERS` `wgsl.rs`; wiring produksi `compile_graph_wgsl` -> `RigRenderer::{register_material_wgsl, evaluate_material_wgsl_rgba}`; EXR 24 channel ASCII-sorted; ekstraksi AOV `Depth`/`Normal`/`ObjectMask`/`GreasePencil` ke `CompositorDag` untuk GPU & `JolteonCpu` termasuk `video_export.rs` (`material --lib` 24 passed, `encode` 3 passed, `core_suite` 14 passed, `unified_scene::export` 3 passed, `video_export` 3 passed; `cargo check --workspace --tests` EXIT=0).
+
 
