@@ -895,8 +895,11 @@ impl VolumeGrid3D {
             }
         }
 
-        // Red-Black Gauss-Seidel SOR pressure solver.
-        let h2 = (dx * dx + dy * dy + dz * dz) / 3.0;
+        // Anisotropic Red-Black Gauss-Seidel SOR pressure solver with Neumann/Dirichlet BC.
+        let ax = inv_dx * inv_dx;
+        let ay = inv_dy * inv_dy;
+        let az = inv_dz * inv_dz;
+        let diag = (2.0 * (ax + ay + az)).max(1e-12);
         let iters = self.config.pressure_iters.clamp(4, 256);
         let omega = 1.5f32;
         for _ in 0..iters {
@@ -908,16 +911,45 @@ impl VolumeGrid3D {
                                 continue;
                             }
                             let i = self.idx(x, y, z);
-                            let sum = self.pressure[self.idx(x + 1, y, z)]
-                                + self.pressure[self.idx(x - 1, y, z)]
-                                + self.pressure[self.idx(x, y + 1, z)]
-                                + self.pressure[self.idx(x, y - 1, z)]
-                                + self.pressure[self.idx(x, y, z + 1)]
-                                + self.pressure[self.idx(x, y, z - 1)];
-                            let gs = (sum - h2 * self.divergence[i]) / 6.0;
+                            let rhs = ax * (self.pressure[self.idx(x + 1, y, z)] + self.pressure[self.idx(x - 1, y, z)])
+                                + ay * (self.pressure[self.idx(x, y + 1, z)] + self.pressure[self.idx(x, y - 1, z)])
+                                + az * (self.pressure[self.idx(x, y, z + 1)] + self.pressure[self.idx(x, y, z - 1)])
+                                - self.divergence[i];
+                            let gs = rhs / diag;
                             self.pressure[i] += omega * (gs - self.pressure[i]);
                         }
                     }
+                }
+            }
+            // Enforce Neumann (dp/dn = 0) on closed walls, Dirichlet (p = 0) on open walls.
+            for z in 0..self.nz {
+                for y in 0..self.ny {
+                    let p_lo = if self.config.open_sides { 0.0 } else { self.pressure[self.idx(1, y, z)] };
+                    let p_hi = if self.config.open_sides { 0.0 } else { self.pressure[self.idx(self.nx - 2, y, z)] };
+                    let i0 = self.idx(0, y, z);
+                    let i1 = self.idx(self.nx - 1, y, z);
+                    self.pressure[i0] = p_lo;
+                    self.pressure[i1] = p_hi;
+                }
+            }
+            for z in 0..self.nz {
+                for x in 0..self.nx {
+                    let p_lo = if self.config.open_sides { 0.0 } else { self.pressure[self.idx(x, 1, z)] };
+                    let p_hi = if self.config.open_sides { 0.0 } else { self.pressure[self.idx(x, self.ny - 2, z)] };
+                    let i0 = self.idx(x, 0, z);
+                    let i1 = self.idx(x, self.ny - 1, z);
+                    self.pressure[i0] = p_lo;
+                    self.pressure[i1] = p_hi;
+                }
+            }
+            for y in 0..self.ny {
+                for x in 0..self.nx {
+                    let p_lo = if self.config.open_bottom { 0.0 } else { self.pressure[self.idx(x, y, 1)] };
+                    let p_hi = if self.config.open_top { 0.0 } else { self.pressure[self.idx(x, y, self.nz - 2)] };
+                    let i0 = self.idx(x, y, 0);
+                    let i1 = self.idx(x, y, self.nz - 1);
+                    self.pressure[i0] = p_lo;
+                    self.pressure[i1] = p_hi;
                 }
             }
         }

@@ -1605,11 +1605,13 @@ fn eval_op(
             let bent = normalize3(sample.bent_normal);
             let r = radius.eval(regs).as_scalar().max(0.0);
             let w = (r * sample.edge_wear.max(sample.curvature.abs())).clamp(0.0, 1.0);
-            ParamValue::Vec3(normalize3([
+            let blended = [
                 n_in[0] + (bent[0] - n_in[0]) * w,
                 n_in[1] + (bent[1] - n_in[1]) * w,
                 n_in[2] + (bent[2] - n_in[2]) * w,
-            ]))
+            ];
+            let len_sq = blended[0] * blended[0] + blended[1] * blended[1] + blended[2] * blended[2];
+            ParamValue::Vec3(if len_sq > 1e-12 { normalize3(blended) } else { n_in })
         }
         CompiledOp::VectorTransform { vector, kind, convert_from, convert_to } => {
             use crate::core::graph::ir::{TransformSpace as S, VectorTransformKind as K};

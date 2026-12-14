@@ -3,8 +3,8 @@
 //!
 //! OpenVDB writes Blosc frames with the LZ4 block codec and byte shuffle
 //! (`openvdb/io/Compression.cc` in the OpenVDB source tree). This decoder
-//! supports LZ4, ZLIB, and Zstd block payloads, byte/bitshuffle filters,
-//! and memcpy frames. BLOSCLZ and Snappy block payloads are rejected with
+//! supports BLOSCLZ, LZ4, ZLIB, and Zstd block payloads, byte/bitshuffle filters,
+//! and memcpy frames. Snappy block payloads are rejected with
 //! an explicit error instead of being silently misdecoded.
 //!
 //! Every size read from the frame header or block table is validated
@@ -55,6 +55,9 @@ pub fn blosc_decompress(src: &[u8]) -> Result<Vec<u8>, String> {
     let frame = &src[..cbytes];
     if nbytes == 0 {
         return Ok(Vec::new());
+    }
+    if nbytes > src.len().saturating_mul(4096).max(64 * 1024 * 1024) {
+        return Err(err("uncompressed size exceeds safe expansion bound"));
     }
     // Copied (uncompressed) frame: payload follows the 16-byte header.
     if flags & 0x02 != 0 {

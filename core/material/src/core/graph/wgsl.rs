@@ -1035,6 +1035,43 @@ mod tests {
         let err = compile_graph_wgsl(&g2).unwrap_err();
         assert!(err.contains("[CHECK]") && err.contains("'n'"), "unsupported must be named: {err}");
     }
+
+    #[test]
+    fn bevel_and_vector_transform_eval_and_wgsl_compile() {
+        let json = r#"{
+          "version": 1,
+          "params": {},
+          "nodes": {
+            "c": { "op": "const", "value": 0.5 },
+            "bev": { "op": "bevel", "radius": 1.0, "samples": 4 },
+            "vt": {
+              "op": "vector_transform",
+              "vector": [0.2, 0.3, 0.4],
+              "kind": "point",
+              "convert_from": "object",
+              "convert_to": "world"
+            }
+          },
+          "outputs": { "base_color": "vt", "emissive": "bev", "roughness": "c", "metallic": "c", "height": "c", "ao": "c" }
+        }"#;
+        let g: MaterialGraph = serde_json::from_str(json).expect("parse");
+        let wgsl = compile_graph_wgsl(&g).unwrap();
+        assert!(wgsl.contains("eval_graph"));
+
+        let compiled = crate::core::graph::evaluator::CompiledGraph::compile(&g, "test").unwrap();
+        let sample = crate::core::graph::evaluator::SurfaceSample {
+            position_obj: [0.0, 0.0, 0.0],
+            position_world: [0.5, 0.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            bent_normal: [1.0, 0.0, 0.0],
+            edge_wear: 0.5,
+            ..Default::default()
+        };
+        let out = compiled.evaluate(&sample);
+        assert!((out.base_color[0] - 0.7).abs() < 1e-5, "vt={:?}", out.base_color);
+        let nrm = out.emissive;
+        assert!(nrm[0] > 0.3 && nrm[2] > 0.3, "bevel nrm={nrm:?}");
+    }
 }
 
 const SKY_HELPERS: &str = r#""
