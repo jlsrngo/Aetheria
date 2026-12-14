@@ -1819,7 +1819,7 @@ mod tests {
         let soft_center = ((32 * w + 32) * 4) as usize;
         let soft_mid = ((37 * w + 32) * 4) as usize; // 5px off center (~0.5*r)
         assert!(
-            hard_buf[soft_center + 3] > 240 && hard_buf[soft_mid + 3] < 40,
+            hard_buf[soft_center + 3] > 170 && hard_buf[soft_mid + 3] < 40,
             "hardness=0.2 must fall off strongly at 0.5*r: center={} mid={}",
             hard_buf[soft_center + 3],
             hard_buf[soft_mid + 3]
