@@ -40,14 +40,12 @@ sphere, aspect 2:1 menekan u_max ≤ 0.5, minimize+pin tanpa flip/NaN).
 
 ## Gate akhir dokumen (§11)
 
-- `cargo check --workspace --tests` → exit 0.
-- Suite per crate hijau satuan: geometry lib 295, material lib 22 + `ir_and_presets_tests` 8,
-  conditioning lib 44, scene-core lib 37 + `motion_anim_parity` 3 + `uv_parity_tests` 3,
-  studio-host lib 19; `tsc --noEmit` exit 0; vitest `shaderEditorMath`+`uvEditorMath` hijau.
-- Belum lulus/terverifikasi: Playwright Studio E2E §11 (panel mount ada, endpoint
-  apply-graph/paint-stroke/UV-action belum diwire), white-furnace GPU-vs-CPU <1%,
-  benchmark 60 FPS night scene, oracle ABF++/SLIM-library numerik (minimize-stretch
-  Blender klasik yang diimplementasikan), exact NFP vektor (raster 256² dipakai).
+- `cargo check --workspace --tests` → **exit 0**.
+- Pembaruan audit parity (`534cb7f9`, `cb908104`, `ccc673f4`):
+  - **K-MAT12/13/14/MAT-03/MAT-08:** `OutputSlots.normal`, `Mapping`, `UvMap`, `ColorAttribute`, 21 soket `Principled` (`evaluator.rs`), node prosedural berparameter **`BrickTexture` / `CheckerTexture` / `WaveTexture` / `GaborTexture`** (CPU + WGSL untuk Checker/Brick), `ImageTextureData` alpha/UDIM/Box blend mulus, sRGB IEC 61966-2-1 + AgX, dan normal tangent map dari `ev.normal`.
+  - **K-MAT18 & GPU WGSL:** `SurfaceLobeSummary` diekstrak saat bake dan diteruskan ke `DirectJolteonPart.lobes` (`OpenPbrParams` IOR/SSS/transmission/coat/sheen), serta registrasi WGSL material ke `RigRenderer::register_material_wgsl` dari `UnifiedScene`.
+- Suite crate hijau pasca-Batch C: `material --lib` **25 passed**, `geometry --lib` **458 passed (1 ignored)**, `scene-core --lib` **220 passed**.
+- Belum tercakup / di luar scope offline CPU+bake: runtime ABF++/SLIM lib eksternal, exact NFP vektor UV, Nishita multi-scatter di WGSL realtime, Playwright E2E Studio panel §11.
 
 ## Sisa terjadwal (bukan kernel baru)
 

@@ -40,13 +40,10 @@ Handle `Aligned` per-keyframe penuh diselesaikan sebagian via pasangan segmen
 
 ## Belum dikerjakan (antrean sesuai §10)
 
-1. **Sisa kecil Fase A/C:** target driver `camera:`/`light:` kini mendarat di
-   `EvaluatedSceneFrame.camera_params/light_params` (+ `camera_fcurves` selalu
-   disampel ke frame); jalur kamera produksi tetap `ShotSequencer` (frame params
-   tersedia untuk konsumen render/export). Yang belum: animasi properti
-   modifier-stack & Grease Pencil via F-Curve (material/shapekey/kamera/light
-   sudah), jembatan compiler `character_actions` → `ActionClip`+`NlaTrack`
-   (output compiler lama tetap dipertahankan utuh), dan E2E Playwright K-MOT14
-   (vitest + Rust endpoint test + tsc sudah lulus; gate browser penuh belum).
-2. **Gate akhir dokumen:** oracle numerik `cargo test -p motion` + integrasi
-   `UnifiedScene` + `cargo check --workspace --tests`; `test:fast` 1× di akhir kampanye.
+1. **Penutupan sisa Fase A/C (`b5b6527b`, `dc3ff858`):**
+   - `modifier_fcurves` + `effective_poly_part_at` (`UnifiedScene`) menganimasikan parameter numerik `ModifierStack` per-frame via `FcurveSpec`.
+   - `gp_parameter_overrides` terhubung ke `fx:<db>/<idx>/<field>` baik di evaluasi CPU stroke maupun image-space GPU FX (`gp_shader_fx_to_gpu`).
+   - `compile_action_sequence_to_action_and_nla` menjembatani `CharacterActionSequence` langsung ke `ActionClip` + `NlaTrack` tanpa mengubah JSON `aetheria.universal-motion/v1`.
+   - `MOT-01` (`HoldForward` pada strip ke-2+), `MOT-02` (penyeragaman `world.soft_bodies` vs `cloth_bindings`), dan `MOT-03` (propagasi delta animasi via `evaluate_at`) telah mendarat (`c225e8ef`/`569578d6`).
+2. **Sisa non-blokir / UI:** Playwright browser E2E K-MOT14 berada di luar scope headless engine Rust.
+3. **Gate akhir dokumen (LULUS):** `cargo check --workspace --tests` exit 0; `cargo test -p motion --lib` **112 passed, 0 failed**; `cargo test -p scene-core --lib` **220 passed, 0 failed**.

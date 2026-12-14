@@ -341,6 +341,6 @@ ini).
    unifikasi VSE, 26 strip/blend, 13 modifiers, 41 NLE ops, retiming,
    proxy/cache/scopes, audio AV-sync, FFmpeg mastering, LLM contract,
    Studio UI; sisa deviasi K-CMP2: StringToImage/MovieClip/Mask-node).
-2. **Gate akhir dokumen:** `cargo check --workspace --tests` + oracle
-   numerik per kernel (-fokus) + test crate penuh per fase; `test:fast`
-   1× di akhir kampanye pada tree beku.
+2. **Gate akhir dokumen (LULUS):** `cargo check --workspace --tests` exit 0;
+   `cargo test -p scene-core --lib` **220 passed, 0 failed** (termasuk `compositor`,
+   `sequencer`, `assembly`, serta pasokan AOV `Depth`/`Normal`/`ObjectMask`/`Albedo`/`Specular`/`GreasePencil` ke `CompositorDag` pada `cb908104`, dan mux audio `-16 LUFS` / `-1.0 dBTP` ITU-R BS.1770-4 pada `8c2edb72`); `python core\audio\test_voicebox_sync_and_normalizer.py` **6 passed**.

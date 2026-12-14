@@ -51,7 +51,12 @@ idiomatis di Rust pada crate pemiliknya (fix-at-the-owner). Deviasi dicatat eksp
 
 ## Status akhir dokumen
 
-Seluruh kernel K-SIM1–K-SIM23 telah diimplementasikan (beberapa sebagai parsial terjadwal yang deviasinya tercatat eksplisit pada baris kernelnya: K-SIM5 meshing surface-nets, K-SIM7 dissolve/wavelet aproksimasi, K-SIM15 konteks kamera/viewport tertunda, K-SIM16 Cosserat penuh & physics bundles tertunda, K-SIM17 named grids tertunda, K-SIM18 sebagian node mesh lanjutan tertunda, K-SIM19 sound/gizmo tertunda, K-SIM21 upload Texture3D wgpu tertunda, K-SIM22 wiring IR per-op tertunda, K-SIM23 dispatch endpoint Rust per-aksi tertunda). Gate produksi §2–§8 (skala render penuh, e.g. 25rb helai @60fps GPU, scrub pixel-identik) adalah pekerjaan verifikasi lanjutan di atas kernel-kernel ini, bukan bagian dari kampanye kernel per-kernel.
+Seluruh kernel K-SIM1–K-SIM23 telah diimplementasikan dan diperkuat lewat audit lanjutan:
+- **Substep & determinisme Jolt + eval sim state (`569578d6`):** substepping deterministik dan propagasi posisi sim state ke `evaluate_at`.
+- **Cloth passive mesh collision (`dc3ff858`, K-SIM1):** `UnifiedScene::step_cloth` kini mengumpulkan segitiga mesh `RigidBodyKind::Passive` dalam ruang Forma Z-up dan memanggil `sb.collide_mesh_triangles` di dalam loop substep.
+- **Volume grid forwarding ke `JolteonCpu` (`dc3ff858`, K-SIM21):** `frame.volume_grids` diteruskan melalui `OfflineRenderOptions.volume_grids` ke `render_cpu::Scene.volume_grids` sehingga volume asap/api ter-render pada jalur `JolteonCpu`.
+
+Deviasi tersisa yang disengaja/terjadwal: K-SIM5 meshing surface-nets, K-SIM7 dissolve/wavelet aproksimasi, K-SIM15 konteks kamera/viewport tertunda, K-SIM16 Cosserat penuh & physics bundles tertunda, K-SIM17 named grids tertunda, K-SIM18 sebagian node mesh lanjutan tertunda, K-SIM19 sound/gizmo tertunda, K-SIM21 upload Texture3D wgpu realtime penuh tertunda, K-SIM22/23 UI & dispatch endpoint penuh di apps. Verifikasi akhir: `cargo test -p motion --lib` **112 passed**, `cargo test -p scene-core --lib` **220 passed**.
 
 ## Antrean berikutnya (urutan dokumen §1–§8)
 

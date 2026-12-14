@@ -53,7 +53,11 @@ K-RIG1–K-RIG24). Indeks semua domain: `LAPORAN-STATUS-PARITAS.md`.
 ## Belum dikerjakan (antrean domain rigging)
 
 Mengikuti tabel kernel di dokumen induk, terverifikasi satu per satu
-(K-RIG1, K-RIG2, K-RIG3, K-RIG4 sudah lengkap di atas):
+(K-RIG1, K-RIG2, K-RIG3, K-RIG4 sudah lengkap di atas; pasca-audit `c225e8ef` &
+`b5b6527b` disempurnakan dengan arbitrary `RigSystem.evaluate()` skinning dispatch
+ke `RigConstraintEntry` + `RigSystem::evaluate_with_shape_keys()` mengembalikan
+shape key hasil driver/RBF ke `UnifiedScene`, terverifikasi `cargo test -p rigging --lib`
+**100 passed, 0 failed** & `scene-core --test rig_core_bridge_test` **3 passed**):
 
 
 ## Deviasi yang disengaja & terdokumentasi di kode

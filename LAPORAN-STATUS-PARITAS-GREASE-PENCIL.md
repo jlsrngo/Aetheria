@@ -297,3 +297,7 @@ sesuai konvensi indeks.
 - D9 LLM tool: `cargo test -p llm-runtime --lib grease_pencil` → 1 passed
   (create→evaluate→export_svg→import_svg roundtrip via file workspace,
   definisi tool bernama `grease_pencil`).
+- Pasca-Batch A (`b5b6527b`): `gp_parameter_overrides` terhubung ke jalur
+  `fx:<db>/<idx>/<field>` di CPU stroke & GPU image-space `gp_shader_fx_to_gpu`;
+  `scene-core --lib` **220 passed, 0 failed**, `geometry --lib` **458 passed (1 ignored)**,
+  `render-cpu --lib` **46 passed**, `render-gpu --lib` **64 passed**.

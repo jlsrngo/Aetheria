@@ -72,6 +72,6 @@
 | `cargo test -p scene-core --lib -- grease_pencil::io` | K-GP26 SVG/PDF clip-space near-plane clipping & IO | **7 passed, 0 failed** |
 | `cargo test -p scene-core --lib -- sequencer::audio_mix` | Validasi overflow RIFF/sample-rate WAV & mixdown | **6 passed, 0 failed** |
 | `cargo check --workspace --tests` | Preflight kompilasi seluruh workspace | **0 error** |
-| `cargo test -p geometry --lib` / `render-cpu --lib` / `render-gpu --lib` / `llm-runtime --lib` / `studio-host --lib` | Suite `--lib` penuh per crate | **452** (1 ignored) / **42** / **64** / **262** / **19** passed, **0 failed** |
-| `cargo test -p scene-core --lib` | Suite `--lib` penuh `scene-core` | **215 passed**, 1 out-of-scope (`assembly::tests::assemble_master_video_end_to_end` — host FFmpeg `Unrecognized option 'crf'`) |
+| `cargo test -p geometry --lib` / `render-cpu --lib` / `render-gpu --lib` / `rigging --lib` / `motion --lib` / `material --lib` | Suite `--lib` penuh per crate (verifikasi pasca-Batch C) | **458** (1 ignored) / **46** / **64** / **100** / **112** / **25** passed, **0 failed** |
+| `cargo test -p scene-core --lib` | Suite `--lib` penuh `scene-core` (termasuk `assembly` & GP `fx:` override `b5b6527b`) | **220 passed, 0 failed** |
 | `npm run test:fast -- --allow-dirty` | Gerbang akhir penuh (1× tree beku) | `node-test-gate-plan`: **6 passed**; `vitest`: **44 file / 151 passed**; `typecheck`: **OK**; `vite-build`: **OK**; `cargo-workspace` gagal out-of-scope di `geometry/tests/fuzz_invariants.rs` (`STATUS_STACK_BUFFER_OVERRUN`, tidak disentuh M0–M9) |

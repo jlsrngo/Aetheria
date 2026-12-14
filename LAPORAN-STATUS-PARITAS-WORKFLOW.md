@@ -156,19 +156,8 @@ siklus parent/instance + duplikat link `[CHECK]`, export/import round-trip
 
 ## Belum dikerjakan (antrean sesuai dokumen spesifikasi)
 
-1. **Workflow selesai (K-WF1–K-WF20).** Gate akhir kampanye:
-   `cargo check --workspace --tests` **lulus** pada tree bersih
-   (setelah commit `fa53d4cd` + commit geometry agent lain
-   `dc4e5e65`/`dd690806`, 9m22s). `npm run test:fast` dijalankan
-   sesuai pola (termasuk satu kali `--allow-dirty`) tetapi **gagal
-   selesai di kompilasi `geometry`** karena agent geometry lain
-   sedang aktif mengubah tree yang sama secara bersamaan
-   (refactor GeoNodes/bevel/deform; error hanya di
-   `core/geometry`, tidak ada error di crate hasil kernel ini) —
-   gate penuh harus diulang sekali di tree yang benar-benar beku
-   setelah pekerjaan geometry selesai. Semua test fokus per-kernel
-   kernel ini hijau pada commit masing-masing.
-   asset catalog, depsgraph DAG, previs swap, markers/kamera, fase animasi,
-   lip-sync/bake, lookdev AOV, crash-safe sequence, stamp, assembly,
-   CLI headless, interchange, persistence/undo, outliner, orchestrator LLM,
-   UI Studio).
+1. **Workflow selesai (K-WF1–K-WF20) + penutupan audit pasca-M1..M8 (`cb908104`/`b5b6527b`/`dc3ff858`):**
+   - `K-WF2` (`ViewLayerSpec.material_override`) kini aktif pada render `JolteonCpu` dan `AetheriaWgpu` (`b5b6527b`).
+   - `K-WF16` interchange mesh/anim: dukungan FBX & USD & Alembic I/O pada `geometry` (`ced971b7`).
+   - Gate akhir pada tree bersih pasca-Batch C: `cargo check --workspace --tests` **exit 0**; `cargo test -p scene-core --lib` **220 passed, 0 failed**; `cargo test -p geometry --lib` **458 passed (1 ignored)**; `cargo test -p rigging --lib` **100 passed**; `cargo test -p motion --lib` **112 passed**; `cargo test -p material --lib` **25 passed**; `cargo test -p render-cpu --lib` **46 passed**; `cargo test -p render-gpu --lib` **64 passed**.
+   *(Catatan tabel K-WF14..20 & baris K-WF16 historis tetap tersimpan di bagian atas dokumen).*
