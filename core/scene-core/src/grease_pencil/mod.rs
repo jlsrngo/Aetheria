@@ -372,7 +372,14 @@ impl GpStroke {
                 p
             })
             .collect();
-        if self.cyclic && out.len() > 2 && self.geometry_curve_kind() != geometry::grease_pencil::GpCurveKind::Poly {
+        if self.cyclic
+            && out.len() > 2
+            && matches!(
+                self.geometry_curve_kind(),
+                geometry::grease_pencil::GpCurveKind::Bezier
+                    | geometry::grease_pencil::GpCurveKind::CatmullRom
+            )
+        {
             out.pop();
         }
         out
@@ -636,7 +643,7 @@ impl GpLayer {
                                     None => pt,
                                 })
                                 .collect();
-                            let radii = s.points.iter().map(|p| p.pressure as f64).collect();
+                            let radii = s.points.iter().map(|p| p.effective_radius() as f64).collect();
                             let colors = s
                                 .points
                                 .iter()
@@ -667,17 +674,27 @@ impl GpLayer {
                         .map(|(si, gs)| {
                             let src_p = &pf_frame.strokes[si];
                             let src_n = &nf_frame.strokes[si];
+                            let use_explicit_radius = src_p.points.iter().any(|p| p.radius > 0.0)
+                                || src_n.points.iter().any(|p| p.radius > 0.0);
                             let material_index = src_p.material_index;
                             let points = gs
                                 .points
                                 .iter()
                                 .enumerate()
                                 .map(|(pi, &p)| {
-                                    let pressure = gs.radii.get(pi).copied().unwrap_or(1.0) as f32;
+                                    let interp_rad = gs.radii.get(pi).copied().unwrap_or(1.0) as f32;
                                     let c = gs.colors.get(pi).copied().unwrap_or([1.0, 1.0, 1.0, 1.0]);
                                     let pa = src_p.points.get(pi).or_else(|| src_p.points.last());
                                     let pb = src_n.points.get(pi).or_else(|| src_n.points.last());
                                     let lerp_f = |a: f32, b: f32| a + (b - a) * tf;
+                                    let (pressure, radius) = if use_explicit_radius {
+                                        (
+                                            pa.zip(pb).map_or(1.0, |(a, b)| lerp_f(a.pressure, b.pressure)),
+                                            interp_rad.max(0.0),
+                                        )
+                                    } else {
+                                        (interp_rad.max(0.0), 0.0)
+                                    };
                                     GpPoint {
                                         co: [p.x as f32, p.y as f32, p.z as f32],
                                         pressure,
@@ -691,7 +708,7 @@ impl GpLayer {
                                             .handles_right
                                             .get(pi)
                                             .map(|h| [h.x as f32, h.y as f32, h.z as f32]),
-                                        radius: pa.zip(pb).map_or(0.0, |(a, b)| lerp_f(a.radius, b.radius)),
+                                        radius,
                                         aspect_ratio: pa.zip(pb).map_or(1.0, |(a, b)| lerp_f(a.aspect_ratio, b.aspect_ratio)),
                                         u_scale: pa.zip(pb).map_or(1.0, |(a, b)| lerp_f(a.u_scale, b.u_scale)),
                                         uv_rotation: pa.zip(pb).map_or(0.0, |(a, b)| lerp_f(a.uv_rotation, b.uv_rotation)),
@@ -1703,17 +1720,21 @@ pub fn gp_smooth_stroke_v2(
                 let cur = glam::Vec3::from_array(src[i].co);
                 out.points[i].co = (cur + (avg - cur) * blend).to_array();
             }
-            if radius_channel {
+            if radius_channel && (smooth_ends || !is_end) {
                 let avg = rad_sum / cnt;
                 out.points[i].pressure += (avg - src[i].pressure) * blend;
                 if src[i].radius > 0.0 {
-                    let r_prev = if i > 0 { src[i - 1].effective_radius() } else { 0.0 };
-                    let r_next = if i + 1 < n { src[i + 1].effective_radius() } else { 0.0 };
-                    let r_avg = (r_prev + r_next) / cnt;
-                    out.points[i].radius = (src[i].radius + (r_avg - src[i].radius) * blend).max(0.0);
+                    let r_prev = if i > 0 { src[i - 1].radius.max(0.0) } else { 0.0 };
+                    let r_next = if i + 1 < n { src[i + 1].radius.max(0.0) } else { 0.0 };
+                    let r_cnt = (if i > 0 && src[i - 1].radius > 0.0 { 1.0 } else { 0.0 })
+                        + (if i + 1 < n && src[i + 1].radius > 0.0 { 1.0 } else { 0.0 });
+                    if r_cnt > 0.0 {
+                        let r_avg = (r_prev + r_next) / r_cnt;
+                        out.points[i].radius = (src[i].radius + (r_avg - src[i].radius) * blend).max(0.0);
+                    }
                 }
             }
-            if color_channel {
+            if color_channel && (smooth_ends || !is_end) {
                 for c in 0..4 {
                     let avg = col_sum[c] / cnt;
                     out.points[i].color[c] += (avg - src[i].color[c]) * blend;
@@ -2595,7 +2616,11 @@ pub fn gp_weight_angle(stroke: &GpStroke, power: f32) -> GpStroke {
         }
         let cos = ((v1[0] * v2[0] + v1[1] * v2[1] + v1[2] * v2[2]) / (l1 * l2)).clamp(-1.0, 1.0);
         let bend = cos.acos() / std::f32::consts::PI; // 0 straight .. 1 folded back
-        out.points[i].pressure = stroke.points[i].pressure * (1.0 - bend).powf(power.max(0.0));
+        let w = (1.0 - bend).powf(power.max(0.0));
+        out.points[i].pressure = stroke.points[i].pressure * w;
+        if out.points[i].radius > 0.0 {
+            out.points[i].radius *= w;
+        }
     }
     out
 }
@@ -2617,6 +2642,9 @@ pub fn gp_weight_proximity(stroke: &GpStroke, center: [f32; 3], radius: f32) -> 
             0.5 * (1.0 + (std::f32::consts::PI * d / radius).cos())
         };
         p.pressure *= w;
+        if p.radius > 0.0 {
+            p.radius *= w;
+        }
     }
     out
 }
@@ -4279,6 +4307,9 @@ impl GpModifierStack {
                         for p in &mut out.points {
                             p.color[3] *= frac;
                             p.pressure *= frac;
+                            if p.radius > 0.0 {
+                                p.radius *= frac;
+                            }
                         }
                         vec![out]
                     }

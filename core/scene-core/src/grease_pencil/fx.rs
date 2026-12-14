@@ -210,7 +210,11 @@ fn apply_one(stroke: &GpStroke, effect: &GpShaderFx) -> Vec<GpStroke> {
                     p.co[2] + offset[2],
                 ];
                 p.color = [0.0, 0.0, 0.0, p.color[3] * strength.clamp(0.0, 1.0)];
-                p.radius *= 1.0 + blur_radius.max(0.0) * 0.5;
+                let scale = 1.0 + blur_radius.max(0.0) * 0.5;
+                p.radius *= scale;
+                if p.radius <= 0.0 {
+                    p.pressure *= scale;
+                }
             }
             vec![under, stroke.clone()]
         }

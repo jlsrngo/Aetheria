@@ -197,11 +197,11 @@ pub fn gp_trace_image_loops(
         return Vec::new();
     }
     let h = pixels.len();
-    let w = pixels[0].len();
+    let w = pixels.iter().map(|r| r.len()).min().unwrap_or(0);
     if w < 2 || h < 2 {
         return Vec::new();
     }
-    let val = |x: usize, y: usize| pixels[y][x] as f64;
+    let val = |x: usize, y: usize| pixels[y].get(x).copied().unwrap_or(0.0) as f64;
     let t = threshold as f64;
     // Edge point cache: key ('h',x,y) horizontal edge (x,y)-(x+1,y),
     // ('v',x,y) vertical edge (x,y)-(x,y+1). Values are point ids.

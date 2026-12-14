@@ -91,7 +91,7 @@ fn project_pt(
     if let Some((cam, w, h)) = camera {
         let aspect = (w / h.max(1.0)).max(0.1);
         let vp = cam.view_proj(aspect);
-        let clip = vp * glam::Vec4::new(p[0], p[1], p[2], 1.0);
+        let clip = vp * glam::Vec4::new(p[0], p[2], -p[1], 1.0);
         let inv_w = 1.0 / clip.w.max(1e-6);
         let nx = clip.x * inv_w;
         let ny = clip.y * inv_w;
@@ -569,7 +569,7 @@ pub fn gp_export_glb(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
         bin.extend_from_slice(data);
         (off, data.len())
     };
-    for (_, _, stroke) in &strokes {
+    for (_, layer_op, stroke) in &strokes {
         if stroke.points.len() < 2 {
             continue;
         }
@@ -587,8 +587,9 @@ pub fn gp_export_glb(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
                 pos_bytes.extend_from_slice(&p.co[0].to_le_bytes());
                 pos_bytes.extend_from_slice(&p.co[2].to_le_bytes());
                 pos_bytes.extend_from_slice(&(-p.co[1]).to_le_bytes());
-                for c in p.color {
-                    col_bytes.extend_from_slice(&c.to_le_bytes());
+                for (ci, c) in p.color.iter().enumerate() {
+                    let v = if ci == 3 { (*c * layer_op).clamp(0.0, 1.0) } else { *c };
+                    col_bytes.extend_from_slice(&v.to_le_bytes());
                 }
             }
         }

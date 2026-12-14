@@ -755,7 +755,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     var rgb = in.color.rgb;
     if ((in.flags & 1u) != 0u) {
-        rgb *= gp_lighting(in.wpos, normalize(in.normal));
+        let n_len = length(in.normal);
+        let n = select(vec3<f32>(0.0, 0.0, 1.0), in.normal / n_len, n_len > 1e-6);
+        rgb *= gp_lighting(in.wpos, n);
     }
     return vec4<f32>(rgb * a, a);
 }
@@ -1063,7 +1065,8 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
             screen_ofs += line * x;
         }
         out_ndc = vec4<f32>(out_ndc.xy + screen_ofs * u.viewport_res.zw * clamped_thickness, out_ndc.zw);
-        out.thickness = vec4<f32>(clamped_thickness / out_ndc.w, thickness / out_ndc.w, out_z, out_w);
+        let safe_ndc_w = select(out_ndc.w, 1e-4, abs(out_ndc.w) <= 1e-4);
+        out.thickness = vec4<f32>(clamped_thickness / safe_ndc_w, thickness / safe_ndc_w, out_z, out_w);
         out.uv = vec2<f32>(select(s.uv_u.y, s.uv_u.x, use_curr), out.uv.y);
     }
 

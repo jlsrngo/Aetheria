@@ -75,9 +75,7 @@ fn blend_pixel(dst: &mut [u8], src: [f32; 4], layer_opacity: f32, mode: CpuGpBle
     }
     if holdout {
         let keep = 1.0 - sa;
-        for c in 0..4 {
-            dst[c] = ((dst[c] as f32) * keep).clamp(0.0, 255.0).round() as u8;
-        }
+        dst[3] = ((dst[3] as f32) * keep).clamp(0.0, 255.0).round() as u8;
         return;
     }
     let dr = dst[0] as f32 / 255.0;

@@ -351,6 +351,8 @@ impl UnifiedScene {
                         while end < frame.gp_strokes.len()
                             && &frame.gp_strokes[end].datablock == db
                             && frame.gp_strokes[end].layer_index == li
+                            && frame.gp_strokes[end].onion_fade == frame.gp_strokes[start].onion_fade
+                            && frame.gp_strokes[end].onion_before == frame.gp_strokes[start].onion_before
                         {
                             end += 1;
                         }
@@ -511,6 +513,8 @@ impl UnifiedScene {
                 while end < frame.gp_strokes.len()
                     && frame.gp_strokes[end].datablock == db
                     && frame.gp_strokes[end].layer_index == li
+                    && frame.gp_strokes[end].onion_fade == frame.gp_strokes[start].onion_fade
+                    && frame.gp_strokes[end].onion_before == frame.gp_strokes[start].onion_before
                 {
                     end += 1;
                 }
