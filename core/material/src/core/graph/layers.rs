@@ -1010,5 +1010,6 @@ pub fn bake_smart_material_with_cache(
         height: maps.height,
         target_texels_per_meter: 512.0,
         corner_tangents,
+        surface_lobes: None,
     })
 }

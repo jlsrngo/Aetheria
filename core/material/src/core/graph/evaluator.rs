@@ -528,6 +528,57 @@ enum CompiledOp {
     },
     UvMap,
     ColorAttribute,
+    BrickTexture {
+        coord: Option<CompiledInput>,
+        color1: CompiledInput,
+        color2: CompiledInput,
+        mortar: CompiledInput,
+        scale: f32,
+        mortar_size: f32,
+        mortar_smooth: f32,
+        bias: f32,
+        brick_width: f32,
+        row_height: f32,
+        offset: f32,
+        offset_frequency: u32,
+        squash: f32,
+        squash_frequency: u32,
+        output: crate::core::graph::ir::TextureColorOrFac,
+        space: CoordSpace,
+        seed: u32,
+    },
+    CheckerTexture {
+        coord: Option<CompiledInput>,
+        color1: CompiledInput,
+        color2: CompiledInput,
+        scale: f32,
+        output: crate::core::graph::ir::TextureColorOrFac,
+        space: CoordSpace,
+    },
+    WaveTexture {
+        coord: Option<CompiledInput>,
+        wave_type: crate::core::graph::ir::WaveType,
+        direction: crate::core::graph::ir::WaveDirection,
+        wave_profile: crate::core::graph::ir::WaveProfile,
+        scale: f32,
+        distortion: f32,
+        detail: f32,
+        detail_scale: f32,
+        detail_roughness: f32,
+        phase_offset: f32,
+        space: CoordSpace,
+        seed: u32,
+    },
+    GaborTexture {
+        coord: Option<CompiledInput>,
+        gabor_type: crate::core::graph::ir::GaborType,
+        scale: f32,
+        frequency: f32,
+        anisotropy: f32,
+        orientation: [f32; 3],
+        space: CoordSpace,
+        seed: u32,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1942,6 +1993,206 @@ fn eval_op(
             sample.vertex_color[1],
             sample.vertex_color[2],
         ]),
+        CompiledOp::BrickTexture {
+            coord,
+            color1,
+            color2,
+            mortar,
+            scale,
+            mortar_size,
+            mortar_smooth,
+            bias,
+            brick_width,
+            row_height,
+            offset,
+            offset_frequency,
+            squash,
+            squash_frequency,
+            output,
+            space,
+            seed,
+        } => {
+            use crate::core::graph::ir::TextureColorOrFac;
+            let c = resolve_coord(coord, *space, sample, regs);
+            let sc = scale.max(1e-5);
+            let bw = brick_width.max(1e-4);
+            let rh = row_height.max(1e-4);
+            let su = c[0] * sc;
+            let sv = c[1] * sc;
+            let row = (sv / rh).floor() as i32;
+            let off_freq = (*offset_frequency).max(1) as i32;
+            let sq_freq = (*squash_frequency).max(1) as i32;
+            let row_offset = if row.rem_euclid(off_freq) == 0 {
+                bw * *offset
+            } else {
+                0.0
+            };
+            let eff_bw = if row.rem_euclid(sq_freq) == 0 {
+                bw * squash.max(0.05)
+            } else {
+                bw
+            };
+            let bu = su + row_offset;
+            let col = (bu / eff_bw).floor() as i32;
+            let fx = bu - (col as f32) * eff_bw;
+            let fy = sv - (row as f32) * rh;
+            let min_d = fx.min(eff_bw - fx).min(fy).min(rh - fy);
+            let m_half = (*mortar_size).clamp(0.0, 0.5) * 0.5;
+            let sm = (*mortar_smooth).max(0.0);
+            let mortar_fac = if m_half <= 0.0 {
+                0.0
+            } else if sm <= 1e-6 {
+                if min_d < m_half { 1.0 } else { 0.0 }
+            } else {
+                let t = ((m_half + sm - min_d) / sm).clamp(0.0, 1.0);
+                t * t * (3.0 - 2.0 * t)
+            };
+            if *output == TextureColorOrFac::Fac {
+                ParamValue::Scalar(mortar_fac)
+            } else {
+                let rnd = (crate::core::synthesis::noise3d::hash3_f32(col, row, 0, *seed) + *bias)
+                    .clamp(0.0, 1.0);
+                let c1 = color1.eval(regs).as_vec3();
+                let c2 = color2.eval(regs).as_vec3();
+                let mc = mortar.eval(regs).as_vec3();
+                let brick_col = [
+                    c1[0] + (c2[0] - c1[0]) * rnd,
+                    c1[1] + (c2[1] - c1[1]) * rnd,
+                    c1[2] + (c2[2] - c1[2]) * rnd,
+                ];
+                ParamValue::Vec3([
+                    brick_col[0] + (mc[0] - brick_col[0]) * mortar_fac,
+                    brick_col[1] + (mc[1] - brick_col[1]) * mortar_fac,
+                    brick_col[2] + (mc[2] - brick_col[2]) * mortar_fac,
+                ])
+            }
+        }
+        CompiledOp::CheckerTexture {
+            coord,
+            color1,
+            color2,
+            scale,
+            output,
+            space,
+        } => {
+            use crate::core::graph::ir::TextureColorOrFac;
+            let c = resolve_coord(coord, *space, sample, regs);
+            let eps = 1e-6f32;
+            let ix = ((c[0] + eps) * *scale).floor() as i32;
+            let iy = ((c[1] + eps) * *scale).floor() as i32;
+            let iz = if *space == CoordSpace::Uv && coord.is_none() {
+                0
+            } else {
+                ((c[2] + eps) * *scale).floor() as i32
+            };
+            let odd = ((ix + iy + iz) & 1) != 0;
+            let fac = if odd { 1.0 } else { 0.0 };
+            if *output == TextureColorOrFac::Fac {
+                ParamValue::Scalar(fac)
+            } else {
+                ParamValue::Vec3(if odd {
+                    color2.eval(regs).as_vec3()
+                } else {
+                    color1.eval(regs).as_vec3()
+                })
+            }
+        }
+        CompiledOp::WaveTexture {
+            coord,
+            wave_type,
+            direction,
+            wave_profile,
+            scale,
+            distortion,
+            detail,
+            detail_scale,
+            detail_roughness,
+            phase_offset,
+            space,
+            seed,
+        } => {
+            use crate::core::graph::ir::{WaveDirection, WaveProfile, WaveType};
+            let c = resolve_coord(coord, *space, sample, regs);
+            let p = [c[0] * *scale, c[1] * *scale, c[2] * *scale];
+            let mut n = match wave_type {
+                WaveType::Bands => match direction {
+                    WaveDirection::X => p[0] * 20.0,
+                    WaveDirection::Y => p[1] * 20.0,
+                    WaveDirection::Z => p[2] * 20.0,
+                    WaveDirection::Diagonal | WaveDirection::Spherical => {
+                        (p[0] + p[1] + p[2]) * 10.0
+                    }
+                },
+                WaveType::Rings => match direction {
+                    WaveDirection::X => (p[1] * p[1] + p[2] * p[2]).sqrt() * 20.0,
+                    WaveDirection::Y => (p[0] * p[0] + p[2] * p[2]).sqrt() * 20.0,
+                    WaveDirection::Z => (p[0] * p[0] + p[1] * p[1]).sqrt() * 20.0,
+                    WaveDirection::Spherical | WaveDirection::Diagonal => {
+                        (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt() * 20.0
+                    }
+                },
+            };
+            n += *phase_offset;
+            if distortion.abs() > 1e-6 {
+                let oct = (detail.max(0.0).floor() as u32 + 1).clamp(1, 8);
+                let ds = detail_scale.max(1e-4);
+                let dr = detail_roughness.clamp(0.0, 1.0);
+                let (mut amp, mut freq, mut sum, mut norm) = (1.0f32, ds, 0.0f32, 0.0f32);
+                for i in 0..oct {
+                    let nv = fbm_3d(1, p[0] * freq, p[1] * freq, p[2] * freq, 1, seed.wrapping_add(i));
+                    sum += (nv * 2.0 - 1.0) * amp;
+                    norm += amp;
+                    amp *= dr.max(0.05);
+                    freq *= 2.0;
+                }
+                n += *distortion * (sum / norm.max(1e-6));
+            }
+            let val = match wave_profile {
+                WaveProfile::Sin => 0.5 + 0.5 * (n - std::f32::consts::FRAC_PI_2).sin(),
+                WaveProfile::Saw => {
+                    let t = n / std::f32::consts::TAU;
+                    t - t.floor()
+                }
+                WaveProfile::Tri => {
+                    let t = (n / std::f32::consts::TAU) - (n / std::f32::consts::TAU).floor();
+                    1.0 - (2.0 * t - 1.0).abs()
+                }
+            };
+            ParamValue::Scalar(val.clamp(0.0, 1.0))
+        }
+        CompiledOp::GaborTexture {
+            coord,
+            gabor_type,
+            scale,
+            frequency,
+            anisotropy,
+            orientation,
+            space,
+            seed,
+        } => {
+            use crate::core::graph::ir::GaborType;
+            let c = resolve_coord(coord, *space, sample, regs);
+            let p = [c[0] * *scale, c[1] * *scale, c[2] * *scale];
+            let dir = normalize3(*orientation);
+            let bw = (1.0 + anisotropy.clamp(0.0, 1.0) * 2.0) * 0.65;
+            let angle = orientation[1].atan2(orientation[0]);
+            let v = match gabor_type {
+                GaborType::Dim2 => gabor_2d(
+                    p[0] * frequency.max(0.1),
+                    p[1] * frequency.max(0.1),
+                    angle,
+                    bw,
+                    *seed,
+                ),
+                GaborType::Dim3 => {
+                    let proj_u = dot3(p, dir) * frequency.max(0.1);
+                    let perp = normalize3([dir[1] - dir[2], dir[2] - dir[0], dir[0] - dir[1]]);
+                    let proj_v = dot3(p, perp) * frequency.max(0.1);
+                    gabor_2d(proj_u, proj_v, 0.0, bw, *seed)
+                }
+            };
+            ParamValue::Scalar(v)
+        }
     }
 }
 
@@ -2640,6 +2891,104 @@ impl CompiledGraph {
                 }
                 NodeOp::UvMap { .. } => CompiledOp::UvMap,
                 NodeOp::ColorAttribute { .. } => CompiledOp::ColorAttribute,
+                NodeOp::BrickTexture {
+                    coord,
+                    color1,
+                    color2,
+                    mortar,
+                    scale,
+                    mortar_size,
+                    mortar_smooth,
+                    bias,
+                    brick_width,
+                    row_height,
+                    offset,
+                    offset_frequency,
+                    squash,
+                    squash_frequency,
+                    output,
+                    space,
+                    seed,
+                } => CompiledOp::BrickTexture {
+                    coord: coord.as_ref().map(lower_in),
+                    color1: lower_in(color1),
+                    color2: lower_in(color2),
+                    mortar: lower_in(mortar),
+                    scale: *scale,
+                    mortar_size: *mortar_size,
+                    mortar_smooth: *mortar_smooth,
+                    bias: *bias,
+                    brick_width: *brick_width,
+                    row_height: *row_height,
+                    offset: *offset,
+                    offset_frequency: *offset_frequency,
+                    squash: *squash,
+                    squash_frequency: *squash_frequency,
+                    output: *output,
+                    space: *space,
+                    seed: *seed,
+                },
+                NodeOp::CheckerTexture {
+                    coord,
+                    color1,
+                    color2,
+                    scale,
+                    output,
+                    space,
+                } => CompiledOp::CheckerTexture {
+                    coord: coord.as_ref().map(lower_in),
+                    color1: lower_in(color1),
+                    color2: lower_in(color2),
+                    scale: *scale,
+                    output: *output,
+                    space: *space,
+                },
+                NodeOp::WaveTexture {
+                    coord,
+                    wave_type,
+                    direction,
+                    wave_profile,
+                    scale,
+                    distortion,
+                    detail,
+                    detail_scale,
+                    detail_roughness,
+                    phase_offset,
+                    space,
+                    seed,
+                } => CompiledOp::WaveTexture {
+                    coord: coord.as_ref().map(lower_in),
+                    wave_type: *wave_type,
+                    direction: *direction,
+                    wave_profile: *wave_profile,
+                    scale: *scale,
+                    distortion: *distortion,
+                    detail: *detail,
+                    detail_scale: *detail_scale,
+                    detail_roughness: *detail_roughness,
+                    phase_offset: *phase_offset,
+                    space: *space,
+                    seed: *seed,
+                },
+                NodeOp::GaborTexture {
+                    coord,
+                    gabor_type,
+                    scale,
+                    frequency,
+                    anisotropy,
+                    orientation,
+                    space,
+                    seed,
+                } => CompiledOp::GaborTexture {
+                    coord: coord.as_ref().map(lower_in),
+                    gabor_type: *gabor_type,
+                    scale: *scale,
+                    frequency: *frequency,
+                    anisotropy: *anisotropy,
+                    orientation: *orientation,
+                    space: *space,
+                    seed: *seed,
+                },
             };
             ops.push(cop);
         }

@@ -305,6 +305,25 @@ fn vec_math_expr(op: VectorMathOp, a: &str, b: &str, c: &str, scale: f32, a_kind
 }
 
 const EXTRA_HELPERS: &str = r#"
+fn checker_fac(p: vec3<f32>, sc: f32) -> f32 {
+  let c = floor((p + vec3<f32>(1e-6)) * sc);
+  let parity = i32(c.x) + i32(c.y) + i32(c.z);
+  return f32(parity & 1);
+}
+fn brick_mortar_fac(p: vec3<f32>, sc: f32, bw: f32, rh: f32, off: f32, m_size: f32) -> vec2<f32> {
+  let su = p.x * sc;
+  let sv = p.y * sc;
+  let row = floor(sv / max(rh, 1e-4));
+  let stagger = select(0.0, bw * off, (i32(row) & 1) == 0);
+  let bu = su + stagger;
+  let col = floor(bu / max(bw, 1e-4));
+  let fx = bu - col * bw;
+  let fy = sv - row * rh;
+  let md = min(min(fx, bw - fx), min(fy, rh - fy));
+  let mf = select(0.0, 1.0, md < m_size * 0.5);
+  let rnd = fract(sin(dot(vec2<f32>(col, row), vec2<f32>(12.9898, 78.233))) * 43758.5453);
+  return vec2<f32>(mf, rnd);
+}
 fn pow_flag(a: f32, b: f32) -> f32 {
   let r = pow(max(a, 0.0), b);
   if (r == r) { return r; }
@@ -947,6 +966,52 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
             }
             NodeOp::UvMap { .. } => ("vec3<f32>(uv, 0.0)".into(), Kind::Vec3),
             NodeOp::ColorAttribute { .. } => ("vec3<f32>(1.0)".into(), Kind::Vec3),
+            NodeOp::CheckerTexture { coord, color1, color2, scale, output, space } => {
+                let c = coord
+                    .as_ref()
+                    .map(|i| em.as_vec3(i))
+                    .unwrap_or_else(|| match space {
+                        CoordSpace::Uv => "vec3<f32>(uv, 0.0)".into(),
+                        _ => "position_obj".into(),
+                    });
+                let fac = format!("checker_fac({c}, {})", f32_lit(*scale));
+                match output {
+                    TextureColorOrFac::Fac => (fac, Kind::Scalar),
+                    TextureColorOrFac::Color => (
+                        format!("mix({}, {}, {fac})", em.as_vec3(color1), em.as_vec3(color2)),
+                        Kind::Vec3,
+                    ),
+                }
+            }
+            NodeOp::BrickTexture { coord, color1, color2, mortar, scale, mortar_size, brick_width, row_height, offset, output, space, .. } => {
+                let c = coord
+                    .as_ref()
+                    .map(|i| em.as_vec3(i))
+                    .unwrap_or_else(|| match space {
+                        CoordSpace::Uv => "vec3<f32>(uv, 0.0)".into(),
+                        _ => "position_obj".into(),
+                    });
+                let mf = format!(
+                    "brick_mortar_fac({c}, {}, {}, {}, {}, {})",
+                    f32_lit(*scale),
+                    f32_lit(*brick_width),
+                    f32_lit(*row_height),
+                    f32_lit(*offset),
+                    f32_lit(*mortar_size)
+                );
+                match output {
+                    TextureColorOrFac::Fac => (format!("{mf}.x"), Kind::Scalar),
+                    TextureColorOrFac::Color => (
+                        format!(
+                            "mix(mix({}, {}, {mf}.y), {}, {mf}.x)",
+                            em.as_vec3(color1),
+                            em.as_vec3(color2),
+                            em.as_vec3(mortar)
+                        ),
+                        Kind::Vec3,
+                    ),
+                }
+            }
             NodeOp::VectorRotate { .. } => {
                 return Err(unsupported(nid, "vector_rotate"));
             }

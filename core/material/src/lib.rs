@@ -20,7 +20,7 @@ pub use core::{
 
 pub use core::bake::{
     bake_material, choose_bake_resolution, compute_mesh_tangents, linear_to_srgb, BakeParams,
-    BakedMaterialMaps,
+    BakedMaterialMaps, SurfaceLobeSummary,
 };
 pub use core::blend::{blend1, blend3, lum, mix3, rnm, BlendMode};
 pub use core::evaluator::{CompiledGraph, EvalResult, SurfaceSample};
@@ -39,13 +39,14 @@ pub use core::image_buf::{
 pub use core::invariants::{evaluate_material_invariants, MaterialQualityReport};
 pub use core::ir::{
     attr_kind_from_name, validate_graph, AttrKind, CameraOutput, CellMode, ColorMode, CoordSpace,
-    GeometryOutput, GradientStop, GradientTextureKind, ImageExtension,
+    GaborType, GeometryOutput, GradientStop, GradientTextureKind, ImageExtension,
     ImageInterp, ImageProjection, ImageTextureData, LayerWeightOutput, LightPathOutput,
     MapRangeInterp, MaterialGraph, MaterialRef, MathOp, NodeInput, NodeOp, NoiseKind,
     GlossyDistribution, LightFalloffKind, LightInfoOutput, MappingType, NormalMapSpace,
     ObjectInfoOutput, OutputSlots, ParamValue, RampInterp, RaycastOutput, RepeatMode, SdfFrame,
-    SdfShape, ShaderContext, SkyModel, SurfaceShaderMode, TangentAxis, TexCoordOutput, ToonKind,
-    ToonOverride, VectorMathOp, VectorRotateMode, VolumeInfoOutput, MATERIAL_IR_VERSION,
+    SdfShape, ShaderContext, SkyModel, SurfaceShaderMode, TangentAxis, TexCoordOutput,
+    TextureColorOrFac, ToonKind, ToonOverride, VectorMathOp, VectorRotateMode, VolumeInfoOutput,
+    WaveDirection, WaveProfile, WaveType, MATERIAL_IR_VERSION,
 };
 pub use core::wgsl::compile_graph_wgsl;
 pub use core::shader_math::{

@@ -288,6 +288,7 @@ impl UnifiedScene {
                                 height: h,
                                 target_texels_per_meter: 512.0,
                                 corner_tangents: Vec::new(),
+                                surface_lobes: None,
                             },
                             None,
                         )

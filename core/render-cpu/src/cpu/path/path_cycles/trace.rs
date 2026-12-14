@@ -6,6 +6,7 @@ use crate::cpu::bsdf::{
 };
 use crate::cpu::env::BakedEnv;
 use crate::cpu::path::caustics::CausticMap;
+use crate::cpu::path::guiding::GuidingField;
 use crate::cpu::sampler::{concentric_disk, sample_cosine_hemisphere, ZSobolSampler};
 use crate::ir::{
     Camera, CameraProjection, Onb, Ray, RenderConfig, Scene, Vec2, Vec3, WorldVolume, INV_PI,
@@ -87,6 +88,48 @@ pub(crate) fn trace_path(
     env: &BakedEnv,
     light_sampler: &LightSampler,
     caustic_map: Option<&CausticMap>,
+    guiding: Option<&GuidingField>,
+    has_transmissive: bool,
+    has_alpha_mask: bool,
+    ray: Ray,
+    sampler: &mut ZSobolSampler,
+    cfg: &RenderConfig,
+    mis_mode: MisMode,
+    l_energy: &mut [f64],
+    e_energy: &mut f64,
+    sh_hits: &mut u64,
+    sh_tests: &mut u64,
+) -> (Vec3, f32, Option<(Vec3, Vec3, f32, u32, f32, bool, Vec3, Vec2, u32)>) {
+    trace_path_with_guide_record(
+        scene,
+        bvh,
+        env,
+        light_sampler,
+        caustic_map,
+        guiding,
+        None,
+        has_transmissive,
+        has_alpha_mask,
+        ray,
+        sampler,
+        cfg,
+        mis_mode,
+        l_energy,
+        e_energy,
+        sh_hits,
+        sh_tests,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn trace_path_with_guide_record(
+    scene: &Scene,
+    bvh: &SceneBvh,
+    env: &BakedEnv,
+    light_sampler: &LightSampler,
+    caustic_map: Option<&CausticMap>,
+    guiding: Option<&GuidingField>,
+    mut guide_samples: Option<&mut Vec<(Vec3, Vec3, f64, Vec3)>>,
     has_transmissive: bool,
     has_alpha_mask: bool,
     ray: Ray,
@@ -107,6 +150,8 @@ pub(crate) fn trace_path(
             env,
             light_sampler,
             caustic_map,
+            guiding,
+            if band == 0 { guide_samples.as_deref_mut() } else { None },
             has_transmissive,
             has_alpha_mask,
             ray,
@@ -140,6 +185,8 @@ pub(crate) fn trace_path_band(
     env: &BakedEnv,
     light_sampler: &LightSampler,
     caustic_map: Option<&CausticMap>,
+    guiding: Option<&GuidingField>,
+    mut guide_samples: Option<&mut Vec<(Vec3, Vec3, f64, Vec3)>>,
     has_transmissive: bool,
     has_alpha_mask: bool,
     mut ray: Ray,
@@ -156,6 +203,7 @@ pub(crate) fn trace_path_band(
     let mut radiance = Vec3::ZERO;
     let mut throughput = Vec3::ONE;
     let mut primary_info = None;
+    let mut guide_bounce0: Option<(Vec3, Vec3, Vec3, f32)> = None;
     let mut last_bsdf_pdf = 1.0f32;
     let mut last_was_delta = true;
     let mut min_rough_clamp = 0.0f32; // Filter Glossy to prevent specular-on-diffuse fireflies
@@ -661,6 +709,38 @@ pub(crate) fn trace_path_band(
             if !settings.allows(class, bounce_counts[class.index()]) {
                 break;
             }
+            // K-REN4 Fast-GI ambient occlusion bounce approximation.
+            if settings.ao_bounces > 0
+                && bounce >= settings.ao_bounces
+                && class == crate::ir::BounceClass::Diffuse
+            {
+                let ao_dist = settings.ao_distance.max(0.05);
+                let ao_origin = pos + sp.geom_n * 2e-4;
+                let ao_onb = Onb::from_normal(sp.shading_n);
+                let mut h = ((hit.tri_idx as u32).wrapping_mul(0x9E37_79B9) ^ (bounce + 1)).wrapping_mul(0x85EB_CA6B);
+                let mut vis_sum = 0.0f32;
+                for _ in 0..2 {
+                    h = h.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let u1 = ((h >> 8) & 0xFFFF) as f32 / 65536.0;
+                    h = h.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let u2 = ((h >> 8) & 0xFFFF) as f32 / 65536.0;
+                    let wi_loc = sample_cosine_hemisphere(Vec2::new(u1, u2));
+                    let ao_dir = ao_onb.to_world(wi_loc);
+                    let ao_ray = Ray::new(ao_origin, ao_dir, 1e-4, ao_dist);
+                    if bvh.intersect_closest(&ao_ray).is_none() {
+                        vis_sum += 1.0;
+                    }
+                }
+                let vis = vis_sum * 0.5;
+                let ao_rad = throughput
+                    * sp.base_color
+                    * env.eval_dir(sp.shading_n)
+                    * (vis * settings.ao_factor.max(0.0));
+                radiance += clamp_indirect(ao_rad, bounce);
+                if !settings.ao_additive {
+                    break;
+                }
+            }
         }
 
         let shadow_origin = pos + sp.geom_n * 2e-4;
@@ -978,25 +1058,62 @@ pub(crate) fn trace_path_band(
             }
         }
 
-        // Sample next BSDF direction
+        // Sample next BSDF direction (optionally mixture-guided via `GuidingField`, REN-02 / K-REN3)
         let u_lobe = sampler.next_1d();
         let u_bsdf = sampler.next_2d();
-        let Some(bs) = sample_bsdf(&sp, wo, u_lobe, u_bsdf, front) else {
-            break;
+        let guide_dist = guiding
+            .and_then(|gf| gf.distribution_at(pos))
+            .filter(|d| !d.is_empty() && front && sp.roughness > 0.25 && sp.transmission_weight < 0.05 && (sp.flags & LOBE_HAIR) == 0);
+
+        let (next_wi, step_weight, next_pdf, next_delta, next_trans) = if let Some(dist) = guide_dist {
+            let g_w = cfg.guiding_weight.clamp(0.05, 0.90);
+            if sampler.next_1d() < g_w {
+                let (wi_g, _) = dist.sample(u_lobe, (u_bsdf.x, u_bsdf.y));
+                let ndl = sp.shading_n.dot(wi_g);
+                if ndl <= 1e-5 || sp.geom_n.dot(wi_g) <= 0.0 {
+                    break;
+                }
+                let g_pdf = dist.pdf(wi_g) as f32;
+                let b_pdf = eval_bsdf_pdf(&sp, wo, wi_g);
+                let mix_pdf = (w_mix(g_w, g_pdf, b_pdf)).max(1e-7);
+                let f = eval_bsdf(&sp, wo, wi_g);
+                let w_raw = (f * (ndl / mix_pdf)).clamp(0.0, 12.0);
+                (wi_g, w_raw, mix_pdf, false, false)
+            } else {
+                let Some(bs) = sample_bsdf(&sp, wo, u_lobe, u_bsdf, front) else {
+                    break;
+                };
+                if !bs.is_delta && !bs.is_transmission {
+                    let g_pdf = dist.pdf(bs.wi) as f32;
+                    let b_pdf = bs.pdf.max(1e-7);
+                    let mix_pdf = (w_mix(g_w, g_pdf, b_pdf)).max(1e-7);
+                    (bs.wi, bs.weight * (b_pdf / mix_pdf), mix_pdf, false, false)
+                } else {
+                    (bs.wi, bs.weight, bs.pdf, bs.is_delta, bs.is_transmission)
+                }
+            }
+        } else {
+            let Some(bs) = sample_bsdf(&sp, wo, u_lobe, u_bsdf, front) else {
+                break;
+            };
+            (bs.wi, bs.weight, bs.pdf, bs.is_delta, bs.is_transmission)
         };
         if sss_prob > 1e-4 {
             throughput *= 1.0 / (1.0 - sss_prob);
         }
 
         // Apply baked Hullyeah AO softly on primary diffuse bounce
-        if bounce == 0 && !bs.is_delta {
+        if bounce == 0 && !next_delta {
             throughput *= sp.baked_ao;
         }
+        if bounce == 0 && guide_samples.is_some() && !next_delta && !next_trans {
+            guide_bounce0 = Some((pos, next_wi, sp.shading_n, radiance.luminance()));
+        }
 
-        throughput *= bs.weight;
-        last_bsdf_pdf = bs.pdf;
-        last_was_delta = bs.is_delta;
-        if !bs.is_delta {
+        throughput *= step_weight;
+        last_bsdf_pdf = next_pdf;
+        last_was_delta = next_delta;
+        if !next_delta {
             min_rough_clamp = min_rough_clamp.max(sp.roughness.min(0.35));
         }
 
@@ -1009,16 +1126,30 @@ pub(crate) fn trace_path_band(
             throughput *= 1.0 / p_survive;
         }
 
-        let next_origin = if bs.is_transmission {
+        let next_origin = if next_trans {
             pos - sp.geom_n * 2e-4
         } else {
             pos + sp.geom_n * 2e-4
         };
-        ray = Ray::new(next_origin, bs.wi, 1e-4, 1e6);
+        ray = Ray::new(next_origin, next_wi, 1e-4, 1e6);
+    }
+
+    if let (Some(buf), Some((g_pos, g_dir, g_n, direct_lum))) =
+        (guide_samples.as_deref_mut(), guide_bounce0)
+    {
+        let indir_lum = (radiance.luminance() - direct_lum).max(0.0) as f64;
+        if indir_lum > 1e-5 && indir_lum.is_finite() {
+            buf.push((g_pos, g_dir, indir_lum, g_n));
+        }
     }
 
     let _ = TAU;
     (radiance, 1.0, primary_info)
+}
+
+#[inline(always)]
+fn w_mix(g_w: f32, g_pdf: f32, b_pdf: f32) -> f32 {
+    g_w * g_pdf + (1.0 - g_w) * b_pdf
 }
 
 #[inline(always)]

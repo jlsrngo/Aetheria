@@ -35,6 +35,41 @@ impl Default for BakeParams {
     }
 }
 
+/// Mean physical OpenPBR/Principled surface lobes sampled across baked texels
+/// (`K-MAT18` forwarding to CPU/GPU integrators).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SurfaceLobeSummary {
+    pub ior: f32,
+    pub subsurface_weight: f32,
+    pub transmission_weight: f32,
+    pub coat_weight: f32,
+    pub coat_roughness: f32,
+    pub sheen_weight: f32,
+}
+
+impl Default for SurfaceLobeSummary {
+    fn default() -> Self {
+        Self {
+            ior: 1.5,
+            subsurface_weight: 0.0,
+            transmission_weight: 0.0,
+            coat_weight: 0.0,
+            coat_roughness: 0.03,
+            sheen_weight: 0.0,
+        }
+    }
+}
+
+impl SurfaceLobeSummary {
+    pub fn is_non_default(&self) -> bool {
+        (self.ior - 1.5).abs() > 1e-4
+            || self.subsurface_weight > 1e-4
+            || self.transmission_weight > 1e-4
+            || self.coat_weight > 1e-4
+            || self.sheen_weight > 1e-4
+    }
+}
+
 /// Complete glTF-compliant baked map set produced by [`bake_material`].
 #[derive(Debug, Clone)]
 pub struct BakedMaterialMaps {
@@ -65,6 +100,8 @@ pub struct BakedMaterialMaps {
     pub target_texels_per_meter: f32,
     /// Per-face-corner tangents `[tx, ty, tz, handedness]` matching `PolyMesh::faces[fi].verts`.
     pub corner_tangents: Vec<Vec<[f32; 4]>>,
+    /// Average Principled/OpenPBR lobe weights evaluated across covered texels (`K-MAT18`).
+    pub surface_lobes: Option<SurfaceLobeSummary>,
 }
 
 #[inline]
@@ -427,6 +464,7 @@ fn bake_material_with_threads(
     let chunk_px = rows_per_chunk * w;
     let chunk_rgba = chunk_px * 4;
     let has_emissive_atomic = std::sync::atomic::AtomicBool::new(false);
+    let lobe_acc_mutex = std::sync::Mutex::new(([0.0f64; 6], 0u64));
 
     let uv_delta_for_world_step = |ts: &TriSetup, step: [f32; 3]| -> [f32; 2] {
         if ts.g_det.abs() <= 1e-16 {
@@ -461,6 +499,7 @@ fn bake_material_with_threads(
             let face_tags_ref = &face_tags;
             let face_mats_ref = &face_mats;
             let has_em_ref = &has_emissive_atomic;
+            let lobe_acc_ref = &lobe_acc_mutex;
 
             scope.spawn(move || {
                 let mut regs: Vec<ParamValue> = Vec::with_capacity(64);
@@ -468,6 +507,8 @@ fn bake_material_with_threads(
                 let mut sample = SurfaceSample::default();
                 let mut last_fi: u32 = u32::MAX;
                 let mut local_emissive = false;
+                let mut local_lobes = [0.0f64; 6];
+                let mut local_lobe_count = 0u64;
 
                 for (local_idx, hit_opt) in win_c.iter().enumerate() {
                     let Some(hit) = *hit_opt else {
@@ -551,6 +592,13 @@ fn bake_material_with_threads(
                     ]);
 
                     let ev = compiled.evaluate_into(&sample, &mut regs);
+                    local_lobes[0] += ev.ior as f64;
+                    local_lobes[1] += ev.subsurface_weight as f64;
+                    local_lobes[2] += ev.transmission_weight as f64;
+                    local_lobes[3] += ev.coat_weight as f64;
+                    local_lobes[4] += ev.coat_roughness as f64;
+                    local_lobes[5] += ev.sheen_weight as f64;
+                    local_lobe_count += 1;
                     let px_off = local_idx * 4;
                     alb_c[px_off] = clamp_u8(linear_to_srgb(ev.base_color[0]));
                     alb_c[px_off + 1] = clamp_u8(linear_to_srgb(ev.base_color[1]));
@@ -634,6 +682,14 @@ fn bake_material_with_threads(
                 if local_emissive {
                     has_em_ref.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
+                if local_lobe_count > 0 {
+                    if let Ok(mut guard) = lobe_acc_ref.lock() {
+                        for i in 0..6 {
+                            guard.0[i] += local_lobes[i];
+                        }
+                        guard.1 += local_lobe_count;
+                    }
+                }
             });
         }
     });
@@ -681,6 +737,22 @@ fn bake_material_with_threads(
         }
     }
 
+    let surface_lobes = lobe_acc_mutex.into_inner().ok().and_then(|(sums, count)| {
+        if count == 0 {
+            None
+        } else {
+            let inv = 1.0 / count as f64;
+            Some(SurfaceLobeSummary {
+                ior: (sums[0] * inv) as f32,
+                subsurface_weight: (sums[1] * inv) as f32,
+                transmission_weight: (sums[2] * inv) as f32,
+                coat_weight: (sums[3] * inv) as f32,
+                coat_roughness: (sums[4] * inv) as f32,
+                sheen_weight: (sums[5] * inv) as f32,
+            })
+        }
+    });
+
     Ok(BakedMaterialMaps {
         albedo,
         normal,
@@ -697,6 +769,7 @@ fn bake_material_with_threads(
         height: res,
         target_texels_per_meter: params.texels_per_meter,
         corner_tangents,
+        surface_lobes,
     })
 }
 #[cfg(test)]
@@ -916,5 +989,197 @@ mod tests {
             err.contains("[CHECK]") && err.contains("min_res") && err.contains("max_res"),
             "got: {err}"
         );
+    }
+
+    #[test]
+    fn mat03_procedural_textures_and_surface_lobe_summary() {
+        use crate::ir::{
+            CoordSpace, GaborType, NodeInput, NodeOp, OutputSlots, TextureColorOrFac, WaveDirection,
+            WaveProfile, WaveType, MATERIAL_IR_VERSION,
+        };
+        use crate::compile_graph_wgsl;
+        use std::collections::BTreeMap;
+
+        let mut nodes = BTreeMap::new();
+        nodes.insert(
+            "chk".to_string(),
+            NodeOp::CheckerTexture {
+                coord: None,
+                color1: NodeInput::Vec3([0.9, 0.1, 0.1]),
+                color2: NodeInput::Vec3([0.1, 0.2, 0.9]),
+                scale: 4.0,
+                output: TextureColorOrFac::Color,
+                space: CoordSpace::Uv,
+            },
+        );
+        nodes.insert(
+            "brk".to_string(),
+            NodeOp::BrickTexture {
+                coord: None,
+                color1: NodeInput::Vec3([0.7, 0.3, 0.2]),
+                color2: NodeInput::Vec3([0.5, 0.2, 0.1]),
+                mortar: NodeInput::Vec3([0.05, 0.05, 0.05]),
+                scale: 4.0,
+                mortar_size: 0.04,
+                mortar_smooth: 0.02,
+                bias: 0.0,
+                brick_width: 0.5,
+                row_height: 0.25,
+                offset: 0.5,
+                offset_frequency: 2,
+                squash: 1.0,
+                squash_frequency: 2,
+                output: TextureColorOrFac::Color,
+                space: CoordSpace::Uv,
+                seed: 7,
+            },
+        );
+        nodes.insert(
+            "wav".to_string(),
+            NodeOp::WaveTexture {
+                coord: None,
+                wave_type: WaveType::Bands,
+                direction: WaveDirection::X,
+                wave_profile: WaveProfile::Sin,
+                scale: 3.0,
+                distortion: 1.5,
+                detail: 2.0,
+                detail_scale: 1.0,
+                detail_roughness: 0.5,
+                phase_offset: 0.0,
+                space: CoordSpace::Uv,
+                seed: 11,
+            },
+        );
+        nodes.insert(
+            "gab".to_string(),
+            NodeOp::GaborTexture {
+                coord: None,
+                gabor_type: GaborType::Dim2,
+                scale: 4.0,
+                frequency: 2.0,
+                anisotropy: 0.8,
+                orientation: [1.0, 0.5, 0.0],
+                space: CoordSpace::Uv,
+                seed: 13,
+            },
+        );
+        nodes.insert(
+            "bsdf".to_string(),
+            NodeOp::Principled {
+                base_color: NodeInput::Node("brk".to_string()),
+                metallic: Some(NodeInput::Scalar(0.1)),
+                roughness: Some(NodeInput::Node("wav".to_string())),
+                ior: Some(NodeInput::Scalar(1.45)),
+                alpha: Some(NodeInput::Scalar(1.0)),
+                normal: None,
+                tangent: None,
+                subsurface_weight: Some(NodeInput::Scalar(0.25)),
+                subsurface_radius: None,
+                subsurface_scale: None,
+                specular_ior_level: None,
+                anisotropic: None,
+                transmission_weight: Some(NodeInput::Scalar(0.4)),
+                coat_weight: Some(NodeInput::Scalar(0.6)),
+                coat_roughness: Some(NodeInput::Scalar(0.08)),
+                coat_ior: None,
+                sheen_weight: Some(NodeInput::Scalar(0.15)),
+                sheen_roughness: None,
+                sheen_tint: None,
+                emission: None,
+                emission_strength: None,
+            },
+        );
+        let graph = MaterialGraph {
+            version: MATERIAL_IR_VERSION,
+            params: BTreeMap::new(),
+            nodes,
+            outputs: OutputSlots {
+                base_color: NodeInput::Node("bsdf".to_string()),
+                roughness: NodeInput::Node("wav".to_string()),
+                metallic: NodeInput::Scalar(0.1),
+                height: NodeInput::Node("gab".to_string()),
+                ao: NodeInput::Scalar(1.0),
+                emissive: None,
+                opacity: None,
+                normal: None,
+                aovs: BTreeMap::new(),
+            },
+            toon: None,
+            bake_lighting_into_albedo: false,
+            context: crate::ir::ShaderContext::Object,
+            groups: BTreeMap::new(),
+        };
+        let compiled = crate::evaluator::CompiledGraph::compile(&graph, "mat03_test")
+            .expect("MAT-03 procedural textures + Principled lobes must compile");
+        let quad = test_quad();
+        let signals = full_signals(&quad);
+        let maps = bake_material("mat03", &quad, &signals, &compiled, &test_params())
+            .expect("bake must succeed");
+        let lobes = maps.surface_lobes.expect("surface lobes summary must be recorded");
+        assert!((lobes.ior - 1.45).abs() < 1e-3);
+        assert!((lobes.subsurface_weight - 0.25).abs() < 1e-3);
+        assert!((lobes.transmission_weight - 0.4).abs() < 1e-3);
+        assert!((lobes.coat_weight - 0.6).abs() < 1e-3);
+        assert!((lobes.coat_roughness - 0.08).abs() < 1e-3);
+        assert!((lobes.sheen_weight - 0.15).abs() < 1e-3);
+
+        // WGSL codegen also covers CheckerTexture + BrickTexture.
+        let mut wgsl_nodes = BTreeMap::new();
+        wgsl_nodes.insert(
+            "chk".to_string(),
+            NodeOp::CheckerTexture {
+                coord: None,
+                color1: NodeInput::Vec3([0.9, 0.1, 0.1]),
+                color2: NodeInput::Vec3([0.1, 0.2, 0.9]),
+                scale: 4.0,
+                output: TextureColorOrFac::Color,
+                space: CoordSpace::Uv,
+            },
+        );
+        wgsl_nodes.insert(
+            "brk".to_string(),
+            NodeOp::BrickTexture {
+                coord: None,
+                color1: NodeInput::Node("chk".to_string()),
+                color2: NodeInput::Vec3([0.5, 0.2, 0.1]),
+                mortar: NodeInput::Vec3([0.05, 0.05, 0.05]),
+                scale: 4.0,
+                mortar_size: 0.04,
+                mortar_smooth: 0.02,
+                bias: 0.0,
+                brick_width: 0.5,
+                row_height: 0.25,
+                offset: 0.5,
+                offset_frequency: 2,
+                squash: 1.0,
+                squash_frequency: 2,
+                output: TextureColorOrFac::Color,
+                space: CoordSpace::Uv,
+                seed: 7,
+            },
+        );
+        let wgsl_graph = MaterialGraph {
+            version: MATERIAL_IR_VERSION,
+            params: BTreeMap::new(),
+            nodes: wgsl_nodes,
+            outputs: OutputSlots {
+                base_color: NodeInput::Node("brk".to_string()),
+                roughness: NodeInput::Scalar(0.5),
+                metallic: NodeInput::Scalar(0.0),
+                height: NodeInput::Scalar(0.5),
+                ao: NodeInput::Scalar(1.0),
+                emissive: None,
+                opacity: None,
+                normal: None,
+                aovs: BTreeMap::new(),
+            },
+            toon: None,
+            bake_lighting_into_albedo: false,
+            context: crate::ir::ShaderContext::Object,
+            groups: BTreeMap::new(),
+        };
+        let wgsl = compile_graph_wgsl(&wgsl_graph).expect("Brick + Checker WGSL must compile");
+        assert!(wgsl.contains("checker_fac") && wgsl.contains("brick_mortar_fac"));
     }
 }

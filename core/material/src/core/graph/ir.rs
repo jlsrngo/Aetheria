@@ -430,6 +430,103 @@ fn default_anchored_scale() -> [f32; 2] {
     [0.18, 0.18]
 }
 
+/// Procedural checkerboard texture output (`MAT-03`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextureColorOrFac {
+    #[default]
+    Color,
+    Fac,
+}
+
+/// Wave Texture wave geometry (`MAT-03`, Blender `SHD_WAVE_*`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaveType {
+    #[default]
+    Bands,
+    Rings,
+}
+
+/// Wave Texture directional profile axis (`MAT-03`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaveDirection {
+    #[default]
+    X,
+    Y,
+    Z,
+    Diagonal,
+    Spherical,
+}
+
+/// Wave Texture periodic waveform profile (`MAT-03`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaveProfile {
+    #[default]
+    Sin,
+    Saw,
+    Tri,
+}
+
+/// Gabor Texture dimensionality (`MAT-03`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GaborType {
+    #[default]
+    Dim2,
+    Dim3,
+}
+
+fn default_scale_five() -> f32 {
+    5.0
+}
+
+fn default_brick_mortar() -> f32 {
+    0.02
+}
+
+fn default_brick_mortar_smooth() -> f32 {
+    0.1
+}
+
+fn default_brick_width() -> f32 {
+    0.5
+}
+
+fn default_brick_row_height() -> f32 {
+    0.25
+}
+
+fn default_brick_freq() -> u32 {
+    2
+}
+
+fn default_squash_one() -> f32 {
+    1.0
+}
+
+fn default_wave_detail() -> f32 {
+    2.0
+}
+
+fn default_gabor_freq() -> f32 {
+    2.0
+}
+
+fn default_color_white() -> NodeInput {
+    NodeInput::Vec3([0.8, 0.8, 0.8])
+}
+
+fn default_color_mid() -> NodeInput {
+    NodeInput::Vec3([0.2, 0.2, 0.2])
+}
+
+fn default_color_black() -> NodeInput {
+    NodeInput::Vec3([0.0, 0.0, 0.0])
+}
+
 fn default_turbidity() -> f32 {
     2.2
 }
@@ -1442,6 +1539,104 @@ pub enum NodeOp {
         #[serde(default)]
         layer_name: String,
     },
+    /// Blender `ShaderNodeTexBrick` (`MAT-03`): staggered brick masonry with mortar, bias, squash & frequency.
+    BrickTexture {
+        #[serde(default)]
+        coord: Option<NodeInput>,
+        #[serde(default = "default_color_white")]
+        color1: NodeInput,
+        #[serde(default = "default_color_mid")]
+        color2: NodeInput,
+        #[serde(default = "default_color_black")]
+        mortar: NodeInput,
+        #[serde(default = "default_scale_five")]
+        scale: f32,
+        #[serde(default = "default_brick_mortar")]
+        mortar_size: f32,
+        #[serde(default = "default_brick_mortar_smooth")]
+        mortar_smooth: f32,
+        #[serde(default)]
+        bias: f32,
+        #[serde(default = "default_brick_width")]
+        brick_width: f32,
+        #[serde(default = "default_brick_row_height")]
+        row_height: f32,
+        #[serde(default = "default_half")]
+        offset: f32,
+        #[serde(default = "default_brick_freq")]
+        offset_frequency: u32,
+        #[serde(default = "default_squash_one")]
+        squash: f32,
+        #[serde(default = "default_brick_freq")]
+        squash_frequency: u32,
+        #[serde(default)]
+        output: TextureColorOrFac,
+        #[serde(default)]
+        space: CoordSpace,
+        #[serde(default = "default_seed")]
+        seed: u32,
+    },
+    /// Blender `ShaderNodeTexChecker` (`MAT-03`): 2D/3D procedural checkerboard.
+    CheckerTexture {
+        #[serde(default)]
+        coord: Option<NodeInput>,
+        #[serde(default = "default_color_white")]
+        color1: NodeInput,
+        #[serde(default = "default_color_mid")]
+        color2: NodeInput,
+        #[serde(default = "default_scale_five")]
+        scale: f32,
+        #[serde(default)]
+        output: TextureColorOrFac,
+        #[serde(default)]
+        space: CoordSpace,
+    },
+    /// Blender `ShaderNodeTexWave` (`MAT-03`): bands/rings wave profiles with distortion & detail.
+    WaveTexture {
+        #[serde(default)]
+        coord: Option<NodeInput>,
+        #[serde(default)]
+        wave_type: WaveType,
+        #[serde(default)]
+        direction: WaveDirection,
+        #[serde(default)]
+        wave_profile: WaveProfile,
+        #[serde(default = "default_scale_five")]
+        scale: f32,
+        #[serde(default)]
+        distortion: f32,
+        #[serde(default = "default_wave_detail")]
+        detail: f32,
+        #[serde(default = "default_squash_one")]
+        detail_scale: f32,
+        #[serde(default = "default_half")]
+        detail_roughness: f32,
+        #[serde(default)]
+        phase_offset: f32,
+        #[serde(default)]
+        space: CoordSpace,
+        #[serde(default = "default_seed")]
+        seed: u32,
+    },
+    /// Blender `ShaderNodeTexGabor` (`MAT-03`): 2D/3D oriented harmonic Gabor filter noise.
+    GaborTexture {
+        #[serde(default)]
+        coord: Option<NodeInput>,
+        #[serde(default)]
+        gabor_type: GaborType,
+        #[serde(default = "default_scale_five")]
+        scale: f32,
+        #[serde(default = "default_gabor_freq")]
+        frequency: f32,
+        #[serde(default = "default_squash_one")]
+        anisotropy: f32,
+        #[serde(default = "default_axis_x")]
+        orientation: [f32; 3],
+        #[serde(default)]
+        space: CoordSpace,
+        #[serde(default = "default_seed")]
+        seed: u32,
+    },
 }
 
 impl NodeOp {
@@ -1841,6 +2036,26 @@ impl NodeOp {
                 }
             }
             NodeOp::UvMap { .. } | NodeOp::ColorAttribute { .. } => {}
+            NodeOp::BrickTexture { coord, color1, color2, mortar, .. } => {
+                if let Some(c) = coord {
+                    out.push(c);
+                }
+                out.push(color1);
+                out.push(color2);
+                out.push(mortar);
+            }
+            NodeOp::CheckerTexture { coord, color1, color2, .. } => {
+                if let Some(c) = coord {
+                    out.push(c);
+                }
+                out.push(color1);
+                out.push(color2);
+            }
+            NodeOp::WaveTexture { coord, .. } | NodeOp::GaborTexture { coord, .. } => {
+                if let Some(c) = coord {
+                    out.push(c);
+                }
+            }
         }
     }
 }
@@ -2513,6 +2728,20 @@ fn map_inputs_mut(op: &mut NodeOp, f: &mut dyn FnMut(&mut NodeInput)) {
             }
         }
         NodeOp::UvMap { .. } | NodeOp::ColorAttribute { .. } => {}
+        NodeOp::BrickTexture { coord, color1, color2, mortar, .. } => {
+            opt(coord, f);
+            f(color1);
+            f(color2);
+            f(mortar);
+        }
+        NodeOp::CheckerTexture { coord, color1, color2, .. } => {
+            opt(coord, f);
+            f(color1);
+            f(color2);
+        }
+        NodeOp::WaveTexture { coord, .. } | NodeOp::GaborTexture { coord, .. } => {
+            opt(coord, f);
+        }
     }
 }
 

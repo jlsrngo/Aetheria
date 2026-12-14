@@ -255,6 +255,7 @@ fn filters_pbr_map_pack_and_layers_cache_hold() {
         height: 4,
         target_texels_per_meter: BakeParams::default().texels_per_meter,
         corner_tangents: Vec::new(),
+        surface_lobes: None,
     };
     let unity = pack_pbr_channels(&fake_maps, ChannelPackPreset::UnityHdrpMask, true);
     assert!(unity.pixels[0] <= 66 && unity.pixels[1] >= 198);

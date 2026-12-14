@@ -2,12 +2,116 @@
 use crate::bvh::SceneBvh;
 use crate::cpu::env::BakedEnv;
 use crate::cpu::path::caustics::CausticMap;
+use crate::cpu::path::guiding::GuidingField;
 use crate::cpu::postfx::RenderBuffers;
 use crate::cpu::sampler::{morton2d, parallel_for_chunks, ZSobolSampler};
 use crate::ir::{RenderConfig, Scene, Vec2, Vec3, LOBE_ALPHA_MASK, LOBE_TRANSMISSION, PI};
 
 use super::sampling::{LightSampler, MisMode, PixelSamples, PT_TILE};
-use super::trace::{generate_camera_ray, trace_path};
+use super::trace::{generate_camera_ray, trace_path, trace_path_with_guide_record};
+
+/// Builds a spatial-directional [`GuidingField`] training pass when `cfg.guiding_enabled && spp >= 4` (`K-REN3` / `REN-02`).
+#[allow(clippy::too_many_arguments)]
+fn build_guiding_field(
+    scene: &Scene,
+    bvh: &SceneBvh,
+    env: &BakedEnv,
+    light_sampler: &LightSampler,
+    caustic_map: Option<&CausticMap>,
+    has_transmissive: bool,
+    has_alpha_mask: bool,
+    cfg: &RenderConfig,
+    mis_mode: MisMode,
+    cam_r: Vec3,
+    cam_u: Vec3,
+    cam_f: Vec3,
+    half_w: f32,
+    half_h: f32,
+) -> Option<GuidingField> {
+    if !cfg.guiding_enabled || cfg.spp < 4 {
+        return None;
+    }
+    let w = cfg.width.max(1) as usize;
+    let h = cfg.height.max(1) as usize;
+    let has_aperture = scene.camera.aperture_radius() > 0.0;
+    let train_spp = (cfg.spp / 4).clamp(1, 2);
+    let step = if w * h > 4096 { 2usize } else { 1usize };
+    let rows: Vec<usize> = (0..h).step_by(step).collect();
+    let collected = std::sync::Mutex::new(Vec::<(Vec3, Vec3, f64, Vec3)>::new());
+
+    parallel_for_chunks(rows.len(), |ri| {
+        let py = rows[ri];
+        let mut l_e = vec![0.0f64; scene.lights.len()];
+        let mut e_e = 0.0f64;
+        let mut sh_h = 0u64;
+        let mut sh_t = 0u64;
+        let mut local = Vec::<(Vec3, Vec3, f64, Vec3)>::new();
+        for px in (0..w).step_by(step) {
+            if !cfg.in_border(px, py) {
+                continue;
+            }
+            for s in 0..train_spp {
+                let mut sampler = ZSobolSampler::new(
+                    px as u32,
+                    py as u32,
+                    s,
+                    2,
+                    cfg.seed ^ 0x9E37_79B9,
+                );
+                let u_pix = sampler.next_2d();
+                let u_lens = sampler.lens_sample(has_aperture);
+                let ray = generate_camera_ray(
+                    &scene.camera,
+                    px as u32,
+                    py as u32,
+                    cfg.width,
+                    cfg.height,
+                    u_pix,
+                    u_lens,
+                    cam_r,
+                    cam_u,
+                    cam_f,
+                    half_w,
+                    half_h,
+                );
+                let _ = trace_path_with_guide_record(
+                    scene,
+                    bvh,
+                    env,
+                    light_sampler,
+                    caustic_map,
+                    None,
+                    Some(&mut local),
+                    has_transmissive,
+                    has_alpha_mask,
+                    ray,
+                    &mut sampler,
+                    cfg,
+                    mis_mode,
+                    &mut l_e,
+                    &mut e_e,
+                    &mut sh_h,
+                    &mut sh_t,
+                );
+            }
+        }
+        if !local.is_empty() {
+            collected.lock().unwrap().extend(local);
+        }
+    });
+
+    let samples = collected.into_inner().unwrap();
+    if samples.is_empty() {
+        return None;
+    }
+    let bmin = bvh.bounds.min;
+    let bmax = bvh.bounds.max;
+    let mut field = GuidingField::new(8, bmin, bmax);
+    for (pos, dir, lum, nrm) in samples {
+        field.add_sample(pos, dir, lum, nrm);
+    }
+    Some(field)
+}
 
 /// Render using Cycles-Lite Path Tracing Mode (`BVH4`+WiVe+Woop + `ZSobol` + Light Tree + MIS + Adaptive).
 pub fn render_path_cycles(
@@ -83,6 +187,23 @@ pub fn render_path_cycles_with_mode(
     let uv_plane = PixelPlane::new(&mut buf.uv);
     let material_id_plane = PixelPlane::new(&mut buf.material_id);
     let caustic_ref = caustic_map.as_ref();
+    let guiding_field = build_guiding_field(
+        scene,
+        bvh,
+        env,
+        &light_sampler,
+        caustic_ref,
+        has_transmissive,
+        has_alpha_mask,
+        cfg,
+        mis_mode,
+        cam_r,
+        cam_u,
+        cam_f,
+        half_w,
+        half_h,
+    );
+    let guiding_ref = guiding_field.as_ref();
     let tile_stats = Mutex::new(Vec::<(Vec<f64>, f64, u64, u64, Vec<f32>, u64)>::new());
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -167,6 +288,7 @@ pub fn render_path_cycles_with_mode(
                         env,
                         &light_sampler,
                         caustic_ref,
+                        guiding_ref,
                         has_transmissive,
                         has_alpha_mask,
                         ray,
@@ -297,6 +419,23 @@ pub(crate) fn render_path_cycles_band(
         None
     };
     let caustic_ref = caustic_map.as_ref();
+    let guiding_field = build_guiding_field(
+        scene,
+        bvh,
+        env,
+        &light_sampler,
+        caustic_ref,
+        has_transmissive,
+        has_alpha_mask,
+        cfg,
+        MisMode::FullMis,
+        cam_r,
+        cam_u,
+        cam_f,
+        half_w,
+        half_h,
+    );
+    let guiding_ref = guiding_field.as_ref();
 
     use std::sync::Mutex;
     let b_ptr = band_beauty.as_mut_ptr() as usize;
@@ -363,6 +502,7 @@ pub(crate) fn render_path_cycles_band(
                     env,
                     &light_sampler,
                     caustic_ref,
+                    guiding_ref,
                     has_transmissive,
                     has_alpha_mask,
                     ray,

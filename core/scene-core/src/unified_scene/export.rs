@@ -340,6 +340,18 @@ impl UnifiedScene {
                         } else {
                             self.baked_materials.get(id).map(|(maps, _)| maps)
                         };
+                        let lobes = baked_maps
+                            .and_then(|maps| maps.surface_lobes)
+                            .filter(|l| l.is_non_default())
+                            .map(|l| render_cpu::ir::OpenPbrParams {
+                                specular_ior: l.ior,
+                                sss_weight: l.subsurface_weight,
+                                transmission_weight: l.transmission_weight,
+                                coat_weight: l.coat_weight,
+                                coat_roughness: l.coat_roughness,
+                                fuzz_weight: l.sheen_weight,
+                                ..render_cpu::ir::OpenPbrParams::default()
+                            });
                         Some(DirectJolteonPart {
                             name: id.as_str(),
                             mesh: &part.mesh_data,
@@ -348,7 +360,7 @@ impl UnifiedScene {
                             roughness: part.roughness,
                             emissive: part.emissive,
                             baked_maps,
-                            lobes: None,
+                            lobes,
                         })
                     })
                     .collect();

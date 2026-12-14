@@ -186,3 +186,171 @@ fn random_walk_sss_transmits_warm_light_through_thin_slab() {
         buf.shadow_tests
     );
 }
+
+#[test]
+fn guiding_enabled_path_cycles_stays_finite_and_tracks_indirect_light() {
+    use crate::cpu::env::BakedEnv;
+    use crate::ir::{EnvConfig, EnvPreset, Material, Mesh, OpenPbrParams, Scene, SceneObject};
+    use std::sync::Arc;
+
+    let mut scene = Scene::default();
+    let mut pbr = OpenPbrParams::default();
+    pbr.base_color = [0.75, 0.72, 0.70];
+    pbr.specular_roughness = 0.85;
+    pbr.recompute_flags();
+    scene.materials = vec![Material::from_pbr("matte", pbr)];
+
+    let mut mesh = Mesh::default();
+    mesh.name = "floor".into();
+    mesh.positions = vec![
+        Vec3::new(-1.5, -1.5, 0.0),
+        Vec3::new(1.5, -1.5, 0.0),
+        Vec3::new(1.5, 1.5, 0.0),
+        Vec3::new(-1.5, 1.5, 0.0),
+        Vec3::new(-1.0, 0.4, 0.0),
+        Vec3::new(1.0, 0.4, 0.0),
+        Vec3::new(1.0, 0.4, 1.2),
+        Vec3::new(-1.0, 0.4, 1.2),
+    ];
+    mesh.indices = vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]];
+    mesh.tri_materials = vec![0; 4];
+    mesh.ensure_normals();
+    mesh.ensure_uvs();
+    mesh.ensure_tangents();
+    mesh.recompute_bounds();
+    scene.meshes.push(Arc::new(mesh));
+    scene.objects.push(SceneObject::new(1, "floor", 0));
+
+    scene.lights.push(Light::point(
+        "key",
+        Vec3::new(0.0, -0.5, 1.5),
+        Vec3::new(1.0, 0.95, 0.9),
+        25.0,
+        0.1,
+    ));
+    scene.camera = Camera {
+        pos: Vec3::new(0.0, -1.2, 0.9),
+        target: Vec3::new(0.0, 0.2, 0.3),
+        up: Vec3::Z,
+        fov_y_deg: 55.0,
+        ..Camera::default()
+    };
+    let bvh = SceneBvh::build(&scene, false, 0);
+    let env = BakedEnv::build(&EnvConfig {
+        preset: EnvPreset::Solid(Vec3::splat(0.15)),
+        ..EnvConfig::default()
+    });
+    let mut cfg_plain = RenderConfig {
+        width: 12,
+        height: 12,
+        spp: 16,
+        max_bounces: 3,
+        adaptive_threshold: 0.0,
+        guiding_enabled: false,
+        ..RenderConfig::default()
+    };
+    let out_plain = render_path_cycles(&scene, &bvh, &env, &cfg_plain);
+    cfg_plain.guiding_enabled = true;
+    cfg_plain.guiding_weight = 0.65;
+    let out_guided = render_path_cycles(&scene, &bvh, &env, &cfg_plain);
+
+    assert!(out_guided.beauty.iter().all(|c| c.is_finite() && c.max_elem() >= 0.0));
+    let mean_plain: f32 = out_plain.beauty.iter().map(|c| c.luminance()).sum::<f32>() / 144.0;
+    let mean_guided: f32 = out_guided.beauty.iter().map(|c| c.luminance()).sum::<f32>() / 144.0;
+    assert!(
+        (mean_guided - mean_plain).abs() < (mean_plain * 0.45 + 0.05),
+        "guided integrator should remain unbiased: plain={mean_plain} guided={mean_guided}"
+    );
+}
+
+#[test]
+fn cycles_sampling_fast_gi_ao_fills_bounces_with_ao_factor() {
+    use crate::cpu::env::BakedEnv;
+    use crate::ir::{
+        CyclesSampling, EnvConfig, EnvPreset, Material, Mesh, OpenPbrParams, Scene, SceneObject,
+    };
+    use std::sync::Arc;
+
+    let mut scene = Scene::default();
+    let mut pbr = OpenPbrParams::default();
+    pbr.base_color = [0.8, 0.8, 0.8];
+    pbr.specular_roughness = 0.9;
+    pbr.recompute_flags();
+    scene.materials = vec![Material::from_pbr("diffuse", pbr)];
+
+    let mut mesh = Mesh::default();
+    mesh.name = "plane_and_wall".into();
+    // Floor + side wall/ceiling so bounce-1 indirect diffuse rays hit surface geometry.
+    mesh.positions = vec![
+        Vec3::new(-2.0, -2.0, 0.0),
+        Vec3::new(2.0, -2.0, 0.0),
+        Vec3::new(2.0, 2.0, 0.0),
+        Vec3::new(-2.0, 2.0, 0.0),
+        Vec3::new(-2.0, 0.6, 0.0),
+        Vec3::new(2.0, 0.6, 0.0),
+        Vec3::new(2.0, 0.6, 2.0),
+        Vec3::new(-2.0, 0.6, 2.0),
+    ];
+    mesh.indices = vec![[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]];
+    mesh.tri_materials = vec![0; 4];
+    mesh.ensure_normals();
+    mesh.ensure_uvs();
+    mesh.ensure_tangents();
+    mesh.recompute_bounds();
+    scene.meshes.push(Arc::new(mesh));
+    scene.objects.push(SceneObject::new(1, "plane", 0));
+
+    scene.camera = Camera {
+        pos: Vec3::new(0.0, 0.0, 1.5),
+        target: Vec3::ZERO,
+        up: Vec3::Y,
+        fov_y_deg: 50.0,
+        ..Camera::default()
+    };
+    let env = BakedEnv::build(&EnvConfig {
+        preset: EnvPreset::Solid(Vec3::ONE),
+        ..EnvConfig::default()
+    });
+    let base_sampling = CyclesSampling {
+        max_bounces: 2,
+        direct_clamp: 0.0,
+        indirect_clamp: 0.0,
+        diffuse_bounces: 2,
+        glossy_bounces: 2,
+        transmission_bounces: 2,
+        volume_bounces: 0,
+        transparent_max_bounces: 4,
+        transparent_min_bounces: 0,
+        filter_glossy_threshold: 0.0,
+        light_sampling_threshold: 0.0,
+        ao_bounces: 0,
+        ao_factor: 0.0,
+        ao_distance: 2.0,
+        ao_additive: true,
+    };
+    scene.cycles_sampling = Some(base_sampling);
+    let bvh = SceneBvh::build(&scene, false, 0);
+    let cfg = RenderConfig {
+        width: 8,
+        height: 8,
+        spp: 16,
+        adaptive_threshold: 0.0,
+        ..RenderConfig::default()
+    };
+    let no_ao = render_path_cycles(&scene, &bvh, &env, &cfg);
+
+    scene.cycles_sampling = Some(CyclesSampling {
+        ao_bounces: 1,
+        ao_factor: 0.85,
+        ao_distance: 2.0,
+        ao_additive: true,
+        ..base_sampling
+    });
+    let with_ao = render_path_cycles(&scene, &bvh, &env, &cfg);
+    let lum_no: f32 = no_ao.beauty.iter().map(|c| c.luminance()).sum();
+    let lum_yes: f32 = with_ao.beauty.iter().map(|c| c.luminance()).sum();
+    assert!(
+        lum_yes.is_finite() && lum_yes > lum_no,
+        "Fast-GI AO must boost diffuse bounce irradiance: no_ao={lum_no}, with_ao={lum_yes}"
+    );
+}
