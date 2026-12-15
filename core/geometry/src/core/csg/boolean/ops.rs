@@ -131,10 +131,10 @@ pub enum BoolSolver {
     Float,
 }
 
-/// Face-count cap for the exact-first coplanar path in [`boolean_op`]. The
-/// exact rational arrangement is orders of magnitude slower than the float
-/// kernel on generic coordinates, so the early attempt is bounded to operand
-/// pairs whose arrangement cost stays small.
+/// Face-count cap for exact attempts in [`boolean_op`] (early coplanar and
+/// late fallback). The exact rational arrangement is orders of magnitude
+/// slower than the float kernel on generic coordinates, so Auto bounds
+/// both attempts to operand pairs whose arrangement cost stays small.
 pub(crate) const EARLY_EXACT_MAX_FACES: usize = 4000;
 
 fn face_plane(m: &PolyMesh, verts: &[usize]) -> Option<(Vec3, f64, Vec3, f64)> {
@@ -265,7 +265,10 @@ fn boolean_op_impl(
         }
     }
 
-    if allow_exact && !exact_tried {
+    // Audit B11: the late exact attempt is bounded by the same face cap
+    // as the early one; unbounded exact classification is O(cells x tris)
+    // and can hang on large dirty inputs.
+    if allow_exact && !exact_tried && a.faces.len() + b.faces.len() <= EARLY_EXACT_MAX_FACES {
         if let Ok(exact) = super::imesh::imesh_boolean_op(a, b, op, op_id) {
             if is_clean_solid(&exact) && !has_self_intersections(&exact) {
                 return Ok(exact);
