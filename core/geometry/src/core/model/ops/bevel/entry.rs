@@ -228,7 +228,20 @@ pub fn bevel_edges_with_profile(
             "[CHECK] bevel super_r must be finite and > 0 (got {super_r})"
         ));
     }
-    bevel_edges_unchecked(mesh, sel, width, segments, super_r, op_id).map(|(m, _)| m)
+    // Route through the guarded entry (audit A11): width validation and
+    // the never-trade-a-closed-solid guard were previously bypassed here.
+    bevel_edges_ex(
+        mesh,
+        sel,
+        BevelOptions {
+            width,
+            segments,
+            super_r,
+            ..Default::default()
+        },
+        op_id,
+    )
+    .map(|(m, _)| m)
 }
 
 pub fn bevel_edges_with_warning(
@@ -576,6 +589,17 @@ mod tests {
             amount_type,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn bevel_entry_points_reject_non_finite_width() {
+        // Audit A11 regression: profile entry must go through the guarded
+        // path, and vertex bevel must validate width/indices before its
+        // tiny-width early return.
+        let mesh = make_box(2.0, 2.0, 2.0, 1);
+        assert!(bevel_edges_with_profile(&mesh, &EdgeSelector::All, f64::NAN, 2, 2.0, 1).is_err());
+        assert!(crate::core::model::ops::bevel_vertices(&mesh, &[0], f64::NAN, 2, 2.0, 1).is_err());
+        assert!(crate::core::model::ops::bevel_vertices(&mesh, &[999], -1.0, 2, 2.0, 1).is_err());
     }
 
     #[test]

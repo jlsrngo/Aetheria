@@ -338,7 +338,13 @@ pub fn spin_verts(
     if vert_indices.is_empty() {
         return Err("[CHECK] spin_verts needs at least one vertex".into());
     }
-    if axis.len() <= 1e-12 || !angle_deg.is_finite() || !screw_offset.is_finite() {
+    if !(axis.len() > 1e-12)
+        || !center.x.is_finite()
+        || !center.y.is_finite()
+        || !center.z.is_finite()
+        || !angle_deg.is_finite()
+        || !screw_offset.is_finite()
+    {
         return Err("[CHECK] spin_verts axis/angle/offset must be finite with non-zero axis".into());
     }
     let axis_u = axis.normalized();
@@ -1569,6 +1575,12 @@ mod bmesh_ops_tests {
         let pair = dissolve_verts(&base, &[0, 1], 6).unwrap();
         assert!(pair.verts.len() < base.verts.len());
         assert!(!pair.faces.is_empty());
+
+        // Audit A29 regression: non-finite flatten/spin parameters error
+        // instead of producing NaN or collapsed geometry.
+        assert!(flatten_verts(&base, &[0], Vec3::Z, f64::NAN, 6).is_err());
+        assert!(flatten_verts(&base, &[0], Vec3::new(f64::NAN, 0.0, 0.0), 0.0, 6).is_err());
+        assert!(spin_verts(&base, &[0], Vec3::ZERO, Vec3::new(f64::NAN, 0.0, 0.0), 90.0, 2, 0.0, 6).is_err());
 
         // Spin the +X face verts of a box around Z by 90deg in 2 steps.
         let top_face_verts: Vec<usize> = {
