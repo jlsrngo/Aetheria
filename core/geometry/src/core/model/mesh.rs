@@ -189,6 +189,11 @@ pub struct Face {
     pub uvs: Vec<[f32; 2]>,
     #[serde(default)]
     pub colors: Vec<[f32; 4]>,
+    /// Per-corner split normals aligned with `verts` when non-empty
+    /// (audit F6: persistent corner domain, like Blender loop normals);
+    /// empty means shading normals are derived from geometry.
+    #[serde(default)]
+    pub corner_normals: Vec<Vec3>,
     #[serde(default)]
     pub surface: Option<SurfaceRef>,
 }
@@ -203,6 +208,7 @@ impl Face {
             mat_id: 0,
             uvs: Vec::new(),
             colors: Vec::new(),
+            corner_normals: Vec::new(),
             surface: None,
         }
     }
@@ -375,8 +381,26 @@ impl PolyMesh {
         }
     }
 
+    /// Stored per-corner split normals for face `fi` (audit F6),
+    /// normalized, when the face carries a complete finite set.
+    fn stored_corner_normals(&self, fi: usize) -> Option<Vec<Vec3>> {
+        let f = &self.faces[fi];
+        if !f.corner_normals.is_empty()
+            && f.corner_normals.len() == f.verts.len()
+            && f.corner_normals
+                .iter()
+                .all(|n| n.is_finite() && n.len_sq() > 1e-18)
+        {
+            Some(f.corner_normals.iter().map(|n| n.normalized()).collect())
+        } else {
+            None
+        }
+    }
+
     /// Compute per-face-corner shading normals respecting `smooth_angle_deg` and `weighted_normals`.
-    /// When `smooth_angle_deg` is `None`, returns flat face normals with guaranteed unit-length
+    /// Faces carrying stored split normals (audit F6) keep them verbatim
+    /// (normalized); other faces derive normals from geometry. When
+    /// `smooth_angle_deg` is `None`, returns flat face normals with guaranteed unit-length
     /// fallback from incident non-degenerate faces on collinear/micro-sliver faces.
     pub fn compute_corner_normals(&self) -> Vec<Vec<Vec3>> {
         let nf = self.faces.len();
@@ -385,7 +409,10 @@ impl PolyMesh {
 
         if self.smooth_angle_deg.is_none() && !any_degen {
             return (0..nf)
-                .map(|fi| vec![face_n[fi]; self.faces[fi].verts.len()])
+                .map(|fi| {
+                    self.stored_corner_normals(fi)
+                        .unwrap_or_else(|| vec![face_n[fi]; self.faces[fi].verts.len()])
+                })
                 .collect();
         }
 
@@ -484,6 +511,12 @@ impl PolyMesh {
                 cn.push(n);
             }
             out.push(cn);
+        }
+        // Audit F6: stored split normals override derived ones per face.
+        for fi in 0..nf {
+            if let Some(sn) = self.stored_corner_normals(fi) {
+                out[fi] = sn;
+            }
         }
         out
     }
@@ -1018,6 +1051,14 @@ impl PolyMesh {
             if f.colors.len() == f.verts.len() {
                 f.colors.reverse();
             }
+            // Audit F6: split normals are per-corner — reverse with the
+            // corner order and negate with the winding.
+            if f.corner_normals.len() == f.verts.len() {
+                f.corner_normals.reverse();
+                for n in &mut f.corner_normals {
+                    *n = -*n;
+                }
+            }
             if let Some(sr) = f.surface {
                 f.surface = Some(sr.flipped());
             }
@@ -1385,3 +1426,43 @@ fn point_in_tri_2d(p: (f64, f64), a: (f64, f64), b: (f64, f64), c: (f64, f64)) -
 
 #[cfg(test)]
 mod weld_tests;
+
+#[cfg(test)]
+mod corner_normal_tests {
+    use super::*;
+
+    #[test]
+    fn stored_split_normals_win_and_flip_negates() {
+        // Audit F6 regression: stored per-corner normals override
+        // derived shading normals; flip_winding reverses + negates.
+        let mut m = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ] {
+            m.add_vert(v);
+        }
+        // Flat-shaded mesh (smooth_angle None) would derive +Z normals;
+        // stored split normals must win with a distinct direction.
+        m.smooth_angle_deg = None;
+        let f = m.add_face(smallvec::smallvec![0, 1, 2, 3], 1, None);
+        m.faces[f].corner_normals = vec![Vec3::Y; 4];
+        let cn = m.compute_corner_normals();
+        assert!(
+            cn[f].iter().all(|n| (*n - Vec3::Y).len() < 1e-12),
+            "stored split normals must win: {:?}",
+            cn[f]
+        );
+        m.flip_winding();
+        assert_eq!(m.faces[f].verts.as_slice(), &[3, 2, 1, 0]);
+        assert!(
+            m.faces[f].corner_normals.iter().all(|n| (*n + Vec3::Y).len() < 1e-12),
+            "flip must negate split normals: {:?}",
+            m.faces[f].corner_normals
+        );
+        let cn2 = m.compute_corner_normals();
+        assert!(cn2[f].iter().all(|n| (*n + Vec3::Y).len() < 1e-12));
+    }
+}

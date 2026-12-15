@@ -582,6 +582,7 @@ pub(super) fn eval_fill_curve(
                         mat_id: 0,
                         uvs: Vec::new(),
                         colors: Vec::new(),
+                        corner_normals: Vec::new(),
                         surface: None,
                     });
                 }
