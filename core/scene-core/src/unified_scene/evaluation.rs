@@ -432,6 +432,23 @@ impl UnifiedScene {
         gp_parameters: &BTreeMap<String, f64>,
         apply_stroke_shader_fx: bool,
     ) -> Vec<EvaluatedGpStroke> {
+        self.evaluate_grease_pencil_at_frame_f64_with_poses_and_params_cam(
+            frame_f64,
+            poses,
+            gp_parameters,
+            apply_stroke_shader_fx,
+            None,
+        )
+    }
+
+    fn evaluate_grease_pencil_at_frame_f64_with_poses_and_params_cam(
+        &self,
+        frame_f64: f64,
+        poses: &BTreeMap<String, BoneWorldPose>,
+        gp_parameters: &BTreeMap<String, f64>,
+        apply_stroke_shader_fx: bool,
+        camera_eye_yup: Option<Vec3>,
+    ) -> Vec<EvaluatedGpStroke> {
         let frame = frame_f64.round() as i32;
         let mut out = Vec::new();
         if self.grease_pencil_datablocks.is_empty() {
@@ -533,7 +550,8 @@ impl UnifiedScene {
                 };
                 for stroke in layer_ref.strokes_at_interpolated_f64(sample_frame_f64, &params) {
                     let mut evaluated = stroke.clone();
-                    evaluated.points = stroke.evaluated_points(4);
+                    evaluated.points =
+                        stroke.evaluated_points_smooth(stroke.curve_resolution.unwrap_or(4) as usize);
                     let has_inline_armature = active_stack.modifiers.iter().any(|e| {
                         matches!(e.modifier, crate::grease_pencil::GpModifier::Armature { .. })
                             && e.influence.passes(&evaluated, &layer_ref.name, &bone_names_local)
@@ -574,6 +592,7 @@ impl UnifiedScene {
                         let crate::grease_pencil::GpModifier::Shrinkwrap {
                             target_entity,
                             mode,
+                            offset,
                         } = &entry.modifier
                         else {
                             continue;
@@ -593,8 +612,8 @@ impl UnifiedScene {
                             })
                             .clone();
                         if let Some(mesh) = mesh {
-                            let wrapped = crate::grease_pencil::gp_shrinkwrap_mode(
-                                &evaluated, &mesh, *mode,
+                            let wrapped = crate::grease_pencil::gp_shrinkwrap_with_offset(
+                                &evaluated, &mesh, *mode, *offset,
                             );
                             evaluated = crate::grease_pencil::gp_blend_stroke_pair_public(
                                 &evaluated,
@@ -654,6 +673,84 @@ impl UnifiedScene {
                         onion_before: false,
                         alpha_scale: 1.0,
                     });
+                    }
+                }
+                // D1/M2: evaluate LineArt modifiers targeting this visible layer.
+                if visible {
+                    let eye_zup = camera_eye_yup
+                        .map(|e| [e.x, -e.z, e.y])
+                        .unwrap_or([0.0, -3.5, 0.0]);
+                    for entry in &active_stack.modifiers {
+                        let crate::grease_pencil::GpModifier::LineArt { params: la_params } =
+                            &entry.modifier
+                        else {
+                            continue;
+                        };
+                        if !entry.influence.enabled || entry.influence.influence <= 0.0 {
+                            continue;
+                        }
+                        if let Some(ref want_layer) = entry.influence.layer_name {
+                            if (want_layer != &layer_ref.name) != entry.influence.invert_layer {
+                                continue;
+                            }
+                        }
+                        let targets: Vec<String> = match &la_params.target_entity {
+                            Some(id) => vec![id.clone()],
+                            None => self.build_order.clone(),
+                        };
+                        let mut tpl = crate::grease_pencil::GpStroke::default();
+                        let mat_ref = layer_material
+                            .as_ref()
+                            .or_else(|| datablock.materials.first());
+                        let stroke_col = mat_ref
+                            .and_then(|m| datablock.material_styles.get(m))
+                            .map(|s| s.stroke_color)
+                            .unwrap_or([0.0, 0.0, 0.0, 1.0]);
+                        let mut tp = crate::grease_pencil::GpPoint::new(0.0, 0.0, 0.0);
+                        tp.radius = la_params.radius * 0.5;
+                        tp.color = stroke_col;
+                        tpl.points.push(tp);
+                        for target_id in targets {
+                            let mesh = shrinkwrap_cache
+                                .entry(target_id.clone())
+                                .or_insert_with(|| self.effective_poly_part(&target_id).ok())
+                                .clone();
+                            let Some(mesh) = mesh else {
+                                continue;
+                            };
+                            let eye_v = glam::Vec3::from_array(eye_zup);
+                            for mut s in crate::grease_pencil::gp_lineart_strokes(
+                                &mesh,
+                                eye_zup,
+                                la_params,
+                                &tpl,
+                            ) {
+                                for p in &mut s.points {
+                                    p.radius = la_params.radius * 0.5;
+                                    p.color = stroke_col;
+                                    let pv = glam::Vec3::from_array(p.co);
+                                    let to_eye = (eye_v - pv).normalize_or_zero();
+                                    p.co = (pv + to_eye * 0.05).to_array();
+                                }
+                                out.push(EvaluatedGpStroke {
+                                    datablock: name.clone(),
+                                    layer_index,
+                                    stroke: s,
+                                    props: layer_props,
+                                    material: layer_material
+                                        .clone()
+                                        .or_else(|| datablock.materials.first().cloned()),
+                                    blend_mode: layer_ref.blend_mode,
+                                    mask_datablock: mask_datablock.clone(),
+                                    mask_layer: mask_layer.clone(),
+                                    mask_invert,
+                                    layer_visible: visible,
+                                    onion_fade: None,
+                                    onion_before: false,
+                                    alpha_scale: 1.0,
+                                });
+                            }
+                        }
                     }
                 }
             }
@@ -893,13 +990,22 @@ impl UnifiedScene {
     }
 
     pub(crate) fn evaluate_at_uncached(&self, time_s: f32) -> Result<EvaluatedSceneFrame, String> {
-        self.evaluate_at_uncached_ex(time_s, true)
+        self.evaluate_at_uncached_ex_cam(time_s, true, None)
     }
 
     pub(crate) fn evaluate_at_uncached_ex(
         &self,
         time_s: f32,
         apply_gp_stroke_shader_fx: bool,
+    ) -> Result<EvaluatedSceneFrame, String> {
+        self.evaluate_at_uncached_ex_cam(time_s, apply_gp_stroke_shader_fx, None)
+    }
+
+    pub(crate) fn evaluate_at_uncached_ex_cam(
+        &self,
+        time_s: f32,
+        apply_gp_stroke_shader_fx: bool,
+        camera_eye_yup: Option<Vec3>,
     ) -> Result<EvaluatedSceneFrame, String> {
         let mut motion_applied_bones = Vec::new();
         let mut working_rig = self.rig.clone();
@@ -1442,11 +1548,12 @@ impl UnifiedScene {
         let gp_frame_f64 =
             (time_s.max(0.0) as f64) * (crate::grease_pencil::GP_DEFAULT_FPS as f64);
         let gp_frame = gp_frame_f64.round() as i32;
-        let mut gp_strokes = self.evaluate_grease_pencil_at_frame_f64_with_poses_and_params_ex(
+        let mut gp_strokes = self.evaluate_grease_pencil_at_frame_f64_with_poses_and_params_cam(
             gp_frame_f64,
             &poses,
             &gp_parameters,
             apply_gp_stroke_shader_fx,
+            camera_eye_yup,
         );
         // K-GP25 render: GP motion blur by shutter accumulation. When
         // any datablock enables it, the whole GP evaluation is sampled
@@ -1750,8 +1857,8 @@ fn apply_gp_modifier_param_overrides(
         let v = *val as f32;
         use crate::grease_pencil::GpModifier;
         match (&mut entry.modifier, field) {
-            (GpModifier::Thickness { factor }, "factor" | "thickness") => *factor = v,
-            (GpModifier::Opacity { factor }, "factor" | "opacity") => *factor = v,
+            (GpModifier::Thickness { factor, .. }, "factor" | "thickness") => *factor = v,
+            (GpModifier::Opacity { factor, .. }, "factor" | "opacity") => *factor = v,
             (GpModifier::Multiply { factor, .. }, "factor") => *factor = v,
             (GpModifier::Color { factor, .. }, "factor") => *factor = v,
             (GpModifier::Outline { thickness, .. }, "thickness") => *thickness = v,
@@ -1760,8 +1867,8 @@ fn apply_gp_modifier_param_overrides(
             (GpModifier::TimeOffset { scale, .. }, "scale") => *scale = v,
             (GpModifier::Texture { scale, .. }, "scale") => *scale = v,
             (GpModifier::Simplify { tolerance, .. }, "tolerance") => *tolerance = v,
-            (GpModifier::LengthTrim { max_length }, "max_length") => *max_length = v,
-            (GpModifier::Offset { distance }, "distance") => *distance = v,
+            (GpModifier::LengthTrim { max_length, .. }, "max_length") => *max_length = v,
+            (GpModifier::Offset { distance, .. }, "distance") => *distance = v,
             (GpModifier::Envelope { amplitude, .. }, "amplitude") => *amplitude = v,
             (GpModifier::Subdivide { spacing, .. }, "spacing") => *spacing = v,
             (GpModifier::WeightAngle { power, .. }, "power") => *power = v,
@@ -2134,7 +2241,10 @@ mod tests {
         ink.add_stroke(0, stroke);
         let mut db = GreasePencilDatablock::new("hero");
         db.modifier_stack.modifiers.push(GpModifierEntry {
-            modifier: GpModifier::Thickness { factor: 1.0 },
+            modifier: GpModifier::Thickness {
+                factor: 1.0,
+                use_weight_factor: false,
+            },
             influence: GpInfluence::default(),
         });
         db.add_layer(ink);

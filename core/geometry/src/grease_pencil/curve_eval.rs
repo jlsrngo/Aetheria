@@ -125,56 +125,42 @@ pub fn resolve_bezier_handles(
         };
 
         let (auto_l, auto_r) = if tl == GpHandleType::Auto || tr == GpHandleType::Auto {
-            let len_prev = if has_prev { (p - prev).len() } else { 0.0 };
-            let len_next = if has_next { (next - p).len() } else { 0.0 };
-
-            let dir = if has_prev && has_next {
-                if len_prev > 1e-12 && len_next > 1e-12 {
-                    let span = next - prev;
-                    if span.len_sq() > 1e-24 {
-                        span.normalized()
-                    } else {
-                        Vec3::ZERO
-                    }
-                } else if len_next > 1e-12 {
-                    (next - p).normalized()
-                } else if len_prev > 1e-12 {
-                    (p - prev).normalized()
-                } else {
-                    Vec3::ZERO
-                }
+            let eff_prev = if has_prev {
+                prev
             } else if has_next {
-                if len_next > 1e-12 {
-                    (next - p).normalized()
-                } else {
-                    Vec3::ZERO
-                }
-            } else if has_prev {
-                if len_prev > 1e-12 {
-                    (p - prev).normalized()
-                } else {
-                    Vec3::ZERO
-                }
+                p * 2.0 - next
             } else {
-                Vec3::ZERO
+                p
             };
-
-            let (l_len, r_len) = if has_prev && has_next {
+            let eff_next = if has_next {
+                next
+            } else if has_prev {
+                p * 2.0 - prev
+            } else {
+                p
+            };
+            let prev_diff = p - eff_prev;
+            let next_diff = eff_next - p;
+            let mut prev_len = prev_diff.len();
+            let mut next_len = next_diff.len();
+            if prev_len == 0.0 {
+                prev_len = 1.0;
+            }
+            if next_len == 0.0 {
+                next_len = 1.0;
+            }
+            let dir = next_diff / next_len + prev_diff / prev_len;
+            let len = dir.len() * AUTO_HANDLE_FACTOR;
+            if len > 1e-12 {
+                let prev_len_clamped = prev_len.min(next_len * 5.0);
+                let next_len_clamped = next_len.min(prev_len * 5.0);
                 (
-                    if len_prev > 1e-12 { len_prev / AUTO_HANDLE_FACTOR } else { 0.0 },
-                    if len_next > 1e-12 { len_next / AUTO_HANDLE_FACTOR } else { 0.0 },
+                    p - dir * (prev_len_clamped / len),
+                    p + dir * (next_len_clamped / len),
                 )
-            } else if has_next {
-                let d = if len_next > 1e-12 { len_next / AUTO_HANDLE_FACTOR } else { 0.0 };
-                (d, d)
-            } else if has_prev {
-                let d = if len_prev > 1e-12 { len_prev / AUTO_HANDLE_FACTOR } else { 0.0 };
-                (d, d)
             } else {
-                (0.0, 0.0)
-            };
-
-            (p - dir * l_len, p + dir * r_len)
+                (in_l, in_r)
+            }
         } else {
             (in_l, in_r)
         };
@@ -254,7 +240,7 @@ pub fn resolve_bezier_handles(
     (out_left, out_right)
 }
 
-fn eval_nurbs_full(
+pub fn eval_nurbs_full(
     points: &[Vec3],
     cyclic: bool,
     segs: usize,
@@ -478,7 +464,7 @@ pub fn evaluate_curve_samples_ex(
     let spans = if cyclic { n } else { n - 1 };
 
     if kind == GpCurveKind::Nurbs {
-        let segs = (res * spans).clamp(4, 128);
+        let segs = (res * spans).clamp(4, 2048);
         let default_params = GpNurbsEvalParams::default();
         let params = nurbs.unwrap_or(&default_params);
         let pts = eval_nurbs_full(points, cyclic, segs, params);

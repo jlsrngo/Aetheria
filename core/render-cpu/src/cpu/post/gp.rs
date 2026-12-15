@@ -408,31 +408,39 @@ fn eval_gp_lighting(wpos: [f32; 3], normal: [f32; 3], lights: &[CpuGpLight]) -> 
 }
 
 #[inline]
-fn attenuate_toward_bg(dst: &mut [u8], bg: &[u8], keep_gp: f32) {
+fn attenuate_toward_bg(dst: &mut [u8], bg: &[u8], keep_gp: f32, srgb: bool) {
     let r = keep_gp.clamp(0.0, 1.0);
     let inv_r = 1.0 - r;
     let ca = dst[3] as f32 / 255.0;
     let ba = bg[3] as f32 / 255.0;
-    let cp = [
-        (dst[0] as f32 / 255.0) * ca,
-        (dst[1] as f32 / 255.0) * ca,
-        (dst[2] as f32 / 255.0) * ca,
-    ];
-    let bp = [
-        (bg[0] as f32 / 255.0) * ba,
-        (bg[1] as f32 / 255.0) * ba,
-        (bg[2] as f32 / 255.0) * ba,
-    ];
+    let decode = |b: u8| {
+        let v = b as f32 / 255.0;
+        if srgb {
+            crate::ir::srgb_to_linear(v)
+        } else {
+            v
+        }
+    };
+    let encode = |v: f32| {
+        let c = v.clamp(0.0, 1.0);
+        if srgb {
+            crate::ir::linear_to_srgb(c)
+        } else {
+            c
+        }
+    };
+    let cp = [decode(dst[0]) * ca, decode(dst[1]) * ca, decode(dst[2]) * ca];
+    let bp = [decode(bg[0]) * ba, decode(bg[1]) * ba, decode(bg[2]) * ba];
     let out_a = (r * ca + inv_r * ba).clamp(0.0, 1.0);
     if out_a > 1e-5 {
         let inv_oa = 1.0 / out_a;
-        dst[0] = (((r * cp[0] + inv_r * bp[0]) * inv_oa) * 255.0)
+        dst[0] = (encode((r * cp[0] + inv_r * bp[0]) * inv_oa) * 255.0)
             .clamp(0.0, 255.0)
             .round() as u8;
-        dst[1] = (((r * cp[1] + inv_r * bp[1]) * inv_oa) * 255.0)
+        dst[1] = (encode((r * cp[1] + inv_r * bp[1]) * inv_oa) * 255.0)
             .clamp(0.0, 255.0)
             .round() as u8;
-        dst[2] = (((r * cp[2] + inv_r * bp[2]) * inv_oa) * 255.0)
+        dst[2] = (encode((r * cp[2] + inv_r * bp[2]) * inv_oa) * 255.0)
             .clamp(0.0, 255.0)
             .round() as u8;
         dst[3] = (out_a * 255.0).clamp(0.0, 255.0).round() as u8;
@@ -445,14 +453,28 @@ fn attenuate_toward_bg(dst: &mut [u8], bg: &[u8], keep_gp: f32) {
 }
 
 #[inline]
-fn composite_layer_pixel(dst: &mut [u8], src_rgb: [f32; 3], sa: f32, mode: CpuGpBlendMode) {
+fn composite_layer_pixel(
+    dst: &mut [u8],
+    src_rgb: [f32; 3],
+    sa: f32,
+    mode: CpuGpBlendMode,
+    srgb: bool,
+) {
     let sa = sa.clamp(0.0, 1.0);
     if sa <= 1e-5 {
         return;
     }
-    let dr = dst[0] as f32 / 255.0;
-    let dg = dst[1] as f32 / 255.0;
-    let db = dst[2] as f32 / 255.0;
+    let decode = |b: u8| {
+        let v = b as f32 / 255.0;
+        if srgb {
+            crate::ir::srgb_to_linear(v)
+        } else {
+            v
+        }
+    };
+    let dr = decode(dst[0]);
+    let dg = decode(dst[1]);
+    let db = decode(dst[2]);
     let da = dst[3] as f32 / 255.0;
     let sr = src_rgb[0].clamp(0.0, 1.0);
     let sg = src_rgb[1].clamp(0.0, 1.0);
@@ -533,9 +555,17 @@ fn composite_layer_pixel(dst: &mut [u8], src_rgb: [f32; 3], sa: f32, mode: CpuGp
 
     if out_a > 1e-5 {
         let inv_oa = 1.0 / out_a;
-        dst[0] = ((out_p[0] * inv_oa) * 255.0).clamp(0.0, 255.0).round() as u8;
-        dst[1] = ((out_p[1] * inv_oa) * 255.0).clamp(0.0, 255.0).round() as u8;
-        dst[2] = ((out_p[2] * inv_oa) * 255.0).clamp(0.0, 255.0).round() as u8;
+        let encode = |v: f32| {
+            let c = v.clamp(0.0, 1.0);
+            if srgb {
+                crate::ir::linear_to_srgb(c)
+            } else {
+                c
+            }
+        };
+        dst[0] = (encode(out_p[0] * inv_oa) * 255.0).clamp(0.0, 255.0).round() as u8;
+        dst[1] = (encode(out_p[1] * inv_oa) * 255.0).clamp(0.0, 255.0).round() as u8;
+        dst[2] = (encode(out_p[2] * inv_oa) * 255.0).clamp(0.0, 255.0).round() as u8;
         dst[3] = (out_a * 255.0).clamp(0.0, 255.0).round() as u8;
     } else {
         dst[0] = 0;
@@ -1265,6 +1295,7 @@ fn rasterize_gp_layers_internal(
     layers: &[CpuGpLayerEx],
     lights: &[CpuGpLight],
     intra_gp_depth: bool,
+    srgb_output: bool,
 ) {
     let npx = (width as usize).saturating_mul(height as usize);
     if width == 0 || height == 0 || rgba.len() < npx * 4 {
@@ -1427,7 +1458,12 @@ fn rasterize_gp_layers_internal(
             let off = pidx * 4;
             let eff_rev = 1.0 - (1.0 - scratch.revealage[pidx]) * layer_op;
             if eff_rev < 1.0 - 1e-6 {
-                attenuate_toward_bg(&mut rgba[off..off + 4], &bg_rgba[off..off + 4], eff_rev);
+                attenuate_toward_bg(
+                    &mut rgba[off..off + 4],
+                    &bg_rgba[off..off + 4],
+                    eff_rev,
+                    srgb_output,
+                );
             }
             let acc = scratch.layer_buf[pidx];
             let pa = acc[3];
@@ -1453,6 +1489,7 @@ fn rasterize_gp_layers_internal(
                 straight_rgb,
                 sa,
                 layer_ex.layer.blend_mode,
+                srgb_output,
             );
         }
     }
@@ -1490,6 +1527,7 @@ pub fn rasterize_gp_layers_rgba(
         &ex_layers,
         &[],
         false,
+        false,
     );
 }
 
@@ -1517,6 +1555,35 @@ pub fn rasterize_gp_layers_rgba_ex(
         depth_buffer,
         layers,
         lights,
+        true,
+        false,
+    );
+}
+
+/// Display-sRGB variant of `rasterize_gp_layers_rgba_ex`: composites linear GP
+/// strokes/fills against an sRGB frame buffer and encodes the output to display
+/// sRGB, matching Blender EEVEE `Standard` view transform.
+#[allow(clippy::too_many_arguments)]
+pub fn rasterize_gp_layers_rgba_srgb_ex(
+    rgba: &mut [u8],
+    width: u32,
+    height: u32,
+    view_proj: [[f32; 4]; 4],
+    proj_11: f32,
+    depth_buffer: Option<&[f32]>,
+    layers: &[CpuGpLayerEx],
+    lights: &[CpuGpLight],
+) {
+    rasterize_gp_layers_internal(
+        rgba,
+        width,
+        height,
+        view_proj,
+        proj_11,
+        depth_buffer,
+        layers,
+        lights,
+        true,
         true,
     );
 }

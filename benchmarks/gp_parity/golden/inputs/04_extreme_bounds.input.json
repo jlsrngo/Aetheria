@@ -1,0 +1,4451 @@
+{
+  "id": "04_extreme_bounds",
+  "category": "Edge Cases",
+  "title": "1-pt dot, tiny radius 0.002, huge radius 0.35, 240-pt wave, near-plane clip",
+  "resolution": [
+    128,
+    128
+  ],
+  "frame": 0,
+  "camera": {
+    "eye": [
+      0.0,
+      -3.5,
+      0.0
+    ],
+    "target": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "up": [
+      0.0,
+      0.0,
+      1.0
+    ],
+    "fov_deg": 38.0,
+    "ortho_height": null,
+    "near": 0.05,
+    "far": 120.0
+  },
+  "lights": [],
+  "meshes": [],
+  "armature": null,
+  "lattice": null,
+  "materials": [
+    {
+      "name": "InkRed",
+      "stroke_color": [
+        1.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "fill_color": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "show_stroke": true,
+      "show_fill": false,
+      "mode": "LINE",
+      "alignment": "STROKE",
+      "holdout_stroke": false,
+      "holdout_fill": false,
+      "vertex_color_mix": 1.0,
+      "fill_style": "SOLID",
+      "fill_flip_colors": false
+    }
+  ],
+  "layer_groups": [],
+  "layers": [
+    {
+      "name": "extreme",
+      "opacity": 1.0,
+      "hide": false,
+      "blend_mode": "REGULAR",
+      "use_lights": false,
+      "parent_group": null,
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "masks": [],
+      "pass_index": 0,
+      "parent_bone": null,
+      "frames": {
+        "0": {
+          "duration": 0,
+          "drawing_id": null,
+          "strokes": [
+            {
+              "points": [
+                {
+                  "co": [
+                    -0.7,
+                    0.0,
+                    -0.6
+                  ],
+                  "radius": 0.12,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    0.0,
+                    1.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                }
+              ],
+              "material_index": 0,
+              "cyclic": false,
+              "curve_type": "POLY",
+              "start_cap": "ROUND",
+              "end_cap": "ROUND",
+              "miter_angle_deg": 180.0,
+              "fill_id": -1,
+              "fill_color": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "fill_opacity": 0.0,
+              "hide_stroke": false,
+              "is_fill_guide": false,
+              "softness": 0.0,
+              "alignment": "LINE",
+              "dots": false,
+              "holdout": false,
+              "depth_order_3d": false,
+              "use_lights": false,
+              "nurbs_order": 4,
+              "nurbs_knots": "ENDPOINT",
+              "curve_resolution": null
+            },
+            {
+              "points": [
+                {
+                  "co": [
+                    -0.7,
+                    0.0,
+                    -0.2
+                  ],
+                  "radius": 0.002,
+                  "opacity": 1.0,
+                  "color": [
+                    0.0,
+                    1.0,
+                    1.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.7,
+                    0.0,
+                    -0.2
+                  ],
+                  "radius": 0.002,
+                  "opacity": 1.0,
+                  "color": [
+                    0.0,
+                    1.0,
+                    1.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                }
+              ],
+              "material_index": 0,
+              "cyclic": false,
+              "curve_type": "POLY",
+              "start_cap": "ROUND",
+              "end_cap": "ROUND",
+              "miter_angle_deg": 180.0,
+              "fill_id": -1,
+              "fill_color": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "fill_opacity": 0.0,
+              "hide_stroke": false,
+              "is_fill_guide": false,
+              "softness": 0.0,
+              "alignment": "LINE",
+              "dots": false,
+              "holdout": false,
+              "depth_order_3d": false,
+              "use_lights": false,
+              "nurbs_order": 4,
+              "nurbs_knots": "ENDPOINT",
+              "curve_resolution": null
+            },
+            {
+              "points": [
+                {
+                  "co": [
+                    0.4,
+                    0.0,
+                    -0.45
+                  ],
+                  "radius": 0.35,
+                  "opacity": 1.0,
+                  "color": [
+                    0.2,
+                    0.3,
+                    1.0,
+                    0.8
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.6,
+                    0.0,
+                    -0.45
+                  ],
+                  "radius": 0.35,
+                  "opacity": 1.0,
+                  "color": [
+                    0.2,
+                    0.3,
+                    1.0,
+                    0.8
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                }
+              ],
+              "material_index": 0,
+              "cyclic": false,
+              "curve_type": "POLY",
+              "start_cap": "ROUND",
+              "end_cap": "ROUND",
+              "miter_angle_deg": 180.0,
+              "fill_id": -1,
+              "fill_color": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "fill_opacity": 0.0,
+              "hide_stroke": false,
+              "is_fill_guide": false,
+              "softness": 0.0,
+              "alignment": "LINE",
+              "dots": false,
+              "holdout": false,
+              "depth_order_3d": false,
+              "use_lights": false,
+              "nurbs_order": 4,
+              "nurbs_knots": "ENDPOINT",
+              "curve_resolution": null
+            },
+            {
+              "points": [
+                {
+                  "co": [
+                    -0.9,
+                    0.0,
+                    0.35
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.8924686192468619,
+                    0.0,
+                    0.37980039961925915
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.8849372384937239,
+                    0.0,
+                    0.40841275134629756
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.8774058577405858,
+                    0.0,
+                    0.4346963710092553
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.8698744769874477,
+                    0.0,
+                    0.4576034136349284
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.8623430962343096,
+                    0.0,
+                    0.47622064772118444
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.8548117154811715,
+                    0.0,
+                    0.48980586289508393
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.8472803347280335,
+                    0.0,
+                    0.497817459498269
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.8397489539748955,
+                    0.0,
+                    0.49993604045622575
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.8322175732217574,
+                    0.0,
+                    0.49607714463172925
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.8246861924686193,
+                    0.0,
+                    0.4863946140238522
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.8171548117154812,
+                    0.0,
+                    0.4712744605729385
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.8096234309623431,
+                    0.0,
+                    0.45131947708267256
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.802092050209205,
+                    0.0,
+                    0.4273252057732196
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.794560669456067,
+                    0.0,
+                    0.40024822252338565
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.7870292887029289,
+                    0.0,
+                    0.3711680012089801
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.7794979079497908,
+                    0.0,
+                    0.34124387848586296
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.7719665271966527,
+                    0.0,
+                    0.3116688346959752
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.7644351464435146,
+                    0.0,
+                    0.28362193350577214
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.7569037656903765,
+                    0.0,
+                    0.2582213163585921
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.7493723849372385,
+                    0.0,
+                    0.23647962570381076
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.7418410041841004,
+                    0.0,
+                    0.21926363413796177
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.7343096234309624,
+                    0.0,
+                    0.20725968891657257
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.7267782426778243,
+                    0.0,
+                    0.2009463494549803
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.7192468619246862,
+                    0.0,
+                    0.2005753086746239
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.7117154811715481,
+                    0.0,
+                    0.20616135880052922
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.7041841004184101,
+                    0.0,
+                    0.217481801641977
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.696652719665272,
+                    0.0,
+                    0.2340853268666019
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.6891213389121339,
+                    0.0,
+                    0.25531000431915185
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.6815899581589958,
+                    0.0,
+                    0.2803096730879365
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.6740585774058577,
+                    0.0,
+                    0.3080876752701611
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.6665271966527196,
+                    0.0,
+                    0.33753658957737553
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.6589958158995817,
+                    0.0,
+                    0.367482380727574
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.6514644351464436,
+                    0.0,
+                    0.3967312045270068
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.6439330543933055,
+                    0.0,
+                    0.42411700267079133
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.6364016736401674,
+                    0.0,
+                    0.44854798980781835
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.6288702928870293,
+                    0.0,
+                    0.46905017957737294
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.6213389121338913,
+                    0.0,
+                    0.484806214371744
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.6138075313807532,
+                    0.0,
+                    0.49518795080472294
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.6062761506276151,
+                    0.0,
+                    0.49978150180619074
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.598744769874477,
+                    0.0,
+                    0.49840373699350726
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.5912133891213389,
+                    0.0,
+                    0.4911095835019659
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.5836820083682008,
+                    0.0,
+                    0.47818983621324207
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.5761506276150627,
+                    0.0,
+                    0.46015956468111696
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.5686192468619247,
+                    0.0,
+                    0.43773757893376425
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.5610878661087866,
+                    0.0,
+                    0.41181777278626347
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.5535564853556485,
+                    0.0,
+                    0.3834334871150369
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.5460251046025104,
+                    0.0,
+                    0.35371631381800367
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.5384937238493723,
+                    0.0,
+                    0.3238509828165528
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.5309623430962342,
+                    0.0,
+                    0.2950281306122107
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.5234309623430963,
+                    0.0,
+                    0.26839683336659453
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.5158995815899582,
+                    0.0,
+                    0.24501879686096845
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.50836820083682,
+                    0.0,
+                    0.22582602963715193
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.500836820083682,
+                    0.0,
+                    0.21158368675807887
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.49330543933054394,
+                    0.0,
+                    0.20285956549002626
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.48577405857740585,
+                    0.0,
+                    0.20000146901739446
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.4782426778242678,
+                    0.0,
+                    0.20312334062730245
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.4707112970711297,
+                    0.0,
+                    0.21210072115029863
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.46317991631799166,
+                    0.0,
+                    0.2265757107546938
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.4556485355648536,
+                    0.0,
+                    0.24597123728343162
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.4481171548117155,
+                    0.0,
+                    0.26951406229993474
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.44058577405857746,
+                    0.0,
+                    0.2962656076644759
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.4330543933054393,
+                    0.0,
+                    0.32515937368275355
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.42552301255230124,
+                    0.0,
+                    0.35504345708317075
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.4179916317991632,
+                    0.0,
+                    0.38472647376523084
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.4104602510460251,
+                    0.0,
+                    0.4130250555239961
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.40292887029288704,
+                    0.0,
+                    0.43881102720608367
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.39539748953974896,
+                    0.0,
+                    0.46105638349286726
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.3878661087866109,
+                    0.0,
+                    0.47887427222847445
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.3803347280334728,
+                    0.0,
+                    0.49155435041661566
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.3728033472803347,
+                    0.0,
+                    0.4985911033542305
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.36527196652719673,
+                    0.0,
+                    0.49970399790745423
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.35774058577405865,
+                    0.0,
+                    0.49484866648239156
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.35020920502092046,
+                    0.0,
+                    0.4842186758210755
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.34267782426778237,
+                    0.0,
+                    0.4682378101062974
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.3351464435146444,
+                    0.0,
+                    0.4475431760235675
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.3276150627615062,
+                    0.0,
+                    0.4229598033280697
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.32008368200836823,
+                    0.0,
+                    0.3954677535118553
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.31255230125523015,
+                    0.0,
+                    0.3661630478449163
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.30502092050209195,
+                    0.0,
+                    0.3362139724658477
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.297489539748954,
+                    0.0,
+                    0.30681450250024017
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.2899581589958159,
+                    0.0,
+                    0.27913670204023006
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.2824267782426779,
+                    0.0,
+                    0.25428399764780746
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.27489539748953973,
+                    0.0,
+                    0.2332471882198552
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.26736401673640164,
+                    0.0,
+                    0.2168649449627743
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.25983263598326367,
+                    0.0,
+                    0.20579037621806645
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.2523012552301255,
+                    0.0,
+                    0.20046499009376056
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.2447698744769875,
+                    0.0,
+                    0.20110109292940506
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.23723849372384942,
+                    0.0,
+                    0.2076733253122814
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.22970711297071122,
+                    0.0,
+                    0.2199196730771628
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.22217573221757325,
+                    0.0,
+                    0.23735191298424857
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.21464435146443517,
+                    0.0,
+                    0.25927507663905736
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.20711297071129708,
+                    0.0,
+                    0.284815156689216
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.199581589958159,
+                    0.0,
+                    0.3129539507395068
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.19205020920502092,
+                    0.0,
+                    0.34256965386824484
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.18451882845188283,
+                    0.0,
+                    0.3724815814494428
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.17698744769874475,
+                    0.0,
+                    0.40149723932298476
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.16945606694560678,
+                    0.0,
+                    0.4284598647736549
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.16192468619246858,
+                    0.0,
+                    0.4522945430102203
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.1543933054393305,
+                    0.0,
+                    0.4720510606260658
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.14686192468619252,
+                    0.0,
+                    0.4869417876091441
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.13933054393305433,
+                    0.0,
+                    0.49637307766504646
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.13179916317991636,
+                    0.0,
+                    0.4999689350214004
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.12426778242677827,
+                    0.0,
+                    0.4975860041927924
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.11673640167364008,
+                    0.0,
+                    0.48931928511158607
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.1092050209205021,
+                    0.0,
+                    0.4754983457804084
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.10167364016736402,
+                    0.0,
+                    0.45667418343589694
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.09414225941422594,
+                    0.0,
+                    0.43359725802764876
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.08661087866108785,
+                    0.0,
+                    0.407187573748241
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.07907949790794977,
+                    0.0,
+                    0.37849800136931566
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.07154811715481169,
+                    0.0,
+                    0.3486723036064394
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.0640167364016736,
+                    0.0,
+                    0.31889953690898565
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.05648535564853563,
+                    0.0,
+                    0.29036664753178454
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.048953974895397434,
+                    0.0,
+                    0.2642111517335654
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.04142259414225935,
+                    0.0,
+                    0.24147578659336322
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.03389121338912138,
+                    0.0,
+                    0.22306693937372438
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.026359832635983294,
+                    0.0,
+                    0.20971851272081896
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.01882845188284521,
+                    0.0,
+                    0.20196266628190257
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.011297071129707126,
+                    0.0,
+                    0.20010860117950582
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.003765690376569042,
+                    0.0,
+                    0.20423023313842048
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.003765690376569042,
+                    0.0,
+                    0.2141632456990064
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.011297071129707126,
+                    0.0,
+                    0.2295116409959071
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.0188284518828451,
+                    0.0,
+                    0.24966352694329674
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.026359832635983294,
+                    0.0,
+                    0.2738155114414067
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.03389121338912138,
+                    0.0,
+                    0.30100473108429165
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.04142259414225935,
+                    0.0,
+                    0.33014723748533403
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.048953974895397545,
+                    0.0,
+                    0.3600812108788217
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.05648535564853552,
+                    0.0,
+                    0.3896132782076709
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.0640167364016736,
+                    0.0,
+                    0.4175660891413084
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.0715481171548118,
+                    0.0,
+                    0.4428252533180059
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.07907949790794977,
+                    0.0,
+                    0.4643837675719404
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.08661087866108785,
+                    0.0,
+                    0.48138216197163364
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.09414225941422594,
+                    0.0,
+                    0.4931427641739047
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.10167364016736402,
+                    0.0,
+                    0.4991967160816757
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.1092050209205021,
+                    0.0,
+                    0.4993026657367339
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.11673640167364019,
+                    0.0,
+                    0.4934563892606754
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.12426778242677827,
+                    0.0,
+                    0.4818909592476084
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.13179916317991636,
+                    0.0,
+                    0.46506745289532914
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.13933054393305444,
+                    0.0,
+                    0.4436565703124587
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.14686192468619252,
+                    0.0,
+                    0.4185118958216289
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.1543933054393306,
+                    0.0,
+                    0.39063586824618035
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.1619246861924687,
+                    0.0,
+                    0.3611398168376536
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.16945606694560655,
+                    0.0,
+                    0.3311996560855351
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.17698744769874486,
+                    0.0,
+                    0.30200900571737027
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.18451882845188272,
+                    0.0,
+                    0.2747316048469139
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.1920502092050208,
+                    0.0,
+                    0.25045491736805486
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.1995815899581591,
+                    0.0,
+                    0.2301467782010576
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.2071129707112972,
+                    0.0,
+                    0.21461680876847194
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.21464435146443528,
+                    0.0,
+                    0.20448413994392217
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.22217573221757314,
+                    0.0,
+                    0.20015272925795757
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.22970711297071122,
+                    0.0,
+                    0.2017952563860707
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.2372384937238493,
+                    0.0,
+                    0.209346238954958
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.24476987447698761,
+                    0.0,
+                    0.22250464311810106
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.2523012552301257,
+                    0.0,
+                    0.24074588482526096
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.25983263598326356,
+                    0.0,
+                    0.26334274333314023
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.26736401673640164,
+                    0.0,
+                    0.2893943532015402
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.27489539748953973,
+                    0.0,
+                    0.31786211895561733
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.2824267782426778,
+                    0.0,
+                    0.3476111206099852
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.2899581589958161,
+                    0.0,
+                    0.3774553593470882
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.297489539748954,
+                    0.0,
+                    0.40620503954741927
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.30502092050209206,
+                    0.0,
+                    0.43271400218625355
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.31255230125523015,
+                    0.0,
+                    0.45592541857705016
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.32008368200836823,
+                    0.0,
+                    0.47491392279616695
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.3276150627615063,
+                    0.0,
+                    0.48892250310207924
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.3351464435146442,
+                    0.0,
+                    0.49739268160462113
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.3426778242677825,
+                    0.0,
+                    0.49998677901609
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.35020920502092057,
+                    0.0,
+                    0.49660137685883876
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.35774058577405865,
+                    0.0,
+                    0.4873714404336228
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.36527196652719673,
+                    0.0,
+                    0.47266493817896627
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.3728033472803346,
+                    0.0,
+                    0.45306817193071086
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.3803347280334727,
+                    0.0,
+                    0.42936240291800354
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.387866108786611,
+                    0.0,
+                    0.4024927053434993
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.39539748953974907,
+                    0.0,
+                    0.3735302892572615
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.40292887029288715,
+                    0.0,
+                    0.34362979479245725
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.410460251046025,
+                    0.0,
+                    0.3139832603069328
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.4179916317991631,
+                    0.0,
+                    0.2857725995755773
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.4255230125523012,
+                    0.0,
+                    0.2601224826178602
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.4330543933054395,
+                    0.0,
+                    0.23805549865326253
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.4405857740585776,
+                    0.0,
+                    0.22045138869605657
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.44811715481171543,
+                    0.0,
+                    0.20801197305725558
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.4556485355648535,
+                    0.0,
+                    0.2012331719835326
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.4631799163179916,
+                    0.0,
+                    0.20038523488195278
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.4707112970711297,
+                    0.0,
+                    0.20550196632893586
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.478242677824268,
+                    0.0,
+                    0.21637937838847077
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.48577405857740585,
+                    0.0,
+                    0.2325838229674025
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.49330543933054394,
+                    0.0,
+                    0.2534692799964501
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.500836820083682,
+                    0.0,
+                    0.2782031122117377
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.5083682008368201,
+                    0.0,
+                    0.30579925977496136
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.5158995815899582,
+                    0.0,
+                    0.33515755136745656
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.5234309623430963,
+                    0.0,
+                    0.3651075645488761
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.5309623430962344,
+                    0.0,
+                    0.3944552868064078
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.5384937238493724,
+                    0.0,
+                    0.4220307170657388
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.5460251046025105,
+                    0.0,
+                    0.44673450994173086
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.5535564853556486,
+                    0.0,
+                    0.4675818031697439
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.5610878661087865,
+                    0.0,
+                    0.48374148095621655
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.5686192468619246,
+                    0.0,
+                    0.4945693079426131
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.5761506276150629,
+                    0.0,
+                    0.49963361283617075
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.5836820083682009,
+                    0.0,
+                    0.498732497782121
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.591213389121339,
+                    0.0,
+                    0.4919018873940362
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.5987447698744769,
+                    0.0,
+                    0.4794140965528513
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.606276150627615,
+                    0.0,
+                    0.4617669740719023
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.6138075313807531,
+                    0.0,
+                    0.4396640550357882
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.6213389121338914,
+                    0.0,
+                    0.413986513076685
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.6288702928870294,
+                    0.0,
+                    0.3857580307623338
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.6364016736401673,
+                    0.0,
+                    0.35610398860247866
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.6439330543933054,
+                    0.0,
+                    0.3262065996792936
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.6514644351464435,
+                    0.0,
+                    0.29725777854247754
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.6589958158995816,
+                    0.0,
+                    0.27041162333746854
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.6665271966527199,
+                    0.0,
+                    0.24673840555434942
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.6740585774058577,
+                    0.0,
+                    0.22718190168097283
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.6815899581589958,
+                    0.0,
+                    0.21252176781265492
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.6891213389121339,
+                    0.0,
+                    0.20334245722399685
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.696652719665272,
+                    0.0,
+                    0.20000992006117943
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.7041841004184101,
+                    0.0,
+                    0.2026570140644548
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.7117154811715481,
+                    0.0,
+                    0.21117820794930078
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.7192468619246862,
+                    0.0,
+                    0.22523378860571025
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.7267782426778243,
+                    0.0,
+                    0.24426340438786276
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.7343096234309624,
+                    0.0,
+                    0.2675084045659487
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.7418410041841005,
+                    0.0,
+                    0.29404208433670664
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.7493723849372383,
+                    0.0,
+                    0.3228066296195468
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.7569037656903767,
+                    0.0,
+                    0.35265528876581204
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.7644351464435147,
+                    0.0,
+                    0.3823980899282336
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.7719665271966528,
+                    0.0,
+                    0.41084928148330135
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.7794979079497909,
+                    0.0,
+                    0.4368746042066406
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.7870292887029288,
+                    0.0,
+                    0.4594365106089287
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.7945606694560668,
+                    0.0,
+                    0.4776355286801177
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.8020920502092052,
+                    0.0,
+                    0.4907461210000331
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.8096234309623432,
+                    0.0,
+                    0.4982456096257457
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.8171548117154813,
+                    0.0,
+                    0.49983501361175314
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.8246861924686192,
+                    0.0,
+                    0.4954509684367878
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.8322175732217573,
+                    0.0,
+                    0.4852682521473214
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.8397489539748954,
+                    0.0,
+                    0.4696928175083946
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.8472803347280334,
+                    0.0,
+                    0.4493456079479356
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.8548117154811717,
+                    0.0,
+                    0.425037802501788
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.8623430962343096,
+                    0.0,
+                    0.3977384766653722
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.8698744769874477,
+                    0.0,
+                    0.3685359684117836
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.8774058577405858,
+                    0.0,
+                    0.33859448959124694
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.8849372384937239,
+                    0.0,
+                    0.3091077124785379
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.8924686192468619,
+                    0.0,
+                    0.2812511818262351
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.9,
+                    0.0,
+                    0.2561354496050781
+                  ],
+                  "radius": 0.015,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    1.0,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                }
+              ],
+              "material_index": 0,
+              "cyclic": false,
+              "curve_type": "POLY",
+              "start_cap": "ROUND",
+              "end_cap": "ROUND",
+              "miter_angle_deg": 180.0,
+              "fill_id": -1,
+              "fill_color": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "fill_opacity": 0.0,
+              "hide_stroke": false,
+              "is_fill_guide": false,
+              "softness": 0.0,
+              "alignment": "LINE",
+              "dots": false,
+              "holdout": false,
+              "depth_order_3d": false,
+              "use_lights": false,
+              "nurbs_order": 4,
+              "nurbs_knots": "ENDPOINT",
+              "curve_resolution": null
+            },
+            {
+              "points": [
+                {
+                  "co": [
+                    -0.2,
+                    -3.48,
+                    -0.2
+                  ],
+                  "radius": 0.03,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    0.5,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.2,
+                    0.0,
+                    0.1
+                  ],
+                  "radius": 0.03,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    0.5,
+                    0.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                }
+              ],
+              "material_index": 0,
+              "cyclic": false,
+              "curve_type": "POLY",
+              "start_cap": "ROUND",
+              "end_cap": "ROUND",
+              "miter_angle_deg": 180.0,
+              "fill_id": -1,
+              "fill_color": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "fill_opacity": 0.0,
+              "hide_stroke": false,
+              "is_fill_guide": false,
+              "softness": 0.0,
+              "alignment": "LINE",
+              "dots": false,
+              "holdout": false,
+              "depth_order_3d": false,
+              "use_lights": false,
+              "nurbs_order": 4,
+              "nurbs_knots": "ENDPOINT",
+              "curve_resolution": null
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "shared_drawings": {},
+  "modifiers": [],
+  "shader_fx": [],
+  "depth_order_3d": false,
+  "check_geometry": true,
+  "check_pixels": true,
+  "geometry_mode": "exact",
+  "extra_op": null,
+  "gap_reason": null
+}

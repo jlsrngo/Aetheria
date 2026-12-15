@@ -334,6 +334,9 @@ pub struct GpStroke {
     /// Per-point NURBS rational weights (empty = unit weights).
     #[serde(default)]
     pub point_weights: Vec<f32>,
+    /// Optional per-stroke curve sampling resolution override (`None` = default 4).
+    #[serde(default)]
+    pub curve_resolution: Option<u8>,
 }
 
 impl Default for GpStroke {
@@ -363,6 +366,7 @@ impl Default for GpStroke {
             nurbs_order: default_nurbs_order(),
             nurbs_knots_mode: GpNurbsKnotsType::Endpoint,
             point_weights: Vec::new(),
+            curve_resolution: None,
         }
     }
 }
@@ -393,12 +397,27 @@ impl GpStroke {
     /// stay exact. `Poly` strokes (and strokes with fewer than two
     /// points) return a clone unchanged.
     pub fn evaluated_points(&self, resolution: usize) -> Vec<GpPoint> {
+        self.evaluated_points_with_mode(resolution, false)
+    }
+
+    /// Evaluated stroke polyline with smoothly interpolated per-point
+    /// attributes (`radius`, `opacity`, `color`, `pressure`, UV/weights) and
+    /// Blender GPv3 cyclic `ENDPOINT` NURBS alignment.
+    pub fn evaluated_points_smooth(&self, resolution: usize) -> Vec<GpPoint> {
+        self.evaluated_points_with_mode(resolution, true)
+    }
+
+    fn evaluated_points_with_mode(
+        &self,
+        resolution: usize,
+        interpolate_attrs: bool,
+    ) -> Vec<GpPoint> {
         if self.curve_type == GpCurveType::Poly || self.points.len() < 2 {
             return self.points.clone();
         }
         use geometry::grease_pencil::curve_eval::{
-            evaluate_curve_samples_ex, resolve_bezier_handles, GpHandleType, GpNurbsEvalParams,
-            GpNurbsKnotsMode,
+            eval_nurbs_full, evaluate_curve_samples_ex, resolve_bezier_handles, GpHandleType,
+            GpNurbsEvalParams, GpNurbsKnotsMode,
         };
         let to_vec3 = |c: [f32; 3]| {
             geometry::core::math::Vec3::new(c[0] as f64, c[1] as f64, c[2] as f64)
@@ -435,6 +454,42 @@ impl GpStroke {
             hl = resolved_l;
             hr = resolved_r;
         }
+        let n = self.points.len();
+        if interpolate_attrs
+            && self.curve_type == GpCurveType::Nurbs
+            && self.cyclic
+            && self.nurbs_knots_mode == GpNurbsKnotsType::Endpoint
+            && n >= self.nurbs_order.clamp(2, 8) as usize
+        {
+            let order = self.nurbs_order.clamp(2, 8) as usize;
+            let degree = order - 1;
+            let mut closed_pts = pts;
+            closed_pts.push(closed_pts[0]);
+            let mut closed_w: Vec<f64> = (0..n)
+                .map(|i| self.point_weights.get(i).copied().unwrap_or(1.0) as f64)
+                .collect();
+            closed_w.push(closed_w[0]);
+            let spans = (closed_pts.len() - degree).max(1);
+            let segs = (resolution.clamp(1, 128) * spans).clamp(4, 2048);
+            let params_open = GpNurbsEvalParams {
+                order: order as u8,
+                knots_mode: GpNurbsKnotsMode::Endpoint,
+                weights: closed_w,
+            };
+            let sampled_pts = eval_nurbs_full(&closed_pts, false, segs, &params_open);
+            let count = sampled_pts.len().saturating_sub(1).max(1);
+            let mut out = Vec::with_capacity(count);
+            for (i, v) in sampled_pts.into_iter().take(count).enumerate() {
+                let u = (i as f32 / count as f32) * (n as f32);
+                let s0 = (u.floor() as usize) % n;
+                let s1 = (s0 + 1) % n;
+                let t = u - u.floor();
+                let mut p = gp_lerp_gp_point(&self.points[s0], &self.points[s1], t);
+                p.co = [v.x as f32, v.y as f32, v.z as f32];
+                out.push(p);
+            }
+            return out;
+        }
         let nurbs_params = if self.curve_type == GpCurveType::Nurbs {
             let knots_mode = match self.nurbs_knots_mode {
                 GpNurbsKnotsType::Endpoint => GpNurbsKnotsMode::Endpoint,
@@ -449,13 +504,14 @@ impl GpStroke {
         } else {
             None
         };
+        let res = resolution.clamp(1, 128);
         let samples = evaluate_curve_samples_ex(
             &pts,
             &hl,
             &hr,
             self.geometry_curve_kind(),
             self.cyclic,
-            resolution,
+            res,
             nurbs_params.as_ref(),
         );
         let last = samples.len().saturating_sub(1);
@@ -463,12 +519,43 @@ impl GpStroke {
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                let template = if i == last {
-                    self.points[self.points.len() - 1]
+                let mut p = if interpolate_attrs {
+                    if !self.cyclic && i == last {
+                        self.points[n - 1]
+                    } else if self.curve_type == GpCurveType::Nurbs {
+                        let span_len = if self.cyclic { n } else { n - 1 };
+                        let u = (i as f32 / last.max(1) as f32) * (span_len as f32);
+                        let s0 = (u.floor() as usize).min(n - 1);
+                        let s1 = if self.cyclic {
+                            (s0 + 1) % n
+                        } else {
+                            (s0 + 1).min(n - 1)
+                        };
+                        gp_lerp_gp_point(&self.points[s0], &self.points[s1], u - u.floor())
+                    } else if i == 0 {
+                        self.points[0]
+                    } else {
+                        let seg = (i - 1) / res;
+                        let k = (i - 1) % res + 1;
+                        let s0 = seg.min(n - 1);
+                        let s1 = if self.cyclic {
+                            (s0 + 1) % n
+                        } else {
+                            (s0 + 1).min(n - 1)
+                        };
+                        gp_lerp_gp_point(
+                            &self.points[s0],
+                            &self.points[s1],
+                            k as f32 / res as f32,
+                        )
+                    }
                 } else {
-                    self.points[s.segment.min(self.points.len() - 1)]
+                    if i == last {
+                        self.points[n - 1]
+                    } else {
+                        self.points[s.segment.min(n - 1)]
+                    }
                 };
-                let mut p = template;
                 p.co = [s.point.x as f32, s.point.y as f32, s.point.z as f32];
                 p
             })
@@ -1535,7 +1622,7 @@ pub fn evaluated_gp_fill_vertices(
     let mut singleton_indices: Vec<usize> = Vec::new();
     for (si, evaluated) in strokes.iter().enumerate() {
         let stroke = &evaluated.stroke;
-        if stroke.hide_stroke || !stroke.cyclic || stroke.fill_opacity <= 0.0 {
+        if !stroke.cyclic || stroke.fill_opacity <= 0.0 {
             continue;
         }
         let style = gp_style_of(styles, evaluated);
@@ -1962,7 +2049,17 @@ pub fn gp_shrinkwrap_mode(
     target: &geometry::core::mesh::PolyMesh,
     mode: GpShrinkwrapModeDb,
 ) -> GpStroke {
-    match mode {
+    gp_shrinkwrap_with_offset(stroke, target, mode, 0.0)
+}
+
+/// Shrinkwrap v2 with normal offset (`keep_dist` in Blender `MOD_grease_pencil_shrinkwrap`).
+pub fn gp_shrinkwrap_with_offset(
+    stroke: &GpStroke,
+    target: &geometry::core::mesh::PolyMesh,
+    mode: GpShrinkwrapModeDb,
+    offset: f32,
+) -> GpStroke {
+    let mut out = match mode {
         GpShrinkwrapModeDb::NearestSurface => gp_shrinkwrap(stroke, target),
         GpShrinkwrapModeDb::NearestVertex => {
             let mut out = stroke.clone();
@@ -1981,7 +2078,17 @@ pub fn gp_shrinkwrap_mode(
             }
             out
         }
+    };
+    if offset.abs() > 1e-6 {
+        for (p, orig) in out.points.iter_mut().zip(stroke.points.iter()) {
+            let hit = glam::Vec3::from_array(p.co);
+            let dir = (glam::Vec3::from_array(orig.co) - hit).normalize_or_zero();
+            if dir.length_squared() > 0.5 {
+                p.co = (hit + dir * offset).to_array();
+            }
+        }
     }
+    out
 }
 
 fn gp_write_weight_channel(
@@ -4249,7 +4356,10 @@ mod tests {
         let mut stack = GpModifierStack::default();
         // Thickness x0.5 but only on layer "ink".
         stack.modifiers.push(GpModifierEntry {
-            modifier: GpModifier::Thickness { factor: 0.5 },
+            modifier: GpModifier::Thickness {
+                factor: 0.5,
+                use_weight_factor: false,
+            },
             influence: GpInfluence {
                 layer_name: Some("ink".to_string()),
                 ..Default::default()
@@ -4264,7 +4374,10 @@ mod tests {
         // Influence 0.5 blends halfway.
         let mut half = GpModifierStack::default();
         half.modifiers.push(GpModifierEntry {
-            modifier: GpModifier::Thickness { factor: 0.25 },
+            modifier: GpModifier::Thickness {
+                factor: 0.25,
+                use_weight_factor: false,
+            },
             influence: GpInfluence {
                 influence: 0.5,
                 ..Default::default()
@@ -4308,6 +4421,7 @@ mod tests {
                 start_frame: 0,
                 end_frame: 10,
                 fade: false,
+                discrete_points: false,
             },
             influence: GpInfluence::default(),
         });
@@ -4347,6 +4461,7 @@ mod tests {
                     start_frame: 0,
                     end_frame: 10,
                     fade: false,
+                    discrete_points: false,
                 },
                 influence: GpInfluence::default(),
             });

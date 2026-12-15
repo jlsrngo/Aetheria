@@ -119,6 +119,8 @@ scripts/parity/report/
 
 # Parity conformance transient actual outputs
 scripts/parity/actual/
+benchmarks/gp_parity/actual/
+.cache/
 
 # Motion capture data cache (L2: never commit raw or converted motion data)
 data/motion-cache/

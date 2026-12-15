@@ -1,0 +1,325 @@
+{
+  "id": "07_dots_and_squares",
+  "category": "Render Core",
+  "title": "Dots (OBJECT align) and Squares (STROKE align) with hardness=0.5",
+  "resolution": [
+    128,
+    128
+  ],
+  "frame": 0,
+  "camera": {
+    "eye": [
+      0.0,
+      -3.5,
+      0.0
+    ],
+    "target": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "up": [
+      0.0,
+      0.0,
+      1.0
+    ],
+    "fov_deg": 38.0,
+    "ortho_height": null,
+    "near": 0.05,
+    "far": 120.0
+  },
+  "lights": [],
+  "meshes": [],
+  "armature": null,
+  "lattice": null,
+  "materials": [
+    {
+      "name": "DotsMat",
+      "stroke_color": [
+        1.0,
+        0.2,
+        0.2,
+        1.0
+      ],
+      "fill_color": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "show_stroke": true,
+      "show_fill": false,
+      "mode": "DOTS",
+      "alignment": "OBJECT",
+      "holdout_stroke": false,
+      "holdout_fill": false,
+      "vertex_color_mix": 1.0,
+      "fill_style": "SOLID",
+      "fill_flip_colors": false
+    },
+    {
+      "name": "SquaresMat",
+      "stroke_color": [
+        0.2,
+        0.8,
+        1.0,
+        1.0
+      ],
+      "fill_color": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "show_stroke": true,
+      "show_fill": false,
+      "mode": "SQUARES",
+      "alignment": "STROKE",
+      "holdout_stroke": false,
+      "holdout_fill": false,
+      "vertex_color_mix": 1.0,
+      "fill_style": "SOLID",
+      "fill_flip_colors": false
+    }
+  ],
+  "layer_groups": [],
+  "layers": [
+    {
+      "name": "dots_sq",
+      "opacity": 1.0,
+      "hide": false,
+      "blend_mode": "REGULAR",
+      "use_lights": false,
+      "parent_group": null,
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "masks": [],
+      "pass_index": 0,
+      "parent_bone": null,
+      "frames": {
+        "0": {
+          "duration": 0,
+          "drawing_id": null,
+          "strokes": [
+            {
+              "points": [
+                {
+                  "co": [
+                    -0.6,
+                    0.0,
+                    0.35
+                  ],
+                  "radius": 0.1,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    0.2,
+                    0.2,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.19999999999999996,
+                    0.0,
+                    0.35
+                  ],
+                  "radius": 0.1,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    0.2,
+                    0.2,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.20000000000000007,
+                    0.0,
+                    0.35
+                  ],
+                  "radius": 0.1,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    0.2,
+                    0.2,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.6000000000000002,
+                    0.0,
+                    0.35
+                  ],
+                  "radius": 0.1,
+                  "opacity": 1.0,
+                  "color": [
+                    1.0,
+                    0.2,
+                    0.2,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                }
+              ],
+              "material_index": 0,
+              "cyclic": false,
+              "curve_type": "POLY",
+              "start_cap": "ROUND",
+              "end_cap": "ROUND",
+              "miter_angle_deg": 180.0,
+              "fill_id": -1,
+              "fill_color": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "fill_opacity": 0.0,
+              "hide_stroke": false,
+              "is_fill_guide": false,
+              "softness": 0.5,
+              "alignment": "OBJECT",
+              "dots": true,
+              "holdout": false,
+              "depth_order_3d": false,
+              "use_lights": false,
+              "nurbs_order": 4,
+              "nurbs_knots": "ENDPOINT",
+              "curve_resolution": null
+            },
+            {
+              "points": [
+                {
+                  "co": [
+                    -0.6,
+                    0.0,
+                    -0.35
+                  ],
+                  "radius": 0.1,
+                  "opacity": 1.0,
+                  "color": [
+                    0.2,
+                    0.8,
+                    1.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.19999999999999996,
+                    0.0,
+                    -0.22999999999999998
+                  ],
+                  "radius": 0.1,
+                  "opacity": 1.0,
+                  "color": [
+                    0.2,
+                    0.8,
+                    1.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.20000000000000007,
+                    0.0,
+                    -0.35
+                  ],
+                  "radius": 0.1,
+                  "opacity": 1.0,
+                  "color": [
+                    0.2,
+                    0.8,
+                    1.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.6000000000000002,
+                    0.0,
+                    -0.22999999999999998
+                  ],
+                  "radius": 0.1,
+                  "opacity": 1.0,
+                  "color": [
+                    0.2,
+                    0.8,
+                    1.0,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                }
+              ],
+              "material_index": 1,
+              "cyclic": false,
+              "curve_type": "POLY",
+              "start_cap": "ROUND",
+              "end_cap": "ROUND",
+              "miter_angle_deg": 180.0,
+              "fill_id": -1,
+              "fill_color": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "fill_opacity": 0.0,
+              "hide_stroke": false,
+              "is_fill_guide": false,
+              "softness": 0.5,
+              "alignment": "STROKE",
+              "dots": false,
+              "holdout": false,
+              "depth_order_3d": false,
+              "use_lights": false,
+              "nurbs_order": 4,
+              "nurbs_knots": "ENDPOINT",
+              "curve_resolution": null
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "shared_drawings": {},
+  "modifiers": [],
+  "shader_fx": [],
+  "depth_order_3d": false,
+  "check_geometry": true,
+  "check_pixels": true,
+  "geometry_mode": "exact",
+  "extra_op": null,
+  "gap_reason": null
+}

@@ -166,10 +166,70 @@ jobs:
           path: scratch/visual-regression-report.*
           retention-days: 7
 
+  grease-pencil-blender-parity:
+    name: Grease Pencil Direct Blender 5.3.1 Parity
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-ci.txt
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache pinned Blender 5.3.1 binary
+        id: cache-blender
+        uses: actions/cache@v4
+        with:
+          path: .cache/blender/blender-5.3.1-windows-x64
+          key: blender-5.3.1-win64-7545c1e6e505
+
+      - name: Install, verify SHA256, and bind explicit BLENDER_BIN
+        shell: pwsh
+        run: |
+          node scripts/ensure-blender-bin.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $bin = Join-Path $env:GITHUB_WORKSPACE ".cache\blender\blender-5.3.1-windows-x64\blender.exe"
+          if (-not (Test-Path $bin)) { throw "BLENDER_BIN missing at $bin" }
+          "BLENDER_BIN=$bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          & $bin --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Generate 57 Blender 5.3.1 golden GP scenes & renders
+        shell: pwsh
+        run: |
+          & $env:BLENDER_BIN --background --factory-startup --python-exit-code 1 --python benchmarks\gp_parity\generate_blender_gp_fixtures.py -- --out benchmarks\gp_parity\golden
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run direct Blender GP parity suite (geometry + pixel metrics)
+        shell: pwsh
+        run: |
+          cargo test -p scene-core --test gp_blender_parity -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gp-blender-parity-report
+          path: |
+            benchmarks/gp_parity/golden/
+            benchmarks/gp_parity/actual/
+          retention-days: 7
+
   ci-gate:
     name: CI Final Gate
     runs-on: windows-latest
-    needs: [frontend, rust-tests, engine-build, browser-e2e, visual-regression]
+    needs: [frontend, rust-tests, engine-build, browser-e2e, visual-regression, grease-pencil-blender-parity]
     if: always()
     steps:
       - name: Verify all mandatory CI jobs succeeded
@@ -181,6 +241,7 @@ jobs:
             "engine-build" = "${{ needs.engine-build.result }}"
             "browser-e2e" = "${{ needs.browser-e2e.result }}"
             "visual-regression" = "${{ needs.visual-regression.result }}"
+            "grease-pencil-blender-parity" = "${{ needs.grease-pencil-blender-parity.result }}"
           }
           $failed = @()
           foreach ($k in $results.Keys) {

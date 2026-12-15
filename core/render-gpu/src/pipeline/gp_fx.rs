@@ -379,9 +379,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             glow_acc = select(0.0, src.a, lum >= threshold);
             wsum = 1.0;
         } else {
-            for (var iy = -3; iy <= 3; iy++) {
-                for (var ix = -3; ix <= 3; ix++) {
-                    let t = vec2<f32>(f32(ix), f32(iy)) / 3.0;
+            for (var iy = -10; iy <= 10; iy++) {
+                for (var ix = -10; ix <= 10; ix++) {
+                    let t = vec2<f32>(f32(ix), f32(iy)) / 10.0;
                     let w = exp(-2.0 * dot(t, t));
                     let s = sample_zero(in.uv + t * radius * u.screen_size.zw);
                     let s_rgb = select(vec3<f32>(0.0), s.rgb / max(s.a, 1e-4), s.a > 1e-4);

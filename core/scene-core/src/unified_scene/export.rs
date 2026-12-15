@@ -324,7 +324,16 @@ impl UnifiedScene {
                 Ok((frame, rgba, None, extra_passes))
             }
             RenderBackend::JolteonCpu { path_traced, spp } => {
-                let frame = self.evaluate_at(time_s)?;
+                let has_lineart = self.grease_pencil_datablocks.values().any(|db| {
+                    db.modifier_stack.modifiers.iter().any(|e| {
+                        matches!(e.modifier, crate::grease_pencil::GpModifier::LineArt { .. })
+                    })
+                });
+                let frame = if has_lineart {
+                    self.evaluate_at_uncached_ex_cam(time_s, true, Some(camera.eye))?
+                } else {
+                    self.evaluate_at(time_s)?
+                };
                 let layer_ov = self
                     .active_view_layer_spec()
                     .and_then(|l| l.material_override.as_deref())
@@ -426,189 +435,35 @@ impl UnifiedScene {
                     BTreeMap::new()
                 };
                 if !frame.gp_strokes.is_empty() {
-                    let mut gp_onion: std::collections::BTreeMap<
-                        String,
-                        crate::grease_pencil::GpOnionSettings,
-                    > = std::collections::BTreeMap::new();
-                    let mut referenced_masks: std::collections::HashSet<(String, String)> =
-                        std::collections::HashSet::new();
-                    for datablock in self.grease_pencil_datablocks.values() {
-                        gp_onion.insert(datablock.name.clone(), datablock.onion.clone());
-                        for layer in &datablock.layers {
-                            for mask in &layer.masks {
-                                referenced_masks
-                                    .insert((datablock.name.clone(), mask.layer_name.clone()));
-                            }
-                        }
-                    }
-
-                    // Group consecutive evaluated strokes per (datablock, layer, onion).
-                    struct CpuGpGroup<'a> {
-                        db: &'a str,
-                        li: usize,
-                        layer_name: String,
-                        is_onion: bool,
-                        slice: &'a [EvaluatedGpStroke],
-                    }
-                    let mut groups: Vec<CpuGpGroup<'_>> = Vec::new();
-                    let mut start = 0usize;
-                    while start < frame.gp_strokes.len() {
-                        let db = frame.gp_strokes[start].datablock.as_str();
-                        let li = frame.gp_strokes[start].layer_index;
-                        let mut end = start + 1;
-                        while end < frame.gp_strokes.len()
-                            && frame.gp_strokes[end].datablock == db
-                            && frame.gp_strokes[end].layer_index == li
-                            && frame.gp_strokes[end].onion_fade
-                                == frame.gp_strokes[start].onion_fade
-                            && frame.gp_strokes[end].onion_before
-                                == frame.gp_strokes[start].onion_before
-                        {
-                            end += 1;
-                        }
-                        let layer_name = self
-                            .grease_pencil_datablocks
-                            .get(db)
-                            .and_then(|d| d.layers.get(li))
-                            .map(|l| l.name.clone())
-                            .unwrap_or_default();
-                        let slice = &frame.gp_strokes[start..end];
-                        let is_onion = slice[0].onion_fade.is_some();
-                        if !is_onion {
-                            if let Some(m) = slice[0].mask_datablock.as_ref().zip(slice[0].mask_layer.as_ref()) {
-                                referenced_masks.insert((m.0.clone(), m.1.clone()));
-                            }
-                        }
-                        groups.push(CpuGpGroup {
-                            db,
-                            li,
-                            layer_name,
-                            is_onion,
-                            slice,
-                        });
-                        start = end;
-                    }
-
-                    let mut styles_cache: std::collections::HashMap<
-                        String,
-                        BTreeMap<String, crate::grease_pencil::GpMaterialStyle>,
-                    > = std::collections::HashMap::new();
-                    let mut mask_sources: std::collections::HashMap<
-                        (String, String),
-                        (
-                            Vec<render_cpu::cpu::gp::CpuGpFillTriangle>,
-                            Vec<render_cpu::cpu::gp::CpuGpSegmentEx>,
-                        ),
-                    > = std::collections::HashMap::new();
-                    for g in &groups {
-                        if g.is_onion
-                            || !referenced_masks
-                                .contains(&(g.db.to_string(), g.layer_name.clone()))
-                        {
-                            continue;
-                        }
-                        let styles = styles_cache
-                            .entry(g.db.to_string())
-                            .or_insert_with(|| {
-                                self.gp_styles_for_datablock(g.db, &frame.gp_parameters)
-                            });
-                        let (fills_ex, segs_ex) =
-                            build_cpu_gp_segments_and_fills(g.slice, styles, &gp_onion);
-                        let mask_tris = fills_ex.into_iter().map(|f| f.tri).collect();
-                        mask_sources
-                            .insert((g.db.to_string(), g.layer_name.clone()), (mask_tris, segs_ex));
-                    }
-
-                    let mut raw_cpu_layers: Vec<(bool, render_cpu::cpu::gp::CpuGpLayerEx)> =
-                        Vec::new();
-                    for g in &groups {
-                        if !g.slice[0].layer_visible {
-                            continue;
-                        }
-                        let styles = styles_cache
-                            .entry(g.db.to_string())
-                            .or_insert_with(|| {
-                                self.gp_styles_for_datablock(g.db, &frame.gp_parameters)
-                            });
-                        let (fills_ex, segs_ex) =
-                            build_cpu_gp_segments_and_fills(g.slice, styles, &gp_onion);
-                        let blend_mode = gp_blend_to_cpu(g.slice[0].blend_mode, g.is_onion);
-                        let mut masks = Vec::new();
-                        if !g.is_onion {
-                            let layer_masks = self
-                                .grease_pencil_datablocks
-                                .get(g.db)
-                                .and_then(|d| d.layers.get(g.li))
-                                .map(|l| l.masks.as_slice())
-                                .unwrap_or(&[]);
-                            if !layer_masks.is_empty() {
-                                for m in layer_masks {
-                                    if let Some((mf, ms)) =
-                                        mask_sources.get(&(g.db.to_string(), m.layer_name.clone()))
-                                    {
-                                        masks.push((mf.clone(), ms.clone(), m.invert));
-                                    }
-                                }
-                            } else if let (Some(mdb), Some(mlayer)) =
-                                (&g.slice[0].mask_datablock, &g.slice[0].mask_layer)
-                            {
-                                if let Some((mf, ms)) =
-                                    mask_sources.get(&(mdb.clone(), mlayer.clone()))
-                                {
-                                    masks.push((mf.clone(), ms.clone(), g.slice[0].mask_invert));
-                                }
-                            }
-                        }
-                        let any_depth_3d = segs_ex.iter().any(|s| s.depth_order_3d)
-                            || fills_ex.iter().any(|f| f.depth_order_3d);
-                        let any_lights = segs_ex.iter().any(|s| s.use_lights)
-                            || fills_ex.iter().any(|f| f.use_lights);
-                        raw_cpu_layers.push((
-                            g.is_onion,
-                            render_cpu::cpu::gp::CpuGpLayerEx {
-                                layer: render_cpu::cpu::gp::CpuGpLayer {
-                                    opacity: 1.0,
-                                    blend_mode,
-                                    fills: Vec::new(),
-                                    segments: Vec::new(),
-                                },
-                                fills_ex,
-                                segments_ex: segs_ex,
-                                depth_order_3d: any_depth_3d,
-                                use_lights: any_lights,
-                                masks,
-                                ..Default::default()
-                            },
-                        ));
-                    }
-                    raw_cpu_layers.sort_by_key(|(is_onion, _)| if *is_onion { 0 } else { 1 });
-                    let cpu_layers: Vec<_> = raw_cpu_layers.into_iter().map(|(_, l)| l).collect();
-                    let aspect = (width as f32 / height.max(1) as f32).max(0.1);
-                    let vp = camera.view_proj(aspect);
-                    let ndc_depth =
-                        build_cpu_gp_ndc_depth(&out, camera, vp, width, height, path_traced);
-                    let cpu_lights = self.build_cpu_gp_lights(light_dir, offline_options);
-                    render_cpu::cpu::gp::rasterize_gp_layers_rgba_ex(
+                    let ndc_depth = build_cpu_gp_ndc_depth(
+                        &out,
+                        camera,
+                        camera.view_proj((width as f32 / height.max(1) as f32).max(0.1)),
+                        width,
+                        height,
+                        path_traced,
+                    );
+                    self.render_cpu_gp_overlay(
+                        &frame,
                         &mut out.rgba8,
                         width,
                         height,
-                        vp.to_cols_array_2d(),
-                        camera.proj_11(aspect),
+                        camera,
                         ndc_depth.as_deref(),
-                        &cpu_layers,
-                        &cpu_lights,
+                        light_dir,
+                        &offline_opts,
                     );
                     if collect_passes && needs_gp_aov {
                         let mut gp_aov = vec![0u8; (width as usize) * (height as usize) * 4];
-                        render_cpu::cpu::gp::rasterize_gp_layers_rgba_ex(
+                        self.render_cpu_gp_overlay(
+                            &frame,
                             &mut gp_aov,
                             width,
                             height,
-                            vp.to_cols_array_2d(),
-                            camera.proj_11(aspect),
+                            camera,
                             ndc_depth.as_deref(),
-                            &cpu_layers,
-                            &cpu_lights,
+                            light_dir,
+                            &offline_opts,
                         );
                         extra_passes.insert(
                             "GreasePencil".to_string(),
@@ -622,6 +477,15 @@ impl UnifiedScene {
                         crate::compositor::FloatImage::from_rgba8(width, height, &gp_aov)?,
                     );
                 }
+                if transparent_bg {
+                    for px in out.rgba8.chunks_exact_mut(4) {
+                        if px[3] == 0 {
+                            px[0] = 0;
+                            px[1] = 0;
+                            px[2] = 0;
+                        }
+                    }
+                }
                 if out.audit.nan_count > 0 {
                     return Err(format!(
                         "[CHECK] JolteonCpu render produced {} NaN pixels",
@@ -633,18 +497,196 @@ impl UnifiedScene {
         }
     }
 
+    fn render_cpu_gp_overlay(
+        &self,
+        frame: &EvaluatedSceneFrame,
+        rgba8: &mut [u8],
+        width: u32,
+        height: u32,
+        camera: &Camera3D,
+        ndc_depth: Option<&[f32]>,
+        light_dir: Vec3,
+        offline_opts: &OfflineRenderOptions,
+    ) {
+        let mut gp_onion: std::collections::BTreeMap<
+            String,
+            crate::grease_pencil::GpOnionSettings,
+        > = std::collections::BTreeMap::new();
+        let mut referenced_masks: std::collections::HashSet<(String, String)> =
+            std::collections::HashSet::new();
+        for datablock in self.grease_pencil_datablocks.values() {
+            gp_onion.insert(datablock.name.clone(), datablock.onion.clone());
+            for layer in &datablock.layers {
+                for mask in &layer.masks {
+                    referenced_masks.insert((datablock.name.clone(), mask.layer_name.clone()));
+                }
+            }
+        }
+
+        // Group consecutive evaluated strokes per (datablock, layer, onion).
+        struct CpuGpGroup<'a> {
+            db: &'a str,
+            li: usize,
+            layer_name: String,
+            is_onion: bool,
+            slice: &'a [EvaluatedGpStroke],
+        }
+        let mut groups: Vec<CpuGpGroup<'_>> = Vec::new();
+        let mut start = 0usize;
+        while start < frame.gp_strokes.len() {
+            let db = frame.gp_strokes[start].datablock.as_str();
+            let li = frame.gp_strokes[start].layer_index;
+            let mut end = start + 1;
+            while end < frame.gp_strokes.len()
+                && frame.gp_strokes[end].datablock == db
+                && frame.gp_strokes[end].layer_index == li
+                && frame.gp_strokes[end].onion_fade == frame.gp_strokes[start].onion_fade
+                && frame.gp_strokes[end].onion_before == frame.gp_strokes[start].onion_before
+            {
+                end += 1;
+            }
+            let layer_name = self
+                .grease_pencil_datablocks
+                .get(db)
+                .and_then(|d| d.layers.get(li))
+                .map(|l| l.name.clone())
+                .unwrap_or_default();
+            let slice = &frame.gp_strokes[start..end];
+            let is_onion = slice[0].onion_fade.is_some();
+            if !is_onion {
+                if let Some(m) = slice[0]
+                    .mask_datablock
+                    .as_ref()
+                    .zip(slice[0].mask_layer.as_ref())
+                {
+                    referenced_masks.insert((m.0.clone(), m.1.clone()));
+                }
+            }
+            groups.push(CpuGpGroup {
+                db,
+                li,
+                layer_name,
+                is_onion,
+                slice,
+            });
+            start = end;
+        }
+
+        let mut styles_cache: std::collections::HashMap<
+            String,
+            BTreeMap<String, crate::grease_pencil::GpMaterialStyle>,
+        > = std::collections::HashMap::new();
+        let mut mask_sources: std::collections::HashMap<
+            (String, String),
+            (
+                Vec<render_cpu::cpu::gp::CpuGpFillTriangle>,
+                Vec<render_cpu::cpu::gp::CpuGpSegmentEx>,
+            ),
+        > = std::collections::HashMap::new();
+        for g in &groups {
+            if g.is_onion
+                || !referenced_masks.contains(&(g.db.to_string(), g.layer_name.clone()))
+            {
+                continue;
+            }
+            let styles = styles_cache
+                .entry(g.db.to_string())
+                .or_insert_with(|| self.gp_styles_for_datablock(g.db, &frame.gp_parameters));
+            let (fills_ex, segs_ex) = build_cpu_gp_segments_and_fills(g.slice, styles, &gp_onion);
+            let mask_tris = fills_ex.into_iter().map(|f| f.tri).collect();
+            mask_sources.insert(
+                (g.db.to_string(), g.layer_name.clone()),
+                (mask_tris, segs_ex),
+            );
+        }
+
+        let mut raw_cpu_layers: Vec<(bool, render_cpu::cpu::gp::CpuGpLayerEx)> = Vec::new();
+        for g in &groups {
+            if !g.slice[0].layer_visible {
+                continue;
+            }
+            let styles = styles_cache
+                .entry(g.db.to_string())
+                .or_insert_with(|| self.gp_styles_for_datablock(g.db, &frame.gp_parameters));
+            let (fills_ex, segs_ex) = build_cpu_gp_segments_and_fills(g.slice, styles, &gp_onion);
+            let blend_mode = gp_blend_to_cpu(g.slice[0].blend_mode, g.is_onion);
+            let mut masks = Vec::new();
+            if !g.is_onion {
+                let layer_masks = self
+                    .grease_pencil_datablocks
+                    .get(g.db)
+                    .and_then(|d| d.layers.get(g.li))
+                    .map(|l| l.masks.as_slice())
+                    .unwrap_or(&[]);
+                if !layer_masks.is_empty() {
+                    for m in layer_masks {
+                        if let Some((mf, ms)) =
+                            mask_sources.get(&(g.db.to_string(), m.layer_name.clone()))
+                        {
+                            masks.push((mf.clone(), ms.clone(), m.invert));
+                        }
+                    }
+                } else if let (Some(mdb), Some(mlayer)) =
+                    (&g.slice[0].mask_datablock, &g.slice[0].mask_layer)
+                {
+                    if let Some((mf, ms)) = mask_sources.get(&(mdb.clone(), mlayer.clone())) {
+                        masks.push((mf.clone(), ms.clone(), g.slice[0].mask_invert));
+                    }
+                }
+            }
+            let any_depth_3d =
+                segs_ex.iter().any(|s| s.depth_order_3d) || fills_ex.iter().any(|f| f.depth_order_3d);
+            let any_lights =
+                segs_ex.iter().any(|s| s.use_lights) || fills_ex.iter().any(|f| f.use_lights);
+            raw_cpu_layers.push((
+                g.is_onion,
+                render_cpu::cpu::gp::CpuGpLayerEx {
+                    layer: render_cpu::cpu::gp::CpuGpLayer {
+                        opacity: 1.0,
+                        blend_mode,
+                        fills: Vec::new(),
+                        segments: Vec::new(),
+                    },
+                    fills_ex,
+                    segments_ex: segs_ex,
+                    depth_order_3d: any_depth_3d,
+                    use_lights: any_lights,
+                    masks,
+                    ..Default::default()
+                },
+            ));
+        }
+        raw_cpu_layers.sort_by_key(|(is_onion, _)| if *is_onion { 0 } else { 1 });
+        let cpu_layers: Vec<_> = raw_cpu_layers.into_iter().map(|(_, l)| l).collect();
+        let aspect = (width as f32 / height.max(1) as f32).max(0.1);
+        let vp = camera.view_proj(aspect);
+        let cpu_lights = self.build_cpu_gp_lights(light_dir, offline_opts);
+        render_cpu::cpu::gp::rasterize_gp_layers_rgba_srgb_ex(
+            rgba8,
+            width,
+            height,
+            vp.to_cols_array_2d(),
+            camera.proj_11(aspect),
+            ndc_depth,
+            &cpu_layers,
+            &cpu_lights,
+        );
+    }
+
     fn gp_shader_fx_to_gpu(
         stack: &crate::grease_pencil::GpShaderFxStack,
+        dist_fac: f32,
     ) -> Vec<render_gpu::pipeline::gp_fx::GpuGpShaderFx> {
         use crate::grease_pencil::{fx::GpFlipAxis, GpShaderFx};
         use render_gpu::pipeline::gp_fx::GpuGpShaderFx;
+        let df = dist_fac.max(1e-4);
         stack
             .effects
             .iter()
             .filter(|e| e.enabled)
             .map(|e| match &e.effect {
                 GpShaderFx::Blur { radius } => GpuGpShaderFx::Blur {
-                    radius_px: (*radius * 8.0).max(0.0),
+                    radius_px: (radius * df).max(0.0),
                     samples: 8,
                     rotation_deg: 0.0,
                 },
@@ -691,11 +733,11 @@ impl UnifiedScene {
                 } => GpuGpShaderFx::Glow {
                     color: *color,
                     threshold: 0.05,
-                    radius_px: (*radius * 8.0).max(0.0),
+                    radius_px: radius.max(0.0),
                     blend_alpha: strength.clamp(0.0, 1.0),
                 },
                 GpShaderFx::Pixelize { cell_size } => {
-                    let px = (*cell_size * 32.0).max(1.0);
+                    let px = (cell_size * df).max(1.0);
                     GpuGpShaderFx::Pixelize { size_px: [px, px] }
                 }
                 GpShaderFx::Rim { strength, color } => GpuGpShaderFx::Rim {
@@ -706,8 +748,8 @@ impl UnifiedScene {
                         color[3] * strength.clamp(0.0, 1.0),
                     ],
                     mask_color: [0.0; 4],
-                    offset_px: [3.0, -3.0],
-                    blur_px: 2.0,
+                    offset_px: [50.0 * df, -50.0 * df],
+                    blur_px: 10.0 * df,
                 },
                 GpShaderFx::Shadow {
                     offset,
@@ -715,14 +757,14 @@ impl UnifiedScene {
                     blur_radius,
                 } => GpuGpShaderFx::Shadow {
                     color: [0.0, 0.0, 0.0, strength.clamp(0.0, 1.0)],
-                    offset_px: [offset[0] * 64.0, -offset[1] * 64.0],
-                    blur_px: (*blur_radius * 8.0).max(0.0),
+                    offset_px: [offset[0] * df, -offset[1] * df],
+                    blur_px: (blur_radius * df).max(0.0),
                     scale: [1.0, 1.0],
                     rotation_deg: 0.0,
                 },
                 GpShaderFx::Swirl { angle_deg, radius } => GpuGpShaderFx::Swirl {
                     angle_deg: *angle_deg,
-                    radius_px: (*radius * 128.0).max(16.0),
+                    radius_px: (radius * df).max(0.0),
                     center_uv: [0.5, 0.5],
                 },
                 GpShaderFx::Wave {
@@ -731,28 +773,37 @@ impl UnifiedScene {
                     phase,
                 } => {
                     let period = if *frequency > 1e-4 {
-                        (128.0 / *frequency).max(4.0)
+                        ((1.0 / *frequency) * df).max(4.0)
                     } else {
-                        64.0
+                        64.0 * df
                     };
                     GpuGpShaderFx::Wave {
-                        amplitude_px: *amplitude * 64.0,
+                        amplitude_px: amplitude * df,
                         period_px: period,
                         phase: *phase,
-                        orientation: 0,
+                        orientation: 1,
                     }
                 }
             })
             .collect()
     }
 
-    fn evaluate_at_for_gpu(&self, time_s: f32) -> Result<EvaluatedSceneFrame, String> {
+    fn evaluate_at_for_gpu(
+        &self,
+        time_s: f32,
+        camera_eye: Option<Vec3>,
+    ) -> Result<EvaluatedSceneFrame, String> {
         let has_gpu_fx = self
             .grease_pencil_datablocks
             .values()
             .any(|db| db.shader_fx.effects.iter().any(|e| e.enabled));
-        if has_gpu_fx {
-            self.evaluate_at_uncached_ex(time_s, false)
+        let has_lineart = self.grease_pencil_datablocks.values().any(|db| {
+            db.modifier_stack.modifiers.iter().any(|e| {
+                matches!(e.modifier, crate::grease_pencil::GpModifier::LineArt { .. })
+            })
+        });
+        if has_gpu_fx || has_lineart {
+            self.evaluate_at_uncached_ex_cam(time_s, !has_gpu_fx, camera_eye)
         } else {
             self.evaluate_at(time_s)
         }
@@ -764,6 +815,9 @@ impl UnifiedScene {
         &self,
         renderer: &mut RigRenderer,
         frame: &EvaluatedSceneFrame,
+        width: u32,
+        height: u32,
+        camera: &Camera3D,
         light_dir: Vec3,
     ) -> Result<(), String> {
         // K-GP1/K-GP6 bridge: upload evaluated GP grouped per
@@ -927,7 +981,17 @@ impl UnifiedScene {
                     &db.shader_fx,
                     &frame.gp_parameters,
                 );
-                let gpu_fx = Self::gp_shader_fx_to_gpu(fx_override.as_ref().unwrap_or(&db.shader_fx));
+                let aspect = (width as f32 / height.max(1) as f32).max(0.1);
+                let clip_w = (camera.view_proj(aspect) * glam::Vec4::new(0.0, 0.0, 0.0, 1.0))
+                    .w
+                    .abs()
+                    .max(0.1);
+                let dist_fac =
+                    ((camera.proj_11(aspect) * height as f32) / (2000.0 * clip_w)).max(1e-4);
+                let gpu_fx = Self::gp_shader_fx_to_gpu(
+                    fx_override.as_ref().unwrap_or(&db.shader_fx),
+                    dist_fac,
+                );
                 renderer.set_gp_layer_shader_fx(key, &gpu_fx);
             } else {
                 renderer.remove_gp_layer_shader_fx(key);
@@ -960,7 +1024,7 @@ impl UnifiedScene {
         clear_color: [f32; 4],
         light_dir: Vec3,
     ) -> Result<(EvaluatedSceneFrame, Vec<u8>), String> {
-        let frame = self.evaluate_at_for_gpu(time_s)?;
+        let frame = self.evaluate_at_for_gpu(time_s, Some(camera.eye))?;
         let mut items = Vec::with_capacity(self.build_order.len());
 
         let head_fwd_yup = frame
@@ -1167,7 +1231,7 @@ impl UnifiedScene {
                 let _ = renderer.register_material_wgsl(entity_id, wgsl_src);
             }
         }
-        self.upload_evaluated_gp(renderer, &frame, light_dir)?;
+        self.upload_evaluated_gp(renderer, &frame, width, height, camera, light_dir)?;
         // B4 bridge: Rig2D placements deform + upload as mesh items.
         for (pi, placement) in self.rig2d_placements.iter().enumerate() {
             let meshes = crate::bridges::rig2d_bridge::rig2d_placement_meshes(placement);
@@ -1217,8 +1281,8 @@ impl UnifiedScene {
         time_s: f32,
         light_dir: Vec3,
     ) -> Result<(EvaluatedSceneFrame, Vec<u8>), String> {
-        let frame = self.evaluate_at_for_gpu(time_s)?;
-        self.upload_evaluated_gp(renderer, &frame, light_dir)?;
+        let frame = self.evaluate_at_for_gpu(time_s, Some(camera.eye))?;
+        self.upload_evaluated_gp(renderer, &frame, width, height, camera, light_dir)?;
         if let Some(rp) = self.render_profile {
             renderer.set_render_profile(rp);
         }
@@ -1233,6 +1297,40 @@ impl UnifiedScene {
             camera,
             &[],
         )?;
+        Ok((frame, rgba))
+    }
+
+    /// Renders only Grease Pencil strokes/fills on the CPU rasterizer over transparent black.
+    pub fn render_gp_aov_cpu_rgba(
+        &self,
+        width: u32,
+        height: u32,
+        camera: &Camera3D,
+        time_s: f32,
+        light_dir: Vec3,
+    ) -> Result<(EvaluatedSceneFrame, Vec<u8>), String> {
+        let frame = self.evaluate_at_uncached_ex_cam(time_s, true, Some(camera.eye))?;
+        let mut rgba = vec![0u8; (width as usize) * (height as usize) * 4];
+        if !frame.gp_strokes.is_empty() {
+            let offline_opts = OfflineRenderOptions::default();
+            self.render_cpu_gp_overlay(
+                &frame,
+                &mut rgba,
+                width,
+                height,
+                camera,
+                None,
+                light_dir,
+                &offline_opts,
+            );
+            for px in rgba.chunks_exact_mut(4) {
+                if px[3] == 0 {
+                    px[0] = 0;
+                    px[1] = 0;
+                    px[2] = 0;
+                }
+            }
+        }
         Ok((frame, rgba))
     }
 

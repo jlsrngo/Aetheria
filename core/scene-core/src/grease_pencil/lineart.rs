@@ -6,7 +6,7 @@
 
 use super::{default_gp_true, gp_convert_points_to_stroke, GpStroke};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 /// LineArt parameters (kernel K-GP14): edge category switches, per-edge
 /// crease marks, occlusion level range, and chain post-processing.
@@ -39,6 +39,16 @@ pub struct GpLineArtParams {
     /// Optional RDP collinearity smoothing tolerance for stitched chains.
     #[serde(default)]
     pub chain_smooth_tolerance: f32,
+    /// Optional target mesh entity id (None = all scene mesh entities).
+    #[serde(default)]
+    pub target_entity: Option<String>,
+    /// Default stroke point radius for generated LineArt strokes.
+    #[serde(default = "default_lineart_radius")]
+    pub radius: f32,
+}
+
+fn default_lineart_radius() -> f32 {
+    0.025
 }
 
 impl Default for GpLineArtParams {
@@ -55,6 +65,8 @@ impl Default for GpLineArtParams {
             level_end: 0,
             min_chain_length: 0.0,
             chain_smooth_tolerance: 0.0,
+            target_entity: None,
+            radius: default_lineart_radius(),
         }
     }
 }
@@ -493,7 +505,7 @@ pub fn gp_lineart_strokes(
         }
     };
 
-    let mut edge_faces: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
+    let mut edge_faces: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
     let mut tris: Vec<LineArtTri> = Vec::new();
     for (fi, face) in mesh.faces.iter().enumerate() {
         let n = face.verts.len();
@@ -519,7 +531,7 @@ pub fn gp_lineart_strokes(
     }
 
     let bvh = GpLineArtBvh::build(tris);
-    let crease_cos = params.crease_deg.to_radians().cos();
+    let crease_cos = (std::f32::consts::PI - params.crease_deg.clamp(0.0, 180.0).to_radians()).cos();
     let mut raw_segments: Vec<(glam::Vec3, glam::Vec3)> = Vec::new();
 
     for (&(a, b), faces) in &edge_faces {
@@ -611,7 +623,7 @@ pub fn gp_lineart_strokes(
             (v.z * 1e4).round() as i64,
         )
     };
-    let mut by_start: HashMap<(i64, i64, i64), Vec<usize>> = HashMap::new();
+    let mut by_start: BTreeMap<(i64, i64, i64), Vec<usize>> = BTreeMap::new();
     for (i, &(a, b)) in segments.iter().enumerate() {
         by_start.entry(qkey(a)).or_default().push(i);
         by_start.entry(qkey(b)).or_default().push(i);
@@ -660,6 +672,22 @@ pub fn gp_lineart_strokes(
             chain = rdp_smooth_chain(&chain, params.chain_smooth_tolerance);
         }
         if chain.len() >= 2 {
+            if chain.len() >= 4 && qkey(chain[0]) == qkey(*chain.last().unwrap()) {
+                let ring_len = chain.len() - 1;
+                if let Some((min_i, _)) = (0..ring_len)
+                    .map(|i| (i, qkey(chain[i])))
+                    .min_by_key(|&(_, k)| k)
+                {
+                    let mut rot: Vec<glam::Vec3> = (0..ring_len)
+                        .map(|k| chain[(min_i + k) % ring_len])
+                        .collect();
+                    if ring_len >= 3 && qkey(rot[ring_len - 1]) < qkey(rot[1]) {
+                        rot[1..].reverse();
+                    }
+                    rot.push(rot[0]);
+                    chain = rot;
+                }
+            }
             let chain_len: f32 = chain.windows(2).map(|w| w[0].distance(w[1])).sum();
             if params.min_chain_length > 0.0 && chain_len < params.min_chain_length {
                 continue;

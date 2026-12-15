@@ -1,0 +1,100 @@
+{
+  "id": "34f_fx_swirl",
+  "blender_version": "5.3.1",
+  "blender_build_hash": "6dba84d904e6",
+  "frame": 0,
+  "layer_group_opacity_supported": true,
+  "layers": [
+    {
+      "name": "fx_layer",
+      "hide": false,
+      "opacity": 1.0,
+      "blend_mode": "REGULAR",
+      "use_lights": false,
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation_rad": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "masks": [],
+      "frame_number": 0,
+      "strokes": [
+        {
+          "material_index": 0,
+          "cyclic": false,
+          "curve_type": "POLY",
+          "start_cap": "ROUND",
+          "end_cap": "ROUND",
+          "fill_id": 0,
+          "fill_color": [
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "fill_opacity": 0.0,
+          "hide_stroke": false,
+          "points": [
+            {
+              "position": [
+                -0.55,
+                0.0,
+                -0.25
+              ],
+              "radius": 0.09,
+              "opacity": 1.0,
+              "color": [
+                1.0,
+                0.3,
+                0.1,
+                1.0
+              ]
+            },
+            {
+              "position": [
+                0.0,
+                0.0,
+                0.35
+              ],
+              "radius": 0.09,
+              "opacity": 1.0,
+              "color": [
+                0.2,
+                0.85,
+                1.0,
+                1.0
+              ]
+            },
+            {
+              "position": [
+                0.55,
+                0.0,
+                -0.25
+              ],
+              "radius": 0.09,
+              "opacity": 1.0,
+              "color": [
+                1.0,
+                0.9,
+                0.2,
+                1.0
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "svg_length": null,
+  "svg_has_path": null
+}

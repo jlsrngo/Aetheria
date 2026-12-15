@@ -1218,6 +1218,20 @@ fn scene_to_perceptual(c: vec4<f32>) -> vec4<f32> {
 fn perceptual_to_scene(c: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(exp2(c.rgb) - 0.5, c.a);
 }
+fn srgb_to_lin_ch(c: f32) -> f32 {
+    let x = clamp(c, 0.0, 1.0);
+    return select(pow((x + 0.055) / 1.055, 2.4), x / 12.92, x <= 0.04045);
+}
+fn lin_to_srgb_ch(c: f32) -> f32 {
+    let x = clamp(c, 0.0, 1.0);
+    return select(1.055 * pow(x, 1.0 / 2.4) - 0.055, x * 12.92, x <= 0.0031308);
+}
+fn srgb_to_lin3(c: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(srgb_to_lin_ch(c.r), srgb_to_lin_ch(c.g), srgb_to_lin_ch(c.b));
+}
+fn lin_to_srgb3(c: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(lin_to_srgb_ch(c.r), lin_to_srgb_ch(c.g), lin_to_srgb_ch(c.b));
+}
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -1269,8 +1283,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         mf = mix(ma, 1.0 - ma, mask_u.y);
         s = vec4<f32>(s.rgb * mf, s.a * mf);
     }
-    let dst_prev = textureSample(dst_tx, samp, in.uv);
-    let scene_base = textureSample(scene_tx, samp, in.uv);
+    let dst_prev_raw = textureSample(dst_tx, samp, in.uv);
+    let scene_base_raw = textureSample(scene_tx, samp, in.uv);
+    let dst_prev = vec4<f32>(srgb_to_lin3(dst_prev_raw.rgb), dst_prev_raw.a);
+    let scene_base = vec4<f32>(srgb_to_lin3(scene_base_raw.rgb), scene_base_raw.a);
     let eff_rev = rev_a * mf;
     let dst_p = dst_prev.rgb * dst_prev.a;
     let base_p = scene_base.rgb * scene_base.a;
@@ -1312,8 +1328,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         out_p = s.rgb + dp * (1.0 - s.a);
         out_a = s.a + da * (1.0 - s.a);
     }
-    let out_rgb = out_p / max(out_a, 1e-4);
-    return vec4<f32>(clamp(out_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(out_a, 0.0, 1.0));
+    let final_a = clamp(out_a, 0.0, 1.0);
+    if (final_a <= 1e-4) {
+        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
+    let out_rgb = lin_to_srgb3(clamp(out_p / out_a, vec3<f32>(0.0), vec3<f32>(1.0)));
+    return vec4<f32>(out_rgb, final_a);
 }
 "#;
 
@@ -1547,6 +1567,20 @@ fn scene_to_perceptual(c: vec4<f32>) -> vec4<f32> {
 }
 fn perceptual_to_scene(c: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(exp2(c.rgb) - 0.5, c.a);
+}
+fn srgb_to_lin_ch(c: f32) -> f32 {
+    let x = clamp(c, 0.0, 1.0);
+    return select(pow((x + 0.055) / 1.055, 2.4), x / 12.92, x <= 0.04045);
+}
+fn lin_to_srgb_ch(c: f32) -> f32 {
+    let x = clamp(c, 0.0, 1.0);
+    return select(1.055 * pow(x, 1.0 / 2.4) - 0.055, x * 12.92, x <= 0.0031308);
+}
+fn srgb_to_lin3(c: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(srgb_to_lin_ch(c.r), srgb_to_lin_ch(c.g), srgb_to_lin_ch(c.b));
+}
+fn lin_to_srgb3(c: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(lin_to_srgb_ch(c.r), lin_to_srgb_ch(c.g), lin_to_srgb_ch(c.b));
 }
 
 struct VsOut {

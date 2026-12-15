@@ -206,6 +206,8 @@ pub enum GpModifier {
     },
     Thickness {
         factor: f32,
+        #[serde(default)]
+        use_weight_factor: bool,
     },
     Dash {
         on: f32,
@@ -214,6 +216,8 @@ pub enum GpModifier {
         cyclic: bool,
         #[serde(default)]
         segments: Vec<(f32, f32)>,
+        #[serde(default)]
+        point_mode: bool,
     },
     Subdivide {
         spacing: f32,
@@ -234,6 +238,10 @@ pub enum GpModifier {
         keep_shape: bool,
         #[serde(default)]
         smooth_ends: bool,
+        #[serde(default = "default_gp_one")]
+        factor: f32,
+        #[serde(default)]
+        smooth_opacity: bool,
     },
     Envelope {
         amplitude: f32,
@@ -259,6 +267,10 @@ pub enum GpModifier {
     },
     LengthTrim {
         max_length: f32,
+        #[serde(default)]
+        start_factor: f32,
+        #[serde(default)]
+        end_factor: f32,
     },
     /// Build by frame range; mode selects the reveal curve.
     Build {
@@ -268,6 +280,8 @@ pub enum GpModifier {
         end_frame: i32,
         #[serde(default)]
         fade: bool,
+        #[serde(default)]
+        discrete_points: bool,
     },
     /// View-facing outline loop (kernel K-GP12).
     Outline {
@@ -278,6 +292,8 @@ pub enum GpModifier {
         view_dir: [f32; 3],
         #[serde(default)]
         subdiv: u8,
+        #[serde(default)]
+        unified_outline: bool,
     },
     /// Frame remapping (kernel K-GP13 alignment): Regular shift,
     /// Fixed absolute frame, Scale multiply, CustomMap lookup,
@@ -298,6 +314,8 @@ pub enum GpModifier {
         target_entity: String,
         #[serde(default)]
         mode: GpShrinkwrapModeDb,
+        #[serde(default)]
+        offset: f32,
     },
     /// Bend-angle weights into a bone channel (kernel D3).
     WeightAngle {
@@ -307,6 +325,8 @@ pub enum GpModifier {
         invert: bool,
         #[serde(default)]
         multiply: bool,
+        #[serde(default)]
+        min_angle_deg: Option<f32>,
     },
     /// Proximity weights into a bone channel (kernel D3).
     WeightProximity {
@@ -317,6 +337,8 @@ pub enum GpModifier {
         invert: bool,
         #[serde(default)]
         multiply: bool,
+        #[serde(default)]
+        distance_start: Option<f32>,
     },
     Array {
         count: usize,
@@ -347,17 +369,27 @@ pub enum GpModifier {
         offset: f32,
         #[serde(default)]
         fading: f32,
+        #[serde(default)]
+        plane_normal: Option<[f32; 3]>,
+        #[serde(default)]
+        fade_opacity_radius_only: bool,
     },
     Offset {
         distance: f32,
+        #[serde(default)]
+        location: Option<[f32; 3]>,
     },
     Opacity {
         factor: f32,
+        #[serde(default)]
+        additive_factor: bool,
     },
     Hook {
         center: [f32; 3],
         falloff_radius: f32,
         translation: [f32; 3],
+        #[serde(default = "default_gp_one")]
+        force: f32,
     },
     Lattice {
         bounds_min: [f64; 3],
@@ -371,6 +403,8 @@ pub enum GpModifier {
         stops: Vec<(f32, [f32; 4])>,
         #[serde(default)]
         apply_to_fill: bool,
+        #[serde(default)]
+        preserve_alpha: bool,
     },
     Color {
         color: [f32; 4],
@@ -383,6 +417,8 @@ pub enum GpModifier {
         scale: f32,
         #[serde(default)]
         invert: bool,
+        #[serde(default)]
+        uv_offset: Option<f32>,
     },
     /// Armature deformation (resolved when bone poses are provided via
     /// [`GpModifierStack::apply_with_poses`]; passthrough in pose-less stack).
@@ -697,6 +733,52 @@ pub fn gp_simplify_stroke_mode(
         .iter()
         .map(|p| GVec3::new(p.co[0] as f64, p.co[1] as f64, p.co[2] as f64))
         .collect();
+    if let GpSimplifyModeDb::Sample { spacing } = mode {
+        if stroke.points.len() >= 2 && spacing > 0.0 {
+            let total = stroke_length_f32(stroke);
+            if total > spacing * 0.5 {
+                let n_segs = (total / spacing).floor().max(1.0) as usize;
+                let mut out = stroke.clone();
+                out.points = gp_resample_points_arc_length(stroke, n_segs + 1);
+                return out;
+            }
+        }
+        return stroke.clone();
+    }
+    if let GpSimplifyModeDb::Merge { distance } = mode {
+        let n = stroke.points.len();
+        if n <= 2 || !(distance > 0.0) {
+            return stroke.clone();
+        }
+        // Matches Blender `MOD_grease_pencil_simplify.cc` `curves_merge_by_distance`:
+        // endpoints stay fixed; interior consecutive points within `distance` merge to centroid.
+        let mut out_pts = Vec::with_capacity(n);
+        out_pts.push(stroke.points[0]);
+        let mut i = 1usize;
+        let last = n - 1;
+        while i < last {
+            let anchor = glam::Vec3::from_array(stroke.points[i].co);
+            let mut sum_co = anchor;
+            let mut count = 1usize;
+            while i + count < last
+                && glam::Vec3::from_array(stroke.points[i + count].co).distance(anchor) <= distance
+            {
+                sum_co += glam::Vec3::from_array(stroke.points[i + count].co);
+                count += 1;
+            }
+            let mut merged = stroke.points[i];
+            if count > 1 {
+                let inv = 1.0 / count as f32;
+                merged.co = (sum_co * inv).to_array();
+            }
+            out_pts.push(merged);
+            i += count;
+        }
+        out_pts.push(stroke.points[last]);
+        let mut out = stroke.clone();
+        out.points = out_pts;
+        return out;
+    }
     let gmode = match mode {
         GpSimplifyModeDb::Adaptive => {
             geometry::grease_pencil::GpSimplifyMode::Adaptive(tolerance as f64)
@@ -704,94 +786,27 @@ pub fn gp_simplify_stroke_mode(
         GpSimplifyModeDb::Fixed { step_exp } => {
             geometry::grease_pencil::GpSimplifyMode::Fixed(step_exp)
         }
-        GpSimplifyModeDb::Sample { spacing } => {
-            geometry::grease_pencil::GpSimplifyMode::Sample(spacing as f64)
-        }
-        GpSimplifyModeDb::Merge { distance } => {
-            geometry::grease_pencil::GpSimplifyMode::Merge(distance as f64)
-        }
+        GpSimplifyModeDb::Sample { .. } | GpSimplifyModeDb::Merge { .. } => unreachable!(),
     };
     let simplified = geometry::grease_pencil::simplify_stroke_mode(&pts, gmode);
     let mut out = stroke.clone();
-    if matches!(mode, GpSimplifyModeDb::Sample { .. }) && stroke.points.len() >= 2 {
-        let seg_count = stroke.points.len() - 1;
-        let mut seg_cursor = 0usize;
-        out.points = simplified
-            .iter()
-            .map(|q| {
-                let qv = glam::Vec3::new(q.x as f32, q.y as f32, q.z as f32);
-                let mut best_seg = seg_cursor.min(seg_count - 1);
-                let mut best_t = 0.0f32;
-                let mut best_d2 = f32::INFINITY;
-                // Search forward from seg_cursor first for monotonic polyline match.
-                for k in seg_cursor..seg_count {
-                    let a = glam::Vec3::from_array(stroke.points[k].co);
-                    let b = glam::Vec3::from_array(stroke.points[k + 1].co);
-                    let ab = b - a;
-                    let len2 = ab.length_squared();
-                    let t = if len2 > 1e-12 {
-                        ((qv - a).dot(ab) / len2).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    let d2 = qv.distance_squared(a + ab * t);
-                    if d2 < best_d2 {
-                        best_d2 = d2;
-                        best_seg = k;
-                        best_t = t;
-                    }
-                    if d2 < 1e-8 {
-                        break;
-                    }
-                }
-                if best_d2 > 1e-4 {
-                    for k in 0..seg_cursor.min(seg_count) {
-                        let a = glam::Vec3::from_array(stroke.points[k].co);
-                        let b = glam::Vec3::from_array(stroke.points[k + 1].co);
-                        let ab = b - a;
-                        let len2 = ab.length_squared();
-                        let t = if len2 > 1e-12 {
-                            ((qv - a).dot(ab) / len2).clamp(0.0, 1.0)
-                        } else {
-                            0.0
-                        };
-                        let d2 = qv.distance_squared(a + ab * t);
-                        if d2 < best_d2 {
-                            best_d2 = d2;
-                            best_seg = k;
-                            best_t = t;
-                        }
-                    }
-                }
-                seg_cursor = best_seg;
-                let mut p = gp_lerp_gp_point(
-                    &stroke.points[best_seg],
-                    &stroke.points[best_seg + 1],
-                    best_t,
-                );
-                p.co = qv.to_array();
-                p
-            })
-            .collect();
-    } else {
-        out.points = simplified
-            .iter()
-            .map(|q| {
-                stroke
-                    .points
-                    .iter()
-                    .min_by(|a, b| {
-                        let da = glam::Vec3::from_array(a.co)
-                            .distance(glam::Vec3::new(q.x as f32, q.y as f32, q.z as f32));
-                        let db = glam::Vec3::from_array(b.co)
-                            .distance(glam::Vec3::new(q.x as f32, q.y as f32, q.z as f32));
-                        da.total_cmp(&db)
-                    })
-                    .cloned()
-                    .unwrap_or_else(|| GpPoint::new(q.x as f32, q.y as f32, q.z as f32))
-            })
-            .collect();
-    }
+    out.points = simplified
+        .iter()
+        .map(|q| {
+            stroke
+                .points
+                .iter()
+                .min_by(|a, b| {
+                    let da = glam::Vec3::from_array(a.co)
+                        .distance(glam::Vec3::new(q.x as f32, q.y as f32, q.z as f32));
+                    let db = glam::Vec3::from_array(b.co)
+                        .distance(glam::Vec3::new(q.x as f32, q.y as f32, q.z as f32));
+                    da.total_cmp(&db)
+                })
+                .cloned()
+                .unwrap_or_else(|| GpPoint::new(q.x as f32, q.y as f32, q.z as f32))
+        })
+        .collect();
     out
 }
 
@@ -1305,23 +1320,55 @@ pub fn gp_mirror_stroke_v2(
             _ => [false, false, true],
         }
     };
-    let axis_chars = ['x', 'y', 'z'];
-    let mut result = vec![stroke.clone()];
-    for (i, &on) in active.iter().enumerate() {
-        if !on {
-            continue;
-        }
-        let mirrored: Vec<GpStroke> = result
-            .iter()
-            .map(|s| gp_mirror_stroke(s, axis_chars[i]))
-            .collect();
-        if keep_original {
-            result.extend(mirrored);
-        } else {
-            result = mirrored;
+    let rx: &[bool] = if active[0] { &[false, true] } else { &[false] };
+    let ry: &[bool] = if active[1] { &[false, true] } else { &[false] };
+    let rz: &[bool] = if active[2] { &[false, true] } else { &[false] };
+    let mut result = Vec::new();
+    for &mx in rx {
+        for &my in ry {
+            for &mz in rz {
+                if !mx && !my && !mz && !keep_original {
+                    continue;
+                }
+                let mut s = stroke.clone();
+                for p in &mut s.points {
+                    if mx {
+                        p.co[0] = -p.co[0];
+                        if let Some(h) = &mut p.handle_left {
+                            h[0] = -h[0];
+                        }
+                        if let Some(h) = &mut p.handle_right {
+                            h[0] = -h[0];
+                        }
+                    }
+                    if my {
+                        p.co[1] = -p.co[1];
+                        if let Some(h) = &mut p.handle_left {
+                            h[1] = -h[1];
+                        }
+                        if let Some(h) = &mut p.handle_right {
+                            h[1] = -h[1];
+                        }
+                    }
+                    if mz {
+                        p.co[2] = -p.co[2];
+                        if let Some(h) = &mut p.handle_left {
+                            h[2] = -h[2];
+                        }
+                        if let Some(h) = &mut p.handle_right {
+                            h[2] = -h[2];
+                        }
+                    }
+                }
+                result.push(s);
+            }
         }
     }
-    result
+    if result.is_empty() {
+        vec![stroke.clone()]
+    } else {
+        result
+    }
 }
 
 /// GP modifier: duplicates a stroke into an array along `step` (Blender Array).
@@ -1422,6 +1469,43 @@ pub fn gp_dash_stroke_cyclic(
 
 /// GP Dash v2: supports multi-segment `(on, off)` dash pattern lists and
 /// cyclic stroke wrap-around merging when `cyclic` is true.
+/// Point-index Dash modifier matching Blender `MOD_grease_pencil_dash.cc`:
+/// `(dash_count, gap_count)` slices integer point ranges sequentially.
+pub fn gp_dash_point_segments(stroke: &GpStroke, segments: &[(f32, f32)]) -> Vec<GpStroke> {
+    let n = stroke.points.len();
+    if n < 2 || segments.is_empty() {
+        return vec![stroke.clone()];
+    }
+    let valid: Vec<(usize, usize)> = segments
+        .iter()
+        .map(|&(d, g)| ((d.round() as isize).max(0) as usize, (g.round() as isize).max(0) as usize))
+        .filter(|&(d, g)| d > 0 || g > 0)
+        .collect();
+    if valid.is_empty() {
+        return vec![stroke.clone()];
+    }
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    let mut seg_idx = 0usize;
+    while cursor < n {
+        let (dash, gap) = valid[seg_idx];
+        let end = (cursor + dash).min(n);
+        if end > cursor {
+            let mut piece = stroke.clone();
+            piece.cyclic = false;
+            piece.points = stroke.points[cursor..end].to_vec();
+            out.push(piece);
+        }
+        cursor += dash + gap;
+        seg_idx = (seg_idx + 1) % valid.len();
+    }
+    if out.is_empty() {
+        vec![stroke.clone()]
+    } else {
+        out
+    }
+}
+
 pub fn gp_dash_stroke_segments(
     stroke: &GpStroke,
     segments: &[(f32, f32)],
@@ -1956,19 +2040,56 @@ impl GpModifierStack {
         modifier: &GpModifier,
         frame: i32,
         bone_names: &mut Vec<String>,
+        vg_filter: Option<&str>,
     ) -> Vec<GpStroke> {
         match modifier {
             GpModifier::Simplify { tolerance, mode } => {
                 vec![gp_simplify_stroke_mode(stroke, *mode, *tolerance)]
             }
-            GpModifier::Thickness { factor } => vec![gp_thickness(stroke, *factor)],
+            GpModifier::Thickness {
+                factor,
+                use_weight_factor,
+            } => {
+                if *use_weight_factor {
+                    let mut out = stroke.clone();
+                    let group_idx = vg_filter
+                        .and_then(|g| bone_names.iter().position(|n| n == g));
+                    for p in &mut out.points {
+                        let w = if let Some(gi) = group_idx {
+                            (0..4)
+                                .find(|&slot| p.bone_indices[slot] as usize == gi)
+                                .map_or(p.vertex_group_weight, |slot| p.bone_weights[slot])
+                        } else if p.vertex_group_weight > 0.0 {
+                            p.vertex_group_weight
+                        } else {
+                            p.bone_weights.iter().sum::<f32>()
+                        }
+                        .clamp(0.0, 1.0);
+                        p.radius = (p.radius * w).max(0.0);
+                        if p.radius <= 0.0 {
+                            p.pressure = 0.0;
+                        }
+                    }
+                    vec![out]
+                } else {
+                    vec![gp_thickness(stroke, *factor)]
+                }
+            }
             GpModifier::Dash {
                 on,
                 off,
                 cyclic,
                 segments,
+                point_mode,
             } => {
-                if !segments.is_empty() {
+                if *point_mode {
+                    let segs: Vec<(f32, f32)> = if segments.is_empty() {
+                        vec![(*on, *off)]
+                    } else {
+                        segments.clone()
+                    };
+                    gp_dash_point_segments(stroke, &segs)
+                } else if !segments.is_empty() {
                     gp_dash_stroke_segments(stroke, segments, *cyclic)
                 } else if *cyclic {
                     gp_dash_stroke_cyclic(stroke, *on, *off)
@@ -1988,15 +2109,151 @@ impl GpModifierStack {
                 color_channel,
                 keep_shape,
                 smooth_ends,
-            } => vec![gp_smooth_stroke_v2(
-                stroke,
-                *iterations as usize,
-                *position,
-                *radius_channel,
-                *color_channel,
-                *keep_shape,
-                *smooth_ends,
-            )],
+                factor,
+                smooth_opacity,
+            } => {
+                if *smooth_opacity || (*factor - 1.0).abs() > 1e-4 {
+                    let mut out = stroke.clone();
+                    let n = out.points.len();
+                    let inf = factor.clamp(0.0, 1.0) as f64;
+                    let iters = (*iterations as i64).max(0);
+                    if n >= 2 && iters > 0 && inf > 0.0 {
+                        // Matches Blender `geometry::gaussian_blur_1D` (`smooth_curves.cc`).
+                        let n_half = if *keep_shape {
+                            (iters * iters) / 8 + iters
+                        } else {
+                            (iters * iters) / 4 + 2 * iters + 12
+                        };
+                        let mut w = if *keep_shape { 2.0_f64 } else { 1.0_f64 };
+                        let mut w2 = if *keep_shape {
+                            (1.0 / 3.0_f64.sqrt())
+                                * ((2 * iters * iters) as f64 / ((n_half * 3) as f64)).exp()
+                        } else {
+                            0.0
+                        };
+                        let last_pt = n as i64 - 1;
+                        let is_cyclic = stroke.cyclic;
+                        let is_fixed = |idx: usize| -> bool {
+                            !*smooth_ends && !is_cyclic && (idx == 0 || idx == n - 1)
+                        };
+                        let mut total_w = vec![0.0_f64; n];
+                        let mut acc_co = vec![glam::DVec3::ZERO; n];
+                        let mut acc_rad = vec![0.0_f64; n];
+                        let mut acc_op = vec![0.0_f64; n];
+                        let mut acc_col = vec![[0.0_f64; 4]; n];
+                        let src = &stroke.points;
+
+                        for step in 0..iters {
+                            let offset = iters - step;
+                            for i in 0..n {
+                                if is_fixed(i) {
+                                    continue;
+                                }
+                                let mut w_before = w - w2;
+                                let mut w_after = w - w2;
+                                let mut before = i as i64 - offset;
+                                let mut after = i as i64 + offset;
+                                if is_cyclic {
+                                    let nn = n as i64;
+                                    before = ((before % nn) + nn) % nn;
+                                    after = after % nn;
+                                } else {
+                                    if !*smooth_ends && before < 0 {
+                                        w_before *= (-before) as f64 / (i as f64);
+                                    }
+                                    before = before.max(0);
+                                    if !*smooth_ends && after > last_pt {
+                                        w_after *=
+                                            (after - last_pt) as f64 / ((last_pt - i as i64) as f64);
+                                    }
+                                    after = after.min(last_pt);
+                                }
+                                let bi = before as usize;
+                                let ai = after as usize;
+                                total_w[i] += w_before + w_after;
+                                if *position {
+                                    let b = glam::DVec3::new(
+                                        src[bi].co[0] as f64,
+                                        src[bi].co[1] as f64,
+                                        src[bi].co[2] as f64,
+                                    );
+                                    let a = glam::DVec3::new(
+                                        src[ai].co[0] as f64,
+                                        src[ai].co[1] as f64,
+                                        src[ai].co[2] as f64,
+                                    );
+                                    let c = glam::DVec3::new(
+                                        src[i].co[0] as f64,
+                                        src[i].co[1] as f64,
+                                        src[i].co[2] as f64,
+                                    );
+                                    acc_co[i] += (b - c) * w_before + (a - c) * w_after;
+                                }
+                                if *radius_channel {
+                                    let c = src[i].radius as f64;
+                                    acc_rad[i] += (src[bi].radius as f64 - c) * w_before
+                                        + (src[ai].radius as f64 - c) * w_after;
+                                }
+                                if *smooth_opacity {
+                                    let c = src[i].opacity as f64;
+                                    acc_op[i] += (src[bi].opacity as f64 - c) * w_before
+                                        + (src[ai].opacity as f64 - c) * w_after;
+                                } else if *color_channel {
+                                    for c in 0..4 {
+                                        let cv = src[i].color[c] as f64;
+                                        acc_col[i][c] += (src[bi].color[c] as f64 - cv) * w_before
+                                            + (src[ai].color[c] as f64 - cv) * w_after;
+                                    }
+                                }
+                            }
+                            w *= (n_half + offset) as f64 / (n_half + 1 - offset) as f64;
+                            w2 *= (n_half * 3 + offset) as f64 / (n_half * 3 + 1 - offset) as f64;
+                        }
+                        for i in 0..n {
+                            if is_fixed(i) {
+                                continue;
+                            }
+                            let tw = (total_w[i] + (w - w2)).max(1e-12);
+                            if *position {
+                                let p = glam::DVec3::new(
+                                    src[i].co[0] as f64,
+                                    src[i].co[1] as f64,
+                                    src[i].co[2] as f64,
+                                ) + acc_co[i] * (inf / tw);
+                                out.points[i].co = [p.x as f32, p.y as f32, p.z as f32];
+                            }
+                            if *radius_channel {
+                                out.points[i].radius =
+                                    ((src[i].radius as f64 + acc_rad[i] * (inf / tw)) as f32)
+                                        .max(0.0);
+                            }
+                            if *smooth_opacity {
+                                out.points[i].opacity =
+                                    ((src[i].opacity as f64 + acc_op[i] * (inf / tw)) as f32)
+                                        .clamp(0.0, 1.0);
+                            } else if *color_channel {
+                                for c in 0..4 {
+                                    out.points[i].color[c] = ((src[i].color[c] as f64
+                                        + acc_col[i][c] * (inf / tw))
+                                        as f32)
+                                        .clamp(0.0, 1.0);
+                                }
+                            }
+                        }
+                    }
+                    vec![out]
+                } else {
+                    vec![gp_smooth_stroke_v2(
+                        stroke,
+                        *iterations as usize,
+                        *position,
+                        *radius_channel,
+                        *color_channel,
+                        *keep_shape,
+                        *smooth_ends,
+                    )]
+                }
+            }
             GpModifier::Envelope {
                 amplitude,
                 deform,
@@ -2028,14 +2285,46 @@ impl GpModifierStack {
                 frame,
                 *step,
             )],
-            GpModifier::LengthTrim { max_length } => {
-                vec![gp_length_trim(stroke, *max_length)]
+            GpModifier::LengthTrim {
+                max_length,
+                start_factor,
+                end_factor,
+            } => {
+                if *start_factor != 0.0 || *end_factor != 0.0 {
+                    let n = stroke.points.len();
+                    if n < 2 {
+                        vec![stroke.clone()]
+                    } else {
+                        let total = stroke_length_f32(stroke);
+                        let mut out = stroke.clone();
+                        if *start_factor > 0.0 {
+                            let d0 = (glam::Vec3::from_array(out.points[0].co)
+                                - glam::Vec3::from_array(out.points[1].co))
+                            .normalize_or_zero();
+                            let p0 = glam::Vec3::from_array(out.points[0].co)
+                                + d0 * (*start_factor * total);
+                            out.points[0].co = p0.to_array();
+                        }
+                        if *end_factor > 0.0 {
+                            let d1 = (glam::Vec3::from_array(out.points[n - 1].co)
+                                - glam::Vec3::from_array(out.points[n - 2].co))
+                            .normalize_or_zero();
+                            let p1 = glam::Vec3::from_array(out.points[n - 1].co)
+                                + d1 * (*end_factor * total);
+                            out.points[n - 1].co = p1.to_array();
+                        }
+                        vec![out]
+                    }
+                } else {
+                    vec![gp_length_trim(stroke, *max_length)]
+                }
             }
             GpModifier::Build {
                 mode,
                 start_frame,
                 end_frame,
                 fade,
+                discrete_points,
             } => {
                 let global_frac = if *end_frame > *start_frame {
                     ((frame - *start_frame) as f32 / (end_frame - start_frame) as f32)
@@ -2045,33 +2334,133 @@ impl GpModifierStack {
                 } else {
                     0.0
                 };
-                let frac = if *mode == GpBuildMode::Sequential
-                    && (stroke.delta_time > 0 || stroke.init_time != 0)
-                {
-                    let s_start = (*start_frame + stroke.init_time) as f32;
-                    let s_end = if stroke.delta_time > 0 {
-                        (s_start + stroke.delta_time as f32).min(*end_frame as f32)
-                    } else {
-                        *end_frame as f32
-                    };
-                    if s_end > s_start {
-                        ((frame as f32 - s_start) / (s_end - s_start)).clamp(0.0, 1.0)
-                    } else if (frame as f32) >= s_start {
-                        1.0
-                    } else {
-                        0.0
-                    }
+                if *discrete_points && *mode == GpBuildMode::Sequential {
+                    let n = stroke.points.len();
+                    let keep = ((n as f32) * global_frac).floor() as usize;
+                    let mut out = stroke.clone();
+                    out.cyclic = false;
+                    out.points.truncate(keep.min(n));
+                    vec![out]
                 } else {
-                    global_frac
-                };
-                Self::apply_build_with_frac(stroke, *mode, frac, *fade)
+                    let frac = if *mode == GpBuildMode::Sequential
+                        && (stroke.delta_time > 0 || stroke.init_time != 0)
+                    {
+                        let s_start = (*start_frame + stroke.init_time) as f32;
+                        let s_end = if stroke.delta_time > 0 {
+                            (s_start + stroke.delta_time as f32).min(*end_frame as f32)
+                        } else {
+                            *end_frame as f32
+                        };
+                        if s_end > s_start {
+                            ((frame as f32 - s_start) / (s_end - s_start)).clamp(0.0, 1.0)
+                        } else if (frame as f32) >= s_start {
+                            1.0
+                        } else {
+                            0.0
+                        }
+                    } else {
+                        global_frac
+                    };
+                    Self::apply_build_with_frac(stroke, *mode, frac, *fade)
+                }
             }
             GpModifier::Outline {
                 thickness,
                 keep_shape,
                 view_dir,
                 subdiv,
-            } => gp_outline_stroke_v2(stroke, *view_dir, *thickness, *keep_shape, *subdiv),
+                unified_outline,
+            } => {
+                if *unified_outline {
+                    // Matches Blender MOD_grease_pencil_outline: constant outline radius `thickness`
+                    // with perimeter offset `p.radius - thickness` (when keep_shape=true).
+                    let n = stroke.points.len();
+                    if n < 2 {
+                        vec![stroke.clone()]
+                    } else {
+                        let view = {
+                            let v = glam::Vec3::from_array(*view_dir);
+                            if v.length_squared() > 1e-12 {
+                                v.normalize()
+                            } else {
+                                glam::Vec3::new(0.0, -1.0, 0.0)
+                            }
+                        };
+                        let pt = |i: usize| glam::Vec3::from_array(stroke.points[i].co);
+                        let mut left = Vec::with_capacity(n);
+                        let mut right = Vec::with_capacity(n);
+                        let mut norms = Vec::with_capacity(n);
+                        let mut rads = Vec::with_capacity(n);
+                        for i in 0..n {
+                            let (pi, ni) = if stroke.cyclic {
+                                ((i + n - 1) % n, (i + 1) % n)
+                            } else {
+                                (i.saturating_sub(1), (i + 1).min(n - 1))
+                            };
+                            let mut tan = pt(ni) - pt(pi);
+                            if tan.length_squared() < 1e-12 {
+                                tan = glam::Vec3::X;
+                            }
+                            let mut nm = tan.normalize().cross(view);
+                            if nm.length_squared() < 1e-12 {
+                                nm = glam::Vec3::Z;
+                            }
+                            nm = nm.normalize();
+                            let r_off = if *keep_shape {
+                                (stroke.points[i].radius - *thickness).max(0.0)
+                            } else {
+                                stroke.points[i].radius
+                            };
+                            let mut miter = r_off;
+                            if stroke.cyclic || (i > 0 && i + 1 < n) {
+                                let t0 = (pt(i) - pt(pi)).normalize_or_zero();
+                                let t1 = (pt(ni) - pt(i)).normalize_or_zero();
+                                let c = ((t0.dot(t1) + 1.0) * 0.5).sqrt().max(0.35);
+                                miter = r_off / c;
+                            }
+                            let mut lp = stroke.points[i];
+                            lp.co = (pt(i) + nm * miter).to_array();
+                            lp.radius = *thickness;
+                            left.push(lp);
+                            let mut rp = stroke.points[i];
+                            rp.co = (pt(i) - nm * miter).to_array();
+                            rp.radius = *thickness;
+                            right.push(rp);
+                            norms.push(nm);
+                            rads.push(r_off);
+                        }
+                        let mut pts_out = left;
+                        let cap_steps = (*subdiv as usize).max(1) * 4;
+                        let end_dir = (pt(n - 1) - pt(n - 2)).normalize_or_zero();
+                        for k in 1..cap_steps {
+                            let ang = std::f32::consts::PI * (k as f32) / (cap_steps as f32);
+                            let off = norms[n - 1] * (ang.cos() * rads[n - 1])
+                                + end_dir * (ang.sin() * rads[n - 1]);
+                            let mut gp = stroke.points[n - 1];
+                            gp.co = (pt(n - 1) + off).to_array();
+                            gp.radius = *thickness;
+                            pts_out.push(gp);
+                        }
+                        pts_out.extend(right.into_iter().rev());
+                        let start_dir = (pt(0) - pt(1)).normalize_or_zero();
+                        for k in 1..cap_steps {
+                            let ang = std::f32::consts::PI * (k as f32) / (cap_steps as f32);
+                            let off = -norms[0] * (ang.cos() * rads[0])
+                                + start_dir * (ang.sin() * rads[0]);
+                            let mut gp = stroke.points[0];
+                            gp.co = (pt(0) + off).to_array();
+                            gp.radius = *thickness;
+                            pts_out.push(gp);
+                        }
+                        let mut out = stroke.clone();
+                        out.points = pts_out;
+                        out.cyclic = true;
+                        vec![out]
+                    }
+                } else {
+                    gp_outline_stroke_v2(stroke, *view_dir, *thickness, *keep_shape, *subdiv)
+                }
+            }
             GpModifier::TimeOffset { .. }
             | GpModifier::Shrinkwrap { .. }
             | GpModifier::Armature { .. }
@@ -2083,29 +2472,128 @@ impl GpModifierStack {
                 group,
                 invert,
                 multiply,
-            } => vec![gp_weight_angle_channel(
-                stroke,
-                bone_names,
-                group,
-                *power,
-                *invert,
-                *multiply,
-            )],
+                min_angle_deg,
+            } => {
+                if let Some(deg) = min_angle_deg {
+                    // Matches Blender MOD_grease_pencil_weight_angle.cc (default Y axis, z_up rotated by angle-90deg).
+                    let mut out = stroke.clone();
+                    let n = out.points.len();
+                    if n >= 2 {
+                        let rad = deg.to_radians();
+                        let vec_ref = glam::Vec2::new(-rad.cos(), rad.sin()).normalize_or_zero();
+                        let mut values = vec![1.0f32; n];
+                        for i in 1..n {
+                            let p1 = out.points[i].co;
+                            let p2 = out.points[i - 1].co;
+                            let v = glam::Vec2::new(p2[0] - p1[0], p2[2] - p1[2]).normalize_or_zero();
+                            let angle = if v.length_squared() < 1e-12 {
+                                rad
+                            } else {
+                                vec_ref.dot(v).clamp(-1.0, 1.0).acos()
+                            };
+                            let mut w = (1.0 - angle.sin()).clamp(0.0, 1.0);
+                            if *invert {
+                                w = 1.0 - w;
+                            }
+                            values[i] = w;
+                        }
+                        values[0] = values[1];
+                        let gi = match bone_names.iter().position(|n| n == group) {
+                            Some(idx) => idx,
+                            None => {
+                                bone_names.push(group.clone());
+                                bone_names.len() - 1
+                            }
+                        };
+                        for (p, &val) in out.points.iter_mut().zip(values.iter()) {
+                            let mut slot = (0..4).find(|&s| p.bone_indices[s] as usize == gi && p.bone_weights[s] > 0.0);
+                            if slot.is_none() {
+                                slot = (0..4).find(|&s| p.bone_weights[s] <= 0.0);
+                            }
+                            if let Some(s) = slot {
+                                p.bone_indices[s] = gi as u16;
+                                p.bone_weights[s] = if *multiply { p.bone_weights[s] * val } else { val };
+                            }
+                        }
+                    }
+                    vec![out]
+                } else {
+                    vec![gp_weight_angle_channel(
+                        stroke,
+                        bone_names,
+                        group,
+                        *power,
+                        *invert,
+                        *multiply,
+                    )]
+                }
+            }
             GpModifier::WeightProximity {
                 center,
                 radius,
                 group,
                 invert,
                 multiply,
-            } => vec![gp_weight_proximity_channel(
-                stroke,
-                bone_names,
-                group,
-                *center,
-                *radius,
-                *invert,
-                *multiply,
-            )],
+                distance_start,
+            } => {
+                if let Some(d_start) = distance_start {
+                    // Matches Blender MOD_grease_pencil_weight_proximity.cc linear ramp.
+                    let mut out = stroke.clone();
+                    let span = (*radius - *d_start).abs().max(1e-4);
+                    let values: Vec<f32> = out
+                        .points
+                        .iter()
+                        .map(|p| {
+                            let d = glam::Vec3::from_array(p.co)
+                                .distance(glam::Vec3::from_array(*center));
+                            let w = if *radius >= *d_start {
+                                if d >= *radius {
+                                    1.0
+                                } else if d <= *d_start {
+                                    0.0
+                                } else {
+                                    (d - *d_start) / span
+                                }
+                            } else if d <= *radius {
+                                1.0
+                            } else if d >= *d_start {
+                                0.0
+                            } else {
+                                (*d_start - d) / span
+                            };
+                            if *invert { 1.0 - w } else { w }
+                        })
+                        .collect();
+                    let gi = match bone_names.iter().position(|n| n == group) {
+                        Some(idx) => idx,
+                        None => {
+                            bone_names.push(group.clone());
+                            bone_names.len() - 1
+                        }
+                    };
+                    for (p, &val) in out.points.iter_mut().zip(values.iter()) {
+                        let mut slot = (0..4).find(|&s| p.bone_indices[s] as usize == gi && p.bone_weights[s] > 0.0);
+                        if slot.is_none() {
+                            slot = (0..4).find(|&s| p.bone_weights[s] <= 0.0);
+                        }
+                        if let Some(s) = slot {
+                            p.bone_indices[s] = gi as u16;
+                            p.bone_weights[s] = if *multiply { p.bone_weights[s] * val } else { val };
+                        }
+                    }
+                    vec![out]
+                } else {
+                    vec![gp_weight_proximity_channel(
+                        stroke,
+                        bone_names,
+                        group,
+                        *center,
+                        *radius,
+                        *invert,
+                        *multiply,
+                    )]
+                }
+            }
             GpModifier::Array {
                 count,
                 step,
@@ -2133,26 +2621,119 @@ impl GpModifierStack {
                 distance,
                 offset,
                 fading,
-            } => gp_multiply_stroke_v2(
-                stroke,
-                *factor,
-                *duplicates,
-                *distance,
-                *offset,
-                *fading,
-            ),
-            GpModifier::Offset { distance } => vec![gp_offset_stroke(stroke, *distance)],
-            GpModifier::Opacity { factor } => vec![gp_opacity(stroke, *factor)],
+                plane_normal,
+                fade_opacity_radius_only,
+            } => {
+                if plane_normal.is_some() || *fade_opacity_radius_only {
+                    let dups = (*duplicates).max(1);
+                    let n = stroke.points.len();
+                    let pnorm = plane_normal
+                        .map(glam::Vec3::from_array)
+                        .unwrap_or_else(|| stroke_plane_normal(stroke))
+                        .normalize_or_zero();
+                    let miters: Vec<glam::Vec3> = (0..n)
+                        .map(|i| {
+                            let prev = glam::Vec3::from_array(stroke.points[i.saturating_sub(1)].co);
+                            let next = glam::Vec3::from_array(stroke.points[(i + 1).min(n - 1)].co);
+                            let tan = (next - prev).normalize_or_zero();
+                            pnorm.cross(tan) * *distance
+                        })
+                        .collect();
+                    let mut out = Vec::with_capacity(dups);
+                    for idx in 0..dups {
+                        let fac = if dups == 1 {
+                            0.5 + *offset
+                        } else {
+                            let u = idx as f32 / (dups - 1) as f32;
+                            1.0 - u + *offset
+                        };
+                        let offset_fac = if dups == 1 {
+                            0.5
+                        } else {
+                            1.0 - (idx as f32 / (dups - 1) as f32)
+                        };
+                        let fade_fac = (offset_fac - 0.5).abs();
+                        let op_mul = 1.0 - fade_fac * fading.clamp(0.0, 1.0);
+                        let rad_mul = if *fading > 0.0 { 1.0 - fade_fac * 0.5 } else { 1.0 };
+                        let mut copy = stroke.clone();
+                        for (p, &m) in copy.points.iter_mut().zip(miters.iter()) {
+                            let c = glam::Vec3::from_array(p.co);
+                            let l = c + m;
+                            let r = c - m;
+                            p.co = l.lerp(r, fac).to_array();
+                            if *fade_opacity_radius_only {
+                                p.opacity = (p.opacity * op_mul).clamp(0.0, 1.0);
+                                if p.radius > 0.0 {
+                                    p.radius = (p.radius * rad_mul).max(0.0);
+                                }
+                            } else {
+                                p.color[3] = (p.color[3] * op_mul).clamp(0.0, 1.0);
+                            }
+                        }
+                        out.push(copy);
+                    }
+                    out
+                } else {
+                    gp_multiply_stroke_v2(
+                        stroke,
+                        *factor,
+                        *duplicates,
+                        *distance,
+                        *offset,
+                        *fading,
+                    )
+                }
+            }
+            GpModifier::Offset { distance, location } => {
+                if let Some(loc) = location {
+                    let mut out = stroke.clone();
+                    for p in &mut out.points {
+                        p.co[0] += loc[0];
+                        p.co[1] += loc[1];
+                        p.co[2] += loc[2];
+                        if let Some(h) = &mut p.handle_left {
+                            h[0] += loc[0];
+                            h[1] += loc[1];
+                            h[2] += loc[2];
+                        }
+                        if let Some(h) = &mut p.handle_right {
+                            h[0] += loc[0];
+                            h[1] += loc[1];
+                            h[2] += loc[2];
+                        }
+                    }
+                    vec![out]
+                } else {
+                    vec![gp_offset_stroke(stroke, *distance)]
+                }
+            }
+            GpModifier::Opacity {
+                factor,
+                additive_factor,
+            } => {
+                if *additive_factor {
+                    let mut out = stroke.clone();
+                    for p in &mut out.points {
+                        p.opacity = (p.opacity + (*factor - 1.0)).clamp(0.0, 1.0);
+                    }
+                    vec![out]
+                } else {
+                    vec![gp_opacity(stroke, *factor)]
+                }
+            }
             GpModifier::Hook {
                 center,
                 falloff_radius,
                 translation,
-            } => vec![gp_hook_stroke(
-                stroke,
-                *center,
-                *falloff_radius,
-                *translation,
-            )],
+                force,
+            } => {
+                let t = [
+                    translation[0] * *force,
+                    translation[1] * *force,
+                    translation[2] * *force,
+                ];
+                vec![gp_hook_stroke(stroke, *center, *falloff_radius, t)]
+            }
             GpModifier::Lattice {
                 bounds_min,
                 bounds_max,
@@ -2181,14 +2762,46 @@ impl GpModifierStack {
                 tint,
                 stops,
                 apply_to_fill,
-            } => vec![gp_tint_v2(stroke, *tint, stops, *apply_to_fill)],
+                preserve_alpha,
+            } => {
+                if *preserve_alpha && stops.is_empty() {
+                    let mut out = stroke.clone();
+                    let f = tint[3].clamp(0.0, 1.0);
+                    for p in &mut out.points {
+                        p.color[0] += (tint[0] - p.color[0]) * f;
+                        p.color[1] += (tint[1] - p.color[1]) * f;
+                        p.color[2] += (tint[2] - p.color[2]) * f;
+                    }
+                    if *apply_to_fill {
+                        out.fill_color[0] += (tint[0] - out.fill_color[0]) * f;
+                        out.fill_color[1] += (tint[1] - out.fill_color[1]) * f;
+                        out.fill_color[2] += (tint[2] - out.fill_color[2]) * f;
+                    }
+                    vec![out]
+                } else {
+                    vec![gp_tint_v2(stroke, *tint, stops, *apply_to_fill)]
+                }
+            }
             GpModifier::Color {
                 color,
                 factor,
                 hue_shift,
             } => vec![gp_color_v2(stroke, *color, *factor, *hue_shift)],
-            GpModifier::Texture { scale, invert } => {
-                vec![gp_texture_checker(stroke, *scale, *invert)]
+            GpModifier::Texture {
+                scale,
+                invert,
+                uv_offset,
+            } => {
+                if let Some(off) = uv_offset {
+                    let mut out = stroke.clone();
+                    let _ = off;
+                    for p in &mut out.points {
+                        p.u_scale *= *scale;
+                    }
+                    vec![out]
+                } else {
+                    vec![gp_texture_checker(stroke, *scale, *invert)]
+                }
             }
         }
     }
@@ -2234,7 +2847,13 @@ impl GpModifierStack {
                     next.push(s.clone());
                     continue;
                 }
-                for piece in self.apply_one(s, &entry.modifier, frame, bone_names) {
+                for piece in self.apply_one(
+                    s,
+                    &entry.modifier,
+                    frame,
+                    bone_names,
+                    entry.influence.vertex_group.as_deref(),
+                ) {
                     next.push(gp_blend_stroke_with_influence(s, &piece, &entry.influence));
                 }
             }
@@ -2288,7 +2907,13 @@ impl GpModifierStack {
                         *use_bone_envelopes,
                         *preserve_volume,
                     )],
-                    other => self.apply_one(s, other, frame, bone_names),
+                    other => self.apply_one(
+                        s,
+                        other,
+                        frame,
+                        bone_names,
+                        entry.influence.vertex_group.as_deref(),
+                    ),
                 };
                 for piece in pieces {
                     next.push(gp_blend_stroke_with_influence(s, &piece, &entry.influence));
@@ -2327,6 +2952,7 @@ impl GpModifierStack {
                 start_frame,
                 end_frame,
                 fade,
+                discrete_points: _,
             } = &entry.modifier
             {
                 let global_frac = if *end_frame > *start_frame {
@@ -2379,7 +3005,13 @@ impl GpModifierStack {
                         next.push(s.clone());
                         continue;
                     }
-                    for piece in self.apply_one(s, &entry.modifier, frame, bone_names) {
+                    for piece in self.apply_one(
+                        s,
+                        &entry.modifier,
+                        frame,
+                        bone_names,
+                        entry.influence.vertex_group.as_deref(),
+                    ) {
                         next.push(gp_blend_stroke_with_influence(s, &piece, &entry.influence));
                     }
                 }
@@ -2450,7 +3082,10 @@ mod tests {
 
         let mut stack = GpModifierStack::default();
         stack.modifiers.push(GpModifierEntry {
-            modifier: GpModifier::Thickness { factor: 0.0 },
+            modifier: GpModifier::Thickness {
+                factor: 0.0,
+                use_weight_factor: false,
+            },
             influence: GpInfluence {
                 layer_pass: Some(2),
                 invert_layer_pass: false,
@@ -2587,6 +3222,7 @@ mod tests {
             start_frame: 10,
             end_frame: 20,
             fade: true,
+            discrete_points: false,
         }));
         let trimmed0 = stack.apply(&line, 0, "ink", &mut Vec::new());
         assert_eq!(trimmed0[0].points.len(), 0);
@@ -2598,6 +3234,7 @@ mod tests {
             start_frame: 0,
             end_frame: 10,
             fade: false,
+            discrete_points: false,
         }));
         let s1 = GpStroke::new(vec![GpPoint::new(0.0, 0.0, 0.0), GpPoint::new(1.0, 0.0, 0.0)]);
         let s2 = GpStroke::new(vec![GpPoint::new(0.0, 1.0, 0.0), GpPoint::new(1.0, 1.0, 0.0)]);

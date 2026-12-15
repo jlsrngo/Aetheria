@@ -1,0 +1,131 @@
+{
+  "id": "31_mod_lineart",
+  "category": "Modifiers (LineArt)",
+  "title": "LineArt modifier extracting contour+crease edges from rotated 3D cube",
+  "resolution": [
+    128,
+    128
+  ],
+  "frame": 0,
+  "camera": {
+    "eye": [
+      2.2,
+      -3.0,
+      1.6
+    ],
+    "target": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "up": [
+      0.0,
+      0.0,
+      1.0
+    ],
+    "fov_deg": 40.0,
+    "ortho_height": null,
+    "near": 0.05,
+    "far": 120.0
+  },
+  "lights": [],
+  "meshes": [
+    {
+      "name": "LineArtCube",
+      "kind": "cube",
+      "size": 1.2,
+      "location": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation_deg": [
+        15.0,
+        0.0,
+        25.0
+      ],
+      "hide_render": true
+    }
+  ],
+  "armature": null,
+  "lattice": null,
+  "materials": [
+    {
+      "name": "InkRed",
+      "stroke_color": [
+        1.0,
+        0.0,
+        0.0,
+        1.0
+      ],
+      "fill_color": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "show_stroke": true,
+      "show_fill": false,
+      "mode": "LINE",
+      "alignment": "STROKE",
+      "holdout_stroke": false,
+      "holdout_fill": false,
+      "vertex_color_mix": 1.0,
+      "fill_style": "SOLID",
+      "fill_flip_colors": false
+    }
+  ],
+  "layer_groups": [],
+  "layers": [
+    {
+      "name": "lines",
+      "opacity": 1.0,
+      "hide": false,
+      "blend_mode": "REGULAR",
+      "use_lights": false,
+      "parent_group": null,
+      "translation": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation_deg": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "scale": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "masks": [],
+      "pass_index": 0,
+      "parent_bone": null,
+      "frames": {
+        "0": {
+          "duration": 0,
+          "drawing_id": null,
+          "strokes": []
+        }
+      }
+    }
+  ],
+  "shared_drawings": {},
+  "modifiers": [
+    {
+      "type": "LINEART",
+      "target_object": "LineArtCube",
+      "target_layer": "lines",
+      "crease_deg": 30.0,
+      "radius": 0.025
+    }
+  ],
+  "shader_fx": [],
+  "depth_order_3d": false,
+  "check_geometry": true,
+  "check_pixels": true,
+  "geometry_mode": "exact",
+  "extra_op": null,
+  "gap_reason": null
+}
