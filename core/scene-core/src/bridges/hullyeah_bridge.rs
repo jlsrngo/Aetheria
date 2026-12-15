@@ -110,8 +110,8 @@ pub fn hullyeah_to_forma_poly(mesh: &HMesh, op_id: u32) -> PolyMesh {
     out
 }
 
-/// Unwraps and packs face-corner UVs onto a Forma `PolyMesh` via `conditioning::uv::unwrap_and_pack_uvs`
-/// (adaptive MaxRects / Skyline near-linear packer) without altering polygon topology, vertex order,
+/// Unwraps and packs face-corner UVs onto a Forma `PolyMesh` via `conditioning::uv::unwrap_and_pack_uvs`,
+/// which delegates to geometry's canonical unwrap/pack pipeline (GEO-04), without altering polygon topology, vertex order,
 /// materials, or face tags.
 pub fn hullyeah_unwrap_and_pack_forma_mesh(
     mesh: &mut PolyMesh,
