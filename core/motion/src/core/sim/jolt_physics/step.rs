@@ -21,14 +21,25 @@ impl JoltPhysicsSystem {
             .max(min_rate_steps)
             .min(240);
         let sub_dt = (dt / (n as f32)).max(1e-5);
+        let mut step_contacts: Vec<JoltContactManifold> = Vec::new();
         for _ in 0..n {
-            self.step_single(sub_dt);
+            for c in self.step_single(sub_dt) {
+                if let Some(existing) = step_contacts
+                    .iter_mut()
+                    .find(|m| m.body_a == c.body_a && m.body_b == c.body_b)
+                {
+                    *existing = c;
+                } else {
+                    step_contacts.push(c);
+                }
+            }
         }
+        self.last_contacts = step_contacts;
         self.sim_time_s += dt;
         &self.last_contacts
     }
 
-    fn step_single(&mut self, dt: f32) {
+    fn step_single(&mut self, dt: f32) -> Vec<JoltContactManifold> {
 
         // 0. Apply Hooke's-law Spring constraints with velocity damping
         let spring_forces: Vec<(JoltBodyId, JoltBodyId, Vec3)> = self
@@ -264,9 +275,6 @@ impl JoltPhysicsSystem {
                 solve_contact_velocity(
                     &mut self.bodies,
                     c,
-                    dt,
-                    self.baumgarte,
-                    self.slop,
                     contact_rest_biases[ci],
                 );
             }
@@ -313,8 +321,8 @@ impl JoltPhysicsSystem {
 
         // 5. Positional projection (Baumgarte / NGS split impulse) to eliminate resting penetration
         for _ in 0..self.position_steps.max(1) {
-            for c in &contacts {
-                solve_contact_position(&mut self.bodies, c, self.slop);
+            for c in &mut contacts {
+                solve_contact_position(&mut self.bodies, c, dt, self.slop);
             }
             for jc in &self.constraints {
                 solve_joint_position(&mut self.bodies, jc);
@@ -342,6 +350,6 @@ impl JoltPhysicsSystem {
             }
         }
 
-        self.last_contacts = contacts;
+        contacts
     }
 }
