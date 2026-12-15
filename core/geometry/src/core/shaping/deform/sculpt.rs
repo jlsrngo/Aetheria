@@ -774,6 +774,138 @@ pub fn deform_sculpt_stroke(
     Ok(cur)
 }
 
+fn weld_vert(
+    out: &mut PolyMesh,
+    weld: &mut std::collections::HashMap<(i64, i64, i64), usize>,
+    p: Vec3,
+    quant: f64,
+) -> usize {
+    let key = ((p.x * quant).round() as i64, (p.y * quant).round() as i64, (p.z * quant).round() as i64);
+    *weld.entry(key).or_insert_with(|| out.add_vert(p))
+}
+
+/// Topology plane trim (GEO-05): clips every face whose centroid is within
+/// `radius * 1.5` of `center` against the half-space
+/// `dot(p - center, plane_n) <= 0` (Sutherland–Hodgman per face, with
+/// per-corner UV/color interpolation at cut points), welding coincident
+/// cut vertices across faces. Faces fully beyond the plane are dropped.
+/// The cut section is left open (no cap fill) — Blender fills the trim
+/// surface; that fill is the remaining deviation.
+fn trim_mesh_plane(
+    mesh: &PolyMesh,
+    center: Vec3,
+    plane_n: Vec3,
+    radius: f64,
+    op_id: u32,
+) -> PolyMesh {
+    let bb = mesh.aabb();
+    let extent = bb.size().len();
+    let quant = if bb.is_valid() && extent.is_finite() && extent > 0.0 {
+        (1e5 / extent.clamp(1e-12, 1.0)).min(1e12)
+    } else {
+        1e5
+    };
+    let mut out = PolyMesh::new();
+    out.materials = mesh.materials.clone();
+    out.surfaces = mesh.surfaces.clone();
+    out.smooth_angle_deg = mesh.smooth_angle_deg;
+    out.weighted_normals = mesh.weighted_normals;
+    let mut weld: std::collections::HashMap<(i64, i64, i64), usize> = std::collections::HashMap::new();
+
+    type Corner = (Vec3, Option<[f32; 2]>, Option<[f32; 4]>);
+    for face in &mesh.faces {
+        let has_uv = face.uvs.len() == face.verts.len();
+        let has_col = face.colors.len() == face.verts.len();
+        let corners: Vec<Corner> = face
+            .verts
+            .iter()
+            .enumerate()
+            .map(|(ci, &vi)| {
+                (
+                    mesh.verts[vi],
+                    has_uv.then(|| face.uvs[ci]),
+                    has_col.then(|| face.colors[ci]),
+                )
+            })
+            .collect();
+        if corners.len() < 3 {
+            continue;
+        }
+        let centroid = corners.iter().map(|c| c.0).fold(Vec3::ZERO, |a, p| a + p)
+            * (1.0 / corners.len() as f64);
+        let signed = |p: Vec3| (p - center).dot(plane_n);
+        let clip_needed =
+            (centroid - center).len() <= radius * 1.5 && corners.iter().any(|c| signed(c.0) > 0.0);
+        let ring: Vec<Corner> = if clip_needed {
+            let lerp = |a: &Corner, b: &Corner, t: f64| -> Corner {
+                (
+                    a.0 + (b.0 - a.0) * t,
+                    match (a.1, b.1) {
+                        (Some(u0), Some(u1)) => Some([u0[0] + (u1[0] - u0[0]) * t as f32, u0[1] + (u1[1] - u0[1]) * t as f32]),
+                        _ => None,
+                    },
+                    match (a.2, b.2) {
+                        (Some(c0), Some(c1)) => Some([
+                            c0[0] + (c1[0] - c0[0]) * t as f32,
+                            c0[1] + (c1[1] - c0[1]) * t as f32,
+                            c0[2] + (c1[2] - c0[2]) * t as f32,
+                            c0[3] + (c1[3] - c0[3]) * t as f32,
+                        ]),
+                        _ => None,
+                    },
+                )
+            };
+            let mut clipped: Vec<Corner> = Vec::new();
+            for i in 0..corners.len() {
+                let cur = &corners[i];
+                let prev = &corners[(i + corners.len() - 1) % corners.len()];
+                let (dc, dp) = (signed(cur.0), signed(prev.0));
+                match (dp <= 1e-12, dc <= 1e-12) {
+                    (true, true) => clipped.push(*cur),
+                    (true, false) => clipped.push(lerp(prev, cur, dp / (dp - dc))),
+                    (false, true) => {
+                        clipped.push(lerp(prev, cur, dp / (dp - dc)));
+                        clipped.push(*cur);
+                    }
+                    (false, false) => {}
+                }
+            }
+            clipped
+        } else {
+            corners
+        };
+        if ring.len() < 3 {
+            continue;
+        }
+        let mut nf = face.clone();
+        nf.verts.clear();
+        if has_uv {
+            nf.uvs.clear();
+        }
+        if has_col {
+            nf.colors.clear();
+        }
+        nf.op_id = op_id;
+        for (pos, uv, col) in &ring {
+            let mapped = weld_vert(&mut out, &mut weld, *pos, quant);
+            if nf.verts.last() == Some(&mapped) {
+                continue;
+            }
+            nf.verts.push(mapped);
+            if has_uv {
+                nf.uvs.push(uv.unwrap_or([0.0, 0.0]));
+            }
+            if has_col {
+                nf.colors.push(col.unwrap_or([1.0, 1.0, 1.0, 1.0]));
+            }
+        }
+        if nf.verts.len() >= 3 {
+            out.faces.push(nf);
+        }
+    }
+    out
+}
+
 /// Local XPBD cloth-fold solve shared by the stateless brush and
 /// [`super::sculpt_session::SculptSession`] (kernel parity K11; Blender
 /// `sculpt_cloth.cc` simulation: deformation anchors + structural
@@ -2541,9 +2673,9 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Trim => {
-            // Hard plane clamp within the brush radius (vertex-level
-            // approximation of Blender Trim's topological cut: verts beyond
-            // the plane are projected onto it, faces are preserved).
+            // Topology trim (GEO-05): clip faces crossing the brush plane
+            // and drop geometry beyond it (see `trim_mesh_plane`); the cut
+            // section is left open (cap fill is the remaining deviation).
             let plane_n = if dir.len_sq() > 1e-12 {
                 dir.normalized()
             } else {
@@ -2559,55 +2691,23 @@ fn deform_sculpt_inner(
                 }
                 if sum.len_sq() > 1e-12 { sum.normalized() } else { Vec3::Z }
             };
-            for (i, v) in out.verts.iter_mut().enumerate() {
-                if !in_affected[i] {
-                    continue;
-                }
-                let d = (*v - center).len();
-                if d < radius {
-                    let signed = (*v - center).dot(plane_n);
-                    if signed > 0.0 {
-                        *v = *v - plane_n * signed;
-                    }
-                }
-            }
+            out = trim_mesh_plane(&out, center, plane_n, radius, op_id);
         }
         SculptMode::Simplify => {
-            // Vertex-level detail reduction (neighbor averaging plus pull
-            // toward the affected centroid). True topology decimation is
-            // the Decimate modifier's job (GEO-06); this dab API only
-            // displaces existing vertices.
+            // Topology simplification in the brush region (GEO-05):
+            // collapse short edges under dyntopo's link-condition/flip
+            // guards; geometry outside the brush region is preserved
+            // exactly. Strength scales the collapse threshold.
             let s = strength.clamp(0.0, 1.0);
-            let orig = out.verts.clone();
-            let adj = sculpt_adjacency(&out);
-            let mut cent = Vec3::ZERO;
-            let mut cw = 0.0f64;
-            for i in 0..out.verts.len() {
-                if !in_affected[i] {
-                    continue;
-                }
-                let d = (orig[i] - center).len();
-                if d < radius {
-                    let w = falloff.evaluate(d, radius);
-                    cent = cent + orig[i] * w;
-                    cw += w;
-                }
-            }
-            if cw > 1e-12 {
-                cent = cent * (1.0 / cw);
-            }
-            for i in 0..out.verts.len() {
-                if !in_affected[i] || adj[i].is_empty() {
-                    continue;
-                }
-                let d = (orig[i] - center).len();
-                if d >= radius {
-                    continue;
-                }
-                let w = falloff.evaluate(d, radius);
-                let avg = adj[i].iter().map(|&ni| orig[ni]).fold(Vec3::ZERO, |acc, v| acc + v)
-                    * (1.0 / adj[i].len() as f64);
-                out.verts[i] = orig[i] + (avg - orig[i]) * (s * w) + (cent - orig[i]) * (0.35 * s * w);
+            if s > 0.0 {
+                let min_edge = radius * (0.05 + 0.30 * s);
+                out = crate::core::shaping::dyntopo::collapse_short_edges(
+                    &out,
+                    center,
+                    radius,
+                    min_edge,
+                    op_id,
+                );
             }
         }
         SculptMode::TopologySlide => {
@@ -3059,17 +3159,34 @@ mod tests {
             }
         }
 
-        // Trim: hard clamp — no affected vert remains beyond the plane.
+        // Trim: topology clip — cap faces are gone and no surviving vert
+        // inside the brush radius remains beyond the plane.
         let trimmed = apply(SculptMode::Trim, Vec3::new(0.0, 0.0, 0.3), 0.9, 1.0, Vec3::Z, SculptFalloff::default());
         assert!(finite(&trimmed));
-        for (i, v) in sphere.verts.iter().enumerate() {
+        assert!(
+            trimmed.faces.len() < sphere.faces.len(),
+            "trim must remove cap faces: {} -> {}",
+            sphere.faces.len(),
+            trimmed.faces.len()
+        );
+        for v in &trimmed.verts {
             if (*v - Vec3::new(0.0, 0.0, 0.3)).len() < 0.9 {
-                assert!(trimmed.verts[i].z <= 0.3 + 1e-9, "trim vert {i} z {}", trimmed.verts[i].z);
+                assert!(v.z <= 0.3 + 1e-9, "trimmed vert beyond plane: {v:?}");
             }
         }
 
-        // Simplify: detail verts are pulled inward (pole z decreases).
+        // Simplify: topology collapse inside the brush region reduces
+        // vertex/face counts (outside verts are preserved by index order
+        // only through compaction, so assert region counts, not indices).
         let simplified = apply(SculptMode::Simplify, Vec3::new(0.0, 0.0, 1.0), 0.6, 1.0, Vec3::Z, SculptFalloff::default());
-        assert!(finite(&simplified) && simplified.verts[pole].z < sphere.verts[pole].z, "simplify pole z {}", simplified.verts[pole].z);
+        assert!(finite(&simplified));
+        assert!(
+            simplified.verts.len() < sphere.verts.len() && simplified.faces.len() < sphere.faces.len(),
+            "simplify must collapse topology: verts {} -> {}, faces {} -> {}",
+            sphere.verts.len(),
+            simplified.verts.len(),
+            sphere.faces.len(),
+            simplified.faces.len()
+        );
     }
 }
