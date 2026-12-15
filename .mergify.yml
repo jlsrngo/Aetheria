@@ -1,0 +1,89 @@
+# Mergify configuration for Aetheria
+# Docs: https://docs.mergify.com/
+#
+# Prerequisites (one-time, in GitHub):
+# 1. Install the Mergify GitHub App on jlsrngo/Aetheria.
+# 2. In repo Settings > Branches (or Rulesets), require the "CI Final Gate" check.
+# 3. (Optional) Enable GitHub Merge Queue if you prefer the native queue; in that
+#    case you can keep this file only for labeling/automation rules.
+#
+# How agents use this:
+# - Open a PR targeting `main`.
+# - Add the `agent-ready` label (or rely on the auto-queue rule below for bot PRs).
+# - Mergify queues the PR, keeps it up-to-date with `main`, and merges when
+#   "CI Final Gate" passes.
+
+queue_rules:
+  - name: default
+    # `merge_queue` uses GitHub's native merge queue when enabled on the repo;
+    # otherwise Mergify manages the queue itself.
+    queue_conditions:
+      - base=main
+      - "#approved-reviews-by>=0"
+      - check-success=CI Final Gate
+      - -draft
+      - -label=do-not-merge
+      - -label=work-in-progress
+    merge_conditions:
+      - check-success=CI Final Gate
+    merge_method: squash
+    update_method: merge
+    batch_size: 1
+
+  - name: hotfix
+    queue_conditions:
+      - base=main
+      - label=hotfix
+      - check-success=CI Final Gate
+      - -draft
+      - -label=do-not-merge
+    merge_conditions:
+      - check-success=CI Final Gate
+    merge_method: squash
+    update_method: merge
+    priority: high
+    batch_size: 1
+
+pull_request_rules:
+  - name: Queue agent PRs automatically
+    conditions:
+      - base=main
+      - label=agent-ready
+      - -draft
+      - -label=do-not-merge
+      - -conflict
+    actions:
+      queue:
+        name: default
+
+  - name: Queue hotfix PRs automatically
+    conditions:
+      - base=main
+      - label=hotfix
+      - -draft
+      - -label=do-not-merge
+      - -conflict
+    actions:
+      queue:
+        name: hotfix
+
+  - name: Label PRs with failing CI
+    conditions:
+      - base=main
+      - "#check-failure>0"
+    actions:
+      label:
+        add:
+          - ci-failing
+      comment:
+        message: |
+          CI is failing for this PR. Please fix the failing checks before queueing for merge.
+
+  - name: Remove ci-failing label when CI passes
+    conditions:
+      - base=main
+      - check-success=CI Final Gate
+    actions:
+      label:
+        remove:
+          - ci-failing
