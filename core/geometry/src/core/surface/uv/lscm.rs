@@ -7,17 +7,6 @@ use super::charts::{collect_inner_hole_fill_tris, count_bad_uv_tris};
 use super::relax::{chart_uv_distortion, relax_chart_arap};
 use super::types::Chart;
 
-/// Project a single chart via planar orthonormal basis (exact 0-distortion for flat charts)
-/// OR Least Squares Conformal Maps (LSCM) via pure-Rust sparse Conjugate Gradient for curved charts!
-#[allow(dead_code)]
-pub(crate) fn solve_chart_lscm(
-    mesh: &PolyMesh,
-    faces: &[usize],
-    user_pins: &std::collections::BTreeSet<usize>,
-) -> Chart {
-    solve_chart_lscm_ex(mesh, faces, user_pins, false)
-}
-
 /// LSCM chart solver with optional Blender `fill_holes` temporary hole-loop
 /// triangulation during the conformal solve.
 pub(crate) fn solve_chart_lscm_ex(
