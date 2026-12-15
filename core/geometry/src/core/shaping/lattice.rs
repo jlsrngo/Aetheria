@@ -11,6 +11,45 @@ use serde::{Deserialize, Serialize};
 use crate::core::math::Vec3;
 use crate::core::mesh::PolyMesh;
 
+/// Interpolation mode along lattice axes (matches Blender `Lattice::typeu/v/w`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LatticeInterpolation {
+    /// Trilinear piecewise linear interpolation (legacy default).
+    #[default]
+    Linear,
+    /// Uniform cubic B-spline interpolation (`KEY_BSPLINE`, Blender 5.x default).
+    BSpline,
+}
+
+fn cubic_bspline_weights(t: f64) -> [f64; 4] {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    [
+        (1.0 - 3.0 * t + 3.0 * t2 - t3) / 6.0,
+        (4.0 - 6.0 * t2 + 3.0 * t3) / 6.0,
+        (1.0 + 3.0 * t + 3.0 * t2 - 3.0 * t3) / 6.0,
+        t3 / 6.0,
+    ]
+}
+
+fn axis_bspline_indices_weights(coord: f64, grid_count: usize, res: usize) -> ([usize; 4], [f64; 4]) {
+    if grid_count <= 1 || res == 0 {
+        return ([0; 4], [1.0, 0.0, 0.0, 0.0]);
+    }
+    let u = (coord * res as f64).clamp(0.0, res as f64);
+    let i0 = (u.floor() as isize).min(res as isize - 1);
+    let t = u - i0 as f64;
+    let max_idx = (grid_count - 1) as isize;
+    let idx = [
+        (i0 - 1).clamp(0, max_idx) as usize,
+        i0.clamp(0, max_idx) as usize,
+        (i0 + 1).clamp(0, max_idx) as usize,
+        (i0 + 2).clamp(0, max_idx) as usize,
+    ];
+    (idx, cubic_bspline_weights(t))
+}
+
 /// A deformable lattice volume with a regular control-point grid.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,6 +61,8 @@ pub struct LatticeObject {
     pub max_corner: Vec3,
     /// Control points displaced from the identity grid, index = `x + gx * (y + gy * z)`.
     pub points: Vec<Vec3>,
+    #[serde(default)]
+    pub interpolation: LatticeInterpolation,
 }
 
 impl LatticeObject {
@@ -58,7 +99,13 @@ impl LatticeObject {
             min_corner,
             max_corner,
             points,
+            interpolation: LatticeInterpolation::default(),
         })
+    }
+
+    pub fn with_interpolation(mut self, interpolation: LatticeInterpolation) -> Self {
+        self.interpolation = interpolation;
+        self
     }
 
     fn grid_dims(&self) -> (usize, usize, usize) {
@@ -91,14 +138,44 @@ impl LatticeObject {
         Ok(())
     }
 
-    /// Deforms one point through the lattice (trilinear, coordinates clamped to the volume).
+    /// Deforms one point through the lattice (uses `self.interpolation`, coordinates clamped to volume).
     pub fn deform_point(&self, p: Vec3) -> Vec3 {
         let (gu, gv, gw) = self.grid_dims();
         let span = self.max_corner - self.min_corner;
         let normalized = |v: f64, lo: f64, s: f64| ((v - lo) / s).clamp(0.0, 1.0);
-        let u = normalized(p.x, self.min_corner.x, span.x) * self.resolution[0] as f64;
-        let v = normalized(p.y, self.min_corner.y, span.y) * self.resolution[1] as f64;
-        let w = normalized(p.z, self.min_corner.z, span.z) * self.resolution[2] as f64;
+        let nx = normalized(p.x, self.min_corner.x, span.x);
+        let ny = normalized(p.y, self.min_corner.y, span.y);
+        let nz = normalized(p.z, self.min_corner.z, span.z);
+
+        if self.interpolation == LatticeInterpolation::BSpline {
+            let (ixs, wx) = axis_bspline_indices_weights(nx, gu, self.resolution[0]);
+            let (iys, wy) = axis_bspline_indices_weights(ny, gv, self.resolution[1]);
+            let (izs, wz) = axis_bspline_indices_weights(nz, gw, self.resolution[2]);
+            let mut delta = Vec3::ZERO;
+            for (kz, &iz) in izs.iter().enumerate() {
+                let rz = self.min_corner.z + span.z * (iz as f64) / (self.resolution[2] as f64);
+                for (ky, &iy) in iys.iter().enumerate() {
+                    let wyz = wy[ky] * wz[kz];
+                    if wyz == 0.0 {
+                        continue;
+                    }
+                    let ry = self.min_corner.y + span.y * (iy as f64) / (self.resolution[1] as f64);
+                    for (kx, &ix) in ixs.iter().enumerate() {
+                        let w = wx[kx] * wyz;
+                        if w != 0.0 {
+                            let rx = self.min_corner.x + span.x * (ix as f64) / (self.resolution[0] as f64);
+                            let cp_delta = self.points[self.index(ix, iy, iz)] - Vec3::new(rx, ry, rz);
+                            delta = delta + cp_delta * w;
+                        }
+                    }
+                }
+            }
+            return p + delta;
+        }
+
+        let u = nx * self.resolution[0] as f64;
+        let v = ny * self.resolution[1] as f64;
+        let w = nz * self.resolution[2] as f64;
         let (x0, y0, z0) = (u.floor() as usize, v.floor() as usize, w.floor() as usize);
         let (x1, y1, z1) = (
             (x0 + 1).min(gu - 1),

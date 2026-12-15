@@ -41,6 +41,23 @@ fn gp_fill_ctx(ctx: &mut FieldContext, stroke: &GeoGpStroke, point: Option<usize
 }
 
 
+use crate::core::attributes::{AttributeDomain, AttributeStorage, GeometryAttributes, NamedAttribute};
+
+pub(super) fn eval_external_grease_pencil(
+    _graph: &GeometryNodeGraph,
+    _node_id: &str,
+    kind: &GeoNodeKind,
+    _external: &BTreeMap<String, PolyMesh>,
+    _visiting: &mut BTreeSet<String>,
+    _cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::ExternalGreasePencil { input_key } = kind else { unreachable!() };
+    let gp = super::graph::current_external_gp(input_key).ok_or_else(|| {
+        format!("[CHECK] missing external grease pencil '{input_key}' for GeometryNodeGraph")
+    })?;
+    Ok(GeoValue::GreasePencil(gp))
+}
+
 pub(super) fn eval_curves_to_grease_pencil(
     graph: &GeometryNodeGraph,
     node_id: &str,
@@ -50,14 +67,240 @@ pub(super) fn eval_curves_to_grease_pencil(
     cache: &mut BTreeMap<String, GeoValue>,
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::CurvesToGreasePencil { curve } = kind else { unreachable!() };
-    Ok(    {
-                let pts = GeometryNodeGraph::curve_points_of(graph.eval_node(curve, external, visiting, cache)?)
-                    .map_err(|_| format!("[CHECK] CurvesToGreasePencil '{node_id}' expected Curve input"))?;
-                GeoValue::GreasePencil(GeoGreasePencil {
-                    strokes: vec![GeoGpStroke::new(pts)],
-                    depth_order_3d: false,
+    let val = graph.eval_node(curve, external, visiting, cache)?;
+    match val {
+        GeoValue::AttributedCurve {
+            points,
+            attributes,
+            ..
+        } => {
+            let radii: Option<&Vec<f64>> = attributes
+                .attributes
+                .get("radius")
+                .and_then(|a| match &a.storage {
+                    AttributeStorage::Float(v) => Some(v),
+                    _ => None,
+                });
+            let colors: Option<&Vec<[f32; 4]>> = attributes
+                .attributes
+                .get("color")
+                .and_then(|a| match &a.storage {
+                    AttributeStorage::Color(v) => Some(v),
+                    _ => None,
+                });
+            let softness_v: Option<&Vec<f64>> = attributes
+                .attributes
+                .get("softness")
+                .and_then(|a| match &a.storage {
+                    AttributeStorage::Float(v) => Some(v),
+                    _ => None,
+                });
+            let draw_times_v: Option<&Vec<f64>> = attributes
+                .attributes
+                .get("draw_time")
+                .and_then(|a| match &a.storage {
+                    AttributeStorage::Float(v) => Some(v),
+                    _ => None,
+                });
+            let counts: Vec<usize> = attributes
+                .attributes
+                .get("gp_stroke_counts")
+                .and_then(|a| match &a.storage {
+                    AttributeStorage::Int(v) => Some(v.iter().map(|&c| c.max(0) as usize).collect()),
+                    _ => None,
                 })
-            })
+                .unwrap_or_else(|| vec![points.len()]);
+            let cyclic_v = attributes.attributes.get("gp_stroke_cyclic").and_then(|a| match &a.storage {
+                AttributeStorage::Bool(v) => Some(v),
+                _ => None,
+            });
+            let opacity_v = attributes.attributes.get("gp_stroke_opacity").and_then(|a| match &a.storage {
+                AttributeStorage::Float(v) => Some(v),
+                _ => None,
+            });
+            let fill_opacity_v = attributes.attributes.get("gp_stroke_fill_opacity").and_then(|a| match &a.storage {
+                AttributeStorage::Float(v) => Some(v),
+                _ => None,
+            });
+            let fill_color_v = attributes.attributes.get("gp_stroke_fill_color").and_then(|a| match &a.storage {
+                AttributeStorage::Color(v) => Some(v),
+                _ => None,
+            });
+            let mat_v = attributes.attributes.get("gp_stroke_material_index").and_then(|a| match &a.storage {
+                AttributeStorage::Int(v) => Some(v),
+                _ => None,
+            });
+            let fill_id_v = attributes.attributes.get("gp_stroke_fill_id").and_then(|a| match &a.storage {
+                AttributeStorage::Int(v) => Some(v),
+                _ => None,
+            });
+            let vis_v = attributes.attributes.get("gp_stroke_visible").and_then(|a| match &a.storage {
+                AttributeStorage::Bool(v) => Some(v),
+                _ => None,
+            });
+            let sdraw_v = attributes.attributes.get("gp_stroke_draw_time").and_then(|a| match &a.storage {
+                AttributeStorage::Float(v) => Some(v),
+                _ => None,
+            });
+            let layer_v = attributes.attributes.get("gp_stroke_layers").and_then(|a| match &a.storage {
+                AttributeStorage::String(v) => Some(v),
+                _ => None,
+            });
+            let depth_order_3d = attributes
+                .attributes
+                .get("gp_depth_order_3d")
+                .and_then(|a| match &a.storage {
+                    AttributeStorage::Bool(v) => v.first().copied(),
+                    _ => None,
+                })
+                .unwrap_or(false);
+
+            let mut strokes = Vec::with_capacity(counts.len());
+            let mut offset = 0usize;
+            for (si, &cnt) in counts.iter().enumerate() {
+                let end = (offset + cnt).min(points.len());
+                let slice_pts = if offset < end {
+                    points[offset..end].to_vec()
+                } else {
+                    Vec::new()
+                };
+                let mut gs = GeoGpStroke::new(slice_pts);
+                for pi in 0..(end.saturating_sub(offset)) {
+                    let gidx = offset + pi;
+                    if let Some(rv) = radii.and_then(|v| v.get(gidx)) {
+                        gs.pressures[pi] = *rv as f32;
+                    }
+                    if let Some(cv) = colors.and_then(|v| v.get(gidx)) {
+                        gs.colors[pi] = *cv;
+                    }
+                    if let Some(sv) = softness_v.and_then(|v| v.get(gidx)) {
+                        gs.softness[pi] = *sv as f32;
+                    }
+                    if let Some(dv) = draw_times_v.and_then(|v| v.get(gidx)) {
+                        gs.draw_times[pi] = *dv as f32;
+                    }
+                }
+                if let Some(&c) = cyclic_v.and_then(|v| v.get(si)) {
+                    gs.cyclic = c;
+                }
+                if let Some(&o) = opacity_v.and_then(|v| v.get(si)) {
+                    gs.opacity = o as f32;
+                }
+                if let Some(&fo) = fill_opacity_v.and_then(|v| v.get(si)) {
+                    gs.fill_opacity = fo as f32;
+                }
+                if let Some(&fc) = fill_color_v.and_then(|v| v.get(si)) {
+                    gs.fill_color = fc;
+                }
+                if let Some(&mi) = mat_v.and_then(|v| v.get(si)) {
+                    gs.material_index = mi.max(0) as usize;
+                }
+                if let Some(&fid) = fill_id_v.and_then(|v| v.get(si)) {
+                    gs.fill_id = fid as i32;
+                }
+                if let Some(&vis) = vis_v.and_then(|v| v.get(si)) {
+                    gs.visible = vis;
+                }
+                if let Some(&dt) = sdraw_v.and_then(|v| v.get(si)) {
+                    gs.draw_time = dt as f32;
+                }
+                if let Some(lname) = layer_v.and_then(|v| v.get(si)) {
+                    gs.layer = lname.clone();
+                }
+                strokes.push(gs);
+                offset = end;
+            }
+            Ok(GeoValue::GreasePencil(GeoGreasePencil {
+                strokes,
+                depth_order_3d,
+            }))
+        }
+        other => {
+            let pts = GeometryNodeGraph::curve_points_of(other)
+                .map_err(|_| format!("[CHECK] CurvesToGreasePencil '{node_id}' expected Curve input"))?;
+            Ok(GeoValue::GreasePencil(GeoGreasePencil {
+                strokes: vec![GeoGpStroke::new(pts)],
+                depth_order_3d: false,
+            }))
+        }
+    }
+}
+
+pub(super) fn eval_grease_pencil_to_attributed_curves(
+    graph: &GeometryNodeGraph,
+    node_id: &str,
+    kind: &GeoNodeKind,
+    external: &BTreeMap<String, PolyMesh>,
+    visiting: &mut BTreeSet<String>,
+    cache: &mut BTreeMap<String, GeoValue>,
+) -> Result<GeoValue, String> {
+    let GeoNodeKind::GreasePencilToAttributedCurves { grease_pencil, all_strokes } = kind else { unreachable!() };
+    let gp = graph
+        .eval_grease_pencil(grease_pencil, external, visiting, cache)
+        .map_err(|e| format!("[CHECK] GreasePencilToAttributedCurves '{node_id}': {e}"))?;
+    let selected: &[GeoGpStroke] = if *all_strokes || gp.strokes.is_empty() {
+        &gp.strokes
+    } else {
+        &gp.strokes[..1]
+    };
+    let mut pts: Vec<Vec3> = Vec::new();
+    let mut radii: Vec<f64> = Vec::new();
+    let mut colors: Vec<[f32; 4]> = Vec::new();
+    let mut softness: Vec<f64> = Vec::new();
+    let mut draw_times: Vec<f64> = Vec::new();
+    let mut counts: Vec<i64> = Vec::with_capacity(selected.len());
+    let mut cyclics: Vec<bool> = Vec::with_capacity(selected.len());
+    let mut opacities: Vec<f64> = Vec::with_capacity(selected.len());
+    let mut fill_opacities: Vec<f64> = Vec::with_capacity(selected.len());
+    let mut fill_colors: Vec<[f32; 4]> = Vec::with_capacity(selected.len());
+    let mut mat_indices: Vec<i64> = Vec::with_capacity(selected.len());
+    let mut fill_ids: Vec<i64> = Vec::with_capacity(selected.len());
+    let mut visibles: Vec<bool> = Vec::with_capacity(selected.len());
+    let mut sdraws: Vec<f64> = Vec::with_capacity(selected.len());
+    let mut layers: Vec<String> = Vec::with_capacity(selected.len());
+    for s in selected {
+        let n = s.points.len();
+        pts.extend(s.points.iter().copied());
+        for pi in 0..n {
+            radii.push(s.pressures.get(pi).copied().unwrap_or(1.0) as f64);
+            colors.push(s.colors.get(pi).copied().unwrap_or([1.0; 4]));
+            softness.push(s.softness.get(pi).copied().unwrap_or(0.0) as f64);
+            draw_times.push(s.draw_times.get(pi).copied().unwrap_or(s.draw_time) as f64);
+        }
+        counts.push(n as i64);
+        cyclics.push(s.cyclic);
+        opacities.push(s.opacity as f64);
+        fill_opacities.push(s.fill_opacity as f64);
+        fill_colors.push(s.fill_color);
+        mat_indices.push(s.material_index as i64);
+        fill_ids.push(s.fill_id as i64);
+        visibles.push(s.visible);
+        sdraws.push(s.draw_time as f64);
+        layers.push(s.layer.clone());
+    }
+    let mut attributes = GeometryAttributes::new();
+    attributes.attributes.insert("radius".into(), NamedAttribute::new("radius", AttributeDomain::Point, AttributeStorage::Float(radii)));
+    attributes.attributes.insert("color".into(), NamedAttribute::new("color", AttributeDomain::Point, AttributeStorage::Color(colors)));
+    attributes.attributes.insert("softness".into(), NamedAttribute::new("softness", AttributeDomain::Point, AttributeStorage::Float(softness)));
+    attributes.attributes.insert("draw_time".into(), NamedAttribute::new("draw_time", AttributeDomain::Point, AttributeStorage::Float(draw_times)));
+    attributes.attributes.insert("gp_stroke_counts".into(), NamedAttribute::new("gp_stroke_counts", AttributeDomain::Curve, AttributeStorage::Int(counts)));
+    attributes.attributes.insert("gp_stroke_cyclic".into(), NamedAttribute::new("gp_stroke_cyclic", AttributeDomain::Curve, AttributeStorage::Bool(cyclics)));
+    attributes.attributes.insert("gp_stroke_opacity".into(), NamedAttribute::new("gp_stroke_opacity", AttributeDomain::Curve, AttributeStorage::Float(opacities)));
+    attributes.attributes.insert("gp_stroke_fill_opacity".into(), NamedAttribute::new("gp_stroke_fill_opacity", AttributeDomain::Curve, AttributeStorage::Float(fill_opacities)));
+    attributes.attributes.insert("gp_stroke_fill_color".into(), NamedAttribute::new("gp_stroke_fill_color", AttributeDomain::Curve, AttributeStorage::Color(fill_colors)));
+    attributes.attributes.insert("gp_stroke_material_index".into(), NamedAttribute::new("gp_stroke_material_index", AttributeDomain::Curve, AttributeStorage::Int(mat_indices)));
+    attributes.attributes.insert("gp_stroke_fill_id".into(), NamedAttribute::new("gp_stroke_fill_id", AttributeDomain::Curve, AttributeStorage::Int(fill_ids)));
+    attributes.attributes.insert("gp_stroke_visible".into(), NamedAttribute::new("gp_stroke_visible", AttributeDomain::Curve, AttributeStorage::Bool(visibles)));
+    attributes.attributes.insert("gp_stroke_draw_time".into(), NamedAttribute::new("gp_stroke_draw_time", AttributeDomain::Curve, AttributeStorage::Float(sdraws)));
+    attributes.attributes.insert("gp_stroke_layers".into(), NamedAttribute::new("gp_stroke_layers", AttributeDomain::Curve, AttributeStorage::String(layers)));
+    attributes.attributes.insert("gp_depth_order_3d".into(), NamedAttribute::new("gp_depth_order_3d", AttributeDomain::Layer, AttributeStorage::Bool(vec![gp.depth_order_3d])));
+    Ok(GeoValue::AttributedCurve {
+        handles_left: pts.clone(),
+        handles_right: pts.clone(),
+        points: pts,
+        spline_type: super::curve::CurveSplineType::Poly,
+        attributes,
+    })
 }
 
 pub(super) fn eval_grease_pencil_to_curves(
@@ -70,25 +313,23 @@ pub(super) fn eval_grease_pencil_to_curves(
 ) -> Result<GeoValue, String> {
     let GeoNodeKind::GreasePencilToCurves { grease_pencil,
                 stroke_index, all_strokes, } = kind else { unreachable!() };
-    Ok(    {
-                let gp = graph
-                    .eval_grease_pencil(grease_pencil, external, visiting, cache)
-                    .map_err(|e| format!("[CHECK] GreasePencilToCurves '{node_id}': {e}"))?;
-                if *all_strokes {
-                    let mut pts: Vec<Vec3> = Vec::new();
-                    for s in &gp.strokes {
-                        pts.extend(s.points.iter().copied());
-                    }
-                    return Ok(GeoValue::Curve(pts));
-                }
-                let stroke = gp.strokes.get(*stroke_index).ok_or_else(|| {
-                    format!(
-                        "[CHECK] GreasePencilToCurves '{node_id}': stroke_index {stroke_index} out of range ({} strokes)",
-                        gp.strokes.len()
-                    )
-                })?;
-                GeoValue::Curve(stroke.points.clone())
-            })
+    let gp = graph
+        .eval_grease_pencil(grease_pencil, external, visiting, cache)
+        .map_err(|e| format!("[CHECK] GreasePencilToCurves '{node_id}': {e}"))?;
+    if *all_strokes {
+        let mut pts: Vec<Vec3> = Vec::new();
+        for s in &gp.strokes {
+            pts.extend(s.points.iter().copied());
+        }
+        return Ok(GeoValue::Curve(pts));
+    }
+    let stroke = gp.strokes.get(*stroke_index).ok_or_else(|| {
+        format!(
+            "[CHECK] GreasePencilToCurves '{node_id}': stroke_index {stroke_index} out of range ({} strokes)",
+            gp.strokes.len()
+        )
+    })?;
+    Ok(GeoValue::Curve(stroke.points.clone()))
 }
 
 pub(super) fn eval_set_grease_pencil_color(
