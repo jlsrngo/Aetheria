@@ -16,7 +16,10 @@ pub mod thread_sweep;
 pub mod tube_loft;
 pub mod ttf_text;
 
-pub use basic::{make_box, make_cone, make_cylinder, make_revolve, make_sphere, make_torus};
+pub use basic::{
+    make_box, make_cone, make_cone_ex, make_cylinder, make_revolve, make_sphere, make_torus,
+    try_make_box, try_make_sphere, try_make_torus,
+};
 pub use nurbs_patch::make_nurbs_patch;
 pub use sheet::{make_sheet, make_sheet_smooth, make_sheet_with_budget};
 pub use text_gear::{make_gear, make_text_3d};

@@ -83,14 +83,23 @@ pub fn primitive_mesh(
     op_id: u32,
 ) -> Result<PolyMesh, String> {
     use crate::core::model::primitives::{
-        make_box, make_cone, make_cylinder, make_sphere, make_torus,
+        make_cone_ex, try_make_box, try_make_sphere, try_make_torus,
     };
-    let size = if size.is_finite() && size > 0.0 { size } else { 1.0 };
+    // Audit A27 residual: invalid size previously defaulted to 1.0 and
+    // segments 0 clamped up — both masked caller bugs as geometry.
+    if !size.is_finite() || size <= 0.0 {
+        return Err(format!(
+            "[CHECK] primitive_mesh size must be finite and > 0 (got {size})"
+        ));
+    }
+    if segments == 0 {
+        return Err("[CHECK] primitive_mesh segments must be at least 1".into());
+    }
     let segs = segments.clamp(3, 256);
     match kind.trim().to_ascii_lowercase().as_str() {
-        "cube" | "box" => Ok(make_box(size, size, size, op_id)),
+        "cube" | "box" => try_make_box(size, size, size, op_id),
         "uv_sphere" | "uvsphere" | "sphere" => {
-            Ok(make_sphere(size * 0.5, segs, (segs / 2).max(2), op_id))
+            try_make_sphere(size * 0.5, segs, (segs / 2).max(2), op_id)
         }
         // Audit A27: `segments` is the Blender subdivisions level here
         // (1 = base icosahedron, 2 = 42 verts, ...); the GeoNodes helper
@@ -99,9 +108,9 @@ pub fn primitive_mesh(
             let level = segments.clamp(1, 6);
             Ok(crate::nodes::graph::icosphere_mesh(size * 0.5, level - 1))
         }
-        "cylinder" => Ok(make_cylinder(size * 0.5, size, segs, op_id)),
-        "cone" => Ok(make_cone(size * 0.5, 0.0, size, segs, op_id)),
-        "torus" => Ok(make_torus(size * 0.35, size * 0.15, segs, (segs / 2).max(3), op_id)),
+        "cylinder" => make_cone_ex(size * 0.5, size * 0.5, size, segs, true, false, op_id),
+        "cone" => make_cone_ex(size * 0.5, 0.0, size, segs, true, false, op_id),
+        "torus" => try_make_torus(size * 0.35, size * 0.15, segs, (segs / 2).max(3), op_id),
         "plane" => {
             let mut out = PolyMesh::new();
             let base = 0usize;

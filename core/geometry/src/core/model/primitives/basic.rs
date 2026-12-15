@@ -3,9 +3,19 @@
 use super::*;
 
 /// Axis-aligned box centered at the origin with dimensions (sx, sy, sz).
+/// Invalid dimensions yield an empty mesh (legacy behavior preserved for
+/// direct callers; prefer the checked variant for new code).
 pub fn make_box(sx: f64, sy: f64, sz: f64, op_id: u32) -> PolyMesh {
+    try_make_box(sx, sy, sz, op_id).unwrap_or_default()
+}
+
+/// Checked box constructor: invalid dimensions are an explicit error
+/// instead of a silently empty mesh (audit A27 residual).
+pub fn try_make_box(sx: f64, sy: f64, sz: f64, op_id: u32) -> Result<PolyMesh, String> {
     if !sx.is_finite() || !sy.is_finite() || !sz.is_finite() || sx <= 1e-9 || sy <= 1e-9 || sz <= 1e-9 {
-        return PolyMesh::new();
+        return Err(format!(
+            "[CHECK] box dimensions must be finite and > 0 (got {sx}, {sy}, {sz})"
+        ));
     }
     let hx = sx * 0.5;
     let hy = sy * 0.5;
@@ -39,7 +49,7 @@ pub fn make_box(sx: f64, sy: f64, sz: f64, op_id: u32) -> PolyMesh {
     m.faces[f_back].surface = Some(SurfaceRef::new(s_back, true));
     m.faces[f_left].surface = Some(SurfaceRef::new(s_left, true));
     m.faces[f_right].surface = Some(SurfaceRef::new(s_right, true));
-    m
+    Ok(m)
 }
 
 /// Regular N-sided prism (or cylinder when segs is large) aligned with Z, centered at origin.
@@ -49,7 +59,51 @@ pub fn make_cylinder(radius: f64, height: f64, segs: usize, op_id: u32) -> PolyM
 }
 
 /// Cone or frustum aligned with Z, centered at origin (z in [-h/2, +h/2]).
+/// Emit one cone/cylinder end cap over an oriented ring (audit A27):
+/// a single n-gon, or a triangle fan around a new center vertex when
+/// cap_tris is set (Blender cap_tris).
+fn emit_cone_cap(
+    m: &mut PolyMesh,
+    ring: &[usize],
+    z: f64,
+    normal: Vec3,
+    cap_tris: bool,
+    op_id: u32,
+) {
+    let sid = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, z), normal));
+    let sr = SurfaceRef::new(sid, true);
+    let tag = if normal.z < 0.0 { "bottom" } else { "top" };
+    if cap_tris {
+        let c = m.add_vert(Vec3::new(0.0, 0.0, z));
+        let n = ring.len();
+        for i in 0..n {
+            let j = (i + 1) % n;
+            let fi = m.add_face(smallvec![c, ring[i], ring[j]], op_id, Some(tag));
+            m.faces[fi].surface = Some(sr);
+        }
+    } else {
+        let fi = m.add_face(smallvec::SmallVec::from_slice(ring), op_id, Some(tag));
+        m.faces[fi].surface = Some(sr);
+    }
+}
+
 pub fn make_cone(r_bot: f64, r_top: f64, height: f64, segs: usize, op_id: u32) -> PolyMesh {
+    make_cone_ex(r_bot, r_top, height, segs, true, false, op_id).unwrap_or_default()
+}
+
+/// Cone/frustum with Blender primitive cap options (audit A27 residual):
+/// cap_ends emits end caps (default on in Blender), cap_tris fans caps
+/// into triangles around a center vertex instead of single n-gons.
+/// Invalid parameters are an explicit error, not a silently empty mesh.
+pub fn make_cone_ex(
+    r_bot: f64,
+    r_top: f64,
+    height: f64,
+    segs: usize,
+    cap_ends: bool,
+    cap_tris: bool,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     let segs = segs.clamp(3, 128);
     let hz = height * 0.5;
     let mut m = PolyMesh::new();
@@ -62,7 +116,9 @@ pub fn make_cone(r_bot: f64, r_top: f64, height: f64, segs: usize, op_id: u32) -
         || r_top < 0.0
         || (r_top <= 1e-9 && r_bot <= 1e-9)
     {
-        return m;
+        return Err(format!(
+            "[CHECK] cone parameters must be finite with height > 0 and at least one radius > 0 (r_bot={r_bot}, r_top={r_top}, height={height})"
+        ));
     }
 
     let tag_planar_face = |mesh: &mut PolyMesh, fi: usize| {
@@ -99,11 +155,11 @@ pub fn make_cone(r_bot: f64, r_top: f64, height: f64, segs: usize, op_id: u32) -
                 tag_planar_face(&mut m, fi);
             }
         }
-        let bot_rev: smallvec::SmallVec<[usize; 4]> = bot_ring.iter().rev().copied().collect();
-        let fb = m.add_face(bot_rev, op_id, Some("bottom"));
-        let sb = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, -hz), -Vec3::Z));
-        m.faces[fb].surface = Some(SurfaceRef::new(sb, true));
-        return m;
+        if cap_ends {
+            let bot_rev: Vec<usize> = bot_ring.iter().rev().copied().collect();
+            emit_cone_cap(&mut m, &bot_rev, -hz, -Vec3::Z, cap_tris, op_id);
+        }
+        return Ok(m);
     }
 
     if r_bot <= 1e-9 {
@@ -131,11 +187,10 @@ pub fn make_cone(r_bot: f64, r_top: f64, height: f64, segs: usize, op_id: u32) -
                 tag_planar_face(&mut m, fi);
             }
         }
-        let top_f: smallvec::SmallVec<[usize; 4]> = top_ring.iter().copied().collect();
-        let ft = m.add_face(top_f, op_id, Some("top"));
-        let st = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, hz), Vec3::Z));
-        m.faces[ft].surface = Some(SurfaceRef::new(st, true));
-        return m;
+        if cap_ends {
+            emit_cone_cap(&mut m, &top_ring, hz, Vec3::Z, cap_tris, op_id);
+        }
+        return Ok(m);
     }
 
     let mut bot_ring = Vec::with_capacity(segs);
@@ -181,21 +236,31 @@ pub fn make_cone(r_bot: f64, r_top: f64, height: f64, segs: usize, op_id: u32) -
             tag_planar_face(&mut m, fi);
         }
     }
-    let bot_rev: smallvec::SmallVec<[usize; 4]> = bot_ring.iter().rev().copied().collect();
-    let fb = m.add_face(bot_rev, op_id, Some("bottom"));
-    let sb = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, -hz), -Vec3::Z));
-    m.faces[fb].surface = Some(SurfaceRef::new(sb, true));
-    let top_f: smallvec::SmallVec<[usize; 4]> = top_ring.iter().copied().collect();
-    let ft = m.add_face(top_f, op_id, Some("top"));
-    let st = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, hz), Vec3::Z));
-    m.faces[ft].surface = Some(SurfaceRef::new(st, true));
-    m
+    if cap_ends {
+        let bot_rev: Vec<usize> = bot_ring.iter().rev().copied().collect();
+        emit_cone_cap(&mut m, &bot_rev, -hz, -Vec3::Z, cap_tris, op_id);
+        emit_cone_cap(&mut m, &top_ring, hz, Vec3::Z, cap_tris, op_id);
+    }
+    Ok(m)
 }
 
 /// UV sphere centered at origin.
 pub fn make_sphere(radius: f64, u_segs: usize, v_segs: usize, op_id: u32) -> PolyMesh {
+    try_make_sphere(radius, u_segs, v_segs, op_id).unwrap_or_default()
+}
+
+/// Checked UV-sphere constructor (audit A27 residual): invalid radius is
+/// an explicit error instead of a silently empty mesh.
+pub fn try_make_sphere(
+    radius: f64,
+    u_segs: usize,
+    v_segs: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     if !radius.is_finite() || radius <= 1e-9 {
-        return PolyMesh::new();
+        return Err(format!(
+            "[CHECK] sphere radius must be finite and > 0 (got {radius})"
+        ));
     }
     let u_segs = u_segs.clamp(4, 96);
     let v_segs = v_segs.clamp(3, 48);
@@ -243,13 +308,27 @@ pub fn make_sphere(radius: f64, u_segs: usize, v_segs: usize, op_id: u32) -> Pol
             f.surface = Some(sr);
         }
     }
-    m
+    Ok(m)
 }
 
 /// Torus centered at origin lying in the XY plane.
 pub fn make_torus(major_r: f64, minor_r: f64, major_segs: usize, minor_segs: usize, op_id: u32) -> PolyMesh {
+    try_make_torus(major_r, minor_r, major_segs, minor_segs, op_id).unwrap_or_default()
+}
+
+/// Checked torus constructor (audit A27 residual): invalid radii are an
+/// explicit error instead of a silently empty mesh.
+pub fn try_make_torus(
+    major_r: f64,
+    minor_r: f64,
+    major_segs: usize,
+    minor_segs: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     if !major_r.is_finite() || !minor_r.is_finite() || major_r <= 1e-9 || minor_r <= 1e-9 {
-        return PolyMesh::new();
+        return Err(format!(
+            "[CHECK] torus radii must be finite and > 0 (got major={major_r}, minor={minor_r})"
+        ));
     }
     let major_segs = major_segs.clamp(3, 96);
     let minor_segs = minor_segs.clamp(3, 48);
@@ -286,7 +365,7 @@ pub fn make_torus(major_r: f64, minor_r: f64, major_segs: usize, minor_segs: usi
             f.surface = Some(sr);
         }
     }
-    m
+    Ok(m)
 }
 
 /// Revolve a 2D (radius, z) profile around the Z axis to form a watertight solid of revolution.

@@ -2082,6 +2082,41 @@ mod bmesh_ops_tests {
     }
 
     #[test]
+    fn primitive_mesh_rejects_invalid_size_and_segments() {
+        // Audit A27 residual: primitive_mesh silently substituted size=1.0
+        // for invalid sizes and clamped segments=0 up — both masked caller
+        // bugs as plausible geometry. Invalid input must Err.
+        assert!(primitive_mesh("cube", f64::NAN, 8, 3).is_err());
+        assert!(primitive_mesh("cube", 0.0, 8, 3).is_err());
+        assert!(primitive_mesh("cube", -2.0, 8, 3).is_err());
+        assert!(primitive_mesh("cube", 2.0, 0, 3).is_err());
+        assert!(primitive_mesh("cube", 2.0, 8, 3).is_ok());
+    }
+
+    #[test]
+    fn cone_cap_ends_and_cap_tris_variants() {
+        // Audit A27 residual: cylinder/cone primitives always emitted
+        // n-gon caps; Blender exposes cap_ends/cap_tris (defaults on/n-gon).
+        let open =
+            crate::core::primitives::make_cone_ex(1.0, 1.0, 2.0, 8, false, false, 1).unwrap();
+        assert_eq!(open.faces.len(), 8, "uncapped cylinder keeps side faces only");
+        assert!(open.faces.iter().all(|f| f.has_tag("side")));
+        let capped =
+            crate::core::primitives::make_cone_ex(1.0, 1.0, 2.0, 8, true, false, 1).unwrap();
+        assert_eq!(capped.faces.len(), 10, "n-gon caps: 8 sides + 2 caps");
+        let tris =
+            crate::core::primitives::make_cone_ex(1.0, 1.0, 2.0, 8, true, true, 1).unwrap();
+        assert_eq!(tris.faces.len(), 8 + 16, "tri caps: 8 sides + 16 fan tris");
+        let cap_tris: Vec<_> = tris.faces.iter().filter(|f| !f.has_tag("side")).collect();
+        assert!(cap_tris.iter().all(|f| f.verts.len() == 3));
+        // Legacy constructor keeps capped n-gon defaults.
+        let legacy = crate::core::primitives::make_cone(1.0, 1.0, 2.0, 8, 1);
+        assert_eq!(legacy.faces.len(), 10);
+        assert!(crate::core::primitives::make_cone_ex(1.0, 1.0, -2.0, 8, true, false, 1).is_err());
+        assert!(crate::core::primitives::make_cone_ex(f64::NAN, 1.0, 2.0, 8, true, false, 1).is_err());
+    }
+
+    #[test]
     fn parity_g37_operators_work() {
         let base = make_box(2.0, 2.0, 2.0, 1);
         let top_face = base
