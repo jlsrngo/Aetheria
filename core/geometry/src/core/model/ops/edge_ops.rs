@@ -567,8 +567,12 @@ pub fn beautify_faces_with_method(
     }
     Ok(out)
 }
-/// Beams the edges of selected faces into a wireframe shell
-/// (Blender BMesh `wireframe`, selector-scoped).
+/// Beams the edges of selected faces into a connected wireframe shell
+/// (Blender BMesh wireframe, selector-scoped; audit A25): one welded
+/// tube network — per-edge cross-sections joined by strip quads,
+/// junction centers fanned to every incident cross-section — instead
+/// of disjoint per-edge boxes. Terminal cross-sections are capped by
+/// the same junction fans.
 pub fn wireframe_faces(
     mesh: &PolyMesh,
     sel: &FaceSelector,
@@ -581,7 +585,6 @@ pub fn wireframe_faces(
             "[CHECK] wireframe_faces thickness must be positive/finite and offset finite".into(),
         );
     }
-    use crate::core::model::primitives::make_box;
     let selected: BTreeSet<usize> = sel.select(mesh).into_iter().collect();
     let mut edge_set: BTreeSet<(usize, usize)> = BTreeSet::new();
     for &fi in &selected {
@@ -595,7 +598,7 @@ pub fn wireframe_faces(
             }
         }
     }
-    // First selected face per undirected edge (for offset direction).
+    // First selected face per undirected edge (offset direction + material).
     let mut edge_face: std::collections::HashMap<(usize, usize), (usize, bool)> =
         std::collections::HashMap::new();
     for &fi in &selected {
@@ -607,8 +610,75 @@ pub fn wireframe_faces(
             edge_face.entry(key).or_insert((fi, x == key.0));
         }
     }
+    let off_dir_of = |edge: (usize, usize)| -> Vec3 {
+        let pa = mesh.verts[edge.0];
+        let pb = mesh.verts[edge.1];
+        let dir = pb - pa;
+        let len = dir.len();
+        if len <= 1e-12 {
+            return Vec3::ZERO;
+        }
+        let diru = dir * (1.0 / len);
+        match edge_face.get(&edge) {
+            Some(&(fi, forward)) => {
+                let fdir = if forward { diru } else { -diru };
+                let n = fdir.cross(mesh.face_normal(fi));
+                if n.len_sq() > 1e-24 { n.normalized() } else { Vec3::ZERO }
+            }
+            None => Vec3::ZERO,
+        }
+    };
+    let mut vert_edges: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+    for &e in &edge_set {
+        vert_edges.entry(e.0).or_default().push(e);
+        vert_edges.entry(e.1).or_default().push(e);
+    }
+    let h = thickness * 0.5;
     let mut out = PolyMesh::new();
     out.materials = mesh.materials.clone();
+    out.smooth_angle_deg = mesh.smooth_angle_deg;
+    out.weighted_normals = mesh.weighted_normals;
+    for name in mesh.uv_layers.keys() {
+        out.uv_layers.insert(name.clone(), Vec::new());
+    }
+    out.active_uv_layer = mesh.active_uv_layer.clone();
+    let vn_aligned = mesh.vertex_normals.len() == mesh.verts.len();
+    let skin_aligned = mesh.skin_vertices.len() == mesh.verts.len();
+    // Junction centers (one per mesh vert incident to selected edges).
+    let mut junction_center_id: BTreeMap<usize, usize> = BTreeMap::new();
+    for (&v, edges) in &vert_edges {
+        let mut off_sum = Vec3::ZERO;
+        for &e in edges {
+            off_sum += off_dir_of(e);
+        }
+        let center = if off_sum.len_sq() > 1e-24 {
+            mesh.verts[v] + off_sum.normalized() * (offset * thickness * 0.5)
+        } else {
+            mesh.verts[v]
+        };
+        let cid = out.verts.len();
+        out.verts.push(center);
+        junction_center_id.insert(v, cid);
+        if vn_aligned {
+            let mut nsum = Vec3::ZERO;
+            for (fi, f) in mesh.faces.iter().enumerate() {
+                if selected.contains(&fi) && f.verts.contains(&v) {
+                    nsum += mesh.face_normal(fi);
+                }
+            }
+            out.vertex_normals.push(if nsum.len_sq() > 1e-24 {
+                nsum.normalized()
+            } else {
+                Vec3::Z
+            });
+        }
+        if skin_aligned {
+            out.skin_vertices.push(mesh.skin_vertices[v].clone());
+        }
+    }
+    // Per-edge cross-sections (4 corners CCW around the edge direction).
+    // Keyed by (edge, end-is-b).
+    let mut cross: BTreeMap<(usize, usize, bool), [usize; 4]> = BTreeMap::new();
     for &(a, b) in &edge_set {
         let pa = mesh.verts[a];
         let pb = mesh.verts[b];
@@ -619,31 +689,90 @@ pub fn wireframe_faces(
         }
         let diru = dir * (1.0 / len);
         let reference = if diru.z.abs() > 0.9 { Vec3::X } else { Vec3::Z };
-        let u = diru.cross(reference).normalized();
-        let v = diru.cross(u);
-        let center = (pa + pb) * 0.5;
-        // Audit AC-N4: offset along the in-face perpendicular
-        // (edge_dir x face_normal, Blender bmesh_wireframe r_no), not a
-        // constant world +Z shift.
-        let off_dir = match edge_face.get(&(a, b)) {
-            Some(&(fi, forward)) => {
-                let fdir = if forward { diru } else { -diru };
-                fdir.cross(mesh.face_normal(fi)).normalized()
+        let u_axis = diru.cross(reference).normalized();
+        let w_axis = diru.cross(u_axis);
+        let off = off_dir_of((a, b)) * (offset * thickness * 0.5);
+        for (is_b, base) in [(false, pa), (true, pb)] {
+            let center = base + off;
+            let mut ids = [0usize; 4];
+            for (k, &(su, sw)) in [(1.0f64, 1.0f64), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)]
+                .iter()
+                .enumerate()
+            {
+                let corner = center + u_axis * (su * h) + w_axis * (sw * h);
+                ids[k] = out.verts.len();
+                out.verts.push(corner);
+                if vn_aligned {
+                    out.vertex_normals.push((corner - center).normalized());
+                }
+                if skin_aligned {
+                    let src_v = if is_b { b } else { a };
+                    out.skin_vertices.push(mesh.skin_vertices[src_v].clone());
+                }
             }
-            None => Vec3::ZERO,
-        };
-        let mut beam = make_box(len, thickness, thickness, op_id);
-        for vert in beam.verts.iter_mut() {
-            *vert = center
-                + diru * vert.x
-                + u * vert.y
-                + v * vert.z
-                + off_dir * (offset * thickness * 0.5);
+            cross.insert((a, b, is_b), ids);
         }
-        out.append_mesh(&beam);
     }
+    let push_shell_face = |out: &mut PolyMesh,
+                           verts: smallvec::SmallVec<[usize; 4]>,
+                           mat: u16|
+     -> usize {
+        let fi = out.add_face(verts, op_id, None);
+        out.faces[fi].mat_id = mat;
+        for layer in out.uv_layers.values_mut() {
+            layer.push(Vec::new());
+        }
+        fi
+    };
+    // Tube strips along each selected edge (corner correspondence by
+    // construction order in the shared edge frame).
+    for &(a, b) in &edge_set {
+        let (Some(ca), Some(cb)) = (cross.get(&(a, b, false)), cross.get(&(a, b, true))) else {
+            continue;
+        };
+        let mat = edge_face
+            .get(&(a, b))
+            .map(|&(fi, _)| mesh.faces[fi].mat_id)
+            .unwrap_or(0);
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            push_shell_face(&mut out, smallvec::smallvec![ca[i], ca[j], cb[j], cb[i]], mat);
+        }
+    }
+    // Junction fans: center fanned to every incident cross-section ring
+    // (winding flipped at the a-end so fan normals point outward).
+    for (&v, edges) in &vert_edges {
+        let center_id = junction_center_id[&v];
+        let mat = edges
+            .first()
+            .and_then(|e| edge_face.get(e))
+            .map(|&(fi, _)| mesh.faces[fi].mat_id)
+            .unwrap_or(0);
+        for &e in edges {
+            for is_b in [false, true] {
+                let Some(ring) = cross.get(&(e.0, e.1, is_b)).copied() else {
+                    continue;
+                };
+                let at_this_end = (is_b && e.1 == v) || (!is_b && e.0 == v);
+                if !at_this_end {
+                    continue;
+                }
+                for k in 0..4 {
+                    let j = (k + 1) % 4;
+                    let verts = if is_b {
+                        smallvec::smallvec![center_id, ring[k], ring[j]]
+                    } else {
+                        smallvec::smallvec![center_id, ring[j], ring[k]]
+                    };
+                    push_shell_face(&mut out, verts, mat);
+                }
+            }
+        }
+    }
+    out.ensure_outward_winding();
     Ok(out)
 }
+
 /// Walks the edge loop containing `start_edge` (shared utility core for
 /// loop-based operators; Blender BMesh `utils` loop extraction equivalent).
 pub fn edge_loop_from_edge(mesh: &PolyMesh, start_edge: (usize, usize)) -> Vec<usize> {

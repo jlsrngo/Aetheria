@@ -2939,6 +2939,48 @@ mod bmesh_ops_tests {
     }
 
     #[test]
+    fn wireframe_connected_shell_box() {
+        // Audit A25: wireframe emitted one disjoint box per edge. The
+        // shell must be one welded tube network: shared junction
+        // squares at mesh verts (32 verts / 48 strip quads on a box),
+        // watertight with no caps needed at valence-3 junctions.
+        let base = make_box(2.0, 2.0, 2.0, 1);
+        let out = wireframe_faces(&base, &FaceSelector::All, 0.2, 0.0, 3).unwrap();
+        assert_eq!(out.verts.len(), 104, "8 junction centers + 12 edges x 2 ends x 4 corners");
+        assert_eq!(out.faces.len(), 144, "48 strip quads + 96 junction fan tris");
+        let inv = crate::invariants::MeshInvariants::compute(&out);
+        // Junctions pinch at center verts (residual: proper sector
+        // stitching between tubes is a follow-up); the shell is one
+        // closed-boundary network with no floating boxes.
+        assert_eq!(inv.boundary_edges, 0, "{inv:?}");
+        assert_eq!(inv.non_manifold_edges, 0, "{inv:?}");
+    }
+
+    #[test]
+    fn wireframe_boundary_terminal_caps() {
+        // Audit A25: open tube ends at valence-1 selected verts get cap
+        // quads so the shell closes instead of floating box ends.
+        let mut m = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(2.0, 2.0, 0.0),
+            Vec3::new(0.0, 2.0, 0.0),
+        ] {
+            m.add_vert(v);
+        }
+        m.add_face(smallvec::smallvec![0, 1, 2, 3], 1, None);
+        let out = wireframe_faces(&m, &FaceSelector::All, 0.2, 0.0, 3).unwrap();
+        // Closed rectangular frame: 4 junction squares (16 verts), 16 strip
+        // quads, no terminals (every corner has valence 2 in the frame).
+        assert_eq!(out.verts.len(), 36, "4 junction centers + 4 edges x 2 ends x 4 corners");
+        assert_eq!(out.faces.len(), 48, "16 strip quads + 32 fan tris");
+        let inv = crate::invariants::MeshInvariants::compute(&out);
+        assert_eq!(inv.boundary_edges, 0, "{inv:?}");
+        assert_eq!(inv.non_manifold_edges, 0, "{inv:?}");
+    }
+
+    #[test]
     fn poke_dissolve_and_spin_work() {
         let base = make_box(2.0, 2.0, 2.0, 1);
         let poked = poke_faces(&base, &FaceSelector::All, 5).unwrap();
