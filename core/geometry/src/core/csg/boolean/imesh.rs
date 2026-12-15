@@ -1156,13 +1156,23 @@ fn imesh_arrange_eval<F>(
 where
     F: Fn([i32; 2]) -> bool,
 {
+    // Audit residual: material offsets are u16 (Face::mat_id); saturated
+    // accumulation silently aliased later operands' faces to the wrong
+    // palette slot once combined palettes exceeded 65535 entries.
+    let palette_total: usize = meshes.iter().map(|(m, _)| m.materials.len()).sum();
+    if palette_total > u16::MAX as usize {
+        return Err(format!(
+            "[CHECK] exact boolean: combined material palette has {palette_total} entries, exceeding the u16 mat_id limit {}",
+            u16::MAX
+        ));
+    }
     let mut plane_map: BTreeMap<PlaneKey, usize> = BTreeMap::new();
     let mut planes: Vec<(PlaneKey, u8, i32)> = Vec::new();
     let mut tris: Vec<ExactTri> = Vec::new();
     let mut mat_offset: u16 = 0;
     for &(mesh, mid) in meshes {
         collect_exact_tris(mesh, mid, mat_offset, &mut plane_map, &mut planes, &mut tris);
-        mat_offset = mat_offset.saturating_add(mesh.materials.len() as u16);
+        mat_offset += mesh.materials.len() as u16; // fits: palette_total validated above
     }
     if tris.len() < 4 {
         return Err("[CHECK] exact IMesh arrangement: mesh has fewer than 4 non-degenerate triangles".into());
@@ -1470,4 +1480,39 @@ pub fn imesh_boolean_op(
         ));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Material;
+    use crate::core::primitives::make_box;
+
+    #[test]
+    fn exact_boolean_rejects_palette_overflow_instead_of_aliasing_mat_ids() {
+        // Audit residual: combined operand palettes above the u16 mat_id
+        // range saturated the B-operand offset at 65535, silently aliasing
+        // faces to the wrong material slot. Must fail explicitly instead.
+        let mut a = make_box(2.0, 2.0, 2.0, 1);
+        let mut b = make_box(2.0, 2.0, 2.0, 1);
+        b.verts.iter_mut().for_each(|v| v.x += 1.0);
+        a.materials = (0..40_000)
+            .map(|i| Material {
+                name: format!("a{i}"),
+                ..Default::default()
+            })
+            .collect();
+        b.materials = (0..40_000)
+            .map(|i| Material {
+                name: format!("b{i}"),
+                ..Default::default()
+            })
+            .collect();
+        // A B-face referencing the last B slot: offset 40000 + 39999 > u16::MAX.
+        for f in &mut b.faces {
+            f.mat_id = 39_999;
+        }
+        let err = imesh_boolean_op(&a, &b, BoolOp::Union, 1).unwrap_err();
+        assert!(err.contains("65535"), "unexpected error: {err}");
+    }
 }
