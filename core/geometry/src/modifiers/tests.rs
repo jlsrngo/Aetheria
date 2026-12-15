@@ -355,6 +355,20 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
     );
     let united = bool_stack.evaluate(&a, 10).unwrap();
     assert!(!united.faces.is_empty());
+
+    // Audit B9 regression: an unknown op string must error, not silently
+    // evaluate as Union.
+    let mut typo_stack = ModifierStack::new();
+    typo_stack.push(
+        "bool_typo",
+        ModifierKind::Boolean {
+            other: Box::new(b.clone()),
+            op: "intersec".into(),
+            use_self: false,
+        },
+    );
+    let typo_err = typo_stack.evaluate(&a, 10).unwrap_err();
+    assert!(typo_err.contains("unknown op"), "got: {typo_err}");
     let max_x = united
         .verts
         .iter()

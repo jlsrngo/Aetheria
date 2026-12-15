@@ -480,7 +480,14 @@ impl ModifierStack {
                     let kind = match op.trim().to_ascii_lowercase().as_str() {
                         "difference" | "diff" | "sub" => BoolOp::Difference,
                         "intersect" => BoolOp::Intersect,
-                        _ => BoolOp::Union,
+                        "union" => BoolOp::Union,
+                        // Audit B9: unknown op strings must error instead of
+                        // silently evaluating as Union.
+                        other => {
+                            return Err(format!(
+                                "[CHECK] boolean modifier: unknown op '{other}' (expected difference/intersect/union)"
+                            ))
+                        }
                     };
                     boolean_op(&cur, other, kind, Some("boolean"), op_id)?
                     }
