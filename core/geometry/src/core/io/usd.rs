@@ -184,16 +184,15 @@ fn read_usda_bytes_with_limits(
         let pts_raw = extract_bracket_array(body, "points")
             .or_else(|| extract_timesample_first_array(body, "points.timeSamples"));
         let Some(pts_str) = pts_raw else { continue };
-        let orig_pts: Vec<Vec3> = parse_tuples(pts_str)
-            .into_iter()
-            .filter_map(|v| {
-                if v.len() >= 3 && v[0].is_finite() && v[1].is_finite() && v[2].is_finite() {
-                    Some(Vec3::new(v[0], v[1], v[2]))
-                } else {
-                    None
-                }
-            })
-            .collect();
+        // Audit F30: invalid tuples must error instead of being dropped,
+        // which would silently shift every subsequent point index.
+        let mut orig_pts: Vec<Vec3> = Vec::new();
+        for v in parse_tuples(pts_str) {
+            if v.len() < 3 || !v[0].is_finite() || !v[1].is_finite() || !v[2].is_finite() {
+                return Err("USDA points contain an invalid or non-finite tuple".into());
+            }
+            orig_pts.push(Vec3::new(v[0], v[1], v[2]));
+        }
         // Local TRS per chain level (GEO-03): p' = T + Rz*Ry*Rx * (S ∘ p),
         // innermost prim first, then the stage upAxis conversion.
         let raw_pts: Vec<Vec3> = orig_pts
@@ -232,14 +231,24 @@ fn read_usda_bytes_with_limits(
             .collect();
         let Some(counts_str) = extract_bracket_array(body, "faceVertexCounts") else { continue };
         let Some(indices_str) = extract_bracket_array(body, "faceVertexIndices") else { continue };
-        let counts: Vec<usize> = counts_str
-            .split(',')
-            .filter_map(|s| s.trim().parse::<usize>().ok())
-            .collect();
-        let indices: Vec<usize> = indices_str
-            .split(',')
-            .filter_map(|s| s.trim().parse::<usize>().ok())
-            .collect();
+        // Audit F30: unparseable count/index tokens must error instead of
+        // being dropped (dropping shifts all subsequent face indices).
+        let parse_usize_list = |s: &str, what: &str| -> Result<Vec<usize>, String> {
+            let mut out = Vec::new();
+            for tok in s.split(',') {
+                let tok = tok.trim();
+                if tok.is_empty() {
+                    continue;
+                }
+                out.push(
+                    tok.parse::<usize>()
+                        .map_err(|_| format!("USDA {what} contains invalid integer '{tok}'"))?,
+                );
+            }
+            Ok(out)
+        };
+        let counts = parse_usize_list(counts_str, "faceVertexCounts")?;
+        let indices = parse_usize_list(indices_str, "faceVertexIndices")?;
         if raw_pts.is_empty() || counts.is_empty() || indices.is_empty() {
             continue;
         }
@@ -1479,6 +1488,34 @@ def Mesh "Quad" {
         let q = read_usd_bytes_with_limits(uv_usda.as_bytes(), 1024 * 1024, 1000).unwrap();
         assert_eq!(q.faces.len(), 1);
         assert_eq!(q.faces[0].uvs, vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    }
+
+    #[test]
+    fn usda_invalid_tokens_error_instead_of_shifting_indices() {
+        // Audit F30 regression: a non-finite point tuple or an unparseable
+        // count/index token must error, never silently drop + shift.
+        let bad_point = r#"#usda 1.0
+(
+    upAxis = "Z"
+)
+def Mesh "Quad" {
+    point3f[] points = [(0, 0, 0), (nan, 0, 0), (1, 1, 0), (0, 1, 0)]
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+}
+"#;
+        assert!(read_usd_bytes_with_limits(bad_point.as_bytes(), 1024 * 1024, 1000).is_err());
+        let bad_count = r#"#usda 1.0
+(
+    upAxis = "Z"
+)
+def Mesh "Quad" {
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+    int[] faceVertexCounts = [x]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+}
+"#;
+        assert!(read_usd_bytes_with_limits(bad_count.as_bytes(), 1024 * 1024, 1000).is_err());
     }
 
     #[test]
