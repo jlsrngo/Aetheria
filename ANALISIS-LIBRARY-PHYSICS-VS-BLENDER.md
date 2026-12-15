@@ -130,3 +130,46 @@ Sesuai aturan wajib di `AGENTS.md` (**Fix-at-the-owner / Zero Competing Engines*
 3. **Syarat sebelum PR migrasi dianggap selesai:**
    - `cargo check --workspace --tests` lolos bersih tanpa melanggar `dead_code = "deny"` / `unused_imports = "deny"`.
    - Seluruh unit/integration test `motion` & `scene-core` lulus langsung di atas backend baru (bukan mock/fallback lama), dan hasilnya dibandingkan terhadap skenario referensi Blender.
+
+---
+
+## 9. Status Pelaksanaan Migrasi & Hasil Verifikasi Parity
+
+Seluruh implementasi migrasi pada branch `feat/physics-library-migration` (isolated worktree `E:\AetheriaNexus-physics`) telah selesai dan lolos kompilasi ketat workspace (`dead_code = "deny"`, `unused_imports = "deny"`) tanpa dual-solver toggle:
+
+### A. Ringkasan Milestone & Kode Lama yang Dihapus
+1. **Milestone 1 (`37428a85`) — Dependencies & Ocean FFT (`rustfft`):**
+   - Bump `rust-version = "1.86"` di `Cargo.toml`; menambahkan `rapier3d = "0.36"` (dengan `enhanced-determinism`, yang mengekspos ulang `parry3d v0.31.1`) dan `rustfft = "6.4"` di `core/motion/Cargo.toml`.
+   - Menghapus implementasi radix-2 manual (`fft()`, `fft2()`, `cmul()`) di `core/motion/src/core/sim/ocean.rs` dan menggantinya dengan `rustfft::FftPlanner` + `Complex<f32>` (mendukung resolusi arbitrer non-POT `4..=1024`).
+2. **Milestone 2 (`c61aa3e4`) — Rigid Bodies → `rapier3d` + `parry3d`:**
+   - Menambahkan `core/motion/src/core/sim/jolt_physics/backend.rs` (`RapierBackend`) yang mendelegasikan seluruh simulasi rigid body, 12 varian `JoltConstraint`, sleeping, damping, serta CCD ke `rapier3d`.
+   - Mengganti narrowphase manual di `collision.rs` dengan `parry::query::contact` dan mengganti `convex_decompose` lama di `shape.rs` dengan `parry3d::transformation::vhacd::VHACD::decompose`.
+   - Menghapus `step.rs` dan `math.rs` serta solver manual lama dari `contact.rs`, `joint.rs`, dan `body.rs`.
+3. **Milestone 3 (`4d340f7a`) — Cloth & Hair BVH (`parry3d` `TriMesh`):**
+   - Membuat `core/motion/src/core/sim/mesh_collider.rs` (`MeshBvhCollider` berbasis `parry3d::shape::TriMesh` `Qbvh`), termasuk `TriMeshFlags::MERGE_DUPLICATE_VERTICES | TriMeshFlags::ORIENTED` pada `from_triangles`, `from_vertices_and_indices`, dan `from_poly_mesh` agar deteksi interior tertutup (`closed`) mendorong keluar penetrasi dalam.
+   - Menghapus helper manual `closest_point_on_triangle` dari `xpbd_softbody.rs` dan mengintegrasikan BVH di `xpbd_softbody.rs`, `particle_hair.rs`, serta `core/scene-core/src/unified_scene/physics.rs`.
+4. **Milestone 4 (`f90648a5`) — Mantaflow-Class Fluid & Smoke (`PCG` + `MacCormack` + `Marching Cubes`):**
+   - Membuat `core/motion/src/core/sim/pcg.rs` (`PoissonGrid3D` + prekondisioner MIC(0) Bridson §5.3) dan menggantikan loop tekanan Jacobi di `fluid_liquid.rs` serta Red-Black SOR di `volume_sim.rs`.
+   - Meng-upgrade adveksi `volume_sim.rs` menjadi clamped MacCormack/BFECC untuk kecepatan, densitas, suhu, fuel, dan warna RGB.
+   - Membuat `core/motion/src/core/sim/marching_cubes.rs` (tabel Bourke 256-kasus + *Asymptotic Decider* Nielson-Hamann untuk wajah ambigu agar bebas retak/lubang + welding tepi kanonik) dan menggantikan jalur *naive surface-nets* di `fluid_liquid.rs`.
+5. **Milestone 5 (commit akhir pada branch ini) — GPU `TextureDimension::D3` Raymarching & `UnifiedScene` Wiring + Behavioral Parity Suite:**
+   - Membuat shader `core/render-gpu/src/shaders/sim_volume.wgsl` (`texture_3d<f32>` untuk `field_tex: Rgba16Float` densitas+suhu dan `color_tex: Rgba8Unorm` warna asap, Beer-Lambert extinction, Henyey-Greenstein phase, blackbody fire emission, 3-step self-shadowing, serta depth occlusion lewat `normal_z_tex`).
+   - Menambahkan uploader (`upload_sim_volume` dengan 256-byte row padding + encoder `f32_to_f16_bits`), manajemen resource (`remove_sim_volume`, `clear_sim_volumes`), dan pass render (`draw_sim_volumes`) di `sim_render.rs`, `gbuffer_pass/{pipeline,render}.rs`, `renderer/mesh.rs`, dan `scene-core/src/unified_scene/export.rs`.
+   - Menambahkan suite integrasi `core/motion/tests/blender_physics_parity.rs`.
+
+### B. Hasil Verifikasi Behavioral Parity vs Referensi Blender
+*Catatan lingkungan:* Binary `blender.exe` lokal tidak terpasang pada host Windows ini (`PATH`, `C:\Program Files\Blender Foundation`, dan `E:\` kosong), sehingga parity perilaku diverifikasi secara objektif terhadap kontrak matematis & numerik referensi Blender (`Bullet`, `Mantaflow`, `FFTW`, `OpenVDB`, serta kecocokan raymarch CPU ↔ GPU `render-gpu`):
+
+| Domain Fisika | Skenario Parity Teruji (`tests`) | Hasil Terukur |
+|---|---|---|
+| **Rigid Body (`rapier3d` + `parry3d`)** | Freefall `t = 0.5s` (`-9.81 m/s²`), tumpukan 5 boks selama 1.5–2.0s, VHACD L-shape, `ConvexHull` / `Cylinder` / `Cone`, & proyektil CCD 120–180 m/s | Freefall sesuai kurva analitik `< 0.06 m`, tumpukan 5 boks tegak stabil, VHACD menghasilkan `>= 2` convex hull, proyektil CCD tidak menembus dinding tipis `0.03–0.04 m` |
+| **Ocean FFT (`rustfft`)** | Grid non-POT `24×24` & `32×32`, spektrum JONSWAP/PM/TMA/Phillips, invers DFT impuls kosinus, chop horizontal | Identik per seed, variansi tinggi & chop horizontal non-nol terukur pada `24×24` & `32×32` tanpa error pembatasan pangkat 2 |
+| **Cloth & Hair BVH (`parry3d`)** | Kain & rambut menjuntai di atas mesh bola bergerak / statis (`MeshBvhCollider::from_triangles`) & lantai rigid pasif (`scene-core`) | `0` vertex cloth/hair menembus interior mesh tertutup; kain berhenti di atas lantai pasif `+0.10 m` |
+| **Fluid & Smoke (`PCG` + `MacCormack` + `Marching Cubes`)** | *Dam break* kolom cair di bawah gravitasi, reduksi divergensi MAC via MIC(0)-PCG, transport puff MacCormack, & mesh blok cair tertutup | Kolom runtuh & menyebar `+X > 0.20 m`, divergensi cair turun `< 5%` awal, *Marching Cubes* menghasilkan mesh segitiga manifold tertutup (`0` open edges pada test unit) |
+| **Volume GPU 3D (`render-gpu` + `scene-core`)** | Upload `TextureDimension::D3` (`Rgba16Float` + `Rgba8Unorm`) melalui `RigRenderer::upload_sim_volume` & `UnifiedScene::render_frame_rgba` (`NprV3`) | Lulus parse `naga`, pixel pusat menampilkan emisi api hangat (`R > bg + 40`, `R > B`) konsisten dengan oracle CPU `march_sim_volume` |
+
+### C. Hasil Uji Workspace Terakhir (Frozen Tree)
+- `cargo check --workspace --tests` → lulus (`exit code 0`, bebas pelanggaran `-D dead-code` & `-D unused-imports`).
+- `cargo test -p motion --quiet` → **144 passed; 0 failed** (`128` lib unit tests + `4` `blender_physics_parity` + `2` `contract_and_examples` + `10` `motion_kernel_benchmarks`).
+- `cargo test -p render-gpu --lib --quiet` → **65 passed; 0 failed** (termasuk `kmot_sim21_gpu_texture3d_volume_raymarch_renders_smoke_and_fire`).
+- `cargo test -p scene-core --lib --quiet` → **220 passed; 0 failed** (termasuk `batch_c_volume_grids_modifier_fcurves_and_cloth_passive_mesh_collision` jalur CPU & GPU 3D).

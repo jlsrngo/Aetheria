@@ -2489,5 +2489,61 @@ mod tests {
             min_cloth_z > 0.08,
             "cloth must rest above passive floor_mesh top (+0.10m Z) after 0.5s fall: min_cloth_z={min_cloth_z}"
         );
+
+        // 4. K-SIM21 VolumeGrid3D renders through AetheriaWgpu NprV3 TextureDimension::D3 pass.
+        let mut gpu_scene = UnifiedScene::from_forma_script("gpu_vol_scene", None).expect("empty scene");
+        gpu_scene.render_profile = Some(render_gpu::RenderProfile::NprV3);
+        gpu_scene
+            .attach_volume_sim(
+                "gpu_flame",
+                motion::VolumeSimConfig {
+                    dims: [10, 12, 10],
+                    bounds_min: [-0.6, 0.0, -0.6],
+                    bounds_max: [0.6, 1.2, 0.6],
+                    ..Default::default()
+                },
+            )
+            .expect("attach gpu_flame");
+        gpu_scene
+            .step_volume_sim(
+                "gpu_flame",
+                0.05,
+                &[motion::VolumeEmitter {
+                    center: [0.0, 0.45, 0.0],
+                    radius: 0.4,
+                    density_rate: 12.0,
+                    temperature_target: 3.5,
+                    fuel_rate: 4.0,
+                    velocity: [0.0, 0.8, 0.0],
+                    color: [0.95, 0.45, 0.15],
+                }],
+            )
+            .expect("step gpu_flame");
+        let mut renderer = render_gpu::RigRenderer::new().expect("headless renderer");
+        let gpu_cam = render_gpu::camera::Camera3D {
+            eye: glam::Vec3::new(0.0, 0.55, 2.4),
+            target: glam::Vec3::new(0.0, 0.5, 0.0),
+            up: glam::Vec3::Y,
+            fov_deg: 42.0,
+            ..Default::default()
+        };
+        let (_, gpu_rgba) = gpu_scene
+            .render_frame_rgba(
+                &mut renderer,
+                64,
+                64,
+                &gpu_cam,
+                0.0,
+                [0.02, 0.02, 0.04, 1.0],
+                glam::Vec3::new(0.4, 0.8, 0.6),
+            )
+            .expect("GPU volume render through UnifiedScene must succeed");
+        let center_px = (32 * 64 + 32) * 4;
+        assert!(
+            gpu_rgba[center_px] > gpu_rgba[0] + 40 && gpu_rgba[center_px] > gpu_rgba[center_px + 2],
+            "UnifiedScene GPU Texture3D volume center pixel must show warm plume over bg: center={:?}, corner={:?}",
+            &gpu_rgba[center_px..center_px + 4],
+            &gpu_rgba[0..4]
+        );
     }
 }

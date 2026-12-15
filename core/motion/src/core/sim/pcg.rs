@@ -26,11 +26,6 @@ impl PoissonGrid3D {
         }
     }
 
-    #[inline]
-    pub(crate) fn idx(&self, x: usize, y: usize, z: usize) -> usize {
-        (z * self.dims[1] + y) * self.dims[0] + x
-    }
-
     /// Solves `A * p = b` via MIC(0)-preconditioned Conjugate Gradient, stopping when
     /// `||r||_inf <= tol` or `max_iters` is reached.
     pub(crate) fn solve_pcg(&self, b: &[f32], p: &mut [f32], max_iters: usize, tol: f32) -> usize {
@@ -241,13 +236,14 @@ mod tests {
     #[test]
     fn mic0_pcg_solves_3d_dirichlet_poisson_in_few_iterations() {
         let dims = [12, 12, 12];
+        let gidx = |x: usize, y: usize, z: usize| (z * dims[1] + y) * dims[0] + x;
         let mut g = PoissonGrid3D::new(dims);
         let n = dims[0] * dims[1] * dims[2];
         let mut rhs = vec![0.0f32; n];
         for z in 0..dims[2] {
             for y in 0..dims[1] {
                 for x in 0..dims[0] {
-                    let i = g.idx(x, y, z);
+                    let i = gidx(x, y, z);
                     g.active[i] = true;
                     g.adiag[i] = 6.0;
                     g.a_px[i] = if x + 1 < dims[0] { 1.0 } else { 0.0 };
@@ -269,14 +265,14 @@ mod tests {
         for z in 0..dims[2] {
             for y in 0..dims[1] {
                 for x in 0..dims[0] {
-                    let i = g.idx(x, y, z);
+                    let i = gidx(x, y, z);
                     let mut ap = 6.0 * p[i];
-                    if x > 0 { ap -= p[g.idx(x - 1, y, z)]; }
-                    if x + 1 < dims[0] { ap -= p[g.idx(x + 1, y, z)]; }
-                    if y > 0 { ap -= p[g.idx(x, y - 1, z)]; }
-                    if y + 1 < dims[1] { ap -= p[g.idx(x, y + 1, z)]; }
-                    if z > 0 { ap -= p[g.idx(x, y, z - 1)]; }
-                    if z + 1 < dims[2] { ap -= p[g.idx(x, y, z + 1)]; }
+                    if x > 0 { ap -= p[gidx(x - 1, y, z)]; }
+                    if x + 1 < dims[0] { ap -= p[gidx(x + 1, y, z)]; }
+                    if y > 0 { ap -= p[gidx(x, y - 1, z)]; }
+                    if y + 1 < dims[1] { ap -= p[gidx(x, y + 1, z)]; }
+                    if z > 0 { ap -= p[gidx(x, y, z - 1)]; }
+                    if z + 1 < dims[2] { ap -= p[gidx(x, y, z + 1)]; }
                     max_res = max_res.max((ap - rhs[i]).abs());
                 }
             }

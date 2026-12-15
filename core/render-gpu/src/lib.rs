@@ -17,8 +17,9 @@ pub mod scene;
 pub use color::oklab;
 pub use pipeline::{
     compositor_pass, csm_shadows, curves, gbuffer_pass, gp_strokes, gsplat, light_probes,
-    render_settings, renderer, ssgi_ssr, volumetric, wavefront,
+    render_settings, renderer, sim_render, ssgi_ssr, volumetric, wavefront,
 };
+pub use sim_render::SimVolumeGrid;
 pub use wavefront::{WavefrontRenderParams, WavefrontTriangle};
 pub use curves::{polyline_segments, CurveSegmentData};
 pub use gp_strokes::{

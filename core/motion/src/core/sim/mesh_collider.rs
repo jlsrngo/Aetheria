@@ -13,7 +13,8 @@ pub struct MeshBvhCollider {
 }
 
 impl MeshBvhCollider {
-    /// Builds a BVH collider from raw world-space triangles (handles open sheets cleanly).
+    /// Builds a BVH collider from raw world-space triangles (welds duplicate vertices and
+    /// computes orientation so closed meshes get interior pushout, falling back for open sheets).
     pub fn from_triangles(tris: &[[[f32; 3]; 3]]) -> Option<Self> {
         if tris.is_empty() {
             return None;
@@ -35,6 +36,17 @@ impl MeshBvhCollider {
         }
         if indices.is_empty() {
             return None;
+        }
+        if let Ok(tm) = TriMesh::with_flags(
+            verts.clone(),
+            indices.clone(),
+            TriMeshFlags::MERGE_DUPLICATE_VERTICES | TriMeshFlags::ORIENTED,
+        ) {
+            let closed = tm.pseudo_normals().is_some();
+            return Some(Self {
+                trimesh: tm,
+                closed,
+            });
         }
         let trimesh = TriMesh::new(verts, indices).ok()?;
         Some(Self {
