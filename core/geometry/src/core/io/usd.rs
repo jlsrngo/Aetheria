@@ -23,7 +23,9 @@ use crate::mesh::{Face, PolyMesh};
 use smallvec::SmallVec;
 use std::collections::HashMap;
 
-fn parse_tuples(inner: &str) -> Vec<Vec<f64>> {
+fn parse_tuples(inner: &str) -> Result<Vec<Vec<f64>>, String> {
+    // Audit REG-N3: unparseable tokens or empty tuples are errors, never
+    // silently dropped (dropping shifts every following tuple's index).
     let mut out = Vec::new();
     let mut i = 0usize;
     let b = inner.as_bytes();
@@ -35,20 +37,28 @@ fn parse_tuples(inner: &str) -> Vec<Vec<f64>> {
                 end += 1;
             }
             if end < b.len() {
-                let vals: Vec<f64> = inner[start..end]
-                    .split(',')
-                    .filter_map(|s| s.trim().parse::<f64>().ok())
-                    .collect();
-                if !vals.is_empty() {
-                    out.push(vals);
+                let mut vals: Vec<f64> = Vec::new();
+                for tok in inner[start..end].split(',') {
+                    let tok = tok.trim();
+                    if tok.is_empty() {
+                        continue;
+                    }
+                    vals.push(
+                        tok.parse::<f64>()
+                            .map_err(|_| format!("USDA invalid numeric token '{tok}'"))?,
+                    );
                 }
+                if vals.is_empty() {
+                    return Err("USDA empty tuple in array".into());
+                }
+                out.push(vals);
             }
             i = end + 1;
         } else {
             i += 1;
         }
     }
-    out
+    Ok(out)
 }
 
 fn extract_bracket_array<'a>(body: &'a str, key: &str) -> Option<&'a str> {
@@ -187,7 +197,7 @@ fn read_usda_bytes_with_limits(
         // Audit F30: invalid tuples must error instead of being dropped,
         // which would silently shift every subsequent point index.
         let mut orig_pts: Vec<Vec3> = Vec::new();
-        for v in parse_tuples(pts_str) {
+        for v in parse_tuples(pts_str)? {
             if v.len() < 3 || !v[0].is_finite() || !v[1].is_finite() || !v[2].is_finite() {
                 return Err("USDA points contain an invalid or non-finite tuple".into());
             }
@@ -229,16 +239,28 @@ fn read_usda_bytes_with_limits(
                 }
             })
             .collect();
-        let Some(counts_str) = extract_bracket_array(body, "faceVertexCounts") else { continue };
-        let Some(indices_str) = extract_bracket_array(body, "faceVertexIndices") else { continue };
+        // Audit EF-N5: a Mesh prim with points but no topology attributes
+        // is corrupt — error instead of silently skipping the prim.
+        let Some(counts_str) = extract_bracket_array(body, "faceVertexCounts") else {
+            return Err("USDA Mesh prim is missing faceVertexCounts".into());
+        };
+        let Some(indices_str) = extract_bracket_array(body, "faceVertexIndices") else {
+            return Err("USDA Mesh prim is missing faceVertexIndices".into());
+        };
         // Audit F30: unparseable count/index tokens must error instead of
         // being dropped (dropping shifts all subsequent face indices).
         let parse_usize_list = |s: &str, what: &str| -> Result<Vec<usize>, String> {
             let mut out = Vec::new();
-            for tok in s.split(',') {
+            let toks: Vec<&str> = s.split(',').collect();
+            for (idx, tok) in toks.iter().enumerate() {
                 let tok = tok.trim();
                 if tok.is_empty() {
-                    continue;
+                    // Only a trailing comma is tolerated (audit EF-N5);
+                    // a mid-list empty entry would shift every index.
+                    if idx + 1 == toks.len() {
+                        continue;
+                    }
+                    return Err(format!("USDA {what} contains an empty entry"));
                 }
                 out.push(
                     tok.parse::<usize>()
@@ -258,7 +280,7 @@ fn read_usda_bytes_with_limits(
         let uvs: Vec<[f32; 2]> = match extract_bracket_array(body, "primvars:st") {
             Some(s) => {
                 let mut out = Vec::new();
-                for v in parse_tuples(s) {
+                for v in parse_tuples(s)? {
                     if v.len() < 2 || !v[0].is_finite() || !v[1].is_finite() {
                         return Err("USDA primvars:st contains an invalid tuple".into());
                     }
@@ -275,7 +297,7 @@ fn read_usda_bytes_with_limits(
         let normals_raw: Vec<Vec3> = match extract_bracket_array(body, "primvars:normals") {
             Some(s) => {
                 let mut out = Vec::new();
-                for v in parse_tuples(s) {
+                for v in parse_tuples(s)? {
                     if v.len() < 3 || !v[..3].iter().all(|n| n.is_finite()) {
                         return Err("USDA primvars:normals contains an invalid tuple".into());
                     }
@@ -1552,6 +1574,22 @@ def Mesh "Quad" {
 }
 "#;
         assert!(read_usd_bytes_with_limits(bad_point.as_bytes(), 1024 * 1024, 1000).is_err());
+        // Audit REG-N3: a tuple whose tokens are all unparseable must also
+        // error (previously dropped, shifting subsequent point indices).
+        let bad_token = bad_point.replace("(nan, 0, 0)", "(x, y, z)");
+        assert!(read_usd_bytes_with_limits(bad_token.as_bytes(), 1024 * 1024, 1000).is_err());
+        // Audit EF-N5: a Mesh prim with points but no faceVertexCounts
+        // must error instead of being silently skipped.
+        let no_counts = r#"#usda 1.0
+(
+    upAxis = "Z"
+)
+def Mesh "Quad" {
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+}
+"#;
+        assert!(read_usd_bytes_with_limits(no_counts.as_bytes(), 1024 * 1024, 1000).is_err());
         let bad_count = r#"#usda 1.0
 (
     upAxis = "Z"

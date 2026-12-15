@@ -86,6 +86,11 @@ fn read_array_raw(b: &[u8], pos: &mut usize, elem_size: usize) -> Result<(usize,
     if raw.len() < expected {
         return Err("FBX array payload smaller than expected element count".into());
     }
+    // Audit EF-N6: uncompressed payloads must match the declared size
+    // exactly; trailing garbage indicates a corrupt length field.
+    if encoding == 0 && raw.len() != expected {
+        return Err("FBX array payload length does not match declared element count".into());
+    }
     Ok((count, raw))
 }
 
@@ -584,10 +589,14 @@ fn extract_binary_fbx(bytes: &[u8]) -> Result<ParsedFbxScene, String> {
                                     }
                                     "Normals" => {
                                         if let Some(FbxProp::F64Arr(arr)) = sub.props.first() {
+                                            // Audit EF-N1: a non-finite normal must error —
+                                            // dropping it would shift every NormalsIndex
+                                            // mapping after it (verts already Err above).
                                             for c in arr.chunks_exact(3) {
-                                                if c.iter().all(|v| v.is_finite()) {
-                                                    normals.push(Vec3::new(c[0], c[1], c[2]));
+                                                if !c.iter().all(|v| v.is_finite()) {
+                                                    return Err("FBX contains non-finite normal".into());
                                                 }
+                                                normals.push(Vec3::new(c[0], c[1], c[2]));
                                             }
                                         }
                                     }
@@ -1035,10 +1044,13 @@ fn extract_ascii_fbx(text: &str) -> Result<ParsedFbxScene, String> {
             norm_by_vert = n_blk.contains("\"ByVertice\"") || n_blk.contains("\"ByVertex\"");
             if let Some(n_pay) = find_block_payload(n_blk, "Normals:") {
                 let nums: Vec<f64> = parse_ascii_numbers(n_pay);
+                // Audit EF-N1: same rule as the binary path — a non-finite
+                // normal errors instead of shifting NormalsIndex mapping.
                 for c in nums.chunks_exact(3) {
-                    if c.iter().all(|v| v.is_finite()) {
-                        normals.push(Vec3::new(c[0], c[1], c[2]));
+                    if !c.iter().all(|v| v.is_finite()) {
+                        return Err("FBX ASCII contains non-finite normal".into());
                     }
+                    normals.push(Vec3::new(c[0], c[1], c[2]));
                 }
             }
             if let Some(ni_pay) = find_block_payload(n_blk, "NormalsIndex:") {
@@ -1710,6 +1722,25 @@ Objects:  {
         let m_bin = read_fbx_bytes_with_limits(&bin, 1024 * 1024, 1000).unwrap();
         assert_eq!(m_bin.verts.len(), 4);
         assert_eq!(m_bin.faces.len(), 1);
+    }
+
+    #[test]
+    fn fbx_ascii_nonfinite_normal_errors() {
+        // Audit EF-N1 regression: a NaN normal component must error
+        // instead of dropping the triple and shifting NormalsIndex mapping.
+        let ascii = br#"; FBX 7.4.0 project file
+Objects:  {
+    Geometry: 1001, "Geometry::Quad", "Mesh" {
+        Vertices: *12 { a: 0,0,0, 1,0,0, 1,1,0, 0,1,0 }
+        PolygonVertexIndex: *4 { a: 0,1,2,-4 }
+        LayerElementNormal: 0 {
+            MappingInformationType: "ByVertice"
+            Normals: *12 { a: nan,0,0, 0,0,1, 0,0,1, 0,0,1 }
+        }
+    }
+}
+"#;
+        assert!(read_fbx_bytes_with_limits(ascii, 1024 * 1024, 1000).is_err());
     }
 
     fn s_payload(s: &str) -> Vec<u8> {
