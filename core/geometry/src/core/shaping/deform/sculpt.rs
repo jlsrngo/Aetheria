@@ -560,6 +560,12 @@ pub fn deform_sculpt_ex(
         &params,
         op_id,
     )?;
+    // The automask/mask blend below is index-based: it assumes the brush
+    // preserved vertex order and count. Topology-changing modes (Trim
+    // clip, Simplify dyntopo collapse) rebuild the vertex list, so the
+    // blend is skipped for them instead of indexing out of bounds or
+    // blending against unrelated vertices (audit D1).
+    let topology_preserved = result.verts.len() == base.verts.len();
     if params.mask.is_some()
         || params.restrict_seed.is_some()
         || params.cavity_automask > 0.0
@@ -587,7 +593,7 @@ pub fn deform_sculpt_ex(
         if let (Some(normals), Some(adjacency)) = (&normals_opt, &adj_opt) {
             if params.cavity_automask > 0.0 {
                 for (i, w) in weights.iter_mut().enumerate() {
-                    if (result.verts[i] - base.verts[i]).len_sq() > 0.0 {
+                    if topology_preserved && (result.verts[i] - base.verts[i]).len_sq() > 0.0 {
                         *w *= compute_cavity_weight(
                             &base.verts,
                             normals,
@@ -603,7 +609,7 @@ pub fn deform_sculpt_ex(
         if let Some(normals) = &normals_opt {
             if params.view_normal.is_some() && params.view_normal_automask > 0.0 {
                 for (i, w) in weights.iter_mut().enumerate() {
-                    if (result.verts[i] - base.verts[i]).len_sq() > 0.0 {
+                    if topology_preserved && (result.verts[i] - base.verts[i]).len_sq() > 0.0 {
                         *w *= compute_view_normal_weight(
                             normals[i],
                             params.view_normal,
@@ -689,8 +695,10 @@ pub fn deform_sculpt_ex(
                 }
             }
         }
-        for i in 0..result.verts.len() {
-            result.verts[i] = base.verts[i] + (result.verts[i] - base.verts[i]) * weights[i];
+        if topology_preserved {
+            for i in 0..result.verts.len() {
+                result.verts[i] = base.verts[i] + (result.verts[i] - base.verts[i]) * weights[i];
+            }
         }
     }
     Ok(result)
@@ -3188,5 +3196,63 @@ mod tests {
             sphere.faces.len(),
             simplified.faces.len()
         );
+    }
+
+    #[test]
+    fn trim_with_mask_does_not_panic_on_topology_change() {
+        // Audit D1 regression: Trim rebuilds the vertex list (more verts
+        // than base); the index-based mask post-blend must be skipped
+        // instead of panicking out of bounds.
+        let mut tet = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        ] {
+            tet.add_vert(v);
+        }
+        for f in [[0usize, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]] {
+            tet.add_face(f.iter().copied().collect::<Vec<usize>>(), 1, None);
+        }
+        let mask = [0.0f32; 4];
+        let mut params = SculptParams::default();
+        params.mask = Some(&mask);
+        let out = deform_sculpt_ex(
+            &tet,
+            SculptMode::Trim,
+            Vec3::new(0.25, 0.25, 0.25),
+            10.0,
+            1.0,
+            Vec3::Z,
+            0,
+            params,
+            1,
+        )
+        .expect("Trim with mask must not panic or error");
+        assert!(!out.faces.is_empty(), "trim result must keep geometry");
+    }
+
+    #[test]
+    fn simplify_with_mask_does_not_panic_on_topology_change() {
+        // Audit D1 regression (fewer verts than base after collapse):
+        // the index-based post-blend must be skipped, not misapplied.
+        let sphere = make_sphere(1.0, 24, 16, 1);
+        let mask = vec![0.0f32; sphere.verts.len()];
+        let mut params = SculptParams::default();
+        params.mask = Some(&mask);
+        let out = deform_sculpt_ex(
+            &sphere,
+            SculptMode::Simplify,
+            Vec3::new(0.0, 0.0, 1.0),
+            0.6,
+            1.0,
+            Vec3::Z,
+            0,
+            params,
+            1,
+        )
+        .expect("Simplify with mask must not panic or error");
+        assert!(out.verts.len() <= sphere.verts.len());
     }
 }
