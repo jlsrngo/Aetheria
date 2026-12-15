@@ -215,13 +215,16 @@ fn prune_internal_shells(verts: &mut Vec<Vec3>, tris: &mut Vec<[usize; 3]>) {
         }
         sample_verts.sort_unstable();
         sample_verts.dedup();
-        let stride = (sample_verts.len() / 16).max(1);
-        let samples: Vec<Vec3> = sample_verts
-            .iter()
-            .step_by(stride)
-            .take(16)
-            .map(|&vi| verts[vi])
-            .collect();
+        // 16 evenly spaced samples including the last index (audit
+        // EF-N4: plain stride indexing never sampled the tail).
+        let samples: Vec<Vec3> = if sample_verts.len() <= 16 {
+            sample_verts.iter().map(|&vi| verts[vi]).collect()
+        } else {
+            let last = sample_verts.len() - 1;
+            (0..16)
+                .map(|k| verts[sample_verts[k * last / 15]])
+                .collect()
+        };
         let contained = comp_list.iter().enumerate().any(|(cj, other)| {
             cj != ci && samples.iter().all(|&p| point_in_comp(p, other))
         });
