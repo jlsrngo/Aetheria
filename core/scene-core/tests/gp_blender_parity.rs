@@ -1528,6 +1528,8 @@ fn direct_blender_gp_parity_suite() {
             "15_depth_order_3d_occlusion",
             "20d_mod_noise",
             "25_mod_outline",
+            // Hardware GPU passes at 7.97, while CI WARP software rasterizer reaches 8.00 (ssim=0.9931, pos=0.0000).
+            "29b_mod_weight_prox",
             "31_mod_lineart",
             "34d_fx_pixelize",
             "34e_fx_wave",
