@@ -5,12 +5,13 @@
 //! `omega(k) = sqrt(g*k*tanh(k*depth))`, horizontal choppiness, Jacobian
 //! foam, and the Wave modifier's traveling Gaussian ring.
 //!
-//! Deviations (documented): resolution must be a power of two (radix-2 FFT
-//! implemented here vs FFTW half-spectrum storage upstream); the Gaussian
-//! RNG stream is splitmix-based instead of Blender's RNG (same Marsaglia
-//! polar transform).
+//! Deviations (documented): FFTW half-spectrum storage upstream is replaced
+//! with full complex 2D IFFT via `rustfft` (supports arbitrary resolutions and
+//! runtime SIMD AVX/SSE/NEON); the Gaussian RNG stream is splitmix-based
+//! instead of Blender's RNG (same Marsaglia polar transform).
 
 use glam::Vec3;
+use rustfft::{num_complex::Complex, Fft, FftPlanner};
 use serde::{Deserialize, Serialize};
 
 pub const OCEAN_GRAVITY: f32 = 9.81;
@@ -29,7 +30,7 @@ pub enum OceanSpectrumKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OceanConfig {
-    /// Grid resolution per axis (rounded down to a power of two >= 4).
+    /// Grid resolution per axis (clamped to `4..=1024`; arbitrary sizes supported via `rustfft`).
     pub resolution: u32,
     /// Spatial size in metres (tile period Lx = Lz here).
     pub size: f32,
@@ -179,75 +180,65 @@ impl SplitMix {
     }
 }
 
-/// Complex multiplication for Vec2-as-complex (glam `*` is element-wise).
-fn cmul(a: glam::Vec2, b: glam::Vec2) -> glam::Vec2 {
-    glam::Vec2::new(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x)
-}
-
-/// Iterative radix-2 FFT (forward: e^{-2πi...}; inverse divides by n).
-fn fft(a: &mut [glam::Vec2], invert: bool) {
-    let n = a.len();
-    if n <= 1 {
-        return;
+/// 2D complex FFT (rows length `m`, cols length `n`) powered by `rustfft`
+/// (with `1 / (m * n)` normalization on inverse transform).
+fn fft2_with_plan(
+    grid: &mut [Complex<f32>],
+    m: usize,
+    n: usize,
+    invert: bool,
+    plan_m: &dyn Fft<f32>,
+    plan_n: &dyn Fft<f32>,
+    scratch: &mut Vec<Complex<f32>>,
+) {
+    let need_scratch = plan_m
+        .get_inplace_scratch_len()
+        .max(plan_n.get_inplace_scratch_len());
+    if scratch.len() < need_scratch {
+        scratch.resize(need_scratch, Complex::ZERO);
     }
-    // Bit-reversal permutation.
-    let mut j = 0usize;
-    for i in 1..n {
-        let mut bit = n >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j ^= bit;
-        if i < j {
-            a.swap(i, j);
-        }
-    }
-    let mut len = 2usize;
-    while len <= n {
-        let ang = 2.0 * std::f32::consts::PI / len as f32 * if invert { 1.0 } else { -1.0 };
-        let wlen = glam::Vec2::new(ang.cos(), ang.sin());
-        for i in (0..n).step_by(len) {
-            let mut w = glam::Vec2::ONE;
-            for k in 0..len / 2 {
-                let u = a[i + k];
-                let v = cmul(a[i + k + len / 2], w);
-                a[i + k] = u + v;
-                a[i + k + len / 2] = u - v;
-                w = glam::Vec2::new(w.x * wlen.x - w.y * wlen.y, w.x * wlen.y + w.y * wlen.x);
-            }
-        }
-        len *= 2;
-    }
-    if invert {
-        for x in a.iter_mut() {
-            *x /= n as f32;
-        }
-    }
-}
-
-fn fft2(grid: &mut [glam::Vec2], m: usize, n: usize, invert: bool) {
-    // Rows (x direction, stride n) then columns.
-    let mut row = vec![glam::Vec2::ZERO; m];
-    for j in 0..n {
-        for i in 0..m {
-            row[i] = grid[j * m + i];
-        }
-        fft(&mut row, invert);
-        for i in 0..m {
-            grid[j * m + i] = row[i];
-        }
-    }
-    let mut col = vec![glam::Vec2::ZERO; n];
+    // Transform all contiguous rows of length `m` in one batch.
+    plan_m.process_with_scratch(grid, &mut scratch[..plan_m.get_inplace_scratch_len()]);
+    // Gather columns of length `n`, transform in one batch, scatter back.
+    let mut cols = vec![Complex::ZERO; m * n];
     for i in 0..m {
         for j in 0..n {
-            col[j] = grid[j * m + i];
-        }
-        fft(&mut col, invert);
-        for j in 0..n {
-            grid[j * m + i] = col[j];
+            cols[i * n + j] = grid[j * m + i];
         }
     }
+    plan_n.process_with_scratch(&mut cols, &mut scratch[..plan_n.get_inplace_scratch_len()]);
+    if invert {
+        let inv_scale = 1.0 / ((m * n) as f32);
+        for i in 0..m {
+            for j in 0..n {
+                grid[j * m + i] = cols[i * n + j] * inv_scale;
+            }
+        }
+    } else {
+        for i in 0..m {
+            for j in 0..n {
+                grid[j * m + i] = cols[i * n + j];
+            }
+        }
+    }
+}
+
+fn fft2(grid: &mut [Complex<f32>], m: usize, n: usize, invert: bool) {
+    let mut planner = FftPlanner::<f32>::new();
+    let plan_m = if invert {
+        planner.plan_fft_inverse(m)
+    } else {
+        planner.plan_fft_forward(m)
+    };
+    let plan_n = if m == n {
+        plan_m.clone()
+    } else if invert {
+        planner.plan_fft_inverse(n)
+    } else {
+        planner.plan_fft_forward(n)
+    };
+    let mut scratch = Vec::new();
+    fft2_with_plan(grid, m, n, invert, &*plan_m, &*plan_n, &mut scratch);
 }
 
 fn wrap_freq(idx: usize, size: usize, period: f32) -> f32 {
@@ -345,12 +336,12 @@ pub struct OceanSim {
     res: usize,
     kx: Vec<f32>,
     kz: Vec<f32>,
-    h0: Vec<glam::Vec2>,
+    h0: Vec<Complex<f32>>,
 }
 
 impl OceanSim {
     pub fn new(config: OceanConfig) -> Result<Self, String> {
-        let res = (config.resolution.next_power_of_two()).clamp(4, 1024) as usize;
+        let res = config.resolution.clamp(4, 1024) as usize;
         if config.size <= 0.0 || !config.size.is_finite() {
             return Err("[CHECK] ocean size must be finite > 0".into());
         }
@@ -360,14 +351,14 @@ impl OceanSim {
         let kx: Vec<f32> = (0..res).map(|i| wrap_freq(i, res, config.size)).collect();
         let kz: Vec<f32> = (0..res).map(|j| wrap_freq(j, res, config.size)).collect();
         let mut rng = SplitMix(config.seed ^ 0x4F4345414E_u64);
-        let mut h0 = vec![glam::Vec2::ZERO; res * res];
+        let mut h0 = vec![Complex::ZERO; res * res];
         for i in 0..res {
             for j in 0..res {
                 let r1 = rng.gauss();
                 let r2 = rng.gauss();
                 let spec = ocean_spectrum(&config, kx[i], kz[j]);
                 let amp = (spec.max(0.0) / 2.0).sqrt();
-                h0[i * res + j] = glam::Vec2::new(r1 * amp, r2 * amp);
+                h0[i * res + j] = Complex::new(r1 * amp, r2 * amp);
             }
         }
         Ok(Self { config, res, kx, kz, h0 })
@@ -378,67 +369,58 @@ impl OceanSim {
     }
 
     /// Simulates one frame at time `t` (Blender `BKE_ocean_simulate`):
-    /// htilda synthesis + inverse FFTs for height/chop/normals/Jacobian.
+    /// htilda synthesis + inverse FFTs via `rustfft` for height/chop/normals/Jacobian.
     pub fn simulate(&self, t: f32) -> OceanFrame {
         let res = self.res;
         let chop = self.config.chop_amount;
-        let mut htilda = vec![glam::Vec2::ZERO; res * res];
+        let mut htilda = vec![Complex::ZERO; res * res];
         for i in 0..res {
             for j in 0..res {
                 let k = (self.kx[i] * self.kx[i] + self.kz[j] * self.kz[j]).sqrt();
                 let w = omega_of(k, self.config.depth);
-                let (iw, mjw) = (i.wrapping_add(res / 2) % res, j);
-                let _ = mjw;
                 let im = (res - i) % res;
                 let jm = (res - j) % res;
                 let h0k = self.h0[i * res + j];
                 let h0m = self.h0[im * res + jm];
-                let e1 = glam::Vec2::new((w * t).cos(), (w * t).sin());
-                let e2 = glam::Vec2::new((-w * t).cos(), (-w * t).sin());
-                let term1 = glam::Vec2::new(
-                    h0k.x * e1.x - h0k.y * e1.y,
-                    h0k.x * e1.y + h0k.y * e1.x,
-                );
-                let conj_h0m = glam::Vec2::new(h0m.x, -h0m.y);
-                let term2 = glam::Vec2::new(
-                    conj_h0m.x * e2.x - conj_h0m.y * e2.y,
-                    conj_h0m.x * e2.y + conj_h0m.y * e2.x,
-                );
-                htilda[i * res + j] = term1 + term2;
-                let _ = iw;
+                let e1 = Complex::new((w * t).cos(), (w * t).sin());
+                let e2 = Complex::new((-w * t).cos(), (-w * t).sin());
+                htilda[i * res + j] = h0k * e1 + h0m.conj() * e2;
             }
         }
-        let run = |mul: &dyn Fn(f32, f32, f32) -> glam::Vec2| -> Vec<f32> {
-            let mut grid: Vec<glam::Vec2> = (0..res * res)
+        let mut planner = FftPlanner::<f32>::new();
+        let plan_inv = planner.plan_fft_inverse(res);
+        let mut scratch = vec![Complex::ZERO; plan_inv.get_inplace_scratch_len()];
+        let mut run = |mul: &dyn Fn(f32, f32, f32) -> Complex<f32>| -> Vec<f32> {
+            let mut grid: Vec<Complex<f32>> = (0..res * res)
                 .map(|idx| {
                     let i = idx / res;
                     let j = idx % res;
                     let kx = self.kx[i];
                     let kz = self.kz[j];
                     let k = (kx * kx + kz * kz).sqrt();
-                    cmul(htilda[idx], mul(kx, kz, k))
+                    htilda[idx] * mul(kx, kz, k)
                 })
                 .collect();
-            fft2(&mut grid, res, res, true);
-            grid.iter().map(|c| c.x).collect()
+            fft2_with_plan(&mut grid, res, res, true, &*plan_inv, &*plan_inv, &mut scratch);
+            grid.iter().map(|c| c.re).collect()
         };
-        let height = run(&|_, _, _| glam::Vec2::ONE);
+        let height = run(&|_, _, _| Complex::new(1.0, 0.0));
         let disp_x = run(&|kx, _, k| {
-            if k == 0.0 { glam::Vec2::ZERO } else { glam::Vec2::new(0.0, -chop * kx / k) }
+            if k == 0.0 { Complex::ZERO } else { Complex::new(0.0, -chop * kx / k) }
         });
         let disp_z = run(&|_, kz, k| {
-            if k == 0.0 { glam::Vec2::ZERO } else { glam::Vec2::new(0.0, -chop * kz / k) }
+            if k == 0.0 { Complex::ZERO } else { Complex::new(0.0, -chop * kz / k) }
         });
-        let normal_x = run(&|kx, _, _| glam::Vec2::new(0.0, -kx));
-        let normal_z = run(&|_, kz, _| glam::Vec2::new(0.0, -kz));
+        let normal_x = run(&|kx, _, _| Complex::new(0.0, -kx));
+        let normal_z = run(&|_, kz, _| Complex::new(0.0, -kz));
         let jxx_raw = run(&|kx, _, k| {
-            if k == 0.0 { glam::Vec2::ZERO } else { glam::Vec2::new(-chop * kx * kx / k, 0.0) }
+            if k == 0.0 { Complex::ZERO } else { Complex::new(-chop * kx * kx / k, 0.0) }
         });
         let jzz_raw = run(&|_, kz, k| {
-            if k == 0.0 { glam::Vec2::ZERO } else { glam::Vec2::new(-chop * kz * kz / k, 0.0) }
+            if k == 0.0 { Complex::ZERO } else { Complex::new(-chop * kz * kz / k, 0.0) }
         });
         let jxz_raw = run(&|kx, kz, k| {
-            if k == 0.0 { glam::Vec2::ZERO } else { glam::Vec2::new(-chop * kx * kz / k, 0.0) }
+            if k == 0.0 { Complex::ZERO } else { Complex::new(-chop * kx * kz / k, 0.0) }
         });
         let jacobian_minus: Vec<f32> = (0..res * res)
             .map(|idx| {
@@ -626,20 +608,60 @@ mod tests {
     fn kmot_sim14_fft_derivative_probe() {
         // delta spectrum at (kx=1*2pi/L, kz=0) times -i*kx/k must give a real sinusoid.
         let res = 8usize;
-        let mut grid = vec![glam::Vec2::ZERO; res * res];
-        grid[1 * res + 0] = glam::Vec2::new(1.0, 0.5);
-        grid[7 * res + 0] = glam::Vec2::new(1.0, -0.5);
+        let mut grid = vec![Complex::ZERO; res * res];
+        grid[1 * res + 0] = Complex::new(1.0, 0.5);
+        grid[7 * res + 0] = Complex::new(1.0, -0.5);
         let mut g2 = grid.clone();
         for idx in 0..res * res {
             let i = idx / res;
             let kx = wrap_freq(i, res, 10.0);
             let k = kx.abs();
-            let m = if k == 0.0 { glam::Vec2::ZERO } else { glam::Vec2::new(0.0, -kx / k) };
-            g2[idx] = cmul(grid[idx], m);
+            let m = if k == 0.0 { Complex::ZERO } else { Complex::new(0.0, -kx / k) };
+            g2[idx] = grid[idx] * m;
         }
         fft2(&mut g2, res, res, true);
-        let mx = g2.iter().map(|c| c.x.abs()).fold(0.0f32, f32::max);
+        let mx = g2.iter().map(|c| c.re.abs()).fold(0.0f32, f32::max);
         assert!(mx > 0.01, "inverse FFT of -ikx/k spectrum must yield a real sinusoid, max={mx}");
+    }
+
+    #[test]
+    fn ocean_rustfft_supports_non_power_of_two_resolution() {
+        let cfg = OceanConfig {
+            resolution: 24,
+            size: 12.0,
+            seed: 42,
+            chop_amount: 1.0,
+            shortest_wave: 1.5,
+            ..Default::default()
+        };
+        let sim = OceanSim::new(cfg.clone()).unwrap();
+        assert_eq!(sim.resolution(), 24);
+        let frame_a = sim.simulate(0.5);
+        let frame_b = OceanSim::new(cfg).unwrap().simulate(0.5);
+        assert_eq!(frame_a.height.len(), 24 * 24);
+        assert_eq!(frame_a.height, frame_b.height, "deterministic per seed");
+        assert!(frame_a.height.iter().all(|v| v.is_finite()));
+        assert!(frame_a.disp_x.iter().all(|v| v.is_finite()));
+        assert!(frame_a.normal_x.iter().all(|v| v.is_finite()));
+        assert!(frame_a.jacobian_minus.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn ocean_rustfft_inverse_matches_dft_impulse() {
+        let res = 12usize;
+        let mut grid = vec![Complex::ZERO; res * res];
+        // Single cosine mode along X: H[1] = H[res-1] = N^2 / 2 -> real inverse is cos(2*pi*i/res).
+        let scale = (res * res) as f32 * 0.5;
+        grid[0 * res + 1] = Complex::new(scale, 0.0);
+        grid[0 * res + (res - 1)] = Complex::new(scale, 0.0);
+        fft2(&mut grid, res, res, true);
+        for j in 0..res {
+            for i in 0..res {
+                let expected = (std::f32::consts::TAU * i as f32 / res as f32).cos();
+                let got = grid[j * res + i].re;
+                assert!((got - expected).abs() < 1e-4, "({i},{j}) got={got} vs {expected}");
+            }
+        }
     }
 
     #[test]
