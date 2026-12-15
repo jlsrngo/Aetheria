@@ -950,10 +950,32 @@ impl PolyMesh {
         out.pivot = self.pivot;
         out.surfaces = self.surfaces.clone();
         out.next_lineage = self.next_lineage;
+        // Audit A16/E18/F6 residual: vertex layers, creases, active layer
+        // and named UV layers ride along aligned (verts copy 1:1, so
+        // per-vertex layers clone directly; named layers rebuild per
+        // emitted triangle below).
+        out.edge_creases = self.edge_creases.clone();
+        out.skin_vertices = self.skin_vertices.clone();
+        out.vertex_normals = self.vertex_normals.clone();
+        out.active_uv_layer = self.active_uv_layer.clone();
+        let layer_names: Vec<String> = self.uv_layers.keys().cloned().collect();
+        for name in &layer_names {
+            out.uv_layers.insert(name.clone(), Vec::new());
+        }
         for (fi, f) in self.faces.iter().enumerate() {
-            let has_uvs = f.uvs.len() == f.verts.len();
-            let has_colors = f.colors.len() == f.verts.len();
-            if has_uvs || has_colors {
+            let arity = f.verts.len();
+            let has_uvs = f.uvs.len() == arity;
+            let has_colors = f.colors.len() == arity;
+            let has_cn = f.corner_normals.len() == arity;
+            let named_entries: Vec<Vec<[f32; 2]>> = layer_names
+                .iter()
+                .map(|name| match self.uv_layers.get(name).and_then(|l| l.get(fi)) {
+                    Some(uvs) if uvs.len() == arity => uvs.clone(),
+                    _ => Vec::new(),
+                })
+                .collect();
+            let has_named = named_entries.iter().any(|v| !v.is_empty());
+            if has_uvs || has_colors || has_cn || has_named {
                 for [ca, cb, cc] in self.triangulate_face_corners(fi) {
                     let tri = [f.verts[ca], f.verts[cb], f.verts[cc]];
                     let mut nf = Face::new(SmallVec::from_slice(&tri), f.lineage, f.op_id);
@@ -965,8 +987,27 @@ impl PolyMesh {
                     if has_colors {
                         nf.colors = vec![f.colors[ca], f.colors[cb], f.colors[cc]];
                     }
+                    if has_cn {
+                        nf.corner_normals =
+                            vec![f.corner_normals[ca], f.corner_normals[cb], f.corner_normals[cc]];
+                    }
                     nf.surface = f.surface;
                     out.faces.push(nf);
+                    for (li, name) in layer_names.iter().enumerate() {
+                        let entry = if named_entries[li].is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![
+                                named_entries[li][ca],
+                                named_entries[li][cb],
+                                named_entries[li][cc],
+                            ]
+                        };
+                        out.uv_layers
+                            .get_mut(name)
+                            .expect("uv layer seeded above")
+                            .push(entry);
+                    }
                 }
             } else {
                 for tri in self.triangulate_face(fi) {
@@ -975,6 +1016,12 @@ impl PolyMesh {
                     nf.mat_id = f.mat_id;
                     nf.surface = f.surface;
                     out.faces.push(nf);
+                    for name in &layer_names {
+                        out.uv_layers
+                            .get_mut(name)
+                            .expect("uv layer seeded above")
+                            .push(Vec::new());
+                    }
                 }
             }
         }
@@ -1185,6 +1232,48 @@ impl PolyMesh {
             for vi in &mut f.verts {
                 *vi = remap[*vi];
             }
+        }
+        // Audit A16 residual: per-vertex layers and crease keys follow the
+        // same remap instead of keeping pre-compaction indexing/length.
+        if self.vertex_normals.len() == remap.len() {
+            let old_normals = std::mem::take(&mut self.vertex_normals);
+            self.vertex_normals = remap
+                .iter()
+                .enumerate()
+                .filter(|(_, &n)| n != usize::MAX)
+                .map(|(old, _)| old_normals[old])
+                .collect();
+        } else {
+            self.vertex_normals.clear();
+        }
+        if self.skin_vertices.len() == remap.len() {
+            let old_skin = std::mem::take(&mut self.skin_vertices);
+            self.skin_vertices = remap
+                .iter()
+                .enumerate()
+                .filter(|(_, &n)| n != usize::MAX)
+                .map(|(old, _)| old_skin[old].clone())
+                .collect();
+        } else {
+            self.skin_vertices.clear();
+        }
+        if !self.edge_creases.is_empty() {
+            let mut new_creases: BTreeMap<(usize, usize), f32> = BTreeMap::new();
+            for (&(a, b), &w) in &self.edge_creases {
+                if a >= remap.len() || b >= remap.len() {
+                    continue;
+                }
+                let (na, nb) = (remap[a], remap[b]);
+                if na == usize::MAX || nb == usize::MAX || na == nb {
+                    continue;
+                }
+                let key = if na <= nb { (na, nb) } else { (nb, na) };
+                let e = new_creases.entry(key).or_insert(w);
+                if w > *e {
+                    *e = w;
+                }
+            }
+            self.edge_creases = new_creases;
         }
     }
 
@@ -1464,5 +1553,103 @@ mod corner_normal_tests {
         );
         let cn2 = m.compute_corner_normals();
         assert!(cn2[f].iter().all(|n| (*n + Vec3::Y).len() < 1e-12));
+    }
+
+    #[test]
+    fn triangulated_preserves_all_layers() {
+        // Audit A16/E18/F6 residual: triangulated() dropped named UV
+        // layers, corner normals, vertex normals, skin and creases.
+        let mut m = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let mut named: Vec<Vec<[f32; 2]>> = Vec::new();
+        for (fi, f) in m.faces.iter_mut().enumerate() {
+            f.uvs = (0..f.verts.len()).map(|c| [fi as f32, c as f32]).collect();
+            f.colors = (0..f.verts.len()).map(|c| [c as f32, fi as f32, 0.0, 1.0]).collect();
+            f.corner_normals = (0..f.verts.len())
+                .map(|c| Vec3::new(c as f64, fi as f64, 0.0))
+                .collect();
+            named.push((0..f.verts.len()).map(|c| [50.0 + c as f32, fi as f32]).collect());
+        }
+        m.uv_layers.insert("UVMap".to_string(), named);
+        m.active_uv_layer = Some("UVMap".to_string());
+        m.vertex_normals = m
+            .verts
+            .iter()
+            .enumerate()
+            .map(|(i, _)| Vec3::new(i as f64, 0.0, 0.0))
+            .collect();
+        m.skin_vertices = m
+            .verts
+            .iter()
+            .map(|_| SkinVertex {
+                radius: [0.4, 0.4],
+                root: false,
+            })
+            .collect();
+        m.edge_creases.insert((0, 1), 0.5);
+        let out = m.triangulated();
+        assert_eq!(out.verts.len(), m.verts.len());
+        assert!(out.faces.iter().all(|f| f.verts.len() == 3));
+        assert_eq!(out.vertex_normals.len(), out.verts.len());
+        assert_eq!(out.skin_vertices.len(), out.verts.len());
+        assert_eq!(out.edge_creases.get(&(0, 1)), Some(&0.5));
+        assert_eq!(out.active_uv_layer.as_deref(), Some("UVMap"));
+        for f in &out.faces {
+            assert_eq!(f.uvs.len(), 3);
+            assert_eq!(f.colors.len(), 3);
+            assert_eq!(f.corner_normals.len(), 3, "corner_normals dropped by triangulated()");
+        }
+        let layers = out
+            .uv_layers
+            .get("UVMap")
+            .expect("named layer dropped by triangulated()");
+        assert_eq!(layers.len(), out.faces.len());
+        assert!(layers.iter().all(|l| l.len() == 3));
+    }
+
+    #[test]
+    fn compact_unused_verts_remaps_vertex_layers_and_creases() {
+        // Audit A16 residual: compaction remapped only verts/faces,
+        // leaving vertex_normals/skin at pre-compaction length/indexing
+        // and crease keys pointing at deleted vertices.
+        let mut m = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let n0 = m.verts.len();
+        m.vertex_normals = m
+            .verts
+            .iter()
+            .enumerate()
+            .map(|(i, _)| Vec3::new(i as f64, 0.0, 0.0))
+            .collect();
+        m.skin_vertices = m
+            .verts
+            .iter()
+            .map(|_| SkinVertex {
+                radius: [0.4, 0.4],
+                root: false,
+            })
+            .collect();
+        m.edge_creases.insert((0, 1), 0.5);
+        let orphan = m.add_vert(Vec3::new(9.0, 9.0, 9.0));
+        m.vertex_normals.push(Vec3::new(999.0, 0.0, 0.0));
+        m.skin_vertices.push(SkinVertex {
+            radius: [9.0, 9.0],
+            root: true,
+        });
+        m.edge_creases.insert((0, orphan), 0.7);
+        m.compact_unused_verts();
+        assert_eq!(m.verts.len(), n0);
+        assert_eq!(m.vertex_normals.len(), n0);
+        assert_eq!(m.skin_vertices.len(), n0);
+        for (i, n) in m.vertex_normals.iter().enumerate() {
+            assert_eq!(n.x, i as f64, "vertex {i} normal not remapped");
+        }
+        assert!(m.skin_vertices.iter().all(|s| s.radius == [0.4, 0.4]));
+        assert_eq!(m.edge_creases.get(&(0, 1)), Some(&0.5));
+        assert!(
+            m.edge_creases
+                .keys()
+                .all(|&(a, b)| a < b && b < m.verts.len()),
+            "crease keys not remapped: {:?}",
+            m.edge_creases.keys().collect::<Vec<_>>()
+        );
     }
 }
