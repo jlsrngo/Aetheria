@@ -528,3 +528,68 @@ Metode: rerun 18 regression test permanen dari batch fix (semua hijau), review d
 ### Masih terbuka (spot-check terkonfirmasi masih ada di HEAD)
 
 B2 (return base kotor `Ok`), B3 (perturbasi inner mendahului exact), B4/B6/B7/B8/B10/B12–B16; C3–C6, C8–C21, C22–C28; D2, D4–D27 (kecuali D3 stateless); E1 (risiko direvisi), E3–E9, E12–E22 (kecuali E2/E10/E11); F1, F2, F4, F6–F18, F20–F25, F27–F40 (kecuali F3/F5); A2–A5, A7, A9, A10, A12–A26, A28–A30 (kecuali A1 hang/A6/A8/A11/A27/A29). Daftar prioritas lanjutan tetap di "Roadmap perbaikan" di atas; urutan yang disarankan sesi berikutnya: B2/B3 (boolean), C22 (deformers OnlyDeform), E17 (WeightedNormal penuh), F1/F2 (sumbu IO), lalu theme atribut (F6/E16/F20/F21).
+
+---
+
+## Re-audit kedua (2026-12-15, HEAD `25542c67`)
+
+Metode: 4 auditor paralel (review regresi 21 commit fix + verifikasi status sisa finding per slice A+C, B+D, E+F) + differential numerik main-agent melawan **Blender 5.3.1 biner** (golden JSON digenerate segar, 68 section) + rerun full lib di basis `aa67451e` (geometry 504 passed, conditioning 42 passed).
+
+### Hasil differential vs Blender biner
+
+`cargo test -p geometry --test blender_golden -- --ignored` dengan `AETHERIA_BLENDER_GOLDEN_JSON` dari Blender 5.3.1 lokal: **30/30 lolos** — bevel (general/vertical/vertex), subsurf CC + limit surface, boolean exact, UV projections/ABF/LSCM quality, sculpt Kelvinlet, simple-deform twist (kasus origin-terpusat), shrinkwrap, knife/bisect, mirror, array, smooth, solidify (+nonmanifold), triangulate, poke, inset, extrude, dual mesh, convex hull, GP cubic ease. Batas cakupan: golden memakai kasus sederhana/terpusat; finding tentang varian (origin offset C19, dll) tidak tertutup oleh ini.
+
+### Verdict batch fix (review regresi)
+
+7 BENAR · 15 PARSIAL · **0 regresi murni**. Kelemahan berulang bukan arah fix yang salah, melainkan guard yang belum menjangkau semua entry point.
+
+### Temuan baru re-audit kedua — yang langsung diperbaiki sesi ini
+
+| ID | Commit | Isi |
+|---|---|---|
+| REG-N13 | `db01119d` | `Vec3::normalized` overflow-safe (skala komponen-maks dulu); sumbu finite raksasa tidak lagi kolaps ke ZERO. |
+| REG-N1 (= BD-N1) | `449bc2a9` | Guard sculpt kini juga memeriksa mode (Trim/Simplify selalu skip blend), bukan hanya kesamaan jumlah — menutup misblend jumlah-sama. |
+| REG-N2 | `79c2d244` | `validate_unwrap_mesh` dipanggil di pintu publik LSCM/ABF **sebelum** `UvMeshPrep`/subsurf-contour menyentuh indeks (sebelumnya validasi di inner terlambat → panic OOB tetap bisa terjadi). |
+| REG-N5 | `b60295b7` | Aritmetika offset/count TOC USDC memakai `checked_add/mul`. |
+| REG-N8 | `7b77a7a1` | Write-back `edge_creases` subsurf menginversi mapping baru: `sqrt(s/10)`, bukan `/6` lama. |
+| REG-N14 | `7b77a7a1` | Multires stack `clamp(0,3)` (level 0 = mesh dasar). |
+| REG-N4 | `25542c67` | Count TimeSampling Ogawa dibatasi payload sebelum `with_capacity`. |
+
+### Temuan baru re-audit kedua — masih terbuka
+
+- **AC-N1 (direvisi):** desync `uv_layers` subsurf pada skip-korner **tidak terjadi** (push layer dan face sama-sama dilewati); yang nyata adalah layer tak-selaras dibuang diam-diam utuh oleh filter.
+- **AC-N2:** `dissolve_faces` mengisi *semua* lubang mesh sisa (termasuk lubang pra-ada), bukan hanya region terhapus (`ops.rs:964-1015`).
+- **AC-N3:** dinding Screw adalah clone face asal dengan verts diganti quad — UV/colors template tak cocok panjangnya; output hanya menyalin materials (`deform_apply.rs:33-58`).
+- **AC-N4:** offset wireframe selalu `+Z` dunia (`edge_ops.rs:422`), bukan sepanjang normal edge×face.
+- **BD-N2:** Trim+mask pada stroke `Err` di dab ke-2 (validasi panjang mask terhadap mesh berjalan) — dab tunggal `Ok`, stroke gagal.
+- **BD-N3:** lihat REG-N1 di atas (sudah difix).
+- **BD-N4:** session tidak memvalidasi `rest_verts/rest_normals` sebelum Layer/Clay mengindeksnya — slice pendek dapat panic (stateless sudah keras).
+- **BD-N5:** cap B11 bisa dibypass jalur otomatis lain: Exact eksplisit (opt-in terdokumentasi, bukan temuan), self-union exact, dan solidify langsung ke `imesh_boolean_op` tanpa cap; cap dihitung per-face bukan per-tri hasil triangulasi.
+- **BD-N6:** exact kosong lolos validasi (`imesh.rs` melewati cek bila faces kosong; wrapper menerima kosong sebagai clean) — gagal-kosong tak terbedakan dari kosong sah.
+- **BD-N7:** guard duplikat collapse dyntopo asimetris terhadap urutan face (face untouched berindeks lebih lambat selalu tertangkap; sebaliknya lolos).
+- **BD-N8:** gate Trim per-face hanya centroid ≤1,5·radius (face besar melintasi bidang lolos) + `ensure_outward_winding` volume-origin dapat membalik hasil trim terbuka secara arbitrer.
+- **BD-N9:** Pose tanpa target berputar root→tip mengelilingi pivot rest; cabang CCD tip→root — dab se-strength berbeda semantik hanya karena `pose_target` ada/tidak.
+- **BD-N10:** `sculpt_adjacency` tanpa dedup — rata-rata cavity/Enhance/Smooth-negatif tertimbang jumlah face incident; SmoothMask justru mendedup (inkonsisten internal).
+- **BD-N11:** dua kanal `Ok` senyap tambahan di boolean unchecked (AABB invalid → clone/empty `Ok`) dan `apply_disjoint_group` (cukup bad-edge==0).
+- **BD-N12:** mapping bahasa `"scrape"` → `MultiplaneScrape` membuat `SculptMode::Scrape` tak terjangkau dari lang pipeline.
+- **EF-N1:** chunk normal FBX non-finite dibuang diam-diam (`fbx.rs:588-590`) menggeser `NormalsIndex` — kelas F30 yang terlewat di FBX.
+- **EF-N2:** accessor GLB opsional yang gagal layout kini drop senyap satu atribut (desain helper F5 mengikuti preseden COLOR_0; kontras POSITION yang `Err`).
+- **EF-N3:** interaksi F3×F4 — wrapper Alembic dapat membalik-ulang winding yang sudah benar dari reader, dan `flip_winding` tidak menegasikan `vertex_normals` tersimpan.
+- **EF-N4:** residual E2 pasca-fix — sampel prune dibatasi 16 vertex berurutan-indeks (ekor terlewat) dan ray parity mengabaikan hit tepi.
+- **EF-N5:** prim USDA di-skip senyap bila counts hilang/kosong; token kosong (`,,`) dikompaksi senyap — sisa pola drop-senyap sekelas F30.
+- **EF-N6:** array FBX encoding-0 yang lebih panjang dari deklarasi diterima (kelebihan diabaikan hilir).
+- **REG-N3:** `parse_tuples` USDA membuang tuple yang semua tokennya tak ter-parse — penomoran points/st/normals tetap bisa bergeser (jalur `(x,y,z)` lolos dari cek strict F30).
+- **REG-N6:** tiga pemanggil inflate tanpa plafon masih hidup (gzip/SPZ, Blosc-ZLIB, OpenVDB-ZIP) — plafon F29 hanya melindungi FBX.
+- **REG-N7:** exact otomatis tak terbatas masih bisa dicapai via solidify multi-shell dan self-union (lihat BD-N5).
+- **REG-N9:** sampel stride prune E2 melewatkan ekor terurut-indeks (lihat EF-N4).
+- **REG-N10:** test B5 tidak membuktikan palet tergabung (kedua operand berpalet kosong; `mat_id=1` menggantung) — kelemahan test, bukan kode.
+- **REG-N11:** normal GLB ter-average pada jahitan karena weld hanya-posisi (sekelas F6); test roundtrip hanya memeriksa panjang/unit.
+- **REG-N12:** satu rim region inset yang gagal interpolasi membuat `uv_layers` berhenti selaras permanen (push berikutnya terlewat semua).
+
+### Status sisa finding lama (verifikasi ulang HEAD)
+
+- **Slice A+C:** semua masih terbuka; A14/A16 berstatus PARSIAL (efek samping fix C7/A8). Dua klaim audit direvisi sebagian: A19 relax sudah punya iterations; C13 NaN pada `nurbs_patch` sudah `Err` sejak sebelum audit.
+- **Slice B+D:** 36 masih terbuka + D25 direvisi menyempit (subkasus `base_n∥X` tetap terdegenerasi); 0 selesai di slice ini.
+- **Slice E+F:** 44 masih terbuka; E18 PARSIAL (klausul GLB tertutup fix F5), F40 PARSIAL-direvisi (2 dari 8 node berpadanan pra-audit: MergeByDistance, EdgePathsToCurves).
+
+Urutan prioritas sesi berikutnya tidak berubah dari roadmap sebelumnya, ditambah BD-N4/REG-N3/EF-N1 (panic/korupsi senyap baru) sebagai P0 kecil yang cepat.
