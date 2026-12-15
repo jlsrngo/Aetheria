@@ -66,7 +66,8 @@ pub use connect::{
     curve_edge_loops_between_selected, edgenet_faces, fill_edgeloop,
 };
 pub use convert::{
-    mesh_convert, triangulate_faces, triangulate_faces_with_method, unsubdivide_faces,
+    mesh_convert, triangulate_faces, triangulate_faces_ex, triangulate_faces_with_method,
+    unsubdivide_faces, NgonTriangulateMethod,
 };
 pub use create::{
     create_geometry, dupe_faces, fill_grid, hull_verts, primitive_mesh, primitive_mesh_ex,
