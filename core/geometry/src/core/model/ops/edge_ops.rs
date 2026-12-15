@@ -1,6 +1,7 @@
 //! BMesh-style operators: edge_ops (`geometry::core::model::ops::edge_ops`, parity G39 split).
 
 use super::*;
+use crate::LineageId;
 use std::collections::{BinaryHeap, HashSet};
 
 /// Splits selected edges at their midpoints, inserting the new vertex into
@@ -234,11 +235,13 @@ fn beautify_sorted_pair(a: usize, b: usize) -> (usize, usize) {
 fn beautify_quad(
     mesh: &PolyMesh,
     edge: (usize, usize),
-    selected: &BTreeSet<usize>,
+    selected: &BTreeSet<LineageId>,
 ) -> Option<[usize; 4]> {
     let map = edge_face_map(mesh);
     let faces = map.get(&edge)?;
-    if faces.len() != 2 || !faces.iter().all(|f| selected.contains(f)) {
+    if faces.len() != 2
+        || !faces.iter().all(|&f| selected.contains(&mesh.faces[f].lineage))
+    {
         return None;
     }
     let opp = |fi: usize| -> Option<usize> {
@@ -259,7 +262,7 @@ fn beautify_quad(
 fn beautify_edge_cost(
     mesh: &PolyMesh,
     edge: (usize, usize),
-    selected: &BTreeSet<usize>,
+    selected: &BTreeSet<LineageId>,
     method: BeautifyMethod,
 ) -> Option<f64> {
     let quad = beautify_quad(mesh, edge, selected)?;
@@ -292,7 +295,13 @@ pub fn beautify_faces_with_method(
     method: BeautifyMethod,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    let selected: BTreeSet<usize> = sel.select(mesh).into_iter().collect();
+    // Audit A20: flips remove+push faces, shifting indices; track the
+    // selection by lineage so it follows faces across mutations.
+    let selected: BTreeSet<LineageId> = sel
+        .select(mesh)
+        .into_iter()
+        .map(|fi| mesh.faces[fi].lineage)
+        .collect();
     let mut out = mesh.clone();
 
     #[derive(PartialEq)]

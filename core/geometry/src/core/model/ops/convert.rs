@@ -1,6 +1,7 @@
 //! BMesh-style operators: convert (`geometry::core::model::ops::convert`, parity G39 split).
 
 use super::*;
+use crate::LineageId;
 
 /// Converts face tessellation (Blender BMesh `mesh_convert` equivalent subset):
 /// `"triangles"` fan-triangulates every face; `"quads"` greedily joins
@@ -119,13 +120,22 @@ pub fn unsubdivide_faces(
     sel: &FaceSelector,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    let selected: BTreeSet<usize> = sel.select(mesh).into_iter().collect();
+    // Audit A20: track selection by face lineage, not index — merges
+    // remove faces and shift later indices, so index-based selection
+    // goes stale within this loop.
+    let selected: BTreeSet<LineageId> = sel
+        .select(mesh)
+        .into_iter()
+        .map(|fi| mesh.faces[fi].lineage)
+        .collect();
     let mut out = mesh.clone();
     let edges: Vec<(usize, usize)> = crate::core::attributes::mesh_edge_list(&out);
     for edge in edges {
         let map = edge_face_map(&out);
         let Some(faces) = map.get(&edge) else { continue };
-        if faces.len() != 2 || !faces.iter().all(|f| selected.contains(f)) {
+        if faces.len() != 2
+            || !faces.iter().all(|&f| selected.contains(&out.faces[f].lineage))
+        {
             continue;
         }
         let (f1, f2) = (faces[0], faces[1]);
@@ -161,8 +171,6 @@ pub fn unsubdivide_faces(
         let (hi, lo) = if f1 > f2 { (f1, f2) } else { (f2, f1) };
         out.faces.remove(hi);
         out.faces[lo] = merged_face;
-        // Selected indices shift after removal; refresh by rebuilding selection
-        // is intentionally simple: subsequent merges use current positions.
     }
     Ok(out)
 }

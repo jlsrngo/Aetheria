@@ -2104,6 +2104,100 @@ mod bmesh_ops_tests {
     }
 
     #[test]
+    fn unsubdivide_selection_survives_index_shifts() {
+        // Audit A20: selected face indices went stale after the first
+        // merge removed a face, so later selected merges were skipped
+        // (or unselected faces merged). Selection must follow faces by
+        // lineage identity, not pre-mutation indices.
+        let mut m = PolyMesh::new();
+        for i in 0..4 {
+            m.add_vert(Vec3::new(i as f64, 0.0, 0.0));
+        }
+        for i in 0..4 {
+            m.add_vert(Vec3::new(i as f64, 1.0, 0.0));
+        }
+        // Three quads (verts bottom 0..3, top 4..7), each two triangles.
+        let quad_tris = [
+            [0usize, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+        ];
+        for (i, t) in quad_tris.iter().enumerate() {
+            let fi = m.add_face(smallvec::smallvec![t[0], t[1], t[2]], 1, None);
+            if i != 2 && i != 3 {
+                m.faces[fi].tags.push("sel".to_string());
+            }
+        }
+        let out = unsubdivide_faces(&m, &FaceSelector::Tag("sel".to_string()), 5).unwrap();
+        // Quads 0 and 2 merge back; middle quad stays triangulated.
+        assert_eq!(out.faces.len(), 4, "both selected quads must merge: {:?}", out.faces.len());
+        assert_eq!(
+            out.faces.iter().filter(|f| f.verts.len() == 4).count(),
+            2,
+            "exactly the two selected quads merged back"
+        );
+    }
+
+    #[test]
+    fn beautify_selection_survives_flip_index_shifts() {
+        // Audit A20: edge flips remove+push faces, shifting indices;
+        // index-based selection then skips later selected flips (or
+        // flips unselected edges). Selection must follow lineages.
+        let mut m = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(4.0, 0.0, 0.0),
+            Vec3::new(7.0, 0.0, 0.0),
+            Vec3::new(10.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(6.5, 1.0, 0.0),
+            Vec3::new(9.5, 1.0, 0.0),
+        ] {
+            m.add_vert(v);
+        }
+        // Trapezoid strip triangulated along the LONG (bottom-right to
+        // top-left... actually top_i to bottom_{i+1}) diagonals.
+        let tris = [
+            [0usize, 1, 4],
+            [1, 5, 4],
+            [1, 2, 5],
+            [2, 6, 5],
+            [2, 3, 6],
+            [3, 7, 6],
+        ];
+        for (i, t) in tris.iter().enumerate() {
+            let fi = m.add_face(smallvec::smallvec![t[0], t[1], t[2]], 1, None);
+            if i != 2 && i != 3 {
+                m.faces[fi].tags.push("sel".to_string());
+            }
+        }
+        let has_edge = |mesh: &PolyMesh, a: usize, b: usize| {
+            mesh.faces.iter().any(|f| {
+                let k = f.verts.len();
+                (0..k).any(|i| {
+                    let (u, v) = (f.verts[i], f.verts[(i + 1) % k]);
+                    (u == a && v == b) || (u == b && v == a)
+                })
+            })
+        };
+        let out = beautify_faces_with_method(
+            &m,
+            &FaceSelector::Tag("sel".to_string()),
+            BeautifyMethod::Area,
+            5,
+        )
+        .unwrap();
+        assert!(has_edge(&out, 0, 5), "first selected quad diagonal flipped to beauty");
+        assert!(has_edge(&out, 2, 7), "last selected quad diagonal flipped despite earlier index shifts");
+        assert!(has_edge(&out, 2, 5), "unselected middle quad keeps its diagonal");
+        assert!(!has_edge(&out, 1, 4), "old bad diagonal of first quad gone");
+    }
+
+    #[test]
     fn poke_dissolve_and_spin_work() {
         let base = make_box(2.0, 2.0, 2.0, 1);
         let poked = poke_faces(&base, &FaceSelector::All, 5).unwrap();
