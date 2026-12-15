@@ -385,6 +385,46 @@ fn exact_boolean_hole_tolerant_flag_controls_watertight_assumption() {
 }
 
 #[test]
+fn exact_boolean_nan_operand_errors_instead_of_panicking() {
+    // Audit B14 residual: exact arithmetic on non-finite coordinates
+    // panicked (BigRat::from_f64 assert) instead of returning Err.
+    let mut a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    a.verts[0] = Vec3::new(f64::NAN, 0.0, 0.0);
+    let b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    let err = imesh_boolean_op(&a, &b, BoolOp::Union, 1, false, false).unwrap_err();
+    assert!(err.contains("exact"), "got: {err}");
+}
+
+#[test]
+fn exact_plate_three_punches_volume() {
+    // Audit B16 guard: holes in an exact arrangement cell must bridge
+    // (or the cell must fail visibly) — silently filling a hole changes
+    // the volume by a full punch (~0.78).
+    let plate = crate::primitives::make_box(4.0, 4.0, 1.0, 1);
+    let mut operand = crate::primitives::make_cylinder(0.5, 2.0, 24, 1);
+    for v in &mut operand.verts {
+        v.x -= 1.2;
+    }
+    for (x, y) in [(0.2f64, 0.6f64), (1.2, -0.4)] {
+        let mut c = crate::primitives::make_cylinder(0.5, 2.0, 24, 1);
+        for v in &mut c.verts {
+            v.x += x;
+            v.y += y;
+        }
+        operand.append_mesh(&c);
+    }
+    let out = imesh_boolean_op(&plate, &operand, BoolOp::Difference, 1, false, false).unwrap();
+    let inv = crate::invariants::MeshInvariants::compute(&out);
+    assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
+    // 16 - 3 * (24-gon area 0.7765 * height 1) = 13.670
+    assert!(
+        (inv.volume.abs() - 13.67).abs() < 0.05,
+        "three-punch plate volume must be ~13.67, got {} (a filled hole adds ~0.78)",
+        inv.volume
+    );
+}
+
+#[test]
 fn boolean_material_index_mode_keeps_base_palette() {
     // Audit B9 residual: Blender material_mode=Index keeps the base
     // palette (operand slots remap by material match / slot index),

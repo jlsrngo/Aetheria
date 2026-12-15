@@ -389,20 +389,18 @@ fn point_in_tri_strict_2d(a: &ExactPt2, b: &ExactPt2, c: &ExactPt2, p: &ExactPt2
         && orient2d_rat(c, a, p) == tri_sign
 }
 
-/// Bridge a CW hole into an enclosing CCW polygon loop using exact arithmetic
-/// (rightmost vertex of hole connected to a mutually visible vertex of outer).
-fn bridge_hole_into_outer(pts: &[ExactPt2], outer: &mut Vec<usize>, hole: &[usize]) -> bool {
-    if hole.len() < 3 || outer.len() < 3 {
+/// Bridge a CW hole into an enclosing CCW polygon loop using exact
+/// arithmetic (hole vertex hi_idx connected to a mutually visible
+/// vertex of outer; the caller tries candidates right-to-left —
+/// audit B16).
+fn bridge_hole_into_outer(
+    pts: &[ExactPt2],
+    outer: &mut Vec<usize>,
+    hole: &[usize],
+    hi_idx: usize,
+) -> bool {
+    if hole.len() < 3 || outer.len() < 3 || hi_idx >= hole.len() {
         return false;
-    }
-    // Rightmost (then highest) vertex of hole.
-    let mut hi_idx = 0usize;
-    for i in 1..hole.len() {
-        let cur = &pts[hole[i]];
-        let best = &pts[hole[hi_idx]];
-        if cur.u > best.u || (cur.u == best.u && cur.v > best.v) {
-            hi_idx = i;
-        }
     }
     let h_vid = hole[hi_idx];
     let hp = &pts[h_vid];
@@ -923,8 +921,35 @@ fn arrange_plane_2d(raw_segs: Vec<(ExactPt2, ExactPt2)>, iso_pts: Vec<ExactPt2>)
             let max_u = |h: &[usize]| h.iter().map(|&v| &pts[v].u).max().unwrap().clone();
             max_u(hb).cmp(&max_u(ha))
         });
+        // Audit B16: never silently triangulate over an unbridged hole
+        // (that fills it). Try every hole vertex as bridge origin,
+        // rightmost first; if none bridges, skip the cell so downstream
+        // validation fails instead of emitting a wrongly-filled region.
+        let mut bridge_failed = false;
         for hole in &holes {
-            let _ = bridge_hole_into_outer(&pts, &mut outer, hole);
+            let mut order: Vec<usize> = (0..hole.len()).collect();
+            order.sort_by(|&i, &j| {
+                pts[hole[j]]
+                    .u
+                    .cmp(&pts[hole[i]].u)
+                    .then(pts[hole[j]].v.cmp(&pts[hole[i]].v))
+            });
+            let mut bridged = false;
+            for &start in &order {
+                let mut trial = outer.clone();
+                if bridge_hole_into_outer(&pts, &mut trial, hole, start) {
+                    outer = trial;
+                    bridged = true;
+                    break;
+                }
+            }
+            if !bridged {
+                bridge_failed = true;
+                break;
+            }
+        }
+        if bridge_failed {
+            continue;
         }
         let tri_idx = triangulate_ccw_exact(&pts, outer);
         if tri_idx.is_empty() {
@@ -1487,7 +1512,9 @@ where
 /// including coplanar overlapping faces (e.g. bowtie prisms) and folded lofts.
 pub fn imesh_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
     let closed = mesh_is_closed_cycle(mesh);
-    let out = imesh_arrange_eval(&[(mesh, 0)], closed, |w| w[0] != 0, op_id, false)?;
+    let out = arrange_guarded(|| {
+        imesh_arrange_eval(&[(mesh, 0)], closed, |w| w[0] != 0, op_id, false)
+    })?;
     if out.faces.is_empty() {
         return Err("[CHECK] exact IMesh self-union: empty result".into());
     }
@@ -1502,6 +1529,19 @@ pub fn imesh_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String>
 }
 
 /// Exact rational IMesh two-operand boolean (`Union` / `Difference` / `Intersect`).
+/// Run an exact-arrangement closure converting internal arithmetic
+/// panics (e.g. BigRat division by zero on degenerate coordinates) into
+/// errors instead of unwinding through the caller (audit B14).
+fn arrange_guarded<F>(f: F) -> Result<PolyMesh, String>
+where
+    F: FnOnce() -> Result<PolyMesh, String>,
+{
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(r) => r,
+        Err(_) => Err("[CHECK] exact boolean: internal arithmetic failure (caught panic)".into()),
+    }
+}
+
 pub fn imesh_boolean_op(
     a: &PolyMesh,
     b: &PolyMesh,
@@ -1522,17 +1562,19 @@ pub fn imesh_boolean_op(
                 .into(),
         );
     }
-    let out = imesh_arrange_eval(
-        &[(a, 0), (b, 1)],
-        closed,
-        move |w| match op {
-            BoolOp::Union => w[0] != 0 || w[1] != 0,
-            BoolOp::Intersect => w[0] != 0 && w[1] != 0,
-            BoolOp::Difference => w[0] != 0 && w[1] == 0,
-        },
-        op_id,
-        index_materials,
-    )?;
+    let out = arrange_guarded(|| {
+        imesh_arrange_eval(
+            &[(a, 0), (b, 1)],
+            closed,
+            move |w| match op {
+                BoolOp::Union => w[0] != 0 || w[1] != 0,
+                BoolOp::Intersect => w[0] != 0 && w[1] != 0,
+                BoolOp::Difference => w[0] != 0 && w[1] == 0,
+            },
+            op_id,
+            index_materials,
+        )
+    })?;
     if !out.faces.is_empty() && !super::arrange::arrangement_acceptable(&out) {
         let inv = crate::invariants::MeshInvariants::compute(&out);
         return Err(format!(

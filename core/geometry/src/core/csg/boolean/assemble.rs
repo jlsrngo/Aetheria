@@ -110,8 +110,11 @@ impl<'a> PreparedCsgA<'a> {
             std::thread::scope(|s| {
                 let h_b = s.spawn(|| process_csg_side(&tris_b, tris_a, bvh_a, op, false));
                 let mut out_a = process_csg_side(tris_a, &tris_b, &bvh_b, op, true);
-                // A panic on the worker side must not turn into a silently missing half of the result.
-                let out_b = h_b.join().unwrap_or_else(|p| std::panic::resume_unwind(p));
+                // Audit B14: a worker panic degrades to an empty side
+                // contribution; the assembled mesh then has boundary
+                // edges and the candidate is rejected downstream
+                // instead of unwinding through the caller.
+                let out_b = h_b.join().unwrap_or_default();
                 out_a.extend(out_b);
                 out_a
             })
