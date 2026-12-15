@@ -457,10 +457,21 @@ fn try_collapse_one(
             continue;
         }
         // Duplicate-face guard: no two surviving affected faces may coincide
-        // with each other or with an untouched face.
+        // with each other or with an untouched face. Register untouched
+        // faces first so the guard is symmetric in face order (audit BD-N7:
+        // previously an affected face earlier in the list could hide a
+        // duplicate of a later untouched face).
         let mut seen: BTreeSet<Vec<usize>> = BTreeSet::new();
         for (fi, face) in mesh.faces.iter().enumerate() {
-            if affected.contains(&fi) {
+            if !affected.contains(&fi) {
+                let mut set: Vec<usize> = face.verts.iter().copied().collect();
+                set.sort_unstable();
+                set.dedup();
+                seen.insert(set);
+            }
+        }
+        if ok {
+            for &fi in affected.iter() {
                 let mut set: Vec<usize> = remapped(fi);
                 if set.len() < 3 {
                     continue;
@@ -471,11 +482,6 @@ fn try_collapse_one(
                     ok = false;
                     break;
                 }
-            } else {
-                let mut set: Vec<usize> = face.verts.iter().copied().collect();
-                set.sort_unstable();
-                set.dedup();
-                seen.insert(set);
             }
         }
         if ok {
