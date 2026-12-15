@@ -53,6 +53,21 @@ fn result_volume_sane(op: BoolOp, a: &PolyMesh, b: &PolyMesh, cand: &PolyMesh) -
     }
 }
 
+/// Volume-drift gate for perturbed candidates when operand volumes are
+/// not trustworthy (non-clean operands): algebraic volume must not move
+/// materially vs the unperturbed float base result. Slack mirrors
+/// `result_volume_sane` (micro-perturbation drift is ~1e-4 relative;
+/// 2e-3 of operand volume scale gives an order of magnitude headroom).
+fn perturbation_drift_sane(a: &PolyMesh, b: &PolyMesh, base: &PolyMesh, cand: &PolyMesh) -> bool {
+    let vb = base.signed_volume().abs();
+    let vc = cand.signed_volume().abs();
+    if !vb.is_finite() || !vc.is_finite() {
+        return false;
+    }
+    let slack = 2e-3 * (a.signed_volume().abs() + b.signed_volume().abs()) + 1e-12;
+    (vc - vb).abs() <= slack
+}
+
 /// Run the exact arrangement and return its result only when it is a
 /// clean, non-self-intersecting solid (audit B3 preferred reference).
 fn validated_exact(a: &PolyMesh, b: &PolyMesh, op: BoolOp, op_id: u32) -> Option<PolyMesh> {
@@ -367,7 +382,22 @@ fn boolean_op_impl(
         b_nudged.scale(Vec3::new(s_fac, s_fac, s_fac));
         b_nudged.translate(center_b + d);
         if let Ok(cand) = boolean_op_base(a, &b_nudged, op, b_name, op_id) {
-            if clean_and_sound(&cand) && result_volume_sane(op, a, b, &cand) {
+            // Audit residual: result_volume_sane skips its bound check
+            // when operands are not clean solids (their algebraic volumes
+            // are untrustworthy), which left perturbed candidates gated
+            // only by clean_and_sound exactly for dirty operands. Fall
+            // back to volume drift vs the unperturbed float base result
+            // (same algebraic definition both sides).
+            let operands_clean = is_clean_solid(a) && is_clean_solid(b);
+            let drift_ok = if operands_clean {
+                true
+            } else {
+                match &base {
+                    Ok(base_mesh) => perturbation_drift_sane(a, b, base_mesh, &cand),
+                    Err(_) => true,
+                }
+            };
+            if clean_and_sound(&cand) && result_volume_sane(op, a, b, &cand) && drift_ok {
                 return Ok(cand);
             }
         }
@@ -796,4 +826,35 @@ pub fn boolean_batch(
         acc = apply_disjoint_group(&acc, &group, op, b_name, op_id)?;
     }
     Ok(acc)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::primitives::make_box;
+
+    #[test]
+    fn perturbation_drift_rejects_material_volume_change() {
+        // Audit residual: with dirty operands result_volume_sane cannot
+        // bound-check perturbed candidates (operand volumes untrustworthy),
+        // so acceptance must fall back to drift vs the unperturbed base.
+        let a = make_box(2.0, 2.0, 2.0, 1);
+        let b = make_box(2.0, 2.0, 2.0, 1);
+        let base = make_box(2.0, 2.0, 2.0, 1); // volume 8
+        let near = {
+            let mut m = base.clone();
+            m.scale(Vec3::new(1.0001, 1.0001, 1.0001));
+            m
+        };
+        assert!(perturbation_drift_sane(&a, &b, &base, &near));
+        let far = {
+            let mut m = base.clone();
+            m.scale(Vec3::new(1.1, 1.1, 1.1));
+            m
+        };
+        assert!(!perturbation_drift_sane(&a, &b, &base, &far));
+        let mut nan_mesh = base.clone();
+        nan_mesh.verts[0] = Vec3::new(f64::NAN, 0.0, 0.0);
+        assert!(!perturbation_drift_sane(&a, &b, &base, &nan_mesh));
+    }
 }
