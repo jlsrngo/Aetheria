@@ -581,6 +581,191 @@ fn extract_ascii_fbx(
     Ok(out)
 }
 
+/// Writes an ASCII FBX 7.4 scene (single Mesh geometry + identity Model)
+/// readable by this crate's ASCII importer and standard FBX parsers
+/// (GEO-03 export side). Normals come from `vertex_normals` when aligned,
+/// else accumulated face normals; a UV layer is emitted only when every
+/// face carries per-corner UVs; material slots are emitted when used.
+pub fn write_fbx_ascii_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
+    if mesh.verts.is_empty() || mesh.faces.is_empty() {
+        return Err("[CHECK] FBX export: empty mesh".into());
+    }
+    let normals: Vec<Vec3> =
+        if mesh.vertex_normals.len() == mesh.verts.len() && !mesh.vertex_normals.is_empty() {
+            mesh.vertex_normals
+                .iter()
+                .map(|&n| if n.len_sq() > 1e-18 { n.normalized() } else { Vec3::Z })
+                .collect()
+        } else {
+            let mut acc = vec![Vec3::ZERO; mesh.verts.len()];
+            for fi in 0..mesh.faces.len() {
+                let n = mesh.face_normal(fi);
+                for &vi in &mesh.faces[fi].verts {
+                    if vi < acc.len() {
+                        acc[vi] = acc[vi] + n;
+                    }
+                }
+            }
+            acc.iter()
+                .map(|&n| if n.len_sq() > 1e-18 { n.normalized() } else { Vec3::Z })
+                .collect()
+        };
+    let all_uv = mesh.faces.iter().all(|f| f.uvs.len() == f.verts.len());
+    let any_mat = mesh.materials.len() > 1 || mesh.faces.iter().any(|f| f.mat_id > 0);
+
+    let fmt = |v: f64| -> String { format!("{v}") };
+    let mut s = String::new();
+    s.push_str("; FBX 7.4.0 project file\n");
+    s.push_str("FBXHeaderExtension:  {\n    FBXHeaderVersion: 1003\n    FBXVersion: 7400\n}\n");
+    s.push_str("GlobalSettings:  {\n    Version: 1000\n    Properties70:  {\n");
+    s.push_str("        P: \"UpAxis\", \"int\", \"Integer\", \"\", 1\n");
+    s.push_str("        P: \"UpAxisSign\", \"int\", \"Integer\", \"\", 1\n");
+    s.push_str("        P: \"FrontAxis\", \"int\", \"Integer\", \"\", 2\n");
+    s.push_str("        P: \"FrontAxisSign\", \"int\", \"Integer\", \"\", 1\n");
+    s.push_str("        P: \"CoordAxis\", \"int\", \"Integer\", \"\", 0\n");
+    s.push_str("        P: \"CoordAxisSign\", \"int\", \"Integer\", \"\", 1\n");
+    s.push_str("        P: \"UnitScaleFactor\", \"double\", \"Number\", \"\", 1\n");
+    s.push_str("    }\n}\n");
+    s.push_str("Documents:  {\n    Count: 1\n    Document: 3900000, \"Unnamed\", \"Scene\" {\n        RootNode: 0\n    }\n}\n");
+    s.push_str("References:  {\n}\n");
+    s.push_str("Objects:  {\n");
+
+    // Geometry
+    s.push_str("    Geometry: 3900100, \"Geometry::Mesh\", \"Mesh\" {\n");
+    let vert_nums: Vec<String> = mesh
+        .verts
+        .iter()
+        .flat_map(|v| [fmt(v.x), fmt(v.y), fmt(v.z)])
+        .collect();
+    s.push_str(&format!(
+        "        Vertices: *{} {{ a: {} }}\n",
+        vert_nums.len(),
+        vert_nums.join(",")
+    ));
+    let mut poly_vals: Vec<String> = Vec::new();
+    for f in &mesh.faces {
+        let n = f.verts.len();
+        for (i, &vi) in f.verts.iter().enumerate() {
+            poly_vals.push(if i + 1 == n {
+                (-(vi as i64) - 1).to_string()
+            } else {
+                vi.to_string()
+            });
+        }
+    }
+    s.push_str(&format!(
+        "        PolygonVertexIndex: *{} {{ a: {} }}\n",
+        poly_vals.len(),
+        poly_vals.join(",")
+    ));
+    s.push_str("        LayerElementNormal: 0 {\n");
+    s.push_str("            Version: 101\n            Name: \"\"\n");
+    s.push_str("            MappingInformationType: \"ByVertice\"\n");
+    s.push_str("            ReferenceInformationType: \"Direct\"\n");
+    let norm_nums: Vec<String> = normals
+        .iter()
+        .flat_map(|n| [fmt(n.x), fmt(n.y), fmt(n.z)])
+        .collect();
+    s.push_str(&format!(
+        "            Normals: *{} {{ a: {} }}\n",
+        norm_nums.len(),
+        norm_nums.join(",")
+    ));
+    s.push_str("        }\n");
+    if all_uv {
+        s.push_str("        LayerElementUV: 0 {\n");
+        s.push_str("            Version: 101\n            Name: \"\"\n");
+        s.push_str("            MappingInformationType: \"ByPolygonVertex\"\n");
+        s.push_str("            ReferenceInformationType: \"IndexToDirect\"\n");
+        let mut uv_nums: Vec<String> = Vec::new();
+        let mut uv_idx: Vec<String> = Vec::new();
+        for f in &mesh.faces {
+            for uv in &f.uvs {
+                uv_idx.push(uv_nums.len().to_string());
+                uv_nums.push(fmt(uv[0] as f64));
+                uv_nums.push(fmt(uv[1] as f64));
+            }
+        }
+        s.push_str(&format!(
+            "            UV: *{} {{ a: {} }}\n",
+            uv_nums.len(),
+            uv_nums.join(",")
+        ));
+        s.push_str(&format!(
+            "            UVIndex: *{} {{ a: {} }}\n",
+            uv_idx.len(),
+            uv_idx.join(",")
+        ));
+        s.push_str("        }\n");
+    }
+    if any_mat {
+        let mat_vals: Vec<String> = mesh.faces.iter().map(|f| f.mat_id.to_string()).collect();
+        s.push_str("        LayerElementMaterial: 0 {\n");
+        s.push_str("            Version: 101\n            Name: \"\"\n");
+        s.push_str("            MappingInformationType: \"ByPolygon\"\n");
+        s.push_str("            ReferenceInformationType: \"IndexToDirect\"\n");
+        s.push_str(&format!(
+            "            Materials: *{} {{ a: {} }}\n",
+            mat_vals.len(),
+            mat_vals.join(",")
+        ));
+        s.push_str("        }\n");
+    }
+    s.push_str("    }\n");
+
+    // Model (identity local TRS)
+    s.push_str("    Model: 3900200, \"Model::Mesh\", \"Mesh\" {\n");
+    s.push_str("        Version: 232\n");
+    s.push_str("        Properties70:  {\n");
+    s.push_str("            P: \"Lcl Translation\", \"Lcl Translation\", \"\", \"A\", 0, 0, 0\n");
+    s.push_str("            P: \"Lcl Rotation\", \"Lcl Rotation\", \"\", \"A\", 0, 0, 0\n");
+    s.push_str("            P: \"Lcl Scaling\", \"Lcl Scaling\", \"\", \"A\", 1, 1, 1\n");
+    s.push_str("        }\n");
+    s.push_str("        Shading: 1\n");
+    s.push_str("        Culling: \"CullingOff\"\n");
+    s.push_str("    }\n");
+
+    // Material nodes (only when material slots are used)
+    let mut used_mats: Vec<u16> = Vec::new();
+    if any_mat {
+        for f in &mesh.faces {
+            if !used_mats.contains(&f.mat_id) {
+                used_mats.push(f.mat_id);
+            }
+        }
+        for &mid in &used_mats {
+            let raw_name = mesh
+                .materials
+                .get(mid as usize)
+                .map(|m| m.name.clone())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| format!("Material_{mid}"));
+            let safe: String = raw_name
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+                .collect();
+            let node_id = 3900300i64 + mid as i64;
+            s.push_str(&format!(
+                "    Material: {node_id}, \"Material::{safe}\", \"\" {{\n        Version: 102\n    }}\n"
+            ));
+        }
+    }
+    s.push_str("}\n");
+
+    // Connections
+    s.push_str("Connections:  {\n");
+    s.push_str("    C: \"OO\", 3900100, 3900200\n");
+    s.push_str("    C: \"OO\", 3900200, 0\n");
+    if any_mat {
+        for &mid in &used_mats {
+            s.push_str(&format!("    C: \"OO\", {}, 3900200\n", 3900300i64 + mid as i64));
+        }
+    }
+    s.push_str("}\n");
+    s.push_str("Takes:  {\n    Current: \"\"\n}\n");
+    Ok(s.into_bytes())
+}
+
 /// Import a binary (v7100–v7700) or ASCII `.fbx` mesh with size and face budgets.
 pub fn read_fbx_bytes_with_limits(
     bytes: &[u8],
@@ -1057,5 +1242,20 @@ Objects:  {
             "stored unit +z normals expected: {:?}",
             m.vertex_normals
         );
+    }
+
+    #[test]
+    fn fbx_ascii_writer_roundtrips_through_own_reader() {
+        let m = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let bytes = write_fbx_ascii_bytes(&m).unwrap();
+        let back = read_fbx_bytes_with_limits(&bytes, 1024 * 1024, 10000).unwrap();
+        assert_eq!(back.faces.len(), m.faces.len());
+        assert!(
+            (back.signed_volume() - m.signed_volume()).abs() < 1e-6,
+            "roundtrip volume {} vs {}",
+            back.signed_volume(),
+            m.signed_volume()
+        );
+        assert_eq!(back.vertex_normals.len(), back.verts.len(), "writer normals must be stored on reimport");
     }
 }

@@ -8,6 +8,7 @@ use crate::core::io::alembic::{
     AlembicObjectSample,
 };
 
+use super::super::fbx::write_fbx_ascii_bytes;
 use super::super::ply::{write_ply, write_ply_bytes};
 use super::blend::write_blend_with_unit;
 use super::glb::{write_glb_bytes_with_unit, write_named_glb};
@@ -47,13 +48,14 @@ pub fn export_mesh_bytes_with_unit(
         "stl" => write_stl_binary_bytes(mesh),
         "3mf" => write_3mf_bytes_with_unit(mesh, unit),
         "step" | "stp" => write_step_bytes_with_unit(mesh, unit),
+        "fbx" => write_fbx_ascii_bytes(mesh),
         "abc" => write_alembic_ogawa_bytes(&[single_sample(mesh)], AlembicExportOptions::default()),
         "usda" | "usd" => {
             export_usda_animation(&[single_sample(mesh)], AlembicExportOptions::default())
                 .map(|txt| txt.into_bytes())
         }
         other => Err(format!(
-            "unsupported export extension '.{other}' (supported: .glb, .obj, .ply, .stl, .3mf, .step, .abc, .usda)"
+            "unsupported export extension '.{other}' (supported: .glb, .obj, .ply, .stl, .3mf, .step, .abc, .usda, .fbx)"
         )),
     }
 }
@@ -88,6 +90,10 @@ pub(crate) fn export_mesh_with_name(
         "stl" => write_stl_binary(mesh, path),
         "3mf" => write_3mf_with_unit(mesh, path, unit),
         "step" | "stp" => write_step_with_unit(mesh, path, unit),
+        "fbx" => {
+            let bytes = write_fbx_ascii_bytes(mesh)?;
+            std::fs::write(path, bytes).map_err(|e| format!("write .fbx file failed: {e}"))
+        }
         "abc" => write_alembic_ogawa_file(path, &[single_sample(mesh)], AlembicExportOptions::default()),
         "usda" | "usd" => {
             let txt = export_usda_animation(&[single_sample(mesh)], AlembicExportOptions::default())?;
@@ -97,9 +103,9 @@ pub(crate) fn export_mesh_with_name(
         "blend" => write_blend_with_unit(mesh, path, unit),
         _ => {
             #[cfg(not(target_arch = "wasm32"))]
-            let supported = ".glb, .obj, .ply, .stl, .3mf, .step, .abc, .usda, .blend";
+            let supported = ".glb, .obj, .ply, .stl, .3mf, .step, .abc, .usda, .fbx, .blend";
             #[cfg(target_arch = "wasm32")]
-            let supported = ".glb, .obj, .ply, .stl, .3mf, .step, .abc, .usda";
+            let supported = ".glb, .obj, .ply, .stl, .3mf, .step, .abc, .usda, .fbx";
             Err(format!(
                 "unsupported export extension '.{ext}' (supported: {supported})"
             ))
@@ -116,7 +122,7 @@ mod tests {
         // GEO-03: .abc/.usda belong in the export dispatch (writers existed
         // but were unreachable through export_mesh_bytes).
         let mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
-        for ext in ["abc", "usda"] {
+        for ext in ["abc", "usda", "fbx"] {
             let bytes = export_mesh_bytes(&mesh, ext).unwrap();
             assert!(!bytes.is_empty(), "{ext} export must produce bytes");
             let back = crate::core::io::import::import_mesh_bytes_with_options(
