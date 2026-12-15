@@ -622,23 +622,39 @@ fn inset_region(
             let pu = out.verts[dup[&u]];
             let pv = out.verts[dup[&v]];
             if src_face.uvs.len() == src_face.verts.len() {
-                if let Some(uvs) = rim_quad_uvs(mesh, fi, &src_face.uvs, ci_u, ci_v, pu, pv) {
-                    out.faces[rim_fi].uvs = uvs;
-                }
+                // Audit REG-N12: always emit a quad (fallback to endpoint
+                // UVs) so uv_layers never fall out of face alignment.
+                out.faces[rim_fi].uvs = rim_quad_uvs(mesh, fi, &src_face.uvs, ci_u, ci_v, pu, pv)
+                    .unwrap_or_else(|| vec![
+                        src_face.uvs[ci_u],
+                        src_face.uvs[ci_v],
+                        src_face.uvs[ci_v],
+                        src_face.uvs[ci_u],
+                    ]);
             }
             if src_face.colors.len() == src_face.verts.len() {
-                if let Some(cols) = rim_quad_colors(mesh, fi, &src_face.colors, ci_u, ci_v, pu, pv) {
-                    out.faces[rim_fi].colors = cols;
-                }
+                out.faces[rim_fi].colors =
+                    rim_quad_colors(mesh, fi, &src_face.colors, ci_u, ci_v, pu, pv)
+                        .unwrap_or_else(|| vec![
+                            src_face.colors[ci_u],
+                            src_face.colors[ci_v],
+                            src_face.colors[ci_v],
+                            src_face.colors[ci_u],
+                        ]);
             }
             let expected_len = out.faces.len() - 1;
             for (name, layer) in &mesh.uv_layers {
                 if layer.len() == mesh.faces.len() && layer[fi].len() == src_face.verts.len() {
-                    if let Some(uvs) = rim_quad_uvs(mesh, fi, &layer[fi], ci_u, ci_v, pu, pv) {
-                        if let Some(out_layer) = out.uv_layers.get_mut(name) {
-                            if out_layer.len() == expected_len {
-                                out_layer.push(uvs);
-                            }
+                    let uvs = rim_quad_uvs(mesh, fi, &layer[fi], ci_u, ci_v, pu, pv)
+                        .unwrap_or_else(|| vec![
+                            layer[fi][ci_u],
+                            layer[fi][ci_v],
+                            layer[fi][ci_v],
+                            layer[fi][ci_u],
+                        ]);
+                    if let Some(out_layer) = out.uv_layers.get_mut(name) {
+                        if out_layer.len() == expected_len {
+                            out_layer.push(uvs);
                         }
                     }
                 }
