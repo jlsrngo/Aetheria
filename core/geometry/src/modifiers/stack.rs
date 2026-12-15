@@ -250,11 +250,11 @@ impl ModifierStack {
                     let src = merged.as_ref().unwrap_or(&cur);
                     let mut result = subsurf_catmull_clark_creased(
                         src,
-                        lvl.clamp(1, 6) as usize,
+                        lvl.clamp(0, 6) as usize,
                         crease_sharp.then_some(55.0),
                         op_id,
                     );
-                    if is_render && *adaptive {
+                    if is_render && *adaptive && lvl > 0 {
                         result = adaptive_retessellate(&result, lvl, op_id)?;
                     }
                     result
@@ -272,12 +272,12 @@ impl ModifierStack {
                     let src = merged.as_ref().unwrap_or(&cur);
                     let mut result = subsurf_catmull_clark_ex(
                         src,
-                        lvl.clamp(1, 6) as usize,
+                        lvl.clamp(0, 6) as usize,
                         crease_sharp.then_some(55.0),
                         *use_limit_surface,
                         op_id,
                     );
-                    if is_render && *adaptive {
+                    if is_render && *adaptive && lvl > 0 {
                         result = adaptive_retessellate(&result, lvl, op_id)?;
                     }
                     result

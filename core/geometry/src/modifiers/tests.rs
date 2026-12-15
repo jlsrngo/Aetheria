@@ -335,6 +335,39 @@ fn extended_modifiers_screw_cast_smooth_triangulate_wave_hook_displace_edgesplit
 }
 
 #[test]
+fn subsurf_level_zero_disables_in_stack() {
+    // Audit C1 regression: levels=0 (and render_levels=Some(0)) must leave
+    // the mesh unsubdivided, matching Blender's disabled-modifier semantics.
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "sub0",
+        ModifierKind::Subsurf {
+            levels: 0,
+            crease_sharp: false,
+            creases: Vec::new(),
+            render_levels: None,
+            adaptive: false,
+        },
+    );
+    assert_eq!(stack.evaluate(&base, 10).unwrap().faces.len(), base.faces.len());
+
+    let mut rstack = ModifierStack::new();
+    rstack.push(
+        "subr0",
+        ModifierKind::Subsurf {
+            levels: 2,
+            crease_sharp: false,
+            creases: Vec::new(),
+            render_levels: Some(0),
+            adaptive: true,
+        },
+    );
+    assert_eq!(rstack.evaluate_render(&base, 10).unwrap().faces.len(), base.faces.len());
+}
+
+#[test]
 fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
     use crate::core::model::primitives::{make_box, make_sphere};
 
