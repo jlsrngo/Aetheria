@@ -300,26 +300,111 @@ pub fn dissolve_verts(
     let mut out = mesh.clone();
     out.verts.clear();
     out.faces.clear();
-    for face in &mesh.faces {
+    // Audit residual (A16 theme): rebuild every aligned layer against the
+    // remapped corners/verts. Previously faces were cloned with stale
+    // corner arrays, uv_layers kept entries for dropped faces, and
+    // per-vertex layers kept pre-compaction indexing.
+    fn filter_corners<T: Clone>(arr: &[T], kept: &[usize]) -> Vec<T> {
+        kept.iter().map(|&p| arr[p].clone()).collect()
+    }
+    let mut new_uv_layers: std::collections::BTreeMap<String, Vec<Vec<[f32; 2]>>> = mesh
+        .uv_layers
+        .keys()
+        .map(|k| (k.clone(), Vec::new()))
+        .collect();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let arity = face.verts.len();
         let mut mapped: Vec<usize> = Vec::new();
-        for &vi in &face.verts {
+        let mut kept: Vec<usize> = Vec::new();
+        for (pos, &vi) in face.verts.iter().enumerate() {
             let ni = new_index(remap[vi], &mut verts);
             if mapped.last() != Some(&ni) {
                 mapped.push(ni);
+                kept.push(pos);
             }
         }
         if mapped.len() >= 3 && mapped.first() == mapped.last() {
             mapped.pop();
+            kept.pop();
         }
         if mapped.len() < 3 {
             continue;
         }
         let mut nf = face.clone();
         nf.verts = mapped.into_iter().collect();
+        if nf.uvs.len() == arity {
+            nf.uvs = filter_corners(&face.uvs, &kept);
+        } else {
+            nf.uvs.clear();
+        }
+        if nf.colors.len() == arity {
+            nf.colors = filter_corners(&face.colors, &kept);
+        } else {
+            nf.colors.clear();
+        }
+        if nf.corner_normals.len() == arity {
+            nf.corner_normals = filter_corners(&face.corner_normals, &kept);
+        } else {
+            nf.corner_normals.clear();
+        }
         nf.op_id = op_id;
         out.faces.push(nf);
+        for (name, orig_layers) in &mesh.uv_layers {
+            let filtered = match orig_layers.get(fi) {
+                Some(uvs) if uvs.len() == arity => filter_corners(uvs, &kept),
+                _ => Vec::new(),
+            };
+            new_uv_layers
+                .get_mut(name)
+                .expect("uv layer seeded above")
+                .push(filtered);
+        }
     }
+    out.uv_layers = new_uv_layers;
     out.verts = verts;
+    // Per-vertex layers follow the compaction map (old index per new slot).
+    let mut old_of_new: Vec<usize> = vec![0; out.verts.len()];
+    for (&old, &new_i) in &compact {
+        old_of_new[new_i] = old;
+    }
+    if mesh.vertex_normals.len() == mesh.verts.len() {
+        out.vertex_normals = old_of_new
+            .iter()
+            .map(|&old| mesh.vertex_normals[old])
+            .collect();
+    } else {
+        out.vertex_normals.clear();
+    }
+    if mesh.skin_vertices.len() == mesh.verts.len() {
+        out.skin_vertices = old_of_new
+            .iter()
+            .map(|&old| mesh.skin_vertices[old].clone())
+            .collect();
+    } else {
+        out.skin_vertices.clear();
+    }
+    if !mesh.edge_creases.is_empty() {
+        let mut new_creases: std::collections::BTreeMap<(usize, usize), f32> =
+            std::collections::BTreeMap::new();
+        for (&(a, b), &w) in &mesh.edge_creases {
+            if a >= remap.len() || b >= remap.len() {
+                continue;
+            }
+            let (ra, rb) = (remap[a], remap[b]);
+            if ra == rb {
+                continue;
+            }
+            let (Some(&na), Some(&nb)) = (compact.get(&ra), compact.get(&rb)) else {
+                continue;
+            };
+            let key = if na <= nb { (na, nb) } else { (nb, na) };
+            let e = new_creases.entry(key).or_insert(w);
+            if w > *e {
+                *e = w;
+            }
+        }
+        out.edge_creases = new_creases;
+    }
     Ok(out)
 }
 
@@ -1694,6 +1779,67 @@ mod bmesh_ops_tests {
         assert_eq!(m.faces[0].uvs, vec![[0.0, 0.25], [0.25, 0.25], [0.25, 0.0], [0.0, 0.0]]);
         assert_eq!(m.uv_layers["L"][0], vec![[0.0, 8.0], [8.0, 8.0], [8.0, 0.0], [9.0, 9.0]]);
         assert!(m.vertex_normals.iter().all(|n| *n == Vec3::new(0.0, 0.0, -2.0)));
+    }
+
+    #[test]
+    fn dissolve_verts_keeps_corner_and_vertex_layers_aligned() {
+        // Audit residual (A16 theme): dissolve_verts cloned faces but only
+        // replaced `verts`, leaving uvs/colors/corner_normals at stale
+        // length, uv_layers entries for dropped faces, and per-vertex
+        // layers indexed against the pre-compaction vertex list.
+        let mut m = make_box(2.0, 2.0, 2.0, 1);
+        let mut named: Vec<Vec<[f32; 2]>> = Vec::new();
+        for (fi, f) in m.faces.iter_mut().enumerate() {
+            f.uvs = (0..f.verts.len()).map(|c| [fi as f32, c as f32]).collect();
+            f.colors = (0..f.verts.len()).map(|c| [c as f32, fi as f32, 0.0, 1.0]).collect();
+            f.corner_normals = (0..f.verts.len())
+                .map(|c| Vec3::new(c as f64, fi as f64, 0.0))
+                .collect();
+            named.push((0..f.verts.len()).map(|c| [100.0 + c as f32, fi as f32]).collect());
+        }
+        m.uv_layers.insert("UVMap".to_string(), named);
+        m.vertex_normals = m
+            .verts
+            .iter()
+            .enumerate()
+            .map(|(i, _)| Vec3::new(i as f64, 0.0, 0.0))
+            .collect();
+        m.edge_creases.insert((0, 1), 0.75);
+        let dissolved = dissolve_verts(&m, &[0], 6).unwrap();
+        assert!(dissolved.verts.len() < m.verts.len());
+        for f in &dissolved.faces {
+            assert_eq!(f.uvs.len(), f.verts.len(), "face uvs misaligned");
+            assert_eq!(f.colors.len(), f.verts.len(), "face colors misaligned");
+            assert_eq!(
+                f.corner_normals.len(),
+                f.verts.len(),
+                "face corner_normals misaligned"
+            );
+            // Kept corners carry their ORIGINAL corner values: the encoded
+            // original position (uv.y) stays strictly increasing, and the
+            // other corner arrays track the same original positions.
+            for k in 1..f.uvs.len() {
+                assert!(f.uvs[k][1] > f.uvs[k - 1][1], "kept corners out of order");
+            }
+            for k in 0..f.verts.len() {
+                assert_eq!(f.colors[k][0], f.uvs[k][1]);
+                assert_eq!(f.corner_normals[k].x, f.uvs[k][1] as f64);
+            }
+        }
+        let layers = &dissolved.uv_layers["UVMap"];
+        assert_eq!(layers.len(), dissolved.faces.len(), "named uv layer misaligned");
+        for (layer, f) in layers.iter().zip(&dissolved.faces) {
+            assert_eq!(layer.len(), f.verts.len(), "named uv layer corners misaligned");
+        }
+        assert_eq!(dissolved.vertex_normals.len(), dissolved.verts.len());
+        assert!(
+            dissolved
+                .edge_creases
+                .keys()
+                .all(|&(a, b)| a < b && b < dissolved.verts.len()),
+            "edge crease keys not remapped: {:?}",
+            dissolved.edge_creases.keys().collect::<Vec<_>>()
+        );
     }
 
     #[test]
