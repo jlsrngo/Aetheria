@@ -21,7 +21,7 @@ use super::cuts::{
 use super::lscm::solve_chart_lscm_ex;
 use super::minimize::minimize_stretch_chart;
 use super::pack::try_pack_maxrects;
-use super::types::{Chart, UnwrapOptions, UvMeshPrep, UvStats};
+use super::types::{validate_unwrap_mesh, Chart, UnwrapOptions, UvMeshPrep, UvStats};
 
 /// Unwrap `mesh` using dihedral angle seam segmentation + LSCM + ARAP + rotating-calipers +
 /// multi-strategy MaxRects atlas packing guided by Sculta's 2-stage `int4` decision models.
@@ -134,6 +134,7 @@ fn unwrap_lscm_inner(
     mut oracle_out: Option<&mut Vec<SplitOracleGroup>>,
     opts: Option<UnwrapOptions>,
 ) -> Result<UvStats, String> {
+    validate_unwrap_mesh(mesh)?;
     let no_seams = std::collections::BTreeSet::new();
     let no_pins = std::collections::BTreeSet::new();
     let seams_ref: &std::collections::BTreeSet<(usize, usize)> =

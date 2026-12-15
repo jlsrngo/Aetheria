@@ -83,6 +83,19 @@ pub struct UvStats {
     pub texel_cv: f64,
 }
 
+/// Reject meshes the solvers cannot meaningfully flatten (audit E10:
+/// non-finite vertex positions previously produced `Ok` stats with NaN
+/// utilization and NaN UVs written onto faces).
+pub(crate) fn validate_unwrap_mesh(mesh: &PolyMesh) -> Result<(), String> {
+    if mesh.verts.iter().any(|v| !v.x.is_finite() || !v.y.is_finite() || !v.z.is_finite()) {
+        return Err("[CHECK] unwrap: mesh contains non-finite vertex positions".into());
+    }
+    if mesh.faces.iter().flat_map(|f| f.verts.iter()).any(|&vi| vi >= mesh.verts.len()) {
+        return Err("[CHECK] unwrap: face vertex index out of range".into());
+    }
+    Ok(())
+}
+
 /// Precomputed per-mesh geometry & face adjacency shared across feature extraction,
 /// chart segmentation, and chart bisection (eliminates 3× redundant `build_adjacency` passes).
 pub(crate) struct UvMeshPrep {
