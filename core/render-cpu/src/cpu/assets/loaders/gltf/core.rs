@@ -1199,7 +1199,7 @@ pub(crate) fn load_gltf_core<'a>(
                         let outer = spot
                             .and_then(|s| s.get("outerConeAngle"))
                             .and_then(|v| v.as_f32())
-                            .unwrap_or(0.7854);
+                            .unwrap_or(std::f32::consts::FRAC_PI_4);
                         let blend = if outer > 1e-4 {
                             (1.0 - inner / outer).clamp(0.0, 1.0)
                         } else {
