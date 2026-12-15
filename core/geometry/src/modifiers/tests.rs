@@ -423,6 +423,67 @@ fn subsurf_preserves_uvs_and_layers() {
 }
 
 #[test]
+fn subsurf_preserves_colors_corner_normals_and_vertex_layers() {
+    // Audit C7 residual: the subsurf step carried UVs/uv_layers but
+    // dropped per-corner colors and corner_normals on emitted quads, and
+    // never built vertex_normals/skin rows for face/edge points.
+    use crate::core::mesh::SkinVertex;
+    use crate::core::model::primitives::make_box;
+    let mut base = make_box(2.0, 2.0, 2.0, 1);
+    for (fi, f) in base.faces.iter_mut().enumerate() {
+        f.colors = (0..f.verts.len()).map(|c| [c as f32, fi as f32, 0.25, 1.0]).collect();
+        f.corner_normals = (0..f.verts.len())
+            .map(|c| Vec3::new(c as f64, fi as f64, 0.0))
+            .collect();
+    }
+    base.vertex_normals = base
+        .verts
+        .iter()
+        .enumerate()
+        .map(|(i, _)| Vec3::new(i as f64, 0.0, 0.0))
+        .collect();
+    base.skin_vertices = base
+        .verts
+        .iter()
+        .map(|_| SkinVertex {
+            radius: [0.4, 0.4],
+            root: false,
+        })
+        .collect();
+    let n0 = base.verts.len();
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "sub",
+        ModifierKind::Subsurf {
+            levels: 1,
+            crease_sharp: false,
+            creases: Vec::new(),
+            render_levels: None,
+            adaptive: false,
+        },
+    );
+    let out = stack.evaluate(&base, 10).unwrap();
+    assert!(
+        out.faces.iter().all(|f| f.colors.len() == f.verts.len()),
+        "C7 residual: subsurf must preserve per-corner colors"
+    );
+    assert!(
+        out.faces.iter().all(|f| f.corner_normals.len() == f.verts.len()),
+        "C7 residual: subsurf must preserve per-corner normals"
+    );
+    assert_eq!(out.vertex_normals.len(), out.verts.len());
+    assert_eq!(out.skin_vertices.len(), out.verts.len());
+    assert_eq!(&out.vertex_normals[..n0], &base.vertex_normals[..]);
+    assert!(out.faces.iter().any(|f| {
+        f.colors.first() == Some(&[0.0, 0.0, 0.25, 1.0])
+            && f.corner_normals
+                .first()
+                .map(|n| n.x == 0.0 && n.y == 0.0)
+                .unwrap_or(false)
+    }));
+}
+
+#[test]
 fn subsurf_crease_writeback_inverts_sqrt_mapping() {
     // Audit REG-N8 regression: output edge_creases must invert the
     // w^2*10 sharpness mapping (sqrt(s/10)), not the legacy linear /6.
