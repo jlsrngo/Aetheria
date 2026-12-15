@@ -704,4 +704,27 @@ mod tests {
             "Absolute leg-slide on 45-deg prism must differ from perpendicular Offset"
         );
     }
+
+    #[test]
+    fn bevel_top_rim_multi_seg_on_boolean_cylinder_housing_stays_watertight() {
+        let mut s = crate::core::Scene::new();
+        crate::lang::eval_script(
+            &mut s,
+            crate::lang::Dialect::Pipe,
+            r#"
+flange = cyl(0.60, 0.12, segs=36, z0=0.0)
+boss = cyl(0.32, 0.42, segs=32, z0=0.10)
+bolt = cyl(0.045, 0.20, segs=16, z0=-0.04)
+bolts = bolt | radial(6, r=0.46, axis=z)
+housing = flange
+    | add(boss)
+    | cut(cyl(0.18, 0.65, segs=32, z0=-0.05))
+    | cut(bolts)
+    | bevel(top_rim, 0.02, segs=2)
+"#,
+        )
+        .expect("multi-segment top_rim bevel on boolean housing must remain watertight");
+        let inv = crate::invariants::MeshInvariants::compute(s.get_part("housing").unwrap());
+        assert!(inv.watertight && inv.non_manifold_edges == 0 && inv.boundary_edges == 0);
+    }
 }

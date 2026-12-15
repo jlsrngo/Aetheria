@@ -790,18 +790,31 @@ pub(crate) fn bevel_general_polyhedron(
             let dv_ax = e_dir * dv.dot(e_dir);
             let db_b_ax = e_dir * db_b.dot(e_dir);
             let (dv_rad, db_b_rad) = (dv - dv_ax, db_b - db_b_ax);
+            // Project onto the edge-normal plane only at >=3-edge corner junctions (which stitch
+            // into `build_sector_patch_chains`). Two-edge loop vertices share their profile ring
+            // directly with the adjacent strip, whose `e_dir` rotates across curved loops.
+            let split_a = segments > 1 && corner_sectors.contains_key(&a);
+            let split_b = segments > 1 && corner_sectors.contains_key(&b);
             let mut rings: Vec<(usize, usize)> = vec![(a0, b0)];
             let mut ring_a: Vec<usize> = vec![a0];
             let mut ring_b: Vec<usize> = vec![b0];
             let n_samples = (profile_samples.len() - 1).max(1) as f64;
             for (step_j, &(scoef, ccoef)) in profile_samples.iter().enumerate().skip(1).take(profile_samples.len() - 2) {
-                // Arc strictly in the edge-normal plane about the corner's axial point
-                // so inward corner slides never leak normal bulge out of plane.
                 let frac = step_j as f64 / n_samples;
-                let u_ax = da_ax + (db_a_ax - da_ax) * frac;
-                let v_ax = dv_ax + (db_b_ax - dv_ax) * frac;
-                let pu = out.add_vert(ea + u_ax + da_rad * (1.0 - ccoef) + db_a_rad * (1.0 - scoef));
-                let pv = out.add_vert(eb + v_ax + dv_rad * (1.0 - ccoef) + db_b_rad * (1.0 - scoef));
+                let pa = if split_a {
+                    let u_ax = da_ax + (db_a_ax - da_ax) * frac;
+                    ea + u_ax + da_rad * (1.0 - ccoef) + db_a_rad * (1.0 - scoef)
+                } else {
+                    ea + da * (1.0 - ccoef) + db_a * (1.0 - scoef)
+                };
+                let pb = if split_b {
+                    let v_ax = dv_ax + (db_b_ax - dv_ax) * frac;
+                    eb + v_ax + dv_rad * (1.0 - ccoef) + db_b_rad * (1.0 - scoef)
+                } else {
+                    eb + dv * (1.0 - ccoef) + db_b * (1.0 - scoef)
+                };
+                let pu = out.add_vert(pa);
+                let pv = out.add_vert(pb);
                 rings.push((pu, pv));
                 ring_a.push(pu);
                 ring_b.push(pv);
