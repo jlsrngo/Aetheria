@@ -576,6 +576,77 @@ fn subsurf_level_zero_disables_in_stack() {
 }
 
 #[test]
+fn screw_unique_edges_no_duplicate_walls() {
+    // Audit A5: walls were emitted per face-edge (shared edges got two
+    // coincident walls). Blender sweeps each unique edge once.
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "screw",
+        ModifierKind::Screw {
+            axis: 'z',
+            angle_deg: 90.0,
+            steps: 1,
+            screw_offset: 0.0,
+            merge_vertices: false,
+        },
+    );
+    let out = stack.evaluate(&base, 10).unwrap();
+    assert_eq!(out.faces.len(), 12, "one wall per unique box edge");
+}
+
+#[test]
+fn screw_full_turn_merge_seam_and_layers() {
+    // Audit A5: full-turn merge must splice the seam exactly (no
+    // tolerance repair) and per-vertex layers must ride along.
+    use crate::core::model::primitives::make_box;
+    let mut base = make_box(2.0, 2.0, 2.0, 1);
+    base.vertex_normals = base
+        .verts
+        .iter()
+        .enumerate()
+        .map(|(i, _)| Vec3::new(i as f64 + 1.0, 0.0, 0.0))
+        .collect();
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "screw",
+        ModifierKind::Screw {
+            axis: 'z',
+            angle_deg: 360.0,
+            steps: 4,
+            screw_offset: 0.0,
+            merge_vertices: true,
+        },
+    );
+    let out = stack.evaluate(&base, 10).unwrap();
+    assert_eq!(out.faces.len(), 48, "12 unique edges x 4 steps of walls");
+    assert_eq!(out.verts.len(), 32, "seam spliced: 4 rings, no duplicate seam verts");
+    assert_eq!(out.vertex_normals.len(), out.verts.len());
+}
+
+#[test]
+fn screw_steps_validated() {
+    // Audit A5/A29 class: steps silently clamped 1..256 — validate.
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    for steps in [0usize, 257] {
+        let mut stack = ModifierStack::new();
+        stack.push(
+            "screw",
+            ModifierKind::Screw {
+                axis: 'z',
+                angle_deg: 90.0,
+                steps,
+                screw_offset: 0.0,
+                merge_vertices: false,
+            },
+        );
+        assert!(stack.evaluate(&base, 10).is_err(), "steps={steps} must error");
+    }
+}
+
+#[test]
 fn screw_walls_carry_source_uvs_and_layers() {
     // Audit AC-N3 regression: screw wall quads must carry endpoint UVs
     // (length 4), and named uv_layers must stay face-aligned.
