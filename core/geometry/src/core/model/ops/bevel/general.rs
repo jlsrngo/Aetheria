@@ -841,7 +841,14 @@ pub(crate) fn bevel_general_polyhedron(
                     quad.pop();
                 }
                 if quad.len() >= 3 {
-                    out.add_face(quad, op_id, Some("bevel"));
+                    let fi = out.add_face(quad, op_id, Some("bevel"));
+                    // Audit A10: strip material from options (-1 = inherit
+                    // the first incident face's material).
+                    out.faces[fi].mat_id = if opts.material >= 0 {
+                        opts.material as u16
+                    } else {
+                        mesh.faces[f0].mat_id
+                    };
                     strips_emitted += 1;
                 }
             }
@@ -1342,6 +1349,7 @@ mod tests {
                     amount_type: Default::default(),
                     harden_normals: false,
                     loop_slide: false,
+                    material: -1,
                 },
                 7,
             )

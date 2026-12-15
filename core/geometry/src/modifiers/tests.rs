@@ -19,6 +19,10 @@ fn modifier_stack_evaluates_non_destructively_and_preserves_base_mesh() {
             miter_inner: crate::core::ops::BevelMiter::Sharp,
             clamp_overlap: true,
             vertex_only: false,
+            amount_type: "offset".into(),
+            harden_normals: false,
+            loop_slide: false,
+            material: -1,
         },
     );
     stack.push(
@@ -828,6 +832,57 @@ fn boolean_material_mode_index_through_stack() {
 }
 
 #[test]
+fn bevel_stack_exposes_amount_type_and_harden() {
+    // Audit A10 residual: the stack hardcoded amount_type/harden_normals/
+    // loop_slide. They must be configurable through the modifier.
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "bev",
+        ModifierKind::Bevel {
+            width: 20.0,
+            segments: 2,
+            selector: "all".into(),
+            super_r: 2.0,
+            miter_outer: crate::core::ops::BevelMiter::Sharp,
+            miter_inner: crate::core::ops::BevelMiter::Sharp,
+            clamp_overlap: true,
+            vertex_only: false,
+            amount_type: "percent".into(),
+            harden_normals: true,
+            loop_slide: false,
+            material: -1,
+        },
+    );
+    let out = stack.evaluate(&base, 10).unwrap();
+    assert!(
+        out.faces.iter().any(|f| f.has_tag("flat_shaded")),
+        "harden_normals from the stack must reach the kernel"
+    );
+    // Percent width 20 on a 2.0 box is a kernel clamp case, not a stack error.
+    let mut bad = ModifierStack::new();
+    bad.push(
+        "bev",
+        ModifierKind::Bevel {
+            width: 0.2,
+            segments: 2,
+            selector: "all".into(),
+            super_r: 2.0,
+            miter_outer: crate::core::ops::BevelMiter::Sharp,
+            miter_inner: crate::core::ops::BevelMiter::Sharp,
+            clamp_overlap: true,
+            vertex_only: false,
+            amount_type: "bogus".into(),
+            harden_normals: false,
+            loop_slide: false,
+            material: -1,
+        },
+    );
+    assert!(bad.evaluate(&base, 10).unwrap_err().contains("amount_type"));
+}
+
+#[test]
 fn bevel_stack_rejects_zero_segments() {
     // Audit A12: stack silently clamped segments to 1..=8; zero is
     // invalid input and must error instead of beveling with 1 segment.
@@ -845,6 +900,10 @@ fn bevel_stack_rejects_zero_segments() {
             miter_inner: crate::core::ops::BevelMiter::Sharp,
             clamp_overlap: true,
             vertex_only: false,
+            amount_type: "offset".into(),
+            harden_normals: false,
+            loop_slide: false,
+            material: -1,
         },
     );
     assert!(stack.evaluate(&base, 10).is_err());

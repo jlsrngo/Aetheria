@@ -7,7 +7,7 @@ use crate::core::math::Vec3;
 use crate::core::ops::{
     array_fit_curve, array_fit_length, array_linear, bevel_edges_ex, bevel_vertices, dissolve_limited,
     mirror_mesh, subsurf_catmull_clark_creased, subsurf_catmull_clark_ex, unsubdivide_faces,
-    BevelOptions, DissolveLimitedOptions,
+    BevelAmountType, BevelOptions, DissolveLimitedOptions,
 };
 use crate::core::repair::repair_topology;
 use crate::core::model::attributes::{AttributeDomain, AttributeStorage};
@@ -292,7 +292,23 @@ impl ModifierStack {
                     miter_inner,
                     clamp_overlap,
                     vertex_only,
+                    amount_type,
+                    harden_normals,
+                    loop_slide,
+                    material,
                 } => {
+                    let amount_type = match amount_type.trim().to_ascii_lowercase().as_str() {
+                        "offset" => BevelAmountType::Offset,
+                        "width" => BevelAmountType::Width,
+                        "depth" => BevelAmountType::Depth,
+                        "percent" => BevelAmountType::Percent,
+                        "absolute" => BevelAmountType::Absolute,
+                        other => {
+                            return Err(format!(
+                                "[CHECK] bevel modifier: unknown amount_type '{other}' (expected offset/width/depth/percent/absolute)"
+                            ))
+                        }
+                    };
                     // Audit A12: segments were silently clamped 1..=8 here,
                     // masking the kernel clamp reporting. Zero is invalid;
                     // above-range values pass through to the kernel clamp
@@ -323,9 +339,10 @@ impl ModifierStack {
                                 miter_outer: *miter_outer,
                                 miter_inner: *miter_inner,
                                 clamp_overlap: *clamp_overlap,
-                                amount_type: Default::default(),
-                                harden_normals: false,
-                                loop_slide: false,
+                                amount_type,
+                                harden_normals: *harden_normals,
+                                loop_slide: *loop_slide,
+                                material: *material,
                             },
                             op_id,
                         )?

@@ -56,6 +56,16 @@ pub struct BevelOptions {
     /// General path only.
     #[serde(default)]
     pub loop_slide: bool,
+    /// Strip material slot (Blender bevel material; audit A10):
+    /// -1 (default) inherits the first incident face material;
+    /// >= 0 assigns that slot to bevel strip faces. The vertical-prism
+    /// path rebuilds materials by transfer and does not apply it.
+    #[serde(default = "default_bevel_material")]
+    pub material: i32,
+}
+
+fn default_bevel_material() -> i32 {
+    -1
 }
 
 impl Default for BevelOptions {
@@ -70,6 +80,7 @@ impl Default for BevelOptions {
             amount_type: BevelAmountType::Offset,
             harden_normals: false,
             loop_slide: false,
+            material: -1,
         }
     }
 }
@@ -146,6 +157,12 @@ fn bevel_edges_guarded(
         return Err(format!(
             "[CHECK] bevel super_r must be finite and > 0 (got {})",
             opts.super_r
+        ));
+    }
+    if opts.material < -1 || opts.material > u16::MAX as i32 {
+        return Err(format!(
+            "[CHECK] bevel material must be -1 or in 0..=65535 (got {})",
+            opts.material
         ));
     }
     let (out, warning) = bevel_edges_unchecked_opts(mesh, sel, opts, profile_curve, edge_weights, op_id)?;
@@ -574,6 +591,15 @@ pub(crate) fn bevel_edges_unchecked_opts(
                     }
                 }
             }
+            // Audit A10: explicit strip material overrides the prism
+            // rebuild/intersect material assignment on bevel-tagged faces.
+            if opts.material >= 0 {
+                for face in &mut beveled.faces {
+                    if face.has_tag("bevel") {
+                        face.mat_id = opts.material as u16;
+                    }
+                }
+            }
             if profile_curve.is_some() {
                 warnings.push("bevel: custom profile curve ignored on prism-exact path (rim selector keeps circular profile)".into());
             }
@@ -700,6 +726,55 @@ mod tests {
             .iter()
             .any(|v| circ.verts.iter().all(|c| (*v - *c).len() > 1e-6));
         assert!(differs, "custom curve must shape the rim bevel differently from circular");
+    }
+
+    #[test]
+    fn bevel_strip_material_option() {
+        // Audit A10: bevel strips always carried material slot 0; the
+        // material option must assign strips (default -1 = inherit the
+        // first incident face's material).
+        let mut mesh = make_box(2.0, 2.0, 2.0, 1);
+        while mesh.materials.len() < 8 {
+            mesh.materials.push(crate::mesh::Material::default());
+        }
+        mesh.faces[0].mat_id = 3;
+        let plain = bevel_edges_ex(
+            &mesh,
+            &EdgeSelector::All,
+            BevelOptions {
+                width: 0.2,
+                segments: 2,
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap()
+        .0;
+        assert!(
+            plain.faces.iter().filter(|f| f.has_tag("bevel")).all(|f| f.mat_id == 0 || f.mat_id == 3),
+            "default strips inherit incident face materials, never a fixed slot"
+        );
+        assert!(
+            plain.faces.iter().filter(|f| f.has_tag("bevel")).any(|f| f.mat_id == 3),
+            "strips on face 0 edges inherit its material 3"
+        );
+        let assigned = bevel_edges_ex(
+            &mesh,
+            &EdgeSelector::All,
+            BevelOptions {
+                width: 0.2,
+                segments: 2,
+                material: 7,
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap()
+        .0;
+        assert!(
+            assigned.faces.iter().filter(|f| f.has_tag("bevel")).all(|f| f.mat_id == 7),
+            "material=7 must assign every bevel strip"
+        );
     }
 
     #[test]

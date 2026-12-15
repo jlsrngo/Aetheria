@@ -734,6 +734,7 @@ pub fn inset_edges(
             amount_type: crate::core::ops::BevelAmountType::Offset,
             harden_normals: false,
             loop_slide: false,
+            material: -1,
         },
         op_id,
     )?;

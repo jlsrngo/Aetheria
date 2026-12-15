@@ -144,6 +144,20 @@ pub enum ModifierKind {
         clamp_overlap: bool,
         #[serde(default)]
         vertex_only: bool,
+        /// Amount type string: offset (default), width, depth, percent,
+        /// or absolute (audit A10 residual; was hardcoded to offset).
+        #[serde(default = "default_bevel_amount_type")]
+        amount_type: String,
+        /// Harden bevel-face normals (audit A10 residual).
+        #[serde(default)]
+        harden_normals: bool,
+        /// Loop slide on the general path (audit A10 residual).
+        #[serde(default)]
+        loop_slide: bool,
+        /// Strip material slot: -1 (default) inherits incident face
+        /// materials; >= 0 assigns that slot to bevel strips.
+        #[serde(default = "default_bevel_material")]
+        material: i32,
     },
     Solidify {
         thickness: f64,
@@ -515,6 +529,12 @@ fn default_bevel_super_r() -> f64 {
 fn default_bevel_selector() -> String {
     "all".to_string()
 }
+fn default_bevel_amount_type() -> String {
+    "offset".to_string()
+}
+fn default_bevel_material() -> i32 {
+    -1
+}
 fn default_solidify_offset() -> f64 {
     -1.0
 }
@@ -595,15 +615,31 @@ impl PartialEq for ModifierKind {
                     width: a,
                     segments: b,
                     selector: c,
+                    amount_type: at1,
+                    harden_normals: hn1,
+                    loop_slide: ls1,
+                    material: ma1,
                     ..
                 },
                 Bevel {
                     width: d,
                     segments: e,
                     selector: f,
+                    amount_type: at2,
+                    harden_normals: hn2,
+                    loop_slide: ls2,
+                    material: ma2,
                     ..
                 },
-            ) => a == d && b == e && c == f,
+            ) => {
+                a == d
+                    && b == e
+                    && c == f
+                    && at1 == at2
+                    && hn1 == hn2
+                    && ls1 == ls2
+                    && ma1 == ma2
+            }
             (
                 Solidify {
                     thickness: a,
