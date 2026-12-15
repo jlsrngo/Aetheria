@@ -1,4 +1,4 @@
-﻿//! Crease-aware corner-normal computation shared by exporters and previews.
+//! Crease-aware corner-normal computation shared by exporters and previews.
 use crate::io::prelude::*;
 
 /// Use the same 42-degree crease as the studio and zebra renderers.
@@ -7,7 +7,7 @@ pub(crate) fn baked_corner_normals(verts: &[Vec3], tris: &[[usize; 3]]) -> Vec<[
 }
 
 /// Compute crease-aware smooth corner normals (`[n0, n1, n2]` per triangle):
-/// faces sharing a vertex are averaged only when `dot(n_f, n_other) >= crease_cos` (e.g. cos(42Â°)).
+/// faces sharing a vertex are averaged only when `dot(n_f, n_other) >= crease_cos` (e.g. cos(42°)).
 pub(crate) fn compute_crease_corner_normals(
     verts: &[Vec3],
     tris: &[[usize; 3]],

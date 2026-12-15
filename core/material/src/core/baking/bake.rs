@@ -216,7 +216,7 @@ pub fn choose_bake_resolution(mesh: &PolyMesh, params: &BakeParams) -> u32 {
 /// Validates that every per-vertex `VertexSurfaceSignals` attribute has exactly one value
 /// per mesh vertex. Attributes sampled by direct indexing during rasterization (`ao`,
 /// `axis_height`, `boundary_dist`, `curvature`, `edge_wear`) would otherwise panic
-/// mid-bake â€” inside the parallel Pass-2 thread scope â€” on incomplete input;
+/// mid-bake — inside the parallel Pass-2 thread scope — on incomplete input;
 /// `thickness`/`bent_normals` are read tolerantly via `.get()`, but a
 /// non-empty-but-truncated array is still a contract violation and is rejected here
 /// instead of silently degrading to defaults.

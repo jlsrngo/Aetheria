@@ -4,7 +4,7 @@ use super::panel::render_panel_gbuffer;
 use crate::io::normals::compute_crease_corner_normals;
 use crate::io::prelude::*;
 
-/// Export 2Ã—2 Class-A Surface Diagnostic PNG (zero GPU, zero deps):
+/// Export 2×2 Class-A Surface Diagnostic PNG (zero GPU, zero deps):
 /// Top-Left: Zebra Reflection Stripes (Front Iso) | Top-Right: Zebra Reflection Stripes (Rear Iso)
 /// Bottom-Left: Contact AO & Cavity               | Bottom-Right: Signed Mean Curvature `H` Map
 pub fn export_zebra_png(asset: &AssetState, width: usize, height: usize) -> Vec<u8> {

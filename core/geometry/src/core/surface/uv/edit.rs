@@ -476,7 +476,7 @@ pub fn copy_uvs_isomorphic(mesh: &PolyMesh, src_faces: &[usize]) -> Result<UvCli
 /// faces by corner count + shared-edge topology; writes matched UVs.
 /// K-MAT5 Paste UVs isomorphic: BFS-matches clipboard faces onto destination
 /// faces by corner count + shared-edge topology (rotation offsets searched;
-/// mirrored winding is not matched â€” documented). Returns corners written;
+/// mirrored winding is not matched — documented). Returns corners written;
 /// `[CHECK]` when no isomorphism covers all clipboard faces.
 pub fn paste_uvs_isomorphic(
     mesh: &mut PolyMesh,

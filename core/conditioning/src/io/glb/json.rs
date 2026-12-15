@@ -1,4 +1,4 @@
-﻿//! Minimal zero-dependency JSON value/parser used by the GLB reader.
+//! Minimal zero-dependency JSON value/parser used by the GLB reader.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

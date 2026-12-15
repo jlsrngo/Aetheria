@@ -39,7 +39,7 @@ Construction does not own:
 | Better anatomical/organic/mechanical surface shape quality or new primitive/sculpt/loft operations | `core/geometry/src/` (then invoke from `construction/planner.rs`) | Never emit triangle soup or custom mesh loops inside `construction/planner.rs`. |
 | Cleaner topology / UV packing after construction | `core/conditioning/src/` via `core/scene-core/src/bridges/hullyeah_bridge.rs` | Never write ad-hoc mesh welding or UV hacks inside `construction/`. |
 | Better default rig-group attachment or bone binding | Tag semantic groups in `ConstructionBuildResult::rig_groups` and solve weights in `core/rigging` | Never compute skin weights or bone matrices inside `construction/`. |
-| Better LLM authoring of `ConstructionIr` | Improve schema/validation diagnostics in `construction/{ir,grammar,planner}.rs` and prompt/tool contracts in `core/llm-runtime/src/tool/rig_studio.rs` | Never silently substitute a hardcoded fallback character when IR is invalid. |
+| Better LLM authoring of `ConstructionIr` | Improve schema/validation diagnostics in `construction/{ir,grammar,planner}.rs` and prompt/tool contracts in `core/llm-runtime/src/tool/rig_studio/` | Never silently substitute a hardcoded fallback character when IR is invalid. |
 
 ## 5. Planning & Execution Flow
 

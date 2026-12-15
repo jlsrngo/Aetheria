@@ -26,7 +26,7 @@ pub(crate) use model_config::{
     resolve_session_reasoning_effort,
 };
 
-/// Returns general coordinator tools (`General` profile â€” full catalog minus subagent-only audio).
+/// Returns general coordinator tools (`General` profile — full catalog minus subagent-only audio).
 #[cfg(test)]
 fn build_main_coordinator_tools() -> Vec<serde_json::Value> {
     crate::tool::profiles::filter_tools_for_profile(

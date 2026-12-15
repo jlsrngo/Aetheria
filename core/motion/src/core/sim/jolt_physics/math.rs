@@ -1,4 +1,4 @@
-﻿//! Narrowphase geometry helpers (AABB overlap and closest-point queries).
+//! Narrowphase geometry helpers (AABB overlap and closest-point queries).
 use glam::Vec3;
 
 pub(super) fn aabb_overlaps(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> bool {

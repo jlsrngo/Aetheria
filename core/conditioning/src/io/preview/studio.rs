@@ -4,7 +4,7 @@ use super::panel::render_panel_gbuffer;
 use crate::io::normals::compute_crease_corner_normals;
 use crate::io::prelude::*;
 
-/// Export crisp 2Ã—2 4-View Warm Studio Clay PNG (zero GPU, zero deps):
+/// Export crisp 2×2 4-View Warm Studio Clay PNG (zero GPU, zero deps):
 /// Smooth crease-aware normals + 3-point Oren-Nayar lighting + 12-tap horizon SSAO + cavity darkening.
 /// Top-Left: Conditioned Visual Mesh Iso | Top-Right: Color-Coded Convex Hulls (or Zebra Stripes)
 /// Bottom-Left: Front Elevation Profile   | Bottom-Right: Packed UV Atlas `[0, 1]^2`

@@ -21,8 +21,8 @@ struct KnifeHit {
     kind: HitKind,
 }
 
-/// Segment/triangle intersections (MÃƒÂ¶llerÃ¢â‚¬â€œTrumbore; `d` is the full segment
-/// vector). Returns `(t, barycentric)` pairs with `t Ã¢Ë†Ë† [0, 1]`. Coplanar
+/// Segment/triangle intersections (Möller–Trumbore; `d` is the full segment
+/// vector). Returns `(t, barycentric)` pairs with `t ∈ [0, 1]`. Coplanar
 /// segments (knife strokes lying in a face) return the overlap interval
 /// endpoints, clipped in barycentric space.
 fn seg_tri_hits(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec<(f64, [f64; 3])> {
