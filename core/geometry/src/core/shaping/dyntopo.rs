@@ -624,7 +624,8 @@ pub fn needs_retessellation(
     longest_edge_in_region(mesh, center, radius) > settings.max_edge_length
 }
 
-/// Transfer per-corner UVs/colors from `orig` to a remeshed `out` by
+/// Transfer per-corner UVs/colors and per-vertex skin data from `orig`
+/// to a remeshed `out` by
 /// nearest-source-vertex lookup (GEO-05). Seam-exact attribution is not
 /// possible through a voxel remesh; nearest-vertex transfer keeps the
 /// attributes present and approximately positioned. Skin/crease data is
@@ -648,6 +649,21 @@ fn transfer_nearest_attributes(orig: &PolyMesh, out: &mut PolyMesh) {
             }
         }
     }
+    let skin_of: Vec<Option<crate::mesh::SkinVertex>> =
+        if orig.skin_vertices.len() == orig.verts.len() && !orig.skin_vertices.is_empty() {
+            orig.skin_vertices.iter().copied().map(Some).collect()
+        } else {
+            vec![None; orig.verts.len()]
+        };
+    let skin_cands: Vec<usize> = {
+        let all: Vec<usize> = skin_of
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| v.is_some().then_some(i))
+            .collect();
+        let step = (all.len() / 2048).max(1);
+        all.into_iter().step_by(step).collect()
+    };
     let candidates = |table: &[Option<[f32; 2]>]| -> Vec<usize> {
         let all: Vec<usize> = table.iter().enumerate().filter_map(|(i, v)| v.is_some().then_some(i)).collect();
         let step = (all.len() / 2048).max(1);
@@ -659,7 +675,7 @@ fn transfer_nearest_attributes(orig: &PolyMesh, out: &mut PolyMesh) {
         col_table[i] = c.map(|v| [v[0], v[1]]);
     }
     let col_cands: Vec<usize> = candidates(&col_table);
-    if uv_cands.is_empty() && col_cands.is_empty() {
+    if uv_cands.is_empty() && col_cands.is_empty() && skin_cands.is_empty() {
         return;
     }
     let nearest = |p: Vec3, cands: &[usize]| -> Option<usize> {
@@ -682,6 +698,17 @@ fn transfer_nearest_attributes(orig: &PolyMesh, out: &mut PolyMesh) {
         .iter()
         .map(|&p| nearest(p, &col_cands).and_then(|ci| col_of[ci]))
         .collect();
+    if !skin_cands.is_empty() {
+        out.skin_vertices = out
+            .verts
+            .iter()
+            .map(|&p| {
+                nearest(p, &skin_cands)
+                    .and_then(|ci| skin_of[ci])
+                    .unwrap_or_default()
+            })
+            .collect();
+    }
     for f in &mut out.faces {
         if f.verts.iter().all(|&vi| out_uv[vi].is_some()) {
             f.uvs = f.verts.iter().map(|&vi| out_uv[vi].unwrap()).collect();
@@ -695,9 +722,10 @@ fn transfer_nearest_attributes(orig: &PolyMesh, out: &mut PolyMesh) {
 /// Retessellates `mesh` when it has over-long edges anywhere; otherwise returns a clone.
 ///
 /// Deviation (GEO-05): this legacy global path voxel-remeshes via
-/// `remesh_voxel`; UVs/colors are carried through by nearest-source-vertex
-/// transfer (approximate at seams) while skin/crease data is not
-/// transferred. The stroke path (`sculpt_dyntopo`) uses
+/// `remesh_voxel`; UVs/colors/skin are carried through by
+/// nearest-source-vertex transfer (approximate at seams) while crease
+/// data is not transferred (topology changed). The stroke path
+/// (`sculpt_dyntopo`) uses
 /// [`dyntopo_retessellate_local`], whose split/collapse steps carry
 /// per-corner UVs/colors through (seam-safe).
 pub fn dyntopo_retessellate(
@@ -994,6 +1022,13 @@ mod tests {
         for f in &mut cube.faces {
             f.colors = vec![[0.2, 0.6, 0.9, 1.0]; f.verts.len()];
         }
+        cube.skin_vertices = vec![
+            crate::mesh::SkinVertex {
+                radius: [0.1, 0.2],
+                root: false,
+            };
+            cube.verts.len()
+        ];
         let settings = DyntopoSettings { max_edge_length: 0.6, voxel_size: 0.4 };
         let out = dyntopo_retessellate(&cube, &settings, 11).unwrap();
         assert!(!out.faces.is_empty());
@@ -1004,6 +1039,15 @@ mod tests {
         assert!(
             out.faces.iter().flat_map(|f| &f.colors).all(|c| *c == [0.2, 0.6, 0.9, 1.0]),
             "transferred colors must equal the constant source color"
+        );
+        assert_eq!(
+            out.skin_vertices.len(),
+            out.verts.len(),
+            "skin layer must be transferred aligned with remeshed verts"
+        );
+        assert!(
+            out.skin_vertices.iter().all(|s| *s == crate::mesh::SkinVertex { radius: [0.1, 0.2], root: false }),
+            "transferred skin entries must equal the constant source entry"
         );
     }
 }
