@@ -1528,6 +1528,50 @@ fn read_abc_bytes_with_limits(
                 mesh.vertex_normals[base + j] = if tn.len_sq() > 1e-18 { tn.normalized() } else { Vec3::ZERO };
             }
         }
+        // Audit F12: face-varying (per-corner) normals — when the sample
+        // is corner-count sized (Blender writes N with geoScope=fvr),
+        // average per vertex through the same xform + Y-up conversion.
+        let total_corners: usize = obj.face_counts.iter().map(|&c| c.max(0) as usize).sum();
+        let ns_fvr = obj.normal_samples.get(sidx).filter(|ns| {
+            ns.len() == total_corners && total_corners > 0 && ns.len() != pts0.len()
+        });
+        if mesh.vertex_normals.len() < base + pts0.len() {
+            if let Some(ns) = ns_fvr {
+                mesh.vertex_normals.resize(base + pts0.len(), Vec3::ZERO);
+                let mut ccursor = 0usize;
+                for &cnt_i in &obj.face_counts {
+                    let cnt = cnt_i.max(0) as usize;
+                    for k in 0..cnt {
+                        let vi = obj
+                            .face_indices
+                            .get(ccursor + k)
+                            .copied()
+                            .unwrap_or(0)
+                            .max(0) as usize;
+                        let n = ns[ccursor + k];
+                        let tn = match xf {
+                            Some(m) => Vec3::new(
+                                m[0] * n[0] as f64 + m[4] * n[1] as f64 + m[8] * n[2] as f64,
+                                m[1] * n[0] as f64 + m[5] * n[1] as f64 + m[9] * n[2] as f64,
+                                m[2] * n[0] as f64 + m[6] * n[1] as f64 + m[10] * n[2] as f64,
+                            ),
+                            None => Vec3::new(n[0] as f64, n[1] as f64, n[2] as f64),
+                        };
+                        let tn = if y_up { Vec3::new(tn.x, -tn.z, tn.y) } else { tn };
+                        if base + vi < mesh.vertex_normals.len() {
+                            mesh.vertex_normals[base + vi] += tn;
+                        }
+                    }
+                    ccursor += cnt;
+                }
+                for j in 0..pts0.len() {
+                    let n = mesh.vertex_normals[base + j];
+                    mesh.vertex_normals[base + j] =
+                        if n.len_sq() > 1e-18 { n.normalized() } else { Vec3::ZERO };
+                }
+            }
+        }
+        let uv_vals = obj.uv_samples.get(sidx);
         let mut cursor = 0usize;
         for &cnt_i in &obj.face_counts {
             let cnt = cnt_i.max(0) as usize;
@@ -1542,7 +1586,32 @@ fn read_abc_bytes_with_limits(
                     .iter()
                     .map(|&i| base + i.max(0) as usize)
                     .collect();
-                mesh.add_face(ring, 0, Some("imported"));
+                let nf = mesh.add_face(ring, 0, Some("imported"));
+                // Audit F12: per-corner UVs from the `uv` GeomParam
+                // (direct corner order or via `.indices` remap).
+                if let Some(vals) = uv_vals {
+                    let mut uvs: Vec<[f32; 2]> = Vec::with_capacity(cnt);
+                    let mut complete = true;
+                    for k in 0..cnt {
+                        let uv = if !obj.uv_indices.is_empty() {
+                            obj.uv_indices
+                                .get(cursor + k)
+                                .and_then(|&ix| vals.get(ix.max(0) as usize).copied())
+                        } else {
+                            vals.get(cursor + k).copied()
+                        };
+                        match uv {
+                            Some(u) => uvs.push(u),
+                            None => {
+                                complete = false;
+                                break;
+                            }
+                        }
+                    }
+                    if complete && uvs.len() == cnt {
+                        mesh.faces[nf].uvs = uvs;
+                    }
+                }
             }
             cursor += cnt;
         }
@@ -1681,6 +1750,30 @@ mod tests {
         assert!(
             text.contains("v 3.000000 7.000000 -5.000000"),
             "export must emit Blender-default OBJ axes, got:\n{text}"
+        );
+    }
+
+    #[test]
+    fn abc_blender_fixture_imports_mesh_uvs_and_averaged_normals() {
+        // Audit F12 regression (import side): Blender 5.3.1 cube export
+        // imports as an 8-vert/6-face solid with per-face UVs and
+        // per-vertex normals averaged from face-varying N.
+        let bytes = include_bytes!("test_fixtures/blender_cube.abc");
+        let m = import_mesh_bytes_with_options(bytes, "abc", &ImportOptions::default()).unwrap();
+        assert_eq!(m.verts.len(), 8, "cube verts");
+        assert_eq!(m.faces.len(), 6, "cube faces");
+        let inv = crate::invariants::MeshInvariants::compute(&m);
+        assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
+        assert!((inv.volume - 8.0).abs() < 1e-4, "cube volume 8, got {}", inv.volume);
+        assert!(
+            m.faces.iter().all(|f| f.uvs.len() == f.verts.len()),
+            "every face must carry per-corner UVs"
+        );
+        assert_eq!(m.vertex_normals.len(), 8, "averaged per-vertex normals");
+        assert!(
+            m.vertex_normals.iter().all(|n| (n.len() - 1.0).abs() < 1e-3),
+            "unit averaged normals: {:?}",
+            m.vertex_normals
         );
     }
 
