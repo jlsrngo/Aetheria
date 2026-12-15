@@ -14,22 +14,8 @@
 #   "CI Final Gate" passes.
 
 queue_rules:
-  - name: default
-    # `merge_queue` uses GitHub's native merge queue when enabled on the repo;
-    # otherwise Mergify manages the queue itself.
-    queue_conditions:
-      - base=main
-      - "#approved-reviews-by>=0"
-      - check-success=CI Final Gate
-      - -draft
-      - -label=do-not-merge
-      - -label=work-in-progress
-    merge_conditions:
-      - check-success=CI Final Gate
-    merge_method: squash
-    update_method: merge
-    batch_size: 1
-
+  # Hotfix first: a PR is assigned to the first queue rule whose
+  # queue_conditions match, so the narrower hotfix rule must precede default.
   - name: hotfix
     queue_conditions:
       - base=main
@@ -41,7 +27,20 @@ queue_rules:
       - check-success=CI Final Gate
     merge_method: squash
     update_method: merge
-    priority: high
+    batch_size: 1
+
+  - name: default
+    queue_conditions:
+      - base=main
+      - "#approved-reviews-by>=0"
+      - check-success=CI Final Gate
+      - -draft
+      - -label=do-not-merge
+      - -label=work-in-progress
+    merge_conditions:
+      - check-success=CI Final Gate
+    merge_method: squash
+    update_method: merge
     batch_size: 1
 
 pull_request_rules:
