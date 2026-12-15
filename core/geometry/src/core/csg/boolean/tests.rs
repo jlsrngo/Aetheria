@@ -372,6 +372,69 @@ fn geo01_exact_solver_coplanar_box_difference_is_exact() {
 }
 
 #[test]
+fn auto_coplanar_difference_prefers_exact_volume() {
+    // Audit B3 regression: Auto on a coplanar contact must defer to the
+    // exact arrangement first (capped), not accept a perturbed float
+    // result whose volume drifts by ~1e-4 relative.
+    let a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    let mut b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    for v in &mut b.verts {
+        v.x += 1.0;
+    }
+    let d = boolean_op(&a, &b, BoolOp::Difference, None, 1).unwrap();
+    let inv = crate::invariants::MeshInvariants::compute(&d);
+    assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
+    assert!(
+        (inv.volume - 4.0).abs() <= 1e-9,
+        "auto coplanar difference volume must be exact 4, got {:.15}",
+        inv.volume
+    );
+}
+
+#[test]
+fn auto_geo01_pair_volume_identities_within_1e6() {
+    // Audit B3 regression on the GEO-01 culprit pair (E4 corpus idx 4):
+    // the Auto chain previously accepted a perturbed/snapped float
+    // result with 4.75e-5 relative identity drift. Loose bound 1e-6
+    // (exact path yields 1e-9; pure float yields ~5e-5).
+    fn vol(m: &PolyMesh) -> f64 {
+        if m.faces.is_empty() {
+            0.0
+        } else {
+            crate::invariants::MeshInvariants::compute(m).volume
+        }
+    }
+    let a = crate::primitives::make_cylinder(0.25, 1.0, 32, 1);
+    let mut b = crate::primitives::make_cylinder(0.5, 1.25, 32, 1);
+    b.translate(Vec3::new(-0.75, 0.0, -0.25));
+    let (va, vb) = (vol(&a), vol(&b));
+    let u = boolean_op(&a, &b, BoolOp::Union, None, 2).unwrap();
+    let d = boolean_op(&a, &b, BoolOp::Difference, None, 2).unwrap();
+    let i = boolean_op(&a, &b, BoolOp::Intersect, None, 2).unwrap();
+    let (vu, vd, vi) = (vol(&u), vol(&d), vol(&i));
+    let rel_ui = (vu + vi - va - vb).abs() / (va + vb).max(1e-9);
+    let rel_d = (vd - (va - vi)).abs() / (va + vb).max(1e-9);
+    assert!(rel_ui <= 1e-6, "auto union/intersect identity drifted: {rel_ui:.2e} > 1e-6");
+    assert!(rel_d <= 1e-6, "auto difference identity drifted: {rel_d:.2e} > 1e-6");
+}
+
+#[test]
+fn auto_boolean_dirty_result_is_explicit_error_not_ok() {
+    // Audit B2 regression: a NaN-poisoned operand makes the float result
+    // dirty with no valid fallback; Auto must return Err (Blender-style
+    // explicit manifold failure), never Ok(dirty).
+    let mut a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    a.verts[0] = Vec3::new(f64::NAN, 0.0, 0.0);
+    let b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    let err = boolean_op(&a, &b, BoolOp::Difference, None, 1)
+        .expect_err("dirty boolean must error, not return Ok(dirty)");
+    assert!(
+        err.contains("failed validation"),
+        "expected explicit validation error, got: {err}"
+    );
+}
+
+#[test]
 fn exact_boolean_preserves_both_operand_materials() {
     // Audit B5 regression: exact results must carry per-face mat_id from
     // both operands (merged palette), not collapse everything to slot 0.
