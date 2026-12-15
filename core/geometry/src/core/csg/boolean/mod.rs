@@ -38,7 +38,7 @@ mod tests;
 
 pub use diagnostics::{diagnose_bad_edges, diagnose_boolean_pair};
 pub use imesh::{imesh_boolean_op, imesh_self_union};
-pub use ops::{boolean_batch, boolean_op, boolean_self_union};
+pub use ops::{boolean_batch, boolean_op, boolean_op_with_solver, boolean_self_union, BoolSolver};
 pub use overlap::{
     check_overlapping_components, check_self_intersections, check_self_intersections_with_witness,
     has_overlapping_components, has_self_intersections, OverlapCheck, SELF_INTERSECTION_BUDGET,

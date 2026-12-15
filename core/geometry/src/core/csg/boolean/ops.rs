@@ -115,14 +115,96 @@ pub fn boolean_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, Strin
     Ok(acc.unwrap_or_else(|| mesh.clone()))
 }
 
-/// Runs `boolean_op` with deterministic coplanar SoS micro-perturbation fallback when
-/// the direct boolean result has topological defects.
-pub fn boolean_op(
+/// Solver selection for [`boolean_op_with_solver`] (GEO-01).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BoolSolver {
+    /// Float kernel first; exact arrangement before micro-perturbations for
+    /// dirty coplanar contacts; perturbation/repair fallbacks after.
+    #[default]
+    Auto,
+    /// Exact rational arrangement only (Blender "Exact" analogue): preserves
+    /// input geometry by construction; errors instead of falling back when
+    /// the arrangement fails validation. Orders of magnitude slower than the
+    /// float kernel on generic coordinates — opt in deliberately.
+    Exact,
+    /// Float kernel with perturbation/repair fallbacks, never exact.
+    Float,
+}
+
+/// Face-count cap for the exact-first coplanar path in [`boolean_op`]. The
+/// exact rational arrangement is orders of magnitude slower than the float
+/// kernel on generic coordinates, so the early attempt is bounded to operand
+/// pairs whose arrangement cost stays small.
+pub(crate) const EARLY_EXACT_MAX_FACES: usize = 4000;
+
+fn face_plane(m: &PolyMesh, verts: &[usize]) -> Option<(Vec3, f64, Vec3, f64)> {
+    if verts.len() < 3 {
+        return None;
+    }
+    let p = |i: usize| m.verts[verts[i]];
+    let mut normal = Vec3::ZERO;
+    for i in 1..verts.len() - 1 {
+        let n = (p(i) - p(0)).cross(p(i + 1) - p(0));
+        if n.len() > 0.0 {
+            normal = n;
+            break;
+        }
+    }
+    if normal.len() == 0.0 {
+        return None;
+    }
+    let n = normal.normalized();
+    let centroid = verts
+        .iter()
+        .map(|&i| m.verts[i])
+        .fold(Vec3::ZERO, |acc, v| acc + v)
+        * (1.0 / verts.len() as f64);
+    let radius = verts
+        .iter()
+        .map(|&i| (m.verts[i] - centroid).len())
+        .fold(0.0f64, f64::max);
+    Some((n, n.dot(centroid), centroid, radius))
+}
+
+/// True when some face pair of the operands is coplanar with overlapping
+/// support — the configuration where micro-perturbing operand B shifts the
+/// result volume and the exact arrangement preserves the input geometry.
+fn has_coplanar_contact(a: &PolyMesh, b: &PolyMesh, scale: f64) -> bool {
+    let tol = 1e-7 * scale.max(1.0);
+    let planes_b: Vec<(Vec3, f64, Vec3, f64)> =
+        b.faces.iter().filter_map(|f| face_plane(b, &f.verts)).collect();
+    for fa in &a.faces {
+        let Some((na, da, ca, ra)) = face_plane(a, &fa.verts) else {
+            continue;
+        };
+        for (nb, _db, cb, rb) in &planes_b {
+            if na.dot(*nb).abs() < 1.0 - 1e-9 {
+                continue;
+            }
+            if (na.dot(*cb) - da).abs() > tol {
+                continue;
+            }
+            if (ca - *cb).len() > ra + rb {
+                continue;
+            }
+            return true;
+        }
+    }
+    false
+}
+
+/// Runs the float boolean; when its result is dirty and the operands share a
+/// coplanar contact, attempts the exact rational arrangement before the
+/// deterministic micro-perturbation fallbacks (GEO-01: perturbed operands
+/// drift in volume by up to ~1e-4 relative, the exact arrangement preserves
+/// the input geometry by construction).
+fn boolean_op_impl(
     a: &PolyMesh,
     b: &PolyMesh,
     op: BoolOp,
     b_name: Option<&str>,
     op_id: u32,
+    allow_exact: bool,
 ) -> Result<PolyMesh, String> {
     let base = boolean_op_base(a, b, op, b_name, op_id);
     if let Ok(ref m) = base {
@@ -136,6 +218,18 @@ pub fn boolean_op(
         return base;
     }
     let scale = (ba.max.max(bb.max) - ba.min.min(bb.min)).len().max(1e-6);
+
+    // GEO-01: for dirty coplanar contacts, prefer the exact arrangement over
+    // perturbing operand B (which shifts the result volume by up to ~1e-4).
+    let mut exact_tried = false;
+    if allow_exact && a.faces.len() + b.faces.len() <= EARLY_EXACT_MAX_FACES && has_coplanar_contact(a, b, scale) {
+        exact_tried = true;
+        if let Ok(exact) = super::imesh::imesh_boolean_op(a, b, op, op_id) {
+            if is_clean_solid(&exact) && !has_self_intersections(&exact) {
+                return Ok(exact);
+            }
+        }
+    }
 
     // Deterministic irrational micro-perturbations (~2e-6 .. 2e-4 of scene scale)
     // to break exact coplanar/grazing face-edge alignments without altering volume beyond ~1e-4.
@@ -171,13 +265,51 @@ pub fn boolean_op(
         }
     }
 
-    if let Ok(exact) = super::imesh::imesh_boolean_op(a, b, op, op_id) {
-        if is_clean_solid(&exact) && !has_self_intersections(&exact) {
-            return Ok(exact);
+    if allow_exact && !exact_tried {
+        if let Ok(exact) = super::imesh::imesh_boolean_op(a, b, op, op_id) {
+            if is_clean_solid(&exact) && !has_self_intersections(&exact) {
+                return Ok(exact);
+            }
         }
     }
 
     base
+}
+
+/// Boolean with automatic solver selection (see [`BoolSolver::Auto`]).
+pub fn boolean_op(
+    a: &PolyMesh,
+    b: &PolyMesh,
+    op: BoolOp,
+    b_name: Option<&str>,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    boolean_op_impl(a, b, op, b_name, op_id, true)
+}
+
+/// Boolean with explicit solver selection (GEO-01). `Exact` runs only the
+/// rational arrangement and errors when it fails validation instead of
+/// falling back; `Float` never invokes the exact solver.
+pub fn boolean_op_with_solver(
+    a: &PolyMesh,
+    b: &PolyMesh,
+    op: BoolOp,
+    b_name: Option<&str>,
+    op_id: u32,
+    solver: BoolSolver,
+) -> Result<PolyMesh, String> {
+    match solver {
+        BoolSolver::Auto => boolean_op_impl(a, b, op, b_name, op_id, true),
+        BoolSolver::Float => boolean_op_impl(a, b, op, b_name, op_id, false),
+        BoolSolver::Exact => {
+            let exact = super::imesh::imesh_boolean_op(a, b, op, op_id)?;
+            if is_clean_solid(&exact) && !has_self_intersections(&exact) {
+                Ok(exact)
+            } else {
+                Err("[CHECK] exact boolean: result failed validation (dirty or self-intersecting)".into())
+            }
+        }
+    }
 }
 
 /// Safety net against a boolean that silently returns operand A untouched (or nothing) although
