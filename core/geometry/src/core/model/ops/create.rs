@@ -82,8 +82,25 @@ pub fn primitive_mesh(
     segments: usize,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    primitive_mesh_ex(kind, size, segments, true, false, false, op_id)
+}
+
+/// Primitive mesh with Blender cap/UV options (audit A27 residual):
+/// cap_ends/cap_tris apply to cylinder/cone; calc_uvs generates
+/// per-corner UVs (ico_sphere gets spherical UVs from positions).
+/// Legacy primitive_mesh delegates with Blender cap defaults and no UVs
+/// to preserve existing consumer behavior.
+pub fn primitive_mesh_ex(
+    kind: &str,
+    size: f64,
+    segments: usize,
+    cap_ends: bool,
+    cap_tris: bool,
+    calc_uvs: bool,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     use crate::core::model::primitives::{
-        make_cone_ex, try_make_box, try_make_sphere, try_make_torus,
+        make_box_ex, make_cone_ex, make_sphere_ex, make_torus_ex,
     };
     // Audit A27 residual: invalid size previously defaulted to 1.0 and
     // segments 0 clamped up — both masked caller bugs as geometry.
@@ -97,20 +114,42 @@ pub fn primitive_mesh(
     }
     let segs = segments.clamp(3, 256);
     match kind.trim().to_ascii_lowercase().as_str() {
-        "cube" | "box" => try_make_box(size, size, size, op_id),
+        "cube" | "box" => make_box_ex(size, size, size, calc_uvs, op_id),
         "uv_sphere" | "uvsphere" | "sphere" => {
-            try_make_sphere(size * 0.5, segs, (segs / 2).max(2), op_id)
+            make_sphere_ex(size * 0.5, segs, (segs / 2).max(2), calc_uvs, op_id)
         }
         // Audit A27: `segments` is the Blender subdivisions level here
         // (1 = base icosahedron, 2 = 42 verts, ...); the GeoNodes helper
         // counts refinement iterations (0-based), hence level-1 (capped 5).
         "ico_sphere" | "icosphere" => {
             let level = segments.clamp(1, 6);
-            Ok(crate::nodes::graph::icosphere_mesh(size * 0.5, level - 1))
+            let mut m = crate::nodes::graph::icosphere_mesh(size * 0.5, level - 1);
+            if calc_uvs {
+                let r = size * 0.5;
+                for f in &mut m.faces {
+                    f.uvs = f
+                        .verts
+                        .iter()
+                        .map(|&vi| {
+                            let p = m.verts[vi];
+                            if p.len_sq() < 1e-24 || r <= 1e-12 {
+                                [0.5, 0.5]
+                            } else {
+                                let u = (p.y.atan2(p.x) / std::f64::consts::TAU).rem_euclid(1.0);
+                                let v = (p.z / r).clamp(-1.0, 1.0).acos() / std::f64::consts::PI;
+                                [u as f32, (1.0 - v) as f32]
+                            }
+                        })
+                        .collect();
+                }
+            }
+            Ok(m)
         }
-        "cylinder" => make_cone_ex(size * 0.5, size * 0.5, size, segs, true, false, op_id),
-        "cone" => make_cone_ex(size * 0.5, 0.0, size, segs, true, false, op_id),
-        "torus" => try_make_torus(size * 0.35, size * 0.15, segs, (segs / 2).max(3), op_id),
+        "cylinder" => {
+            make_cone_ex(size * 0.5, size * 0.5, size, segs, cap_ends, cap_tris, calc_uvs, op_id)
+        }
+        "cone" => make_cone_ex(size * 0.5, 0.0, size, segs, cap_ends, cap_tris, calc_uvs, op_id),
+        "torus" => make_torus_ex(size * 0.35, size * 0.15, segs, (segs / 2).max(3), calc_uvs, op_id),
         "plane" => {
             let mut out = PolyMesh::new();
             let base = 0usize;
@@ -124,11 +163,18 @@ pub fn primitive_mesh(
             let idx = |ix: usize, iy: usize| base + iy * (segs + 1) + ix;
             for iy in 0..segs {
                 for ix in 0..segs {
-                    out.add_face(
+                    let fi = out.add_face(
                         smallvec![idx(ix, iy), idx(ix + 1, iy), idx(ix + 1, iy + 1), idx(ix, iy + 1)],
                         op_id,
                         None,
                     );
+                    if calc_uvs {
+                        let u0 = ix as f32 / segs as f32;
+                        let u1 = (ix + 1) as f32 / segs as f32;
+                        let v0 = iy as f32 / segs as f32;
+                        let v1 = (iy + 1) as f32 / segs as f32;
+                        out.faces[fi].uvs = vec![[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
+                    }
                 }
             }
             Ok(out)
@@ -144,7 +190,14 @@ pub fn primitive_mesh(
             for i in 0..segs {
                 let a = 1 + i;
                 let b = 1 + (i + 1) % segs;
-                out.add_face(smallvec![0, a, b], op_id, None);
+                let fi = out.add_face(smallvec![0, a, b], op_id, None);
+                if calc_uvs {
+                    let ring_uv = |k: usize| -> [f32; 2] {
+                        let ang = std::f64::consts::TAU * ((k - 1) as f64) / segs as f64;
+                        [0.5 + 0.5 * ang.cos() as f32, 0.5 + 0.5 * ang.sin() as f32]
+                    };
+                    out.faces[fi].uvs = vec![[0.5, 0.5], ring_uv(a), ring_uv(b)];
+                }
             }
             Ok(out)
         }

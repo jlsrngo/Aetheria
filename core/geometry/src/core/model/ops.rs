@@ -68,7 +68,9 @@ pub use connect::{
 pub use convert::{
     mesh_convert, triangulate_faces, triangulate_faces_with_method, unsubdivide_faces,
 };
-pub use create::{create_geometry, dupe_faces, fill_grid, hull_verts, primitive_mesh};
+pub use create::{
+    create_geometry, dupe_faces, fill_grid, hull_verts, primitive_mesh, primitive_mesh_ex,
+};
 pub use edge_ops::{
     beautify_faces, beautify_faces_with_method, edge_loop_from_edge, rotate_edges, split_edges,
     subdivide_edgering, wireframe_faces, BeautifyMethod,
@@ -2098,22 +2100,51 @@ mod bmesh_ops_tests {
         // Audit A27 residual: cylinder/cone primitives always emitted
         // n-gon caps; Blender exposes cap_ends/cap_tris (defaults on/n-gon).
         let open =
-            crate::core::primitives::make_cone_ex(1.0, 1.0, 2.0, 8, false, false, 1).unwrap();
+            crate::core::primitives::make_cone_ex(1.0, 1.0, 2.0, 8, false, false, false, 1).unwrap();
         assert_eq!(open.faces.len(), 8, "uncapped cylinder keeps side faces only");
         assert!(open.faces.iter().all(|f| f.has_tag("side")));
         let capped =
-            crate::core::primitives::make_cone_ex(1.0, 1.0, 2.0, 8, true, false, 1).unwrap();
+            crate::core::primitives::make_cone_ex(1.0, 1.0, 2.0, 8, true, false, false, 1).unwrap();
         assert_eq!(capped.faces.len(), 10, "n-gon caps: 8 sides + 2 caps");
         let tris =
-            crate::core::primitives::make_cone_ex(1.0, 1.0, 2.0, 8, true, true, 1).unwrap();
+            crate::core::primitives::make_cone_ex(1.0, 1.0, 2.0, 8, true, true, false, 1).unwrap();
         assert_eq!(tris.faces.len(), 8 + 16, "tri caps: 8 sides + 16 fan tris");
         let cap_tris: Vec<_> = tris.faces.iter().filter(|f| !f.has_tag("side")).collect();
         assert!(cap_tris.iter().all(|f| f.verts.len() == 3));
         // Legacy constructor keeps capped n-gon defaults.
         let legacy = crate::core::primitives::make_cone(1.0, 1.0, 2.0, 8, 1);
         assert_eq!(legacy.faces.len(), 10);
-        assert!(crate::core::primitives::make_cone_ex(1.0, 1.0, -2.0, 8, true, false, 1).is_err());
-        assert!(crate::core::primitives::make_cone_ex(f64::NAN, 1.0, 2.0, 8, true, false, 1).is_err());
+        assert!(crate::core::primitives::make_cone_ex(1.0, 1.0, -2.0, 8, true, false, false, 1).is_err());
+        assert!(crate::core::primitives::make_cone_ex(f64::NAN, 1.0, 2.0, 8, true, false, false, 1).is_err());
+    }
+
+    #[test]
+    fn primitive_calc_uvs_variants() {
+        // Audit A27 residual: Blender primitive ops generate UVs
+        // (calc_uvs slot); our generators emitted none.
+        let bx = crate::core::primitives::make_box_ex(2.0, 2.0, 2.0, true, 1).unwrap();
+        assert!(bx.faces.iter().all(|f| f.uvs.len() == f.verts.len()));
+        assert!(bx
+            .faces
+            .iter()
+            .flat_map(|f| f.uvs.iter())
+            .all(|uv| uv[0] >= 0.0 && uv[0] <= 1.0 && uv[1] >= 0.0 && uv[1] <= 1.0));
+        let bx_plain = crate::core::primitives::make_box_ex(2.0, 2.0, 2.0, false, 1).unwrap();
+        assert!(bx_plain.faces.iter().all(|f| f.uvs.is_empty()));
+        let sph = crate::core::primitives::make_sphere_ex(1.0, 8, 6, true, 1).unwrap();
+        assert!(sph.faces.iter().all(|f| f.uvs.len() == f.verts.len()));
+        let cone =
+            crate::core::primitives::make_cone_ex(1.0, 0.5, 2.0, 8, true, false, true, 1).unwrap();
+        assert!(cone.faces.iter().all(|f| f.uvs.len() == f.verts.len()));
+        let tor = crate::core::primitives::make_torus_ex(1.0, 0.3, 12, 8, true, 1).unwrap();
+        assert!(tor.faces.iter().all(|f| f.uvs.len() == f.verts.len()));
+        // Legacy primitive_mesh keeps the historical no-UV behavior.
+        let legacy = primitive_mesh("cylinder", 2.0, 8, 3).unwrap();
+        assert!(legacy.faces.iter().all(|f| f.uvs.is_empty()));
+        let with_uvs = primitive_mesh_ex("cylinder", 2.0, 8, true, false, true, 3).unwrap();
+        assert!(with_uvs.faces.iter().all(|f| f.uvs.len() == f.verts.len()));
+        let uncapped = primitive_mesh_ex("cylinder", 2.0, 8, false, false, true, 3).unwrap();
+        assert_eq!(uncapped.faces.len(), 8);
     }
 
     #[test]

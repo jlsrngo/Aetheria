@@ -12,6 +12,19 @@ pub fn make_box(sx: f64, sy: f64, sz: f64, op_id: u32) -> PolyMesh {
 /// Checked box constructor: invalid dimensions are an explicit error
 /// instead of a silently empty mesh (audit A27 residual).
 pub fn try_make_box(sx: f64, sy: f64, sz: f64, op_id: u32) -> Result<PolyMesh, String> {
+    make_box_ex(sx, sy, sz, false, op_id)
+}
+
+/// Box variant with optional per-face unit UVs (Blender calc_uvs;
+/// audit A27 residual). Each face gets a unit-square UV island in
+/// corner order (orientation per face follows its vertex order).
+pub fn make_box_ex(
+    sx: f64,
+    sy: f64,
+    sz: f64,
+    calc_uvs: bool,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     if !sx.is_finite() || !sy.is_finite() || !sz.is_finite() || sx <= 1e-9 || sy <= 1e-9 || sz <= 1e-9 {
         return Err(format!(
             "[CHECK] box dimensions must be finite and > 0 (got {sx}, {sy}, {sz})"
@@ -49,6 +62,12 @@ pub fn try_make_box(sx: f64, sy: f64, sz: f64, op_id: u32) -> Result<PolyMesh, S
     m.faces[f_back].surface = Some(SurfaceRef::new(s_back, true));
     m.faces[f_left].surface = Some(SurfaceRef::new(s_left, true));
     m.faces[f_right].surface = Some(SurfaceRef::new(s_right, true));
+    if calc_uvs {
+        let unit = [[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        for f in &mut m.faces {
+            f.uvs = (0..f.verts.len()).map(|c| unit[c % 4]).collect();
+        }
+    }
     Ok(m)
 }
 
@@ -68,11 +87,21 @@ fn emit_cone_cap(
     z: f64,
     normal: Vec3,
     cap_tris: bool,
+    calc_uvs: bool,
+    cap_radius: f64,
     op_id: u32,
 ) {
     let sid = m.add_surface(AnalyticSurface::plane(Vec3::new(0.0, 0.0, z), normal));
     let sr = SurfaceRef::new(sid, true);
     let tag = if normal.z < 0.0 { "bottom" } else { "top" };
+    let planar = |p: Vec3| -> [f32; 2] {
+        let inv = if cap_radius > 1e-12 {
+            0.5 / cap_radius as f32
+        } else {
+            0.0
+        };
+        [0.5 + p.x as f32 * inv, 0.5 + p.y as f32 * inv]
+    };
     if cap_tris {
         let c = m.add_vert(Vec3::new(0.0, 0.0, z));
         let n = ring.len();
@@ -80,15 +109,25 @@ fn emit_cone_cap(
             let j = (i + 1) % n;
             let fi = m.add_face(smallvec![c, ring[i], ring[j]], op_id, Some(tag));
             m.faces[fi].surface = Some(sr);
+            if calc_uvs {
+                m.faces[fi].uvs = vec![
+                    [0.5, 0.5],
+                    planar(m.verts[ring[i]]),
+                    planar(m.verts[ring[j]]),
+                ];
+            }
         }
     } else {
         let fi = m.add_face(smallvec::SmallVec::from_slice(ring), op_id, Some(tag));
         m.faces[fi].surface = Some(sr);
+        if calc_uvs {
+            m.faces[fi].uvs = ring.iter().map(|&vi| planar(m.verts[vi])).collect();
+        }
     }
 }
 
 pub fn make_cone(r_bot: f64, r_top: f64, height: f64, segs: usize, op_id: u32) -> PolyMesh {
-    make_cone_ex(r_bot, r_top, height, segs, true, false, op_id).unwrap_or_default()
+    make_cone_ex(r_bot, r_top, height, segs, true, false, false, op_id).unwrap_or_default()
 }
 
 /// Cone/frustum with Blender primitive cap options (audit A27 residual):
@@ -102,6 +141,7 @@ pub fn make_cone_ex(
     segs: usize,
     cap_ends: bool,
     cap_tris: bool,
+    calc_uvs: bool,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
     let segs = segs.clamp(3, 128);
@@ -154,10 +194,17 @@ pub fn make_cone_ex(
             } else {
                 tag_planar_face(&mut m, fi);
             }
+            if calc_uvs {
+                m.faces[fi].uvs = vec![
+                    [i as f32 / segs as f32, 0.0],
+                    [j as f32 / segs as f32, 0.0],
+                    [(i + j) as f32 / (2.0 * segs as f32), 1.0],
+                ];
+            }
         }
         if cap_ends {
             let bot_rev: Vec<usize> = bot_ring.iter().rev().copied().collect();
-            emit_cone_cap(&mut m, &bot_rev, -hz, -Vec3::Z, cap_tris, op_id);
+            emit_cone_cap(&mut m, &bot_rev, -hz, -Vec3::Z, cap_tris, calc_uvs, r_bot, op_id);
         }
         return Ok(m);
     }
@@ -186,9 +233,16 @@ pub fn make_cone_ex(
             } else {
                 tag_planar_face(&mut m, fi);
             }
+            if calc_uvs {
+                m.faces[fi].uvs = vec![
+                    [(i + j) as f32 / (2.0 * segs as f32), 0.0],
+                    [j as f32 / segs as f32, 1.0],
+                    [i as f32 / segs as f32, 1.0],
+                ];
+            }
         }
         if cap_ends {
-            emit_cone_cap(&mut m, &top_ring, hz, Vec3::Z, cap_tris, op_id);
+            emit_cone_cap(&mut m, &top_ring, hz, Vec3::Z, cap_tris, calc_uvs, r_top, op_id);
         }
         return Ok(m);
     }
@@ -235,11 +289,16 @@ pub fn make_cone_ex(
         } else {
             tag_planar_face(&mut m, fi);
         }
+        if calc_uvs {
+            let u0 = i as f32 / segs as f32;
+            let u1 = j as f32 / segs as f32;
+            m.faces[fi].uvs = vec![[u0, 0.0], [u1, 0.0], [u1, 1.0], [u0, 1.0]];
+        }
     }
     if cap_ends {
         let bot_rev: Vec<usize> = bot_ring.iter().rev().copied().collect();
-        emit_cone_cap(&mut m, &bot_rev, -hz, -Vec3::Z, cap_tris, op_id);
-        emit_cone_cap(&mut m, &top_ring, hz, Vec3::Z, cap_tris, op_id);
+        emit_cone_cap(&mut m, &bot_rev, -hz, -Vec3::Z, cap_tris, calc_uvs, r_bot, op_id);
+        emit_cone_cap(&mut m, &top_ring, hz, Vec3::Z, cap_tris, calc_uvs, r_top, op_id);
     }
     Ok(m)
 }
@@ -255,6 +314,20 @@ pub fn try_make_sphere(
     radius: f64,
     u_segs: usize,
     v_segs: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    make_sphere_ex(radius, u_segs, v_segs, false, op_id)
+}
+
+/// UV-sphere variant with optional spherical UVs (Blender calc_uvs).
+/// The welded seam/poles share corner UVs (u jumps across the seam
+/// faces, pole verts take u=0.5) — a full split-seam UV layout would
+/// need duplicated seam vertices.
+pub fn make_sphere_ex(
+    radius: f64,
+    u_segs: usize,
+    v_segs: usize,
+    calc_uvs: bool,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
     if !radius.is_finite() || radius <= 1e-9 {
@@ -282,24 +355,49 @@ pub fn try_make_sphere(
     // South cap
     for iu in 0..u_segs {
         let j = (iu + 1) % u_segs;
-        m.add_face(smallvec![south, rings[0][j], rings[0][iu]], op_id, Some("surface"));
+        let fi = m.add_face(smallvec![south, rings[0][j], rings[0][iu]], op_id, Some("surface"));
+        if calc_uvs {
+            m.faces[fi].uvs = vec![
+                [0.5, 0.0],
+                [j as f32 / u_segs as f32, 1.0 / v_segs as f32],
+                [iu as f32 / u_segs as f32, 1.0 / v_segs as f32],
+            ];
+        }
     }
     // Middle quads
     for ir in 0..(rings.len() - 1) {
         for iu in 0..u_segs {
             let j = (iu + 1) % u_segs;
-            m.add_face(
+            let fi = m.add_face(
                 smallvec![rings[ir][iu], rings[ir][j], rings[ir + 1][j], rings[ir + 1][iu]],
                 op_id,
                 Some("surface"),
             );
+            if calc_uvs {
+                let v0 = (ir + 1) as f32 / v_segs as f32;
+                let v1 = (ir + 2) as f32 / v_segs as f32;
+                m.faces[fi].uvs = vec![
+                    [iu as f32 / u_segs as f32, v0],
+                    [j as f32 / u_segs as f32, v0],
+                    [j as f32 / u_segs as f32, v1],
+                    [iu as f32 / u_segs as f32, v1],
+                ];
+            }
         }
     }
     // North cap
     let last = rings.len() - 1;
     for iu in 0..u_segs {
         let j = (iu + 1) % u_segs;
-        m.add_face(smallvec![north, rings[last][iu], rings[last][j]], op_id, Some("surface"));
+        let fi = m.add_face(smallvec![north, rings[last][iu], rings[last][j]], op_id, Some("surface"));
+        if calc_uvs {
+            let v_last = (v_segs - 1) as f32 / v_segs as f32;
+            m.faces[fi].uvs = vec![
+                [0.5, 1.0],
+                [iu as f32 / u_segs as f32, v_last],
+                [j as f32 / u_segs as f32, v_last],
+            ];
+        }
     }
     if u_segs >= MIN_ANALYTIC_CURVED_SEGS && v_segs >= 8 {
         let sid = m.add_surface(AnalyticSurface::sphere(Vec3::ZERO, radius));
@@ -323,6 +421,19 @@ pub fn try_make_torus(
     minor_r: f64,
     major_segs: usize,
     minor_segs: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    make_torus_ex(major_r, minor_r, major_segs, minor_segs, false, op_id)
+}
+
+/// Torus variant with optional (major, minor) parametric UVs
+/// (Blender calc_uvs; welded seams share corner UVs).
+pub fn make_torus_ex(
+    major_r: f64,
+    minor_r: f64,
+    major_segs: usize,
+    minor_segs: usize,
+    calc_uvs: bool,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
     if !major_r.is_finite() || !minor_r.is_finite() || major_r <= 1e-9 || minor_r <= 1e-9 {
@@ -350,11 +461,18 @@ pub fn try_make_torus(
         let ni = (i + 1) % major_segs;
         for j in 0..minor_segs {
             let nj = (j + 1) % minor_segs;
-            m.add_face(
+            let fi = m.add_face(
                 smallvec![rings[i][j], rings[ni][j], rings[ni][nj], rings[i][nj]],
                 op_id,
                 Some("surface"),
             );
+            if calc_uvs {
+                let u0 = i as f32 / major_segs as f32;
+                let u1 = (i + 1) as f32 / major_segs as f32;
+                let v0 = j as f32 / minor_segs as f32;
+                let v1 = (j + 1) as f32 / minor_segs as f32;
+                m.faces[fi].uvs = vec![[u0, v0], [u1, v0], [u1, v1], [u0, v1]];
+            }
         }
     }
     m.ensure_outward_winding();
