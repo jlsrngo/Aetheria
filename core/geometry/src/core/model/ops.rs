@@ -240,176 +240,356 @@ pub fn poke_faces_with_mode(
     Ok(out)
 }
 
-/// Dissolves vertices by merging each into its first neighbor (Blender BMesh `dissolve_verts`,
-/// valence-agnostic merge form); degenerate faces are dropped and verts compacted.
+/// Dissolve vertices with Blender BMesh dissolve_verts semantics
+/// (audit A1 residual): non-edge-pair verts (valence != 2) are removed
+/// by joining the faces across every incident edge (BM_faces_join_pair
+/// with spike cleanup); edge-pair verts (exactly two incident edges)
+/// collapse into their first neighbor. Degenerate corners drop with
+/// their corner-layer entries; unreferenced dissolved verts compact away.
 pub fn dissolve_verts(
     mesh: &PolyMesh,
     vert_indices: &[usize],
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    let mut adjacency: Vec<std::collections::BTreeSet<usize>> =
-        vec![std::collections::BTreeSet::new(); mesh.verts.len()];
-    for face in &mesh.faces {
-        let m = face.verts.len();
-        for i in 0..m {
-            let a = face.verts[i];
-            let b = face.verts[(i + 1) % m];
-            if a != b && a < adjacency.len() && b < adjacency.len() {
-                adjacency[a].insert(b);
-                adjacency[b].insert(a);
-            }
-        }
-    }
-    let mut remap: Vec<usize> = (0..mesh.verts.len()).collect();
     for &vi in vert_indices {
         if vi >= mesh.verts.len() {
             return Err(format!("[CHECK] dissolve_verts index {vi} out of range"));
         }
-        if let Some(&first) = adjacency[vi].iter().next() {
-            remap[vi] = first;
-        }
     }
-    // Resolve chains (a dissolved vert may point at another dissolved vert).
-    // Mutual dissolves form cycles (0 -> 1 -> 0); break each cycle at its
-    // smallest index so resolution always terminates (audit A1: previously
-    // an infinite loop on e.g. dissolving both endpoints of an edge).
-    for i in 0..remap.len() {
-        let mut chain: Vec<usize> = Vec::new();
-        let mut cur = i;
-        let root = loop {
-            if remap[cur] == cur {
-                break cur;
+    let dissolve: std::collections::BTreeSet<usize> = vert_indices.iter().copied().collect();
+    let adjacency_of = |m: &PolyMesh| -> Vec<std::collections::BTreeSet<usize>> {
+        let mut adjacency: Vec<std::collections::BTreeSet<usize>> =
+            vec![std::collections::BTreeSet::new(); m.verts.len()];
+        for face in &m.faces {
+            let k = face.verts.len();
+            for i in 0..k {
+                let a = face.verts[i];
+                let b = face.verts[(i + 1) % k];
+                if a != b && a < adjacency.len() && b < adjacency.len() {
+                    adjacency[a].insert(b);
+                    adjacency[b].insert(a);
+                }
             }
-            if let Some(pos) = chain.iter().position(|&x| x == cur) {
-                break *chain[pos..].iter().min().unwrap();
-            }
-            chain.push(cur);
-            cur = remap[cur];
-        };
-        for &n in &chain {
-            remap[n] = root;
         }
-        remap[i] = root;
-    }
-    let mut compact: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
-    let mut verts: Vec<Vec3> = Vec::new();
-    let mut new_index = |old: usize, verts: &mut Vec<Vec3>| -> usize {
-        *compact.entry(old).or_insert_with(|| {
-            verts.push(mesh.verts[old]);
-            verts.len() - 1
-        })
+        adjacency
     };
-    let mut out = mesh.clone();
-    out.verts.clear();
-    out.faces.clear();
-    // Audit residual (A16 theme): rebuild every aligned layer against the
-    // remapped corners/verts. Previously faces were cloned with stale
-    // corner arrays, uv_layers kept entries for dropped faces, and
-    // per-vertex layers kept pre-compaction indexing.
-    fn filter_corners<T: Clone>(arr: &[T], kept: &[usize]) -> Vec<T> {
-        kept.iter().map(|&p| arr[p].clone()).collect()
-    }
-    let mut new_uv_layers: std::collections::BTreeMap<String, Vec<Vec<[f32; 2]>>> = mesh
-        .uv_layers
-        .keys()
-        .map(|k| (k.clone(), Vec::new()))
+    let orig_adjacency = adjacency_of(mesh);
+    let pair_verts: std::collections::BTreeSet<usize> = dissolve
+        .iter()
+        .copied()
+        .filter(|&v| orig_adjacency[v].len() == 2)
         .collect();
-    for (fi, face) in mesh.faces.iter().enumerate() {
-        let arity = face.verts.len();
-        let mut mapped: Vec<usize> = Vec::new();
-        let mut kept: Vec<usize> = Vec::new();
-        for (pos, &vi) in face.verts.iter().enumerate() {
-            let ni = new_index(remap[vi], &mut verts);
-            if mapped.last() != Some(&ni) {
-                mapped.push(ni);
-                kept.push(pos);
-            }
-        }
-        if mapped.len() >= 3 && mapped.first() == mapped.last() {
-            mapped.pop();
-            kept.pop();
-        }
-        if mapped.len() < 3 {
+
+    let mut out = mesh.clone();
+    // Phase 1: face joins across every edge incident to a non-pair vert.
+    for &v in &dissolve {
+        if pair_verts.contains(&v) {
             continue;
         }
-        let mut nf = face.clone();
-        nf.verts = mapped.into_iter().collect();
-        if nf.uvs.len() == arity {
-            nf.uvs = filter_corners(&face.uvs, &kept);
-        } else {
-            nf.uvs.clear();
+        let neighbors: Vec<usize> = orig_adjacency[v].iter().copied().collect();
+        for nbr in neighbors {
+            join_pair_across_edge(&mut out, v, nbr, op_id);
         }
-        if nf.colors.len() == arity {
-            nf.colors = filter_corners(&face.colors, &kept);
-        } else {
-            nf.colors.clear();
+    }
+
+    // Phase 2: collapse edge-pair verts into their first neighbor
+    // (current adjacency), resolving chains/cycles, dropping degenerate
+    // corners together with their layer entries (audit A16 theme).
+    if !pair_verts.is_empty() {
+        let adjacency = adjacency_of(&out);
+        let mut remap: Vec<usize> = (0..out.verts.len()).collect();
+        for &v in &pair_verts {
+            if let Some(&first) = adjacency[v].iter().next() {
+                remap[v] = first;
+            }
         }
-        if nf.corner_normals.len() == arity {
-            nf.corner_normals = filter_corners(&face.corner_normals, &kept);
-        } else {
-            nf.corner_normals.clear();
-        }
-        nf.op_id = op_id;
-        out.faces.push(nf);
-        for (name, orig_layers) in &mesh.uv_layers {
-            let filtered = match orig_layers.get(fi) {
-                Some(uvs) if uvs.len() == arity => filter_corners(uvs, &kept),
-                _ => Vec::new(),
+        // Resolve chains (a collapsed vert may point at another collapsed
+        // vert); mutual collapses form cycles, broken at the smallest
+        // index so resolution always terminates (audit A1 hang fix).
+        for i in 0..remap.len() {
+            let mut chain: Vec<usize> = Vec::new();
+            let mut cur = i;
+            let root = loop {
+                if remap[cur] == cur {
+                    break cur;
+                }
+                if let Some(pos) = chain.iter().position(|&x| x == cur) {
+                    break *chain[pos..].iter().min().unwrap();
+                }
+                chain.push(cur);
+                cur = remap[cur];
             };
-            new_uv_layers
-                .get_mut(name)
-                .expect("uv layer seeded above")
-                .push(filtered);
+            for &n in &chain {
+                remap[n] = root;
+            }
+            remap[i] = root;
         }
-    }
-    out.uv_layers = new_uv_layers;
-    out.verts = verts;
-    // Per-vertex layers follow the compaction map (old index per new slot).
-    let mut old_of_new: Vec<usize> = vec![0; out.verts.len()];
-    for (&old, &new_i) in &compact {
-        old_of_new[new_i] = old;
-    }
-    if mesh.vertex_normals.len() == mesh.verts.len() {
-        out.vertex_normals = old_of_new
-            .iter()
-            .map(|&old| mesh.vertex_normals[old])
-            .collect();
-    } else {
-        out.vertex_normals.clear();
-    }
-    if mesh.skin_vertices.len() == mesh.verts.len() {
-        out.skin_vertices = old_of_new
-            .iter()
-            .map(|&old| mesh.skin_vertices[old].clone())
-            .collect();
-    } else {
-        out.skin_vertices.clear();
-    }
-    if !mesh.edge_creases.is_empty() {
-        let mut new_creases: std::collections::BTreeMap<(usize, usize), f32> =
+        let src = std::mem::replace(&mut out, PolyMesh::new());
+        fn filter_corners<T: Clone>(arr: &[T], kept: &[usize]) -> Vec<T> {
+            kept.iter().map(|&p| arr[p].clone()).collect()
+        }
+        let mut compact: std::collections::BTreeMap<usize, usize> =
             std::collections::BTreeMap::new();
-        for (&(a, b), &w) in &mesh.edge_creases {
-            if a >= remap.len() || b >= remap.len() {
+        let mut verts: Vec<Vec3> = Vec::new();
+        let mut new_index = |old: usize, verts: &mut Vec<Vec3>| -> usize {
+            *compact.entry(old).or_insert_with(|| {
+                verts.push(src.verts[old]);
+                verts.len() - 1
+            })
+        };
+        let mut collapsed = src.clone();
+        collapsed.verts.clear();
+        collapsed.faces.clear();
+        let mut new_uv_layers: std::collections::BTreeMap<String, Vec<Vec<[f32; 2]>>> = src
+            .uv_layers
+            .keys()
+            .map(|k| (k.clone(), Vec::new()))
+            .collect();
+        for (fi, face) in src.faces.iter().enumerate() {
+            let arity = face.verts.len();
+            let mut mapped: Vec<usize> = Vec::new();
+            let mut kept: Vec<usize> = Vec::new();
+            for (pos, &vi) in face.verts.iter().enumerate() {
+                let ni = new_index(remap[vi], &mut verts);
+                if mapped.last() != Some(&ni) {
+                    mapped.push(ni);
+                    kept.push(pos);
+                }
+            }
+            if mapped.len() >= 3 && mapped.first() == mapped.last() {
+                mapped.pop();
+                kept.pop();
+            }
+            if mapped.len() < 3 {
                 continue;
             }
-            let (ra, rb) = (remap[a], remap[b]);
-            if ra == rb {
-                continue;
+            let mut nf = face.clone();
+            nf.verts = mapped.into_iter().collect();
+            if nf.uvs.len() == arity {
+                nf.uvs = filter_corners(&face.uvs, &kept);
+            } else {
+                nf.uvs.clear();
             }
-            let (Some(&na), Some(&nb)) = (compact.get(&ra), compact.get(&rb)) else {
-                continue;
-            };
-            let key = if na <= nb { (na, nb) } else { (nb, na) };
-            let e = new_creases.entry(key).or_insert(w);
-            if w > *e {
-                *e = w;
+            if nf.colors.len() == arity {
+                nf.colors = filter_corners(&face.colors, &kept);
+            } else {
+                nf.colors.clear();
+            }
+            if nf.corner_normals.len() == arity {
+                nf.corner_normals = filter_corners(&face.corner_normals, &kept);
+            } else {
+                nf.corner_normals.clear();
+            }
+            nf.op_id = op_id;
+            collapsed.faces.push(nf);
+            for (name, orig_layers) in &src.uv_layers {
+                let filtered = match orig_layers.get(fi) {
+                    Some(uvs) if uvs.len() == arity => filter_corners(uvs, &kept),
+                    _ => Vec::new(),
+                };
+                new_uv_layers
+                    .get_mut(name)
+                    .expect("uv layer seeded above")
+                    .push(filtered);
             }
         }
-        out.edge_creases = new_creases;
+        collapsed.uv_layers = new_uv_layers;
+        collapsed.verts = verts;
+        let mut old_of_new: Vec<usize> = vec![0; collapsed.verts.len()];
+        for (&old, &new_i) in &compact {
+            old_of_new[new_i] = old;
+        }
+        if src.vertex_normals.len() == src.verts.len() {
+            collapsed.vertex_normals = old_of_new
+                .iter()
+                .map(|&old| src.vertex_normals[old])
+                .collect();
+        } else {
+            collapsed.vertex_normals.clear();
+        }
+        if src.skin_vertices.len() == src.verts.len() {
+            collapsed.skin_vertices = old_of_new
+                .iter()
+                .map(|&old| src.skin_vertices[old].clone())
+                .collect();
+        } else {
+            collapsed.skin_vertices.clear();
+        }
+        if !src.edge_creases.is_empty() {
+            let mut new_creases: std::collections::BTreeMap<(usize, usize), f32> =
+                std::collections::BTreeMap::new();
+            for (&(a, b), &w) in &src.edge_creases {
+                if a >= remap.len() || b >= remap.len() {
+                    continue;
+                }
+                let (ra, rb) = (remap[a], remap[b]);
+                if ra == rb {
+                    continue;
+                }
+                let (Some(&na), Some(&nb)) = (compact.get(&ra), compact.get(&rb)) else {
+                    continue;
+                };
+                let key = if na <= nb { (na, nb) } else { (nb, na) };
+                let e = new_creases.entry(key).or_insert(w);
+                if w > *e {
+                    *e = w;
+                }
+            }
+            collapsed.edge_creases = new_creases;
+        }
+        out = collapsed;
     }
+
+    // Phase 3: orphan dissolved verts (unreferenced after joins) compact away.
+    out.compact_unused_verts();
     Ok(out)
 }
 
+/// Merge the two faces sharing the undirected edge {a, b} into one face
+/// (Blender BM_faces_join_pair, audit A1 residual), splicing corner
+/// arrays and named UV entries identically and despiking repeated
+/// vertices. No-op unless exactly two consistently-oriented faces share
+/// the edge and the merged loop despikes to a simple polygon.
+fn join_pair_across_edge(out: &mut PolyMesh, a: usize, b: usize, op_id: u32) {
+    let mut f_ab: Option<(usize, usize)> = None;
+    let mut f_ba: Option<(usize, usize)> = None;
+    let mut incident = 0usize;
+    for (fi, f) in out.faces.iter().enumerate() {
+        let k = f.verts.len();
+        if k < 3 {
+            continue;
+        }
+        for ci in 0..k {
+            let cur = f.verts[ci];
+            let nxt = f.verts[(ci + 1) % k];
+            if cur == a && nxt == b {
+                incident += 1;
+                if f_ab.is_none() {
+                    f_ab = Some((fi, ci));
+                }
+            } else if cur == b && nxt == a {
+                incident += 1;
+                if f_ba.is_none() {
+                    f_ba = Some((fi, ci));
+                }
+            }
+        }
+    }
+    if incident != 2 {
+        return;
+    }
+    let (Some((f1, p1)), Some((f2, p2))) = (f_ab, f_ba) else {
+        return;
+    };
+    if f1 == f2 {
+        return;
+    }
+    let face1 = out.faces[f1].clone();
+    let face2 = out.faces[f2].clone();
+    let k1 = face1.verts.len();
+    let k2 = face2.verts.len();
+    // Corner refs (side, pos): side 0 = face1, 1 = face2. Sequence runs
+    // from just after b in face1 (excluding a) on into face2 from just
+    // after a (excluding b).
+    let mut seq: Vec<(u8, usize)> = Vec::with_capacity(k1 + k2);
+    for t in 1..k1 {
+        seq.push((0, (p1 + t) % k1));
+    }
+    for t in 1..k2 {
+        seq.push((1, (p2 + t) % k2));
+    }
+    let vert_of = |e: &(u8, usize)| -> usize {
+        if e.0 == 0 { face1.verts[e.1] } else { face2.verts[e.1] }
+    };
+    // Despike: repeatedly remove the segment between two occurrences of
+    // a repeated vertex (inclusive of the second occurrence).
+    loop {
+        let mut dup: Option<(usize, usize)> = None;
+        'outer: for i in 0..seq.len() {
+            for j in (i + 1)..seq.len() {
+                if vert_of(&seq[i]) == vert_of(&seq[j]) {
+                    dup = Some((i, j));
+                    break 'outer;
+                }
+            }
+        }
+        let Some((i, j)) = dup else { break };
+        seq.drain((i + 1)..=j);
+        if seq.len() < 3 {
+            return;
+        }
+    }
+    if seq.len() < 3 {
+        return;
+    }
+    let mut nf = face1.clone();
+    nf.verts = seq.iter().map(|e| vert_of(e)).collect();
+    nf.op_id = op_id;
+    if face1.uvs.len() == k1 && face2.uvs.len() == k2 {
+        nf.uvs = seq
+            .iter()
+            .map(|e| if e.0 == 0 { face1.uvs[e.1] } else { face2.uvs[e.1] })
+            .collect();
+    } else {
+        nf.uvs.clear();
+    }
+    if face1.colors.len() == k1 && face2.colors.len() == k2 {
+        nf.colors = seq
+            .iter()
+            .map(|e| if e.0 == 0 { face1.colors[e.1] } else { face2.colors[e.1] })
+            .collect();
+    } else {
+        nf.colors.clear();
+    }
+    if face1.corner_normals.len() == k1 && face2.corner_normals.len() == k2 {
+        nf.corner_normals = seq
+            .iter()
+            .map(|e| if e.0 == 0 { face1.corner_normals[e.1] } else { face2.corner_normals[e.1] })
+            .collect();
+    } else {
+        nf.corner_normals.clear();
+    }
+    let mut merged_layers: Vec<(String, Vec<[f32; 2]>)> = Vec::new();
+    for name in out.uv_layers.keys().cloned().collect::<Vec<_>>() {
+        let e1 = out.uv_layers.get(&name).and_then(|l| l.get(f1));
+        let e2 = out.uv_layers.get(&name).and_then(|l| l.get(f2));
+        let entry = match (e1, e2) {
+            (Some(a1), Some(a2)) if a1.len() == k1 && a2.len() == k2 => seq
+                .iter()
+                .map(|e| if e.0 == 0 { a1[e.1] } else { a2[e.1] })
+                .collect(),
+            _ => Vec::new(),
+        };
+        merged_layers.push((name, entry));
+    }
+    if f1 < f2 {
+        out.faces[f1] = nf;
+        out.faces.remove(f2);
+        for (name, entry) in merged_layers {
+            if let Some(l) = out.uv_layers.get_mut(&name) {
+                if f2 < l.len() {
+                    l.remove(f2);
+                }
+                if f1 < l.len() {
+                    l[f1] = entry;
+                }
+            }
+        }
+    } else {
+        out.faces[f2] = nf;
+        out.faces.remove(f1);
+        for (name, entry) in merged_layers {
+            if let Some(l) = out.uv_layers.get_mut(&name) {
+                if f1 < l.len() {
+                    l.remove(f1);
+                }
+                if f2 < l.len() {
+                    l[f2] = entry;
+                }
+            }
+        }
+    }
+}
 /// Spins selected vertices around an axis through `center` (Blender BMesh `spin` operator),
 /// emitting quad strips between successive rotation steps along `axis` by `screw_offset`.
 pub fn spin_verts(
@@ -1817,12 +1997,10 @@ mod bmesh_ops_tests {
                 f.verts.len(),
                 "face corner_normals misaligned"
             );
-            // Kept corners carry their ORIGINAL corner values: the encoded
-            // original position (uv.y) stays strictly increasing, and the
-            // other corner arrays track the same original positions.
-            for k in 1..f.uvs.len() {
-                assert!(f.uvs[k][1] > f.uvs[k - 1][1], "kept corners out of order");
-            }
+            // Kept corners carry their ORIGINAL corner values: uv.y,
+            // color.x and corner_normal.x were all encoded from the same
+            // source corner position (join splicing keeps them aligned
+            // per corner, across merged faces).
             for k in 0..f.verts.len() {
                 assert_eq!(f.colors[k][0], f.uvs[k][1]);
                 assert_eq!(f.corner_normals[k].x, f.uvs[k][1] as f64);
@@ -1842,6 +2020,53 @@ mod bmesh_ops_tests {
             "edge crease keys not remapped: {:?}",
             dissolved.edge_creases.keys().collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn dissolve_verts_box_corner_joins_faces() {
+        // Audit A1 residual: Blender dissolve_verts joins faces across
+        // every edge incident to a non-edge-pair vert (BM_faces_join_pair)
+        // instead of collapsing the vert into a neighbor. Dissolving a
+        // cube corner merges its three incident faces into one hexagon:
+        // 7 verts / 4 faces, watertight, corner vert gone.
+        let base = make_box(2.0, 2.0, 2.0, 1);
+        let out = dissolve_verts(&base, &[0], 6).unwrap();
+        assert_eq!(out.verts.len(), 7, "corner vert removed");
+        assert_eq!(out.faces.len(), 4, "three faces joined into one");
+        assert!(
+            !out.verts.contains(&Vec3::new(-1.0, -1.0, -1.0)),
+            "dissolved corner position must be gone"
+        );
+        let inv = crate::invariants::MeshInvariants::compute(&out);
+        assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
+        assert!(
+            out.faces.iter().any(|f| f.verts.len() == 6),
+            "joined hexagon face expected"
+        );
+    }
+
+    #[test]
+    fn dissolve_verts_edge_pair_collapses() {
+        // Audit A1 residual: valence-2 (edge-pair) verts collapse into a
+        // neighbor instead of face joins. End vert of a quad strip has
+        // exactly two incident edges.
+        let mut m = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(2.0, 1.0, 0.0),
+        ] {
+            m.add_vert(v);
+        }
+        m.add_face(smallvec::smallvec![0, 1, 4, 3], 1, None);
+        m.add_face(smallvec::smallvec![1, 2, 5, 4], 1, None);
+        let out = dissolve_verts(&m, &[0], 6).unwrap();
+        assert_eq!(out.verts.len(), 5, "edge-pair vert collapsed");
+        assert!(!out.verts.contains(&Vec3::new(0.0, 0.0, 0.0)));
+        assert!(out.faces.iter().all(|f| f.verts.len() == 3 || f.verts.len() == 4));
     }
 
     #[test]
