@@ -199,7 +199,7 @@ jobs:
       - name: Install, verify SHA256, and bind explicit BLENDER_BIN
         shell: pwsh
         run: |
-          node scripts/ensure-blender-bin.mjs
+          node scripts/ensure-blender-bin.mjs --install
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $bin = Join-Path $env:GITHUB_WORKSPACE ".cache\blender\blender-5.3.1-windows-x64\blender.exe"
           if (-not (Test-Path $bin)) { throw "BLENDER_BIN missing at $bin" }
