@@ -1447,8 +1447,8 @@ pub enum NodeOp {
         a: NodeInput,
         b: NodeInput,
     },
-    /// Sky Texture (K-MAT20): Preetham exact; Nishita/HosekWilkie use the
-    /// Preetham evaluation in the bake evaluator (documented deviation).
+    /// Sky Texture (K-MAT20): supports `Preetham`; `Nishita` and
+    /// `HosekWilkie` are explicitly rejected with `[CHECK]` during validation.
     SkyTexture {
         #[serde(default)]
         model: SkyModel,
@@ -1499,6 +1499,8 @@ pub enum NodeOp {
         invert: bool,
     },
     /// Blender ShaderNodeBevel: rounds surface normal along sharp edges/corners.
+    /// CPU bake evaluation uses an `edge_wear`/`curvature` + `bent_normal` geometric
+    /// proxy (ignoring multi-ray `samples`); GPU WGSL rejects `bevel` with `[CHECK]`.
     Bevel {
         radius: NodeInput,
         #[serde(default)]
@@ -2143,8 +2145,8 @@ pub enum ToonKind {
     Glossy,
 }
 
-/// Sky texture model (K-MAT20). Nishita/HosekWilkie fall back to the
-/// Preetham evaluation in the bake evaluator (documented deviation).
+/// Sky texture model (K-MAT20). Only `Preetham` is currently implemented;
+/// `Nishita` and `HosekWilkie` are rejected with `[CHECK]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SkyModel {
@@ -3106,7 +3108,12 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
                     ));
                 }
             }
-            NodeOp::SkyTexture { turbidity, sun_elevation, sun_rotation, .. } => {
+            NodeOp::SkyTexture { model, turbidity, sun_elevation, sun_rotation, .. } => {
+                if *model != SkyModel::Preetham {
+                    return Err(format!(
+                        "[CHECK] {path}.nodes.{nid}: unsupported sky_texture model '{model:?}' (only 'preetham' is supported; nishita and hosek_wilkie are not implemented)"
+                    ));
+                }
                 if !turbidity.is_finite() || *turbidity <= 0.0 || !sun_elevation.is_finite() || !sun_rotation.is_finite() {
                     return Err(format!(
                         "[CHECK] {path}.nodes.{nid}: invalid sky_texture parameters"
