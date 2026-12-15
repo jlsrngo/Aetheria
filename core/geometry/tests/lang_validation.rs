@@ -85,8 +85,10 @@ fn pipe_deform_rejects_a_positional_argument_it_would_drop() {
 fn pipe_valid_deform_argument_forms_still_shape_the_part() {
     // Positional, keyword and mixed forms, in either order, read each argument once. A curve warp
     // of a bar along a straight path as long as the bar leaves its size as it was. Twisting a
-    // 0.4 x 0.4 bar 90 degrees makes it 0.4*sqrt(2) across. A taper along x with factor 1 doubles
-    // the far end of a 2 x 1 x 1 block. The lattice cage c widens the top of a 2-unit cube to 4 x 4.
+    // 0.4 x 0.4 bar 90 degrees makes it 0.4*sqrt(2) across. In Blender `MOD_simpledeform.cc:95,356`
+    // (pin `065ab41f`), `smd_factor = factor / (upper - lower)` and `scale = z * smd_factor` so
+    // `u in [-0.5, 0.5]` gives `1 + 0.5*1.0 = 1.5` at the far end of a `2 x 1 x 1` block (`[2, 1.5, 1.5]`).
+    // The lattice cage c widens the top of a 2-unit cube to 4 x 4.
     // No axis, angle or factor here is its default (z, 45, 0.5), so ignoring one changes the size.
     let d = 0.4 * 2f64.sqrt();
     for (src, want) in [
@@ -98,8 +100,8 @@ fn pipe_valid_deform_argument_forms_still_shape_the_part() {
         ("p = box(3,0.4,0.4) | deform(\"twist\", angle=90, \"x\")", [3.0, d, d]),
         ("p = box(3,0.4,0.4) | deform(mode=\"twist\", axis=\"x\", angle=90)", [3.0, d, d]),
         ("p = box(3,0.4,0.4) | deform(\"twist\", \"x\", 90, subdivs=4)", [3.0, d, d]),
-        ("p = box(2,1,1) | deform(\"taper\", \"x\", 1.0)", [2.0, 2.0, 2.0]),
-        ("p = box(2,1,1) | deform(\"Taper\", factor=1.0, \"x\")", [2.0, 2.0, 2.0]),
+        ("p = box(2,1,1) | deform(\"taper\", \"x\", 1.0)", [2.0, 1.5, 1.5]),
+        ("p = box(2,1,1) | deform(\"Taper\", factor=1.0, \"x\")", [2.0, 1.5, 1.5]),
         ("c = [(-1,-1,-1),(1,-1,-1),(-1,1,-1),(1,1,-1),(-2,-2,1),(2,-2,1),(-2,2,1),(2,2,1)]\np = box(2,2,2) | deform(\"lattice\", c)", [4.0, 4.0, 2.0]),
         ("c = [(-1,-1,-1),(1,-1,-1),(-1,1,-1),(1,1,-1),(-2,-2,1),(2,-2,1),(-2,2,1),(2,2,1)]\np = box(2,2,2) | deform(mode=\"lattice\", corners=c)", [4.0, 4.0, 2.0]),
     ] {
