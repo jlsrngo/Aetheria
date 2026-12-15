@@ -1785,7 +1785,7 @@ pub(crate) fn distribute_points_on_mesh(
     pts
 }
 
-pub(super) fn icosphere_mesh(radius: f64, subdivisions: usize) -> PolyMesh {
+pub(crate) fn icosphere_mesh(radius: f64, subdivisions: usize) -> PolyMesh {
     let t = (1.0 + 5.0f64.sqrt()) * 0.5;
     let mut verts: Vec<Vec3> = [
         (-1.0, t, 0.0),

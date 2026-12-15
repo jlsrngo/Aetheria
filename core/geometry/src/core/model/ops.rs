@@ -1924,11 +1924,24 @@ mod bmesh_ops_tests {
         assert!(top_after.colors.iter().all(|c| (c[3] - 0.5).abs() < 1e-7));
 
         // Primitives.
-        for kind in ["cube", "uv_sphere", "cylinder", "cone", "torus", "plane", "circle"] {
+        for kind in ["cube", "uv_sphere", "ico_sphere", "cylinder", "cone", "torus", "plane", "circle"] {
             let p = primitive_mesh(kind, 2.0, 8, 3).unwrap();
             assert!(!p.verts.is_empty() && !p.faces.is_empty(), "primitive {kind}");
         }
         assert!(primitive_mesh("bogus", 2.0, 8, 3).is_err());
+
+        // GEO-09: ico_sphere is a true subdivided icosahedron (42 verts /
+        // 80 faces at subdivisions=2), not a UV sphere (93 verts, poles).
+        let ico = primitive_mesh("ico_sphere", 2.0, 8, 3).unwrap();
+        assert_eq!(ico.verts.len(), 42, "icosphere subdiv2 verts");
+        assert_eq!(ico.faces.len(), 80, "icosphere subdiv2 faces");
+        let ico_inv = crate::invariants::MeshInvariants::compute(&ico);
+        assert!(ico_inv.watertight && ico_inv.non_manifold_edges == 0, "{ico_inv:?}");
+        assert!(
+            ico_inv.volume > 3.5 && ico_inv.volume < 4.19,
+            "unit-radius icosphere polyhedron volume in (3.5, 4.19), got {}",
+            ico_inv.volume
+        );
 
         // Wireframe beams from box edges.
         let wired = wireframe_faces(&base, &FaceSelector::All, 0.1, 0.0, 3).unwrap();
