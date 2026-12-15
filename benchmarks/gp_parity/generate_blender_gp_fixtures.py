@@ -100,6 +100,7 @@ def setup_scene_and_camera(spec, png_path: Path):
     scene.collection.objects.link(cam_obj)
     cam_obj.matrix_world = look_at_matrix(cam_spec["eye"], cam_spec["target"], cam_spec["up"])
     scene.camera = cam_obj
+    scene.view_layers[0].use_pass_z = True
     return scene
 
 
@@ -140,7 +141,7 @@ def populate_lights(scene, lights_spec):
             lo.rotation_euler = d.to_track_quat("-Z", "Y").to_euler()
 
 
-def populate_meshes(scene, meshes_spec):
+def populate_meshes(scene, meshes_spec, lineart_targets=()):
     created = {}
     for ms in meshes_spec:
         kind = ms["kind"]
@@ -157,12 +158,19 @@ def populate_meshes(scene, meshes_spec):
         rot_deg = ms.get("rotation_deg", (0.0, 0.0, 0.0))
         obj.rotation_euler = Euler([math.radians(a) for a in rot_deg], "XYZ")
         if ms.get("hide_render", False):
-            obj.hide_render = True
+            if name in lineart_targets:
+                obj.hide_render = False
+                obj.visible_camera = False
+            else:
+                obj.hide_render = True
         if ms.get("color"):
             mat = bpy.data.materials.new(f"{name}_Mat")
-            mat.use_nodes = False
-            col = ms["color"]
-            mat.diffuse_color = tuple(col)
+            col = tuple(ms["color"])
+            mat.use_nodes = True
+            bsdf = mat.node_tree.nodes.get("Principled BSDF") if mat.node_tree else None
+            if bsdf is not None:
+                bsdf.inputs["Base Color"].default_value = col
+            mat.diffuse_color = col
             obj.data.materials.append(mat)
         created[name] = obj
     return created
@@ -238,6 +246,8 @@ def write_strokes_to_drawing(gp_obj, drawing, strokes_spec, vgroup_names_seen):
             ("handle_right", "FLOAT_VECTOR", "POINT"),
             ("handle_type_left", "INT8", "POINT"),
             ("handle_type_right", "INT8", "POINT"),
+            ("calc_auto", "BOOLEAN", "POINT"),
+            ("calc_vec", "BOOLEAN", "POINT"),
         ]:
             if attr_name not in drawing.attributes:
                 drawing.attributes.new(attr_name, dt, dom)
@@ -251,6 +261,7 @@ def write_strokes_to_drawing(gp_obj, drawing, strokes_spec, vgroup_names_seen):
     if any(s["curve_type"] != "POLY" for s in strokes_spec) and "resolution" not in drawing.attributes:
         drawing.attributes.new("resolution", "INT", "CURVE")
 
+    needs_handle_recalc = False
     pt_offset = 0
     for si, s_spec in enumerate(strokes_spec):
         st = drawing.strokes[si]
@@ -285,10 +296,19 @@ def write_strokes_to_drawing(gp_obj, drawing, strokes_spec, vgroup_names_seen):
                 gidx = pt_offset + pi
                 hl = p_spec.get("handle_left", p_spec["co"])
                 hr = p_spec.get("handle_right", p_spec["co"])
+                htl = p_spec.get("handle_type_left", "FREE")
+                htr = p_spec.get("handle_type_right", "FREE")
                 drawing.attributes["handle_left"].data[gidx].vector = tuple(hl)
                 drawing.attributes["handle_right"].data[gidx].vector = tuple(hr)
-                drawing.attributes["handle_type_left"].data[gidx].value = HANDLE_TYPE_INT.get(p_spec.get("handle_type_left", "FREE"), 0)
-                drawing.attributes["handle_type_right"].data[gidx].value = HANDLE_TYPE_INT.get(p_spec.get("handle_type_right", "FREE"), 0)
+                drawing.attributes["handle_type_left"].data[gidx].value = HANDLE_TYPE_INT.get(htl, 0)
+                drawing.attributes["handle_type_right"].data[gidx].value = HANDLE_TYPE_INT.get(htr, 0)
+                if s_spec["curve_type"] == "BEZIER" and "handle_left" not in p_spec and "handle_right" not in p_spec:
+                    if htl == "AUTO" or htr == "AUTO":
+                        drawing.attributes["calc_auto"].data[gidx].value = True
+                        needs_handle_recalc = True
+                    elif htl == "VECTOR" or htr == "VECTOR":
+                        drawing.attributes["calc_vec"].data[gidx].value = True
+                        needs_handle_recalc = True
             vg = p_spec.get("vgroup")
             if vg:
                 for vg_name, weight in vg.items():
@@ -298,6 +318,7 @@ def write_strokes_to_drawing(gp_obj, drawing, strokes_spec, vgroup_names_seen):
                     drawing.set_vertex_weights(vg_name, [pt_offset + pi], [float(weight)], assign_mode="REPLACE")
 
         pt_offset += len(s_spec["points"])
+    return needs_handle_recalc
 
 
 def apply_influence_props(mod, mspec):
@@ -604,7 +625,8 @@ def run_scenario(spec, out_dir: Path, inputs_dir: Path):
     png_path = out_dir / f"{sid}.blender.png"
     scene = setup_scene_and_camera(spec, png_path)
     populate_lights(scene, spec["lights"])
-    meshes = populate_meshes(scene, spec["meshes"])
+    lineart_targets = {m["target_object"] for m in spec.get("modifiers", []) if m.get("type") == "LINEART" and m.get("target_object")}
+    meshes = populate_meshes(scene, spec["meshes"], lineart_targets)
     arm_obj = populate_armature(scene, spec["armature"])
     lat_obj = populate_lattice(scene, spec["lattice"])
 
@@ -613,6 +635,22 @@ def run_scenario(spec, out_dir: Path, inputs_dir: Path):
 
     align_map = {"STROKE": "PATH", "OBJECT": "OBJECT", "FIXED": "FIXED"}
     mode_map = {"LINE": "LINE", "DOTS": "DOTS", "SQUARES": "BOX"}
+    def mk_image(name, tex_spec):
+        if not tex_spec:
+            return None
+        w = int(tex_spec["width"])
+        h = int(tex_spec["height"])
+        rgba = [float(b) / 255.0 for b in tex_spec["rgba"]]
+        # Blender Image pixels are bottom-to-top rows; spec rgba is top-to-bottom.
+        flipped = []
+        for y in range(h - 1, -1, -1):
+            row = rgba[y * w * 4 : (y + 1) * w * 4]
+            flipped.extend(row)
+        img = bpy.data.images.new(name, width=w, height=h, alpha=True)
+        img.pixels.foreach_set(flipped)
+        img.update()
+        return img
+
     for mspec in spec["materials"]:
         mat = bpy.data.materials.new(mspec["name"])
         bpy.data.materials.create_gpencil_data(mat)
@@ -625,11 +663,35 @@ def run_scenario(spec, out_dir: Path, inputs_dir: Path):
         gmat.alignment_mode = align_map.get(mspec.get("alignment", "STROKE"), "PATH")
         gmat.use_stroke_holdout = bool(mspec.get("holdout_stroke", False))
         gmat.use_fill_holdout = bool(mspec.get("holdout_fill", False))
-        gmat.mix_stroke_factor = float(mspec.get("vertex_color_mix", 1.0))
-        gmat.mix_factor = float(mspec.get("vertex_color_mix", 1.0))
+        gmat.mix_stroke_factor = float(mspec.get("mix_stroke_factor", mspec.get("vertex_color_mix", 1.0)))
+        gmat.mix_factor = float(mspec.get("mix_factor", mspec.get("vertex_color_mix", 1.0)))
+        gmat.stroke_style = mspec.get("stroke_style", "SOLID")
         if mspec.get("fill_style"):
             gmat.fill_style = mspec["fill_style"]
-            gmat.mix_color = (0.1, 0.3, 0.95, 1.0)
+            mix_col = tuple(mspec.get("mix_color", (0.1, 0.3, 0.95, 1.0)))
+            gmat.mix_color = mix_col
+            if mspec["fill_style"] == "GRADIENT":
+                gmat.gradient_type = mspec.get("gradient_type", "LINEAR")
+                gmat.gradient.elements[0].color = tuple(mspec["fill_color"])
+                gmat.gradient.elements[1].color = mix_col
+        if "texture_offset" in mspec:
+            gmat.texture_offset = tuple(mspec["texture_offset"])
+        if "texture_scale" in mspec:
+            gmat.texture_scale = tuple(mspec["texture_scale"])
+        if "texture_angle" in mspec:
+            gmat.texture_angle = float(mspec["texture_angle"])
+        if "texture_clamp" in mspec:
+            gmat.texture_clamp = bool(mspec["texture_clamp"])
+        if "pixel_size" in mspec:
+            gmat.pixel_size = float(mspec["pixel_size"])
+        if "placement_mode" in mspec:
+            gmat.placement_mode = mspec["placement_mode"]
+        if "placement_radius_spacing" in mspec:
+            gmat.placement_radius_spacing = float(mspec["placement_radius_spacing"])
+        if mspec.get("stroke_texture"):
+            gmat.stroke_image = mk_image(f"{mspec['name']}_StrokeImg", mspec["stroke_texture"])
+        if mspec.get("fill_texture"):
+            gmat.fill_image = mk_image(f"{mspec['name']}_FillImg", mspec["fill_texture"])
         gp_data.materials.append(mat)
 
     gp_obj = bpy.data.objects.new(f"GP_{sid}", gp_data)
@@ -645,6 +707,7 @@ def run_scenario(spec, out_dir: Path, inputs_dir: Path):
             grp.opacity = float(gs.get("opacity", 1.0))
         groups_by_name[gs["name"]] = grp
 
+    needs_handle_recalc = False
     vgroup_names_seen = set()
     layers_by_name = {}
     for ls in spec["layers"]:
@@ -666,7 +729,36 @@ def run_scenario(spec, out_dir: Path, inputs_dir: Path):
             strokes_to_write = fspec["strokes"]
             if fspec.get("drawing_id") and fspec["drawing_id"] in spec["shared_drawings"]:
                 strokes_to_write = spec["shared_drawings"][fspec["drawing_id"]]
-            write_strokes_to_drawing(gp_obj, frame.drawing, strokes_to_write, vgroup_names_seen)
+            if write_strokes_to_drawing(gp_obj, frame.drawing, strokes_to_write, vgroup_names_seen):
+                needs_handle_recalc = True
+
+    if needs_handle_recalc:
+        gn = gp_obj.modifiers.new("CalcBezierHandles", "NODES")
+        ng = bpy.data.node_groups.new("CalcBezierHandlesNG", "GeometryNodeTree")
+        ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+        ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+        gi = ng.nodes.new("NodeGroupInput")
+        go = ng.nodes.new("NodeGroupOutput")
+        g2c = ng.nodes.new("GeometryNodeGreasePencilToCurves")
+        na = ng.nodes.new("GeometryNodeInputNamedAttribute")
+        na.data_type = "BOOLEAN"
+        na.inputs[0].default_value = "calc_auto"
+        nv = ng.nodes.new("GeometryNodeInputNamedAttribute")
+        nv.data_type = "BOOLEAN"
+        nv.inputs[0].default_value = "calc_vec"
+        sha = ng.nodes.new("GeometryNodeCurveSetHandles")
+        sha.handle_type = "AUTO"
+        shv = ng.nodes.new("GeometryNodeCurveSetHandles")
+        shv.handle_type = "VECTOR"
+        c2g = ng.nodes.new("GeometryNodeCurvesToGreasePencil")
+        ng.links.new(gi.outputs[0], g2c.inputs[0])
+        ng.links.new(g2c.outputs[0], sha.inputs[0])
+        ng.links.new(na.outputs[0], sha.inputs["Selection"])
+        ng.links.new(sha.outputs[0], shv.inputs[0])
+        ng.links.new(nv.outputs[0], shv.inputs["Selection"])
+        ng.links.new(shv.outputs[0], c2g.inputs[0])
+        ng.links.new(c2g.outputs[0], go.inputs[0])
+        gn.node_group = ng
 
     for ls in spec["layers"]:
         layer = layers_by_name[ls["name"]]
