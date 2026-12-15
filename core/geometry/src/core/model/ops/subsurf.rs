@@ -11,7 +11,7 @@ pub fn subsurf_catmull_clark(mesh: &PolyMesh, levels: usize, op_id: u32) -> Poly
 /// Simple / linear midpoint subdivision (`levels` iterations): splits faces/edges while
 /// keeping original vertices unsmoothed (matches Blender `Subdivide Mesh` / Simple subsurf).
 pub fn subdivide_mesh_linear(mesh: &PolyMesh, levels: usize, op_id: u32) -> PolyMesh {
-    let mut curr = mesh.clone();
+    let mut curr = sanitize_subsurf_input(mesh);
     let mut sharpness = BTreeMap::new();
     for _ in 0..levels.min(6) {
         if curr.faces.len().saturating_mul(4) > 2_000_000 {
@@ -35,6 +35,44 @@ pub fn subsurf_catmull_clark_creased(
     subsurf_catmull_clark_ex(mesh, levels, crease_deg, false, op_id)
 }
 
+/// Drop faces that would panic the step kernel (out-of-range vertex
+/// indices or fewer than 3 corners), keeping named-layer rows aligned
+/// when present (audit C11). Valid meshes are returned unchanged.
+fn sanitize_subsurf_input(mesh: &PolyMesh) -> PolyMesh {
+    let keep: Vec<bool> = mesh
+        .faces
+        .iter()
+        .map(|f| f.verts.len() >= 3 && f.verts.iter().all(|&vi| vi < mesh.verts.len()))
+        .collect();
+    if keep.iter().all(|&k| k) {
+        return mesh.clone();
+    }
+    let mut clean = mesh.clone();
+    let mut faces = Vec::with_capacity(mesh.faces.len());
+    let mut layer_rows: std::collections::BTreeMap<String, Vec<Vec<[f32; 2]>>> =
+        std::collections::BTreeMap::new();
+    for (name, layer) in &mesh.uv_layers {
+        if layer.len() == mesh.faces.len() {
+            layer_rows.insert(name.clone(), Vec::new());
+        }
+    }
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        if keep[fi] {
+            faces.push(face.clone());
+            for (name, layer) in &mesh.uv_layers {
+                if let Some(out_layer) = layer_rows.get_mut(name) {
+                    out_layer.push(layer[fi].clone());
+                }
+            }
+        }
+    }
+    clean.faces = faces;
+    for (name, rows) in layer_rows {
+        clean.uv_layers.insert(name, rows);
+    }
+    clean
+}
+
 /// Catmull-Clark subdivision with explicit control over OpenSubdiv limit-surface evaluation
 /// (`use_limit_surface = true` matches Blender UI default; `false` returns the discrete control cage).
 /// Supports up to 6 subdivision levels and continuous per-edge `PolyMesh::edge_creases` weights.
@@ -46,7 +84,7 @@ pub fn subsurf_catmull_clark_ex(
     op_id: u32,
 ) -> PolyMesh {
     let cos_thresh = crease_deg.map(|d| d.to_radians().cos());
-    let mut curr = mesh.clone();
+    let mut curr = sanitize_subsurf_input(mesh);
     let mut sharpness: BTreeMap<(usize, usize), f64> = mesh
         .edge_creases
         .iter()

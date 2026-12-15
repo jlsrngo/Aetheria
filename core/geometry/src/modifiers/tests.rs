@@ -430,6 +430,40 @@ fn subsurf_preserves_uvs_and_layers() {
 }
 
 #[test]
+fn subsurf_invalid_faces_do_not_panic() {
+    // Audit C11: catmull_clark_step indexed verts without validation —
+    // an out-of-range face index panicked the whole stack evaluation.
+    use crate::core::model::primitives::make_box;
+    let mut m = make_box(2.0, 2.0, 2.0, 1);
+    let bogus = m.verts.len() + 5;
+    m.faces.push(crate::mesh::Face::new(
+        smallvec::smallvec![0, 1, bogus],
+        1,
+        1,
+    ));
+    let out = crate::core::ops::subsurf_catmull_clark(&m, 1, 1);
+    assert_eq!(out.faces.len(), 24, "invalid face dropped, box subdivides cleanly");
+}
+
+#[test]
+fn subsurf_digon_face_not_emitted_degenerate() {
+    // Audit C11: sub-3-vert faces emitted degenerate quads with repeated
+    // verts (and orphan face points). They must be dropped up front.
+    use crate::core::model::primitives::make_box;
+    let mut m = make_box(2.0, 2.0, 2.0, 1);
+    m.faces.push(crate::mesh::Face::new(smallvec::smallvec![0, 1], 1, 1));
+    let out = crate::core::ops::subsurf_catmull_clark(&m, 1, 1);
+    assert_eq!(out.faces.len(), 24);
+    assert!(
+        out.faces.iter().all(|f| {
+            let mut s = std::collections::BTreeSet::new();
+            f.verts.iter().all(|v| s.insert(*v))
+        }),
+        "no emitted face may repeat a vertex"
+    );
+}
+
+#[test]
 fn subsurf_preserves_colors_corner_normals_and_vertex_layers() {
     // Audit C7 residual: the subsurf step carried UVs/uv_layers but
     // dropped per-corner colors and corner_normals on emitted quads, and
