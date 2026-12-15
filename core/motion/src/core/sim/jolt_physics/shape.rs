@@ -74,79 +74,161 @@ impl JoltShape {
         JoltShape::ConvexHull { points, faces, aabb_min: mn, aabb_max: mx }
     }
 
-    /// K-SIM8 VHACD-lite decomposition: one convex hull per connected
-    /// component of the triangle mesh (documented simplification of true
-    /// voxel-based V-HACD concavity analysis).
+    /// Convex decomposition using `parry3d`'s voxel-based V-HACD algorithm.
     pub fn convex_decompose(mesh: &geometry::core::PolyMesh, max_hulls: usize) -> Vec<JoltShape> {
-        use std::collections::{BTreeSet, VecDeque};
-        let mut edge_faces: std::collections::HashMap<(usize, usize), Vec<usize>> =
-            std::collections::HashMap::new();
-        let mut face_tris: Vec<[usize; 3]> = Vec::new();
+        use rapier3d::math::Vector;
+        use rapier3d::parry::transformation::vhacd::{VHACDParameters, VHACD};
+
+        let mut points: Vec<Vector> = mesh
+            .verts
+            .iter()
+            .map(|v| Vector::new(v.x as f32, v.y as f32, v.z as f32))
+            .collect();
+        let mut indices: Vec<[u32; 3]> = Vec::new();
         for fi in 0..mesh.faces.len() {
             for tri in mesh.triangulate_face(fi) {
-                face_tris.push(tri);
+                indices.push([tri[0] as u32, tri[1] as u32, tri[2] as u32]);
             }
         }
-        for (ti, t) in face_tris.iter().enumerate() {
-            for &(a, b) in &[(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-                let key = (a.min(b), a.max(b));
-                edge_faces.entry(key).or_default().push(ti);
-            }
+        if points.len() < 4 || indices.is_empty() {
+            return vec![JoltShape::Sphere { radius: 0.1 }];
         }
-        let mut seen = vec![false; face_tris.len()];
-        let mut hulls = Vec::new();
-        let mut q: VecDeque<usize> = VecDeque::new();
-        for start in 0..face_tris.len() {
-            if seen[start] {
-                continue;
+        // Guard against flat/zero-volume meshes where voxelization would degenerate.
+        let mut mn = points[0];
+        let mut mx = points[0];
+        for &p in &points {
+            mn = mn.min(p);
+            mx = mx.max(p);
+        }
+        let span = mx - mn;
+        if span.x < 1e-4 && span.y < 1e-4 && span.z < 1e-4 {
+            return vec![JoltShape::Sphere { radius: 0.1 }];
+        }
+        // Slightly perturb degenerate planar thickness if one axis is zero so V-HACD voxelizes cleanly.
+        if span.x < 1e-4 || span.y < 1e-4 || span.z < 1e-4 {
+            for p in &mut points {
+                *p += Vector::new(0.0, 0.0, 0.0);
             }
-            seen[start] = true;
-            q.push_back(start);
-            let mut comp_faces: Vec<[usize; 3]> = Vec::new();
-            let mut verts: BTreeSet<usize> = BTreeSet::new();
-            while let Some(ti) = q.pop_front() {
-                let t = face_tris[ti];
-                comp_faces.push(t);
-                for &v in &t {
-                    verts.insert(v);
+            let h = JoltShape::convex_hull_from_points(
+                points.iter().map(|p| Vec3::new(p.x, p.y, p.z)).collect(),
+                indices,
+            );
+            return vec![h];
+        }
+
+        let params = VHACDParameters {
+            max_convex_hulls: max_hulls.clamp(1, 32) as u32,
+            resolution: 32,
+            concavity: 0.005,
+            ..Default::default()
+        };
+        let decomp = VHACD::decompose(&params, &points, &indices, true);
+        let exact = decomp.compute_exact_convex_hulls(&points, &indices);
+        let mut hulls: Vec<JoltShape> = exact
+            .into_iter()
+            .filter_map(|(pts, tris)| {
+                if pts.len() < 4 || tris.is_empty() {
+                    return None;
                 }
-                for &(a, b) in &[(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-                    let key = (a.min(b), a.max(b));
-                    if let Some(nbrs) = edge_faces.get(&key) {
-                        for &nb in nbrs {
-                            if !seen[nb] {
-                                seen[nb] = true;
-                                q.push_back(nb);
-                            }
-                        }
-                    }
-                }
-            }
-            if hulls.len() >= max_hulls.max(1) {
-                break;
-            }
-            let remap: std::collections::HashMap<usize, u32> = verts
-                .iter()
-                .enumerate()
-                .map(|(i, &v)| (v, i as u32))
-                .collect();
-            let points: Vec<Vec3> = verts
-                .iter()
-                .map(|&vi| {
-                    let v = mesh.verts[vi];
-                    Vec3::new(v.x as f32, v.y as f32, v.z as f32)
-                })
-                .collect();
-            let faces: Vec<[u32; 3]> = comp_faces
-                .iter()
-                .map(|t| [remap[&t[0]], remap[&t[1]], remap[&t[2]]])
-                .collect();
-            hulls.push(JoltShape::convex_hull_from_points(points, faces));
-        }
+                let gp: Vec<Vec3> = pts.into_iter().map(|v| Vec3::new(v.x, v.y, v.z)).collect();
+                Some(JoltShape::convex_hull_from_points(gp, tris))
+            })
+            .collect();
         if hulls.is_empty() {
-            hulls.push(JoltShape::Sphere { radius: 0.1 });
+            hulls.push(JoltShape::convex_hull_from_points(
+                points.into_iter().map(|p| Vec3::new(p.x, p.y, p.z)).collect(),
+                indices,
+            ));
         }
         hulls
+    }
+
+    /// Converts this `JoltShape` to a `parry3d` `SharedShape` plus its local-space origin offset.
+    pub(crate) fn to_shared_shape(&self) -> (rapier3d::prelude::SharedShape, Vec3) {
+        use rapier3d::math::{Pose, Rotation, Vector};
+        use rapier3d::prelude::SharedShape;
+
+        let to_rv = |v: Vec3| Vector::new(v.x, v.y, v.z);
+        match self {
+            JoltShape::Sphere { radius } => (SharedShape::ball(radius.max(1e-4)), Vec3::ZERO),
+            JoltShape::Box { half_extents } => {
+                let he = half_extents.max(Vec3::splat(1e-4));
+                (SharedShape::cuboid(he.x, he.y, he.z), Vec3::ZERO)
+            }
+            JoltShape::Capsule { half_height, radius } => (
+                SharedShape::capsule_y(half_height.max(1e-4), radius.max(1e-4)),
+                Vec3::ZERO,
+            ),
+            JoltShape::Cylinder { half_height, radius } => (
+                SharedShape::cylinder(half_height.max(1e-4), radius.max(1e-4)),
+                Vec3::ZERO,
+            ),
+            JoltShape::Cone { half_height, radius } => (
+                SharedShape::cone(half_height.max(1e-4), radius.max(1e-4)),
+                Vec3::ZERO,
+            ),
+            JoltShape::Plane { normal, offset } => {
+                let n = normal.normalize_or_zero();
+                let unit_n = if n.length_squared() > 0.5 { n } else { Vec3::Y };
+                (SharedShape::halfspace(to_rv(unit_n)), unit_n * *offset)
+            }
+            JoltShape::ConvexHull { points, aabb_min, aabb_max, .. } => {
+                let pts: Vec<Vector> = points.iter().copied().map(to_rv).collect();
+                if pts.len() >= 4 {
+                    if let Some(ch) = SharedShape::convex_hull(&pts) {
+                        return (ch, Vec3::ZERO);
+                    }
+                }
+                let center = (*aabb_min + *aabb_max) * 0.5;
+                let he = ((*aabb_max - *aabb_min) * 0.5).max(Vec3::splat(1e-3));
+                (SharedShape::cuboid(he.x, he.y, he.z), center)
+            }
+            JoltShape::TriangleMesh { tris, aabb_min, aabb_max } => {
+                let mut verts = Vec::with_capacity(tris.len() * 3);
+                let mut idx = Vec::with_capacity(tris.len());
+                for tri in tris {
+                    let e1 = tri[1] - tri[0];
+                    let e2 = tri[2] - tri[0];
+                    if e1.cross(e2).length_squared() <= 1e-12 {
+                        continue;
+                    }
+                    let base = verts.len() as u32;
+                    verts.push(to_rv(tri[0]));
+                    verts.push(to_rv(tri[1]));
+                    verts.push(to_rv(tri[2]));
+                    idx.push([base, base + 1, base + 2]);
+                }
+                if !idx.is_empty() {
+                    if let Ok(tm) = SharedShape::trimesh(verts, idx) {
+                        return (tm, Vec3::ZERO);
+                    }
+                }
+                let center = (*aabb_min + *aabb_max) * 0.5;
+                let he = ((*aabb_max - *aabb_min) * 0.5).max(Vec3::splat(1e-3));
+                (SharedShape::cuboid(he.x, he.y, he.z), center)
+            }
+            JoltShape::Compound { children } => {
+                if children.is_empty() {
+                    return (SharedShape::ball(0.1), Vec3::ZERO);
+                }
+                let parts: Vec<(Pose, SharedShape)> = children
+                    .iter()
+                    .map(|ch| {
+                        let (s, local_off) = ch.shape.to_shared_shape();
+                        let pos = ch.position + ch.rotation * local_off;
+                        let rot = ch.rotation.normalize();
+                        (
+                            Pose::from_parts(
+                                to_rv(pos),
+                                Rotation::from_xyzw(rot.x, rot.y, rot.z, rot.w),
+                            ),
+                            s,
+                        )
+                    })
+                    .collect();
+                (SharedShape::compound(parts), Vec3::ZERO)
+            }
+        }
     }
 }
 

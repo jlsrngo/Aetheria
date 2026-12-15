@@ -223,6 +223,7 @@ fn fft2_with_plan(
     }
 }
 
+#[cfg(test)]
 fn fft2(grid: &mut [Complex<f32>], m: usize, n: usize, invert: bool) {
     let mut planner = FftPlanner::<f32>::new();
     let plan_m = if invert {

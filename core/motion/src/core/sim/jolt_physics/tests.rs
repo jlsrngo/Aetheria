@@ -366,3 +366,170 @@ fn jolt_embedded_box_depenetrates_without_upward_launch() {
         c_embedded
     );
 }
+
+#[test]
+fn rapier_convex_hull_vs_convex_hull_and_trimesh_collision() {
+    let mut sys = JoltPhysicsSystem::new();
+    // Static beveled wedge TriangleMesh ramp
+    let floor_tris = vec![
+        [Vec3::new(-3.0, 0.0, -3.0), Vec3::new(-3.0, 0.0, 3.0), Vec3::new(3.0, 0.0, 3.0)],
+        [Vec3::new(-3.0, 0.0, -3.0), Vec3::new(3.0, 0.0, 3.0), Vec3::new(3.0, 0.0, -3.0)],
+    ];
+    let mut ramp_settings = BodyCreationSettings::static_box("floor_mesh", Vec3::ZERO, Vec3::splat(1.0));
+    ramp_settings.shape = JoltShape::TriangleMesh {
+        tris: floor_tris,
+        aabb_min: Vec3::new(-3.0, -0.05, -3.0),
+        aabb_max: Vec3::new(3.0, 0.05, 3.0),
+    };
+    sys.add_body(ramp_settings);
+
+    // Chamfered frustum convex hull (flat top & bottom faces)
+    let hull_pts = vec![
+        Vec3::new(-0.35, -0.3, -0.35),
+        Vec3::new(0.35, -0.3, -0.35),
+        Vec3::new(0.35, -0.3, 0.35),
+        Vec3::new(-0.35, -0.3, 0.35),
+        Vec3::new(-0.25, 0.3, -0.25),
+        Vec3::new(0.25, 0.3, -0.25),
+        Vec3::new(0.25, 0.3, 0.25),
+        Vec3::new(-0.25, 0.3, 0.25),
+    ];
+    let hull_shape = JoltShape::convex_hull_from_points(hull_pts, vec![[0, 1, 4], [1, 2, 5], [2, 3, 6], [3, 0, 7]]);
+    let h1 = sys.add_body(BodyCreationSettings::dynamic_shape(
+        "hull_bottom",
+        hull_shape.clone(),
+        Vec3::new(0.0, 0.4, 0.0),
+        2.0,
+    ));
+    let h2 = sys.add_body(BodyCreationSettings::dynamic_shape(
+        "hull_top",
+        hull_shape,
+        Vec3::new(0.0, 1.3, 0.0),
+        1.5,
+    ));
+    for _ in 0..150 {
+        sys.update(1.0 / 60.0);
+    }
+    let y1 = sys.body(h1).unwrap().position.y;
+    let y2 = sys.body(h2).unwrap().position.y;
+    assert!(y1 > 0.25 && y1 < 0.35, "lower hull must rest on TriangleMesh floor, y1={y1}");
+    assert!(y2 > y1 + 0.5, "upper hull must stack on top of lower hull, y1={y1}, y2={y2}");
+}
+
+#[test]
+fn rapier_cylinder_and_cone_rest_on_ground_and_collide_with_box() {
+    let mut sys = JoltPhysicsSystem::new();
+    sys.add_body(BodyCreationSettings::static_plane("ground", Vec3::Y, 0.0));
+    let cyl = sys.add_body(BodyCreationSettings::dynamic_cylinder(
+        "cyl",
+        Vec3::new(-0.6, 1.2, 0.0),
+        0.4,
+        0.25,
+        2.0,
+    ));
+    let cone = sys.add_body(BodyCreationSettings::dynamic_cone(
+        "cone",
+        Vec3::new(0.6, 1.2, 0.0),
+        0.35,
+        0.3,
+        1.5,
+    ));
+    let striker = sys.add_body(BodyCreationSettings::dynamic_box(
+        "striker",
+        Vec3::new(-1.8, 0.35, 0.0),
+        Vec3::splat(0.25),
+        4.0,
+    ));
+    sys.set_linear_velocity(striker, Vec3::new(5.0, 0.0, 0.0));
+    for _ in 0..90 {
+        sys.update(1.0 / 60.0);
+    }
+    let p_cyl = sys.body(cyl).unwrap().position;
+    let p_cone = sys.body(cone).unwrap().position;
+    assert!(p_cyl.y > 0.05 && p_cyl.y < 1.0, "cylinder rested on floor: {p_cyl:?}");
+    assert!(p_cyl.x > -0.4, "box striker must knock cylinder +X: {p_cyl:?}");
+    assert!(p_cone.y > 0.05 && p_cone.y < 1.0, "cone rested on floor: {p_cone:?}");
+}
+
+#[test]
+fn rapier_five_box_stack_remains_stable_for_two_seconds() {
+    let mut sys = JoltPhysicsSystem::new();
+    sys.add_body(BodyCreationSettings::static_plane("ground", Vec3::Y, 0.0));
+    let mut ids = Vec::new();
+    for i in 0..5 {
+        let mut s = BodyCreationSettings::dynamic_box(
+            format!("b{i}"),
+            Vec3::new(0.0, 0.25 + (i as f32) * 0.505, 0.0),
+            Vec3::splat(0.25),
+            1.0,
+        );
+        s.friction = 0.8;
+        s.restitution = 0.0;
+        ids.push(sys.add_body(s));
+    }
+    for _ in 0..120 {
+        sys.update(1.0 / 60.0);
+    }
+    let top_pos = sys.body(*ids.last().unwrap()).unwrap().position;
+    assert!(top_pos.y > 2.15 && top_pos.y < 2.40, "5-box stack collapsed: top={top_pos:?}");
+    assert!(top_pos.x.abs() < 0.08 && top_pos.z.abs() < 0.08, "5-box stack drifted laterally: {top_pos:?}");
+}
+
+#[test]
+fn rapier_vhacd_decomposes_concave_l_shape_into_multiple_hulls() {
+    use geometry::core::math::Vec3 as DVec3;
+    use geometry::core::primitives::make_box;
+    use geometry::core::PolyMesh;
+
+    // Combine two orthogonal arms sharing a seam into one connected concave L-mesh.
+    let mut arm_a = make_box(2.0, 0.5, 0.5, 1);
+    arm_a.translate(DVec3::new(0.0, 0.0, 0.25));
+    let mut arm_b = make_box(0.5, 2.0, 0.5, 1);
+    arm_b.translate(DVec3::new(-0.75, 0.75, 0.25));
+    let mut l_mesh = PolyMesh::new();
+    for src in [&arm_a, &arm_b] {
+        let base = l_mesh.verts.len();
+        for &v in &src.verts {
+            l_mesh.add_vert(v);
+        }
+        for f in &src.faces {
+            let idxs: Vec<usize> = f.verts.iter().map(|&vi| base + vi).collect();
+            l_mesh.add_face(idxs.as_slice(), f.mat_id as u32, None);
+        }
+    }
+    let hulls = JoltShape::convex_decompose(&l_mesh, 8);
+    assert!(
+        hulls.len() >= 2,
+        "V-HACD must decompose concave L-mesh into >=2 hulls, got {}",
+        hulls.len()
+    );
+    assert!(hulls.iter().all(|h| matches!(h, JoltShape::ConvexHull { .. })));
+}
+
+#[test]
+fn rapier_ccd_prevents_high_speed_bullet_tunneling_thin_wall() {
+    let mut sys = JoltPhysicsSystem::new();
+    sys.gravity = Vec3::ZERO;
+    sys.substeps = 1;
+    // Thin wall at x = 1.0 (thickness 0.04m)
+    sys.add_body(BodyCreationSettings::static_box(
+        "thin_wall",
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.02, 2.0, 2.0),
+    ));
+    let mut bullet = BodyCreationSettings::dynamic_sphere(
+        "bullet",
+        Vec3::new(0.0, 0.0, 0.0),
+        0.1,
+        1.0,
+    );
+    bullet.restitution = 0.0;
+    let bid = sys.add_body(bullet);
+    // 180 m/s moves 3.0m per 1/60s step (15x bullet diameter per frame!).
+    sys.set_linear_velocity(bid, Vec3::new(180.0, 0.0, 0.0));
+    for _ in 0..5 {
+        sys.update(1.0 / 60.0);
+    }
+    let x = sys.body(bid).unwrap().position.x;
+    assert!(x < 1.05, "CCD must stop high-speed bullet before tunneling past x=1.0, got x={x}");
+}
