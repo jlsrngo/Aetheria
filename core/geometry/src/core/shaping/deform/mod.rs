@@ -27,8 +27,7 @@ mod solidify;
 mod tests;
 
 pub use deformers::{
-    deform_curve, deform_lattice, deform_simple, screw_profile, subdivide_for_deform,
-    symmetrize_mesh,
+    deform_curve, deform_lattice, deform_simple, screw_profile, symmetrize_mesh,
 };
 pub use noise::{deform_noise, deform_worley, worley_noise_3d};
 pub use solidify::{solidify_mesh, solidify_mesh_ex, solidify_mesh_nonmanifold};
