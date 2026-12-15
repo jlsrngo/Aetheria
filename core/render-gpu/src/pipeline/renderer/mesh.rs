@@ -210,6 +210,17 @@ impl RigRenderer {
         self.gbuffer.remove_gp_layer_shader_fx(key);
     }
 
+    /// Uploads (or clears) optional RGBA8 sRGB stroke/fill bitmap textures for a GP layer.
+    pub fn upload_gp_layer_textures(
+        &mut self,
+        key: u64,
+        stroke_tex: Option<(&[u8], u32, u32)>,
+        fill_tex: Option<(&[u8], u32, u32)>,
+    ) {
+        self.gbuffer
+            .upload_gp_layer_textures(&self.device, &self.queue, key, stroke_tex, fill_tex);
+    }
+
     /// K-REN19: uploads a point cloud via the splat pass (tiny sigma billboards).
     pub fn upload_point_cloud(
         &mut self,
