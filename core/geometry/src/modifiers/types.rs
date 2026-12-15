@@ -354,7 +354,10 @@ pub enum ModifierKind {
         #[serde(default = "default_one_f64")]
         weight: f64,
     },
-    /// Uniform scale build factor from centroid (Blender Build, static frame).
+    /// Progressive face reveal (Blender Build, GEO-07): `factor` is build
+    /// progress `0..=1`; faces appear in centroid-distance order from the
+    /// mesh center. (Previously this scaled the mesh from its centroid,
+    /// which is not Blender's Build.)
     Build {
         #[serde(default = "default_one_f64")]
         factor: f64,

@@ -441,21 +441,19 @@ fn build_explode_warp_uvproject_shapekey_datatransfer_skin() {
     use crate::core::model::primitives::{make_box, make_sphere};
     let base = make_box(2.0, 2.0, 2.0, 1);
 
-    // Build scales from centroid.
+    // Build reveals faces by progress (GEO-07): factor 0.5 keeps 3 of 6
+    // cube faces; vertices remain the original cube corners (no scaling).
     let mut build_stack = ModifierStack::new();
     build_stack.push("build", ModifierKind::Build { factor: 0.5 });
     let built = build_stack.evaluate(&base, 10).unwrap();
-    let built_span = built
-        .verts
-        .iter()
-        .map(|v| v.x)
-        .fold(f64::NEG_INFINITY, f64::max)
-        - built
+    assert_eq!(built.faces.len(), 3, "half the cube faces revealed");
+    assert!(
+        built
             .verts
             .iter()
-            .map(|v| v.x)
-            .fold(f64::INFINITY, f64::min);
-    assert!((built_span - 1.0).abs() < 1e-9, "scaled span {built_span}");
+            .all(|v| v.x.abs() <= 1.0 + 1e-9 && v.y.abs() <= 1.0 + 1e-9 && v.z.abs() <= 1.0 + 1e-9),
+        "revealed verts stay on the original cube corners"
+    );
 
     // Explode duplicates verts per face and moves faces apart.
     let mut explode_stack = ModifierStack::new();
@@ -1879,4 +1877,65 @@ fn geo06_decimate_mesh_ratio_floor_is_unified() {
         out01.faces.len()
     );
     assert!(out01.faces.len() <= out05.faces.len());
+}
+
+#[test]
+fn geo07_build_reveal_progress_zero_and_full() {
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+
+    let mut none_stack = ModifierStack::new();
+    none_stack.push("build", ModifierKind::Build { factor: 0.0 });
+    let none = none_stack.evaluate(&base, 10).unwrap();
+    assert_eq!(none.faces.len(), 0, "progress 0 reveals nothing");
+
+    let mut full_stack = ModifierStack::new();
+    full_stack.push("build", ModifierKind::Build { factor: 1.0 });
+    let full = full_stack.evaluate(&base, 10).unwrap();
+    assert_eq!(full.faces.len(), base.faces.len(), "progress 1 reveals everything");
+    assert_eq!(full.verts.len(), base.verts.len());
+}
+
+#[test]
+fn geo07_skin_uses_per_vertex_layer_radii() {
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+
+    let mut legacy = ModifierStack::new();
+    legacy.push("skin", ModifierKind::Skin { radius: 0.2 });
+    let legacy_out = legacy.evaluate(&base, 10).unwrap();
+
+    // Layer radii 0.05 everywhere: limbs must come out thinner than the
+    // uniform-radius legacy path despite the same modifier radius param.
+    let mut layered = base.clone();
+    layered.skin_vertices = vec![
+        crate::mesh::SkinVertex {
+            radius: [0.05, 0.05],
+            root: false,
+        };
+        base.verts.len()
+    ];
+    let mut layer_stack = ModifierStack::new();
+    layer_stack.push("skin", ModifierKind::Skin { radius: 0.2 });
+    let layered_out = layer_stack.evaluate(&layered, 10).unwrap();
+    assert!(
+        layered_out.aabb().size().x < legacy_out.aabb().size().x,
+        "layer radii 0.05 must produce thinner limbs: layered {} vs legacy {}",
+        layered_out.aabb().size().x,
+        legacy_out.aabb().size().x
+    );
+
+    // A zero-radius skin vertex excludes its incident edges from the skeleton.
+    let mut holed = layered.clone();
+    holed.skin_vertices[0] = crate::mesh::SkinVertex {
+        radius: [0.0, 0.0],
+        root: false,
+    };
+    let holed_out = layer_stack.evaluate(&holed, 10).unwrap();
+    assert!(
+        holed_out.faces.len() < layered_out.faces.len(),
+        "zero-radius vertex must drop its limbs: {} vs {} faces",
+        holed_out.faces.len(),
+        layered_out.faces.len()
+    );
 }

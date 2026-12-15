@@ -48,6 +48,80 @@ fn with_authoring_creases(
     Ok(Some(out))
 }
 
+/// Blender Build modifier semantics (GEO-07): reveal the first
+/// `ceil(factor * n)` faces ordered by centroid distance from the mesh
+/// AABB center (ties by face index), with vertices compactly remapped.
+/// `factor >= 1` (or non-finite) returns the mesh unchanged; `factor <= 0`
+/// reveals nothing.
+fn apply_build_reveal(mesh: &PolyMesh, factor: f64, _op_id: u32) -> PolyMesh {
+    if mesh.faces.is_empty() || !factor.is_finite() || factor >= 1.0 {
+        return mesh.clone();
+    }
+    if factor <= 0.0 {
+        let mut out = mesh.clone();
+        out.faces.clear();
+        return out;
+    }
+    let center = mesh.aabb().center();
+    let mut order: Vec<usize> = (0..mesh.faces.len()).collect();
+    let dist = |fi: usize, mesh: &PolyMesh| -> f64 {
+        let f = &mesh.faces[fi];
+        let c = f
+            .verts
+            .iter()
+            .map(|&vi| mesh.verts[vi])
+            .fold(Vec3::ZERO, |acc, v| acc + v)
+            * (1.0 / f.verts.len().max(1) as f64);
+        (c - center).len()
+    };
+    order.sort_by(|&x, &y| {
+        dist(x, mesh)
+            .partial_cmp(&dist(y, mesh))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| x.cmp(&y))
+    });
+    let keep_count = ((factor * mesh.faces.len() as f64).ceil() as usize).clamp(1, mesh.faces.len());
+    let kept: std::collections::BTreeSet<usize> = order[..keep_count].iter().copied().collect();
+
+    let skin_aligned = !mesh.skin_vertices.is_empty() && mesh.skin_vertices.len() == mesh.verts.len();
+    let mut out = mesh.clone();
+    out.verts.clear();
+    out.faces.clear();
+    if skin_aligned {
+        out.skin_vertices.clear();
+    }
+    out.edge_creases.clear();
+    let mut remap: Vec<Option<usize>> = vec![None; mesh.verts.len()];
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        if !kept.contains(&fi) {
+            continue;
+        }
+        let mut nf = face.clone();
+        for vi in &mut nf.verts {
+            let mapped = match remap[*vi] {
+                Some(id) => id,
+                None => {
+                    let id = out.verts.len();
+                    out.verts.push(mesh.verts[*vi]);
+                    if skin_aligned {
+                        out.skin_vertices.push(mesh.skin_vertices[*vi]);
+                    }
+                    remap[*vi] = Some(id);
+                    id
+                }
+            };
+            *vi = mapped;
+        }
+        out.faces.push(nf);
+    }
+    for ((a, b), w) in &mesh.edge_creases {
+        if let (Some(na), Some(nb)) = (remap[*a], remap[*b]) {
+            out.edge_creases.insert((na.min(nb), na.max(nb)), *w);
+        }
+    }
+    out
+}
+
 impl ModifierStack {
     pub fn new() -> Self {
         Self::default()
@@ -428,17 +502,7 @@ impl ModifierStack {
                     }
                     out
                 }
-                ModifierKind::Build { factor } => {
-                    let mut out = cur.clone();
-                    if !out.verts.is_empty() {
-                        let centroid = out.verts.iter().fold(Vec3::ZERO, |acc, v| acc + *v)
-                            * (1.0 / out.verts.len() as f64);
-                        for v in out.verts.iter_mut() {
-                            *v = centroid + (*v - centroid) * *factor;
-                        }
-                    }
-                    out
-                }
+                ModifierKind::Build { factor } => apply_build_reveal(&cur, *factor, op_id),
                 ModifierKind::Explode { factor } => apply_explode(&cur, *factor),
                 ModifierKind::Warp {
                     center,

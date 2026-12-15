@@ -242,6 +242,21 @@ pub struct EdgeAdjacency {
     pub directed_counts: HashMap<(usize, usize), usize>,
 }
 
+/// Per-vertex skin data (Blender Skin modifier `skin_vertices`, GEO-07):
+/// radius pair (root -> tip) and root flag. `PolyMesh::skin_vertices` is
+/// aligned with `verts` when non-empty; empty means no skin layer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct SkinVertex {
+    #[serde(default = "default_skin_radius_pair")]
+    pub radius: [f32; 2],
+    #[serde(default)]
+    pub root: bool,
+}
+
+fn default_skin_radius_pair() -> [f32; 2] {
+    [0.3, 0.3]
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PolyMesh {
     pub verts: Vec<Vec3>,
@@ -267,6 +282,9 @@ pub struct PolyMesh {
     /// Per-edge semi-sharp Catmull-Clark crease weights (`0.0..=1.0`, canonical `(min_v, max_v)` key).
     #[serde(default)]
     pub edge_creases: BTreeMap<(usize, usize), f32>,
+    /// Per-vertex skin layer aligned with `verts` when non-empty (GEO-07).
+    #[serde(default)]
+    pub skin_vertices: Vec<SkinVertex>,
     next_lineage: LineageId,
 }
 
@@ -293,6 +311,7 @@ impl PolyMesh {
             uv_layers: std::collections::BTreeMap::new(),
             active_uv_layer: None,
             edge_creases: std::collections::BTreeMap::new(),
+            skin_vertices: Vec::new(),
             next_lineage: 1,
         }
     }
@@ -990,6 +1009,12 @@ impl PolyMesh {
     pub fn append_mesh(&mut self, other: &PolyMesh) {
         let offset = self.verts.len();
         self.verts.extend_from_slice(&other.verts);
+        if !self.skin_vertices.is_empty() {
+            // Keep the skin layer aligned with verts: appended verts without
+            // skin data get the zero entry (excluded from the skeleton when
+            // the layer is used); `other`'s skin data is not carried over.
+            self.skin_vertices.resize(self.verts.len(), SkinVertex::default());
+        }
         let surf_offset = self.surfaces.len() as u32;
         self.surfaces.extend_from_slice(&other.surfaces);
         let default_other_mat = if other.materials.is_empty() && !self.materials.is_empty() && !other.faces.is_empty() {
