@@ -1,4 +1,14 @@
 //! Surface Nets voxel remesher (scanline-parity voxelizer + dual contouring + smoothing).
+//!
+//! GEO-04 documented dual ownership: this PolyMesh-native remesher is
+//! canonical for the modeling path (Scene ops + `forma_bridge.rs`). The
+//! print-prep path (`hullyeah_bridge.rs`) uses the vendored `conditioning`
+//! crate's SDF/Freudenthal remesher on its own `Mesh` type (broken-soup
+//! input domain). Unifying both behind `conditioning` (the `docs/GEOMETRY.md`
+//! routing owner) requires a dependency-direction decision — conditioning
+//! is zero-dependency vendored code — so both implementations are
+//! maintained deliberately until that decision is taken. See
+//! `DOKUMENTASI-GAP-PARITAS-BLENDER.md` Kategori 1.4.
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use smallvec::smallvec;

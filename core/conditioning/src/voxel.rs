@@ -6,6 +6,16 @@
 //! or giant missing faces) into a mathematically guaranteed 100% watertight (`WT=ok, B=0,
 //! NM=0, WC=0`), zero-self-intersection outer manifold solid while preserving multi-material
 //! PBR assignments & named sub-parts via BVH nearest-triangle transfer.
+//!
+//! GEO-04 documented dual ownership: this vendored remesher is canonical
+//! for the print-prep path (`hullyeah_bridge.rs`, broken-soup input domain
+//! on this crate's own `Mesh` type). The modeling path (`forma_bridge.rs`)
+//! uses geometry's PolyMesh-native Surface-Nets remesher instead.
+//! Unifying both behind this crate (the `docs/GEOMETRY.md` routing owner)
+//! requires a dependency-direction decision — this crate is deliberately
+//! zero-dependency vendored code — so both implementations are maintained
+//! deliberately until that decision is taken. See
+//! `DOKUMENTASI-GAP-PARITAS-BLENDER.md` Kategori 1.4.
 
 use crate::bvh::{closest_pt_on_tri, TriBvh};
 use crate::math::Vec3;

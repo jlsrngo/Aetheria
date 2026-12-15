@@ -1,3 +1,15 @@
+//! Adaptive UV unwrap & pack (print-prep path).
+//!
+//! GEO-04 documented dual ownership: this vendored ARAP + policy-scored
+//! packer is canonical for the print-prep path (`hullyeah_bridge.rs`) on
+//! this crate's own `Mesh` type. The modeling path (`forma_bridge.rs`)
+//! uses geometry's PolyMesh-native LSCM/ABF unwrap + MaxRects instead.
+//! Unifying both behind this crate (the `docs/GEOMETRY.md` routing owner)
+//! requires a dependency-direction decision — this crate is deliberately
+//! zero-dependency vendored code — so both implementations are maintained
+//! deliberately until that decision is taken. See
+//! `DOKUMENTASI-GAP-PARITAS-BLENDER.md` Kategori 1.4.
+
 use std::collections::{HashMap, VecDeque};
 use crate::math::{Vec2, Vec3};
 use crate::mesh::{Mesh, UvReport};

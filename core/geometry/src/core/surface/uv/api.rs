@@ -1,4 +1,14 @@
 //! Public unwrap entry points and the full unwrap pipeline.
+//!
+//! GEO-04 documented dual ownership: this PolyMesh-native unwrap/pack
+//! pipeline is canonical for the modeling path (Scene ops + `forma_bridge.rs`).
+//! The print-prep path (`hullyeah_bridge.rs`) uses the vendored
+//! `conditioning` crate's ARAP + policy-scored packer on its own `Mesh`
+//! type. Unifying both behind `conditioning` (the `docs/GEOMETRY.md`
+//! routing owner) requires a dependency-direction decision — conditioning
+//! is zero-dependency vendored code — so both implementations are
+//! maintained deliberately until that decision is taken. See
+//! `DOKUMENTASI-GAP-PARITAS-BLENDER.md` Kategori 1.4.
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use crate::uv_policy::{predict_policy_arm_cached, UvPolicy, UV_POLICY_ARMS};
