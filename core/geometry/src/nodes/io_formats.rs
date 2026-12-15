@@ -181,10 +181,6 @@ fn dynamic_tables(r: &mut BitReader<'_>) -> Result<(HuffTable, HuffTable), Strin
     ))
 }
 
-pub(crate) fn inflate_deflate(data: &[u8]) -> Result<Vec<u8>, String> {
-    inflate_deflate_limited(data, None)
-}
-
 /// DEFLATE decompression with an optional output-size cap (audit F29):
 /// exceeding `max_out` errors instead of expanding unboundedly.
 pub(crate) fn inflate_deflate_limited(data: &[u8], max_out: Option<usize>) -> Result<Vec<u8>, String> {
@@ -325,7 +321,8 @@ pub fn decode_gzip_if_needed(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if pos + 8 > bytes.len() {
         return Err("[CHECK] truncated gzip stream".into());
     }
-    inflate_deflate(&bytes[pos..bytes.len() - 8])
+    // Audit REG-N6: cap gzip expansion (was unbounded inflate).
+    inflate_deflate_limited(&bytes[pos..bytes.len() - 8], Some(512 * 1024 * 1024))
 }
 
 /// Fully decoded Niantic SPZ (§B2: previously only positions were read and

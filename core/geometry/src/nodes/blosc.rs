@@ -170,7 +170,8 @@ fn decode_split(compformat: u8, data: &[u8], expected: usize) -> Result<Vec<u8>,
             if data.len() < 2 {
                 return Err(err("truncated zlib block"));
             }
-            let out = super::io_formats::inflate_deflate(&data[2..])
+            // Audit REG-N6: cap expansion at the declared block size.
+            let out = super::io_formats::inflate_deflate_limited(&data[2..], Some(expected))
                 .map_err(|e| err(&format!("zlib block decode failed: {e}")))?;
             if out.len() != expected {
                 return Err(err("zlib block size mismatch"));
