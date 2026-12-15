@@ -455,8 +455,9 @@ fn mat4_transform_normal(m: &[[f64; 4]; 4], n: Vec3) -> Vec3 {
 }
 
 /// Read a whole float/normalized-int accessor of `expected_count` rows of
-/// `N` components (audit F5). Returns `Ok(None)` for unsupported layouts
-/// (optional attributes degrade gracefully, like COLOR_0 handling).
+/// `N` components (audit F5). Layout mismatches are errors (audit EF-N2:
+/// silently dropping a present-but-unreadable attribute hid data loss;
+/// absent attributes are the caller's `None` case and stay graceful).
 fn glb_read_f64_accessor<const N: usize>(
     bin: &[u8],
     accessors: &[Value],
@@ -470,19 +471,21 @@ fn glb_read_f64_accessor<const N: usize>(
         .get(acc_i as usize)
         .ok_or_else(|| format!("GLB {what} accessor OOB"))?;
     if acc.get("type").and_then(|v| v.as_str()) != Some(expected_type) {
-        return Ok(None);
+        return Err(format!("GLB {what} accessor type is not {expected_type}"));
     }
     let count = usize::try_from(acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0))
         .map_err(|_| format!("GLB {what} count overflow"))?;
     if count != expected_count {
-        return Ok(None);
+        return Err(format!(
+            "GLB {what} count {count} does not match POSITION count {expected_count}"
+        ));
     }
     let ctype = acc.get("componentType").and_then(|v| v.as_u64()).unwrap_or(5126);
     let comp_sz: usize = match ctype {
         5120 | 5121 => 1,
         5122 | 5123 => 2,
         5126 => 4,
-        _ => return Ok(None),
+        _ => return Err(format!("GLB {what} unsupported componentType {ctype}")),
     };
     let normalized = acc.get("normalized").and_then(|v| v.as_bool()).unwrap_or(false);
     let bv_i = acc
@@ -509,7 +512,7 @@ fn glb_read_f64_accessor<const N: usize>(
         .and_then(|e| e.checked_add(elem_sz))
         .is_some_and(|e| e <= bin.len());
     if stride < elem_sz || !end_ok {
-        return Ok(None);
+        return Err(format!("GLB {what} accessor buffer out of bounds"));
     }
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
