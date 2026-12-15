@@ -1588,6 +1588,7 @@ fn build_fbx_mesh(
         let mut vert_map: Vec<Option<usize>> = vec![None; shifted.len()];
         let mut cur_verts: SmallVec<[usize; 4]> = SmallVec::new();
         let mut cur_uvs: Vec<[f32; 2]> = Vec::new();
+        let mut cur_cns: Vec<Vec3> = Vec::new();
         let mut face_idx = 0usize;
 
         for (pvi, &raw_i) in geom.poly_idx.iter().enumerate() {
@@ -1654,11 +1655,15 @@ fn build_fbx_mesh(
                 if let Some(uv) = corner_uv {
                     cur_uvs.push(uv);
                 }
+                if let Some(n) = corner_normal {
+                    cur_cns.push(if n.len_sq() > 1e-18 { n.normalized() } else { n });
+                }
             }
             if is_end {
                 if cur_verts.len() >= 3 && cur_verts.first() == cur_verts.last() {
                     cur_verts.pop();
                     cur_uvs.pop();
+                    cur_cns.pop();
                 }
                 if cur_verts.len() >= 3 {
                     if mesh.faces.len() >= max_faces {
@@ -1669,6 +1674,10 @@ fn build_fbx_mesh(
                     if cur_uvs.len() == f.verts.len() {
                         f.uvs = std::mem::take(&mut cur_uvs);
                     }
+                    // Audit F6: per-corner split normals verbatim.
+                    if cur_cns.len() == f.verts.len() {
+                        f.corner_normals = std::mem::take(&mut cur_cns);
+                    }
                     if let Some(&mid) = geom.mat_indices.get(face_idx) {
                         f.mat_id = mid.max(0) as u16;
                     }
@@ -1676,6 +1685,7 @@ fn build_fbx_mesh(
                 }
                 cur_verts.clear();
                 cur_uvs.clear();
+                cur_cns.clear();
                 face_idx += 1;
             }
         }
@@ -2143,6 +2153,17 @@ Objects:  {
             "stored unit +z normals expected: {:?}",
             m.vertex_normals
         );
+        // Audit F6: the same normals persist per corner on the face.
+        assert_eq!(m.faces.len(), 1);
+        assert!(
+            m.faces[0]
+                .corner_normals
+                .iter()
+                .all(|n| (n.len() - 1.0).abs() < 1e-12 && n.z > 0.999),
+            "per-corner +z normals expected: {:?}",
+            m.faces[0].corner_normals
+        );
+        assert_eq!(m.faces[0].corner_normals.len(), m.faces[0].verts.len());
     }
 
     #[test]

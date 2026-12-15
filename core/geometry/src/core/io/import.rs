@@ -248,9 +248,11 @@ pub fn read_obj_bytes_with_limits(
     for raw_face in raw_faces {
         let has_uvs = raw_face.corners.iter().all(|c| c.1.is_some());
         let has_cols = raw_face.corners.iter().all(|c| raw_vcols[c.0].is_some());
+        let has_ns = raw_face.corners.iter().all(|c| c.2.is_some());
         let mut face_verts: SmallVec<[usize; 4]> = SmallVec::with_capacity(raw_face.corners.len());
         let mut face_uvs: Vec<[f32; 2]> = Vec::new();
         let mut face_cols: Vec<[f32; 4]> = Vec::new();
+        let mut face_cns: Vec<Vec3> = Vec::new();
         for (vi, vt, vn) in raw_face.corners {
             let p = raw_verts[vi];
             let mapped = *weld.entry(weld_key_q(p, quant)).or_insert_with(|| mesh.add_vert(p));
@@ -270,12 +272,17 @@ pub fn read_obj_bytes_with_limits(
                 if has_cols {
                     face_cols.push(raw_vcols[vi].unwrap());
                 }
+                if has_ns {
+                    // Audit F6: keep the per-corner split normal verbatim.
+                    face_cns.push(raw_normals[vn.unwrap()]);
+                }
             }
         }
         if face_verts.len() >= 3 && face_verts.first() == face_verts.last() {
             face_verts.pop();
             face_uvs.pop();
             face_cols.pop();
+            face_cns.pop();
         }
         if face_verts.len() >= 3 {
             let mut face = Face::new(face_verts, mesh.alloc_lineage(), 0).with_tag("imported");
@@ -288,6 +295,9 @@ pub fn read_obj_bytes_with_limits(
             }
             if face_cols.len() == face.verts.len() {
                 face.colors = face_cols;
+            }
+            if face_cns.len() == face.verts.len() {
+                face.corner_normals = face_cns;
             }
             mesh.faces.push(face);
         }
@@ -1347,6 +1357,13 @@ fn read_glb_geometry(
                     if let Some(ref uvs) = local_uvs {
                         out.faces[fi].uvs = vec![uvs[col_ord[0]], uvs[col_ord[1]], uvs[col_ord[2]]];
                     }
+                    // Audit F6: keep glTF split normals per corner
+                    // (weld averaging into vertex_normals remains as the
+                    // legacy channel).
+                    if let Some(ref normals) = local_normals {
+                        out.faces[fi].corner_normals =
+                            vec![normals[col_ord[0]], normals[col_ord[1]], normals[col_ord[2]]];
+                    }
                 }
             }
         }
@@ -1431,6 +1448,9 @@ pub fn union_glb_parts(parts: Vec<(String, PolyMesh)>) -> Result<PolyMesh, Strin
                         }).collect::<SmallVec<[usize; 4]>>();
                         let fi = shell.add_face(ring, src.op_id, Some("imported"));
                         shell.faces[fi].mat_id = src.mat_id;
+                        if src.corner_normals.len() == src.verts.len() {
+                            shell.faces[fi].corner_normals = src.corner_normals.clone();
+                        }
                     }
                     if shell.signed_volume() <= 0.0 {
                         return Err(format!("cannot union inward or volume-less shell in '{name}'"));
@@ -1494,6 +1514,18 @@ fn read_abc_bytes_with_limits(
             .get(sidx)
             .or_else(|| obj.xform_samples.first())
             .copied();
+        // Direction transform shared by stored normals (xform + Y-up).
+        let xf_dir = |n: [f32; 3]| -> Vec3 {
+            let tn = match xf {
+                Some(m) => Vec3::new(
+                    m[0] * n[0] as f64 + m[4] * n[1] as f64 + m[8] * n[2] as f64,
+                    m[1] * n[0] as f64 + m[5] * n[1] as f64 + m[9] * n[2] as f64,
+                    m[2] * n[0] as f64 + m[6] * n[1] as f64 + m[10] * n[2] as f64,
+                ),
+                None => Vec3::new(n[0] as f64, n[1] as f64, n[2] as f64),
+            };
+            if y_up { Vec3::new(tn.x, -tn.z, tn.y) } else { tn }
+        };
         let base = mesh.verts.len();
         for &p in pts0 {
             let sp = match xf {
@@ -1516,15 +1548,7 @@ fn read_abc_bytes_with_limits(
         if let Some(ns) = obj.normal_samples.get(sidx).filter(|ns| ns.len() == pts0.len()) {
             mesh.vertex_normals.resize(mesh.verts.len(), Vec3::ZERO);
             for (j, n) in ns.iter().enumerate() {
-                let tn = match xf {
-                    Some(m) => Vec3::new(
-                        m[0] * n[0] as f64 + m[4] * n[1] as f64 + m[8] * n[2] as f64,
-                        m[1] * n[0] as f64 + m[5] * n[1] as f64 + m[9] * n[2] as f64,
-                        m[2] * n[0] as f64 + m[6] * n[1] as f64 + m[10] * n[2] as f64,
-                    ),
-                    None => Vec3::new(n[0] as f64, n[1] as f64, n[2] as f64),
-                };
-                let tn = if y_up { Vec3::new(tn.x, -tn.z, tn.y) } else { tn };
+                let tn = xf_dir(*n);
                 mesh.vertex_normals[base + j] = if tn.len_sq() > 1e-18 { tn.normalized() } else { Vec3::ZERO };
             }
         }
@@ -1549,15 +1573,7 @@ fn read_abc_bytes_with_limits(
                             .unwrap_or(0)
                             .max(0) as usize;
                         let n = ns[ccursor + k];
-                        let tn = match xf {
-                            Some(m) => Vec3::new(
-                                m[0] * n[0] as f64 + m[4] * n[1] as f64 + m[8] * n[2] as f64,
-                                m[1] * n[0] as f64 + m[5] * n[1] as f64 + m[9] * n[2] as f64,
-                                m[2] * n[0] as f64 + m[6] * n[1] as f64 + m[10] * n[2] as f64,
-                            ),
-                            None => Vec3::new(n[0] as f64, n[1] as f64, n[2] as f64),
-                        };
-                        let tn = if y_up { Vec3::new(tn.x, -tn.z, tn.y) } else { tn };
+                        let tn = xf_dir(n);
                         if base + vi < mesh.vertex_normals.len() {
                             mesh.vertex_normals[base + vi] += tn;
                         }
@@ -1611,6 +1627,14 @@ fn read_abc_bytes_with_limits(
                     if complete && uvs.len() == cnt {
                         mesh.faces[nf].uvs = uvs;
                     }
+                }
+                // Audit F6: face-varying normals stored per corner.
+                // File order is CW; the reader reversed face_indices to
+                // CCW, so imported corner k maps to file corner cnt-1-k.
+                if let Some(ns) = ns_fvr {
+                    mesh.faces[nf].corner_normals = (0..cnt)
+                        .map(|k| xf_dir(ns[cursor + (cnt - 1 - k)]))
+                        .collect();
                 }
             }
             cursor += cnt;
@@ -1735,6 +1759,52 @@ mod tests {
     }
 
     #[test]
+    fn obj_split_normals_survive_roundtrip_per_corner() {
+        // Audit F6 regression: two triangles share welded vertices but
+        // carry distinct per-corner normals; the split must survive
+        // import, export, and re-import (not averaged away).
+        let obj = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nvn 0 0 1\nvn 0 1 0\nf 1//1 2//1 3//1\nf 2//2 4//2 3//2\n";
+        let m = read_obj_bytes_with_limits(obj.as_bytes(), 1024 * 1024, 1000).unwrap();
+        assert_eq!(m.faces.len(), 2);
+        // OBJ vn (0,0,1) -> engine (0,-1,0); OBJ vn (0,1,0) -> engine (0,0,1).
+        assert!(
+            m.faces[0]
+                .corner_normals
+                .iter()
+                .all(|n| (n.y + 1.0).abs() < 1e-9 && n.x.abs() < 1e-9 && n.z.abs() < 1e-9),
+            "face0 split normals: {:?}",
+            m.faces[0].corner_normals
+        );
+        assert!(
+            m.faces[1]
+                .corner_normals
+                .iter()
+                .all(|n| (n.z - 1.0).abs() < 1e-9 && n.x.abs() < 1e-9 && n.y.abs() < 1e-9),
+            "face1 split normals: {:?}",
+            m.faces[1].corner_normals
+        );
+        let bytes = crate::core::io::export::write_obj_bytes(&m).unwrap();
+        let m2 = read_obj_bytes_with_limits(&bytes, 1024 * 1024, 1000).unwrap();
+        assert_eq!(m2.faces.len(), 2);
+        assert!(
+            m2.faces[0]
+                .corner_normals
+                .iter()
+                .all(|n| (n.y + 1.0).abs() < 1e-5),
+            "roundtrip face0 split normals: {:?}",
+            m2.faces[0].corner_normals
+        );
+        assert!(
+            m2.faces[1]
+                .corner_normals
+                .iter()
+                .all(|n| (n.z - 1.0).abs() < 1e-5),
+            "roundtrip face1 split normals: {:?}",
+            m2.faces[1].corner_normals
+        );
+    }
+
+    #[test]
     fn obj_axes_convert_to_blender_zup_on_import_and_export() {
         // Audit F2 regression: Blender 5.3.1 exports engine vertex
         // (3,5,7) as OBJ `v 3 7 -5` (forward=-Z, up=+Y defaults).
@@ -1768,6 +1838,10 @@ mod tests {
         assert!(
             m.faces.iter().all(|f| f.uvs.len() == f.verts.len()),
             "every face must carry per-corner UVs"
+        );
+        assert!(
+            m.faces.iter().all(|f| f.corner_normals.len() == f.verts.len()),
+            "F6: every face must carry per-corner split normals"
         );
         assert_eq!(m.vertex_normals.len(), 8, "averaged per-vertex normals");
         assert!(
@@ -1823,6 +1897,14 @@ mod tests {
             back.vertex_normals.iter().all(|n| n.len_sq() < 1e-12 || ((n.len() - 1.0).abs() < 1e-4)),
             "stored GLB normals must be unit length: {:?}",
             back.vertex_normals
+        );
+        // Audit F6: split normals also persist per corner (box faces
+        // triangulate to 3 verts each in GLB).
+        assert!(
+            back.faces
+                .iter()
+                .all(|f| f.corner_normals.len() == f.verts.len()),
+            "F6: GLB roundtrip must preserve per-corner normals"
         );
     }
 }

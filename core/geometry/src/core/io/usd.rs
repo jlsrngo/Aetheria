@@ -332,6 +332,7 @@ fn read_usda_bytes_with_limits(
             let slice = &indices[cursor..cursor + cnt];
             let mut ring: SmallVec<[usize; 4]> = SmallVec::with_capacity(cnt);
             let mut ring_uvs: Vec<[f32; 2]> = Vec::new();
+            let mut ring_cns: Vec<Vec3> = Vec::new();
             for (k, &vi) in slice.iter().enumerate() {
                 if vi >= raw_pts.len() {
                     return Err(format!("USDA face vertex index {vi} out of range"));
@@ -343,6 +344,7 @@ fn read_usda_bytes_with_limits(
                     (p.z * quant).round() as i64,
                 );
                 let mapped = *weld.entry(key).or_insert_with(|| mesh.add_vert(p));
+                let mut corner_q: Option<Vec3> = None;
                 if !normals_raw.is_empty() {
                     let ni = if !normal_indices.is_empty() {
                         normal_indices.get(cursor + k).copied().unwrap_or(vi)
@@ -384,10 +386,14 @@ fn read_usda_bytes_with_limits(
                         }
                         normal_acc[mapped] = normal_acc[mapped] + q;
                         normal_cnt[mapped] += 1;
+                        corner_q = Some(q);
                     }
                 }
                 if ring.last().copied() != Some(mapped) {
                     ring.push(mapped);
+                    if let Some(q) = corner_q {
+                        ring_cns.push(if q.len_sq() > 1e-18 { q.normalized() } else { q });
+                    }
                     if !uvs.is_empty() {
                         let ui = if !uv_indices.is_empty() {
                             uv_indices.get(cursor + k).copied().unwrap_or(vi)
@@ -405,6 +411,7 @@ fn read_usda_bytes_with_limits(
             if ring.len() >= 3 && ring.first() == ring.last() {
                 ring.pop();
                 ring_uvs.pop();
+                ring_cns.pop();
             }
             if ring.len() >= 3 {
                 if mesh.faces.len() >= max_faces {
@@ -413,6 +420,10 @@ fn read_usda_bytes_with_limits(
                 let mut f = Face::new(ring, mesh.alloc_lineage(), 0).with_tag("imported");
                 if ring_uvs.len() == f.verts.len() {
                     f.uvs = ring_uvs;
+                }
+                // Audit F6: per-corner split normals verbatim.
+                if ring_cns.len() == f.verts.len() {
+                    f.corner_normals = ring_cns;
                 }
                 mesh.faces.push(f);
             }
@@ -1414,6 +1425,7 @@ fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMes
             let slice = &indices[cursor..cursor + cnt];
             let mut ring: SmallVec<[usize; 4]> = SmallVec::with_capacity(cnt);
             let mut ring_uvs: Vec<[f32; 2]> = Vec::new();
+            let mut ring_cns: Vec<Vec3> = Vec::new();
             for (k, &vi) in slice.iter().enumerate() {
                 if vi >= raw_pts.len() {
                     return Err(format!("USDC face vertex index {vi} out of range"));
@@ -1425,6 +1437,7 @@ fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMes
                     (p.z * quant).round() as i64,
                 );
                 let mapped = *weld.entry(key).or_insert_with(|| mesh.add_vert(p));
+                let mut corner_q: Option<Vec3> = None;
                 if !normals_raw.is_empty() {
                     let ni = if !normal_indices.is_empty() {
                         normal_indices.get(cursor + k).copied().unwrap_or(vi)
@@ -1446,10 +1459,14 @@ fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMes
                         }
                         normal_acc[mapped] = normal_acc[mapped] + q;
                         normal_cnt[mapped] += 1;
+                        corner_q = Some(q);
                     }
                 }
                 if ring.last().copied() != Some(mapped) {
                     ring.push(mapped);
+                    if let Some(q) = corner_q {
+                        ring_cns.push(if q.len_sq() > 1e-18 { q.normalized() } else { q });
+                    }
                     if !uvs.is_empty() {
                         let ui = if !uv_indices.is_empty() {
                             uv_indices.get(cursor + k).copied().unwrap_or(vi)
@@ -1467,6 +1484,7 @@ fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMes
             if ring.len() >= 3 && ring.first() == ring.last() {
                 ring.pop();
                 ring_uvs.pop();
+                ring_cns.pop();
             }
             if ring.len() >= 3 {
                 if mesh.faces.len() >= max_faces {
@@ -1475,6 +1493,10 @@ fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMes
                 let mut f = Face::new(ring, mesh.alloc_lineage(), 0).with_tag("imported");
                 if ring_uvs.len() == f.verts.len() {
                     f.uvs = ring_uvs;
+                }
+                // Audit F6: per-corner split normals verbatim.
+                if ring_cns.len() == f.verts.len() {
+                    f.corner_normals = ring_cns;
                 }
                 mesh.faces.push(f);
             }
@@ -1665,6 +1687,14 @@ def Mesh "Quad" {
         assert!(
             matches!(m.verts.first(), Some(v) if v.x.abs() == 1.0 && v.y.abs() == 1.0 && v.z.abs() == 1.0)
         );
+        // Audit F6: uniform normals persist per corner on every face.
+        assert!(
+            m.faces
+                .iter()
+                .all(|f| f.corner_normals.len() == f.verts.len()
+                    && f.corner_normals.iter().all(|n| (n.len() - 1.0).abs() < 1e-6)),
+            "F6: USDC uniform normals must be stored per corner"
+        );
     }
 
     #[test]
@@ -1717,6 +1747,17 @@ def Mesh "Quad" {
             "stored unit +z normals expected: {:?}",
             m.vertex_normals
         );
+        // Audit F6: per-corner split normals on the face too.
+        assert_eq!(m.faces.len(), 1);
+        assert!(
+            m.faces[0]
+                .corner_normals
+                .iter()
+                .all(|n| (n.len() - 1.0).abs() < 1e-12 && n.z > 0.999),
+            "per-corner +z normals expected: {:?}",
+            m.faces[0].corner_normals
+        );
+        assert_eq!(m.faces[0].corner_normals.len(), m.faces[0].verts.len());
     }
 
     #[test]
