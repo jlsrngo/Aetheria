@@ -906,7 +906,7 @@ pub fn solidify_mesh_nonmanifold(
         // Auto's exact attempts (EARLY_EXACT_MAX_FACES in boolean::ops);
         // above it, go straight to the Auto pipeline.
         acc = if acc.faces.len() + slab.faces.len() <= 4000 {
-            crate::boolean::imesh_boolean_op(&acc, &slab, crate::boolean::BoolOp::Union, op_id)
+            crate::boolean::imesh_boolean_op(&acc, &slab, crate::boolean::BoolOp::Union, op_id, false)
                 .or_else(|_| crate::boolean::boolean_op(&acc, &slab, crate::boolean::BoolOp::Union, None, op_id))?
         } else {
             crate::boolean::boolean_op(&acc, &slab, crate::boolean::BoolOp::Union, None, op_id)?

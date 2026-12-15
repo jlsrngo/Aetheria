@@ -631,6 +631,7 @@ fn boolean_solver_and_collection_through_stack() {
             use_self: false,
             solver: "exact".into(),
             collection: Vec::new(),
+            material_mode: "transfer".into(),
         },
     );
     let exact = exact_stack.evaluate(&a, 10).unwrap();
@@ -649,6 +650,7 @@ fn boolean_solver_and_collection_through_stack() {
             use_self: false,
             solver: "manifold".into(),
             collection: Vec::new(),
+            material_mode: "transfer".into(),
         },
     );
     let err = bad_stack.evaluate(&a, 10).unwrap_err();
@@ -663,6 +665,7 @@ fn boolean_solver_and_collection_through_stack() {
             use_self: true,
             solver: "exact".into(),
             collection: Vec::new(),
+            material_mode: "transfer".into(),
         },
     );
     assert!(self_stack.evaluate(&a, 10).is_err());
@@ -680,6 +683,7 @@ fn boolean_solver_and_collection_through_stack() {
             use_self: false,
             solver: "auto".into(),
             collection: vec![Box::new(b.clone()), Box::new(c2)],
+            material_mode: "transfer".into(),
         },
     );
     let united = coll_stack.evaluate(&a, 10).unwrap();
@@ -690,6 +694,60 @@ fn boolean_solver_and_collection_through_stack() {
         "union volume {}",
         united.signed_volume()
     );
+}
+
+#[test]
+fn boolean_material_mode_index_through_stack() {
+    // Audit B9 residual: material_mode=index keeps the base palette
+    // through the modifier stack (exact solver).
+    use crate::core::model::primitives::make_box;
+    use crate::mesh::Material;
+    let mat = |name: &str| Material {
+        name: name.to_string(),
+        ..Default::default()
+    };
+    let mut a = make_box(2.0, 2.0, 2.0, 1);
+    let mut b = make_box(2.0, 2.0, 2.0, 1);
+    for v in &mut b.verts {
+        v.x += 1.0;
+    }
+    a.materials = vec![mat("red")];
+    b.materials = vec![mat("red"), mat("blue")];
+    for f in &mut b.faces[1..] {
+        f.mat_id = 1;
+    }
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "bool",
+        ModifierKind::Boolean {
+            other: Box::new(b.clone()),
+            op: "union".into(),
+            use_self: false,
+            solver: "exact".into(),
+            collection: Vec::new(),
+            material_mode: "index".into(),
+        },
+    );
+    let out = stack.evaluate(&a, 10).unwrap();
+    assert_eq!(out.materials.len(), 1, "index mode keeps base palette only");
+    assert!(out.faces.iter().all(|f| f.mat_id == 0));
+    // Unknown material_mode errors explicitly.
+    let mut bad = ModifierStack::new();
+    bad.push(
+        "bool",
+        ModifierKind::Boolean {
+            other: Box::new(b),
+            op: "union".into(),
+            use_self: false,
+            solver: "auto".into(),
+            collection: Vec::new(),
+            material_mode: "bogus".into(),
+        },
+    );
+    assert!(bad
+        .evaluate(&a, 10)
+        .unwrap_err()
+        .contains("material_mode"));
 }
 
 #[test]
@@ -711,6 +769,7 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
             use_self: false,
             solver: "auto".into(),
             collection: Vec::new(),
+            material_mode: "transfer".into(),
         },
     );
     let united = bool_stack.evaluate(&a, 10).unwrap();
@@ -727,6 +786,7 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
             use_self: false,
             solver: "auto".into(),
             collection: Vec::new(),
+            material_mode: "transfer".into(),
         },
     );
     let typo_err = typo_stack.evaluate(&a, 10).unwrap_err();

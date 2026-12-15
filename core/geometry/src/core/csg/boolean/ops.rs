@@ -70,8 +70,14 @@ fn perturbation_drift_sane(a: &PolyMesh, b: &PolyMesh, base: &PolyMesh, cand: &P
 
 /// Run the exact arrangement and return its result only when it is a
 /// clean, non-self-intersecting solid (audit B3 preferred reference).
-fn validated_exact(a: &PolyMesh, b: &PolyMesh, op: BoolOp, op_id: u32) -> Option<PolyMesh> {
-    let exact = super::imesh::imesh_boolean_op(a, b, op, op_id).ok()?;
+fn validated_exact(
+    a: &PolyMesh,
+    b: &PolyMesh,
+    op: BoolOp,
+    op_id: u32,
+    index_materials: bool,
+) -> Option<PolyMesh> {
+    let exact = super::imesh::imesh_boolean_op(a, b, op, op_id, index_materials).ok()?;
     if clean_and_sound(&exact) {
         Some(exact)
     } else {
@@ -85,8 +91,9 @@ pub(crate) fn boolean_op_base(
     op: BoolOp,
     b_name: Option<&str>,
     op_id: u32,
+    index_materials: bool,
 ) -> Result<PolyMesh, String> {
-    let res = boolean_op_unchecked(a, b, op, b_name, op_id)?;
+    let res = boolean_op_unchecked(a, b, op, b_name, op_id, index_materials)?;
     if let Some(msg) = silent_noop_reason(a, b, op, &res) {
         return Err(msg);
     }
@@ -101,8 +108,9 @@ pub(crate) fn boolean_op_base_tracked(
     op: BoolOp,
     b_name: Option<&str>,
     op_id: u32,
+    index_materials: bool,
 ) -> Result<(PolyMesh, bool), String> {
-    let (res, perturbed) = boolean_op_unchecked_ex(a, b, op, b_name, op_id)?;
+    let (res, perturbed) = boolean_op_unchecked_ex(a, b, op, b_name, op_id, index_materials)?;
     if let Some(msg) = silent_noop_reason(a, b, op, &res) {
         return Err(msg);
     }
@@ -301,6 +309,7 @@ fn boolean_op_impl(
     b_name: Option<&str>,
     op_id: u32,
     allow_exact: bool,
+    index_materials: bool,
 ) -> Result<PolyMesh, String> {
     // Audit B2: non-finite operand geometry can only produce garbage
     // (often a plausible-looking empty result); fail explicitly.
@@ -317,7 +326,7 @@ fn boolean_op_impl(
     let within_cap = a.faces.len() + b.faces.len() <= EARLY_EXACT_MAX_FACES;
     let mut exact_tried = false;
 
-    let base_tracked = boolean_op_base_tracked(a, b, op, b_name, op_id);
+    let base_tracked = boolean_op_base_tracked(a, b, op, b_name, op_id, index_materials);
     let base_perturbed = matches!(&base_tracked, Ok((_, true)));
     let base = base_tracked.map(|(m, _)| m);
     let base_acceptable = matches!(&base, Ok(m) if clean_and_sound(m) && result_volume_sane(op, a, b, m));
@@ -336,7 +345,7 @@ fn boolean_op_impl(
         // identity-critical callers opt into `BoolSolver::Exact`.
         if allow_exact && aabbs_valid && within_cap && coplanar_overlap_pair_count(a, b, scale) <= 8 {
             exact_tried = true;
-            if let Some(exact) = validated_exact(a, b, op, op_id) {
+            if let Some(exact) = validated_exact(a, b, op, op_id, index_materials) {
                 return Ok(exact);
             }
         }
@@ -349,7 +358,7 @@ fn boolean_op_impl(
     // shifts result volume by up to ~1e-4 relative).
     if allow_exact && aabbs_valid && within_cap && has_coplanar_contact(a, b, scale) {
         exact_tried = true;
-        if let Some(exact) = validated_exact(a, b, op, op_id) {
+        if let Some(exact) = validated_exact(a, b, op, op_id, index_materials) {
             return Ok(exact);
         }
     }
@@ -381,7 +390,7 @@ fn boolean_op_impl(
         b_nudged.translate(Vec3::new(-center_b.x, -center_b.y, -center_b.z));
         b_nudged.scale(Vec3::new(s_fac, s_fac, s_fac));
         b_nudged.translate(center_b + d);
-        if let Ok(cand) = boolean_op_base(a, &b_nudged, op, b_name, op_id) {
+        if let Ok(cand) = boolean_op_base(a, &b_nudged, op, b_name, op_id, index_materials) {
             // Audit residual: result_volume_sane skips its bound check
             // when operands are not clean solids (their algebraic volumes
             // are untrustworthy), which left perturbed candidates gated
@@ -417,7 +426,7 @@ fn boolean_op_impl(
     // as the early one; unbounded exact classification is O(cells x tris)
     // and can hang on large dirty inputs.
     if allow_exact && !exact_tried && within_cap {
-        if let Some(exact) = validated_exact(a, b, op, op_id) {
+        if let Some(exact) = validated_exact(a, b, op, op_id, index_materials) {
             return Ok(exact);
         }
     }
@@ -441,7 +450,7 @@ pub fn boolean_op(
     b_name: Option<&str>,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    boolean_op_impl(a, b, op, b_name, op_id, true)
+    boolean_op_impl(a, b, op, b_name, op_id, true, false)
 }
 
 /// Boolean with explicit solver selection (GEO-01). `Exact` runs only the
@@ -454,12 +463,13 @@ pub fn boolean_op_with_solver(
     b_name: Option<&str>,
     op_id: u32,
     solver: BoolSolver,
+    index_materials: bool,
 ) -> Result<PolyMesh, String> {
     match solver {
-        BoolSolver::Auto => boolean_op_impl(a, b, op, b_name, op_id, true),
-        BoolSolver::Float => boolean_op_impl(a, b, op, b_name, op_id, false),
+        BoolSolver::Auto => boolean_op_impl(a, b, op, b_name, op_id, true, index_materials),
+        BoolSolver::Float => boolean_op_impl(a, b, op, b_name, op_id, false, index_materials),
         BoolSolver::Exact => {
-            let exact = super::imesh::imesh_boolean_op(a, b, op, op_id)?;
+            let exact = super::imesh::imesh_boolean_op(a, b, op, op_id, index_materials)?;
             if is_clean_solid(&exact) && !has_self_intersections(&exact) {
                 Ok(exact)
             } else {
@@ -531,8 +541,9 @@ pub(crate) fn boolean_op_unchecked(
     op: BoolOp,
     b_name: Option<&str>,
     op_id: u32,
+    index_materials: bool,
 ) -> Result<PolyMesh, String> {
-    Ok(boolean_op_unchecked_ex(a, b, op, b_name, op_id)?.0)
+    Ok(boolean_op_unchecked_ex(a, b, op, b_name, op_id, index_materials)?.0)
 }
 
 /// Like [`boolean_op_unchecked`], also reporting whether the accepted
@@ -545,6 +556,7 @@ pub(crate) fn boolean_op_unchecked_ex(
     op: BoolOp,
     b_name: Option<&str>,
     op_id: u32,
+    index_materials: bool,
 ) -> Result<(PolyMesh, bool), String> {
     let bb_a = a.aabb();
     let bb_b = b.aabb();
@@ -635,7 +647,7 @@ pub(crate) fn boolean_op_unchecked_ex(
     };
 
     let tag_str = b_name.map(|n| format!("bool:{n}"));
-    let mut prep_a = PreparedCsgA::new(a_ref, b_ref);
+    let mut prep_a = PreparedCsgA::new(a_ref, b_ref, index_materials);
     let (res, bad0) = prep_a.run(b_ref, op, tag_str.as_deref(), op_id);
     if bad0 == 0 && !res.faces.is_empty() {
         return Ok((unnormalize(res), false));

@@ -1087,7 +1087,7 @@ fn mesh_is_closed_cycle(mesh: &PolyMesh) -> bool {
 fn collect_exact_tris(
     mesh: &PolyMesh,
     mesh_id: u8,
-    mat_offset: u16,
+    mat_remap: &[u16],
     plane_map: &mut BTreeMap<PlaneKey, usize>,
     planes: &mut Vec<(PlaneKey, u8, i32)>,
     out_tris: &mut Vec<ExactTri>,
@@ -1139,7 +1139,7 @@ fn collect_exact_tris(
                 tri_proj_sign,
                 v2,
                 mesh_id,
-                mat_id: mat_offset.saturating_add(_f.mat_id),
+                mat_id: mat_remap.get(_f.mat_id as usize).copied().unwrap_or(0),
             });
         }
     }
@@ -1152,27 +1152,76 @@ fn imesh_arrange_eval<F>(
     closed_input: bool,
     inside_fn: F,
     op_id: u32,
+    index_materials: bool,
 ) -> Result<PolyMesh, String>
 where
     F: Fn([i32; 2]) -> bool,
 {
-    // Audit residual: material offsets are u16 (Face::mat_id); saturated
-    // accumulation silently aliased later operands' faces to the wrong
-    // palette slot once combined palettes exceeded 65535 entries.
-    let palette_total: usize = meshes.iter().map(|(m, _)| m.materials.len()).sum();
-    if palette_total > u16::MAX as usize {
-        return Err(format!(
-            "[CHECK] exact boolean: combined material palette has {palette_total} entries, exceeding the u16 mat_id limit {}",
-            u16::MAX
-        ));
-    }
+    // Material mode (audit B9 residual): Transfer appends operand
+    // palettes (u16-overflow validated); Index keeps the first operand's
+    // palette and remaps later slots by material match / slot index
+    // (BKE_object_material_remap_calc semantics).
+    let base_mats = &meshes[0].0.materials;
+    let (palette, remaps): (Vec<crate::mesh::Material>, Vec<Vec<u16>>) = if index_materials {
+        if base_mats.len() > u16::MAX as usize {
+            return Err(format!(
+                "[CHECK] exact boolean: base material palette has {} entries, exceeding the u16 mat_id limit {}",
+                base_mats.len(),
+                u16::MAX
+            ));
+        }
+        let remaps = meshes
+            .iter()
+            .enumerate()
+            .map(|(mi, (mesh, _))| {
+                if mi == 0 {
+                    (0..mesh.materials.len()).map(|i| i as u16).collect()
+                } else {
+                    mesh.materials
+                        .iter()
+                        .enumerate()
+                        .map(|(i, m)| {
+                            base_mats
+                                .iter()
+                                .position(|bm| bm == m)
+                                .map(|p| p as u16)
+                                .unwrap_or(if i < base_mats.len() { i as u16 } else { 0 })
+                        })
+                        .collect()
+                }
+            })
+            .collect();
+        (base_mats.clone(), remaps)
+    } else {
+        // Audit residual: material offsets are u16 (Face::mat_id); saturated
+        // accumulation silently aliased later operands' faces to the wrong
+        // palette slot once combined palettes exceeded 65535 entries.
+        let palette_total: usize = meshes.iter().map(|(m, _)| m.materials.len()).sum();
+        if palette_total > u16::MAX as usize {
+            return Err(format!(
+                "[CHECK] exact boolean: combined material palette has {palette_total} entries, exceeding the u16 mat_id limit {}",
+                u16::MAX
+            ));
+        }
+        let mut palette: Vec<crate::mesh::Material> = Vec::new();
+        let mut remaps: Vec<Vec<u16>> = Vec::new();
+        let mut offset: u16 = 0;
+        for (mesh, _) in meshes {
+            palette.extend(mesh.materials.iter().cloned());
+            remaps.push(
+                (0..mesh.materials.len())
+                    .map(|i| offset + i as u16)
+                    .collect(),
+            );
+            offset += mesh.materials.len() as u16; // fits: palette_total validated above
+        }
+        (palette, remaps)
+    };
     let mut plane_map: BTreeMap<PlaneKey, usize> = BTreeMap::new();
     let mut planes: Vec<(PlaneKey, u8, i32)> = Vec::new();
     let mut tris: Vec<ExactTri> = Vec::new();
-    let mut mat_offset: u16 = 0;
-    for &(mesh, mid) in meshes {
-        collect_exact_tris(mesh, mid, mat_offset, &mut plane_map, &mut planes, &mut tris);
-        mat_offset += mesh.materials.len() as u16; // fits: palette_total validated above
+    for (idx, &(mesh, mid)) in meshes.iter().enumerate() {
+        collect_exact_tris(mesh, mid, &remaps[idx], &mut plane_map, &mut planes, &mut tris);
     }
     if tris.len() < 4 {
         return Err("[CHECK] exact IMesh arrangement: mesh has fewer than 4 non-degenerate triangles".into());
@@ -1417,12 +1466,10 @@ where
 
     let mut out = PolyMesh::new();
     let base = meshes[0].0;
-    // Merged material palette (audit B5): operand palettes concatenated in
-    // order; ExactTri mat_ids were offset to match during collection.
-    out.materials = base.materials.clone();
-    for &(mesh, _) in &meshes[1..] {
-        out.materials.extend(mesh.materials.iter().cloned());
-    }
+    // Material palette per mode (audit B5/B9): Transfer concatenates
+    // operand palettes; Index keeps the base palette only. ExactTri
+    // mat_ids were remapped to match during collection.
+    out.materials = palette;
     out.surfaces = base.surfaces.clone();
     out.smooth_angle_deg = base.smooth_angle_deg;
     out.weighted_normals = base.weighted_normals;
@@ -1440,7 +1487,7 @@ where
 /// including coplanar overlapping faces (e.g. bowtie prisms) and folded lofts.
 pub fn imesh_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
     let closed = mesh_is_closed_cycle(mesh);
-    let out = imesh_arrange_eval(&[(mesh, 0)], closed, |w| w[0] != 0, op_id)?;
+    let out = imesh_arrange_eval(&[(mesh, 0)], closed, |w| w[0] != 0, op_id, false)?;
     if out.faces.is_empty() {
         return Err("[CHECK] exact IMesh self-union: empty result".into());
     }
@@ -1460,6 +1507,7 @@ pub fn imesh_boolean_op(
     b: &PolyMesh,
     op: BoolOp,
     op_id: u32,
+    index_materials: bool,
 ) -> Result<PolyMesh, String> {
     let closed = mesh_is_closed_cycle(a) && mesh_is_closed_cycle(b);
     let out = imesh_arrange_eval(
@@ -1471,6 +1519,7 @@ pub fn imesh_boolean_op(
             BoolOp::Difference => w[0] != 0 && w[1] == 0,
         },
         op_id,
+        index_materials,
     )?;
     if !out.faces.is_empty() && !super::arrange::arrangement_acceptable(&out) {
         let inv = crate::invariants::MeshInvariants::compute(&out);
@@ -1512,7 +1561,7 @@ mod tests {
         for f in &mut b.faces {
             f.mat_id = 39_999;
         }
-        let err = imesh_boolean_op(&a, &b, BoolOp::Union, 1).unwrap_err();
+        let err = imesh_boolean_op(&a, &b, BoolOp::Union, 1, false).unwrap_err();
         assert!(err.contains("65535"), "unexpected error: {err}");
     }
 }

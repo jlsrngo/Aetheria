@@ -41,6 +41,7 @@ fn boolean_self_union_resolves_overlapping_shells_and_folded_loft() {
             use_self: true,
             solver: "auto".into(),
             collection: Vec::new(),
+            material_mode: "transfer".into(),
         },
     );
     let stacked = stack.evaluate(&soup, 1).unwrap();
@@ -138,17 +139,17 @@ fn imesh_exact_coplanar_two_operand_and_face_hole_boolean() {
     for v in &mut b.verts {
         v.x += 1.0;
     }
-    let u = imesh_boolean_op(&a, &b, BoolOp::Union, 1).expect("exact coplanar union");
+    let u = imesh_boolean_op(&a, &b, BoolOp::Union, 1, false).expect("exact coplanar union");
     let uinv = crate::invariants::MeshInvariants::compute(&u);
     assert!(uinv.watertight && uinv.non_manifold_edges == 0 && !has_self_intersections(&u), "union: {uinv:?}");
     assert!((uinv.volume - 12.0).abs() < 1e-9, "union volume 12, got {}", uinv.volume);
 
-    let d = imesh_boolean_op(&a, &b, BoolOp::Difference, 1).expect("exact coplanar difference");
+    let d = imesh_boolean_op(&a, &b, BoolOp::Difference, 1, false).expect("exact coplanar difference");
     let dinv = crate::invariants::MeshInvariants::compute(&d);
     assert!(dinv.watertight && dinv.non_manifold_edges == 0 && !has_self_intersections(&d), "diff: {dinv:?}");
     assert!((dinv.volume - 4.0).abs() < 1e-9, "diff volume 4, got {}", dinv.volume);
 
-    let i = imesh_boolean_op(&a, &b, BoolOp::Intersect, 1).expect("exact coplanar intersect");
+    let i = imesh_boolean_op(&a, &b, BoolOp::Intersect, 1, false).expect("exact coplanar intersect");
     let iinv = crate::invariants::MeshInvariants::compute(&i);
     assert!(iinv.watertight && iinv.non_manifold_edges == 0 && !has_self_intersections(&i), "intersect: {iinv:?}");
     assert!((iinv.volume - 4.0).abs() < 1e-9, "intersect volume 4, got {}", iinv.volume);
@@ -157,7 +158,7 @@ fn imesh_exact_coplanar_two_operand_and_face_hole_boolean() {
     //    (exercises 2D planar hole-to-outer bridging on both z = ±1 caps).
     let plate = crate::primitives::make_box(4.0, 4.0, 2.0, 1);
     let punch = crate::primitives::make_box(1.0, 1.0, 2.0, 1);
-    let holed = imesh_boolean_op(&plate, &punch, BoolOp::Difference, 1).expect("exact coplanar through-hole difference");
+    let holed = imesh_boolean_op(&plate, &punch, BoolOp::Difference, 1, false).expect("exact coplanar through-hole difference");
     let hinv = crate::invariants::MeshInvariants::compute(&holed);
     assert!(hinv.watertight && hinv.non_manifold_edges == 0 && !has_self_intersections(&holed), "holed: {hinv:?}");
     // Volume = (4*4 - 1*1) * 2 = 30.0.
@@ -305,7 +306,7 @@ fn imesh_boolean_op_handles_dense_meshes_beyond_2000_tris() {
     for v in &mut b.verts {
         v.x += 0.5;
     }
-    let u = imesh_boolean_op(&a, &b, BoolOp::Union, 1).expect(">2000-tri union must succeed");
+    let u = imesh_boolean_op(&a, &b, BoolOp::Union, 1, false).expect(">2000-tri union must succeed");
     let inv = crate::invariants::MeshInvariants::compute(&u);
     assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
     // Cubes 0 and 1 at x=0 and x=1 (each 0.5^3=0.125) are absorbed into [-0.5, 1.5]x0.5x0.5 (vol 0.5)
@@ -343,9 +344,9 @@ fn geo01_exact_solver_preserves_coplanar_volume_identities() {
     b.translate(Vec3::new(-0.75, 0.0, -0.25));
     let (va, vb) = (vol(&a), vol(&b));
 
-    let u = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 2, BoolSolver::Exact).unwrap();
-    let d = boolean_op_with_solver(&a, &b, BoolOp::Difference, None, 2, BoolSolver::Exact).unwrap();
-    let i = boolean_op_with_solver(&a, &b, BoolOp::Intersect, None, 2, BoolSolver::Exact).unwrap();
+    let u = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 2, BoolSolver::Exact, false).unwrap();
+    let d = boolean_op_with_solver(&a, &b, BoolOp::Difference, None, 2, BoolSolver::Exact, false).unwrap();
+    let i = boolean_op_with_solver(&a, &b, BoolOp::Intersect, None, 2, BoolSolver::Exact, false).unwrap();
     assert!(ok_topo(&u) && ok_topo(&d) && ok_topo(&i), "exact results must be clean solids");
 
     let (vu, vd, vi) = (vol(&u), vol(&d), vol(&i));
@@ -356,6 +357,51 @@ fn geo01_exact_solver_preserves_coplanar_volume_identities() {
 }
 
 #[test]
+fn boolean_material_index_mode_keeps_base_palette() {
+    // Audit B9 residual: Blender material_mode=Index keeps the base
+    // palette (operand slots remap by material match / slot index),
+    // while Transfer (default) appends operand palettes.
+    use crate::Material;
+    let mat = |name: &str| Material {
+        name: name.to_string(),
+        ..Default::default()
+    };
+    let mut a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    let mut b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    for v in &mut b.verts {
+        v.x += 1.0;
+    }
+    a.materials = vec![mat("red")];
+    b.materials = vec![mat("red"), mat("blue")];
+    for f in &mut a.faces {
+        f.mat_id = 0;
+    }
+    b.faces[0].mat_id = 0;
+    for f in &mut b.faces[1..] {
+        f.mat_id = 1;
+    }
+    let transfer = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 2, BoolSolver::Exact, false)
+        .unwrap();
+    assert_eq!(transfer.materials.len(), 3, "transfer appends operand palette");
+    assert!(
+        transfer.faces.iter().any(|f| f.mat_id == 2),
+        "blue faces remap to appended slot"
+    );
+    let index = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 2, BoolSolver::Exact, true)
+        .unwrap();
+    assert_eq!(index.materials.len(), 1, "index mode keeps base palette only");
+    assert!(
+        index.faces.iter().all(|f| f.mat_id == 0),
+        "index mode collapses operand slots to base"
+    );
+    // Float path agrees on palette policy.
+    let index_f =
+        boolean_op_with_solver(&a, &b, BoolOp::Union, None, 2, BoolSolver::Float, true).unwrap();
+    assert_eq!(index_f.materials.len(), 1);
+    assert!(index_f.faces.iter().all(|f| f.mat_id == 0));
+}
+
+#[test]
 fn geo01_exact_solver_coplanar_box_difference_is_exact() {
     // Coplanar half-overlap difference of two 2x2x2 cubes: exact volume 4.
     let a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
@@ -363,7 +409,7 @@ fn geo01_exact_solver_coplanar_box_difference_is_exact() {
     for v in &mut b.verts {
         v.x += 1.0;
     }
-    let d = boolean_op_with_solver(&a, &b, BoolOp::Difference, None, 1, BoolSolver::Exact).unwrap();
+    let d = boolean_op_with_solver(&a, &b, BoolOp::Difference, None, 1, BoolSolver::Exact, false).unwrap();
     let inv = crate::invariants::MeshInvariants::compute(&d);
     assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
     assert!(
@@ -461,7 +507,7 @@ fn exact_boolean_preserves_both_operand_materials() {
     for f in &mut b.faces {
         f.mat_id = 1;
     }
-    let u = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 2, BoolSolver::Exact).unwrap();
+    let u = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 2, BoolSolver::Exact, false).unwrap();
     assert_eq!(u.materials.len(), 3, "B5: merged palette must be A(1) + B(2)");
     assert_eq!(u.materials[2].name, "B1", "B5: merged palette order A then B");
     assert!(

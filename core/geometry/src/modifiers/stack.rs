@@ -480,6 +480,7 @@ impl ModifierStack {
                     use_self,
                     solver,
                     collection,
+                    material_mode,
                 } => {
                     let solver_kind = match solver.trim().to_ascii_lowercase().as_str() {
                         "auto" => BoolSolver::Auto,
@@ -488,6 +489,15 @@ impl ModifierStack {
                         other_solver => {
                             return Err(format!(
                                 "[CHECK] boolean modifier: unknown solver '{other_solver}' (expected auto/exact/float)"
+                            ))
+                        }
+                    };
+                    let index_materials = match material_mode.trim().to_ascii_lowercase().as_str() {
+                        "transfer" => false,
+                        "index" => true,
+                        other_mode => {
+                            return Err(format!(
+                                "[CHECK] boolean modifier: unknown material_mode '{other_mode}' (expected transfer/index)"
                             ))
                         }
                     };
@@ -544,6 +554,7 @@ impl ModifierStack {
                         Some("boolean"),
                         op_id,
                         solver_kind,
+                        index_materials,
                     )?
                     }
                 }

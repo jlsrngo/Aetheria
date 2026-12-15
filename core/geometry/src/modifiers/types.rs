@@ -328,6 +328,10 @@ pub enum ModifierKind {
         /// operand and other is ignored.
         #[serde(default)]
         collection: Vec<Box<PolyMesh>>,
+        /// Material transfer mode string: transfer (default) or index
+        /// (Blender material_mode; audit B9 residual).
+        #[serde(default = "default_bool_material_mode")]
+        material_mode: String,
     },
     /// Projects vertices onto a target mesh surface (Blender Shrinkwrap;
     /// kernel parity K14: method + snap-mode aware, see `ShrinkwrapMethod` /
@@ -555,6 +559,10 @@ fn default_bool_solver() -> String {
     "auto".to_string()
 }
 
+fn default_bool_material_mode() -> String {
+    "transfer".to_string()
+}
+
 impl PartialEq for ModifierKind {
     fn eq(&self, other: &Self) -> bool {
         use ModifierKind::*;
@@ -779,6 +787,7 @@ impl PartialEq for ModifierKind {
                     use_self: e,
                     solver: s1,
                     collection: c1,
+                    material_mode: mm1,
                 },
                 Boolean {
                     other: c,
@@ -786,11 +795,13 @@ impl PartialEq for ModifierKind {
                     use_self: f,
                     solver: s2,
                     collection: c2,
+                    material_mode: mm2,
                 },
             ) => {
                 b == d
                     && e == f
                     && s1 == s2
+                    && mm1 == mm2
                     && a.verts.len() == c.verts.len()
                     && a.faces.len() == c.faces.len()
                     && c1.len() == c2.len()
