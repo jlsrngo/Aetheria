@@ -369,6 +369,7 @@ impl ModifierStack {
                         SimpleDeformKind::Bend => ("bend", *amount, 0.0),
                         SimpleDeformKind::Twist => ("twist", *amount, 0.0),
                         SimpleDeformKind::Taper => ("taper", 0.0, *amount),
+                        SimpleDeformKind::Stretch => ("stretch", 0.0, *amount),
                     };
                     deform_simple(&cur, mode_str, *axis, angle_deg, factor, 6, op_id)?
                 }

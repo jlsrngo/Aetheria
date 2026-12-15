@@ -1005,7 +1005,7 @@ impl<'a> Parser<'a> {
                     .get("mode")
                     .or_else(|| pos.first())
                     .ok_or(format!(
-                        "{ctx}: missing deform mode (bend|twist|taper|curve|lattice)"
+                        "{ctx}: missing deform mode (bend|twist|taper|stretch|curve|lattice)"
                     ))?
                     .as_str(&ctx)?;
                 // The parameter each positional argument fills, as the arms below read them: the 3rd is
@@ -1015,7 +1015,7 @@ impl<'a> Parser<'a> {
                     "curve" => Some(&["mode", "path", "axis"]),
                     "lattice" => Some(&["mode", "corners"]),
                     "bend" | "twist" => Some(&["mode", "axis", "angle"]),
-                    "taper" => Some(&["mode", "axis", "factor"]),
+                    "taper" | "stretch" => Some(&["mode", "axis", "factor"]),
                     _ => None,
                 };
                 if let Some(slots) = slots {

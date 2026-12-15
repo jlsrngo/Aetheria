@@ -11,7 +11,11 @@ fn check_axis(axis: char) -> Result<(), String> {
     }
 }
 
-/// Non-linear Simple Deform modifiers (`bend`, `twist`, `taper`) matching Blender's SimpleDeform math.
+/// Non-linear Simple Deform modifiers matching Blender's SimpleDeform
+/// math for bend/twist/taper/stretch; bulge/wave/ripple/shear are kernel
+/// extensions (not Blender SimpleDeform modes). Out-of-range factors and
+/// non-finite angle/factor values are explicit errors, never clamped
+/// (audit C20).
 pub fn deform_simple(
     mesh: &PolyMesh,
     mode: &str,
@@ -24,6 +28,11 @@ pub fn deform_simple(
     check_axis(axis)?;
     if mesh.faces.is_empty() {
         return Err("deform: empty mesh".into());
+    }
+    if !angle_deg.is_finite() || !factor.is_finite() {
+        return Err(format!(
+            "deform: angle and factor must be finite (got angle={angle_deg}, factor={factor})"
+        ));
     }
     let m_low = mode.to_lowercase();
     // Audit C22: OnlyDeform semantics — deform existing vertices in
@@ -64,7 +73,10 @@ pub fn deform_simple(
         "taper" => {
             // Blender `MOD_simpledeform`: normalized symmetric coordinate u in [-0.5, 0.5]
             // centered on the bounding box center (`sc = 1.0 + factor * u`).
-            let k = factor.clamp(-1.95, 8.0);
+            if !(-1.95..=8.0).contains(&factor) {
+                return Err(format!("deform: taper factor {factor} outside supported range -1.95..=8"));
+            }
+            let k = factor;
             for v in &mut out.verts {
                 let rel = *v - c;
                 let u = match axis {
@@ -118,7 +130,10 @@ pub fn deform_simple(
             }
         }
         "bulge" => {
-            let k = factor.clamp(-0.9, 4.0);
+            if !(-0.9..=4.0).contains(&factor) {
+                return Err(format!("deform: bulge factor {factor} outside supported range -0.9..=4"));
+            }
+            let k = factor;
             for v in &mut out.verts {
                 let rel = *v - c;
                 let u = match axis {
@@ -138,7 +153,10 @@ pub fn deform_simple(
             // Blender `MOD_simpledeform.cc` `simpleDeform_stretch`:
             // Axial stretch `(1 + 0.5 * factor)` centered at bounds center `c`,
             // quadratic waist scale `1 + 0.5 * factor * (u_norm^2 - 1)` for `u_norm in [-1, 1]`.
-            let k = factor.clamp(-1.5, 4.0);
+            if !(-1.5..=4.0).contains(&factor) {
+                return Err(format!("deform: stretch factor {factor} outside supported range -1.5..=4"));
+            }
+            let k = factor;
             let axial = 1.0 + 0.5 * k;
             let half = (0.5 * span_t).max(1e-6);
             for v in &mut out.verts {
@@ -157,7 +175,10 @@ pub fn deform_simple(
             }
         }
         "wave" => {
-            let amp = factor.clamp(-2.0, 2.0) * span_t * 0.15;
+            if !(-2.0..=2.0).contains(&factor) {
+                return Err(format!("deform: wave factor {factor} outside supported range -2..=2"));
+            }
+            let amp = factor * span_t * 0.15;
             for v in &mut out.verts {
                 let u = match axis {
                     'x' | 'X' => (v.x - min_t) / span_t,
@@ -173,7 +194,10 @@ pub fn deform_simple(
             }
         }
         "ripple" => {
-            let amp = factor.clamp(-2.0, 2.0) * span_t * 0.12;
+            if !(-2.0..=2.0).contains(&factor) {
+                return Err(format!("deform: ripple factor {factor} outside supported range -2..=2"));
+            }
+            let amp = factor * span_t * 0.12;
             let rad_max = (sz.x.hypot(sz.y).hypot(sz.z) * 0.5).max(1e-6);
             for v in &mut out.verts {
                 let rel = *v - c;
@@ -192,7 +216,10 @@ pub fn deform_simple(
             }
         }
         "shear" => {
-            let k = factor.clamp(-3.0, 3.0);
+            if !(-3.0..=3.0).contains(&factor) {
+                return Err(format!("deform: shear factor {factor} outside supported range -3..=3"));
+            }
+            let k = factor;
             for v in &mut out.verts {
                 let rel = *v - c;
                 *v = match axis {
@@ -547,5 +574,17 @@ mod tests {
         let left = screw_profile(&prof, 16, -1.0, 0.3, 1).expect("left-handed screw");
         assert_eq!(left.verts.len(), 17 * prof.len());
         assert!(screw_profile(&prof, 16, 1.0, 0.3, 1).is_ok());
+    }
+
+    #[test]
+    fn deform_simple_rejects_out_of_range_factor_and_nonfinite_angle() {
+        // Audit C20 residual: taper/stretch factors were silently clamped
+        // and non-finite angles produced NaN geometry without error.
+        let m = quad_box_with_uvs();
+        assert!(deform_simple(&m, "taper", 'z', 0.0, 99.0, 0, 1).is_err());
+        assert!(deform_simple(&m, "stretch", 'z', 0.0, -2.0, 0, 1).is_err());
+        assert!(deform_simple(&m, "twist", 'z', f64::NAN, 0.0, 0, 1).is_err());
+        assert!(deform_simple(&m, "bend", 'z', 90.0, f64::NAN, 0, 1).is_err());
+        assert!(deform_simple(&m, "shear", 'z', 0.0, 99.0, 0, 1).is_err());
     }
 }

@@ -64,6 +64,7 @@ pub enum SimpleDeformKind {
     Bend,
     Twist,
     Taper,
+    Stretch,
 }
 
 /// Decimate algorithm selection (Blender Decimate `decimate_type`, GEO-06).
@@ -175,6 +176,8 @@ pub enum ModifierKind {
     },
     DeformSimple {
         kind: SimpleDeformKind,
+        /// Bend/Twist: total angle in degrees. Taper/Stretch:
+        /// dimensionless factor (audit C20).
         amount: f64,
         #[serde(default = "default_axis_char")]
         axis: char,

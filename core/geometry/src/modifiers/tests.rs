@@ -883,6 +883,27 @@ fn bevel_stack_exposes_amount_type_and_harden() {
 }
 
 #[test]
+fn deform_simple_stretch_through_stack() {
+    // Audit C21: Stretch was implemented in the kernel but unreachable
+    // from the modifier stack (no enum variant).
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "def",
+        ModifierKind::DeformSimple {
+            kind: SimpleDeformKind::Stretch,
+            amount: 1.0,
+            axis: 'z',
+        },
+    );
+    let out = stack.evaluate(&base, 10).unwrap();
+    let sz = out.aabb().size();
+    assert!((sz.z - 3.0).abs() < 1e-9, "axial stretch 1.5x on z: size {sz:?}");
+    assert!((sz.x - 2.0).abs() < 1e-9, "waist scale 1 at center height keeps width: {sz:?}");
+}
+
+#[test]
 fn bevel_stack_rejects_zero_segments() {
     // Audit A12: stack silently clamped segments to 1..=8; zero is
     // invalid input and must error instead of beveling with 1 segment.
