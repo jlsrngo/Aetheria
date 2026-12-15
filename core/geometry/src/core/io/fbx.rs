@@ -15,7 +15,7 @@
 
 use crate::math::{Aabb, Vec3};
 use crate::mesh::{Face, PolyMesh};
-use crate::nodes::io_formats::inflate_zlib;
+use crate::nodes::io_formats::inflate_zlib_limited;
 use smallvec::SmallVec;
 use std::collections::HashMap;
 
@@ -61,20 +61,28 @@ fn read_u64_le(b: &[u8], pos: &mut usize) -> Result<u64, String> {
     Ok(u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
 }
 
+/// Hard cap for one decompressed FBX array payload (audit F29).
+const MAX_FBX_ARRAY_BYTES: usize = 256 * 1024 * 1024;
+
 fn read_array_raw(b: &[u8], pos: &mut usize, elem_size: usize) -> Result<(usize, Vec<u8>), String> {
     let count = read_u32_le(b, pos)? as usize;
     let encoding = read_u32_le(b, pos)?;
     let comp_len = read_u32_le(b, pos)? as usize;
     let slice = b.get(*pos..*pos + comp_len).ok_or("FBX array EOF")?;
     *pos += comp_len;
+    // Audit F29: bound decompression by the declared element payload
+    // (and an absolute cap) instead of inflating unboundedly first.
+    let expected = count.checked_mul(elem_size).ok_or("FBX array overflow")?;
+    if expected > MAX_FBX_ARRAY_BYTES {
+        return Err("FBX array payload exceeds 256MB safety cap".into());
+    }
     let raw = if encoding == 0 {
         slice.to_vec()
     } else if encoding == 1 {
-        inflate_zlib(slice).map_err(|e| format!("FBX zlib array: {e}"))?
+        inflate_zlib_limited(slice, expected).map_err(|e| format!("FBX zlib array: {e}"))?
     } else {
         return Err(format!("FBX unsupported array encoding {encoding}"));
     };
-    let expected = count.checked_mul(elem_size).ok_or("FBX array overflow")?;
     if raw.len() < expected {
         return Err("FBX array payload smaller than expected element count".into());
     }
@@ -137,7 +145,13 @@ fn read_fbx_prop(b: &[u8], pos: &mut usize) -> Result<FbxProp, String> {
     }
 }
 
-fn read_fbx_node(b: &[u8], pos: &mut usize, v7500: bool) -> Result<Option<FbxNode>, String> {
+/// Maximum FBX node nesting depth (audit F29: recursive parser guard).
+const MAX_FBX_NODE_DEPTH: usize = 128;
+
+fn read_fbx_node(b: &[u8], pos: &mut usize, v7500: bool, depth: usize) -> Result<Option<FbxNode>, String> {
+    if depth > MAX_FBX_NODE_DEPTH {
+        return Err(format!("FBX node nesting exceeds depth limit ({MAX_FBX_NODE_DEPTH})"));
+    }
     let sentinel_len = if v7500 { 25usize } else { 13usize };
     if *pos + sentinel_len > b.len() {
         return Err("FBX truncated node header".into());
@@ -173,7 +187,7 @@ fn read_fbx_node(b: &[u8], pos: &mut usize, v7500: bool) -> Result<Option<FbxNod
             return Err("FBX node end_offset exceeds input".into());
         }
         while *pos + sentinel_len <= end_offset {
-            match read_fbx_node(b, pos, v7500)? {
+            match read_fbx_node(b, pos, v7500, depth + 1)? {
                 Some(child) => children.push(child),
                 None => break,
             }
@@ -481,7 +495,7 @@ fn extract_binary_fbx(bytes: &[u8]) -> Result<ParsedFbxScene, String> {
     let mut pos = 27usize;
     let mut roots = Vec::new();
     while pos + if v7500 { 25 } else { 13 } <= bytes.len() {
-        match read_fbx_node(bytes, &mut pos, v7500)? {
+        match read_fbx_node(bytes, &mut pos, v7500, 0)? {
             Some(node) => roots.push(node),
             None => break,
         }
@@ -2085,5 +2099,69 @@ Connections:  {
         assert_eq!(curve.channel, "d|Z");
         assert_eq!(curve.times_sec, vec![0.0, 1.0]);
         assert_eq!(curve.values, vec![0.0, 90.0]);
+    }
+
+    #[test]
+    fn fbx_deeply_nested_nodes_error_instead_of_stack_overflow() {
+        // Audit F29 regression: 300-deep node nesting must produce Err
+        // via the depth cap, never a stack overflow abort.
+        fn nested_bytes(depth: usize) -> Vec<u8> {
+            // Each level: 13-byte header + 1-byte name; leaf span 27.
+            let mut sizes = vec![27usize; depth];
+            for i in (0..depth - 1).rev() {
+                sizes[i] = 14 + sizes[i + 1] + 13;
+            }
+            let mut starts = Vec::with_capacity(depth);
+            let mut p = 27usize;
+            for i in 0..depth {
+                starts.push(p);
+                p += 14;
+                let _ = sizes[i];
+            }
+            let mut buf = Vec::new();
+            buf.extend_from_slice(FBX_BINARY_MAGIC);
+            buf.extend_from_slice(&[0x1A, 0x00]);
+            buf.extend_from_slice(&7400u32.to_le_bytes());
+            for i in 0..depth {
+                let end = starts[i] + sizes[i];
+                buf.extend_from_slice(&(end as u32).to_le_bytes());
+                buf.extend_from_slice(&0u32.to_le_bytes());
+                buf.extend_from_slice(&0u32.to_le_bytes());
+                buf.push(1u8);
+                buf.push(b'N');
+            }
+            for _ in 0..=depth {
+                buf.extend_from_slice(&[0u8; 13]);
+            }
+            buf
+        }
+        let bytes = nested_bytes(300);
+        let err = read_fbx_bytes_with_limits(&bytes, 1024 * 1024, 1000).unwrap_err();
+        assert!(err.contains("depth"), "got: {err}");
+    }
+
+    #[test]
+    fn zlib_limited_rejects_expansion_beyond_cap() {
+        // Audit F29 regression: a zlib stored-block stream expanding far
+        // past the cap must Err; the same stream under a higher cap works.
+        fn zlib_stored(payload: &[u8]) -> Vec<u8> {
+            let mut out = vec![0x78u8, 0x01];
+            let mut chunks = payload.chunks(65_535).peekable();
+            while let Some(c) = chunks.next() {
+                let last = chunks.peek().is_none();
+                out.push(if last { 1 } else { 0 });
+                let len = c.len() as u16;
+                out.extend_from_slice(&len.to_le_bytes());
+                out.extend_from_slice(&(!len).to_le_bytes());
+                out.extend_from_slice(c);
+            }
+            out.extend_from_slice(&[0, 0, 0, 0]);
+            out
+        }
+        let payload = vec![0u8; 100_000];
+        let stream = zlib_stored(&payload);
+        assert!(crate::nodes::io_formats::inflate_zlib_limited(&stream, 1024).is_err());
+        let ok = crate::nodes::io_formats::inflate_zlib_limited(&stream, 200_000).expect("under cap");
+        assert_eq!(ok.len(), 100_000);
     }
 }
