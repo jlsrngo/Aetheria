@@ -1175,10 +1175,72 @@ fn lerp_layer_props(a: &GpLayerProps, b: &GpLayerProps, t: f64) -> GpLayerProps 
     }
 }
 
-/// Per-material GP style (kernel B1): stroke/fill visibility and base
-/// colors blended with per-point vertex colors at the render bridge.
-/// Texture/gradient fill modes are not carried yet (solid only).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// Paint style mode for GP strokes and fills (matches Blender `MaterialGPencilStyle`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpMaterialPaintStyle {
+    #[default]
+    Solid,
+    Gradient,
+    Texture,
+}
+
+/// Gradient mode for GP fills when `fill_style == GpMaterialPaintStyle::Gradient`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpMaterialGradientType {
+    #[default]
+    Linear,
+    Radial,
+}
+
+/// Dot/square placement mode along strokes (`alignment != Line`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpMaterialPlacementMode {
+    /// Emit one dot/square per stroke vertex (legacy default).
+    #[default]
+    PerPoint,
+    Radius,
+    Count,
+    Density,
+}
+
+/// RGBA8 sRGB bitmap texture image attached to a GP material stroke or fill.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpTextureImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+fn default_gp_mix_color() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
+}
+
+fn default_gp_half() -> f32 {
+    0.5
+}
+
+fn default_gp_tex_scale() -> [f32; 2] {
+    [1.0, 1.0]
+}
+
+fn default_gp_pixel_size() -> f32 {
+    100.0
+}
+
+fn default_gp_placement_count() -> u32 {
+    1
+}
+
+fn default_gp_placement_density() -> f32 {
+    10.0
+}
+
+/// Per-material GP style (kernel B1): stroke/fill visibility, colors,
+/// gradient ramps, bitmap textures, and dot placement parameters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GpMaterialStyle {
     #[serde(default = "default_gp_true")]
@@ -1195,6 +1257,44 @@ pub struct GpMaterialStyle {
     /// 0 = pure material stroke color, 1 = full per-point color.
     #[serde(default = "default_gp_one")]
     pub vertex_color_mix: f32,
+    #[serde(default)]
+    pub stroke_style: GpMaterialPaintStyle,
+    #[serde(default)]
+    pub fill_style: GpMaterialPaintStyle,
+    #[serde(default)]
+    pub gradient_type: GpMaterialGradientType,
+    #[serde(default = "default_gp_mix_color")]
+    pub mix_color: [f32; 4],
+    #[serde(default = "default_gp_half")]
+    pub mix_factor: f32,
+    #[serde(default)]
+    pub mix_stroke_factor: f32,
+    #[serde(default)]
+    pub gradient_start: Option<[f32; 4]>,
+    #[serde(default)]
+    pub gradient_end: Option<[f32; 4]>,
+    #[serde(default)]
+    pub texture_offset: [f32; 2],
+    #[serde(default = "default_gp_tex_scale")]
+    pub texture_scale: [f32; 2],
+    #[serde(default)]
+    pub texture_angle: f32,
+    #[serde(default)]
+    pub texture_clamp: bool,
+    #[serde(default = "default_gp_pixel_size")]
+    pub pixel_size: f32,
+    #[serde(default)]
+    pub placement_mode: GpMaterialPlacementMode,
+    #[serde(default = "default_gp_pixel_size")]
+    pub placement_radius_spacing: f32,
+    #[serde(default = "default_gp_placement_count")]
+    pub placement_count: u32,
+    #[serde(default = "default_gp_placement_density")]
+    pub placement_density: f32,
+    #[serde(default)]
+    pub stroke_texture: Option<GpTextureImage>,
+    #[serde(default)]
+    pub fill_texture: Option<GpTextureImage>,
 }
 
 impl Default for GpMaterialStyle {
@@ -1206,6 +1306,25 @@ impl Default for GpMaterialStyle {
             fill_color: default_gp_color(),
             fill_opacity: 1.0,
             vertex_color_mix: 1.0,
+            stroke_style: GpMaterialPaintStyle::Solid,
+            fill_style: GpMaterialPaintStyle::Solid,
+            gradient_type: GpMaterialGradientType::Linear,
+            mix_color: default_gp_mix_color(),
+            mix_factor: 0.5,
+            mix_stroke_factor: 0.0,
+            gradient_start: None,
+            gradient_end: None,
+            texture_offset: [0.0, 0.0],
+            texture_scale: [1.0, 1.0],
+            texture_angle: 0.0,
+            texture_clamp: false,
+            pixel_size: 100.0,
+            placement_mode: GpMaterialPlacementMode::PerPoint,
+            placement_radius_spacing: 100.0,
+            placement_count: 1,
+            placement_density: 10.0,
+            stroke_texture: None,
+            fill_texture: None,
         }
     }
 }
@@ -1517,7 +1636,7 @@ pub fn gp_stroke_to_render_points(
 ) -> Vec<render_gpu::gp_strokes::GpPointInput> {
     use render_gpu::gp_strokes::GpPointInput;
     let n = stroke.points.len();
-    // Normalized arc-length U along the stroke.
+    // Normalized arc-length U along the stroke (or pixel-scaled U for textured strokes).
     let mut us = vec![0.0f32; n];
     let mut total = 0.0f32;
     for i in 1..n {
@@ -1526,7 +1645,12 @@ pub fn gp_stroke_to_render_points(
         total += d;
         us[i] = total;
     }
-    if total > 0.0 {
+    if let Some(s) = style.filter(|st| st.stroke_style == GpMaterialPaintStyle::Texture) {
+        let unit_m = (s.pixel_size.max(1.0) * 0.0022).max(1e-4);
+        for u in &mut us {
+            *u /= unit_m;
+        }
+    } else if total > 0.0 {
         for u in &mut us {
             *u /= total;
         }
@@ -1560,11 +1684,16 @@ pub fn gp_stroke_to_render_points(
             let color = match style {
                 Some(s) => {
                     let mixf = (p.color[3] * s.vertex_color_mix).clamp(0.0, 1.0);
+                    let alpha = if p.color == [0.0; 4] {
+                        s.stroke_color[3] * point_opacity * layer_opacity
+                    } else {
+                        s.stroke_color[3] * p.color[3] * point_opacity * layer_opacity
+                    };
                     [
                         s.stroke_color[0] * (1.0 - mixf) + p.color[0] * mixf,
                         s.stroke_color[1] * (1.0 - mixf) + p.color[1] * mixf,
                         s.stroke_color[2] * (1.0 - mixf) + p.color[2] * mixf,
-                        s.stroke_color[3] * p.color[3] * point_opacity * layer_opacity,
+                        alpha,
                     ]
                 }
                 None => [
@@ -1614,12 +1743,16 @@ pub fn evaluated_gp_fill_vertices(
     onion_settings: &BTreeMap<String, GpOnionSettings>,
 ) -> Vec<render_gpu::gp_strokes::GpFillVertex> {
     use render_gpu::gp_strokes::{
-        gp_fill_vertex_soup, GpFillVertex, GP_FILL_HOLDOUT, GP_FILL_ORDER3D, GP_FILL_USE_LIGHTS,
+        gp_fill_vertex_soup_styled, GpFillVertex, GP_FILL_HOLDOUT, GP_FILL_ORDER3D,
+        GP_FILL_STYLE_GRADIENT_LINEAR, GP_FILL_STYLE_GRADIENT_RADIAL, GP_FILL_STYLE_SOLID,
+        GP_FILL_STYLE_TEXTURE, GP_FILL_TEX_CLAMP, GP_FILL_USE_LIGHTS,
     };
     let mut inputs: Vec<geometry::grease_pencil::GpFillCurveInput> = Vec::new();
     let mut first_by_fill_id: std::collections::BTreeMap<i32, usize> =
         std::collections::BTreeMap::new();
     let mut singleton_indices: Vec<usize> = Vec::new();
+    let mut points_by_stroke: std::collections::BTreeMap<usize, Vec<[f32; 3]>> =
+        std::collections::BTreeMap::new();
     for (si, evaluated) in strokes.iter().enumerate() {
         let stroke = &evaluated.stroke;
         if !stroke.cyclic || stroke.fill_opacity <= 0.0 {
@@ -1643,6 +1776,10 @@ pub fn evaluated_gp_fill_vertices(
         if points.len() < 3 {
             continue;
         }
+        points_by_stroke.insert(
+            si,
+            render_points.iter().map(|p| p.co).collect(),
+        );
         if stroke.fill_id < 0 {
             singleton_indices.push(si);
         } else {
@@ -1670,6 +1807,7 @@ pub fn evaluated_gp_fill_vertices(
         };
         let evaluated = &strokes[si];
         let stroke = &evaluated.stroke;
+        let style = gp_style_of(styles, evaluated);
         let mut flags = 0u32;
         if stroke.use_lights {
             flags |= GP_FILL_USE_LIGHTS;
@@ -1680,7 +1818,10 @@ pub fn evaluated_gp_fill_vertices(
         if stroke.holdout {
             flags |= GP_FILL_HOLDOUT;
         }
-        let mut color = match gp_style_of(styles, evaluated) {
+        if style.is_some_and(|s| s.texture_clamp) {
+            flags |= GP_FILL_TEX_CLAMP;
+        }
+        let mut color = match style {
             Some(s) => [
                 s.fill_color[0],
                 s.fill_color[1],
@@ -1726,11 +1867,93 @@ pub fn evaluated_gp_fill_vertices(
             .iter()
             .map(|v| [v.x as f32, v.y as f32, v.z as f32])
             .collect();
-        out.extend(gp_fill_vertex_soup(
+        let (fill_style_code, mix_factor, mix_color, grad_end, uvs) = match style {
+            Some(s) if s.fill_style != GpMaterialPaintStyle::Solid => {
+                let fstyle = match s.fill_style {
+                    GpMaterialPaintStyle::Gradient => match s.gradient_type {
+                        GpMaterialGradientType::Linear => GP_FILL_STYLE_GRADIENT_LINEAR,
+                        GpMaterialGradientType::Radial => GP_FILL_STYLE_GRADIENT_RADIAL,
+                    },
+                    GpMaterialPaintStyle::Texture => GP_FILL_STYLE_TEXTURE,
+                    GpMaterialPaintStyle::Solid => GP_FILL_STYLE_SOLID,
+                };
+                // Fill 2D plane axes in Y-up coordinates (matches XY front plane when n = +Z).
+                let origin = points_by_stroke
+                    .get(&si)
+                    .and_then(|pts| pts.first().copied())
+                    .or_else(|| soup_vertices.first().copied())
+                    .unwrap_or([0.0; 3]);
+                let mut normal = glam::Vec3::ZERO;
+                if let Some(pts) = points_by_stroke.get(&si) {
+                    for i in 0..pts.len() {
+                        let a = glam::Vec3::from_array(pts[i]);
+                        let b = glam::Vec3::from_array(pts[(i + 1) % pts.len()]);
+                        normal += a.cross(b);
+                    }
+                }
+                if normal.length_squared() < 1e-10 {
+                    normal = glam::Vec3::Z;
+                } else {
+                    normal = normal.normalize();
+                }
+                let mut u_axis = glam::Vec3::Y.cross(normal);
+                if u_axis.length_squared() < 1e-8 {
+                    u_axis = glam::Vec3::X;
+                } else {
+                    u_axis = u_axis.normalize();
+                }
+                let v_axis = normal.cross(u_axis).normalize_or(glam::Vec3::Y);
+                let orig_v = glam::Vec3::from_array(origin);
+                let (sin_a, cos_a) = s.texture_angle.sin_cos();
+                let inv_sx = if s.texture_scale[0].abs() > 1e-6 {
+                    1.0 / s.texture_scale[0]
+                } else {
+                    1.0
+                };
+                let inv_sy = if s.texture_scale[1].abs() > 1e-6 {
+                    1.0 / s.texture_scale[1]
+                } else {
+                    1.0
+                };
+                let uvs: Vec<[f32; 2]> = soup_vertices
+                    .iter()
+                    .map(|p| {
+                        let d = glam::Vec3::from_array(*p) - orig_v;
+                        let px = d.dot(u_axis);
+                        let py = d.dot(v_axis);
+                        let rx = px * cos_a - py * sin_a;
+                        let ry = px * sin_a + py * cos_a;
+                        let sx = (rx + s.texture_offset[0]) * inv_sx;
+                        let sy = (ry + s.texture_offset[1]) * inv_sy;
+                        if fstyle == GP_FILL_STYLE_GRADIENT_RADIAL {
+                            [sx, sy]
+                        } else if fstyle == GP_FILL_STYLE_TEXTURE {
+                            [sx + 0.5, 1.0 - (sy + 0.5)]
+                        } else {
+                            [sx + 0.5, sy + 0.5]
+                        }
+                    })
+                    .collect();
+                let mut g0 = s.gradient_start.unwrap_or(s.fill_color);
+                let mut g1 = s.gradient_end.unwrap_or(s.mix_color);
+                let alpha_mul =
+                    s.fill_opacity * stroke.fill_opacity * evaluated.props.opacity.clamp(0.0, 1.0);
+                g0[3] = (g0[3] * alpha_mul).clamp(0.0, 1.0);
+                g1[3] = (g1[3] * alpha_mul).clamp(0.0, 1.0);
+                (fstyle, s.mix_factor.clamp(0.0, 1.0), g0, g1, uvs)
+            }
+            _ => (GP_FILL_STYLE_SOLID, 0.0, [0.0; 4], [1.0; 4], Vec::new()),
+        };
+        out.extend(gp_fill_vertex_soup_styled(
             &soup_vertices,
             &mesh.triangles,
+            &uvs,
             color,
             flags,
+            fill_style_code,
+            mix_factor,
+            mix_color,
+            grad_end,
         ));
     }
     out
@@ -1788,17 +2011,47 @@ pub fn evaluated_gp_segments(
         if style.is_some_and(|s| !s.show_stroke) {
             continue;
         }
-        let points = gp_stroke_to_render_points(&evaluated.stroke, &evaluated.props, style);
         let stroke = &evaluated.stroke;
-        // K-GP2: dot/square alignment modes emit one instance per point;
-        // single-point line strokes render as fixed dots (upstream).
+        // K-GP2: dot/square alignment modes emit placed points (Radius/Count/Density) or
+        // one instance per point (PerPoint); single-point line strokes render as fixed dots.
         let alignment_bits = match stroke.alignment {
             GpStrokeAlignment::Line => 0,
             GpStrokeAlignment::Stroke => render_gpu::gp_strokes::GP_STROKE_ALIGNMENT_STROKE,
             GpStrokeAlignment::Object => render_gpu::gp_strokes::GP_STROKE_ALIGNMENT_OBJECT,
             GpStrokeAlignment::Fixed => render_gpu::gp_strokes::GP_STROKE_ALIGNMENT_FIXED,
         };
-        if alignment_bits != 0 || points.len() == 1 {
+        let is_textured_stroke = style.is_some_and(|s| s.stroke_style == GpMaterialPaintStyle::Texture);
+        let tex_mix_bits = style.map_or(0, |s| s.mix_stroke_factor.clamp(0.0, 1.0).to_bits());
+        let apply_common_flags = |part: &mut [render_gpu::gp_strokes::GpStrokeSegmentData]| {
+            for seg in part.iter_mut() {
+                if stroke.holdout {
+                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_HOLDOUT;
+                }
+                if stroke.depth_order_3d {
+                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_ORDER3D;
+                }
+                if stroke.use_lights {
+                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_USE_LIGHTS;
+                }
+                if is_textured_stroke {
+                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_TEXTURE;
+                    seg._pad[0] = tex_mix_bits;
+                }
+            }
+        };
+        if alignment_bits != 0 || stroke.points.len() == 1 {
+            let placed_stroke;
+            let dot_source = if alignment_bits != 0 {
+                if let Some(st_style) = style.filter(|s| s.placement_mode != GpMaterialPlacementMode::PerPoint) {
+                    placed_stroke = gp_sample_dot_placement(stroke, st_style);
+                    &placed_stroke
+                } else {
+                    stroke
+                }
+            } else {
+                stroke
+            };
+            let points = gp_stroke_to_render_points(dot_source, &evaluated.props, style);
             let (align, square) = if alignment_bits != 0 {
                 (alignment_bits, !stroke.dots)
             } else {
@@ -1806,52 +2059,75 @@ pub fn evaluated_gp_segments(
             };
             let mut part = render_gpu::gp_strokes::gp_dot_segments(
                 &points,
-                stroke.cyclic,
+                dot_source.cyclic,
                 align,
                 square,
             );
-            if stroke.holdout {
-                for seg in &mut part {
-                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_HOLDOUT;
-                }
-            }
-            if stroke.depth_order_3d {
-                for seg in &mut part {
-                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_ORDER3D;
-                }
-            }
-            if stroke.use_lights {
-                for seg in &mut part {
-                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_USE_LIGHTS;
-                }
-            }
+            apply_common_flags(&mut part);
             gp_apply_onion_tint(&mut part, evaluated, onion_settings);
             out.extend(part);
         } else {
+            let points = gp_stroke_to_render_points(stroke, &evaluated.props, style);
             let mut part = render_gpu::gp_strokes::gp_stroke_segments(
                 &points,
                 stroke.cyclic,
                 0,
             );
-            if stroke.holdout {
-                for seg in &mut part {
-                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_HOLDOUT;
+            if is_textured_stroke && stroke.cyclic && stroke.points.len() >= 2 {
+                if let (Some(last_seg), Some(s)) = (part.last_mut(), style) {
+                    let closing_len = glam::Vec3::from_array(stroke.points.last().unwrap().co)
+                        .distance(glam::Vec3::from_array(stroke.points[0].co));
+                    let unit_m = (s.pixel_size.max(1.0) * 0.0022).max(1e-4);
+                    last_seg.uv_u[1] = last_seg.uv_u[0] + (closing_len / unit_m);
                 }
             }
-            if stroke.depth_order_3d {
-                for seg in &mut part {
-                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_ORDER3D;
-                }
-            }
-            if stroke.use_lights {
-                for seg in &mut part {
-                    seg.flags |= render_gpu::gp_strokes::GP_STROKE_USE_LIGHTS;
-                }
-            }
+            apply_common_flags(&mut part);
             gp_apply_onion_tint(&mut part, evaluated, onion_settings);
             out.extend(part);
         }
     }
+    out
+}
+
+/// Samples intermediate dots/squares along a stroke according to Blender's GPv3
+/// material `placement_mode` (`Radius`, `Count`, or `Density`).
+fn gp_sample_dot_placement(stroke: &GpStroke, style: &GpMaterialStyle) -> GpStroke {
+    let n = stroke.points.len();
+    if n < 2 {
+        return stroke.clone();
+    }
+    let seg_count = if stroke.cyclic { n } else { n - 1 };
+    let mut out_pts: Vec<GpPoint> = Vec::with_capacity(n * 2);
+    for i in 0..seg_count {
+        let a = &stroke.points[i];
+        let b = &stroke.points[(i + 1) % n];
+        let seg_len = glam::Vec3::from_array(a.co).distance(glam::Vec3::from_array(b.co));
+        out_pts.push(*a);
+        if seg_len <= 1e-6 {
+            continue;
+        }
+        let steps: usize = match style.placement_mode {
+            GpMaterialPlacementMode::PerPoint => 1,
+            GpMaterialPlacementMode::Count => style.placement_count.max(1) as usize,
+            GpMaterialPlacementMode::Density => {
+                (seg_len * style.placement_density.max(0.01)).floor().max(1.0) as usize
+            }
+            GpMaterialPlacementMode::Radius => {
+                let r_avg = (0.5 * (a.effective_radius() + b.effective_radius())).max(1e-4);
+                let spacing = 2.0 * r_avg * (style.placement_radius_spacing.max(1.0) / 100.0);
+                (seg_len / spacing.max(1e-4)).round().max(1.0) as usize
+            }
+        };
+        for k in 1..steps {
+            let t = (k as f32) / (steps as f32);
+            out_pts.push(gp_lerp_gp_point(a, b, t));
+        }
+    }
+    if !stroke.cyclic {
+        out_pts.push(*stroke.points.last().unwrap());
+    }
+    let mut out = stroke.clone();
+    out.points = out_pts;
     out
 }
 
@@ -1932,6 +2208,99 @@ pub enum GpSimplifyModeDb {
 }
 
 /// Envelope v2 (kernel D3): sinusoidal scale from centroid; `deform`
+/// Exact Blender 5.3 GP Envelope modifier (`mode = 'DEFORM'`) with chord spread `spread`.
+/// For each spanning chord `(a, b)` where `s in -spread..n`, interior points project along
+/// their miter normal `dir_i` toward line `(a, b)` with offset `t = |sdist| / (1 + |dot(dir_i, n_ab)|)`.
+pub fn gp_envelope_deform_blender(stroke: &GpStroke, spread: i32) -> GpStroke {
+    let n = stroke.points.len();
+    if n < 3 || spread < 1 {
+        return stroke.clone();
+    }
+    let plane_n = {
+        let mut pn = glam::Vec3::ZERO;
+        for i in 0..n {
+            let a = glam::Vec3::from_array(stroke.points[i].co);
+            let b = glam::Vec3::from_array(stroke.points[(i + 1) % n].co);
+            pn += a.cross(b);
+        }
+        if pn.length_squared() < 1e-12 {
+            glam::Vec3::new(0.0, -1.0, 0.0)
+        } else {
+            pn.normalize()
+        }
+    };
+    let mut normals = vec![glam::Vec3::Z; n];
+    for i in 0..n {
+        let prev = if i > 0 {
+            glam::Vec3::from_array(stroke.points[i - 1].co)
+        } else {
+            glam::Vec3::from_array(stroke.points[0].co)
+        };
+        let curr = glam::Vec3::from_array(stroke.points[i].co);
+        let next = if i + 1 < n {
+            glam::Vec3::from_array(stroke.points[i + 1].co)
+        } else {
+            glam::Vec3::from_array(stroke.points[n - 1].co)
+        };
+        let t0 = (curr - prev).normalize_or_zero();
+        let t1 = (next - curr).normalize_or_zero();
+        let mut ni = (t0 + t1).normalize_or_zero();
+        if ni.length_squared() < 1e-10 {
+            ni = t1;
+        }
+        let mut miter = ni.cross(plane_n);
+        if miter.length_squared() < 1e-10 {
+            miter = ni.cross(glam::Vec3::Y);
+        }
+        normals[i] = miter.normalize_or(glam::Vec3::Z);
+    }
+    let mut best_t = vec![0.0f32; n];
+    let mut best_dir = vec![glam::Vec3::ZERO; n];
+    let sp = spread as isize;
+    for s in -sp..(n as isize) {
+        let a = s.max(0) as usize;
+        let b = (s + sp + 1).min((n - 1) as isize) as usize;
+        if b < a + 2 {
+            continue;
+        }
+        let pa = glam::Vec3::from_array(stroke.points[a].co);
+        let pb = glam::Vec3::from_array(stroke.points[b].co);
+        let chord = pb - pa;
+        if chord.length_squared() < 1e-12 {
+            continue;
+        }
+        let chord_dir = chord.normalize();
+        let chord_n = chord_dir.cross(plane_n).normalize_or(glam::Vec3::Z);
+        for i in (a + 1)..b {
+            let pi = glam::Vec3::from_array(stroke.points[i].co);
+            let sdist = (pi - pa).dot(chord_n);
+            let dir = if sdist >= 0.0 {
+                if normals[i].dot(chord_n) <= 0.0 { normals[i] } else { -normals[i] }
+            } else {
+                if normals[i].dot(chord_n) >= 0.0 { normals[i] } else { -normals[i] }
+            };
+            let denom = 1.0 + dir.dot(chord_n).abs();
+            let t = sdist.abs() / denom.max(1e-6);
+            if t > best_t[i] {
+                best_t[i] = t;
+                best_dir[i] = dir;
+            }
+        }
+    }
+    let mut out = stroke.clone();
+    for i in 1..(n - 1) {
+        let t = best_t[i];
+        if t > 0.0 {
+            let p = glam::Vec3::from_array(out.points[i].co) + best_dir[i] * t;
+            out.points[i].co = p.to_array();
+            let r_base = out.points[i].effective_radius();
+            out.points[i].radius = r_base + t;
+            out.points[i].pressure = 1.0;
+        }
+    }
+    out
+}
+
 /// scales positions, `segments` scales pressure/radius.
 pub fn gp_envelope_stroke_v2(
     stroke: &GpStroke,
@@ -2482,6 +2851,37 @@ pub fn gp_hook_stroke(
             continue;
         }
         let w = 0.5 * (1.0 + (std::f32::consts::PI * d / falloff_radius).cos());
+        p.co = [
+            p.co[0] + translation[0] * w,
+            p.co[1] + translation[1] * w,
+            p.co[2] + translation[2] * w,
+        ];
+    }
+    out
+}
+
+/// Exact Blender 5.3 `GREASE_PENCIL_HOOK` SMOOTH falloff:
+/// `t = clamp(1 - sqrt(d) / falloff_radius, 0, 1); fac = 3t^2 - 2t^3`.
+pub fn gp_hook_stroke_blender(
+    stroke: &GpStroke,
+    center: [f32; 3],
+    falloff_radius: f32,
+    translation: [f32; 3],
+) -> GpStroke {
+    let mut out = stroke.clone();
+    if !(falloff_radius > 0.0) {
+        return out;
+    }
+    for p in &mut out.points {
+        let dx = p.co[0] - center[0];
+        let dy = p.co[1] - center[1];
+        let dz = p.co[2] - center[2];
+        let d = (dx * dx + dy * dy + dz * dz).sqrt();
+        if d >= falloff_radius {
+            continue;
+        }
+        let t = (1.0 - d.sqrt() / falloff_radius).clamp(0.0, 1.0);
+        let w = t * t * (3.0 - 2.0 * t);
         p.co = [
             p.co[0] + translation[0] * w,
             p.co[1] + translation[1] * w,
