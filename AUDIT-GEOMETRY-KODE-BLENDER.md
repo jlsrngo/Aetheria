@@ -657,3 +657,40 @@ Metode: 4 auditor paralel (review regresi 21 commit fix + verifikasi status sisa
 - **Slice E+F:** 44 masih terbuka; E18 PARSIAL (klausul GLB tertutup fix F5), F40 PARSIAL-direvisi (2 dari 8 node berpadanan pra-audit: MergeByDistance, EdgePathsToCurves).
 
 Urutan prioritas sesi berikutnya tidak berubah dari roadmap sebelumnya, ditambah BD-N4/REG-N3/EF-N1 (panic/korupsi senyap baru) sebagai P0 kecil yang cepat.
+
+---
+
+## Addendum sesi lanjutan (2026-12-15, HEAD `2ee18a02`)
+
+Sesi ini menuntaskan batch kecil REG-N6/EF-N2/BD-N5/EF-N4/BD-N2/BD-N8/BD-N10/REG-N12/REG-N10, lalu item medium-besar roadmap berurutan: **F1, E17, C22, A2, F2, B2/B3, F12, F6**. Semua terverifikasi test permanen; full lib geometry 529 passed, kernel_tests 27, adversarial_soundness 7, forma integration 5, conditioning 42 — semua hijau di HEAD ini.
+
+| ID | Commit | Isi |
+|---|---|---|
+| REG-N6 | `e6783038` | Plafon inflate di gzip (512MB), Blosc-ZLIB (sesuai ukuran deklarasi), OpenVDB-ZIP; wrapper `inflate_deflate` yatim dihapus. |
+| EF-N2 | `2cfe0ec3` | Accessor GLB opsional gagal layout → `Err`, bukan drop senyap satu atribut. |
+| BD-N5 (+REG-N7) | `c97832e0` | Cap exact di `boolean_self_union` (imesh hanya ≤cap) dan solidify (imesh langsung hanya ≤4000 faces gabungan). |
+| REG-N10 | `c97832e0` | Test B5 diperkuat palet nyata (A 1 material, B 2 material, assert palet gabungan 3 + remap slot). |
+| EF-N4 (sampling) | `63b284af` | Sampel prune conditioning: 16 evenly-spaced termasuk elemen terakhir. Residual: ray-parity hit-tepi masih terbuka. |
+| BD-N2/BD-N8/BD-N10 | `01d638d4` | Stroke: mask/rest basi dibuang sesudah dab pertama mengubah topologi; gate Trim per-face pakai jarak terdekat (corner+edge) bukan centroid; `sculpt_adjacency` dedup. |
+| REG-N12 | `b157cf8b` | Inset region: rim UV/color selalu push (fallback endpoint) — `uv_layers` tak lagi berhenti selaras. |
+| F1 | `307055d5` | FBX: header ekspor jujur Z-up (UpAxis=2/FrontAxis=1); impor konversi dari deklarasi GlobalSettings (default absent = identity), winding dipulihkan untuk deklarasi berdet negatif. |
+| E17 | `0531af13` | WeightedNormal penuh kernel `compute_weighted_corner_normals` (mode FACE/ANGLE/FACE_ANGLE, grouping `weight^loops` ala Blender, thresh default 0.01) dipanggang ke `corner_custom_normals` stack; JSON lama ter-deserialize aman. |
+| C22 | `179c78c4` | SimpleDeform/Curve/Lattice = OnlyDeform: deform vertex di tempat via clone, tanpa triangulasi/subdivisi paksa; topologi/n-gon/UV/color/layer persis sama, `vertex_normals` basi dibersihkan. `subdivide_for_deform` dipertahankan sebagai utilitas eksplisit. |
+| (AC-N2 follow-up) | `b544ecdd` | Cek loop lubang `dissolve_faces` memakai key undirected kanonik (cek satu arah lama melewatkan 2 dari 4 sisi lubang; test `dissolve_edges_faces_and_join_triangles_work` yang diam-diam gagal kini hijau). |
+| A2 | `e19ecdb2` | `dissolve_faces` semantik Blender `BM_faces_join`: region terhubung join menjadi satu face boundary-loop; gagal join (lubang/pinch/double) → face region dipertahankan; single-face = no-op. Probe: Top+Front box → 5 faces/8 verts (sebelumnya 10/9). |
+| F2 | `ec281331` | OBJ konversi sumbu default Blender (forward −Z, up Y): ekspor `(x,z,−y)`, impor `(x,−z,y)` — proper rotation, terverifikasi empiris vs Blender 5.3.1 (`(3,5,7)` → `v 3 7 -5`). |
+| B2/B3 | `6e390695` | Rantai Auto terverifikasi: gate operand non-finite; acceptance wajib clean-solid **tanpa** self-intersection terkonfirmasi; kandidat perturbed wajib lolos volume-bounds; base kotor+coplanar coba exact sebelum perturbasi luar; hasil akhir kotor → `Err` eksplisit (sebelumnya `Ok(dirty)`). **Pelajaran performa:** exact-first coplanar tanpa gate membuat `kernel_tests` hang 45 menit (28,6s untuk satu union dua silinder rotasi vs 13ms float) — exact kini hanya untuk base kotor-coplanar / perturbed-clean dengan overlap coplanar ≤8 pair, sisanya diterima pada toleransi float (opt-in `BoolSolver::Exact` untuk identitas volume ketat). |
+| F12 | `84b76f44` | Reader Ogawa walk by-name: parser property-header sized-by-hint (Blender u8 vs writer kita u32), seleksi objek kTop by-name props-first dengan fallback layout lama, sampel array nil-terminated, GeomParam `uv` (`.vals`+`.indices`) dibaca dan diterapkan per-corner di impor (winding-reversed selaras), normal face-varying di-average per-vertex. Fixture permanen `blender_cube.abc` (Blender 5.3.1 asli). Catatan: writer kita masih memakai pasangan (data,dim) nonstandar untuk sampel array — terbaca oleh reader kita, bukan layout Alembic lib. |
+| F6 | `df4e080d`, `2ee18a02` | Split normals persisten: field `Face.corner_normals` (serde default kosong), `compute_corner_normals` memprioritaskan yang tersimpan, `flip_winding` membalik+menegasikan. Importer menyimpan per-corner: OBJ `vn`, GLB `NORMAL`, FBX `LayerElementNormal`, USDA/USDC `primvars:normals`, Alembic `N` face-varying. Ekspor OBJ menulis `vn` per-corner ter-dedup; GLB otomatis via `compute_corner_normals`. Residual: op yang membangun ulang face (subsurf/remesh/boolean-float) belum mewariskan corner normals (kelas tema atribut A16/E16); ekspor FBX/USD masih per-vertex. |
+
+### Sisa gap terbuka (per HEAD `2ee18a02`)
+
+Total ±120 finding lama terbuka (dari ±165 audit awal; 4 klaim direvisi bukan gap) + residual temuan baru. Ini daftar utuh sisanya:
+
+- **Slice A (mesh ops/BMesh) — ~23:** A3, A4, A5, A7, A9, A10, A12–A26, A28, A30 (A1 tersisa semantik join verts; A14/A16 parsial efek C7/A8).
+- **Slice C (subsurf/curves/deformers) — ~24:** C3–C6 (fields subsurf), C8–C21 (varian origin C19, adaptive sejati C9, dll), C23–C28. C22 beres sesi ini.
+- **Slice B+D (boolean/sculpt) — ~34:** B4, B6, B7, B8, B10, B12–B16; D2 (session divergence), D4 (Mask aditif), D5 (FaceSets), D6–D27 kecuali D3. B2/B3 beres sesi ini.
+- **Slice E+F (remesh/UV/IO) — ~39:** E1 (risiko direvisi), E3–E9, E12–E16, E18–E22 (beberapa parsial); F4 (inti flip global), F7–F11, F13–F18, F20–F25, F27–F40. F1, F2, F6, F12, E17 beres sesi ini.
+- **Residual temuan baru:** AC-N1 (layer tak-selaras subsurf dibuang diam-diam utuh), BD-N6 (exact kosong lolos validasi), BD-N9 (Pose frame order dengan/tanpa target), BD-N11 (residual kanal Ok `boolean_op_unchecked` internal — kini ter-gate di lapis impl), EF-N4 (ray-parity hit-tepi). REG-N11 tertutup oleh F6 (GLB corner normals).
+
+Mayoritas sisa adalah gap fitur P2 (node GeoNodes F40, sistem brush D16/D17, cloth D9, quad remesh E7, STEP/3MF impor F24, dst.), bukan bug crash/hang — semua P0 dan bug P1 yang terdaftar di roadmap P0/P1 butir 1–14 sudah beres kecuali residu parsial yang tercatat di atas (A1 join, C2 fields, B5 UV/tag exact, F4 inti).
