@@ -332,6 +332,12 @@ pub enum ModifierKind {
         /// (Blender material_mode; audit B9 residual).
         #[serde(default = "default_bool_material_mode")]
         material_mode: String,
+        /// Hole-tolerant exact solving (Blender use_hole_tolerant):
+        /// false (default) requires watertight operands for the exact
+        /// solver; true uses tolerant winding classification for open
+        /// inputs (audit B6 residual). Self-union auto-detects.
+        #[serde(default)]
+        hole_tolerant: bool,
     },
     /// Projects vertices onto a target mesh surface (Blender Shrinkwrap;
     /// kernel parity K14: method + snap-mode aware, see `ShrinkwrapMethod` /
@@ -788,6 +794,7 @@ impl PartialEq for ModifierKind {
                     solver: s1,
                     collection: c1,
                     material_mode: mm1,
+                    hole_tolerant: ht1,
                 },
                 Boolean {
                     other: c,
@@ -796,12 +803,14 @@ impl PartialEq for ModifierKind {
                     solver: s2,
                     collection: c2,
                     material_mode: mm2,
+                    hole_tolerant: ht2,
                 },
             ) => {
                 b == d
                     && e == f
                     && s1 == s2
                     && mm1 == mm2
+                    && ht1 == ht2
                     && a.verts.len() == c.verts.len()
                     && a.faces.len() == c.faces.len()
                     && c1.len() == c2.len()

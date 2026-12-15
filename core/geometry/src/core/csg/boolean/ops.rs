@@ -76,8 +76,9 @@ fn validated_exact(
     op: BoolOp,
     op_id: u32,
     index_materials: bool,
+    hole_tolerant: bool,
 ) -> Option<PolyMesh> {
-    let exact = super::imesh::imesh_boolean_op(a, b, op, op_id, index_materials).ok()?;
+    let exact = super::imesh::imesh_boolean_op(a, b, op, op_id, index_materials, hole_tolerant).ok()?;
     if clean_and_sound(&exact) {
         Some(exact)
     } else {
@@ -310,6 +311,7 @@ fn boolean_op_impl(
     op_id: u32,
     allow_exact: bool,
     index_materials: bool,
+    hole_tolerant: bool,
 ) -> Result<PolyMesh, String> {
     // Audit B2: non-finite operand geometry can only produce garbage
     // (often a plausible-looking empty result); fail explicitly.
@@ -345,7 +347,7 @@ fn boolean_op_impl(
         // identity-critical callers opt into `BoolSolver::Exact`.
         if allow_exact && aabbs_valid && within_cap && coplanar_overlap_pair_count(a, b, scale) <= 8 {
             exact_tried = true;
-            if let Some(exact) = validated_exact(a, b, op, op_id, index_materials) {
+            if let Some(exact) = validated_exact(a, b, op, op_id, index_materials, hole_tolerant) {
                 return Ok(exact);
             }
         }
@@ -358,7 +360,7 @@ fn boolean_op_impl(
     // shifts result volume by up to ~1e-4 relative).
     if allow_exact && aabbs_valid && within_cap && has_coplanar_contact(a, b, scale) {
         exact_tried = true;
-        if let Some(exact) = validated_exact(a, b, op, op_id, index_materials) {
+        if let Some(exact) = validated_exact(a, b, op, op_id, index_materials, hole_tolerant) {
             return Ok(exact);
         }
     }
@@ -426,7 +428,7 @@ fn boolean_op_impl(
     // as the early one; unbounded exact classification is O(cells x tris)
     // and can hang on large dirty inputs.
     if allow_exact && !exact_tried && within_cap {
-        if let Some(exact) = validated_exact(a, b, op, op_id, index_materials) {
+        if let Some(exact) = validated_exact(a, b, op, op_id, index_materials, hole_tolerant) {
             return Ok(exact);
         }
     }
@@ -450,7 +452,7 @@ pub fn boolean_op(
     b_name: Option<&str>,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    boolean_op_impl(a, b, op, b_name, op_id, true, false)
+    boolean_op_impl(a, b, op, b_name, op_id, true, false, false)
 }
 
 /// Boolean with explicit solver selection (GEO-01). `Exact` runs only the
@@ -464,12 +466,18 @@ pub fn boolean_op_with_solver(
     op_id: u32,
     solver: BoolSolver,
     index_materials: bool,
+    hole_tolerant: bool,
 ) -> Result<PolyMesh, String> {
     match solver {
-        BoolSolver::Auto => boolean_op_impl(a, b, op, b_name, op_id, true, index_materials),
-        BoolSolver::Float => boolean_op_impl(a, b, op, b_name, op_id, false, index_materials),
+        BoolSolver::Auto => {
+            boolean_op_impl(a, b, op, b_name, op_id, true, index_materials, hole_tolerant)
+        }
+        BoolSolver::Float => {
+            boolean_op_impl(a, b, op, b_name, op_id, false, index_materials, hole_tolerant)
+        }
         BoolSolver::Exact => {
-            let exact = super::imesh::imesh_boolean_op(a, b, op, op_id, index_materials)?;
+            let exact =
+                super::imesh::imesh_boolean_op(a, b, op, op_id, index_materials, hole_tolerant)?;
             if is_clean_solid(&exact) && !has_self_intersections(&exact) {
                 Ok(exact)
             } else {

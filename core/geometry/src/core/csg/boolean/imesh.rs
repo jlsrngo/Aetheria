@@ -1508,8 +1508,20 @@ pub fn imesh_boolean_op(
     op: BoolOp,
     op_id: u32,
     index_materials: bool,
+    hole_tolerant: bool,
 ) -> Result<PolyMesh, String> {
     let closed = mesh_is_closed_cycle(a) && mesh_is_closed_cycle(b);
+    // Audit B6 residual: Blender watertight = !hole_tolerant. Without the
+    // tolerant fallback, non-watertight operands fail explicitly instead
+    // of silently routing to the f64 winding classification. Tolerant
+    // mode keeps the detected-closed exact path when inputs are closed
+    // (result-equivalent, faster than Blender's tolerant winding path).
+    if !hole_tolerant && !closed {
+        return Err(
+            "[CHECK] exact boolean: operand is not watertight; close the mesh or enable hole_tolerant"
+                .into(),
+        );
+    }
     let out = imesh_arrange_eval(
         &[(a, 0), (b, 1)],
         closed,
@@ -1561,7 +1573,7 @@ mod tests {
         for f in &mut b.faces {
             f.mat_id = 39_999;
         }
-        let err = imesh_boolean_op(&a, &b, BoolOp::Union, 1, false).unwrap_err();
+        let err = imesh_boolean_op(&a, &b, BoolOp::Union, 1, false, false).unwrap_err();
         assert!(err.contains("65535"), "unexpected error: {err}");
     }
 }

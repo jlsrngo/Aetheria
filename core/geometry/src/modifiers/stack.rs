@@ -481,6 +481,7 @@ impl ModifierStack {
                     solver,
                     collection,
                     material_mode,
+                    hole_tolerant,
                 } => {
                     let solver_kind = match solver.trim().to_ascii_lowercase().as_str() {
                         "auto" => BoolSolver::Auto,
@@ -555,6 +556,7 @@ impl ModifierStack {
                         op_id,
                         solver_kind,
                         index_materials,
+                        *hole_tolerant,
                     )?
                     }
                 }
