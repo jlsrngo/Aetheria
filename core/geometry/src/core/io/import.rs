@@ -543,11 +543,16 @@ fn glb_read_f64_accessor<const N: usize>(
 }
 
 /// Normalize accumulated per-vertex normals in place (zeros stay zero).
+/// Re-audit residual: pad/truncate to vertex count first — a later
+/// primitive without NORMAL can grow `verts` past the accumulated
+/// normals, which must not leave the vector misaligned.
 fn normalize_vertex_normals(out: &mut PolyMesh) {
-    if out.vertex_normals.len() == out.verts.len() {
-        for n in &mut out.vertex_normals {
-            *n = if n.len_sq() > 1e-18 { n.normalized() } else { Vec3::ZERO };
-        }
+    if out.vertex_normals.is_empty() {
+        return;
+    }
+    out.vertex_normals.resize(out.verts.len(), Vec3::ZERO);
+    for n in &mut out.vertex_normals {
+        *n = if n.len_sq() > 1e-18 { n.normalized() } else { Vec3::ZERO };
     }
 }
 

@@ -475,7 +475,21 @@ impl ModifierStack {
                 }
                 ModifierKind::Boolean { other, op, use_self } => {
                     if *use_self {
-                        crate::boolean::boolean_self_union(&cur, op_id)?
+                        // Re-audit residual of B9: the self branch must not
+                        // silently ignore an unknown/non-union op string.
+                        match op.trim().to_ascii_lowercase().as_str() {
+                            "union" => crate::boolean::boolean_self_union(&cur, op_id)?,
+                            "difference" | "diff" | "sub" | "intersect" => {
+                                return Err(format!(
+                                    "[CHECK] boolean modifier: self-boolean only supports union (got '{op}')"
+                                ))
+                            }
+                            other_op => {
+                                return Err(format!(
+                                    "[CHECK] boolean modifier: unknown op '{other_op}' (expected difference/intersect/union)"
+                                ))
+                            }
+                        }
                     } else {
                     let kind = match op.trim().to_ascii_lowercase().as_str() {
                         "difference" | "diff" | "sub" => BoolOp::Difference,

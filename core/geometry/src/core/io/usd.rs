@@ -252,31 +252,44 @@ fn read_usda_bytes_with_limits(
         if raw_pts.is_empty() || counts.is_empty() || indices.is_empty() {
             continue;
         }
-        let uvs: Vec<[f32; 2]> = extract_bracket_array(body, "primvars:st")
-            .map(|s| {
-                parse_tuples(s)
-                    .into_iter()
-                    .filter_map(|v| (v.len() >= 2).then_some([v[0] as f32, v[1] as f32]))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let uv_indices: Vec<usize> = extract_bracket_array(body, "primvars:st:indices")
-            .map(|s| s.split(',').filter_map(|t| t.trim().parse::<usize>().ok()).collect())
-            .unwrap_or_default();
-        let normals_raw: Vec<Vec3> = extract_bracket_array(body, "primvars:normals")
-            .map(|s| {
-                parse_tuples(s)
-                    .into_iter()
-                    .filter_map(|v| {
-                        (v.len() >= 3 && v[..3].iter().all(|n| n.is_finite()))
-                            .then_some(Vec3::new(v[0], v[1], v[2]))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let normal_indices: Vec<usize> = extract_bracket_array(body, "primvars:normals:indices")
-            .map(|s| s.split(',').filter_map(|t| t.trim().parse::<usize>().ok()).collect())
-            .unwrap_or_default();
+        // Re-audit residual of F30: st/normals tuples and their indices
+        // are parsed strictly too — dropping an invalid entry would
+        // shift every following corner's UV/normal assignment.
+        let uvs: Vec<[f32; 2]> = match extract_bracket_array(body, "primvars:st") {
+            Some(s) => {
+                let mut out = Vec::new();
+                for v in parse_tuples(s) {
+                    if v.len() < 2 || !v[0].is_finite() || !v[1].is_finite() {
+                        return Err("USDA primvars:st contains an invalid tuple".into());
+                    }
+                    out.push([v[0] as f32, v[1] as f32]);
+                }
+                out
+            }
+            None => Vec::new(),
+        };
+        let uv_indices: Vec<usize> = match extract_bracket_array(body, "primvars:st:indices") {
+            Some(s) => parse_usize_list(s, "primvars:st:indices")?,
+            None => Vec::new(),
+        };
+        let normals_raw: Vec<Vec3> = match extract_bracket_array(body, "primvars:normals") {
+            Some(s) => {
+                let mut out = Vec::new();
+                for v in parse_tuples(s) {
+                    if v.len() < 3 || !v[..3].iter().all(|n| n.is_finite()) {
+                        return Err("USDA primvars:normals contains an invalid tuple".into());
+                    }
+                    out.push(Vec3::new(v[0], v[1], v[2]));
+                }
+                out
+            }
+            None => Vec::new(),
+        };
+        let normal_indices: Vec<usize> =
+            match extract_bracket_array(body, "primvars:normals:indices") {
+                Some(s) => parse_usize_list(s, "primvars:normals:indices")?,
+                None => Vec::new(),
+            };
 
         let mut bb = Aabb::empty();
         for &p in &raw_pts {
