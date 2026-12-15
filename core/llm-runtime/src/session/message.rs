@@ -3,8 +3,6 @@ use crate::paths::{gen_id, now_ms};
 use serde_json::{json, Value};
 use std::sync::OnceLock;
 use tokio::sync::broadcast;
-
-#[allow(unused_imports)]
 pub use crate::question::{resolve_question_reply, PendingQuestion, PENDING_QUESTIONS};
 
 static EVENT_BUS: OnceLock<broadcast::Sender<Value>> = OnceLock::new();

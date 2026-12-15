@@ -181,7 +181,7 @@ pub(crate) fn apply_data_transfer(mesh: &PolyMesh, source: &PolyMesh) -> PolyMes
 /// Transfers per-vertex scalar weights (`source_weights`, aligned with
 /// `source.verts`) onto `target_verts` via barycentric closest-triangle
 /// projection (Blender DataTransfer `VGROUP_WEIGHTS` semantics).
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn apply_data_transfer_weights(
     target_verts: &[Vec3],
     source: &PolyMesh,

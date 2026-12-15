@@ -119,7 +119,6 @@ pub(crate) struct GbufferTargets {
     pub(crate) final_tex: wgpu::Texture,
     pub(crate) final_view: wgpu::TextureView,
     // K-GP6: copy of the destination frame sampled by the GP composite.
-    #[allow(dead_code)]
     pub(crate) final_copy_tex: wgpu::Texture,
     pub(crate) final_copy_view: wgpu::TextureView,
     pub(crate) outline_bg: wgpu::BindGroup,
@@ -139,39 +138,38 @@ pub(crate) struct GbufferTargets {
     pub(crate) frame_index: u32,
     // K-GP7 GP accumulation + holdout revealage targets (output-res).
     // Texture handles are kept alive for their views.
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "Owns wgpu::Texture allocation backing its companion TextureView")]
     pub(crate) gp_tex: wgpu::Texture,
     pub(crate) gp_view: wgpu::TextureView,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "Owns wgpu::Texture allocation backing its companion TextureView")]
     pub(crate) reveal_tex: wgpu::Texture,
     pub(crate) reveal_view: wgpu::TextureView,
     // K-GP7 pre-GP scene snapshot so per-layer holdouts restore the 3D scene
     // below GP without erasing layers drawn above.
-    #[allow(dead_code)]
     pub(crate) gp_scene_tex: wgpu::Texture,
     pub(crate) gp_scene_view: wgpu::TextureView,
     // K-GP28 3-pass SMAA intermediate targets at GP supersample resolution.
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "Owns wgpu::Texture allocation backing its companion TextureView")]
     pub(crate) gp_smaa_edge_tex: wgpu::Texture,
     pub(crate) gp_smaa_edge_view: wgpu::TextureView,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "Owns wgpu::Texture allocation backing its companion TextureView")]
     pub(crate) gp_smaa_weight_tex: wgpu::Texture,
     pub(crate) gp_smaa_weight_view: wgpu::TextureView,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "Owns wgpu::Texture allocation backing its companion TextureView")]
     pub(crate) gp_smaa_out_tex: wgpu::Texture,
     pub(crate) gp_smaa_out_view: wgpu::TextureView,
     // K-GP6 layer-mask target + per-mask scratch target (GP supersample size).
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "Owns wgpu::Texture allocation backing its companion TextureView")]
     pub(crate) mask_tex: wgpu::Texture,
     pub(crate) mask_view: wgpu::TextureView,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "Owns wgpu::Texture allocation backing its companion TextureView")]
     pub(crate) mask_tmp_tex: wgpu::Texture,
     pub(crate) mask_tmp_view: wgpu::TextureView,
     // K-GP16 image-space shader FX ping-pong targets (GP supersample size).
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "Owns wgpu::Texture allocation backing its companion TextureView")]
     pub(crate) gp_fx_ping_tex: wgpu::Texture,
     pub(crate) gp_fx_ping_view: wgpu::TextureView,
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "Owns wgpu::Texture allocation backing its companion TextureView")]
     pub(crate) gp_fx_pong_tex: wgpu::Texture,
     pub(crate) gp_fx_pong_view: wgpu::TextureView,
     /// K-GP28 GP accumulation supersample scale (1 or 2).

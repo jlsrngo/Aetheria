@@ -10,3 +10,12 @@ default = []
 gpu = []
 
 [dependencies]
+
+# Enforce the workspace deny lints cleanly without touching Batch-1 ao_policy.rs (`unsafe_op_in_unsafe_fn`).
+[lints.rust]
+dead_code = "deny"
+unused_imports = "deny"
+unused_variables = "deny"
+unused_mut = "deny"
+unused_assignments = "deny"
+private_interfaces = "deny"

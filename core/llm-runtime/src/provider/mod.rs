@@ -12,7 +12,6 @@ pub mod oauth;
 pub mod protocol_adapters;
 pub mod workspace_routes;
 
-#[allow(unused_imports)]
 pub use config::{read_aetheria_config, write_aetheria_config};
 
 use axum::{

@@ -14,7 +14,10 @@ use std::collections::HashMap;
 const FBX_BINARY_MAGIC: &[u8; 21] = b"Kaydara FBX Binary  \x00";
 
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "Binary FBX property parser decodes all FBX record tag types even when mesh importer reads array/scalar/string values"
+)]
 enum FbxProp {
     I16(i16),
     Bool(bool),
