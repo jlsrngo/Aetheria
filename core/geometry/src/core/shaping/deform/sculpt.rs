@@ -564,8 +564,11 @@ pub fn deform_sculpt_ex(
     // preserved vertex order and count. Topology-changing modes (Trim
     // clip, Simplify dyntopo collapse) rebuild the vertex list, so the
     // blend is skipped for them instead of indexing out of bounds or
-    // blending against unrelated vertices (audit D1).
-    let topology_preserved = result.verts.len() == base.verts.len();
+    // blending against unrelated vertices (audit D1). Length equality
+    // alone is not sufficient (Trim can rebuild the same count in a
+    // different order — re-audit REG-N1), so those modes always skip.
+    let topology_preserved = result.verts.len() == base.verts.len()
+        && !matches!(mode, SculptMode::Trim | SculptMode::Simplify);
     if params.mask.is_some()
         || params.restrict_seed.is_some()
         || params.cavity_automask > 0.0
