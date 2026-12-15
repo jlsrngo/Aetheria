@@ -195,7 +195,9 @@ fn prop_f64(p: &FbxProp) -> Option<f64> {
     }
 }
 
-fn extract_binary_fbx(bytes: &[u8]) -> Result<Vec<(ParsedFbxGeom, [f64; 3])>, String> {
+fn extract_binary_fbx(
+    bytes: &[u8],
+) -> Result<Vec<(ParsedFbxGeom, ([f64; 3], [f64; 3], [f64; 3]))>, String> {
     if bytes.len() < 27 {
         return Err("FBX binary file too short".into());
     }
@@ -211,7 +213,7 @@ fn extract_binary_fbx(bytes: &[u8]) -> Result<Vec<(ParsedFbxGeom, [f64; 3])>, St
     }
 
     let mut geoms = Vec::new();
-    let mut model_trans: HashMap<i64, [f64; 3]> = HashMap::new();
+    let mut model_trs: HashMap<i64, ([f64; 3], [f64; 3], [f64; 3])> = HashMap::new();
     let mut geom_to_model: HashMap<i64, i64> = HashMap::new();
 
     for root in &roots {
@@ -289,24 +291,30 @@ fn extract_binary_fbx(bytes: &[u8]) -> Result<Vec<(ParsedFbxGeom, [f64; 3])>, St
                         FbxProp::I32(id) => Some(*id as i64),
                         _ => None,
                     }).unwrap_or(0);
+                    let mut trs = ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
                     for sub in &obj.children {
                         if sub.name == "Properties70" {
                             for p70 in &sub.children {
-                                if p70.name == "P"
-                                    && matches!(p70.props.first(), Some(FbxProp::Str(s)) if s == "Lcl Translation")
-                                    && p70.props.len() >= 7
-                                {
-                                    if let (Some(x), Some(y), Some(z)) = (
-                                        prop_f64(&p70.props[4]),
-                                        prop_f64(&p70.props[5]),
-                                        prop_f64(&p70.props[6]),
-                                    ) {
-                                        model_trans.insert(id, [x, y, z]);
-                                    }
+                                if p70.name != "P" || p70.props.len() < 7 {
+                                    continue;
+                                }
+                                let (Some(x), Some(y), Some(z)) = (
+                                    prop_f64(&p70.props[4]),
+                                    prop_f64(&p70.props[5]),
+                                    prop_f64(&p70.props[6]),
+                                ) else {
+                                    continue;
+                                };
+                                match p70.props.first() {
+                                    Some(FbxProp::Str(s)) if s == "Lcl Translation" => trs.0 = [x, y, z],
+                                    Some(FbxProp::Str(s)) if s == "Lcl Rotation" => trs.1 = [x, y, z],
+                                    Some(FbxProp::Str(s)) if s == "Lcl Scaling" => trs.2 = [x, y, z],
+                                    _ => {}
                                 }
                             }
                         }
                     }
+                    model_trs.insert(id, trs);
                 }
             }
         } else if root.name == "Connections" {
@@ -327,11 +335,11 @@ fn extract_binary_fbx(bytes: &[u8]) -> Result<Vec<(ParsedFbxGeom, [f64; 3])>, St
     Ok(geoms
         .into_iter()
         .map(|g| {
-            let t = geom_to_model
+            let trs = geom_to_model
                 .get(&g.id)
-                .and_then(|mid| model_trans.get(mid).copied())
-                .unwrap_or([0.0, 0.0, 0.0]);
-            (g, t)
+                .and_then(|mid| model_trs.get(mid).copied())
+                .unwrap_or(([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]));
+            (g, trs)
         })
         .collect())
 }
@@ -363,8 +371,79 @@ fn find_block_payload<'a>(block: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
-fn extract_ascii_fbx(text: &str) -> Result<Vec<(ParsedFbxGeom, [f64; 3])>, String> {
+fn parse_ascii_lcl(body: &str, prop: &str) -> Option<[f64; 3]> {
+    let needle = format!("\"{prop}\"");
+    let mut search = 0usize;
+    while let Some(rel) = body[search..].find(&needle) {
+        let start = search + rel;
+        let line_end = body[start..].find('\n').map(|i| start + i).unwrap_or(body.len());
+        let line = &body[start..line_end];
+        let nums: Vec<f64> = line
+            .split(',')
+            .filter_map(|t| t.trim().parse::<f64>().ok())
+            .collect();
+        if nums.len() >= 3 {
+            let v = [nums[nums.len() - 3], nums[nums.len() - 2], nums[nums.len() - 1]];
+            if v.iter().all(|n| n.is_finite()) {
+                return Some(v);
+            }
+        }
+        search = start + needle.len();
+    }
+    None
+}
+
+fn extract_ascii_fbx(
+    text: &str,
+) -> Result<Vec<(ParsedFbxGeom, ([f64; 3], [f64; 3], [f64; 3]))>, String> {
     let mut out = Vec::new();
+    // ASCII FBX has no usable geometry->model ids in this scrape; match
+    // Model->Geometry by the shared name suffix after "::".
+    let mut model_trs_by_name: HashMap<String, ([f64; 3], [f64; 3], [f64; 3])> = HashMap::new();
+    {
+        let mut search = 0usize;
+        while let Some(rel) = text[search..].find("Model:") {
+            let start = search + rel;
+            let Some(brace_rel) = text[start..].find('{') else { break };
+            let brace = start + brace_rel;
+            let header = &text[start..brace];
+            let mut depth = 0usize;
+            let mut end = text.len();
+            for (off, ch) in text[brace..].char_indices() {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = brace + off + 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            search = end;
+            let Some(name) = header.split("::").nth(1).and_then(|s| s.split('"').next()) else {
+                continue;
+            };
+            let name = name.trim().to_string();
+            if name.is_empty() {
+                continue;
+            }
+            let body = &text[brace..end];
+            let mut trs = ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
+            if let Some(v) = parse_ascii_lcl(body, "Lcl Translation") {
+                trs.0 = v;
+            }
+            if let Some(v) = parse_ascii_lcl(body, "Lcl Rotation") {
+                trs.1 = v;
+            }
+            if let Some(v) = parse_ascii_lcl(body, "Lcl Scaling") {
+                trs.2 = v;
+            }
+            model_trs_by_name.insert(name, trs);
+        }
+    }
     let mut search_from = 0usize;
     while let Some(rel) = text[search_from..].find("Geometry:") {
         let start = search_from + rel;
@@ -421,6 +500,16 @@ fn extract_ascii_fbx(text: &str) -> Result<Vec<(ParsedFbxGeom, [f64; 3])>, Strin
             }
         }
         if !verts.is_empty() && !poly_idx.is_empty() {
+            let geom_name = header
+                .split("::")
+                .nth(1)
+                .and_then(|s| s.split('"').next())
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
+            let trs = model_trs_by_name
+                .get(&geom_name)
+                .copied()
+                .unwrap_or(([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 1.0]));
             out.push((
                 ParsedFbxGeom {
                     id: 0,
@@ -431,7 +520,7 @@ fn extract_ascii_fbx(text: &str) -> Result<Vec<(ParsedFbxGeom, [f64; 3])>, Strin
                     uv_by_vert,
                     mat_indices: Vec::new(),
                 },
-                [0.0, 0.0, 0.0],
+                trs,
             ));
         }
     }
@@ -458,11 +547,25 @@ pub fn read_fbx_bytes_with_limits(
     }
 
     let mut mesh = PolyMesh::new();
-    for (geom, offset) in geoms {
+    for (geom, (t, r_deg, s)) in geoms {
         let mut bb = Aabb::empty();
-        let shift = Vec3::new(offset[0], offset[1], offset[2]);
+        let shift = Vec3::new(t[0], t[1], t[2]);
+        let scl = Vec3::new(s[0], s[1], s[2]);
+        let (rx, ry, rz) = (
+            r_deg[0].to_radians(),
+            r_deg[1].to_radians(),
+            r_deg[2].to_radians(),
+        );
+        let (sx, cx) = (rx.sin(), rx.cos());
+        let (sy, cy) = (ry.sin(), ry.cos());
+        let (sz, cz) = (rz.sin(), rz.cos());
         let shifted: Vec<Vec3> = geom.verts.iter().map(|&v| {
-            let p = v + shift;
+            // FBX local TRS: p' = T + Rz*Ry*Rx * (S ∘ p) (XYZ Euler order).
+            let mut p = Vec3::new(v.x * scl.x, v.y * scl.y, v.z * scl.z);
+            p = Vec3::new(p.x, p.y * cx - p.z * sx, p.y * sx + p.z * cx);
+            p = Vec3::new(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy);
+            p = Vec3::new(p.x * cz - p.y * sz, p.x * sz + p.y * cz, p.z);
+            let p = p + shift;
             bb.include(p);
             p
         }).collect();
@@ -637,5 +740,172 @@ Objects:  {
         let m_bin = read_fbx_bytes_with_limits(&bin, 1024 * 1024, 1000).unwrap();
         assert_eq!(m_bin.verts.len(), 4);
         assert_eq!(m_bin.faces.len(), 1);
+    }
+
+    fn s_payload(s: &str) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        out.extend_from_slice(s.as_bytes());
+        out
+    }
+
+    fn assert_quad_at(m: &PolyMesh, expected: [[f64; 3]; 4]) {
+        assert_eq!(m.faces.len(), 1);
+        assert_eq!(m.verts.len(), 4);
+        for e in expected {
+            assert!(
+                m.verts
+                    .iter()
+                    .any(|v| (v.x - e[0]).abs() < 1e-9 && (v.y - e[1]).abs() < 1e-9 && (v.z - e[2]).abs() < 1e-9),
+                "missing transformed vertex {e:?} in {:?}",
+                m.verts
+            );
+        }
+    }
+
+    #[test]
+    fn fbx_binary_model_trs_transforms_geometry() {
+        // Quad (0,0,0)(1,0,0)(1,1,0)(0,1,0) with Model TRS
+        // T=(10,20,30) R=(0,0,90) S=(2,1,1): p' = T + Rz90 * (S ∘ p).
+        let expected = [
+            [10.0, 20.0, 30.0],
+            [10.0, 22.0, 30.0],
+            [9.0, 22.0, 30.0],
+            [9.0, 20.0, 30.0],
+        ];
+        let mut verts_raw = Vec::new();
+        for f in [0.0f64, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 0.0] {
+            verts_raw.extend_from_slice(&f.to_le_bytes());
+        }
+        let mut idx_raw = Vec::new();
+        for i in [0i32, 1, 2, -4] {
+            idx_raw.extend_from_slice(&i.to_le_bytes());
+        }
+        let v_arr = fbx_arr_header(12, &verts_raw);
+        let i_arr = fbx_arr_header(4, &idx_raw);
+        let s_mesh = s_payload("Mesh");
+        let d = |v: f64| v.to_le_bytes();
+        let p_trans = s_payload("Lcl Translation");
+        let p_rot = s_payload("Lcl Rotation");
+        let p_scale = s_payload("Lcl Scaling");
+        let s_a = s_payload("A");
+        let s_empty = s_payload("");
+
+        let mut bin = Vec::new();
+        bin.extend_from_slice(FBX_BINARY_MAGIC);
+        bin.extend_from_slice(&[0x1A, 0x00]);
+        bin.extend_from_slice(&7400u32.to_le_bytes());
+        write_fbx_node(&mut bin, "Objects", &[], Some(|b: &mut Vec<u8>| {
+            write_fbx_node(
+                b,
+                "Geometry",
+                &[("L", &42i64.to_le_bytes()), ("S", &s_mesh)],
+                Some(|gb: &mut Vec<u8>| {
+                    let none_f: Option<fn(&mut Vec<u8>)> = None;
+                    write_fbx_node(gb, "Vertices", &[("d", &v_arr)], none_f);
+                    write_fbx_node(gb, "PolygonVertexIndex", &[("i", &i_arr)], none_f);
+                }),
+            );
+            write_fbx_node(
+                b,
+                "Model",
+                &[("L", &7i64.to_le_bytes()), ("S", &s_mesh)],
+                Some(|mb: &mut Vec<u8>| {
+                    write_fbx_node(mb, "Properties70", &[], Some(|pb: &mut Vec<u8>| {
+                        let none_f: Option<fn(&mut Vec<u8>)> = None;
+                        write_fbx_node(
+                            pb,
+                            "P",
+                            &[
+                                ("S", &p_trans),
+                                ("S", &p_trans),
+                                ("S", &s_empty),
+                                ("S", &s_a),
+                                ("D", &d(10.0)),
+                                ("D", &d(20.0)),
+                                ("D", &d(30.0)),
+                            ],
+                            none_f,
+                        );
+                        write_fbx_node(
+                            pb,
+                            "P",
+                            &[
+                                ("S", &p_rot),
+                                ("S", &p_rot),
+                                ("S", &s_empty),
+                                ("S", &s_a),
+                                ("D", &d(0.0)),
+                                ("D", &d(0.0)),
+                                ("D", &d(90.0)),
+                            ],
+                            none_f,
+                        );
+                        write_fbx_node(
+                            pb,
+                            "P",
+                            &[
+                                ("S", &p_scale),
+                                ("S", &p_scale),
+                                ("S", &s_empty),
+                                ("S", &s_a),
+                                ("D", &d(2.0)),
+                                ("D", &d(1.0)),
+                                ("D", &d(1.0)),
+                            ],
+                            none_f,
+                        );
+                    }));
+                }),
+            );
+        }));
+        let s_oo = s_payload("OO");
+        write_fbx_node(
+            &mut bin,
+            "Connections",
+            &[],
+            Some(|cb: &mut Vec<u8>| {
+                let none_f: Option<fn(&mut Vec<u8>)> = None;
+                write_fbx_node(
+                    cb,
+                    "C",
+                    &[("S", &s_oo), ("L", &42i64.to_le_bytes()), ("L", &7i64.to_le_bytes())],
+                    none_f,
+                );
+            }),
+        );
+        bin.extend_from_slice(&[0u8; 13]);
+
+        let m = read_fbx_bytes_with_limits(&bin, 1024 * 1024, 1000).unwrap();
+        assert_quad_at(&m, expected);
+    }
+
+    #[test]
+    fn fbx_ascii_model_trs_transforms_geometry() {
+        let ascii = br#"; FBX 7.4.0 project file
+Objects:  {
+    Geometry: 1001, "Geometry::Quad", "Mesh" {
+        Vertices: *12 { a: 0,0,0, 1,0,0, 1,1,0, 0,1,0 }
+        PolygonVertexIndex: *4 { a: 0,1,2,-4 }
+    }
+    Model: 2002, "Model::Quad", "Mesh" {
+        Properties70:  {
+            P: "Lcl Translation", "Lcl Translation", "", "A", 10, 20, 30
+            P: "Lcl Rotation", "Lcl Rotation", "", "A", 0, 0, 90
+            P: "Lcl Scaling", "Lcl Scaling", "", "A", 2, 1, 1
+        }
+    }
+}
+"#;
+        let m = read_fbx_bytes_with_limits(ascii, 1024 * 1024, 1000).unwrap();
+        assert_quad_at(
+            &m,
+            [
+                [10.0, 20.0, 30.0],
+                [10.0, 22.0, 30.0],
+                [9.0, 22.0, 30.0],
+                [9.0, 20.0, 30.0],
+            ],
+        );
     }
 }

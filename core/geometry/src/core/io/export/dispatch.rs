@@ -3,6 +3,11 @@ use crate::mesh::PolyMesh;
 use crate::units::Unit;
 use std::path::Path;
 
+use crate::core::io::alembic::{
+    export_usda_animation, write_alembic_ogawa_bytes, write_alembic_ogawa_file, AlembicExportOptions,
+    AlembicObjectSample,
+};
+
 use super::super::ply::{write_ply, write_ply_bytes};
 use super::blend::write_blend_with_unit;
 use super::glb::{write_glb_bytes_with_unit, write_named_glb};
@@ -11,7 +16,15 @@ use super::step::{write_step_bytes_with_unit, write_step_with_unit};
 use super::stl::{write_stl_binary, write_stl_binary_bytes};
 use super::three_mf::{write_3mf_bytes_with_unit, write_3mf_with_unit};
 
-/// Export by extension string (`glb`, `obj`, `ply`, `stl`, `3mf`, `step`, `stp`) into memory bytes,
+fn single_sample(mesh: &PolyMesh) -> AlembicObjectSample<'_> {
+    AlembicObjectSample {
+        name: "mesh",
+        xform_frames: Vec::new(),
+        mesh_frames: vec![mesh],
+    }
+}
+
+/// Export by extension string (`glb`, `obj`, `ply`, `stl`, `3mf`, `step`, `stp`, `abc`, `usda`) into memory bytes,
 /// treating model coordinates as metres.
 pub fn export_mesh_bytes(mesh: &PolyMesh, ext: &str) -> Result<Vec<u8>, String> {
     export_mesh_bytes_with_unit(mesh, ext, Unit::Meter)
@@ -34,8 +47,13 @@ pub fn export_mesh_bytes_with_unit(
         "stl" => write_stl_binary_bytes(mesh),
         "3mf" => write_3mf_bytes_with_unit(mesh, unit),
         "step" | "stp" => write_step_bytes_with_unit(mesh, unit),
+        "abc" => write_alembic_ogawa_bytes(&[single_sample(mesh)], AlembicExportOptions::default()),
+        "usda" | "usd" => {
+            export_usda_animation(&[single_sample(mesh)], AlembicExportOptions::default())
+                .map(|txt| txt.into_bytes())
+        }
         other => Err(format!(
-            "unsupported export extension '.{other}' (supported: .glb, .obj, .ply, .stl, .3mf, .step)"
+            "unsupported export extension '.{other}' (supported: .glb, .obj, .ply, .stl, .3mf, .step, .abc, .usda)"
         )),
     }
 }
@@ -70,16 +88,49 @@ pub(crate) fn export_mesh_with_name(
         "stl" => write_stl_binary(mesh, path),
         "3mf" => write_3mf_with_unit(mesh, path, unit),
         "step" | "stp" => write_step_with_unit(mesh, path, unit),
+        "abc" => write_alembic_ogawa_file(path, &[single_sample(mesh)], AlembicExportOptions::default()),
+        "usda" | "usd" => {
+            let txt = export_usda_animation(&[single_sample(mesh)], AlembicExportOptions::default())?;
+            std::fs::write(path, txt).map_err(|e| format!("write .usda file failed: {e}"))
+        }
         #[cfg(not(target_arch = "wasm32"))]
         "blend" => write_blend_with_unit(mesh, path, unit),
         _ => {
             #[cfg(not(target_arch = "wasm32"))]
-            let supported = ".glb, .obj, .ply, .stl, .3mf, .step, .blend";
+            let supported = ".glb, .obj, .ply, .stl, .3mf, .step, .abc, .usda, .blend";
             #[cfg(target_arch = "wasm32")]
-            let supported = ".glb, .obj, .ply, .stl, .3mf, .step";
+            let supported = ".glb, .obj, .ply, .stl, .3mf, .step, .abc, .usda";
             Err(format!(
                 "unsupported export extension '.{ext}' (supported: {supported})"
             ))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abc_and_usda_export_roundtrip_preserves_volume() {
+        // GEO-03: .abc/.usda belong in the export dispatch (writers existed
+        // but were unreachable through export_mesh_bytes).
+        let mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        for ext in ["abc", "usda"] {
+            let bytes = export_mesh_bytes(&mesh, ext).unwrap();
+            assert!(!bytes.is_empty(), "{ext} export must produce bytes");
+            let back = crate::core::io::import::import_mesh_bytes_with_options(
+                &bytes,
+                ext,
+                &crate::core::io::import::ImportOptions::default(),
+            )
+            .unwrap();
+            let inv = crate::invariants::MeshInvariants::compute(&back);
+            assert!(
+                (inv.volume.abs() - 8.0).abs() < 1e-6,
+                "{ext} roundtrip volume {} != 8",
+                inv.volume
+            );
         }
     }
 }

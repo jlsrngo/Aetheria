@@ -1,8 +1,13 @@
-//! Pure-Rust USD (`.usda` ASCII and `.usdc` PXR-USDC binary crate) mesh importer.
+//! Pure-Rust USD ASCII (`.usda`) mesh importer. `.usdc` PXR-USDC binary
+//! crates are TOC/token-validated but mesh decoding is not yet implemented
+//! (see `read_usdc_bytes_with_limits`).
 //!
 //! Supports `def Mesh` geometry (`points`, `faceVertexCounts`, `faceVertexIndices`,
-//! `primvars:st` + optional `:indices`), stage `upAxis` Y-up -> Z-up alignment,
-//! and static/time-sampled meshes exported by [`super::alembic::export_usda_animation`].
+//! `primvars:st` + optional `:indices`), per-prim `xformOp:translate/rotateXYZ/scale`
+//! (parent-prim xforms are not traversed — known deviation), stage `upAxis`
+//! Y-up -> Z-up alignment, and static/time-sampled meshes exported by
+//! [`super::alembic::export_usda_animation`]. Normals primvars are not stored
+//! (`PolyMesh` derives normals from geometry).
 
 use crate::math::{Aabb, Vec3};
 use crate::mesh::{Face, PolyMesh};
@@ -69,6 +74,23 @@ fn extract_timesample_first_array<'a>(body: &'a str, key: &str) -> Option<&'a st
     Some(&block[lb + 1..rb])
 }
 
+fn extract_xform_vec3(body: &str, key: &str) -> Option<[f64; 3]> {
+    for needle in [format!("{key} ="), format!("{key}=")] {
+        let start = body.find(&needle)? + needle.len();
+        let rest = &body[start..];
+        let lp = rest.find('(')?;
+        let rp = rest[lp..].find(')')? + lp;
+        let vals: Vec<f64> = rest[lp + 1..rp]
+            .split(',')
+            .filter_map(|s| s.trim().parse::<f64>().ok())
+            .collect();
+        if vals.len() >= 3 && vals[..3].iter().all(|v| v.is_finite()) {
+            return Some([vals[0], vals[1], vals[2]]);
+        }
+    }
+    None
+}
+
 fn read_usda_bytes_with_limits(
     text: &str,
     max_faces: usize,
@@ -102,17 +124,49 @@ fn read_usda_bytes_with_limits(
         let pts_raw = extract_bracket_array(body, "points")
             .or_else(|| extract_timesample_first_array(body, "points.timeSamples"));
         let Some(pts_str) = pts_raw else { continue };
-        let raw_pts: Vec<Vec3> = parse_tuples(pts_str)
+        let orig_pts: Vec<Vec3> = parse_tuples(pts_str)
             .into_iter()
             .filter_map(|v| {
                 if v.len() >= 3 && v[0].is_finite() && v[1].is_finite() && v[2].is_finite() {
-                    Some(if yup {
-                        Vec3::new(v[0], -v[2], v[1])
-                    } else {
-                        Vec3::new(v[0], v[1], v[2])
-                    })
+                    Some(Vec3::new(v[0], v[1], v[2]))
                 } else {
                     None
+                }
+            })
+            .collect();
+        // Per-prim local TRS (GEO-03): p' = T + Rz*Ry*Rx * (S ∘ p), then the
+        // stage upAxis conversion. Parent-prim xforms are not traversed.
+        let xlate = extract_xform_vec3(body, "xformOp:translate");
+        let rot_deg = extract_xform_vec3(body, "xformOp:rotateXYZ");
+        let scl = extract_xform_vec3(body, "xformOp:scale");
+        let raw_pts: Vec<Vec3> = orig_pts
+            .iter()
+            .map(|&p| {
+                let mut q = Vec3::new(
+                    p.x * scl.map_or(1.0, |s| s[0]),
+                    p.y * scl.map_or(1.0, |s| s[1]),
+                    p.z * scl.map_or(1.0, |s| s[2]),
+                );
+                if let Some(r) = rot_deg {
+                    let (rx, ry, rz) = (
+                        r[0].to_radians(),
+                        r[1].to_radians(),
+                        r[2].to_radians(),
+                    );
+                    let (sx, cx) = (rx.sin(), rx.cos());
+                    let (sy, cy) = (ry.sin(), ry.cos());
+                    let (sz, cz) = (rz.sin(), rz.cos());
+                    q = Vec3::new(q.x, q.y * cx - q.z * sx, q.y * sx + q.z * cx);
+                    q = Vec3::new(q.x * cy + q.z * sy, q.y, -q.x * sy + q.z * cy);
+                    q = Vec3::new(q.x * cz - q.y * sz, q.x * sz + q.y * cz, q.z);
+                }
+                if let Some(t) = xlate {
+                    q = q + Vec3::new(t[0], t[1], t[2]);
+                }
+                if yup {
+                    Vec3::new(q.x, -q.z, q.y)
+                } else {
+                    q
                 }
             })
             .collect();
@@ -361,5 +415,35 @@ def Mesh "Quad" {
         hdr.resize(96, 0);
         let err = read_usd_bytes_with_limits(&hdr, 1024 * 1024, 1000).unwrap_err();
         assert!(err.contains("TOKENS"));
+    }
+
+    #[test]
+    fn usda_xform_ops_transform_points() {
+        // GEO-03: per-prim xformOp TRS applies as T + Rz*Ry*Rx * (S ∘ p).
+        let usda = r#"#usda 1.0
+(
+    upAxis = "Z"
+)
+def Mesh "Quad" {
+    uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]
+    double3 xformOp:translate = (10, 20, 30)
+    float3 xformOp:rotateXYZ = (0, 0, 90)
+    double3 xformOp:scale = (2, 1, 1)
+    point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+    int[] faceVertexCounts = [4]
+    int[] faceVertexIndices = [0, 1, 2, 3]
+}
+"#;
+        let m = read_usd_bytes_with_limits(usda.as_bytes(), 1024 * 1024, 1000).unwrap();
+        assert_eq!(m.faces.len(), 1);
+        for e in [[10.0, 20.0, 30.0], [10.0, 22.0, 30.0], [9.0, 22.0, 30.0], [9.0, 20.0, 30.0]] {
+            assert!(
+                m.verts
+                    .iter()
+                    .any(|v| (v.x - e[0]).abs() < 1e-9 && (v.y - e[1]).abs() < 1e-9 && (v.z - e[2]).abs() < 1e-9),
+                "missing transformed vertex {e:?} in {:?}",
+                m.verts
+            );
+        }
     }
 }

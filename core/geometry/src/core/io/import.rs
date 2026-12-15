@@ -1260,12 +1260,26 @@ fn read_abc_bytes_with_limits(
     let mut mesh = PolyMesh::new();
     for obj in archive.objects {
         let Some(pts0) = obj.point_samples.first() else { continue };
+        // GEO-03: apply the object's first xform sample (column-major
+        // 4x4, same convention as the writer) in file space before the
+        // Y-up -> Z-up conversion. Normals (`obj.normal_samples`) are parsed
+        // by the archive reader but not stored: `PolyMesh` derives normals
+        // from geometry.
+        let xf = obj.xform_samples.first().copied();
         let base = mesh.verts.len();
         for &p in pts0 {
+            let sp = match xf {
+                Some(m) => [
+                    m[0] * p[0] as f64 + m[4] * p[1] as f64 + m[8] * p[2] as f64 + m[12],
+                    m[1] * p[0] as f64 + m[5] * p[1] as f64 + m[9] * p[2] as f64 + m[13],
+                    m[2] * p[0] as f64 + m[6] * p[1] as f64 + m[10] * p[2] as f64 + m[14],
+                ],
+                None => [p[0] as f64, p[1] as f64, p[2] as f64],
+            };
             let v = if y_up {
-                Vec3::new(p[0] as f64, -(p[2] as f64), p[1] as f64)
+                Vec3::new(sp[0], -sp[2], sp[1])
             } else {
-                Vec3::new(p[0] as f64, p[1] as f64, p[2] as f64)
+                Vec3::new(sp[0], sp[1], sp[2])
             };
             mesh.add_vert(v);
         }
@@ -1356,4 +1370,40 @@ pub fn import_mesh_with_opts(path: &Path, yup: Option<bool>) -> Result<PolyMesh,
 /// Import mesh file from disk by extension (`.glb`, `.obj`, `.stl`).
 pub fn import_mesh(path: &Path) -> Result<PolyMesh, String> {
     import_mesh_with_opts(path, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abc_xform_sample_offsets_imported_points() {
+        // GEO-03: the wrapper must apply the object's first xform sample
+        // (column-major) instead of discarding it.
+        let mesh = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let mut xf = [0.0f64; 16];
+        xf[0] = 1.0;
+        xf[5] = 1.0;
+        xf[10] = 1.0;
+        xf[15] = 1.0;
+        xf[12] = 10.0;
+        let sample = crate::core::io::alembic::AlembicObjectSample {
+            name: "box",
+            xform_frames: vec![xf],
+            mesh_frames: vec![&mesh],
+        };
+        let bytes = crate::core::io::alembic::write_alembic_ogawa_bytes(
+            &[sample],
+            crate::core::io::alembic::AlembicExportOptions::default(),
+        )
+        .unwrap();
+        let back = import_mesh_bytes_with_options(&bytes, "abc", &ImportOptions::default()).unwrap();
+        let bb = back.aabb();
+        assert!(
+            (bb.min.x - 9.0).abs() < 1e-6 && (bb.max.x - 11.0).abs() < 1e-6,
+            "xform +10 x must shift box to [9, 11], got min={} max={}",
+            bb.min.x,
+            bb.max.x
+        );
+    }
 }
