@@ -961,19 +961,21 @@ pub fn dissolve_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result
         }
     }
     // Hole loops come only from edges shared with removed faces (audit
-    // AC-N2): pre-existing holes elsewhere in the mesh stay open.
-    let mut removed_dir_edges: HashSet<(usize, usize)> = HashSet::new();
+    // AC-N2): pre-existing holes elsewhere in the mesh stay open. Keys are
+    // canonical undirected (min,max) to match `edge_face_map`; checking a
+    // single directed orientation missed half the loop's edges.
+    let mut removed_edges: HashSet<(usize, usize)> = HashSet::new();
     for &fi in &removed {
         let fv = &mesh.faces[fi].verts;
         let m = fv.len();
         for i in 0..m {
-            removed_dir_edges.insert((fv[i], fv[(i + 1) % m]));
+            removed_edges.insert(crate::mesh::edge_key(fv[i], fv[(i + 1) % m]));
         }
     }
     let map = edge_face_map(&out);
     let mut adjacency: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for ((a, b), faces) in &map {
-        if faces.len() == 1 && removed_dir_edges.contains(&(*b, *a)) {
+        if faces.len() == 1 && removed_edges.contains(&(*a, *b)) {
             adjacency.entry(*a).or_default().push(*b);
             adjacency.entry(*b).or_default().push(*a);
         }
