@@ -268,12 +268,26 @@ pub fn dissolve_verts(
         }
     }
     // Resolve chains (a dissolved vert may point at another dissolved vert).
+    // Mutual dissolves form cycles (0 -> 1 -> 0); break each cycle at its
+    // smallest index so resolution always terminates (audit A1: previously
+    // an infinite loop on e.g. dissolving both endpoints of an edge).
     for i in 0..remap.len() {
+        let mut chain: Vec<usize> = Vec::new();
         let mut cur = i;
-        while remap[cur] != cur {
+        let root = loop {
+            if remap[cur] == cur {
+                break cur;
+            }
+            if let Some(pos) = chain.iter().position(|&x| x == cur) {
+                break *chain[pos..].iter().min().unwrap();
+            }
+            chain.push(cur);
             cur = remap[cur];
+        };
+        for &n in &chain {
+            remap[n] = root;
         }
-        remap[i] = cur;
+        remap[i] = root;
     }
     let mut compact: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
     let mut verts: Vec<Vec3> = Vec::new();
@@ -1549,6 +1563,12 @@ mod bmesh_ops_tests {
         assert!(dissolved.verts.len() < base.verts.len());
         assert!(!dissolved.faces.is_empty());
         assert!(dissolve_verts(&base, &[9999], 6).is_err());
+
+        // Audit A1 regression: dissolving both endpoints of an edge forms a
+        // remap cycle (0 -> 1 -> 0); resolution must terminate, not hang.
+        let pair = dissolve_verts(&base, &[0, 1], 6).unwrap();
+        assert!(pair.verts.len() < base.verts.len());
+        assert!(!pair.faces.is_empty());
 
         // Spin the +X face verts of a box around Z by 90deg in 2 steps.
         let top_face_verts: Vec<usize> = {
