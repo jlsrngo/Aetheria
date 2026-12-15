@@ -1189,19 +1189,58 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Smooth => {
-            let iters = (strength.abs().ceil() as usize).clamp(1, 16);
-            let orig = out.verts.clone();
-            crate::ops::taubin_smooth_in_place(&mut out, iters, 0.5, -0.53);
-            for i in 0..out.verts.len() {
-                // §9: affected-set membership replaces the per-vertex distance
-                // test; vertices outside still restore the pre-smooth position.
-                if !in_affected[i] {
-                    out.verts[i] = orig[i];
-                    continue;
+            if strength < 0.0 {
+                // Blender dispatch: inverted Smooth = Enhance Details
+                // (audit D3: negative strength must not still smooth).
+                let orig = out.verts.clone();
+                let adjacency = sculpt_adjacency(&out);
+                let s = (-strength).clamp(0.0, 1.0);
+                for i in 0..out.verts.len() {
+                    if !in_affected[i] || adjacency[i].is_empty() {
+                        continue;
+                    }
+                    let d = (orig[i] - center).len();
+                    if d >= radius {
+                        continue;
+                    }
+                    let w = falloff.evaluate(d, radius);
+                    let mut avg = Vec3::ZERO;
+                    for &ni in &adjacency[i] {
+                        avg = avg + orig[ni];
+                    }
+                    avg = avg * (1.0 / adjacency[i].len() as f64);
+                    out.verts[i] = orig[i] + (orig[i] - avg) * (s * w);
                 }
-                let d = (orig[i] - center).len();
-                let w = falloff.evaluate(d, radius);
-                out.verts[i] = orig[i] + (out.verts[i] - orig[i]) * w;
+            } else {
+                // Blender `iteration_strengths`: strength clamped to
+                // [0, 1] maps to at most 4 iterations, the last one scaled
+                // by the fractional remainder (audit D3: strength must
+                // scale displacement, e.g. 0.01 is a ~4% dab, not a full
+                // smoothing pass).
+                let s = strength.clamp(0.0, 1.0);
+                let count = (s * 4.0) as usize;
+                let last = 4.0 * (s - count as f64 / 4.0);
+                let mut factors: Vec<f64> = vec![1.0; count];
+                factors.push(last);
+                for f in factors {
+                    if f <= 0.0 {
+                        continue;
+                    }
+                    let orig = out.verts.clone();
+                    crate::ops::taubin_smooth_in_place(&mut out, 1, 0.5, -0.53);
+                    for i in 0..out.verts.len() {
+                        // §9: affected-set membership replaces the per-vertex
+                        // distance test; vertices outside still restore the
+                        // pre-smooth position.
+                        if !in_affected[i] {
+                            out.verts[i] = orig[i];
+                            continue;
+                        }
+                        let d = (orig[i] - center).len();
+                        let w = falloff.evaluate(d, radius);
+                        out.verts[i] = orig[i] + (out.verts[i] - orig[i]) * (w * f);
+                    }
+                }
             }
         }
         SculptMode::ClayStrips => {
@@ -3231,6 +3270,72 @@ mod tests {
         )
         .expect("Trim with mask must not panic or error");
         assert!(!out.faces.is_empty(), "trim result must keep geometry");
+    }
+
+    #[test]
+    fn smooth_strength_scales_displacement() {
+        // Audit D3 regression: strength 0.01 must be a small fractional
+        // dab (Blender iteration_strengths), not a full smoothing pass.
+        let mut grid = PolyMesh::new();
+        let n = 9usize;
+        for iy in 0..n {
+            for ix in 0..n {
+                let z = if ix == 4 && iy == 4 { 0.4 } else { 0.0 };
+                grid.add_vert(Vec3::new((ix as f64 - 4.0) * 0.25, (iy as f64 - 4.0) * 0.25, z));
+            }
+        }
+        for iy in 0..n - 1 {
+            for ix in 0..n - 1 {
+                let a = iy * n + ix;
+                grid.add_face(
+                    [a, a + 1, a + n + 1, a + n].iter().copied().collect::<Vec<usize>>(),
+                    1,
+                    None,
+                );
+            }
+        }
+        let center_idx = 4 * n + 4;
+        let disp = |strength: f64| {
+            let out = deform_sculpt_ex(
+                &grid,
+                SculptMode::Smooth,
+                Vec3::new(0.0, 0.0, 0.4),
+                1.0,
+                strength,
+                Vec3::Z,
+                0,
+                SculptParams::default(),
+                1,
+            )
+            .expect("smooth dab");
+            (0.4 - out.verts[center_idx].z).abs()
+        };
+        let d_small = disp(0.01);
+        let d_full = disp(1.0);
+        assert!(d_full > 0.0, "full-strength smooth must move the bump");
+        assert!(
+            d_small < 0.25 * d_full,
+            "D3: strength ignored (disp 0.01={d_small:.5} vs 1.0={d_full:.5})"
+        );
+        // Negative strength enhances instead of smoothing (Blender dispatch):
+        // the bump apex must not sink toward the plane.
+        let neg = deform_sculpt_ex(
+            &grid,
+            SculptMode::Smooth,
+            Vec3::new(0.0, 0.0, 0.4),
+            1.0,
+            -1.0,
+            Vec3::Z,
+            0,
+            SculptParams::default(),
+            1,
+        )
+        .expect("negative smooth");
+        assert!(
+            neg.verts[center_idx].z >= 0.4 - 1e-9,
+            "D3: negative smooth must not flatten the bump, z={}",
+            neg.verts[center_idx].z
+        );
     }
 
     #[test]
