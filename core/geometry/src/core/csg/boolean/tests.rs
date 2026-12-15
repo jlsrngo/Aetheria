@@ -39,6 +39,8 @@ fn boolean_self_union_resolves_overlapping_shells_and_folded_loft() {
             other: Box::new(crate::primitives::make_box(0.5, 0.5, 0.5, 1)),
             op: "union".into(),
             use_self: true,
+            solver: "auto".into(),
+            collection: Vec::new(),
         },
     );
     let stacked = stack.evaluate(&soup, 1).unwrap();

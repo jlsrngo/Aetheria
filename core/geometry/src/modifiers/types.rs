@@ -314,10 +314,20 @@ pub enum ModifierKind {
         other: Box<PolyMesh>,
         #[serde(default = "default_bool_op")]
         op: String,
-        /// Self-union mode (Blender `use_self`): resolve the base mesh's
-        /// own overlapping shells; `other` is ignored.
+        /// Self-union mode (Blender use_self): resolve the base mesh's
+        /// own overlapping shells; other is ignored.
         #[serde(default)]
         use_self: bool,
+        /// Solver selection string: auto (default), exact, or float
+        /// (Blender solver; audit B9 residual). Non-auto is rejected
+        /// for self-union explicitly.
+        #[serde(default = "default_bool_solver")]
+        solver: String,
+        /// Collection operand (Blender operand_type=Collection): when
+        /// non-empty, the disjoint union of these meshes is the boolean
+        /// operand and other is ignored.
+        #[serde(default)]
+        collection: Vec<Box<PolyMesh>>,
     },
     /// Projects vertices onto a target mesh surface (Blender Shrinkwrap;
     /// kernel parity K14: method + snap-mode aware, see `ShrinkwrapMethod` /
@@ -541,6 +551,10 @@ fn default_bool_op() -> String {
     "union".to_string()
 }
 
+fn default_bool_solver() -> String {
+    "auto".to_string()
+}
+
 impl PartialEq for ModifierKind {
     fn eq(&self, other: &Self) -> bool {
         use ModifierKind::*;
@@ -758,8 +772,30 @@ impl PartialEq for ModifierKind {
             ) => a == d && b == e && c == f,
             (EdgeSplit { split_angle_deg: a }, EdgeSplit { split_angle_deg: b }) => a == b,
             // Mesh payloads compare by topology size only (PolyMesh has no PartialEq).
-            (Boolean { other: a, op: b, use_self: e }, Boolean { other: c, op: d, use_self: f }) => {
-                b == d && e == f && a.verts.len() == c.verts.len() && a.faces.len() == c.faces.len()
+            (
+                Boolean {
+                    other: a,
+                    op: b,
+                    use_self: e,
+                    solver: s1,
+                    collection: c1,
+                },
+                Boolean {
+                    other: c,
+                    op: d,
+                    use_self: f,
+                    solver: s2,
+                    collection: c2,
+                },
+            ) => {
+                b == d
+                    && e == f
+                    && s1 == s2
+                    && a.verts.len() == c.verts.len()
+                    && a.faces.len() == c.faces.len()
+                    && c1.len() == c2.len()
+                    && c1.iter().map(|m| m.verts.len()).sum::<usize>()
+                        == c2.iter().map(|m| m.verts.len()).sum::<usize>()
             }
             (
                 Shrinkwrap {

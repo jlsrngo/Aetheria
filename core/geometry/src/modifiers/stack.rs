@@ -1,5 +1,5 @@
 //! Modifier stack evaluation dispatch.
-use crate::core::boolean::{boolean_op, BoolOp};
+use crate::core::boolean::{boolean_op_with_solver, BoolOp, BoolSolver};
 use crate::core::deform::{
     deform_curve, deform_lattice, deform_simple, solidify_mesh_ex, symmetrize_mesh,
 };
@@ -474,8 +474,30 @@ impl ModifierStack {
                 ModifierKind::EdgeSplit { split_angle_deg } => {
                     apply_edge_split(&cur, *split_angle_deg)
                 }
-                ModifierKind::Boolean { other, op, use_self } => {
+                ModifierKind::Boolean {
+                    other,
+                    op,
+                    use_self,
+                    solver,
+                    collection,
+                } => {
+                    let solver_kind = match solver.trim().to_ascii_lowercase().as_str() {
+                        "auto" => BoolSolver::Auto,
+                        "exact" => BoolSolver::Exact,
+                        "float" => BoolSolver::Float,
+                        other_solver => {
+                            return Err(format!(
+                                "[CHECK] boolean modifier: unknown solver '{other_solver}' (expected auto/exact/float)"
+                            ))
+                        }
+                    };
                     if *use_self {
+                        if solver_kind != BoolSolver::Auto {
+                            return Err(
+                                "[CHECK] boolean modifier: self-union does not support an explicit solver (kernel self-union is exact-only)"
+                                    .into(),
+                            );
+                        }
                         // Re-audit residual of B9: the self branch must not
                         // silently ignore an unknown/non-union op string.
                         match op.trim().to_ascii_lowercase().as_str() {
@@ -504,7 +526,25 @@ impl ModifierStack {
                             ))
                         }
                     };
-                    boolean_op(&cur, other, kind, Some("boolean"), op_id)?
+                    // Collection operand (Blender operand_type=Collection):
+                    // disjoint-union the collection meshes into one operand.
+                    let operand: PolyMesh = if collection.is_empty() {
+                        (**other).clone()
+                    } else {
+                        let mut merged = (*collection[0]).clone();
+                        for extra in &collection[1..] {
+                            merged.append_mesh(extra);
+                        }
+                        merged
+                    };
+                    boolean_op_with_solver(
+                        &cur,
+                        &operand,
+                        kind,
+                        Some("boolean"),
+                        op_id,
+                        solver_kind,
+                    )?
                     }
                 }
                 ModifierKind::Shrinkwrap {

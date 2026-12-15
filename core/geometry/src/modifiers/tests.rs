@@ -612,6 +612,87 @@ fn screw_walls_carry_source_uvs_and_layers() {
 }
 
 #[test]
+fn boolean_solver_and_collection_through_stack() {
+    // Audit B9 residual: solver selection and collection operand wired
+    // through the modifier stack.
+    use crate::core::model::primitives::make_box;
+    let a = make_box(2.0, 2.0, 2.0, 1);
+    let mut b = make_box(2.0, 2.0, 2.0, 2);
+    for v in b.verts.iter_mut() {
+        v.x += 1.0;
+    }
+    // Exact solver: volume identity for overlapping boxes (union = 12).
+    let mut exact_stack = ModifierStack::new();
+    exact_stack.push(
+        "bool",
+        ModifierKind::Boolean {
+            other: Box::new(b.clone()),
+            op: "union".into(),
+            use_self: false,
+            solver: "exact".into(),
+            collection: Vec::new(),
+        },
+    );
+    let exact = exact_stack.evaluate(&a, 10).unwrap();
+    assert!(
+        (exact.signed_volume().abs() - 12.0).abs() < 1e-6,
+        "exact union volume {}",
+        exact.signed_volume()
+    );
+    // Unknown solver errors explicitly.
+    let mut bad_stack = ModifierStack::new();
+    bad_stack.push(
+        "bool",
+        ModifierKind::Boolean {
+            other: Box::new(b.clone()),
+            op: "union".into(),
+            use_self: false,
+            solver: "manifold".into(),
+            collection: Vec::new(),
+        },
+    );
+    let err = bad_stack.evaluate(&a, 10).unwrap_err();
+    assert!(err.contains("unknown solver"), "got: {err}");
+    // Self-union rejects an explicit solver.
+    let mut self_stack = ModifierStack::new();
+    self_stack.push(
+        "bool",
+        ModifierKind::Boolean {
+            other: Box::new(b.clone()),
+            op: "union".into(),
+            use_self: true,
+            solver: "exact".into(),
+            collection: Vec::new(),
+        },
+    );
+    assert!(self_stack.evaluate(&a, 10).is_err());
+    // Collection operand: disjoint union of two offset boxes as operand.
+    let mut c2 = make_box(2.0, 2.0, 2.0, 3);
+    for v in c2.verts.iter_mut() {
+        v.x += 3.0;
+    }
+    let mut coll_stack = ModifierStack::new();
+    coll_stack.push(
+        "bool",
+        ModifierKind::Boolean {
+            other: Box::new(make_box(0.5, 0.5, 0.5, 9)),
+            op: "union".into(),
+            use_self: false,
+            solver: "auto".into(),
+            collection: vec![Box::new(b.clone()), Box::new(c2)],
+        },
+    );
+    let united = coll_stack.evaluate(&a, 10).unwrap();
+    let max_x = united.verts.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max);
+    assert!(max_x > 3.9, "collection operand must extend union: max_x={max_x}");
+    assert!(
+        (united.signed_volume().abs() - 20.0).abs() < 1e-3,
+        "union volume {}",
+        united.signed_volume()
+    );
+}
+
+#[test]
 fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
     use crate::core::model::primitives::{make_box, make_sphere};
 
@@ -628,6 +709,8 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
             other: Box::new(b.clone()),
             op: "union".into(),
             use_self: false,
+            solver: "auto".into(),
+            collection: Vec::new(),
         },
     );
     let united = bool_stack.evaluate(&a, 10).unwrap();
@@ -642,6 +725,8 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
             other: Box::new(b.clone()),
             op: "intersec".into(),
             use_self: false,
+            solver: "auto".into(),
+            collection: Vec::new(),
         },
     );
     let typo_err = typo_stack.evaluate(&a, 10).unwrap_err();
