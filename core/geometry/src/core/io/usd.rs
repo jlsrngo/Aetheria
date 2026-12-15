@@ -428,11 +428,21 @@ fn read_usdc_toc(bytes: &[u8]) -> Result<Vec<UsdcSection>, String> {
         return Err("USDC missing PXR-USDC header".into());
     }
     let toc_offset = u64::from_le_bytes(bytes[16..24].try_into().unwrap()) as usize;
-    if toc_offset + 8 > bytes.len() {
+    // Audit REG-N5: checked arithmetic so corrupt offsets near
+    // usize::MAX wrap (release) or overflow-panic (debug) instead of
+    // bypassing the bounds check and panicking on slicing.
+    let toc_end = toc_offset
+        .checked_add(8)
+        .ok_or_else(|| "USDC TOC offset overflow".to_string())?;
+    if toc_end > bytes.len() {
         return Err("USDC TOC offset out of bounds".into());
     }
-    let count = u64::from_le_bytes(bytes[toc_offset..toc_offset + 8].try_into().unwrap()) as usize;
-    if count > 64 || toc_offset + 8 + count * 32 > bytes.len() {
+    let count = u64::from_le_bytes(bytes[toc_offset..toc_end].try_into().unwrap()) as usize;
+    let toc_table_end = count
+        .checked_mul(32)
+        .and_then(|n| toc_end.checked_add(n))
+        .ok_or_else(|| "USDC TOC section count overflow".to_string())?;
+    if count > 64 || toc_table_end > bytes.len() {
         return Err("USDC TOC section count out of bounds".into());
     }
     let mut sections = Vec::with_capacity(count);
@@ -1553,6 +1563,16 @@ def Mesh "Quad" {
 }
 "#;
         assert!(read_usd_bytes_with_limits(bad_count.as_bytes(), 1024 * 1024, 1000).is_err());
+    }
+
+    #[test]
+    fn usdc_toc_huge_offset_errors_without_panic() {
+        // Audit REG-N5 regression: toc_offset near usize::MAX must Err via
+        // checked arithmetic, never wrap the bounds check and panic.
+        let mut hdr = b"PXR-USDC\x00\x08\x00\x00\x00\x00\x00\x00".to_vec();
+        hdr.extend_from_slice(&(u64::MAX - 1).to_le_bytes());
+        hdr.resize(96, 0);
+        assert!(read_usd_bytes_with_limits(&hdr, 1024 * 1024, 1000).is_err());
     }
 
     #[test]
