@@ -106,7 +106,7 @@ pub fn deform_simple(
     angle_deg: f64,
     factor: f64,
     subdivs: usize,
-    op_id: u32,
+    _op_id: u32,
 ) -> Result<PolyMesh, String> {
     check_axis(axis)?;
     if mesh.faces.is_empty() {
@@ -301,7 +301,7 @@ pub fn deform_curve(
     mesh: &PolyMesh,
     path: &[Vec3],
     axis: char,
-    op_id: u32,
+    _op_id: u32,
 ) -> Result<PolyMesh, String> {
     check_axis(axis)?;
     if path.len() < 2 {
@@ -399,7 +399,7 @@ pub fn deform_curve(
 pub fn deform_lattice(
     mesh: &PolyMesh,
     corners: &[Vec3; 8],
-    op_id: u32,
+    _op_id: u32,
 ) -> Result<PolyMesh, String> {
     if mesh.faces.is_empty() {
         return Err("lattice: empty mesh".into());
