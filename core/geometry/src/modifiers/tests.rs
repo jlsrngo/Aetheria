@@ -465,6 +465,42 @@ fn subsurf_level_zero_disables_in_stack() {
 }
 
 #[test]
+fn screw_walls_carry_source_uvs_and_layers() {
+    // Audit AC-N3 regression: screw wall quads must carry endpoint UVs
+    // (length 4), and named uv_layers must stay face-aligned.
+    use crate::core::model::primitives::make_box;
+    let mut base = make_box(2.0, 2.0, 2.0, 1);
+    let pat = [[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    for f in &mut base.faces {
+        f.uvs = (0..f.verts.len()).map(|i| pat[i % 4]).collect();
+    }
+    base.uv_layers.insert(
+        "L0".to_string(),
+        base.faces.iter().map(|f| (0..f.verts.len()).map(|i| pat[i % 4]).collect()).collect(),
+    );
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "screw",
+        ModifierKind::Screw {
+            axis: 'z',
+            angle_deg: 90.0,
+            steps: 2,
+            screw_offset: 0.5,
+            merge_vertices: false,
+        },
+    );
+    let out = stack.evaluate(&base, 10).unwrap();
+    assert!(!out.faces.is_empty());
+    assert!(
+        out.faces.iter().all(|f| f.uvs.len() == 4),
+        "AC-N3: every screw wall must carry 4 corner UVs (got lens {:?})",
+        out.faces.iter().map(|f| f.uvs.len()).collect::<Vec<_>>()
+    );
+    let layer = out.uv_layers.get("L0").expect("AC-N3: named layer must survive screw");
+    assert_eq!(layer.len(), out.faces.len(), "AC-N3: layer must align with screw walls");
+}
+
+#[test]
 fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
     use crate::core::model::primitives::{make_box, make_sphere};
 
