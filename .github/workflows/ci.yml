@@ -307,7 +307,7 @@ jobs:
     name: Playwright E2E (Projects, Chat & Unified Character Studio)
     runs-on: windows-latest
     needs: [changes, frontend, engine-build]
-    if: ${{ !cancelled() && needs.changes.outputs.e2e == 'true' && (needs.frontend.result == 'success' || needs.frontend.result == 'skipped') && (needs.engine-build.result == 'success' || needs.engine-build.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.changes.outputs.e2e == 'true' && (needs.frontend.result == 'success' || needs.frontend.result == 'skipped') && (needs.engine-build.result == 'success' || (needs.changes.outputs.build_engine != 'true' && needs.engine-build.result == 'skipped')) }}
     steps:
       - uses: actions/checkout@v4
 
