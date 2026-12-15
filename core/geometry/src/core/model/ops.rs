@@ -944,84 +944,161 @@ pub fn dissolve_limited(
     Ok(out)
 }
 
-/// Dissolves selected faces, fan-filling the resulting holes (Blender BMesh `dissolve_faces`).
+/// Dissolves selected faces by joining each connected region into a
+/// single face (Blender BMesh `dissolve_faces` -> `BM_faces_join`).
+///
+/// Audit A2: this replaces the old fan-fill-from-centroid behavior,
+/// which invented a vertex and triangles Blender never creates
+/// (e.g. dissolving Top+Front of a box: Blender yields 5 faces/8
+/// verts with one hexagon; fan-fill yielded 10 faces/9 verts).
+/// A region whose boundary is not a single loop (holes, pinched
+/// vertices, duplicate loops) fails to join and its faces are kept
+/// unchanged, matching Blender's post-3.0 fallback. Single-face
+/// regions are unchanged. Vertices are never created or removed;
+/// the joined face clears per-corner UV/color (no valid mapping
+/// exists for the new loop) and its `uv_layers` entry is empty.
 pub fn dissolve_faces(mesh: &PolyMesh, sel: &FaceSelector, op_id: u32) -> Result<PolyMesh, String> {
-    let removed: std::collections::BTreeSet<usize> = sel.select(mesh).into_iter().collect();
-    if removed.is_empty() {
+    let selected: BTreeSet<usize> = sel
+        .select(mesh)
+        .into_iter()
+        .filter(|&fi| fi < mesh.faces.len())
+        .collect();
+    if selected.is_empty() {
         return Ok(mesh.clone());
     }
-    // Clone-based output keeps every aligned layer field; filter faces
-    // (and per-face uv_layers) down to the survivors (audit AC-N2).
-    let mut out = mesh.clone();
-    let kept: Vec<usize> = (0..mesh.faces.len()).filter(|fi| !removed.contains(fi)).collect();
-    out.faces = kept.iter().map(|&fi| mesh.faces[fi].clone()).collect();
-    for layer in out.uv_layers.values_mut() {
-        if layer.len() == mesh.faces.len() {
-            *layer = kept.iter().map(|&fi| layer[fi].clone()).collect();
-        }
-    }
-    // Hole loops come only from edges shared with removed faces (audit
-    // AC-N2): pre-existing holes elsewhere in the mesh stay open. Keys are
-    // canonical undirected (min,max) to match `edge_face_map`; checking a
-    // single directed orientation missed half the loop's edges.
-    let mut removed_edges: HashSet<(usize, usize)> = HashSet::new();
-    for &fi in &removed {
-        let fv = &mesh.faces[fi].verts;
-        let m = fv.len();
-        for i in 0..m {
-            removed_edges.insert(crate::mesh::edge_key(fv[i], fv[(i + 1) % m]));
-        }
-    }
-    let map = edge_face_map(&out);
-    let mut adjacency: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    for ((a, b), faces) in &map {
-        if faces.len() == 1 && removed_edges.contains(&(*a, *b)) {
-            adjacency.entry(*a).or_default().push(*b);
-            adjacency.entry(*b).or_default().push(*a);
-        }
-    }
-    for v in adjacency.values_mut() {
-        v.sort_unstable();
-        v.dedup();
-    }
-    let mut visited: BTreeSet<usize> = BTreeSet::new();
-    let template_face = mesh.faces[removed.iter().next().copied().unwrap_or(0)].clone();
-    for &start in adjacency.keys() {
-        if visited.contains(&start) {
+    // Connected regions of selected faces via shared edges.
+    let map = edge_face_map(mesh);
+    let mut region_of: HashMap<usize, usize> = HashMap::new();
+    let mut regions: Vec<Vec<usize>> = Vec::new();
+    for &start in &selected {
+        if region_of.contains_key(&start) {
             continue;
         }
-        // Walk the loop.
-        let mut loop_verts: Vec<usize> = Vec::new();
+        let rid = regions.len();
+        let mut region = vec![start];
+        region_of.insert(start, rid);
+        let mut stack = vec![start];
+        while let Some(fi) = stack.pop() {
+            let fv = &mesh.faces[fi].verts;
+            let m = fv.len();
+            for i in 0..m {
+                let key = edge_key(fv[i], fv[(i + 1) % m]);
+                if let Some(incident) = map.get(&key) {
+                    for &fj in incident {
+                        if selected.contains(&fj) && !region_of.contains_key(&fj) {
+                            region_of.insert(fj, rid);
+                            region.push(fj);
+                            stack.push(fj);
+                        }
+                    }
+                }
+            }
+        }
+        regions.push(region);
+    }
+    // Try to join each multi-face region into one boundary-loop face.
+    // `joined[rid] = Some(loop)` on success.
+    let mut joined: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (rid, region) in regions.iter().enumerate() {
+        if region.len() < 2 {
+            continue;
+        }
+        if region.iter().any(|&fi| mesh.faces[fi].verts.len() < 3) {
+            continue;
+        }
+        // Directed edges of the region; a boundary edge's reverse is absent.
+        let mut directed: HashSet<(usize, usize)> = HashSet::new();
+        for &fi in region {
+            let fv = &mesh.faces[fi].verts;
+            let m = fv.len();
+            for i in 0..m {
+                directed.insert((fv[i], fv[(i + 1) % m]));
+            }
+        }
+        let mut next_of: HashMap<usize, usize> = HashMap::new();
+        let mut well_formed = true;
+        for &(a, b) in &directed {
+            if !directed.contains(&(b, a)) {
+                if next_of.insert(a, b).is_some() {
+                    well_formed = false; // pinched vertex: two outgoing edges
+                    break;
+                }
+            }
+        }
+        if !well_formed || next_of.is_empty() {
+            continue;
+        }
+        // Walk the single boundary loop; it must consume every edge.
+        let start = *next_of.keys().next().unwrap();
+        let mut loop_verts: Vec<usize> = Vec::with_capacity(next_of.len());
         let mut current = start;
         loop {
             loop_verts.push(current);
-            visited.insert(current);
-            let next = adjacency
-                .get(&current)
-                .and_then(|ns| ns.iter().copied().find(|n| !visited.contains(n)));
-            match next {
-                Some(n) if n != start => current = n,
-                _ => break,
+            match next_of.get(&current) {
+                Some(&n) if n != start => current = n,
+                Some(_) => break,
+                None => {
+                    well_formed = false;
+                    break;
+                }
+            }
+            if loop_verts.len() > next_of.len() {
+                well_formed = false;
+                break;
             }
         }
-        if loop_verts.len() < 3 {
+        if !well_formed || loop_verts.len() != next_of.len() || loop_verts.len() < 3 {
             continue;
         }
-        let centroid = loop_verts
-            .iter()
-            .fold(Vec3::ZERO, |acc, &vi| acc + out.verts[vi])
-            * (1.0 / loop_verts.len() as f64);
-        let center_idx = out.verts.len();
-        out.verts.push(centroid);
-        for i in 0..loop_verts.len() {
-            let a = loop_verts[i];
-            let b = loop_verts[(i + 1) % loop_verts.len()];
-            let mut tri = template_face.clone();
-            tri.verts = smallvec![center_idx, a, b];
-            tri.op_id = op_id;
-            tri.uvs = Vec::new();
-            tri.colors = Vec::new();
-            out.faces.push(tri);
+        // Duplicate-loop guard (Blender `f_double` case): an existing
+        // unselected face with the same cyclic loop wins; keep region.
+        let is_double = mesh.faces.iter().enumerate().any(|(fi, f)| {
+            !selected.contains(&fi)
+                && f.verts.len() == loop_verts.len()
+                && (0..loop_verts.len()).any(|shift| {
+                    (0..loop_verts.len()).all(|i| f.verts[i] == loop_verts[(i + shift) % loop_verts.len()])
+                })
+        });
+        if is_double {
+            continue;
+        }
+        joined.insert(rid, loop_verts);
+    }
+    // Rebuild faces in original order; a joined region emits its single
+    // face at the position of its lowest-index member.
+    let mut out = mesh.clone();
+    let mut new_faces: Vec<crate::mesh::Face> = Vec::with_capacity(mesh.faces.len());
+    let mut src_of: Vec<Option<usize>> = Vec::with_capacity(mesh.faces.len());
+    let mut emitted: HashSet<usize> = HashSet::new();
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        match region_of.get(&fi).and_then(|rid| joined.get(rid)) {
+            Some(loop_verts) => {
+                let rid = region_of[&fi];
+                if emitted.insert(rid) {
+                    let mut jf = f.clone();
+                    jf.verts = loop_verts.iter().copied().collect();
+                    jf.op_id = op_id;
+                    jf.uvs = Vec::new();
+                    jf.colors = Vec::new();
+                    new_faces.push(jf);
+                    src_of.push(None);
+                }
+            }
+            None => {
+                new_faces.push(f.clone());
+                src_of.push(Some(fi));
+            }
+        }
+    }
+    out.faces = new_faces;
+    // Rebuild aligned uv_layers so they stay face-aligned (audit AC-N2);
+    // joined faces get an empty (absent) entry.
+    for layer in out.uv_layers.values_mut() {
+        if layer.len() == mesh.faces.len() {
+            *layer = src_of
+                .iter()
+                .map(|src| src.map(|fi| layer[fi].clone()).unwrap_or_default())
+                .collect();
         }
     }
     Ok(out)
@@ -1568,6 +1645,26 @@ mod bmesh_ops_tests {
     use crate::core::model::primitives::make_box;
 
     #[test]
+    fn dissolve_faces_joins_region_into_single_face() {
+        // Audit A2 regression (Blender probe): dissolving Top+Front of a
+        // box joins the region into ONE hexagon — 5 faces, 8 verts, no
+        // invented centroid vertex or fan triangles.
+        let base = make_box(2.0, 2.0, 2.0, 1);
+        let sel = FaceSelector::Or(Box::new(FaceSelector::Top), Box::new(FaceSelector::Front));
+        let out = dissolve_faces(&base, &sel, 9).unwrap();
+        assert_eq!(out.faces.len(), 5, "joined region replaces 2 faces with 1");
+        assert_eq!(out.verts.len(), base.verts.len(), "join creates no new verts");
+        assert!(
+            out.faces.iter().any(|f| f.verts.len() == 6),
+            "joined face must be a hexagon: {:?}",
+            out.faces.iter().map(|f| f.verts.len()).collect::<Vec<_>>()
+        );
+        let inv = crate::invariants::MeshInvariants::compute(&out);
+        assert_eq!(inv.non_manifold_edges, 0, "joined mesh stays manifold: {inv:?}");
+        assert_eq!(inv.boundary_edges, 0, "joined mesh stays watertight: {inv:?}");
+    }
+
+    #[test]
     fn dissolve_faces_leaves_preexisting_holes_open() {
         // Audit AC-N2 regression: only holes created by the dissolved
         // region are fan-filled; a pre-existing open top stays open.
@@ -1700,10 +1797,11 @@ mod bmesh_ops_tests {
         assert!(dissolved.faces.len() < base.faces.len(), "faces {} -> {}", base.faces.len(), dissolved.faces.len());
         assert!(dissolved.faces.iter().any(|f| f.verts.len() > 4), "merged face is a hexagon");
 
-        // Dissolve the top face: hole fan-filled, faces stay non-empty.
+        // Dissolve the top face alone: a single-face region joins to
+        // itself (Blender `BM_faces_join` of one face is a no-op).
         let no_top = dissolve_faces(&base, &FaceSelector::Top, 9).unwrap();
-        assert!(!no_top.faces.is_empty());
-        assert!(no_top.faces.len() >= base.faces.len(), "hole fan replaces 1 face with a fan");
+        assert_eq!(no_top.faces.len(), base.faces.len(), "single-face dissolve is unchanged");
+        assert_eq!(no_top.verts.len(), base.verts.len());
 
         // Join triangles: triangulate box manually via poke-free fan split on first face,
         // then join its diagonal back into a quad.
