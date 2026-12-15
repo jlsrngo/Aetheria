@@ -10,3 +10,7 @@ default = []
 gpu = []
 
 [dependencies]
+# GEO-04: voxel remeshing delegates to the canonical geometry remesher
+# (see src/voxel.rs). This drops the crate's former zero-dependency
+# vendored status by explicit owner decision.
+geometry = { path = "../geometry" }
