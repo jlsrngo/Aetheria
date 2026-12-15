@@ -19,3 +19,6 @@ pollster = "0.4"
 
 [dev-dependencies]
 naga = { version = "24", features = ["wgsl-in"] }
+
+[lints]
+workspace = true
