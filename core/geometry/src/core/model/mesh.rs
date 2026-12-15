@@ -898,6 +898,17 @@ impl PolyMesh {
                 f.surface = Some(sr.flipped());
             }
         }
+        // Audit EF-N3/F4 residual: named UV layers are per-corner too and
+        // stored vertex normals must negate, or both desync from the
+        // flipped faces.
+        for layer in self.uv_layers.values_mut() {
+            for fuvs in layer.iter_mut() {
+                fuvs.reverse();
+            }
+        }
+        for n in &mut self.vertex_normals {
+            *n = -*n;
+        }
     }
 
     pub fn signed_volume(&self) -> f64 {
