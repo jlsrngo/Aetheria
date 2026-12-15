@@ -304,6 +304,21 @@ impl Default for PolyMesh {
 /// while smoothly shading curved primitives, multi-segment bevels, and organic surfaces).
 pub const DEFAULT_SMOOTH_ANGLE_DEG: f64 = 35.0;
 
+/// Weighted-normal aggregation mode (Blender `MOD_WEIGHTEDNORMAL_MODE_*`):
+/// which per-face/per-corner value drives the exponential weight groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WeightedNormalMode {
+    /// Weight by face area.
+    Face,
+    /// Weight by (π − corner angle).
+    Angle,
+    /// Weight by face area × (π − corner angle) (default; matches the
+    /// long-standing `weighted_normals` area×angle shading).
+    #[default]
+    FaceAngle,
+}
+
 impl PolyMesh {
     pub fn new() -> Self {
         Self {
@@ -469,6 +484,115 @@ impl PolyMesh {
                 cn.push(n);
             }
             out.push(cn);
+        }
+        out
+    }
+
+    /// Blender WeightedNormal aggregation (audit E17): items sorted by
+    /// descending mode value; per-vertex accumulator whose contribution
+    /// is divided by `weight^loops`, where `loops` increments whenever
+    /// the value changes by more than `thresh` (Blender
+    /// `aggregate_item_normal`). Returns flat per-corner normals
+    /// (faces × corners, broadcast from per-vertex accumulators;
+    /// `keep_sharp` fan splitting is not modeled).
+    pub fn compute_weighted_corner_normals(
+        &self,
+        mode: WeightedNormalMode,
+        weight: f64,
+        thresh: f64,
+    ) -> Vec<Vec3> {
+        let nf = self.faces.len();
+        let face_n: Vec<Vec3> = (0..nf).map(|fi| self.face_normal(fi)).collect();
+        let corner_angle = |fi: usize, ci: usize| -> f64 {
+            let f = &self.faces[fi];
+            let k = f.verts.len();
+            if k < 3 {
+                return 0.0;
+            }
+            let p = self.verts[f.verts[ci]];
+            let prev = self.verts[f.verts[(ci + k - 1) % k]];
+            let next = self.verts[f.verts[(ci + 1) % k]];
+            let e1 = prev - p;
+            let e2 = next - p;
+            if e1.len_sq() < 1e-24 || e2.len_sq() < 1e-24 {
+                return 0.0;
+            }
+            let d = e1.normalized().dot(e2.normalized()).clamp(-1.0, 1.0);
+            std::f64::consts::PI - d.acos()
+        };
+        // (value, face, vert)
+        let mut items: Vec<(f64, usize, usize)> = Vec::new();
+        match mode {
+            WeightedNormalMode::Face => {
+                for fi in 0..nf {
+                    let area = self.face_area(fi);
+                    let v = if area.is_finite() { area } else { 0.0 };
+                    for &vi in &self.faces[fi].verts {
+                        items.push((v, fi, vi));
+                    }
+                }
+            }
+            WeightedNormalMode::Angle | WeightedNormalMode::FaceAngle => {
+                for fi in 0..nf {
+                    let area = self.face_area(fi);
+                    for ci in 0..self.faces[fi].verts.len() {
+                        let mut v = corner_angle(fi, ci);
+                        if mode == WeightedNormalMode::FaceAngle {
+                            v *= area;
+                        }
+                        if !v.is_finite() {
+                            v = 0.0;
+                        }
+                        items.push((v, fi, self.faces[fi].verts[ci]));
+                    }
+                }
+            }
+        }
+        items.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        let eff_weight = if weight.is_finite() && weight > 0.0 { weight } else { 1.0 };
+        let thr = if thresh.is_finite() && thresh >= 0.0 { thresh } else { 0.01 };
+        struct Acc {
+            curr_val: f64,
+            loops: i32,
+            n: Vec3,
+        }
+        let mut states: Vec<Acc> = (0..self.verts.len())
+            .map(|_| Acc { curr_val: 0.0, loops: 0, n: Vec3::ZERO })
+            .collect();
+        for (val, fi, vi) in items {
+            if vi >= states.len() {
+                continue;
+            }
+            let st = &mut states[vi];
+            if st.curr_val == 0.0 {
+                st.curr_val = val;
+            }
+            if (st.curr_val - val).abs() > thr {
+                st.loops += 1;
+                st.curr_val = val;
+            }
+            let div = eff_weight.powi(st.loops);
+            st.n += face_n[fi] * (val / div);
+        }
+        let vert_n: Vec<Vec3> = states
+            .iter()
+            .enumerate()
+            .map(|(vi, st)| {
+                if st.n.len_sq() > 1e-18 {
+                    st.n.normalized()
+                } else if let Some(fi) = self.faces.iter().position(|f| f.verts.contains(&vi)) {
+                    let fn0 = face_n[fi];
+                    if fn0.len_sq() > 1e-18 { fn0.normalized() } else { Vec3::Z }
+                } else {
+                    Vec3::Z
+                }
+            })
+            .collect();
+        let mut out = Vec::new();
+        for f in &self.faces {
+            for &vi in &f.verts {
+                out.push(vert_n.get(vi).copied().unwrap_or(Vec3::Z));
+            }
         }
         out
     }

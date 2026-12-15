@@ -2,6 +2,7 @@
 use crate::core::attributes::GeometryAttributes;
 use crate::core::math::Vec3;
 use crate::core::PolyMesh;
+use crate::mesh::WeightedNormalMode;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -360,10 +361,16 @@ pub enum ModifierKind {
     Remesh {
         voxel_size: f64,
     },
-    /// Weighted-normal shading flag (Blender WeightedNormal).
+    /// Blender WeightedNormal: custom corner normals aggregated by
+    /// face/angle weight groups (audit E17). Legacy JSON with only
+    /// `weight` deserializes as FaceAngle mode, thresh 0.01.
     WeightedNormal {
         #[serde(default = "default_one_f64")]
         weight: f64,
+        #[serde(default)]
+        mode: WeightedNormalMode,
+        #[serde(default = "default_weighted_normal_thresh")]
+        thresh: f64,
     },
     /// Progressive face reveal (Blender Build, GEO-07): `factor` is build
     /// progress `0..=1`; faces appear in centroid-distance order from the
@@ -488,6 +495,9 @@ fn default_weld_eps() -> f64 {
 }
 fn default_one_f64() -> f64 {
     1.0
+}
+fn default_weighted_normal_thresh() -> f64 {
+    0.01
 }
 fn default_one_usize() -> usize {
     1
@@ -787,7 +797,18 @@ impl PartialEq for ModifierKind {
                 Decimate { ratio: b, mode: m2 },
             ) => a == b && m1 == m2,
             (Remesh { voxel_size: a }, Remesh { voxel_size: b }) => a == b,
-            (WeightedNormal { weight: a }, WeightedNormal { weight: b }) => a == b,
+            (
+                WeightedNormal {
+                    weight: a,
+                    mode: ma,
+                    thresh: ta,
+                },
+                WeightedNormal {
+                    weight: b,
+                    mode: mb,
+                    thresh: tb,
+                },
+            ) => a == b && ma == mb && ta == tb,
             (Build { factor: a }, Build { factor: b }) => a == b,
             (Explode { factor: a }, Explode { factor: b }) => a == b,
             (

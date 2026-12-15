@@ -335,6 +335,53 @@ fn extended_modifiers_screw_cast_smooth_triangulate_wave_hook_displace_edgesplit
 }
 
 #[test]
+fn weighted_normal_mode_and_weight_change_corner_normals() {
+    // Audit E17 regression: two triangles share the origin vertex —
+    // a big XY triangle (normal +Z, area 2) and a small XZ triangle
+    // (normal +Y, area 0.5); both corner angles at the origin are 90°.
+    // FACE mode weights by area (z-dominant), ANGLE mode weights equally,
+    // and FACE with weight=10 exponentially downweights the small face.
+    use crate::mesh::WeightedNormalMode;
+    let mut mesh = crate::PolyMesh::new();
+    for v in [
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(2.0, 0.0, 0.0),
+        Vec3::new(0.0, 2.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ] {
+        mesh.add_vert(v);
+    }
+    mesh.add_face(smallvec::smallvec![0, 1, 2], 1, None);
+    mesh.add_face(smallvec::smallvec![0, 3, 1], 1, None);
+    let run = |mode: WeightedNormalMode, weight: f64| -> Vec3 {
+        let mut stack = ModifierStack::new();
+        stack.push(
+            "wn",
+            ModifierKind::WeightedNormal {
+                weight,
+                mode,
+                thresh: 0.01,
+            },
+        );
+        let edited = stack
+            .evaluate_evaluated(EvaluatedMesh::from_mesh(mesh.clone()), 10)
+            .unwrap();
+        edited.corner_custom_normals.expect("weighted normals stored")[0]
+    };
+    let face1 = run(WeightedNormalMode::Face, 1.0);
+    let angle1 = run(WeightedNormalMode::Angle, 1.0);
+    let face10 = run(WeightedNormalMode::Face, 10.0);
+    assert!(
+        face1.z > angle1.z + 0.1,
+        "E17: FACE mode must be more area-dominant than ANGLE (face={face1:?} angle={angle1:?})"
+    );
+    assert!(
+        face10.z > face1.z,
+        "E17: weight=10 must downweight the small face further (w1={face1:?} w10={face10:?})"
+    );
+}
+
+#[test]
 fn subsurf_preserves_uvs_and_layers() {
     // Audit C7 regression: subdivision must interpolate per-corner UVs
     // (and named uv_layers) instead of dropping them.
@@ -612,7 +659,14 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
 
     // WeightedNormal sets the flag only when weight > 0.
     let mut wn_stack = ModifierStack::new();
-    wn_stack.push("wn", ModifierKind::WeightedNormal { weight: 1.0 });
+    wn_stack.push(
+        "wn",
+        ModifierKind::WeightedNormal {
+            weight: 1.0,
+            mode: Default::default(),
+            thresh: 0.01,
+        },
+    );
     let wn = wn_stack.evaluate(&a, 10).unwrap();
     assert!(wn.weighted_normals);
 }

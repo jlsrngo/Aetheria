@@ -548,7 +548,11 @@ impl ModifierStack {
                 ModifierKind::Remesh { voxel_size } => {
                     crate::core::remesh::remesh_voxel(&cur, *voxel_size, op_id)?
                 }
-                ModifierKind::WeightedNormal { weight } => {
+                ModifierKind::WeightedNormal { weight, mode, thresh } => {
+                    // Audit E17: bake Blender-style weighted corner normals
+                    // into the evaluated custom-normals channel.
+                    corner_custom_normals =
+                        Some(cur.compute_weighted_corner_normals(*mode, *weight, *thresh));
                     let mut out = cur.clone();
                     if *weight > 0.0 {
                         out.weighted_normals = true;
