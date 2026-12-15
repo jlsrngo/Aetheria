@@ -472,7 +472,7 @@ impl ModifierStack {
                     direction,
                 } => apply_displace(&cur, *strength, *mid_level, direction)?,
                 ModifierKind::EdgeSplit { split_angle_deg } => {
-                    apply_edge_split(&cur, *split_angle_deg)
+                    apply_edge_split(&cur, *split_angle_deg, op_id)
                 }
                 ModifierKind::Boolean {
                     other,

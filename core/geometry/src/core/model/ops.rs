@@ -73,7 +73,7 @@ pub use create::{
 };
 pub use edge_ops::{
     beautify_faces, beautify_faces_with_method, edge_loop_from_edge, rotate_edges, split_edges,
-    subdivide_edgering, wireframe_faces, BeautifyMethod,
+    split_edges_by_angle, subdivide_edgering, wireframe_faces, BeautifyMethod,
 };
 pub use knife::knife_cut;
 pub use placement::{
@@ -2198,6 +2198,52 @@ mod bmesh_ops_tests {
     }
 
     #[test]
+    fn split_edges_duplicates_verts_along_selected_edges() {
+        // Audit A24: split_edges must duplicate verts along selected
+        // edges (Blender BM_mesh_edgesplit), not midpoint-subdivide.
+        // Splitting every edge of a cube: 24 corner copies, faces intact.
+        let base = make_box(2.0, 2.0, 2.0, 1);
+        let out = split_edges(&base, &EdgeSelector::All, 3).unwrap();
+        assert_eq!(out.verts.len(), 24, "one vert copy per face corner");
+        assert_eq!(out.faces.len(), 6);
+        assert!(out.faces.iter().all(|f| f.verts.len() == 4), "faces keep their loops");
+        // Angle variant: box dihedrals are 90deg, so 30deg splits all
+        // edges (24) and 100deg splits none (8).
+        let sharp = split_edges_by_angle(&base, 30.0, 3).unwrap();
+        assert_eq!(sharp.verts.len(), 24);
+        let smooth = split_edges_by_angle(&base, 100.0, 3).unwrap();
+        assert_eq!(smooth.verts.len(), 8);
+    }
+
+    #[test]
+    fn split_edges_preserves_vertex_layers() {
+        // Audit A24/A16: split copies carry the source vertex layers.
+        let mut base = make_box(2.0, 2.0, 2.0, 1);
+        base.vertex_normals = base
+            .verts
+            .iter()
+            .enumerate()
+            .map(|(i, _)| Vec3::new(i as f64 + 1.0, 0.0, 0.0))
+            .collect();
+        base.skin_vertices = base
+            .verts
+            .iter()
+            .map(|_| crate::core::mesh::SkinVertex {
+                radius: [0.4, 0.4],
+                root: false,
+            })
+            .collect();
+        let orig_normals: Vec<Vec3> = base.vertex_normals.clone();
+        let out = split_edges(&base, &EdgeSelector::All, 3).unwrap();
+        assert_eq!(out.vertex_normals.len(), out.verts.len());
+        assert_eq!(out.skin_vertices.len(), out.verts.len());
+        assert!(
+            out.vertex_normals.iter().all(|n| orig_normals.contains(n)),
+            "split copies inherit source vertex normals"
+        );
+    }
+
+    #[test]
     fn poke_dissolve_and_spin_work() {
         let base = make_box(2.0, 2.0, 2.0, 1);
         let poked = poke_faces(&base, &FaceSelector::All, 5).unwrap();
@@ -2531,7 +2577,7 @@ mod bmesh_ops_tests {
         assert!(mesh_convert(&base, "bogus", 3).is_err());
 
         // Split / subdivide edges insert verts into incident faces.
-        let split = split_edges(&base, &EdgeSelector::All, 3).unwrap();
+        let split = subdivide_edgering(&base, &EdgeSelector::All, 2, 3).unwrap();
         assert!(split.verts.len() > base.verts.len());
         assert!(split.faces.iter().any(|f| f.verts.len() > 4));
         let ring = subdivide_edgering(&base, &EdgeSelector::All, 3, 3).unwrap();

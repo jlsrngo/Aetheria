@@ -13,104 +13,12 @@ pub(crate) fn apply_triangulate(mesh: &PolyMesh, op_id: u32) -> PolyMesh {
     triangulate_faces(mesh, &FaceSelector::All, op_id).unwrap_or_else(|_| mesh.clone())
 }
 
-pub(crate) fn apply_edge_split(mesh: &PolyMesh, split_angle_deg: f64) -> PolyMesh {
-    let normals = local_vertex_normals(mesh);
-    let face_normal = |fi: usize| -> Vec3 {
-        let face = &mesh.faces[fi];
-        if face.verts.len() < 3 {
-            return Vec3::Z;
-        }
-        let a = mesh.verts[face.verts[0]];
-        let b = mesh.verts[face.verts[1]];
-        let c = mesh.verts[face.verts[2]];
-        let n = (b - a).cross(c - a);
-        let len = n.len();
-        if len > 1e-12 {
-            n * (1.0 / len)
-        } else {
-            Vec3::Z
-        }
-    };
-    // Corner ids in face-major order.
-    let mut corner_offset = Vec::with_capacity(mesh.faces.len() + 1);
-    let mut total = 0usize;
-    for face in &mesh.faces {
-        corner_offset.push(total);
-        total += face.verts.len();
-    }
-    corner_offset.push(total);
-    let mut parent: Vec<usize> = (0..total).collect();
-    fn find(parent: &mut [usize], mut a: usize) -> usize {
-        while parent[a] != a {
-            let next = parent[a];
-            parent[a] = parent[next];
-            a = next;
-        }
-        a
-    }
-    fn union(parent: &mut [usize], a: usize, b: usize) {
-        let (ra, rb) = (find(parent, a), find(parent, b));
-        if ra != rb {
-            parent[rb] = ra;
-        }
-    }
-    // Map undirected edge `(min_v, max_v)` -> `(fi, corner_at_min_v, corner_at_max_v)`.
-    let mut edge_corners: std::collections::BTreeMap<(usize, usize), Vec<(usize, usize, usize)>> =
-        std::collections::BTreeMap::new();
-    for (fi, face) in mesh.faces.iter().enumerate() {
-        let m = face.verts.len();
-        for ci in 0..m {
-            let a = face.verts[ci];
-            let b = face.verts[(ci + 1) % m];
-            let c_a = corner_offset[fi] + ci;
-            let c_b = corner_offset[fi] + (ci + 1) % m;
-            let (key, ca, cb) = if a < b {
-                ((a, b), c_a, c_b)
-            } else {
-                ((b, a), c_b, c_a)
-            };
-            edge_corners.entry(key).or_default().push((fi, ca, cb));
-        }
-    }
-    let threshold = split_angle_deg.to_radians().cos();
-    for ((_a, _b), corners) in &edge_corners {
-        if corners.len() != 2 {
-            continue;
-        }
-        let (f1, c1a, c1b) = corners[0];
-        let (f2, c2a, c2b) = corners[1];
-        let dot = face_normal(f1).dot(face_normal(f2)).clamp(-1.0, 1.0);
-        if dot >= threshold {
-            // Smooth enough: weld matching endpoints (`_a` with `_a`, `_b` with `_b`).
-            union(&mut parent, c1a, c2a);
-            union(&mut parent, c1b, c2b);
-        }
-    }
-    let mut remap: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
-    let mut verts: Vec<Vec3> = Vec::new();
-    let mut out = mesh.clone();
-    out.verts.clear();
-    out.faces.clear();
-    for (fi, face) in mesh.faces.iter().enumerate() {
-        let mut nf = face.clone();
-        nf.verts = face
-            .verts
-            .iter()
-            .enumerate()
-            .map(|(ci, &vi)| {
-                let corner = corner_offset[fi] + ci;
-                let root = find(&mut parent, corner);
-                *remap.entry(root).or_insert_with(|| {
-                    verts.push(mesh.verts[vi]);
-                    verts.len() - 1
-                })
-            })
-            .collect();
-        out.faces.push(nf);
-    }
-    out.verts = verts;
-    let _ = normals;
-    out
+pub(crate) fn apply_edge_split(mesh: &PolyMesh, split_angle_deg: f64, op_id: u32) -> PolyMesh {
+    // Audit A24: the EdgeSplit modifier delegates to the kernel
+    // split_edges_by_angle (single owner for corner-space splitting,
+    // including per-vertex layer remapping).
+    crate::core::model::ops::split_edges_by_angle(mesh, split_angle_deg, op_id)
+        .unwrap_or_else(|_| mesh.clone())
 }
 
 /// Resolved shrinkwrap parameters (kernel parity K14).

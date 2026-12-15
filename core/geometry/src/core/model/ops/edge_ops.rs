@@ -4,10 +4,198 @@ use super::*;
 use crate::LineageId;
 use std::collections::{BinaryHeap, HashSet};
 
-/// Splits selected edges at their midpoints, inserting the new vertex into
-/// every incident face (Blender BMesh `split_edges`).
+/// Splits verts along selected edges (Blender BMesh split_edges,
+/// BM_mesh_edgesplit): incident faces stop sharing the edge endpoint
+/// verts so the edge opens as a hard split. Copies carry the source
+/// vertex layers (audit A24: this replaces the former midpoint
+/// subdivision misnamed split_edges; use subdivide_edgering for
+/// midpoint insertion).
 pub fn split_edges(mesh: &PolyMesh, sel: &EdgeSelector, op_id: u32) -> Result<PolyMesh, String> {
-    subdivide_edgering(mesh, sel, 2, op_id)
+    let split_set: BTreeSet<(usize, usize)> = sel
+        .select(mesh)
+        .into_iter()
+        .map(|(a, b)| if a < b { (a, b) } else { (b, a) })
+        .collect();
+    Ok(split_edges_core(mesh, &split_set, op_id))
+}
+
+/// Angle-threshold variant (Blender EdgeSplit modifier kernel): split
+/// edges whose dihedral angle exceeds split_angle_deg.
+pub fn split_edges_by_angle(
+    mesh: &PolyMesh,
+    split_angle_deg: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if !split_angle_deg.is_finite() {
+        return Err("[CHECK] split_edges_by_angle angle must be finite".into());
+    }
+    let threshold = split_angle_deg.to_radians().cos();
+    let mut edge_faces: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let k = face.verts.len();
+        for ci in 0..k {
+            let a = face.verts[ci];
+            let b = face.verts[(ci + 1) % k];
+            if a != b {
+                let key = if a < b { (a, b) } else { (b, a) };
+                edge_faces.entry(key).or_default().push(fi);
+            }
+        }
+    }
+    let mut split_set: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for (key, faces) in &edge_faces {
+        if faces.len() == 2 {
+            let dot = mesh
+                .face_normal(faces[0])
+                .dot(mesh.face_normal(faces[1]))
+                .clamp(-1.0, 1.0);
+            if dot < threshold {
+                split_set.insert(*key);
+            }
+        }
+    }
+    Ok(split_edges_core(mesh, &split_set, op_id))
+}
+
+/// Shared corner-space split core: weld corners across every non-split
+/// manifold edge; split edges keep per-face vert copies.
+fn split_edges_core(
+    mesh: &PolyMesh,
+    split_set: &BTreeSet<(usize, usize)>,
+    op_id: u32,
+) -> PolyMesh {
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    let nf = mesh.faces.len();
+    let mut face_start: Vec<usize> = Vec::with_capacity(nf + 1);
+    {
+        let mut acc = 0usize;
+        for f in &mesh.faces {
+            face_start.push(acc);
+            acc += f.verts.len();
+        }
+        face_start.push(acc);
+    }
+    let total = face_start[nf];
+    let mut parent: Vec<usize> = (0..total).collect();
+    let mut edge_inc: BTreeMap<(usize, usize), Vec<(usize, usize, usize)>> = BTreeMap::new();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let k = face.verts.len();
+        for ci in 0..k {
+            let a = face.verts[ci];
+            let b = face.verts[(ci + 1) % k];
+            if a == b {
+                continue;
+            }
+            let (key, ci_lo, ci_hi) = if a < b {
+                ((a, b), ci, (ci + 1) % k)
+            } else {
+                ((b, a), (ci + 1) % k, ci)
+            };
+            edge_inc.entry(key).or_default().push((fi, ci_lo, ci_hi));
+        }
+    }
+    let union = |parent: &mut Vec<usize>, x: usize, y: usize| {
+        let (rx, ry) = (find(parent, x), find(parent, y));
+        if rx != ry {
+            parent[rx] = ry;
+        }
+    };
+    for (key, inc) in &edge_inc {
+        if split_set.contains(key) || inc.len() != 2 {
+            continue;
+        }
+        let (f1, c1lo, c1hi) = inc[0];
+        let (f2, c2lo, c2hi) = inc[1];
+        union(&mut parent, face_start[f1] + c1lo, face_start[f2] + c2lo);
+        union(&mut parent, face_start[f1] + c1hi, face_start[f2] + c2hi);
+    }
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        for i in 0..face.verts.len() {
+            for j in (i + 1)..face.verts.len() {
+                if face.verts[i] == face.verts[j] {
+                    union(
+                        &mut parent,
+                        face_start[fi] + i,
+                        face_start[fi] + j,
+                    );
+                }
+            }
+        }
+    }
+    let mut remap: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut verts: Vec<Vec3> = Vec::new();
+    let mut source_of_new: Vec<usize> = Vec::new();
+    let mut out = mesh.clone();
+    out.verts.clear();
+    out.faces.clear();
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let mut nf = face.clone();
+        nf.verts = face
+            .verts
+            .iter()
+            .enumerate()
+            .map(|(ci, &vi)| {
+                let root = find(&mut parent, face_start[fi] + ci);
+                *remap.entry(root).or_insert_with(|| {
+                    source_of_new.push(vi);
+                    verts.push(mesh.verts[vi]);
+                    verts.len() - 1
+                })
+            })
+            .collect();
+        nf.op_id = op_id;
+        out.faces.push(nf);
+    }
+    out.verts = verts;
+    // Per-vertex layers follow the split copies (source vert rows).
+    if mesh.vertex_normals.len() == mesh.verts.len() {
+        out.vertex_normals = source_of_new
+            .iter()
+            .map(|&old| mesh.vertex_normals[old])
+            .collect();
+    } else {
+        out.vertex_normals.clear();
+    }
+    if mesh.skin_vertices.len() == mesh.verts.len() {
+        out.skin_vertices = source_of_new
+            .iter()
+            .map(|&old| mesh.skin_vertices[old].clone())
+            .collect();
+    } else {
+        out.skin_vertices.clear();
+    }
+    if !mesh.edge_creases.is_empty() {
+        let mut copies: Vec<Vec<usize>> = vec![Vec::new(); mesh.verts.len()];
+        for (new_i, &old) in source_of_new.iter().enumerate() {
+            copies[old].push(new_i);
+        }
+        let mut new_creases: BTreeMap<(usize, usize), f32> = BTreeMap::new();
+        for (&(a, b), &w) in &mesh.edge_creases {
+            if a >= copies.len() || b >= copies.len() {
+                continue;
+            }
+            for &ca in &copies[a] {
+                for &cb in &copies[b] {
+                    if ca == cb {
+                        continue;
+                    }
+                    let key = if ca <= cb { (ca, cb) } else { (cb, ca) };
+                    let e = new_creases.entry(key).or_insert(w);
+                    if w > *e {
+                        *e = w;
+                    }
+                }
+            }
+        }
+        out.edge_creases = new_creases;
+    }
+    out
 }
 /// Subdivides selected edges into `cuts` segments (Blender BMesh
 /// `subdivide_edgering`): intermediate points are inserted into incident
