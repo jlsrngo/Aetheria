@@ -1,4 +1,12 @@
 //! Public unwrap entry points and the full unwrap pipeline.
+//!
+//! GEO-04: this PolyMesh-native unwrap/pack pipeline is canonical for
+//! BOTH paths by owner decision — the modeling path (Scene ops +
+//! `forma_bridge.rs`) calls it directly, and the print-prep path
+//! delegates to it through the `conditioning::uv::unwrap_and_pack_uvs`
+//! adapter. Conditioning's former vendored packer + `uv_policy` module
+//! were retired in favor of this single implementation. See
+//! `DOKUMENTASI-GAP-PARITAS-BLENDER.md` Kategori 1.4.
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use crate::uv_policy::{predict_policy_arm_cached, UvPolicy, UV_POLICY_ARMS};
@@ -13,7 +21,7 @@ use super::cuts::{
 use super::lscm::solve_chart_lscm_ex;
 use super::minimize::minimize_stretch_chart;
 use super::pack::try_pack_maxrects;
-use super::types::{Chart, UnwrapOptions, UvMeshPrep, UvStats};
+use super::types::{validate_unwrap_mesh, Chart, UnwrapOptions, UvMeshPrep, UvStats};
 
 /// Unwrap `mesh` using dihedral angle seam segmentation + LSCM + ARAP + rotating-calipers +
 /// multi-strategy MaxRects atlas packing guided by Sculta's 2-stage `int4` decision models.
@@ -22,6 +30,9 @@ pub fn unwrap_lscm(mesh: &mut PolyMesh, angle_deg: f64, margin: f32) -> Result<U
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Err("unwrap: empty mesh".into());
     }
+    // Audit REG-N2: validate before UvMeshPrep indexes faces (prep itself
+    // would panic on out-of-range indices before the inner check runs).
+    validate_unwrap_mesh(mesh)?;
     let prep = UvMeshPrep::new(mesh);
     let arm = predict_policy_arm_cached(
         mesh,
@@ -45,6 +56,7 @@ pub fn unwrap_with_options(
         return Err("unwrap: empty mesh".into());
     }
     options.validate(mesh.verts.len())?;
+    validate_unwrap_mesh(mesh)?;
     if options.use_subsurf_data {
         let orig_verts = mesh.verts.clone();
         mesh.verts = subsurf_contour_positions(mesh);
@@ -87,6 +99,7 @@ pub fn unwrap_lscm_with_policy(
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Err("unwrap: empty mesh".into());
     }
+    validate_unwrap_mesh(mesh)?;
     let prep = UvMeshPrep::new(mesh);
     unwrap_lscm_inner(mesh, &prep, angle_deg, margin, policy, None, None)
 }
@@ -126,6 +139,7 @@ fn unwrap_lscm_inner(
     mut oracle_out: Option<&mut Vec<SplitOracleGroup>>,
     opts: Option<UnwrapOptions>,
 ) -> Result<UvStats, String> {
+    validate_unwrap_mesh(mesh)?;
     let no_seams = std::collections::BTreeSet::new();
     let no_pins = std::collections::BTreeSet::new();
     let seams_ref: &std::collections::BTreeSet<(usize, usize)> =

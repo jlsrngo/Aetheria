@@ -22,6 +22,48 @@ pub(crate) fn is_clean_solid(m: &PolyMesh) -> bool {
         && inv.nan_verts == 0
 }
 
+/// Clean-solid acceptance including a budget-bounded self-intersection
+/// probe (audit B2: `is_clean_solid` alone misses self-intersecting
+/// results). Only a confirmed overlap rejects; an exhausted budget
+/// (`Unverified`) accepts to avoid spurious failures on huge meshes.
+fn clean_and_sound(m: &PolyMesh) -> bool {
+    is_clean_solid(m)
+        && check_self_intersections(m, SELF_INTERSECTION_BUDGET) != OverlapCheck::Overlap
+}
+
+/// Loose operand-volume bounds for a boolean result (audit B3 volume
+/// verification): Union in [max, sum], Difference in [0, |A|],
+/// Intersect in [0, min]. Skipped (accepts) unless both operands are
+/// clean solids with trustworthy volumes; slack absorbs the micro-
+/// perturbation drift (~1e-4 relative) this guards against accepting.
+fn result_volume_sane(op: BoolOp, a: &PolyMesh, b: &PolyMesh, cand: &PolyMesh) -> bool {
+    if !is_clean_solid(a) || !is_clean_solid(b) {
+        return true;
+    }
+    let (va, vb) = (a.signed_volume().abs(), b.signed_volume().abs());
+    let vc = cand.signed_volume().abs();
+    if !va.is_finite() || !vb.is_finite() || !vc.is_finite() {
+        return false;
+    }
+    let slack = 2e-3 * (va + vb) + 1e-12;
+    match op {
+        BoolOp::Union => vc >= va.max(vb) - slack && vc <= va + vb + slack,
+        BoolOp::Difference => vc <= va + slack,
+        BoolOp::Intersect => vc <= va.min(vb) + slack,
+    }
+}
+
+/// Run the exact arrangement and return its result only when it is a
+/// clean, non-self-intersecting solid (audit B3 preferred reference).
+fn validated_exact(a: &PolyMesh, b: &PolyMesh, op: BoolOp, op_id: u32) -> Option<PolyMesh> {
+    let exact = super::imesh::imesh_boolean_op(a, b, op, op_id).ok()?;
+    if clean_and_sound(&exact) {
+        Some(exact)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn boolean_op_base(
     a: &PolyMesh,
     b: &PolyMesh,
@@ -34,6 +76,22 @@ pub(crate) fn boolean_op_base(
         return Err(msg);
     }
     Ok(res)
+}
+
+/// [`boolean_op_base`] plus whether the result came from a perturbed
+/// copy of operand B (audit B3 tracking).
+pub(crate) fn boolean_op_base_tracked(
+    a: &PolyMesh,
+    b: &PolyMesh,
+    op: BoolOp,
+    b_name: Option<&str>,
+    op_id: u32,
+) -> Result<(PolyMesh, bool), String> {
+    let (res, perturbed) = boolean_op_unchecked_ex(a, b, op, b_name, op_id)?;
+    if let Some(msg) = silent_noop_reason(a, b, op, &res) {
+        return Err(msg);
+    }
+    Ok((res, perturbed))
 }
 
 fn submesh_faces(mesh: &PolyMesh, face_ids: &[usize]) -> PolyMesh {
@@ -88,8 +146,13 @@ pub fn boolean_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, Strin
                     return Ok(res);
                 }
             }
-            if let Ok(res) = super::imesh::imesh_self_union(mesh, op_id) {
-                return Ok(res);
+            // Audit BD-N5: the exact self-union fallback obeys the same
+            // face cap as Auto's exact attempts (explicit Exact opt-in
+            // via boolean_op_with_solver remains uncapped by design).
+            if mesh.faces.len() <= EARLY_EXACT_MAX_FACES {
+                if let Ok(res) = super::imesh::imesh_self_union(mesh, op_id) {
+                    return Ok(res);
+                }
             }
             if let Ok(res) = super::arrange::arrange_self_union(mesh, op_id) {
                 if super::arrange::arrangement_acceptable(&res) {
@@ -115,27 +178,176 @@ pub fn boolean_self_union(mesh: &PolyMesh, op_id: u32) -> Result<PolyMesh, Strin
     Ok(acc.unwrap_or_else(|| mesh.clone()))
 }
 
-/// Runs `boolean_op` with deterministic coplanar SoS micro-perturbation fallback when
-/// the direct boolean result has topological defects.
-pub fn boolean_op(
+/// Solver selection for [`boolean_op_with_solver`] (GEO-01).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BoolSolver {
+    /// Float kernel first; exact arrangement before micro-perturbations for
+    /// dirty coplanar contacts; perturbation/repair fallbacks after.
+    #[default]
+    Auto,
+    /// Exact rational arrangement only (Blender "Exact" analogue): preserves
+    /// input geometry by construction; errors instead of falling back when
+    /// the arrangement fails validation. Orders of magnitude slower than the
+    /// float kernel on generic coordinates — opt in deliberately.
+    Exact,
+    /// Float kernel with perturbation/repair fallbacks, never exact.
+    Float,
+}
+
+/// Face-count cap for exact attempts in [`boolean_op`] (early coplanar and
+/// late fallback). The exact rational arrangement is orders of magnitude
+/// slower than the float kernel on generic coordinates, so Auto bounds
+/// both attempts to operand pairs whose arrangement cost stays small.
+pub(crate) const EARLY_EXACT_MAX_FACES: usize = 4000;
+
+fn face_plane(m: &PolyMesh, verts: &[usize]) -> Option<(Vec3, f64, Vec3, f64)> {
+    if verts.len() < 3 {
+        return None;
+    }
+    let p = |i: usize| m.verts[verts[i]];
+    let mut normal = Vec3::ZERO;
+    for i in 1..verts.len() - 1 {
+        let n = (p(i) - p(0)).cross(p(i + 1) - p(0));
+        if n.len() > 0.0 {
+            normal = n;
+            break;
+        }
+    }
+    if normal.len() == 0.0 {
+        return None;
+    }
+    let n = normal.normalized();
+    let centroid = verts
+        .iter()
+        .map(|&i| m.verts[i])
+        .fold(Vec3::ZERO, |acc, v| acc + v)
+        * (1.0 / verts.len() as f64);
+    let radius = verts
+        .iter()
+        .map(|&i| (m.verts[i] - centroid).len())
+        .fold(0.0f64, f64::max);
+    Some((n, n.dot(centroid), centroid, radius))
+}
+
+/// True when some face pair of the operands is coplanar with overlapping
+/// support — the configuration where micro-perturbing operand B shifts the
+/// result volume and the exact arrangement preserves the input geometry.
+fn has_coplanar_contact(a: &PolyMesh, b: &PolyMesh, scale: f64) -> bool {
+    coplanar_overlap_pair_count(a, b, scale) > 0
+}
+
+/// Number of operand face pairs that are coplanar with overlapping
+/// support. Extensive coincident overlap (e.g. coincident rotated
+/// cylinders) makes the exact arrangement explode combinatorially
+/// (measured 28 s for one 36-face union vs 13 ms float), so the Auto
+/// chain only prefers exact for perturbed results when this count is
+/// small (audit B3 follow-up: exact-first-everywhere hung
+/// `test_strict_patterns_zero_vol_and_scale_invariant_csg`).
+fn coplanar_overlap_pair_count(a: &PolyMesh, b: &PolyMesh, scale: f64) -> usize {
+    let tol = 1e-7 * scale.max(1.0);
+    let planes_b: Vec<(Vec3, f64, Vec3, f64)> =
+        b.faces.iter().filter_map(|f| face_plane(b, &f.verts)).collect();
+    let mut count = 0usize;
+    for fa in &a.faces {
+        let Some((na, da, ca, ra)) = face_plane(a, &fa.verts) else {
+            continue;
+        };
+        for (nb, _db, cb, rb) in &planes_b {
+            if na.dot(*nb).abs() < 1.0 - 1e-9 {
+                continue;
+            }
+            if (na.dot(*cb) - da).abs() > tol {
+                continue;
+            }
+            if (ca - *cb).len() > ra + rb {
+                continue;
+            }
+            count += 1;
+        }
+    }
+    count
+}
+
+/// Runs the float boolean with verified fallbacks (audit B2/B3):
+/// a pure (unperturbed) clean float result is accepted directly; a
+/// dirty coplanar base tries the exact arrangement before the outer
+/// perturbation fallbacks (GEO-01 culprit class); a perturbed-clean
+/// result is volume-verified and defers to exact only for sparse
+/// coplanar overlap (extensive coincidence makes exact explode —
+/// measured 28 s vs 13 ms float on coincident rotated cylinders);
+/// acceptance requires a clean solid without confirmed
+/// self-intersections (B2); when every path fails validation the
+/// operation errors explicitly instead of returning a dirty mesh as
+/// `Ok` (B2, matching Blender's manifold error).
+fn boolean_op_impl(
     a: &PolyMesh,
     b: &PolyMesh,
     op: BoolOp,
     b_name: Option<&str>,
     op_id: u32,
+    allow_exact: bool,
 ) -> Result<PolyMesh, String> {
-    let base = boolean_op_base(a, b, op, b_name, op_id);
-    if let Ok(ref m) = base {
-        if is_clean_solid(m) {
-            return base;
+    // Audit B2: non-finite operand geometry can only produce garbage
+    // (often a plausible-looking empty result); fail explicitly.
+    if a.verts.iter().chain(b.verts.iter()).any(|v| !v.is_finite()) {
+        return Err("[CHECK] boolean failed validation: operand contains non-finite vertices".into());
+    }
+    let (ba, bb) = (a.aabb(), b.aabb());
+    let aabbs_valid = ba.is_valid() && bb.is_valid();
+    let scale = if aabbs_valid {
+        (ba.max.max(bb.max) - ba.min.min(bb.min)).len().max(1e-6)
+    } else {
+        1.0
+    };
+    let within_cap = a.faces.len() + b.faces.len() <= EARLY_EXACT_MAX_FACES;
+    let mut exact_tried = false;
+
+    let base_tracked = boolean_op_base_tracked(a, b, op, b_name, op_id);
+    let base_perturbed = matches!(&base_tracked, Ok((_, true)));
+    let base = base_tracked.map(|(m, _)| m);
+    let base_acceptable = matches!(&base, Ok(m) if clean_and_sound(m) && result_volume_sane(op, a, b, m));
+    if base_acceptable && !base_perturbed {
+        // Pure float success: accept without paying exact-arrangement cost.
+        if let Ok(m) = &base {
+            return Ok(m.clone());
+        }
+    }
+    if base_acceptable && base_perturbed {
+        // B3: a perturbed-operand result is volume-verified above; defer
+        // to the exact arrangement only for sparse coplanar overlap
+        // (extensive coincidence explodes exact cost — see
+        // `coplanar_overlap_pair_count`). Extensive-overlap perturbed
+        // results are accepted at float tolerance (~1e-4 relative);
+        // identity-critical callers opt into `BoolSolver::Exact`.
+        if allow_exact && aabbs_valid && within_cap && coplanar_overlap_pair_count(a, b, scale) <= 8 {
+            exact_tried = true;
+            if let Some(exact) = validated_exact(a, b, op, op_id) {
+                return Ok(exact);
+            }
+        }
+        if let Ok(m) = &base {
+            return Ok(m.clone());
+        }
+    }
+    // GEO-01 culprit class: dirty base with coplanar contact tries exact
+    // BEFORE the outer perturbation fallbacks (perturbing operand B
+    // shifts result volume by up to ~1e-4 relative).
+    if allow_exact && aabbs_valid && within_cap && has_coplanar_contact(a, b, scale) {
+        exact_tried = true;
+        if let Some(exact) = validated_exact(a, b, op, op_id) {
+            return Ok(exact);
         }
     }
 
-    let (ba, bb) = (a.aabb(), b.aabb());
-    if !ba.is_valid() || !bb.is_valid() {
-        return base;
+    if !aabbs_valid {
+        return match base {
+            Ok(m) if clean_and_sound(&m) => Ok(m),
+            Ok(_) => Err(format!(
+                "[CHECK] boolean {op:?} failed validation: operands have invalid bounds and the float result is not a clean solid"
+            )),
+            Err(e) => Err(e),
+        };
     }
-    let scale = (ba.max.max(bb.max) - ba.min.min(bb.min)).len().max(1e-6);
 
     // Deterministic irrational micro-perturbations (~2e-6 .. 2e-4 of scene scale)
     // to break exact coplanar/grazing face-edge alignments without altering volume beyond ~1e-4.
@@ -155,7 +367,7 @@ pub fn boolean_op(
         b_nudged.scale(Vec3::new(s_fac, s_fac, s_fac));
         b_nudged.translate(center_b + d);
         if let Ok(cand) = boolean_op_base(a, &b_nudged, op, b_name, op_id) {
-            if is_clean_solid(&cand) {
+            if clean_and_sound(&cand) && result_volume_sane(op, a, b, &cand) {
                 return Ok(cand);
             }
         }
@@ -165,19 +377,66 @@ pub fn boolean_op(
         let inv = crate::invariants::MeshInvariants::compute(m);
         if inv.boundary_edges > 0 && inv.boundary_edges <= 32 && inv.non_manifold_edges == 0 {
             let (repaired, _) = crate::repair::repair_topology(m, 1e-6, 0.0, true, op_id);
-            if is_clean_solid(&repaired) && !has_self_intersections(&repaired) {
+            if clean_and_sound(&repaired) && result_volume_sane(op, a, b, &repaired) {
                 return Ok(repaired);
             }
         }
     }
 
-    if let Ok(exact) = super::imesh::imesh_boolean_op(a, b, op, op_id) {
-        if is_clean_solid(&exact) && !has_self_intersections(&exact) {
+    // Audit B11: the late exact attempt is bounded by the same face cap
+    // as the early one; unbounded exact classification is O(cells x tris)
+    // and can hang on large dirty inputs.
+    if allow_exact && !exact_tried && within_cap {
+        if let Some(exact) = validated_exact(a, b, op, op_id) {
             return Ok(exact);
         }
     }
 
-    base
+    // Audit B2: never return a dirty float result as Ok (Blender raises
+    // an explicit manifold error). An underlying silent-noop error from
+    // the base run is propagated unchanged.
+    match base {
+        Ok(_) => Err(format!(
+            "[CHECK] boolean {op:?} failed validation: float solver result is not a clean solid and all fallbacks (perturbation, repair, exact) failed; rescale or split the operation"
+        )),
+        Err(e) => Err(e),
+    }
+}
+
+/// Boolean with automatic solver selection (see [`BoolSolver::Auto`]).
+pub fn boolean_op(
+    a: &PolyMesh,
+    b: &PolyMesh,
+    op: BoolOp,
+    b_name: Option<&str>,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    boolean_op_impl(a, b, op, b_name, op_id, true)
+}
+
+/// Boolean with explicit solver selection (GEO-01). `Exact` runs only the
+/// rational arrangement and errors when it fails validation instead of
+/// falling back; `Float` never invokes the exact solver.
+pub fn boolean_op_with_solver(
+    a: &PolyMesh,
+    b: &PolyMesh,
+    op: BoolOp,
+    b_name: Option<&str>,
+    op_id: u32,
+    solver: BoolSolver,
+) -> Result<PolyMesh, String> {
+    match solver {
+        BoolSolver::Auto => boolean_op_impl(a, b, op, b_name, op_id, true),
+        BoolSolver::Float => boolean_op_impl(a, b, op, b_name, op_id, false),
+        BoolSolver::Exact => {
+            let exact = super::imesh::imesh_boolean_op(a, b, op, op_id)?;
+            if is_clean_solid(&exact) && !has_self_intersections(&exact) {
+                Ok(exact)
+            } else {
+                Err("[CHECK] exact boolean: result failed validation (dirty or self-intersecting)".into())
+            }
+        }
+    }
 }
 
 /// Safety net against a boolean that silently returns operand A untouched (or nothing) although
@@ -243,10 +502,24 @@ pub(crate) fn boolean_op_unchecked(
     b_name: Option<&str>,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    Ok(boolean_op_unchecked_ex(a, b, op, b_name, op_id)?.0)
+}
+
+/// Like [`boolean_op_unchecked`], also reporting whether the accepted
+/// result came from a deterministically perturbed copy of operand B
+/// (audit B3: perturbed results must be volume-verified / deferred to
+/// the exact solver by the Auto chain instead of accepted blindly).
+pub(crate) fn boolean_op_unchecked_ex(
+    a: &PolyMesh,
+    b: &PolyMesh,
+    op: BoolOp,
+    b_name: Option<&str>,
+    op_id: u32,
+) -> Result<(PolyMesh, bool), String> {
     let bb_a = a.aabb();
     let bb_b = b.aabb();
     if !bb_a.is_valid() || !bb_b.is_valid() {
-        return Ok(match op {
+        return Ok((match op {
             BoolOp::Union => {
                 if bb_a.is_valid() {
                     a.clone()
@@ -256,7 +529,7 @@ pub(crate) fn boolean_op_unchecked(
             }
             BoolOp::Difference => a.clone(),
             BoolOp::Intersect => PolyMesh::new(),
-        });
+        }, false));
     }
 
     let cmin = bb_a.min.min(bb_b.min);
@@ -267,7 +540,7 @@ pub(crate) fn boolean_op_unchecked(
     let rel_eps = 1e-5 * scale;
 
     if !bb_a.overlaps(&bb_b, rel_eps) {
-        return Ok(match op {
+        return Ok((match op {
             BoolOp::Union => {
                 let mut out = a.clone();
                 out.append_mesh(b);
@@ -275,7 +548,7 @@ pub(crate) fn boolean_op_unchecked(
             }
             BoolOp::Difference => a.clone(),
             BoolOp::Intersect => PolyMesh::new(),
-        });
+        }, false));
     }
 
     // The kernel's weld/coplanarity tolerances are absolute in normalized space, so they must
@@ -335,13 +608,13 @@ pub(crate) fn boolean_op_unchecked(
     let mut prep_a = PreparedCsgA::new(a_ref, b_ref);
     let (res, bad0) = prep_a.run(b_ref, op, tag_str.as_deref(), op_id);
     if bad0 == 0 && !res.faces.is_empty() {
-        return Ok(unnormalize(res));
+        return Ok((unnormalize(res), false));
     }
     // A clean empty result is a real answer for cut/intersect (the tool swallows the part, or the
     // operands only touch). Perturbing the tool here would leave a zero-thickness skin behind.
     // `silent_noop_reason` separately rejects an empty result that the geometry contradicts.
     if bad0 == 0 && res.faces.is_empty() && !matches!(op, BoolOp::Union) {
-        return Ok(res);
+        return Ok((res, false));
     }
 
     // Deterministic perturbation retry on grazing curved seams (only reached when exact pass has bad/unoriented edges)
@@ -369,6 +642,7 @@ pub(crate) fn boolean_op_unchecked(
     ];
     let mut best = res;
     let mut best_bad = bad0;
+    let mut best_perturbed = false;
     let c = b_ref.aabb().center();
     let mut bp = b_ref.clone();
     let w_pivot = if needs_norm { c * scale + center } else { c };
@@ -408,18 +682,19 @@ pub(crate) fn boolean_op_unchecked(
                 let b_ext = bs.x.max(bs.y).max(bs.z);
                 let thickness = 2.0 * cand.signed_volume().abs() / area.max(1e-300);
                 if thickness < 5e-4 * b_ext + 1e-4 {
-                    return Ok(PolyMesh::new());
+                    return Ok((PolyMesh::new(), true));
                 }
             }
-            return Ok(unnormalize(cand));
+            return Ok((unnormalize(cand), true));
         }
         if bad < best_bad {
             best_bad = bad;
             best = cand;
+            best_perturbed = true;
         }
     }
 
-    Ok(unnormalize(best))
+    Ok((unnormalize(best), best_perturbed))
 }
 
 /// Apply a pairwise-disjoint group of tools in one batch, automatically falling back to

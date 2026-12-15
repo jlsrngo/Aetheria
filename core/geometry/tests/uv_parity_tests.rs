@@ -389,3 +389,27 @@ fn kmot_mat1_fill_holes_and_subsurf_data_options() {
         .sum();
     assert!((tot_uv_area - 6.0).abs() < 1e-4, "unpacked cube area 6.0, got {tot_uv_area}");
 }
+
+#[test]
+fn unwrap_rejects_non_finite_vertex_positions() {
+    // Audit E10 regression: a NaN vertex must produce Err, not Ok stats
+    // with NaN utilization and NaN UVs written onto faces.
+    use geometry::core::math::Vec3;
+    let mut m = make_sphere(1.0, 16, 12, 1);
+    m.verts[10] = Vec3::new(f64::NAN, 0.0, 0.0);
+    let err = unwrap_lscm(&mut m, 66.0, 0.001).unwrap_err();
+    assert!(err.contains("[CHECK]") && err.contains("non-finite"), "got: {err}");
+    let mut m2 = make_sphere(1.0, 16, 12, 1);
+    m2.verts[3] = Vec3::new(0.0, f64::INFINITY, 0.0);
+    let opts = UnwrapOptions::default();
+    let err2 = unwrap_abf_with_options(&mut m2, &opts).unwrap_err();
+    assert!(err2.contains("[CHECK]") && err2.contains("non-finite"), "got: {err2}");
+
+    // Audit REG-N2 regression: out-of-range face indices must Err at the
+    // public entry (prep indexing would otherwise panic first).
+    let mut m3 = make_sphere(1.0, 16, 12, 1);
+    let nv = m3.verts.len();
+    m3.faces[0].verts[0] = nv + 100;
+    let err3 = unwrap_lscm(&mut m3, 66.0, 0.001).unwrap_err();
+    assert!(err3.contains("[CHECK]"), "got: {err3}");
+}

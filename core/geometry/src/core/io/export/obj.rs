@@ -5,6 +5,13 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
+/// Engine Z-up -> OBJ file space (audit F2): Blender's OBJ exporter
+/// defaults are forward=-Z, up=+Y, mapping `(x, y, z)` to
+/// `(x, z, -y)` (proper rotation; verified against Blender 5.3.1).
+fn engine_to_obj(v: crate::math::Vec3) -> (f64, f64, f64) {
+    (v.x, v.z, -v.y)
+}
+
 fn sanitize_name(raw: &str, fallback: &str) -> String {
     let s: String = raw
         .chars()
@@ -72,15 +79,16 @@ fn write_obj_bytes_inner(mesh: &PolyMesh, mtllib: Option<&str>) -> Result<Vec<u8
         }
     }
     for (vi, v) in mesh.verts.iter().enumerate() {
+        let (ox, oy, oz) = engine_to_obj(*v);
         if let Some(c) = vert_colors[vi] {
             writeln!(
                 out,
                 "v {:.6} {:.6} {:.6} {:.6} {:.6} {:.6}",
-                v.x, v.y, v.z, c[0], c[1], c[2]
+                ox, oy, oz, c[0], c[1], c[2]
             )
             .map_err(|e| e.to_string())?;
         } else {
-            writeln!(out, "v {:.6} {:.6} {:.6}", v.x, v.y, v.z).map_err(|e| e.to_string())?;
+            writeln!(out, "v {:.6} {:.6} {:.6}", ox, oy, oz).map_err(|e| e.to_string())?;
         }
     }
 
@@ -107,9 +115,37 @@ fn write_obj_bytes_inner(mesh: &PolyMesh, mtllib: Option<&str>) -> Result<Vec<u8
     for uv in &uvs {
         writeln!(out, "vt {:.6} {:.6}", uv[0], uv[1]).map_err(|e| e.to_string())?;
     }
+    // Audit F6: per-corner split normals when stored (deduplicated by
+    // value like UVs); otherwise the flat face normal per corner.
+    let mut vn_map: BTreeMap<[i32; 3], usize> = BTreeMap::new();
+    let mut vns: Vec<(f64, f64, f64)> = Vec::new();
+    let mut face_vn: Vec<Vec<usize>> = Vec::with_capacity(mesh.faces.len());
     for fi in 0..mesh.faces.len() {
-        let n = mesh.face_normal(fi);
-        writeln!(out, "vn {:.6} {:.6} {:.6}", n.x, n.y, n.z).map_err(|e| e.to_string())?;
+        let f = &mesh.faces[fi];
+        let src: Vec<crate::math::Vec3> =
+            if f.corner_normals.len() == f.verts.len() && !f.corner_normals.is_empty() {
+                f.corner_normals.clone()
+            } else {
+                vec![mesh.face_normal(fi); f.verts.len()]
+            };
+        let mut ids = Vec::with_capacity(src.len());
+        for n in src {
+            let (ox, oy, oz) = engine_to_obj(n);
+            let key = [
+                (ox * 1e6).round() as i32,
+                (oy * 1e6).round() as i32,
+                (oz * 1e6).round() as i32,
+            ];
+            let idx = *vn_map.entry(key).or_insert_with(|| {
+                vns.push((ox, oy, oz));
+                vns.len()
+            });
+            ids.push(idx);
+        }
+        face_vn.push(ids);
+    }
+    for (ox, oy, oz) in &vns {
+        writeln!(out, "vn {:.6} {:.6} {:.6}", ox, oy, oz).map_err(|e| e.to_string())?;
     }
 
     let emit_mats = has_non_default_materials(mesh);
@@ -124,10 +160,10 @@ fn write_obj_bytes_inner(mesh: &PolyMesh, mtllib: Option<&str>) -> Result<Vec<u8
             writeln!(out, "usemtl {mname}").map_err(|e| e.to_string())?;
             last_mat = Some(face.mat_id);
         }
-        let vn_idx = fi + 1;
         let vt_ids = &face_vt[fi];
         write!(out, "f").map_err(|e| e.to_string())?;
         for (ci, &vi) in face.verts.iter().enumerate() {
+            let vn_idx = face_vn[fi][ci];
             if let Some(&vt_idx) = vt_ids.get(ci) {
                 write!(out, " {}/{}/{}", vi + 1, vt_idx, vn_idx).map_err(|e| e.to_string())?;
             } else {
@@ -166,7 +202,8 @@ pub fn write_scene_obj_bytes(parts: &[(&str, &PolyMesh)]) -> Result<Vec<u8>, Str
         let clean_name = sanitize_name(name, "part");
         writeln!(out, "o {clean_name}").map_err(|e| e.to_string())?;
         for v in &mesh.verts {
-            writeln!(out, "v {:.6} {:.6} {:.6}", v.x, v.y, v.z).map_err(|e| e.to_string())?;
+            let (ox, oy, oz) = engine_to_obj(*v);
+            writeln!(out, "v {:.6} {:.6} {:.6}", ox, oy, oz).map_err(|e| e.to_string())?;
         }
         let mut part_uvs = 0usize;
         for f in &mesh.faces {
@@ -176,15 +213,42 @@ pub fn write_scene_obj_bytes(parts: &[(&str, &PolyMesh)]) -> Result<Vec<u8>, Str
                 }
             }
         }
+        // Audit F6: per-corner split normals when stored (part-local dedup).
+        let mut part_vn_map: BTreeMap<[i32; 3], usize> = BTreeMap::new();
+        let mut part_vns: Vec<(f64, f64, f64)> = Vec::new();
+        let mut part_face_vn: Vec<Vec<usize>> = Vec::with_capacity(mesh.faces.len());
         for fi in 0..mesh.faces.len() {
-            let n = mesh.face_normal(fi);
-            writeln!(out, "vn {:.6} {:.6} {:.6}", n.x, n.y, n.z).map_err(|e| e.to_string())?;
+            let f = &mesh.faces[fi];
+            let src: Vec<crate::math::Vec3> =
+                if f.corner_normals.len() == f.verts.len() && !f.corner_normals.is_empty() {
+                    f.corner_normals.clone()
+                } else {
+                    vec![mesh.face_normal(fi); f.verts.len()]
+                };
+            let mut ids = Vec::with_capacity(src.len());
+            for n in src {
+                let (ox, oy, oz) = engine_to_obj(n);
+                let key = [
+                    (ox * 1e6).round() as i32,
+                    (oy * 1e6).round() as i32,
+                    (oz * 1e6).round() as i32,
+                ];
+                let idx = *part_vn_map.entry(key).or_insert_with(|| {
+                    part_vns.push((ox, oy, oz));
+                    part_vns.len()
+                });
+                ids.push(idx);
+            }
+            part_face_vn.push(ids);
+        }
+        for (ox, oy, oz) in &part_vns {
+            writeln!(out, "vn {:.6} {:.6} {:.6}", ox, oy, oz).map_err(|e| e.to_string())?;
         }
         for (fi, face) in mesh.faces.iter().enumerate() {
             let has_uv = face.uvs.len() == face.verts.len() && !face.uvs.is_empty();
-            let vn_idx = vn_offset + fi + 1;
             write!(out, "f").map_err(|e| e.to_string())?;
-            for &vi in &face.verts {
+            for (ci, &vi) in face.verts.iter().enumerate() {
+                let vn_idx = vn_offset + part_face_vn[fi][ci];
                 if has_uv {
                     part_uvs += 1;
                     write!(out, " {}/{}/{}", v_offset + vi + 1, vt_offset + part_uvs, vn_idx)
@@ -198,7 +262,7 @@ pub fn write_scene_obj_bytes(parts: &[(&str, &PolyMesh)]) -> Result<Vec<u8>, Str
         }
         v_offset += mesh.verts.len();
         vt_offset += part_uvs;
-        vn_offset += mesh.faces.len();
+        vn_offset += part_vns.len();
     }
     Ok(out)
 }

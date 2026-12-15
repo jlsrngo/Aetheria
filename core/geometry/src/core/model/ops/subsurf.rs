@@ -51,7 +51,11 @@ pub fn subsurf_catmull_clark_ex(
         .edge_creases
         .iter()
         .map(|(&k, &w)| {
-            let s = if w >= 0.999 { 100.0 } else { (w.clamp(0.0, 1.0) as f64) * 6.0 };
+            // Audit C2: Blender maps crease weight to sharpness via
+            // `crease * crease * 10` (subdiv_inline.hh), not linear *6.
+            // Full weight stays effectively infinite (100) at all levels.
+            let wc = if w.is_finite() { w.clamp(0.0, 1.0) } else { 0.0 };
+            let s = if wc >= 0.999 { 100.0 } else { (wc as f64) * (wc as f64) * 10.0 };
             (k, s)
         })
         .collect();
@@ -243,12 +247,56 @@ fn catmull_clark_step(
             let k2 = if v < ep_idx { (v, ep_idx) } else { (ep_idx, v) };
             next_sharpness.insert(k1, next_s);
             next_sharpness.insert(k2, next_s);
-            let w_out = if next_s >= 50.0 { 1.0f32 } else { (next_s / 6.0).clamp(0.0, 1.0) as f32 };
+            // Audit REG-N8: invert the w^2*10 mapping (sqrt(s/10)), not the
+            // pre-C2 linear /6, so re-subdividing the output reads back the
+            // decremented sharpness it was written with.
+            let w_out = if next_s >= 50.0 { 1.0f32 } else { (next_s / 10.0).sqrt().clamp(0.0, 1.0) as f32 };
             out.edge_creases.insert(k1, w_out);
             out.edge_creases.insert(k2, w_out);
         }
     }
     *sharpness = next_sharpness;
+
+    // UV subdivision (audit C7): face point = corner-UV average, edge
+    // point = face-local UV midpoint (seam-safe), vertex point = source
+    // corner UV. Named uv_layers interpolate identically per layer.
+    let face_uv_avg: Vec<[f32; 2]> = mesh
+        .faces
+        .iter()
+        .map(|f| {
+            if f.uvs.len() == f.verts.len() && !f.uvs.is_empty() {
+                let mut s = [0.0f32; 2];
+                for uv in &f.uvs {
+                    s[0] += uv[0];
+                    s[1] += uv[1];
+                }
+                let inv = 1.0 / f.uvs.len() as f32;
+                [s[0] * inv, s[1] * inv]
+            } else {
+                [0.0, 0.0]
+            }
+        })
+        .collect();
+    let mut out_layers: std::collections::BTreeMap<String, Vec<Vec<[f32; 2]>>> = mesh
+        .uv_layers
+        .iter()
+        .filter(|(_, layer)| {
+            layer.len() == n_faces
+                && layer
+                    .iter()
+                    .zip(mesh.faces.iter())
+                    .all(|(luv, f)| luv.len() == f.verts.len())
+        })
+        .map(|(name, _)| (name.clone(), Vec::new()))
+        .collect();
+    let quad_uvs = |src: &[[f32; 2]], ci: usize, avg: [f32; 2]| -> Vec<[f32; 2]> {
+        let k = src.len();
+        let uv_curr = src[ci];
+        let uv_next = src[(ci + 1) % k];
+        let uv_prev = src[(ci + k - 1) % k];
+        let mid = |a: [f32; 2], b: [f32; 2]| [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5];
+        vec![uv_curr, mid(uv_curr, uv_next), avg, mid(uv_prev, uv_curr)]
+    };
 
     // 6. Emit one quad per face corner using O(log E) binary search in sorted `edge_keys`
     for (fi, f) in mesh.faces.iter().enumerate() {
@@ -278,9 +326,30 @@ fn catmull_clark_step(
             let mut nf = Face::new(smallvec![v_curr, e_next, fp_idx, e_prev], f.lineage, op_id);
             nf.tags = f.tags.clone();
             nf.mat_id = f.mat_id;
+            if f.uvs.len() == k && k > 0 {
+                nf.uvs = quad_uvs(&f.uvs, ci, face_uv_avg[fi]);
+            }
+            for (name, layer) in &mesh.uv_layers {
+                if layer.len() == n_faces && layer[fi].len() == k && k > 0 {
+                    let src = &layer[fi];
+                    let mut s = [0.0f32; 2];
+                    for uv in src.iter() {
+                        s[0] += uv[0];
+                        s[1] += uv[1];
+                    }
+                    let inv = 1.0 / k as f32;
+                    let avg = [s[0] * inv, s[1] * inv];
+                    if let Some(out_layer) = out_layers.get_mut(name) {
+                        out_layer.push(quad_uvs(src, ci, avg));
+                    }
+                }
+            }
             out.faces.push(nf);
         }
     }
+    out.uv_layers = out_layers;
+    out.active_uv_layer = mesh.active_uv_layer.clone();
+    out.pivot = mesh.pivot;
     out
 }
 

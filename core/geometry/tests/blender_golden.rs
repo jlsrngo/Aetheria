@@ -429,6 +429,9 @@ fn blender_golden_k4_subsurf_catmull_clark_matches() {
                 levels: lvl as u8,
                 crease_sharp: false,
                 use_limit_surface: true,
+                creases: Vec::new(),
+                render_levels: None,
+                adaptive: false,
             },
         );
         let lim_out = stack.evaluate(&mesh, 1).expect("SubsurfLimit");
@@ -492,10 +495,10 @@ fn blender_golden_k8_smooth_matches() {
 #[test]
 #[ignore = "requires AETHERIA_BLENDER_GOLDEN_JSON from a headless Blender run"]
 fn blender_golden_k10_simple_deform_twist_matches() {
-    // SimpleDeform Twist 90 deg on Z: kernel auto-subdivides along Z for
-    // smooth twist curvature, while Blender's modifier twists the 8 cube
-    // corners without subdividing. Compare exact top/bottom corner positions
-    // (z = ±1) and bounding box against Blender's golden.
+    // SimpleDeform Twist 90 deg on Z: both Blender and the kernel twist
+    // the 8 cube corners without subdividing (audit C22 OnlyDeform).
+    // Compare exact top/bottom corner positions (z = ±1) and bounding
+    // box against Blender's golden.
     let golden_v = golden();
     let mesh = make_box(2.0, 2.0, 2.0, 1);
     let out = geometry::core::deform::deform_simple(&mesh, "twist", 'z', 90.0, 0.0, 2, 1)
@@ -1168,7 +1171,13 @@ fn blender_golden_audit_round1_modifiers_and_geonodes_match() {
     // 5. Decimate QEM 0.5 on 16x8 sphere.
     let sph16 = geometry::core::primitives::make_sphere(1.0, 16, 8, 1);
     let mut dec_stack = geometry::modifiers::ModifierStack::new();
-    dec_stack.push("dec", geometry::modifiers::ModifierKind::Decimate { ratio: 0.5 });
+    dec_stack.push(
+        "dec",
+        geometry::modifiers::ModifierKind::Decimate {
+            ratio: 0.5,
+            mode: geometry::modifiers::DecimateMode::Collapse,
+        },
+    );
     let dec_out = dec_stack.evaluate(&sph16, 1).expect("decimate");
     let b_dec_f = golden_v["decimate_sphere_05"]["faces"].as_array().unwrap().len();
     eprintln!("decimate_05: faces ours={} blender={} vol={:.4}", dec_out.faces.len(), b_dec_f, dec_out.signed_volume());
@@ -1224,6 +1233,9 @@ fn blender_golden_audit_round1_modifiers_and_geonodes_match() {
             levels: 1,
             crease_sharp: false,
             use_limit_surface: true,
+            creases: Vec::new(),
+            render_levels: None,
+            adaptive: false,
         },
     );
     stk.push(

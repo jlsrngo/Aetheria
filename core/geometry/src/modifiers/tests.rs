@@ -26,6 +26,9 @@ fn modifier_stack_evaluates_non_destructively_and_preserves_base_mesh() {
         ModifierKind::Subsurf {
             levels: 1,
             crease_sharp: false,
+            creases: Vec::new(),
+            render_levels: None,
+            adaptive: false,
         },
     );
 
@@ -332,6 +335,219 @@ fn extended_modifiers_screw_cast_smooth_triangulate_wave_hook_displace_edgesplit
 }
 
 #[test]
+fn weighted_normal_mode_and_weight_change_corner_normals() {
+    // Audit E17 regression: two triangles share the origin vertex —
+    // a big XY triangle (normal +Z, area 2) and a small XZ triangle
+    // (normal +Y, area 0.5); both corner angles at the origin are 90°.
+    // FACE mode weights by area (z-dominant), ANGLE mode weights equally,
+    // and FACE with weight=10 exponentially downweights the small face.
+    use crate::mesh::WeightedNormalMode;
+    let mut mesh = crate::PolyMesh::new();
+    for v in [
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(2.0, 0.0, 0.0),
+        Vec3::new(0.0, 2.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ] {
+        mesh.add_vert(v);
+    }
+    mesh.add_face(smallvec::smallvec![0, 1, 2], 1, None);
+    mesh.add_face(smallvec::smallvec![0, 3, 1], 1, None);
+    let run = |mode: WeightedNormalMode, weight: f64| -> Vec3 {
+        let mut stack = ModifierStack::new();
+        stack.push(
+            "wn",
+            ModifierKind::WeightedNormal {
+                weight,
+                mode,
+                thresh: 0.01,
+            },
+        );
+        let edited = stack
+            .evaluate_evaluated(EvaluatedMesh::from_mesh(mesh.clone()), 10)
+            .unwrap();
+        edited.corner_custom_normals.expect("weighted normals stored")[0]
+    };
+    let face1 = run(WeightedNormalMode::Face, 1.0);
+    let angle1 = run(WeightedNormalMode::Angle, 1.0);
+    let face10 = run(WeightedNormalMode::Face, 10.0);
+    assert!(
+        face1.z > angle1.z + 0.1,
+        "E17: FACE mode must be more area-dominant than ANGLE (face={face1:?} angle={angle1:?})"
+    );
+    assert!(
+        face10.z > face1.z,
+        "E17: weight=10 must downweight the small face further (w1={face1:?} w10={face10:?})"
+    );
+}
+
+#[test]
+fn subsurf_preserves_uvs_and_layers() {
+    // Audit C7 regression: subdivision must interpolate per-corner UVs
+    // (and named uv_layers) instead of dropping them.
+    use crate::core::model::primitives::make_box;
+    let mut base = make_box(2.0, 2.0, 2.0, 1);
+    let pat = [[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    for f in &mut base.faces {
+        f.uvs = (0..f.verts.len()).map(|i| pat[i % 4]).collect();
+    }
+    base.uv_layers.insert(
+        "L0".to_string(),
+        base.faces.iter().map(|f| (0..f.verts.len()).map(|i| pat[i % 4]).collect()).collect(),
+    );
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "sub",
+        ModifierKind::Subsurf {
+            levels: 1,
+            crease_sharp: false,
+            creases: Vec::new(),
+            render_levels: None,
+            adaptive: false,
+        },
+    );
+    let out = stack.evaluate(&base, 10).unwrap();
+    assert!(
+        out.faces.iter().all(|f| f.uvs.len() == f.verts.len()),
+        "C7: subsurf must preserve per-corner UVs on every output face"
+    );
+    let layer = out.uv_layers.get("L0").expect("C7: named uv layer must survive subsurf");
+    assert_eq!(layer.len(), out.faces.len(), "C7: uv layer must align with output faces");
+    assert!(layer.iter().all(|uvs| uvs.len() == 4));
+    // Face-point UV of the checker pattern is the corner average (0.5, 0.5).
+    assert!(out
+        .faces
+        .iter()
+        .flat_map(|f| f.uvs.iter())
+        .any(|uv| (uv[0] - 0.5).abs() < 1e-6 && (uv[1] - 0.5).abs() < 1e-6));
+}
+
+#[test]
+fn subsurf_crease_writeback_inverts_sqrt_mapping() {
+    // Audit REG-N8 regression: output edge_creases must invert the
+    // w^2*10 sharpness mapping (sqrt(s/10)), not the legacy linear /6.
+    use crate::core::model::primitives::make_box;
+    use std::collections::BTreeSet;
+    let mut base = make_box(2.0, 2.0, 2.0, 1);
+    let mut edges = BTreeSet::new();
+    for f in &base.faces {
+        for w in f.verts.windows(2) {
+            edges.insert((w[0].min(w[1]), w[0].max(w[1])));
+        }
+        let n = f.verts.len();
+        edges.insert((f.verts[n - 1].min(f.verts[0]), f.verts[n - 1].max(f.verts[0])));
+    }
+    for e in edges {
+        base.set_edge_crease(e.0, e.1, 0.5);
+    }
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "sub",
+        ModifierKind::Subsurf {
+            levels: 1,
+            crease_sharp: false,
+            creases: Vec::new(),
+            render_levels: None,
+            adaptive: false,
+        },
+    );
+    let out = stack.evaluate(&base, 10).unwrap();
+    assert!(!out.edge_creases.is_empty(), "child creases must be written back");
+    // Parent sharpness 0.5^2*10 = 2.5, decremented to 1.5;
+    // write-back weight = sqrt(1.5/10) ≈ 0.3873 (legacy /6 gave 0.25).
+    let want = (1.5f64 / 10.0).sqrt() as f32;
+    for &w in out.edge_creases.values() {
+        assert!((w - want).abs() < 1e-6, "crease write-back {w} != {want}");
+    }
+}
+
+#[test]
+fn multires_level_zero_shows_base_mesh() {
+    // Audit REG-N14 regression: Multires levels=0 must not subdivide.
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "mr0",
+        ModifierKind::Multires {
+            levels: 0,
+            strength: 1.0,
+            apply_displacements: true,
+        },
+    );
+    assert_eq!(stack.evaluate(&base, 10).unwrap().faces.len(), base.faces.len());
+}
+
+#[test]
+fn subsurf_level_zero_disables_in_stack() {
+    // Audit C1 regression: levels=0 (and render_levels=Some(0)) must leave
+    // the mesh unsubdivided, matching Blender's disabled-modifier semantics.
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "sub0",
+        ModifierKind::Subsurf {
+            levels: 0,
+            crease_sharp: false,
+            creases: Vec::new(),
+            render_levels: None,
+            adaptive: false,
+        },
+    );
+    assert_eq!(stack.evaluate(&base, 10).unwrap().faces.len(), base.faces.len());
+
+    let mut rstack = ModifierStack::new();
+    rstack.push(
+        "subr0",
+        ModifierKind::Subsurf {
+            levels: 2,
+            crease_sharp: false,
+            creases: Vec::new(),
+            render_levels: Some(0),
+            adaptive: true,
+        },
+    );
+    assert_eq!(rstack.evaluate_render(&base, 10).unwrap().faces.len(), base.faces.len());
+}
+
+#[test]
+fn screw_walls_carry_source_uvs_and_layers() {
+    // Audit AC-N3 regression: screw wall quads must carry endpoint UVs
+    // (length 4), and named uv_layers must stay face-aligned.
+    use crate::core::model::primitives::make_box;
+    let mut base = make_box(2.0, 2.0, 2.0, 1);
+    let pat = [[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    for f in &mut base.faces {
+        f.uvs = (0..f.verts.len()).map(|i| pat[i % 4]).collect();
+    }
+    base.uv_layers.insert(
+        "L0".to_string(),
+        base.faces.iter().map(|f| (0..f.verts.len()).map(|i| pat[i % 4]).collect()).collect(),
+    );
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "screw",
+        ModifierKind::Screw {
+            axis: 'z',
+            angle_deg: 90.0,
+            steps: 2,
+            screw_offset: 0.5,
+            merge_vertices: false,
+        },
+    );
+    let out = stack.evaluate(&base, 10).unwrap();
+    assert!(!out.faces.is_empty());
+    assert!(
+        out.faces.iter().all(|f| f.uvs.len() == 4),
+        "AC-N3: every screw wall must carry 4 corner UVs (got lens {:?})",
+        out.faces.iter().map(|f| f.uvs.len()).collect::<Vec<_>>()
+    );
+    let layer = out.uv_layers.get("L0").expect("AC-N3: named layer must survive screw");
+    assert_eq!(layer.len(), out.faces.len(), "AC-N3: layer must align with screw walls");
+}
+
+#[test]
 fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
     use crate::core::model::primitives::{make_box, make_sphere};
 
@@ -352,6 +568,20 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
     );
     let united = bool_stack.evaluate(&a, 10).unwrap();
     assert!(!united.faces.is_empty());
+
+    // Audit B9 regression: an unknown op string must error, not silently
+    // evaluate as Union.
+    let mut typo_stack = ModifierStack::new();
+    typo_stack.push(
+        "bool_typo",
+        ModifierKind::Boolean {
+            other: Box::new(b.clone()),
+            op: "intersec".into(),
+            use_self: false,
+        },
+    );
+    let typo_err = typo_stack.evaluate(&a, 10).unwrap_err();
+    assert!(typo_err.contains("unknown op"), "got: {typo_err}");
     let max_x = united
         .verts
         .iter()
@@ -404,7 +634,13 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
     // Decimate ratio 0.25 reduces vertex count on a subdivided sphere-ish box.
     let dense = make_sphere(1.0, 24, 12, 1);
     let mut dec_stack = ModifierStack::new();
-    dec_stack.push("dec", ModifierKind::Decimate { ratio: 0.25 });
+    dec_stack.push(
+        "dec",
+        ModifierKind::Decimate {
+            ratio: 0.25,
+            mode: DecimateMode::Collapse,
+        },
+    );
     let decimated = dec_stack.evaluate(&dense, 10).unwrap();
     assert!(
         decimated.verts.len() < dense.verts.len(),
@@ -423,7 +659,14 @@ fn boolean_shrinkwrap_wireframe_decimate_remesh_weightednormal() {
 
     // WeightedNormal sets the flag only when weight > 0.
     let mut wn_stack = ModifierStack::new();
-    wn_stack.push("wn", ModifierKind::WeightedNormal { weight: 1.0 });
+    wn_stack.push(
+        "wn",
+        ModifierKind::WeightedNormal {
+            weight: 1.0,
+            mode: Default::default(),
+            thresh: 0.01,
+        },
+    );
     let wn = wn_stack.evaluate(&a, 10).unwrap();
     assert!(wn.weighted_normals);
 }
@@ -433,21 +676,19 @@ fn build_explode_warp_uvproject_shapekey_datatransfer_skin() {
     use crate::core::model::primitives::{make_box, make_sphere};
     let base = make_box(2.0, 2.0, 2.0, 1);
 
-    // Build scales from centroid.
+    // Build reveals faces by progress (GEO-07): factor 0.5 keeps 3 of 6
+    // cube faces; vertices remain the original cube corners (no scaling).
     let mut build_stack = ModifierStack::new();
     build_stack.push("build", ModifierKind::Build { factor: 0.5 });
     let built = build_stack.evaluate(&base, 10).unwrap();
-    let built_span = built
-        .verts
-        .iter()
-        .map(|v| v.x)
-        .fold(f64::NEG_INFINITY, f64::max)
-        - built
+    assert_eq!(built.faces.len(), 3, "half the cube faces revealed");
+    assert!(
+        built
             .verts
             .iter()
-            .map(|v| v.x)
-            .fold(f64::INFINITY, f64::min);
-    assert!((built_span - 1.0).abs() < 1e-9, "scaled span {built_span}");
+            .all(|v| v.x.abs() <= 1.0 + 1e-9 && v.y.abs() <= 1.0 + 1e-9 && v.z.abs() <= 1.0 + 1e-9),
+        "revealed verts stay on the original cube corners"
+    );
 
     // Explode duplicates verts per face and moves faces apart.
     let mut explode_stack = ModifierStack::new();
@@ -1693,7 +1934,280 @@ fn subsurf_per_edge_crease_and_levels_5_preserve_sharp_rim() {
 
     // Stack supports up to level 5 cleanly (6 * 4^5 = 6144 faces on cube)
     let mut stack = ModifierStack::new();
-    stack.push("sub5", ModifierKind::Subsurf { levels: 5, crease_sharp: false });
+    stack.push(
+        "sub5",
+        ModifierKind::Subsurf {
+            levels: 5,
+            crease_sharp: false,
+            creases: Vec::new(),
+            render_levels: None,
+            adaptive: false,
+        },
+    );
     let sub5 = stack.evaluate(&make_box(2.0, 2.0, 2.0, 1), 10).unwrap();
     assert_eq!(sub5.faces.len(), 6 * 1024);
+}
+
+#[test]
+fn geo02_authoring_creases_keep_cube_extent_and_validate_indices() {
+    // GEO-02: per-edge authoring creases (all 12 cube edges at full weight)
+    // must retain the cube extent through the stack, unlike the smooth
+    // control whose corners shrink under Catmull-Clark.
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let mut edges: std::collections::BTreeSet<(usize, usize)> = std::collections::BTreeSet::new();
+    for f in &base.faces {
+        for w in f.verts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            edges.insert((a.min(b), a.max(b)));
+        }
+        let (a, b) = (*f.verts.last().unwrap(), f.verts[0]);
+        edges.insert((a.min(b), a.max(b)));
+    }
+    assert_eq!(edges.len(), 12);
+    let creases: Vec<(usize, usize, f32)> = edges.iter().map(|&(a, b)| (a, b, 1.0)).collect();
+
+    let mut authored = ModifierStack::new();
+    authored.push(
+        "sub",
+        ModifierKind::Subsurf {
+            levels: 2,
+            crease_sharp: false,
+            creases,
+            render_levels: None,
+            adaptive: false,
+        },
+    );
+    let authored_out = authored.evaluate(&base, 10).unwrap();
+
+    let mut smooth = ModifierStack::new();
+    smooth.push(
+        "sub",
+        ModifierKind::Subsurf {
+            levels: 2,
+            crease_sharp: false,
+            creases: Vec::new(),
+            render_levels: None,
+            adaptive: false,
+        },
+    );
+    let smooth_out = smooth.evaluate(&base, 10).unwrap();
+
+    let (aa, sa) = (authored_out.aabb(), smooth_out.aabb());
+    assert!(
+        aa.max.x > sa.max.x + 0.02 && aa.max.y > sa.max.y + 0.02 && aa.max.z > sa.max.z + 0.02,
+        "authored creases must retain extent: authored max=({},{}) smooth max=({},{})",
+        aa.max.x,
+        aa.max.z,
+        sa.max.x,
+        sa.max.z
+    );
+    assert!(aa.max.z > 0.97, "full-crease top extent retained, got {}", aa.max.z);
+
+    // Out-of-range authoring index is a hard [CHECK], not a silent clamp.
+    let mut bad = ModifierStack::new();
+    bad.push(
+        "sub",
+        ModifierKind::Subsurf {
+            levels: 1,
+            crease_sharp: false,
+            creases: vec![(9999, 0, 1.0)],
+            render_levels: None,
+            adaptive: false,
+        },
+    );
+    let err = bad.evaluate(&base, 10).unwrap_err();
+    assert!(err.contains("[CHECK] subsurf creases"), "unexpected error: {err}");
+}
+
+#[test]
+fn geo02_render_levels_only_apply_on_render_evaluation() {
+    // GEO-02: render_levels must not affect viewport evaluation, and must
+    // take effect through evaluate_render.
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "sub",
+        ModifierKind::Subsurf {
+            levels: 1,
+            crease_sharp: false,
+            creases: Vec::new(),
+            render_levels: Some(2),
+            adaptive: false,
+        },
+    );
+    let viewport = stack.evaluate(&base, 10).unwrap();
+    assert_eq!(viewport.faces.len(), 6 * 4, "viewport uses levels=1");
+    let rendered = stack.evaluate_render(&base, 10).unwrap();
+    assert_eq!(rendered.faces.len(), 6 * 16, "render uses render_levels=2");
+}
+
+#[test]
+fn geo02_adaptive_render_evaluation_adds_density_only_for_render() {
+    // GEO-02: adaptive=true retessellates toward the level-derived target
+    // edge length in render evaluation only; viewport evaluation and the
+    // non-adaptive render path keep the uniform Catmull-Clark result.
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let mk = |adaptive: bool| {
+        let mut stack = ModifierStack::new();
+        stack.push(
+            "sub",
+            ModifierKind::Subsurf {
+                levels: 1,
+                crease_sharp: false,
+                creases: Vec::new(),
+                render_levels: None,
+                adaptive,
+            },
+        );
+        stack
+    };
+    let viewport = mk(true).evaluate(&base, 10).unwrap();
+    assert_eq!(viewport.faces.len(), 24, "viewport ignores adaptive");
+    let rendered_adaptive = mk(true).evaluate_render(&base, 10).unwrap();
+    assert!(
+        rendered_adaptive.faces.len() > 24,
+        "adaptive render must add density: {} faces",
+        rendered_adaptive.faces.len()
+    );
+    let rendered_plain = mk(false).evaluate_render(&base, 10).unwrap();
+    assert_eq!(rendered_plain.faces.len(), 24, "non-adaptive render keeps uniform levels");
+}
+
+#[test]
+fn geo06_decimate_dissolve_merges_coplanar_patches() {
+    // GEO-06: Decimate Dissolve mode (angle-limited edge dissolution)
+    // collapses a coplanar 3x3 quad grid to a single face through the stack.
+    let pts: [[f64; 3]; 9] = [
+        [-1.0, -1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [1.0, -1.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [-1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 1.0, 0.0],
+    ];
+    let mut grid = crate::mesh::PolyMesh::new();
+    for p in pts {
+        grid.add_vert(Vec3::new(p[0], p[1], p[2]));
+    }
+    for q in [[0, 1, 4, 3], [1, 2, 5, 4], [3, 4, 7, 6], [4, 5, 8, 7]] {
+        grid.add_face(smallvec::smallvec![q[0], q[1], q[2], q[3]], 1, None);
+    }
+    assert_eq!(grid.faces.len(), 4);
+
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "dec",
+        ModifierKind::Decimate {
+            ratio: 0.5,
+            mode: DecimateMode::Dissolve,
+        },
+    );
+    let out = stack.evaluate(&grid, 10).unwrap();
+    assert_eq!(out.faces.len(), 1, "coplanar grid dissolves to one face");
+    assert_eq!(out.faces[0].verts.len(), 4, "collinear boundary verts dissolved");
+}
+
+#[test]
+fn geo06_decimate_unsubdivide_merges_triangulated_cube() {
+    // GEO-06: Decimate Unsubdivide mode merges a coplanar triangle pair
+    // (one triangulated quad) back into a single quad through the stack.
+    let mut tris = crate::mesh::PolyMesh::new();
+    for p in [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]] {
+        tris.add_vert(Vec3::new(p[0], p[1], p[2]));
+    }
+    tris.add_face(smallvec::smallvec![0, 1, 2], 1, None);
+    tris.add_face(smallvec::smallvec![0, 2, 3], 1, None);
+    assert_eq!(tris.faces.len(), 2);
+
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "dec",
+        ModifierKind::Decimate {
+            ratio: 0.5,
+            mode: DecimateMode::Unsubdivide,
+        },
+    );
+    let out = stack.evaluate(&tris, 10).unwrap();
+    assert_eq!(out.faces.len(), 1, "tri pair must merge into one quad");
+    assert_eq!(out.faces[0].verts.len(), 4);
+}
+
+#[test]
+fn geo06_decimate_mesh_ratio_floor_is_unified() {
+    // GEO-06: decimate_mesh shares the stack path's 0.0 ratio floor (was
+    // clamped to 0.05, capping reduction at 5% here: goal 19 of 384 tris).
+    let big = crate::core::ops::subsurf_catmull_clark(&make_box(2.0, 2.0, 2.0, 1), 2, 7);
+    assert_eq!(big.faces.len(), 96);
+    let out01 = crate::core::ops::decimate_mesh(&big, 0.01, None, 1).unwrap();
+    let out05 = crate::core::ops::decimate_mesh(&big, 0.05, None, 1).unwrap();
+    assert!(
+        out01.faces.len() <= 12,
+        "ratio 0.01 must go below the old 5% floor target (19), got {} faces",
+        out01.faces.len()
+    );
+    assert!(out01.faces.len() <= out05.faces.len());
+}
+
+#[test]
+fn geo07_build_reveal_progress_zero_and_full() {
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+
+    let mut none_stack = ModifierStack::new();
+    none_stack.push("build", ModifierKind::Build { factor: 0.0 });
+    let none = none_stack.evaluate(&base, 10).unwrap();
+    assert_eq!(none.faces.len(), 0, "progress 0 reveals nothing");
+
+    let mut full_stack = ModifierStack::new();
+    full_stack.push("build", ModifierKind::Build { factor: 1.0 });
+    let full = full_stack.evaluate(&base, 10).unwrap();
+    assert_eq!(full.faces.len(), base.faces.len(), "progress 1 reveals everything");
+    assert_eq!(full.verts.len(), base.verts.len());
+}
+
+#[test]
+fn geo07_skin_uses_per_vertex_layer_radii() {
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+
+    let mut legacy = ModifierStack::new();
+    legacy.push("skin", ModifierKind::Skin { radius: 0.2 });
+    let legacy_out = legacy.evaluate(&base, 10).unwrap();
+
+    // Layer radii 0.05 everywhere: limbs must come out thinner than the
+    // uniform-radius legacy path despite the same modifier radius param.
+    let mut layered = base.clone();
+    layered.skin_vertices = vec![
+        crate::mesh::SkinVertex {
+            radius: [0.05, 0.05],
+            root: false,
+        };
+        base.verts.len()
+    ];
+    let mut layer_stack = ModifierStack::new();
+    layer_stack.push("skin", ModifierKind::Skin { radius: 0.2 });
+    let layered_out = layer_stack.evaluate(&layered, 10).unwrap();
+    assert!(
+        layered_out.aabb().size().x < legacy_out.aabb().size().x,
+        "layer radii 0.05 must produce thinner limbs: layered {} vs legacy {}",
+        layered_out.aabb().size().x,
+        legacy_out.aabb().size().x
+    );
+
+    // A zero-radius skin vertex excludes its incident edges from the skeleton.
+    let mut holed = layered.clone();
+    holed.skin_vertices[0] = crate::mesh::SkinVertex {
+        radius: [0.0, 0.0],
+        root: false,
+    };
+    let holed_out = layer_stack.evaluate(&holed, 10).unwrap();
+    assert!(
+        holed_out.faces.len() < layered_out.faces.len(),
+        "zero-radius vertex must drop its limbs: {} vs {} faces",
+        holed_out.faces.len(),
+        layered_out.faces.len()
+    );
 }

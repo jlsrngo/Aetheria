@@ -1081,7 +1081,9 @@ pub(crate) fn apply_multires(
     apply_displacements: bool,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    let lvl = levels.clamp(1, 3);
+    // Audit REG-N14: level 0 shows the base mesh (Blender level-0
+    // semantics, same as the Subsurf stack fix C1).
+    let lvl = levels.clamp(0, 3);
     let mut out = subsurf_catmull_clark_creased(mesh, lvl, None, op_id);
     if apply_displacements {
         if let Some(layer) = layers.iter().rev().find(|l| l.level == lvl) {
@@ -1772,11 +1774,33 @@ pub(crate) fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<Pol
             }
         }
     }
-    let edges: Vec<(usize, usize)> = edge_set.into_iter().collect();
+    // GEO-07: when the mesh carries an aligned skin layer, the skeleton is
+    // only edges whose endpoints both have skin data (radius > 0), and limb
+    // radii come from the layer (root/tip average per vertex) instead of the
+    // uniform modifier radius. Without a layer, legacy behavior is kept.
+    let skin_layer: Option<&[crate::mesh::SkinVertex]> =
+        if !mesh.skin_vertices.is_empty() && mesh.skin_vertices.len() == mesh.verts.len() {
+            Some(&mesh.skin_vertices)
+        } else {
+            None
+        };
+    let vert_radius = |vi: usize| -> f64 {
+        match skin_layer {
+            Some(layer) => ((layer[vi].radius[0] + layer[vi].radius[1]) * 0.5) as f64,
+            None => radius,
+        }
+    };
+    let edges: Vec<(usize, usize)> = edge_set
+        .into_iter()
+        .filter(|&(a, b)| skin_layer.is_none() || (vert_radius(a) > 0.0 && vert_radius(b) > 0.0))
+        .collect();
     if edges.is_empty() {
         let mut out = PolyMesh::new();
-        for &v in &mesh.verts {
-            let mut s = crate::core::model::primitives::make_sphere(radius, 8, 6, op_id);
+        for (vi, &v) in mesh.verts.iter().enumerate() {
+            if skin_layer.is_some() && vert_radius(vi) <= 0.0 {
+                continue;
+            }
+            let mut s = crate::core::model::primitives::make_sphere(vert_radius(vi), 8, 6, op_id);
             for p in &mut s.verts {
                 *p = *p + v;
             }
@@ -1813,8 +1837,8 @@ pub(crate) fn apply_skin(mesh: &PolyMesh, radius: f64, op_id: u32) -> Result<Pol
         let pb = mesh.verts[b];
         let dir = (pb - pa).normalized();
         let (u, w) = ortho_frame(dir);
-        let ra = radius.min(0.45 * min_len[a]);
-        let rb = radius.min(0.45 * min_len[b]);
+        let ra = vert_radius(a).min(0.45 * min_len[a]);
+        let rb = vert_radius(b).min(0.45 * min_len[b]);
         let off_a = if inc[a].len() <= 1 {
             0.0
         } else {

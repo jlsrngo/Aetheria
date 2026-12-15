@@ -403,6 +403,27 @@ impl SculptSession {
                 return Err("[CHECK] sculpt mask entries must be finite".into());
             }
         }
+        // Audit BD-N4: Layer/Clay index rest arrays directly; validate
+        // their lengths here (stateless path already does) instead of
+        // panicking on a short caller-supplied slice.
+        if let Some(rv) = params.rest_verts {
+            if rv.len() != self.mesh.verts.len() {
+                return Err(format!(
+                    "[CHECK] sculpt rest_verts has {} entries but mesh has {} vertices",
+                    rv.len(),
+                    self.mesh.verts.len()
+                ));
+            }
+        }
+        if let Some(rn) = params.rest_normals {
+            if rn.len() != self.mesh.verts.len() {
+                return Err(format!(
+                    "[CHECK] sculpt rest_normals has {} entries but mesh has {} vertices",
+                    rn.len(),
+                    self.mesh.verts.len()
+                ));
+            }
+        }
 
         // Delegate non-localized / topological / face-set restricted modes cleanly.
         let use_localized = dab_is_localized(mode, &params);
@@ -974,6 +995,29 @@ mod tests {
         for (i, (a, b)) in out.verts.iter().zip(&stateless.verts).enumerate() {
             assert!((*a - *b).len() < 1e-11, "vert {i}: {a:?} vs {b:?}");
         }
+    }
+
+    #[test]
+    fn sculpt_session_short_rest_slice_errors_not_panics() {
+        // Audit BD-N4 regression: short rest_verts must Err, not panic
+        // when Layer indexes rv[i].
+        let base = make_sphere(1.0, 16, 12, 1);
+        let mut sess = SculptSession::new(base, 0.35);
+        let short_rest = [Vec3::ZERO; 2];
+        let mut params = SculptParams::default();
+        params.rest_verts = Some(&short_rest);
+        let err = sess
+            .apply_dab(
+                SculptMode::Layer,
+                Vec3::new(0.0, 1.0, 0.0),
+                0.35,
+                0.5,
+                Vec3::Z,
+                params,
+                1,
+            )
+            .unwrap_err();
+        assert!(err.contains("rest_verts"), "got: {err}");
     }
 
     #[test]

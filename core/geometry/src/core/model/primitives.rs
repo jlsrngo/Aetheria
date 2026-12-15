@@ -9,14 +9,18 @@ use std::f64::consts::PI;
 
 pub mod basic;
 pub mod loft_refine;
+pub mod nurbs_patch;
 pub mod sheet;
 pub mod text_gear;
 pub mod thread_sweep;
 pub mod tube_loft;
+pub mod ttf_text;
 
 pub use basic::{make_box, make_cone, make_cylinder, make_revolve, make_sphere, make_torus};
+pub use nurbs_patch::make_nurbs_patch;
 pub use sheet::{make_sheet, make_sheet_smooth, make_sheet_with_budget};
 pub use text_gear::{make_gear, make_text_3d};
+pub use ttf_text::make_text_3d_from_ttf;
 pub use thread_sweep::{make_sweep, make_thread, thread_ring_count};
 pub use tube_loft::{
     make_arc_tube, make_extrude_2d, make_loft, make_loft_ext, make_loft_ext_with_budget,

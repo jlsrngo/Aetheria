@@ -73,6 +73,24 @@ Hitungan ulang sesi ini (`git grep '#\[(tokio::)?test\]'` di committed tree, dik
 
 ---
 
+## Pembaruan pasca-audit — branch `feat/geometry-gaps` (GEO-01…09)
+
+> Ditambahkan setelah pengerjaan branch `feat/geometry-gaps` atas audit ini (HEAD `2adfa47a`). Kategori 1 di bawah tetap teks baseline audit terhadap code `a18b2189`; status terkini GEO-01…09 adalah sebagai berikut (masing-masing terverifikasi test fokus per item pada commitnya):
+
+| Item | Status setelah branch | Commit | Sisa gap yang masih terbuka |
+|---|---|---|---|
+| GEO-01 | FIXED (opt-in) | `14378d99` | Jalur Auto tetap drift ~5e-5 pada corpus E4 (terukur); solver Exact adalah opt-in eksplisit `BoolSolver::Exact`. Blanket exact-first ditolak karena terukur 100–1000× lebih lambat pada koordinat generik. |
+| GEO-02 | FIXED (deviasi terdokumentasi) | `95e400dc`, `c241f125` | Authoring creases per-edge + `render_levels` selesai; adaptive subdivision adalah retessellation dyntopo di jalur render saja (deviasi dari adaptive screen-space Blender, dicatat di kode). |
+| GEO-03 | FIXED | `a5410cea`, `01e335a2`, `d4935f2d`, `b1241dda`, `87292075`, `c568a011`, `5c65b583` | USDC decoder (crate ≥0.4) + FBX deformer/skeleton/bind-pose/animation (API `read_fbx_rigged_bytes_with_limits`) selesai. Sisa tercatat: nilai attribute USDC time-sampled tidak didecode; FBX blendshape deformer tidak diinterpretasi; crate USDC <0.4 ditolak eksplisit. |
+| GEO-04 | FIXED | `8cf72f6c`, `2adfa47a` | Dedup penuh per keputusan pemilik: conditioning mendelegasikan voxel remesh + UV unwrap/pack ke implementasi kanonik geometry (vendored SDF/Freudenthal + ARAP packer + `uv_policy` conditioning dihapus, −722/−1948 baris). Conditioning mempertahankan repair/decimate/quadrify/print adapter sebagai domain print-prep. Deviasi tercatat di `conditioning/src/voxel.rs`/`uv.rs` (parameter `project`, cap grid geometry 128/axis). |
+| GEO-05 | FIXED | `4f953a2e`, `bbb89b55`, `8fd32d1a` | Mode Blur/Blob/Plane/Smear/Scrape/Trim/Simplify selesai; Trim kini clip topologi per-face, Simplify collapse edge lokal via dyntopo, dan jalur global voxel dyntopo mentransfer UV/warna/skin. |
+| GEO-06 | FIXED | `823792a8` | — |
+| GEO-07 | FIXED (dengan simplifikasi terdokumentasi) | `269a76d7` | Skin memakai rata-rata radius root/tip per vertex; urutan reveal Build dari jarak centroid ke pusat AABB. |
+| GEO-08 | FIXED (API caller-supplied) | `e425fcb0`, `ae027875` | Patch NURBS U×V rasional selesai; teks outline TTF selesai lewat `make_text_3d_from_ttf` dengan font bytes dari caller — tidak ada aset font bawaan (keputusan isolasi workspace). |
+| GEO-09 | FIXED | `ea4aa5a0` | — |
+
+Verifikasi di HEAD branch (`2adfa47a`): `cargo test -p geometry --lib usd::` 6 passed (termasuk fixture USDC Blender asli); `cargo test -p geometry --lib fbx::` 7 passed (termasuk fixture FBX rigged Blender asli + ASCII rigged); `cargo test -p conditioning --lib` 40 passed (termasuk jaminan voxel soup: watertight, 1 komponen, 0 self-intersection, 2 material); `cargo check --workspace --tests` Finished (exit code laporan shell adalah artefak pipeline PowerShell); `cargo check -p scene-core --tests` Finished. Tidak ada `Cargo.toml` root/`docs/` routing yang tersentuh di luar sinkronisasi mekanis GEO-04 yang disetujui pemilik di `docs/GEOMETRY.md`.
+
 ## Kategori 1 — Geometry (Section 1)
 
 Sumber dokumen: spec Section 1 (`DOKUMENTASI-GEOMETRI-RUMIT-SETARA-BLENDER.md`) **tidak ada di repo** (lihat 0.1); verdict di bawah dari `AUDIT-PARITAS-BLENDER.md` §5.5/§8.1 yang diverifikasi ulang ke HEAD oleh sub-agent Geometry+Physics. Catatan penting: verdict GEO-01…09 di audit §9 bertanggal *sebelum* commit M1 (`9e5bdd3b`) dan M2 (`ced971b7`) pada 14 Des — keduanya ancestor HEAD, jadi untuk GEO-02/03/05a verdict audit lama **basi** dan tabel di bawah memakai keadaan HEAD hari ini.

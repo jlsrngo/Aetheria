@@ -264,6 +264,9 @@ struct ExactTri {
     v2: [ExactPt2; 3],
     /// `0` for operand A / self-union, `1` for operand B.
     mesh_id: u8,
+    /// Source face material slot, already offset into the merged palette
+    /// (audit B5: exact results previously lost all per-face materials).
+    mat_id: u16,
 }
 
 /// 1D parameter `t` of collinear point `p` along `a -> b`.
@@ -1084,6 +1087,7 @@ fn mesh_is_closed_cycle(mesh: &PolyMesh) -> bool {
 fn collect_exact_tris(
     mesh: &PolyMesh,
     mesh_id: u8,
+    mat_offset: u16,
     plane_map: &mut BTreeMap<PlaneKey, usize>,
     planes: &mut Vec<(PlaneKey, u8, i32)>,
     out_tris: &mut Vec<ExactTri>,
@@ -1135,6 +1139,7 @@ fn collect_exact_tris(
                 tri_proj_sign,
                 v2,
                 mesh_id,
+                mat_id: mat_offset.saturating_add(_f.mat_id),
             });
         }
     }
@@ -1154,8 +1159,10 @@ where
     let mut plane_map: BTreeMap<PlaneKey, usize> = BTreeMap::new();
     let mut planes: Vec<(PlaneKey, u8, i32)> = Vec::new();
     let mut tris: Vec<ExactTri> = Vec::new();
+    let mut mat_offset: u16 = 0;
     for &(mesh, mid) in meshes {
-        collect_exact_tris(mesh, mid, &mut plane_map, &mut planes, &mut tris);
+        collect_exact_tris(mesh, mid, mat_offset, &mut plane_map, &mut planes, &mut tris);
+        mat_offset = mat_offset.saturating_add(mesh.materials.len() as u16);
     }
     if tris.len() < 4 {
         return Err("[CHECK] exact IMesh arrangement: mesh has fewer than 4 non-degenerate triangles".into());
@@ -1220,7 +1227,7 @@ where
     // Global exact 3D vertex table -> guarantees zero T-junctions across planes.
     let mut global_vmap: BTreeMap<ExactVec3, usize> = BTreeMap::new();
     let mut global_verts: Vec<Vec3> = Vec::new();
-    let mut out_faces: Vec<[usize; 3]> = Vec::new();
+    let mut out_faces: Vec<([usize; 3], u16)> = Vec::new();
 
     for (pi, (plane, drop_axis, proj_orient)) in planes.iter().enumerate() {
         let (pmin, pmax) = plane_aabb[pi];
@@ -1309,11 +1316,17 @@ where
             // Check which input triangles on plane `pi` cover this cell's interior sample point.
             let mut covered = false;
             let mut delta_w = [0i32; 2];
+            let mut cell_mat: Option<u16> = None;
             for &ti in &plane_tris[pi] {
                 let t = &tris[ti];
                 if point_in_tri_strict_2d(&t.v2[0], &t.v2[1], &t.v2[2], &cell.sample_pt, t.tri_proj_sign) {
                     covered = true;
                     delta_w[t.mesh_id as usize] += t.plane_sign;
+                    // First covering source triangle supplies the material
+                    // (deterministic on coplanar overlaps; audit B5).
+                    if cell_mat.is_none() {
+                        cell_mat = Some(t.mat_id);
+                    }
                 }
             }
             if !covered {
@@ -1382,10 +1395,11 @@ where
                 if idx[0] == idx[1] || idx[1] == idx[2] || idx[2] == idx[0] {
                     continue;
                 }
+                let mat = cell_mat.unwrap_or(0);
                 if flip {
-                    out_faces.push([idx[0], idx[2], idx[1]]);
+                    out_faces.push(([idx[0], idx[2], idx[1]], mat));
                 } else {
-                    out_faces.push(idx);
+                    out_faces.push((idx, mat));
                 }
             }
         }
@@ -1393,15 +1407,21 @@ where
 
     let mut out = PolyMesh::new();
     let base = meshes[0].0;
+    // Merged material palette (audit B5): operand palettes concatenated in
+    // order; ExactTri mat_ids were offset to match during collection.
     out.materials = base.materials.clone();
+    for &(mesh, _) in &meshes[1..] {
+        out.materials.extend(mesh.materials.iter().cloned());
+    }
     out.surfaces = base.surfaces.clone();
     out.smooth_angle_deg = base.smooth_angle_deg;
     out.weighted_normals = base.weighted_normals;
     for v in global_verts {
         out.add_vert(v);
     }
-    for [a, b, c] in out_faces {
-        out.add_face(smallvec![a, b, c], op_id, None);
+    for ([a, b, c], mat_id) in out_faces {
+        let fi = out.add_face(smallvec![a, b, c], op_id, None);
+        out.faces[fi].mat_id = mat_id;
     }
     Ok(out)
 }
