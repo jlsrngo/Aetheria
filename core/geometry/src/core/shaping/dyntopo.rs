@@ -625,6 +625,12 @@ pub fn needs_retessellation(
 }
 
 /// Retessellates `mesh` when it has over-long edges anywhere; otherwise returns a clone.
+///
+/// Deviation (GEO-05): this legacy global path voxel-remeshes via
+/// `remesh_voxel` and does **not** preserve UVs/colors/skin/crease
+/// attributes. The stroke path (`sculpt_dyntopo`) uses
+/// [`dyntopo_retessellate_local`], whose split/collapse steps carry
+/// per-corner UVs/colors through (seam-safe).
 pub fn dyntopo_retessellate(
     mesh: &PolyMesh,
     settings: &DyntopoSettings,

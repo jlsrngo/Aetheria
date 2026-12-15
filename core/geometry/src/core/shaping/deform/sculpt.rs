@@ -39,6 +39,14 @@ pub enum SculptMode {
     SmoothMask,
     SurfaceSmooth,
     TopologySlide,
+    // GEO-05 additions (Blender brush types not previously present):
+    Blur,
+    Blob,
+    Plane,
+    Smear,
+    Scrape,
+    Trim,
+    Simplify,
 }
 
 pub(super) fn compute_area_weighted_vertex_normals(mesh: &PolyMesh) -> Vec<Vec3> {
@@ -2401,6 +2409,207 @@ fn deform_sculpt_inner(
                 out.verts[i] = orig[i] + tangential * (s * w * 0.5 * facing);
             }
         }
+        SculptMode::Blur => {
+            // Local neighbor-average smoothing (Blender Blur brush family):
+            // verts are pulled toward the mean of their mesh neighbors,
+            // scaled by falloff and clamped strength.
+            let s = strength.clamp(0.0, 1.0);
+            let orig = out.verts.clone();
+            let adj = sculpt_adjacency(&out);
+            for i in 0..out.verts.len() {
+                if !in_affected[i] || adj[i].is_empty() {
+                    continue;
+                }
+                let d = (orig[i] - center).len();
+                if d >= radius {
+                    continue;
+                }
+                let w = falloff.evaluate(d, radius);
+                let avg = adj[i].iter().map(|&ni| orig[ni]).fold(Vec3::ZERO, |acc, v| acc + v)
+                    * (1.0 / adj[i].len() as f64);
+                out.verts[i] = orig[i] + (avg - orig[i]) * (s * w);
+            }
+        }
+        SculptMode::Blob => {
+            // Vertex-level approximation of Blender Blob (volume inflation):
+            // normal displacement with a spherical profile. True topology-
+            // inflating stroke volume is not simulated by this dab API.
+            for (i, v) in out.verts.iter_mut().enumerate() {
+                if !in_affected[i] {
+                    continue;
+                }
+                let d = (*v - center).len();
+                if d < radius {
+                    let u = (d / radius).clamp(0.0, 1.0);
+                    let profile = (1.0 - u * u).sqrt();
+                    *v = *v + normals[i] * (strength * profile);
+                }
+            }
+        }
+        SculptMode::Plane => {
+            // Project verts toward a plane through the center (normal from
+            // `dir`, else falloff-weighted average normal), by strength.
+            let plane_n = if dir.len_sq() > 1e-12 {
+                dir.normalized()
+            } else {
+                let mut sum = Vec3::ZERO;
+                for (i, v) in out.verts.iter().enumerate() {
+                    if !in_affected[i] {
+                        continue;
+                    }
+                    let d = (*v - center).len();
+                    if d < radius {
+                        sum = sum + normals[i] * falloff.evaluate(d, radius);
+                    }
+                }
+                if sum.len_sq() > 1e-12 { sum.normalized() } else { Vec3::Z }
+            };
+            let s = strength.clamp(0.0, 1.0);
+            for (i, v) in out.verts.iter_mut().enumerate() {
+                if !in_affected[i] {
+                    continue;
+                }
+                let d = (*v - center).len();
+                if d < radius {
+                    let w = falloff.evaluate(d, radius);
+                    let signed = (*v - center).dot(plane_n);
+                    *v = *v - plane_n * (signed * s * w);
+                }
+            }
+        }
+        SculptMode::Smear => {
+            // Drag verts along `dir` with the displacement field smoothed
+            // over the neighborhood, so the surface smears instead of
+            // stretching point-wise (Grab is the unsmoothed variant).
+            let delta = if dir.len_sq() > 1e-12 { dir } else { Vec3::Z };
+            let orig = out.verts.clone();
+            let adj = sculpt_adjacency(&out);
+            let mut disp = vec![Vec3::ZERO; out.verts.len()];
+            for i in 0..out.verts.len() {
+                if !in_affected[i] {
+                    continue;
+                }
+                let d = (orig[i] - center).len();
+                if d < radius {
+                    disp[i] = delta * (strength * falloff.evaluate(d, radius));
+                }
+            }
+            for i in 0..out.verts.len() {
+                if !in_affected[i] {
+                    continue;
+                }
+                let mut sum = disp[i];
+                let mut cnt = 1.0f64;
+                for &ni in &adj[i] {
+                    sum = sum + disp[ni];
+                    cnt += 1.0;
+                }
+                out.verts[i] = orig[i] + sum * (1.0 / cnt);
+            }
+        }
+        SculptMode::Scrape => {
+            // One-sided plane scrape: only verts above the plane through
+            // the center move toward it (material removal side).
+            let plane_n = if dir.len_sq() > 1e-12 {
+                dir.normalized()
+            } else {
+                let mut sum = Vec3::ZERO;
+                for (i, v) in out.verts.iter().enumerate() {
+                    if !in_affected[i] {
+                        continue;
+                    }
+                    let d = (*v - center).len();
+                    if d < radius {
+                        sum = sum + normals[i] * falloff.evaluate(d, radius);
+                    }
+                }
+                if sum.len_sq() > 1e-12 { sum.normalized() } else { Vec3::Z }
+            };
+            let s = strength.clamp(0.0, 1.0);
+            for (i, v) in out.verts.iter_mut().enumerate() {
+                if !in_affected[i] {
+                    continue;
+                }
+                let d = (*v - center).len();
+                if d < radius {
+                    let w = falloff.evaluate(d, radius);
+                    let signed = (*v - center).dot(plane_n);
+                    if signed > 0.0 {
+                        *v = *v - plane_n * (signed * s * w);
+                    }
+                }
+            }
+        }
+        SculptMode::Trim => {
+            // Hard plane clamp within the brush radius (vertex-level
+            // approximation of Blender Trim's topological cut: verts beyond
+            // the plane are projected onto it, faces are preserved).
+            let plane_n = if dir.len_sq() > 1e-12 {
+                dir.normalized()
+            } else {
+                let mut sum = Vec3::ZERO;
+                for (i, v) in out.verts.iter().enumerate() {
+                    if !in_affected[i] {
+                        continue;
+                    }
+                    let d = (*v - center).len();
+                    if d < radius {
+                        sum = sum + normals[i] * falloff.evaluate(d, radius);
+                    }
+                }
+                if sum.len_sq() > 1e-12 { sum.normalized() } else { Vec3::Z }
+            };
+            for (i, v) in out.verts.iter_mut().enumerate() {
+                if !in_affected[i] {
+                    continue;
+                }
+                let d = (*v - center).len();
+                if d < radius {
+                    let signed = (*v - center).dot(plane_n);
+                    if signed > 0.0 {
+                        *v = *v - plane_n * signed;
+                    }
+                }
+            }
+        }
+        SculptMode::Simplify => {
+            // Vertex-level detail reduction (neighbor averaging plus pull
+            // toward the affected centroid). True topology decimation is
+            // the Decimate modifier's job (GEO-06); this dab API only
+            // displaces existing vertices.
+            let s = strength.clamp(0.0, 1.0);
+            let orig = out.verts.clone();
+            let adj = sculpt_adjacency(&out);
+            let mut cent = Vec3::ZERO;
+            let mut cw = 0.0f64;
+            for i in 0..out.verts.len() {
+                if !in_affected[i] {
+                    continue;
+                }
+                let d = (orig[i] - center).len();
+                if d < radius {
+                    let w = falloff.evaluate(d, radius);
+                    cent = cent + orig[i] * w;
+                    cw += w;
+                }
+            }
+            if cw > 1e-12 {
+                cent = cent * (1.0 / cw);
+            }
+            for i in 0..out.verts.len() {
+                if !in_affected[i] || adj[i].is_empty() {
+                    continue;
+                }
+                let d = (orig[i] - center).len();
+                if d >= radius {
+                    continue;
+                }
+                let w = falloff.evaluate(d, radius);
+                let avg = adj[i].iter().map(|&ni| orig[ni]).fold(Vec3::ZERO, |acc, v| acc + v)
+                    * (1.0 / adj[i].len() as f64);
+                out.verts[i] = orig[i] + (avg - orig[i]) * (s * w) + (cent - orig[i]) * (0.35 * s * w);
+            }
+        }
         SculptMode::TopologySlide => {
             // Topology slide (kernel parity K11): slide each vertex along the
             // surface toward its neighbor most aligned with the stroke
@@ -2780,5 +2989,87 @@ mod tests {
         )
         .unwrap();
         assert!((erased.verts[4] - grid.verts[4]).len() < 1e-9);
+    }
+
+    #[test]
+    fn geo05_new_brush_modes_move_vertices_as_documented() {
+        // GEO-05: Blur/Blob/Plane/Smear/Scrape/Trim/Simplify modes exist and
+        // displace the brush region in their documented directions.
+        let sphere = make_sphere(1.0, 32, 16, 1);
+        let pole = sphere
+            .verts
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.z.partial_cmp(&b.z).unwrap())
+            .map(|(i, _)| i)
+            .unwrap();
+        let apply = |mode: SculptMode,
+                     center: Vec3,
+                     radius: f64,
+                     strength: f64,
+                     dir: Vec3,
+                     falloff: SculptFalloff|
+         -> PolyMesh {
+            deform_sculpt_ex(
+                &sphere,
+                mode,
+                center,
+                radius,
+                strength,
+                dir,
+                0,
+                SculptParams {
+                    falloff,
+                    ..Default::default()
+                },
+                3,
+            )
+            .unwrap()
+        };
+        let finite = |m: &PolyMesh| m.verts.iter().all(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite());
+
+        // Blur: pole pulled toward neighbor average (z decreases).
+        let blurred = apply(SculptMode::Blur, Vec3::new(0.0, 0.0, 1.0), 0.6, 1.0, Vec3::Z, SculptFalloff::default());
+        assert!(finite(&blurred) && blurred.verts[pole].z < sphere.verts[pole].z, "blur pole z {} vs {}", blurred.verts[pole].z, sphere.verts[pole].z);
+
+        // Blob: spherical-profile normal inflation pushes the pole outward.
+        let blobbed = apply(SculptMode::Blob, Vec3::new(0.0, 0.0, 1.0), 0.6, 0.2, Vec3::Z, SculptFalloff::default());
+        assert!(finite(&blobbed) && blobbed.verts[pole].z > sphere.verts[pole].z + 0.05, "blob pole z {}", blobbed.verts[pole].z);
+
+        // Plane (constant falloff): verts in radius land on the center plane.
+        let planed = apply(SculptMode::Plane, Vec3::new(0.0, 0.0, 0.5), 0.8, 1.0, Vec3::Z, SculptFalloff::Constant);
+        assert!(finite(&planed));
+        assert!((planed.verts[pole].z - 0.5).abs() < 1e-9, "plane pole z {}", planed.verts[pole].z);
+
+        // Smear: affected verts gain +x displacement along dir.
+        let smeared = apply(SculptMode::Smear, Vec3::new(0.0, 0.0, 1.0), 0.6, 0.3, Vec3::X, SculptFalloff::default());
+        assert!(finite(&smeared) && smeared.verts[pole].x > 0.01, "smear pole x {}", smeared.verts[pole].x);
+
+        // Scrape: one-sided — verts above the plane move down onto it,
+        // verts below stay put.
+        let scraped = apply(SculptMode::Scrape, Vec3::new(0.0, 0.0, 0.5), 0.8, 1.0, Vec3::Z, SculptFalloff::Constant);
+        assert!(finite(&scraped));
+        for (i, v) in sphere.verts.iter().enumerate() {
+            if (*v - Vec3::new(0.0, 0.0, 0.5)).len() < 0.8 {
+                if v.z > 0.5 {
+                    assert!(scraped.verts[i].z <= 0.5 + 1e-9, "scrape vert {i} z {}", scraped.verts[i].z);
+                } else {
+                    assert!((scraped.verts[i] - *v).len() < 1e-12, "scrape must not move below-plane vert {i}");
+                }
+            }
+        }
+
+        // Trim: hard clamp — no affected vert remains beyond the plane.
+        let trimmed = apply(SculptMode::Trim, Vec3::new(0.0, 0.0, 0.3), 0.9, 1.0, Vec3::Z, SculptFalloff::default());
+        assert!(finite(&trimmed));
+        for (i, v) in sphere.verts.iter().enumerate() {
+            if (*v - Vec3::new(0.0, 0.0, 0.3)).len() < 0.9 {
+                assert!(trimmed.verts[i].z <= 0.3 + 1e-9, "trim vert {i} z {}", trimmed.verts[i].z);
+            }
+        }
+
+        // Simplify: detail verts are pulled inward (pole z decreases).
+        let simplified = apply(SculptMode::Simplify, Vec3::new(0.0, 0.0, 1.0), 0.6, 1.0, Vec3::Z, SculptFalloff::default());
+        assert!(finite(&simplified) && simplified.verts[pole].z < sphere.verts[pole].z, "simplify pole z {}", simplified.verts[pole].z);
     }
 }

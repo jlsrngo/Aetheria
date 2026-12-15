@@ -67,6 +67,12 @@ fn parse_sculpt_mode(s: &str, ctx: &str) -> Result<crate::core::deform::SculptMo
         "smooth_mask" | "smoothmask" => Ok(SculptMode::SmoothMask),
         "surface_smooth" | "surfacesmooth" => Ok(SculptMode::SurfaceSmooth),
         "topology_slide" | "topologyslide" => Ok(SculptMode::TopologySlide),
+        "blur" => Ok(SculptMode::Blur),
+        "blob" => Ok(SculptMode::Blob),
+        "plane" => Ok(SculptMode::Plane),
+        "smear" => Ok(SculptMode::Smear),
+        "trim" => Ok(SculptMode::Trim),
+        "simplify" => Ok(SculptMode::Simplify),
         _ => Err(format!("{ctx}: unknown sculpt mode '{s}'")),
     }
 }
