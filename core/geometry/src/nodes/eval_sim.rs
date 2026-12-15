@@ -137,7 +137,7 @@ pub(super) fn eval_for_each_element(
         output_node: body_output.clone(),
     };
     let mut joined = PolyMesh::new();
-    let mut append = |joined: &mut PolyMesh, src: &PolyMesh| {
+    let append = |joined: &mut PolyMesh, src: &PolyMesh| {
         let voff = joined.verts.len();
         joined.verts.extend_from_slice(&src.verts);
         if joined.materials.is_empty() {

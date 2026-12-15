@@ -14,14 +14,18 @@ impl RigRenderer {
             ..Default::default()
         });
 
-        let adapter = match instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: None,
-                force_fallback_adapter: false,
-            })
-            .await
-        {
+        let force_fallback = std::env::var("AETHERIA_FORCE_FALLBACK_ADAPTER").ok().as_deref() == Some("1");
+        let adapter = match if force_fallback {
+            None
+        } else {
+            instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    compatible_surface: None,
+                    force_fallback_adapter: false,
+                })
+                .await
+        } {
             Some(a) => a,
             None => instance
                 .request_adapter(&wgpu::RequestAdapterOptions {

@@ -626,6 +626,9 @@ impl BoidSystem {
             }
         }
         if agent.mode == BoidMode::Liftoff {
+            if s.allow_flight && val.jump_speed.is_finite() && val.jump_speed > 0.0 {
+                agent.velocity.y = agent.velocity.y.max(val.jump_speed);
+            }
             agent.mode = BoidMode::InAir;
         }
         if !s.allow_flight && matches!(agent.mode, BoidMode::InAir | BoidMode::Liftoff) {
@@ -787,5 +790,48 @@ mod tests {
         let mut agents = vec![a, b];
         sys.step(&mut agents, 1.0, 5);
         assert!(agents[1].health < 10.0, "facing attacker must damage enemy: {}", agents[1].health);
+    }
+
+    #[test]
+    fn kmot_sim11_land_liftoff_applies_jump_speed() {
+        let rule = BoidRule::Goal {
+            target: Vec3::new(0.0, 5.0, 4.0),
+            target_vel: Vec3::ZERO,
+            strength: 1.0,
+            falloff_power: 0.0,
+            predict: false,
+            landing_smooth: false,
+        };
+        let make_land = || {
+            let mut a = agent(Vec3::new(0.0, 0.5, 0.0), Vec3::new(0.0, 0.0, 1.0));
+            a.mode = BoidMode::OnLand;
+            a
+        };
+        let mut sys_zero = BoidSystem::new(
+            BoidSettings {
+                land_jump_speed: 0.0,
+                ..Default::default()
+            },
+            vec![rule.clone()],
+        );
+        let mut sys_jump = BoidSystem::new(
+            BoidSettings {
+                land_jump_speed: 6.0,
+                ..Default::default()
+            },
+            vec![rule],
+        );
+        let mut a_zero = vec![make_land()];
+        let mut a_jump = vec![make_land()];
+        sys_zero.step(&mut a_zero, 1.0 / 60.0, 1);
+        sys_jump.step(&mut a_jump, 1.0 / 60.0, 1);
+        assert_eq!(a_jump[0].mode, BoidMode::InAir);
+        assert!(
+            a_jump[0].velocity.y > a_zero[0].velocity.y + 3.0,
+            "liftoff must apply land_jump_speed: jump_vy={} vs zero_vy={}",
+            a_jump[0].velocity.y,
+            a_zero[0].velocity.y
+        );
+        assert!(a_jump[0].position.y > a_zero[0].position.y);
     }
 }

@@ -55,7 +55,7 @@ General rules live in [ARCHITECTURE.md](ARCHITECTURE.md) §3; below is the mater
 ## 5. Implementation Reference (Current `main`)
 
 - **Crate:** `core/material` (`core/{graph/{ir,evaluator,presets,layers,procedural},synthesis/{noise3d,generators},baking/{bake,maps,paint}}.rs`, `lang/{SPEC_MATERIAL_GBNF, eval_material_doc, resolve_binding, load_sidecar_material_system}`).
-- **Engine integration:** `core/scene-core/src/{unified_scene.rs, style_pack.rs, material_painter.rs, compositional_kernel.rs}`.
+- **Engine integration:** `core/scene-core/src/{unified_scene/, style_pack.rs, material_painter.rs, compositional_kernel.rs}`.
 - **Tests:** `cargo test -p material` and `core/scene-core/tests/unified_kernel_e2e.rs`.
 
 ## 6. Governing Rule

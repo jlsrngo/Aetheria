@@ -12,11 +12,6 @@
 use crate::cpu::post::postfx::{denoise_atrous, RenderBuffers};
 use crate::ir::{DenoiseMode, Vec3};
 
-/// Prefilters noisy auxiliary AOVs (`albedo`, `normal`) with an edge-stopping 3x3 cross-bilateral kernel.
-fn prefilter_aux_features(buf: &RenderBuffers) -> (Vec<Vec3>, Vec<Vec3>) {
-    prefilter_aux_features_from(buf, &buf.albedo, &buf.normal)
-}
-
 fn prefilter_aux_features_from(
     buf: &RenderBuffers,
     alb_src: &[Vec3],

@@ -172,7 +172,7 @@ pub(crate) fn seal_micro_tri_holes(mesh: &mut PolyMesh) -> bool {
 /// On a closed undirected 2-manifold (`NM == 0 && B == 0`), flip any isolated triangle whose 3
 /// edges ALL share the same half-edge direction as their manifold neighbors (e.g., a micro-sliver
 /// whose vertices were snapped past collinearity). Subsequent `unfold_coplanar_slivers` then
-/// replaces any resulting 180Â°-folded coplanar pair with two properly oriented triangles.
+/// replaces any resulting 180°-folded coplanar pair with two properly oriented triangles.
 pub(crate) fn fix_isolated_flipped_faces(mesh: &mut PolyMesh) {
     let nf = mesh.faces.len();
     if nf < 4 {

@@ -66,7 +66,7 @@ pub use value::{
 pub use vector_field::VectorFieldExpr;
 
 pub(crate) use curve::{
-    arc_points, curve_int_attribute, fillet_polyline, resolve_curve_handles, sample_attributed_curve,
+    arc_points, curve_int_attribute, fillet_polyline, sample_attributed_curve,
     subdivide_polyline, trim_polyline,
 };
 pub(crate) use field::hash_unit_f64;

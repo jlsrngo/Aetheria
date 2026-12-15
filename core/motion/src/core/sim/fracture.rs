@@ -221,7 +221,7 @@ fn build_fragment(polys: &[Poly], template: &PolyMesh) -> PolyMesh {
     out.faces.clear();
     out.materials = template.materials.clone();
     let mut idx_map: std::collections::HashMap<(i64, i64, i64), usize> = std::collections::HashMap::new();
-    let mut vert_idx = |out: &mut PolyMesh, p: Vec3, idx_map: &mut std::collections::HashMap<(i64, i64, i64), usize>| -> usize {
+    let vert_idx = |out: &mut PolyMesh, p: Vec3, idx_map: &mut std::collections::HashMap<(i64, i64, i64), usize>| -> usize {
         let key = ((p.x * 1e5).round() as i64, (p.y * 1e5).round() as i64, (p.z * 1e5).round() as i64);
         if let Some(&vi) = idx_map.get(&key) {
             return vi;

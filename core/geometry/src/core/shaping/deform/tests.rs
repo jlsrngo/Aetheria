@@ -633,7 +633,7 @@ fn sculpt_stroke_interpolates_dabs_along_path() {
             .verts
             .iter()
             .zip(&base.verts)
-            .filter(|(a, b)| (**b - target).len() < 0.45)
+            .filter(|(_a, b)| (**b - target).len() < 0.45)
             .any(|(a, b)| (*a - *b).len() > 1e-6)
     };
     assert!(near(path[0]), "stroke start coverage");

@@ -954,7 +954,8 @@ pub enum HairModifierOp {
     Duplicate { offset: Vec3, copies: usize },
     Clump { strength: f64, radius: f64 },
     Curl { turns_per_unit: f64, helix_radius: f64 },
-    Braid { turns_per_unit: f64 },
+    /// Pairwise helical interlacing of adjacent guide/child strands (Blender curve interlace/plait parity).
+    Interlace { turns_per_unit: f64 },
     Frizz { amount: f64, seed: u64 },
     Noise { amount: f64, scale: f64, seed: u64 },
     Roll { angle_deg: f64 },
@@ -974,7 +975,7 @@ pub enum HairModifierOp {
 pub fn hair_modifier_op_names() -> [&'static str; 21] {
     [
         "Generate", "AttachToSurface", "DeformOnSurface", "Interpolate", "Duplicate",
-        "Clump", "Curl", "Braid", "Frizz", "Noise", "Roll", "Rotate", "Shrinkwrap",
+        "Clump", "Curl", "Interlace", "Frizz", "Noise", "Roll", "Rotate", "Shrinkwrap",
         "Smooth", "Straighten", "Trim", "Blend", "Displace", "Redistribute",
         "RestoreSegmentLength", "SetProfile",
     ]
@@ -1109,8 +1110,8 @@ pub fn apply_hair_modifier(
             }
             Ok(())
         }
-        HairModifierOp::Braid { turns_per_unit } => {
-            check_factor("braid turns", *turns_per_unit)?;
+        HairModifierOp::Interlace { turns_per_unit } => {
+            check_factor("interlace turns", *turns_per_unit)?;
             // Rotate consecutive strand *pairs* around their shared axis midline.
             let mut si = 0usize;
             while si + 1 < set.strands.len() {
@@ -1588,12 +1589,12 @@ mod tests {
         apply_hair_modifier(&mut set, &HairModifierOp::Curl { turns_per_unit: 1.0, helix_radius: 0.2 }, None).unwrap();
         let dev = set.strands[0].points.iter().map(|p| (p.x * p.x + p.y * p.y).sqrt()).fold(0.0f64, f64::max);
         assert!(dev > 0.05, "curl deviation {dev}");
-        // Braid swaps pair offsets after a half turn.
+        // Interlace swaps pair offsets after a half turn.
         let mut set = HairCurveSet::new(vec![mk(-0.1), mk(0.1)]);
-        apply_hair_modifier(&mut set, &HairModifierOp::Braid { turns_per_unit: 1.0 / 6.0 }, None).unwrap();
-        // Half-turn braid: the pair swaps sides (a: -0.1 -> +0.1, b: +0.1 -> -0.1).
-        assert!(set.strands[0].points[3].x > 0.05, "braid a tip crossed: {:?}", set.strands[0].points[3]);
-        assert!(set.strands[1].points[3].x < -0.05, "braid b tip crossed: {:?}", set.strands[1].points[3]);
+        apply_hair_modifier(&mut set, &HairModifierOp::Interlace { turns_per_unit: 1.0 / 6.0 }, None).unwrap();
+        // Half-turn interlace: the pair swaps sides (a: -0.1 -> +0.1, b: +0.1 -> -0.1).
+        assert!(set.strands[0].points[3].x > 0.05, "interlace a tip crossed: {:?}", set.strands[0].points[3]);
+        assert!(set.strands[1].points[3].x < -0.05, "interlace b tip crossed: {:?}", set.strands[1].points[3]);
         // Blend midpoint exactness.
         let mut set = HairCurveSet::new(vec![straight_strand()]);
         let mut other_s = straight_strand();

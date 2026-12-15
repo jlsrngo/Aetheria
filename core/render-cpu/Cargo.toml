@@ -6,3 +6,6 @@ license = "MIT"
 description = "Aetheria Unified CPU/WASM OpenPBR Path Tracer, 16-bin SAH BVH4 & Visual Oracle (consolidates jolteon-ir + jolteon-bvh + jolteon-cpu)"
 
 [dependencies]
+
+[lints]
+workspace = true

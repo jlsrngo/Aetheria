@@ -15,7 +15,7 @@
 
 use super::constraints::{DriverChannel, RigConstraint};
 use crate::core::graph::skeleton::{
-    mat3_to_quat, vec_roll_to_mat3, BoneWorldPose, JointLimits, RigBone, RigSkeleton,
+    mat3_to_quat, BoneWorldPose, JointLimits, RigBone, RigSkeleton,
 };
 use glam::{Mat3, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -282,7 +282,7 @@ fn bone_pose_of<'a>(
 }
 
 fn parent_world(
-    skel: &RigSkeleton,
+    _skel: &RigSkeleton,
     poses: &BTreeMap<String, BoneWorldPose>,
     bone: &RigBone,
 ) -> (Vec3, Quat) {
@@ -301,7 +301,7 @@ fn rest_offset_of(skel: &RigSkeleton, bone: &RigBone) -> Vec3 {
     }
 }
 
-fn parent_lin_of(skel: &RigSkeleton, poses: &BTreeMap<String, BoneWorldPose>, bone: &RigBone) -> Mat3 {
+fn parent_lin_of(_skel: &RigSkeleton, poses: &BTreeMap<String, BoneWorldPose>, bone: &RigBone) -> Mat3 {
     bone.parent
         .as_ref()
         .and_then(|p| poses.get(p))
@@ -930,8 +930,7 @@ fn evaluate_entry(
                     }
                     if let Some(wp) = bone_pose_of(&poses, bone).copied() {
                         if *follow_rotation && tangent.length_squared() > 1e-12 {
-                            let bone_ref = skel.bones.get(bone).cloned();
-                            if let Some(bone_ref) = bone_ref {
+                            if skel.bones.contains_key(bone) {
                                 let cur_dir = (wp.world_tail - wp.world_head).normalize_or_zero();
                                 let want_dir = tangent.normalize();
                                 let delta = Quat::from_rotation_arc(cur_dir, want_dir);
@@ -1020,7 +1019,7 @@ fn evaluate_entry(
             ..
         } => {
             let bone_ref = skel.bones.get(bone).cloned();
-            if let Some(mut b) = bone_ref {
+            if let Some(b) = bone_ref {
                 let old_pos = b.local_pos;
                 let old_rot = b.local_rotation();
                 let old_scale = b.scale;

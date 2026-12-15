@@ -663,28 +663,52 @@
       "gap_reason": null
     },
     {
-      "id": "36_gap_material_gradient_texture",
-      "category": "Gaps (Blender-only)",
-      "title": "Material Gradient fill style (explicit GAP vs solid GP material shader)",
-      "input_file": "inputs/36_gap_material_gradient_texture.input.json",
-      "blender_json": "36_gap_material_gradient_texture.blender.json",
-      "blender_png": "36_gap_material_gradient_texture.blender.png",
+      "id": "36a_material_gradient_linear",
+      "category": "Materials",
+      "title": "Material LINEAR Gradient fill ramp",
+      "input_file": "inputs/36a_material_gradient_linear.input.json",
+      "blender_json": "36a_material_gradient_linear.blender.json",
+      "blender_png": "36a_material_gradient_linear.blender.png",
       "layer_count": 1,
       "stroke_count": 1,
       "point_count": 4,
-      "gap_reason": "Aetheria GpMaterialStyle supports solid stroke/fill colors only; Blender GP Material fill_style='GRADIENT' and bitmap 'TEXTURE' strokes/fills are not implemented"
+      "gap_reason": null
     },
     {
-      "id": "37_gap_gp_geometry_nodes",
-      "category": "Gaps (Blender-only)",
-      "title": "Geometry Nodes modifier mutating GP curve radius (explicit GAP)",
-      "input_file": "inputs/37_gap_gp_geometry_nodes.input.json",
-      "blender_json": "37_gap_gp_geometry_nodes.blender.json",
-      "blender_png": "37_gap_gp_geometry_nodes.blender.png",
+      "id": "36b_material_gradient_radial",
+      "category": "Materials",
+      "title": "Material RADIAL Gradient fill ramp",
+      "input_file": "inputs/36b_material_gradient_radial.input.json",
+      "blender_json": "36b_material_gradient_radial.blender.json",
+      "blender_png": "36b_material_gradient_radial.blender.png",
+      "layer_count": 1,
+      "stroke_count": 1,
+      "point_count": 4,
+      "gap_reason": null
+    },
+    {
+      "id": "36c_material_texture",
+      "category": "Materials",
+      "title": "Material Bitmap TEXTURE fill & stroke",
+      "input_file": "inputs/36c_material_texture.input.json",
+      "blender_json": "36c_material_texture.blender.json",
+      "blender_png": "36c_material_texture.blender.png",
+      "layer_count": 1,
+      "stroke_count": 1,
+      "point_count": 4,
+      "gap_reason": null
+    },
+    {
+      "id": "37_gp_geometry_nodes",
+      "category": "Modifiers (Geometry Nodes)",
+      "title": "Geometry Nodes modifier mutating GP curve radius (SetCurveRadius -> 0.12)",
+      "input_file": "inputs/37_gp_geometry_nodes.input.json",
+      "blender_json": "37_gp_geometry_nodes.blender.json",
+      "blender_png": "37_gp_geometry_nodes.blender.png",
       "layer_count": 1,
       "stroke_count": 1,
       "point_count": 2,
-      "gap_reason": "Aetheria evaluates builtin GP modifiers only; arbitrary Blender Geometry Nodes modifier graphs on Grease Pencil datablocks are not implemented"
+      "gap_reason": null
     }
   ]
 }

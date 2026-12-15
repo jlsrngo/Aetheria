@@ -301,3 +301,31 @@
             other => panic!("expected Curve, got {:?}", std::mem::discriminant(&other)),
         }
     }
+
+    #[test]
+    fn grease_pencil_external_graph_roundtrips_radius_and_attributes() {
+        let mut nodes: BTreeMap<String, GeoNodeKind> = BTreeMap::new();
+        nodes.insert("in_gp".into(), GeoNodeKind::ExternalGreasePencil { input_key: "input".into() });
+        nodes.insert("to_curve".into(), GeoNodeKind::GreasePencilToAttributedCurves { grease_pencil: "in_gp".into(), all_strokes: true });
+        nodes.insert("set_rad".into(), GeoNodeKind::SetCurveRadius {
+            curve: "to_curve".into(),
+            field: Box::new(FieldExpr::Const { value: 0.12 }),
+        });
+        nodes.insert("out_gp".into(), GeoNodeKind::CurvesToGreasePencil { curve: "set_rad".into() });
+        let graph = GeometryNodeGraph { nodes, output_node: "out_gp".into() };
+
+        let mut s = GeoGpStroke::new(vec![Vec3::ZERO, Vec3::X]);
+        s.colors = vec![[0.3, 0.8, 1.0, 1.0]; 2];
+        s.layer = "gn_layer".into();
+        s.cyclic = true;
+        let mut ext = BTreeMap::new();
+        ext.insert("input".into(), GeoGreasePencil { strokes: vec![s], depth_order_3d: true });
+
+        let out = graph.evaluate_gp_with_inputs(&BTreeMap::new(), &ext, 0.0).unwrap();
+        assert!(out.depth_order_3d);
+        assert_eq!(out.strokes.len(), 1);
+        assert_eq!(out.strokes[0].layer, "gn_layer");
+        assert!(out.strokes[0].cyclic);
+        assert_eq!(out.strokes[0].pressures, vec![0.12, 0.12]);
+        assert_eq!(out.strokes[0].colors[0], [0.3, 0.8, 1.0, 1.0]);
+    }

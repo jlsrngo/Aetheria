@@ -134,7 +134,7 @@
       "frame_number": 0,
       "strokes": [
         {
-          "material_index": 0,
+          "material_index": 1,
           "cyclic": false,
           "curve_type": "POLY",
           "start_cap": "ROUND",
@@ -208,7 +208,7 @@
       "frame_number": 0,
       "strokes": [
         {
-          "material_index": 0,
+          "material_index": 1,
           "cyclic": false,
           "curve_type": "POLY",
           "start_cap": "ROUND",
@@ -282,7 +282,7 @@
       "frame_number": 0,
       "strokes": [
         {
-          "material_index": 0,
+          "material_index": 1,
           "cyclic": false,
           "curve_type": "POLY",
           "start_cap": "ROUND",
@@ -356,7 +356,7 @@
       "frame_number": 0,
       "strokes": [
         {
-          "material_index": 0,
+          "material_index": 1,
           "cyclic": false,
           "curve_type": "POLY",
           "start_cap": "ROUND",
@@ -430,7 +430,7 @@
       "frame_number": 0,
       "strokes": [
         {
-          "material_index": 0,
+          "material_index": 1,
           "cyclic": false,
           "curve_type": "POLY",
           "start_cap": "ROUND",

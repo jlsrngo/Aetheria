@@ -3,9 +3,8 @@
 //! and four presets (human, quadruped, bird, fish) whose output feeds
 //! `generate_rigify`. Layouts are Z-up with forward +Y unless noted.
 
-use crate::core::graph::skeleton::{BoneCollection, RigBone, RigSkeleton};
+use crate::core::graph::skeleton::{RigBone, RigSkeleton};
 use glam::Vec3;
-use std::collections::BTreeSet;
 
 /// Tags bones into a `rigify_<kind>` collection (generator stage-1 input).
 pub fn tag_metarig_bones(skel: &mut RigSkeleton, kind: &str, ids: &[&str]) -> Result<(), String> {
@@ -221,10 +220,6 @@ fn build_fish() -> Result<RigSkeleton, String> {
     tag_metarig_bones(&mut skel, "head", &["head"])?;
     Ok(skel)
 }
-
-// Keep BTreeSet import used by tag helper typing in docs builds.
-#[allow(dead_code)]
-fn _unused(_: BTreeSet<String>) {}
 
 #[cfg(test)]
 mod tests {

@@ -399,45 +399,59 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(out_rgb, out_a);
     }
 
-    // 4: Pixelize
+    // 4: Pixelize (centered around viewport center matching Blender fx_pixel, 3x3 cell box filter)
     if (fx_type == 4u) {
         let block = max(u.params0.yz, vec2<f32>(1.0));
         let res = u.screen_size.xy;
-        let snapped = (floor(in.uv * res / block) + vec2<f32>(0.5)) * block / res;
-        return sample_zero(clamp(snapped, vec2<f32>(0.0), vec2<f32>(1.0)));
+        let cell = floor((in.uv - vec2<f32>(0.5)) * res / block);
+        var acc = vec4<f32>(0.0);
+        for (var oy = 0; oy < 3; oy++) {
+            for (var ox = 0; ox < 3; ox++) {
+                let sub = (vec2<f32>(f32(ox), f32(oy)) + vec2<f32>(0.5)) / 3.0;
+                let suv = (cell + sub) * block / res + vec2<f32>(0.5);
+                acc += sample_zero(clamp(suv, vec2<f32>(0.0), vec2<f32>(1.0)));
+            }
+        }
+        return acc * (1.0 / 9.0);
     }
 
-    // 5: Rim
+    // 5: Rim (sample_uv = uv + vec2(+offset.x, -offset.y); Overlay blend default)
     if (fx_type == 5u) {
         let src = sample_zero(in.uv);
         if (src.a <= 1e-4) {
             return vec4<f32>(0.0);
         }
-        let off_uv = u.params0.yz * u.screen_size.zw;
+        let off_uv = vec2<f32>(u.params0.y, -u.params0.z) * u.screen_size.zw;
         let blur_r = max(u.params0.w, 0.0);
         var occ = 0.0;
         var wsum = 0.0;
-        if (blur_r <= 0.5) {
-            occ = sample_zero(in.uv - off_uv).a;
+        if (blur_r <= 0.1) {
+            occ = sample_zero(in.uv + off_uv).a;
             wsum = 1.0;
         } else {
             for (var iy = -2; iy <= 2; iy++) {
                 for (var ix = -2; ix <= 2; ix++) {
                     let t = vec2<f32>(f32(ix), f32(iy)) / 2.0;
                     let w = exp(-2.0 * dot(t, t));
-                    occ += sample_zero(in.uv - off_uv + t * blur_r * u.screen_size.zw).a * w;
+                    occ += sample_zero(in.uv + off_uv + t * blur_r * u.screen_size.zw).a * w;
                     wsum += w;
                 }
             }
         }
         let occ_a = clamp(occ / max(wsum, 1e-4), 0.0, 1.0);
-        let src_straight = src.rgb / src.a;
+        let src_straight = clamp(src.rgb / src.a, vec3<f32>(0.0), vec3<f32>(1.0));
         var mask_f = 1.0;
         if (u.color1.a > 0.01 && length(src_straight - u.color1.rgb) < 0.05) {
             mask_f = 0.0;
         }
         let rim_f = clamp(1.0 - occ_a, 0.0, 1.0) * u.color0.a * mask_f;
-        let out_straight = mix(src_straight, u.color0.rgb, rim_f);
+        let ov = select(
+            1.0 - 2.0 * (vec3<f32>(1.0) - src_straight) * (vec3<f32>(1.0) - u.color0.rgb),
+            2.0 * src_straight * u.color0.rgb,
+            src_straight < vec3<f32>(0.5),
+        );
+        let rim_col = select(u.color0.rgb, ov, u.params1.x < 0.5);
+        let out_straight = mix(src_straight, rim_col, rim_f);
         return vec4<f32>(out_straight * src.a, src.a);
     }
 

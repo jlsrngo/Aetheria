@@ -638,6 +638,28 @@ impl UnifiedScene {
                 segs_ex.iter().any(|s| s.depth_order_3d) || fills_ex.iter().any(|f| f.depth_order_3d);
             let any_lights =
                 segs_ex.iter().any(|s| s.use_lights) || fills_ex.iter().any(|f| f.use_lights);
+            let layer_fill_tex = g.slice.iter().find_map(|ev| {
+                ev.material
+                    .as_ref()
+                    .and_then(|m| styles.get(m))
+                    .and_then(|s| s.fill_texture.as_ref())
+                    .map(|t| render_cpu::cpu::gp::CpuGpTexture {
+                        width: t.width,
+                        height: t.height,
+                        rgba: t.rgba.clone(),
+                    })
+            });
+            let layer_stroke_tex = g.slice.iter().find_map(|ev| {
+                ev.material
+                    .as_ref()
+                    .and_then(|m| styles.get(m))
+                    .and_then(|s| s.stroke_texture.as_ref())
+                    .map(|t| render_cpu::cpu::gp::CpuGpTexture {
+                        width: t.width,
+                        height: t.height,
+                        rgba: t.rgba.clone(),
+                    })
+            });
             raw_cpu_layers.push((
                 g.is_onion,
                 render_cpu::cpu::gp::CpuGpLayerEx {
@@ -652,6 +674,8 @@ impl UnifiedScene {
                     depth_order_3d: any_depth_3d,
                     use_lights: any_lights,
                     masks,
+                    fill_texture: layer_fill_tex,
+                    stroke_texture: layer_stroke_tex,
                     ..Default::default()
                 },
             ));
@@ -740,17 +764,27 @@ impl UnifiedScene {
                     let px = (cell_size * df).max(1.0);
                     GpuGpShaderFx::Pixelize { size_px: [px, px] }
                 }
-                GpShaderFx::Rim { strength, color } => GpuGpShaderFx::Rim {
-                    rim_color: [
-                        color[0],
-                        color[1],
-                        color[2],
-                        color[3] * strength.clamp(0.0, 1.0),
-                    ],
-                    mask_color: [0.0; 4],
-                    offset_px: [50.0 * df, -50.0 * df],
-                    blur_px: 10.0 * df,
-                },
+                GpShaderFx::Rim {
+                    strength,
+                    color,
+                    offset,
+                    blur,
+                    mask_color,
+                } => {
+                    let off = offset.unwrap_or([50.0, 50.0]);
+                    let b = blur.unwrap_or(10.0).max(0.0);
+                    GpuGpShaderFx::Rim {
+                        rim_color: [
+                            color[0],
+                            color[1],
+                            color[2],
+                            color[3] * strength.clamp(0.0, 1.0),
+                        ],
+                        mask_color: mask_color.unwrap_or([0.0; 4]),
+                        offset_px: [off[0] * df, -off[1] * df],
+                        blur_px: b * df,
+                    }
+                }
                 GpShaderFx::Shadow {
                     offset,
                     strength,
@@ -773,7 +807,7 @@ impl UnifiedScene {
                     phase,
                 } => {
                     let period = if *frequency > 1e-4 {
-                        ((1.0 / *frequency) * df).max(4.0)
+                        ((std::f32::consts::TAU / *frequency) * df).max(4.0)
                     } else {
                         64.0 * df
                     };
@@ -973,6 +1007,23 @@ impl UnifiedScene {
                 strokes[0].blend_mode.to_render()
             };
             renderer.upload_gp_layer_multi_masked(key, &segs, &fills, blend, &masks)?;
+            let stroke_tex = strokes.iter().find_map(|ev| {
+                ev.material
+                    .as_ref()
+                    .and_then(|m| gp_styles.get(m))
+                    .and_then(|s| s.stroke_texture.as_ref())
+            });
+            let fill_tex = strokes.iter().find_map(|ev| {
+                ev.material
+                    .as_ref()
+                    .and_then(|m| gp_styles.get(m))
+                    .and_then(|s| s.fill_texture.as_ref())
+            });
+            renderer.upload_gp_layer_textures(
+                key,
+                stroke_tex.map(|t| (t.rgba.as_slice(), t.width, t.height)),
+                fill_tex.map(|t| (t.rgba.as_slice(), t.width, t.height)),
+            );
             if strokes[0].onion_fade.is_some() {
                 renderer.remove_gp_layer_shader_fx(key);
             } else if let Some(db) = self.grease_pencil_datablocks.get(&group.datablock) {
@@ -1353,12 +1404,12 @@ impl UnifiedScene {
         let mut gp_styles = BTreeMap::new();
         if let Some(db) = self.grease_pencil_datablocks.get(db_name) {
             for (name, style) in &db.material_styles {
-                gp_styles.insert(name.clone(), *style);
+                gp_styles.insert(name.clone(), style.clone());
             }
         }
         for datablock in self.grease_pencil_datablocks.values() {
             for (name, style) in &datablock.material_styles {
-                gp_styles.entry(name.clone()).or_insert(*style);
+                gp_styles.entry(name.clone()).or_insert_with(|| style.clone());
             }
         }
         if !gp_parameters.is_empty() && !gp_styles.is_empty() {
@@ -1501,13 +1552,24 @@ fn build_cpu_gp_segments_and_fills(
     Vec<render_cpu::cpu::gp::CpuGpSegmentEx>,
 ) {
     use render_cpu::cpu::gp::{
-        CpuGpCornerType, CpuGpDotShape, CpuGpFillEx, CpuGpFillTriangle, CpuGpSegmentEx,
+        CpuGpCornerType, CpuGpDotShape, CpuGpFillEx, CpuGpFillStyle, CpuGpFillTriangle,
+        CpuGpSegmentEx,
     };
     let fills_gpu = crate::grease_pencil::evaluated_gp_fill_vertices(strokes, styles, onion);
     let cpu_fills: Vec<CpuGpFillEx> = fills_gpu
         .chunks_exact(3)
         .map(|tri| {
             let flags = tri[0].normal_flags[3] as u32;
+            let fill_style = match tri[0].uv_grad[2].round() as u32 {
+                render_gpu::gp_strokes::GP_FILL_STYLE_GRADIENT_LINEAR => {
+                    CpuGpFillStyle::LinearGradient
+                }
+                render_gpu::gp_strokes::GP_FILL_STYLE_GRADIENT_RADIAL => {
+                    CpuGpFillStyle::RadialGradient
+                }
+                render_gpu::gp_strokes::GP_FILL_STYLE_TEXTURE => CpuGpFillStyle::Texture,
+                _ => CpuGpFillStyle::Solid,
+            };
             CpuGpFillEx {
                 tri: CpuGpFillTriangle {
                     p0: [tri[0].pos[0], tri[0].pos[1], tri[0].pos[2]],
@@ -1518,6 +1580,14 @@ fn build_cpu_gp_segments_and_fills(
                 },
                 depth_order_3d: (flags & render_gpu::gp_strokes::GP_FILL_ORDER3D) != 0,
                 use_lights: (flags & render_gpu::gp_strokes::GP_FILL_USE_LIGHTS) != 0,
+                uv0: [tri[0].uv_grad[0], tri[0].uv_grad[1]],
+                uv1: [tri[1].uv_grad[0], tri[1].uv_grad[1]],
+                uv2: [tri[2].uv_grad[0], tri[2].uv_grad[1]],
+                fill_style,
+                mix_factor: tri[0].uv_grad[3],
+                mix_color: tri[0].mix_color,
+                grad_end: tri[0].grad_end,
+                tex_clamp: (flags & render_gpu::gp_strokes::GP_FILL_TEX_CLAMP) != 0,
             }
         })
         .collect();
@@ -1607,6 +1677,9 @@ fn build_cpu_gp_segments_and_fills(
                 dot_shape,
                 use_lights: (s.flags & render_gpu::gp_strokes::GP_STROKE_USE_LIGHTS) != 0,
                 stroke_id,
+                uv_u: s.uv_u,
+                textured: (s.flags & render_gpu::gp_strokes::GP_STROKE_TEXTURE) != 0,
+                tex_mix: f32::from_bits(s._pad[0]),
             });
         }
     }

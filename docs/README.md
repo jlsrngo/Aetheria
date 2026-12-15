@@ -19,6 +19,7 @@ This folder contains the canonical architecture contracts and live runtime refer
 - [HOW-LLM.md](HOW-LLM.md) — canonical LLM & Agent execution contract (production loop, GBNF grammars, and anti-drift guardrails).
 - [PROJECT-VISION.md](PROJECT-VISION.md) — product goal, 9-stage 3D animation production pipeline, and hard architectural rules.
 - [ACCEPTANCE.md](ACCEPTANCE.md) — staged kernel patch acceptance, mandatory Before-vs-After human validation gate, and zero-`enhanced/` single-authority policy.
+- [AUDIT-GUIDE.md](AUDIT-GUIDE.md) — read-only HEAD audit methodology (10 stages covering refactor token diffs, guards, disconnected code, Blender parity reproducibility, and `npm run test:fast` gate verification).
 
 ## Governance Rule
 

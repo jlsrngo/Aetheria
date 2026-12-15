@@ -621,11 +621,11 @@ impl ShapeKeyBank {
                 KeyInterpolation::BSpline => {
                     let u2 = u * u;
                     let u3 = u2 * u;
-                    (((-u3 + 3.0 * u2 - 3.0 * u + 1.0) * p0
+                    ((-u3 + 3.0 * u2 - 3.0 * u + 1.0) * p0
                         + (3.0 * u3 - 6.0 * u2 + 4.0) * p1
                         + (-3.0 * u3 + 3.0 * u2 + 3.0 * u + 1.0) * p2
                         + u3 * p3)
-                        / 6.0)
+                        / 6.0
                 }
             }
         };

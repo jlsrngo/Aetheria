@@ -350,7 +350,7 @@ pub(crate) fn process_csg_side(
             &mut coplanar_cands,
         );
         if scratch_a.is_empty() {
-            // No cutting plane intersected `t` â€” classify `t.centroid` directly without polygon emission
+            // No cutting plane intersected `t` — classify `t.centroid` directly without polygon emission
             let loc = classify_point_vs_mesh(
                 t.centroid,
                 t.normal,

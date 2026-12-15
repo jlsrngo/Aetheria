@@ -1,12 +1,12 @@
 {
-  "id": "36_gap_material_gradient_texture",
+  "id": "36b_material_gradient_radial",
   "blender_version": "5.3.1",
   "blender_build_hash": "6dba84d904e6",
   "frame": 0,
   "layer_group_opacity_supported": true,
   "layers": [
     {
-      "name": "grad_layer",
+      "name": "grad_radial",
       "hide": false,
       "opacity": 1.0,
       "blend_mode": "REGULAR",
@@ -38,8 +38,8 @@
           "fill_id": 1,
           "fill_color": [
             1.0,
-            0.2,
-            0.1,
+            0.85,
+            0.15,
             1.0
           ],
           "fill_opacity": 1.0,
@@ -54,9 +54,9 @@
               "radius": 0.04,
               "opacity": 1.0,
               "color": [
-                1.0,
-                1.0,
-                1.0,
+                0.1,
+                0.1,
+                0.1,
                 1.0
               ]
             },
@@ -69,9 +69,9 @@
               "radius": 0.04,
               "opacity": 1.0,
               "color": [
-                1.0,
-                1.0,
-                1.0,
+                0.1,
+                0.1,
+                0.1,
                 1.0
               ]
             },
@@ -84,9 +84,9 @@
               "radius": 0.04,
               "opacity": 1.0,
               "color": [
-                1.0,
-                1.0,
-                1.0,
+                0.1,
+                0.1,
+                0.1,
                 1.0
               ]
             },
@@ -99,9 +99,9 @@
               "radius": 0.04,
               "opacity": 1.0,
               "color": [
-                1.0,
-                1.0,
-                1.0,
+                0.1,
+                0.1,
+                0.1,
                 1.0
               ]
             }

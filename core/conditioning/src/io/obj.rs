@@ -1,4 +1,4 @@
-﻿//! Wavefront OBJ import and export.
+//! Wavefront OBJ import and export.
 use crate::io::prelude::*;
 
 /// Parse Wavefront `.obj` (supports `v`, `vt`, `o`/`g` named sub-parts, `f v`, `f v/vt`, `f v/vt/vn`, `f v//vn`, n-gon fan triangulation, negative indices).

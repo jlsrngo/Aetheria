@@ -488,8 +488,11 @@ impl UnifiedScene {
 
     fn ensure_jolt_world(&mut self) {
         if self.jolt_world.is_none() {
-            let gy = self.jolt_ground_y.unwrap_or(0.0);
-            self.enable_jolt_ground_physics(gy);
+            if let Some(gy) = self.jolt_ground_y {
+                self.enable_jolt_ground_physics(gy);
+            } else {
+                self.jolt_world = Some(motion::JoltPhysicsSystem::new());
+            }
         }
     }
 

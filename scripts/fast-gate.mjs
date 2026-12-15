@@ -158,6 +158,7 @@ function buildFullPlan() {
     e2eSpecs: [],
     scriptSyntaxChecks: [],
     nodeTestSpecs: ["scripts/gate-plan.test.mjs"],
+    pythonTestDirs: ["core/audio"],
   };
 }
 
@@ -211,6 +212,14 @@ async function runPlan(plan) {
         }).then(record),
       );
     }
+    for (const pyDir of plan.pythonTestDirs || []) {
+      const pyBin = process.env.AETHERIA_PYTHON || "python";
+      fase1.push(
+        run(pyBin, ["-m", "unittest", "discover", "-s", pyDir, "-p", "test_*.py", "-v"], {
+          label: `py-test-${path.basename(pyDir)}`,
+        }).then(record),
+      );
+    }
     await Promise.all(fase1);
   }
 
@@ -219,7 +228,7 @@ async function runPlan(plan) {
     plan.viteBuild ||
     plan.typecheck ||
     plan.vitest ||
-    (!needsRustUnit && plan.nodeTestSpecs.length > 0) ||
+    (!needsRustUnit && (plan.nodeTestSpecs.length > 0 || (plan.pythonTestDirs?.length ?? 0) > 0)) ||
     plan.scriptSyntaxChecks.length > 0 ||
     (rustUnitOk && (plan.buildEngine || plan.visualRegression));
 
@@ -255,6 +264,14 @@ async function runPlan(plan) {
         fase2.push(
           run(process.execPath, ["--test", testRel], {
             label: `node-test-${path.basename(testRel)}`,
+          }).then(record),
+        );
+      }
+      for (const pyDir of plan.pythonTestDirs || []) {
+        const pyBin = process.env.AETHERIA_PYTHON || "python";
+        fase2.push(
+          run(pyBin, ["-m", "unittest", "discover", "-s", pyDir, "-p", "test_*.py", "-v"], {
+            label: `py-test-${path.basename(pyDir)}`,
           }).then(record),
         );
       }

@@ -1,0 +1,26 @@
+name: Nightly Fuzz Soak
+
+# The heavy soak/fuzz suites in core/geometry/tests/fuzz_invariants.rs are
+# marked #[ignore] so they do not run (and cannot block) every PR. This
+# workflow runs them nightly instead. Failures here are visibility signals,
+# not merge blockers.
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  geometry-fuzz:
+    name: Geometry Fuzz Invariants (nightly)
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run ignored fuzz/soak suites
+        shell: pwsh
+        run: cargo test -p geometry --test fuzz_invariants -- --ignored --nocapture

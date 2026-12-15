@@ -3186,7 +3186,7 @@ mod tests {
     fn strip_transform_evaluation() {
         use crate::compositor::{DagEvalBackend, FloatImage};
         use std::collections::BTreeMap;
-        let run = |mut strip: Strip, sources: &BTreeMap<String, FloatImage>, frame: i32| {
+        let run = |strip: Strip, sources: &BTreeMap<String, FloatImage>, frame: i32| {
             let mut stack = StripStack::new();
             stack.add_strip(strip.clone()).unwrap();
             stack.evaluate_frame(frame, sources, DagEvalBackend::Cpu)

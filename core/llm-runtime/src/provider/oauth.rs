@@ -14,7 +14,6 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::paths::{gen_id, now_ms};
 
-#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct PendingOAuthLogin {
     pub provider: String,
@@ -142,9 +141,10 @@ pub async fn handle_oauth_start(AxumPath(provider): AxumPath<String>) -> Respons
 }
 
 pub async fn handle_oauth_result(
-    AxumPath(_provider): AxumPath<String>,
+    AxumPath(provider): AxumPath<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
+    let provider = provider.to_lowercase();
     let Some(state) = q.get("state") else {
         return (
             StatusCode::BAD_REQUEST,
@@ -155,6 +155,13 @@ pub async fn handle_oauth_result(
 
     let map = get_pending_map().lock().unwrap_or_else(|e| e.into_inner());
     if let Some(entry) = map.get(state) {
+        if entry.provider != provider {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "OAuth provider mismatch" })),
+            )
+                .into_response();
+        }
         if entry.expires_at < now_ms() {
             return (
                 StatusCode::BAD_REQUEST,
@@ -198,7 +205,25 @@ pub async fn handle_oauth_callback(
     let state = q.get("state").cloned().unwrap_or_default();
 
     if code.is_empty() || state.is_empty() {
-        return Html("<html><body><h3>OAuth Error</h3><p>Missing code or state.</p></body></html>")
+        return (
+            StatusCode::BAD_REQUEST,
+            Html("<html><body><h3>OAuth Error</h3><p>Missing code or state.</p></body></html>"),
+        )
+            .into_response();
+    }
+
+    let state_valid = {
+        let map = get_pending_map().lock().unwrap_or_else(|e| e.into_inner());
+        map.get(&state)
+            .is_some_and(|entry| entry.provider == provider && entry.expires_at >= now_ms())
+    };
+    if !state_valid {
+        return (
+            StatusCode::BAD_REQUEST,
+            Html(
+                "<html><body><h3>OAuth Error</h3><p>Invalid or expired OAuth state.</p></body></html>",
+            ),
+        )
             .into_response();
     }
 
@@ -346,10 +371,46 @@ pub async fn handle_oauth_callback(
     if let Some(profile) = profile_result {
         let mut map = get_pending_map().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(entry) = map.get_mut(&state) {
-            entry.profile = Some(profile);
+            if entry.provider == provider && entry.expires_at >= now_ms() {
+                entry.profile = Some(profile);
+            }
         }
         Html("<!DOCTYPE html><html><head><title>Authentication Successful</title><style>body{font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;background:#0f1117;color:#fff;margin:0}div{text-align:center;padding:2rem;background:#1a1d26;border-radius:12px;border:1px solid #2e3444}h2{color:#4ade80;margin-top:0}</style></head><body><div><h2>Authentication Successful</h2><p>You can close this window now and return to Aetheria.</p><script>window.close();</script></div></body></html>").into_response()
     } else {
         Html("<html><body><h3>OAuth Error</h3><p>Failed to exchange token or fetch user profile.</p></body></html>").into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn oauth_result_and_callback_reject_mismatched_provider_state() {
+        let state = "test_state_provider_mismatch".to_string();
+        {
+            let mut map = get_pending_map().lock().unwrap_or_else(|e| e.into_inner());
+            map.insert(
+                state.clone(),
+                PendingOAuthLogin {
+                    provider: "google".into(),
+                    expires_at: now_ms() + 60_000,
+                    profile: None,
+                },
+            );
+        }
+        let mut q = HashMap::new();
+        q.insert("state".into(), state.clone());
+        let res = handle_oauth_result(AxumPath("github".into()), Query(q)).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+        let mut cq = HashMap::new();
+        cq.insert("code".into(), "dummy_code".into());
+        cq.insert("state".into(), state.clone());
+        let cb_res = handle_oauth_callback(AxumPath("github".into()), Query(cq)).await;
+        assert_eq!(cb_res.status(), StatusCode::BAD_REQUEST);
+
+        let mut map = get_pending_map().lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(&state);
     }
 }

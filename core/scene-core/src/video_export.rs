@@ -878,7 +878,7 @@ pub fn render_unified_scene_to_mp4(
 /// supporting multi-shot cuts, cross-dissolve blending, and post-render look-dev grading.
 pub fn render_sequenced_frame_rgba(
     scene: &mut UnifiedScene,
-    mut renderer: Option<&mut RigRenderer>,
+    renderer: Option<&mut RigRenderer>,
     sequencer: &crate::sequencer::ShotSequencer,
     compositor: Option<&crate::compositor::CompositorStack>,
     width: u32,

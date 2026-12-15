@@ -1,4 +1,4 @@
-﻿//! Contact manifold data and sequential-impulse contact solvers.
+//! Contact manifold data and sequential-impulse contact solvers.
 use super::body::JoltBody;
 use super::types::JoltBodyId;
 use glam::Vec3;
@@ -23,9 +23,6 @@ pub struct JoltContactManifold {
 pub(super) fn solve_contact_velocity(
     bodies: &mut BTreeMap<JoltBodyId, JoltBody>,
     c: &mut JoltContactManifold,
-    dt: f32,
-    baumgarte: f32,
-    slop: f32,
     rest_bias: f32,
 ) {
     let (ba_pos, ba_v, ba_w, ba_im, ba_ii) = {
@@ -62,9 +59,9 @@ pub(super) fn solve_contact_velocity(
         return;
     }
 
-    // Keep Baumgarte velocity bias bounded and invariant under fine substeps (`MOT-03`).
-    let bias = ((baumgarte / dt.max(1.0 / 60.0)) * (c.penetration - slop).max(0.0)).min(2.0);
-    let dj = (-(vn) + bias.max(rest_bias)) / k_n;
+    // Split-impulse contact solver: `solve_contact_position` resolves geometric overlap in position
+    // space without injecting Baumgarte launch velocity into initially penetrating resting bodies.
+    let dj = (-(vn) + rest_bias) / k_n;
     let old_j = c.normal_impulse;
     c.normal_impulse = (old_j + dj).max(0.0);
     let applied_j = c.normal_impulse - old_j;
@@ -104,7 +101,8 @@ pub(super) fn solve_contact_velocity(
 
 pub(super) fn solve_contact_position(
     bodies: &mut BTreeMap<JoltBodyId, JoltBody>,
-    c: &JoltContactManifold,
+    c: &mut JoltContactManifold,
+    dt: f32,
     slop: f32,
 ) {
     let im_a = bodies[&c.body_a].inv_mass;
@@ -113,10 +111,15 @@ pub(super) fn solve_contact_position(
     if sum_im <= 1e-8 {
         return;
     }
-    let corr = (c.penetration - slop).max(0.0) * 0.45 / sum_im;
-    if corr <= 0.0 {
+    // Bound positional recovery rate (<= 2.0 m/s equivalent) and consume solved penetration
+    // across `position_steps` so multiple iterations cannot overshoot past contact surface.
+    let max_step_corr = (2.0 * dt.max(1e-4)).max(0.0);
+    let applied = ((c.penetration - slop).max(0.0) * 0.45).min(max_step_corr);
+    if applied <= 0.0 {
         return;
     }
+    c.penetration = (c.penetration - applied).max(0.0);
+    let corr = applied / sum_im;
     if im_a > 0.0 {
         bodies.get_mut(&c.body_a).unwrap().position -= c.normal * (corr * im_a);
     }

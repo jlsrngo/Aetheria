@@ -367,7 +367,7 @@ impl Camera {
                     c.shift_x = self.shift_x - sign * half / denom;
                 }
             }
-            (c)
+            c
         };
         (mk(-1.0), mk(1.0))
     }

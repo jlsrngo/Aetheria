@@ -557,7 +557,7 @@ impl UnifiedScene {
                             && e.influence.passes(&evaluated, &layer_ref.name, &bone_names_local)
                     });
                     // D1/M2: modifier stack (inline Armature + layer.pass_index).
-                    let pieces = active_stack.apply_with_poses(
+                    let mut pieces = active_stack.apply_with_poses(
                         &evaluated,
                         sample_frame,
                         &layer_ref.name,
@@ -565,6 +565,64 @@ impl UnifiedScene {
                         &skin_mats,
                         &bone_order,
                     );
+                    // G34/37: evaluate arbitrary Geometry Nodes modifier entries over GP strokes.
+                    for entry in &active_stack.modifiers {
+                        let crate::grease_pencil::GpModifier::GeometryNodes {
+                            graph_name,
+                            inline_graph,
+                        } = &entry.modifier
+                        else {
+                            continue;
+                        };
+                        if !entry.influence.enabled || entry.influence.influence <= 0.0 {
+                            continue;
+                        }
+                        let resolved_graph = inline_graph.as_ref().or_else(|| {
+                            self.geo_node_graphs
+                                .get(graph_name)
+                                .or_else(|| self.geo_node_graphs.get(name))
+                                .and_then(|v| v.first())
+                        });
+                        if let Some(graph) = resolved_graph {
+                            let scene_time_s =
+                                sample_frame_f64 / (crate::grease_pencil::GP_DEFAULT_FPS as f64);
+                            let mut next_pieces = Vec::with_capacity(pieces.len());
+                            for p in pieces {
+                                if !entry.influence.passes_with_pass(
+                                    &p,
+                                    &layer_ref.name,
+                                    layer_ref.pass_index,
+                                    &bone_names_local,
+                                ) {
+                                    next_pieces.push(p);
+                                    continue;
+                                }
+                                match crate::grease_pencil::gp_evaluate_geometry_nodes(
+                                    std::slice::from_ref(&p),
+                                    &layer_ref.name,
+                                    p.depth_order_3d,
+                                    graph,
+                                    &BTreeMap::new(),
+                                    scene_time_s,
+                                ) {
+                                    Ok(gn_out) => {
+                                        for (idx_gn, mut s_out) in gn_out.into_iter().enumerate() {
+                                            if idx_gn == 0 && entry.influence.influence < 0.9999 {
+                                                s_out = crate::grease_pencil::gp_blend_stroke_pair_public(
+                                                    &p,
+                                                    &s_out,
+                                                    entry.influence.influence,
+                                                );
+                                            }
+                                            next_pieces.push(s_out);
+                                        }
+                                    }
+                                    Err(_) => next_pieces.push(p),
+                                }
+                            }
+                            pieces = next_pieces;
+                        }
+                    }
                     let fx_override = apply_gp_shader_fx_param_overrides(
                         name,
                         &datablock.shader_fx,
@@ -699,16 +757,9 @@ impl UnifiedScene {
                             None => self.build_order.clone(),
                         };
                         let mut tpl = crate::grease_pencil::GpStroke::default();
-                        let mat_ref = layer_material
-                            .as_ref()
-                            .or_else(|| datablock.materials.first());
-                        let stroke_col = mat_ref
-                            .and_then(|m| datablock.material_styles.get(m))
-                            .map(|s| s.stroke_color)
-                            .unwrap_or([0.0, 0.0, 0.0, 1.0]);
                         let mut tp = crate::grease_pencil::GpPoint::new(0.0, 0.0, 0.0);
                         tp.radius = la_params.radius * 0.5;
-                        tp.color = stroke_col;
+                        tp.color = [0.0; 4];
                         tpl.points.push(tp);
                         for target_id in targets {
                             let mesh = shrinkwrap_cache
@@ -727,7 +778,7 @@ impl UnifiedScene {
                             ) {
                                 for p in &mut s.points {
                                     p.radius = la_params.radius * 0.5;
-                                    p.color = stroke_col;
+                                    p.color = [0.0; 4];
                                     let pv = glam::Vec3::from_array(p.co);
                                     let to_eye = (eye_v - pv).normalize_or_zero();
                                     p.co = (pv + to_eye * 0.05).to_array();
@@ -991,14 +1042,6 @@ impl UnifiedScene {
 
     pub(crate) fn evaluate_at_uncached(&self, time_s: f32) -> Result<EvaluatedSceneFrame, String> {
         self.evaluate_at_uncached_ex_cam(time_s, true, None)
-    }
-
-    pub(crate) fn evaluate_at_uncached_ex(
-        &self,
-        time_s: f32,
-        apply_gp_stroke_shader_fx: bool,
-    ) -> Result<EvaluatedSceneFrame, String> {
-        self.evaluate_at_uncached_ex_cam(time_s, apply_gp_stroke_shader_fx, None)
     }
 
     pub(crate) fn evaluate_at_uncached_ex_cam(

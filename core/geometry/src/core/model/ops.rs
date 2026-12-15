@@ -547,7 +547,6 @@ pub(super) fn edge_face_map(mesh: &PolyMesh) -> BTreeMap<(usize, usize), Vec<usi
 /// Dissolves selected edges shared by exactly two faces, merging each pair into one
 /// polygon (Blender BMesh `dissolve_edges`).
 pub fn dissolve_edges(mesh: &PolyMesh, sel: &EdgeSelector, op_id: u32) -> Result<PolyMesh, String> {
-    use crate::core::selector::EdgeSelector;
     let _ = sel;
     let targets = sel.select(mesh);
     let mut out = mesh.clone();
@@ -747,7 +746,6 @@ pub fn dissolve_limited(
     opts: DissolveLimitedOptions,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    use crate::core::selector::EdgeSelector;
     if !opts.angle_limit_deg.is_finite() {
         return Err("[CHECK] dissolve_limited angle_limit must be finite".into());
     }

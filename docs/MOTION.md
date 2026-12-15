@@ -15,7 +15,7 @@
 `core/motion` is the sole authoritative owner within Aetheria for:
 - motion grammar & IR (`core/motion/src/lang/`, `grammar/aetheria_motion.gbnf`, `UniversalMotionDoc` -> `MotionIrProgram`);
 - deterministic time sampling, easing, blending, and channel conflict coordination (`SimulationWorld::sample_interpolated`, `core/motion/src/core/timeline/coordinator.rs`);
-- pure-Rust, WASM-safe JoltPhysics rigid bodies, broadphase/narrowphase collision, sequential impulse constraints, `JoltCharacterVirtual`, and `JoltRagdoll` (`core/motion/src/core/sim/jolt_physics.rs`);
+- pure-Rust, WASM-safe JoltPhysics rigid bodies, broadphase/narrowphase collision, sequential impulse constraints, `JoltCharacterVirtual`, and `JoltRagdoll` (`core/motion/src/core/sim/jolt_physics/`);
 - authoritative XPBD cloth & hair/strand dynamics (`core/motion/src/core/sim/xpbd_softbody.rs`) and secondary spring dynamics (`core/motion/src/core/sim/secondary_physics.rs`);
 - particle emitters (`assets/fx/*.emitter.json`);
 - exporting evaluated world/bone snapshots (`WorldSnapshot`, `snapshot_to_pose_map`) for `UnifiedScene` and `core/rigging`.
@@ -35,7 +35,7 @@
 | Improvement / Fix Needed | Exact Place to Implement | Forbidden Alternative |
 |---|---|---|
 | New motion operation, curve/easing, track blending, or conflict rules | `core/motion/src/core/{ir/motion_ir,timeline/interpolation,timeline/coordinator,timeline/kernel,timeline/world}.rs` + `core/motion/src/lang/` + `grammar/aetheria_motion.gbnf` | Never add a meta-orchestrator or duplicate timeline interpreter in `core/scene-core` or `apps/`. |
-| Rigid bodies, collision shapes, joint constraints, character ground contact, or ragdolls | `core/motion/src/core/sim/jolt_physics.rs` | Never build a toy `physics_bridge` solver in `core/scene-core` or `core/render-gpu`. |
+| Rigid bodies, collision shapes, joint constraints, character ground contact, or ragdolls | `core/motion/src/core/sim/jolt_physics/` | Never build a toy `physics_bridge` solver in `core/scene-core` or `core/render-gpu`. |
 | Cloth, cape, hair strands, or soft-body deformation | `core/motion/src/core/sim/xpbd_softbody.rs` & `core/motion/src/core/sim/secondary_physics.rs` | Never add a browser JS/TS cloth solver in `apps/`. |
 | Particle FX emitters | `core/motion/src/core/sim/particles.rs` + data-driven `assets/fx/*.emitter.json` | Never hardcode particle loops in `core/render-gpu` or HTML scripts. |
 | IK accuracy inside kinematic chains | `core/rigging/src/solve/` (invoked from `core/motion/src/core/timeline/kernel.rs`) | Never re-implement FABRIK/CCD inside `core/motion`. |
@@ -66,8 +66,8 @@ Universal Motion JSON -> motion::lang -> MotionIrProgram -> SimulationWorld
 
 ## 6. Implementation Reference (Current `main`)
 
-- **Crate:** `core/motion` (`core/{ir/{contract,motion_ir,registry},timeline/{world,kernel,interpolation,coordinator},sim/{jolt_physics,xpbd_softbody,secondary_physics,particles}}.rs`, `lang/{SPEC_MOTION_GBNF, eval_motion_json}`).
-- **Engine tool & runtime integration:** `core/llm-runtime/src/tool/universal_motion_tool.rs` and `core/scene-core/src/unified_scene.rs`.
+- **Crate:** `core/motion` (`core/{ir/{contract,motion_ir,registry},timeline/{world,kernel,interpolation,coordinator},sim/{jolt_physics/,xpbd_softbody.rs,secondary_physics.rs,particles.rs}}`, `lang/{SPEC_MOTION_GBNF, eval_motion_json}`).
+- **Engine tool & runtime integration:** `core/llm-runtime/src/tool/universal_motion_tool.rs` and `core/scene-core/src/unified_scene/`.
 - **Tests:** `cargo test -p motion` and `core/studio-host/tests/runtime_authority_and_character_benchmark_e2e.rs`.
 
 ## 7. Governing Rule
