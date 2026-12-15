@@ -309,6 +309,45 @@ fn solve_abf_angles(
     alpha
 }
 
+/// Farthest pair (by squared 3D distance) among `cand` candidate vertices.
+///
+/// Exact exhaustive search for up to 128 candidates. Above that, a
+/// deterministic two-sweep farthest-point search over ALL candidates
+/// (farthest from `cand[0]`, then farthest from that point): the previous
+/// first-128 cap meant boundary vertices past position 128 in hash order
+/// could never become ABF anchors (audit residual, E8-adjacent).
+/// Returns `(p0, p1, squared_distance)`; requires `cand.len() >= 2`.
+fn farthest_pair(verts_3d: &[Vec3], cand: &[usize]) -> (usize, usize, f64) {
+    fn farthest_from(verts_3d: &[Vec3], cand: &[usize], from: usize) -> (usize, f64) {
+        let mut best = (cand[0], -1.0f64);
+        for &c in cand {
+            let d2 = (verts_3d[c] - verts_3d[from]).len_sq();
+            if d2 > best.1 {
+                best = (c, d2);
+            }
+        }
+        best
+    }
+    if cand.len() <= 128 {
+        let (mut p0, mut p1, mut best_d2) = (cand[0], cand[1], -1.0f64);
+        for i in 0..cand.len() {
+            for j in (i + 1)..cand.len() {
+                let d2 = (verts_3d[cand[i]] - verts_3d[cand[j]]).len_sq();
+                if d2 > best_d2 {
+                    best_d2 = d2;
+                    p0 = cand[i];
+                    p1 = cand[j];
+                }
+            }
+        }
+        (p0, p1, best_d2)
+    } else {
+        let (a, _) = farthest_from(verts_3d, cand, cand[0]);
+        let (b, d2) = farthest_from(verts_3d, cand, a);
+        (a, b, d2)
+    }
+}
+
 /// Reconstruct 2D UV coordinates from optimal ABF triangle angles via sparse
 /// normal-equation Conjugate Gradient (minimizing `sum_t |M_t * z|^2` with two
 /// pins: user pins when `>= 2` exist in this chart, else the two farthest
@@ -363,18 +402,11 @@ fn reconstruct_uvs_from_angles(
     } else {
         &fallback_verts[..]
     };
-    let (mut p0, mut p1) = (cand[0], cand[1]);
-    let mut best_d2 = -1.0f64;
-    for i in 0..cand.len().min(128) {
-        for j in (i + 1)..cand.len().min(128) {
-            let d2 = (verts_3d[cand[i]] - verts_3d[cand[j]]).len_sq();
-            if d2 > best_d2 {
-                best_d2 = d2;
-                p0 = cand[i];
-                p1 = cand[j];
-            }
-        }
-    }
+    // Deterministic candidate order: boundary collection above iterates a
+    // HashMap, so sort by vertex index before choosing anchors.
+    let mut cand_sorted: Vec<usize> = cand.to_vec();
+    cand_sorted.sort_unstable();
+    let (p0, p1, best_d2) = farthest_pair(verts_3d, &cand_sorted);
     let pin_dist = best_d2.max(1e-12).sqrt();
 
     // Unknown mapping: each non-pinned vertex has 2 DOFs (u, v).
@@ -1090,5 +1122,76 @@ mod tests {
             .flat_map(|f| f.uvs.iter().map(|u| u[0]))
             .fold(0.0f32, f32::max);
         assert!(max_u <= 0.501, "aspect=2.0 must compress U into [0,0.5], got {max_u}");
+    }
+
+    #[test]
+    fn farthest_pair_exact_for_small_candidate_sets() {
+        // Cube corners: diameter pair is a body diagonal (d2 = 12).
+        let pts: Vec<Vec3> = (0..8)
+            .map(|i| {
+                Vec3::new(
+                    if i & 1 == 0 { 0.0 } else { 2.0 },
+                    if i & 2 == 0 { 0.0 } else { 2.0 },
+                    if i & 4 == 0 { 0.0 } else { 2.0 },
+                )
+            })
+            .collect();
+        let cand: Vec<usize> = (0..8).collect();
+        let (a, b, d2) = farthest_pair(&pts, &cand);
+        assert!((d2 - 12.0).abs() < 1e-9, "body diagonal d2={d2}");
+        assert_ne!(a, b);
+        assert_eq!(pts[a].x + pts[b].x, 2.0);
+        assert_eq!(pts[a].y + pts[b].y, 2.0);
+        assert_eq!(pts[a].z + pts[b].z, 2.0);
+    }
+
+    #[test]
+    fn farthest_pair_reaches_tail_anchors_beyond_128() {
+        // Audit residual: with 300 candidates on a line, the diameter
+        // endpoints are candidates 0 and 299. The old first-128 cap could
+        // never select candidate 299 (d2 would cap at 127^2).
+        let pts: Vec<Vec3> = (0..300).map(|i| Vec3::new(i as f64, 0.0, 0.0)).collect();
+        let cand: Vec<usize> = (0..300).collect();
+        let (a, b, d2) = farthest_pair(&pts, &cand);
+        let pair: Vec<usize> = {
+            let mut v = vec![a, b];
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(pair, vec![0, 299]);
+        assert!((d2 - 299.0 * 299.0).abs() < 1e-6, "d2={d2}");
+    }
+
+    #[test]
+    fn reconstruct_pins_strip_endpoints_beyond_candidate_cap() {
+        // Long flat strip (180x3): boundary diameter endpoints are the
+        // strip corners. Vertex 0 must end up pinned at a u-extreme.
+        let (nx, ny) = (180usize, 3usize);
+        let mut pts = Vec::new();
+        for j in 0..ny {
+            for i in 0..nx {
+                pts.push(Vec3::new(i as f64, j as f64, 0.0));
+            }
+        }
+        let mut tris = Vec::new();
+        for j in 0..ny - 1 {
+            for i in 0..nx - 1 {
+                let a = j * nx + i;
+                let b = a + 1;
+                let c = a + nx;
+                let d = c + 1;
+                tris.push([a, b, d]);
+                tris.push([a, d, c]);
+            }
+        }
+        let angles: Vec<[f64; 3]> = tris
+            .iter()
+            .map(|t| tri_3d_angles(pts[t[0]], pts[t[1]], pts[t[2]]))
+            .collect();
+        let uvs = reconstruct_uvs_from_angles(pts.len(), &tris, &angles, &pts, &[]);
+        assert_eq!(uvs.len(), pts.len());
+        assert!(uvs[0][1].abs() < 1e-9, "vertex 0 pinned on u axis: {:?}", uvs[0]);
+        assert!(uvs[0][0] > 170.0, "vertex 0 should be a far pin (u={})", uvs[0][0]);
+        assert!(uvs.iter().any(|uv| uv[0].abs() < 1e-9 && uv[1].abs() < 1e-9));
     }
 }
