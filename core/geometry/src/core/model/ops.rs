@@ -600,8 +600,36 @@ fn join_pair_across_edge(out: &mut PolyMesh, a: usize, b: usize, op_id: u32) {
         }
     }
 }
-/// Spins selected vertices around an axis through `center` (Blender BMesh `spin` operator),
-/// emitting quad strips between successive rotation steps along `axis` by `screw_offset`.
+/// Options for spin_verts_ex (Blender BMesh spin operator slots).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpinOptions {
+    pub angle_deg: f64,
+    pub steps: usize,
+    pub screw_offset: f64,
+    /// Duplicate mode: rotated copies per step, no connecting walls.
+    /// Extrude mode (false) walls consecutive rings and copies faces.
+    pub duplicate: bool,
+    /// Extrude mode only: splice the final step back to the originals
+    /// (requires 360deg total, zero offset, steps >= 3).
+    pub merge: bool,
+}
+
+impl Default for SpinOptions {
+    fn default() -> Self {
+        Self {
+            angle_deg: 90.0,
+            steps: 1,
+            screw_offset: 0.0,
+            duplicate: false,
+            merge: false,
+        }
+    }
+}
+
+/// Spins selected vertices around an axis through center (Blender BMesh spin
+/// operator), legacy extrude-mode entry point (audit A4): wall strips
+/// between successive rotation steps plus rotated copies of incident
+/// faces at each step. Prefer spin_verts_ex for duplicate/merge modes.
 pub fn spin_verts(
     mesh: &PolyMesh,
     vert_indices: &[usize],
@@ -612,6 +640,35 @@ pub fn spin_verts(
     screw_offset: f64,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    spin_verts_ex(
+        mesh,
+        vert_indices,
+        center,
+        axis,
+        &SpinOptions {
+            angle_deg,
+            steps,
+            screw_offset,
+            duplicate: false,
+            merge: false,
+        },
+        op_id,
+    )
+}
+
+fn spin_rotate_dir(v: Vec3, axis_u: Vec3, angle: f64) -> Vec3 {
+    let (s, c) = angle.sin_cos();
+    v * c + axis_u.cross(v) * s + axis_u * (axis_u.dot(v) * (1.0 - c))
+}
+
+pub fn spin_verts_ex(
+    mesh: &PolyMesh,
+    vert_indices: &[usize],
+    center: Vec3,
+    axis: Vec3,
+    opts: &SpinOptions,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     if vert_indices.is_empty() {
         return Err("[CHECK] spin_verts needs at least one vertex".into());
     }
@@ -619,65 +676,265 @@ pub fn spin_verts(
         || !center.x.is_finite()
         || !center.y.is_finite()
         || !center.z.is_finite()
-        || !angle_deg.is_finite()
-        || !screw_offset.is_finite()
+        || !opts.angle_deg.is_finite()
+        || !opts.screw_offset.is_finite()
     {
         return Err("[CHECK] spin_verts axis/angle/offset must be finite with non-zero axis".into());
     }
+    // Audit A4: steps were silently clamped to 1..256; validate instead.
+    if opts.steps == 0 {
+        return Err("[CHECK] spin_verts steps must be at least 1".into());
+    }
+    if opts.steps > 256 {
+        return Err(format!("[CHECK] spin_verts steps {} exceeds maximum 256", opts.steps));
+    }
+    let full_turn = {
+        let m = opts.angle_deg.rem_euclid(360.0);
+        m < 1e-9 || m > 360.0 - 1e-9
+    };
+    let merge = opts.merge && !opts.duplicate;
+    if merge && !(full_turn && opts.screw_offset == 0.0 && opts.steps >= 3) {
+        return Err(
+            "[CHECK] spin merge requires steps >= 3, a full 360deg turn and zero screw offset"
+                .into(),
+        );
+    }
     let axis_u = axis.normalized();
-    let steps = steps.clamp(1, 256);
+    let steps = opts.steps;
+    let total_rad = opts.angle_deg.to_radians();
     let selected: std::collections::BTreeSet<usize> = vert_indices.iter().copied().collect();
     for &vi in &selected {
         if vi >= mesh.verts.len() {
             return Err(format!("[CHECK] spin_verts index {vi} out of range"));
         }
     }
+    let rotate_at = |vi: usize, step: usize| -> Vec3 {
+        let frac = step as f64 / steps as f64;
+        let rel = mesh.verts[vi] - center;
+        let rotated = spin_rotate_dir(rel, axis_u, total_rad * frac);
+        center + rotated + axis_u * (opts.screw_offset * frac)
+    };
     let mut out = mesh.clone();
-    // step_copies[s] maps original vert -> new vert index at step s (step 0 = original).
-    let mut step_copies: Vec<std::collections::BTreeMap<usize, usize>> = Vec::with_capacity(steps);
-    for s in 1..=steps {
-        let frac = s as f64 / steps as f64;
-        let angle = angle_deg.to_radians() * frac;
-        let (sin_a, cos_a) = angle.sin_cos();
-        let mut map = std::collections::BTreeMap::new();
-        for &vi in &selected {
-            let rel = mesh.verts[vi] - center;
-            let rotated = rel * cos_a + axis_u.cross(rel) * sin_a + axis_u * (rel.dot(axis_u) * (1.0 - cos_a));
-            let moved = center + rotated + axis_u * (screw_offset * frac);
-            map.insert(vi, out.verts.len());
-            out.verts.push(moved);
+    let vn_aligned = mesh.vertex_normals.len() == mesh.verts.len();
+    let skin_aligned = mesh.skin_vertices.len() == mesh.verts.len();
+    let push_vert_row = |out: &mut PolyMesh, src_vi: usize, step: usize| {
+        if vn_aligned {
+            let ang = total_rad * step as f64 / steps as f64;
+            out.vertex_normals
+                .push(spin_rotate_dir(mesh.vertex_normals[src_vi], axis_u, ang));
         }
-        step_copies.push(map);
-    }
-    for step in 0..steps {
-        for face in &mesh.faces {
-            let m = face.verts.len();
-            if m < 2 {
-                continue;
-            }
-            for i in 0..m {
-                let a = face.verts[i];
-                let b = face.verts[(i + 1) % m];
-                if !selected.contains(&a) && !selected.contains(&b) {
+        if skin_aligned {
+            out.skin_vertices.push(mesh.skin_vertices[src_vi].clone());
+        }
+    };
+    let layer_names: Vec<String> = mesh.uv_layers.keys().cloned().collect();
+    let mut new_faces: Vec<Face> = Vec::new();
+    let mut new_layer_entries: Vec<Vec<Vec<[f32; 2]>>> = Vec::new();
+    let incident: Vec<bool> = mesh
+        .faces
+        .iter()
+        .map(|f| f.verts.iter().any(|vi| selected.contains(vi)))
+        .collect();
+    if opts.duplicate {
+        // Duplicate mode: fully disjoint rotated copies per step, no walls.
+        for step in 1..=steps {
+            let mut map: std::collections::BTreeMap<usize, usize> =
+                std::collections::BTreeMap::new();
+            for (fi, face) in mesh.faces.iter().enumerate() {
+                if !incident[fi] {
                     continue;
                 }
-                let resolve = |step: usize, vi: usize| -> usize {
-                    if step == 0 || !selected.contains(&vi) {
-                        vi
-                    } else {
-                        step_copies[step - 1][&vi]
+                let mut nf = face.clone();
+                nf.verts = face
+                    .verts
+                    .iter()
+                    .map(|&vi| {
+                        *map.entry(vi).or_insert_with(|| {
+                            push_vert_row(&mut out, vi, step);
+                            let id = out.verts.len();
+                            out.verts.push(rotate_at(vi, step));
+                            id
+                        })
+                    })
+                    .collect();
+                nf.op_id = op_id;
+                if face.corner_normals.len() == face.verts.len() {
+                    let ang = total_rad * step as f64 / steps as f64;
+                    for n in &mut nf.corner_normals {
+                        *n = spin_rotate_dir(*n, axis_u, ang);
                     }
-                };
-                let quad = [resolve(step, a), resolve(step + 1, a), resolve(step + 1, b), resolve(step, b)];
-                if quad.windows(2).all(|w| w[0] != w[1]) && quad[0] != quad[3] {
+                }
+                new_faces.push(nf);
+                new_layer_entries.push(
+                    layer_names
+                        .iter()
+                        .map(|name| {
+                            mesh.uv_layers
+                                .get(name)
+                                .and_then(|l| l.get(fi))
+                                .cloned()
+                                .unwrap_or_default()
+                        })
+                        .collect(),
+                );
+            }
+        }
+    } else {
+        // Extrude mode: per-step maps for selected verts (final step maps
+        // to originals when merging), face copies per step, walls between rings.
+        let last_new_step = if merge { steps - 1 } else { steps };
+        let mut step_maps: Vec<std::collections::BTreeMap<usize, usize>> = Vec::new();
+        for step in 1..=last_new_step {
+            let mut map = std::collections::BTreeMap::new();
+            for &vi in &selected {
+                push_vert_row(&mut out, vi, step);
+                let id = out.verts.len();
+                out.verts.push(rotate_at(vi, step));
+                map.insert(vi, id);
+            }
+            step_maps.push(map);
+        }
+        let resolve = |step_maps: &Vec<std::collections::BTreeMap<usize, usize>>,
+                       ring: usize,
+                       vi: usize|
+         -> usize {
+            if ring == 0 || !selected.contains(&vi) || (merge && ring == steps) {
+                vi
+            } else {
+                step_maps[ring - 1][&vi]
+            }
+        };
+        for step in 1..=steps {
+            let is_final_merge = merge && step == steps;
+            if !is_final_merge {
+                for (fi, face) in mesh.faces.iter().enumerate() {
+                    if !incident[fi] {
+                        continue;
+                    }
                     let mut nf = face.clone();
-                    nf.verts = smallvec![quad[0], quad[1], quad[2], quad[3]];
+                    nf.verts = face
+                        .verts
+                        .iter()
+                        .map(|&vi| {
+                            if selected.contains(&vi) {
+                                step_maps[step - 1][&vi]
+                            } else {
+                                vi
+                            }
+                        })
+                        .collect();
                     nf.op_id = op_id;
-                    out.faces.push(nf);
+                    if face.corner_normals.len() == face.verts.len() {
+                        let ang = total_rad * step as f64 / steps as f64;
+                        for n in &mut nf.corner_normals {
+                            *n = spin_rotate_dir(*n, axis_u, ang);
+                        }
+                    }
+                    new_faces.push(nf);
+                    new_layer_entries.push(
+                        layer_names
+                            .iter()
+                            .map(|name| {
+                                mesh.uv_layers
+                                    .get(name)
+                                    .and_then(|l| l.get(fi))
+                                    .cloned()
+                                    .unwrap_or_default()
+                            })
+                            .collect(),
+                    );
+                }
+            }
+            // Walls between ring step-1 and ring step.
+            for (fi, face) in mesh.faces.iter().enumerate() {
+                let m = face.verts.len();
+                if m < 2 {
+                    continue;
+                }
+                let uv_map = op_uv_map(face);
+                let has_uvs = face.uvs.len() == m;
+                let has_col = face.colors.len() == m;
+                let has_cn = face.corner_normals.len() == m;
+                for i in 0..m {
+                    let a = face.verts[i];
+                    let b = face.verts[(i + 1) % m];
+                    if !selected.contains(&a) && !selected.contains(&b) {
+                        continue;
+                    }
+                    let quad = [
+                        resolve(&step_maps, step - 1, a),
+                        resolve(&step_maps, step, a),
+                        resolve(&step_maps, step, b),
+                        resolve(&step_maps, step - 1, b),
+                    ];
+                    if !(quad.windows(2).all(|w| w[0] != w[1]) && quad[0] != quad[3]) {
+                        continue;
+                    }
+                    let mut nf = face.clone();
+                    nf.verts = smallvec::smallvec![quad[0], quad[1], quad[2], quad[3]];
+                    nf.op_id = op_id;
+                    if has_uvs {
+                        let (ua, ub) = (uv_map[&a], uv_map[&b]);
+                        nf.uvs = vec![ua, ua, ub, ub];
+                    } else {
+                        nf.uvs.clear();
+                    }
+                    if has_col {
+                        let (ca, cb) = (face.colors[i], face.colors[(i + 1) % m]);
+                        nf.colors = vec![ca, ca, cb, cb];
+                    } else {
+                        nf.colors.clear();
+                    }
+                    if has_cn {
+                        let (na, nb) = (face.corner_normals[i], face.corner_normals[(i + 1) % m]);
+                        let a0 = total_rad * (step - 1) as f64 / steps as f64;
+                        let a1 = total_rad * step as f64 / steps as f64;
+                        nf.corner_normals = vec![
+                            spin_rotate_dir(na, axis_u, a0),
+                            spin_rotate_dir(na, axis_u, a1),
+                            spin_rotate_dir(nb, axis_u, a1),
+                            spin_rotate_dir(nb, axis_u, a0),
+                        ];
+                    } else {
+                        nf.corner_normals.clear();
+                    }
+                    new_faces.push(nf);
+                    new_layer_entries.push(
+                        layer_names
+                            .iter()
+                            .map(|name| {
+                                let src = mesh.uv_layers.get(name).and_then(|l| l.get(fi));
+                                match src {
+                                    Some(uvs) if uvs.len() == m => {
+                                        vec![uvs[i], uvs[i], uvs[(i + 1) % m], uvs[(i + 1) % m]]
+                                    }
+                                    _ => Vec::new(),
+                                }
+                            })
+                            .collect(),
+                    );
                 }
             }
         }
     }
+    if !vn_aligned {
+        out.vertex_normals.clear();
+    }
+    if !skin_aligned {
+        out.skin_vertices.clear();
+    }
+    // Append emitted faces and their aligned named-layer entries.
+    for (name, _orig) in &mesh.uv_layers {
+        if let Some(l) = out.uv_layers.get_mut(name) {
+            for entry in new_layer_entries.iter().map(|e| {
+                let li = layer_names.iter().position(|n| n == name).unwrap();
+                e[li].clone()
+            }) {
+                l.push(entry);
+            }
+        }
+    }
+    out.faces.extend(new_faces);
     Ok(out)
 }
 
@@ -2484,6 +2741,71 @@ mod bmesh_ops_tests {
         assert_eq!(out.faces.len(), 1, "merged strip is one face: {:?}", out.faces.len());
         assert_eq!(out.verts.len(), 4, "straight middle verts dissolved away");
         assert_eq!(out.faces[0].verts.len(), 4);
+    }
+
+    #[test]
+    fn spin_extrude_creates_step_face_copies() {
+        // Audit A4: spin only emitted wall quads — the rotated copies of
+        // incident faces at each step (Blender extrude path) must exist.
+        let base = make_box(2.0, 2.0, 2.0, 1);
+        let top: Vec<usize> = base.faces[0].verts.iter().copied().collect();
+        let out = spin_verts(&base, &top, Vec3::ZERO, Vec3::Z, 45.0, 1, 0.0, 3).unwrap();
+        let n0 = base.verts.len();
+        assert!(
+            out.faces.iter().any(|f| f.verts.iter().all(|&vi| vi >= n0)),
+            "a fully-copied step face must exist (all verts new)"
+        );
+    }
+
+    #[test]
+    fn spin_duplicate_mode_copies_without_walls() {
+        // Audit A4: duplicate mode duplicates incident faces per step
+        // with no connecting walls (Blender use_duplicate).
+        let base = make_box(2.0, 2.0, 2.0, 1);
+        let top: Vec<usize> = base.faces[0].verts.iter().copied().collect();
+        let opts = SpinOptions {
+            angle_deg: 90.0,
+            steps: 2,
+            screw_offset: 0.0,
+            duplicate: true,
+            merge: false,
+        };
+        let out = spin_verts_ex(&base, &top, Vec3::ZERO, Vec3::Z, &opts, 3).unwrap();
+        // 5 incident faces (top + 4 sides) copied twice, plus 6 originals.
+        assert_eq!(out.faces.len(), 6 + 2 * 5);
+        let n0 = base.verts.len();
+        assert!(
+            out.faces[6..].iter().all(|f| f.verts.iter().all(|&vi| vi >= n0)),
+            "duplicate copies are fully disjoint"
+        );
+    }
+
+    #[test]
+    fn spin_merge_closes_full_turn_and_validates() {
+        // Audit A4: merge mode splices the final step back to the
+        // originals (360deg, zero offset, steps>=3); invalid combos Err.
+        let base = make_box(2.0, 2.0, 2.0, 1);
+        let top: Vec<usize> = base.faces[0].verts.iter().copied().collect();
+        let opts = SpinOptions {
+            angle_deg: 360.0,
+            steps: 4,
+            screw_offset: 0.0,
+            duplicate: false,
+            merge: true,
+        };
+        let out = spin_verts_ex(&base, &top, Vec3::ZERO, Vec3::Z, &opts, 3).unwrap();
+        // 3 intermediate steps x 4 top verts as new verts; final step reuses originals.
+        assert_eq!(out.verts.len(), base.verts.len() + 12);
+        let bad = SpinOptions {
+            angle_deg: 360.0,
+            steps: 4,
+            screw_offset: 0.5,
+            duplicate: false,
+            merge: true,
+        };
+        assert!(spin_verts_ex(&base, &top, Vec3::ZERO, Vec3::Z, &bad, 3).is_err());
+        assert!(spin_verts(&base, &top, Vec3::ZERO, Vec3::Z, 90.0, 0, 0.0, 3).is_err());
+        assert!(spin_verts(&base, &top, Vec3::ZERO, Vec3::Z, 90.0, 257, 0.0, 3).is_err());
     }
 
     #[test]
