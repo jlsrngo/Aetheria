@@ -19,7 +19,6 @@ pub mod remesh;
 pub mod repair;
 pub mod subdiv;
 pub mod uv;
-pub mod uv_policy;
 pub mod voxel;
 
 #[cfg(test)]

@@ -5,24 +5,143 @@ use crate::core::deform::{
 };
 use crate::core::math::Vec3;
 use crate::core::ops::{
-    array_fit_curve, array_fit_length, array_linear, bevel_edges_ex, bevel_vertices, mirror_mesh,
-    subsurf_catmull_clark_creased, subsurf_catmull_clark_ex, BevelOptions,
+    array_fit_curve, array_fit_length, array_linear, bevel_edges_ex, bevel_vertices, dissolve_limited,
+    mirror_mesh, subsurf_catmull_clark_creased, subsurf_catmull_clark_ex, unsubdivide_faces,
+    BevelOptions, DissolveLimitedOptions,
 };
 use crate::core::repair::repair_topology;
-use crate::core::selector::EdgeSelector;
+use crate::core::selector::{EdgeSelector, FaceSelector};
 use crate::core::PolyMesh;
 use serde::{Deserialize, Serialize};
 
 use super::deform_apply::*;
 use super::topology_apply::*;
 use super::transfer_apply::*;
-use super::types::{EvaluatedMesh, ModifierEntry, ModifierKind, SimpleDeformKind};
+use super::types::{DecimateMode, EvaluatedMesh, ModifierEntry, ModifierKind, SimpleDeformKind};
+use crate::core::shaping::dyntopo::{dyntopo_retessellate_local, DyntopoSettings};
 
 /// Ordered non-destructive modifier stack evaluated cleanly against any base [`PolyMesh`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModifierStack {
     pub modifiers: Vec<ModifierEntry>,
+}
+
+/// Merges authoring per-edge crease weights (GEO-02) into a clone of `mesh`.
+/// Returns `None` when there is nothing to merge (caller uses the mesh as-is).
+/// Adaptive render tessellation (GEO-02): retessellate toward a target edge
+/// length derived from the effective subdivision levels, using dyntopo's
+/// local split/collapse over the whole mesh. Deviation from Blender: true
+/// adaptive subdivision is screen-space dicing at render time; this stack
+/// has no camera, so density adapts by world-space edge length instead.
+fn adaptive_retessellate(mesh: &PolyMesh, levels: u8, op_id: u32) -> Result<PolyMesh, String> {
+    let diag = mesh.aabb().size().len();
+    if !(diag > 0.0) || !diag.is_finite() {
+        return Ok(mesh.clone());
+    }
+    // Half the approximate uniform edge length at this level, so adaptive
+    // evaluation visibly densifies regions whose edges exceed it.
+    let target = diag / ((1usize << (levels.min(6) as usize)) as f64 * 4.0);
+    let settings = DyntopoSettings {
+        max_edge_length: target,
+        voxel_size: target,
+    };
+    let center = mesh.aabb().center();
+    Ok(dyntopo_retessellate_local(mesh, center, diag, &settings, op_id)?.0)
+}
+
+fn with_authoring_creases(
+    mesh: &PolyMesh,
+    creases: &[(usize, usize, f32)],
+) -> Result<Option<PolyMesh>, String> {
+    if creases.is_empty() {
+        return Ok(None);
+    }
+    let mut out = mesh.clone();
+    for &(va, vb, w) in creases {
+        if va >= out.verts.len() || vb >= out.verts.len() {
+            return Err(format!(
+                "[CHECK] subsurf creases: vertex index ({va}, {vb}) out of range for {} verts",
+                out.verts.len()
+            ));
+        }
+        out.set_edge_crease(va, vb, w);
+    }
+    Ok(Some(out))
+}
+
+/// Blender Build modifier semantics (GEO-07): reveal the first
+/// `ceil(factor * n)` faces ordered by centroid distance from the mesh
+/// AABB center (ties by face index), with vertices compactly remapped.
+/// `factor >= 1` (or non-finite) returns the mesh unchanged; `factor <= 0`
+/// reveals nothing.
+fn apply_build_reveal(mesh: &PolyMesh, factor: f64, _op_id: u32) -> PolyMesh {
+    if mesh.faces.is_empty() || !factor.is_finite() || factor >= 1.0 {
+        return mesh.clone();
+    }
+    if factor <= 0.0 {
+        let mut out = mesh.clone();
+        out.faces.clear();
+        return out;
+    }
+    let center = mesh.aabb().center();
+    let mut order: Vec<usize> = (0..mesh.faces.len()).collect();
+    let dist = |fi: usize, mesh: &PolyMesh| -> f64 {
+        let f = &mesh.faces[fi];
+        let c = f
+            .verts
+            .iter()
+            .map(|&vi| mesh.verts[vi])
+            .fold(Vec3::ZERO, |acc, v| acc + v)
+            * (1.0 / f.verts.len().max(1) as f64);
+        (c - center).len()
+    };
+    order.sort_by(|&x, &y| {
+        dist(x, mesh)
+            .partial_cmp(&dist(y, mesh))
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| x.cmp(&y))
+    });
+    let keep_count = ((factor * mesh.faces.len() as f64).ceil() as usize).clamp(1, mesh.faces.len());
+    let kept: std::collections::BTreeSet<usize> = order[..keep_count].iter().copied().collect();
+
+    let skin_aligned = !mesh.skin_vertices.is_empty() && mesh.skin_vertices.len() == mesh.verts.len();
+    let mut out = mesh.clone();
+    out.verts.clear();
+    out.faces.clear();
+    if skin_aligned {
+        out.skin_vertices.clear();
+    }
+    out.edge_creases.clear();
+    let mut remap: Vec<Option<usize>> = vec![None; mesh.verts.len()];
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        if !kept.contains(&fi) {
+            continue;
+        }
+        let mut nf = face.clone();
+        for vi in &mut nf.verts {
+            let mapped = match remap[*vi] {
+                Some(id) => id,
+                None => {
+                    let id = out.verts.len();
+                    out.verts.push(mesh.verts[*vi]);
+                    if skin_aligned {
+                        out.skin_vertices.push(mesh.skin_vertices[*vi]);
+                    }
+                    remap[*vi] = Some(id);
+                    id
+                }
+            };
+            *vi = mapped;
+        }
+        out.faces.push(nf);
+    }
+    for ((a, b), w) in &mesh.edge_creases {
+        if let (Some(na), Some(nb)) = (remap[*a], remap[*b]) {
+            out.edge_creases.insert((na.min(nb), na.max(nb)), *w);
+        }
+    }
+    out
 }
 
 impl ModifierStack {
@@ -65,6 +184,33 @@ impl ModifierStack {
         base: EvaluatedMesh,
         base_op_id: u32,
     ) -> Result<EvaluatedMesh, String> {
+        self.evaluate_evaluated_impl(base, base_op_id, false)
+    }
+
+    /// Like [`Self::evaluate_evaluated`] but honors per-modifier render-only
+    /// levels (Subsurf `render_levels`, GEO-02).
+    pub fn evaluate_for_render(
+        &self,
+        base: EvaluatedMesh,
+        base_op_id: u32,
+    ) -> Result<EvaluatedMesh, String> {
+        self.evaluate_evaluated_impl(base, base_op_id, true)
+    }
+
+    /// Evaluates every enabled modifier for final render (see
+    /// [`Self::evaluate_for_render`]) without mutating `base`.
+    pub fn evaluate_render(&self, base: &PolyMesh, base_op_id: u32) -> Result<PolyMesh, String> {
+        Ok(self
+            .evaluate_for_render(EvaluatedMesh::from_mesh(base.clone()), base_op_id)?
+            .mesh)
+    }
+
+    fn evaluate_evaluated_impl(
+        &self,
+        base: EvaluatedMesh,
+        base_op_id: u32,
+        is_render: bool,
+    ) -> Result<EvaluatedMesh, String> {
         let EvaluatedMesh {
             mesh: mut cur,
             attributes,
@@ -95,23 +241,47 @@ impl ModifierStack {
                 ModifierKind::Subsurf {
                     levels,
                     crease_sharp,
-                } => subsurf_catmull_clark_creased(
-                    &cur,
-                    (*levels).clamp(1, 6) as usize,
-                    crease_sharp.then_some(55.0),
-                    op_id,
-                ),
+                    creases,
+                    render_levels,
+                    adaptive,
+                } => {
+                    let lvl = if is_render { render_levels.unwrap_or(*levels) } else { *levels };
+                    let merged = with_authoring_creases(&cur, creases)?;
+                    let src = merged.as_ref().unwrap_or(&cur);
+                    let mut result = subsurf_catmull_clark_creased(
+                        src,
+                        lvl.clamp(0, 6) as usize,
+                        crease_sharp.then_some(55.0),
+                        op_id,
+                    );
+                    if is_render && *adaptive && lvl > 0 {
+                        result = adaptive_retessellate(&result, lvl, op_id)?;
+                    }
+                    result
+                }
                 ModifierKind::SubsurfLimit {
                     levels,
                     crease_sharp,
                     use_limit_surface,
-                } => subsurf_catmull_clark_ex(
-                    &cur,
-                    (*levels).clamp(1, 6) as usize,
-                    crease_sharp.then_some(55.0),
-                    *use_limit_surface,
-                    op_id,
-                ),
+                    creases,
+                    render_levels,
+                    adaptive,
+                } => {
+                    let lvl = if is_render { render_levels.unwrap_or(*levels) } else { *levels };
+                    let merged = with_authoring_creases(&cur, creases)?;
+                    let src = merged.as_ref().unwrap_or(&cur);
+                    let mut result = subsurf_catmull_clark_ex(
+                        src,
+                        lvl.clamp(0, 6) as usize,
+                        crease_sharp.then_some(55.0),
+                        *use_limit_surface,
+                        op_id,
+                    );
+                    if is_render && *adaptive && lvl > 0 {
+                        result = adaptive_retessellate(&result, lvl, op_id)?;
+                    }
+                    result
+                }
                 ModifierKind::Bevel {
                     width,
                     segments,
@@ -305,12 +475,33 @@ impl ModifierStack {
                 }
                 ModifierKind::Boolean { other, op, use_self } => {
                     if *use_self {
-                        crate::boolean::boolean_self_union(&cur, op_id)?
+                        // Re-audit residual of B9: the self branch must not
+                        // silently ignore an unknown/non-union op string.
+                        match op.trim().to_ascii_lowercase().as_str() {
+                            "union" => crate::boolean::boolean_self_union(&cur, op_id)?,
+                            "difference" | "diff" | "sub" | "intersect" => {
+                                return Err(format!(
+                                    "[CHECK] boolean modifier: self-boolean only supports union (got '{op}')"
+                                ))
+                            }
+                            other_op => {
+                                return Err(format!(
+                                    "[CHECK] boolean modifier: unknown op '{other_op}' (expected difference/intersect/union)"
+                                ))
+                            }
+                        }
                     } else {
                     let kind = match op.trim().to_ascii_lowercase().as_str() {
                         "difference" | "diff" | "sub" => BoolOp::Difference,
                         "intersect" => BoolOp::Intersect,
-                        _ => BoolOp::Union,
+                        "union" => BoolOp::Union,
+                        // Audit B9: unknown op strings must error instead of
+                        // silently evaluating as Union.
+                        other => {
+                            return Err(format!(
+                                "[CHECK] boolean modifier: unknown op '{other}' (expected difference/intersect/union)"
+                            ))
+                        }
                     };
                     boolean_op(&cur, other, kind, Some("boolean"), op_id)?
                     }
@@ -342,28 +533,33 @@ impl ModifierStack {
                 ModifierKind::Wireframe { thickness, offset } => {
                     apply_wireframe(&cur, *thickness, *offset, op_id)?
                 }
-                ModifierKind::Decimate { ratio } => apply_decimate(&cur, *ratio, op_id),
+                ModifierKind::Decimate { ratio, mode } => match mode {
+                    DecimateMode::Collapse => apply_decimate(&cur, *ratio, op_id),
+                    DecimateMode::Dissolve => dissolve_limited(
+                        &cur,
+                        &EdgeSelector::All,
+                        DissolveLimitedOptions::default(),
+                        op_id,
+                    )?,
+                    DecimateMode::Unsubdivide => {
+                        unsubdivide_faces(&cur, &FaceSelector::All, op_id)?
+                    }
+                },
                 ModifierKind::Remesh { voxel_size } => {
                     crate::core::remesh::remesh_voxel(&cur, *voxel_size, op_id)?
                 }
-                ModifierKind::WeightedNormal { weight } => {
+                ModifierKind::WeightedNormal { weight, mode, thresh } => {
+                    // Audit E17: bake Blender-style weighted corner normals
+                    // into the evaluated custom-normals channel.
+                    corner_custom_normals =
+                        Some(cur.compute_weighted_corner_normals(*mode, *weight, *thresh));
                     let mut out = cur.clone();
                     if *weight > 0.0 {
                         out.weighted_normals = true;
                     }
                     out
                 }
-                ModifierKind::Build { factor } => {
-                    let mut out = cur.clone();
-                    if !out.verts.is_empty() {
-                        let centroid = out.verts.iter().fold(Vec3::ZERO, |acc, v| acc + *v)
-                            * (1.0 / out.verts.len() as f64);
-                        for v in out.verts.iter_mut() {
-                            *v = centroid + (*v - centroid) * *factor;
-                        }
-                    }
-                    out
-                }
+                ModifierKind::Build { factor } => apply_build_reveal(&cur, *factor, op_id),
                 ModifierKind::Explode { factor } => apply_explode(&cur, *factor),
                 ModifierKind::Warp {
                     center,

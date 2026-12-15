@@ -32,6 +32,17 @@ pub(crate) fn apply_screw(
     let total_advance = screw_offset * (angle_deg / 360.0);
     let mut out = PolyMesh::new();
     out.materials = mesh.materials.clone();
+    out.smooth_angle_deg = mesh.smooth_angle_deg;
+    out.weighted_normals = mesh.weighted_normals;
+    out.pivot = mesh.pivot;
+    // Audit AC-N3: carry aligned named UV layers onto screw walls.
+    out.uv_layers = mesh
+        .uv_layers
+        .iter()
+        .filter(|(_, l)| l.len() == mesh.faces.len())
+        .map(|(name, _)| (name.clone(), Vec::new()))
+        .collect();
+    out.active_uv_layer = mesh.active_uv_layer.clone();
     for s in 0..=steps {
         let frac = s as f64 / steps as f64;
         let angle = total_angle * frac;
@@ -43,7 +54,7 @@ pub(crate) fn apply_screw(
     let n = mesh.verts.len();
     let at = |step: usize, vi: usize| step * n + vi;
     for step in 0..steps {
-        for face in &mesh.faces {
+        for (fi, face) in mesh.faces.iter().enumerate() {
             let m = face.verts.len();
             if m < 2 {
                 continue;
@@ -55,6 +66,33 @@ pub(crate) fn apply_screw(
                 let mut wall = face.clone();
                 wall.verts = smallvec![at(step, a), at(step + 1, a), at(step + 1, b), at(step, b)];
                 wall.op_id = op_id;
+                // Audit AC-N3: wall corner attributes come from the source
+                // edge endpoints (constant along the screw travel), not
+                // the whole source-face attribute arrays.
+                if face.uvs.len() == m {
+                    wall.uvs = vec![face.uvs[i], face.uvs[i], face.uvs[(i + 1) % m], face.uvs[(i + 1) % m]];
+                } else {
+                    wall.uvs.clear();
+                }
+                if face.colors.len() == m {
+                    wall.colors = vec![
+                        face.colors[i],
+                        face.colors[i],
+                        face.colors[(i + 1) % m],
+                        face.colors[(i + 1) % m],
+                    ];
+                } else {
+                    wall.colors.clear();
+                }
+                for (name, layer) in &mesh.uv_layers {
+                    if layer.len() == mesh.faces.len() && layer[fi].len() == m {
+                        let src = &layer[fi];
+                        let quad = vec![src[i], src[i], src[(i + 1) % m], src[(i + 1) % m]];
+                        if let Some(out_layer) = out.uv_layers.get_mut(name) {
+                            out_layer.push(quad);
+                        }
+                    }
+                }
                 out.faces.push(wall);
             }
         }

@@ -10,6 +10,10 @@ default = []
 gpu = []
 
 [dependencies]
+# GEO-04: voxel remeshing delegates to the canonical geometry remesher
+# (see src/voxel.rs). This drops the crate's former zero-dependency
+# vendored status by explicit owner decision.
+geometry = { path = "../geometry" }
 
 # Enforce the workspace deny lints cleanly without touching Batch-1 ao_policy.rs (`unsafe_op_in_unsafe_fn`).
 [lints.rust]

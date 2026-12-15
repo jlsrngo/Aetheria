@@ -6,7 +6,7 @@
 //! - Lossless `geometry::core::PolyMesh <-> conditioning::mesh::Mesh` conversion
 //! - Full scan/boolean repair (`weld` + `repair_non_manifold` + `prune_components` + `fix_normals` + `fill_holes`)
 //! - Botsch-Kobbelt isotropic surface remeshing (`hullyeah_isotropic_remesh_forma`)
-//! - Exterior flood-fill Marching Tetrahedra voxel remeshing (`hullyeah_voxel_remesh_forma`)
+//! - Voxel remeshing (`hullyeah_voxel_remesh_forma`) delegating via conditioning to geometry's canonical Surface-Nets remesher (GEO-04)
 //! - Dual-graph augmenting-path triangle-to-quad retopology (`hullyeah_quadrify_forma`)
 //! - Exact coplanar CAD facet simplification (`hullyeah_simplify_planar_forma`)
 
@@ -110,8 +110,8 @@ pub fn hullyeah_to_forma_poly(mesh: &HMesh, op_id: u32) -> PolyMesh {
     out
 }
 
-/// Unwraps and packs face-corner UVs onto a Forma `PolyMesh` via `conditioning::uv::unwrap_and_pack_uvs`
-/// (adaptive MaxRects / Skyline near-linear packer) without altering polygon topology, vertex order,
+/// Unwraps and packs face-corner UVs onto a Forma `PolyMesh` via `conditioning::uv::unwrap_and_pack_uvs`,
+/// which delegates to geometry's canonical unwrap/pack pipeline (GEO-04), without altering polygon topology, vertex order,
 /// materials, or face tags.
 pub fn hullyeah_unwrap_and_pack_forma_mesh(
     mesh: &mut PolyMesh,
@@ -189,7 +189,8 @@ pub fn hullyeah_isotropic_remesh_forma(
     hullyeah_to_forma_poly(&hm, op_id)
 }
 
-/// Exterior flood-fill Marching Tetrahedra voxel remeshing (safe on open/broken soups).
+/// Voxel remeshing via `conditioning::voxel::voxel_remesh`, which delegates
+/// to geometry's canonical remesher after pre-sealing (safe on open/broken soups).
 pub fn hullyeah_voxel_remesh_forma(
     mesh: &PolyMesh,
     resolution: usize,

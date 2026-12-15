@@ -39,6 +39,14 @@ pub enum SculptMode {
     SmoothMask,
     SurfaceSmooth,
     TopologySlide,
+    // GEO-05 additions (Blender brush types not previously present):
+    Blur,
+    Blob,
+    Plane,
+    Smear,
+    Scrape,
+    Trim,
+    Simplify,
 }
 
 pub(super) fn compute_area_weighted_vertex_normals(mesh: &PolyMesh) -> Vec<Vec3> {
@@ -243,7 +251,9 @@ pub struct SculptParams<'a> {
     pub rest_normals: Option<&'a [Vec3]>,
 }
 
-/// Vertex adjacency (neighbors via shared face edges, with duplicates) for sculpt modes.
+/// Vertex adjacency (unique neighbors via shared face edges) for sculpt
+/// modes. Audit BD-N10: duplicates are removed so neighbor averages are
+/// not weighted by incident-face multiplicity.
 pub(super) fn sculpt_adjacency(mesh: &PolyMesh) -> Vec<Vec<usize>> {
     let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); mesh.verts.len()];
     for face in &mesh.faces {
@@ -256,6 +266,10 @@ pub(super) fn sculpt_adjacency(mesh: &PolyMesh) -> Vec<Vec<usize>> {
                 adjacency[b].push(a);
             }
         }
+    }
+    for nbrs in &mut adjacency {
+        nbrs.sort_unstable();
+        nbrs.dedup();
     }
     adjacency
 }
@@ -552,6 +566,15 @@ pub fn deform_sculpt_ex(
         &params,
         op_id,
     )?;
+    // The automask/mask blend below is index-based: it assumes the brush
+    // preserved vertex order and count. Topology-changing modes (Trim
+    // clip, Simplify dyntopo collapse) rebuild the vertex list, so the
+    // blend is skipped for them instead of indexing out of bounds or
+    // blending against unrelated vertices (audit D1). Length equality
+    // alone is not sufficient (Trim can rebuild the same count in a
+    // different order — re-audit REG-N1), so those modes always skip.
+    let topology_preserved = result.verts.len() == base.verts.len()
+        && !matches!(mode, SculptMode::Trim | SculptMode::Simplify);
     if params.mask.is_some()
         || params.restrict_seed.is_some()
         || params.cavity_automask > 0.0
@@ -579,7 +602,7 @@ pub fn deform_sculpt_ex(
         if let (Some(normals), Some(adjacency)) = (&normals_opt, &adj_opt) {
             if params.cavity_automask > 0.0 {
                 for (i, w) in weights.iter_mut().enumerate() {
-                    if (result.verts[i] - base.verts[i]).len_sq() > 0.0 {
+                    if topology_preserved && (result.verts[i] - base.verts[i]).len_sq() > 0.0 {
                         *w *= compute_cavity_weight(
                             &base.verts,
                             normals,
@@ -595,7 +618,7 @@ pub fn deform_sculpt_ex(
         if let Some(normals) = &normals_opt {
             if params.view_normal.is_some() && params.view_normal_automask > 0.0 {
                 for (i, w) in weights.iter_mut().enumerate() {
-                    if (result.verts[i] - base.verts[i]).len_sq() > 0.0 {
+                    if topology_preserved && (result.verts[i] - base.verts[i]).len_sq() > 0.0 {
                         *w *= compute_view_normal_weight(
                             normals[i],
                             params.view_normal,
@@ -681,8 +704,10 @@ pub fn deform_sculpt_ex(
                 }
             }
         }
-        for i in 0..result.verts.len() {
-            result.verts[i] = base.verts[i] + (result.verts[i] - base.verts[i]) * weights[i];
+        if topology_preserved {
+            for i in 0..result.verts.len() {
+                result.verts[i] = base.verts[i] + (result.verts[i] - base.verts[i]) * weights[i];
+            }
         }
     }
     Ok(result)
@@ -761,9 +786,173 @@ pub fn deform_sculpt_stroke(
         stroke_params.rest_normals = Some(rn.as_slice());
     }
     for c in centers {
-        cur = deform_sculpt_ex(&cur, mode, c, radius, strength, dir, 0, stroke_params, op_id)?;
+        // Audit BD-N2: topology-changing dabs (Trim/Simplify) invalidate
+        // index-aligned mask/rest slices; drop stale alignments instead
+        // of erroring from dab 2 onward (dab 1 still validates strictly).
+        let mut dab_params = stroke_params;
+        if dab_params.mask.is_some_and(|m| m.len() != cur.verts.len()) {
+            dab_params.mask = None;
+        }
+        if dab_params.rest_verts.is_some_and(|r| r.len() != cur.verts.len()) {
+            dab_params.rest_verts = None;
+        }
+        if dab_params.rest_normals.is_some_and(|r| r.len() != cur.verts.len()) {
+            dab_params.rest_normals = None;
+        }
+        cur = deform_sculpt_ex(&cur, mode, c, radius, strength, dir, 0, dab_params, op_id)?;
     }
     Ok(cur)
+}
+
+fn weld_vert(
+    out: &mut PolyMesh,
+    weld: &mut std::collections::HashMap<(i64, i64, i64), usize>,
+    p: Vec3,
+    quant: f64,
+) -> usize {
+    let key = ((p.x * quant).round() as i64, (p.y * quant).round() as i64, (p.z * quant).round() as i64);
+    *weld.entry(key).or_insert_with(|| out.add_vert(p))
+}
+
+/// Topology plane trim (GEO-05): clips every face whose centroid is within
+/// `radius * 1.5` of `center` against the half-space
+/// `dot(p - center, plane_n) <= 0` (Sutherland–Hodgman per face, with
+/// per-corner UV/color interpolation at cut points), welding coincident
+/// cut vertices across faces. Faces fully beyond the plane are dropped.
+/// The cut section is left open (no cap fill) — Blender fills the trim
+/// surface; that fill is the remaining deviation.
+fn trim_mesh_plane(
+    mesh: &PolyMesh,
+    center: Vec3,
+    plane_n: Vec3,
+    radius: f64,
+    op_id: u32,
+) -> PolyMesh {
+    let bb = mesh.aabb();
+    let extent = bb.size().len();
+    let quant = if bb.is_valid() && extent.is_finite() && extent > 0.0 {
+        (1e5 / extent.clamp(1e-12, 1.0)).min(1e12)
+    } else {
+        1e5
+    };
+    let mut out = PolyMesh::new();
+    out.materials = mesh.materials.clone();
+    out.surfaces = mesh.surfaces.clone();
+    out.smooth_angle_deg = mesh.smooth_angle_deg;
+    out.weighted_normals = mesh.weighted_normals;
+    let mut weld: std::collections::HashMap<(i64, i64, i64), usize> = std::collections::HashMap::new();
+
+    type Corner = (Vec3, Option<[f32; 2]>, Option<[f32; 4]>);
+    for face in &mesh.faces {
+        let has_uv = face.uvs.len() == face.verts.len();
+        let has_col = face.colors.len() == face.verts.len();
+        let corners: Vec<Corner> = face
+            .verts
+            .iter()
+            .enumerate()
+            .map(|(ci, &vi)| {
+                (
+                    mesh.verts[vi],
+                    has_uv.then(|| face.uvs[ci]),
+                    has_col.then(|| face.colors[ci]),
+                )
+            })
+            .collect();
+        if corners.len() < 3 {
+            continue;
+        }
+        let signed = |p: Vec3| (p - center).dot(plane_n);
+        // Audit BD-N8: clip based on closest approach of the face (corners
+        // and edge segments) to the brush center, not the centroid — a
+        // large face crossing the plane with a far centroid must still cut.
+        let min_dist = corners
+            .iter()
+            .map(|c| (c.0 - center).len())
+            .fold(f64::INFINITY, f64::min)
+            .min(
+                (0..corners.len())
+                    .map(|i| {
+                        let a = corners[i].0;
+                        let b = corners[(i + 1) % corners.len()].0;
+                        let ab = b - a;
+                        let t = if ab.len_sq() < 1e-24 {
+                            0.0
+                        } else {
+                            ((center - a).dot(ab) / ab.len_sq()).clamp(0.0, 1.0)
+                        };
+                        (a + ab * t - center).len()
+                    })
+                    .fold(f64::INFINITY, f64::min),
+            );
+        let clip_needed = min_dist <= radius * 1.5 && corners.iter().any(|c| signed(c.0) > 0.0);
+        let ring: Vec<Corner> = if clip_needed {
+            let lerp = |a: &Corner, b: &Corner, t: f64| -> Corner {
+                (
+                    a.0 + (b.0 - a.0) * t,
+                    match (a.1, b.1) {
+                        (Some(u0), Some(u1)) => Some([u0[0] + (u1[0] - u0[0]) * t as f32, u0[1] + (u1[1] - u0[1]) * t as f32]),
+                        _ => None,
+                    },
+                    match (a.2, b.2) {
+                        (Some(c0), Some(c1)) => Some([
+                            c0[0] + (c1[0] - c0[0]) * t as f32,
+                            c0[1] + (c1[1] - c0[1]) * t as f32,
+                            c0[2] + (c1[2] - c0[2]) * t as f32,
+                            c0[3] + (c1[3] - c0[3]) * t as f32,
+                        ]),
+                        _ => None,
+                    },
+                )
+            };
+            let mut clipped: Vec<Corner> = Vec::new();
+            for i in 0..corners.len() {
+                let cur = &corners[i];
+                let prev = &corners[(i + corners.len() - 1) % corners.len()];
+                let (dc, dp) = (signed(cur.0), signed(prev.0));
+                match (dp <= 1e-12, dc <= 1e-12) {
+                    (true, true) => clipped.push(*cur),
+                    (true, false) => clipped.push(lerp(prev, cur, dp / (dp - dc))),
+                    (false, true) => {
+                        clipped.push(lerp(prev, cur, dp / (dp - dc)));
+                        clipped.push(*cur);
+                    }
+                    (false, false) => {}
+                }
+            }
+            clipped
+        } else {
+            corners
+        };
+        if ring.len() < 3 {
+            continue;
+        }
+        let mut nf = face.clone();
+        nf.verts.clear();
+        if has_uv {
+            nf.uvs.clear();
+        }
+        if has_col {
+            nf.colors.clear();
+        }
+        nf.op_id = op_id;
+        for (pos, uv, col) in &ring {
+            let mapped = weld_vert(&mut out, &mut weld, *pos, quant);
+            if nf.verts.last() == Some(&mapped) {
+                continue;
+            }
+            nf.verts.push(mapped);
+            if has_uv {
+                nf.uvs.push(uv.unwrap_or([0.0, 0.0]));
+            }
+            if has_col {
+                nf.colors.push(col.unwrap_or([1.0, 1.0, 1.0, 1.0]));
+            }
+        }
+        if nf.verts.len() >= 3 {
+            out.faces.push(nf);
+        }
+    }
+    out
 }
 
 /// Local XPBD cloth-fold solve shared by the stateless brush and
@@ -1041,19 +1230,58 @@ fn deform_sculpt_inner(
             }
         }
         SculptMode::Smooth => {
-            let iters = (strength.abs().ceil() as usize).clamp(1, 16);
-            let orig = out.verts.clone();
-            crate::ops::taubin_smooth_in_place(&mut out, iters, 0.5, -0.53);
-            for i in 0..out.verts.len() {
-                // §9: affected-set membership replaces the per-vertex distance
-                // test; vertices outside still restore the pre-smooth position.
-                if !in_affected[i] {
-                    out.verts[i] = orig[i];
-                    continue;
+            if strength < 0.0 {
+                // Blender dispatch: inverted Smooth = Enhance Details
+                // (audit D3: negative strength must not still smooth).
+                let orig = out.verts.clone();
+                let adjacency = sculpt_adjacency(&out);
+                let s = (-strength).clamp(0.0, 1.0);
+                for i in 0..out.verts.len() {
+                    if !in_affected[i] || adjacency[i].is_empty() {
+                        continue;
+                    }
+                    let d = (orig[i] - center).len();
+                    if d >= radius {
+                        continue;
+                    }
+                    let w = falloff.evaluate(d, radius);
+                    let mut avg = Vec3::ZERO;
+                    for &ni in &adjacency[i] {
+                        avg = avg + orig[ni];
+                    }
+                    avg = avg * (1.0 / adjacency[i].len() as f64);
+                    out.verts[i] = orig[i] + (orig[i] - avg) * (s * w);
                 }
-                let d = (orig[i] - center).len();
-                let w = falloff.evaluate(d, radius);
-                out.verts[i] = orig[i] + (out.verts[i] - orig[i]) * w;
+            } else {
+                // Blender `iteration_strengths`: strength clamped to
+                // [0, 1] maps to at most 4 iterations, the last one scaled
+                // by the fractional remainder (audit D3: strength must
+                // scale displacement, e.g. 0.01 is a ~4% dab, not a full
+                // smoothing pass).
+                let s = strength.clamp(0.0, 1.0);
+                let count = (s * 4.0) as usize;
+                let last = 4.0 * (s - count as f64 / 4.0);
+                let mut factors: Vec<f64> = vec![1.0; count];
+                factors.push(last);
+                for f in factors {
+                    if f <= 0.0 {
+                        continue;
+                    }
+                    let orig = out.verts.clone();
+                    crate::ops::taubin_smooth_in_place(&mut out, 1, 0.5, -0.53);
+                    for i in 0..out.verts.len() {
+                        // §9: affected-set membership replaces the per-vertex
+                        // distance test; vertices outside still restore the
+                        // pre-smooth position.
+                        if !in_affected[i] {
+                            out.verts[i] = orig[i];
+                            continue;
+                        }
+                        let d = (orig[i] - center).len();
+                        let w = falloff.evaluate(d, radius);
+                        out.verts[i] = orig[i] + (out.verts[i] - orig[i]) * (w * f);
+                    }
+                }
             }
         }
         SculptMode::ClayStrips => {
@@ -2401,6 +2629,175 @@ fn deform_sculpt_inner(
                 out.verts[i] = orig[i] + tangential * (s * w * 0.5 * facing);
             }
         }
+        SculptMode::Blur => {
+            // Local neighbor-average smoothing (Blender Blur brush family):
+            // verts are pulled toward the mean of their mesh neighbors,
+            // scaled by falloff and clamped strength.
+            let s = strength.clamp(0.0, 1.0);
+            let orig = out.verts.clone();
+            let adj = sculpt_adjacency(&out);
+            for i in 0..out.verts.len() {
+                if !in_affected[i] || adj[i].is_empty() {
+                    continue;
+                }
+                let d = (orig[i] - center).len();
+                if d >= radius {
+                    continue;
+                }
+                let w = falloff.evaluate(d, radius);
+                let avg = adj[i].iter().map(|&ni| orig[ni]).fold(Vec3::ZERO, |acc, v| acc + v)
+                    * (1.0 / adj[i].len() as f64);
+                out.verts[i] = orig[i] + (avg - orig[i]) * (s * w);
+            }
+        }
+        SculptMode::Blob => {
+            // Vertex-level approximation of Blender Blob (volume inflation):
+            // normal displacement with a spherical profile. True topology-
+            // inflating stroke volume is not simulated by this dab API.
+            for (i, v) in out.verts.iter_mut().enumerate() {
+                if !in_affected[i] {
+                    continue;
+                }
+                let d = (*v - center).len();
+                if d < radius {
+                    let u = (d / radius).clamp(0.0, 1.0);
+                    let profile = (1.0 - u * u).sqrt();
+                    *v = *v + normals[i] * (strength * profile);
+                }
+            }
+        }
+        SculptMode::Plane => {
+            // Project verts toward a plane through the center (normal from
+            // `dir`, else falloff-weighted average normal), by strength.
+            let plane_n = if dir.len_sq() > 1e-12 {
+                dir.normalized()
+            } else {
+                let mut sum = Vec3::ZERO;
+                for (i, v) in out.verts.iter().enumerate() {
+                    if !in_affected[i] {
+                        continue;
+                    }
+                    let d = (*v - center).len();
+                    if d < radius {
+                        sum = sum + normals[i] * falloff.evaluate(d, radius);
+                    }
+                }
+                if sum.len_sq() > 1e-12 { sum.normalized() } else { Vec3::Z }
+            };
+            let s = strength.clamp(0.0, 1.0);
+            for (i, v) in out.verts.iter_mut().enumerate() {
+                if !in_affected[i] {
+                    continue;
+                }
+                let d = (*v - center).len();
+                if d < radius {
+                    let w = falloff.evaluate(d, radius);
+                    let signed = (*v - center).dot(plane_n);
+                    *v = *v - plane_n * (signed * s * w);
+                }
+            }
+        }
+        SculptMode::Smear => {
+            // Drag verts along `dir` with the displacement field smoothed
+            // over the neighborhood, so the surface smears instead of
+            // stretching point-wise (Grab is the unsmoothed variant).
+            let delta = if dir.len_sq() > 1e-12 { dir } else { Vec3::Z };
+            let orig = out.verts.clone();
+            let adj = sculpt_adjacency(&out);
+            let mut disp = vec![Vec3::ZERO; out.verts.len()];
+            for i in 0..out.verts.len() {
+                if !in_affected[i] {
+                    continue;
+                }
+                let d = (orig[i] - center).len();
+                if d < radius {
+                    disp[i] = delta * (strength * falloff.evaluate(d, radius));
+                }
+            }
+            for i in 0..out.verts.len() {
+                if !in_affected[i] {
+                    continue;
+                }
+                let mut sum = disp[i];
+                let mut cnt = 1.0f64;
+                for &ni in &adj[i] {
+                    sum = sum + disp[ni];
+                    cnt += 1.0;
+                }
+                out.verts[i] = orig[i] + sum * (1.0 / cnt);
+            }
+        }
+        SculptMode::Scrape => {
+            // One-sided plane scrape: only verts above the plane through
+            // the center move toward it (material removal side).
+            let plane_n = if dir.len_sq() > 1e-12 {
+                dir.normalized()
+            } else {
+                let mut sum = Vec3::ZERO;
+                for (i, v) in out.verts.iter().enumerate() {
+                    if !in_affected[i] {
+                        continue;
+                    }
+                    let d = (*v - center).len();
+                    if d < radius {
+                        sum = sum + normals[i] * falloff.evaluate(d, radius);
+                    }
+                }
+                if sum.len_sq() > 1e-12 { sum.normalized() } else { Vec3::Z }
+            };
+            let s = strength.clamp(0.0, 1.0);
+            for (i, v) in out.verts.iter_mut().enumerate() {
+                if !in_affected[i] {
+                    continue;
+                }
+                let d = (*v - center).len();
+                if d < radius {
+                    let w = falloff.evaluate(d, radius);
+                    let signed = (*v - center).dot(plane_n);
+                    if signed > 0.0 {
+                        *v = *v - plane_n * (signed * s * w);
+                    }
+                }
+            }
+        }
+        SculptMode::Trim => {
+            // Topology trim (GEO-05): clip faces crossing the brush plane
+            // and drop geometry beyond it (see `trim_mesh_plane`); the cut
+            // section is left open (cap fill is the remaining deviation).
+            let plane_n = if dir.len_sq() > 1e-12 {
+                dir.normalized()
+            } else {
+                let mut sum = Vec3::ZERO;
+                for (i, v) in out.verts.iter().enumerate() {
+                    if !in_affected[i] {
+                        continue;
+                    }
+                    let d = (*v - center).len();
+                    if d < radius {
+                        sum = sum + normals[i] * falloff.evaluate(d, radius);
+                    }
+                }
+                if sum.len_sq() > 1e-12 { sum.normalized() } else { Vec3::Z }
+            };
+            out = trim_mesh_plane(&out, center, plane_n, radius, op_id);
+        }
+        SculptMode::Simplify => {
+            // Topology simplification in the brush region (GEO-05):
+            // collapse short edges under dyntopo's link-condition/flip
+            // guards; geometry outside the brush region is preserved
+            // exactly. Strength scales the collapse threshold.
+            let s = strength.clamp(0.0, 1.0);
+            if s > 0.0 {
+                let min_edge = radius * (0.05 + 0.30 * s);
+                out = crate::core::shaping::dyntopo::collapse_short_edges(
+                    &out,
+                    center,
+                    radius,
+                    min_edge,
+                    op_id,
+                );
+            }
+        }
         SculptMode::TopologySlide => {
             // Topology slide (kernel parity K11): slide each vertex along the
             // surface toward its neighbor most aligned with the stroke
@@ -2780,5 +3177,295 @@ mod tests {
         )
         .unwrap();
         assert!((erased.verts[4] - grid.verts[4]).len() < 1e-9);
+    }
+
+    #[test]
+    fn geo05_new_brush_modes_move_vertices_as_documented() {
+        // GEO-05: Blur/Blob/Plane/Smear/Scrape/Trim/Simplify modes exist and
+        // displace the brush region in their documented directions.
+        let sphere = make_sphere(1.0, 32, 16, 1);
+        let pole = sphere
+            .verts
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.z.partial_cmp(&b.z).unwrap())
+            .map(|(i, _)| i)
+            .unwrap();
+        let apply = |mode: SculptMode,
+                     center: Vec3,
+                     radius: f64,
+                     strength: f64,
+                     dir: Vec3,
+                     falloff: SculptFalloff|
+         -> PolyMesh {
+            deform_sculpt_ex(
+                &sphere,
+                mode,
+                center,
+                radius,
+                strength,
+                dir,
+                0,
+                SculptParams {
+                    falloff,
+                    ..Default::default()
+                },
+                3,
+            )
+            .unwrap()
+        };
+        let finite = |m: &PolyMesh| m.verts.iter().all(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite());
+
+        // Blur: pole pulled toward neighbor average (z decreases).
+        let blurred = apply(SculptMode::Blur, Vec3::new(0.0, 0.0, 1.0), 0.6, 1.0, Vec3::Z, SculptFalloff::default());
+        assert!(finite(&blurred) && blurred.verts[pole].z < sphere.verts[pole].z, "blur pole z {} vs {}", blurred.verts[pole].z, sphere.verts[pole].z);
+
+        // Blob: spherical-profile normal inflation pushes the pole outward.
+        let blobbed = apply(SculptMode::Blob, Vec3::new(0.0, 0.0, 1.0), 0.6, 0.2, Vec3::Z, SculptFalloff::default());
+        assert!(finite(&blobbed) && blobbed.verts[pole].z > sphere.verts[pole].z + 0.05, "blob pole z {}", blobbed.verts[pole].z);
+
+        // Plane (constant falloff): verts in radius land on the center plane.
+        let planed = apply(SculptMode::Plane, Vec3::new(0.0, 0.0, 0.5), 0.8, 1.0, Vec3::Z, SculptFalloff::Constant);
+        assert!(finite(&planed));
+        assert!((planed.verts[pole].z - 0.5).abs() < 1e-9, "plane pole z {}", planed.verts[pole].z);
+
+        // Smear: affected verts gain +x displacement along dir.
+        let smeared = apply(SculptMode::Smear, Vec3::new(0.0, 0.0, 1.0), 0.6, 0.3, Vec3::X, SculptFalloff::default());
+        assert!(finite(&smeared) && smeared.verts[pole].x > 0.01, "smear pole x {}", smeared.verts[pole].x);
+
+        // Scrape: one-sided — verts above the plane move down onto it,
+        // verts below stay put.
+        let scraped = apply(SculptMode::Scrape, Vec3::new(0.0, 0.0, 0.5), 0.8, 1.0, Vec3::Z, SculptFalloff::Constant);
+        assert!(finite(&scraped));
+        for (i, v) in sphere.verts.iter().enumerate() {
+            if (*v - Vec3::new(0.0, 0.0, 0.5)).len() < 0.8 {
+                if v.z > 0.5 {
+                    assert!(scraped.verts[i].z <= 0.5 + 1e-9, "scrape vert {i} z {}", scraped.verts[i].z);
+                } else {
+                    assert!((scraped.verts[i] - *v).len() < 1e-12, "scrape must not move below-plane vert {i}");
+                }
+            }
+        }
+
+        // Trim: topology clip — cap faces are gone and no surviving vert
+        // inside the brush radius remains beyond the plane.
+        let trimmed = apply(SculptMode::Trim, Vec3::new(0.0, 0.0, 0.3), 0.9, 1.0, Vec3::Z, SculptFalloff::default());
+        assert!(finite(&trimmed));
+        assert!(
+            trimmed.faces.len() < sphere.faces.len(),
+            "trim must remove cap faces: {} -> {}",
+            sphere.faces.len(),
+            trimmed.faces.len()
+        );
+        for v in &trimmed.verts {
+            if (*v - Vec3::new(0.0, 0.0, 0.3)).len() < 0.9 {
+                assert!(v.z <= 0.3 + 1e-9, "trimmed vert beyond plane: {v:?}");
+            }
+        }
+
+        // Simplify: topology collapse inside the brush region reduces
+        // vertex/face counts (outside verts are preserved by index order
+        // only through compaction, so assert region counts, not indices).
+        let simplified = apply(SculptMode::Simplify, Vec3::new(0.0, 0.0, 1.0), 0.6, 1.0, Vec3::Z, SculptFalloff::default());
+        assert!(finite(&simplified));
+        assert!(
+            simplified.verts.len() < sphere.verts.len() && simplified.faces.len() < sphere.faces.len(),
+            "simplify must collapse topology: verts {} -> {}, faces {} -> {}",
+            sphere.verts.len(),
+            simplified.verts.len(),
+            sphere.faces.len(),
+            simplified.faces.len()
+        );
+    }
+
+    #[test]
+    fn trim_with_mask_does_not_panic_on_topology_change() {
+        // Audit D1 regression: Trim rebuilds the vertex list (more verts
+        // than base); the index-based mask post-blend must be skipped
+        // instead of panicking out of bounds.
+        let mut tet = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        ] {
+            tet.add_vert(v);
+        }
+        for f in [[0usize, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]] {
+            tet.add_face(f.iter().copied().collect::<Vec<usize>>(), 1, None);
+        }
+        let mask = [0.0f32; 4];
+        let mut params = SculptParams::default();
+        params.mask = Some(&mask);
+        let out = deform_sculpt_ex(
+            &tet,
+            SculptMode::Trim,
+            Vec3::new(0.25, 0.25, 0.25),
+            10.0,
+            1.0,
+            Vec3::Z,
+            0,
+            params,
+            1,
+        )
+        .expect("Trim with mask must not panic or error");
+        assert!(!out.faces.is_empty(), "trim result must keep geometry");
+    }
+
+    #[test]
+    fn smooth_strength_scales_displacement() {
+        // Audit D3 regression: strength 0.01 must be a small fractional
+        // dab (Blender iteration_strengths), not a full smoothing pass.
+        let mut grid = PolyMesh::new();
+        let n = 9usize;
+        for iy in 0..n {
+            for ix in 0..n {
+                let z = if ix == 4 && iy == 4 { 0.4 } else { 0.0 };
+                grid.add_vert(Vec3::new((ix as f64 - 4.0) * 0.25, (iy as f64 - 4.0) * 0.25, z));
+            }
+        }
+        for iy in 0..n - 1 {
+            for ix in 0..n - 1 {
+                let a = iy * n + ix;
+                grid.add_face(
+                    [a, a + 1, a + n + 1, a + n].iter().copied().collect::<Vec<usize>>(),
+                    1,
+                    None,
+                );
+            }
+        }
+        let center_idx = 4 * n + 4;
+        let disp = |strength: f64| {
+            let out = deform_sculpt_ex(
+                &grid,
+                SculptMode::Smooth,
+                Vec3::new(0.0, 0.0, 0.4),
+                1.0,
+                strength,
+                Vec3::Z,
+                0,
+                SculptParams::default(),
+                1,
+            )
+            .expect("smooth dab");
+            (0.4 - out.verts[center_idx].z).abs()
+        };
+        let d_small = disp(0.01);
+        let d_full = disp(1.0);
+        assert!(d_full > 0.0, "full-strength smooth must move the bump");
+        assert!(
+            d_small < 0.25 * d_full,
+            "D3: strength ignored (disp 0.01={d_small:.5} vs 1.0={d_full:.5})"
+        );
+        // Negative strength enhances instead of smoothing (Blender dispatch):
+        // the bump apex must not sink toward the plane.
+        let neg = deform_sculpt_ex(
+            &grid,
+            SculptMode::Smooth,
+            Vec3::new(0.0, 0.0, 0.4),
+            1.0,
+            -1.0,
+            Vec3::Z,
+            0,
+            SculptParams::default(),
+            1,
+        )
+        .expect("negative smooth");
+        assert!(
+            neg.verts[center_idx].z >= 0.4 - 1e-9,
+            "D3: negative smooth must not flatten the bump, z={}",
+            neg.verts[center_idx].z
+        );
+    }
+
+    #[test]
+    fn trim_stroke_with_mask_does_not_error_on_later_dabs() {
+        // Audit BD-N2 regression: Trim changes vertex count on dab 1;
+        // later stroke dabs must drop the stale mask instead of Err.
+        let mut tet = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        ] {
+            tet.add_vert(v);
+        }
+        for f in [[0usize, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]] {
+            tet.add_face(f.iter().copied().collect::<Vec<usize>>(), 1, None);
+        }
+        let mask = [0.0f32; 4];
+        let mut params = SculptParams::default();
+        params.mask = Some(&mask);
+        let out = deform_sculpt_stroke(
+            &tet,
+            SculptMode::Trim,
+            &[Vec3::new(0.25, 0.25, 0.25), Vec3::new(0.3, 0.3, 0.3)],
+            10.0,
+            1.0,
+            Vec3::Z,
+            0,
+            params,
+            1,
+        )
+        .expect("Trim stroke with stale mask after dab 1 must not error");
+        assert!(!out.faces.is_empty());
+    }
+
+    #[test]
+    fn trim_clips_large_face_crossing_near_brush() {
+        // Audit BD-N8 regression: a large face whose centroid is far from
+        // the brush but which crosses the trim region must still be cut.
+        let mut m = PolyMesh::new();
+        for v in [
+            Vec3::new(-1.0, -1.0, -1.0),
+            Vec3::new(1.0, -1.0, 1.0),
+            Vec3::new(30.0, 0.0, 1.0),
+            Vec3::new(-1.0, 1.0, -1.0),
+        ] {
+            m.add_vert(v);
+        }
+        m.add_face(smallvec::smallvec![0, 1, 2, 3], 1, None);
+        let out = deform_sculpt_ex(
+            &m,
+            SculptMode::Trim,
+            Vec3::ZERO,
+            2.0,
+            1.0,
+            Vec3::Z,
+            0,
+            SculptParams::default(),
+            1,
+        )
+        .expect("trim large face");
+        for v in &out.verts {
+            if v.len() < 2.5 {
+                assert!(v.z <= 1e-9, "BD-N8: vert beyond trim plane inside brush: {v:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn simplify_with_mask_does_not_panic_on_topology_change() {
+        // Audit D1 regression (fewer verts than base after collapse):
+        // the index-based post-blend must be skipped, not misapplied.
+        let sphere = make_sphere(1.0, 24, 16, 1);
+        let mask = vec![0.0f32; sphere.verts.len()];
+        let mut params = SculptParams::default();
+        params.mask = Some(&mask);
+        let out = deform_sculpt_ex(
+            &sphere,
+            SculptMode::Simplify,
+            Vec3::new(0.0, 0.0, 1.0),
+            0.6,
+            1.0,
+            Vec3::Z,
+            0,
+            params,
+            1,
+        )
+        .expect("Simplify with mask must not panic or error");
+        assert!(out.verts.len() <= sphere.verts.len());
     }
 }

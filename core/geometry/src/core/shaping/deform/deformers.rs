@@ -5,6 +5,11 @@ use smallvec::{smallvec, SmallVec};
 use std::collections::HashMap;
 
 /// Subdivide edges longer than `max_edge_len` via midpoint triangle splitting (preserving watertightness).
+///
+/// Retained as an explicit caller-requested utility; the deformers
+/// below no longer force it (audit C22: Blender's SimpleDeform/Curve/
+/// Lattice modifiers are OnlyDeform — they move existing vertices and
+/// never triangulate, subdivide, or drop per-corner UVs/colors/layers).
 pub fn subdivide_for_deform(mesh: &PolyMesh, axis: char, steps: usize, op_id: u32) -> PolyMesh {
     let steps = steps.clamp(1, 24);
     let bb = mesh.aabb();
@@ -101,23 +106,20 @@ pub fn deform_simple(
     angle_deg: f64,
     factor: f64,
     subdivs: usize,
-    op_id: u32,
+    _op_id: u32,
 ) -> Result<PolyMesh, String> {
     check_axis(axis)?;
     if mesh.faces.is_empty() {
         return Err("deform: empty mesh".into());
     }
     let m_low = mode.to_lowercase();
-    let auto_steps = if subdivs > 0 {
-        subdivs.clamp(2, 24)
-    } else if m_low == "taper" {
-        8
-    } else {
-        ((angle_deg.abs() / 12.0).ceil() as usize).clamp(8, 24)
-    };
-
-    // Subdivide along longitudinal axis for smooth curvature
-    let mut out = subdivide_for_deform(mesh, axis, auto_steps, op_id);
+    // Audit C22: OnlyDeform semantics — deform existing vertices in
+    // place; topology, n-gons, UVs/colors/layers are preserved exactly.
+    // `subdivs` is accepted for API compatibility and ignored (add an
+    // explicit subdivision step upstream if smooth curvature is wanted).
+    let _ = subdivs;
+    let mut out = mesh.clone();
+    out.vertex_normals.clear();
     let bb = out.aabb();
     let c = bb.center();
     let sz = bb.size();
@@ -299,7 +301,7 @@ pub fn deform_curve(
     mesh: &PolyMesh,
     path: &[Vec3],
     axis: char,
-    op_id: u32,
+    _op_id: u32,
 ) -> Result<PolyMesh, String> {
     check_axis(axis)?;
     if path.len() < 2 {
@@ -308,7 +310,9 @@ pub fn deform_curve(
     if path.len() > 256 {
         return Err("deform_curve exceeds 256 path points".into());
     }
-    let mut out = subdivide_for_deform(mesh, axis, path.len().clamp(8, 24), op_id);
+    // Audit C22: OnlyDeform — no forced triangulate/subdivide.
+    let mut out = mesh.clone();
+    out.vertex_normals.clear();
     let bb = out.aabb();
     let c = bb.center();
     let sz = bb.size();
@@ -395,12 +399,14 @@ pub fn deform_curve(
 pub fn deform_lattice(
     mesh: &PolyMesh,
     corners: &[Vec3; 8],
-    op_id: u32,
+    _op_id: u32,
 ) -> Result<PolyMesh, String> {
     if mesh.faces.is_empty() {
         return Err("lattice: empty mesh".into());
     }
-    let mut out = subdivide_for_deform(mesh, 'z', 6, op_id);
+    // Audit C22: OnlyDeform — no forced triangulate/subdivide.
+    let mut out = mesh.clone();
+    out.vertex_normals.clear();
     let bb = out.aabb();
     let sz = bb.size();
     let sx = sz.x.max(1e-6);
@@ -507,4 +513,79 @@ pub fn screw_profile(
     out.add_face(end_cap, op_id, None);
     out.ensure_outward_winding();
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn quad_box_with_uvs() -> PolyMesh {
+        let mut m = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+        for f in &mut m.faces {
+            f.uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+            f.colors = vec![[1.0, 0.0, 0.0, 1.0]; 4];
+        }
+        m.vertex_normals = vec![Vec3::Z; m.verts.len()];
+        m
+    }
+
+    fn assert_topology_preserved(input: &PolyMesh, out: &PolyMesh, what: &str) {
+        assert_eq!(out.verts.len(), input.verts.len(), "{what}: vert count changed");
+        assert_eq!(out.faces.len(), input.faces.len(), "{what}: face count changed");
+        for (fi, f) in out.faces.iter().enumerate() {
+            assert_eq!(
+                f.verts.len(),
+                input.faces[fi].verts.len(),
+                "{what}: face {fi} arity changed (triangulated?)"
+            );
+            assert_eq!(
+                f.uvs, input.faces[fi].uvs,
+                "{what}: face {fi} UVs dropped/changed"
+            );
+            assert_eq!(
+                f.colors, input.faces[fi].colors,
+                "{what}: face {fi} colors dropped/changed"
+            );
+        }
+        assert!(
+            out.vertex_normals.is_empty(),
+            "{what}: stale vertex normals must be cleared after deform"
+        );
+    }
+
+    #[test]
+    fn simple_deform_is_only_deform_preserves_topology_and_uvs() {
+        // Audit C22 regression: SimpleDeform must not triangulate,
+        // subdivide, or strip UVs even when `subdivs` is requested.
+        let m = quad_box_with_uvs();
+        for mode in ["twist", "bend", "taper"] {
+            let out = deform_simple(&m, mode, 'z', 90.0, 0.5, 12, 1).expect(mode);
+            assert_topology_preserved(&m, &out, mode);
+        }
+    }
+
+    #[test]
+    fn curve_and_lattice_deform_are_only_deform() {
+        let m = quad_box_with_uvs();
+        let path = [
+            Vec3::new(-2.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+        ];
+        let curved = deform_curve(&m, &path, 'x', 1).expect("curve deform");
+        assert_topology_preserved(&m, &curved, "curve");
+
+        let corners = [
+            Vec3::new(-1.0, -1.0, -1.0),
+            Vec3::new(1.0, -1.0, -1.0),
+            Vec3::new(-1.0, 1.0, -1.0),
+            Vec3::new(1.0, 1.0, -1.0),
+            Vec3::new(-1.0, -1.0, 1.0),
+            Vec3::new(1.0, -1.0, 1.0),
+            Vec3::new(-1.0, 1.0, 1.0),
+            Vec3::new(1.6, 1.0, 1.0),
+        ];
+        let latticed = deform_lattice(&m, &corners, 1).expect("lattice deform");
+        assert_topology_preserved(&m, &latticed, "lattice");
+    }
 }

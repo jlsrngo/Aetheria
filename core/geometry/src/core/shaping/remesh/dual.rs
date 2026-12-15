@@ -261,18 +261,28 @@ pub(crate) fn refine_remesh_dual_contouring_qef(src: &PolyMesh, out: &mut PolyMe
         let Some(mut solved) = solve_3x3_spd(a, b) else {
             continue;
         };
-        solved.x = solved.x.clamp(
+        // Guard inverted/NaN clamp intervals: when the projection point
+        // lies outside the output bbox by more than clamp_half, the
+        // intersected bounds invert and f64::clamp panics (audit probe:
+        // triple-nested shells). Leave the vertex unchanged instead.
+        let (lox, hix) = (
             (p_sn.x - clamp_half).max(bb.min.x),
             (p_sn.x + clamp_half).min(bb.max.x),
         );
-        solved.y = solved.y.clamp(
+        let (loy, hiy) = (
             (p_sn.y - clamp_half).max(bb.min.y),
             (p_sn.y + clamp_half).min(bb.max.y),
         );
-        solved.z = solved.z.clamp(
+        let (loz, hiz) = (
             (p_sn.z - clamp_half).max(bb.min.z),
             (p_sn.z + clamp_half).min(bb.max.z),
         );
+        if !(lox <= hix && loy <= hiy && loz <= hiz) {
+            continue;
+        }
+        solved.x = solved.x.clamp(lox, hix);
+        solved.y = solved.y.clamp(loy, hiy);
+        solved.z = solved.z.clamp(loz, hiz);
 
         out.verts[vi] = solved;
         let mut valid = true;

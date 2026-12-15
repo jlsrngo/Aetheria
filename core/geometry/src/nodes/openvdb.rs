@@ -330,7 +330,8 @@ fn read_compressed_values(
                 return Err(err("zlib chunk size out of range"));
             }
             let chunk = cur.bytes(n)?;
-            let out = super::io_formats::inflate_deflate(&chunk[2..])
+            // Audit REG-N6: cap expansion at the declared chunk size.
+            let out = super::io_formats::inflate_deflate_limited(&chunk[2..], Some(expected_bytes))
                 .map_err(|e| err(&format!("zlib chunk decode failed: {e}")))?;
             if out.len() != expected_bytes {
                 return Err(err("zlib decompressed size mismatch"));

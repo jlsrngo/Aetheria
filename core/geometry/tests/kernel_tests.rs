@@ -596,11 +596,13 @@ fn test_glb_yup_roundtrip_legacy_compat_and_import_fixes() {
     assert!(mir_inv.is_valid_solid(), "mirrored node must preserve outward winding: {mir_inv:?}");
     assert_eq!(mir_inv.components, 1, "inactive scene 1 node must not be imported");
 
-    // 4. Open mesh must NOT be inverted by ensure_outward_winding_if_closed
+    // 4. Open mesh must NOT be inverted by ensure_outward_winding_if_closed.
+    // Audit F2: OBJ (x,y,-10) quad converts to engine (x,10,y), so its
+    // OBJ +Z normal lands on engine -Y; orientation must be preserved.
     let open_obj = b"v 0 0 -10\nv 1 0 -10\nv 1 1 -10\nv 0 1 -10\nf 1 2 3 4\n";
     let open_mesh = read_obj_bytes(open_obj).unwrap();
     let n = open_mesh.face_normal(0);
-    assert!(n.z > 0.99, "open quad +Z normal must not be inverted at negative Z, got {n:?}");
+    assert!(n.y < -0.99, "open quad OBJ +Z normal must map to engine -Y un-inverted, got {n:?}");
 }
 
 #[test]

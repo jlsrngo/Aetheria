@@ -368,6 +368,7 @@ pub(super) fn eval_mesh_primitive_circle(
                         mat_id: 0,
                         uvs: Vec::new(),
                         colors: Vec::new(),
+                        corner_normals: Vec::new(),
                         surface: None,
                     });
                 }

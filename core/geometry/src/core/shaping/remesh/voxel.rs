@@ -1,4 +1,13 @@
 //! Surface Nets voxel remesher (scanline-parity voxelizer + dual contouring + smoothing).
+//!
+//! GEO-04: this PolyMesh-native remesher is canonical for BOTH paths by
+//! owner decision — the modeling path (Scene ops + `forma_bridge.rs`)
+//! calls it directly, and the print-prep path delegates to it through
+//! the `conditioning::voxel::voxel_remesh` adapter (which pre-seals
+//! broken soups, prunes internal shells, and transfers material/part
+//! labels). Conditioning's former vendored SDF/Freudenthal remesher was
+//! retired in favor of this single implementation. See
+//! `DOKUMENTASI-GAP-PARITAS-BLENDER.md` Kategori 1.4.
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use smallvec::smallvec;

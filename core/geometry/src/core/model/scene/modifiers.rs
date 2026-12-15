@@ -1,5 +1,5 @@
 //! Part modifiers: boolean, extrude/inset/bevel/subsurf/shell, transforms, arrays.
-use crate::boolean::BoolOp;
+use crate::boolean::{BoolOp, BoolSolver};
 use crate::invariants::MeshInvariants;
 use crate::math::Vec3;
 use crate::ops;
@@ -20,6 +20,29 @@ impl Scene {
         let b = Arc::clone(self.get_part(other)?);
         let op = self.next_op();
         let res = crate::boolean::boolean_op(&a, &b, op_kind, Some(other), op)
+            .map_err(SceneError::OpFailed)?;
+        let inv = self.set_part(target, res)?;
+        if !keep_other && target != other {
+            self.parts.remove(other);
+        }
+        Ok(inv)
+    }
+
+    /// Boolean with explicit solver selection (GEO-01): `BoolSolver::Exact`
+    /// preserves input geometry by construction at high cost; `Auto` is the
+    /// default chain used by [`Self::boolean_parts`].
+    pub fn boolean_parts_with_solver(
+        &mut self,
+        target: &str,
+        other: &str,
+        op_kind: BoolOp,
+        keep_other: bool,
+        solver: BoolSolver,
+    ) -> Result<MeshInvariants, SceneError> {
+        let a = Arc::clone(self.get_part(target)?);
+        let b = Arc::clone(self.get_part(other)?);
+        let op = self.next_op();
+        let res = crate::boolean::boolean_op_with_solver(&a, &b, op_kind, Some(other), op, solver)
             .map_err(SceneError::OpFailed)?;
         let inv = self.set_part(target, res)?;
         if !keep_other && target != other {

@@ -2,6 +2,7 @@
 use crate::core::attributes::GeometryAttributes;
 use crate::core::math::Vec3;
 use crate::core::PolyMesh;
+use crate::mesh::WeightedNormalMode;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +66,19 @@ pub enum SimpleDeformKind {
     Taper,
 }
 
+/// Decimate algorithm selection (Blender Decimate `decimate_type`, GEO-06).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecimateMode {
+    /// Quadric-error edge collapse toward `ratio` (legacy behavior).
+    #[default]
+    Collapse,
+    /// Merge coplanar triangle pairs back into quads (one unsubdivide pass).
+    Unsubdivide,
+    /// Dissolve low-angle edges (angle-limited, ratio ignored).
+    Dissolve,
+}
+
 /// Single non-destructive modifier descriptor evaluated procedurally against a base [`PolyMesh`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -76,6 +90,25 @@ pub enum ModifierKind {
         levels: u8,
         #[serde(default)]
         crease_sharp: bool,
+        /// Authoring per-edge crease weights `(v0, v1, weight 0..=1)` merged
+        /// into `PolyMesh::edge_creases` before subdivision (GEO-02).
+        /// Legacy global behavior is kept when empty + `crease_sharp`.
+        #[serde(default)]
+        creases: Vec<(usize, usize, f32)>,
+        /// Blender `render_levels`: levels used by `evaluate_for_render`;
+        /// `None` = use `levels`. Deviation: UnifiedScene currently
+        /// evaluates stacks once for preview+final, so production paths
+        /// apply viewport `levels` (see stack.rs `evaluate_for_render`).
+        #[serde(default)]
+        render_levels: Option<u8>,
+        /// Adaptive tessellation in render evaluation (GEO-02): after the
+        /// uniform Catmull-Clark levels, retessellate toward a target edge
+        /// length derived from the effective levels (dyntopo split/collapse).
+        /// Deviation: Blender adaptive subdivision is screen-space dicing
+        /// at render time; this stack has no camera, so adaptation here is
+        /// world-space edge-length density over the whole mesh, render-only.
+        #[serde(default)]
+        adaptive: bool,
     },
     /// Catmull-Clark subdivision with explicit OpenSubdiv limit-surface evaluation
     /// (`use_limit_surface = true` matches Blender's UI default).
@@ -85,6 +118,15 @@ pub enum ModifierKind {
         crease_sharp: bool,
         #[serde(default = "default_enabled")]
         use_limit_surface: bool,
+        /// See `Subsurf::creases` (GEO-02 authoring per-edge creases).
+        #[serde(default)]
+        creases: Vec<(usize, usize, f32)>,
+        /// See `Subsurf::render_levels` (GEO-02).
+        #[serde(default)]
+        render_levels: Option<u8>,
+        /// See `Subsurf::adaptive` (GEO-02).
+        #[serde(default)]
+        adaptive: bool,
     },
     Bevel {
         width: f64,
@@ -307,21 +349,33 @@ pub enum ModifierKind {
         #[serde(default)]
         offset: f64,
     },
-    /// Vertex-clustering decimation (Blender Decimate, collapse ratio kept).
+    /// Decimation (Blender Decimate): QEM collapse by `ratio`, or
+    /// Unsubdivide/Dissolve modes which ignore `ratio` (GEO-06).
     Decimate {
         #[serde(default = "default_one_f64")]
         ratio: f64,
+        #[serde(default)]
+        mode: DecimateMode,
     },
     /// Voxel remesh (Blender Remesh modifier, voxel mode).
     Remesh {
         voxel_size: f64,
     },
-    /// Weighted-normal shading flag (Blender WeightedNormal).
+    /// Blender WeightedNormal: custom corner normals aggregated by
+    /// face/angle weight groups (audit E17). Legacy JSON with only
+    /// `weight` deserializes as FaceAngle mode, thresh 0.01.
     WeightedNormal {
         #[serde(default = "default_one_f64")]
         weight: f64,
+        #[serde(default)]
+        mode: WeightedNormalMode,
+        #[serde(default = "default_weighted_normal_thresh")]
+        thresh: f64,
     },
-    /// Uniform scale build factor from centroid (Blender Build, static frame).
+    /// Progressive face reveal (Blender Build, GEO-07): `factor` is build
+    /// progress `0..=1`; faces appear in centroid-distance order from the
+    /// mesh center. (Previously this scaled the mesh from its centroid,
+    /// which is not Blender's Build.)
     Build {
         #[serde(default = "default_one_f64")]
         factor: f64,
@@ -442,6 +496,9 @@ fn default_weld_eps() -> f64 {
 fn default_one_f64() -> f64 {
     1.0
 }
+fn default_weighted_normal_thresh() -> f64 {
+    0.01
+}
 fn default_one_usize() -> usize {
     1
 }
@@ -482,12 +539,18 @@ impl PartialEq for ModifierKind {
                 Subsurf {
                     levels: a,
                     crease_sharp: b,
+                    creases: e,
+                    render_levels: f,
+                    adaptive: i,
                 },
                 Subsurf {
                     levels: c,
                     crease_sharp: d,
+                    creases: g,
+                    render_levels: h,
+                    adaptive: j,
                 },
-            ) => a == c && b == d,
+            ) => a == c && b == d && e == g && f == h && i == j,
             (
                 Bevel {
                     width: a,
@@ -729,9 +792,23 @@ impl PartialEq for ModifierKind {
                     offset: d,
                 },
             ) => a == c && b == d,
-            (Decimate { ratio: a }, Decimate { ratio: b }) => a == b,
+            (
+                Decimate { ratio: a, mode: m1 },
+                Decimate { ratio: b, mode: m2 },
+            ) => a == b && m1 == m2,
             (Remesh { voxel_size: a }, Remesh { voxel_size: b }) => a == b,
-            (WeightedNormal { weight: a }, WeightedNormal { weight: b }) => a == b,
+            (
+                WeightedNormal {
+                    weight: a,
+                    mode: ma,
+                    thresh: ta,
+                },
+                WeightedNormal {
+                    weight: b,
+                    mode: mb,
+                    thresh: tb,
+                },
+            ) => a == b && ma == mb && ta == tb,
             (Build { factor: a }, Build { factor: b }) => a == b,
             (Explode { factor: a }, Explode { factor: b }) => a == b,
             (

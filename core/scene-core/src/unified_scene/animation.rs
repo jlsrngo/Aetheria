@@ -180,7 +180,7 @@ impl UnifiedScene {
                         (K::Shrinkwrap { offset, .. }, "offset") => *offset = val,
                         (K::Wireframe { thickness, .. }, "thickness") => *thickness = val.max(0.0),
                         (K::Wireframe { offset, .. }, "offset") => *offset = val,
-                        (K::Decimate { ratio }, "ratio") => *ratio = val.clamp(0.01, 1.0),
+                        (K::Decimate { ratio, .. }, "ratio") => *ratio = val.clamp(0.01, 1.0),
                         (K::Subsurf { levels, .. }, "levels")
                         | (K::SubsurfLimit { levels, .. }, "levels") => {
                             *levels = val.round().clamp(0.0, 5.0) as u8;

@@ -3,7 +3,8 @@
 use super::*;
 
 /// Topology-preserving Quadric Error Metric (QEM) mesh decimation with Edelsbrunner Link-Condition.
-/// Reduces face count toward `target_ratio` (in `(0.05..=1.0]`) or `target_faces` while keeping
+/// Reduces face count toward `target_ratio` (in `(0.0..=1.0]`, same floor as
+/// the modifier-stack decimate path) or `target_faces` while keeping
 /// watertight manifold solids watertight (`NM=0`) and preventing normal flips.
 pub fn decimate_mesh(
     mesh: &PolyMesh,
@@ -20,7 +21,7 @@ pub fn decimate_mesh(
     if !target_ratio.is_finite() || target_ratio <= 0.0 {
         return Err(format!("decimate: ratio must be finite and > 0 (got {target_ratio})"));
     }
-    let ratio = target_ratio.clamp(0.05, 1.0);
+    let ratio = target_ratio.clamp(0.0, 1.0);
     // Triangulate into working mesh
     let mut verts: Vec<Vec3> = mesh.verts.clone();
     let mut tris: Vec<([usize; 3], u16, SmallVec<[String; 2]>)> = Vec::new();

@@ -99,6 +99,140 @@ fn inset_corner_unit(n_prev: Vec3, n_next: Vec3, even: bool, fi: usize) -> Resul
     }
 }
 
+/// Barycentric weights of `p` in the centroid fan triangle
+/// `(centroid, v_i, v_next)` of face `fi`, as `(i, [w_centroid, w_i, w_next])`
+/// (audit A8: inset corner attribute interpolation). Falls back to the
+/// nearest corner with weight on that corner only.
+fn fan_barycentric(mesh: &PolyMesh, fi: usize, p: Vec3) -> Option<(usize, [f64; 3])> {
+    let f = &mesh.faces[fi];
+    let n = f.verts.len();
+    if n < 3 {
+        return None;
+    }
+    let nrm = mesh.face_normal(fi);
+    if nrm.len_sq() < 1e-24 {
+        return None;
+    }
+    let centroid = f
+        .verts
+        .iter()
+        .map(|&vi| mesh.verts[vi])
+        .fold(Vec3::ZERO, |acc, q| acc + q)
+        * (1.0 / n as f64);
+    let e1_raw = mesh.verts[f.verts[1]] - mesh.verts[f.verts[0]];
+    let e1 = e1_raw - nrm * e1_raw.dot(nrm);
+    if e1.len_sq() < 1e-24 {
+        return None;
+    }
+    let e1 = e1.normalized();
+    let e2 = nrm.cross(e1);
+    let proj = |q: Vec3| {
+        let d = q - centroid;
+        (d.dot(e1), d.dot(e2))
+    };
+    let pp = proj(p);
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let a = proj(mesh.verts[f.verts[i]]);
+        let b = proj(mesh.verts[f.verts[j]]);
+        // Barycentric of pp in triangle (0,0), a, b (centroid at origin).
+        let det = a.0 * b.1 - a.1 * b.0;
+        if det.abs() < 1e-24 {
+            continue;
+        }
+        let wi = (pp.0 * b.1 - pp.1 * b.0) / det;
+        let wj = (a.0 * pp.1 - a.1 * pp.0) / det;
+        let wc = 1.0 - wi - wj;
+        if wi >= -1e-9 && wj >= -1e-9 && wc >= -1e-9 {
+            return Some((i, [wc, wi, wj]));
+        }
+    }
+    // Outside the fan (non-convex face): nearest corner takes full weight.
+    let mut best = 0usize;
+    let mut best_d = f64::INFINITY;
+    for (i, &vi) in f.verts.iter().enumerate() {
+        let d = (mesh.verts[vi] - p).len_sq();
+        if d < best_d {
+            best_d = d;
+            best = i;
+        }
+    }
+    Some((best, [0.0, 1.0, 0.0]))
+}
+
+fn interp_uv2(src: &[[f32; 2]], i: usize, w: [f64; 3]) -> [f32; 2] {
+    let n = src.len();
+    let avg = src.iter().fold([0.0f32; 2], |acc, uv| [acc[0] + uv[0], acc[1] + uv[1]]);
+    let inv = 1.0 / n as f32;
+    let c = [avg[0] * inv, avg[1] * inv];
+    let a = src[i];
+    let b = src[(i + 1) % n];
+    [
+        (w[0] * c[0] as f64 + w[1] * a[0] as f64 + w[2] * b[0] as f64) as f32,
+        (w[0] * c[1] as f64 + w[1] * a[1] as f64 + w[2] * b[1] as f64) as f32,
+    ]
+}
+
+fn interp_color4(src: &[[f32; 4]], i: usize, w: [f64; 3]) -> [f32; 4] {
+    let n = src.len();
+    let mut avg = [0.0f32; 4];
+    for c in src.iter() {
+        for k in 0..4 {
+            avg[k] += c[k];
+        }
+    }
+    let inv = 1.0 / n as f32;
+    let c = [avg[0] * inv, avg[1] * inv, avg[2] * inv, avg[3] * inv];
+    let a = src[i];
+    let b = src[(i + 1) % n];
+    [
+        (w[0] * c[0] as f64 + w[1] * a[0] as f64 + w[2] * b[0] as f64) as f32,
+        (w[0] * c[1] as f64 + w[1] * a[1] as f64 + w[2] * b[1] as f64) as f32,
+        (w[0] * c[2] as f64 + w[1] * a[2] as f64 + w[2] * b[2] as f64) as f32,
+        (w[0] * c[3] as f64 + w[1] * a[3] as f64 + w[2] * b[3] as f64) as f32,
+    ]
+}
+
+/// Rim-quad UVs `[u, v, inner(v), inner(u)]` interpolated in face `fi`
+/// (audit A8, region mode). `pu`/`pv` are the duplicated (inset) positions.
+fn rim_quad_uvs(
+    mesh: &PolyMesh,
+    fi: usize,
+    src: &[[f32; 2]],
+    ci_u: usize,
+    ci_v: usize,
+    pu: Vec3,
+    pv: Vec3,
+) -> Option<Vec<[f32; 2]>> {
+    let (iu, wu) = fan_barycentric(mesh, fi, pu)?;
+    let (iv, wv) = fan_barycentric(mesh, fi, pv)?;
+    Some(vec![
+        src[ci_u],
+        src[ci_v],
+        interp_uv2(src, iv, wv),
+        interp_uv2(src, iu, wu),
+    ])
+}
+
+fn rim_quad_colors(
+    mesh: &PolyMesh,
+    fi: usize,
+    src: &[[f32; 4]],
+    ci_u: usize,
+    ci_v: usize,
+    pu: Vec3,
+    pv: Vec3,
+) -> Option<Vec<[f32; 4]>> {
+    let (iu, wu) = fan_barycentric(mesh, fi, pu)?;
+    let (iv, wv) = fan_barycentric(mesh, fi, pv)?;
+    Some(vec![
+        src[ci_u],
+        src[ci_v],
+        interp_color4(src, iv, wv),
+        interp_color4(src, iu, wu),
+    ])
+}
+
 fn inset_individual(
     mesh: &PolyMesh,
     selected: &[usize],
@@ -112,10 +246,24 @@ fn inset_individual(
     out.smooth_angle_deg = mesh.smooth_angle_deg;
     out.weighted_normals = mesh.weighted_normals;
     out.surfaces = mesh.surfaces.clone();
+    // Audit A8: carry named UV layers (aligned ones) + active layer/pivot.
+    out.uv_layers = mesh
+        .uv_layers
+        .iter()
+        .filter(|(_, l)| l.len() == mesh.faces.len())
+        .map(|(name, _)| (name.clone(), Vec::new()))
+        .collect();
+    out.active_uv_layer = mesh.active_uv_layer.clone();
+    out.pivot = mesh.pivot;
 
     for (fi, f) in mesh.faces.iter().enumerate() {
         if !sel_set.contains(&fi) {
             out.faces.push(f.clone());
+            for (name, layer) in &mesh.uv_layers {
+                if let Some(out_layer) = out.uv_layers.get_mut(name) {
+                    out_layer.push(layer[fi].clone());
+                }
+            }
             continue;
         }
         let nrm = mesh.face_normal(fi);
@@ -195,6 +343,39 @@ fn inset_individual(
                 ));
             }
         }
+        // Interpolated inner-corner attributes (audit A8).
+        let inner_weights: Vec<Option<(usize, [f64; 3])>> =
+            inner_pos.iter().map(|&p| fan_barycentric(mesh, fi, p)).collect();
+        let interp_with = |src: &[[f32; 2]]| -> Vec<[f32; 2]> {
+            inner_weights
+                .iter()
+                .map(|w| match w {
+                    Some((ci, ws)) => interp_uv2(src, *ci, *ws),
+                    None => [0.0, 0.0],
+                })
+                .collect()
+        };
+        let inner_uvs: Option<Vec<[f32; 2]>> =
+            (f.uvs.len() == n).then(|| interp_with(&f.uvs));
+        let inner_colors: Option<Vec<[f32; 4]>> = (f.colors.len() == n).then(|| {
+            inner_weights
+                .iter()
+                .map(|w| match w {
+                    Some((ci, ws)) => interp_color4(&f.colors, *ci, *ws),
+                    None => [0.0, 0.0, 0.0, 0.0],
+                })
+                .collect()
+        });
+        // (layer name, source corner values, interpolated inner values)
+        let inner_layer_data: Vec<(String, Vec<[f32; 2]>, Vec<[f32; 2]>)> = mesh
+            .uv_layers
+            .iter()
+            .filter(|(name, layer)| {
+                out.uv_layers.contains_key(name.as_str()) && layer.len() == mesh.faces.len() && layer[fi].len() == n
+            })
+            .map(|(name, layer)| (name.clone(), layer[fi].clone(), interp_with(&layer[fi])))
+            .collect();
+
         // Rim quads
         for i in 0..n {
             let j = (i + 1) % n;
@@ -204,6 +385,18 @@ fn inset_individual(
                 Some("rim"),
             );
             out.faces[rim_fi].mat_id = f.mat_id;
+            if let Some(inner_uvs) = &inner_uvs {
+                out.faces[rim_fi].uvs = vec![f.uvs[i], f.uvs[j], inner_uvs[j], inner_uvs[i]];
+            }
+            if let Some(inner_colors) = &inner_colors {
+                out.faces[rim_fi].colors =
+                    vec![f.colors[i], f.colors[j], inner_colors[j], inner_colors[i]];
+            }
+            for (name, src_vals, inner_vals) in &inner_layer_data {
+                if let Some(out_layer) = out.uv_layers.get_mut(name) {
+                    out_layer.push(vec![src_vals[i], src_vals[j], inner_vals[j], inner_vals[i]]);
+                }
+            }
         }
         // Inner face
         let mut inner_tags = f.tags.clone();
@@ -212,6 +405,17 @@ fn inset_individual(
         }
         let inner_fi = out.add_face_with_tags(inner_verts, op_id, Some(f.lineage), &inner_tags);
         out.faces[inner_fi].mat_id = f.mat_id;
+        if let Some(inner_uvs) = &inner_uvs {
+            out.faces[inner_fi].uvs = inner_uvs.clone();
+        }
+        if let Some(inner_colors) = &inner_colors {
+            out.faces[inner_fi].colors = inner_colors.clone();
+        }
+        for (name, _src_vals, inner_vals) in &inner_layer_data {
+            if let Some(out_layer) = out.uv_layers.get_mut(name) {
+                out_layer.push(inner_vals.clone());
+            }
+        }
     }
     out.compact_unused_verts();
     out.ensure_outward_winding();
@@ -355,11 +559,51 @@ fn inset_region(
             }
         }
     }
-    // Remap selected faces onto the inset boundary, then add rim walls.
+    // Remap selected faces onto the inset boundary, interpolating the
+    // remapped corners' UVs/colors in their original faces (audit A8),
+    // then add rim walls with interpolated attributes.
     for &fi in selected {
-        for vi in &mut out.faces[fi].verts {
-            if let Some(&nv) = dup.get(vi) {
-                *vi = nv;
+        let remapped: Vec<(usize, usize)> = out.faces[fi]
+            .verts
+            .iter()
+            .enumerate()
+            .filter_map(|(ci, &v)| dup.get(&v).map(|&nv| (ci, nv)))
+            .collect();
+        for &(ci, nv) in &remapped {
+            out.faces[fi].verts[ci] = nv;
+        }
+        if !remapped.is_empty() {
+            let src_face = &mesh.faces[fi];
+            for &(ci, nv) in &remapped {
+                let p = out.verts[nv];
+                if src_face.uvs.len() == src_face.verts.len() {
+                    if let Some((bi, ws)) = fan_barycentric(mesh, fi, p) {
+                        let new_uv = interp_uv2(&src_face.uvs, bi, ws);
+                        if ci < out.faces[fi].uvs.len() {
+                            out.faces[fi].uvs[ci] = new_uv;
+                        }
+                    }
+                }
+                if src_face.colors.len() == src_face.verts.len() {
+                    if let Some((bi, ws)) = fan_barycentric(mesh, fi, p) {
+                        let new_c = interp_color4(&src_face.colors, bi, ws);
+                        if ci < out.faces[fi].colors.len() {
+                            out.faces[fi].colors[ci] = new_c;
+                        }
+                    }
+                }
+                for (name, layer) in &mesh.uv_layers {
+                    if layer.len() == mesh.faces.len() && layer[fi].len() == src_face.verts.len() {
+                        if let Some((bi, ws)) = fan_barycentric(mesh, fi, p) {
+                            let new_uv = interp_uv2(&layer[fi], bi, ws);
+                            if let Some(out_layer) = out.uv_layers.get_mut(name) {
+                                if ci < out_layer[fi].len() {
+                                    out_layer[fi][ci] = new_uv;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
         out.faces[fi].op_id = op_id;
@@ -371,6 +615,51 @@ fn inset_region(
             Some("rim"),
         );
         out.faces[rim_fi].mat_id = mesh.faces[fi].mat_id;
+        let src_face = &mesh.faces[fi];
+        let ci_u = src_face.verts.iter().position(|&x| x == u);
+        let ci_v = src_face.verts.iter().position(|&x| x == v);
+        if let (Some(ci_u), Some(ci_v)) = (ci_u, ci_v) {
+            let pu = out.verts[dup[&u]];
+            let pv = out.verts[dup[&v]];
+            if src_face.uvs.len() == src_face.verts.len() {
+                // Audit REG-N12: always emit a quad (fallback to endpoint
+                // UVs) so uv_layers never fall out of face alignment.
+                out.faces[rim_fi].uvs = rim_quad_uvs(mesh, fi, &src_face.uvs, ci_u, ci_v, pu, pv)
+                    .unwrap_or_else(|| vec![
+                        src_face.uvs[ci_u],
+                        src_face.uvs[ci_v],
+                        src_face.uvs[ci_v],
+                        src_face.uvs[ci_u],
+                    ]);
+            }
+            if src_face.colors.len() == src_face.verts.len() {
+                out.faces[rim_fi].colors =
+                    rim_quad_colors(mesh, fi, &src_face.colors, ci_u, ci_v, pu, pv)
+                        .unwrap_or_else(|| vec![
+                            src_face.colors[ci_u],
+                            src_face.colors[ci_v],
+                            src_face.colors[ci_v],
+                            src_face.colors[ci_u],
+                        ]);
+            }
+            let expected_len = out.faces.len() - 1;
+            for (name, layer) in &mesh.uv_layers {
+                if layer.len() == mesh.faces.len() && layer[fi].len() == src_face.verts.len() {
+                    let uvs = rim_quad_uvs(mesh, fi, &layer[fi], ci_u, ci_v, pu, pv)
+                        .unwrap_or_else(|| vec![
+                            layer[fi][ci_u],
+                            layer[fi][ci_v],
+                            layer[fi][ci_v],
+                            layer[fi][ci_u],
+                        ]);
+                    if let Some(out_layer) = out.uv_layers.get_mut(name) {
+                        if out_layer.len() == expected_len {
+                            out_layer.push(uvs);
+                        }
+                    }
+                }
+            }
+        }
     }
     out.compact_unused_verts();
     out.ensure_outward_winding();
@@ -633,5 +922,64 @@ mod tests {
         let solid = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
         assert!(inset_edges(&solid, &EdgeSelector::All, 0.0, 0.0, 1).is_err());
         assert!(inset_edges(&solid, &EdgeSelector::All, -1.0, 0.0, 1).is_err());
+    }
+
+    #[test]
+    fn inset_preserves_uvs_on_rim_and_inner() {
+        // Audit A8 regression (individual mode): quad 4x2 with planar UVs,
+        // even inset 0.5 -> inner corners at (±1.5, ±0.5) must carry the
+        // affine-interpolated UVs, rim quads must carry their corner UVs.
+        let mut mesh = quad_mesh(2.0, 1.0);
+        mesh.faces[0].uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        mesh.uv_layers.insert(
+            "L0".to_string(),
+            vec![vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]],
+        );
+        let out = inset_faces(&mesh, &FaceSelector::All, 0.5, 0.0, 1).unwrap();
+        let inner = inner_face(&out);
+        assert_eq!(inner.uvs.len(), 4, "inner face must carry UVs");
+        for &vi in &inner.verts {
+            let p = out.verts[vi];
+            let ci = inner.verts.iter().position(|&x| x == vi).unwrap();
+            let want = [((p.x + 2.0) / 4.0) as f32, ((p.y + 1.0) / 2.0) as f32];
+            assert!(
+                (inner.uvs[ci][0] - want[0]).abs() < 1e-5 && (inner.uvs[ci][1] - want[1]).abs() < 1e-5,
+                "inner UV at {p:?}: got {:?}, want {want:?}",
+                inner.uvs[ci]
+            );
+        }
+        let rims: Vec<&Face> = out.faces.iter().filter(|f| f.has_tag("rim")).collect();
+        assert_eq!(rims.len(), 4);
+        assert!(rims.iter().all(|f| f.uvs.len() == 4), "rim faces must carry UVs");
+        let layer = out.uv_layers.get("L0").expect("named layer must survive inset");
+        assert_eq!(layer.len(), out.faces.len(), "layer must stay face-aligned");
+        assert!(layer.iter().all(|uvs| uvs.len() == 4));
+    }
+
+    #[test]
+    fn inset_region_preserves_uvs_on_rim() {
+        // Audit A8 regression (region mode): rim walls of a region inset
+        // must carry interpolated UVs; remapped region faces keep theirs.
+        let mut mesh = grid_3x3();
+        for f in &mut mesh.faces {
+            f.uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        }
+        let out = inset_faces_with_options(
+            &mesh,
+            &FaceSelector::All,
+            InsetOptions {
+                amount: 0.25,
+                depth: 0.0,
+                individual: false,
+                even_offset: true,
+                relative_offset: false,
+            },
+            1,
+        )
+        .unwrap();
+        let rims: Vec<&Face> = out.faces.iter().filter(|f| f.has_tag("rim")).collect();
+        assert_eq!(rims.len(), 8);
+        assert!(rims.iter().all(|f| f.uvs.len() == 4), "region rim faces must carry UVs");
+        assert!(out.faces.iter().all(|f| f.uvs.len() == f.verts.len()), "all faces keep UVs");
     }
 }

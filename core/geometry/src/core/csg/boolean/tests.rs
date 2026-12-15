@@ -310,3 +310,165 @@ fn imesh_boolean_op_handles_dense_meshes_beyond_2000_tris() {
     // plus remaining 178 disjoint cubes (178 * 0.125 = 22.25) => total volume 22.75.
     assert!((inv.volume - 22.75).abs() < 1e-6, "expected 22.75, got {}", inv.volume);
 }
+
+#[test]
+fn geo01_exact_solver_preserves_coplanar_volume_identities() {
+    // GEO-01 oracle: this quantized cyl/cyl pair is E4 corpus idx 4, where
+    // the Auto chain drifts (measured rel identity error 4.75e-5 from
+    // tolerance snapping / perturbation fallbacks). The opt-in Exact solver
+    // must preserve |U| + |I| = |A| + |B| and |D| = |A| - |I| to 1e-9.
+    fn vol(m: &PolyMesh) -> f64 {
+        if m.faces.is_empty() {
+            0.0
+        } else {
+            crate::invariants::MeshInvariants::compute(m).volume
+        }
+    }
+    fn ok_topo(m: &PolyMesh) -> bool {
+        if m.faces.is_empty() {
+            return true;
+        }
+        let i = crate::invariants::MeshInvariants::compute(m);
+        i.watertight
+            && i.consistent_winding
+            && i.non_manifold_edges == 0
+            && i.boundary_edges == 0
+            && i.nan_verts == 0
+    }
+
+    let a = crate::primitives::make_cylinder(0.25, 1.0, 32, 1);
+    let mut b = crate::primitives::make_cylinder(0.5, 1.25, 32, 1);
+    b.translate(Vec3::new(-0.75, 0.0, -0.25));
+    let (va, vb) = (vol(&a), vol(&b));
+
+    let u = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 2, BoolSolver::Exact).unwrap();
+    let d = boolean_op_with_solver(&a, &b, BoolOp::Difference, None, 2, BoolSolver::Exact).unwrap();
+    let i = boolean_op_with_solver(&a, &b, BoolOp::Intersect, None, 2, BoolSolver::Exact).unwrap();
+    assert!(ok_topo(&u) && ok_topo(&d) && ok_topo(&i), "exact results must be clean solids");
+
+    let (vu, vd, vi) = (vol(&u), vol(&d), vol(&i));
+    let rel_ui = (vu + vi - va - vb).abs() / (va + vb).max(1e-9);
+    let rel_d = (vd - (va - vi)).abs() / (va + vb).max(1e-9);
+    assert!(rel_ui <= 1e-9, "exact union/intersect identity drifted: {rel_ui:.2e} > 1e-9");
+    assert!(rel_d <= 1e-9, "exact difference identity drifted: {rel_d:.2e} > 1e-9");
+}
+
+#[test]
+fn geo01_exact_solver_coplanar_box_difference_is_exact() {
+    // Coplanar half-overlap difference of two 2x2x2 cubes: exact volume 4.
+    let a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    let mut b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    for v in &mut b.verts {
+        v.x += 1.0;
+    }
+    let d = boolean_op_with_solver(&a, &b, BoolOp::Difference, None, 1, BoolSolver::Exact).unwrap();
+    let inv = crate::invariants::MeshInvariants::compute(&d);
+    assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
+    assert!(
+        (inv.volume - 4.0).abs() <= 1e-12,
+        "exact coplanar difference volume must be 4, got {:.15}",
+        inv.volume
+    );
+}
+
+#[test]
+fn auto_coplanar_difference_prefers_exact_volume() {
+    // Audit B3 regression: Auto on a coplanar contact must defer to the
+    // exact arrangement first (capped), not accept a perturbed float
+    // result whose volume drifts by ~1e-4 relative.
+    let a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    let mut b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    for v in &mut b.verts {
+        v.x += 1.0;
+    }
+    let d = boolean_op(&a, &b, BoolOp::Difference, None, 1).unwrap();
+    let inv = crate::invariants::MeshInvariants::compute(&d);
+    assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
+    assert!(
+        (inv.volume - 4.0).abs() <= 1e-9,
+        "auto coplanar difference volume must be exact 4, got {:.15}",
+        inv.volume
+    );
+}
+
+#[test]
+fn auto_geo01_pair_volume_identities_within_1e6() {
+    // Audit B3 regression on the GEO-01 culprit pair (E4 corpus idx 4):
+    // the Auto chain previously accepted a perturbed/snapped float
+    // result with 4.75e-5 relative identity drift. Loose bound 1e-6
+    // (exact path yields 1e-9; pure float yields ~5e-5).
+    fn vol(m: &PolyMesh) -> f64 {
+        if m.faces.is_empty() {
+            0.0
+        } else {
+            crate::invariants::MeshInvariants::compute(m).volume
+        }
+    }
+    let a = crate::primitives::make_cylinder(0.25, 1.0, 32, 1);
+    let mut b = crate::primitives::make_cylinder(0.5, 1.25, 32, 1);
+    b.translate(Vec3::new(-0.75, 0.0, -0.25));
+    let (va, vb) = (vol(&a), vol(&b));
+    let u = boolean_op(&a, &b, BoolOp::Union, None, 2).unwrap();
+    let d = boolean_op(&a, &b, BoolOp::Difference, None, 2).unwrap();
+    let i = boolean_op(&a, &b, BoolOp::Intersect, None, 2).unwrap();
+    let (vu, vd, vi) = (vol(&u), vol(&d), vol(&i));
+    let rel_ui = (vu + vi - va - vb).abs() / (va + vb).max(1e-9);
+    let rel_d = (vd - (va - vi)).abs() / (va + vb).max(1e-9);
+    assert!(rel_ui <= 1e-6, "auto union/intersect identity drifted: {rel_ui:.2e} > 1e-6");
+    assert!(rel_d <= 1e-6, "auto difference identity drifted: {rel_d:.2e} > 1e-6");
+}
+
+#[test]
+fn auto_boolean_dirty_result_is_explicit_error_not_ok() {
+    // Audit B2 regression: a NaN-poisoned operand makes the float result
+    // dirty with no valid fallback; Auto must return Err (Blender-style
+    // explicit manifold failure), never Ok(dirty).
+    let mut a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    a.verts[0] = Vec3::new(f64::NAN, 0.0, 0.0);
+    let b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    let err = boolean_op(&a, &b, BoolOp::Difference, None, 1)
+        .expect_err("dirty boolean must error, not return Ok(dirty)");
+    assert!(
+        err.contains("failed validation"),
+        "expected explicit validation error, got: {err}"
+    );
+}
+
+#[test]
+fn exact_boolean_preserves_both_operand_materials() {
+    // Audit B5 regression: exact results must carry per-face mat_id from
+    // both operands (merged palette), not collapse everything to slot 0.
+    // Audit REG-N10: real palettes — A has 1 material, B has 2 with its
+    // faces on slot 1, so merged B faces must land on slot 2 of a
+    // 3-entry palette (offset really applied, not dangling indices).
+    let named = |name: &str| {
+        let mut m = crate::mesh::Material::default();
+        m.name = name.to_string();
+        m
+    };
+    let mut a = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    a.materials = vec![named("A0")];
+    for f in &mut a.faces {
+        f.mat_id = 0;
+    }
+    let mut b = crate::primitives::make_box(2.0, 2.0, 2.0, 1);
+    b.materials = vec![named("B0"), named("B1")];
+    for v in &mut b.verts {
+        v.x += 1.0;
+    }
+    for f in &mut b.faces {
+        f.mat_id = 1;
+    }
+    let u = boolean_op_with_solver(&a, &b, BoolOp::Union, None, 2, BoolSolver::Exact).unwrap();
+    assert_eq!(u.materials.len(), 3, "B5: merged palette must be A(1) + B(2)");
+    assert_eq!(u.materials[2].name, "B1", "B5: merged palette order A then B");
+    assert!(
+        u.faces.iter().any(|f| f.mat_id == 0),
+        "B5: A-material faces must survive exact union"
+    );
+    assert!(
+        u.faces.iter().any(|f| f.mat_id == 2),
+        "B5: B faces must be remapped to merged slot 2 (got mat_ids {:?})",
+        u.faces.iter().map(|f| f.mat_id).collect::<std::collections::BTreeSet<_>>()
+    );
+}

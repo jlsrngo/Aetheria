@@ -470,7 +470,14 @@ pub(super) fn eval_boolean(
                 let kind = match op.trim().to_ascii_lowercase().as_str() {
                     "difference" | "diff" | "sub" => BoolOp::Difference,
                     "intersect" => BoolOp::Intersect,
-                    _ => BoolOp::Union,
+                    "union" => BoolOp::Union,
+                    // Audit B9: unknown op strings must error instead of
+                    // silently evaluating as Union.
+                    other => {
+                        return Err(format!(
+                            "[CHECK] boolean node: unknown op '{other}' (expected difference/intersect/union)"
+                        ))
+                    }
                 };
                 GeoValue::Mesh(boolean_op(&ma, &mb, kind, Some(b), 1)?)
             })
@@ -575,6 +582,7 @@ pub(super) fn eval_fill_curve(
                         mat_id: 0,
                         uvs: Vec::new(),
                         colors: Vec::new(),
+                        corner_normals: Vec::new(),
                         surface: None,
                     });
                 }

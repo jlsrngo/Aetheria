@@ -753,8 +753,13 @@ pub fn bevel_vertices_with_warning(
             "[CHECK] bevel_vertices super_r must be finite and > 0 (got {super_r})"
         ));
     }
-    if width <= 1e-7 {
-        return Ok((mesh.clone(), None));
+    // Audit A11: validate width and selection before the tiny-width
+    // early return (previously NaN width slipped past `width <= 1e-7`
+    // and out-of-range indices were silently cloned back).
+    if !width.is_finite() || width < 0.0 {
+        return Err(format!(
+            "[CHECK] bevel_vertices width must be finite and >= 0 (got {width})"
+        ));
     }
     if verts.is_empty() {
         return Err("[CHECK] bevel_vertices: no vertices selected".into());
@@ -770,6 +775,9 @@ pub fn bevel_vertices_with_warning(
         if !sel.contains(&vi) {
             sel.push(vi);
         }
+    }
+    if width <= 1e-7 {
+        return Ok((mesh.clone(), None));
     }
     let mut warnings: Vec<String> = Vec::new();
     let clamped_segs = segments.clamp(1, 8);

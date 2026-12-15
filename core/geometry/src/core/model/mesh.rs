@@ -189,6 +189,11 @@ pub struct Face {
     pub uvs: Vec<[f32; 2]>,
     #[serde(default)]
     pub colors: Vec<[f32; 4]>,
+    /// Per-corner split normals aligned with `verts` when non-empty
+    /// (audit F6: persistent corner domain, like Blender loop normals);
+    /// empty means shading normals are derived from geometry.
+    #[serde(default)]
+    pub corner_normals: Vec<Vec3>,
     #[serde(default)]
     pub surface: Option<SurfaceRef>,
 }
@@ -203,6 +208,7 @@ impl Face {
             mat_id: 0,
             uvs: Vec::new(),
             colors: Vec::new(),
+            corner_normals: Vec::new(),
             surface: None,
         }
     }
@@ -242,6 +248,21 @@ pub struct EdgeAdjacency {
     pub directed_counts: HashMap<(usize, usize), usize>,
 }
 
+/// Per-vertex skin data (Blender Skin modifier `skin_vertices`, GEO-07):
+/// radius pair (root -> tip) and root flag. `PolyMesh::skin_vertices` is
+/// aligned with `verts` when non-empty; empty means no skin layer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct SkinVertex {
+    #[serde(default = "default_skin_radius_pair")]
+    pub radius: [f32; 2],
+    #[serde(default)]
+    pub root: bool,
+}
+
+fn default_skin_radius_pair() -> [f32; 2] {
+    [0.3, 0.3]
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PolyMesh {
     pub verts: Vec<Vec3>,
@@ -267,6 +288,15 @@ pub struct PolyMesh {
     /// Per-edge semi-sharp Catmull-Clark crease weights (`0.0..=1.0`, canonical `(min_v, max_v)` key).
     #[serde(default)]
     pub edge_creases: BTreeMap<(usize, usize), f32>,
+    /// Per-vertex skin layer aligned with `verts` when non-empty (GEO-07).
+    #[serde(default)]
+    pub skin_vertices: Vec<SkinVertex>,
+    /// Imported per-vertex normals aligned with `verts` when non-empty
+    /// (GEO-03: OBJ `vn`, FBX LayerElementNormal, USD `primvars:normals`,
+    /// Alembic `N`). Shading currently derives normals from geometry and
+    /// smooth angle; this preserves importer fidelity for export/roundtrip.
+    #[serde(default)]
+    pub vertex_normals: Vec<Vec3>,
     next_lineage: LineageId,
 }
 
@@ -279,6 +309,21 @@ impl Default for PolyMesh {
 /// Default auto-smooth dihedral threshold in degrees (keeps 45°/60°/90° hard edges crisp
 /// while smoothly shading curved primitives, multi-segment bevels, and organic surfaces).
 pub const DEFAULT_SMOOTH_ANGLE_DEG: f64 = 35.0;
+
+/// Weighted-normal aggregation mode (Blender `MOD_WEIGHTEDNORMAL_MODE_*`):
+/// which per-face/per-corner value drives the exponential weight groups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WeightedNormalMode {
+    /// Weight by face area.
+    Face,
+    /// Weight by (π − corner angle).
+    Angle,
+    /// Weight by face area × (π − corner angle) (default; matches the
+    /// long-standing `weighted_normals` area×angle shading).
+    #[default]
+    FaceAngle,
+}
 
 impl PolyMesh {
     pub fn new() -> Self {
@@ -293,6 +338,8 @@ impl PolyMesh {
             uv_layers: std::collections::BTreeMap::new(),
             active_uv_layer: None,
             edge_creases: std::collections::BTreeMap::new(),
+            skin_vertices: Vec::new(),
+            vertex_normals: Vec::new(),
             next_lineage: 1,
         }
     }
@@ -334,8 +381,26 @@ impl PolyMesh {
         }
     }
 
+    /// Stored per-corner split normals for face `fi` (audit F6),
+    /// normalized, when the face carries a complete finite set.
+    fn stored_corner_normals(&self, fi: usize) -> Option<Vec<Vec3>> {
+        let f = &self.faces[fi];
+        if !f.corner_normals.is_empty()
+            && f.corner_normals.len() == f.verts.len()
+            && f.corner_normals
+                .iter()
+                .all(|n| n.is_finite() && n.len_sq() > 1e-18)
+        {
+            Some(f.corner_normals.iter().map(|n| n.normalized()).collect())
+        } else {
+            None
+        }
+    }
+
     /// Compute per-face-corner shading normals respecting `smooth_angle_deg` and `weighted_normals`.
-    /// When `smooth_angle_deg` is `None`, returns flat face normals with guaranteed unit-length
+    /// Faces carrying stored split normals (audit F6) keep them verbatim
+    /// (normalized); other faces derive normals from geometry. When
+    /// `smooth_angle_deg` is `None`, returns flat face normals with guaranteed unit-length
     /// fallback from incident non-degenerate faces on collinear/micro-sliver faces.
     pub fn compute_corner_normals(&self) -> Vec<Vec<Vec3>> {
         let nf = self.faces.len();
@@ -344,7 +409,10 @@ impl PolyMesh {
 
         if self.smooth_angle_deg.is_none() && !any_degen {
             return (0..nf)
-                .map(|fi| vec![face_n[fi]; self.faces[fi].verts.len()])
+                .map(|fi| {
+                    self.stored_corner_normals(fi)
+                        .unwrap_or_else(|| vec![face_n[fi]; self.faces[fi].verts.len()])
+                })
                 .collect();
         }
 
@@ -443,6 +511,121 @@ impl PolyMesh {
                 cn.push(n);
             }
             out.push(cn);
+        }
+        // Audit F6: stored split normals override derived ones per face.
+        for fi in 0..nf {
+            if let Some(sn) = self.stored_corner_normals(fi) {
+                out[fi] = sn;
+            }
+        }
+        out
+    }
+
+    /// Blender WeightedNormal aggregation (audit E17): items sorted by
+    /// descending mode value; per-vertex accumulator whose contribution
+    /// is divided by `weight^loops`, where `loops` increments whenever
+    /// the value changes by more than `thresh` (Blender
+    /// `aggregate_item_normal`). Returns flat per-corner normals
+    /// (faces × corners, broadcast from per-vertex accumulators;
+    /// `keep_sharp` fan splitting is not modeled).
+    pub fn compute_weighted_corner_normals(
+        &self,
+        mode: WeightedNormalMode,
+        weight: f64,
+        thresh: f64,
+    ) -> Vec<Vec3> {
+        let nf = self.faces.len();
+        let face_n: Vec<Vec3> = (0..nf).map(|fi| self.face_normal(fi)).collect();
+        let corner_angle = |fi: usize, ci: usize| -> f64 {
+            let f = &self.faces[fi];
+            let k = f.verts.len();
+            if k < 3 {
+                return 0.0;
+            }
+            let p = self.verts[f.verts[ci]];
+            let prev = self.verts[f.verts[(ci + k - 1) % k]];
+            let next = self.verts[f.verts[(ci + 1) % k]];
+            let e1 = prev - p;
+            let e2 = next - p;
+            if e1.len_sq() < 1e-24 || e2.len_sq() < 1e-24 {
+                return 0.0;
+            }
+            let d = e1.normalized().dot(e2.normalized()).clamp(-1.0, 1.0);
+            std::f64::consts::PI - d.acos()
+        };
+        // (value, face, vert)
+        let mut items: Vec<(f64, usize, usize)> = Vec::new();
+        match mode {
+            WeightedNormalMode::Face => {
+                for fi in 0..nf {
+                    let area = self.face_area(fi);
+                    let v = if area.is_finite() { area } else { 0.0 };
+                    for &vi in &self.faces[fi].verts {
+                        items.push((v, fi, vi));
+                    }
+                }
+            }
+            WeightedNormalMode::Angle | WeightedNormalMode::FaceAngle => {
+                for fi in 0..nf {
+                    let area = self.face_area(fi);
+                    for ci in 0..self.faces[fi].verts.len() {
+                        let mut v = corner_angle(fi, ci);
+                        if mode == WeightedNormalMode::FaceAngle {
+                            v *= area;
+                        }
+                        if !v.is_finite() {
+                            v = 0.0;
+                        }
+                        items.push((v, fi, self.faces[fi].verts[ci]));
+                    }
+                }
+            }
+        }
+        items.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        let eff_weight = if weight.is_finite() && weight > 0.0 { weight } else { 1.0 };
+        let thr = if thresh.is_finite() && thresh >= 0.0 { thresh } else { 0.01 };
+        struct Acc {
+            curr_val: f64,
+            loops: i32,
+            n: Vec3,
+        }
+        let mut states: Vec<Acc> = (0..self.verts.len())
+            .map(|_| Acc { curr_val: 0.0, loops: 0, n: Vec3::ZERO })
+            .collect();
+        for (val, fi, vi) in items {
+            if vi >= states.len() {
+                continue;
+            }
+            let st = &mut states[vi];
+            if st.curr_val == 0.0 {
+                st.curr_val = val;
+            }
+            if (st.curr_val - val).abs() > thr {
+                st.loops += 1;
+                st.curr_val = val;
+            }
+            let div = eff_weight.powi(st.loops);
+            st.n += face_n[fi] * (val / div);
+        }
+        let vert_n: Vec<Vec3> = states
+            .iter()
+            .enumerate()
+            .map(|(vi, st)| {
+                if st.n.len_sq() > 1e-18 {
+                    st.n.normalized()
+                } else if let Some(fi) = self.faces.iter().position(|f| f.verts.contains(&vi)) {
+                    let fn0 = face_n[fi];
+                    if fn0.len_sq() > 1e-18 { fn0.normalized() } else { Vec3::Z }
+                } else {
+                    Vec3::Z
+                }
+            })
+            .collect();
+        let mut out = Vec::new();
+        for f in &self.faces {
+            for &vi in &f.verts {
+                out.push(vert_n.get(vi).copied().unwrap_or(Vec3::Z));
+            }
         }
         out
     }
@@ -868,9 +1051,28 @@ impl PolyMesh {
             if f.colors.len() == f.verts.len() {
                 f.colors.reverse();
             }
+            // Audit F6: split normals are per-corner — reverse with the
+            // corner order and negate with the winding.
+            if f.corner_normals.len() == f.verts.len() {
+                f.corner_normals.reverse();
+                for n in &mut f.corner_normals {
+                    *n = -*n;
+                }
+            }
             if let Some(sr) = f.surface {
                 f.surface = Some(sr.flipped());
             }
+        }
+        // Audit EF-N3/F4 residual: named UV layers are per-corner too and
+        // stored vertex normals must negate, or both desync from the
+        // flipped faces.
+        for layer in self.uv_layers.values_mut() {
+            for fuvs in layer.iter_mut() {
+                fuvs.reverse();
+            }
+        }
+        for n in &mut self.vertex_normals {
+            *n = -*n;
         }
     }
 
@@ -990,6 +1192,17 @@ impl PolyMesh {
     pub fn append_mesh(&mut self, other: &PolyMesh) {
         let offset = self.verts.len();
         self.verts.extend_from_slice(&other.verts);
+        if !self.vertex_normals.is_empty() {
+            // Keep imported normals aligned with verts (appended verts get
+            // zero normals; `other`'s normals are not carried over).
+            self.vertex_normals.resize(self.verts.len(), Vec3::ZERO);
+        }
+        if !self.skin_vertices.is_empty() {
+            // Keep the skin layer aligned with verts: appended verts without
+            // skin data get the zero entry (excluded from the skeleton when
+            // the layer is used); `other`'s skin data is not carried over.
+            self.skin_vertices.resize(self.verts.len(), SkinVertex::default());
+        }
         let surf_offset = self.surfaces.len() as u32;
         self.surfaces.extend_from_slice(&other.surfaces);
         let default_other_mat = if other.materials.is_empty() && !self.materials.is_empty() && !other.faces.is_empty() {
@@ -1213,3 +1426,43 @@ fn point_in_tri_2d(p: (f64, f64), a: (f64, f64), b: (f64, f64), c: (f64, f64)) -
 
 #[cfg(test)]
 mod weld_tests;
+
+#[cfg(test)]
+mod corner_normal_tests {
+    use super::*;
+
+    #[test]
+    fn stored_split_normals_win_and_flip_negates() {
+        // Audit F6 regression: stored per-corner normals override
+        // derived shading normals; flip_winding reverses + negates.
+        let mut m = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ] {
+            m.add_vert(v);
+        }
+        // Flat-shaded mesh (smooth_angle None) would derive +Z normals;
+        // stored split normals must win with a distinct direction.
+        m.smooth_angle_deg = None;
+        let f = m.add_face(smallvec::smallvec![0, 1, 2, 3], 1, None);
+        m.faces[f].corner_normals = vec![Vec3::Y; 4];
+        let cn = m.compute_corner_normals();
+        assert!(
+            cn[f].iter().all(|n| (*n - Vec3::Y).len() < 1e-12),
+            "stored split normals must win: {:?}",
+            cn[f]
+        );
+        m.flip_winding();
+        assert_eq!(m.faces[f].verts.as_slice(), &[3, 2, 1, 0]);
+        assert!(
+            m.faces[f].corner_normals.iter().all(|n| (*n + Vec3::Y).len() < 1e-12),
+            "flip must negate split normals: {:?}",
+            m.faces[f].corner_normals
+        );
+        let cn2 = m.compute_corner_normals();
+        assert!(cn2[f].iter().all(|n| (*n + Vec3::Y).len() < 1e-12));
+    }
+}

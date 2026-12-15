@@ -395,10 +395,12 @@ mod tests {
     fn test_deform_curve_positional_axis() {
         let mut s = Scene::new();
         s.strict_manifold = true;
+        // Audit C22: curve deform is OnlyDeform (no auto-subdivision), so
+        // interior vertices along X come from an explicit subsurf step.
         let obs = eval_script(
             &mut s,
             Dialect::Pipe,
-            "p = box(2, 0.4, 0.4) | deform(\"curve\", [(0,0,0), (1,0.3,0), (2,0,0)], \"x\")",
+            "p = box(2, 0.4, 0.4) | subsurf(2) | deform(\"curve\", [(0,0,0), (1,0.3,0), (2,0,0)], \"x\")",
         )
         .unwrap();
         assert!(obs.ok, "{}", obs.text);

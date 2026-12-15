@@ -42,7 +42,8 @@ fn parse_sculpt_mode(s: &str, ctx: &str) -> Result<crate::core::deform::SculptMo
         "clay_strips" | "claystrips" => Ok(SculptMode::ClayStrips),
         "layer" => Ok(SculptMode::Layer),
         "cloth_fold" | "clothfold" => Ok(SculptMode::ClothFold),
-        "multiplane_scrape" | "multiplanescrape" | "scrape" => Ok(SculptMode::MultiplaneScrape),
+        "multiplane_scrape" | "multiplanescrape" => Ok(SculptMode::MultiplaneScrape),
+        "scrape" => Ok(SculptMode::Scrape),
         "snake_hook" | "snakehook" => Ok(SculptMode::SnakeHook),
         "thumb" => Ok(SculptMode::Thumb),
         "pose" => Ok(SculptMode::Pose),
@@ -67,6 +68,12 @@ fn parse_sculpt_mode(s: &str, ctx: &str) -> Result<crate::core::deform::SculptMo
         "smooth_mask" | "smoothmask" => Ok(SculptMode::SmoothMask),
         "surface_smooth" | "surfacesmooth" => Ok(SculptMode::SurfaceSmooth),
         "topology_slide" | "topologyslide" => Ok(SculptMode::TopologySlide),
+        "blur" => Ok(SculptMode::Blur),
+        "blob" => Ok(SculptMode::Blob),
+        "plane" => Ok(SculptMode::Plane),
+        "smear" => Ok(SculptMode::Smear),
+        "trim" => Ok(SculptMode::Trim),
+        "simplify" => Ok(SculptMode::Simplify),
         _ => Err(format!("{ctx}: unknown sculpt mode '{s}'")),
     }
 }

@@ -457,10 +457,21 @@ fn try_collapse_one(
             continue;
         }
         // Duplicate-face guard: no two surviving affected faces may coincide
-        // with each other or with an untouched face.
+        // with each other or with an untouched face. Register untouched
+        // faces first so the guard is symmetric in face order (audit BD-N7:
+        // previously an affected face earlier in the list could hide a
+        // duplicate of a later untouched face).
         let mut seen: BTreeSet<Vec<usize>> = BTreeSet::new();
         for (fi, face) in mesh.faces.iter().enumerate() {
-            if affected.contains(&fi) {
+            if !affected.contains(&fi) {
+                let mut set: Vec<usize> = face.verts.iter().copied().collect();
+                set.sort_unstable();
+                set.dedup();
+                seen.insert(set);
+            }
+        }
+        if ok {
+            for &fi in affected.iter() {
                 let mut set: Vec<usize> = remapped(fi);
                 if set.len() < 3 {
                     continue;
@@ -471,11 +482,6 @@ fn try_collapse_one(
                     ok = false;
                     break;
                 }
-            } else {
-                let mut set: Vec<usize> = face.verts.iter().copied().collect();
-                set.sort_unstable();
-                set.dedup();
-                seen.insert(set);
             }
         }
         if ok {
@@ -624,7 +630,110 @@ pub fn needs_retessellation(
     longest_edge_in_region(mesh, center, radius) > settings.max_edge_length
 }
 
+/// Transfer per-corner UVs/colors and per-vertex skin data from `orig`
+/// to a remeshed `out` by
+/// nearest-source-vertex lookup (GEO-05). Seam-exact attribution is not
+/// possible through a voxel remesh; nearest-vertex transfer keeps the
+/// attributes present and approximately positioned. Skin/crease data is
+/// not transferred (topology changed).
+fn transfer_nearest_attributes(orig: &PolyMesh, out: &mut PolyMesh) {
+    let mut uv_of: Vec<Option<[f32; 2]>> = vec![None; orig.verts.len()];
+    let mut col_of: Vec<Option<[f32; 4]>> = vec![None; orig.verts.len()];
+    for f in &orig.faces {
+        if f.uvs.len() == f.verts.len() {
+            for (ci, &vi) in f.verts.iter().enumerate() {
+                if uv_of[vi].is_none() {
+                    uv_of[vi] = Some(f.uvs[ci]);
+                }
+            }
+        }
+        if f.colors.len() == f.verts.len() {
+            for (ci, &vi) in f.verts.iter().enumerate() {
+                if col_of[vi].is_none() {
+                    col_of[vi] = Some(f.colors[ci]);
+                }
+            }
+        }
+    }
+    let skin_of: Vec<Option<crate::mesh::SkinVertex>> =
+        if orig.skin_vertices.len() == orig.verts.len() && !orig.skin_vertices.is_empty() {
+            orig.skin_vertices.iter().copied().map(Some).collect()
+        } else {
+            vec![None; orig.verts.len()]
+        };
+    let skin_cands: Vec<usize> = {
+        let all: Vec<usize> = skin_of
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| v.is_some().then_some(i))
+            .collect();
+        let step = (all.len() / 2048).max(1);
+        all.into_iter().step_by(step).collect()
+    };
+    let candidates = |table: &[Option<[f32; 2]>]| -> Vec<usize> {
+        let all: Vec<usize> = table.iter().enumerate().filter_map(|(i, v)| v.is_some().then_some(i)).collect();
+        let step = (all.len() / 2048).max(1);
+        all.into_iter().step_by(step).collect()
+    };
+    let uv_cands: Vec<usize> = candidates(&uv_of.iter().map(|o| o.map(|_| [0.0f32; 2])).collect::<Vec<_>>());
+    let mut col_table: Vec<Option<[f32; 2]>> = vec![None; orig.verts.len()];
+    for (i, c) in col_of.iter().enumerate() {
+        col_table[i] = c.map(|v| [v[0], v[1]]);
+    }
+    let col_cands: Vec<usize> = candidates(&col_table);
+    if uv_cands.is_empty() && col_cands.is_empty() && skin_cands.is_empty() {
+        return;
+    }
+    let nearest = |p: Vec3, cands: &[usize]| -> Option<usize> {
+        let mut best: Option<(f64, usize)> = None;
+        for &ci in cands {
+            let d = (orig.verts[ci] - p).len_sq();
+            if best.is_none_or(|(bd, _)| d < bd) {
+                best = Some((d, ci));
+            }
+        }
+        best.map(|(_, i)| i)
+    };
+    let out_uv: Vec<Option<[f32; 2]>> = out
+        .verts
+        .iter()
+        .map(|&p| nearest(p, &uv_cands).and_then(|ci| uv_of[ci]))
+        .collect();
+    let out_col: Vec<Option<[f32; 4]>> = out
+        .verts
+        .iter()
+        .map(|&p| nearest(p, &col_cands).and_then(|ci| col_of[ci]))
+        .collect();
+    if !skin_cands.is_empty() {
+        out.skin_vertices = out
+            .verts
+            .iter()
+            .map(|&p| {
+                nearest(p, &skin_cands)
+                    .and_then(|ci| skin_of[ci])
+                    .unwrap_or_default()
+            })
+            .collect();
+    }
+    for f in &mut out.faces {
+        if f.verts.iter().all(|&vi| out_uv[vi].is_some()) {
+            f.uvs = f.verts.iter().map(|&vi| out_uv[vi].unwrap()).collect();
+        }
+        if f.verts.iter().all(|&vi| out_col[vi].is_some()) {
+            f.colors = f.verts.iter().map(|&vi| out_col[vi].unwrap()).collect();
+        }
+    }
+}
+
 /// Retessellates `mesh` when it has over-long edges anywhere; otherwise returns a clone.
+///
+/// Deviation (GEO-05): this legacy global path voxel-remeshes via
+/// `remesh_voxel`; UVs/colors/skin are carried through by
+/// nearest-source-vertex transfer (approximate at seams) while crease
+/// data is not transferred (topology changed). The stroke path
+/// (`sculpt_dyntopo`) uses
+/// [`dyntopo_retessellate_local`], whose split/collapse steps carry
+/// per-corner UVs/colors through (seam-safe).
 pub fn dyntopo_retessellate(
     mesh: &PolyMesh,
     settings: &DyntopoSettings,
@@ -647,7 +756,9 @@ pub fn dyntopo_retessellate(
         return Ok(mesh.clone());
     }
     let voxel = settings.voxel_size.min(settings.max_edge_length);
-    remesh_voxel(mesh, voxel, op_id)
+    let mut out = remesh_voxel(mesh, voxel, op_id)?;
+    transfer_nearest_attributes(mesh, &mut out);
+    Ok(out)
 }
 
 /// One dyntopo sculpt stroke: apply the sculpt deformer, then retessellate
@@ -905,6 +1016,44 @@ mod tests {
         assert!(
             out.faces.iter().all(|f| f.uvs.len() == f.verts.len() && f.colors.len() == f.verts.len()),
             "dyntopo split/collapse must retain matching per-corner UVs and vertex colors"
+        );
+    }
+
+    #[test]
+    fn geo05_global_voxel_retessellate_transfers_uvs_and_colors() {
+        // GEO-05: the legacy global voxel path now carries UVs/colors
+        // through by nearest-source-vertex transfer instead of dropping them.
+        let mut cube = make_box(4.0, 4.0, 4.0, 1);
+        crate::core::uv::cube_project_ex(&mut cube, 1.0, None, 0.0, false).unwrap();
+        for f in &mut cube.faces {
+            f.colors = vec![[0.2, 0.6, 0.9, 1.0]; f.verts.len()];
+        }
+        cube.skin_vertices = vec![
+            crate::mesh::SkinVertex {
+                radius: [0.1, 0.2],
+                root: false,
+            };
+            cube.verts.len()
+        ];
+        let settings = DyntopoSettings { max_edge_length: 0.6, voxel_size: 0.4 };
+        let out = dyntopo_retessellate(&cube, &settings, 11).unwrap();
+        assert!(!out.faces.is_empty());
+        assert!(
+            out.faces.iter().all(|f| f.uvs.len() == f.verts.len() && f.colors.len() == f.verts.len()),
+            "global voxel path must transfer per-corner UVs/colors (GEO-05)"
+        );
+        assert!(
+            out.faces.iter().flat_map(|f| &f.colors).all(|c| *c == [0.2, 0.6, 0.9, 1.0]),
+            "transferred colors must equal the constant source color"
+        );
+        assert_eq!(
+            out.skin_vertices.len(),
+            out.verts.len(),
+            "skin layer must be transferred aligned with remeshed verts"
+        );
+        assert!(
+            out.skin_vertices.iter().all(|s| *s == crate::mesh::SkinVertex { radius: [0.1, 0.2], root: false }),
+            "transferred skin entries must equal the constant source entry"
         );
     }
 }

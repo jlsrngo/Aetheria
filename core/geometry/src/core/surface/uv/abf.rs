@@ -25,7 +25,7 @@ use super::charts::{
 };
 use super::minimize::minimize_stretch_chart;
 use super::pack::try_pack_maxrects;
-use super::types::{UnwrapOptions, UvMeshPrep, UvStats};
+use super::types::{validate_unwrap_mesh, UnwrapOptions, UvMeshPrep, UvStats};
 
 const MIN_ANGLE: f64 = 1e-3;
 const MAX_ANGLE: f64 = PI - 2e-3;
@@ -683,6 +683,7 @@ pub fn unwrap_abf_with_options(
         return Err("[CHECK] unwrap_abf: empty mesh".into());
     }
     options.validate(mesh.verts.len())?;
+    validate_unwrap_mesh(mesh)?;
     if options.use_subsurf_data {
         let orig_verts = mesh.verts.clone();
         mesh.verts = subsurf_contour_positions(mesh);
@@ -705,6 +706,7 @@ fn unwrap_abf_inner(
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Err("[CHECK] unwrap_abf: empty mesh".into());
     }
+    validate_unwrap_mesh(mesh)?;
     let angle_deg = options.angle_deg;
     let margin = options.margin;
     let prep = UvMeshPrep::new(mesh);
@@ -887,11 +889,32 @@ fn unwrap_abf_inner(
     let pad = (margin.max(0.0) as f64) * total_box.sqrt().max(max_dim);
     let mut lo = total_box.sqrt().max(max_dim + pad);
     let mut hi = lo * 2.0 + pad * (sizes.len() as f64);
-    while try_pack_maxrects(&sizes, hi, pad, &policy).is_none() {
+    // Bounded bin growth (audit E11): mirror the LSCM packer's 64-step
+    // cap with a strip-packing fallback instead of looping forever.
+    let mut pack_attempts = 0usize;
+    let mut best_pack_opt = try_pack_maxrects(&sizes, hi, pad, &policy);
+    while best_pack_opt.is_none() {
         hi *= 1.5;
+        pack_attempts += 1;
+        if !hi.is_finite() || pack_attempts >= 64 {
+            break;
+        }
+        best_pack_opt = try_pack_maxrects(&sizes, hi, pad, &policy);
     }
     let mut best_bin = hi;
-    let mut best_pack = try_pack_maxrects(&sizes, hi, pad, &policy).unwrap();
+    let mut best_pack = match best_pack_opt {
+        Some(p) => p,
+        None => {
+            let mut x = 0.0f64;
+            let mut out = Vec::with_capacity(sizes.len());
+            for &(w, _h) in &sizes {
+                out.push((x, 0.0, false));
+                x += w;
+            }
+            best_bin = x.max(max_dim).max(1e-4);
+            out
+        }
+    };
     for _ in 0..14 {
         let mid = 0.5 * (lo + hi);
         if let Some(p) = try_pack_maxrects(&sizes, mid, pad, &policy) {

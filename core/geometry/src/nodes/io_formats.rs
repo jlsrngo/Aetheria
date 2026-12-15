@@ -181,7 +181,9 @@ fn dynamic_tables(r: &mut BitReader<'_>) -> Result<(HuffTable, HuffTable), Strin
     ))
 }
 
-pub(crate) fn inflate_deflate(data: &[u8]) -> Result<Vec<u8>, String> {
+/// DEFLATE decompression with an optional output-size cap (audit F29):
+/// exceeding `max_out` errors instead of expanding unboundedly.
+pub(crate) fn inflate_deflate_limited(data: &[u8], max_out: Option<usize>) -> Result<Vec<u8>, String> {
     const LEN_BASE: [usize; 29] = [
         3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
         131, 163, 195, 227, 258,
@@ -209,6 +211,11 @@ pub(crate) fn inflate_deflate(data: &[u8]) -> Result<Vec<u8>, String> {
                 if len ^ 0xFFFF != nlen {
                     return Err("[CHECK] DEFLATE stored block length mismatch".into());
                 }
+                if let Some(max) = max_out {
+                    if out.len() + len as usize > max {
+                        return Err("[CHECK] DEFLATE output exceeds size limit".into());
+                    }
+                }
                 for _ in 0..len {
                     out.push(r.read_bits(8)? as u8);
                 }
@@ -222,7 +229,14 @@ pub(crate) fn inflate_deflate(data: &[u8]) -> Result<Vec<u8>, String> {
                 loop {
                     let sym = ll_tab.decode(&mut r)?;
                     match sym {
-                        0..=255 => out.push(sym as u8),
+                        0..=255 => {
+                            if let Some(max) = max_out {
+                                if out.len() >= max {
+                                    return Err("[CHECK] DEFLATE output exceeds size limit".into());
+                                }
+                            }
+                            out.push(sym as u8)
+                        }
                         256 => break,
                         257..=285 => {
                             let idx = (sym - 257) as usize;
@@ -234,6 +248,11 @@ pub(crate) fn inflate_deflate(data: &[u8]) -> Result<Vec<u8>, String> {
                             let dist = DIST_BASE[d_sym] + r.read_bits(DIST_EXTRA[d_sym])? as usize;
                             if dist > out.len() {
                                 return Err("[CHECK] DEFLATE back-reference out of range".into());
+                            }
+                            if let Some(max) = max_out {
+                                if out.len() + length > max {
+                                    return Err("[CHECK] DEFLATE output exceeds size limit".into());
+                                }
                             }
                             for _ in 0..length {
                                 let b = out[out.len() - dist];
@@ -253,8 +272,9 @@ pub(crate) fn inflate_deflate(data: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Decompresses a ZLIB stream (RFC 1950 2-byte header + RFC 1951 DEFLATE payload).
-pub(crate) fn inflate_zlib(bytes: &[u8]) -> Result<Vec<u8>, String> {
+/// Decompresses a ZLIB stream (RFC 1950 2-byte header + RFC 1951 DEFLATE
+/// payload) with an output-size cap (audit F29).
+pub(crate) fn inflate_zlib_limited(bytes: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
     if bytes.len() < 6 {
         return Err("[CHECK] truncated zlib stream".into());
     }
@@ -267,7 +287,7 @@ pub(crate) fn inflate_zlib(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if start >= bytes.len() {
         return Err("[CHECK] zlib preset dict out of bounds".into());
     }
-    inflate_deflate(&bytes[start..])
+    inflate_deflate_limited(&bytes[start..], Some(max_out))
 }
 
 /// Decompresses RFC 1952 gzip payload if magic `0x1F 0x8B` is present, otherwise clones raw bytes.
@@ -301,7 +321,8 @@ pub fn decode_gzip_if_needed(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if pos + 8 > bytes.len() {
         return Err("[CHECK] truncated gzip stream".into());
     }
-    inflate_deflate(&bytes[pos..bytes.len() - 8])
+    // Audit REG-N6: cap gzip expansion (was unbounded inflate).
+    inflate_deflate_limited(&bytes[pos..bytes.len() - 8], Some(512 * 1024 * 1024))
 }
 
 /// Fully decoded Niantic SPZ (§B2: previously only positions were read and

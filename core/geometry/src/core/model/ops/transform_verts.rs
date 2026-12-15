@@ -45,6 +45,9 @@ pub fn flatten_verts(
     offset: f64,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    if !normal.x.is_finite() || !normal.y.is_finite() || !normal.z.is_finite() || !offset.is_finite() {
+        return Err("[CHECK] flatten_verts normal and offset must be finite".into());
+    }
     if normal.len() <= 1e-15 {
         return Err("[CHECK] flatten_verts normal cannot be zero".into());
     }

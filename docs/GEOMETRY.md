@@ -22,7 +22,7 @@
 - geometry-level validation and interchange (`GLB`, `OBJ`, `STL`, `STEP`, `3MF`).
 
 Companion geometry-pipeline authorities:
-- **Conditioning (`core/conditioning`)**: post-construction mesh conditioning (manifold repair, remeshing, decimation, quadrification, near-linear UV packing). It conditions geometry output; it never replaces `core/geometry` as the authoring kernel.
+- **Conditioning (`core/conditioning`)**: post-construction mesh conditioning (manifold repair, remeshing, decimation, quadrification, near-linear UV packing). It conditions geometry output; it never replaces `core/geometry` as the authoring kernel. Since GEO-04, its voxel remeshing and UV unwrap/pack delegate to the canonical `core/geometry` implementations; conditioning retains repair, decimation, quadrification, and print-prep adapters.
 - **Spatial BVH & CPU Oracle (`core/render-cpu`)**: SIMD BVH4 spatial ray-picking and offline CPU OpenPBR visual oracle.
 
 ## 3. Explicit Non-Responsibilities
@@ -41,7 +41,7 @@ Companion geometry-pipeline authorities:
 | Improvement / Fix Needed | Exact Place to Implement | Notes |
 |---|---|---|
 | Core modeling, loft/sweep/surface, SDF/sculpt, deformation, modifiers, stroke FX, or surface-signal ops | `core/geometry/src/{core,modifiers,stroke_fx}/` + expose op in `core/geometry/src/lang/` & `grammar/forma_pipe.gbnf` | Follow [ACCEPTANCE.md](ACCEPTANCE.md) (no `enhanced/` splits; direct core patches with human Before-vs-After validation). |
-| Mesh repair, watertightness, remesh, quad retopo, or UV packing speed/quality | `core/conditioning/src/` (wired via `core/scene-core/src/bridges/hullyeah_bridge.rs`) | Never duplicate mesh repair/remesh outside `core/conditioning`. |
+| Mesh repair, watertightness, remesh, quad retopo, or UV packing speed/quality | `core/geometry/src/core/shaping/remesh/` (voxel remesh) + `core/geometry/src/core/surface/uv/` (UV unwrap/pack); `core/conditioning/src/` for repair/quadrify/print adapters (wired via `core/scene-core/src/bridges/hullyeah_bridge.rs`) | Never duplicate mesh repair/remesh outside their canonical owners (geometry for voxel remesh/UV since GEO-04; conditioning for print repair/quadrify). |
 | Ray-picking speed / BVH acceleration | `core/render-cpu/src/bvh/` (wired via `core/scene-core/src/bridges/jolteon_bridge.rs`) | Never write brute-force ray-triangle loops in `core/scene-core`. |
 | Translating user/LLM intent into multi-part assembly plans | `core/scene-core/src/construction/` (`ConstructionIr` -> `FormaSession`) | Plans & composes Forma ops; never emits raw vertices outside `core/geometry`. |
 

@@ -102,6 +102,57 @@ pub fn eval_nurbs_3d(ctrl: &[Vec3], weights: Option<&[f64]>, degree: usize, segs
     Ok(out)
 }
 
+/// Clamped-uniform B-spline basis weights at `u` for `n` control points
+/// (degree clamped `1..=min(n-1,5)`), shared with NURBS patch evaluation.
+/// Mirrors the basis computation in [`eval_nurbs_3d`]; `u` is clamped to
+/// `[0, 1]` and `u >= 1` yields the unit basis at the last control point.
+pub(crate) fn nurbs_basis_weights(n: usize, degree: usize, u: f64) -> Vec<f64> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let p = degree.clamp(1, (n - 1).min(5));
+    let m = n + p;
+    let mut knots = vec![0.0f64; m + 1];
+    let internal = m - 2 * p;
+    for (i, knot) in knots.iter_mut().enumerate().take(m + 1) {
+        if i <= p {
+            *knot = 0.0;
+        } else if i >= m - p {
+            *knot = 1.0;
+        } else {
+            *knot = ((i - p) as f64) / (internal.max(1) as f64);
+        }
+    }
+    let u = u.clamp(0.0, 1.0);
+    if u >= 1.0 {
+        let mut b = vec![0.0f64; n];
+        b[n - 1] = 1.0;
+        return b;
+    }
+    let mut basis = vec![0.0f64; n];
+    for i in 0..n {
+        if u >= knots[i] && u < knots[i + 1] {
+            basis[i] = 1.0;
+        }
+    }
+    for d in 1..=p {
+        let mut next = vec![0.0f64; n];
+        for i in 0..n {
+            let d1 = knots[i + d] - knots[i];
+            let t1 = if d1.abs() > 1e-12 { ((u - knots[i]) / d1) * basis[i] } else { 0.0 };
+            let t2 = if i + 1 < n {
+                let d2 = knots[i + d + 1] - knots[i + 1];
+                if d2.abs() > 1e-12 { ((knots[i + d + 1] - u) / d2) * basis[i + 1] } else { 0.0 }
+            } else {
+                0.0
+            };
+            next[i] = t1 + t2;
+        }
+        basis = next;
+    }
+    basis
+}
+
 pub(crate) fn poly_area_2d(pts: &[(f64, f64)]) -> f64 {
     let n = pts.len();
     let mut a = 0.0;
