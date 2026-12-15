@@ -1272,12 +1272,121 @@ impl PolyMesh {
     }
 
     pub fn ensure_outward_winding(&mut self) -> bool {
-        if self.signed_volume() < 0.0 {
-            self.flip_winding();
-            true
-        } else {
-            false
+        if self.faces.is_empty() {
+            return false;
         }
+        // Audit A17 residual: orient per connected component (faces
+        // joined through shared edges) instead of one global volume
+        // sign, which left inverted islands inverted whenever the
+        // total signed volume stayed positive. Nesting parity for
+        // cavity shells is not modeled (inner shells flip by their own
+        // signed volume); importers keep their global closed-mesh rule.
+        fn find(parent: &mut [usize], mut x: usize) -> usize {
+            while parent[x] != x {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            x
+        }
+        let nf = self.faces.len();
+        let mut parent: Vec<usize> = (0..nf).collect();
+        let mut edge_faces: std::collections::HashMap<(usize, usize), Vec<usize>> =
+            std::collections::HashMap::new();
+        for (fi, f) in self.faces.iter().enumerate() {
+            let k = f.verts.len();
+            for ci in 0..k {
+                let a = f.verts[ci];
+                let b = f.verts[(ci + 1) % k];
+                if a != b {
+                    let key = if a < b { (a, b) } else { (b, a) };
+                    edge_faces.entry(key).or_default().push(fi);
+                }
+            }
+        }
+        for inc in edge_faces.values() {
+            for w in 1..inc.len() {
+                let (ra, rb) = (find(&mut parent, inc[0]), find(&mut parent, inc[w]));
+                if ra != rb {
+                    parent[ra] = rb;
+                }
+            }
+        }
+        // Per-component signed volume (same fan-from-first-vertex
+        // formula as signed_volume, restricted per component).
+        let origin = self.verts.first().copied().unwrap_or(Vec3::ZERO);
+        let mut comp_vol: std::collections::HashMap<usize, f64> =
+            std::collections::HashMap::new();
+        for fi in 0..nf {
+            let root = find(&mut parent, fi);
+            let mut v6 = 0.0;
+            for [a, b, c] in self.triangulate_face(fi) {
+                let va = self.verts[a] - origin;
+                let vb = self.verts[b] - origin;
+                let vc = self.verts[c] - origin;
+                v6 += va.dot(vb.cross(vc));
+            }
+            *comp_vol.entry(root).or_insert(0.0) += v6 / 6.0;
+        }
+        let flipped_roots: std::collections::HashSet<usize> = comp_vol
+            .iter()
+            .filter(|(_, &v)| v < 0.0)
+            .map(|(&r, _)| r)
+            .collect();
+        if flipped_roots.is_empty() {
+            return false;
+        }
+        // Vertices belonging to exactly one component follow its flip;
+        // verts shared between components keep their stored normal.
+        let mut vert_root: Vec<Option<usize>> = vec![None; self.verts.len()];
+        let mut vert_mixed: Vec<bool> = vec![false; self.verts.len()];
+        for (fi, f) in self.faces.iter().enumerate() {
+            let root = find(&mut parent, fi);
+            for &vi in &f.verts {
+                if let Some(slot) = vert_root.get_mut(vi) {
+                    if slot.is_none() {
+                        *slot = Some(root);
+                    } else if *slot != Some(root) {
+                        vert_mixed[vi] = true;
+                    }
+                }
+            }
+        }
+        for (fi, f) in self.faces.iter_mut().enumerate() {
+            if !flipped_roots.contains(&find(&mut parent, fi)) {
+                continue;
+            }
+            f.verts.reverse();
+            if f.uvs.len() == f.verts.len() {
+                f.uvs.reverse();
+            }
+            if f.colors.len() == f.verts.len() {
+                f.colors.reverse();
+            }
+            if f.corner_normals.len() == f.verts.len() {
+                f.corner_normals.reverse();
+                for n in &mut f.corner_normals {
+                    *n = -*n;
+                }
+            }
+            if let Some(sr) = f.surface {
+                f.surface = Some(sr.flipped());
+            }
+            for layer in self.uv_layers.values_mut() {
+                if let Some(fuvs) = layer.get_mut(fi) {
+                    fuvs.reverse();
+                }
+            }
+        }
+        for (vi, n) in self.vertex_normals.iter_mut().enumerate() {
+            if !vert_mixed[vi] {
+                if let Some(Some(root)) = vert_root.get(vi) {
+                    if flipped_roots.contains(root) {
+                        *n = -*n;
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// Weld vertices within `tol` using a deterministic X-sorted sweep with a lazy Y/Z index,
@@ -1785,6 +1894,64 @@ mod corner_normal_tests {
             "crease keys not remapped: {:?}",
             m.edge_creases.keys().collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn ensure_outward_winding_flips_each_component_independently() {
+        // Audit A17 residual: the global volume-sign flip left inverted
+        // islands inverted whenever the total signed volume stayed
+        // positive. Each connected component must orient independently.
+        let mut a = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let mut b = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        for v in &mut b.verts {
+            v.x += 5.0;
+        }
+        for f in &mut b.faces {
+            f.verts.reverse();
+        }
+        a.append_mesh(&b);
+        assert!(
+            a.signed_volume().abs() < 1e-9,
+            "precondition: +8 and -8 cancel, got {}",
+            a.signed_volume()
+        );
+        let flipped = a.ensure_outward_winding();
+        assert!(flipped, "negative component must flip");
+        assert!(
+            (a.signed_volume() - 16.0).abs() < 1e-6,
+            "both islands outward after fix, volume {}",
+            a.signed_volume()
+        );
+        assert!(!a.ensure_outward_winding());
+        assert!((a.signed_volume() - 16.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ensure_outward_winding_negates_only_flipped_component_vertex_normals() {
+        let mut a = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        let mut b = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        for v in &mut b.verts {
+            v.x += 5.0;
+        }
+        for f in &mut b.faces {
+            f.verts.reverse();
+        }
+        let na = a.verts.len();
+        a.append_mesh(&b);
+        a.vertex_normals = a
+            .verts
+            .iter()
+            .enumerate()
+            .map(|(i, _)| Vec3::new(i as f64 + 1.0, 0.0, 0.0))
+            .collect();
+        assert!(a.ensure_outward_winding());
+        for (i, n) in a.vertex_normals.iter().enumerate() {
+            if i < na {
+                assert_eq!(n.x, i as f64 + 1.0, "outward island vert {i} must keep its normal");
+            } else {
+                assert_eq!(n.x, -(i as f64 + 1.0), "flipped island vert {i} must negate");
+            }
+        }
     }
 
     #[test]
