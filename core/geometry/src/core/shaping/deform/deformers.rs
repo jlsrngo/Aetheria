@@ -477,9 +477,32 @@ pub fn screw_profile(
     if profile_2d.len() < 3 {
         return Err("screw: profile requires at least 3 points".into());
     }
-    let st = steps.clamp(8, 256);
-    let tr = turns.clamp(0.1, 12.0);
-    let h = if height.is_finite() { height } else { 0.0 };
+    // Audit residual: steps/turns were silently clamped (8..256 / 0.1..12)
+    // and a non-finite height became 0, so invalid requests produced
+    // plausible-looking wrong geometry. Validate explicitly instead;
+    // the 256-step / 12-turn bounds stay as resource guards, now as Err.
+    // Negative turns remain allowed (left-handed helix).
+    if profile_2d.iter().any(|&(r, z)| !r.is_finite() || !z.is_finite()) {
+        return Err("[CHECK] screw: profile points must be finite".into());
+    }
+    if steps == 0 {
+        return Err("[CHECK] screw: steps must be at least 1".into());
+    }
+    if steps > 256 {
+        return Err(format!("[CHECK] screw: steps {steps} exceeds maximum 256"));
+    }
+    if !turns.is_finite() || turns == 0.0 {
+        return Err(format!("[CHECK] screw: turns must be finite and nonzero (got {turns})"));
+    }
+    if turns.abs() > 12.0 {
+        return Err(format!("[CHECK] screw: turns {turns} exceeds maximum magnitude 12"));
+    }
+    if !height.is_finite() {
+        return Err(format!("[CHECK] screw: height must be finite (got {height})"));
+    }
+    let st = steps;
+    let tr = turns;
+    let h = height;
     let n_prof = profile_2d.len();
     let mut out = PolyMesh::new();
     let total_angle = std::f64::consts::TAU * tr;
@@ -587,5 +610,29 @@ mod tests {
         ];
         let latticed = deform_lattice(&m, &corners, 1).expect("lattice deform");
         assert_topology_preserved(&m, &latticed, "lattice");
+    }
+
+    #[test]
+    fn screw_profile_rejects_invalid_parameters_instead_of_clamping() {
+        // Audit residual: steps/turns were silently clamped (min 8 / 0.1,
+        // max 256 / 12) and non-finite height became 0 — invalid requests
+        // produced plausible-looking wrong geometry instead of errors.
+        let prof = [(0.2, 0.0), (0.3, 0.0), (0.3, 0.08), (0.2, 0.08)];
+        assert!(screw_profile(&prof, 0, 1.0, 0.3, 1).is_err(), "steps=0");
+        assert!(screw_profile(&prof, 257, 1.0, 0.3, 1).is_err(), "steps>256");
+        assert!(screw_profile(&prof, 16, 0.0, 0.3, 1).is_err(), "turns=0");
+        assert!(screw_profile(&prof, 16, f64::NAN, 0.3, 1).is_err(), "turns NaN");
+        assert!(screw_profile(&prof, 16, 13.0, 0.3, 1).is_err(), "turns>12");
+        assert!(screw_profile(&prof, 16, -13.0, 0.3, 1).is_err(), "turns<-12");
+        assert!(screw_profile(&prof, 16, 1.0, f64::NAN, 1).is_err(), "height NaN");
+        let bad_prof = [(0.2, 0.0), (f64::NAN, 0.0), (0.3, 0.08), (0.2, 0.08)];
+        assert!(screw_profile(&bad_prof, 16, 1.0, 0.3, 1).is_err(), "profile NaN");
+        // Values below the old silent clamps are honored, not raised:
+        // steps=2 and turns=0.05 and a negative (left-handed) turn count.
+        let small = screw_profile(&prof, 2, 0.05, 0.3, 1).expect("small screw");
+        assert_eq!(small.verts.len(), 3 * prof.len());
+        let left = screw_profile(&prof, 16, -1.0, 0.3, 1).expect("left-handed screw");
+        assert_eq!(left.verts.len(), 17 * prof.len());
+        assert!(screw_profile(&prof, 16, 1.0, 0.3, 1).is_ok());
     }
 }
