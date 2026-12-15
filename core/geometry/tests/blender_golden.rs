@@ -431,6 +431,7 @@ fn blender_golden_k4_subsurf_catmull_clark_matches() {
                 use_limit_surface: true,
                 creases: Vec::new(),
                 render_levels: None,
+                adaptive: false,
             },
         );
         let lim_out = stack.evaluate(&mesh, 1).expect("SubsurfLimit");
@@ -1234,6 +1235,7 @@ fn blender_golden_audit_round1_modifiers_and_geonodes_match() {
             use_limit_surface: true,
             creases: Vec::new(),
             render_levels: None,
+            adaptive: false,
         },
     );
     stk.push(

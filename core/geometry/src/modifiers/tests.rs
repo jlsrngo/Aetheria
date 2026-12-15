@@ -28,6 +28,7 @@ fn modifier_stack_evaluates_non_destructively_and_preserves_base_mesh() {
             crease_sharp: false,
             creases: Vec::new(),
             render_levels: None,
+            adaptive: false,
         },
     );
 
@@ -1706,6 +1707,7 @@ fn subsurf_per_edge_crease_and_levels_5_preserve_sharp_rim() {
             crease_sharp: false,
             creases: Vec::new(),
             render_levels: None,
+            adaptive: false,
         },
     );
     let sub5 = stack.evaluate(&make_box(2.0, 2.0, 2.0, 1), 10).unwrap();
@@ -1738,6 +1740,7 @@ fn geo02_authoring_creases_keep_cube_extent_and_validate_indices() {
             crease_sharp: false,
             creases,
             render_levels: None,
+            adaptive: false,
         },
     );
     let authored_out = authored.evaluate(&base, 10).unwrap();
@@ -1750,6 +1753,7 @@ fn geo02_authoring_creases_keep_cube_extent_and_validate_indices() {
             crease_sharp: false,
             creases: Vec::new(),
             render_levels: None,
+            adaptive: false,
         },
     );
     let smooth_out = smooth.evaluate(&base, 10).unwrap();
@@ -1774,6 +1778,7 @@ fn geo02_authoring_creases_keep_cube_extent_and_validate_indices() {
             crease_sharp: false,
             creases: vec![(9999, 0, 1.0)],
             render_levels: None,
+            adaptive: false,
         },
     );
     let err = bad.evaluate(&base, 10).unwrap_err();
@@ -1793,12 +1798,45 @@ fn geo02_render_levels_only_apply_on_render_evaluation() {
             crease_sharp: false,
             creases: Vec::new(),
             render_levels: Some(2),
+            adaptive: false,
         },
     );
     let viewport = stack.evaluate(&base, 10).unwrap();
     assert_eq!(viewport.faces.len(), 6 * 4, "viewport uses levels=1");
     let rendered = stack.evaluate_render(&base, 10).unwrap();
     assert_eq!(rendered.faces.len(), 6 * 16, "render uses render_levels=2");
+}
+
+#[test]
+fn geo02_adaptive_render_evaluation_adds_density_only_for_render() {
+    // GEO-02: adaptive=true retessellates toward the level-derived target
+    // edge length in render evaluation only; viewport evaluation and the
+    // non-adaptive render path keep the uniform Catmull-Clark result.
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let mk = |adaptive: bool| {
+        let mut stack = ModifierStack::new();
+        stack.push(
+            "sub",
+            ModifierKind::Subsurf {
+                levels: 1,
+                crease_sharp: false,
+                creases: Vec::new(),
+                render_levels: None,
+                adaptive,
+            },
+        );
+        stack
+    };
+    let viewport = mk(true).evaluate(&base, 10).unwrap();
+    assert_eq!(viewport.faces.len(), 24, "viewport ignores adaptive");
+    let rendered_adaptive = mk(true).evaluate_render(&base, 10).unwrap();
+    assert!(
+        rendered_adaptive.faces.len() > 24,
+        "adaptive render must add density: {} faces",
+        rendered_adaptive.faces.len()
+    );
+    let rendered_plain = mk(false).evaluate_render(&base, 10).unwrap();
+    assert_eq!(rendered_plain.faces.len(), 24, "non-adaptive render keeps uniform levels");
 }
 
 #[test]

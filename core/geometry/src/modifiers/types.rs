@@ -100,6 +100,14 @@ pub enum ModifierKind {
         /// apply viewport `levels` (see stack.rs `evaluate_for_render`).
         #[serde(default)]
         render_levels: Option<u8>,
+        /// Adaptive tessellation in render evaluation (GEO-02): after the
+        /// uniform Catmull-Clark levels, retessellate toward a target edge
+        /// length derived from the effective levels (dyntopo split/collapse).
+        /// Deviation: Blender adaptive subdivision is screen-space dicing
+        /// at render time; this stack has no camera, so adaptation here is
+        /// world-space edge-length density over the whole mesh, render-only.
+        #[serde(default)]
+        adaptive: bool,
     },
     /// Catmull-Clark subdivision with explicit OpenSubdiv limit-surface evaluation
     /// (`use_limit_surface = true` matches Blender's UI default).
@@ -115,6 +123,9 @@ pub enum ModifierKind {
         /// See `Subsurf::render_levels` (GEO-02).
         #[serde(default)]
         render_levels: Option<u8>,
+        /// See `Subsurf::adaptive` (GEO-02).
+        #[serde(default)]
+        adaptive: bool,
     },
     Bevel {
         width: f64,
@@ -520,14 +531,16 @@ impl PartialEq for ModifierKind {
                     crease_sharp: b,
                     creases: e,
                     render_levels: f,
+                    adaptive: i,
                 },
                 Subsurf {
                     levels: c,
                     crease_sharp: d,
                     creases: g,
                     render_levels: h,
+                    adaptive: j,
                 },
-            ) => a == c && b == d && e == g && f == h,
+            ) => a == c && b == d && e == g && f == h && i == j,
             (
                 Bevel {
                     width: a,

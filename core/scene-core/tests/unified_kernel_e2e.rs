@@ -687,6 +687,7 @@ fn fase5_modifier_strokefx_shapekey_brush_sequencer_compositor_wiring() {
                             crease_sharp: false,
                             creases: Vec::new(),
                             render_levels: None,
+                            adaptive: false,
                         },
                     }],
                 }],

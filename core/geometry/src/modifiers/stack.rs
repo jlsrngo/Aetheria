@@ -18,6 +18,7 @@ use super::deform_apply::*;
 use super::topology_apply::*;
 use super::transfer_apply::*;
 use super::types::{DecimateMode, EvaluatedMesh, ModifierEntry, ModifierKind, SimpleDeformKind};
+use crate::core::shaping::dyntopo::{dyntopo_retessellate_local, DyntopoSettings};
 
 /// Ordered non-destructive modifier stack evaluated cleanly against any base [`PolyMesh`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -28,6 +29,27 @@ pub struct ModifierStack {
 
 /// Merges authoring per-edge crease weights (GEO-02) into a clone of `mesh`.
 /// Returns `None` when there is nothing to merge (caller uses the mesh as-is).
+/// Adaptive render tessellation (GEO-02): retessellate toward a target edge
+/// length derived from the effective subdivision levels, using dyntopo's
+/// local split/collapse over the whole mesh. Deviation from Blender: true
+/// adaptive subdivision is screen-space dicing at render time; this stack
+/// has no camera, so density adapts by world-space edge length instead.
+fn adaptive_retessellate(mesh: &PolyMesh, levels: u8, op_id: u32) -> Result<PolyMesh, String> {
+    let diag = mesh.aabb().size().len();
+    if !(diag > 0.0) || !diag.is_finite() {
+        return Ok(mesh.clone());
+    }
+    // Half the approximate uniform edge length at this level, so adaptive
+    // evaluation visibly densifies regions whose edges exceed it.
+    let target = diag / ((1usize << (levels.min(6) as usize)) as f64 * 4.0);
+    let settings = DyntopoSettings {
+        max_edge_length: target,
+        voxel_size: target,
+    };
+    let center = mesh.aabb().center();
+    Ok(dyntopo_retessellate_local(mesh, center, diag, &settings, op_id)?.0)
+}
+
 fn with_authoring_creases(
     mesh: &PolyMesh,
     creases: &[(usize, usize, f32)],
@@ -221,16 +243,21 @@ impl ModifierStack {
                     crease_sharp,
                     creases,
                     render_levels,
+                    adaptive,
                 } => {
                     let lvl = if is_render { render_levels.unwrap_or(*levels) } else { *levels };
                     let merged = with_authoring_creases(&cur, creases)?;
                     let src = merged.as_ref().unwrap_or(&cur);
-                    subsurf_catmull_clark_creased(
+                    let mut result = subsurf_catmull_clark_creased(
                         src,
                         lvl.clamp(1, 6) as usize,
                         crease_sharp.then_some(55.0),
                         op_id,
-                    )
+                    );
+                    if is_render && *adaptive {
+                        result = adaptive_retessellate(&result, lvl, op_id)?;
+                    }
+                    result
                 }
                 ModifierKind::SubsurfLimit {
                     levels,
@@ -238,17 +265,22 @@ impl ModifierStack {
                     use_limit_surface,
                     creases,
                     render_levels,
+                    adaptive,
                 } => {
                     let lvl = if is_render { render_levels.unwrap_or(*levels) } else { *levels };
                     let merged = with_authoring_creases(&cur, creases)?;
                     let src = merged.as_ref().unwrap_or(&cur);
-                    subsurf_catmull_clark_ex(
+                    let mut result = subsurf_catmull_clark_ex(
                         src,
                         lvl.clamp(1, 6) as usize,
                         crease_sharp.then_some(55.0),
                         *use_limit_surface,
                         op_id,
-                    )
+                    );
+                    if is_render && *adaptive {
+                        result = adaptive_retessellate(&result, lvl, op_id)?;
+                    }
+                    result
                 }
                 ModifierKind::Bevel {
                     width,
