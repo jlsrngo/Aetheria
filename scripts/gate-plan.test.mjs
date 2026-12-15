@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   computeChangedPlan,
+  computeCiPlan,
   describePlanSteps,
   parsePorcelainPaths,
 } from "./gate-plan.mjs";
@@ -70,4 +71,88 @@ test("Cargo.toml triggers full gate", () => {
   assert.equal(plan.viteBuild, true);
   assert.equal(plan.buildEngine, true);
   assert.deepEqual(plan.nodeTestSpecs, ["scripts/gate-plan.test.mjs"]);
+});
+
+test("previously unmapped Rust crates and wasm subcrate map cleanly with dependents", () => {
+  const wasm = computeChangedPlan(["core/geometry/wasm/src/lib.rs"]);
+  assert.deepEqual(wasm.crates, ["geometry-wasm"]);
+  assert.equal(wasm.cargoWorkspace, false);
+
+  const geo = computeChangedPlan(["core/geometry/src/core/model/ops.rs"]);
+  assert.deepEqual(geo.crates, ["geometry", "material", "rigging", "motion", "scene-core"]);
+  assert.ok(geo.checkCrates.includes("geometry-wasm"));
+  assert.ok(geo.checkCrates.includes("llm-runtime"));
+  assert.equal(geo.buildEngine, true);
+
+  const cond = computeChangedPlan(["core/conditioning/src/voxel.rs"]);
+  assert.deepEqual(cond.crates, ["conditioning", "scene-core"]);
+  assert.equal(cond.buildEngine, false);
+
+  const mat = computeChangedPlan(["core/material/src/lib.rs"]);
+  assert.deepEqual(mat.crates, ["material", "scene-core"]);
+  assert.equal(mat.visualRegression, true);
+
+  const rig = computeChangedPlan(["core/rigging/src/lib.rs"]);
+  assert.deepEqual(rig.crates, ["rigging", "motion", "scene-core"]);
+  assert.equal(rig.visualRegression, true);
+
+  const cpu = computeChangedPlan(["core/render-cpu/src/lib.rs"]);
+  assert.deepEqual(cpu.crates, ["render-cpu"]);
+  assert.ok(cpu.checkCrates.includes("scene-core"));
+});
+
+test("core/audio and grammar files trigger targeted Python/Rust suites", () => {
+  const audio = computeChangedPlan(["core/audio/voicebox_engine.py"]);
+  assert.deepEqual(audio.pythonTestDirs, ["core/audio"]);
+  assert.deepEqual(audio.crates, ["llm-runtime"]);
+  assert.deepEqual(audio.checkCrates, ["studio-host"]);
+
+  const gpGrammar = computeChangedPlan(["grammar/aetheria_grease_pencil.gbnf"]);
+  assert.deepEqual(gpGrammar.crates, ["llm-runtime"]);
+  assert.deepEqual(gpGrammar.checkCrates, ["studio-host"]);
+});
+
+test("unknown non-doc paths and ci.yml fail-safe to full gate", () => {
+  const ci = computeChangedPlan([".github/workflows/ci.yml"]);
+  assert.equal(ci.full, true);
+  assert.equal(ci.cargoWorkspace, true);
+
+  const unknown = computeChangedPlan(["custom/unknown.txt"]);
+  assert.equal(unknown.full, true);
+  assert.equal(unknown.cargoWorkspace, true);
+  assert.match(unknown.reason, /^unmapped-path:/);
+});
+
+test("computeCiPlan produces selective CI outputs matching local fast-gate", () => {
+  const docsCi = computeCiPlan(["README.md", ".mergify.yml"]);
+  assert.equal(docsCi.outputs.frontend, "false");
+  assert.equal(docsCi.outputs.rust, "false");
+  assert.equal(docsCi.outputs.build_engine, "false");
+  assert.equal(docsCi.outputs.gp, "false");
+  assert.equal(docsCi.outputs.visual, "false");
+  assert.equal(docsCi.outputs.e2e, "false");
+
+  const appsCi = computeCiPlan(["apps/src/App.tsx"]);
+  assert.equal(appsCi.outputs.frontend, "true");
+  assert.equal(appsCi.outputs.apps_frontend, "true");
+  assert.equal(appsCi.outputs.rust, "false");
+  assert.equal(appsCi.outputs.build_engine, "false");
+  assert.equal(appsCi.outputs.e2e, "true");
+
+  const gpuCi = computeCiPlan(["core/render-gpu/src/lib.rs"]);
+  assert.equal(gpuCi.outputs.frontend, "false");
+  assert.equal(gpuCi.outputs.rust, "true");
+  assert.equal(gpuCi.outputs.cargo_workspace, "false");
+  assert.equal(gpuCi.outputs.test_crates_args, "-p render-gpu");
+  assert.equal(gpuCi.outputs.setup_python, "false");
+  assert.equal(gpuCi.outputs.setup_ffmpeg, "false");
+  assert.equal(gpuCi.outputs.build_engine, "false");
+  assert.equal(gpuCi.outputs.visual, "true");
+  assert.equal(gpuCi.outputs.gp, "false");
+
+  const forcedCi = computeCiPlan(["README.md"], { forceFull: true });
+  assert.equal(forcedCi.outputs.frontend, "true");
+  assert.equal(forcedCi.outputs.rust, "true");
+  assert.equal(forcedCi.outputs.cargo_workspace, "true");
+  assert.equal(forcedCi.outputs.build_engine, "true");
 });

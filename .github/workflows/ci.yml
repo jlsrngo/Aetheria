@@ -7,6 +7,14 @@ on:
     branches: [main]
   merge_group:
     types: [checks_requested]
+  workflow_dispatch:
+    inputs:
+      full:
+        description: "Force full CI suite (bypass diff-aware skip)"
+        required: false
+        default: "false"
+        type: choice
+        options: ["false", "true"]
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -17,6 +25,20 @@ jobs:
     name: Detect changed areas
     runs-on: windows-latest
     outputs:
+      reason: ${{ steps.filter.outputs.reason }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      apps_frontend: ${{ steps.filter.outputs.apps_frontend }}
+      node_test_specs: ${{ steps.filter.outputs.node_test_specs }}
+      script_syntax_checks: ${{ steps.filter.outputs.script_syntax_checks }}
+      rust: ${{ steps.filter.outputs.rust }}
+      cargo_workspace: ${{ steps.filter.outputs.cargo_workspace }}
+      test_crates_args: ${{ steps.filter.outputs.test_crates_args }}
+      python_test_dirs: ${{ steps.filter.outputs.python_test_dirs }}
+      setup_python: ${{ steps.filter.outputs.setup_python }}
+      setup_ffmpeg: ${{ steps.filter.outputs.setup_ffmpeg }}
+      targeted_smoke: ${{ steps.filter.outputs.targeted_smoke }}
+      build_engine: ${{ steps.filter.outputs.build_engine }}
+      visual_covered_by_workspace: ${{ steps.filter.outputs.visual_covered_by_workspace }}
       gp: ${{ steps.filter.outputs.gp }}
       visual: ${{ steps.filter.outputs.visual }}
       e2e: ${{ steps.filter.outputs.e2e }}
@@ -25,30 +47,74 @@ jobs:
         with:
           fetch-depth: 0
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
       - id: filter
         shell: pwsh
         run: |
-          $base = if ($env:GITHUB_EVENT_NAME -eq "pull_request") { "${{ github.event.pull_request.base.sha }}" } else { "${{ github.event.before }}" }
-          $head = if ($env:GITHUB_EVENT_NAME -eq "pull_request") { "${{ github.event.pull_request.head.sha }}" } else { "${{ github.sha }}" }
+          $eventName = $env:GITHUB_EVENT_NAME
+          $forceFull = $false
+          if ($eventName -eq "workflow_dispatch") {
+            $forceFull = "${{ inputs.full }}" -eq "true"
+          }
+          if ("${{ contains(github.event.pull_request.labels.*.name, 'ci:full') }}" -eq "true") {
+            $forceFull = $true
+          }
+
+          $base = switch ($eventName) {
+            "pull_request" { "${{ github.event.pull_request.base.sha }}" }
+            "merge_group" { "${{ github.event.merge_group.base_sha }}" }
+            default { "${{ github.event.before }}" }
+          }
+          $head = switch ($eventName) {
+            "pull_request" { "${{ github.event.pull_request.head.sha }}" }
+            "merge_group" { "${{ github.event.merge_group.head_sha }}" }
+            default { "${{ github.sha }}" }
+          }
+
           $files = @()
-          try {
-            if ($base -match '^[0-9a-f]{40}$' -and $base -notmatch '^0+$') {
-              $files = git diff --name-only "$base" "$head" 2>$null
+          $diffOk = $false
+          if ($base -match '^[0-9a-f]{40}$' -and $base -notmatch '^0+$' -and $head -match '^[0-9a-f]{40}$') {
+            $files = @(git diff --name-only "$base...$head" 2>$null)
+            if ($LASTEXITCODE -ne 0) {
+              $files = @(git diff --name-only "$base" "$head" 2>$null)
             }
-          } catch { $files = @() }
-          if (-not $files) { $files = @(".github/workflows/ci.yml") }
-          $text = ($files -join "`n")
-          $isCi = $files -contains '.github/workflows/ci.yml'
-          $gp = ($text -match 'benchmarks/gp_parity|ensure-blender-bin|grease_pencil|gp_blender_parity|generate_blender_gp') -or $isCi
-          $visual = ($text -match 'core/(geometry|scene-core|rigging|motion|material|render-cpu|render-gpu)|run-visual-regression') -or $isCi
-          $e2e = ($text -match '^apps/|e2e/|src-tauri|core/studio-host') -or $isCi
-          "gp=$($gp.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          "visual=$($visual.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
-          "e2e=$($e2e.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            if ($LASTEXITCODE -eq 0) {
+              $diffOk = $true
+            }
+          }
+
+          if (-not $diffOk) {
+            Write-Host "Could not compute clean git diff (event=$eventName, base=$base, head=$head); forcing full suite."
+            $forceFull = $true
+          }
+
+          $planArgs = @("scripts/gate-plan.mjs", "--ci-outputs")
+          if ($forceFull) {
+            $planArgs += "--force-full"
+          }
+
+          Write-Host "Changed files ($($files.Count)):"
+          $files | ForEach-Object { Write-Host "  - $_" }
+
+          $outputs = ($files -join "`n") | node @planArgs
+          if ($LASTEXITCODE -ne 0) {
+            throw "scripts/gate-plan.mjs --ci-outputs failed with exit code $LASTEXITCODE"
+          }
+
+          Write-Host "CI execution plan:"
+          $outputs | ForEach-Object {
+            Write-Host "  $_"
+            $_ | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          }
 
   frontend:
     name: Frontend (typecheck, build, vitest)
     runs-on: windows-latest
+    needs: [changes]
+    if: needs.changes.outputs.frontend == 'true'
     steps:
       - uses: actions/checkout@v4
 
@@ -57,15 +123,43 @@ jobs:
           node-version: 20
           cache: npm
 
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm run build
-      - run: npx vitest run
+      - name: Run Node script unit tests
+        if: needs.changes.outputs.node_test_specs != ''
+        shell: pwsh
+        run: |
+          $specs = "${{ needs.changes.outputs.node_test_specs }}" -split '\s+' | Where-Object { $_ }
+          foreach ($s in $specs) {
+            Write-Host "Running node --test $s"
+            node --test $s
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Run Node script syntax checks
+        if: needs.changes.outputs.script_syntax_checks != ''
+        shell: pwsh
+        run: |
+          $scripts = "${{ needs.changes.outputs.script_syntax_checks }}" -split '\s+' | Where-Object { $_ }
+          foreach ($s in $scripts) {
+            Write-Host "Checking node --check $s"
+            node --check $s
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - if: needs.changes.outputs.apps_frontend == 'true'
+        run: npm ci
+      - if: needs.changes.outputs.apps_frontend == 'true'
+        run: npm run typecheck
+      - if: needs.changes.outputs.apps_frontend == 'true'
+        run: npm run build
+      - if: needs.changes.outputs.apps_frontend == 'true'
+        run: npx vitest run
         working-directory: apps
 
   rust-tests:
     name: Rust Workspace Tests
     runs-on: windows-latest
+    needs: [changes]
+    if: needs.changes.outputs.rust == 'true'
     steps:
       - uses: actions/checkout@v4
 
@@ -75,6 +169,7 @@ jobs:
 
       - name: Setup Python
         id: setup-python
+        if: needs.changes.outputs.setup_python == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -82,29 +177,34 @@ jobs:
           cache-dependency-path: requirements-ci.txt
 
       - name: Bind AETHERIA_PYTHON to verified CI interpreter
+        if: needs.changes.outputs.setup_python == 'true'
         shell: pwsh
         run: |
           "AETHERIA_PYTHON=${{ steps.setup-python.outputs.python-path }}" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Install Python image-processing dependencies
+        if: needs.changes.outputs.setup_python == 'true'
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-ci.txt
 
       - name: Verify Python image-processing runtime
+        if: needs.changes.outputs.setup_python == 'true'
         shell: pwsh
         run: |
           python --version
           python -c "import sys, cv2, numpy; print('Executable:', sys.executable); print('OpenCV:', cv2.__version__); print('NumPy:', numpy.__version__)"
 
       - name: Cache FFmpeg binary
+        if: needs.changes.outputs.setup_ffmpeg == 'true'
         uses: actions/cache@v4
         with:
           path: .cache/ffmpeg
           key: ffmpeg-win64-gpl-v1
 
       - name: Install and bind FFmpeg binary
+        if: needs.changes.outputs.setup_ffmpeg == 'true'
         shell: pwsh
         run: |
           $ffmpegDir = Join-Path $env:GITHUB_WORKSPACE ".cache\ffmpeg\bin"
@@ -128,19 +228,47 @@ jobs:
           "AETHERIA_FFMPEG=$ffmpegBin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           & $ffmpegBin -version | Select-Object -First 1
 
+      - name: Run Python audio tests
+        if: needs.changes.outputs.python_test_dirs != ''
+        shell: pwsh
+        run: |
+          $dirs = "${{ needs.changes.outputs.python_test_dirs }}" -split '\s+' | Where-Object { $_ }
+          foreach ($d in $dirs) {
+            Write-Host "Running Python unittest discovery in $d"
+            python -m unittest discover -s $d -p "test_*.py" -v
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
       - name: Run targeted native 6-engine, audio, and project-registry tests
+        if: needs.changes.outputs.targeted_smoke == 'true'
         shell: pwsh
         run: |
           cargo test -p llm-runtime --lib -- tool::rig_studio:: tool::film_audio:: film::project_registry:: --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p scene-core --lib -- bridges::hullyeah_bridge:: depsgraph:: datablocks:: --nocapture
 
-      - name: Run full Rust workspace tests
+      - name: Preflight check full Rust workspace compilation & lints
+        shell: pwsh
+        run: cargo check --workspace --tests
+
+      - name: Run Rust tests (full workspace or impacted crates)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path scratch | Out-Null
-          cargo test --workspace 2>&1 | Tee-Object -FilePath scratch/rust-tests.log
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ("${{ needs.changes.outputs.cargo_workspace }}" -eq "true") {
+            Write-Host "Running full Rust workspace tests..."
+            cargo test --workspace 2>&1 | Tee-Object -FilePath scratch/rust-tests.log
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            $crateArgs = "${{ needs.changes.outputs.test_crates_args }}" -split '\s+' | Where-Object { $_ }
+            if ($crateArgs.Count -gt 0) {
+              Write-Host "Running targeted Rust crate tests: cargo test $($crateArgs -join ' ')"
+              cargo test @crateArgs 2>&1 | Tee-Object -FilePath scratch/rust-tests.log
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } else {
+              Write-Host "No Rust crate tests scheduled beyond workspace preflight check."
+            }
+          }
 
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -152,7 +280,8 @@ jobs:
   engine-build:
     name: Engine Binary Build
     runs-on: windows-latest
-    needs: [rust-tests]
+    needs: [changes, rust-tests]
+    if: ${{ !cancelled() && needs.changes.outputs.build_engine == 'true' && (needs.rust-tests.result == 'success' || needs.rust-tests.result == 'skipped') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -178,7 +307,7 @@ jobs:
     name: Playwright E2E (Projects, Chat & Unified Character Studio)
     runs-on: windows-latest
     needs: [changes, frontend, engine-build]
-    if: needs.changes.outputs.e2e == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.e2e == 'true' && (needs.frontend.result == 'success' || needs.frontend.result == 'skipped') && (needs.engine-build.result == 'success' || (needs.changes.outputs.build_engine != 'true' && needs.engine-build.result == 'skipped')) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -188,11 +317,21 @@ jobs:
           cache: npm
 
       - uses: actions/download-artifact@v4
+        if: needs.engine-build.result == 'success'
         with:
           name: aetheria-engine-win-debug
           path: target/debug
 
+      - uses: dtolnay/rust-toolchain@stable
+        if: needs.engine-build.result != 'success'
+
+      - uses: Swatinem/rust-cache@v2
+        if: needs.engine-build.result != 'success'
+
       - run: npm ci
+      - name: Build engine if not produced by upstream job
+        if: needs.engine-build.result != 'success'
+        run: npm run build:engine
       - run: npx playwright install chromium
       - run: npm run build
       - name: Run Playwright E2E suite
@@ -209,7 +348,7 @@ jobs:
     name: Native 3D Pipeline Regression
     runs-on: windows-latest
     needs: [changes, rust-tests]
-    if: needs.changes.outputs.visual == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.visual == 'true' && (needs.rust-tests.result == 'success' || needs.rust-tests.result == 'skipped') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -249,6 +388,7 @@ jobs:
       - name: Run Native 3D Pipeline Regression
         env:
           AETHERIA_VISUAL_SKIP_MOTION: "1"
+          AETHERIA_VISUAL_COVERED_BY_WORKSPACE: ${{ needs.changes.outputs.visual_covered_by_workspace }}
         run: node scripts/run-visual-regression.mjs
 
       - uses: actions/upload-artifact@v4
@@ -322,28 +462,34 @@ jobs:
             benchmarks/gp_parity/actual/
           retention-days: 7
 
-  # Mandatory gate: only these three jobs block merge. browser-e2e,
-  # visual-regression, and grease-pencil-blender-parity above are advisory:
-  # they still run (path-gated by the changes job) and report on the PR, but
-  # their result does not fail this gate or block the Mergify queue.
+  # Mandatory gate: verifies `changes` succeeded and none of frontend / rust-tests / engine-build
+  # failed or were cancelled (targeted runs may intentionally mark untouched jobs as `skipped`).
   ci-gate:
     name: CI Final Gate
     runs-on: windows-latest
-    needs: [frontend, rust-tests, engine-build]
+    needs: [changes, frontend, rust-tests, engine-build]
     if: always()
     steps:
-      - name: Verify all mandatory CI jobs succeeded
+      - name: Verify all mandatory CI jobs succeeded or were cleanly skipped
         shell: pwsh
         run: |
+          $changesResult = "${{ needs.changes.result }}"
+          Write-Host "changes: $changesResult (reason=${{ needs.changes.outputs.reason }})"
+          if ($changesResult -ne "success") {
+            Write-Error "CI Final Gate FAILED: changes=$changesResult"
+            exit 1
+          }
+
           $results = @{
             "frontend" = "${{ needs.frontend.result }}"
             "rust-tests" = "${{ needs.rust-tests.result }}"
             "engine-build" = "${{ needs.engine-build.result }}"
           }
+          $allowed = @("success", "skipped")
           $failed = @()
           foreach ($k in $results.Keys) {
             Write-Host ("{0}: {1}" -f $k, $results[$k])
-            if ($results[$k] -ne "success") {
+            if ($allowed -notcontains $results[$k]) {
               $failed += "$k=$($results[$k])"
             }
           }
@@ -351,4 +497,4 @@ jobs:
             Write-Error ("CI Final Gate FAILED: " + ($failed -join ", "))
             exit 1
           }
-          Write-Host "CI Final Gate PASSED: all mandatory jobs succeeded."
+          Write-Host "CI Final Gate PASSED: all impacted mandatory jobs succeeded."
