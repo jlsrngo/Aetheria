@@ -426,6 +426,131 @@ fn mat4_det3(m: &[[f64; 4]; 4]) -> f64 {
         + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
 }
 
+/// Apply the inverse-transpose of `m`'s upper 3x3 to a direction vector
+/// (correct normal transform under non-uniform scale; audit F5).
+fn mat4_transform_normal(m: &[[f64; 4]; 4], n: Vec3) -> Vec3 {
+    let det = mat4_det3(m);
+    if det.abs() < 1e-300 {
+        return Vec3::new(
+            m[0][0] * n.x + m[0][1] * n.y + m[0][2] * n.z,
+            m[1][0] * n.x + m[1][1] * n.y + m[1][2] * n.z,
+            m[2][0] * n.x + m[2][1] * n.y + m[2][2] * n.z,
+        );
+    }
+    // Cofactor matrix of the upper 3x3 (inverse-transpose = cofactor / det).
+    let c00 = m[1][1] * m[2][2] - m[1][2] * m[2][1];
+    let c01 = -(m[1][0] * m[2][2] - m[1][2] * m[2][0]);
+    let c02 = m[1][0] * m[2][1] - m[1][1] * m[2][0];
+    let c10 = -(m[0][1] * m[2][2] - m[0][2] * m[2][1]);
+    let c11 = m[0][0] * m[2][2] - m[0][2] * m[2][0];
+    let c12 = -(m[0][0] * m[2][1] - m[0][1] * m[2][0]);
+    let c20 = m[0][1] * m[1][2] - m[0][2] * m[1][1];
+    let c21 = -(m[0][0] * m[1][2] - m[0][2] * m[1][0]);
+    let c22 = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+    Vec3::new(
+        (c00 * n.x + c01 * n.y + c02 * n.z) / det,
+        (c10 * n.x + c11 * n.y + c12 * n.z) / det,
+        (c20 * n.x + c21 * n.y + c22 * n.z) / det,
+    )
+}
+
+/// Read a whole float/normalized-int accessor of `expected_count` rows of
+/// `N` components (audit F5). Returns `Ok(None)` for unsupported layouts
+/// (optional attributes degrade gracefully, like COLOR_0 handling).
+fn glb_read_f64_accessor<const N: usize>(
+    bin: &[u8],
+    accessors: &[Value],
+    buffer_views: &[Value],
+    acc_i: u64,
+    expected_count: usize,
+    expected_type: &str,
+    what: &str,
+) -> Result<Option<Vec<[f64; N]>>, String> {
+    let acc = accessors
+        .get(acc_i as usize)
+        .ok_or_else(|| format!("GLB {what} accessor OOB"))?;
+    if acc.get("type").and_then(|v| v.as_str()) != Some(expected_type) {
+        return Ok(None);
+    }
+    let count = usize::try_from(acc.get("count").and_then(|v| v.as_u64()).unwrap_or(0))
+        .map_err(|_| format!("GLB {what} count overflow"))?;
+    if count != expected_count {
+        return Ok(None);
+    }
+    let ctype = acc.get("componentType").and_then(|v| v.as_u64()).unwrap_or(5126);
+    let comp_sz: usize = match ctype {
+        5120 | 5121 => 1,
+        5122 | 5123 => 2,
+        5126 => 4,
+        _ => return Ok(None),
+    };
+    let normalized = acc.get("normalized").and_then(|v| v.as_bool()).unwrap_or(false);
+    let bv_i = acc
+        .get("bufferView")
+        .and_then(|v| v.as_u64())
+        .ok_or_else(|| format!("GLB {what} missing bufferView"))? as usize;
+    let bv = buffer_views
+        .get(bv_i)
+        .ok_or_else(|| format!("GLB {what} bufferView OOB"))?;
+    let bv_off = usize::try_from(bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0))
+        .map_err(|_| format!("GLB {what} bufferView offset overflow"))?;
+    let acc_off = usize::try_from(acc.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0))
+        .map_err(|_| format!("GLB {what} accessor offset overflow"))?;
+    let off = bv_off
+        .checked_add(acc_off)
+        .ok_or_else(|| format!("GLB {what} offset overflow"))?;
+    let elem_sz = N * comp_sz;
+    let stride = usize::try_from(bv.get("byteStride").and_then(|v| v.as_u64()).unwrap_or(elem_sz as u64))
+        .map_err(|_| format!("GLB {what} stride overflow"))?;
+    let end_ok = count
+        .checked_sub(1)
+        .and_then(|last| last.checked_mul(stride))
+        .and_then(|span| off.checked_add(span))
+        .and_then(|e| e.checked_add(elem_sz))
+        .is_some_and(|e| e <= bin.len());
+    if stride < elem_sz || !end_ok {
+        return Ok(None);
+    }
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let base = off + i * stride;
+        let mut row = [0.0f64; N];
+        for k in 0..N {
+            let o = base + k * comp_sz;
+            row[k] = match ctype {
+                5120 => {
+                    let v = bin[o] as i8 as f64;
+                    if normalized { (v / 127.0).max(-1.0) } else { v }
+                }
+                5121 => {
+                    let v = bin[o] as f64;
+                    if normalized { v / 255.0 } else { v }
+                }
+                5122 => {
+                    let v = i16::from_le_bytes([bin[o], bin[o + 1]]) as f64;
+                    if normalized { (v / 32767.0).max(-1.0) } else { v }
+                }
+                5123 => {
+                    let v = u16::from_le_bytes([bin[o], bin[o + 1]]) as f64;
+                    if normalized { v / 65535.0 } else { v }
+                }
+                _ => f32::from_le_bytes([bin[o], bin[o + 1], bin[o + 2], bin[o + 3]]) as f64,
+            };
+        }
+        out.push(row);
+    }
+    Ok(Some(out))
+}
+
+/// Normalize accumulated per-vertex normals in place (zeros stay zero).
+fn normalize_vertex_normals(out: &mut PolyMesh) {
+    if out.vertex_normals.len() == out.verts.len() {
+        for n in &mut out.vertex_normals {
+            *n = if n.len_sq() > 1e-18 { n.normalized() } else { Vec3::ZERO };
+        }
+    }
+}
+
 fn node_local_matrix(node: &Value) -> [[f64; 4]; 4] {
     if let Some(arr) = node.get("matrix").and_then(|v| v.as_array()) {
         if arr.len() == 16 {
@@ -941,6 +1066,61 @@ fn read_glb_geometry(
                 None
             };
 
+            // Optional TEXCOORD_0 (audit F5): per-POSITION UVs with V
+            // flipped back (glTF V-down -> engine V-up, mirroring exporter).
+            let local_uvs: Option<Vec<[f32; 2]>> = match prim
+                .get("attributes")
+                .and_then(|a| a.get("TEXCOORD_0"))
+                .and_then(|v| v.as_u64())
+            {
+                Some(uv_acc_i) => glb_read_f64_accessor::<2>(bin, accessors, buffer_views, uv_acc_i, pos_count, "VEC2", "TEXCOORD_0")?
+                    .map(|rows| {
+                        rows.into_iter()
+                            .map(|uv| [
+                                if uv[0].is_finite() { uv[0] as f32 } else { 0.0 },
+                                if uv[1].is_finite() { (1.0 - uv[1]) as f32 } else { 0.0 },
+                            ])
+                            .collect()
+                    }),
+                None => None,
+            };
+
+            // Optional NORMAL (audit F5): inverse-transpose world transform,
+            // then the same Y-up conversion as positions; accumulated per
+            // welded vertex and normalized at part finalization.
+            let local_normals: Option<Vec<Vec3>> = match prim
+                .get("attributes")
+                .and_then(|a| a.get("NORMAL"))
+                .and_then(|v| v.as_u64())
+            {
+                Some(n_acc_i) => glb_read_f64_accessor::<3>(bin, accessors, buffer_views, n_acc_i, pos_count, "VEC3", "NORMAL")?
+                    .map(|rows| {
+                        rows.into_iter()
+                            .map(|rn| {
+                                let n = Vec3::new(rn[0], rn[1], rn[2]);
+                                if !n.x.is_finite() || !n.y.is_finite() || !n.z.is_finite() || n.len_sq() < 1e-18 {
+                                    return Vec3::ZERO;
+                                }
+                                let t = mat4_transform_normal(&world_m, n);
+                                let t = if convert_yup { Vec3::new(t.x, -t.z, t.y) } else { t };
+                                if t.len_sq() > 1e-18 { t.normalized() } else { Vec3::ZERO }
+                            })
+                            .collect()
+                    }),
+                None => None,
+            };
+            if let Some(ref normals) = local_normals {
+                if out.vertex_normals.len() < out.verts.len() {
+                    out.vertex_normals.resize(out.verts.len(), Vec3::ZERO);
+                }
+                for (li, &wn) in local_v.iter().enumerate() {
+                    let n = normals[li];
+                    if n.len_sq() > 0.0 && wn < out.vertex_normals.len() {
+                        out.vertex_normals[wn] = out.vertex_normals[wn] + n;
+                    }
+                }
+            }
+
             // Optional PBR material
             let mat_slot: Option<u16> = prim
                 .get("material")
@@ -1147,6 +1327,9 @@ fn read_glb_geometry(
                     if let Some(ref cols) = local_colors {
                         out.faces[fi].colors = vec![cols[col_ord[0]], cols[col_ord[1]], cols[col_ord[2]]];
                     }
+                    if let Some(ref uvs) = local_uvs {
+                        out.faces[fi].uvs = vec![uvs[col_ord[0]], uvs[col_ord[1]], uvs[col_ord[2]]];
+                    }
                 }
             }
         }
@@ -1162,6 +1345,7 @@ fn read_glb_geometry(
                 }
                 drop_unused_default_slot(&mut out);
                 ensure_outward_winding_if_closed(&mut out);
+                normalize_vertex_normals(&mut out);
                 parts.push((unique, std::mem::take(&mut out)));
             } else {
                 out = PolyMesh::new();
@@ -1174,6 +1358,7 @@ fn read_glb_geometry(
     if !separate_parts && !out.faces.is_empty() {
         drop_unused_default_slot(&mut out);
         ensure_outward_winding_if_closed(&mut out);
+        normalize_vertex_normals(&mut out);
         parts.push((String::new(), out));
     }
     if parts.is_empty() {
@@ -1488,5 +1673,26 @@ mod tests {
         let back1 = import_mesh_bytes_with_options(&bytes, "abc", &opts1).unwrap();
         assert!((back1.aabb().size().x - 6.0).abs() < 1e-6, "sample 1 span {}", back1.aabb().size().x);
         assert_eq!(back1.vertex_normals.len(), back1.verts.len(), "stored normals follow the selected sample");
+    }
+
+    #[test]
+    fn glb_roundtrip_preserves_uvs_and_normals() {
+        // Audit F5 regression: TEXCOORD_0 and NORMAL must survive import.
+        let mut m = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        for f in &mut m.faces {
+            f.uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        }
+        let bytes = crate::core::export::export_mesh_bytes(&m, "glb").unwrap();
+        let back = read_glb_bytes(&bytes).unwrap();
+        assert!(
+            back.faces.iter().all(|f| f.uvs.len() == f.verts.len()),
+            "F5: GLB roundtrip must preserve per-corner UVs"
+        );
+        assert_eq!(back.vertex_normals.len(), back.verts.len(), "F5: GLB NORMAL must be stored per-vertex");
+        assert!(
+            back.vertex_normals.iter().all(|n| n.len_sq() < 1e-12 || ((n.len() - 1.0).abs() < 1e-4)),
+            "stored GLB normals must be unit length: {:?}",
+            back.vertex_normals
+        );
     }
 }
