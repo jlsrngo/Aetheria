@@ -701,9 +701,9 @@ impl LiquidSim {
                             } else {
                                 let qi = self.cell_idx(qx as usize, qy as usize, qz as usize);
                                 let ap = match axis {
-                                    0 => self.face_aperture_u((x.max(qx as usize)), y, z),
-                                    1 => self.face_aperture_v(x, (y.max(qy as usize)), z),
-                                    _ => self.face_aperture_w(x, y, (z.max(qz as usize))),
+                                    0 => self.face_aperture_u(x.max(qx as usize), y, z),
+                                    1 => self.face_aperture_v(x, y.max(qy as usize), z),
+                                    _ => self.face_aperture_w(x, y, z.max(qz as usize)),
                                 };
                                 (ap, p[qi])
                             };

@@ -106,7 +106,7 @@ pub fn parse_render_cli(args: &[String]) -> Result<RenderCliPlan, String> {
             Some((f, v)) if f.starts_with('-') => (f, Some(v.to_string())),
             _ => (arg, None),
         };
-        let mut take = |i: &mut usize, flag: &str| -> Result<String, String> {
+        let take = |i: &mut usize, flag: &str| -> Result<String, String> {
             if let Some(v) = &inline_val {
                 return Ok(v.clone());
             }

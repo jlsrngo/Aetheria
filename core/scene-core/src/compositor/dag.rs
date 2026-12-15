@@ -7341,19 +7341,6 @@ mod tests {
             id: "m".into(),
             kind,
         };
-        let run1 = |node: DagNode, img: FloatImage| -> FloatImage {
-            let mut inputs = BTreeMap::new();
-            inputs.insert(AovChannel::Combined, img);
-            let dag = CompositorDag {
-                nodes: vec![aov_node("src", AovChannel::Combined), node.clone()],
-                links: vec![link("src", "image", &node.id, "image")],
-            };
-            dag.evaluate_output(&node.id, "image", &inputs)
-                .unwrap()
-                .as_image()
-                .unwrap()
-                .clone()
-        };
         // BoxMask 5x5, fraction 0.4 centered: half-extent 1px.
         let _ = mask_node(DagNodeKind::DoubleEdgeMask);
         let dag = CompositorDag {

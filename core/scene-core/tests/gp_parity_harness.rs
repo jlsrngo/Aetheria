@@ -378,20 +378,34 @@ fn m0_render_metrics_and_cross_backend_oracle() {
         "GPU vs CPU stroke parity thresholds: windowed ssim={ssim:.4}, mean_de2000={de:.4}"
     );
 
-    // Optional external Blender fixture verification when benchmarks/gp_parity/golden/simplify_merge.json exists.
+    let inline_merge = simplify_stroke_mode(
+        &[
+            FVec3::new(0.0, 0.0, 0.0),
+            FVec3::new(0.1, 0.0, 0.0),
+            FVec3::new(0.2, 0.0, 0.0),
+            FVec3::new(2.0, 0.0, 0.0),
+        ],
+        GpSimplifyMode::Merge(0.15),
+    );
+    assert_eq!(inline_merge.len(), 3);
+
+    // Optional external Blender fixture verification against `18d_mod_simplify_merge` (`simplify_merge.json`).
     let golden_json = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../benchmarks/gp_parity/golden/simplify_merge.json");
     if golden_json.is_file() {
         let raw = std::fs::read_to_string(&golden_json).expect("read golden fixture");
         let parsed: serde_json::Value = serde_json::from_str(&raw).expect("parse golden json");
         let golden_pts = parsed["points"].as_array().expect("points array");
-        let mut gp_pts = vec![
-            FVec3::new(0.0, 0.0, 0.0),
-            FVec3::new(0.1, 0.0, 0.0),
-            FVec3::new(0.2, 0.0, 0.0),
-            FVec3::new(2.0, 0.0, 0.0),
-        ];
-        gp_pts = simplify_stroke_mode(&gp_pts, GpSimplifyMode::Merge(0.15));
+        let gp_pts = simplify_stroke_mode(
+            &[
+                FVec3::new(0.0, 0.0, 0.0),
+                FVec3::new(0.1, 0.0, 0.02),
+                FVec3::new(0.2, 0.0, 0.01),
+                FVec3::new(0.7, 0.0, 0.4),
+                FVec3::new(1.2, 0.0, 0.0),
+            ],
+            GpSimplifyMode::Merge(0.15),
+        );
         assert_eq!(gp_pts.len(), golden_pts.len());
     }
 }

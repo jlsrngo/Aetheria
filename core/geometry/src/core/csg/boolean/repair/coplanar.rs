@@ -1,7 +1,7 @@
 //! Coplanar sliver unfolding and manifold-preserving coplanar simplification.
 use super::super::prelude::*;
 
-/// Unfold 180Â°-folded coplanar sliver triangles across shared interior manifold edges via exact
+/// Unfold 180°-folded coplanar sliver triangles across shared interior manifold edges via exact
 /// zero-geometry-change edge flips `(a, b) -> (c, d)`. Preserves manifoldness, winding, and volume
 /// while eliminating self-intersections caused by seam snapping across ultra-thin coplanar wedges.
 pub(crate) fn unfold_coplanar_slivers(mesh: &mut PolyMesh) {
@@ -83,7 +83,7 @@ pub(crate) fn unfold_coplanar_slivers(mesh: &mut PolyMesh) {
                         let l1 = n1.len();
                         let l2 = n2.len();
                         // Detect either:
-                        // (1) 180Â°-folded coplanar pair (opposite normals on the same plane), OR
+                        // (1) 180°-folded coplanar pair (opposite normals on the same plane), OR
                         // (2) Zero-area / collinear bridge sliver lying on the shared edge of a larger
                         //     coplanar triangle (which blocks direct vertex sharing across a rim!).
                         let is_folded =

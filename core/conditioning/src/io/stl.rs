@@ -1,4 +1,4 @@
-﻿//! STL import and export.
+//! STL import and export.
 use crate::io::prelude::*;
 
 /// Parse binary OR ASCII `.stl` into a `Mesh`.

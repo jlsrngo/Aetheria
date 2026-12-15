@@ -1627,7 +1627,10 @@ mod pack_tests {
         assert!((set_density - 512.0).abs() < 20.0, "set density must hit 512: {set_density}");
         shift_uvs_to_udim_tile(&mut mesh, 1003);
         assert!(mesh.uvs.iter().flat_map(|t| t.iter()).all(|p| p.x >= 2.0));
-        assert!(overlapping_island_pairs(&mesh) >= 0);
+        // Centroid-scaled islands remain disjoint (0 overlapping pairs), and overlapping them yields 1.
+        assert_eq!(overlapping_island_pairs(&mesh), 0);
+        mesh.uvs[1] = mesh.uvs[0];
+        assert_eq!(overlapping_island_pairs(&mesh), 1);
     }
 
     #[test]

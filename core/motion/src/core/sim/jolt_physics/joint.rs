@@ -202,11 +202,6 @@ pub enum JoltConstraint {
 
 /// (break_threshold, disable_linked_collisions, override_iterations).
 pub fn constraint_meta(jc: &JoltConstraint) -> (f32, bool, u32) {
-    macro_rules! meta {
-        ($t:expr) => {
-            ($t.break_threshold, $t.disable_linked_collisions, $t.override_iterations)
-        };
-    }
     match jc {
         JoltConstraint::Fixed { break_threshold, disable_linked_collisions, override_iterations, .. }
         | JoltConstraint::Point { break_threshold, disable_linked_collisions, override_iterations, .. }

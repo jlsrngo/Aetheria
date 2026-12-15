@@ -138,20 +138,120 @@ impl CpuGpLight {
     }
 }
 
-/// Extended CPU GP fill triangle with per-item depth and lighting flags.
+/// Fill style mode matching GPU `GP_FILL_STYLE_*`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum CpuGpFillStyle {
+    #[default]
+    Solid,
+    LinearGradient,
+    RadialGradient,
+    Texture,
+}
+
+/// Bitmap texture image (sRGB RGBA8 pixels decoded to linear RGBA on sample).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CpuGpTexture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl CpuGpTexture {
+    /// Bilinearly samples sRGB RGBA8 texels and returns linear `[r, g, b, a]`.
+    pub fn sample_linear(&self, u: f32, v: f32, clamp_uv: bool) -> [f32; 4] {
+        if self.width == 0 || self.height == 0 || self.rgba.len() < (self.width as usize * self.height as usize * 4) {
+            return [1.0, 1.0, 1.0, 1.0];
+        }
+        let w = self.width as i32;
+        let h = self.height as i32;
+        let (x0, x1, tx) = if clamp_uv {
+            let fx = (u.clamp(0.0, 1.0) * self.width as f32 - 0.5).clamp(0.0, (self.width - 1) as f32);
+            let x0 = fx.floor() as u32;
+            (x0, (x0 + 1).min(self.width - 1), fx - x0 as f32)
+        } else {
+            let fx = u.rem_euclid(1.0) * self.width as f32 - 0.5;
+            let f0 = fx.floor();
+            let x0 = (f0 as i32).rem_euclid(w) as u32;
+            (x0, (x0 + 1) % self.width, fx - f0)
+        };
+        let (y0, y1, ty) = if clamp_uv {
+            let fy = (v.clamp(0.0, 1.0) * self.height as f32 - 0.5).clamp(0.0, (self.height - 1) as f32);
+            let y0 = fy.floor() as u32;
+            (y0, (y0 + 1).min(self.height - 1), fy - y0 as f32)
+        } else {
+            let fy = v.rem_euclid(1.0) * self.height as f32 - 0.5;
+            let f0 = fy.floor();
+            let y0 = (f0 as i32).rem_euclid(h) as u32;
+            (y0, (y0 + 1) % self.height, fy - f0)
+        };
+        let fetch = |x: u32, y: u32| -> [f32; 4] {
+            let i = ((y as usize) * (self.width as usize) + (x as usize)) * 4;
+            [
+                crate::ir::srgb_to_linear(self.rgba[i] as f32 / 255.0),
+                crate::ir::srgb_to_linear(self.rgba[i + 1] as f32 / 255.0),
+                crate::ir::srgb_to_linear(self.rgba[i + 2] as f32 / 255.0),
+                self.rgba[i + 3] as f32 / 255.0,
+            ]
+        };
+        let c00 = fetch(x0, y0);
+        let c10 = fetch(x1, y0);
+        let c01 = fetch(x0, y1);
+        let c11 = fetch(x1, y1);
+        let mut out = [0.0f32; 4];
+        for k in 0..4 {
+            let top = c00[k] + (c10[k] - c00[k]) * tx;
+            let bot = c01[k] + (c11[k] - c01[k]) * tx;
+            out[k] = top + (bot - top) * ty;
+        }
+        out
+    }
+}
+
+/// Extended CPU GP fill triangle with per-item depth, lighting, and material style fields.
 #[derive(Clone, Copy, Debug)]
 pub struct CpuGpFillEx {
     pub tri: CpuGpFillTriangle,
     pub depth_order_3d: bool,
     pub use_lights: bool,
+    pub uv0: [f32; 2],
+    pub uv1: [f32; 2],
+    pub uv2: [f32; 2],
+    pub fill_style: CpuGpFillStyle,
+    pub mix_factor: f32,
+    pub mix_color: [f32; 4],
+    pub grad_end: [f32; 4],
+    pub tex_clamp: bool,
+}
+
+impl Default for CpuGpFillEx {
+    fn default() -> Self {
+        Self {
+            tri: CpuGpFillTriangle {
+                p0: [0.0; 3],
+                p1: [0.0; 3],
+                p2: [0.0; 3],
+                color: [0.0; 4],
+                holdout: false,
+            },
+            depth_order_3d: false,
+            use_lights: false,
+            uv0: [0.0; 2],
+            uv1: [0.0; 2],
+            uv2: [0.0; 2],
+            fill_style: CpuGpFillStyle::Solid,
+            mix_factor: 0.0,
+            mix_color: [0.0; 4],
+            grad_end: [0.0; 4],
+            tex_clamp: false,
+        }
+    }
 }
 
 impl From<CpuGpFillTriangle> for CpuGpFillEx {
     fn from(tri: CpuGpFillTriangle) -> Self {
         Self {
             tri,
-            depth_order_3d: false,
-            use_lights: false,
+            ..Default::default()
         }
     }
 }
@@ -179,6 +279,9 @@ pub struct CpuGpSegmentEx {
     pub dot_shape: CpuGpDotShape,
     pub use_lights: bool,
     pub stroke_id: u32,
+    pub uv_u: [f32; 2],
+    pub textured: bool,
+    pub tex_mix: f32,
 }
 
 impl Default for CpuGpSegmentEx {
@@ -204,6 +307,9 @@ impl Default for CpuGpSegmentEx {
             dot_shape: CpuGpDotShape::Line,
             use_lights: false,
             stroke_id: 0,
+            uv_u: [0.0, 1.0],
+            textured: false,
+            tex_mix: 0.0,
         }
     }
 }
@@ -225,6 +331,8 @@ pub struct CpuGpLayerEx {
     pub use_lights: bool,
     /// Multi-mask stack: `(mask_fills, mask_segments, invert)`.
     pub masks: Vec<(Vec<CpuGpFillTriangle>, Vec<CpuGpSegmentEx>, bool)>,
+    pub fill_texture: Option<CpuGpTexture>,
+    pub stroke_texture: Option<CpuGpTexture>,
 }
 
 impl Default for CpuGpLayerEx {
@@ -246,6 +354,8 @@ impl Default for CpuGpLayerEx {
             miter_limit: 0.5,
             use_lights: false,
             masks: Vec::new(),
+            fill_texture: None,
+            stroke_texture: None,
         }
     }
 }
@@ -615,7 +725,7 @@ fn eval_line_segment_coverage(
     end_cap_flat: bool,
     corner_type: CpuGpCornerType,
     miter_limit: f32,
-) -> Option<(f32, f32)> {
+) -> Option<(f32, f32, f32)> {
     let line1 = sub2(p2, p1);
     let len_sq1 = len_sq2(line1);
     let pos1 = sub2(frag, p1);
@@ -630,7 +740,7 @@ fn eval_line_segment_coverage(
         } else {
             gp_hardness_mask(dist / r, hardness)
         };
-        return if cov > 1e-4 { Some((0.0, cov)) } else { None };
+        return if cov > 1e-4 { Some((0.0, cov, 0.5)) } else { None };
     }
 
     let t1 = dot2(pos1, line1) / len_sq1;
@@ -730,7 +840,13 @@ fn eval_line_segment_coverage(
         gp_hardness_mask(dist / r, hardness)
     };
     if cov > 1e-4 {
-        Some((t_clamped, cov))
+        let dir = {
+            let inv = 1.0 / len_sq1.sqrt();
+            [line1[0] * inv, line1[1] * inv]
+        };
+        let signed_perp = dot2(pos1, orth2(dir));
+        let v_coord = (signed_perp / (2.0 * r) + 0.5).clamp(0.0, 1.0);
+        Some((t_clamped, cov, v_coord))
     } else {
         None
     }
@@ -849,6 +965,7 @@ fn rasterize_fill_item(
     scene_depth: Option<&[f32]>,
     intra_gp_depth: bool,
     lights: &[CpuGpLight],
+    fill_texture: Option<&CpuGpTexture>,
     layer_buf: &mut [[f32; 4]],
     revealage: Option<&mut [f32]>,
     gp_depth: &mut [f32],
@@ -860,7 +977,7 @@ fn rasterize_fill_item(
     let ih = height as i32;
     let tri = &fill.tri;
 
-    let (Some((x0, y0, z0, _)), Some((x1, y1, z1, _)), Some((x2, y2, z2, _))) = (
+    let (Some((x0, y0, z0, cw0)), Some((x1, y1, z1, cw1)), Some((x2, y2, z2, cw2))) = (
         project_world(tri.p0, view_proj, wf, hf),
         project_world(tri.p1, view_proj, wf, hf),
         project_world(tri.p2, view_proj, wf, hf),
@@ -878,16 +995,16 @@ fn rasterize_fill_item(
     let min_y = y0.min(y1).min(y2).floor().max(0.0) as i32;
     let max_y = y0.max(y1).max(y2).ceil().min((ih - 1) as f32) as i32;
 
-    let mut rgb = [
+    let base_rgb = [
         tri.color[0].clamp(0.0, 1.0),
         tri.color[1].clamp(0.0, 1.0),
         tri.color[2].clamp(0.0, 1.0),
     ];
-    let sa = tri.color[3].clamp(0.0, 1.0);
-    if sa <= 1e-5 {
+    let base_a = tri.color[3].clamp(0.0, 1.0);
+    if base_a <= 1e-5 && fill.fill_style == CpuGpFillStyle::Solid {
         return;
     }
-    if !tri.holdout && fill.use_lights && write_alpha_only.is_none() {
+    let light_gain = if !tri.holdout && fill.use_lights && write_alpha_only.is_none() {
         let u = [tri.p1[0] - tri.p0[0], tri.p1[1] - tri.p0[1], tri.p1[2] - tri.p0[2]];
         let v = [tri.p2[0] - tri.p0[0], tri.p2[1] - tri.p0[1], tri.p2[2] - tri.p0[2]];
         let n = norm3(cross3(u, v));
@@ -896,12 +1013,12 @@ fn rasterize_fill_item(
             (tri.p0[1] + tri.p1[1] + tri.p2[1]) * (1.0 / 3.0),
             (tri.p0[2] + tri.p1[2] + tri.p2[2]) * (1.0 / 3.0),
         ];
-        let l_col = eval_gp_lighting(centroid, n, lights);
-        rgb[0] = (rgb[0] * l_col[0]).clamp(0.0, 1.0);
-        rgb[1] = (rgb[1] * l_col[1]).clamp(0.0, 1.0);
-        rgb[2] = (rgb[2] * l_col[2]).clamp(0.0, 1.0);
-    }
+        Some(eval_gp_lighting(centroid, n, lights))
+    } else {
+        None
+    };
 
+    let mix_f = fill.mix_factor.clamp(0.0, 1.0);
     let mut rev_buf = revealage;
     let mut alpha_buf = write_alpha_only;
 
@@ -927,6 +1044,63 @@ fn rasterize_fill_item(
                     if intra_gp_depth && z > gp_depth[pidx] + 1e-4 {
                         continue;
                     }
+                }
+                let (mut rgb, sa) = match fill.fill_style {
+                    CpuGpFillStyle::Solid => (base_rgb, base_a),
+                    CpuGpFillStyle::LinearGradient | CpuGpFillStyle::RadialGradient => {
+                        let pw0 = w0 / cw0;
+                        let pw1 = w1 / cw1;
+                        let pw2 = w2 / cw2;
+                        let inv_pw = 1.0 / (pw0 + pw1 + pw2).max(1e-8);
+                        let u = (pw0 * fill.uv0[0] + pw1 * fill.uv1[0] + pw2 * fill.uv2[0]) * inv_pw;
+                        let v = (pw0 * fill.uv0[1] + pw1 * fill.uv1[1] + pw2 * fill.uv2[1]) * inv_pw;
+                        let t = if fill.fill_style == CpuGpFillStyle::LinearGradient {
+                            u.clamp(0.0, 1.0)
+                        } else {
+                            ((u * u + v * v).sqrt() * 2.0).clamp(0.0, 1.0)
+                        };
+                        let grad = [
+                            fill.mix_color[0] + (fill.grad_end[0] - fill.mix_color[0]) * t,
+                            fill.mix_color[1] + (fill.grad_end[1] - fill.mix_color[1]) * t,
+                            fill.mix_color[2] + (fill.grad_end[2] - fill.mix_color[2]) * t,
+                            fill.mix_color[3] + (fill.grad_end[3] - fill.mix_color[3]) * t,
+                        ];
+                        (
+                            [
+                                (grad[0] + (base_rgb[0] - grad[0]) * mix_f).clamp(0.0, 1.0),
+                                (grad[1] + (base_rgb[1] - grad[1]) * mix_f).clamp(0.0, 1.0),
+                                (grad[2] + (base_rgb[2] - grad[2]) * mix_f).clamp(0.0, 1.0),
+                            ],
+                            (grad[3] * (1.0 - mix_f) + base_a * mix_f).clamp(0.0, 1.0),
+                        )
+                    }
+                    CpuGpFillStyle::Texture => {
+                        let pw0 = w0 / cw0;
+                        let pw1 = w1 / cw1;
+                        let pw2 = w2 / cw2;
+                        let inv_pw = 1.0 / (pw0 + pw1 + pw2).max(1e-8);
+                        let u = (pw0 * fill.uv0[0] + pw1 * fill.uv1[0] + pw2 * fill.uv2[0]) * inv_pw;
+                        let v = (pw0 * fill.uv0[1] + pw1 * fill.uv1[1] + pw2 * fill.uv2[1]) * inv_pw;
+                        let texel = fill_texture
+                            .map(|tx| tx.sample_linear(u, v, fill.tex_clamp))
+                            .unwrap_or([1.0, 1.0, 1.0, 1.0]);
+                        (
+                            [
+                                (texel[0] + (base_rgb[0] - texel[0]) * mix_f).clamp(0.0, 1.0),
+                                (texel[1] + (base_rgb[1] - texel[1]) * mix_f).clamp(0.0, 1.0),
+                                (texel[2] + (base_rgb[2] - texel[2]) * mix_f).clamp(0.0, 1.0),
+                            ],
+                            ((texel[3] * (1.0 - mix_f) + mix_f) * base_a).clamp(0.0, 1.0),
+                        )
+                    }
+                };
+                if sa <= 1e-5 {
+                    continue;
+                }
+                if let Some(l_col) = light_gain {
+                    rgb[0] = (rgb[0] * l_col[0]).clamp(0.0, 1.0);
+                    rgb[1] = (rgb[1] * l_col[1]).clamp(0.0, 1.0);
+                    rgb[2] = (rgb[2] * l_col[2]).clamp(0.0, 1.0);
                 }
                 if let Some(ref mut ab) = alpha_buf {
                     ab[pidx] = (sa + ab[pidx] * (1.0 - sa)).clamp(0.0, 1.0);
@@ -959,6 +1133,7 @@ fn rasterize_segment_item(
     scene_depth: Option<&[f32]>,
     intra_gp_depth: bool,
     lights: &[CpuGpLight],
+    stroke_texture: Option<&CpuGpTexture>,
     scratch: &mut RasterScratch,
     write_alpha_only: Option<&mut [f32]>,
 ) {
@@ -1081,7 +1256,22 @@ fn rasterize_segment_item(
                         continue;
                     }
                 }
-                let sa = (seg.color_a[3] * cov).clamp(0.0, 1.0);
+                let mut sa = (seg.color_a[3] * cov).clamp(0.0, 1.0);
+                let mut dot_rgb = rgb;
+                if seg.textured {
+                    if let Some(tex) = stroke_texture {
+                        let du = (lx / (2.0 * rx) + 0.5).clamp(0.0, 1.0);
+                        let dv = (ly / (2.0 * ry) + 0.5).clamp(0.0, 1.0);
+                        let texel = tex.sample_linear(du, dv, false);
+                        let tm = seg.tex_mix.clamp(0.0, 1.0);
+                        dot_rgb = [
+                            texel[0] + (rgb[0] - texel[0]) * tm,
+                            texel[1] + (rgb[1] - texel[1]) * tm,
+                            texel[2] + (rgb[2] - texel[2]) * tm,
+                        ];
+                        sa *= texel[3];
+                    }
+                }
                 if sa <= 1e-5 {
                     continue;
                 }
@@ -1103,7 +1293,7 @@ fn rasterize_segment_item(
                         scratch.stroke_touched.push(pidx);
                     }
                     if sa > scratch.stroke_buf[pidx][3] {
-                        scratch.stroke_buf[pidx] = [rgb[0] * sa, rgb[1] * sa, rgb[2] * sa, sa];
+                        scratch.stroke_buf[pidx] = [dot_rgb[0] * sa, dot_rgb[1] * sa, dot_rgb[2] * sa, sa];
                         scratch.stroke_depth[pidx] = az;
                     }
                 }
@@ -1167,7 +1357,7 @@ fn rasterize_segment_item(
         for px in min_x..=max_x {
             let cx = px as f32 + 0.5;
             let cy = py as f32 + 0.5;
-            let Some((t, cov)) = eval_line_segment_coverage(
+            let Some((t, cov, v_coord)) = eval_line_segment_coverage(
                 [cx, cy],
                 [ax, ay],
                 [bx, by],
@@ -1196,7 +1386,25 @@ fn rasterize_segment_item(
                 }
             }
             let base_a = seg.color_a[3] + (seg.color_b[3] - seg.color_a[3]) * t;
-            let sa = (base_a * cov).clamp(0.0, 1.0);
+            let mut rgb = [
+                (seg.color_a[0] + (seg.color_b[0] - seg.color_a[0]) * t).clamp(0.0, 1.0),
+                (seg.color_a[1] + (seg.color_b[1] - seg.color_a[1]) * t).clamp(0.0, 1.0),
+                (seg.color_a[2] + (seg.color_b[2] - seg.color_a[2]) * t).clamp(0.0, 1.0),
+            ];
+            let mut sa = (base_a * cov).clamp(0.0, 1.0);
+            if seg.textured {
+                if let Some(tex) = stroke_texture {
+                    let u_coord = seg.uv_u[0] + (seg.uv_u[1] - seg.uv_u[0]) * t;
+                    let texel = tex.sample_linear(u_coord, v_coord, false);
+                    let tm = seg.tex_mix.clamp(0.0, 1.0);
+                    rgb = [
+                        (texel[0] + (rgb[0] - texel[0]) * tm).clamp(0.0, 1.0),
+                        (texel[1] + (rgb[1] - texel[1]) * tm).clamp(0.0, 1.0),
+                        (texel[2] + (rgb[2] - texel[2]) * tm).clamp(0.0, 1.0),
+                    ];
+                    sa *= texel[3];
+                }
+            }
             if sa <= 1e-5 {
                 continue;
             }
@@ -1214,11 +1422,6 @@ fn rasterize_segment_item(
                     scratch.holdout_cov[pidx] = sa;
                 }
             } else {
-                let mut rgb = [
-                    (seg.color_a[0] + (seg.color_b[0] - seg.color_a[0]) * t).clamp(0.0, 1.0),
-                    (seg.color_a[1] + (seg.color_b[1] - seg.color_a[1]) * t).clamp(0.0, 1.0),
-                    (seg.color_a[2] + (seg.color_b[2] - seg.color_a[2]) * t).clamp(0.0, 1.0),
-                ];
                 if let Some(n) = stroke_norm {
                     let wpos = [
                         seg.a[0] + (seg.b[0] - seg.a[0]) * t,
@@ -1279,6 +1482,7 @@ fn convert_legacy_segments(layer: &CpuGpLayer, layer_ex: &CpuGpLayerEx) -> Vec<C
             dot_shape: CpuGpDotShape::Line,
             use_lights: layer_ex.use_lights,
             stroke_id: 0,
+            ..Default::default()
         });
     }
     out
@@ -1324,6 +1528,7 @@ fn rasterize_gp_layers_internal(
                     scene_depth,
                     intra_gp_depth,
                     lights,
+                    layer_ex.fill_texture.as_ref(),
                     &mut scratch.layer_buf,
                     Some(&mut scratch.revealage),
                     &mut scratch.gp_depth,
@@ -1336,6 +1541,7 @@ fn rasterize_gp_layers_internal(
                     tri: *tri,
                     depth_order_3d: layer_ex.depth_order_3d,
                     use_lights: layer_ex.use_lights,
+                    ..Default::default()
                 };
                 rasterize_fill_item(
                     &fill,
@@ -1345,6 +1551,7 @@ fn rasterize_gp_layers_internal(
                     scene_depth,
                     intra_gp_depth,
                     lights,
+                    layer_ex.fill_texture.as_ref(),
                     &mut scratch.layer_buf,
                     Some(&mut scratch.revealage),
                     &mut scratch.gp_depth,
@@ -1383,6 +1590,7 @@ fn rasterize_gp_layers_internal(
                 scene_depth,
                 intra_gp_depth,
                 lights,
+                layer_ex.stroke_texture.as_ref(),
                 &mut scratch,
                 None,
             );
@@ -1407,6 +1615,7 @@ fn rasterize_gp_layers_internal(
                         tri: *tri,
                         depth_order_3d: false,
                         use_lights: false,
+                        ..Default::default()
                     };
                     let mut dummy_gp_depth: [f32; 0] = [];
                     rasterize_fill_item(
@@ -1417,6 +1626,7 @@ fn rasterize_gp_layers_internal(
                         None,
                         false,
                         &[],
+                        None,
                         &mut [],
                         None,
                         &mut dummy_gp_depth,
@@ -1440,6 +1650,7 @@ fn rasterize_gp_layers_internal(
                         None,
                         false,
                         &[],
+                        None,
                         &mut scratch,
                         Some(&mut mask_alpha),
                     );
@@ -2050,5 +2261,72 @@ mod tests {
         let corner_px = ((38 * w + 38) * 4) as usize;
         assert!(sharp_buf[corner_px + 3] > 200, "sharp miter must fill outer corner");
         assert_eq!(bevel_buf[corner_px + 3], 0, "bevel must cut outer corner");
+    }
+
+    #[test]
+    fn cpu_gp_fill_gradient_and_texture_styles() {
+        let (w, h) = (64u32, 64u32);
+        let mk_quad = |style: CpuGpFillStyle, tex: Option<CpuGpTexture>| {
+            let mut buf = vec![0u8; (w * h * 4) as usize];
+            let l = CpuGpLayerEx {
+                fills_ex: vec![
+                    CpuGpFillEx {
+                        tri: CpuGpFillTriangle {
+                            p0: [-0.8, -0.8, 0.5],
+                            p1: [0.8, -0.8, 0.5],
+                            p2: [0.8, 0.8, 0.5],
+                            color: [0.0, 0.0, 1.0, 1.0],
+                            holdout: false,
+                        },
+                        uv0: [0.0, 0.0],
+                        uv1: [1.0, 0.0],
+                        uv2: [1.0, 1.0],
+                        fill_style: style,
+                        mix_factor: 0.0,
+                        mix_color: [1.0, 0.0, 0.0, 1.0],
+                        grad_end: [0.0, 1.0, 0.0, 1.0],
+                        ..Default::default()
+                    },
+                    CpuGpFillEx {
+                        tri: CpuGpFillTriangle {
+                            p0: [-0.8, -0.8, 0.5],
+                            p1: [0.8, 0.8, 0.5],
+                            p2: [-0.8, 0.8, 0.5],
+                            color: [0.0, 0.0, 1.0, 1.0],
+                            holdout: false,
+                        },
+                        uv0: [0.0, 0.0],
+                        uv1: [1.0, 1.0],
+                        uv2: [0.0, 1.0],
+                        fill_style: style,
+                        mix_factor: 0.0,
+                        mix_color: [1.0, 0.0, 0.0, 1.0],
+                        grad_end: [0.0, 1.0, 0.0, 1.0],
+                        ..Default::default()
+                    },
+                ],
+                fill_texture: tex,
+                ..Default::default()
+            };
+            rasterize_gp_layers_rgba_ex(&mut buf, w, h, id_vp(), 1.0, None, &[l], &[]);
+            buf
+        };
+        let grad_buf = mk_quad(CpuGpFillStyle::LinearGradient, None);
+        let left_px = ((32 * w + 12) * 4) as usize;
+        let right_px = ((32 * w + 52) * 4) as usize;
+        assert!(grad_buf[left_px] > grad_buf[left_px + 1], "left side redder");
+        assert!(grad_buf[right_px + 1] > grad_buf[right_px], "right side greener");
+
+        let tex = CpuGpTexture {
+            width: 2,
+            height: 2,
+            rgba: vec![
+                255, 0, 255, 255, 255, 0, 255, 255,
+                255, 0, 255, 255, 255, 0, 255, 255,
+            ],
+        };
+        let tex_buf = mk_quad(CpuGpFillStyle::Texture, Some(tex));
+        let mid_px = ((32 * w + 32) * 4) as usize;
+        assert!(tex_buf[mid_px] > 240 && tex_buf[mid_px + 1] < 10 && tex_buf[mid_px + 2] > 240);
     }
 }

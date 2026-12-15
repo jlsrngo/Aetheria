@@ -446,7 +446,7 @@ pub(crate) fn compute_neighbor_info(mesh: &PolyMesh) -> NeighborInfo {
             .faces
             .iter()
             .enumerate()
-            .map(|(fi, face)| {
+            .map(|(_fi, face)| {
                 let m = face.verts.len();
                 (0..m).any(|i| {
                     let a = face.verts[i];

@@ -5,11 +5,11 @@ pub(super) use crate::bridges::hullyeah_bridge::{
     ConditioningProvenance,
 };
 pub(super) use crate::bridges::jolteon_bridge::{
-    render_parts_direct_offline_cpu, render_parts_direct_offline_cpu_ex, DirectJolteonPart,
+    render_parts_direct_offline_cpu_ex, DirectJolteonPart,
     OfflineDof, OfflineRenderOptions,
 };
 pub(super) use crate::bridges::rig_core_bridge::{
-    build_skinned_mesh_data_with_poses, export_arbitrary_rig_glb_with_materials_and_animation,
+    export_arbitrary_rig_glb_with_materials_and_animation,
     export_evaluated_parts_glb_bytes, EvaluatedGlbPart, RigGlbAnimationClip,
 };
 pub(super) use crate::datablocks::{

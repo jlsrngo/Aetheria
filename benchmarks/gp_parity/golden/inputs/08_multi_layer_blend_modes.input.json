@@ -55,7 +55,73 @@
       "holdout_fill": false,
       "vertex_color_mix": 1.0,
       "fill_style": "SOLID",
-      "fill_flip_colors": false
+      "fill_flip_colors": false,
+      "gradient_type": "LINEAR",
+      "mix_color": [
+        0.1,
+        0.3,
+        0.95,
+        1.0
+      ],
+      "mix_factor": 1.0,
+      "stroke_style": "SOLID",
+      "texture_offset": [
+        -0.5,
+        0.0
+      ],
+      "texture_scale": [
+        1.0,
+        1.0
+      ],
+      "texture_angle": 0.0,
+      "texture_clamp": false,
+      "pixel_size": 100.0,
+      "placement_radius_spacing": 100.0
+    },
+    {
+      "name": "BarInk",
+      "stroke_color": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "fill_color": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "show_stroke": true,
+      "show_fill": false,
+      "mode": "LINE",
+      "alignment": "STROKE",
+      "holdout_stroke": false,
+      "holdout_fill": false,
+      "vertex_color_mix": 1.0,
+      "fill_style": "SOLID",
+      "fill_flip_colors": false,
+      "gradient_type": "LINEAR",
+      "mix_color": [
+        0.1,
+        0.3,
+        0.95,
+        1.0
+      ],
+      "mix_factor": 1.0,
+      "stroke_style": "SOLID",
+      "texture_offset": [
+        -0.5,
+        0.0
+      ],
+      "texture_scale": [
+        1.0,
+        1.0
+      ],
+      "texture_angle": 0.0,
+      "texture_clamp": false,
+      "pixel_size": 100.0,
+      "placement_radius_spacing": 100.0
     }
   ],
   "layer_groups": [],
@@ -258,7 +324,7 @@
                   "handle_type_right": "FREE"
                 }
               ],
-              "material_index": 0,
+              "material_index": 1,
               "cyclic": false,
               "curve_type": "POLY",
               "start_cap": "ROUND",
@@ -355,7 +421,7 @@
                   "handle_type_right": "FREE"
                 }
               ],
-              "material_index": 0,
+              "material_index": 1,
               "cyclic": false,
               "curve_type": "POLY",
               "start_cap": "ROUND",
@@ -452,7 +518,7 @@
                   "handle_type_right": "FREE"
                 }
               ],
-              "material_index": 0,
+              "material_index": 1,
               "cyclic": false,
               "curve_type": "POLY",
               "start_cap": "ROUND",
@@ -549,7 +615,7 @@
                   "handle_type_right": "FREE"
                 }
               ],
-              "material_index": 0,
+              "material_index": 1,
               "cyclic": false,
               "curve_type": "POLY",
               "start_cap": "ROUND",
@@ -646,7 +712,7 @@
                   "handle_type_right": "FREE"
                 }
               ],
-              "material_index": 0,
+              "material_index": 1,
               "cyclic": false,
               "curve_type": "POLY",
               "start_cap": "ROUND",

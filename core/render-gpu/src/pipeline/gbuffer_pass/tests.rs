@@ -1951,7 +1951,7 @@
             .render_frame_rgba(160, 160, [0.06, 0.07, 0.09, 1.0], Vec3::new(0.0, 1.0, 0.25), &cam, &[item])
             .expect("sphere probes render");
         let side_rb = |x0: usize, x1: usize| -> f64 {
-            let (w, h) = (160usize, 160usize);
+            let (w, _h) = (160usize, 160usize);
             let mut sum = 0.0f64;
             let mut cnt = 0u64;
             for y in 58..102 {

@@ -1,4 +1,4 @@
-﻿//! `JoltShape` hierarchy: AABB and local inverse-inertia derivation.
+//! `JoltShape` hierarchy: AABB and local inverse-inertia derivation.
 use glam::{Mat3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 

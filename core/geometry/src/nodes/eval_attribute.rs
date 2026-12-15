@@ -20,55 +20,92 @@ pub(super) fn eval_set_position(
     let GeoNodeKind::SetPosition { input,
                 offset_field,
                 selection_field, } = kind else { unreachable!() };
-    Ok(    {
-                let (mut mesh, attributes) = match graph.eval_node(input, external, visiting, cache)? {
-                    GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
-                    other => (GeometryNodeGraph::coerce_to_mesh(other)?, GeometryAttributes::new()),
-                };
-                let geom_normals = vertex_normals(&mesh);
-                let normals = super::set_mesh_normal::resolved_mesh_normals(
-                    &mesh,
-                    &attributes,
-                    AttributeDomain::Point,
-                    &geom_normals,
-                );
-                let tangents = super::set_mesh_normal::mesh_vertex_tangents(&mesh, &normals);
-                let maps = super::set_mesh_normal::mesh_named_attribute_maps(
-                    &mesh,
-                    &attributes,
-                    AttributeDomain::Point,
-                );
-                let islands = compute_island_ids(&mesh);
-                let neighbors = compute_neighbor_info(&mesh);
-                let topology = std::sync::Arc::new(MeshTopology::from_mesh(&mesh));
-                let count = mesh.verts.len();
-                for i in 0..count {
-                    let ctx = FieldContext {
-                        index: i,
-                        count,
-                        pos: mesh.verts[i],
-                        normal: normals[i],
-                        tangent: tangents[i],
-                        seed: 0,
-                        id: i as i64,
-                        island_id: islands[i] as i64,
-                        neighbor_count: neighbors.vert_counts[i] as f64,
-                        is_boundary: neighbors.vert_boundary[i],
-                        topology: Some(topology.clone()),
-                        named_float_attributes: Some(maps.floats.clone()),
-                        named_vec_attributes: Some(maps.vecs.clone()),
-                        named_color_attributes: Some(maps.colors.clone()),
-                    ..Default::default() };
-                    let selected = selection_field
-                        .as_ref()
-                        .map(|f| f.eval(&ctx) > 0.5)
-                        .unwrap_or(true);
-                    if selected {
-                        mesh.verts[i] = mesh.verts[i] + normals[i] * offset_field.eval(&ctx);
+    match graph.eval_node(input, external, visiting, cache)? {
+        GeoValue::Curve(mut pts) => {
+            let count = pts.len();
+            for i in 0..count {
+                let ctx = FieldContext { index: i, count, pos: pts[i], normal: Vec3::Z, ..Default::default() };
+                if selection_field.as_ref().map(|f| f.eval(&ctx) > 0.5).unwrap_or(true) {
+                    pts[i] = pts[i] + Vec3::Z * offset_field.eval(&ctx);
+                }
+            }
+            return Ok(GeoValue::Curve(pts));
+        }
+        GeoValue::AttributedCurve { mut points, handles_left, handles_right, spline_type, attributes } => {
+            let count = points.len();
+            for i in 0..count {
+                let ctx = FieldContext { index: i, count, pos: points[i], normal: Vec3::Z, ..Default::default() };
+                if selection_field.as_ref().map(|f| f.eval(&ctx) > 0.5).unwrap_or(true) {
+                    points[i] = points[i] + Vec3::Z * offset_field.eval(&ctx);
+                }
+            }
+            return Ok(GeoValue::AttributedCurve { points, handles_left, handles_right, spline_type, attributes });
+        }
+        GeoValue::GreasePencil(mut gp) => {
+            let total: usize = gp.strokes.iter().map(|s| s.points.len()).sum();
+            let mut global = 0usize;
+            for stroke in &mut gp.strokes {
+                for p in &mut stroke.points {
+                    let ctx = FieldContext { index: global, count: total, pos: *p, normal: Vec3::Z, ..Default::default() };
+                    global += 1;
+                    if selection_field.as_ref().map(|f| f.eval(&ctx) > 0.5).unwrap_or(true) {
+                        *p = *p + Vec3::Z * offset_field.eval(&ctx);
                     }
                 }
-                GeoValue::Attributed { mesh, attributes }
-            })
+            }
+            return Ok(GeoValue::GreasePencil(gp));
+        }
+        other => {
+            let (mut mesh, attributes) = match other {
+                GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                m => (GeometryNodeGraph::coerce_to_mesh(m)?, GeometryAttributes::new()),
+            };
+            let geom_normals = vertex_normals(&mesh);
+            let normals = super::set_mesh_normal::resolved_mesh_normals(
+                &mesh,
+                &attributes,
+                AttributeDomain::Point,
+                &geom_normals,
+            );
+            let tangents = super::set_mesh_normal::mesh_vertex_tangents(&mesh, &normals);
+            let maps = super::set_mesh_normal::mesh_named_attribute_maps(
+                &mesh,
+                &attributes,
+                AttributeDomain::Point,
+            );
+            let islands = compute_island_ids(&mesh);
+            let neighbors = compute_neighbor_info(&mesh);
+            let topology = std::sync::Arc::new(MeshTopology::from_mesh(&mesh));
+            let count = mesh.verts.len();
+            for i in 0..count {
+                let ctx = FieldContext {
+                    index: i,
+                    count,
+                    pos: mesh.verts[i],
+                    normal: normals[i],
+                    tangent: tangents[i],
+                    seed: 0,
+                    id: i as i64,
+                    island_id: islands[i] as i64,
+                    neighbor_count: neighbors.vert_counts[i] as f64,
+                    is_boundary: neighbors.vert_boundary[i],
+                    topology: Some(topology.clone()),
+                    named_float_attributes: Some(maps.floats.clone()),
+                    named_vec_attributes: Some(maps.vecs.clone()),
+                    named_color_attributes: Some(maps.colors.clone()),
+                    ..Default::default()
+                };
+                let selected = selection_field
+                    .as_ref()
+                    .map(|f| f.eval(&ctx) > 0.5)
+                    .unwrap_or(true);
+                if selected {
+                    mesh.verts[i] = mesh.verts[i] + normals[i] * offset_field.eval(&ctx);
+                }
+            }
+            Ok(GeoValue::Attributed { mesh, attributes })
+        }
+    }
 }
 
 pub(super) fn eval_delete_geometry(
@@ -844,42 +881,80 @@ pub(super) fn eval_set_position_vector(
     let GeoNodeKind::SetPositionVector { input,
                 offset_field,
                 selection_field, } = kind else { unreachable!() };
-    Ok(    {
-                let (mut mesh, attributes) =
-                    graph.eval_mesh_attributed(input, external, visiting, cache)?;
-                let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
-                let offsets = geometry_set_ops::evaluate_vector_on_domain(
-                    &set,
-                    "mesh",
-                    AttributeDomain::Point,
-                    offset_field,
-                    0,
-                )
-                .map_err(|e| format!("[CHECK] SetPositionVector '{node_id}': {e}"))?;
-                let selections: Option<Vec<f64>> = match selection_field {
-                    Some(sel) => Some(
-                        geometry_set_ops::evaluate_on_domain(
-                            &set,
-                            "mesh",
-                            AttributeDomain::Point,
-                            sel,
-                            0,
-                        )
-                        .map_err(|e| format!("[CHECK] SetPositionVector '{node_id}': {e}"))?,
-                    ),
-                    None => None,
-                };
-                for (i, off) in offsets.iter().enumerate() {
-                    let selected = selections
-                        .as_ref()
-                        .map(|s| s.get(i).copied().unwrap_or(0.0) > 0.5)
-                        .unwrap_or(true);
-                    if selected && i < mesh.verts.len() {
-                        mesh.verts[i] = mesh.verts[i] + *off;
+    match graph.eval_node(input, external, visiting, cache)? {
+        GeoValue::Curve(mut pts) => {
+            let count = pts.len();
+            for i in 0..count {
+                let ctx = FieldContext { index: i, count, pos: pts[i], normal: Vec3::Z, ..Default::default() };
+                if selection_field.as_ref().map(|f| f.eval(&ctx) > 0.5).unwrap_or(true) {
+                    pts[i] = pts[i] + offset_field.eval_vec(&ctx);
+                }
+            }
+            return Ok(GeoValue::Curve(pts));
+        }
+        GeoValue::AttributedCurve { mut points, handles_left, handles_right, spline_type, attributes } => {
+            let count = points.len();
+            for i in 0..count {
+                let ctx = FieldContext { index: i, count, pos: points[i], normal: Vec3::Z, ..Default::default() };
+                if selection_field.as_ref().map(|f| f.eval(&ctx) > 0.5).unwrap_or(true) {
+                    points[i] = points[i] + offset_field.eval_vec(&ctx);
+                }
+            }
+            return Ok(GeoValue::AttributedCurve { points, handles_left, handles_right, spline_type, attributes });
+        }
+        GeoValue::GreasePencil(mut gp) => {
+            let total: usize = gp.strokes.iter().map(|s| s.points.len()).sum();
+            let mut global = 0usize;
+            for stroke in &mut gp.strokes {
+                for p in &mut stroke.points {
+                    let ctx = FieldContext { index: global, count: total, pos: *p, normal: Vec3::Z, ..Default::default() };
+                    global += 1;
+                    if selection_field.as_ref().map(|f| f.eval(&ctx) > 0.5).unwrap_or(true) {
+                        *p = *p + offset_field.eval_vec(&ctx);
                     }
                 }
-                GeoValue::Attributed { mesh, attributes }
-            })
+            }
+            return Ok(GeoValue::GreasePencil(gp));
+        }
+        other => {
+            let (mut mesh, attributes) = match other {
+                GeoValue::Attributed { mesh, attributes } => (mesh, attributes),
+                m => (GeometryNodeGraph::coerce_to_mesh(m)?, GeometryAttributes::new()),
+            };
+            let set = crate::core::model::geometry_set::GeometrySet::with_mesh(mesh.clone());
+            let offsets = geometry_set_ops::evaluate_vector_on_domain(
+                &set,
+                "mesh",
+                AttributeDomain::Point,
+                offset_field,
+                0,
+            )
+            .map_err(|e| format!("[CHECK] SetPositionVector '{node_id}': {e}"))?;
+            let selections: Option<Vec<f64>> = match selection_field {
+                Some(sel) => Some(
+                    geometry_set_ops::evaluate_on_domain(
+                        &set,
+                        "mesh",
+                        AttributeDomain::Point,
+                        sel,
+                        0,
+                    )
+                    .map_err(|e| format!("[CHECK] SetPositionVector '{node_id}': {e}"))?,
+                ),
+                None => None,
+            };
+            for (i, off) in offsets.iter().enumerate() {
+                let selected = selections
+                    .as_ref()
+                    .map(|s| s.get(i).copied().unwrap_or(0.0) > 0.5)
+                    .unwrap_or(true);
+                if selected && i < mesh.verts.len() {
+                    mesh.verts[i] = mesh.verts[i] + *off;
+                }
+            }
+            Ok(GeoValue::Attributed { mesh, attributes })
+        }
+    }
 }
 
 pub(super) fn eval_field_average(

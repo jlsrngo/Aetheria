@@ -308,3 +308,61 @@ fn jolt_substeps_avoid_slow_motion_clamping_and_scrub_snapshots() {
     assert!((slow.body(b_slow).unwrap().position.y - 2.0).abs() < 1e-5);
     assert!(slow.snapshot_at_time(0.25).is_some());
 }
+
+#[test]
+fn jolt_embedded_box_depenetrates_without_upward_launch() {
+    let run_case = |with_ground: bool, start_y: f32| -> (f32, f32, f32, f32, f32) {
+        let mut sys = JoltPhysicsSystem::new();
+        if with_ground {
+            sys.add_body(BodyCreationSettings::static_plane("ground", Vec3::Y, 0.0));
+        }
+        let b = sys.add_body(BodyCreationSettings::dynamic_box(
+            "box",
+            Vec3::new(0.0, start_y, 0.0),
+            Vec3::splat(0.5),
+            2.0,
+        ));
+        let mut step1_y = start_y;
+        let mut step1_vy = 0.0f32;
+        let mut max_y = start_y;
+        let mut max_vy = f32::NEG_INFINITY;
+        for step in 1..=30 {
+            sys.update(1.0 / 60.0);
+            let body = sys.body(b).unwrap();
+            if step == 1 {
+                step1_y = body.position.y;
+                step1_vy = body.linear_velocity.y;
+            }
+            max_y = max_y.max(body.position.y);
+            max_vy = max_vy.max(body.linear_velocity.y);
+        }
+        let end_y = sys.body(b).unwrap().position.y;
+        (step1_y, step1_vy, max_y, max_vy, end_y)
+    };
+
+    let c_noground = run_case(false, 0.0);
+    let c_ontop = run_case(true, 0.5);
+    let c_embedded = run_case(true, 0.0);
+    println!(
+        "[B1 probe] no_ground={c_noground:?} on_top={c_ontop:?} embedded={c_embedded:?}"
+    );
+
+    assert!(c_noground.4 < -1.0, "no ground must fall freely: {:?}", c_noground);
+    assert!(
+        (c_ontop.4 - 0.5).abs() < 0.02 && c_ontop.3 <= 0.1,
+        "box at y=0.5 on ground must stay settled without bouncing: {:?}",
+        c_ontop
+    );
+    // Embedded box (penetration 0.5m) must separate cleanly to y=0.5 without launching:
+    // max upward velocity <= 0.25 m/s (< 3.2 mm ballistic hop = v^2/(2g)) and max_y <= 0.52.
+    assert!(
+        c_embedded.3 <= 0.25,
+        "embedded box depenetration velocity too high (launched): {:?}",
+        c_embedded
+    );
+    assert!(
+        c_embedded.2 <= 0.52 && (c_embedded.4 - 0.5).abs() < 0.02,
+        "embedded box jumped instead of settling at y=0.5: {:?}",
+        c_embedded
+    );
+}

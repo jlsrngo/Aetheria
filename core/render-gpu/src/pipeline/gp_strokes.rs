@@ -27,6 +27,8 @@ pub const GP_STROKE_ALIGNMENT_FIXED: u32 = 3;
 pub const GP_STROKE_ALIGNMENT: u32 = 0x3;
 pub const GP_STROKE_DOTS: u32 = 1 << 6;
 pub const GP_STROKE_HOLDOUT: u32 = 1 << 7;
+/// Segment samples bound per-layer stroke bitmap texture (Material `stroke_style=TEXTURE`).
+pub const GP_STROKE_TEXTURE: u32 = 1 << 8;
 /// Segment participates in 3D scene-depth occlusion (kernel K-GP4).
 pub const GP_STROKE_ORDER3D: u32 = 1 << 10;
 /// Stroke is lit by the GP light pool (kernel K-GP3).
@@ -615,45 +617,87 @@ pub fn gp_dot_segments(
         .collect()
 }
 
-/// One fill vertex (48 bytes): position (+w=1), RGBA premultiplied at
+/// Fill style encoded in `GpFillVertex::uv_grad.z`.
+pub const GP_FILL_STYLE_SOLID: u32 = 0;
+pub const GP_FILL_STYLE_GRADIENT_LINEAR: u32 = 1;
+pub const GP_FILL_STYLE_GRADIENT_RADIAL: u32 = 2;
+pub const GP_FILL_STYLE_TEXTURE: u32 = 3;
+
+/// One fill vertex (96 bytes): position (+w=1), RGBA premultiplied at
 /// draw time, normal xyz + flags packed in w (bit0 use-lights, bit1
-/// order-3d depth, bit2 holdout).
+/// order-3d depth, bit2 holdout, bit3 texture clamp), local fill UVs +
+/// style/mix in `uv_grad`, and gradient start/end colors (`mix_color`, `grad_end`).
 #[derive(Debug, Clone, Copy, PartialEq, Pod, Zeroable)]
 #[repr(C)]
 pub struct GpFillVertex {
     pub pos: [f32; 4],
     pub color: [f32; 4],
     pub normal_flags: [f32; 4],
+    pub uv_grad: [f32; 4],
+    pub mix_color: [f32; 4],
+    pub grad_end: [f32; 4],
 }
 
 /// Fill vertex flag bits (packed into `normal_flags.w`).
 pub const GP_FILL_USE_LIGHTS: u32 = 1;
 pub const GP_FILL_ORDER3D: u32 = 2;
 pub const GP_FILL_HOLDOUT: u32 = 4;
+pub const GP_FILL_TEX_CLAMP: u32 = 8;
 
 /// Expands indexed triangles into a non-indexed fill vertex soup with
-/// flat face normals.
+/// flat face normals (solid fill).
 pub fn gp_fill_vertex_soup(
     vertices: &[[f32; 3]],
     triangles: &[[u32; 3]],
     color: [f32; 4],
     flags: u32,
 ) -> Vec<GpFillVertex> {
+    gp_fill_vertex_soup_styled(
+        vertices,
+        triangles,
+        &[],
+        color,
+        flags,
+        GP_FILL_STYLE_SOLID,
+        0.0,
+        [0.0; 4],
+        [1.0; 4],
+    )
+}
+
+/// Expands indexed triangles into a styled non-indexed fill vertex soup
+/// supporting solid, linear/radial gradient ramp, and bitmap texture fills.
+#[allow(clippy::too_many_arguments)]
+pub fn gp_fill_vertex_soup_styled(
+    vertices: &[[f32; 3]],
+    triangles: &[[u32; 3]],
+    uvs: &[[f32; 2]],
+    color: [f32; 4],
+    flags: u32,
+    fill_style: u32,
+    mix_factor: f32,
+    mix_color: [f32; 4],
+    grad_end: [f32; 4],
+) -> Vec<GpFillVertex> {
     let mut out = Vec::with_capacity(triangles.len() * 3);
     for t in triangles {
-        let (a, b, c) = (
-            vertices[t[0] as usize],
-            vertices[t[1] as usize],
-            vertices[t[2] as usize],
-        );
+        let i0 = t[0] as usize;
+        let i1 = t[1] as usize;
+        let i2 = t[2] as usize;
+        let (a, b, c) = (vertices[i0], vertices[i1], vertices[i2]);
         let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
         let n = norm3(cross3(u, w));
-        for p in [a, b, c] {
+        for vi in [i0, i1, i2] {
+            let p = vertices[vi];
+            let uv = uvs.get(vi).copied().unwrap_or([0.0, 0.0]);
             out.push(GpFillVertex {
                 pos: [p[0], p[1], p[2], 1.0],
                 color,
                 normal_flags: [n[0], n[1], n[2], flags as f32],
+                uv_grad: [uv[0], uv[1], fill_style as f32, mix_factor],
+                mix_color,
+                grad_end,
             });
         }
     }
@@ -671,6 +715,9 @@ struct FillVert {
     pos: vec4<f32>,
     color: vec4<f32>,
     normal_flags: vec4<f32>,
+    uv_grad: vec4<f32>,
+    mix_color: vec4<f32>,
+    grad_end: vec4<f32>,
 };
 struct GpLight {
     color_type: vec4<f32>,
@@ -684,6 +731,8 @@ struct GpLight {
 @group(0) @binding(2) var<storage, read> gp_lights: array<GpLight, 128>;
 @group(0) @binding(3) var gp_scene_depth_tx: texture_depth_2d;
 @group(0) @binding(4) var gp_depth_samp: sampler;
+@group(0) @binding(5) var gp_fill_tex: texture_2d<f32>;
+@group(0) @binding(6) var gp_fill_samp: sampler;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -691,6 +740,10 @@ struct VsOut {
     @location(1) wpos: vec3<f32>,
     @location(2) normal: vec3<f32>,
     @location(3) @interpolate(flat) flags: u32,
+    @location(4) uv: vec2<f32>,
+    @location(5) @interpolate(flat) style_mix: vec2<f32>,
+    @location(6) mix_color: vec4<f32>,
+    @location(7) grad_end: vec4<f32>,
 };
 
 @vertex
@@ -704,6 +757,10 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
     out.wpos = wpos;
     out.normal = m3 * v.normal_flags.xyz;
     out.flags = u32(v.normal_flags.w + 0.5);
+    out.uv = v.uv_grad.xy;
+    out.style_mix = v.uv_grad.zw;
+    out.mix_color = v.mix_color;
+    out.grad_end = v.grad_end;
     return out;
 }
 
@@ -750,14 +807,34 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             discard;
         }
     }
-    let a = in.color.a;
+    let fill_style = u32(in.style_mix.x + 0.5);
+    let mix_factor = clamp(in.style_mix.y, 0.0, 1.0);
+    let tex_clamp = (in.flags & 8u) != 0u;
+    var base_col = in.color;
+    if (fill_style == 1u) {
+        let t = clamp(in.uv.x, 0.0, 1.0);
+        let grad = mix(in.mix_color, in.grad_end, t);
+        let rgb = mix(grad.rgb, in.color.rgb, mix_factor);
+        base_col = vec4<f32>(rgb, grad.a * (1.0 - mix_factor) + in.color.a * mix_factor);
+    } else if (fill_style == 2u) {
+        let t = clamp(length(in.uv) * 2.0, 0.0, 1.0);
+        let grad = mix(in.mix_color, in.grad_end, t);
+        let rgb = mix(grad.rgb, in.color.rgb, mix_factor);
+        base_col = vec4<f32>(rgb, grad.a * (1.0 - mix_factor) + in.color.a * mix_factor);
+    } else if (fill_style == 3u) {
+        let suv = select(in.uv, clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0)), tex_clamp);
+        let texel = textureSampleLevel(gp_fill_tex, gp_fill_samp, suv, 0.0);
+        let rgb = mix(texel.rgb, in.color.rgb, mix_factor);
+        base_col = vec4<f32>(rgb, mix(texel.a, 1.0, mix_factor) * in.color.a);
+    }
+    let a = base_col.a;
     if (a < 0.001) {
         discard;
     }
     if (u.params.x > 0.5) {
         return vec4<f32>(0.0, 0.0, 0.0, a);
     }
-    var rgb = in.color.rgb;
+    var rgb = base_col.rgb;
     if ((in.flags & 1u) != 0u) {
         let n_len = length(in.normal);
         var n = select(vec3<f32>(0.0, 0.0, 1.0), in.normal / n_len, n_len > 1e-6);
@@ -821,11 +898,14 @@ struct GpLight {
 @group(0) @binding(2) var gp_scene_depth_tx: texture_depth_2d;
 @group(0) @binding(3) var gp_depth_samp: sampler;
 @group(0) @binding(4) var<storage, read> gp_lights: array<GpLight, 128>;
+@group(0) @binding(5) var gp_stroke_tex: texture_2d<f32>;
+@group(0) @binding(6) var gp_stroke_samp: sampler;
 
 const GP_MITER_ROUND: f32 = -2.0;
 const GP_MITER_BEVEL: f32 = -1.0;
 const GP_SEGMENT_START: u32 = 65536u;
 const GP_SEGMENT_END: u32 = 131072u;
+const GP_STROKE_TEXTURE: u32 = 256u;
 const GP_STROKE_ORDER3D: u32 = 1024u;
 const GP_STROKE_USE_LIGHTS: u32 = 512u;
 
@@ -854,10 +934,11 @@ fn decode_miter_limit(packed: i32) -> f32 {
     let angle = f32(miter_data) * (3.14159265 / 62.0);
     return cos(angle);
 }
-fn hardness_mask(dist_in: f32, hardfac: f32) -> f32 {
+fn hardness_mask(dist_in: f32, hardfac: f32, radius_px: f32) -> f32 {
     var dist = clamp(1.0 - dist_in, 0.0, 1.0);
     if (hardfac > 0.999) {
-        return select(0.0, 1.0, dist > 1e-8);
+        let edge_px = radius_px * (1.0 - dist_in);
+        return smoothstep(-1.35, 1.35, edge_px);
     }
     let hardness = 1.0 - hardfac;
     dist = pow(dist, mix(0.0, 10.0, hardness));
@@ -869,18 +950,18 @@ fn segment_mask(frag: vec2<f32>, p1: vec2<f32>, p2: vec2<f32>, p0: vec2<f32>, p3
     let is_start = dot(p0 - p1, p0 - p1) < 1e-6;
     let is_end = dot(p2 - p3, p2 - p3) < 1e-6;
     let both_ends = is_start && is_end;
-    let radius = thickness * 0.5;
+    let radius = max(thickness * 0.5, 1e-4);
     let pos1 = frag - p1;
     let line1 = p2 - p1;
     let tan1 = orthogonal(line1);
     let len_sq1 = dot(line1, line1);
-    if (len_sq1 < 1e-12 || radius <= 1e-6) {
+    if (len_sq1 < 1e-12 || thickness <= 1e-6) {
         return 0.0;
     }
     let t1 = dot(pos1, line1) / len_sq1;
     var dist = dot(pos1 - saturate(t1) * line1, pos1 - saturate(t1) * line1);
     if (both_round || both_ends) {
-        return hardness_mask(sqrt(dist) / radius, hardfac);
+        return hardness_mask(sqrt(dist) / radius, hardfac, radius);
     }
     let line0 = p1 - p0;
     let tan0 = orthogonal(line0);
@@ -923,18 +1004,18 @@ fn segment_mask(frag: vec2<f32>, p1: vec2<f32>, p2: vec2<f32>, p0: vec2<f32>, p3
             dist = dist_sq_1;
         }
     }
-    return hardness_mask(sqrt(dist) / radius, hardfac);
+    return hardness_mask(sqrt(dist) / radius, hardfac, radius);
 }
 fn stroke_mask(p1: vec2<f32>, p2: vec2<f32>, p0: vec2<f32>, p3: vec2<f32>, uv: vec2<f32>,
-               flags: u32, thickness: f32, hardfac: f32, miter_limit: vec2<f32>,
+               flags: u32, thickness: f32, radius_y: f32, hardfac: f32, miter_limit: vec2<f32>,
                frag: vec2<f32>) -> f32 {
     if ((flags & 3u) != 0u) {
         var u2 = uv * 2.0 - 1.0;
         if ((flags & 64u) != 0u) {
-            return hardness_mask(length(u2), hardfac);
+            return hardness_mask(length(u2), hardfac, radius_y);
         }
         u2 = abs(u2);
-        return hardness_mask(max(u2.x, u2.y), hardfac);
+        return hardness_mask(max(u2.x, u2.y), hardfac, radius_y);
     }
     return segment_mask(frag, p1, p2, p0, p3, thickness, hardfac, miter_limit);
 }
@@ -960,6 +1041,7 @@ struct VsOut {
     @location(6) @interpolate(flat) flags: u32,
     @location(7) wpos: vec3<f32>,
     @location(8) normal: vec3<f32>,
+    @location(9) tex_mix: f32,
 };
 
 @vertex
@@ -1000,7 +1082,7 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
 
     let thick_raw = select(s.p2.w, s.p1.w, use_curr);
     let thickness = thickness_modulate(abs(thick_raw));
-    let clamped_thickness = max(thickness, 0.0);
+    let clamped_thickness = max(thickness + 1.5, 2.0);
 
     var out: VsOut;
     var out_ndc = select(ndc2, ndc1, use_curr);
@@ -1037,11 +1119,13 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
         let aspect = decode_aspect(s.packed1);
         let ax = x * aspect.x;
         let ay = y * aspect.y;
+        let uv_scale = clamped_thickness / max(thickness, 1e-4);
+        out.uv = vec2<f32>(x * uv_scale, y * uv_scale) * 0.5 + 0.5;
         out_ndc = vec4<f32>(out_ndc.xy + (ax * x_axis + ay * y_axis) * u.viewport_res.zw * clamped_thickness, out_ndc.zw);
         let safe_ndc_w = select(out_ndc.w, 1e-4, abs(out_ndc.w) <= 1e-4);
         let big = 1e18;
         out.thickness = vec4<f32>(
-            select(big, clamped_thickness / safe_ndc_w, !is_squares),
+            select(big, thickness / safe_ndc_w, !is_squares),
             thickness / safe_ndc_w,
             GP_MITER_ROUND, GP_MITER_ROUND);
     } else {
@@ -1075,8 +1159,8 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
         }
         out_ndc = vec4<f32>(out_ndc.xy + screen_ofs * u.viewport_res.zw * clamped_thickness, out_ndc.zw);
         let safe_ndc_w = select(out_ndc.w, 1e-4, abs(out_ndc.w) <= 1e-4);
-        out.thickness = vec4<f32>(clamped_thickness / safe_ndc_w, thickness / safe_ndc_w, out_z, out_w);
-        out.uv = vec2<f32>(select(s.uv_u.y, s.uv_u.x, use_curr), out.uv.y);
+        out.thickness = vec4<f32>(thickness / safe_ndc_w, thickness / safe_ndc_w, out_z, out_w);
+        out.uv = vec2<f32>(select(s.uv_u.y, s.uv_u.x, use_curr), y * (clamped_thickness / max(thickness, 1e-4)) * 0.5 + 0.5);
     }
 
     let col = select(s.col2, s.col1, use_curr);
@@ -1101,6 +1185,7 @@ fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -
     if (Nl > 1e-8) { N /= Nl; } else { N = u.cam_back.xyz; }
     out.wpos = select(wpos2, wpos1, use_curr);
     out.normal = N;
+    out.tex_mix = bitcast<f32>(s._pad[0]);
     return out;
 }
 
@@ -1150,17 +1235,25 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
     }
     let mask = stroke_mask(in.sspos.xy, in.sspos.zw, in.sspos_adj.xy, in.sspos_adj.zw,
-                           in.uv, in.flags, in.thickness.x, in.hardness,
+                           in.uv, in.flags, in.thickness.x, in.thickness.y * 0.5, in.hardness,
                            in.thickness.zw, frag_gl);
-    let aa = smoothstep(0.0, 1.0, in.thickness.y);
-    let a = in.color.a * mask * aa;
+    let aa = clamp(in.thickness.y, 0.0, 1.0);
+    var base_col = in.color;
+    if ((in.flags & GP_STROKE_TEXTURE) != 0u) {
+        let texel = textureSampleLevel(gp_stroke_tex, gp_stroke_samp, in.uv, 0.0);
+        let straight_in = select(vec3<f32>(1.0), in.color.rgb / max(in.color.a, 1e-4), in.color.a > 1e-4);
+        let tinted_rgb = mix(texel.rgb, straight_in, clamp(in.tex_mix, 0.0, 1.0));
+        let alpha_out = in.color.a * texel.a;
+        base_col = vec4<f32>(tinted_rgb * alpha_out, alpha_out);
+    }
+    let a = base_col.a * mask * aa;
     if (a < 0.001) {
         discard;
     }
     if (u.params.w > 0.5) {
         return vec4<f32>(0.0, 0.0, 0.0, a);
     }
-    var rgb = in.color.rgb * mask * aa;
+    var rgb = base_col.rgb * mask * aa;
     if ((in.flags & GP_STROKE_USE_LIGHTS) != 0u) {
         rgb *= gp_lighting(in.wpos, normalize(in.normal));
     }
@@ -1786,6 +1879,70 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         self.gp_layer_masks_multi.remove(&key);
         self.gp_layer_models.remove(&key);
         self.gp_layer_fx.remove(&key);
+        self.gp_layer_stroke_textures.remove(&key);
+        self.gp_layer_fill_textures.remove(&key);
+    }
+
+    /// Uploads (or clears) optional RGBA8 sRGB stroke/fill bitmap textures for a GP layer.
+    pub(crate) fn upload_gp_layer_textures(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        key: u64,
+        stroke_tex: Option<(&[u8], u32, u32)>,
+        fill_tex: Option<(&[u8], u32, u32)>,
+    ) {
+        let upload_one = |tex_opt: Option<(&[u8], u32, u32)>, label: &str| {
+            let (rgba, width, height) = tex_opt?;
+            if width == 0 || height == 0 || rgba.len() < (width as usize * height as usize * 4) {
+                return None;
+            }
+            let tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &rgba[..width as usize * height as usize * 4],
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width * 4),
+                    rows_per_image: Some(height),
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+            Some((tex, view))
+        };
+        if let Some(t) = upload_one(stroke_tex, "nprv3-gp-stroke-tex") {
+            self.gp_layer_stroke_textures.insert(key, t);
+        } else {
+            self.gp_layer_stroke_textures.remove(&key);
+        }
+        if let Some(t) = upload_one(fill_tex, "nprv3-gp-fill-tex") {
+            self.gp_layer_fill_textures.insert(key, t);
+        } else {
+            self.gp_layer_fill_textures.remove(&key);
+        }
     }
 
     /// K-GP6: uploads a mask source set (segments + fills) rendered
@@ -1917,6 +2074,25 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
         }
         let gp_w = width * targets.gp_scale;
         let gp_h = height * targets.gp_scale;
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.gp_default_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &[255u8, 255, 255, 255],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
         let make_uniform = |model: glam::Mat4, holdout_mode: f32| GpStrokeUniform {
             view_proj: view_proj.to_cols_array_2d(),
             model: model.to_cols_array_2d(),
@@ -2150,6 +2326,19 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                                 binding: 4,
                                 resource: self.gp_light_buf.as_entire_binding(),
                             },
+                            wgpu::BindGroupEntry {
+                                binding: 5,
+                                resource: wgpu::BindingResource::TextureView(
+                                    self.gp_layer_stroke_textures
+                                        .get(&key)
+                                        .map(|(_, v)| v)
+                                        .unwrap_or(&self.gp_default_tex_view),
+                                ),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 6,
+                                resource: wgpu::BindingResource::Sampler(&self.gp_tex_sampler),
+                            },
                         ],
                     });
                     rpass.set_bind_group(0, &bg, &[]);
@@ -2214,6 +2403,19 @@ impl crate::pipeline::gbuffer_pass::GbufferPipeline {
                             wgpu::BindGroupEntry {
                                 binding: 4,
                                 resource: wgpu::BindingResource::Sampler(&self.gp_depth_sampler),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 5,
+                                resource: wgpu::BindingResource::TextureView(
+                                    self.gp_layer_fill_textures
+                                        .get(&key)
+                                        .map(|(_, v)| v)
+                                        .unwrap_or(&self.gp_default_tex_view),
+                                ),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 6,
+                                resource: wgpu::BindingResource::Sampler(&self.gp_tex_sampler),
                             },
                         ],
                     });

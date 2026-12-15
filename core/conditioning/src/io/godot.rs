@@ -1,4 +1,4 @@
-﻿//! Godot 4 .tscn exporter.
+//! Godot 4 .tscn exporter.
 use crate::io::prelude::*;
 
 /// Export pure-Rust Godot 4 `.tscn` (`StaticBody3D` + `ConvexPolygonShape3D` collision hulls, Y-up meters).

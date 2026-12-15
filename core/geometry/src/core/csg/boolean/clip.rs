@@ -67,7 +67,7 @@ pub(crate) fn coplanar_tris_overlap(ta: &Tri, tb: &Tri) -> bool {
     true
 }
 
-/// Split a convex polygon (moved by value with cached AABB â€” zero clones when unsplit!) by plane
+/// Split a convex polygon (moved by value with cached AABB — zero clones when unsplit!) by plane
 /// `(n, w)` ONLY IF its AABB overlaps `cut_aabb` AND its cut segment along `line_dir` overlaps
 /// `[seg_lo, seg_hi]` (within `1e-5`). Prevents O(k^2) distant shattering!
 #[inline]
@@ -178,7 +178,7 @@ pub(crate) struct CutPlane {
 }
 
 /// Clip a single triangle `ta` against ONLY the deduplicated local planes of opposing triangles
-/// `other_tris[cand]` that ACTUALLY intersect `ta` in 3D (MÃ¶ller 1997 interval test + plane merge).
+/// `other_tris[cand]` that ACTUALLY intersect `ta` in 3D (Möller 1997 interval test + plane merge).
 pub(crate) fn subdivide_tri_local(
     ta: &Tri,
     cands: &[u32],

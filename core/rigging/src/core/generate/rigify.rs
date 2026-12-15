@@ -80,9 +80,6 @@ impl FeatureKind {
             _ => None,
         }
     }
-    fn is_limb(self) -> bool {
-        matches!(self, Self::Arm | Self::Leg)
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -199,11 +196,7 @@ pub fn generate_rigify(meta: &RigSkeleton) -> Result<RigifyOutput, String> {
         }
         for id in &feat.bones {
             let mb = &meta.bones[id];
-            let parent = mb.parent.clone().filter(|p| {
-                mb.parent
-                    .as_ref()
-                    .is_some_and(|pp| out.bones.contains_key(pp))
-            });
+            let parent = mb.parent.clone().filter(|p| out.bones.contains_key(p));
             let mut nb = RigBone::new(id.clone(), parent, mb.head, mb.tail);
             nb.deform = false;
             nb.connected = mb.connected;
@@ -474,7 +467,6 @@ pub fn apply_ik_fk_switch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::graph::skeleton::BoneCustomProp;
     use glam::Vec3;
 
     fn meta_bone(id: &str, parent: Option<&str>, head: Vec3, tail: Vec3) -> RigBone {

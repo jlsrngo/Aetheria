@@ -3,7 +3,7 @@
 //! Coordinates: SVG/PDF use the datablock XY plane with Y flipped
 //! (screen space); GLB uses glTF Y-up `(x, z, -y)`.
 
-use super::{GpLayer, GpPoint, GpStroke, GreasePencilDatablock};
+use super::{GpPoint, GpStroke, GreasePencilDatablock};
 use std::collections::BTreeMap;
 
 fn frame_strokes<'a>(
@@ -672,7 +672,7 @@ fn parse_path_d_ex(d: &str) -> Vec<ParsedSvgPath> {
         *has_curves = true;
     };
 
-    let mut process = |cmd: char,
+    let process = |cmd: char,
                          nums: &mut Vec<f64>,
                          cur: &mut Vec<GpPoint>,
                          pos: &mut (f64, f64),
@@ -1179,7 +1179,6 @@ fn render_pdf_page(
             let c = stroke.fill_color;
             let fill_alpha = (c[3] * stroke.fill_opacity * *layer_op).clamp(0.0, 1.0);
             let gs_idx = ensure_gs(fill_alpha);
-            wrote_gs = true;
             content.push_str(&format!(
                 "/GS{gs_idx} gs\n{:.3} {:.3} {:.3} rg\n{h}\nf\n",
                 c[0],
@@ -1536,7 +1535,7 @@ pub fn gp_export_glb(datablock: &GreasePencilDatablock, frame: i32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::{GpPoint, GpStroke};
+    use super::super::{GpLayer, GpPoint, GpStroke};
 
     fn sample_datablock() -> GreasePencilDatablock {
         let mut db = GreasePencilDatablock::new("hero");

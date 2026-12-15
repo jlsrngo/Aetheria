@@ -1,4 +1,4 @@
-﻿//! Mesh format auto-detection.
+//! Mesh format auto-detection.
 
 /// Auto-detect input mesh format (`"glb"`, `"stl"`, or `"obj"`) from raw bytes / magic headers.
 /// Enables zero-flag Unix stdin streaming (`forma ... | hullyeah eval --in - ...`).

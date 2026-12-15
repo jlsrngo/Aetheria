@@ -12,9 +12,10 @@
 //! Gradient (ColorRamp), Bump/NormalMap (TBN), Displacement scalars,
 //! SkyTexture (Preetham), LightFalloff, Background, NormalDot.
 //! Unsupported ops (Noise/Cells/Warp/patterns/Sdf/WearMask/ImageTexture/
-//! Raycast/LightInfo/IesLight/WhiteNoise/Magic/Noise4d/VectorCurves/
-//! tangent/geometry-info context nodes) return a `[CHECK]` error naming
-//! the node — those remain on the CPU bake path (documented partial).
+//! Raycast/LightInfo/IesLight/WhiteNoise/Magic/Noise4d/VectorCurves/Bevel/
+//! Nishita+HosekWilkie sky models/tangent/geometry-info context nodes) return
+//! a `[CHECK]` error naming the node — those remain on the CPU bake path or
+//! unimplemented (documented partial).
 //!
 //! Scalar<->Vec3 coercion mirrors the CPU evaluator: vec3->scalar uses the
 //! Rec.709 luma weights of `ParamValue::as_scalar`.
@@ -90,13 +91,6 @@ impl Emitter {
         match k {
             Kind::Vec3 => e,
             Kind::Scalar => format!("vec3<f32>({e})"),
-        }
-    }
-
-    fn as_scalar_opt(&self, inp: &Option<NodeInput>, default: f32) -> String {
-        match inp {
-            Some(i) => self.as_scalar(i),
-            None => f32_lit(default),
         }
     }
 
@@ -833,7 +827,10 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
                 };
                 (e, Kind::Scalar)
             }
-            NodeOp::SkyTexture { sun_elevation, sun_rotation, turbidity, coord, .. } => {
+            NodeOp::SkyTexture { model, sun_elevation, sun_rotation, turbidity, coord } => {
+                if *model != SkyModel::Preetham {
+                    return Err(unsupported(nid, "sky_texture (only preetham model is supported in WGSL)"));
+                }
                 let dir = coord
                     .as_ref()
                     .map(|i| format!("normalize_or_zero({})", em.as_vec3(i)))
@@ -895,9 +892,8 @@ pub fn compile_graph_wgsl(graph: &MaterialGraph) -> Result<String, String> {
                 };
                 (e, Kind::Vec3)
             }
-            NodeOp::Bevel { radius: _, normal, samples: _ } => {
-                let n = normal.as_ref().map(|i| em.as_vec3(i)).unwrap_or_else(|| "normal".into());
-                (format!("normalize_or_zero({n})"), Kind::Vec3)
+            NodeOp::Bevel { .. } => {
+                return Err(unsupported(nid, "bevel (CPU bake edge-wear proxy only; unsupported in WGSL)"));
             }
             NodeOp::VectorTransform { vector, kind, convert_from: _, convert_to: _ } => {
                 let v = em.as_vec3(vector);
@@ -1230,27 +1226,25 @@ mod tests {
 
     #[test]
     fn bevel_and_vector_transform_eval_and_wgsl_compile() {
-        let json = r#"{
+        // Bevel is a documented CPU bake proxy (bent_normal/edge_wear) and must fail explicitly
+        // with `[CHECK]` in WGSL instead of silently dropping the bevel effect.
+        let bevel_json = r#"{
           "version": 1,
           "params": {},
           "nodes": {
             "c": { "op": "const", "value": 0.5 },
-            "bev": { "op": "bevel", "radius": 1.0, "samples": 4 },
-            "vt": {
-              "op": "vector_transform",
-              "vector": [0.2, 0.3, 0.4],
-              "kind": "point",
-              "convert_from": "object",
-              "convert_to": "world"
-            }
+            "bev": { "op": "bevel", "radius": 1.0, "samples": 4 }
           },
-          "outputs": { "base_color": "vt", "emissive": "bev", "roughness": "c", "metallic": "c", "height": "c", "ao": "c" }
+          "outputs": { "base_color": "bev", "roughness": "c", "metallic": "c", "height": "c", "ao": "c" }
         }"#;
-        let g: MaterialGraph = serde_json::from_str(json).expect("parse");
-        let wgsl = compile_graph_wgsl(&g).unwrap();
-        assert!(wgsl.contains("eval_graph"));
+        let g_bev: MaterialGraph = serde_json::from_str(bevel_json).expect("parse bevel");
+        let wgsl_err = compile_graph_wgsl(&g_bev).unwrap_err();
+        assert!(
+            wgsl_err.contains("[CHECK]") && wgsl_err.contains("'bev'"),
+            "GPU WGSL must explicitly reject shader bevel node: {wgsl_err}"
+        );
 
-        let compiled = crate::core::graph::evaluator::CompiledGraph::compile(&g, "test").unwrap();
+        let compiled = crate::core::graph::evaluator::CompiledGraph::compile(&g_bev, "test_bev").unwrap();
         let sample = crate::core::graph::evaluator::SurfaceSample {
             position_obj: [0.0, 0.0, 0.0],
             position_world: [0.5, 0.0, 0.0],
@@ -1260,9 +1254,51 @@ mod tests {
             ..Default::default()
         };
         let out = compiled.evaluate(&sample);
-        assert!((out.base_color[0] - 0.7).abs() < 1e-5, "vt={:?}", out.base_color);
-        let nrm = out.emissive;
-        assert!(nrm[0] > 0.3 && nrm[2] > 0.3, "bevel nrm={nrm:?}");
+        assert!(out.base_color[0] > 0.3 && out.base_color[2] > 0.3, "CPU bevel proxy nrm={:?}", out.base_color);
+
+        // VectorTransform compiles cleanly in WGSL and evaluates Object->World on CPU.
+        let vt_json = r#"{
+          "version": 1,
+          "params": {},
+          "nodes": {
+            "c": { "op": "const", "value": 0.5 },
+            "vt": {
+              "op": "vector_transform",
+              "vector": [0.2, 0.3, 0.4],
+              "kind": "point",
+              "convert_from": "object",
+              "convert_to": "world"
+            }
+          },
+          "outputs": { "base_color": "vt", "roughness": "c", "metallic": "c", "height": "c", "ao": "c" }
+        }"#;
+        let g_vt: MaterialGraph = serde_json::from_str(vt_json).expect("parse vt");
+        let wgsl = compile_graph_wgsl(&g_vt).unwrap();
+        assert!(wgsl.contains("eval_graph"));
+        let compiled_vt = crate::core::graph::evaluator::CompiledGraph::compile(&g_vt, "test_vt").unwrap();
+        let out_vt = compiled_vt.evaluate(&sample);
+        assert!((out_vt.base_color[0] - 0.7).abs() < 1e-5, "vt={:?}", out_vt.base_color);
+
+        // Unsupported SkyTexture models (nishita / hosek_wilkie) must return explicit [CHECK] errors.
+        for model in ["nishita", "hosek_wilkie"] {
+            let sky_json = format!(
+                r#"{{
+                  "version": 1,
+                  "params": {{}},
+                  "context": "world",
+                  "nodes": {{
+                    "sky": {{ "op": "sky_texture", "model": "{model}", "sun_elevation": 0.5, "sun_rotation": 0.0, "turbidity": 2.2 }},
+                    "c": {{ "op": "const", "value": 0.5 }}
+                  }},
+                  "outputs": {{ "base_color": "sky", "roughness": "c", "metallic": "c", "height": "c", "ao": "c" }}
+                }}"#
+            );
+            let g_sky: MaterialGraph = serde_json::from_str(&sky_json).expect("parse sky");
+            let cpu_err = crate::core::graph::evaluator::CompiledGraph::compile(&g_sky, "test_sky").unwrap_err();
+            assert!(cpu_err.contains("[CHECK]") && cpu_err.contains("sky_texture"), "CPU must reject {model}: {cpu_err}");
+            let gpu_err = compile_graph_wgsl(&g_sky).unwrap_err();
+            assert!(gpu_err.contains("[CHECK]"), "WGSL must reject {model}: {gpu_err}");
+        }
     }
 
     #[test]

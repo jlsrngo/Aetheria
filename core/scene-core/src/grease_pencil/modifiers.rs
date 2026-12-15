@@ -6,10 +6,11 @@
 
 use super::{
     default_gp_one, default_gp_true, dot3, gp_armature_stroke_multibone, gp_build_stroke,
-    gp_envelope_stroke_v2, gp_hook_stroke, gp_lattice_stroke, gp_length_trim, gp_lerp_gp_point,
-    gp_offset_stroke, gp_opacity, gp_smooth_stroke_v2, gp_texture_checker, gp_thickness,
-    gp_weight_angle_channel, gp_weight_proximity_channel, lerp_gp_opt3, stroke_centroid, sub3,
-    GpLineArtParams, GpPoint, GpShrinkwrapModeDb, GpSimplifyModeDb, GpStroke,
+    gp_envelope_deform_blender, gp_envelope_stroke_v2, gp_hook_stroke, gp_hook_stroke_blender,
+    gp_lattice_stroke, gp_length_trim, gp_lerp_gp_point, gp_offset_stroke, gp_opacity,
+    gp_smooth_stroke_v2, gp_texture_checker, gp_thickness, gp_weight_angle_channel,
+    gp_weight_proximity_channel, lerp_gp_opt3, stroke_centroid, sub3, GpLineArtParams, GpPoint,
+    GpShrinkwrapModeDb, GpSimplifyModeDb, GpStroke,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -251,6 +252,8 @@ pub enum GpModifier {
         fills: bool,
         #[serde(default)]
         segments: bool,
+        #[serde(default)]
+        spread: i32,
     },
     Noise {
         scale: f32,
@@ -264,6 +267,8 @@ pub enum GpModifier {
         step: i32,
         #[serde(default)]
         uv_rotation_strength: f32,
+        #[serde(default)]
+        blender_mode: bool,
     },
     LengthTrim {
         max_length: f32,
@@ -390,12 +395,16 @@ pub enum GpModifier {
         translation: [f32; 3],
         #[serde(default = "default_gp_one")]
         force: f32,
+        #[serde(default)]
+        smooth_falloff: bool,
     },
     Lattice {
         bounds_min: [f64; 3],
         bounds_max: [f64; 3],
         dims: [usize; 3],
         control_points: Vec<[f64; 3]>,
+        #[serde(default)]
+        bspline: bool,
     },
     Tint {
         tint: [f32; 4],
@@ -434,6 +443,12 @@ pub enum GpModifier {
     LineArt {
         #[serde(default)]
         params: GpLineArtParams,
+    },
+    /// Arbitrary Geometry Nodes graph evaluated over the GP datablock (parity G34/37).
+    GeometryNodes {
+        graph_name: String,
+        #[serde(default)]
+        inline_graph: Option<geometry::nodes::GeometryNodeGraph>,
     },
 }
 
@@ -2259,8 +2274,13 @@ impl GpModifierStack {
                 deform,
                 fills,
                 segments,
+                spread,
             } => {
-                let mut out = gp_envelope_stroke_v2(stroke, *amplitude, *deform, *segments);
+                let mut out = if *deform && *spread > 0 {
+                    gp_envelope_deform_blender(stroke, *spread)
+                } else {
+                    gp_envelope_stroke_v2(stroke, *amplitude, *deform, *segments)
+                };
                 if *fills && out.points.len() >= 3 {
                     out.cyclic = true;
                 }
@@ -2274,17 +2294,34 @@ impl GpModifierStack {
                 opacity_strength,
                 step,
                 uv_rotation_strength,
-            } => vec![gp_noise_stroke_v3(
-                stroke,
-                *scale,
-                *strength,
-                *radius_strength,
-                *opacity_strength,
-                *uv_rotation_strength,
-                *seed,
-                frame,
-                *step,
-            )],
+                blender_mode,
+            } => {
+                if *blender_mode {
+                    vec![gp_noise_stroke_blender(
+                        stroke,
+                        *scale,
+                        *strength,
+                        *radius_strength,
+                        *opacity_strength,
+                        *uv_rotation_strength,
+                        *seed,
+                        frame,
+                        *step,
+                    )]
+                } else {
+                    vec![gp_noise_stroke_v3(
+                        stroke,
+                        *scale,
+                        *strength,
+                        *radius_strength,
+                        *opacity_strength,
+                        *uv_rotation_strength,
+                        *seed,
+                        frame,
+                        *step,
+                    )]
+                }
+            }
             GpModifier::LengthTrim {
                 max_length,
                 start_factor,
@@ -2372,91 +2409,7 @@ impl GpModifierStack {
                 unified_outline,
             } => {
                 if *unified_outline {
-                    // Matches Blender MOD_grease_pencil_outline: constant outline radius `thickness`
-                    // with perimeter offset `p.radius - thickness` (when keep_shape=true).
-                    let n = stroke.points.len();
-                    if n < 2 {
-                        vec![stroke.clone()]
-                    } else {
-                        let view = {
-                            let v = glam::Vec3::from_array(*view_dir);
-                            if v.length_squared() > 1e-12 {
-                                v.normalize()
-                            } else {
-                                glam::Vec3::new(0.0, -1.0, 0.0)
-                            }
-                        };
-                        let pt = |i: usize| glam::Vec3::from_array(stroke.points[i].co);
-                        let mut left = Vec::with_capacity(n);
-                        let mut right = Vec::with_capacity(n);
-                        let mut norms = Vec::with_capacity(n);
-                        let mut rads = Vec::with_capacity(n);
-                        for i in 0..n {
-                            let (pi, ni) = if stroke.cyclic {
-                                ((i + n - 1) % n, (i + 1) % n)
-                            } else {
-                                (i.saturating_sub(1), (i + 1).min(n - 1))
-                            };
-                            let mut tan = pt(ni) - pt(pi);
-                            if tan.length_squared() < 1e-12 {
-                                tan = glam::Vec3::X;
-                            }
-                            let mut nm = tan.normalize().cross(view);
-                            if nm.length_squared() < 1e-12 {
-                                nm = glam::Vec3::Z;
-                            }
-                            nm = nm.normalize();
-                            let r_off = if *keep_shape {
-                                (stroke.points[i].radius - *thickness).max(0.0)
-                            } else {
-                                stroke.points[i].radius
-                            };
-                            let mut miter = r_off;
-                            if stroke.cyclic || (i > 0 && i + 1 < n) {
-                                let t0 = (pt(i) - pt(pi)).normalize_or_zero();
-                                let t1 = (pt(ni) - pt(i)).normalize_or_zero();
-                                let c = ((t0.dot(t1) + 1.0) * 0.5).sqrt().max(0.35);
-                                miter = r_off / c;
-                            }
-                            let mut lp = stroke.points[i];
-                            lp.co = (pt(i) + nm * miter).to_array();
-                            lp.radius = *thickness;
-                            left.push(lp);
-                            let mut rp = stroke.points[i];
-                            rp.co = (pt(i) - nm * miter).to_array();
-                            rp.radius = *thickness;
-                            right.push(rp);
-                            norms.push(nm);
-                            rads.push(r_off);
-                        }
-                        let mut pts_out = left;
-                        let cap_steps = (*subdiv as usize).max(1) * 4;
-                        let end_dir = (pt(n - 1) - pt(n - 2)).normalize_or_zero();
-                        for k in 1..cap_steps {
-                            let ang = std::f32::consts::PI * (k as f32) / (cap_steps as f32);
-                            let off = norms[n - 1] * (ang.cos() * rads[n - 1])
-                                + end_dir * (ang.sin() * rads[n - 1]);
-                            let mut gp = stroke.points[n - 1];
-                            gp.co = (pt(n - 1) + off).to_array();
-                            gp.radius = *thickness;
-                            pts_out.push(gp);
-                        }
-                        pts_out.extend(right.into_iter().rev());
-                        let start_dir = (pt(0) - pt(1)).normalize_or_zero();
-                        for k in 1..cap_steps {
-                            let ang = std::f32::consts::PI * (k as f32) / (cap_steps as f32);
-                            let off = -norms[0] * (ang.cos() * rads[0])
-                                + start_dir * (ang.sin() * rads[0]);
-                            let mut gp = stroke.points[0];
-                            gp.co = (pt(0) + off).to_array();
-                            gp.radius = *thickness;
-                            pts_out.push(gp);
-                        }
-                        let mut out = stroke.clone();
-                        out.points = pts_out;
-                        out.cyclic = true;
-                        vec![out]
-                    }
+                    gp_outline_blender_exact(stroke, *view_dir, *thickness, *keep_shape, *subdiv)
                 } else {
                     gp_outline_stroke_v2(stroke, *view_dir, *thickness, *keep_shape, *subdiv)
                 }
@@ -2464,7 +2417,8 @@ impl GpModifierStack {
             GpModifier::TimeOffset { .. }
             | GpModifier::Shrinkwrap { .. }
             | GpModifier::Armature { .. }
-            | GpModifier::LineArt { .. } => {
+            | GpModifier::LineArt { .. }
+            | GpModifier::GeometryNodes { .. } => {
                 vec![stroke.clone()]
             }
             GpModifier::WeightAngle {
@@ -2726,19 +2680,25 @@ impl GpModifierStack {
                 falloff_radius,
                 translation,
                 force,
+                smooth_falloff,
             } => {
                 let t = [
                     translation[0] * *force,
                     translation[1] * *force,
                     translation[2] * *force,
                 ];
-                vec![gp_hook_stroke(stroke, *center, *falloff_radius, t)]
+                if *smooth_falloff {
+                    vec![gp_hook_stroke_blender(stroke, *center, *falloff_radius, t)]
+                } else {
+                    vec![gp_hook_stroke(stroke, *center, *falloff_radius, t)]
+                }
             }
             GpModifier::Lattice {
                 bounds_min,
                 bounds_max,
                 dims,
                 control_points,
+                bspline,
             } => {
                 let bmin =
                     geometry::core::math::Vec3::new(bounds_min[0], bounds_min[1], bounds_min[2]);
@@ -2747,6 +2707,11 @@ impl GpModifierStack {
                 match geometry::core::lattice::LatticeObject::new("gp_lattice", *dims, bmin, bmax)
                 {
                     Ok(mut lat) => {
+                        if *bspline {
+                            lat = lat.with_interpolation(
+                                geometry::core::lattice::LatticeInterpolation::BSpline,
+                            );
+                        }
                         if control_points.len() == lat.points.len() {
                             lat.points = control_points
                                 .iter()
@@ -2805,7 +2770,324 @@ impl GpModifierStack {
             }
         }
     }
+}
 
+/// Evaluates Blender 5.3's GP Noise modifier (`factor * 0.1` displacement in stroke-view plane,
+/// 1D random table indexed by `i * noise_scale` with linear interpolation).
+#[allow(clippy::too_many_arguments)]
+fn gp_noise_stroke_blender(
+    stroke: &GpStroke,
+    scale: f32,
+    pos_strength: f32,
+    radius_strength: f32,
+    opacity_strength: f32,
+    uv_rotation_strength: f32,
+    seed: f32,
+    frame: i32,
+    step: i32,
+) -> GpStroke {
+    let mut out = stroke.clone();
+    let n = stroke.points.len();
+    if n == 0 {
+        return out;
+    }
+    let plane_n = {
+        let mut pn = glam::Vec3::ZERO;
+        for i in 0..n {
+            let a = glam::Vec3::from_array(stroke.points[i].co);
+            let b = glam::Vec3::from_array(stroke.points[(i + 1) % n].co);
+            pn += a.cross(b);
+        }
+        // Straight lines lie in the XZ view plane (`view = -Y`) rather than XY.
+        if pn.length_squared() < 1e-12 {
+            glam::Vec3::new(0.0, -1.0, 0.0)
+        } else {
+            pn.normalize()
+        }
+    };
+    let qframe = frame.div_euclid(step.max(1));
+    let seed_u = (seed.to_bits() as u64) ^ (qframe as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let sample_1d = |x: f32, s_salt: u64| -> f32 {
+        let lo = x.floor();
+        let t = x - lo;
+        let h = |idx: i64| -> f32 {
+            let mut z = (idx as u64)
+                .wrapping_add(0x9E37_79B9_7F4A_7C15)
+                ^ seed_u
+                ^ s_salt;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^= z >> 31;
+            let u = ((z >> 40) as f32) / ((1u32 << 24) as f32);
+            u * 2.0 - 1.0
+        };
+        let a = h(lo as i64);
+        let b = h(lo as i64 + 1);
+        a + (b - a) * t
+    };
+    let ns = scale.max(1e-4);
+    for i in 0..n {
+        let p = glam::Vec3::from_array(stroke.points[i].co);
+        let (prev, next) = if stroke.cyclic && n >= 3 {
+            (
+                glam::Vec3::from_array(stroke.points[(i + n - 1) % n].co),
+                glam::Vec3::from_array(stroke.points[(i + 1) % n].co),
+            )
+        } else {
+            (
+                glam::Vec3::from_array(stroke.points[i.saturating_sub(1)].co),
+                glam::Vec3::from_array(stroke.points[(i + 1).min(n - 1)].co),
+            )
+        };
+        let tangent = (next - prev).normalize_or(glam::Vec3::X);
+        let binormal = tangent.cross(plane_n).normalize_or(glam::Vec3::Z);
+        let coord = (i as f32) * ns;
+        let h_pos = sample_1d(coord, 0);
+        let h_rad = sample_1d(coord, 0x51_7C_C1_B7);
+        let h_opa = sample_1d(coord, 0x27_D4_EB_2F);
+        let h_uv = sample_1d(coord, 0xA5_A5_5A_5A);
+        out.points[i].co = (p + binormal * (h_pos * pos_strength * 0.1)).to_array();
+        let rad_mul = (1.0 + h_rad * radius_strength).max(0.0);
+        out.points[i].pressure = (out.points[i].pressure * rad_mul).max(0.0);
+        if out.points[i].radius > 0.0 {
+            out.points[i].radius = (out.points[i].radius * rad_mul).max(0.0);
+        }
+        out.points[i].color[3] =
+            (out.points[i].color[3] * (1.0 + h_opa * opacity_strength)).clamp(0.0, 1.0);
+        out.points[i].uv_rotation += h_uv * uv_rotation_strength;
+    }
+    out
+}
+
+/// Exact Blender 5.3 GP Outline modifier (`GREASE_PENCIL_OUTLINE`):
+/// emits start cap (`2<<subdiv`+1 pts), inner miter / outer corner arc forward,
+/// end cap (`2<<subdiv`+1 pts), and outer corner arc / inner miter backward.
+fn gp_outline_blender_exact(
+    stroke: &GpStroke,
+    view_dir: [f32; 3],
+    thickness: f32,
+    keep_shape: bool,
+    subdiv: u8,
+) -> Vec<GpStroke> {
+    let n = stroke.points.len();
+    if n < 2 {
+        return vec![stroke.clone()];
+    }
+    let view = glam::Vec3::from_array(view_dir).normalize_or(glam::Vec3::new(0.0, -1.0, 0.0));
+    let pt = |i: usize| glam::Vec3::from_array(stroke.points[i].co);
+    let cap_steps = 2usize << (subdiv.min(4) as usize);
+    let r_off = |i: usize| {
+        if keep_shape {
+            (stroke.points[i].effective_radius() - thickness).max(0.0)
+        } else {
+            stroke.points[i].effective_radius()
+        }
+    };
+    let seg_count = if stroke.cyclic { n } else { n - 1 };
+    let mut tangents = Vec::with_capacity(seg_count);
+    let mut left_ns = Vec::with_capacity(seg_count);
+    for s in 0..seg_count {
+        let a = pt(s);
+        let b = pt((s + 1) % n);
+        let t = (b - a).normalize_or(glam::Vec3::X);
+        let mut ln = view.cross(t);
+        if ln.length_squared() < 1e-10 {
+            ln = glam::Vec3::Z.cross(t);
+        }
+        let ln = ln.normalize_or(glam::Vec3::Z);
+        tangents.push(t);
+        left_ns.push(ln);
+    }
+    let push_pt = |pts: &mut Vec<GpPoint>, template: &GpPoint, pos: glam::Vec3| {
+        let mut p = *template;
+        p.co = pos.to_array();
+        p.radius = thickness;
+        p.pressure = 1.0;
+        pts.push(p);
+    };
+    let push_corner = |pts: &mut Vec<GpPoint>,
+                       template: &GpPoint,
+                       center: glam::Vec3,
+                       n_from: glam::Vec3,
+                       n_to: glam::Vec3,
+                       r: f32,
+                       is_outer: bool| {
+        if r <= 1e-7 {
+            push_pt(pts, template, center);
+            return;
+        }
+        if is_outer {
+            let angle = n_from.dot(n_to).clamp(-1.0, 1.0).acos();
+            let steps = ((angle * cap_steps as f32 / std::f32::consts::PI).floor() as usize)
+                .saturating_sub(1)
+                .max(1);
+            let mut axis = n_from.cross(n_to);
+            if axis.length_squared() < 1e-10 {
+                axis = view;
+            } else {
+                axis = axis.normalize();
+            }
+            for k in 0..=steps {
+                let a = angle * (k as f32) / (steps as f32);
+                let dir = glam::Quat::from_axis_angle(axis, a) * n_from;
+                push_pt(pts, template, center + dir * r);
+            }
+        } else {
+            let mid = (n_from + n_to).normalize_or_zero();
+            if mid.length_squared() < 1e-8 {
+                push_pt(pts, template, center + n_from * r);
+            } else {
+                let d = mid.dot(n_from).abs().max(0.25);
+                push_pt(pts, template, center + mid * (r / d));
+            }
+        }
+    };
+
+    if stroke.cyclic && n >= 3 {
+        let mut left_ring = Vec::new();
+        let mut right_ring = Vec::new();
+        for i in 0..n {
+            let s_prev = (i + n - 1) % n;
+            let s_next = i;
+            let cross_v = tangents[s_prev].cross(tangents[s_next]).dot(view);
+            let ri = r_off(i);
+            push_corner(&mut left_ring, &stroke.points[i], pt(i), left_ns[s_prev], left_ns[s_next], ri, cross_v < 0.0);
+            push_corner(&mut right_ring, &stroke.points[i], pt(i), -left_ns[s_prev], -left_ns[s_next], ri, cross_v > 0.0);
+        }
+        let mut out_l = stroke.clone();
+        out_l.points = left_ring;
+        out_l.cyclic = true;
+        let mut out_r = stroke.clone();
+        out_r.points = right_ring;
+        out_r.cyclic = true;
+        return vec![out_l, out_r];
+    }
+
+    let mut pts_out = Vec::new();
+    // 1. Start cap around P0 from left_ns[0] through -tangents[0] to -left_ns[0].
+    let r0 = r_off(0);
+    for k in 0..=cap_steps {
+        let a = std::f32::consts::PI * (k as f32) / (cap_steps as f32);
+        let dir = left_ns[0] * a.cos() - tangents[0] * a.sin();
+        push_pt(&mut pts_out, &stroke.points[0], pt(0) + dir * r0);
+    }
+    // 2. Right side forward: interior points 1..n-1.
+    for i in 1..(n - 1) {
+        let cross_v = tangents[i - 1].cross(tangents[i]).dot(view);
+        push_corner(
+            &mut pts_out,
+            &stroke.points[i],
+            pt(i),
+            -left_ns[i - 1],
+            -left_ns[i],
+            r_off(i),
+            cross_v > 0.0,
+        );
+    }
+    // 3. End cap around P_{n-1} from -left_ns[n-2] through +tangents[n-2] to +left_ns[n-2].
+    let rn = r_off(n - 1);
+    for k in 0..=cap_steps {
+        let a = std::f32::consts::PI * (k as f32) / (cap_steps as f32);
+        let dir = -left_ns[n - 2] * a.cos() + tangents[n - 2] * a.sin();
+        push_pt(&mut pts_out, &stroke.points[n - 1], pt(n - 1) + dir * rn);
+    }
+    // 4. Left side backward: interior points n-2..=1.
+    for i in (1..(n - 1)).rev() {
+        let cross_v = tangents[i - 1].cross(tangents[i]).dot(view);
+        push_corner(
+            &mut pts_out,
+            &stroke.points[i],
+            pt(i),
+            left_ns[i],
+            left_ns[i - 1],
+            r_off(i),
+            cross_v < 0.0,
+        );
+    }
+    let mut out = stroke.clone();
+    out.points = pts_out;
+    out.cyclic = true;
+    vec![out]
+}
+
+/// Evaluates an arbitrary `GeometryNodeGraph` over evaluated GP strokes (`GpModifier::GeometryNodes`),
+/// bridging `GpStroke` <-> `geometry::nodes::GeoGreasePencil`.
+pub fn gp_evaluate_geometry_nodes(
+    strokes: &[GpStroke],
+    layer_name: &str,
+    depth_order_3d: bool,
+    graph: &geometry::nodes::GeometryNodeGraph,
+    external_meshes: &BTreeMap<String, geometry::core::PolyMesh>,
+    scene_time_s: f64,
+) -> Result<Vec<GpStroke>, String> {
+    use geometry::core::math::Vec3 as GVec3;
+    use geometry::nodes::{GeoGpStroke, GeoGreasePencil};
+
+    let geo_strokes: Vec<GeoGpStroke> = strokes
+        .iter()
+        .map(|s| GeoGpStroke {
+            points: s
+                .points
+                .iter()
+                .map(|p| GVec3::new(p.co[0] as f64, p.co[1] as f64, p.co[2] as f64))
+                .collect(),
+            pressures: s.points.iter().map(|p| p.effective_radius()).collect(),
+            colors: s.points.iter().map(|p| p.color).collect(),
+            softness: vec![s.softness; s.points.len()],
+            opacity: s.points.first().map(|p| p.opacity).unwrap_or(1.0),
+            fill_color: s.fill_color,
+            fill_opacity: s.fill_opacity,
+            cyclic: s.cyclic,
+            material_index: s.material_index,
+            fill_id: s.fill_id,
+            draw_time: 0.0,
+            draw_times: vec![0.0; s.points.len()],
+            visible: !s.hide_stroke,
+            layer: layer_name.to_string(),
+        })
+        .collect();
+    let input_gp = GeoGreasePencil {
+        strokes: geo_strokes,
+        depth_order_3d,
+    };
+    let mut ext_gp = BTreeMap::new();
+    ext_gp.insert("Geometry".to_string(), input_gp.clone());
+    ext_gp.insert(layer_name.to_string(), input_gp.clone());
+    ext_gp.insert("gp".to_string(), input_gp);
+
+    let result = graph.evaluate_gp_with_inputs(external_meshes, &ext_gp, scene_time_s)?;
+    let mut out = Vec::with_capacity(result.strokes.len());
+    for (si, gs) in result.strokes.into_iter().enumerate() {
+        let tmpl = strokes.get(si).cloned().unwrap_or_default();
+        let mut points = Vec::with_capacity(gs.points.len());
+        for (pi, p) in gs.points.iter().enumerate() {
+            let mut gp = tmpl.points.get(pi).copied().unwrap_or_default();
+            gp.co = [p.x as f32, p.y as f32, p.z as f32];
+            if let Some(&r) = gs.pressures.get(pi) {
+                gp.radius = r.max(0.0);
+                gp.pressure = 1.0;
+            }
+            if let Some(&c) = gs.colors.get(pi) {
+                gp.color = c;
+            }
+            gp.opacity = gs.opacity;
+            points.push(gp);
+        }
+        let mut st = tmpl;
+        st.points = points;
+        st.cyclic = gs.cyclic;
+        st.material_index = gs.material_index;
+        st.fill_color = gs.fill_color;
+        st.fill_opacity = gs.fill_opacity;
+        st.fill_id = gs.fill_id;
+        st.hide_stroke = !gs.visible;
+        st.softness = gs.softness.first().copied().unwrap_or(st.softness);
+        out.push(st);
+    }
+    Ok(out)
+}
+
+impl GpModifierStack {
     /// Applies the stack to one stroke (influence-filtered, blended by
     /// influence factor and optional `custom_falloff_curve`).
     pub fn apply(
@@ -2835,6 +3117,7 @@ impl GpModifierStack {
                     | GpModifier::Shrinkwrap { .. }
                     | GpModifier::Armature { .. }
                     | GpModifier::LineArt { .. }
+                    | GpModifier::GeometryNodes { .. }
             ) {
                 continue;
             }
@@ -2944,6 +3227,7 @@ impl GpModifierStack {
                     | GpModifier::Shrinkwrap { .. }
                     | GpModifier::Armature { .. }
                     | GpModifier::LineArt { .. }
+                    | GpModifier::GeometryNodes { .. }
             ) {
                 continue;
             }
@@ -3118,6 +3402,7 @@ mod tests {
             opacity_strength: 0.0,
             step: 4,
             uv_rotation_strength: 0.75,
+            blender_mode: false,
         }));
         let f0 = stack.apply(&s, 0, "ink", &mut Vec::new());
         let f3 = stack.apply(&s, 3, "ink", &mut Vec::new());

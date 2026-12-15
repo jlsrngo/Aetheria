@@ -540,7 +540,11 @@ pub enum GeoNodeKind {
         #[serde(default)]
         selection_field: Option<Box<FieldExpr>>,
     },
-    /// Converts a curve into a single-stroke Grease Pencil (Blender Curves to Grease Pencil).
+    /// External Grease Pencil component injected by `evaluate_gp_with_inputs`.
+    ExternalGreasePencil {
+        input_key: String,
+    },
+    /// Converts a curve into a single-stroke or multi-stroke Grease Pencil (Blender Curves to Grease Pencil).
     CurvesToGreasePencil { curve: String },
     /// Deforms curves onto a surface mesh (Blender Deform Curves on
     /// Surface; Aetheria projects each point/handle to its closest
@@ -575,6 +579,15 @@ pub enum GeoNodeKind {
     },
     /// Image properties (Blender Image Info node).
     ImageInfo { image: String },
+    /// Converts GP strokes into an `AttributedCurve` preserving per-point
+    /// `radius`/`color`/`softness`/`draw_time` and per-stroke metadata so
+    /// curve nodes (`SetCurveRadius`, `SetPosition`, etc.) round-trip cleanly
+    /// back through `CurvesToGreasePencil`.
+    GreasePencilToAttributedCurves {
+        grease_pencil: String,
+        #[serde(default)]
+        all_strokes: bool,
+    },
     /// Converts one GP stroke (`stroke_index`, default first) into a curve
     /// polyline (Blender Grease Pencil to Curves, single-stroke boundary).
     GreasePencilToCurves {
@@ -2038,7 +2051,48 @@ fn eval_node_group(
     result
 }
 
+thread_local! {
+    static EXTERNAL_GP_INPUTS: std::cell::RefCell<BTreeMap<String, GeoGreasePencil>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+pub(super) fn current_external_gp(key: &str) -> Option<GeoGreasePencil> {
+    EXTERNAL_GP_INPUTS.with(|cell| cell.borrow().get(key).cloned())
+}
+
+struct ExternalGpScopeGuard {
+    prev_gp: BTreeMap<String, GeoGreasePencil>,
+    prev_time: f64,
+}
+
+impl Drop for ExternalGpScopeGuard {
+    fn drop(&mut self) {
+        EXTERNAL_GP_INPUTS.with(|cell| {
+            *cell.borrow_mut() = std::mem::take(&mut self.prev_gp);
+        });
+        super::field::set_scene_time_scope(self.prev_time);
+    }
+}
+
 impl GeometryNodeGraph {
+    /// Evaluates the DAG with an injected Grease Pencil input map and scene time,
+    /// returning the final [`GeoGreasePencil`] component.
+    pub fn evaluate_gp_with_inputs(
+        &self,
+        external_meshes: &BTreeMap<String, PolyMesh>,
+        external_gp: &BTreeMap<String, GeoGreasePencil>,
+        scene_time_s: f64,
+    ) -> Result<GeoGreasePencil, String> {
+        let prev_gp = EXTERNAL_GP_INPUTS.with(|cell| {
+            std::mem::replace(&mut *cell.borrow_mut(), external_gp.clone())
+        });
+        let prev_time = super::field::set_scene_time_scope(scene_time_s);
+        let _guard = ExternalGpScopeGuard { prev_gp, prev_time };
+        let mut cache: BTreeMap<String, GeoValue> = BTreeMap::new();
+        let mut visiting: BTreeSet<String> = BTreeSet::new();
+        self.eval_grease_pencil(&self.output_node, external_meshes, &mut visiting, &mut cache)
+    }
+
     /// Evaluates the DAG bottom-up starting at `output_node`, rejecting cycles with `[CHECK]`.
     pub fn evaluate_mesh(
         &self,
@@ -2324,7 +2378,9 @@ impl GeometryNodeGraph {
             GeoNodeKind::SetCurveHandleType { .. } => eval_curve::eval_set_curve_handle_type(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SetCurveHandles { .. } => eval_curve::eval_set_curve_handles(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SetCurveSplineType { .. } => eval_curve::eval_set_curve_spline_type(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::ExternalGreasePencil { .. } => eval_gp::eval_external_grease_pencil(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::CurvesToGreasePencil { .. } => eval_gp::eval_curves_to_grease_pencil(self, node_id, kind, external, visiting, cache),
+            GeoNodeKind::GreasePencilToAttributedCurves { .. } => eval_gp::eval_grease_pencil_to_attributed_curves(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::GreasePencilToCurves { .. } => eval_gp::eval_grease_pencil_to_curves(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SetGreasePencilColor { .. } => eval_gp::eval_set_grease_pencil_color(self, node_id, kind, external, visiting, cache),
             GeoNodeKind::SetGreasePencilOpacity { .. } => eval_gp::eval_set_grease_pencil_opacity(self, node_id, kind, external, visiting, cache),

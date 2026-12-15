@@ -91,8 +91,22 @@ def mat(
     vertex_color_mix=1.0,
     fill_style="SOLID",
     fill_flip_colors=False,
+    gradient_type="LINEAR",
+    mix_color=(0.1, 0.3, 0.95, 1.0),
+    mix_factor=None,
+    stroke_style="SOLID",
+    mix_stroke_factor=None,
+    texture_offset=(-0.5, 0.0),
+    texture_scale=(1.0, 1.0),
+    texture_angle=0.0,
+    texture_clamp=False,
+    pixel_size=100.0,
+    placement_mode=None,
+    placement_radius_spacing=100.0,
+    stroke_texture=None,
+    fill_texture=None,
 ):
-    return {
+    out = {
         "name": name,
         "stroke_color": [float(c) for c in stroke_color],
         "fill_color": [float(c) for c in fill_color],
@@ -105,7 +119,26 @@ def mat(
         "vertex_color_mix": float(vertex_color_mix),
         "fill_style": fill_style,
         "fill_flip_colors": bool(fill_flip_colors),
+        "gradient_type": gradient_type,
+        "mix_color": [float(c) for c in mix_color],
+        "mix_factor": float(mix_factor) if mix_factor is not None else float(vertex_color_mix),
+        "stroke_style": stroke_style,
+        "texture_offset": [float(texture_offset[0]), float(texture_offset[1])],
+        "texture_scale": [float(texture_scale[0]), float(texture_scale[1])],
+        "texture_angle": float(texture_angle),
+        "texture_clamp": bool(texture_clamp),
+        "pixel_size": float(pixel_size),
+        "placement_radius_spacing": float(placement_radius_spacing),
     }
+    if mix_stroke_factor is not None:
+        out["mix_stroke_factor"] = float(mix_stroke_factor)
+    if placement_mode is not None:
+        out["placement_mode"] = placement_mode
+    if stroke_texture is not None:
+        out["stroke_texture"] = stroke_texture
+    if fill_texture is not None:
+        out["fill_texture"] = fill_texture
+    return out
 
 
 def cam(eye=(0.0, -3.5, 0.0), target=(0.0, 0.0, 0.0), up=(0.0, 0.0, 1.0), fov_deg=38.0, ortho_height=None, near=0.05, far=120.0):
@@ -309,7 +342,7 @@ def build_scenarios():
         "Materials",
         "Material stroke_color, fill_color, show_stroke/show_fill, vertex color mix",
         materials=[
-            mat("BothMat", stroke_color=(0.9, 0.1, 0.2, 1.0), fill_color=(0.2, 0.6, 0.9, 1.0), show_stroke=True, show_fill=True, vertex_color_mix=0.5),
+            mat("BothMat", stroke_color=(0.9, 0.1, 0.2, 1.0), fill_color=(0.2, 0.6, 0.9, 1.0), show_stroke=True, show_fill=True, vertex_color_mix=1.0),
             mat("StrokeOnly", stroke_color=(0.95, 0.85, 0.1, 1.0), show_stroke=True, show_fill=False, vertex_color_mix=0.0),
         ],
         layers=[layer_def("mat_layer", [
@@ -320,8 +353,8 @@ def build_scenarios():
                 pt((-0.6, 0.0, 0.4), radius=0.05, color=(0.1, 0.9, 0.2, 1.0)),
             ], material_index=0, cyclic=True, fill_id=1, fill_color=(0.2, 0.6, 0.9, 1.0), fill_opacity=0.85),
             stroke([
-                pt((-0.4, -0.05, -0.7), radius=0.06, color=(0.0, 0.0, 1.0, 1.0)),
-                pt((0.8, -0.05, 0.7), radius=0.06, color=(0.0, 0.0, 1.0, 1.0)),
+                pt((-0.4, -0.05, -0.7), radius=0.06, color=(0.95, 0.85, 0.1, 1.0)),
+                pt((0.8, -0.05, 0.7), radius=0.06, color=(0.95, 0.85, 0.1, 1.0)),
             ], material_index=1),
         ])],
     ))
@@ -346,13 +379,16 @@ def build_scenarios():
         return stroke([
             pt((-0.75, -0.02, z), radius=0.11, color=color),
             pt((0.75, -0.02, z), radius=0.11, color=color),
-        ], material_index=0)
+        ], material_index=1)
 
     scenarios.append(base_scene(
         "08_multi_layer_blend_modes",
         "Compositing",
         "All 6 Blender GP layer blend modes over grey/cyan backdrop",
-        materials=[mat("WhiteFill", stroke_color=(1.0, 1.0, 1.0, 1.0), fill_color=(0.45, 0.65, 0.75, 1.0), show_stroke=False, show_fill=True, vertex_color_mix=1.0)],
+        materials=[
+            mat("WhiteFill", stroke_color=(1.0, 1.0, 1.0, 1.0), fill_color=(0.45, 0.65, 0.75, 1.0), show_stroke=False, show_fill=True, vertex_color_mix=1.0),
+            mat("BarInk", stroke_color=(1.0, 1.0, 1.0, 1.0), show_stroke=True, show_fill=False, vertex_color_mix=1.0),
+        ],
         layers=[
             layer_def("backdrop", [
                 stroke([
@@ -495,7 +531,7 @@ def build_scenarios():
         layers=[layer_def("bezier", [
             stroke([
                 pt((-0.8, 0.0, 0.2), radius=0.05, color=(1, 0.2, 0.2, 1), hl=(-1.0, 0, 0.2), hr=(-0.4, 0, 0.9), htl="FREE", htr="FREE"),
-                pt((0.0, 0.0, 0.2), radius=0.06, color=(1, 0.5, 0.2, 1), hl=(-0.2, 0, -0.6), hr=(0.2, 0, 0.6), htl="ALIGN", htr="ALIGN"),
+                pt((0.0, 0.0, 0.2), radius=0.06, color=(1, 0.5, 0.2, 1), hl=(-0.2, 0, -0.6), hr=(0.1, 0, 0.6), htl="ALIGN", htr="ALIGN"),
                 pt((0.8, 0.0, 0.2), radius=0.05, color=(1, 0.8, 0.2, 1), hl=(0.4, 0, -0.7), hr=(1.0, 0, 0.2), htl="FREE", htr="FREE"),
             ], curve_type="BEZIER"),
             stroke([
@@ -820,37 +856,119 @@ def build_scenarios():
         extra_op="svg_export",
     ))
 
-    # 36. GAP: Material Gradient / Texture Fill (Blender-only feature)
+    # 36a-c. Material Gradient (LINEAR & RADIAL) and Bitmap Texture (stroke & fill)
+    def make_checker_rgba(w, h, c0, c1):
+        rgba = []
+        for y in range(h):
+            for x in range(w):
+                c = c0 if ((x // 2 + y // 2) % 2 == 0) else c1
+                rgba.extend(c)
+        return {"width": w, "height": h, "rgba": rgba}
+
+    def make_stripe_rgba(w, h, c0, c1):
+        rgba = []
+        for y in range(h):
+            for x in range(w):
+                c = c0 if ((x // 2) % 2 == 0) else c1
+                rgba.extend(c)
+        return {"width": w, "height": h, "rgba": rgba}
+
     scenarios.append(base_scene(
-        "36_gap_material_gradient_texture",
-        "Gaps (Blender-only)",
-        "Material Gradient fill style (explicit GAP vs solid GP material shader)",
-        materials=[mat("GradMat", stroke_color=(0.1, 0.1, 0.1, 1.0), fill_color=(1.0, 0.2, 0.1, 1.0), show_stroke=True, show_fill=True, fill_style="GRADIENT", vertex_color_mix=0.0)],
-        layers=[layer_def("grad_layer", [
+        "36a_material_gradient_linear",
+        "Materials",
+        "Material LINEAR Gradient fill ramp",
+        materials=[mat(
+            "GradLinearMat",
+            stroke_color=(0.1, 0.1, 0.1, 1.0),
+            fill_color=(1.0, 0.2, 0.1, 1.0),
+            mix_color=(0.1, 0.3, 0.95, 1.0),
+            show_stroke=True,
+            show_fill=True,
+            fill_style="GRADIENT",
+            gradient_type="LINEAR",
+            mix_factor=0.0,
+            vertex_color_mix=0.0,
+            texture_offset=(-0.5, 0.0),
+            texture_scale=(0.85, 0.85),
+        )],
+        layers=[layer_def("grad_linear", [
             stroke([
-                pt((-0.6, 0, -0.5), 0.04, 1.0, (1, 1, 1, 1)),
-                pt((0.6, 0, -0.5), 0.04, 1.0, (1, 1, 1, 1)),
-                pt((0.6, 0, 0.5), 0.04, 1.0, (1, 1, 1, 1)),
-                pt((-0.6, 0, 0.5), 0.04, 1.0, (1, 1, 1, 1)),
+                pt((-0.6, 0, -0.5), 0.04, 1.0, (0.1, 0.1, 0.1, 1.0)),
+                pt((0.6, 0, -0.5), 0.04, 1.0, (0.1, 0.1, 0.1, 1.0)),
+                pt((0.6, 0, 0.5), 0.04, 1.0, (0.1, 0.1, 0.1, 1.0)),
+                pt((-0.6, 0, 0.5), 0.04, 1.0, (0.1, 0.1, 0.1, 1.0)),
             ], material_index=0, cyclic=True, fill_id=1, fill_color=(1.0, 0.2, 0.1, 1.0), fill_opacity=1.0)
         ])],
-        check_geometry=False,
-        check_pixels=False,
-        gap_reason="Aetheria GpMaterialStyle supports solid stroke/fill colors only; Blender GP Material fill_style='GRADIENT' and bitmap 'TEXTURE' strokes/fills are not implemented",
     ))
 
-    # 37. GAP: Grease Pencil Geometry Nodes modifier (Blender-only feature)
     scenarios.append(base_scene(
-        "37_gap_gp_geometry_nodes",
-        "Gaps (Blender-only)",
-        "Geometry Nodes modifier mutating GP curve radius (explicit GAP)",
+        "36b_material_gradient_radial",
+        "Materials",
+        "Material RADIAL Gradient fill ramp",
+        materials=[mat(
+            "GradRadialMat",
+            stroke_color=(0.1, 0.1, 0.1, 1.0),
+            fill_color=(1.0, 0.85, 0.15, 1.0),
+            mix_color=(0.65, 0.1, 0.85, 1.0),
+            show_stroke=True,
+            show_fill=True,
+            fill_style="GRADIENT",
+            gradient_type="RADIAL",
+            mix_factor=0.0,
+            vertex_color_mix=0.0,
+            texture_offset=(-0.6, -0.5),
+            texture_scale=(1.2, 1.2),
+        )],
+        layers=[layer_def("grad_radial", [
+            stroke([
+                pt((-0.6, 0, -0.5), 0.04, 1.0, (0.1, 0.1, 0.1, 1.0)),
+                pt((0.6, 0, -0.5), 0.04, 1.0, (0.1, 0.1, 0.1, 1.0)),
+                pt((0.6, 0, 0.5), 0.04, 1.0, (0.1, 0.1, 0.1, 1.0)),
+                pt((-0.6, 0, 0.5), 0.04, 1.0, (0.1, 0.1, 0.1, 1.0)),
+            ], material_index=0, cyclic=True, fill_id=1, fill_color=(1.0, 0.85, 0.15, 1.0), fill_opacity=1.0)
+        ])],
+    ))
+
+    scenarios.append(base_scene(
+        "36c_material_texture",
+        "Materials",
+        "Material Bitmap TEXTURE fill & stroke",
+        materials=[mat(
+            "TexMat",
+            stroke_color=(0.1, 0.1, 0.1, 1.0),
+            fill_color=(0.9, 0.9, 0.9, 1.0),
+            show_stroke=True,
+            show_fill=True,
+            stroke_style="TEXTURE",
+            fill_style="TEXTURE",
+            mix_factor=0.0,
+            mix_stroke_factor=0.0,
+            vertex_color_mix=0.0,
+            texture_offset=(-0.5, 0.0),
+            texture_scale=(1.0, 1.0),
+            pixel_size=100.0,
+            stroke_texture=make_stripe_rgba(8, 8, [255, 80, 40, 255], [40, 220, 255, 255]),
+            fill_texture=make_checker_rgba(8, 8, [240, 210, 60, 255], [60, 110, 230, 255]),
+        )],
+        layers=[layer_def("tex_layer", [
+            stroke([
+                pt((-0.6, 0, -0.5), 0.05, 1.0, (1, 1, 1, 1)),
+                pt((0.6, 0, -0.5), 0.05, 1.0, (1, 1, 1, 1)),
+                pt((0.6, 0, 0.5), 0.05, 1.0, (1, 1, 1, 1)),
+                pt((-0.6, 0, 0.5), 0.05, 1.0, (1, 1, 1, 1)),
+            ], material_index=0, cyclic=True, fill_id=1, fill_color=(0.9, 0.9, 0.9, 1.0), fill_opacity=1.0)
+        ])],
+    ))
+
+    # 37. Grease Pencil Geometry Nodes modifier (real GN evaluation)
+    scenarios.append(base_scene(
+        "37_gp_geometry_nodes",
+        "Modifiers (Geometry Nodes)",
+        "Geometry Nodes modifier mutating GP curve radius (SetCurveRadius -> 0.12)",
         layers=[layer_def("gn_layer", [
             stroke([pt((-0.7, 0, 0), 0.03, 1.0, (0.3, 0.8, 1.0, 1.0)), pt((0.7, 0, 0), 0.03, 1.0, (0.3, 0.8, 1.0, 1.0))])
         ])],
         modifiers=[{"type": "GN_RADIUS_SCALE", "radius": 0.12}],
-        check_geometry=False,
-        check_pixels=False,
-        gap_reason="Aetheria evaluates builtin GP modifiers only; arbitrary Blender Geometry Nodes modifier graphs on Grease Pencil datablocks are not implemented",
     ))
 
     return scenarios

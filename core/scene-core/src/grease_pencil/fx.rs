@@ -6,7 +6,7 @@
 //! geometry/colors (Glow/Shadow emit underlay strokes), which is
 //! visually equivalent for line work but not a true image blur.
 
-use super::{default_gp_true, gp_smooth_stroke, GpPoint, GpStroke};
+use super::{default_gp_true, gp_smooth_stroke, GpStroke};
 use serde::{Deserialize, Serialize};
 
 /// Flip axis for the Flip FX.
@@ -36,6 +36,12 @@ pub enum GpShaderFx {
         strength: f32,
         #[serde(default = "default_gp_one_color_rgba")]
         color: [f32; 4],
+        #[serde(default)]
+        offset: Option<[f32; 2]>,
+        #[serde(default)]
+        blur: Option<f32>,
+        #[serde(default)]
+        mask_color: Option<[f32; 4]>,
     },
     Shadow {
         offset: [f32; 3],
@@ -178,7 +184,7 @@ fn apply_one(stroke: &GpStroke, effect: &GpShaderFx) -> Vec<GpStroke> {
             }
             vec![out]
         }
-        GpShaderFx::Rim { strength, color } => {
+        GpShaderFx::Rim { strength, color, .. } => {
             let mut out = stroke.clone();
             let n = out.points.len();
             if n >= 3 {

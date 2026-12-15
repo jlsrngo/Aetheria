@@ -2,11 +2,11 @@
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
+use crate::engine::bridges::forma_bridge::{Dialect, FormaSceneSession};
 use crate::tool::path_guard;
 use geometry::core::math::Vec3 as GeomVec3;
-use geometry::core::{PolyMesh, Scene};
+use geometry::core::PolyMesh;
 use geometry::grease_pencil::{GpBooleanOp, GpSculptMode, GpSculptParams};
-use geometry::lang::{eval_script, Dialect};
 use scene_core::grease_pencil::fx::{GpShaderFx, GpShaderFxEntry};
 use scene_core::grease_pencil::modifiers::{GpInfluence, GpModifier, GpModifierEntry};
 use scene_core::grease_pencil::{
@@ -322,23 +322,27 @@ fn poly_mesh_from_json(val: &Value) -> Result<PolyMesh, String> {
     Ok(mesh)
 }
 
+fn eval_lineart_script_parts(script: &str, empty_err: &str) -> Result<Vec<PolyMesh>, String> {
+    let mut sess = FormaSceneSession::new();
+    sess.eval_script(Dialect::Pipe, script, false)?;
+    let mut meshes = Vec::new();
+    for name in sess.scene.part_names() {
+        if let Ok(pm) = sess.get_poly_part(&name) {
+            meshes.push((*pm).clone());
+        }
+    }
+    if meshes.is_empty() {
+        return Err(empty_err.to_string());
+    }
+    Ok(meshes)
+}
+
 fn load_meshes_for_lineart(workspace_dir: &str, args: &Value) -> Result<Vec<PolyMesh>, String> {
     if let Some(m) = args.get("mesh") {
         return Ok(vec![poly_mesh_from_json(m)?]);
     }
     if let Some(script) = args.get("formaScript").and_then(Value::as_str) {
-        let mut sc = Scene::new();
-        eval_script(&mut sc, Dialect::Pipe, script)?;
-        let mut meshes = Vec::new();
-        for name in sc.part_names() {
-            if let Ok(pm) = sc.get_part(&name) {
-                meshes.push((**pm).clone());
-            }
-        }
-        if meshes.is_empty() {
-            return Err("[CHECK] formaScript produced no parts".into());
-        }
-        return Ok(meshes);
+        return eval_lineart_script_parts(script, "[CHECK] formaScript produced no parts");
     }
     if let Some(path) = args.get("meshPath").and_then(Value::as_str) {
         let resolved = path_guard::resolve_isolated_path(workspace_dir, path)?;
@@ -349,18 +353,7 @@ fn load_meshes_for_lineart(workspace_dir: &str, args: &Value) -> Result<Vec<Poly
                 .map_err(|e| format!("invalid mesh JSON: {e}"))?;
             return Ok(vec![poly_mesh_from_json(&val)?]);
         }
-        let mut sc = Scene::new();
-        eval_script(&mut sc, Dialect::Pipe, &text)?;
-        let mut meshes = Vec::new();
-        for name in sc.part_names() {
-            if let Ok(pm) = sc.get_part(&name) {
-                meshes.push((**pm).clone());
-            }
-        }
-        if meshes.is_empty() {
-            return Err("[CHECK] meshPath produced no parts".into());
-        }
-        return Ok(meshes);
+        return eval_lineart_script_parts(&text, "[CHECK] meshPath produced no parts");
     }
     Err("[CHECK] mesh, formaScript, or meshPath is required for lineart_mesh".into())
 }
@@ -1242,5 +1235,39 @@ mod m8_tests {
         );
         assert_eq!(lineart_inline["ok"], json!(true), "{lineart_inline}");
         assert!(lineart_inline["strokeCount"].as_u64().unwrap() >= 1);
+    }
+
+    #[test]
+    fn lineart_mesh_rejects_sandbox_limit_violations_with_check_error() {
+        let ws = temp_ws("sandbox_reject");
+        let fs_import = execute_grease_pencil(
+            &ws,
+            &json!({
+                "action": "lineart_mesh",
+                "formaScript": "a = load(\"/etc/hostname\")",
+                "cameraEye": [4.0, 4.0, 4.0]
+            }),
+        );
+        assert_eq!(fs_import["ok"], json!(false), "{fs_import}");
+        let fs_err = fs_import["error"].as_str().unwrap_or("");
+        assert!(
+            fs_err.contains("[CHECK]"),
+            "expected [CHECK] sandbox error for fs import, got: {fs_err}"
+        );
+
+        let tri_abuse = execute_grease_pencil(
+            &ws,
+            &json!({
+                "action": "lineart_mesh",
+                "formaScript": "s = sphere(1, 32) | subsurf(levels=4)",
+                "cameraEye": [4.0, 4.0, 4.0]
+            }),
+        );
+        assert_eq!(tri_abuse["ok"], json!(false), "{tri_abuse}");
+        let tri_err = tri_abuse["error"].as_str().unwrap_or("");
+        assert!(
+            tri_err.contains("[CHECK]") && tri_err.contains("MAX_GENERATED_TRIS"),
+            "expected [CHECK] MAX_GENERATED_TRIS error, got: {tri_err}"
+        );
     }
 }

@@ -3,8 +3,7 @@
 //! Binds any `geometry::core::PolyMesh` to any arbitrary `RigSkeleton` (humanoid, creature,
 //! vehicle, mech) and evaluates volume-preserving Dual Quaternion Skinning (DQS) or LBS.
 
-use crate::core::graph::skeleton::mat3_to_quat;
-use crate::core::skeleton::{polar_parts, BoneWorldPose, RigBone, RigSkeleton};
+use crate::core::skeleton::{BoneWorldPose, RigBone, RigSkeleton};
 use geometry::core::PolyMesh;
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -3582,7 +3581,7 @@ mod tests {
         assert_eq!(skel.bones["b1_twist_1"].head, Vec3::new(1.0, 0.0, 0.0));
         assert_eq!(skel.bones["b1_twist_1"].tail, Vec3::new(1.5, 0.0, 0.0));
         // Weight redistribution by projection bin.
-        let slot_of = |vw: &VertexWeights, name: &str| -> usize {
+        let slot_of = |_vw: &VertexWeights, name: &str| -> usize {
             binding.bone_names.iter().position(|n| n == name).unwrap()
         };
         assert_eq!(binding.vertex_weights[0].bones[0], slot_of(&binding.vertex_weights[0], "b1_twist_1"));

@@ -1,4 +1,4 @@
-﻿//! Shared handles and enums for the pure-Rust JoltPhysics port.
+//! Shared handles and enums for the pure-Rust JoltPhysics port.
 use serde::{Deserialize, Serialize};
 
 /// Stable handle for a rigid body inside [`JoltPhysicsSystem`].

@@ -55,6 +55,12 @@ pub(crate) struct GbufferPipeline {
     pub(crate) gp_fill_holdout_uniform_buf: wgpu::Buffer,
     pub(crate) gp_fill_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
     pub(crate) gp_fill_holdout_sets: std::collections::HashMap<u64, (wgpu::Buffer, u32)>,
+    // Material bitmap textures + filtering sampler for textured GP strokes & fills.
+    pub(crate) gp_tex_sampler: wgpu::Sampler,
+    pub(crate) gp_default_tex: wgpu::Texture,
+    pub(crate) gp_default_tex_view: wgpu::TextureView,
+    pub(crate) gp_layer_stroke_textures: std::collections::HashMap<u64, (wgpu::Texture, wgpu::TextureView)>,
+    pub(crate) gp_layer_fill_textures: std::collections::HashMap<u64, (wgpu::Texture, wgpu::TextureView)>,
     // K-GP6 per-layer blend modes by set key.
     pub(crate) gp_layer_blends: std::collections::HashMap<u64, crate::pipeline::gp_strokes::GpBlendMode>,
     // K-GP6 mask sources + per-layer mask refs (slot uniform buffer).
@@ -845,8 +851,47 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
+        let gp_tex_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("nprv3-gp-tex-sampler"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let gp_default_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("nprv3-gp-default-tex"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let gp_default_tex_view = gp_default_tex.create_view(&wgpu::TextureViewDescriptor::default());
         let gp_depth_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("nprv3-gp-depth-sampler"),
             mag_filter: wgpu::FilterMode::Nearest,
@@ -910,6 +955,22 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     binding: 4,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -1725,6 +1786,11 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             gp_fill_holdout_uniform_buf,
             gp_fill_sets: std::collections::HashMap::new(),
             gp_fill_holdout_sets: std::collections::HashMap::new(),
+            gp_tex_sampler,
+            gp_default_tex,
+            gp_default_tex_view,
+            gp_layer_stroke_textures: std::collections::HashMap::new(),
+            gp_layer_fill_textures: std::collections::HashMap::new(),
             gp_layer_blends: std::collections::HashMap::new(),
             gp_mask_stroke_sets: std::collections::HashMap::new(),
             gp_mask_fill_sets: std::collections::HashMap::new(),

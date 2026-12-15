@@ -411,7 +411,7 @@ pub fn encode_tiff_rgba(width: u32, height: u32, rgba: &[u8], bits_per_sample: u
     out.extend_from_slice(&42u16.to_le_bytes());
     out.extend_from_slice(&(header_len as u32).to_le_bytes());
     out.extend_from_slice(&N_TAGS.to_le_bytes());
-    let mut tag = |out: &mut Vec<u8>, id: u16, ty: u16, count: u32, value: [u8; 4]| {
+    let tag = |out: &mut Vec<u8>, id: u16, ty: u16, count: u32, value: [u8; 4]| {
         out.extend_from_slice(&id.to_le_bytes());
         out.extend_from_slice(&ty.to_le_bytes());
         out.extend_from_slice(&count.to_le_bytes());

@@ -446,7 +446,6 @@ enum CompiledOp {
     Bevel {
         radius: CompiledInput,
         normal: Option<CompiledInput>,
-        samples: u32,
     },
     VectorTransform {
         vector: CompiledInput,
@@ -618,7 +617,7 @@ pub struct CompiledGraph {
     pub toon: Option<ToonOverride>,
     pub bake_lighting_into_albedo: bool,
     /// K-MAT20 custom AOVs by name (from OutputAov nodes + outputs.aovs).
-    pub aovs: std::collections::BTreeMap<String, CompiledInput>,
+    aovs: std::collections::BTreeMap<String, CompiledInput>,
 }
 
 #[inline]
@@ -1705,7 +1704,9 @@ fn eval_op(
                 *space,
             ))
         }
-        CompiledOp::Bevel { radius, normal, samples: _ } => {
+        // Bake-time geometric proxy (bent_normal weighted by edge_wear/curvature;
+        // does not perform multi-ray `samples` BVH integration). GPU WGSL rejects this op.
+        CompiledOp::Bevel { radius, normal } => {
             let n_in = normalize3(
                 normal.as_ref().map(|i| i.eval(regs).as_vec3()).unwrap_or(sample.normal),
             );
@@ -1892,7 +1893,8 @@ fn eval_op(
             normalize3(a.eval(regs).as_vec3()),
             normalize3(b.eval(regs).as_vec3()),
         )),
-        CompiledOp::SkyTexture { model: _, sun_elevation, sun_rotation, turbidity, coord } => {
+        CompiledOp::SkyTexture { model, sun_elevation, sun_rotation, turbidity, coord } => {
+            debug_assert_eq!(*model, crate::core::graph::ir::SkyModel::Preetham);
             let dir = coord
                 .as_ref()
                 .map(|i| normalize3(i.eval(regs).as_vec3()))
@@ -2692,10 +2694,9 @@ impl CompiledGraph {
                     normal: normal.as_ref().map(lower_in),
                     space: *space,
                 },
-                NodeOp::Bevel { radius, normal, samples } => CompiledOp::Bevel {
+                NodeOp::Bevel { radius, normal, .. } => CompiledOp::Bevel {
                     radius: lower_in(radius),
                     normal: normal.as_ref().map(lower_in),
-                    samples: *samples,
                 },
                 NodeOp::VectorTransform { vector, kind, convert_from, convert_to } => CompiledOp::VectorTransform {
                     vector: lower_in(vector),

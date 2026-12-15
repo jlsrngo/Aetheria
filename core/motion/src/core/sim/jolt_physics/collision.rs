@@ -419,7 +419,7 @@ fn collide_hull_sphere(
     let (dist_sq, closest_local) = best?;
     let inside = !faces.is_empty() && max_signed < 0.0;
     if inside {
-        let (n_local, a_local, signed) = deepest_face?;
+        let (n_local, _a_local, signed) = deepest_face?;
         let pen = sphere_r - signed;
         let contact_local = local_c - n_local * signed;
         let n_world = (hull_rot * n_local).normalize_or_zero();

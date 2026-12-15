@@ -1,4 +1,4 @@
-﻿//! Per-part mesh/quad extraction shared by USD exporters.
+//! Per-part mesh/quad extraction shared by USD exporters.
 use crate::io::prelude::*;
 
 pub(super) fn extract_part_mesh_and_quads(

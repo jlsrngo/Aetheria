@@ -1,7 +1,7 @@
 {
-  "id": "37_gap_gp_geometry_nodes",
-  "category": "Gaps (Blender-only)",
-  "title": "Geometry Nodes modifier mutating GP curve radius (explicit GAP)",
+  "id": "36a_material_gradient_linear",
+  "category": "Materials",
+  "title": "Material LINEAR Gradient fill ramp",
   "resolution": [
     128,
     128
@@ -34,34 +34,55 @@
   "lattice": null,
   "materials": [
     {
-      "name": "InkRed",
+      "name": "GradLinearMat",
       "stroke_color": [
-        1.0,
-        0.0,
-        0.0,
+        0.1,
+        0.1,
+        0.1,
         1.0
       ],
       "fill_color": [
-        0.0,
-        0.0,
-        0.0,
-        0.0
+        1.0,
+        0.2,
+        0.1,
+        1.0
       ],
       "show_stroke": true,
-      "show_fill": false,
+      "show_fill": true,
       "mode": "LINE",
       "alignment": "STROKE",
       "holdout_stroke": false,
       "holdout_fill": false,
-      "vertex_color_mix": 1.0,
-      "fill_style": "SOLID",
-      "fill_flip_colors": false
+      "vertex_color_mix": 0.0,
+      "fill_style": "GRADIENT",
+      "fill_flip_colors": false,
+      "gradient_type": "LINEAR",
+      "mix_color": [
+        0.1,
+        0.3,
+        0.95,
+        1.0
+      ],
+      "mix_factor": 0.0,
+      "stroke_style": "SOLID",
+      "texture_offset": [
+        -0.5,
+        0.0
+      ],
+      "texture_scale": [
+        0.85,
+        0.85
+      ],
+      "texture_angle": 0.0,
+      "texture_clamp": false,
+      "pixel_size": 100.0,
+      "placement_radius_spacing": 100.0
     }
   ],
   "layer_groups": [],
   "layers": [
     {
-      "name": "gn_layer",
+      "name": "grad_linear",
       "opacity": 1.0,
       "hide": false,
       "blend_mode": "REGULAR",
@@ -94,16 +115,16 @@
               "points": [
                 {
                   "co": [
-                    -0.7,
+                    -0.6,
                     0.0,
-                    0.0
+                    -0.5
                   ],
-                  "radius": 0.03,
+                  "radius": 0.04,
                   "opacity": 1.0,
                   "color": [
-                    0.3,
-                    0.8,
-                    1.0,
+                    0.1,
+                    0.1,
+                    0.1,
                     1.0
                   ],
                   "handle_type_left": "FREE",
@@ -111,16 +132,50 @@
                 },
                 {
                   "co": [
-                    0.7,
+                    0.6,
                     0.0,
-                    0.0
+                    -0.5
                   ],
-                  "radius": 0.03,
+                  "radius": 0.04,
                   "opacity": 1.0,
                   "color": [
-                    0.3,
-                    0.8,
-                    1.0,
+                    0.1,
+                    0.1,
+                    0.1,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    0.6,
+                    0.0,
+                    0.5
+                  ],
+                  "radius": 0.04,
+                  "opacity": 1.0,
+                  "color": [
+                    0.1,
+                    0.1,
+                    0.1,
+                    1.0
+                  ],
+                  "handle_type_left": "FREE",
+                  "handle_type_right": "FREE"
+                },
+                {
+                  "co": [
+                    -0.6,
+                    0.0,
+                    0.5
+                  ],
+                  "radius": 0.04,
+                  "opacity": 1.0,
+                  "color": [
+                    0.1,
+                    0.1,
+                    0.1,
                     1.0
                   ],
                   "handle_type_left": "FREE",
@@ -128,19 +183,19 @@
                 }
               ],
               "material_index": 0,
-              "cyclic": false,
+              "cyclic": true,
               "curve_type": "POLY",
               "start_cap": "ROUND",
               "end_cap": "ROUND",
               "miter_angle_deg": 180.0,
-              "fill_id": -1,
+              "fill_id": 1,
               "fill_color": [
-                0.0,
-                0.0,
-                0.0,
-                0.0
+                1.0,
+                0.2,
+                0.1,
+                1.0
               ],
-              "fill_opacity": 0.0,
+              "fill_opacity": 1.0,
               "hide_stroke": false,
               "is_fill_guide": false,
               "softness": 0.0,
@@ -159,17 +214,12 @@
     }
   ],
   "shared_drawings": {},
-  "modifiers": [
-    {
-      "type": "GN_RADIUS_SCALE",
-      "radius": 0.12
-    }
-  ],
+  "modifiers": [],
   "shader_fx": [],
   "depth_order_3d": false,
-  "check_geometry": false,
-  "check_pixels": false,
+  "check_geometry": true,
+  "check_pixels": true,
   "geometry_mode": "exact",
   "extra_op": null,
-  "gap_reason": "Aetheria evaluates builtin GP modifiers only; arbitrary Blender Geometry Nodes modifier graphs on Grease Pencil datablocks are not implemented"
+  "gap_reason": null
 }
