@@ -5,6 +5,13 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
+/// Engine Z-up -> OBJ file space (audit F2): Blender's OBJ exporter
+/// defaults are forward=-Z, up=+Y, mapping `(x, y, z)` to
+/// `(x, z, -y)` (proper rotation; verified against Blender 5.3.1).
+fn engine_to_obj(v: crate::math::Vec3) -> (f64, f64, f64) {
+    (v.x, v.z, -v.y)
+}
+
 fn sanitize_name(raw: &str, fallback: &str) -> String {
     let s: String = raw
         .chars()
@@ -72,15 +79,16 @@ fn write_obj_bytes_inner(mesh: &PolyMesh, mtllib: Option<&str>) -> Result<Vec<u8
         }
     }
     for (vi, v) in mesh.verts.iter().enumerate() {
+        let (ox, oy, oz) = engine_to_obj(*v);
         if let Some(c) = vert_colors[vi] {
             writeln!(
                 out,
                 "v {:.6} {:.6} {:.6} {:.6} {:.6} {:.6}",
-                v.x, v.y, v.z, c[0], c[1], c[2]
+                ox, oy, oz, c[0], c[1], c[2]
             )
             .map_err(|e| e.to_string())?;
         } else {
-            writeln!(out, "v {:.6} {:.6} {:.6}", v.x, v.y, v.z).map_err(|e| e.to_string())?;
+            writeln!(out, "v {:.6} {:.6} {:.6}", ox, oy, oz).map_err(|e| e.to_string())?;
         }
     }
 
@@ -109,7 +117,8 @@ fn write_obj_bytes_inner(mesh: &PolyMesh, mtllib: Option<&str>) -> Result<Vec<u8
     }
     for fi in 0..mesh.faces.len() {
         let n = mesh.face_normal(fi);
-        writeln!(out, "vn {:.6} {:.6} {:.6}", n.x, n.y, n.z).map_err(|e| e.to_string())?;
+        let (ox, oy, oz) = engine_to_obj(n);
+        writeln!(out, "vn {:.6} {:.6} {:.6}", ox, oy, oz).map_err(|e| e.to_string())?;
     }
 
     let emit_mats = has_non_default_materials(mesh);
@@ -166,7 +175,8 @@ pub fn write_scene_obj_bytes(parts: &[(&str, &PolyMesh)]) -> Result<Vec<u8>, Str
         let clean_name = sanitize_name(name, "part");
         writeln!(out, "o {clean_name}").map_err(|e| e.to_string())?;
         for v in &mesh.verts {
-            writeln!(out, "v {:.6} {:.6} {:.6}", v.x, v.y, v.z).map_err(|e| e.to_string())?;
+            let (ox, oy, oz) = engine_to_obj(*v);
+            writeln!(out, "v {:.6} {:.6} {:.6}", ox, oy, oz).map_err(|e| e.to_string())?;
         }
         let mut part_uvs = 0usize;
         for f in &mesh.faces {
@@ -178,7 +188,8 @@ pub fn write_scene_obj_bytes(parts: &[(&str, &PolyMesh)]) -> Result<Vec<u8>, Str
         }
         for fi in 0..mesh.faces.len() {
             let n = mesh.face_normal(fi);
-            writeln!(out, "vn {:.6} {:.6} {:.6}", n.x, n.y, n.z).map_err(|e| e.to_string())?;
+            let (ox, oy, oz) = engine_to_obj(n);
+            writeln!(out, "vn {:.6} {:.6} {:.6}", ox, oy, oz).map_err(|e| e.to_string())?;
         }
         for (fi, face) in mesh.faces.iter().enumerate() {
             let has_uv = face.uvs.len() == face.verts.len() && !face.uvs.is_empty();

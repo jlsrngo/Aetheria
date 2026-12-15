@@ -84,6 +84,15 @@ fn resolve_obj_idx(raw: isize, len: usize, kind: &str) -> Result<usize, String> 
     Ok(idx)
 }
 
+/// OBJ file space -> engine Z-up space (audit F2). Blender's OBJ
+/// importer defaults are forward=-Z, up=+Y (`IO_wavefront_obj.hh`):
+/// OBJ `(x, y, z)` maps to engine `(x, -z, y)` — a proper rotation
+/// (det +1) verified against Blender 5.3.1 export of vertex
+/// `(3,5,7)` -> `v 3 7 -5`. Export uses the inverse `(x, z, -y)`.
+fn obj_to_engine(x: f64, y: f64, z: f64) -> Vec3 {
+    Vec3::new(x, -z, y)
+}
+
 /// Import a Wavefront `.obj` mesh from bytes (supports `v [r g b]`, `vt`, `vn`, `usemtl`,
 /// `o`/`g`, negative indices, and n-gons) with default limits (`256 MiB`, `5M` faces).
 pub fn read_obj_bytes(bytes: &[u8]) -> Result<PolyMesh, String> {
@@ -144,7 +153,7 @@ pub fn read_obj_bytes_with_limits(
                     }
                     _ => None,
                 };
-                let p = Vec3::new(x, y, z);
+                let p = obj_to_engine(x, y, z);
                 raw_bb.include(p);
                 raw_verts.push(p);
                 raw_vcols.push(vcol);
@@ -164,7 +173,7 @@ pub fn read_obj_bytes_with_limits(
                 if !nx.is_finite() || !ny.is_finite() || !nz.is_finite() {
                     return Err("OBJ contains non-finite normal".into());
                 }
-                raw_normals.push(Vec3::new(nx, ny, nz));
+                raw_normals.push(obj_to_engine(nx, ny, nz));
             }
             "usemtl" => {
                 let name = parts.collect::<Vec<_>>().join(" ");
@@ -1648,10 +1657,30 @@ mod tests {
         let obj = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvn 0 0 2\nf 1//1 2//1 3//1 4//1\n";
         let m = read_obj_bytes_with_limits(obj.as_bytes(), 1024 * 1024, 1000).unwrap();
         assert_eq!(m.vertex_normals.len(), m.verts.len());
+        // Audit F2: OBJ +Z normal maps to engine -Y ((x,-z,y) o 0,0,2).
         assert!(
-            m.vertex_normals.iter().all(|n| (n.len() - 1.0).abs() < 1e-12 && n.z > 0.999),
+            m.vertex_normals.iter().all(|n| (n.len() - 1.0).abs() < 1e-12 && n.y < -0.999 && n.z.abs() < 1e-12),
             "normalized stored normals expected: {:?}",
             m.vertex_normals
+        );
+    }
+
+    #[test]
+    fn obj_axes_convert_to_blender_zup_on_import_and_export() {
+        // Audit F2 regression: Blender 5.3.1 exports engine vertex
+        // (3,5,7) as OBJ `v 3 7 -5` (forward=-Z, up=+Y defaults).
+        let obj = "v 3 7 -5\nv 4 7 -5\nv 4 8 -5\nv 3 8 -5\nf 1 2 3 4\n";
+        let m = read_obj_bytes_with_limits(obj.as_bytes(), 1024 * 1024, 1000).unwrap();
+        assert!(
+            m.verts.iter().any(|v| (v.x - 3.0).abs() < 1e-12 && (v.y - 5.0).abs() < 1e-12 && (v.z - 7.0).abs() < 1e-12),
+            "OBJ (3,7,-5) must land at engine (3,5,7): {:?}",
+            m.verts
+        );
+        let bytes = crate::core::io::export::write_obj_bytes(&m).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(
+            text.contains("v 3.000000 7.000000 -5.000000"),
+            "export must emit Blender-default OBJ axes, got:\n{text}"
         );
     }
 
