@@ -5,11 +5,10 @@ use super::*;
 /// Watertight 3D extruded block-stroke typography centered in XY, resting on z in [0, depth].
 /// Supports A-Z, 0-9, '-', '.', '_', ':' and spaces for embossed/debossed CAD labels.
 ///
-/// Deviation (GEO-08): glyphs come from a built-in 5x7 bitmap font extruded
-/// as boxes. True-font outline extraction (Blender text objects from TTF
-/// glyf outlines) is not implemented — it needs a committed font asset and
-/// an outline parser, tracked as remaining work rather than silently
-/// approximated.
+/// Deviation (GEO-08): this default path uses a built-in 5x7 bitmap font
+/// extruded as boxes. True-font outline text is available via
+/// `make_text_3d_from_ttf` (ttf_text module) with caller-supplied font
+/// bytes — bundling a font asset into the crate remains an owner decision.
 pub fn make_text_3d(text: &str, height: f64, depth: f64, op_id: u32) -> Result<PolyMesh, String> {
     if text.trim().is_empty() {
         return Err("text3d requires non-empty text".into());
