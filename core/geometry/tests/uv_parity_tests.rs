@@ -404,4 +404,12 @@ fn unwrap_rejects_non_finite_vertex_positions() {
     let opts = UnwrapOptions::default();
     let err2 = unwrap_abf_with_options(&mut m2, &opts).unwrap_err();
     assert!(err2.contains("[CHECK]") && err2.contains("non-finite"), "got: {err2}");
+
+    // Audit REG-N2 regression: out-of-range face indices must Err at the
+    // public entry (prep indexing would otherwise panic first).
+    let mut m3 = make_sphere(1.0, 16, 12, 1);
+    let nv = m3.verts.len();
+    m3.faces[0].verts[0] = nv + 100;
+    let err3 = unwrap_lscm(&mut m3, 66.0, 0.001).unwrap_err();
+    assert!(err3.contains("[CHECK]"), "got: {err3}");
 }

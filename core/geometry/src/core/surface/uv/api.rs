@@ -30,6 +30,9 @@ pub fn unwrap_lscm(mesh: &mut PolyMesh, angle_deg: f64, margin: f32) -> Result<U
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Err("unwrap: empty mesh".into());
     }
+    // Audit REG-N2: validate before UvMeshPrep indexes faces (prep itself
+    // would panic on out-of-range indices before the inner check runs).
+    validate_unwrap_mesh(mesh)?;
     let prep = UvMeshPrep::new(mesh);
     let arm = predict_policy_arm_cached(
         mesh,
@@ -53,6 +56,7 @@ pub fn unwrap_with_options(
         return Err("unwrap: empty mesh".into());
     }
     options.validate(mesh.verts.len())?;
+    validate_unwrap_mesh(mesh)?;
     if options.use_subsurf_data {
         let orig_verts = mesh.verts.clone();
         mesh.verts = subsurf_contour_positions(mesh);
@@ -95,6 +99,7 @@ pub fn unwrap_lscm_with_policy(
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Err("unwrap: empty mesh".into());
     }
+    validate_unwrap_mesh(mesh)?;
     let prep = UvMeshPrep::new(mesh);
     unwrap_lscm_inner(mesh, &prep, angle_deg, margin, policy, None, None)
 }

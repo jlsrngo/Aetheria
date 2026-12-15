@@ -683,6 +683,7 @@ pub fn unwrap_abf_with_options(
         return Err("[CHECK] unwrap_abf: empty mesh".into());
     }
     options.validate(mesh.verts.len())?;
+    validate_unwrap_mesh(mesh)?;
     if options.use_subsurf_data {
         let orig_verts = mesh.verts.clone();
         mesh.verts = subsurf_contour_positions(mesh);
