@@ -191,31 +191,41 @@ fn prune_internal_shells(verts: &mut Vec<Vec3>, tris: &mut Vec<[usize; 3]>) {
     let comp_list: Vec<Vec<usize>> = comps.into_values().collect();
     let mut keep_tri = vec![true; tris.len()];
     let mut pruned_any = false;
-    for (ci, comp) in comp_list.iter().enumerate() {
-        // Component centroid (average of its triangle centroids).
-        let mut c = Vec3::ZERO;
+    // Audit E2: a component is an internal shell only if it is contained
+    // in ONE other component's solid. Testing a single surface-centroid
+    // against all other components combined misclassifies legit shells
+    // (e.g. a torus around a ball in its hole: the torus centroid sits
+    // inside the ball) and breaks parity on triple nesting. Instead,
+    // sample several vertices of the component and require every sample
+    // to be inside the same other component (ray parity per component).
+    let point_in_comp = |p: Vec3, comp: &[usize]| -> bool {
+        let mut crossings = 0u32;
         for &ti in comp.iter() {
-            let t = tris[ti];
-            c = c + (verts[t[0]] + verts[t[1]] + verts[t[2]]) * (1.0 / 3.0);
-        }
-        c = c * (1.0 / comp.len() as f64);
-        // Inside any *other* component? Ray-cast parity against all
-        // triangles not belonging to this component.
-        let inside_other = {
-            let mut crossings = 0u32;
-            for (cj, other) in comp_list.iter().enumerate() {
-                if cj == ci {
-                    continue;
-                }
-                for &ti in other.iter() {
-                    if ray_hits_tri(c, tris[ti], verts) {
-                        crossings += 1;
-                    }
-                }
+            if ray_hits_tri(p, tris[ti], verts) {
+                crossings += 1;
             }
-            crossings % 2 == 1
-        };
-        if inside_other {
+        }
+        crossings % 2 == 1
+    };
+    for (ci, comp) in comp_list.iter().enumerate() {
+        // Up to 16 evenly spaced unique sample vertices of this component.
+        let mut sample_verts: Vec<usize> = Vec::new();
+        for &ti in comp.iter() {
+            sample_verts.extend_from_slice(&tris[ti]);
+        }
+        sample_verts.sort_unstable();
+        sample_verts.dedup();
+        let stride = (sample_verts.len() / 16).max(1);
+        let samples: Vec<Vec3> = sample_verts
+            .iter()
+            .step_by(stride)
+            .take(16)
+            .map(|&vi| verts[vi])
+            .collect();
+        let contained = comp_list.iter().enumerate().any(|(cj, other)| {
+            cj != ci && samples.iter().all(|&p| point_in_comp(p, other))
+        });
+        if contained {
             pruned_any = true;
             for &ti in comp.iter() {
                 keep_tri[ti] = false;
@@ -272,4 +282,109 @@ fn ray_hits_tri(p: Vec3, t: [usize; 3], verts: &[Vec3]) -> bool {
     }
     let t_hit = e2.dot(qv) * inv_det;
     t_hit > 1e-9
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn add_torus(mesh: &mut Mesh, major_r: f64, minor_r: f64, seg_u: usize, seg_v: usize) {
+        let base = mesh.verts.len();
+        for iu in 0..seg_u {
+            let u = iu as f64 / seg_u as f64 * std::f64::consts::TAU;
+            for iv in 0..seg_v {
+                let v = iv as f64 / seg_v as f64 * std::f64::consts::TAU;
+                let r = major_r + minor_r * v.cos();
+                mesh.verts.push(Vec3::new(r * u.cos(), r * u.sin(), minor_r * v.sin()));
+            }
+        }
+        let at = |iu: usize, iv: usize| base + (iu % seg_u) * seg_v + (iv % seg_v);
+        for iu in 0..seg_u {
+            for iv in 0..seg_v {
+                let (a, b, c, d) = (at(iu, iv), at(iu + 1, iv), at(iu + 1, iv + 1), at(iu, iv + 1));
+                mesh.tris.push([a, b, c]);
+                mesh.tris.push([a, c, d]);
+            }
+        }
+    }
+
+    fn add_sphere(mesh: &mut Mesh, r: f64, seg_u: usize, seg_v: usize) {
+        let base = mesh.verts.len();
+        for iv in 0..=seg_v {
+            let phi = iv as f64 / seg_v as f64 * std::f64::consts::PI;
+            for iu in 0..seg_u {
+                let th = iu as f64 / seg_u as f64 * std::f64::consts::TAU;
+                mesh.verts.push(Vec3::new(
+                    r * phi.sin() * th.cos(),
+                    r * phi.sin() * th.sin(),
+                    r * phi.cos(),
+                ));
+            }
+        }
+        let at = |iu: usize, iv: usize| base + iv * seg_u + (iu % seg_u);
+        for iv in 0..seg_v {
+            for iu in 0..seg_u {
+                let (a, b, c, d) = (at(iu, iv), at(iu + 1, iv), at(iu + 1, iv + 1), at(iu, iv + 1));
+                mesh.tris.push([a, b, c]);
+                mesh.tris.push([a, c, d]);
+            }
+        }
+    }
+
+    fn add_cube(mesh: &mut Mesh, half: f64, invert: bool) {
+        let base = mesh.verts.len();
+        for &(x, y, z) in &[
+            (-1.0, -1.0, -1.0),
+            (1.0, -1.0, -1.0),
+            (1.0, 1.0, -1.0),
+            (-1.0, 1.0, -1.0),
+            (-1.0, -1.0, 1.0),
+            (1.0, -1.0, 1.0),
+            (1.0, 1.0, 1.0),
+            (-1.0, 1.0, 1.0),
+        ] {
+            mesh.verts.push(Vec3::new(x * half, y * half, z * half));
+        }
+        let quads = [
+            [0, 3, 2, 1],
+            [4, 5, 6, 7],
+            [0, 1, 5, 4],
+            [1, 2, 6, 5],
+            [2, 3, 7, 6],
+            [3, 0, 4, 7],
+        ];
+        for q in quads {
+            let (mut a, mut b, c, d) = (q[0], q[1], q[2], q[3]);
+            if invert {
+                std::mem::swap(&mut a, &mut b);
+            }
+            mesh.tris.push([base + a, base + b, base + c]);
+            mesh.tris.push([base + a, base + c, base + d]);
+        }
+    }
+
+    #[test]
+    fn torus_with_ball_in_hole_both_survive_prune() {
+        // Audit E2 regression: the torus must not be pruned as an
+        // "internal shell" just because its surface centroid lies inside
+        // the ball sitting in its hole.
+        let mut mesh = Mesh::new("torus_ball");
+        add_torus(&mut mesh, 2.0, 0.6, 24, 12);
+        add_sphere(&mut mesh, 0.4, 16, 12);
+        voxel_remesh(&mut mesh, 48, 1, true);
+        assert_eq!(mesh.stats().components, 2, "torus and ball must both survive");
+    }
+
+    #[test]
+    fn triple_nested_shells_collapse_to_outer_only() {
+        // Audit E2 regression: outer solid + inverted cavity + inner solid
+        // must collapse to the single exterior solid, not keep the inner.
+        let mut mesh = Mesh::new("nested");
+        add_cube(&mut mesh, 1.0, false);
+        add_cube(&mut mesh, 0.6, true);
+        add_cube(&mut mesh, 0.3, false);
+        voxel_remesh(&mut mesh, 40, 1, true);
+        assert_eq!(mesh.stats().components, 1, "internal cavity + inner solid must be erased");
+        assert!(mesh.stats().watertight);
+    }
 }
