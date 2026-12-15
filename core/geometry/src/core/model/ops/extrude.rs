@@ -2,6 +2,25 @@
 
 use super::*;
 
+/// Copy material/UV/color from source face corner `ci` (and its successor)
+/// onto a wall quad `[u, v, nv, nu]` whose first two corners are that edge
+/// (audit A6; Blender copies loop attributes onto extrude walls).
+fn apply_wall_attributes(mesh: &PolyMesh, src_fi: usize, ci: usize, wall: &mut Face) {
+    let src = &mesh.faces[src_fi];
+    wall.mat_id = src.mat_id;
+    let n = src.verts.len();
+    if n == 0 || ci >= n {
+        return;
+    }
+    let cj = (ci + 1) % n;
+    if src.uvs.len() == n {
+        wall.uvs = vec![src.uvs[ci], src.uvs[cj], src.uvs[cj], src.uvs[ci]];
+    }
+    if src.colors.len() == n {
+        wall.colors = vec![src.colors[ci], src.colors[cj], src.colors[cj], src.colors[ci]];
+    }
+}
+
 /// Extrude selected faces along their average normal (or explicit offset vector),
 /// replacing the selected patch with clean side walls and an extruded cap.
 pub fn extrude_faces(
@@ -89,7 +108,17 @@ pub fn extrude_faces(
         out.faces[fi].op_id = op_id;
     }
 
-    // Stitch boundary edges of the selected region with quad walls
+    // Stitch boundary edges of the selected region with quad walls.
+    // Audit A6: walls inherit material/UV/color from the cap face owning
+    // the directed boundary edge (Blender copies loop attributes).
+    let mut edge_source: HashMap<(usize, usize), (usize, usize)> = HashMap::new();
+    for &fi in &sorted_selected {
+        let fv = &mesh.faces[fi].verts;
+        let n = fv.len();
+        for i in 0..n {
+            edge_source.insert((fv[i], fv[(i + 1) % n]), (fi, i));
+        }
+    }
     let mut wall_edges: Vec<(usize, usize)> = sel_dir_edges
         .iter()
         .copied()
@@ -99,7 +128,10 @@ pub fn extrude_faces(
     for (u, v) in wall_edges {
         let nu = dup_map[&u];
         let nv = dup_map[&v];
-        out.add_face(smallvec![u, v, nv, nu], op_id, Some("wall"));
+        let wall_fi = out.add_face(smallvec![u, v, nv, nu], op_id, Some("wall"));
+        if let Some(&(src_fi, ci)) = edge_source.get(&(u, v)) {
+            apply_wall_attributes(&mesh, src_fi, ci, &mut out.faces[wall_fi]);
+        }
     }
 
     out.compact_unused_verts();
@@ -155,7 +187,9 @@ pub fn extrude_faces_individual(
             let v = orig_verts[(i + 1) % m];
             let nu = new_verts[i];
             let nv = new_verts[(i + 1) % m];
-            out.add_face(smallvec![u, v, nv, nu], op_id, Some("wall"));
+            let wall_fi = out.add_face(smallvec![u, v, nv, nu], op_id, Some("wall"));
+            // Audit A6: walls inherit material/UV/color from their face.
+            apply_wall_attributes(&mesh, fi, i, &mut out.faces[wall_fi]);
         }
         out.faces[fi].verts = new_verts;
         if let Some(sr) = out.faces[fi].surface {
@@ -283,8 +317,16 @@ pub fn extrude_edges(
                 }
             }
         }
+        let first_vert = verts[0];
         let wall_fi = out.add_face(verts, op_id, Some("wall"));
         out.faces[wall_fi].mat_id = mat_id;
+        if let Some(faces) = map.get(&(a, b)) {
+            if let Some(&fi) = faces.first() {
+                if let Some(ci) = mesh.faces[fi].verts.iter().position(|&x| x == first_vert) {
+                    apply_wall_attributes(&mesh, fi, ci, &mut out.faces[wall_fi]);
+                }
+            }
+        }
     }
     Ok(out)
 }
@@ -459,6 +501,28 @@ mod tests {
         assert!(inv.watertight && inv.non_manifold_edges == 0, "{inv:?}");
         // Analytical volume: original 4*2*2=16 + two 2*2*1=8 => 24.
         assert!((indiv.signed_volume() - 24.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn extrude_walls_inherit_material_and_uv() {
+        // Audit A6 regression: wall faces must carry the source face's
+        // material and corner UVs, not default mat 0 / empty UVs.
+        let mut b = crate::core::primitives::make_box(2.0, 2.0, 2.0, 1);
+        for f in &mut b.faces {
+            f.mat_id = 2;
+            f.uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        }
+        let region = extrude_faces(&b, &FaceSelector::Top, 0.5, None, 3).unwrap();
+        let walls: Vec<&Face> = region.faces.iter().filter(|f| f.has_tag("wall")).collect();
+        assert!(!walls.is_empty());
+        assert!(walls.iter().all(|f| f.mat_id == 2), "region wall mat_ids: {:?}", walls.iter().map(|f| f.mat_id).collect::<Vec<_>>());
+        assert!(walls.iter().all(|f| f.uvs.len() == 4), "region walls must carry UVs");
+
+        let indiv = extrude_faces_individual(&b, &FaceSelector::Top, 0.5, 3).unwrap();
+        let walls: Vec<&Face> = indiv.faces.iter().filter(|f| f.has_tag("wall")).collect();
+        assert!(!walls.is_empty());
+        assert!(walls.iter().all(|f| f.mat_id == 2), "individual wall mat_ids: {:?}", walls.iter().map(|f| f.mat_id).collect::<Vec<_>>());
+        assert!(walls.iter().all(|f| f.uvs.len() == 4), "individual walls must carry UVs");
     }
 }
 
