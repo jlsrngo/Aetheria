@@ -76,6 +76,17 @@ pub enum ModifierKind {
         levels: u8,
         #[serde(default)]
         crease_sharp: bool,
+        /// Authoring per-edge crease weights `(v0, v1, weight 0..=1)` merged
+        /// into `PolyMesh::edge_creases` before subdivision (GEO-02).
+        /// Legacy global behavior is kept when empty + `crease_sharp`.
+        #[serde(default)]
+        creases: Vec<(usize, usize, f32)>,
+        /// Blender `render_levels`: levels used by `evaluate_for_render`;
+        /// `None` = use `levels`. Deviation: UnifiedScene currently
+        /// evaluates stacks once for preview+final, so production paths
+        /// apply viewport `levels` (see stack.rs `evaluate_for_render`).
+        #[serde(default)]
+        render_levels: Option<u8>,
     },
     /// Catmull-Clark subdivision with explicit OpenSubdiv limit-surface evaluation
     /// (`use_limit_surface = true` matches Blender's UI default).
@@ -85,6 +96,12 @@ pub enum ModifierKind {
         crease_sharp: bool,
         #[serde(default = "default_enabled")]
         use_limit_surface: bool,
+        /// See `Subsurf::creases` (GEO-02 authoring per-edge creases).
+        #[serde(default)]
+        creases: Vec<(usize, usize, f32)>,
+        /// See `Subsurf::render_levels` (GEO-02).
+        #[serde(default)]
+        render_levels: Option<u8>,
     },
     Bevel {
         width: f64,
@@ -482,12 +499,16 @@ impl PartialEq for ModifierKind {
                 Subsurf {
                     levels: a,
                     crease_sharp: b,
+                    creases: e,
+                    render_levels: f,
                 },
                 Subsurf {
                     levels: c,
                     crease_sharp: d,
+                    creases: g,
+                    render_levels: h,
                 },
-            ) => a == c && b == d,
+            ) => a == c && b == d && e == g && f == h,
             (
                 Bevel {
                     width: a,

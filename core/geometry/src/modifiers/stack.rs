@@ -25,6 +25,28 @@ pub struct ModifierStack {
     pub modifiers: Vec<ModifierEntry>,
 }
 
+/// Merges authoring per-edge crease weights (GEO-02) into a clone of `mesh`.
+/// Returns `None` when there is nothing to merge (caller uses the mesh as-is).
+fn with_authoring_creases(
+    mesh: &PolyMesh,
+    creases: &[(usize, usize, f32)],
+) -> Result<Option<PolyMesh>, String> {
+    if creases.is_empty() {
+        return Ok(None);
+    }
+    let mut out = mesh.clone();
+    for &(va, vb, w) in creases {
+        if va >= out.verts.len() || vb >= out.verts.len() {
+            return Err(format!(
+                "[CHECK] subsurf creases: vertex index ({va}, {vb}) out of range for {} verts",
+                out.verts.len()
+            ));
+        }
+        out.set_edge_crease(va, vb, w);
+    }
+    Ok(Some(out))
+}
+
 impl ModifierStack {
     pub fn new() -> Self {
         Self::default()
@@ -65,6 +87,33 @@ impl ModifierStack {
         base: EvaluatedMesh,
         base_op_id: u32,
     ) -> Result<EvaluatedMesh, String> {
+        self.evaluate_evaluated_impl(base, base_op_id, false)
+    }
+
+    /// Like [`Self::evaluate_evaluated`] but honors per-modifier render-only
+    /// levels (Subsurf `render_levels`, GEO-02).
+    pub fn evaluate_for_render(
+        &self,
+        base: EvaluatedMesh,
+        base_op_id: u32,
+    ) -> Result<EvaluatedMesh, String> {
+        self.evaluate_evaluated_impl(base, base_op_id, true)
+    }
+
+    /// Evaluates every enabled modifier for final render (see
+    /// [`Self::evaluate_for_render`]) without mutating `base`.
+    pub fn evaluate_render(&self, base: &PolyMesh, base_op_id: u32) -> Result<PolyMesh, String> {
+        Ok(self
+            .evaluate_for_render(EvaluatedMesh::from_mesh(base.clone()), base_op_id)?
+            .mesh)
+    }
+
+    fn evaluate_evaluated_impl(
+        &self,
+        base: EvaluatedMesh,
+        base_op_id: u32,
+        is_render: bool,
+    ) -> Result<EvaluatedMesh, String> {
         let EvaluatedMesh {
             mesh: mut cur,
             attributes,
@@ -95,23 +144,37 @@ impl ModifierStack {
                 ModifierKind::Subsurf {
                     levels,
                     crease_sharp,
-                } => subsurf_catmull_clark_creased(
-                    &cur,
-                    (*levels).clamp(1, 6) as usize,
-                    crease_sharp.then_some(55.0),
-                    op_id,
-                ),
+                    creases,
+                    render_levels,
+                } => {
+                    let lvl = if is_render { render_levels.unwrap_or(*levels) } else { *levels };
+                    let merged = with_authoring_creases(&cur, creases)?;
+                    let src = merged.as_ref().unwrap_or(&cur);
+                    subsurf_catmull_clark_creased(
+                        src,
+                        lvl.clamp(1, 6) as usize,
+                        crease_sharp.then_some(55.0),
+                        op_id,
+                    )
+                }
                 ModifierKind::SubsurfLimit {
                     levels,
                     crease_sharp,
                     use_limit_surface,
-                } => subsurf_catmull_clark_ex(
-                    &cur,
-                    (*levels).clamp(1, 6) as usize,
-                    crease_sharp.then_some(55.0),
-                    *use_limit_surface,
-                    op_id,
-                ),
+                    creases,
+                    render_levels,
+                } => {
+                    let lvl = if is_render { render_levels.unwrap_or(*levels) } else { *levels };
+                    let merged = with_authoring_creases(&cur, creases)?;
+                    let src = merged.as_ref().unwrap_or(&cur);
+                    subsurf_catmull_clark_ex(
+                        src,
+                        lvl.clamp(1, 6) as usize,
+                        crease_sharp.then_some(55.0),
+                        *use_limit_surface,
+                        op_id,
+                    )
+                }
                 ModifierKind::Bevel {
                     width,
                     segments,

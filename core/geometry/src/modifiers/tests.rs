@@ -26,6 +26,8 @@ fn modifier_stack_evaluates_non_destructively_and_preserves_base_mesh() {
         ModifierKind::Subsurf {
             levels: 1,
             crease_sharp: false,
+            creases: Vec::new(),
+            render_levels: None,
         },
     );
 
@@ -1693,7 +1695,104 @@ fn subsurf_per_edge_crease_and_levels_5_preserve_sharp_rim() {
 
     // Stack supports up to level 5 cleanly (6 * 4^5 = 6144 faces on cube)
     let mut stack = ModifierStack::new();
-    stack.push("sub5", ModifierKind::Subsurf { levels: 5, crease_sharp: false });
+    stack.push(
+        "sub5",
+        ModifierKind::Subsurf {
+            levels: 5,
+            crease_sharp: false,
+            creases: Vec::new(),
+            render_levels: None,
+        },
+    );
     let sub5 = stack.evaluate(&make_box(2.0, 2.0, 2.0, 1), 10).unwrap();
     assert_eq!(sub5.faces.len(), 6 * 1024);
+}
+
+#[test]
+fn geo02_authoring_creases_keep_cube_extent_and_validate_indices() {
+    // GEO-02: per-edge authoring creases (all 12 cube edges at full weight)
+    // must retain the cube extent through the stack, unlike the smooth
+    // control whose corners shrink under Catmull-Clark.
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let mut edges: std::collections::BTreeSet<(usize, usize)> = std::collections::BTreeSet::new();
+    for f in &base.faces {
+        for w in f.verts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            edges.insert((a.min(b), a.max(b)));
+        }
+        let (a, b) = (*f.verts.last().unwrap(), f.verts[0]);
+        edges.insert((a.min(b), a.max(b)));
+    }
+    assert_eq!(edges.len(), 12);
+    let creases: Vec<(usize, usize, f32)> = edges.iter().map(|&(a, b)| (a, b, 1.0)).collect();
+
+    let mut authored = ModifierStack::new();
+    authored.push(
+        "sub",
+        ModifierKind::Subsurf {
+            levels: 2,
+            crease_sharp: false,
+            creases,
+            render_levels: None,
+        },
+    );
+    let authored_out = authored.evaluate(&base, 10).unwrap();
+
+    let mut smooth = ModifierStack::new();
+    smooth.push(
+        "sub",
+        ModifierKind::Subsurf {
+            levels: 2,
+            crease_sharp: false,
+            creases: Vec::new(),
+            render_levels: None,
+        },
+    );
+    let smooth_out = smooth.evaluate(&base, 10).unwrap();
+
+    let (aa, sa) = (authored_out.aabb(), smooth_out.aabb());
+    assert!(
+        aa.max.x > sa.max.x + 0.02 && aa.max.y > sa.max.y + 0.02 && aa.max.z > sa.max.z + 0.02,
+        "authored creases must retain extent: authored max=({},{}) smooth max=({},{})",
+        aa.max.x,
+        aa.max.z,
+        sa.max.x,
+        sa.max.z
+    );
+    assert!(aa.max.z > 0.97, "full-crease top extent retained, got {}", aa.max.z);
+
+    // Out-of-range authoring index is a hard [CHECK], not a silent clamp.
+    let mut bad = ModifierStack::new();
+    bad.push(
+        "sub",
+        ModifierKind::Subsurf {
+            levels: 1,
+            crease_sharp: false,
+            creases: vec![(9999, 0, 1.0)],
+            render_levels: None,
+        },
+    );
+    let err = bad.evaluate(&base, 10).unwrap_err();
+    assert!(err.contains("[CHECK] subsurf creases"), "unexpected error: {err}");
+}
+
+#[test]
+fn geo02_render_levels_only_apply_on_render_evaluation() {
+    // GEO-02: render_levels must not affect viewport evaluation, and must
+    // take effect through evaluate_render.
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "sub",
+        ModifierKind::Subsurf {
+            levels: 1,
+            crease_sharp: false,
+            creases: Vec::new(),
+            render_levels: Some(2),
+        },
+    );
+    let viewport = stack.evaluate(&base, 10).unwrap();
+    assert_eq!(viewport.faces.len(), 6 * 4, "viewport uses levels=1");
+    let rendered = stack.evaluate_render(&base, 10).unwrap();
+    assert_eq!(rendered.faces.len(), 6 * 16, "render uses render_levels=2");
 }
