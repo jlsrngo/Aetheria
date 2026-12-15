@@ -293,7 +293,14 @@ impl ModifierStack {
                     clamp_overlap,
                     vertex_only,
                 } => {
-                    let segs = (*segments).clamp(1, 8);
+                    // Audit A12: segments were silently clamped 1..=8 here,
+                    // masking the kernel clamp reporting. Zero is invalid;
+                    // above-range values pass through to the kernel clamp
+                    // (warning parity with width clamps).
+                    if *segments == 0 {
+                        return Err("[CHECK] bevel modifier: segments must be at least 1".into());
+                    }
+                    let segs = *segments;
                     if *vertex_only {
                         let all_verts: Vec<usize> = (0..cur.verts.len()).collect();
                         bevel_vertices(&cur, &all_verts, *width, segs, *super_r, op_id)?

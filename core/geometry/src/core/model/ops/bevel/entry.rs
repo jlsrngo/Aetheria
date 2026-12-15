@@ -88,9 +88,9 @@ pub fn bevel_edges_ex(
 /// Bevel with a custom profile curve (kernel parity K2; Blender
 /// `CurveProfile`): `curve` is a polyline of `(s, c)` profile
 /// coordinates from `(1, 0)` to `(0, 1)`, arc-length resampled to
-/// `opts.segments` samples on the general path. Prism-exact paths
-/// (vertical/rim selectors) keep their exact circular profile and
-/// report a warning when a curve is supplied.
+/// `opts.segments` samples on the general path. Custom curves and
+/// non-circular superellipse exponents route to the general path
+/// (audit A12); prism-exact paths only serve the circular profile.
 pub fn bevel_edges_with_curve_profile(
     mesh: &PolyMesh,
     sel: &EdgeSelector,
@@ -463,6 +463,58 @@ pub(crate) fn bevel_edges_unchecked_opts(
         }
     };
 
+    // Audit A12: prism-exact paths are circular-profile only. A custom
+    // curve or non-circular superellipse exponent first routes to the
+    // general path (which honors both); if the general path cannot
+    // handle this selection, fall back to the circular prism paths
+    // below with a warning instead of failing the whole bevel.
+    let circular_profile = profile_curve.is_none() && (opts.super_r - 2.0).abs() < 1e-12;
+    if !circular_profile && !mixed_derived {
+        let effective_weights = derived_weights.as_ref().or(edge_weights);
+        match bevel_general_polyhedron(
+            mesh,
+            &edges,
+            BevelOptions {
+                width,
+                segments,
+                ..opts
+            },
+            profile_curve,
+            effective_weights,
+            op_id,
+        ) {
+            Ok((out, clamped_w)) => {
+                // The general path can return an open surface for
+                // corner-terminating subsets; only accept it when it
+                // preserves watertightness like the guarded wrapper
+                // requires, otherwise fall back to the prism paths.
+                let before = crate::invariants::MeshInvariants::compute(mesh);
+                let after = crate::invariants::MeshInvariants::compute(&out);
+                if before.watertight
+                    && before.non_manifold_edges == 0
+                    && (!after.watertight || after.non_manifold_edges > 0)
+                {
+                    warnings.push(format!(
+                        "bevel: custom profile via general path left an open surface ({} boundary, {} non-manifold edges); falling back to circular prism profile",
+                        after.boundary_edges, after.non_manifold_edges
+                    ));
+                } else {
+                    if let Some(w_used) = clamped_w {
+                        warnings.push(format!(
+                            "bevel: width={width} clamped to {w_used:.4} to fit edge geometry"
+                        ));
+                    }
+                    return Ok((out, join_warnings(warnings)));
+                }
+            }
+            Err(e) => {
+                warnings.push(format!(
+                    "bevel: custom profile via general path failed ({e}); falling back to circular prism profile"
+                ));
+            }
+        }
+    }
+
     // Specialized exact path 1: Vertical edges of a Z-prism/box (with or without holes)
     if !mixed_derived && matches!(sel, EdgeSelector::Vertical) {
         if let Some((mut filleted, clamped_w)) = try_bevel_vertical_prism(mesh, width, segments, op_id)
@@ -477,6 +529,9 @@ pub(crate) fn bevel_edges_unchecked_opts(
             }
             if profile_curve.is_some() {
                 warnings.push("bevel: custom profile curve ignored on prism-exact path (vertical selector keeps circular profile)".into());
+            }
+            if (opts.super_r - 2.0).abs() >= 1e-12 {
+                warnings.push("bevel: superellipse profile exponent ignored on prism-exact path (vertical selector keeps circular profile)".into());
             }
             if edge_weights.is_some() {
                 warnings.push("bevel: per-edge weights ignored on prism-exact path (vertical selector)".into());
@@ -521,6 +576,9 @@ pub(crate) fn bevel_edges_unchecked_opts(
             }
             if profile_curve.is_some() {
                 warnings.push("bevel: custom profile curve ignored on prism-exact path (rim selector keeps circular profile)".into());
+            }
+            if (opts.super_r - 2.0).abs() >= 1e-12 {
+                warnings.push("bevel: superellipse profile exponent ignored on prism-exact path (rim selector keeps circular profile)".into());
             }
             if edge_weights.is_some() {
                 warnings.push("bevel: per-edge weights ignored on prism-exact path (rim selector)".into());
@@ -577,6 +635,71 @@ mod tests {
         assert!(bevel_edges_with_profile(&mesh, &EdgeSelector::All, f64::NAN, 2, 2.0, 1).is_err());
         assert!(crate::core::model::ops::bevel_vertices(&mesh, &[0], f64::NAN, 2, 2.0, 1).is_err());
         assert!(crate::core::model::ops::bevel_vertices(&mesh, &[999], -1.0, 2, 2.0, 1).is_err());
+    }
+
+    #[test]
+    fn bevel_vertical_selector_falls_back_when_general_profile_fails() {
+        // Audit A12: non-circular profiles route to the general path
+        // first; vertical-only subsets on a box cannot be beveled by
+        // the general path (open surface), so the bevel must fall back
+        // to the circular prism profile WITH a warning instead of
+        // silently ignoring the requested profile or erroring out.
+        let mesh = make_box(2.0, 2.0, 2.0, 1);
+        let circ = bevel_edges_ex(
+            &mesh,
+            &EdgeSelector::Vertical,
+            BevelOptions {
+                width: 0.15,
+                segments: 4,
+                super_r: 2.0,
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap()
+        .0;
+        let (boxy, warn) = bevel_edges_ex(
+            &mesh,
+            &EdgeSelector::Vertical,
+            BevelOptions {
+                width: 0.15,
+                segments: 4,
+                super_r: 4.0,
+                ..Default::default()
+            },
+            1,
+        )
+        .unwrap();
+        assert_eq!(boxy.verts.len(), circ.verts.len(), "fallback keeps the prism result");
+        assert!(
+            warn.as_deref().unwrap_or("").contains("falling back"),
+            "fallback must be reported, got: {warn:?}"
+        );
+    }
+
+    #[test]
+    fn bevel_rim_selector_honors_custom_curve() {
+        // Audit A12: rim prism path ignored custom profile curves
+        // (warning only). Curves must shape the bevel via the general path.
+        let mesh = make_box(2.0, 2.0, 2.0, 1);
+        let opts = BevelOptions {
+            width: 0.3,
+            segments: 4,
+            ..Default::default()
+        };
+        let curve = [[1.0, 0.0], [0.85, 0.45], [0.45, 0.85], [0.0, 1.0]];
+        let (curved, warn) =
+            bevel_edges_with_curve_profile(&mesh, &EdgeSelector::TopRim, opts, &curve, 1).unwrap();
+        assert!(
+            !warn.as_deref().unwrap_or("").contains("ignored"),
+            "custom curve must not be ignored: {warn:?}"
+        );
+        let (circ, _) = bevel_edges_ex(&mesh, &EdgeSelector::TopRim, opts, 1).unwrap();
+        let differs = curved
+            .verts
+            .iter()
+            .any(|v| circ.verts.iter().all(|c| (*v - *c).len() > 1e-6));
+        assert!(differs, "custom curve must shape the rim bevel differently from circular");
     }
 
     #[test]

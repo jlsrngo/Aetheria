@@ -828,6 +828,29 @@ fn boolean_material_mode_index_through_stack() {
 }
 
 #[test]
+fn bevel_stack_rejects_zero_segments() {
+    // Audit A12: stack silently clamped segments to 1..=8; zero is
+    // invalid input and must error instead of beveling with 1 segment.
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "bev",
+        ModifierKind::Bevel {
+            width: 0.2,
+            segments: 0,
+            selector: "all".into(),
+            super_r: 2.0,
+            miter_outer: crate::core::ops::BevelMiter::Sharp,
+            miter_inner: crate::core::ops::BevelMiter::Sharp,
+            clamp_overlap: true,
+            vertex_only: false,
+        },
+    );
+    assert!(stack.evaluate(&base, 10).is_err());
+}
+
+#[test]
 fn boolean_hole_tolerant_through_stack() {
     // Audit B6 residual: hole_tolerant wired through the stack.
     use crate::core::model::primitives::make_box;
