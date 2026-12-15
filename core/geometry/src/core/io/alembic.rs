@@ -731,6 +731,11 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
         ts_cur += 12; // max_sample + time_per_cycle
         let num_s = u32::from_le_bytes(ts_raw[ts_cur..ts_cur + 4].try_into().unwrap()) as usize;
         ts_cur += 4;
+        // Audit REG-N4: bound the allocation by entries actually present
+        // (each sample time is 8 bytes) before trusting the raw count.
+        if num_s > ts_raw.len().saturating_sub(ts_cur) / 8 {
+            return Err("[CHECK] Ogawa TimeSampling count exceeds payload".into());
+        }
         let mut times = Vec::with_capacity(num_s);
         for _ in 0..num_s {
             if ts_cur + 8 > ts_raw.len() {
@@ -964,6 +969,42 @@ mod tests {
         data.extend_from_slice(&16u64.to_le_bytes()); // root group at 16
         data.extend_from_slice(&u64::MAX.to_le_bytes()); // bogus entry count
         assert!(read_alembic_ogawa_bytes(&data).is_err());
+    }
+
+    #[test]
+    fn ogawa_timesampling_huge_count_errors_without_abort() {
+        // Audit REG-N4 regression: a TimeSampling count of u32::MAX must
+        // Err via the payload bound, never attempt a ~34GB allocation.
+        fn push_data(buf: &mut Vec<u8>, payload: &[u8]) -> u64 {
+            let off = buf.len() as u64;
+            buf.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+            buf.extend_from_slice(payload);
+            off | DATA_FLAG_BIT
+        }
+        fn push_group(buf: &mut Vec<u8>, refs: &[u64]) -> u64 {
+            let off = buf.len() as u64;
+            buf.extend_from_slice(&(refs.len() as u64).to_le_bytes());
+            for r in refs {
+                buf.extend_from_slice(&r.to_le_bytes());
+            }
+            off
+        }
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&OGAWA_MAGIC);
+        buf.push(0u8);
+        buf.extend_from_slice(&OGAWA_VERSION);
+        buf.extend_from_slice(&0u64.to_le_bytes()); // root_off placeholder
+        let c0 = push_data(&mut buf, &0i32.to_le_bytes());
+        let c1 = push_data(&mut buf, &10_000i32.to_le_bytes());
+        let meta = push_data(&mut buf, b"");
+        let mut ts_payload = vec![0u8; 12];
+        ts_payload.extend_from_slice(&u32::MAX.to_le_bytes());
+        let ts = push_data(&mut buf, &ts_payload);
+        let ktop = push_group(&mut buf, &[]);
+        let extra = push_data(&mut buf, b"");
+        let root_off = push_group(&mut buf, &[c0, c1, ktop, meta, ts, extra]);
+        buf[8..16].copy_from_slice(&root_off.to_le_bytes());
+        assert!(read_alembic_ogawa_bytes(&buf).is_err());
     }
 
     #[test]
