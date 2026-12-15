@@ -247,7 +247,10 @@ fn catmull_clark_step(
             let k2 = if v < ep_idx { (v, ep_idx) } else { (ep_idx, v) };
             next_sharpness.insert(k1, next_s);
             next_sharpness.insert(k2, next_s);
-            let w_out = if next_s >= 50.0 { 1.0f32 } else { (next_s / 6.0).clamp(0.0, 1.0) as f32 };
+            // Audit REG-N8: invert the w^2*10 mapping (sqrt(s/10)), not the
+            // pre-C2 linear /6, so re-subdividing the output reads back the
+            // decremented sharpness it was written with.
+            let w_out = if next_s >= 50.0 { 1.0f32 } else { (next_s / 10.0).sqrt().clamp(0.0, 1.0) as f32 };
             out.edge_creases.insert(k1, w_out);
             out.edge_creases.insert(k2, w_out);
         }

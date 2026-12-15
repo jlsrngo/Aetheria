@@ -1081,7 +1081,9 @@ pub(crate) fn apply_multires(
     apply_displacements: bool,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
-    let lvl = levels.clamp(1, 3);
+    // Audit REG-N14: level 0 shows the base mesh (Blender level-0
+    // semantics, same as the Subsurf stack fix C1).
+    let lvl = levels.clamp(0, 3);
     let mut out = subsurf_catmull_clark_creased(mesh, lvl, None, op_id);
     if apply_displacements {
         if let Some(layer) = layers.iter().rev().find(|l| l.level == lvl) {

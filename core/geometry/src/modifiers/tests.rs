@@ -376,6 +376,62 @@ fn subsurf_preserves_uvs_and_layers() {
 }
 
 #[test]
+fn subsurf_crease_writeback_inverts_sqrt_mapping() {
+    // Audit REG-N8 regression: output edge_creases must invert the
+    // w^2*10 sharpness mapping (sqrt(s/10)), not the legacy linear /6.
+    use crate::core::model::primitives::make_box;
+    use std::collections::BTreeSet;
+    let mut base = make_box(2.0, 2.0, 2.0, 1);
+    let mut edges = BTreeSet::new();
+    for f in &base.faces {
+        for w in f.verts.windows(2) {
+            edges.insert((w[0].min(w[1]), w[0].max(w[1])));
+        }
+        let n = f.verts.len();
+        edges.insert((f.verts[n - 1].min(f.verts[0]), f.verts[n - 1].max(f.verts[0])));
+    }
+    for e in edges {
+        base.set_edge_crease(e.0, e.1, 0.5);
+    }
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "sub",
+        ModifierKind::Subsurf {
+            levels: 1,
+            crease_sharp: false,
+            creases: Vec::new(),
+            render_levels: None,
+            adaptive: false,
+        },
+    );
+    let out = stack.evaluate(&base, 10).unwrap();
+    assert!(!out.edge_creases.is_empty(), "child creases must be written back");
+    // Parent sharpness 0.5^2*10 = 2.5, decremented to 1.5;
+    // write-back weight = sqrt(1.5/10) ≈ 0.3873 (legacy /6 gave 0.25).
+    let want = (1.5f64 / 10.0).sqrt() as f32;
+    for &w in out.edge_creases.values() {
+        assert!((w - want).abs() < 1e-6, "crease write-back {w} != {want}");
+    }
+}
+
+#[test]
+fn multires_level_zero_shows_base_mesh() {
+    // Audit REG-N14 regression: Multires levels=0 must not subdivide.
+    use crate::core::model::primitives::make_box;
+    let base = make_box(2.0, 2.0, 2.0, 1);
+    let mut stack = ModifierStack::new();
+    stack.push(
+        "mr0",
+        ModifierKind::Multires {
+            levels: 0,
+            strength: 1.0,
+            apply_displacements: true,
+        },
+    );
+    assert_eq!(stack.evaluate(&base, 10).unwrap().faces.len(), base.faces.len());
+}
+
+#[test]
 fn subsurf_level_zero_disables_in_stack() {
     // Audit C1 regression: levels=0 (and render_levels=Some(0)) must leave
     // the mesh unsubdivided, matching Blender's disabled-modifier semantics.
