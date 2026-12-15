@@ -398,6 +398,18 @@ pub fn wireframe_faces(
             }
         }
     }
+    // First selected face per undirected edge (for offset direction).
+    let mut edge_face: std::collections::HashMap<(usize, usize), (usize, bool)> =
+        std::collections::HashMap::new();
+    for &fi in &selected {
+        let face = &mesh.faces[fi];
+        let m = face.verts.len();
+        for i in 0..m {
+            let (x, y) = (face.verts[i], face.verts[(i + 1) % m]);
+            let key = if x < y { (x, y) } else { (y, x) };
+            edge_face.entry(key).or_insert((fi, x == key.0));
+        }
+    }
     let mut out = PolyMesh::new();
     out.materials = mesh.materials.clone();
     for &(a, b) in &edge_set {
@@ -413,13 +425,23 @@ pub fn wireframe_faces(
         let u = diru.cross(reference).normalized();
         let v = diru.cross(u);
         let center = (pa + pb) * 0.5;
+        // Audit AC-N4: offset along the in-face perpendicular
+        // (edge_dir x face_normal, Blender bmesh_wireframe r_no), not a
+        // constant world +Z shift.
+        let off_dir = match edge_face.get(&(a, b)) {
+            Some(&(fi, forward)) => {
+                let fdir = if forward { diru } else { -diru };
+                fdir.cross(mesh.face_normal(fi)).normalized()
+            }
+            None => Vec3::ZERO,
+        };
         let mut beam = make_box(len, thickness, thickness, op_id);
         for vert in beam.verts.iter_mut() {
             *vert = center
                 + diru * vert.x
                 + u * vert.y
                 + v * vert.z
-                + Vec3::new(0.0, 0.0, offset * thickness * 0.5);
+                + off_dir * (offset * thickness * 0.5);
         }
         out.append_mesh(&beam);
     }
@@ -498,6 +520,20 @@ mod tests {
         mesh.faces.push(Face::new(smallvec::smallvec![va, vb, vc], 1, 1));
         mesh.faces.push(Face::new(smallvec::smallvec![va, vc, vd], 1, 1));
         mesh
+    }
+
+    #[test]
+    fn wireframe_offset_shifts_along_face_perpendicular() {
+        // Audit AC-N4 regression: offset must shift beams in the face
+        // plane (outward for +1), not along world +Z.
+        let mut mesh = PolyMesh::new();
+        for &(x, y) in &[(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            mesh.add_vert(Vec3::new(x, y, 0.0));
+        }
+        mesh.faces.push(Face::new(smallvec::smallvec![0, 1, 2, 3], 1, 1));
+        let out = wireframe_faces(&mesh, &FaceSelector::All, 0.2, 1.0, 1).unwrap();
+        let max_y = out.verts.iter().map(|v| v.y).fold(f64::NEG_INFINITY, f64::max);
+        assert!(max_y > 1.15, "AC-N4: offset beam must shift outward in-plane, max_y={max_y}");
     }
 
     fn has_diagonal(mesh: &PolyMesh, x: usize, y: usize) -> bool {
