@@ -3,8 +3,8 @@
 //! (see `read_usdc_bytes_with_limits`).
 //!
 //! Supports `def Mesh` geometry (`points`, `faceVertexCounts`, `faceVertexIndices`,
-//! `primvars:st` + optional `:indices`), per-prim `xformOp:translate/rotateXYZ/scale`
-//! (parent-prim xforms are not traversed — known deviation), stage `upAxis`
+//! `primvars:st` + optional `:indices`), per-prim and ancestor-chain
+//! `xformOp:translate/rotateXYZ/scale` (composed innermost-first), stage `upAxis`
 //! Y-up -> Z-up alignment, and static/time-sampled meshes exported by
 //! [`super::alembic::export_usda_animation`]. Normals primvars are stored
 //! per-vertex (`PolyMesh::vertex_normals`); shading still derives normals
@@ -100,29 +100,79 @@ fn read_usda_bytes_with_limits(
     let mut mesh = PolyMesh::new();
     let mut normal_acc: Vec<Vec3> = Vec::new();
     let mut normal_cnt: Vec<u32> = Vec::new();
-    let mut search = 0usize;
-
-    while let Some(rel) = text[search..].find("def Mesh") {
-        let start = search + rel;
-        let Some(brace_rel) = text[start..].find('{') else { break };
-        let brace = start + brace_rel;
-        let mut depth = 0usize;
-        let mut end = text.len();
-        for (off, ch) in text[brace..].char_indices() {
-            match ch {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        end = brace + off + 1;
-                        break;
+    // Pre-scan every prim (any type) with its brace interval so Mesh prims
+    // can resolve their ancestor xform chain (GEO-03).
+    struct PrimInfo {
+        type_name: String,
+        start: usize,
+        end: usize,
+        body_start: usize,
+        body_end: usize,
+    }
+    let mut prims: Vec<PrimInfo> = Vec::new();
+    {
+        let mut scan = 0usize;
+        while let Some(rel) = text[scan..].find("def ") {
+            let start = scan + rel;
+            let after = &text[start + 4..];
+            let type_name = after
+                .split(|c: char| c.is_whitespace() || c == '"' || c == '{')
+                .next()
+                .unwrap_or("")
+                .to_string();
+            let Some(brace_rel) = text[start..].find('{') else { break };
+            let brace = start + brace_rel;
+            let mut depth = 0usize;
+            let mut end = text.len();
+            for (off, ch) in text[brace..].char_indices() {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = brace + off + 1;
+                            break;
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
+            }
+            prims.push(PrimInfo {
+                type_name,
+                start,
+                end,
+                body_start: brace + 1,
+                body_end: end - 1,
+            });
+            scan = brace + 1;
+        }
+    }
+
+    for prim in prims.iter().filter(|p| p.type_name == "Mesh") {
+        let body = &text[prim.body_start..prim.body_end];
+        // Ancestor xform chain (GEO-03): mesh prim first, then each
+        // enclosing prim outward; each level applies T + R*(S ∘ p).
+        type XformOps = (Option<[f64; 3]>, Option<[f64; 3]>, Option<[f64; 3]>);
+        let mut chain: Vec<XformOps> = Vec::new();
+        {
+            let mut ancestors: Vec<&PrimInfo> = prims
+                .iter()
+                .filter(|p| p.start < prim.start && prim.end <= p.end)
+                .collect();
+            ancestors.sort_by_key(|p| p.end - p.start);
+            let mut levels: Vec<&PrimInfo> = vec![prim];
+            levels.extend(ancestors);
+            for lvl in levels {
+                let full = &text[lvl.body_start..lvl.body_end];
+                let direct_end = full.find("def ").unwrap_or(full.len());
+                let direct = &full[..direct_end];
+                chain.push((
+                    extract_xform_vec3(direct, "xformOp:translate"),
+                    extract_xform_vec3(direct, "xformOp:rotateXYZ"),
+                    extract_xform_vec3(direct, "xformOp:scale"),
+                ));
             }
         }
-        search = end;
-        let body = &text[brace + 1..end - 1];
 
         let pts_raw = extract_bracket_array(body, "points")
             .or_else(|| extract_timesample_first_array(body, "points.timeSamples"));
@@ -137,34 +187,34 @@ fn read_usda_bytes_with_limits(
                 }
             })
             .collect();
-        // Per-prim local TRS (GEO-03): p' = T + Rz*Ry*Rx * (S ∘ p), then the
-        // stage upAxis conversion. Parent-prim xforms are not traversed.
-        let xlate = extract_xform_vec3(body, "xformOp:translate");
-        let rot_deg = extract_xform_vec3(body, "xformOp:rotateXYZ");
-        let scl = extract_xform_vec3(body, "xformOp:scale");
+        // Local TRS per chain level (GEO-03): p' = T + Rz*Ry*Rx * (S ∘ p),
+        // innermost prim first, then the stage upAxis conversion.
         let raw_pts: Vec<Vec3> = orig_pts
             .iter()
             .map(|&p| {
-                let mut q = Vec3::new(
-                    p.x * scl.map_or(1.0, |s| s[0]),
-                    p.y * scl.map_or(1.0, |s| s[1]),
-                    p.z * scl.map_or(1.0, |s| s[2]),
-                );
-                if let Some(r) = rot_deg {
-                    let (rx, ry, rz) = (
-                        r[0].to_radians(),
-                        r[1].to_radians(),
-                        r[2].to_radians(),
+                let mut q = p;
+                for (ct, cr, cs) in &chain {
+                    q = Vec3::new(
+                        q.x * cs.map_or(1.0, |s| s[0]),
+                        q.y * cs.map_or(1.0, |s| s[1]),
+                        q.z * cs.map_or(1.0, |s| s[2]),
                     );
-                    let (sx, cx) = (rx.sin(), rx.cos());
-                    let (sy, cy) = (ry.sin(), ry.cos());
-                    let (sz, cz) = (rz.sin(), rz.cos());
-                    q = Vec3::new(q.x, q.y * cx - q.z * sx, q.y * sx + q.z * cx);
-                    q = Vec3::new(q.x * cy + q.z * sy, q.y, -q.x * sy + q.z * cy);
-                    q = Vec3::new(q.x * cz - q.y * sz, q.x * sz + q.y * cz, q.z);
-                }
-                if let Some(t) = xlate {
-                    q = q + Vec3::new(t[0], t[1], t[2]);
+                    if let Some(r) = cr {
+                        let (rx, ry, rz) = (
+                            r[0].to_radians(),
+                            r[1].to_radians(),
+                            r[2].to_radians(),
+                        );
+                        let (sx, cx) = (rx.sin(), rx.cos());
+                        let (sy, cy) = (ry.sin(), ry.cos());
+                        let (sz, cz) = (rz.sin(), rz.cos());
+                        q = Vec3::new(q.x, q.y * cx - q.z * sx, q.y * sx + q.z * cx);
+                        q = Vec3::new(q.x * cy + q.z * sy, q.y, -q.x * sy + q.z * cy);
+                        q = Vec3::new(q.x * cz - q.y * sz, q.x * sz + q.y * cz, q.z);
+                    }
+                    if let Some(t) = ct {
+                        q = q + Vec3::new(t[0], t[1], t[2]);
+                    }
                 }
                 if yup {
                     Vec3::new(q.x, -q.z, q.y)
@@ -212,10 +262,6 @@ fn read_usda_bytes_with_limits(
             .map(|s| s.split(',').filter_map(|t| t.trim().parse::<usize>().ok()).collect())
             .unwrap_or_default();
 
-        let rot_trig = rot_deg.map(|r| {
-            let (rx, ry, rz) = (r[0].to_radians(), r[1].to_radians(), r[2].to_radians());
-            (rx.sin(), rx.cos(), ry.sin(), ry.cos(), rz.sin(), rz.cos())
-        });
         let mut bb = Aabb::empty();
         for &p in &raw_pts {
             bb.include(p);
@@ -255,16 +301,28 @@ fn read_usda_bytes_with_limits(
                         vi
                     };
                     if let Some(&n0) = normals_raw.get(ni) {
-                        // Normal matrix: R * (n / S), then Y-up conversion.
-                        let mut q = Vec3::new(
-                            n0.x / scl.map_or(1.0, |s| if s[0] != 0.0 { s[0] } else { 1.0 }),
-                            n0.y / scl.map_or(1.0, |s| if s[1] != 0.0 { s[1] } else { 1.0 }),
-                            n0.z / scl.map_or(1.0, |s| if s[2] != 0.0 { s[2] } else { 1.0 }),
-                        );
-                        if let Some((sx, cx, sy, cy, sz, cz)) = rot_trig {
-                            q = Vec3::new(q.x, q.y * cx - q.z * sx, q.y * sx + q.z * cx);
-                            q = Vec3::new(q.x * cy + q.z * sy, q.y, -q.x * sy + q.z * cy);
-                            q = Vec3::new(q.x * cz - q.y * sz, q.x * sz + q.y * cz, q.z);
+                        // Normal matrix across the chain: per level
+                        // R * (n / S) (no translation), then Y-up conversion.
+                        let mut q = n0;
+                        for (_ct, cr, cs) in &chain {
+                            q = Vec3::new(
+                                q.x / cs.map_or(1.0, |s| if s[0] != 0.0 { s[0] } else { 1.0 }),
+                                q.y / cs.map_or(1.0, |s| if s[1] != 0.0 { s[1] } else { 1.0 }),
+                                q.z / cs.map_or(1.0, |s| if s[2] != 0.0 { s[2] } else { 1.0 }),
+                            );
+                            if let Some(r) = cr {
+                                let (rx, ry, rz) = (
+                                    r[0].to_radians(),
+                                    r[1].to_radians(),
+                                    r[2].to_radians(),
+                                );
+                                let (sx, cx) = (rx.sin(), rx.cos());
+                                let (sy, cy) = (ry.sin(), ry.cos());
+                                let (sz, cz) = (rz.sin(), rz.cos());
+                                q = Vec3::new(q.x, q.y * cx - q.z * sx, q.y * sx + q.z * cx);
+                                q = Vec3::new(q.x * cy + q.z * sy, q.y, -q.x * sy + q.z * cy);
+                                q = Vec3::new(q.x * cz - q.y * sz, q.x * sz + q.y * cz, q.z);
+                            }
                         }
                         if yup {
                             q = Vec3::new(q.x, -q.z, q.y);
@@ -527,5 +585,39 @@ def Mesh "Quad" {
             "stored unit +z normals expected: {:?}",
             m.vertex_normals
         );
+    }
+
+    #[test]
+    fn usda_parent_prim_xform_chain_transforms_points() {
+        // GEO-03: ancestor xformOps compose innermost-first around the
+        // mesh's own ops: S(2,1,1) -> Rz90 -> parent T(10,0,0).
+        let usda = r#"#usda 1.0
+(
+    upAxis = "Z"
+)
+def Xform "Outer" {
+    double3 xformOp:translate = (10, 0, 0)
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+    def Mesh "Quad" {
+        double3 xformOp:scale = (2, 1, 1)
+        float3 xformOp:rotateXYZ = (0, 0, 90)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ", "xformOp:scale"]
+        point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+    }
+}
+"#;
+        let m = read_usd_bytes_with_limits(usda.as_bytes(), 1024 * 1024, 1000).unwrap();
+        assert_eq!(m.faces.len(), 1);
+        for e in [[10.0, 0.0, 0.0], [10.0, 2.0, 0.0], [9.0, 2.0, 0.0], [9.0, 0.0, 0.0]] {
+            assert!(
+                m.verts
+                    .iter()
+                    .any(|v| (v.x - e[0]).abs() < 1e-9 && (v.y - e[1]).abs() < 1e-9 && (v.z - e[2]).abs() < 1e-9),
+                "missing chain-transformed vertex {e:?} in {:?}",
+                m.verts
+            );
+        }
     }
 }
