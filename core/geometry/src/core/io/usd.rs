@@ -1,18 +1,25 @@
-//! Pure-Rust USD ASCII (`.usda`) mesh importer. `.usdc` PXR-USDC binary
-//! crates are TOC/token-validated but mesh decoding is not yet implemented
-//! (see `read_usdc_bytes_with_limits`).
+//! Pure-Rust USD mesh importer for ASCII (`.usda`) and binary crate
+//! (`.usdc`, PXR-USDC) stages.
+//!
+//! `.usdc` support (GEO-03) decodes the structural sections (TOKENS,
+//! FIELDS, FIELDSETS, PATHS, SPECS) of crate-version >= 0.4 files:
+//! TfFastCompression (chunked LZ4) streams, Sdf_IntegerCompression delta
+//! coding, `ValueRep` payloads (inline / array / compressed-int /
+//! lookup-table float arrays), prim/attribute specs, and compound
+//! property paths. Time-sampled attribute values are not decoded.
 //!
 //! Supports `def Mesh` geometry (`points`, `faceVertexCounts`, `faceVertexIndices`,
-//! `primvars:st` + optional `:indices`), per-prim and ancestor-chain
-//! `xformOp:translate/rotateXYZ/scale` (composed innermost-first), stage `upAxis`
-//! Y-up -> Z-up alignment, and static/time-sampled meshes exported by
-//! [`super::alembic::export_usda_animation`]. Normals primvars are stored
+//! `primvars:st` + optional `:indices`, `normals`/`primvars:normals` with
+//! vertex/faceVarying/uniform/constant interpolation), per-prim and
+//! ancestor-chain `xformOp:translate/rotateXYZ/scale` (composed
+//! innermost-first), stage `upAxis` Y-up -> Z-up alignment, and
+//! static/time-sampled meshes exported by
+//! [`super::alembic::export_usda_animation`] (ASCII path). Normals are stored
 //! per-vertex (`PolyMesh::vertex_normals`); shading still derives normals
 //! from geometry and smooth angle.
 
 use crate::math::{Aabb, Vec3};
 use crate::mesh::{Face, PolyMesh};
-use crate::nodes::blosc::lz4_block_decompress;
 use smallvec::SmallVec;
 use std::collections::HashMap;
 
@@ -422,51 +429,1001 @@ fn read_usdc_toc(bytes: &[u8]) -> Result<Vec<UsdcSection>, String> {
     Ok(sections)
 }
 
-fn usdc_decompress_chunked(src: &[u8], expected_out: usize) -> Result<Vec<u8>, String> {
-    if src.is_empty() {
+// ---- PXR-USDC binary crate decoding (GEO-03) ----
+//
+// Framing follows OpenUSD `pxr/usd/sdf/crateFile.cpp`,
+// `pxr/usd/sdf/integerCoding.cpp`, and `pxr/base/tf/fastCompression.cpp`:
+// every compressed-integer array is `[compSize u64][TfFastCompression data]`,
+// where the TfFastCompression stream starts with a chunk-count byte
+// (0 = one LZ4 block follows; otherwise that many `[i32 size][LZ4 block]`
+// chunks). Integer coding stores the most-common delta, then 2-bit codes
+// (00 common, 01 small, 10 medium, 11 large), then the variable-length
+// deltas; deeper details are in `usdc_read_compressed_ints`.
+
+const USDC_MAX_DECOMPRESSED: usize = 512 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug)]
+struct UsdcRep {
+    payload: u64,
+    ty: u8,
+    flags: u8,
+}
+
+impl UsdcRep {
+    fn is_array(self) -> bool {
+        self.flags & 0x80 != 0
+    }
+    fn is_inlined(self) -> bool {
+        self.flags & 0x40 != 0
+    }
+    fn is_compressed(self) -> bool {
+        self.flags & 0x20 != 0
+    }
+}
+
+fn usdc_decode_rep(raw: u64) -> UsdcRep {
+    UsdcRep {
+        payload: raw & ((1u64 << 48) - 1),
+        ty: ((raw >> 48) & 0xFF) as u8,
+        flags: (raw >> 56) as u8,
+    }
+}
+
+fn usdc_u64(buf: &[u8], pos: &mut usize) -> Result<u64, String> {
+    let s = buf
+        .get(*pos..*pos + 8)
+        .ok_or_else(|| "USDC truncated u64".to_string())?;
+    *pos += 8;
+    Ok(u64::from_le_bytes(s.try_into().unwrap()))
+}
+
+fn usdc_u32(buf: &[u8], pos: &mut usize) -> Result<u32, String> {
+    let s = buf
+        .get(*pos..*pos + 4)
+        .ok_or_else(|| "USDC truncated u32".to_string())?;
+    *pos += 4;
+    Ok(u32::from_le_bytes(s.try_into().unwrap()))
+}
+
+fn usdc_slice<'a>(buf: &'a [u8], pos: &mut usize, n: usize) -> Result<&'a [u8], String> {
+    let end = pos
+        .checked_add(n)
+        .ok_or_else(|| "USDC slice length overflow".to_string())?;
+    let s = buf
+        .get(*pos..end)
+        .ok_or_else(|| "USDC truncated payload".to_string())?;
+    *pos = end;
+    Ok(s)
+}
+
+fn usdc_lz4_block(src: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
+    let mut out: Vec<u8> = Vec::new();
+    let mut p = 0usize;
+    while p < src.len() {
+        let token = src[p];
+        p += 1;
+        let mut lit_len = (token >> 4) as usize;
+        if lit_len == 15 {
+            loop {
+                let b = *src
+                    .get(p)
+                    .ok_or_else(|| "USDC LZ4 truncated literal length".to_string())?;
+                p += 1;
+                lit_len = lit_len
+                    .checked_add(b as usize)
+                    .ok_or_else(|| "USDC LZ4 literal length overflow".to_string())?;
+                if b != 255 {
+                    break;
+                }
+            }
+        }
+        if out.len() + lit_len > max_out || p + lit_len > src.len() {
+            return Err("USDC LZ4 literal run out of bounds".into());
+        }
+        out.extend_from_slice(&src[p..p + lit_len]);
+        p += lit_len;
+        if p == src.len() {
+            break;
+        }
+        if p + 2 > src.len() {
+            return Err("USDC LZ4 truncated match offset".into());
+        }
+        let offset = u16::from_le_bytes([src[p], src[p + 1]]) as usize;
+        p += 2;
+        if offset == 0 || offset > out.len() {
+            return Err("USDC LZ4 match offset out of range".into());
+        }
+        let mut match_len = (token & 0x0F) as usize;
+        if match_len == 15 {
+            loop {
+                let b = *src
+                    .get(p)
+                    .ok_or_else(|| "USDC LZ4 truncated match length".to_string())?;
+                p += 1;
+                match_len = match_len
+                    .checked_add(b as usize)
+                    .ok_or_else(|| "USDC LZ4 match length overflow".to_string())?;
+                if b != 255 {
+                    break;
+                }
+            }
+        }
+        match_len += 4;
+        if out.len() + match_len > max_out {
+            return Err("USDC LZ4 match run out of bounds".into());
+        }
+        let start = out.len() - offset;
+        for k in 0..match_len {
+            let b = out[start + k];
+            out.push(b);
+        }
+    }
+    Ok(out)
+}
+
+/// TfFastCompression decompression: byte 0 is the chunk count
+/// (0 = single LZ4 block, otherwise `[i32 size][block]` per chunk).
+fn usdc_tf_decompress(src: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
+    if max_out > USDC_MAX_DECOMPRESSED {
+        return Err("USDC decompressed size exceeds 512MB safety cap".into());
+    }
+    let (&n_chunks, rest) = src
+        .split_first()
+        .ok_or_else(|| "USDC empty compressed stream".to_string())?;
+    if n_chunks == 0 {
+        return usdc_lz4_block(rest, max_out);
+    }
+    let mut out: Vec<u8> = Vec::new();
+    let mut pos = 0usize;
+    for _ in 0..n_chunks {
+        let sz_raw = usdc_slice(rest, &mut pos, 4)?;
+        let chunk_size = i32::from_le_bytes(sz_raw.try_into().unwrap());
+        if chunk_size < 0 {
+            return Err("USDC negative LZ4 chunk size".into());
+        }
+        let chunk = usdc_slice(rest, &mut pos, chunk_size as usize)?;
+        let remaining = max_out
+            .checked_sub(out.len())
+            .ok_or_else(|| "USDC decompressed size overflow".to_string())?;
+        out.extend_from_slice(&usdc_lz4_block(chunk, remaining)?);
+    }
+    if pos != rest.len() {
+        // Tolerate trailing padding bytes in the declared compressed size.
+    }
+    Ok(out)
+}
+
+/// Decode one Sdf_IntegerCompression stream. `is64` selects the 64-bit
+/// variant (small = i16, medium = i32, large = i64) over the 32-bit one
+/// (small = i8, medium = i16, large = i32). Results are sign-extended to
+/// i64; 32-bit accumulation wraps in i32 exactly like the C++ decoder, so
+/// the field-set sentinel reads back as -1.
+fn usdc_read_compressed_ints(
+    buf: &[u8],
+    pos: &mut usize,
+    count: usize,
+    is64: bool,
+) -> Result<Vec<i64>, String> {
+    let comp_size = usdc_u64(buf, pos)? as usize;
+    let comp = usdc_slice(buf, pos, comp_size)?;
+    if count == 0 {
         return Ok(Vec::new());
     }
-    // Single-chunk or multi-chunk USD crate LZ4 layout:
-    // if src[0] == 0 -> single compressed LZ4 block starting at 1;
-    // else num_chunks chunks prefixed with u32 compressed size.
-    if src[0] == 0 && src.len() > 1 {
-        return lz4_block_decompress(&src[1..], expected_out)
-            .map_err(|e| format!("USDC LZ4 chunk: {e}"));
+    let elem: usize = if is64 { 8 } else { 4 };
+    let codes_len = (count * 2 + 7) / 8;
+    let max_encoded = elem
+        .checked_add(codes_len)
+        .and_then(|n| n.checked_add(count.checked_mul(elem)?))
+        .ok_or_else(|| "USDC compressed-int count overflow".to_string())?;
+    let raw = usdc_tf_decompress(comp, max_encoded)?;
+    if raw.len() < elem + codes_len {
+        return Err("USDC compressed-int payload too short".into());
     }
-    if let Ok(direct) = lz4_block_decompress(src, expected_out) {
-        return Ok(direct);
+    let common: i64 = if is64 {
+        i64::from_le_bytes(raw[0..8].try_into().unwrap())
+    } else {
+        i32::from_le_bytes(raw[0..4].try_into().unwrap()) as i64
+    };
+    let codes = &raw[elem..elem + codes_len];
+    let mut vpos = elem + codes_len;
+    let read_le = |raw: &[u8], vpos: &mut usize, n: usize| -> Result<i64, String> {
+        let s = raw
+            .get(*vpos..*vpos + n)
+            .ok_or_else(|| "USDC compressed-int delta out of bounds".to_string())?;
+        *vpos += n;
+        Ok(match n {
+            1 => s[0] as i8 as i64,
+            2 => i16::from_le_bytes(s.try_into().unwrap()) as i64,
+            4 => i32::from_le_bytes(s.try_into().unwrap()) as i64,
+            _ => i64::from_le_bytes(s.try_into().unwrap()),
+        })
+    };
+    let mut out: Vec<i64> = Vec::with_capacity(count);
+    let mut prev: i64 = 0;
+    for i in 0..count {
+        let code = (codes[i / 4] >> (2 * (i % 4))) & 3;
+        let delta: i64 = match code {
+            0 => common,
+            1 => read_le(&raw, &mut vpos, if is64 { 2 } else { 1 })?,
+            2 => read_le(&raw, &mut vpos, if is64 { 4 } else { 2 })?,
+            _ => read_le(&raw, &mut vpos, elem)?,
+        };
+        prev = if is64 {
+            prev.wrapping_add(delta)
+        } else {
+            (prev as i32).wrapping_add(delta as i32) as i64
+        };
+        out.push(prev);
     }
-    Err("USDC compressed stream could not be decoded cleanly".into())
+    Ok(out)
+}
+
+fn usdc_section<'a>(
+    bytes: &'a [u8],
+    sections: &[UsdcSection],
+    name: &str,
+) -> Result<&'a [u8], String> {
+    let sec = sections
+        .iter()
+        .find(|s| s.name == name)
+        .ok_or_else(|| format!("USDC missing {name} TOC section"))?;
+    bytes
+        .get(sec.start..sec.start + sec.size)
+        .ok_or_else(|| format!("USDC section '{name}' exceeds file bounds"))
+}
+
+type UsdcVersion = (u8, u8, u8); // (major, minor, patch)
+
+fn usdc_array_count(buf: &[u8], pos: &mut usize, ver: UsdcVersion) -> Result<usize, String> {
+    // Crate >= 0.7.0 stores array sizes as u64; earlier crates use u32.
+    let n = if ver.0 > 0 || ver.1 >= 7 {
+        usdc_u64(buf, pos)?
+    } else {
+        usdc_u32(buf, pos)? as u64
+    };
+    usize::try_from(n).map_err(|_| "USDC array count overflow".to_string())
+}
+
+fn usdc_payload_pos(rep: UsdcRep) -> Result<usize, String> {
+    usize::try_from(rep.payload).map_err(|_| "USDC value payload overflow".to_string())
+}
+
+fn usdc_token(tokens: &[String], rep: UsdcRep) -> Result<String, String> {
+    if rep.ty != 11 || rep.is_array() {
+        return Err(format!("USDC expected token scalar, got type {}", rep.ty));
+    }
+    let idx = (rep.payload & 0xFFFF_FFFF) as usize;
+    tokens
+        .get(idx)
+        .cloned()
+        .ok_or_else(|| format!("USDC token index {idx} out of range"))
+}
+
+fn usdc_vec3_scalar(bytes: &[u8], rep: UsdcRep) -> Result<[f64; 3], String> {
+    if rep.is_array() {
+        return Err("USDC expected scalar vec3, got array".into());
+    }
+    if rep.is_inlined() {
+        // Inline vec encoding: each component as a packed int8.
+        let le = (rep.payload as u32).to_le_bytes();
+        return Ok([le[0] as i8 as f64, le[1] as i8 as f64, le[2] as i8 as f64]);
+    }
+    let mut pos = usdc_payload_pos(rep)?;
+    match rep.ty {
+        23 => {
+            let mut v = [0.0f64; 3];
+            for c in &mut v {
+                let s = usdc_slice(bytes, &mut pos, 8)?;
+                *c = f64::from_le_bytes(s.try_into().unwrap());
+            }
+            Ok(v)
+        }
+        24 => {
+            let mut v = [0.0f64; 3];
+            for c in &mut v {
+                let s = usdc_slice(bytes, &mut pos, 4)?;
+                *c = f32::from_le_bytes(s.try_into().unwrap()) as f64;
+            }
+            Ok(v)
+        }
+        _ => Err(format!("USDC unsupported scalar vec3 type {}", rep.ty)),
+    }
+}
+
+fn usdc_vec3_array(bytes: &[u8], rep: UsdcRep, ver: UsdcVersion) -> Result<Vec<Vec3>, String> {
+    if !rep.is_array() {
+        return Err("USDC expected vec3 array".into());
+    }
+    if rep.payload == 0 {
+        return Ok(Vec::new());
+    }
+    let elem_size: usize = match rep.ty {
+        23 => 24,
+        24 => 12,
+        _ => return Err(format!("USDC unsupported vec3 array type {}", rep.ty)),
+    };
+    let mut pos = usdc_payload_pos(rep)?;
+    let count = usdc_array_count(bytes, &mut pos, ver)?;
+    let total = count
+        .checked_mul(elem_size)
+        .ok_or_else(|| "USDC vec3 array size overflow".to_string())?;
+    let data = usdc_slice(bytes, &mut pos, total)?;
+    let mut out = Vec::with_capacity(count);
+    for k in 0..count {
+        let chunk = &data[k * elem_size..(k + 1) * elem_size];
+        let v = if rep.ty == 23 {
+            Vec3::new(
+                f64::from_le_bytes(chunk[0..8].try_into().unwrap()),
+                f64::from_le_bytes(chunk[8..16].try_into().unwrap()),
+                f64::from_le_bytes(chunk[16..24].try_into().unwrap()),
+            )
+        } else {
+            Vec3::new(
+                f32::from_le_bytes(chunk[0..4].try_into().unwrap()) as f64,
+                f32::from_le_bytes(chunk[4..8].try_into().unwrap()) as f64,
+                f32::from_le_bytes(chunk[8..12].try_into().unwrap()) as f64,
+            )
+        };
+        if !(v.x.is_finite() && v.y.is_finite() && v.z.is_finite()) {
+            return Err("USDC vec3 array contains a non-finite value".into());
+        }
+        out.push(v);
+    }
+    Ok(out)
+}
+
+fn usdc_vec2_array(bytes: &[u8], rep: UsdcRep, ver: UsdcVersion) -> Result<Vec<[f32; 2]>, String> {
+    if !rep.is_array() {
+        return Err("USDC expected vec2 array".into());
+    }
+    if rep.payload == 0 {
+        return Ok(Vec::new());
+    }
+    let elem_size: usize = match rep.ty {
+        19 => 16,
+        20 => 8,
+        _ => return Err(format!("USDC unsupported vec2 array type {}", rep.ty)),
+    };
+    let mut pos = usdc_payload_pos(rep)?;
+    let count = usdc_array_count(bytes, &mut pos, ver)?;
+    let total = count
+        .checked_mul(elem_size)
+        .ok_or_else(|| "USDC vec2 array size overflow".to_string())?;
+    let data = usdc_slice(bytes, &mut pos, total)?;
+    let mut out = Vec::with_capacity(count);
+    for k in 0..count {
+        let chunk = &data[k * elem_size..(k + 1) * elem_size];
+        let uv = if rep.ty == 19 {
+            [
+                f64::from_le_bytes(chunk[0..8].try_into().unwrap()) as f32,
+                f64::from_le_bytes(chunk[8..16].try_into().unwrap()) as f32,
+            ]
+        } else {
+            [
+                f32::from_le_bytes(chunk[0..4].try_into().unwrap()),
+                f32::from_le_bytes(chunk[4..8].try_into().unwrap()),
+            ]
+        };
+        if !(uv[0].is_finite() && uv[1].is_finite()) {
+            return Err("USDC vec2 array contains a non-finite value".into());
+        }
+        out.push(uv);
+    }
+    Ok(out)
+}
+
+fn usdc_int_array(bytes: &[u8], rep: UsdcRep, ver: UsdcVersion) -> Result<Vec<i64>, String> {
+    if !rep.is_array() {
+        return Err("USDC expected int array".into());
+    }
+    if rep.payload == 0 {
+        return Ok(Vec::new());
+    }
+    let (elem_size, is64) = match rep.ty {
+        3 | 4 => (4usize, false),
+        5 | 6 => (8usize, true),
+        _ => return Err(format!("USDC unsupported int array type {}", rep.ty)),
+    };
+    let mut pos = usdc_payload_pos(rep)?;
+    let count = usdc_array_count(bytes, &mut pos, ver)?;
+    if rep.is_compressed() && count >= 16 {
+        return usdc_read_compressed_ints(bytes, &mut pos, count, is64);
+    }
+    if rep.is_compressed() && count < 16 {
+        // Follows upstream: small arrays flagged compressed are stored
+        // contiguously anyway.
+    }
+    let total = count
+        .checked_mul(elem_size)
+        .ok_or_else(|| "USDC int array size overflow".to_string())?;
+    let data = usdc_slice(bytes, &mut pos, total)?;
+    let mut out = Vec::with_capacity(count);
+    for k in 0..count {
+        let chunk = &data[k * elem_size..(k + 1) * elem_size];
+        out.push(if is64 {
+            i64::from_le_bytes(chunk.try_into().unwrap())
+        } else {
+            i32::from_le_bytes(chunk.try_into().unwrap()) as i64
+        });
+    }
+    Ok(out)
+}
+
+#[allow(dead_code)]
+fn usdc_float_array(bytes: &[u8], rep: UsdcRep, ver: UsdcVersion) -> Result<Vec<f64>, String> {
+    if !rep.is_array() {
+        return Err("USDC expected float array".into());
+    }
+    if rep.payload == 0 {
+        return Ok(Vec::new());
+    }
+    let elem_size: usize = match rep.ty {
+        8 => 4,
+        9 => 8,
+        _ => return Err(format!("USDC unsupported float array type {}", rep.ty)),
+    };
+    let mut pos = usdc_payload_pos(rep)?;
+    let count = usdc_array_count(bytes, &mut pos, ver)?;
+    if rep.is_compressed() && count >= 16 {
+        let code = *bytes
+            .get(pos)
+            .ok_or_else(|| "USDC truncated float array code".to_string())?;
+        pos += 1;
+        match code {
+            b'i' => {
+                let ints = usdc_read_compressed_ints(bytes, &mut pos, count, false)?;
+                return Ok(ints.into_iter().map(|v| v as f64).collect());
+            }
+            b't' => {
+                let lut_size = usdc_u32(bytes, &mut pos)? as usize;
+                let lut_total = lut_size
+                    .checked_mul(elem_size)
+                    .ok_or_else(|| "USDC float LUT overflow".to_string())?;
+                let lut_data = usdc_slice(bytes, &mut pos, lut_total)?.to_vec();
+                let decode_one = |chunk: &[u8]| -> f64 {
+                    if elem_size == 8 {
+                        f64::from_le_bytes(chunk.try_into().unwrap())
+                    } else {
+                        f32::from_le_bytes(chunk.try_into().unwrap()) as f64
+                    }
+                };
+                let mut lut = Vec::with_capacity(lut_size);
+                for k in 0..lut_size {
+                    lut.push(decode_one(&lut_data[k * elem_size..(k + 1) * elem_size]));
+                }
+                let indexes = usdc_read_compressed_ints(bytes, &mut pos, count, false)?;
+                let mut out = Vec::with_capacity(count);
+                for &ix in &indexes {
+                    let ix = usize::try_from(ix)
+                        .map_err(|_| "USDC float LUT index negative".to_string())?;
+                    out.push(
+                        *lut.get(ix)
+                            .ok_or_else(|| "USDC float LUT index out of range".to_string())?,
+                    );
+                }
+                return Ok(out);
+            }
+            _ => {
+                return Err(format!(
+                    "USDC.bad compressed float array code {}",
+                    code as char
+                ))
+            }
+        }
+    }
+    let total = count
+        .checked_mul(elem_size)
+        .ok_or_else(|| "USDC float array size overflow".to_string())?;
+    let data = usdc_slice(bytes, &mut pos, total)?;
+    let mut out = Vec::with_capacity(count);
+    for k in 0..count {
+        let chunk = &data[k * elem_size..(k + 1) * elem_size];
+        out.push(if elem_size == 8 {
+            f64::from_le_bytes(chunk.try_into().unwrap())
+        } else {
+            f32::from_le_bytes(chunk.try_into().unwrap()) as f64
+        });
+    }
+    Ok(out)
+}
+
+fn usdc_checked_usize(values: &[i64], what: &str) -> Result<Vec<usize>, String> {
+    let mut out = Vec::with_capacity(values.len());
+    for &v in values {
+        out.push(usize::try_from(v).map_err(|_| format!("USDC {what} contains a negative value"))?);
+    }
+    Ok(out)
+}
+
+struct UsdcPrimInfo {
+    path: String,
+    type_name: Option<String>,
+    attrs: HashMap<String, UsdcRep>,
+    interpolations: HashMap<String, String>,
 }
 
 fn read_usdc_bytes_with_limits(bytes: &[u8], max_faces: usize) -> Result<PolyMesh, String> {
     let sections = read_usdc_toc(bytes)?;
-    let _tokens_sec = sections
-        .iter()
-        .find(|s| s.name == "TOKENS")
-        .ok_or("USDC missing TOKENS TOC section")?;
-    let specs_sec = sections
-        .iter()
-        .find(|s| s.name == "SPECS")
-        .ok_or("USDC missing SPECS TOC section")?;
+    if bytes.len() < 11 {
+        return Err("USDC missing bootstrap version".into());
+    }
+    let ver: UsdcVersion = (bytes[8], bytes[9], bytes[10]);
+    if ver.0 != 0 || ver.1 < 4 {
+        return Err(format!(
+            "USDC crate version {}.{}.{} predates the compressed structural \
+             format (0.4.0) and is not supported",
+            ver.0, ver.1, ver.2
+        ));
+    }
 
-    // Check version (crate 0.8.0+): try direct TOKENS ASCII/LZ4 validation + scan embedded float3/int arrays if uncompressed,
-    // or decode uncompressed TOKENS + SPECS / fallback to descriptive version error on bespoke delta-encoded crates.
-    let tok_slice = &bytes[_tokens_sec.start.._tokens_sec.start + _tokens_sec.size];
-    let _tok_str = if _tokens_sec.size >= 16 {
-        let uncomp = u64::from_le_bytes(tok_slice[0..8].try_into().unwrap()) as usize;
-        let comp = u64::from_le_bytes(tok_slice[8..16].try_into().unwrap()) as usize;
-        if comp > 0 && 16 + comp <= tok_slice.len() && uncomp <= 64 * 1024 * 1024 {
-            usdc_decompress_chunked(&tok_slice[16..16 + comp], uncomp)?
-        } else {
-            tok_slice.to_vec()
+    // TOKENS: [numTokens u64][uncompSize u64][compSize u64][TfFastCompression]
+    let tok_sec = usdc_section(bytes, &sections, "TOKENS")?;
+    let mut pos = 0usize;
+    let num_tokens = usdc_u64(tok_sec, &mut pos)? as usize;
+    let uncomp_size = usdc_u64(tok_sec, &mut pos)? as usize;
+    let comp_size = usdc_u64(tok_sec, &mut pos)? as usize;
+    let comp = usdc_slice(tok_sec, &mut pos, comp_size)?;
+    let raw_tokens = usdc_tf_decompress(comp, uncomp_size)?;
+    if raw_tokens.len() != uncomp_size {
+        return Err("USDC TOKENS decompressed size mismatch".into());
+    }
+    let mut tokens: Vec<String> = Vec::with_capacity(num_tokens);
+    for chunk in raw_tokens.split(|&b| b == 0) {
+        if tokens.len() >= num_tokens {
+            break;
         }
-    } else {
-        tok_slice.to_vec()
+        tokens.push(String::from_utf8_lossy(chunk).into_owned());
+    }
+    if tokens.len() != num_tokens {
+        return Err(format!(
+            "USDC TOKENS claims {num_tokens} tokens, found {}",
+            tokens.len()
+        ));
+    }
+
+    // FIELDS: [numFields u64][compressed token indexes][repsSize u64][TfFastCompression of u64 reps]
+    let fields_sec = usdc_section(bytes, &sections, "FIELDS")?;
+    let mut pos = 0usize;
+    let num_fields = usdc_u64(fields_sec, &mut pos)? as usize;
+    let field_token_idx = usdc_read_compressed_ints(fields_sec, &mut pos, num_fields, false)?;
+    let reps_size = usdc_u64(fields_sec, &mut pos)? as usize;
+    let reps_comp = usdc_slice(fields_sec, &mut pos, reps_size)?;
+    let reps_raw = usdc_tf_decompress(reps_comp, num_fields.saturating_mul(8))?;
+    if reps_raw.len() != num_fields.saturating_mul(8) {
+        return Err("USDC FIELDS value-rep decompressed size mismatch".into());
+    }
+    let mut fields: Vec<(usize, UsdcRep)> = Vec::with_capacity(num_fields);
+    for i in 0..num_fields {
+        let tok_idx = usize::try_from(field_token_idx[i])
+            .map_err(|_| "USDC FIELDS token index negative".to_string())?;
+        if tok_idx >= tokens.len() {
+            return Err(format!("USDC FIELDS token index {tok_idx} out of range"));
+        }
+        let raw = u64::from_le_bytes(reps_raw[i * 8..i * 8 + 8].try_into().unwrap());
+        fields.push((tok_idx, usdc_decode_rep(raw)));
+    }
+
+    // FIELDSETS: [numFieldSetVals u64][compressed ints], flat groups of
+    // field indexes terminated by the sentinel FieldIndex (~0u32 == -1).
+    let fs_sec = usdc_section(bytes, &sections, "FIELDSETS")?;
+    let mut pos = 0usize;
+    let num_fs_vals = usdc_u64(fs_sec, &mut pos)? as usize;
+    let fieldsets = usdc_read_compressed_ints(fs_sec, &mut pos, num_fs_vals, false)?;
+
+    // PATHS: [totalPaths u64][encodedPaths u64][pathIndexes][elementTokenIndexes][jumps]
+    let paths_sec = usdc_section(bytes, &sections, "PATHS")?;
+    let mut pos = 0usize;
+    let total_paths = usdc_u64(paths_sec, &mut pos)? as usize;
+    let encoded_paths = usdc_u64(paths_sec, &mut pos)? as usize;
+    let path_indexes = usdc_read_compressed_ints(paths_sec, &mut pos, encoded_paths, false)?;
+    let elem_tokens = usdc_read_compressed_ints(paths_sec, &mut pos, encoded_paths, false)?;
+    let jumps = usdc_read_compressed_ints(paths_sec, &mut pos, encoded_paths, false)?;
+    let mut paths: Vec<Option<String>> = vec![None; total_paths];
+    {
+        // Iterative form of _BuildDecompressedPathsImpl: sibling subtrees
+        // are pushed on a stack and processed after the child subtree.
+        let mut stack: Vec<(usize, Option<String>)> = vec![(0, None)];
+        while let Some((start, start_parent)) = stack.pop() {
+            let mut cur = start;
+            let mut parent = start_parent;
+            while cur < encoded_paths {
+                let this = cur;
+                cur += 1;
+                let pidx = usize::try_from(path_indexes[this] as i32 as u32)
+                    .map_err(|_| "USDC PATHS path index overflow".to_string())?;
+                if pidx >= total_paths {
+                    return Err(format!("USDC PATHS path index {pidx} out of range"));
+                }
+                let cur_path = match &parent {
+                    None => "/".to_string(),
+                    Some(parent) => {
+                        let tok_signed = elem_tokens[this];
+                        let tok_idx = usize::try_from(tok_signed.unsigned_abs())
+                            .map_err(|_| "USDC PATHS token index overflow".to_string())?;
+                        let tok = tokens.get(tok_idx).ok_or_else(|| {
+                            format!("USDC PATHS token index {tok_idx} out of range")
+                        })?;
+                        if tok_signed < 0 {
+                            format!("{parent}.{tok}")
+                        } else if parent == "/" {
+                            format!("/{tok}")
+                        } else {
+                            format!("{parent}/{tok}")
+                        }
+                    }
+                };
+                paths[pidx] = Some(cur_path.clone());
+                let jump = jumps[this];
+                let has_child = jump > 0 || jump == -1;
+                let has_sibling = jump >= 0;
+                if has_child && has_sibling {
+                    let sibling = this
+                        .checked_add(usize::try_from(jump).unwrap_or(usize::MAX))
+                        .ok_or_else(|| "USDC PATHS jump overflow".to_string())?;
+                    if sibling >= encoded_paths {
+                        return Err("USDC PATHS sibling jump out of range".into());
+                    }
+                    stack.push((sibling, parent.clone()));
+                }
+                if has_child {
+                    parent = Some(cur_path);
+                }
+                if !has_child && !has_sibling {
+                    break;
+                }
+            }
+        }
+    }
+    let paths: Vec<String> = paths
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| p.ok_or_else(|| format!("USDC PATHS path {i} was never encoded")))
+        .collect::<Result<_, _>>()?;
+
+    // SPECS: [numSpecs u64][pathIndexes][fieldSetIndexes][specTypes]
+    let specs_sec = usdc_section(bytes, &sections, "SPECS")?;
+    let mut pos = 0usize;
+    let num_specs = usdc_u64(specs_sec, &mut pos)? as usize;
+    let spec_paths = usdc_read_compressed_ints(specs_sec, &mut pos, num_specs, false)?;
+    let spec_fieldsets = usdc_read_compressed_ints(specs_sec, &mut pos, num_specs, false)?;
+    let spec_types = usdc_read_compressed_ints(specs_sec, &mut pos, num_specs, false)?;
+
+    // Assemble prims from specs. Spec types: 1 attribute, 6 prim, 7 pseudo-root.
+    let mut root_fields: HashMap<String, UsdcRep> = HashMap::new();
+    let mut prims: Vec<UsdcPrimInfo> = Vec::new();
+    let mut prim_by_path: HashMap<String, usize> = HashMap::new();
+    let prim_index = |path: &str,
+                      prims: &mut Vec<UsdcPrimInfo>,
+                      by_path: &mut HashMap<String, usize>|
+     -> usize {
+        if let Some(&i) = by_path.get(path) {
+            return i;
+        }
+        let i = prims.len();
+        prims.push(UsdcPrimInfo {
+            path: path.to_string(),
+            type_name: None,
+            attrs: HashMap::new(),
+            interpolations: HashMap::new(),
+        });
+        by_path.insert(path.to_string(), i);
+        i
     };
-    let _ = specs_sec;
-    let _ = max_faces;
-    Err("USDC binary crate uses packed integer/field-rep tables; export as .usda or uncompressed .abc/.fbx/.glb/.ply/.obj for full mesh interchange".into())
+    for s in 0..num_specs {
+        let pidx = usize::try_from(spec_paths[s] as i32 as u32)
+            .map_err(|_| "USDC SPECS path index overflow".to_string())?;
+        let path = paths
+            .get(pidx)
+            .ok_or_else(|| format!("USDC SPECS path index {pidx} out of range"))?
+            .clone();
+        let fs_start = usize::try_from(spec_fieldsets[s] as i32 as u32)
+            .map_err(|_| "USDC SPECS field-set index overflow".to_string())?;
+        // Field-set entries from fs_start until the -1 sentinel.
+        let mut spec_fields: Vec<(String, UsdcRep)> = Vec::new();
+        let mut f = fs_start;
+        while f < fieldsets.len() {
+            let v = fieldsets[f];
+            if v == -1 {
+                break;
+            }
+            let fidx = usize::try_from(v as i32 as u32)
+                .map_err(|_| "USDC FIELDSETS field index overflow".to_string())?;
+            let (tok_idx, rep) = *fields
+                .get(fidx)
+                .ok_or_else(|| format!("USDC FIELDSETS field index {fidx} out of range"))?;
+            spec_fields.push((tokens[tok_idx].clone(), rep));
+            f += 1;
+        }
+        match spec_types[s] {
+            7 => {
+                for (name, rep) in spec_fields {
+                    root_fields.entry(name).or_insert(rep);
+                }
+            }
+            6 => {
+                let idx = prim_index(&path, &mut prims, &mut prim_by_path);
+                for (name, rep) in &spec_fields {
+                    if name == "typeName" {
+                        prims[idx].type_name = Some(usdc_token(&tokens, *rep)?);
+                    }
+                }
+            }
+            1 => {
+                let Some(dot) = path.rfind('.') else { continue };
+                let (parent, attr) = (&path[..dot], &path[dot + 1..]);
+                let idx = prim_index(parent, &mut prims, &mut prim_by_path);
+                for (name, rep) in &spec_fields {
+                    match name.as_str() {
+                        "default" => {
+                            prims[idx].attrs.entry(attr.to_string()).or_insert(*rep);
+                        }
+                        "interpolation" => {
+                            if let Ok(v) = usdc_token(&tokens, *rep) {
+                                prims[idx]
+                                    .interpolations
+                                    .entry(attr.to_string())
+                                    .or_insert(v);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let yup = match root_fields.get("upAxis") {
+        Some(rep) => usdc_token(&tokens, *rep)? == "Y",
+        None => false,
+    };
+
+    let mut mesh = PolyMesh::new();
+    let mut normal_acc: Vec<Vec3> = Vec::new();
+    let mut normal_cnt: Vec<u32> = Vec::new();
+    let mut weld: HashMap<(i64, i64, i64), usize> = HashMap::new();
+
+    for prim in prims
+        .iter()
+        .filter(|p| p.type_name.as_deref() == Some("Mesh"))
+    {
+        let Some(&points_rep) = prim.attrs.get("points") else {
+            continue;
+        };
+        let Some(&counts_rep) = prim.attrs.get("faceVertexCounts") else {
+            continue;
+        };
+        let Some(&indices_rep) = prim.attrs.get("faceVertexIndices") else {
+            continue;
+        };
+        let orig_pts = usdc_vec3_array(bytes, points_rep, ver)?;
+        let counts_i = usdc_int_array(bytes, counts_rep, ver)?;
+        let counts = usdc_checked_usize(&counts_i, "faceVertexCounts")?;
+        let indices_i = usdc_int_array(bytes, indices_rep, ver)?;
+        let indices = usdc_checked_usize(&indices_i, "faceVertexIndices")?;
+        if orig_pts.is_empty() || counts.is_empty() || indices.is_empty() {
+            continue;
+        }
+        // Ancestor xform chain, innermost prim first (GEO-03).
+        let mut chain: Vec<(Option<[f64; 3]>, Option<[f64; 3]>, Option<[f64; 3]>)> = Vec::new();
+        {
+            let mut levels: Vec<String> = vec![prim.path.clone()];
+            let mut cur = prim.path.clone();
+            while let Some(idx) = cur.rfind('/') {
+                if idx == 0 {
+                    levels.push("/".to_string());
+                    break;
+                }
+                cur.truncate(idx);
+                levels.push(cur.clone());
+            }
+            for lvl in &levels {
+                let mut t = None;
+                let mut r = None;
+                let mut s = None;
+                if let Some(&pi) = prim_by_path.get(lvl) {
+                    let anc = &prims[pi];
+                    if let Some(&rep) = anc.attrs.get("xformOp:translate") {
+                        t = Some(usdc_vec3_scalar(bytes, rep)?);
+                    }
+                    if let Some(&rep) = anc.attrs.get("xformOp:rotateXYZ") {
+                        r = Some(usdc_vec3_scalar(bytes, rep)?);
+                    }
+                    if let Some(&rep) = anc.attrs.get("xformOp:scale") {
+                        s = Some(usdc_vec3_scalar(bytes, rep)?);
+                    }
+                }
+                chain.push((t, r, s));
+            }
+        }
+        let apply_chain = |p: Vec3, with_translation: bool| -> Vec3 {
+            let mut q = p;
+            for (ct, cr, cs) in &chain {
+                if with_translation {
+                    q = Vec3::new(
+                        q.x * cs.map_or(1.0, |s| s[0]),
+                        q.y * cs.map_or(1.0, |s| s[1]),
+                        q.z * cs.map_or(1.0, |s| s[2]),
+                    );
+                } else {
+                    q = Vec3::new(
+                        q.x / cs.map_or(1.0, |s| if s[0] != 0.0 { s[0] } else { 1.0 }),
+                        q.y / cs.map_or(1.0, |s| if s[1] != 0.0 { s[1] } else { 1.0 }),
+                        q.z / cs.map_or(1.0, |s| if s[2] != 0.0 { s[2] } else { 1.0 }),
+                    );
+                }
+                if let Some(r) = cr {
+                    let (rx, ry, rz) = (r[0].to_radians(), r[1].to_radians(), r[2].to_radians());
+                    let (sx, cx) = (rx.sin(), rx.cos());
+                    let (sy, cy) = (ry.sin(), ry.cos());
+                    let (sz, cz) = (rz.sin(), rz.cos());
+                    q = Vec3::new(q.x, q.y * cx - q.z * sx, q.y * sx + q.z * cx);
+                    q = Vec3::new(q.x * cy + q.z * sy, q.y, -q.x * sy + q.z * cy);
+                    q = Vec3::new(q.x * cz - q.y * sz, q.x * sz + q.y * cz, q.z);
+                }
+                if with_translation {
+                    if let Some(t) = ct {
+                        q = q + Vec3::new(t[0], t[1], t[2]);
+                    }
+                }
+            }
+            if yup {
+                Vec3::new(q.x, -q.z, q.y)
+            } else {
+                q
+            }
+        };
+        let raw_pts: Vec<Vec3> = orig_pts.iter().map(|&p| apply_chain(p, true)).collect();
+
+        let uvs: Vec<[f32; 2]> = match prim.attrs.get("primvars:st") {
+            Some(&rep) => usdc_vec2_array(bytes, rep, ver)?,
+            None => Vec::new(),
+        };
+        let uv_indices: Vec<usize> = match prim.attrs.get("primvars:st:indices") {
+            Some(&rep) => {
+                usdc_checked_usize(&usdc_int_array(bytes, rep, ver)?, "primvars:st:indices")?
+            }
+            None => Vec::new(),
+        };
+        let (normals_name, normals_raw, normal_interp): (Option<&str>, Vec<Vec3>, Option<String>) =
+            if let Some(&rep) = prim.attrs.get("primvars:normals") {
+                (
+                    Some("primvars:normals"),
+                    usdc_vec3_array(bytes, rep, ver)?,
+                    prim.interpolations.get("primvars:normals").cloned(),
+                )
+            } else if let Some(&rep) = prim.attrs.get("normals") {
+                (
+                    Some("normals"),
+                    usdc_vec3_array(bytes, rep, ver)?,
+                    prim.interpolations.get("normals").cloned(),
+                )
+            } else {
+                (None, Vec::new(), None)
+            };
+        let normal_indices: Vec<usize> = match normals_name {
+            Some("primvars:normals") => match prim.attrs.get("primvars:normals:indices") {
+                Some(&rep) => usdc_checked_usize(
+                    &usdc_int_array(bytes, rep, ver)?,
+                    "primvars:normals:indices",
+                )?,
+                None => Vec::new(),
+            },
+            Some("normals") => match prim.attrs.get("normals:indices") {
+                Some(&rep) => {
+                    usdc_checked_usize(&usdc_int_array(bytes, rep, ver)?, "normals:indices")?
+                }
+                None => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+
+        let mut bb = Aabb::empty();
+        for &p in &raw_pts {
+            bb.include(p);
+        }
+        let extent = bb.size().len();
+        let quant = if bb.is_valid() && extent.is_finite() && extent > 0.0 {
+            (1e5 / extent.clamp(1e-12, 1.0)).min(1e12)
+        } else {
+            1e5
+        };
+        let mut cursor = 0usize;
+        for (face_idx, &cnt) in counts.iter().enumerate() {
+            if cursor + cnt > indices.len() {
+                return Err("USDC faceVertexIndices shorter than sum of faceVertexCounts".into());
+            }
+            let slice = &indices[cursor..cursor + cnt];
+            let mut ring: SmallVec<[usize; 4]> = SmallVec::with_capacity(cnt);
+            let mut ring_uvs: Vec<[f32; 2]> = Vec::new();
+            for (k, &vi) in slice.iter().enumerate() {
+                if vi >= raw_pts.len() {
+                    return Err(format!("USDC face vertex index {vi} out of range"));
+                }
+                let p = raw_pts[vi];
+                let key = (
+                    (p.x * quant).round() as i64,
+                    (p.y * quant).round() as i64,
+                    (p.z * quant).round() as i64,
+                );
+                let mapped = *weld.entry(key).or_insert_with(|| mesh.add_vert(p));
+                if !normals_raw.is_empty() {
+                    let ni = if !normal_indices.is_empty() {
+                        normal_indices.get(cursor + k).copied().unwrap_or(vi)
+                    } else {
+                        match normal_interp.as_deref() {
+                            Some("uniform") => face_idx.min(normals_raw.len() - 1),
+                            Some("constant") => 0,
+                            Some("faceVarying") => cursor + k,
+                            Some("vertex") => vi,
+                            _ if normals_raw.len() == indices.len() => cursor + k,
+                            _ => vi,
+                        }
+                    };
+                    if let Some(&n0) = normals_raw.get(ni) {
+                        let q = apply_chain(n0, false);
+                        if normal_acc.len() <= mapped {
+                            normal_acc.resize(mapped + 1, Vec3::ZERO);
+                            normal_cnt.resize(mapped + 1, 0);
+                        }
+                        normal_acc[mapped] = normal_acc[mapped] + q;
+                        normal_cnt[mapped] += 1;
+                    }
+                }
+                if ring.last().copied() != Some(mapped) {
+                    ring.push(mapped);
+                    if !uvs.is_empty() {
+                        let ui = if !uv_indices.is_empty() {
+                            uv_indices.get(cursor + k).copied().unwrap_or(vi)
+                        } else if uvs.len() == indices.len() {
+                            cursor + k
+                        } else {
+                            vi
+                        };
+                        if let Some(&uv) = uvs.get(ui) {
+                            ring_uvs.push(uv);
+                        }
+                    }
+                }
+            }
+            if ring.len() >= 3 && ring.first() == ring.last() {
+                ring.pop();
+                ring_uvs.pop();
+            }
+            if ring.len() >= 3 {
+                if mesh.faces.len() >= max_faces {
+                    return Err(format!("USDC exceeds max face budget ({max_faces})"));
+                }
+                let mut f = Face::new(ring, mesh.alloc_lineage(), 0).with_tag("imported");
+                if ring_uvs.len() == f.verts.len() {
+                    f.uvs = ring_uvs;
+                }
+                mesh.faces.push(f);
+            }
+            cursor += cnt;
+        }
+    }
+
+    if normal_cnt.iter().any(|&c| c > 0) {
+        mesh.vertex_normals = (0..mesh.verts.len())
+            .map(|i| {
+                let a = normal_acc.get(i).copied().unwrap_or(Vec3::ZERO);
+                if a.len_sq() > 1e-18 {
+                    a.normalized()
+                } else {
+                    Vec3::ZERO
+                }
+            })
+            .collect();
+    }
+    if mesh.faces.is_empty() {
+        return Err("USDC contained no valid Mesh geometry".into());
+    }
+    let inv = crate::invariants::MeshInvariants::compute(&mesh);
+    if inv.boundary_edges == 0 && inv.signed_volume < 0.0 {
+        mesh.flip_winding();
+    }
+    Ok(mesh)
 }
 
 /// Import a USD (`.usda` ASCII stage or `.usdc` PXR-USDC binary crate) mesh with limits.
@@ -533,6 +1490,40 @@ def Mesh "Quad" {
         hdr.resize(96, 0);
         let err = read_usd_bytes_with_limits(&hdr, 1024 * 1024, 1000).unwrap_err();
         assert!(err.contains("TOKENS"));
+    }
+
+    #[test]
+    fn usdc_blender_cube_fixture_decodes_meshes_uvs_and_uniform_normals() {
+        // GEO-03: real PXR-USDC crate exported by Blender 5.3.1 from its
+        // default scene (two overlapping unit cubes under Xform prims).
+        // Exercises TOKENS/FIELDS/FIELDSETS/PATHS/SPECS, compressed-int
+        // arrays (faceVertexIndices, primvars:st:indices), Vec3f points,
+        // faceVarying UV indices, and uniform-interpolation normals
+        // (one normal per face).
+        let bytes = include_bytes!("test_fixtures/blender_cube.usdc");
+        let m = read_usd_bytes_with_limits(bytes, 1024 * 1024, 10_000).unwrap();
+        assert_eq!(m.faces.len(), 12);
+        assert_eq!(m.verts.len(), 8);
+        // Two coincident closed cubes: signed volume double-counts.
+        assert!(
+            (m.signed_volume().abs() - 16.0).abs() < 1e-6,
+            "signed volume {}",
+            m.signed_volume()
+        );
+        assert_eq!(m.faces[0].uvs.len(), 4);
+        assert_eq!(m.vertex_normals.len(), m.verts.len());
+        for n in &m.vertex_normals {
+            assert!(
+                (n.len() - 1.0).abs() < 1e-9
+                    && (n.x.abs() - 1.0 / 3f64.sqrt()).abs() < 1e-9
+                    && (n.y.abs() - 1.0 / 3f64.sqrt()).abs() < 1e-9
+                    && (n.z.abs() - 1.0 / 3f64.sqrt()).abs() < 1e-9,
+                "corner normal should be the normalized face-normal average: {n:?}"
+            );
+        }
+        assert!(
+            matches!(m.verts.first(), Some(v) if v.x.abs() == 1.0 && v.y.abs() == 1.0 && v.z.abs() == 1.0)
+        );
     }
 
     #[test]
