@@ -284,12 +284,72 @@ struct ParsedFbxConn {
     property: Option<String>,
 }
 
+/// Declared FBX axis system (GlobalSettings): which file axis is
+/// Coord/Front/Up (0=X, 1=Y, 2=Z) with signs. Converts file space to
+/// engine Z-up (audit F1). Absent declaration = identity (legacy files).
+#[derive(Clone, Copy)]
+struct FbxAxisDecl {
+    coord: i32,
+    coord_sign: f64,
+    front: i32,
+    front_sign: f64,
+    up: i32,
+    up_sign: f64,
+}
+
+impl FbxAxisDecl {
+    fn new(
+        coord: i32,
+        coord_sign: f64,
+        front: i32,
+        front_sign: f64,
+        up: i32,
+        up_sign: f64,
+    ) -> Option<Self> {
+        let axes = [coord, front, up];
+        if axes.iter().any(|a| !(0..=2).contains(a)) {
+            return None;
+        }
+        if coord == front || coord == up || front == up {
+            return None;
+        }
+        if [coord_sign, front_sign, up_sign].iter().any(|s| s.abs() != 1.0) {
+            return None;
+        }
+        Some(Self { coord, coord_sign, front, front_sign, up, up_sign })
+    }
+
+    fn convert(&self, v: Vec3) -> Vec3 {
+        let c = [v.x, v.y, v.z];
+        Vec3::new(
+            self.coord_sign * c[self.coord as usize],
+            self.front_sign * c[self.front as usize],
+            self.up_sign * c[self.up as usize],
+        )
+    }
+
+    fn det_sign(&self) -> f64 {
+        let p = [self.coord, self.front, self.up];
+        let mut inversions = 0i32;
+        for a in 0..3 {
+            for b in a + 1..3 {
+                if p[a] > p[b] {
+                    inversions += 1;
+                }
+            }
+        }
+        let perm = if inversions % 2 == 0 { 1.0 } else { -1.0 };
+        perm * self.coord_sign * self.front_sign * self.up_sign
+    }
+}
+
 struct ParsedFbxScene {
     geoms: Vec<(ParsedFbxGeom, ([f64; 3], [f64; 3], [f64; 3]))>,
     bones: Vec<FbxBone>,
     /// Skin clusters keyed by index into `geoms`.
     clusters_by_geom: HashMap<usize, Vec<ParsedFbxCluster>>,
     curves: Vec<FbxAnimCurve>,
+    axis: Option<FbxAxisDecl>,
 }
 
 const FBX_KTIME_TICKS_PER_SEC: f64 = 46186158000.0;
@@ -515,6 +575,10 @@ fn extract_binary_fbx(bytes: &[u8]) -> Result<ParsedFbxScene, String> {
     let mut bind_matrices: HashMap<i64, [f64; 16]> = HashMap::new();
     let mut curve_data: HashMap<i64, (Vec<f64>, Vec<f64>)> = HashMap::new();
     let mut conns: Vec<ParsedFbxConn> = Vec::new();
+    // Declared axis system pieces (audit F1); signs default +1.
+    let (mut ax_coord, mut ax_front, mut ax_up): (Option<i32>, Option<i32>, Option<i32>) =
+        (None, None, None);
+    let (mut ax_cs, mut ax_fs, mut ax_us) = (1.0f64, 1.0f64, 1.0f64);
 
     for root in &roots {
         if root.name == "Objects" {
@@ -762,6 +826,26 @@ fn extract_binary_fbx(bytes: &[u8]) -> Result<ParsedFbxScene, String> {
                     }
                 }
             }
+        } else if root.name == "GlobalSettings" {
+            for sub in &root.children {
+                if sub.name == "Properties70" {
+                    for p in &sub.children {
+                        if p.name != "P" {
+                            continue;
+                        }
+                        let val = p.props.get(4).and_then(prop_f64);
+                        match fbx_prop_str(p.props.first()).as_deref() {
+                            Some("CoordAxis") => ax_coord = val.map(|v| v as i32),
+                            Some("FrontAxis") => ax_front = val.map(|v| v as i32),
+                            Some("UpAxis") => ax_up = val.map(|v| v as i32),
+                            Some("CoordAxisSign") => ax_cs = val.unwrap_or(1.0),
+                            Some("FrontAxisSign") => ax_fs = val.unwrap_or(1.0),
+                            Some("UpAxisSign") => ax_us = val.unwrap_or(1.0),
+                            _ => {}
+                        }
+                    }
+                }
+            }
         } else if root.name == "Connections" {
             for c in &root.children {
                 if c.name == "C" && c.props.len() >= 3 {
@@ -808,11 +892,16 @@ fn extract_binary_fbx(bytes: &[u8]) -> Result<ParsedFbxScene, String> {
         &conns,
         &geom_index_by_id,
     );
+    let axis = match (ax_coord, ax_front, ax_up) {
+        (Some(c), Some(f), Some(u)) => FbxAxisDecl::new(c, ax_cs, f, ax_fs, u, ax_us),
+        _ => None,
+    };
     Ok(ParsedFbxScene {
         geoms,
         bones,
         clusters_by_geom,
         curves,
+        axis,
     })
 }
 
@@ -861,6 +950,26 @@ fn parse_ascii_lcl(body: &str, prop: &str) -> Option<[f64; 3]> {
             }
         }
         search = start + needle.len();
+    }
+    None
+}
+
+/// Last integer token on the Properties70 line naming `name` (audit F1
+/// ASCII axis parsing): `P: "UpAxis", "int", "Integer", "", 1`.
+fn ascii_prop_int(block: &str, name: &str) -> Option<i32> {
+    let needle = format!("\"{name}\"");
+    for line in block.lines() {
+        if line.contains(&needle) {
+            for tok in line
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|t| !t.is_empty())
+                .rev()
+            {
+                if let Ok(v) = tok.trim_matches('"').parse::<i32>() {
+                    return Some(v);
+                }
+            }
+        }
     }
     None
 }
@@ -1208,11 +1317,28 @@ fn extract_ascii_fbx(text: &str) -> Result<ParsedFbxScene, String> {
         &conns,
         &geom_index_by_id,
     );
+    // Audit F1: declared axis system from GlobalSettings (ASCII scrape).
+    let axis = ascii_scan_blocks(text, "GlobalSettings:")
+        .first()
+        .and_then(|(_h, body)| {
+            let coord = ascii_prop_int(body, "CoordAxis")?;
+            let front = ascii_prop_int(body, "FrontAxis")?;
+            let up = ascii_prop_int(body, "UpAxis")?;
+            FbxAxisDecl::new(
+                coord,
+                ascii_prop_int(body, "CoordAxisSign").unwrap_or(1) as f64,
+                front,
+                ascii_prop_int(body, "FrontAxisSign").unwrap_or(1) as f64,
+                up,
+                ascii_prop_int(body, "UpAxisSign").unwrap_or(1) as f64,
+            )
+        });
     Ok(ParsedFbxScene {
         geoms: out,
         bones,
         clusters_by_geom,
         curves,
+        axis,
     })
 }
 
@@ -1253,9 +1379,10 @@ pub fn write_fbx_ascii_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
     s.push_str("; FBX 7.4.0 project file\n");
     s.push_str("FBXHeaderExtension:  {\n    FBXHeaderVersion: 1003\n    FBXVersion: 7400\n}\n");
     s.push_str("GlobalSettings:  {\n    Version: 1000\n    Properties70:  {\n");
-    s.push_str("        P: \"UpAxis\", \"int\", \"Integer\", \"\", 1\n");
+    // Audit F1: declare the Z-up frame we actually write raw coordinates in.
+    s.push_str("        P: \"UpAxis\", \"int\", \"Integer\", \"\", 2\n");
     s.push_str("        P: \"UpAxisSign\", \"int\", \"Integer\", \"\", 1\n");
-    s.push_str("        P: \"FrontAxis\", \"int\", \"Integer\", \"\", 2\n");
+    s.push_str("        P: \"FrontAxis\", \"int\", \"Integer\", \"\", 1\n");
     s.push_str("        P: \"FrontAxisSign\", \"int\", \"Integer\", \"\", 1\n");
     s.push_str("        P: \"CoordAxis\", \"int\", \"Integer\", \"\", 0\n");
     s.push_str("        P: \"CoordAxisSign\", \"int\", \"Integer\", \"\", 1\n");
@@ -1418,6 +1545,7 @@ fn extract_fbx_scene(bytes: &[u8], max_bytes: usize) -> Result<ParsedFbxScene, S
 fn build_fbx_mesh(
     geoms: Vec<(ParsedFbxGeom, ([f64; 3], [f64; 3], [f64; 3]))>,
     max_faces: usize,
+    axis: Option<FbxAxisDecl>,
 ) -> Result<(PolyMesh, Vec<Vec<Option<usize>>>), String> {
     if geoms.is_empty() {
         return Err("FBX contained no mesh geometry".into());
@@ -1445,6 +1573,8 @@ fn build_fbx_mesh(
             p = Vec3::new(p.x * cy + p.z * sy, p.y, -p.x * sy + p.z * cy);
             p = Vec3::new(p.x * cz - p.y * sz, p.x * sz + p.y * cz, p.z);
             let p = p + shift;
+            // Audit F1: declared file axes -> engine Z-up, after model TRS.
+            let p = axis.map(|a| a.convert(p)).unwrap_or(p);
             bb.include(p);
             p
         }).collect();
@@ -1506,7 +1636,7 @@ fn build_fbx_mesh(
                     q = Vec3::new(q.x, q.y * cx - q.z * sx, q.y * sx + q.z * cx);
                     q = Vec3::new(q.x * cy + q.z * sy, q.y, -q.x * sy + q.z * cy);
                     q = Vec3::new(q.x * cz - q.y * sz, q.x * sz + q.y * cz, q.z);
-                    q
+                    axis.map(|a| a.convert(q)).unwrap_or(q)
                 })
             } else {
                 None
@@ -1562,6 +1692,11 @@ fn build_fbx_mesh(
     if mesh.faces.is_empty() {
         return Err("FBX contained no valid polygon faces".into());
     }
+    // Audit F1: a negative-determinant axis declaration reflects the
+    // geometry; restore winding orientation before the volume check.
+    if axis.is_some_and(|a| a.det_sign() < 0.0) {
+        mesh.flip_winding();
+    }
     let inv = crate::invariants::MeshInvariants::compute(&mesh);
     if inv.boundary_edges == 0 && inv.signed_volume < 0.0 {
         mesh.flip_winding();
@@ -1576,7 +1711,7 @@ pub fn read_fbx_bytes_with_limits(
     max_faces: usize,
 ) -> Result<PolyMesh, String> {
     let scene = extract_fbx_scene(bytes, max_bytes)?;
-    Ok(build_fbx_mesh(scene.geoms, max_faces)?.0)
+    Ok(build_fbx_mesh(scene.geoms, max_faces, scene.axis)?.0)
 }
 
 /// Import a binary or ASCII `.fbx` with its rig side-channel (GEO-03):
@@ -1594,8 +1729,9 @@ pub fn read_fbx_rigged_bytes_with_limits(
         bones,
         clusters_by_geom,
         curves,
+        axis,
     } = scene;
-    let (mesh, vert_maps) = build_fbx_mesh(geoms, max_faces)?;
+    let (mesh, vert_maps) = build_fbx_mesh(geoms, max_faces, axis)?;
     let mut skin_weights: Vec<FbxSkinWeight> = Vec::new();
     // Deterministic order: geometry index, then cluster, then index list.
     let mut geom_keys: Vec<usize> = clusters_by_geom.keys().copied().collect();
@@ -1879,6 +2015,50 @@ Objects:  {
 
         let m = read_fbx_bytes_with_limits(&bin, 1024 * 1024, 1000).unwrap();
         assert_quad_at(&m, expected);
+    }
+
+    #[test]
+    fn fbx_ascii_declared_yup_axes_convert_to_zup() {
+        // Audit F1 regression: GlobalSettings declares Y-up (UpAxis=1,
+        // FrontAxis=2 sign -1, CoordAxis=0); the file-space XZ quad at
+        // y=2 must land in the engine XY... Z-up vertical plane z=2.
+        let ascii = br#"; FBX 7.4.0 project file
+GlobalSettings:  {
+    Properties70:  {
+        P: "UpAxis", "int", "Integer", "", 1
+        P: "UpAxisSign", "int", "Integer", "", 1
+        P: "FrontAxis", "int", "Integer", "", 2
+        P: "FrontAxisSign", "int", "Integer", "", -1
+        P: "CoordAxis", "int", "Integer", "", 0
+        P: "CoordAxisSign", "int", "Integer", "", 1
+    }
+}
+Objects:  {
+    Geometry: 1001, "Geometry::Quad", "Mesh" {
+        Vertices: *12 { a: 0,2,0, 2,2,0, 2,2,1, 0,2,1 }
+        PolygonVertexIndex: *4 { a: 0,1,2,-4 }
+    }
+    Model: 2002, "Model::Quad", "Mesh" {
+        Properties70:  {
+            P: "Lcl Translation", "Lcl Translation", "", "A", 0, 0, 0
+            P: "Lcl Rotation", "Lcl Rotation", "", "A", 0, 0, 0
+            P: "Lcl Scaling", "Lcl Scaling", "", "A", 1, 1, 1
+        }
+    }
+}
+"#;
+        let m = read_fbx_bytes_with_limits(ascii, 1024 * 1024, 1000).unwrap();
+        let bb = m.aabb();
+        let size = bb.size();
+        assert!(
+            (size.x - 2.0).abs() < 1e-9 && (size.y - 1.0).abs() < 1e-9 && size.z.abs() < 1e-9,
+            "F1: Y-up quad must convert to Z-up plane, aabb size {size:?}"
+        );
+        assert!(
+            m.verts.iter().all(|v| (v.z - 2.0).abs() < 1e-9),
+            "F1: all verts must sit at engine z=2, got {:?}",
+            m.verts
+        );
     }
 
     #[test]
