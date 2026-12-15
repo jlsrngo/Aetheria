@@ -1635,15 +1635,28 @@ pub(super) fn op_adjacency(mesh: &PolyMesh) -> Vec<BTreeSet<usize>> {
 }
 
 pub(super) fn op_face_normal(mesh: &PolyMesh, face: &Face) -> Vec3 {
-    if face.verts.len() < 3 {
-        return Vec3::Z;
+    let n = face.verts.len();
+    if n < 3 {
+        return Vec3::ZERO;
     }
-    let a = mesh.verts[face.verts[0]];
-    let n = (mesh.verts[face.verts[1]] - a).cross(mesh.verts[face.verts[2]] - a);
-    if n.len() > 1e-15 {
-        n.normalized()
+    // Audit A18: whole-loop Newell (Blender bmesh_polygon), not the
+    // first-three-verts cross with an arbitrary +Z fallback — collinear
+    // leading corners of a valid n-gon must not poison callers.
+    // Degenerate loops return ZERO; callers degrade gracefully
+    // (projection fan fallback / planar-true / no concave corners).
+    let origin = mesh.verts[face.verts[0]];
+    let mut norm = Vec3::ZERO;
+    for i in 0..n {
+        let a = mesh.verts[face.verts[i]] - origin;
+        let b = mesh.verts[face.verts[(i + 1) % n]] - origin;
+        norm.x += (a.y - b.y) * (a.z + b.z);
+        norm.y += (a.z - b.z) * (a.x + b.x);
+        norm.z += (a.x - b.x) * (a.y + b.y);
+    }
+    if norm.len_sq() > 1e-24 {
+        norm.normalized()
     } else {
-        Vec3::Z
+        Vec3::ZERO
     }
 }
 
@@ -2067,6 +2080,27 @@ mod bmesh_ops_tests {
         assert_eq!(out.verts.len(), 5, "edge-pair vert collapsed");
         assert!(!out.verts.contains(&Vec3::new(0.0, 0.0, 0.0)));
         assert!(out.faces.iter().all(|f| f.verts.len() == 3 || f.verts.len() == 4));
+    }
+
+    #[test]
+    fn op_face_normal_uses_whole_loop_newell() {
+        // Audit A18: first-three-verts cross degenerates on collinear
+        // leading corners and fell back to arbitrary +Z; whole-loop
+        // Newell (Blender bmesh_polygon) must win.
+        let mut m = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 1.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        ] {
+            m.add_vert(v);
+        }
+        let f = m.add_face(smallvec::smallvec![0, 1, 2, 3, 4], 1, None);
+        let n = op_face_normal(&m, &m.faces[f]);
+        assert!(n.y.abs() > 0.999, "whole-loop normal must be +/-Y, got {n:?}");
+        assert!(n.z.abs() < 1e-9, "must not fall back to +Z, got {n:?}");
     }
 
     #[test]
