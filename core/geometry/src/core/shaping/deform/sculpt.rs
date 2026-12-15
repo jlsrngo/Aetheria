@@ -251,7 +251,9 @@ pub struct SculptParams<'a> {
     pub rest_normals: Option<&'a [Vec3]>,
 }
 
-/// Vertex adjacency (neighbors via shared face edges, with duplicates) for sculpt modes.
+/// Vertex adjacency (unique neighbors via shared face edges) for sculpt
+/// modes. Audit BD-N10: duplicates are removed so neighbor averages are
+/// not weighted by incident-face multiplicity.
 pub(super) fn sculpt_adjacency(mesh: &PolyMesh) -> Vec<Vec<usize>> {
     let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); mesh.verts.len()];
     for face in &mesh.faces {
@@ -264,6 +266,10 @@ pub(super) fn sculpt_adjacency(mesh: &PolyMesh) -> Vec<Vec<usize>> {
                 adjacency[b].push(a);
             }
         }
+    }
+    for nbrs in &mut adjacency {
+        nbrs.sort_unstable();
+        nbrs.dedup();
     }
     adjacency
 }
@@ -780,7 +786,20 @@ pub fn deform_sculpt_stroke(
         stroke_params.rest_normals = Some(rn.as_slice());
     }
     for c in centers {
-        cur = deform_sculpt_ex(&cur, mode, c, radius, strength, dir, 0, stroke_params, op_id)?;
+        // Audit BD-N2: topology-changing dabs (Trim/Simplify) invalidate
+        // index-aligned mask/rest slices; drop stale alignments instead
+        // of erroring from dab 2 onward (dab 1 still validates strictly).
+        let mut dab_params = stroke_params;
+        if dab_params.mask.is_some_and(|m| m.len() != cur.verts.len()) {
+            dab_params.mask = None;
+        }
+        if dab_params.rest_verts.is_some_and(|r| r.len() != cur.verts.len()) {
+            dab_params.rest_verts = None;
+        }
+        if dab_params.rest_normals.is_some_and(|r| r.len() != cur.verts.len()) {
+            dab_params.rest_normals = None;
+        }
+        cur = deform_sculpt_ex(&cur, mode, c, radius, strength, dir, 0, dab_params, op_id)?;
     }
     Ok(cur)
 }
@@ -842,11 +861,30 @@ fn trim_mesh_plane(
         if corners.len() < 3 {
             continue;
         }
-        let centroid = corners.iter().map(|c| c.0).fold(Vec3::ZERO, |a, p| a + p)
-            * (1.0 / corners.len() as f64);
         let signed = |p: Vec3| (p - center).dot(plane_n);
-        let clip_needed =
-            (centroid - center).len() <= radius * 1.5 && corners.iter().any(|c| signed(c.0) > 0.0);
+        // Audit BD-N8: clip based on closest approach of the face (corners
+        // and edge segments) to the brush center, not the centroid — a
+        // large face crossing the plane with a far centroid must still cut.
+        let min_dist = corners
+            .iter()
+            .map(|c| (c.0 - center).len())
+            .fold(f64::INFINITY, f64::min)
+            .min(
+                (0..corners.len())
+                    .map(|i| {
+                        let a = corners[i].0;
+                        let b = corners[(i + 1) % corners.len()].0;
+                        let ab = b - a;
+                        let t = if ab.len_sq() < 1e-24 {
+                            0.0
+                        } else {
+                            ((center - a).dot(ab) / ab.len_sq()).clamp(0.0, 1.0)
+                        };
+                        (a + ab * t - center).len()
+                    })
+                    .fold(f64::INFINITY, f64::min),
+            );
+        let clip_needed = min_dist <= radius * 1.5 && corners.iter().any(|c| signed(c.0) > 0.0);
         let ring: Vec<Corner> = if clip_needed {
             let lerp = |a: &Corner, b: &Corner, t: f64| -> Corner {
                 (
@@ -3339,6 +3377,73 @@ mod tests {
             "D3: negative smooth must not flatten the bump, z={}",
             neg.verts[center_idx].z
         );
+    }
+
+    #[test]
+    fn trim_stroke_with_mask_does_not_error_on_later_dabs() {
+        // Audit BD-N2 regression: Trim changes vertex count on dab 1;
+        // later stroke dabs must drop the stale mask instead of Err.
+        let mut tet = PolyMesh::new();
+        for v in [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        ] {
+            tet.add_vert(v);
+        }
+        for f in [[0usize, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]] {
+            tet.add_face(f.iter().copied().collect::<Vec<usize>>(), 1, None);
+        }
+        let mask = [0.0f32; 4];
+        let mut params = SculptParams::default();
+        params.mask = Some(&mask);
+        let out = deform_sculpt_stroke(
+            &tet,
+            SculptMode::Trim,
+            &[Vec3::new(0.25, 0.25, 0.25), Vec3::new(0.3, 0.3, 0.3)],
+            10.0,
+            1.0,
+            Vec3::Z,
+            0,
+            params,
+            1,
+        )
+        .expect("Trim stroke with stale mask after dab 1 must not error");
+        assert!(!out.faces.is_empty());
+    }
+
+    #[test]
+    fn trim_clips_large_face_crossing_near_brush() {
+        // Audit BD-N8 regression: a large face whose centroid is far from
+        // the brush but which crosses the trim region must still be cut.
+        let mut m = PolyMesh::new();
+        for v in [
+            Vec3::new(-1.0, -1.0, -1.0),
+            Vec3::new(1.0, -1.0, 1.0),
+            Vec3::new(30.0, 0.0, 1.0),
+            Vec3::new(-1.0, 1.0, -1.0),
+        ] {
+            m.add_vert(v);
+        }
+        m.add_face(smallvec::smallvec![0, 1, 2, 3], 1, None);
+        let out = deform_sculpt_ex(
+            &m,
+            SculptMode::Trim,
+            Vec3::ZERO,
+            2.0,
+            1.0,
+            Vec3::Z,
+            0,
+            SculptParams::default(),
+            1,
+        )
+        .expect("trim large face");
+        for v in &out.verts {
+            if v.len() < 2.5 {
+                assert!(v.z <= 1e-9, "BD-N8: vert beyond trim plane inside brush: {v:?}");
+            }
+        }
     }
 
     #[test]
