@@ -640,15 +640,26 @@ pub fn write_alembic_ogawa_file(
 // ============================================================================
 
 fn read_u64(data: &[u8], off: usize) -> Result<u64, String> {
-    if off + 8 > data.len() {
+    // Audit F27: checked offset arithmetic (corrupt offsets near
+    // usize::MAX must Err, not wrap the bounds check and panic slicing).
+    let end = off
+        .checked_add(8)
+        .ok_or_else(|| "Ogawa offset overflow".to_string())?;
+    if end > data.len() {
         return Err("unexpected EOF reading Ogawa u64".into());
     }
-    Ok(u64::from_le_bytes(data[off..off + 8].try_into().unwrap()))
+    Ok(u64::from_le_bytes(data[off..end].try_into().unwrap()))
 }
 
 fn read_ogawa_group(data: &[u8], group_off: u64) -> Result<Vec<u64>, String> {
     let off = (group_off & !DATA_FLAG_BIT) as usize;
     let cnt = read_u64(data, off)? as usize;
+    // Audit F27: bound the entry count by bytes actually present before
+    // allocating from the untrusted count.
+    let entries_bytes = data.len().saturating_sub(off + 8);
+    if cnt > entries_bytes / 8 {
+        return Err("Ogawa group entry count exceeds available data".into());
+    }
     let mut out = Vec::with_capacity(cnt);
     for i in 0..cnt {
         out.push(read_u64(data, off + 8 + i * 8)?);
@@ -659,10 +670,14 @@ fn read_ogawa_group(data: &[u8], group_off: u64) -> Result<Vec<u64>, String> {
 fn read_ogawa_data(data: &[u8], data_ref: u64) -> Result<&[u8], String> {
     let off = (data_ref & !DATA_FLAG_BIT) as usize;
     let len = read_u64(data, off)? as usize;
-    if off + 8 + len > data.len() {
+    let end = off
+        .checked_add(8)
+        .and_then(|o| o.checked_add(len))
+        .ok_or_else(|| "Ogawa data length overflow".to_string())?;
+    if end > data.len() {
         return Err("unexpected EOF reading Ogawa Data payload".into());
     }
-    Ok(&data[off + 8..off + 8 + len])
+    Ok(&data[off + 8..end])
 }
 
 fn read_u32_str(slice: &[u8], cur: &mut usize) -> Result<String, String> {
@@ -694,6 +709,10 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
 
     let c0 = read_ogawa_data(data, root_children[0])?;
     let c1 = read_ogawa_data(data, root_children[1])?;
+    // Audit F27: version payloads must hold at least the i32.
+    if c0.len() < 4 || c1.len() < 4 {
+        return Err("[CHECK] Ogawa version payload too short".into());
+    }
     let archive_version = i32::from_le_bytes(c0[0..4].try_into().unwrap());
     let file_version = i32::from_le_bytes(c1[0..4].try_into().unwrap());
     if file_version < 10000 {
@@ -731,7 +750,9 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
 
     for oi in 0..n_top_objs {
         let obj_name = read_u32_str(top_hdr_bytes, &mut hdr_cur)?;
-        let meta_idx = top_hdr_bytes[hdr_cur];
+        let meta_idx = *top_hdr_bytes
+            .get(hdr_cur)
+            .ok_or_else(|| "unexpected EOF reading Ogawa object metadata index".to_string())?;
         hdr_cur += 1;
         if meta_idx == 0xFF {
             let _ = read_u32_str(top_hdr_bytes, &mut hdr_cur)?;
@@ -742,9 +763,16 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
             continue;
         }
         let shape_grp_ref = xf_grp[0];
+        // Audit F27: sub-groups may be empty in corrupt files; index
+        // access must Err instead of panicking.
+        let ogawa_first = |grp: &Vec<u64>| -> Result<u64, String> {
+            grp.first()
+                .copied()
+                .ok_or_else(|| "Ogawa sub-group is empty".to_string())
+        };
         let xf_props_grp = read_ogawa_group(data, xf_grp[1])?;
-        let xform_comp = read_ogawa_group(data, xf_props_grp[0])?;
-        let vals_grp = read_ogawa_group(data, xform_comp[0])?;
+        let xform_comp = read_ogawa_group(data, ogawa_first(&xf_props_grp)?)?;
+        let vals_grp = read_ogawa_group(data, ogawa_first(&xform_comp)?)?;
         let mut xform_samples = Vec::with_capacity(vals_grp.len());
         for &sref in &vals_grp {
             let raw = read_ogawa_data(data, sref)?;
@@ -758,8 +786,11 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
         }
 
         let shape_grp = read_ogawa_group(data, shape_grp_ref)?;
-        let shape_props_grp = read_ogawa_group(data, shape_grp[0])?;
-        let geom_comp = read_ogawa_group(data, shape_props_grp[0])?;
+        let shape_props_grp = read_ogawa_group(data, ogawa_first(&shape_grp)?)?;
+        let geom_comp = read_ogawa_group(data, ogawa_first(&shape_props_grp)?)?;
+        if geom_comp.len() < 5 {
+            return Err("[CHECK] Ogawa geometry component group has fewer than 5 entries".into());
+        }
         let p_grp = read_ogawa_group(data, geom_comp[0])?;
         let fc_grp = read_ogawa_group(data, geom_comp[1])?;
         let fi_grp = read_ogawa_group(data, geom_comp[2])?;
@@ -769,6 +800,9 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
             let mut out = Vec::with_capacity(grp.len() / 2);
             for pair in grp.chunks_exact(2) {
                 let raw = read_ogawa_data(data, pair[0])?;
+                if raw.len() < 16 {
+                    return Err("Ogawa sample payload shorter than 16-byte header".into());
+                }
                 let payload = &raw[16..];
                 let mut pts = Vec::with_capacity(payload.len() / 12);
                 for ch in payload.chunks_exact(12) {
@@ -786,12 +820,19 @@ pub fn read_alembic_ogawa_bytes(data: &[u8]) -> Result<ParsedAlembicArchive, Str
         let point_samples = read_vec3_samples(&p_grp)?;
         let normal_samples = read_vec3_samples(&n_grp)?;
 
-        let fc_raw = &read_ogawa_data(data, fc_grp[0])?[16..];
+        let ogawa_payload16 = |grp: &Vec<u64>| -> Result<Vec<u8>, String> {
+            let raw = read_ogawa_data(data, ogawa_first(grp)?)?;
+            if raw.len() < 16 {
+                return Err("Ogawa sample payload shorter than 16-byte header".into());
+            }
+            Ok(raw[16..].to_vec())
+        };
+        let fc_raw = ogawa_payload16(&fc_grp)?;
         let face_counts: Vec<i32> = fc_raw
             .chunks_exact(4)
             .map(|c| i32::from_le_bytes(c.try_into().unwrap()))
             .collect();
-        let fi_raw = &read_ogawa_data(data, fi_grp[0])?[16..];
+        let fi_raw = ogawa_payload16(&fi_grp)?;
         let face_indices: Vec<i32> = fi_raw
             .chunks_exact(4)
             .map(|c| i32::from_le_bytes(c.try_into().unwrap()))
@@ -896,6 +937,19 @@ pub fn export_usda_animation(
 mod tests {
     use super::*;
     use crate::primitives;
+
+    #[test]
+    fn ogawa_corrupt_group_count_errors_without_panic() {
+        // Audit F27 regression: a group header claiming u64::MAX entries
+        // must Err via the bounds check, never capacity-overflow abort.
+        let mut data = Vec::new();
+        data.extend_from_slice(&OGAWA_MAGIC);
+        data.push(0u8);
+        data.extend_from_slice(&OGAWA_VERSION);
+        data.extend_from_slice(&16u64.to_le_bytes()); // root group at 16
+        data.extend_from_slice(&u64::MAX.to_le_bytes()); // bogus entry count
+        assert!(read_alembic_ogawa_bytes(&data).is_err());
+    }
 
     #[test]
     fn alembic_ogawa_and_usda_animated_export_roundtrips_frames_and_transforms() {
