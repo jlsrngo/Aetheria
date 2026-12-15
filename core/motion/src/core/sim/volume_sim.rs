@@ -4,8 +4,8 @@
 //! - Emitter injection (`density`, `temperature`, `fuel`, `velocity`)
 //! - Fuel combustion (`fuel -> heat + soot smoke`)
 //! - Thermal buoyancy + vorticity confinement
-//! - Divergence-free Jacobi Poisson pressure projection
-//! - Semi-Lagrangian trilinear backtrace advection + exponential dissipation/cooling.
+//! - Divergence-free MIC(0)-PCG Poisson pressure projection
+//! - Clamped MacCormack (BFECC) advection + exponential dissipation/cooling.
 
 use serde::{Deserialize, Serialize};
 
@@ -497,17 +497,22 @@ impl VolumeGrid3D {
             }
         }
 
-        // 3. Divergence + Jacobi Poisson pressure projection
+        // 3. Divergence + MIC(0)-PCG Poisson pressure projection
         self.project_velocity(dx, dy, dz);
 
-        // 4. Semi-Lagrangian backtrace advection for velocities & scalars
+        // 4. Clamped MacCormack / BFECC advection for velocities & scalars
         let inv_dx = 1.0 / dx;
         let inv_dy = 1.0 / dy;
         let inv_dz = 1.0 / dz;
         let (nx, ny, nz) = (self.nx, self.ny, self.nz);
 
-        let advect_scalar =
-            |src: &[f32], dst: &mut [f32], vx: &[f32], vy: &[f32], vz: &[f32], decay: f32| {
+        let vx_cur = self.vel_x.clone();
+        let vy_cur = self.vel_y.clone();
+        let vz_cur = self.vel_z.clone();
+        let mut phi_hat = vec![0.0f32; nx * ny * nz];
+        let mut advect_maccormack =
+            |src: &[f32], dst: &mut [f32], vx: &[f32], vy: &[f32], vz: &[f32], decay: f32, non_neg: bool| {
+                // Forward semi-Lagrangian estimate phi_hat.
                 for z in 0..nz {
                     for y in 0..ny {
                         for x in 0..nx {
@@ -515,32 +520,51 @@ impl VolumeGrid3D {
                             let bx = x as f32 - dt * vx[i] * inv_dx;
                             let by = y as f32 - dt * vy[i] * inv_dy;
                             let bz = z as f32 - dt * vz[i] * inv_dz;
-                            dst[i] = (sample_grid_trilinear(nx, ny, nz, src, bx, by, bz) * decay)
-                                .max(0.0);
+                            phi_hat[i] = sample_grid_trilinear(nx, ny, nz, src, bx, by, bz);
+                        }
+                    }
+                }
+                // Backward trace + BFECC error correction, clamped to donor cell extrema.
+                for z in 0..nz {
+                    for y in 0..ny {
+                        for x in 0..nx {
+                            let i = grid_idx(nx, ny, x, y, z);
+                            let bx = (x as f32 - dt * vx[i] * inv_dx).clamp(0.0, (nx - 1) as f32);
+                            let by = (y as f32 - dt * vy[i] * inv_dy).clamp(0.0, (ny - 1) as f32);
+                            let bz = (z as f32 - dt * vz[i] * inv_dz).clamp(0.0, (nz - 1) as f32);
+                            let rx = x as f32 + dt * vx[i] * inv_dx;
+                            let ry = y as f32 + dt * vy[i] * inv_dy;
+                            let rz = z as f32 + dt * vz[i] * inv_dz;
+                            let phi_rev = sample_grid_trilinear(nx, ny, nz, &phi_hat, rx, ry, rz);
+                            let corr = phi_hat[i] + 0.5 * (src[i] - phi_rev);
+
+                            let x0 = (bx.floor() as usize).min(nx - 1);
+                            let y0 = (by.floor() as usize).min(ny - 1);
+                            let z0 = (bz.floor() as usize).min(nz - 1);
+                            let x1 = (x0 + 1).min(nx - 1);
+                            let y1 = (y0 + 1).min(ny - 1);
+                            let z1 = (z0 + 1).min(nz - 1);
+                            let mut vmin = f32::INFINITY;
+                            let mut vmax = f32::NEG_INFINITY;
+                            for zz in [z0, z1] {
+                                for yy in [y0, y1] {
+                                    for xx in [x0, x1] {
+                                        let v = src[grid_idx(nx, ny, xx, yy, zz)];
+                                        vmin = vmin.min(v);
+                                        vmax = vmax.max(v);
+                                    }
+                                }
+                            }
+                            let val = corr.clamp(vmin, vmax) * decay;
+                            dst[i] = if non_neg { val.max(0.0) } else { val };
                         }
                     }
                 }
             };
 
-        let vx_cur = self.vel_x.clone();
-        let vy_cur = self.vel_y.clone();
-        let vz_cur = self.vel_z.clone();
-        for z in 0..nz {
-            for y in 0..ny {
-                for x in 0..nx {
-                    let i = grid_idx(nx, ny, x, y, z);
-                    let bx = x as f32 - dt * vx_cur[i] * inv_dx;
-                    let by = y as f32 - dt * vy_cur[i] * inv_dy;
-                    let bz = z as f32 - dt * vz_cur[i] * inv_dz;
-                    self.vel_x[i] =
-                        sample_grid_trilinear(nx, ny, nz, &vx_cur, bx, by, bz) * 0.995;
-                    self.vel_y[i] =
-                        sample_grid_trilinear(nx, ny, nz, &vy_cur, bx, by, bz) * 0.995;
-                    self.vel_z[i] =
-                        sample_grid_trilinear(nx, ny, nz, &vz_cur, bx, by, bz) * 0.995;
-                }
-            }
-        }
+        advect_maccormack(&vx_cur, &mut self.vel_x, &vx_cur, &vy_cur, &vz_cur, 0.995, false);
+        advect_maccormack(&vy_cur, &mut self.vel_y, &vx_cur, &vy_cur, &vz_cur, 0.995, false);
+        advect_maccormack(&vz_cur, &mut self.vel_z, &vx_cur, &vy_cur, &vz_cur, 0.995, false);
 
         self.project_velocity(dx, dy, dz);
 
@@ -550,35 +574,21 @@ impl VolumeGrid3D {
         let vy_f = self.vel_y.clone();
         let vz_f = self.vel_z.clone();
 
-        advect_scalar(
-            &self.density,
-            &mut self.scratch,
-            &vx_f,
-            &vy_f,
-            &vz_f,
-            d_decay,
-        );
+        advect_maccormack(&self.density, &mut self.scratch, &vx_f, &vy_f, &vz_f, d_decay, true);
         self.density.copy_from_slice(&self.scratch);
 
-        advect_scalar(
-            &self.temperature,
-            &mut self.scratch,
-            &vx_f,
-            &vy_f,
-            &vz_f,
-            t_decay,
-        );
+        advect_maccormack(&self.temperature, &mut self.scratch, &vx_f, &vy_f, &vz_f, t_decay, true);
         self.temperature.copy_from_slice(&self.scratch);
 
-        advect_scalar(&self.fuel, &mut self.scratch, &vx_f, &vy_f, &vz_f, d_decay);
+        advect_maccormack(&self.fuel, &mut self.scratch, &vx_f, &vy_f, &vz_f, d_decay, true);
         self.fuel.copy_from_slice(&self.scratch);
 
         // K-SIM7 RGB color advection (same decay as density).
-        advect_scalar(&self.color_r.clone(), &mut self.scratch, &vx_f, &vy_f, &vz_f, d_decay);
+        advect_maccormack(&self.color_r.clone(), &mut self.scratch, &vx_f, &vy_f, &vz_f, d_decay, true);
         self.color_r.copy_from_slice(&self.scratch);
-        advect_scalar(&self.color_g.clone(), &mut self.scratch, &vx_f, &vy_f, &vz_f, d_decay);
+        advect_maccormack(&self.color_g.clone(), &mut self.scratch, &vx_f, &vy_f, &vz_f, d_decay, true);
         self.color_g.copy_from_slice(&self.scratch);
-        advect_scalar(&self.color_b.clone(), &mut self.scratch, &vx_f, &vy_f, &vz_f, d_decay);
+        advect_maccormack(&self.color_b.clone(), &mut self.scratch, &vx_f, &vy_f, &vz_f, d_decay, true);
         self.color_b.copy_from_slice(&self.scratch);
 
         self.apply_boundary_conditions();
@@ -895,62 +905,111 @@ impl VolumeGrid3D {
             }
         }
 
-        // Anisotropic Red-Black Gauss-Seidel SOR pressure solver with Neumann/Dirichlet BC.
+        // MIC(0)-PCG anisotropic Poisson pressure solver with Neumann/Dirichlet BC.
         let ax = inv_dx * inv_dx;
         let ay = inv_dy * inv_dy;
         let az = inv_dz * inv_dz;
-        let diag = (2.0 * (ax + ay + az)).max(1e-12);
-        let iters = self.config.pressure_iters.clamp(4, 256);
-        let omega = 1.5f32;
-        for _ in 0..iters {
-            for color in 0..2 {
-                for z in 1..(self.nz - 1) {
-                    for y in 1..(self.ny - 1) {
-                        for x in 1..(self.nx - 1) {
-                            if (x + y + z) & 1 != color {
-                                continue;
-                            }
-                            let i = self.idx(x, y, z);
-                            let rhs = ax * (self.pressure[self.idx(x + 1, y, z)] + self.pressure[self.idx(x - 1, y, z)])
-                                + ay * (self.pressure[self.idx(x, y + 1, z)] + self.pressure[self.idx(x, y - 1, z)])
-                                + az * (self.pressure[self.idx(x, y, z + 1)] + self.pressure[self.idx(x, y, z - 1)])
-                                - self.divergence[i];
-                            let gs = rhs / diag;
-                            self.pressure[i] += omega * (gs - self.pressure[i]);
-                        }
+        let iters = self.config.pressure_iters.clamp(16, 256);
+        let n = self.nx * self.ny * self.nz;
+        let mut grid = super::pcg::PoissonGrid3D::new([self.nx, self.ny, self.nz]);
+        let mut rhs = vec![0.0f32; n];
+        let has_dirichlet =
+            self.config.open_sides || self.config.open_bottom || self.config.open_top;
+        for z in 1..(self.nz - 1) {
+            for y in 1..(self.ny - 1) {
+                for x in 1..(self.nx - 1) {
+                    let i = self.idx(x, y, z);
+                    grid.active[i] = true;
+                    rhs[i] = -self.divergence[i];
+                    let mut diag = 0.0f32;
+                    // -X / +X
+                    if x > 1 {
+                        diag += ax;
+                    } else if self.config.open_sides {
+                        diag += ax;
+                    }
+                    if x + 1 < self.nx - 1 {
+                        diag += ax;
+                        grid.a_px[i] = ax;
+                    } else if self.config.open_sides {
+                        diag += ax;
+                    }
+                    // -Y / +Y
+                    if y > 1 {
+                        diag += ay;
+                    } else if self.config.open_bottom {
+                        diag += ay;
+                    }
+                    if y + 1 < self.ny - 1 {
+                        diag += ay;
+                        grid.a_py[i] = ay;
+                    } else if self.config.open_top {
+                        diag += ay;
+                    }
+                    // -Z / +Z
+                    if z > 1 {
+                        diag += az;
+                    } else if self.config.open_sides {
+                        diag += az;
+                    }
+                    if z + 1 < self.nz - 1 {
+                        diag += az;
+                        grid.a_pz[i] = az;
+                    } else if self.config.open_sides {
+                        diag += az;
+                    }
+                    grid.adiag[i] = diag;
+                }
+            }
+        }
+        if !has_dirichlet {
+            let mut sum = 0.0f64;
+            let mut cnt = 0usize;
+            for i in 0..n {
+                if grid.active[i] {
+                    sum += rhs[i] as f64;
+                    cnt += 1;
+                }
+            }
+            if cnt > 0 {
+                let mean = (sum / cnt as f64) as f32;
+                for i in 0..n {
+                    if grid.active[i] {
+                        rhs[i] -= mean;
                     }
                 }
             }
-            // Enforce Neumann (dp/dn = 0) on closed walls, Dirichlet (p = 0) on open walls.
-            for z in 0..self.nz {
-                for y in 0..self.ny {
-                    let p_lo = if self.config.open_sides { 0.0 } else { self.pressure[self.idx(1, y, z)] };
-                    let p_hi = if self.config.open_sides { 0.0 } else { self.pressure[self.idx(self.nx - 2, y, z)] };
-                    let i0 = self.idx(0, y, z);
-                    let i1 = self.idx(self.nx - 1, y, z);
-                    self.pressure[i0] = p_lo;
-                    self.pressure[i1] = p_hi;
-                }
-            }
-            for z in 0..self.nz {
-                for x in 0..self.nx {
-                    let p_lo = if self.config.open_bottom { 0.0 } else { self.pressure[self.idx(x, 1, z)] };
-                    let p_hi = if self.config.open_top { 0.0 } else { self.pressure[self.idx(x, self.ny - 2, z)] };
-                    let i0 = self.idx(x, 0, z);
-                    let i1 = self.idx(x, self.ny - 1, z);
-                    self.pressure[i0] = p_lo;
-                    self.pressure[i1] = p_hi;
-                }
-            }
+        }
+        grid.solve_pcg(&rhs, &mut self.pressure, iters, 1e-5);
+        // Populate outer boundary ghost pressure for MAC face gradient subtraction.
+        for z in 0..self.nz {
             for y in 0..self.ny {
-                for x in 0..self.nx {
-                    let p_lo = if self.config.open_sides { 0.0 } else { self.pressure[self.idx(x, y, 1)] };
-                    let p_hi = if self.config.open_sides { 0.0 } else { self.pressure[self.idx(x, y, self.nz - 2)] };
-                    let i0 = self.idx(x, y, 0);
-                    let i1 = self.idx(x, y, self.nz - 1);
-                    self.pressure[i0] = p_lo;
-                    self.pressure[i1] = p_hi;
-                }
+                let p_lo = if self.config.open_sides { 0.0 } else { self.pressure[self.idx(1, y, z)] };
+                let p_hi = if self.config.open_sides { 0.0 } else { self.pressure[self.idx(self.nx - 2, y, z)] };
+                let i0 = self.idx(0, y, z);
+                let i1 = self.idx(self.nx - 1, y, z);
+                self.pressure[i0] = p_lo;
+                self.pressure[i1] = p_hi;
+            }
+        }
+        for z in 0..self.nz {
+            for x in 0..self.nx {
+                let p_lo = if self.config.open_bottom { 0.0 } else { self.pressure[self.idx(x, 1, z)] };
+                let p_hi = if self.config.open_top { 0.0 } else { self.pressure[self.idx(x, self.ny - 2, z)] };
+                let i0 = self.idx(x, 0, z);
+                let i1 = self.idx(x, self.ny - 1, z);
+                self.pressure[i0] = p_lo;
+                self.pressure[i1] = p_hi;
+            }
+        }
+        for y in 0..self.ny {
+            for x in 0..self.nx {
+                let p_lo = if self.config.open_sides { 0.0 } else { self.pressure[self.idx(x, y, 1)] };
+                let p_hi = if self.config.open_sides { 0.0 } else { self.pressure[self.idx(x, y, self.nz - 2)] };
+                let i0 = self.idx(x, y, 0);
+                let i1 = self.idx(x, y, self.nz - 1);
+                self.pressure[i0] = p_lo;
+                self.pressure[i1] = p_hi;
             }
         }
 
@@ -1224,5 +1283,82 @@ mod tests {
         let b = mk(3.0);
         assert_ne!(a.vel_x, b.vel_x, "flame vorticity must alter the flow field");
         assert!(b.vel_x.iter().all(|v| v.is_finite()) && b.density.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn maccormack_preserves_smoke_plume_peak_and_pcg_projects_divergence() {
+        let mut grid = VolumeGrid3D::new(VolumeSimConfig {
+            dims: [12, 16, 12],
+            bounds_min: [-0.6, 0.0, -0.6],
+            bounds_max: [0.6, 1.6, 0.6],
+            dissipation: 0.0,
+            cooling: 0.0,
+            open_top: true,
+            ..Default::default()
+        });
+        // Check MAC divergence reduction after PCG projection and staggered->collocated sync.
+        for z in 0..grid.nz {
+            for y in 0..grid.ny {
+                for x in 0..grid.nx {
+                    let i = grid.idx(x, y, z);
+                    let px = (x as f32 / (grid.nx - 1) as f32) * std::f32::consts::PI;
+                    let py = (y as f32 / (grid.ny - 1) as f32) * std::f32::consts::PI;
+                    let pz = (z as f32 / (grid.nz - 1) as f32) * std::f32::consts::PI;
+                    grid.vel_x[i] = (px.sin() * py.sin() * pz.sin()) * 2.0;
+                    grid.vel_y[i] = 0.8;
+                    grid.vel_z[i] = 0.0;
+                }
+            }
+        }
+        let (dx, dy, dz) = (0.1f32, 0.1f32, 0.1f32);
+        grid.project_velocity(dx, dy, dz);
+        let div0 = grid.divergence.iter().map(|d| d.abs()).fold(0.0f32, f32::max);
+        grid.project_velocity(dx, dy, dz);
+        let mut div1 = 0.0f32;
+        for z in 2..(grid.nz - 2) {
+            for y in 2..(grid.ny - 2) {
+                for x in 2..(grid.nx - 2) {
+                    div1 = div1.max(grid.divergence[grid.idx(x, y, z)].abs());
+                }
+            }
+        }
+        assert!(
+            div0 > 1.0 && div1 < div0 * 0.06,
+            "MIC(0)-PCG must strongly project interior MAC divergence: {div0} -> {div1}"
+        );
+
+        // Clamped MacCormack transport of a Gaussian puff preserves peak amplitude sharply.
+        let mut adv = VolumeGrid3D::new(VolumeSimConfig {
+            dims: [12, 16, 12],
+            bounds_min: [0.0, 0.0, 0.0],
+            bounds_max: [1.2, 1.6, 1.2],
+            dissipation: 0.0,
+            cooling: 0.0,
+            buoyancy_alpha: 0.0,
+            buoyancy_beta: 0.0,
+            vorticity_eps: 0.0,
+            open_top: true,
+            open_bottom: true,
+            open_sides: true,
+            ..Default::default()
+        });
+        for z in 0..adv.nz {
+            for y in 0..adv.ny {
+                for x in 0..adv.nx {
+                    let i = adv.idx(x, y, z);
+                    adv.vel_y[i] = 0.6;
+                    let dxp = x as f32 - 5.5;
+                    let dyp = y as f32 - 4.0;
+                    let dzp = z as f32 - 5.5;
+                    adv.density[i] = (-0.5 * (dxp * dxp + dyp * dyp + dzp * dzp)).exp();
+                }
+            }
+        }
+        let peak0 = adv.density.iter().copied().fold(0.0f32, f32::max);
+        for _ in 0..6 {
+            adv.step(1.0 / 60.0, &[]);
+        }
+        let peak1 = adv.density.iter().copied().fold(0.0f32, f32::max);
+        assert!(peak1 > peak0 * 0.72, "clamped MacCormack must retain puff peak ({peak0} -> {peak1})");
     }
 }
